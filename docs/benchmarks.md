@@ -16,6 +16,12 @@ With two encoder threads for each preset, the same five-pair comparison measured
 
 Five pairs of synthetic images contained the same test executable, generated JPEG and seven PDF fixtures. Median disk image size was 4,577,347 bytes with UDZO and 3,843,997 bytes with ULMO. Median mount and copy times were 5.24 and 4.48 seconds on the same Mac under load. Every copied file matched its source byte for byte. This small sample does not predict installer size or installation time for the full app.
 
+## Saving reading positions on macOS
+
+A generated 75-page PDF padded to 200,000,000 bytes was opened twice by the reading tools in one session. We then saved 50 successive page positions. In one debug run on this Mac, the two initial lookups took 984 ms before and 611 ms after. The 50 updates took 28.68 seconds before and 0.18 seconds after. A counter recorded 52 full reads of the PDF before and one after.
+
+This measures file checks and saving reading positions. It excludes drawing pages. The app checks the file size, modification time and file identity before reusing a digest.
+
 ## PDF scrolling on macOS
 
 Two generated 75-page PDFs ran in Chromium with the local worker at double pixel density. Each file had five passes before and five after the change. Each pass moved ten pages in 240 animation frames, then jumped to page 75. A point 21 pixels to the right of the centre fell on a page for 230 frames. Gaps between pages were excluded.

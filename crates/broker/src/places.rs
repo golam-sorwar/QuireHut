@@ -2,13 +2,15 @@
 //! Each file is identified by its content digest and private path; the interface only ever sees an opaque ID.
 use crate::settings::{read, write};
 use ff_core::{FfError, Result};
+use ff_export::Identity;
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashMap,
     fs,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Mutex,
+        Arc, Mutex,
     },
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -97,11 +99,18 @@ fn clean_places(places: Vec<ReadingPlace>) -> Vec<ReadingPlace> {
     out
 }
 
+// Concurrent lookups for the same file share one read. Files being hashed never
+// hold up reading, clearing or updating the private records for other files.
+type DigestSlot = Arc<Mutex<Option<(Identity, String)>>>;
+
 pub struct ReadingStore {
+    digests: Mutex<HashMap<PathBuf, DigestSlot>>,
     config: PathBuf,
     scratch: PathBuf,
     on: AtomicBool,
     turn: Mutex<()>,
+    #[cfg(test)]
+    reads: std::sync::atomic::AtomicUsize,
 }
 
 impl ReadingStore {
@@ -111,6 +120,9 @@ impl ReadingStore {
             scratch: scratch.into(),
             on: AtomicBool::new(on),
             turn: Mutex::default(),
+            digests: Mutex::default(),
+            #[cfg(test)]
+            reads: Default::default(),
         };
         if !on {
             let _ = store.clear();
@@ -150,13 +162,34 @@ impl ReadingStore {
         write(&self.file(), records)
     }
 
-    fn fingerprint(path: &Path) -> Result<(PathBuf, String, u64)> {
-        let meta = fs::metadata(path).map_err(|_| FfError::invalid("the file is no longer available"))?;
-        if !meta.is_file() {
-            return Err(FfError::invalid("the file is no longer available"));
+    fn fingerprint(&self, path: &Path) -> Result<(PathBuf, String, u64)> {
+        let canon = fs::canonicalize(path)?;
+        let slot = {
+            let mut digests = self.digests.lock().unwrap_or_else(|e| e.into_inner());
+            if digests.len() >= MAX_REFS && !digests.contains_key(&canon) {
+                digests.clear();
+            }
+            digests.entry(canon.clone()).or_default().clone()
+        };
+        let mut cached = slot.lock().unwrap_or_else(|e| e.into_inner());
+        let identity = Identity::of(&canon)?;
+        if let Some((previous, hash)) = cached.as_ref() {
+            if previous == &identity && identity.file_key().is_some() && identity.modified().is_some() {
+                return Ok((canon, hash.clone(), identity.len));
+            }
         }
-        let sha256 = ff_export::sha256_file(path).map_err(|_| FfError::invalid("could not read the file"))?;
-        Ok((canonical(path), sha256, meta.len()))
+        #[cfg(test)]
+        self.reads.fetch_add(1, Ordering::Relaxed);
+        let hash = ff_export::sha256_file(&canon)?;
+        identity.check(path)?;
+        let len = identity.len;
+        *cached = Some((identity, hash.clone()));
+        Ok((canon, hash, len))
+    }
+
+    pub fn forget(&self, path: &Path) {
+        let canon = canonical(path);
+        self.digests.lock().unwrap_or_else(|e| e.into_inner()).remove(&canon);
     }
 
     // Equal bytes at another location can belong to a different person.
@@ -167,8 +200,8 @@ impl ReadingStore {
 
     /// Reads the saved places and last page for a file without exposing any path.
     pub fn for_path(&self, path: &Path) -> Result<FilePlaces> {
+        let (canon, sha256, _) = self.fingerprint(path)?;
         let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
-        let (canon, sha256, _) = Self::fingerprint(path)?;
         if !self.on.load(Ordering::Relaxed) || self.is_scratch(&canon) {
             return Ok(FilePlaces {
                 id: String::new(),
@@ -201,8 +234,8 @@ impl ReadingStore {
 
     /// Saves reading places for a file. Does nothing when privacy settings forbid storing history.
     pub fn set_places(&self, path: &Path, places: Vec<ReadingPlace>) -> Result<FilePlaces> {
+        let (canon, sha256, bytes) = self.fingerprint(path)?;
         let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
-        let (canon, sha256, bytes) = Self::fingerprint(path)?;
         if places.len() > MAX_PLACES {
             return Err(FfError::invalid("too many places for this file"));
         }
@@ -251,12 +284,12 @@ impl ReadingStore {
 
     /// Records the page where a person stopped reading, following the same privacy setting.
     pub fn set_last_page(&self, path: &Path, page: Option<u32>) -> Result<()> {
-        let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
         if !self.on.load(Ordering::Relaxed) {
             return Ok(());
         }
-        let (canon, sha256, bytes) = Self::fingerprint(path)?;
-        if self.is_scratch(&canon) {
+        let (canon, sha256, bytes) = self.fingerprint(path)?;
+        let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
+        if !self.on.load(Ordering::Relaxed) || self.is_scratch(&canon) {
             return Ok(());
         }
         let mut records = self.load()?;
@@ -298,11 +331,9 @@ impl ReadingStore {
         let Some(rec) = records.iter().find(|r| r.id == id) else {
             return FileRefStatus::Missing;
         };
-        if !rec.path.is_file() {
-            return FileRefStatus::Missing;
-        }
-        match ff_export::sha256_file(&rec.path) {
-            Ok(hash) if hash == rec.sha256 => FileRefStatus::Found,
+        drop(_turn);
+        match self.fingerprint(&rec.path) {
+            Ok((_, hash, _)) if hash == rec.sha256 => FileRefStatus::Found,
             Ok(_) => FileRefStatus::Changed,
             Err(_) => FileRefStatus::Missing,
         }
@@ -337,6 +368,7 @@ impl ReadingStore {
 
     pub fn clear(&self) -> Result<()> {
         let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
+        self.digests.lock().unwrap_or_else(|e| e.into_inner()).clear();
         match fs::remove_file(self.file()) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -355,6 +387,37 @@ impl ReadingStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fifty_page_turns_read_the_open_file_only_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("long.pdf");
+        let store = ReadingStore::new(&dir.path().join("cfg"), &dir.path().join("scratch"), true);
+        fs::write(&file, b"%PDF-1.4 long").unwrap();
+        store.for_path(&file).unwrap();
+        store.for_path(&file).unwrap();
+        for n in 1..=50 {
+            store.set_last_page(&file, Some(n)).unwrap();
+        }
+        let reads = store.reads.load(Ordering::Relaxed);
+        assert_eq!(reads, 1);
+        assert_eq!(store.for_path(&file).unwrap().last_page, Some(50));
+        fs::write(&file, b"different size").unwrap();
+        assert_eq!(store.for_path(&file).unwrap().status, FileRefStatus::Changed);
+        assert_eq!(store.reads.load(Ordering::Relaxed), 2);
+        let other = dir.path().join("next.pdf");
+        fs::write(&other, b"different size").unwrap();
+        fs::remove_file(&file).unwrap();
+        fs::rename(&other, &file).unwrap();
+        store.for_path(&file).unwrap();
+        assert_eq!(store.reads.load(Ordering::Relaxed), 3);
+        let output = fs::File::options().write(true).open(&file).unwrap();
+        output
+            .set_modified(UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000))
+            .unwrap();
+        store.for_path(&file).unwrap();
+        assert_eq!(store.reads.load(Ordering::Relaxed), 4);
+    }
 
     #[test]
     fn two_files_with_the_same_name_keep_separate_notes() {

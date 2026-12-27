@@ -2072,8 +2072,20 @@ impl Broker {
             }
             Command::Close { session } => {
                 self.recovery.drop(&session);
-                if self.lock().sessions.remove(&session).is_some() && self.viewer.running() {
-                    let _ = self.viewer.ask(None, Ask::Close { id: session });
+                let closed = {
+                    let mut state = self.lock();
+                    state.sessions.remove(&session).map(|s| {
+                        let last = !state.sessions.values().any(|other| other.file.path == s.file.path);
+                        (s.file.path, last)
+                    })
+                };
+                if let Some((path, last)) = closed {
+                    if last {
+                        self.reading.forget(&path);
+                    }
+                    if self.viewer.running() {
+                        let _ = self.viewer.ask(None, Ask::Close { id: session });
+                    }
                 }
                 done()
             }
