@@ -133,6 +133,7 @@ function bound(f: SampleField, key: 'min' | 'max', event: Event) {
   const amount = (event.target as HTMLInputElement).valueAsNumber;
   f[key] = !Number.isFinite(amount) ? null : f.kind === 'date' ? amount / 86400000 : amount;
 }
+const csvHeadings = ref(false);
 async function shape() {
   if (busy.value) return;
   loading.value = true;
@@ -141,7 +142,13 @@ async function shape() {
   try {
     const [picked] = await call('pickFiles', { many: false, kinds: ['file'], any: true });
     if (!picked) return;
-    const sample = (await call('runTool', { kind: 'api.shape', handles: [picked.handle], params: {} })) as SampleDefinition;
+    const headings = csvHeadings.value;
+    csvHeadings.value = false;
+    const sample = (await call('runTool', {
+      kind: 'api.shape',
+      handles: [picked.handle],
+      params: { csvHeadings: headings },
+    })) as SampleDefinition;
     for (const t of sample.tables) addTable(t);
   } catch (e) {
     warning.value = explain(asError(e)).title;
@@ -209,6 +216,10 @@ onBeforeUnmount(() => void cancel());
       </button>
       <button type="button" class="btn" :disabled="busy" @click="addTable()"><AppIcon name="plus" :size="16" />Add table</button>
       <button type="button" class="btn" :disabled="busy" @click="shape">Use file structure</button>
+      <label class="inline">
+        <input type="checkbox" v-model="csvHeadings" aria-label="Use first row as CSV headings" :disabled="busy" />
+        Use first row as CSV headings
+      </label>
       <label class="inline"
         >Start number<input
           type="number"
@@ -223,7 +234,9 @@ onBeforeUnmount(() => void cancel());
     <div v-if="!table" class="panel">
       <h3>Try 50 customers and 80 orders</h3>
       <p>Each order links to a customer. Keep the same start number to generate the same rows again.</p>
-      <p class="hint">Use a JSON or CSV file to start from its field names and types. Its values stay out of the samples.</p>
+      <p class="hint">
+        Use a JSON or CSV file to start from its field types. CSV columns are numbered unless you choose to use headings.
+      </p>
     </div>
     <template v-else>
       <fieldset class="panel" :disabled="busy">

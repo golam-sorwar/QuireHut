@@ -38,7 +38,11 @@ pub(crate) fn run(kind: &str, inputs: &[Input], params: &Value, out: Option<&Pat
                 .take(sample::SHAPE_BYTES as u64 + 1)
                 .read_to_end(&mut bytes)?;
             let text = std::str::from_utf8(&bytes).map_err(|_| FfError::invalid("Use a UTF-8 sample."))?;
-            let definition = sample::shape(text, &extension)?;
+            let definition = if extension == "csv" && params["csvHeadings"].as_bool() == Some(false) {
+                sample::unheaded_csv_shape(text)?
+            } else {
+                sample::shape(text, &extension)?
+            };
             serde_json::to_value(definition).map_err(|_| FfError::invalid("Could not read sample fields."))
         }
         ("api.sample", [], destination) => {
@@ -88,6 +92,27 @@ mod tests {
         let csv = std::fs::read_to_string(target).unwrap();
         assert!(csv.starts_with("city,total"));
         assert_eq!(result, json!({"bytes":csv.len()}));
+        assert_eq!(std::fs::read_to_string(path).unwrap(), text);
+    }
+
+    #[test]
+    fn a_csv_without_headings_never_exposes_even_a_text_only_first_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("input.csv");
+        let text = "South,West\nNorth,East\n";
+        std::fs::write(&path, text).unwrap();
+        let input = Input {
+            path: path.clone(),
+            name: "file.csv".into(),
+            password: Default::default(),
+        };
+        let def = run("api.shape", &[input], &json!({"csvHeadings":false}), None).unwrap();
+        let fields = &def["tables"][0]["fields"];
+        assert_eq!(fields[0]["name"], "Column 1");
+        assert_eq!(fields[1]["name"], "Column 2");
+        for value in ["South", "West", "North", "East"] {
+            assert!(!def.to_string().contains(value));
+        }
         assert_eq!(std::fs::read_to_string(path).unwrap(), text);
     }
 
