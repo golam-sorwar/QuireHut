@@ -489,7 +489,7 @@ onUnmounted(() => {
       </section>
     </div>
     <aside class="inspector scroll" aria-label="Tables">
-      <ResultPanel v-if="job" :job="job" @again="back" />
+      <ResultPanel source="tables" v-if="job" :job="job" @again="back" />
       <div v-else class="stack form">
         <div class="row pager">
           <button
