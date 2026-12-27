@@ -3,9 +3,20 @@ import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vu
 import type { CareActivity } from '@/bindings/CareActivity';
 import { call } from '@/lib/bridge';
 import { bytes, plural } from '@/lib/format';
-import { activitySummary, family, rankActivity, type Metric } from '@/lib/system-care/performance/insights';
+import { family, rankActivity, type Metric } from '@/lib/system-care/performance/insights';
 import type { SystemCareContext } from '@/lib/system-care/contract';
 import CareIcon from '../CareIcon.vue';
+import NativeAppIcon from '../NativeAppIcon.vue';
+import {
+  appArtwork,
+  coreShare,
+  groupedActivity,
+  memoryMeasure,
+  nativeShare,
+  programCount,
+  share,
+  speedVerdict,
+} from '@/lib/system-care/performance/accuracy';
 import AppIcon from '@/components/AppIcon.vue';
 
 const props = defineProps<{ context: SystemCareContext }>();
@@ -15,21 +26,55 @@ const prior = shallowRef<CareActivity>();
 const busy = ref(false);
 const failed = ref(false);
 const query = ref('');
-const selected = ref('');
+const selected = ref<string>();
 const metric = ref<Metric>('cpuPercent');
 const options = [
   { key: 'cpuPercent', title: 'CPU', icon: 'desktop' },
   { key: 'memoryBytes', title: 'Memory', icon: 'layers' },
   { key: 'instances', title: 'Processes', icon: 'batch' },
 ] as const;
-const rows = computed(() => (current.value ? rankActivity(current.value, prior.value, metric.value, query.value) : []));
-const choice = computed(() => rows.value.find((r) => r.entry.name === selected.value) ?? rows.value[0]);
+const artwork = computed(() => appArtwork(props.context.checkedApps));
+const platform = computed(() => props.context.snapshot?.platform);
+const cores = computed(() => current.value?.cores ?? props.context.snapshot?.cores);
+const verdict = computed(() => speedVerdict(current.value, !!props.context.snapshot?.activeCount));
+const count = computed(() => programCount(current.value));
+const groups = computed(() => (current.value ? groupedActivity(current.value) : []));
+const ranked = computed(() => {
+  const sample = current.value;
+  if (!sample) return [];
+  const needle = query.value.trim().toLowerCase();
+  const entries = groups.value.filter((group) => !needle || group.parts.some((part) => part.name.toLowerCase().includes(needle)));
+  const before = prior.value ? { ...prior.value, entries: groupedActivity(prior.value) } : undefined;
+  return rankActivity({ ...sample, entries }, before, metric.value, '');
+});
+const rows = computed(() => {
+  // Idle programs remain searchable. Keep the table short even on a large workstation.
+  const list =
+    !query.value.trim() && metric.value === 'cpuPercent' && current.value?.totalCpuPercent != null
+      ? ranked.value.filter((row) => (row.value ?? 0) > 0)
+      : ranked.value;
+  return list.slice(0, 10);
+});
+const choice = computed(() =>
+  selected.value === undefined
+    ? current.value?.totalCpuPercent == null
+      ? rows.value[0]
+      : undefined
+    : rows.value.find((r) => r.entry.name === selected.value),
+);
+const parts = computed(() => groups.value.find((group) => group.name === choice.value?.entry.name)?.parts ?? []);
 const relations = computed(() => (current.value && choice.value ? family(current.value, choice.value.entry.name) : []));
-const top = computed(() => rows.value[0]);
+const remaining = computed(() => {
+  const sample = current.value;
+  if (!sample || query.value.trim() || metric.value !== 'cpuPercent') return undefined;
+  if (sample.totalCpuPercent == null || sample.systemCpuPercent == null) return null;
+  const shown = rows.value.reduce((sum, row) => sum + (row.entry.cpuPercent ?? 0), 0);
+  return Math.max(0, sample.totalCpuPercent - shown);
+});
 const label = computed(() => options.find((o) => o.key === metric.value)!.title);
 function value(n: number | null | undefined, m: Metric = metric.value) {
-  if (n == null) return '—';
-  if (m === 'cpuPercent') return n.toLocaleString(undefined, { maximumFractionDigits: 1 }) + '%';
+  if (n == null) return 'Unavailable';
+  if (m === 'cpuPercent') return share(n);
   return m === 'memoryBytes' ? bytes(n) : n.toLocaleString();
 }
 
@@ -38,7 +83,8 @@ function clear() {
   version++;
   current.value = prior.value = undefined;
   busy.value = failed.value = false;
-  selected.value = query.value = '';
+  selected.value = undefined;
+  query.value = '';
 }
 async function inspect() {
   if (!props.context.visible || props.context.busy || busy.value || document.hidden) return;
@@ -59,10 +105,22 @@ async function inspect() {
 watch(() => props.context.tabId, clear, { flush: 'sync' });
 function cancel() {
   version++;
+  prior.value = current.value = undefined;
+  selected.value = undefined;
   busy.value = failed.value = false;
 }
 const hidden = ref(document.hidden);
-watch([() => props.context.visible, () => props.context.revision, hidden], cancel, { flush: 'sync' });
+watch([metric, query], () => {
+  selected.value = undefined;
+});
+watch(
+  [() => props.context.visible, () => props.context.revision, hidden],
+  () => {
+    cancel();
+    if (props.context.visible && !hidden.value) current.value = props.context.checkedActivity;
+  },
+  { flush: 'sync' },
+);
 watch(
   () => props.context.checkedActivity,
   (next) => {
@@ -74,6 +132,7 @@ watch(
       (!current.value || next.observedAt > current.value.observedAt)
     ) {
       prior.value = current.value;
+      failed.value = false;
       current.value = next;
     }
   },
@@ -95,73 +154,31 @@ onBeforeUnmount(() => {
 <template>
   <section v-if="context.visible && !hidden" class="care-card" data-testid="sc-processes">
     <div class="care-actions">
-      <CareIcon name="apps" class="object" />
-      <h3 class="grow">{{ current ? plural(current.entries.length, 'process group') : 'Activity on this device' }}</h3>
-      <span class="badge warn" v-if="current?.partial">Partial list</span>
-      <button
-        type="button"
-        class="btn primary"
-        data-testid="sc-process-check"
-        :disabled="busy || context.busy || !context.visible"
-        @click="inspect"
-      >
+      <CareIcon name="speed" class="object" />
+      <div class="grow">
+        <h3>Running apps</h3>
+        <p v-if="count" class="hint">
+          {{ current?.limited || current?.skipped ? 'At least ' : '' }}{{ plural(count, 'program') }} measured
+          <template v-if="current?.partial"> · Partial list</template>
+        </p>
+      </div>
+      <button type="button" class="btn" data-testid="sc-process-check" :disabled="busy || context.busy" @click="inspect">
         <AppIcon name="retry" :size="16" />{{ busy ? 'Checking…' : current ? 'Check again' : 'Check activity' }}
       </button>
-      <button type="button" class="btn quiet" v-if="current && !busy" @click="clear">Clear</button>
     </div>
     <p v-if="failed" role="alert" class="note warn">
       Couldn’t read running apps. {{ current ? 'Showing the earlier check.' : 'Try again.' }}
     </p>
-    <p v-if="current" class="hint num">
-      {{ new Date(current.observedAt).toLocaleTimeString() }} · {{ (current.elapsedMs / 1000).toFixed(2) }} s sample ·
-      {{ context.snapshot?.platform === 'windows' ? 'Current Windows session only' : 'Current account only' }}
-      <template v-if="current.partial"> · Some processes may be missing.</template>
-    </p>
-    <p v-else class="hint" role="status">
-      {{ busy ? 'Measuring CPU use and memory…' : 'Check which apps and helpers are using resources.' }}
-    </p>
-    <template v-if="current?.entries.length">
-      <div class="care-note" data-testid="sc-process-summary">
-        <p>{{ activitySummary(current) }}</p>
-        <div
-          v-if="
-            current.host ||
-            current.thermalPressure ||
-            current.ioStallPercent !== undefined ||
-            current.memoryStallPercent !== undefined
-          "
-          class="care-actions readings"
-        >
-          <span v-if="current.host" data-testid="sc-process-host">
-            <AppIcon name="desktop" :size="16" />QuireHut main process · {{ value(current.host.cpuPercent, 'cpuPercent') }} CPU ·
-            {{ value(current.host.memoryBytes, 'memoryBytes') }}
-          </span>
-          <span v-if="current.thermalPressure">Heat · {{ current.thermalPressure }}</span>
-          <span v-if="current.ioStallPercent !== undefined"
-            >Input or output waits · {{ value(current.ioStallPercent, 'cpuPercent') }}</span
-          >
-          <span v-if="current.memoryStallPercent !== undefined"
-            >Memory waits · {{ value(current.memoryStallPercent, 'cpuPercent') }}</span
-          >
+    <p v-if="!current && busy" role="status">Measuring processor use and memory…</p>
+    <template v-if="current">
+      <div class="summary" data-testid="sc-process-summary">
+        <div class="grow">
+          <h3>{{ verdict.label }}</h3>
+          <p>{{ verdict.detail }}</p>
         </div>
+        <span class="num" v-if="current.totalCpuPercent != null">{{ coreShare(current.totalCpuPercent, cores) }}</span>
       </div>
-      <div class="care-actions">
-        <div class="sort" role="group" aria-label="Rank running apps by">
-          <button
-            v-for="o in options"
-            :key="o.key"
-            type="button"
-            class="btn quiet"
-            :aria-pressed="o.key === metric"
-            :data-testid="'sc-process-' + o.key"
-            @click="
-              metric = o.key;
-              selected = '';
-            "
-          >
-            <AppIcon :name="o.icon" :size="15" />{{ o.title }}
-          </button>
-        </div>
+      <div v-if="groups.length" class="care-actions">
         <input
           v-model="query"
           type="search"
@@ -170,154 +187,130 @@ onBeforeUnmount(() => {
           placeholder="Find an app or helper"
           maxlength="160"
         />
-      </div>
-      <div v-if="choice" class="inspector">
-        <div class="ranking scroll" aria-label="Process groups" role="group">
+        <div class="sort" role="group" aria-label="Rank running apps by">
           <button
-            v-for="row in rows"
-            :key="row.entry.name"
+            v-for="o in options"
+            :key="o.key"
             type="button"
-            :aria-pressed="choice.entry.name === row.entry.name"
-            :aria-label="row.entry.name + ' · ' + label + ' ' + (row.value == null ? 'unavailable' : value(row.value))"
-            @click="selected = row.entry.name"
+            class="btn quiet"
+            :aria-pressed="o.key === metric"
+            :data-testid="'sc-process-' + o.key"
+            @click="metric = o.key"
           >
-            <span class="name" dir="auto" :title="row.entry.name">{{ row.entry.name }}</span>
-            <span class="num">{{ value(row.value) }}</span>
-            <span class="track" aria-hidden="true" :class="{ unknown: row.width === null }"
-              ><i v-if="row.width !== null" :style="{ width: row.width + '%' }"
-            /></span>
+            <AppIcon :name="o.icon" :size="15" />{{ o.title }}
           </button>
         </div>
-        <div class="detail">
-          <div class="care-actions">
-            <AppIcon class="accent" name="desktop" :size="20" />
-            <h3 dir="auto">{{ choice.entry.name }}</h3>
-          </div>
-          <dl>
-            <div v-for="o in options" :key="o.key">
-              <dt class="hint">{{ o.title }}</dt>
-              <dd class="num">{{ value(choice.entry[o.key], o.key) }}</dd>
+      </div>
+      <div v-if="rows.length" class="ranking" role="group" aria-label="Process groups">
+        <h4 v-if="query.trim()">{{ ranked.length > 10 ? 'First 10 of ' : '' }}{{ plural(ranked.length, 'match', 'matches') }}</h4>
+        <h4 v-else-if="metric === 'cpuPercent'">The {{ rows.length }} busiest</h4>
+        <h4 v-else>Top {{ rows.length }} by {{ label.toLowerCase() }}</h4>
+        <div v-for="row in rows" :key="row.entry.name" class="group">
+          <button
+            type="button"
+            class="item"
+            :aria-expanded="choice?.entry.name === row.entry.name"
+            @click="selected = choice?.entry.name === row.entry.name ? '' : row.entry.name"
+          >
+            <NativeAppIcon v-if="artwork(row.entry.name)" :token="artwork(row.entry.name)" :name="row.entry.name" :size="48" />
+            <CareIcon v-else name="apps" class="icon" />
+            <span class="name">
+              <bdi>{{ row.entry.name }}</bdi>
+              <span class="hint">{{
+                metric === 'instances'
+                  ? share(row.entry.cpuPercent) + ' CPU'
+                  : plural(row.entry.instances, 'process', 'processes')
+              }}</span>
+              <span class="track" aria-hidden="true"><i v-if="row.width !== null" :style="{ width: row.width + '%' }" /></span>
+            </span>
+            <span class="num">{{ metric === 'cpuPercent' ? coreShare(row.value, cores) : value(row.value) }}</span>
+            <AppIcon name="chevron" :size="14" />
+          </button>
+          <div class="detail" v-if="choice?.entry.name === row.entry.name">
+            <p>{{ share(row.entry.cpuPercent) }} of total CPU · {{ nativeShare(platform, row.entry.cpuPercent, cores) }}</p>
+            <p>{{ memoryMeasure(platform) }} · {{ value(row.entry.memoryBytes, 'memoryBytes') }}</p>
+            <p v-if="prior && choice.previous !== undefined" class="change num" data-testid="sc-process-change">
+              {{ label }} · {{ value(choice.previous) }} → {{ value(choice.value) }}
+            </p>
+            <section v-if="parts.length > 1 || relations.length > 1" class="family" aria-label="Related processes">
+              <h4>{{ parts.length > 1 ? 'Included in this app' : 'Related processes · measured separately' }}</h4>
+              <div v-for="part in parts.length > 1 ? parts : relations" :key="part.name" class="care-actions">
+                <bdi class="grow">{{ part.name }}</bdi><span>{{ plural(part.instances, 'process', 'processes') }}</span>
+                <span class="num">{{ value(part[metric]) }}</span>
+              </div>
+            </section>
+            <div>
+              <button type="button" class="btn" @click="emit('startup')"><AppIcon name="apps" :size="16" />Review startup</button>
             </div>
-          </dl>
-          <p v-if="prior && choice.previous !== undefined" class="change num" data-testid="sc-process-change">
-            <AppIcon name="compare" :size="17" />{{ label }} · {{ value(choice.previous) }} → {{ value(choice.value) }}
-          </p>
-          <p v-else-if="prior" class="hint">No earlier group with this name.</p>
-          <p v-else class="hint">Check again to compare groups with the same name.</p>
-          <p class="hint" v-if="choice.value === null">This reading is unavailable.</p>
-          <p v-else-if="choice === top && choice.value > 0 && metric === 'cpuPercent'" class="hint">
-            Highest CPU in this list. Check again during a slowdown to see if it lasts.
-          </p>
-          <p v-else-if="metric === 'memoryBytes'" class="hint">
-            Shared memory may count more than once. High use alone can be normal.
-          </p>
-          <p v-else class="hint">Helpers can handle syncing or calls. Check the app before quitting it.</p>
-          <section v-if="relations.length > 1" class="family" aria-label="Related processes">
-            <h4>Parent and related processes</h4>
-            <button
-              v-for="(row, i) in relations"
-              :key="row.name"
-              type="button"
-              :aria-pressed="choice.entry.name === row.name"
-              :class="{ child: i > 0 }"
-              @click="
-                query = '';
-                selected = row.name;
-              "
-            >
-              <AppIcon :name="i ? 'arrow' : 'apps'" :size="15" />
-              <bdi class="grow">{{ row.name }}</bdi>
-              <span class="num">{{ value(row[metric]) }}</span>
-            </button>
-            <p class="hint">Direct parent and child names. The numbers stay separate.</p>
-          </section>
-          <div>
-            <button type="button" class="btn" @click="emit('startup')"><AppIcon name="apps" :size="16" />Review startup</button>
           </div>
         </div>
       </div>
-      <p v-else class="hint" role="status">No names match this search.</p>
+      <p v-else-if="query.trim()" class="hint" role="status">No names match this search.</p>
+      <p v-else-if="!groups.length" class="hint">No app measurements available.</p>
+      <p v-else class="hint">No measured app showed processor use.</p>
+      <div v-if="remaining !== undefined" class="item rest">
+        <CareIcon name="gear" class="icon" />
+        <span class="name"
+          >Everything else
+          <span class="hint">System, other accounts and remaining apps</span>
+        </span>
+        <span class="num">{{ coreShare(remaining, cores) }}</span>
+      </div>
       <details>
-        <summary>About this sample</summary>
-        <p class="hint">
-          The system may shorten names. Memory can include shared pages. CPU is a share of the whole computer. Memory shows
-          resident data. The bars use 100% for CPU and the largest visible value for other metrics. Groups combine matching
-          process names and may include different apps. A parent relationship cannot establish the owner of a helper. The main
-          process includes System Care and other QuireHut work. It excludes separate workers and window processes.
-          <template v-if="current.ioStallPercent !== undefined || current.memoryStallPercent !== undefined"
-            >Waits show the share of the last ten seconds when any task stalled.</template
-          >
-          A dash means unavailable. Checks never stop a process.
+        <summary>Detailed · {{ new Date(current.observedAt).toLocaleTimeString() }}</summary>
+        <p>Whole computer · {{ share(current.totalCpuPercent) }} CPU</p>
+        <p>System and other accounts · {{ share(current.systemCpuPercent) }} CPU, including unmatched work</p>
+        <p v-if="remaining === null && current.totalCpuPercent != null">
+          The counters updated at different times. Their difference is unavailable.
         </p>
+        <p>
+          {{ platform === 'windows' ? 'Current Windows session' : 'Current account' }} ·
+          {{ (current.elapsedMs / 1000).toFixed(2) }} seconds · {{ memoryMeasure(platform) }}
+        </p>
+        <p>Only names in this account are listed. Apps with the same process name share a row. A helper needs a stable parent.</p>
+        <p v-if="current.limited">The process table could not be read in full. Check again.</p>
+        <p v-if="current.skipped">{{ current.skipped }} unavailable or closed during the check.</p>
+        <p v-if="current.changed">{{ current.changed }} without matching processor readings.</p>
+        <p v-if="current.memoryMissing">{{ current.memoryMissing }} without a memory reading.</p>
+        <p v-if="current.host" data-testid="sc-process-host">
+          QuireHut main process · {{ share(current.host.cpuPercent) }} CPU · {{ value(current.host.memoryBytes, 'memoryBytes') }}
+        </p>
+        <p v-if="current.thermalPressure">Heat · {{ current.thermalPressure }}</p>
+        <p v-if="current.ioStallPercent !== undefined">Input or output waits · {{ share(current.ioStallPercent) }}</p>
+        <p v-if="current.memoryStallPercent !== undefined">Memory waits · {{ share(current.memoryStallPercent) }}</p>
       </details>
     </template>
-    <p v-else-if="current" class="hint">No activity could be measured. Your operating system may limit access.</p>
   </section>
 </template>
 
 <style scoped>
 .object {
-  width: 58px;
-  height: 58px;
+  width: 64px;
+  height: 64px;
 }
-.family {
-  max-height: 230px;
-  overflow: auto;
+.icon {
+  width: 48px;
+  height: 48px;
 }
-:root[data-theme='contrast'] .track {
-  background: var(--stage);
-}
-:root[data-theme='contrast'] .track i {
-  background: var(--ink);
-}
-:root[data-theme='contrast'] .family [aria-pressed='true'] {
-  outline: 1px solid var(--action);
-}
-.readings {
-  margin-top: 7px;
-  font-size: 13px;
-}
-.readings span,
-.family button {
+.summary,
+.item {
   display: flex;
   align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-.family {
-  display: grid;
-  gap: 4px;
-}
-.family h4 {
-  font-size: 14px;
-  font-weight: 500;
-}
-.family button {
+  gap: 12px;
   border-radius: var(--r);
-  text-align: left;
-  font-size: 13px;
-  padding: 6px;
+  padding: 10px 12px;
 }
-.family .child {
-  padding-left: 20px;
+.summary {
+  flex-wrap: wrap;
+  background: linear-gradient(
+    110deg,
+    color-mix(in srgb, var(--action) 12%, transparent),
+    color-mix(in srgb, var(--qh-mint) 8%, transparent)
+  );
+  padding: 16px;
 }
-.family button[aria-pressed='true'],
-.family button:hover {
-  background: var(--tint);
-  color: var(--tint-ink);
-}
-
-.accent,
-summary {
-  color: var(--action);
-}
-summary {
-  cursor: pointer;
-  font-size: 13px;
-  font-weight: 500;
-}
-details p {
-  margin-top: 7px;
+.summary .num {
+  font: 500 clamp(20px, 3vw, 30px)/1.2 var(--display);
 }
 .sort {
   display: flex;
@@ -336,94 +329,85 @@ input {
   min-width: 0;
   max-width: 100%;
 }
-.inspector {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(265px, 100%), 1fr));
-  gap: 14px;
-  align-items: start;
-}
-.ranking {
-  max-height: 304px;
+.ranking,
+.detail,
+.family,
+.name {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 3px;
-  overflow: auto;
-  padding: 3px;
-}
-.ranking button {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) max-content;
-  gap: 6px 12px;
-  padding: 10px 12px;
-  text-align: left;
-  border-radius: var(--r);
-  font-size: 13px;
-  color: var(--ink);
+  gap: 8px;
+  min-width: 0;
 }
 .name {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  gap: 4px;
+  flex: 1;
 }
-.ranking button:hover {
-  background: var(--canvas);
+h4 {
+  font: 500 14px/1.3 var(--display);
 }
-.ranking button[aria-pressed='true'] {
+.item {
+  width: 100%;
+  text-align: left;
+  color: inherit;
+  background: color-mix(in srgb, var(--canvas) 60%, transparent);
+  font-size: 15px;
+}
+.item:hover,
+.item[aria-expanded='true'] {
   background: var(--tint);
-  box-shadow: inset 3px 0 var(--action);
   color: var(--tint-ink);
 }
+.item[aria-expanded='true'] :deep(svg) {
+  transform: rotate(90deg);
+}
+.group,
+.detail,
+.name {
+  overflow-wrap: anywhere;
+}
 .track {
-  grid-column: 1/-1;
   background: var(--line);
-  height: 5px;
+  height: 4px;
   border-radius: 8px;
   overflow: hidden;
 }
 .track i {
   display: block;
   height: 100%;
-  border-radius: 8px;
   background: linear-gradient(90deg, var(--action), var(--qh-mint));
 }
-.track.unknown {
-  background: repeating-linear-gradient(120deg, var(--line) 0 2px, transparent 2px 6px);
-}
 .detail {
-  display: grid;
-  gap: 12px;
-  padding: 15px;
+  padding: 12px 16px;
+  margin: 3px 0;
   background: var(--canvas);
   border-radius: var(--r);
-  overflow-wrap: anywhere;
 }
-.detail h3 {
-  min-width: 0;
-  flex: 1;
-}
-dl {
-  display: grid;
-  gap: 7px;
-  margin: 0;
-}
-dl div {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-}
-dd {
-  font: 500 16px/1.3 var(--display);
-  margin: 0;
-}
+.family,
 .change {
-  color: var(--tint-ink);
-  background: var(--tint);
-  padding: 9px;
+  padding: 10px;
+  background: var(--panel);
   border-radius: var(--r);
-  display: flex;
-  align-items: center;
-  gap: 6px;
+}
+summary {
+  cursor: pointer;
+  color: var(--action);
+  font-size: 14px;
+  font-weight: 500;
+}
+details p {
+  margin-top: 7px;
   font-size: 13px;
+}
+@container (max-width:430px) {
+  .item {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .item .name {
+    min-width: 45%;
+  }
+  .item .num {
+    margin-inline-start: auto;
+  }
 }
 </style>

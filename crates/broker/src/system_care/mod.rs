@@ -78,6 +78,9 @@ pub(crate) struct SystemCareSnapshot {
 #[ts(export)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct CareFolder {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    space: Option<space::CareSpaceFacts>,
     free: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -355,6 +358,9 @@ fn snapshot(
 #[ts(export)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct CareVitals {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    scratch_capacity: Option<u64>,
     cpu_ticks: Option<(u64, u64)>,
     observed_at: u64,
     platform: String,
@@ -389,6 +395,7 @@ pub(crate) fn vitals(broker: &Broker, scratch: crate::ScratchPlace) -> CareVital
             .unwrap_or_default()
             .as_millis() as u64,
         platform: std::env::consts::OS.into(),
+        scratch_capacity: scratch.capacity,
         scratch_free: scratch.free.filter(|n| *n <= MAX_BYTES),
         scratch_missing: scratch.missing,
         unsaved_count: broker.unsaved(),

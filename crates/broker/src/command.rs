@@ -672,6 +672,15 @@ pub enum Command {
     CareDevice,
     CareApps,
     CareActivity,
+    CareAppFacts {
+        tokens: Vec<String>,
+    },
+    CareSpeed,
+    CareSpaceDeep {
+        id: String,
+        personal: bool,
+        libraries: bool,
+    },
     CareIcons {
         tokens: Vec<String>,
     },
@@ -700,6 +709,7 @@ pub enum Command {
         id: String,
     },
     CareOpenTrash,
+    CareStorageSettings {},
     CarePrivacySettings,
     CareManage {
         startup: bool,
@@ -1007,6 +1017,9 @@ pub struct ScratchPlace {
     pub free: Option<u64>,
     /// The chosen folder can't be used now, so the usual one is.
     pub missing: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub capacity: Option<u64>,
 }
 
 /// A folder or file the user chose in a dialog.

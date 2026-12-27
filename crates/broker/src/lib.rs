@@ -43,6 +43,9 @@ pub trait Shell: Send + Sync {
     fn open_trash(&self) -> std::io::Result<()> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
+    fn storage_settings(&self) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
     fn privacy_settings(&self) -> std::io::Result<()> {
         Err(std::io::ErrorKind::Unsupported.into())
     }

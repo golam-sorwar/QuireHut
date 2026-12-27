@@ -33,7 +33,7 @@ QuireHut brings the file jobs of a working day into one desktop app: correct a c
 | **Check spreadsheets** | Compare two tables, find missing or changed rows, take tables out of a PDF into Excel |
 | **Edit video and sound** | Convert, cut, join, add subtitles and record your screen |
 | **Write documents** | Use Markdown with a live preview and save as PDF, Word or HTML |
-| **Care for your computer** | [System Care](docs/help.md#system-care) checks six areas. Explore the Space Map, sort Downloads, check which apps have a file open and undo reviewed moves from Safety Net |
+| **Care for your computer** | [System Care](docs/help.md#system-care) checks six areas. Check which apps open at login, see what the Space Map could identify, sort Downloads, check which apps have a file open and undo reviewed moves from Safety Net |
 | **Handle many files** | Repeat the same steps on a folder, rename, sync and verify copies |
 
 | Compare spreadsheets | Straighten a photographed page |

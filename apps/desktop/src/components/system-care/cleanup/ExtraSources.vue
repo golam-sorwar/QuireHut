@@ -77,6 +77,21 @@ const details = {
     label: 'Editor page cache',
     note: 'Manage page data in your editor. Only old compiled scripts can enter a cleanup review. Chats, prompts and drafts stay.',
   },
+  reports: {
+    icon: 'lock',
+    label: 'Diagnostic files',
+    note: 'Logs and crash reports may contain personal details. Review them in the app before sharing.',
+  },
+  browser: {
+    icon: 'apps',
+    label: 'Recognised cache records',
+    note: 'Close private tabs and use the browser’s own controls. Sign-ins and site data are outside this estimate.',
+  },
+  build: {
+    icon: 'code',
+    label: 'Developer workspace',
+    note: 'This folder can hold active projects. Review it in your development tools.',
+  },
   cache: {
     icon: 'apps',
     label: 'Possible app cache',
@@ -84,6 +99,9 @@ const details = {
   },
 } as const;
 function explain(name: string) {
+  if (name.endsWith('page cache')) return details.browser;
+  if (name === 'App logs and crash reports') return details.reports;
+  if (name === 'Xcode build folders' || name === 'Visual Studio cache') return details.build;
   switch (name) {
     case 'Cursor':
     case 'Windsurf':
@@ -224,8 +242,8 @@ onBeforeUnmount(clear);
           </button>
         </div>
         <p class="hint">
-          Check standard folders for local models, editor and chat caches, logs and build tools. Model names may appear. This
-          check reads no file contents.
+          Check local models, app and browser caches, logs and build folders. Model names may appear. This check reads no file
+          contents.
         </p>
         <p v-if="busy || message" role="status">{{ busy ? 'Checking file sizes…' : message }}</p>
         <template v-if="result">

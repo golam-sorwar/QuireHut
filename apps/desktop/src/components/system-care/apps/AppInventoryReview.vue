@@ -1,8 +1,11 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue';
+import { isRunning, tabs, working, settings, saveSettings, savingSettings } from '@/lib/store';
+import { appSummary, builtIn, sourceGap } from '@/lib/system-care/apps/summary';
+import type { Finding } from '@/lib/system-care/apps/inventory';
 import type { AppsInventory } from '@/bindings/AppsInventory';
 import type { CareActivity } from '@/bindings/CareActivity';
-import { appView, remainingData, type AppView } from '@/lib/system-care/apps/profile';
+import { appView, groupApps, versionsKey, remainingData, type AppView } from '@/lib/system-care/apps/profile';
 import { differences, loginMatches, matchingProcesses, observed, type Difference } from '@/lib/system-care/apps/insights';
 import NativeAppIcon from '@/components/system-care/NativeAppIcon.vue';
 import AppComparison from './AppComparison.vue';
@@ -59,7 +62,85 @@ const filter = ref<InventoryFilter>('all');
 const area = ref<Scope>('all');
 const offset = ref(0);
 const selected = ref<number>();
-const pageSize = 12;
+const pageSize = 36;
+const sort = ref<'name' | 'size' | 'opened'>('name');
+const summary = computed(() => appSummary(now.value));
+const measured = reactive(new Map<string, number | null>());
+const workingHere = computed(() => props.context.busy || working.value > 0 || tabs.some((tab) => isRunning(tab)));
+const loadingFacts = ref(false);
+const appGroups = [
+  ['all', 'All'],
+  ['large', 'Large'],
+  ['older', 'Not opened lately'],
+  ['store', 'Stores'],
+  ['web', 'Web apps'],
+  ['games', 'Games'],
+  ['other', 'Found elsewhere'],
+  ['system', 'Came with the computer'],
+  ['intel', 'Intel'],
+] as const;
+const displayGroups = computed(() =>
+  appGroups.filter(
+    ([id]) =>
+      !['games', 'system', 'intel'].includes(id) ||
+      appView(
+        findings.value.filter((r) => r.current && r.source.kind === 'app'),
+        id,
+        now.value?.observedAt ?? 0,
+        new Set(),
+      ).length,
+  ),
+);
+const size = (row: Finding) => row.entry.sizeBytes ?? measured.get(row.entry.token);
+function sizeLabel(row: Finding) {
+  const amount = size(row);
+  return amount
+    ? bytes(amount)
+    : row.entry.measure && loadingFacts.value && !measured.has(row.entry.token)
+      ? 'Measuring…'
+      : 'Size unknown';
+}
+function stateLabel(row: Finding) {
+  switch (row.entry.login) {
+    case 'enabled':
+      return 'On';
+    case 'disabled':
+      return 'Off';
+    case 'hidden':
+      return 'Hidden';
+    default:
+      return 'Status unknown';
+  }
+}
+watch(now, () => measured.clear(), { flush: 'sync' });
+watch([now, task, () => props.context.visible, workingHere], async ([snapshot, mode, visible, busy], _, onCleanup) => {
+  if (!snapshot || mode !== 'app' || !visible || busy) return;
+  const tokens = [
+    ...new Set(
+      snapshot.sources
+        .filter((s) => s.kind === 'app')
+        .flatMap((s) => s.entries.filter((e) => e.measure && !measured.has(e.token)).map((e) => e.token)),
+    ),
+  ];
+  if (!tokens.length) return;
+  let current = true;
+  loadingFacts.value = true;
+  onCleanup(() => {
+    current = false;
+    loadingFacts.value = false;
+  });
+  for (let i = 0; i < tokens.length && current; i += 8) {
+    const batch = tokens.slice(i, i + 8);
+    try {
+      const facts = await call('careAppFacts', { tokens: batch });
+      if (!current) return;
+      for (const token of batch) measured.set(token, facts.find((f) => f.token === token)?.sizeBytes ?? null);
+    } catch {
+      break;
+    }
+  }
+  if (current) loadingFacts.value = false;
+});
 const findings = computed(() => (now.value ? compareInventory(now.value, before.value) : []));
 const focused = computed(() =>
   task.value === 'all' || task.value === 'watch'
@@ -74,9 +155,35 @@ const pages = [
 ] as const;
 const areaTab = ref<(typeof pages)[number]['id']>('overview');
 const grouping = ref<AppView>('all');
+const loginState = ref('All');
+const loginGroups = computed(() => {
+  const counts = new Map<string, number>();
+  for (const row of matchingEntries(focused.value, query.value, 'startup', area.value)) {
+    const key = stateLabel(row);
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return ['On', 'Off', 'Hidden', 'Status unknown']
+    .filter((label) => counts.has(label))
+    .map((label) => ({ label, count: counts.get(label) }));
+});
 const leftBehind = ref(false);
 const remaining = computed(() => remainingData(findings.value));
 const login = computed(() => loginMatches(findings.value));
+// Resolve only explicit, unambiguous owner evidence. A display-name guess
+// must not borrow another application's artwork or imply it is enabled.
+const ownerIcons = computed(() => {
+  const owners = new Map<string, string>();
+  for (const row of findings.value) {
+    if (!row.current || row.source.kind !== 'app') continue;
+    owners.set(row.name, owners.has(row.name) ? '' : row.entry.token);
+  }
+  return owners;
+});
+const ownedLogin = computed(() => {
+  const row = active.value;
+  if (!row || ownerIcons.value.get(row.name) !== row.entry.token) return [];
+  return findings.value.filter((item) => item.current && item.source.kind === 'startup' && item.entry.owner === row.name);
+});
 const hasPublisher = computed(() => focused.value.some((row) => row.current && !!row.entry.publisher));
 const hasSize = computed(() => focused.value.some((row) => row.current && !!row.entry.sizeBytes));
 const hasDate = computed(() => focused.value.some((row) => row.current && !!row.entry.lastOpened));
@@ -86,8 +193,18 @@ const delta = computed(() => differences(changeRows.value));
 const filtered = computed(() => {
   if (filter.value !== 'changes') {
     const rows = matchingEntries(focused.value, query.value, filter.value, area.value);
-    if (filter.value === 'app') return appView(rows, grouping.value, now.value?.observedAt ?? 0, login.value);
-    if (filter.value === 'startup') return startupFirst(rows);
+    if (filter.value === 'app') {
+      const sized =
+        sort.value === 'size' || grouping.value === 'large'
+          ? rows.map((row) => {
+              const value = size(row);
+              return value ? { ...row, entry: { ...row.entry, sizeBytes: value } } : row;
+            })
+          : rows;
+      return groupApps(appView(sized, grouping.value, now.value?.observedAt ?? 0, login.value), sort.value);
+    }
+    if (filter.value === 'startup')
+      return startupFirst(loginState.value === 'All' ? rows : rows.filter((row) => stateLabel(row) === loginState.value));
     if (filter.value === 'data' && leftBehind.value) return rows.filter((r) => remaining.value.has(r.id));
     return rows;
   }
@@ -98,8 +215,19 @@ const onlyActivity = ref(false);
 const matched = computed(() => matchingProcesses(filtered.value, sample.value));
 const results = computed(() => (onlyActivity.value ? matched.value : filtered.value));
 const list = ref<HTMLElement>();
-const page = computed(() => results.value.slice(offset.value, offset.value + pageSize));
+const page = computed(() => results.value.slice(0, offset.value + pageSize));
+function moreRows() {
+  const el = list.value;
+  if (el && page.value.length < results.value.length && el.scrollTop + el.clientHeight >= el.scrollHeight - 140)
+    offset.value += pageSize;
+}
 const active = computed(() => page.value.find((row) => row.id === selected.value) ?? page.value[0]);
+const versions = computed(() => {
+  const row = active.value;
+  return row?.current && row.source.kind === 'app'
+    ? findings.value.filter((f) => f.current && f.source.kind === 'app' && versionsKey(f) === versionsKey(row))
+    : [];
+});
 const detail = ref<HTMLElement>();
 const detailApp = computed(() => active.value?.current && active.value.source.kind === 'app');
 const reviewable = computed(() => {
@@ -109,11 +237,15 @@ const reviewable = computed(() => {
     detailApp.value &&
     row.entry.name &&
     !row.repeated &&
+    !row.entry.viewOnly &&
+    !builtIn(row.entry, row.source) &&
+    row.entry.category !== 'helper' &&
+    versions.value.length === 1 &&
     !/quirehut|foliofern/i.test(row.entry.name) &&
     !['System applications', 'Utilities'].includes(row.source.label)
   );
 });
-watch(active, () => (areaTab.value = 'overview'), { flush: 'sync' });
+watch([now, () => active.value?.id], () => (areaTab.value = 'overview'), { flush: 'sync' });
 const measuring = ref(false);
 const activityError = ref(false);
 let reading = 0;
@@ -158,7 +290,20 @@ async function inspect(id: number) {
   list.value?.querySelector('[aria-pressed=true]')?.scrollIntoView?.({ block: 'nearest' });
   detail.value?.focus();
 }
-const gaps = computed(() => now.value?.sources.filter((s) => s.state !== 'checked' || s.skipped).length ?? 0);
+const coverageSources = computed(
+  () => now.value?.sources.filter((s) => task.value === 'all' || task.value === 'watch' || task.value === s.kind) ?? [],
+);
+const gaps = computed(() => coverageSources.value.filter(sourceGap).length);
+const answer = computed(() => {
+  const count = task.value === 'app' ? summary.value.apps : summary.value.startup;
+  const limited = gaps.value > 0 || task.value === 'startup';
+  const known = coverageSources.value.some((s) => s.entries.length || s.state === 'checked');
+  if (!known || (!count && gaps.value)) return 'Count unknown';
+  if (!count) return task.value === 'startup' ? 'No login entries seen' : 'No additional apps seen';
+  return (
+    (limited ? 'At least ' : '') + (task.value === 'app' ? plural(count, 'app') : plural(count, 'login entry', 'login entries'))
+  );
+});
 const changes = computed(() => focused.value.filter((r) => r.change).length);
 
 const kinds = [
@@ -166,8 +311,8 @@ const kinds = [
     key: 'app',
     icon: 'apps',
     label: 'Apps & launchers',
-    title: 'Uninstall apps',
-    hint: 'Choose an app to see how to remove it.',
+    title: 'Your apps',
+    hint: 'See sizes, last use and options for each app.',
   },
   {
     key: 'startup',
@@ -220,7 +365,10 @@ const current = computed(() => findings.value.filter((row) => row.current));
 const totals = computed(() =>
   kinds.map((kind) => ({
     ...kind,
-    count: current.value.filter((row) => row.source.kind === kind.key).length,
+    count: kind.key === 'app' ? summary.value.apps : current.value.filter((row) => row.source.kind === kind.key).length,
+    partial:
+      (kind.key === 'startup' && summary.value.startup > 0) ||
+      now.value?.sources.some((s) => s.kind === kind.key && sourceGap(s)),
     available: now.value?.sources.some((s) => s.kind === kind.key && (s.state === 'checked' || s.entries.length)),
   })),
 );
@@ -300,14 +448,16 @@ watch(
   [query, filter, area, now],
   () => {
     difference.value = undefined;
+    loginState.value = 'All';
   },
   { flush: 'sync' },
 );
 watch(
-  [query, filter, area, now, difference, grouping, leftBehind],
+  [query, filter, area, now, difference, grouping, leftBehind, loginState],
   () => {
     offset.value = 0;
     selected.value = undefined;
+    if (list.value) list.value.scrollTop = 0;
   },
   { flush: 'sync' },
 );
@@ -431,13 +581,16 @@ onBeforeUnmount(stop);
       <span class="hint grow" role="status">
         <template v-if="loading">Checking apps and startup entries…</template>
         <template v-else-if="task === 'watch'">Compare the same locations before and after setup.</template>
-        <template v-else-if="task === 'startup'">Check which items are enabled in your login settings.</template>
+        <template v-else-if="task === 'startup' || task === 'app'">
+          <span class="answer" data-testid="sc-app-answer">{{ now ? answer : 'Checking…' }}</span>
+          <span v-if="task === 'app' && summary.system"> · {{ summary.system }} built in</span>
+        </template>
         <template v-else-if="task === 'background'"
           >These helpers can run in the background. Their current activity is unknown.</template
         >
         <template v-else-if="task === 'data'">A matching name alone cannot tell you whether files are safe to remove.</template>
         <template v-else-if="task === 'compare'">Compare apps without making changes.</template>
-        <template v-else-if="task === 'app'">Select an app to see its uninstall options. Some entries are shortcuts.</template>
+
         <template v-else>Choose a category or search by name.</template>
       </span>
       <button v-if="loading" type="button" class="btn" @click="stop"><AppIcon name="pause" :size="16" />Stop review</button>
@@ -500,6 +653,24 @@ onBeforeUnmount(stop);
       :disabled="loading || opening || context.busy"
       @reading="showComparison"
     />
+    <div v-if="!trial && task === 'startup' && settings.careLoginReminder" class="care-card" data-testid="sc-login-reminder">
+      <h3>Did you miss the app you tried without?</h3>
+      <p class="hint">Only the reminder was saved. Check your login settings to turn the app back on.</p>
+      <div class="care-actions">
+        <button
+          v-if="destinations"
+          type="button"
+          class="btn"
+          :disabled="opening || context.busy || loading"
+          @click="manage(true)"
+        >
+          Review login settings
+        </button>
+        <button type="button" class="btn quiet" :disabled="!!savingSettings" @click="saveSettings({ careLoginReminder: false })">
+          Dismiss reminder
+        </button>
+      </div>
+    </div>
     <div v-if="trial && task === 'startup'" class="care-note" data-testid="sc-login-trial">
       <div class="care-actions">
         <h3 class="grow">
@@ -508,6 +679,20 @@ onBeforeUnmount(stop);
         <button type="button" class="btn quiet" @click="trial = undefined">Dismiss</button>
       </div>
       <p class="hint"><AppIcon name="play" :size="16" />{{ trial.source }} · This account</p>
+      <button
+        class="btn quiet"
+        data-testid="sc-save-login-reminder"
+        type="button"
+        :disabled="!!savingSettings"
+        :aria-pressed="!!settings.careLoginReminder"
+        @click="saveSettings({ careLoginReminder: !settings.careLoginReminder })"
+      >
+        {{
+          settings.careLoginReminder
+            ? 'Reminder saved without a name · Cancel'
+            : 'Remind me here after restart without saving the app name'
+        }}
+      </button>
       <p v-if="!trial.reply">
         Only try this with a familiar app. Leave backup, sync and security tools on. Turn it off in login settings and try your
         usual work.
@@ -549,13 +734,14 @@ onBeforeUnmount(stop);
         <AppIcon :name="trialState === 'uncertain' ? 'warning' : 'info'" :size="16" /> {{ trialNotes[trialState] }}
       </p>
       <span class="hint"
-        >Since {{ new Date(trial.at).toLocaleTimeString() }} · This tab only. Confirm the switch in your login settings.</span
+        >Since {{ new Date(trial.at).toLocaleTimeString() }} · App details stay in this tab. Confirm the switch in your login
+        settings.</span
       >
     </div>
     <div v-if="task === 'data'" class="care-actions leftover-guide">
       <AppIcon name="history" :size="20" />
       <p class="grow">To review old cache files, select an app and verify its removal first.</p>
-      <button type="button" class="btn" @click="task = 'app'"><AppIcon name="apps" :size="16" />Uninstall apps</button>
+      <button type="button" class="btn" @click="task = 'app'"><AppIcon name="apps" :size="16" />Your apps</button>
       <button type="button" class="btn quiet" @click="emit('request', { type: 'navigate', section: 'cleanup' })">
         System Cleanup<AppIcon name="arrow" :size="16" />
       </button>
@@ -581,16 +767,59 @@ onBeforeUnmount(stop);
           @click="choose(kind.key)"
         >
           <span class="symbol"><AppIcon :name="kind.icon" :size="19" /></span>
-          <span class="category">{{ kind.label }}</span>
-          <strong>{{ kind.available ? kind.count.toLocaleString() : '—' }}</strong>
+          <span class="category">{{ kind.key === 'startup' ? 'Login entries seen' : kind.label }}</span>
+          <strong>{{
+            !kind.available || (kind.partial && !kind.count) ? '—' : (kind.partial ? '≥ ' : '') + kind.count.toLocaleString()
+          }}</strong>
           <span class="track" aria-hidden="true"
             ><span :style="{ width: (current.length ? (kind.count / current.length) * 100 : 0) + '%' }"
           /></span>
         </button>
       </div>
-      <section class="care-card" aria-label="Local apps and startup entries">
+      <section class="care-card apps-glass" aria-label="Local apps and startup entries">
+        <div class="care-actions filters">
+          <input
+            v-model="query"
+            class="input grow"
+            aria-label="Find an app or source"
+            type="search"
+            placeholder="Search apps"
+            autocomplete="off"
+          />
+          <select v-if="filter === 'app'" v-model="sort" class="select" aria-label="Sort apps">
+            <option value="name">Name</option>
+            <option value="size">Size</option>
+            <option value="opened">Last opened</option>
+          </select>
+        </div>
+        <div v-if="filter === 'app'" class="care-actions" role="group" aria-label="App groups">
+          <button
+            v-for="[key, label] in displayGroups"
+            :key="key"
+            class="app-chip"
+            type="button"
+            :aria-pressed="grouping === key"
+            @click="grouping = key"
+          >
+            {{ label }}
+          </button>
+        </div>
+        <div v-if="filter === 'startup' && loginGroups.length" class="care-actions" role="group" aria-label="Login status">
+          <button type="button" class="app-chip" :aria-pressed="loginState === 'All'" @click="loginState = 'All'">All</button>
+          <button
+            v-for="group in loginGroups"
+            :key="group.label"
+            class="app-chip"
+            type="button"
+            :aria-pressed="loginState === group.label"
+            @click="loginState = group.label"
+          >
+            {{ group.label }} · {{ group.count }}
+          </button>
+          <span class="hint">Check login settings for the full list.</span>
+        </div>
         <div v-if="destinations" class="care-actions handoff" role="group" aria-label="Open on this computer">
-          <span class="hint grow" role="status">{{ handoff || 'Open on this computer' }}</span>
+          <span class="hint grow" role="status">{{ handoff }}</span>
           <button
             v-for="(label, key) in destinations"
             v-show="task === 'all' || (task === 'app' || task === 'data' ? key === 'apps' : key === 'startup')"
@@ -607,82 +836,74 @@ onBeforeUnmount(stop);
         </div>
         <details>
           <summary>
-            <AppIcon :name="gaps ? 'warning' : 'check'" :size="16" /> {{ new Date(now.observedAt).toLocaleTimeString() }} ·
-            {{ gaps ? plural(gaps, 'source') + ' with gaps' : 'Review coverage' }}
+            <AppIcon name="info" :size="16" /> Detailed · {{ new Date(now.observedAt).toLocaleTimeString() }}
+            <span v-if="gaps"> · {{ plural(gaps, 'place') }} not fully checked</span>
           </summary>
           <p class="hint">
-            These readings stay here until you replace them, clear this review or close the tab. Only top-level entries in
-            standard locations are checked. Other locations, shortcuts to other apps and managed settings can be missed. Links,
-            unavailable items and unreadable labels are skipped. Data folder counts include hidden names.
+            Names come from app folders, launchers and registrations. Some locations, aliases or managed apps may be missing. One
+            app can have multiple versions. Sizes are reported estimates or measured file totals excluding links.
+          </p>
+          <p v-if="task === 'startup'" class="hint">
+            Registrations can be disabled or conditional. Check login settings for the full list and final switch.
           </p>
           <ul class="care-list">
-            <li v-for="(source, index) in now.sources" :key="index">
+            <li v-for="(source, index) in coverageSources" :key="index">
               <span class="grow">{{ source.label }} · {{ scope(source) }}</span>
               <span
-                >{{ coverage[source.state] }} · {{ source.entries.length }} listed<span v-if="source.skipped">
-                  · {{ source.skipped }} skipped</span
-                ></span
-              >
+                >{{ source.skipped && source.state === 'checked' ? 'Partly checked' : coverage[source.state] }} ·
+                {{ source.entries.length }} listed <span v-if="source.skipped"> · {{ source.skipped }} skipped</span
+                ><span v-if="source.excluded"> · {{ source.excluded }} excluded</span>
+              </span>
             </li>
           </ul>
+          <div class="care-actions filters">
+            <select v-model="filter" class="select" aria-label="App evidence">
+              <option v-if="task === 'all' || task === 'watch'" value="all">All current entries</option>
+              <option v-if="task === 'all' || task === 'app'" value="app">Apps and launchers</option>
+              <option v-if="task === 'all' || task === 'startup'" value="startup">Startup</option>
+              <option v-if="task === 'all' || task === 'background'" value="background">Background</option>
+              <option v-if="task === 'all' || task === 'app'" value="duplicates">Repeated app names</option>
+              <option v-if="task === 'all' || task === 'data'" value="data">Possible leftovers</option>
+              <option value="changes" :disabled="!before">Changes{{ before ? ' (' + changes + ')' : '' }}</option>
+            </select>
+            <select v-if="filter === 'app'" v-model="grouping" class="select" aria-label="App view">
+              <option v-for="[id, label] in displayGroups" :key="id" :value="id">{{ label }}</option>
+              <option value="login">Startup name matches</option>
+              <option v-if="hasPublisher" value="publisher">By publisher</option>
+            </select>
+            <select v-model="area" class="select" aria-label="App scope">
+              <option value="all">All scopes</option>
+              <option value="account">This account</option>
+              <option value="shared">Computer-wide</option>
+            </select>
+          </div>
+          <div v-if="filter === 'app'" class="care-actions">
+            <p class="hint grow" role="status">
+              {{
+                grouping === 'login'
+                  ? 'Matching login names only. Check enabled items in system settings.'
+                  : grouping === 'older'
+                    ? 'Last recorded open only. Actual use may be more recent.'
+                    : grouping === 'large'
+                      ? 'Reported sizes are estimates. Apps without a size are left out.'
+                      : grouping === 'publisher'
+                        ? 'Reported publishers only. These names do not verify identity.'
+                        : !hasPublisher && !hasSize && !hasDate
+                          ? 'No publisher, size or opening dates reported for these entries.'
+                          : 'Only reported details are shown.'
+              }}
+            </p>
+            <button
+              v-if="!sample"
+              class="btn quiet"
+              type="button"
+              :disabled="loading || context.busy || measuring"
+              @click="measure"
+            >
+              <AppIcon name="scan" :size="16" />{{ measuring ? 'Checking…' : 'Find running names' }}
+            </button>
+          </div>
         </details>
-        <div class="care-actions filters">
-          <input
-            v-model="query"
-            class="input grow"
-            aria-label="Find an app or source"
-            type="search"
-            placeholder="Name, source or publisher"
-            autocomplete="off"
-          />
-          <select v-model="filter" class="select" aria-label="App evidence">
-            <option v-if="task === 'all' || task === 'watch'" value="all">All current entries</option>
-            <option v-if="task === 'all' || task === 'app'" value="app">Apps and launchers</option>
-            <option v-if="task === 'all' || task === 'startup'" value="startup">Startup</option>
-            <option v-if="task === 'all' || task === 'background'" value="background">Background</option>
-            <option v-if="task === 'all' || task === 'app'" value="duplicates">Repeated app names</option>
-            <option v-if="task === 'all' || task === 'data'" value="data">Possible leftovers</option>
-            <option value="changes" :disabled="!before">Changes{{ before ? ' (' + changes + ')' : '' }}</option>
-          </select>
-          <select v-if="filter === 'app'" v-model="grouping" class="select" aria-label="App view">
-            <option value="all">All listed apps</option>
-            <option value="login">Startup name matches</option>
-            <option v-if="hasSize" value="large">Large · 100 MiB or more</option>
-            <option v-if="hasPublisher" value="publisher">By publisher</option>
-            <option v-if="hasDate" value="older">Last open · 90+ days ago</option>
-          </select>
-          <select v-model="area" class="select" aria-label="App scope">
-            <option value="all">All scopes</option>
-            <option value="account">This account</option>
-            <option value="shared">Computer-wide</option>
-          </select>
-        </div>
-        <div v-if="filter === 'app'" class="care-actions">
-          <p class="hint grow" role="status">
-            {{
-              grouping === 'login'
-                ? 'Matching login names only. Check enabled items in system settings.'
-                : grouping === 'older'
-                  ? 'Last recorded open only. Actual use may be more recent.'
-                  : grouping === 'large'
-                    ? 'Reported sizes are estimates. Apps without a size are left out.'
-                    : grouping === 'publisher'
-                      ? 'Reported publishers only. These names do not verify identity.'
-                      : !hasPublisher && !hasSize && !hasDate
-                        ? 'No publisher, size or opening dates reported for these entries.'
-                        : 'Only reported details are shown.'
-            }}
-          </p>
-          <button
-            v-if="!sample"
-            class="btn quiet"
-            type="button"
-            :disabled="loading || context.busy || measuring"
-            @click="measure"
-          >
-            <AppIcon name="scan" :size="16" />{{ measuring ? 'Checking…' : 'Find running names' }}
-          </button>
-        </div>
         <div v-if="filter === 'data' && before" class="care-actions">
           <button type="button" class="filter-chip" :aria-pressed="leftBehind" @click="leftBehind = !leftBehind">
             <AppIcon name="history" :size="15" />App entry no longer seen · {{ remaining.size }}
@@ -745,57 +966,35 @@ onBeforeUnmount(stop);
           Name matches only. Ownership and safe removal are unverified.
         </p>
         <p v-if="filter === 'duplicates'" class="care-note">Several entries can point to one installation.</p>
-        <div class="care-actions">
-          <span class="hint grow" role="status">{{
-            results.length
-              ? offset + 1 + '–' + (offset + page.length) + ' of ' + results.length
-              : 'No matches in the checked sources.'
-          }}</span>
-          <template v-if="results.length > pageSize">
-            <button
-              type="button"
-              class="icon-btn"
-              aria-label="Previous results"
-              title="Previous results"
-              :disabled="offset === 0"
-              @click="offset -= pageSize"
-            >
-              <AppIcon name="left" :size="18" />
-            </button>
-            <button
-              type="button"
-              class="icon-btn"
-              aria-label="Next results"
-              title="Next results"
-              :disabled="offset + pageSize >= results.length"
-              @click="offset += pageSize"
-            >
-              <AppIcon name="chevron" :size="18" />
-            </button>
-          </template>
-        </div>
+        <p v-if="!results.length" role="status" class="hint">No matches in the checked sources.</p>
+        <p v-else-if="grouping === 'older'" class="hint">
+          Last recorded opening at least 90 days ago. Missing dates are excluded.
+        </p>
+        <p v-else-if="grouping === 'large'" class="hint">At least 100 MiB. Missing sizes are excluded.</p>
         <div v-if="active" class="review">
-          <div ref="list" class="choices scroll" role="group" aria-label="Inventory results">
+          <div ref="list" class="choices scroll" role="group" aria-label="Inventory results" @scroll.passive="moreRows">
             <button v-for="row in page" :key="row.id" type="button" :aria-pressed="active === row" @click="selected = row.id">
               <span class="choice-symbol">
-                <NativeAppIcon v-if="row.current && row.source.kind === 'app'" :token="row.entry.token" :name="row.entry.name" />
-                <AppIcon v-else :name="kinds.find((kind) => kind.key === row.source.kind)?.icon ?? 'apps'" :size="19" />
+                <NativeAppIcon
+                  v-if="row.current && row.source.kind === 'app'"
+                  :token="row.entry.token"
+                  :name="row.entry.name"
+                  :size="48"
+                />
+                <NativeAppIcon
+                  v-else-if="row.current && row.entry.owner && ownerIcons.get(row.entry.owner)"
+                  :token="ownerIcons.get(row.entry.owner) ?? ''"
+                  :name="row.entry.owner"
+                  :size="48"
+                />
+                <AppIcon v-else :name="kinds.find((kind) => kind.key === row.source.kind)?.icon ?? 'apps'" :size="28" />
               </span>
               <strong
-                ><bdi>{{ row.name }}</bdi
-                >{{ row.entry.version ? ' · ' + row.entry.version : '' }}</strong
+                ><bdi>{{ row.name }}</bdi></strong
               >
-              <span>{{ row.source.label }} · {{ scope(row.source) }}</span>
-              <span v-if="row.entry.publisher || row.entry.sizeBytes">
-                <bdi v-if="row.entry.publisher">{{ row.entry.publisher }}</bdi>{{
-                  row.entry.publisher && row.entry.sizeBytes ? ' · ' : ''
-                }}{{ row.entry.sizeBytes ? bytes(row.entry.sizeBytes) : '' }}
-              </span>
-              <span v-if="grouping === 'older' && row.entry.lastOpened"
-                >Opened {{ new Date(row.entry.lastOpened).toLocaleDateString() }}</span
-              >
-              <span v-if="login.has(row.id)" class="matched">Startup name match</span>
-              <span v-if="row.change">{{ row.change }}</span>
+              <span>{{ row.change || row.entry.owner || row.entry.origin || row.source.label }}</span>
+              <span v-if="row.source.kind === 'app'" class="num">{{ sizeLabel(row) }}</span>
+              <span v-else-if="row.source.kind === 'startup'" class="num">{{ stateLabel(row) }}</span>
               <span v-if="observed(row, sample).length" class="matched">Process name match</span>
             </button>
           </div>
@@ -805,7 +1004,13 @@ onBeforeUnmount(stop);
                 v-if="active.current && active.source.kind === 'app'"
                 :token="active.entry.token"
                 :name="active.entry.name"
-                :size="42"
+                :size="52"
+              />
+              <NativeAppIcon
+                v-else-if="active.current && active.entry.owner && ownerIcons.get(active.entry.owner)"
+                :token="ownerIcons.get(active.entry.owner) ?? ''"
+                :name="active.entry.owner"
+                :size="52"
               />
               <h3 ref="detail" class="grow" tabindex="-1">
                 <bdi>{{ active.name }}</bdi>
@@ -813,14 +1018,32 @@ onBeforeUnmount(stop);
               <span class="badge">{{ evidence[active.source.kind] }}</span>
             </div>
             <p>{{ active.source.label }} · {{ scope(active.source) }}</p>
-            <div v-if="detailApp" class="app-areas" role="group" aria-label="App details">
+            <p v-if="active.source.kind === 'startup'" class="hint">
+              {{ stateLabel(active) }} · {{ active.entry.owner || 'Owner not recorded' }}
+              <span v-if="active.entry.origin"> · {{ active.entry.origin }}</span>
+            </p>
+            <details v-if="versions.length > 1">
+              <summary>{{ plural(versions.length, 'entry', 'entries') }} for this app</summary>
+              <ul class="care-list">
+                <li v-for="row in versions" :key="row.id">
+                  <span class="grow"
+                    >{{ row.source.label }} · {{ scope(row.source) }} · {{ row.entry.version || 'Version unknown' }}</span
+                  >
+                  <span>{{ sizeLabel(row) }}</span>
+                </li>
+              </ul>
+            </details>
+            <div v-if="detailApp" class="care-actions" role="group" aria-label="App details">
               <button
                 type="button"
-                v-for="tab in pages.filter((page) => page.id !== 'remove' || task !== 'watch')"
+                v-for="tab in pages.filter(
+                  (page) => page.id !== 'overview' && (page.id !== 'remove' || (task !== 'watch' && reviewable)),
+                )"
                 :key="tab.id"
+                class="btn quiet"
                 :data-testid="'sc-app-page-' + tab.id"
-                :aria-pressed="areaTab === tab.id"
-                @click="areaTab = tab.id"
+                :aria-expanded="areaTab === tab.id"
+                @click="areaTab = areaTab === tab.id ? 'overview' : tab.id"
               >
                 <AppIcon :name="tab.icon" :size="15" />{{ tab.label }}
               </button>
@@ -829,15 +1052,26 @@ onBeforeUnmount(stop);
               <span v-if="active.entry.publisher"
                 ><AppIcon name="tag" :size="15" /> <bdi>{{ active.entry.publisher }}</bdi></span
               >
-              <span v-if="active.entry.sizeBytes"
-                ><AppIcon name="folder" :size="15" /> {{ bytes(active.entry.sizeBytes) }} reported</span
+              <span><AppIcon name="folder" :size="15" /> {{ sizeLabel(active) }}</span>
+              <span
+                ><AppIcon name="history" :size="15" /> Last opened ·
+                {{ active.entry.lastOpened ? new Date(active.entry.lastOpened).toLocaleDateString() : 'Not recorded' }}</span
               >
-              <span v-if="active.entry.lastOpened"
-                ><AppIcon name="history" :size="15" /> Last recorded open
-                {{ new Date(active.entry.lastOpened).toLocaleDateString() }}</span
+              <span v-if="active.entry.origin">{{ active.entry.origin }}</span>
+              <span v-if="active.entry.architecture">{{ active.entry.architecture }}</span>
+              <span v-if="builtIn(active.entry, active.source)">Built in · Protected</span>
+              <span v-else-if="active.entry.viewOnly">Managed by its owner</span>
+              <span v-if="ownedLogin.length"
+                ><AppIcon name="play" :size="15" />{{ plural(ownedLogin.length, 'included login item') }}</span
               >
-              <span v-if="login.has(active.id)"><AppIcon name="play" :size="15" />Possible startup entry</span>
+              <span v-else-if="login.has(active.id)"><AppIcon name="play" :size="15" />Possible startup entry</span>
+              <span v-else><AppIcon name="play" :size="15" />Login status unknown</span>
             </div>
+            <ul v-if="areaTab === 'startup' && ownedLogin.length" aria-label="Included login items" class="care-list">
+              <li v-for="row in ownedLogin" :key="row.id">
+                <bdi class="grow">{{ row.name }}</bdi><span>{{ stateLabel(row) }}</span>
+              </li>
+            </ul>
             <p v-if="detailApp && areaTab === 'remove'" class="care-note">
               {{
                 reviewable
@@ -932,6 +1166,36 @@ onBeforeUnmount(stop);
 </template>
 
 <style scoped>
+.answer {
+  font: 500 21px/1.2 var(--display);
+  color: var(--ink);
+}
+.apps-glass {
+  background: color-mix(in srgb, var(--panel) 91%, transparent);
+  border: 1px solid var(--line);
+  border-radius: var(--r-l);
+}
+.app-chip {
+  font-size: 13px;
+  border-radius: 20px;
+  padding: 8px 13px;
+  background: var(--sunken);
+  color: var(--ink);
+}
+.app-chip:hover,
+.app-chip[aria-pressed='true'] {
+  background: var(--tint);
+  color: var(--tint-ink);
+  box-shadow: inset 0 0 0 1px var(--action);
+}
+.choices .num {
+  color: var(--muted);
+}
+.choice-symbol {
+  min-width: 48px;
+  min-height: 48px;
+}
+
 .filters .input {
   flex: 2 1 190px;
 }
@@ -945,35 +1209,13 @@ onBeforeUnmount(stop);
 :root[data-theme='contrast'] .preview {
   border: 1px solid var(--ink);
 }
-.app-areas {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px;
-  padding: 4px;
-  border-radius: var(--r);
-  background: var(--panel);
-}
-.app-areas button,
 .app-facts span {
   display: flex;
   align-items: center;
-  justify-content: center;
   font-size: 13px;
   gap: 5px;
   padding: 7px;
   border-radius: var(--r);
-}
-.app-areas button {
-  flex: 1 0 auto;
-}
-.app-areas button:hover,
-.app-areas button[aria-pressed='true'] {
-  background: var(--tint);
-  color: var(--tint-ink);
-}
-.app-areas button[aria-pressed='true'] {
-  box-shadow: inset 0 0 0 1px var(--action);
 }
 .app-facts {
   display: flex;
@@ -1138,13 +1380,14 @@ details p {
   gap: 16px;
 }
 .choices {
-  max-height: 330px;
+  max-height: clamp(324px, 53vh, 730px);
+  overscroll-behavior: contain;
   overflow: auto;
 }
 .choices button {
   width: 100%;
   display: grid;
-  grid-template-columns: 32px minmax(0, 1fr);
+  grid-template-columns: 48px minmax(0, 1fr);
   gap: 3px 10px;
   padding: 11px 9px;
   text-align: left;
@@ -1181,7 +1424,7 @@ details p {
     grid-template-columns: minmax(0, 1fr);
   }
   .choices {
-    max-height: 160px;
+    max-height: 240px;
   }
 }
 </style>

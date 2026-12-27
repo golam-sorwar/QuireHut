@@ -36,9 +36,16 @@ pub(super) fn counters() -> Option<(u64, u64)> {
     }
     let ticks = |v: FILETIME| (u64::from(v.dwHighDateTime) << 32) | u64::from(v.dwLowDateTime);
     // Kernel time includes idle time. Milliseconds keep even long uptimes exact on the page.
-    let idle = ticks(idle);
-    let busy = ticks(kernel).checked_sub(idle)?.checked_add(ticks(user))? / 10_000;
-    Some((busy, busy + idle / 10_000))
+    windows_ticks(ticks(idle), ticks(kernel), ticks(user))
+}
+
+#[cfg(any(windows, test))]
+fn windows_ticks(idle: u64, kernel: u64, user: u64) -> Option<(u64, u64)> {
+    // Dividing busy and idle separately can lose a millisecond and make the
+    // total jump when two fractions cross the threshold together.
+    let total = kernel.checked_add(user)?;
+    let busy = kernel.checked_sub(idle)?.checked_add(user)?;
+    Some((busy / 10_000, total / 10_000))
 }
 
 #[cfg(target_os = "linux")]
@@ -73,6 +80,14 @@ pub(super) fn counters() -> Option<(u64, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_converts_total_time_only_after_accounting_for_idle() {
+        assert_eq!(windows_ticks(6_500, 9_500, 500), Some((0, 1)));
+        assert_eq!(windows_ticks(7_500, 19_500, 500), Some((1, 2)));
+        assert_eq!(windows_ticks(99, 98, 1), None);
+        assert_eq!(windows_ticks(0, u64::MAX, 1), None);
+    }
 
     #[test]
     fn aggregate_ticks_exclude_idle_and_wait_and_count_guests_only_once() {

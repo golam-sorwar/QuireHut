@@ -1,7 +1,9 @@
 import type { Finding } from './inventory';
+import { builtIn, appIdentity } from './summary';
 import { connections } from './insights';
 
-export type AppView = 'all' | 'large' | 'login' | 'older' | 'publisher';
+export type AppView =
+  'all' | 'large' | 'login' | 'older' | 'publisher' | 'store' | 'web' | 'games' | 'other' | 'system' | 'intel';
 const large = 100 * 1024 * 1024;
 const quarter = 90 * 86_400_000;
 
@@ -9,6 +11,18 @@ export function appView(rows: Finding[], view: AppView, at: number, loginNames: 
   switch (view) {
     case 'all':
       return rows;
+    case 'store':
+      return rows.filter((r) =>
+        ['Flatpak', 'Snap', 'Setapp', 'App Store', 'Windows package', 'Steam'].includes(r.entry.origin ?? r.source.label),
+      );
+    case 'web':
+    case 'games':
+    case 'other':
+      return rows.filter((r) => r.entry.category === view);
+    case 'system':
+      return rows.filter((r) => builtIn(r.entry, r.source));
+    case 'intel':
+      return rows.filter((r) => r.entry.architecture === 'Intel');
     case 'large':
       return rows.filter((r) => (r.entry.sizeBytes ?? 0) >= large).sort((a, b) => b.entry.sizeBytes! - a.entry.sizeBytes!);
     case 'login':
@@ -20,6 +34,37 @@ export function appView(rows: Finding[], view: AppView, at: number, loginNames: 
     case 'publisher':
       return rows.filter((r) => r.entry.publisher).sort((a, b) => a.entry.publisher!.localeCompare(b.entry.publisher!));
   }
+}
+
+export function versionsKey(row: Finding) {
+  return (builtIn(row.entry, row.source) ? 'system-' : 'apps-') + appIdentity(row.entry);
+}
+
+export function groupApps(rows: Finding[], sort: 'name' | 'size' | 'opened') {
+  const groups = new Map<string, Finding>();
+  for (const row of rows) {
+    if (row.entry.category === 'helper') continue;
+    const id = versionsKey(row);
+    const previous = groups.get(id);
+    // Prefer a localized launcher title over a package identifier. Neither
+    // permits combining removal authority across installations.
+    if (
+      !previous ||
+      (previous.source.label === 'Flatpak' && row.source.label !== 'Flatpak') ||
+      (previous.entry.origin === 'App link' && row.entry.origin !== 'App link')
+    )
+      groups.set(id, row);
+  }
+  return [...groups.values()].sort((a, b) => {
+    const system = Number(builtIn(a.entry, a.source)) - Number(builtIn(b.entry, b.source));
+    const order =
+      sort === 'size'
+        ? (b.entry.sizeBytes ?? -1) - (a.entry.sizeBytes ?? -1)
+        : sort === 'opened'
+          ? (b.entry.lastOpened ?? -1) - (a.entry.lastOpened ?? -1)
+          : 0;
+    return system || order || a.name.localeCompare(b.name);
+  });
 }
 
 export function remainingData(rows: Finding[]) {

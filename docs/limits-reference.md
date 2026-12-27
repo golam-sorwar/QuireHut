@@ -54,10 +54,10 @@ The [everyday page](limits.md) lists the limits people meet. This one names ever
 | Three seconds for native observations | safety measure | `crates/broker/src/system_care/insight.rs` `Duration::from_secs(3)` | An unanswered query remains unknown |
 | 64 recent actions | safety measure | `apps/desktop/src/lib/system-care/timeline.ts` `slice(0, 63)` | Window only |
 | 20,000 entries for private work or the home Trash | safety measure | `crates/broker/src/system_care/mod.rs` `MAX_ENTRIES: usize = 20_000` | Each has its own budget. Windows uses a system bin query |
-| 100,000 entries per automatic map | safety measure | `crates/broker/src/system_care/space.rs` `left: 100_000` | Read-only map of recognised local areas |
-| 25,000 entries per area | safety measure | `crates/broker/src/system_care/space.rs` `let mut local = 25_000` | Limit the time spent in one tree |
-| Four seconds per automatic map | safety measure | `crates/broker/src/system_care/space.rs` `Duration::from_secs(4)` | Checked between entries |
-| 12 large file names per included personal area | display | `crates/broker/src/system_care/space.rs` `largest.truncate(12)` | Requires explicit inclusion |
+| 50,000 entries on the first pass, 5,000,000 on the deeper pass | safety measure | `crates/broker/src/system_care/space.rs` `left: if deep { 5_000_000 } else { 50_000 }` | The deeper pass replaces the first. Neither grants file access |
+| 5,000 entries per area at first, 2,000,000 on the deeper pass | safety measure | `crates/broker/src/system_care/space.rs` `let mut local = if self.deep { 2_000_000 } else { 5_000 }` | Other areas can still appear |
+| 1.25 seconds at first and five minutes on the deeper pass | safety measure | `crates/broker/src/system_care/space.rs` `Duration::from_millis(1250)` and `Duration::from_secs(300)` | Time checked between entries |
+| 24 large entries per area with names enabled | display | `crates/broker/src/system_care/space.rs` `top(&mut largest, 24)` | Requires a choice to include the area |
 | 1,024 precomputed child entries | display | `crates/broker/src/system_care/mod.rs` `let mut preview_slots = 1024` | Other folders need a fresh walk |
 | 1,000,000 entries and 180 active seconds per selected folder | safety measure | `crates/broker/src/system_care/mod.rs` `left: 1_000_000` and `Duration::from_secs(180)` | An explicit review can run longer than an automatic reading |
 | Five minutes per pause | safety measure | `crates/broker/src/system_care/scan.rs` `Duration::from_secs(300)` | Resume in time or review the partial result |
@@ -92,11 +92,15 @@ The [everyday page](limits.md) lists the limits people meet. This one names ever
 | 64 Recovery batches | safety measure | `crates/broker/src/system_care/cleanup/mod.rs` `MAX_BATCHES: usize = 64` | Restore earlier batches before adding more |
 | 32,768 held items in total | safety measure | `crates/broker/src/system_care/cleanup/mod.rs` `MAX_HELD: usize = 32_768` | Restore earlier items before moving more |
 | 8 MiB per local receipt | safety measure | `crates/broker/src/system_care/cleanup/mod.rs` `MAX_RECEIPT: usize = 8 << 20` | A missing or invalid receipt prevents normal recovery |
-| 512 app entries per source | safety measure | `crates/broker/src/system_care/apps.rs` `PER_SOURCE: usize = 512` | Only standard locations are examined |
-| 6,000 entries per app review | safety measure | `crates/broker/src/system_care/apps.rs` `TOTAL: usize = 6_000` | Includes skipped names and data candidates |
-| 1.5 seconds per app review | safety measure | `crates/broker/src/system_care/apps.rs` `Duration::from_millis(1500)` | Checked between entries |
-| 350 milliseconds for display metadata | safety measure | `crates/broker/src/system_care/apps.rs` `Duration::from_millis(350)` | Stop requesting additional display details when time runs out |
-| 160 UTF-8 bytes per inventory label | display | `crates/broker/src/system_care/apps.rs` `s.len() <= 160` | Reject unsupported labels and overlong names |
+| 512 entries per app source for action checks | safety measure | `crates/broker/src/system_care/apps.rs` `PER_SOURCE: usize = 512` | Separate from display discovery |
+| 6,000 entries per app action review | safety measure | `crates/broker/src/system_care/apps.rs` `TOTAL: usize = 6_000` | Includes skipped names and data candidates |
+| 1.5 seconds per app action review | safety measure | `crates/broker/src/system_care/apps.rs` `Duration::from_millis(1500)` | Checked between entries |
+| 48,000 entries, 8,192 per source and eight seconds for app discovery | safety measure | `crates/broker/src/system_care/apps.rs` `left: 48000` and `Duration::from_secs(8)` | Display only. A source may have a lower limit |
+| Six folder levels for recursive app discovery | safety measure | `crates/broker/src/system_care/apps/discovery.rs` `depth >= 6` | No recursion through links |
+| Eight app measurements per request | safety measure | `crates/broker/src/system_care/apps/facts.rs` `tokens.len() > 8` | Up to 80,000 entries and 650 ms per request. Each app has at most 150 ms |
+| Fifteen minutes to request an app observation | safety measure | `crates/broker/src/system_care/apps/facts.rs` `Duration::from_secs(900)` | A new inventory replaces the previous references |
+| 512 bytes per presentation label | display | `crates/broker/src/system_care/apps/discovery.rs` `s.len() <= 512` | Broader names never grant removal |
+| 160 UTF-8 bytes per action label | display | `crates/broker/src/system_care/apps.rs` `s.len() <= 160` | Reject unsupported labels and overlong names |
 | Eight apps per comparison | display | `apps/desktop/src/lib/system-care/apps/insights.ts` `comparisonLimit = 8` | Removal remains limited to one app per review |
 | 24 icons per request, 48 pixels per side | display | `crates/broker/src/system_care/icons.rs` `LIMIT` and `SIDE` | Unavailable icons use a fallback |
 | 512 KiB per Linux icon | safety measure | `crates/broker/src/system_care/icons.rs` `m.len() > 512 * 1024` | Only eligible system PNG files reach a worker |
@@ -110,7 +114,7 @@ The [everyday page](limits.md) lists the limits people meet. This one names ever
 | 160 bytes per processor description | display | `crates/broker/src/system_care/device.rs` `raw.len() > 160` | Omit unrecognised or unsafe descriptions |
 | 200 recent entries after undo | safety measure | `crates/broker/src/history.rs` `MOST: usize = 200` | Preserve newer entries and refuse a merge over the limit |
 | Two app readings in memory | display | `apps/desktop/src/components/system-care/apps/AppInventoryReview.vue` `before.value = now.value` | Cleared on refresh or leaving the panel |
-| 2,048 processes per observation, 48 groups shown | safety measure | `crates/broker/src/system_care/activity.rs` `MAX_PROCESSES` and `ROWS` | Two observations per request. Review the partial indicator |
+| 16,384 processes per observation, ten groups shown | safety measure | `crates/broker/src/system_care/activity.rs` `MAX_PROCESSES` and `apps/desktop/src/components/system-care/performance/RunningApps.vue` `list.slice(0, 10)` | A display limit is independent of sample coverage |
 | 30 queue readings at two-second intervals | display | `apps/desktop/src/lib/system-care/performance/monitor.ts` `sampleLimit = 30` | Sampling stops when hidden or refreshed |
 | Five minutes for space estimates | safety measure | `apps/desktop/src/lib/system-care/maintenance/model.ts` `freshness = 5 * 60_000` | Refresh expired measurements |
 | 1, 5 or 15 minutes or weekly | user setting | `apps/desktop/src/lib/system-care/maintenance/monitor.ts` `type Interval` | The panel must stay visible. A deferred check retries after one minute |

@@ -284,6 +284,9 @@ const flows = {
     await page.setViewportSize({ width: 1024, height: 640 });
     assert(await active.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
     await shot('care-results-small');
+    const warnings = active.getByTestId('sc-warning-choice');
+    await warnings.getByRole('button', { name: 'No', exact: true }).click();
+    await warnings.waitFor({state:'hidden'});
     assert(await active.evaluate((el) => {
       const row = el.querySelector('.links');
       return [...el.querySelectorAll('article.result button')].every((b) => b.getBoundingClientRect().bottom <= row.getBoundingClientRect().top + 1);
@@ -375,14 +378,25 @@ const flows = {
     await active.getByText('Check cancelled').waitFor();
     await active.getByRole('button', { name: 'Done', exact: true }).click();
     assert.equal(digest(cacheFile), original);
-    await tools('Clean up');
+    const iconMotion = (selector) => care.locator(selector).first().evaluate(icon => getComputedStyle(icon).animationName);
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await room('Clean up');
+    assert.equal(await iconMotion('[aria-selected=true] > .care-object'), 'care-arrive');
+    assert.equal(await iconMotion('.room-scene .figure .care-object'), 'care-arrive');
+    await active.getByTestId('sc-all-tools').click();
+    assert.equal(await iconMotion('.choice:visible .tile'), 'care-arrive');
     if (process.platform !== 'win32') {
       await chooseTask('extra');
+      assert.equal(await iconMotion('.trail:visible .detail-icon'), 'care-arrive');
       await active.getByTestId('sc-extra-check').click();
       await active.getByText(/Managed elsewhere · No files selected/).waitFor();
       await shot('care-extra');
       await back();
+      await page.emulateMedia({ reducedMotion: 'reduce' });
       await chooseTask('trash');
+      assert.equal(await iconMotion('.trail:visible .detail-icon'), 'none');
+      assert.equal(await iconMotion('[aria-selected=true] > .care-object'), 'none');
+      await page.emulateMedia({ reducedMotion: null });
       await active.getByTestId('sc-trash-check').click();
       await active.getByText(/File sizes can differ/).waitFor();
       assert.equal(await active.getByRole('button', { name: /empty trash/i }).count(), 0);
@@ -399,8 +413,12 @@ const flows = {
     await care.getByTestId('sc-guide').click();
     await active.getByTestId('sc-goal-launch').click();
     await active.getByTestId('sc-suggested').click();
+    const inventoryDetails = active.locator('details').filter({ has: page.getByLabel('App evidence') });
+    await inventoryDetails.locator('summary').click();
     await active.getByLabel('App evidence').waitFor();
     assert.equal(await active.getByLabel('App evidence').inputValue(), 'startup');
+    await inventoryDetails.locator('summary').click();
+    assert(await active.getByLabel('App evidence').isHidden());
     await back();
     await tools('Clean up');
     const copy = join(out, 'Extra.txt');
@@ -541,7 +559,8 @@ const flows = {
     await orderByMemory.click();
     assert.equal(await orderByMemory.getAttribute('aria-pressed'), 'true');
     // The busiest app may have started between readings. Compare the same named group.
-    const processNames = active.getByRole('group',{name:'Process groups'}).locator('.name');
+    const processNames = active.getByRole('group',{name:'Process groups'}).locator('.name bdi');
+    assert(await processNames.count() > 0 && await processNames.count() <= 10);
     const beforeSample = await processNames.allTextContents();
     const resample = active.getByTestId('sc-process-check');
     await resample.click();

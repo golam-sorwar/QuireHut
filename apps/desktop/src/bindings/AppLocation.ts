@@ -3,4 +3,4 @@ import type { AppCoverage } from "./AppCoverage";
 import type { AppEvidence } from "./AppEvidence";
 import type { AppObservation } from "./AppObservation";
 
-export type AppLocation = { label: string, account: boolean, kind: AppEvidence, state: AppCoverage, skipped: number, entries: Array<AppObservation>, };
+export type AppLocation = { label: string, account: boolean, kind: AppEvidence, state: AppCoverage, skipped: number, excluded?: number, entries: Array<AppObservation>, };

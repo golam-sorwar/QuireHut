@@ -102,7 +102,6 @@ button.fact:hover {
 .figure img {
   width: min(100%, 75cqh, 590px);
   filter: drop-shadow(0 20px 14px #0001);
-  animation: care-rise 0.38s var(--ease) both;
 }
 .figure:before {
   content: '';

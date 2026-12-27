@@ -135,6 +135,7 @@ describe('Quick scan', () => {
     const summary = wrapper.get('[data-testid=sc-quick-results]');
     expect(summary.text()).not.toContain('Private name');
     expect(summary.findAll('strong').map((item) => item.text())).toEqual(['1', '2', '—']);
+    expect(summary.text()).toContain('At least 2');
     expect(summary.text()).toContain('Partial');
     expect(summary.text()).toContain('Unavailable');
     expect(wrapper.text()).toContain('0 selected');

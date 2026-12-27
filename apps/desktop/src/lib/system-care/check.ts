@@ -1,3 +1,6 @@
+import { spaceLevel } from './coverage';
+import { appSummary, sourceGap } from './apps/summary';
+import { speedVerdict } from './performance/accuracy';
 import type { CarePlan } from '@/bindings/CarePlan';
 import type { CareItem } from '@/bindings/CareItem';
 import type { CareRecovery } from '@/bindings/CareRecovery';
@@ -110,7 +113,7 @@ export function findings(data: Observations, ignored: readonly string[], recents
           ? 'Checking…'
           : ready
             ? items.length
-              ? bytes(total(items)) + (partial ? ' found' : '')
+              ? (partial ? 'At least ' : '') + bytes(total(items))
               : browser && recents
                 ? 'Recent list on'
                 : 'No eligible files'
@@ -123,14 +126,13 @@ export function findings(data: Observations, ignored: readonly string[], recents
     };
   };
   const startup = apps?.sources.filter((s) => s.kind === 'startup') ?? [];
-  const count = startup.reduce((n, s) => n + s.entries.length, 0);
+  const { startup: count, loginGaps } = appSummary(apps);
   const seen = startup.some((s) => s.state === 'checked' || s.entries.length);
-  const busy = performance?.entries
-    .filter((e) => e.cpuPercent !== null)
-    .sort((a, b) => (b.cpuPercent ?? 0) - (a.cpuPercent ?? 0))[0];
-  const cpu = busy?.cpuPercent;
+  const speed = speedVerdict(performance, !!storage?.activeCount);
+  const cpu = performance?.totalCpuPercent;
   const free = storage && !storage.scratchMissing ? storage.scratchFree : null;
-  const low = free !== null && free < 1_000_000_000;
+  const level = spaceLevel(free, storage?.scratchCapacity);
+  const low = ['full', 'low', 'urgent'].includes(level);
   const alert = maintenance?.lowSpace || maintenance?.highCpu;
   const work = storage ? Math.max(storage.draftCount, storage.unsavedCount) : null;
   return [
@@ -144,7 +146,9 @@ export function findings(data: Observations, ignored: readonly string[], recents
         free === 0
           ? 'The workspace drive is full.'
           : low
-            ? 'Less than 1 GB left on the workspace drive.'
+            ? level === 'urgent'
+              ? 'Under 5 GB left on the workspace drive.'
+              : 'Space is low on the workspace drive.'
             : 'On the drive used for this workspace.',
       button: 'Open Space Map',
       state: low ? 'attention' : 'quiet',
@@ -155,15 +159,14 @@ export function findings(data: Observations, ignored: readonly string[], recents
       id: 'apps',
       title: 'Apps & Startup',
       icon: 'apps',
-      value: seen ? plural(count, 'login entry', 'login entries') : 'Not fully checked',
-      detail: seen ? 'These items may start when you sign in.' : 'Could not read the startup list.',
+      value:
+        seen && (count || !loginGaps)
+          ? (loginGaps ? 'At least ' : '') + plural(count, 'login entry', 'login entries')
+          : 'Not fully checked',
+      detail: seen ? 'Registrations can include disabled items.' : 'Could not read the startup list.',
       button: 'Review startup',
       state: 'quiet',
-      partial:
-        !seen ||
-        !!apps?.sources.some(
-          (s) => s.state === 'limited' || s.state === 'unavailable' || (s.kind === 'startup' && s.skipped > 0),
-        ),
+      partial: !seen || !!apps?.sources.some(sourceGap),
       safety: 'Managed elsewhere',
     },
     {
@@ -171,17 +174,10 @@ export function findings(data: Observations, ignored: readonly string[], recents
       title: 'Performance',
       icon: 'sliders',
       value: cpu == null ? 'CPU unknown' : Math.round(cpu) + '% CPU',
-      detail:
-        busy && cpu != null
-          ? cpu > 50
-            ? busy.name + ' used most of the processor.'
-            : cpu > 0
-              ? busy.name + ' led this short sample.'
-              : 'No clear cause for a slowdown.'
-          : 'No comparable app readings.',
+      detail: speed.detail,
       button: 'Running apps',
-      state: cpu != null && cpu > 50 ? 'review' : 'quiet',
-      partial: !busy || !!performance?.partial,
+      state: ['Busy', 'Short of memory', 'Warm'].includes(speed.label) ? 'review' : 'quiet',
+      partial: cpu == null || !!performance?.partial,
       safety: 'Managed elsewhere',
     },
     cache('privacy'),

@@ -118,7 +118,10 @@ watch(
         <AppIcon name="left" :size="18" />{{ section }}
       </button>
       <AppIcon name="chevron" :size="16" class="divider" />
-      <h2 tabindex="-1" ref="title">{{ detailTitle || active?.title || section }}</h2>
+      <h2 tabindex="-1" ref="title">
+        <CareIcon :key="modelValue" class="detail-icon" :name="pictures[modelValue] ?? 'folder'" />
+        <span>{{ detailTitle || active?.title || section }}</span>
+      </h2>
       <slot name="actions" />
     </div>
     <div
@@ -232,7 +235,13 @@ watch(
 .trail .btn:hover:enabled {
   background: var(--tint);
 }
+.detail-icon {
+  width: 1.35em;
+}
 .trail h2 {
+  display: flex;
+  gap: 0.35em;
+  align-items: center;
   flex: 1;
   min-width: min(160px, 100%);
   font: 500 clamp(19px, 2.1cqw, 25px)/1.22 var(--display);

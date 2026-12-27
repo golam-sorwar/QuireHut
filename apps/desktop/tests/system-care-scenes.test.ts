@@ -24,11 +24,13 @@ function reading(scratchFree: number | null): Observations {
     performance: {
       observedAt: 1,
       elapsedMs: 250,
+      totalCpuPercent: 12,
       partial: false,
       entries: [{ name: 'Notes', instances: 1, memoryBytes: null, cpuPercent: 1 }],
     },
     storage: {
       scratchFree,
+      scratchCapacity: 80_000_000_000,
       scratchMissing: scratchFree === null,
       cpuTicks: null,
       observedAt: 1,
@@ -68,7 +70,8 @@ describe('The room summaries', () => {
   it('keeps unavailable facts out of the zero and comfortable states', () => {
     expect(speed({})).toBe('Unknown');
     expect(hero('cleanup', {}, 0, null, null).title).toContain('weren’t checked');
-    expect(hero('cleanup', reading(2_000_000_000), 99_999_999, 0, 0).title).toBe('Nothing worth cleaning');
+    expect(hero('cleanup', reading(2_000_000_000), 99_999_999, 0, 0).title).toContain('to review');
+    expect(hero('cleanup', reading(2_000_000_000), 0, 0, 0).title).toBe('No eligible files in this check');
     expect(hero('safety', {}, 0, null, null).title).not.toContain('Nothing waiting');
     expect(hero('safety', {}, 0, null, null).subtitle).toContain('Downloads');
   });

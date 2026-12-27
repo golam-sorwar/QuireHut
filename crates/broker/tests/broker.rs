@@ -2789,7 +2789,11 @@ fn system_care_applies_only_the_previewed_cache_and_can_restore_before_discard()
 
 #[test]
 fn system_care_management_never_accepts_a_program_or_destination() {
+    assert!(serde_json::from_value::<Command>(json!({"do":"careStorageSettings"})).is_ok());
     for field in ["url", "path", "command", "uninstall"] {
+        let mut storage = json!({"do":"careStorageSettings"});
+        storage[field] = json!("example");
+        assert!(serde_json::from_value::<Command>(storage).is_err());
         let mut request = json!({"do":"careManage","startup":true});
         request[field] = json!("example");
         assert!(serde_json::from_value::<Command>(request).is_err());

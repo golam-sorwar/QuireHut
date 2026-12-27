@@ -150,6 +150,27 @@ describe('Startup and installation reviews', () => {
     expect(panel.text()).toContain('Zephyr');
     expect(read.mock.calls).toEqual([['careApps'], ['careApps']]);
   });
+  it('remembers only a request for a login reminder after reopening', async () => {
+    const ctx = { ...context, checkedApps: reading(['Zephyr']), guidedTask: 'startup' };
+    const panel = mount(AppInventoryReview, { props: { context: ctx } });
+    await flushPromises();
+    await panel.get('[data-testid=sc-try-login]').trigger('click');
+    await panel.get('[data-testid=sc-save-login-reminder]').trigger('click');
+    await flushPromises();
+    const update = read.mock.calls.find(([cmd]) => cmd === 'setSettings');
+    expect(update?.[1].settings.careLoginReminder).toBe(true);
+    expect(JSON.stringify(update)).not.toContain('Zephyr');
+    panel.unmount();
+    const reopened = mount(AppInventoryReview, { props: { context: ctx } });
+    await flushPromises();
+    const reminder = reopened.get('[data-testid=sc-login-reminder]');
+    expect(reminder.text()).toContain('Did you miss');
+    expect(reminder.text()).not.toContain('Zephyr');
+    await reminder.findAll('button').at(-1)!.trigger('click');
+    await flushPromises();
+    expect(store.settings.careLoginReminder).toBe(false);
+    delete store.settings.careLoginReminder;
+  });
   it('starts a login reminder without opening settings or changing anything', async () => {
     const ctx = { ...context, checkedApps: reading(['Zephyr']), guidedTask: 'startup' };
     const panel = mount(AppInventoryReview, { props: { context: ctx } });

@@ -547,12 +547,14 @@ impl Broker {
             .as_ref()
             .is_some_and(|c| !used.as_ref().is_some_and(|u| u.starts_with(c) && u.is_dir()));
         let at = used.filter(|_| chosen.is_some() && !missing);
+        let space = ff_export::disk::space(at.as_ref().unwrap_or(&self.scratch));
         ScratchPlace {
+            capacity: space.and_then(|(free, total)| (total >= free && total > 0 && total < 1 << 53).then_some(total)),
             name: chosen.map(|c| {
                 c.file_name()
                     .map_or_else(|| "Drive".into(), |n| n.to_string_lossy().into_owned())
             }),
-            free: ff_export::disk::free(at.as_ref().unwrap_or(&self.scratch)),
+            free: space.map(|s| s.0),
             missing,
         }
     }
@@ -3194,6 +3196,10 @@ impl Broker {
                 self.shell.open_trash()?;
                 done()
             }
+            Command::CareStorageSettings {} => {
+                self.shell.storage_settings()?;
+                done()
+            }
             Command::CarePrivacySettings => {
                 self.shell.privacy_settings()?;
                 done()
@@ -3217,6 +3223,13 @@ impl Broker {
                 )
             }
             Command::CareDevice => to_json(crate::system_care::device::details()),
+            Command::CareAppFacts { tokens } => to_json(crate::system_care::apps::app_facts(&tokens)),
+            Command::CareSpeed => to_json(crate::system_care::activity::sample_window()),
+            Command::CareSpaceDeep {
+                id,
+                personal,
+                libraries,
+            } => to_json(self.care.space_deep(self, &id, personal, libraries)?),
             Command::CareActivity => to_json(crate::system_care::activity::sample()),
             Command::CareIcons { tokens } => to_json(crate::system_care::icons::read(self, &tokens)),
             Command::CareApps => to_json(crate::system_care::apps::display_inventory()),

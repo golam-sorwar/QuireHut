@@ -9,7 +9,11 @@ import AppIcon from '@/components/AppIcon.vue';
 import ModalDialog from '@/components/ModalDialog.vue';
 import RoomScene from './RoomScene.vue';
 import CareIcon from './CareIcon.vue';
-import { rooms, scene, steps, speed, hero, appCount } from '@/lib/system-care/scenes';
+import { call } from '@/lib/bridge';
+import { acceptMonitor, background } from '@/lib/system-care/maintenance/background';
+import { browserCheck, waitingCaches, spaceLevel, warningLimit } from '@/lib/system-care/coverage';
+import CacheCoverage from './cleanup/CacheCoverage.vue';
+import { rooms, scene, steps, speed, hero, appCount, appLabel } from '@/lib/system-care/scenes';
 import { useCarePlan, shareCarePlan } from '@/lib/system-care/sharedPlan';
 import { consequence } from '@/lib/system-care/cleanup/impact';
 import CheckReview from './CheckReview.vue';
@@ -137,16 +141,55 @@ const available = computed(() =>
 const current = computed(() => cards.value.find((c) => !finished.value.includes(c.id)) ?? cards.value[0]!);
 const fact = computed(() => {
   const n = appCount(data.value, 'app');
-  if (n !== null) return plural(n, 'app') + ' found';
+  if (n !== null) return appLabel(data.value);
   const free = props.context.drive?.free ?? data.value.storage?.scratchFree;
   return free == null ? finished.value.length + ' of 6 checks finished' : bytes(free) + ' free';
 });
-const lowHome = computed(() => (props.context.drive?.free ?? Infinity) < 1_000_000_000);
+const homeLevel = computed(() => spaceLevel(props.context.drive?.free, props.context.drive?.capacity));
+const lowHome = computed(() => ['urgent', 'low', 'full'].includes(homeLevel.value));
+const cachePartial = computed(() => cards.value.some((c) => (c.id === 'cleanup' || c.id === 'privacy') && c.partial));
+const waiting = computed(() => waitingCaches(data.value.cleanup, data.value.privacy));
+const answering = ref(false);
+const warningError = ref(false);
+const offer = computed(() => {
+  const prior = background.value ?? data.value.maintenance;
+  return settings.careWarningChoice == null && prior && !prior.error && !prior.running && !prior.settings.enabled;
+});
+async function chooseWarning(yes: boolean) {
+  if (!offer.value || savingSettings.value || answering.value) return;
+  answering.value = true;
+  warningError.value = false;
+  try {
+    if (yes) {
+      const current = await call('careMonitor');
+      if (current.error) throw new Error();
+      const next = current.settings.enabled
+        ? current
+        : await call('careSetMonitor', {
+            settings: {
+              ...current.settings,
+              enabled: true,
+              intervalMinutes: 5,
+              minimumGiB: warningLimit(data.value.storage),
+              cpuPercent: 0,
+            },
+          });
+      acceptMonitor(next);
+      if (!next.settings.enabled || next.error) throw new Error();
+    }
+    await saveSettings({ careWarningChoice: yes });
+    if (settings.careWarningChoice !== yes) warningError.value = true;
+  } catch {
+    warningError.value = true;
+  } finally {
+    answering.value = false;
+  }
+}
 const primary = computed(() =>
   lowHome.value || cards.value.some((c) => c.id === 'storage' && c.state === 'attention')
     ? 'Low on space'
-    : available.value >= 100_000_000
-      ? bytes(available.value) + ' to review'
+    : available.value >= 1_000_000
+      ? (cachePartial.value ? 'At least ' : '') + bytes(available.value) + ' to review'
       : run.newLogins.value
         ? 'New login items'
         : summary.value.title,
@@ -163,18 +206,19 @@ function toggleDetails(i: number) {
 function tile(card: Card) {
   switch (card.id) {
     case 'cleanup':
-      return available.value >= 100_000_000
-        ? bytes(available.value)
-        : card.partial && !available.value
-          ? 'Partial'
-          : 'Nothing worth cleaning';
+      return available.value
+        ? available.value < 1_000_000
+          ? 'Under 1 MB'
+          : bytes(available.value)
+        : cachePartial.value
+          ? 'Incomplete'
+          : 'No matches';
     case 'apps': {
       if (run.newLogins.value) return run.newLogins.value + ' new';
-      const count = appCount(data.value, 'app');
-      return count === null ? 'Unknown' : plural(count, 'app');
+      return appLabel(data.value);
     }
     case 'privacy':
-      return card.partial ? 'Partial' : card.state === 'review' ? 'Review' : 'All good';
+      return browserCheck(data.value.privacy);
     case 'performance':
       return speed(data.value);
     case 'storage':
@@ -184,14 +228,22 @@ function tile(card: Card) {
   }
 }
 function note(card: Card) {
-  if (card.id === 'cleanup' && available.value >= 100_000_000) return 'Check before moving to Safety Net.';
+  if (card.id === 'cleanup')
+    return available.value
+      ? cachePartial.value
+        ? 'Found so far. Some places were skipped.'
+        : 'Check before moving to Safety Net.'
+      : waiting.value.length
+        ? 'Some caches are locked or too recent.'
+        : 'Only eligible cache files count here.';
+  if (card.id === 'privacy') return 'Page caches and QuireHut’s recent list.';
   if (card.id === 'storage' && props.context.drive?.free != null) {
-    if (lowHome.value) return 'Less than 1 GB left on your home drive.';
+    if (lowHome.value) return homeLevel.value === 'low' ? 'Low space on your home drive.' : 'Under 5 GB left on your home drive.';
     return card.state === 'attention' ? card.detail : 'On your home drive.';
   }
   if (card.id === 'apps' && run.newLogins.value) return 'Added to your login items.';
   if (card.id === 'apps') return card.partial ? 'Some locations weren’t checked.' : card.value;
-  if (card.id === 'performance' && /virtualization/i.test(card.detail)) return 'A virtual machine was busy.';
+  if (card.id === 'performance') return card.detail.replace(/\b[\w.-]*virtualization[\w.-]*/i, 'A virtual machine');
   return card.detail;
 }
 function explain(kind: string, name: string) {
@@ -285,6 +337,14 @@ async function undoAll() {
       </article>
     </div>
     <div class="links">
+      <div v-if="offer" class="warning-choice" data-testid="sc-warning-choice">
+        <span :title="'Every 5 minutes while open · below ' + warningLimit(data.storage) + ' GiB'"
+          >Warn when space runs low?</span
+        >
+        <button class="btn" :disabled="answering || !!savingSettings" @click="chooseWarning(true)">Yes</button>
+        <button class="btn" :disabled="answering || !!savingSettings" @click="chooseWarning(false)">No</button>
+      </div>
+      <span v-if="warningError" role="status">Check warnings in Fix it.</span>
       <button @click="emit('request', { type: 'navigate', section: 'maintenance' })">Fix it</button>
       <button @click="prefs = 'history'" data-testid="sc-check-history">History</button>
       <button @click="prefs = 'ignore'" data-testid="sc-check-ignored">Ignore list</button>
@@ -313,6 +373,7 @@ async function undoAll() {
         {{ mode === 'privacy' ? 'Other caches' : 'Browser caches' }}
       </button>
     </div>
+    <CacheCoverage :drive="context.drive" :plans="[data.cleanup, data.privacy]" />
     <template v-if="!detailed">
       <div v-if="!groups.length" class="care-note">No eligible files in the locations checked.</div>
       <div v-for="g in groups" :key="g.key" class="group" :class="{ marked: g.picked }">
@@ -678,8 +739,19 @@ h2 {
   right: -4%;
   bottom: -6%;
 }
+.warning-choice {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 14px;
+  margin-right: auto;
+}
+.warning-choice button {
+  border: 1px solid var(--line);
+}
 .links {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   align-items: center;
   justify-content: flex-end;
@@ -693,7 +765,7 @@ h2 {
 .links button:hover {
   background: #ffffff20;
 }
-.links button:first-child {
+.links > button:first-child {
   margin-right: auto;
 }
 .bar {

@@ -10,7 +10,7 @@ import { openTransfer } from '@/lib/store';
 import { outcome, over, progress, refreshTransfers, stateName, transfers } from '@/lib/transfers';
 import CareIcon from '../CareIcon.vue';
 
-const props = defineProps<{ context: SystemCareContext }>();
+const props = defineProps<{ context: SystemCareContext; expected?: { files: number; bytes: number } }>();
 const from = ref<Grant>();
 const to = ref<Grant>();
 const plan = ref<TransferPlan>();
@@ -23,6 +23,9 @@ const verified = computed(() => {
 const busy = ref('');
 const message = ref('');
 const locked = computed(() => props.context.busy || !props.context.visible || !!busy.value);
+const mismatch = computed(
+  () => props.expected && plan.value && (plan.value.files !== props.expected.files || plan.value.bytes !== props.expected.bytes),
+);
 const short = computed(() => plan.value && plan.value.free !== null && plan.value.needed > plan.value.free);
 const request = computed<TransferRequest | undefined>(() =>
   from.value && to.value
@@ -65,7 +68,7 @@ async function choose(source: boolean) {
 async function start() {
   const prior = plan.value;
   const r = request.value;
-  if (locked.value || job.value || !prior?.files || !r || short.value) return;
+  if (locked.value || job.value || mismatch.value || !prior?.files || !r || short.value) return;
   const ticket = serial;
   busy.value = 'Rechecking space and names…';
   message.value = '';
@@ -123,10 +126,11 @@ async function start() {
         <p v-if="plan.taken || plan.present || plan.leftOutCount">
           {{ plan.taken + plan.present }} names already there · {{ plan.leftOutCount }} left out
         </p>
+        <p v-if="mismatch" role="alert">Choose the same number of files and total size as your selection.</p>
         <p v-if="short" role="alert">This folder needs more space.</p>
         <p v-else-if="!plan.files">No files to copy.</p>
         <p>Existing names are skipped. Hidden files and links are left out.</p>
-        <button class="primary" :disabled="locked || !!short || !plan.files" @click="start">Copy and verify</button>
+        <button class="primary" :disabled="locked || !!short || !!mismatch || !plan.files" @click="start">Copy and verify</button>
       </template>
       <button v-if="from" :disabled="locked" @click="reset">Clear choices</button>
     </template>

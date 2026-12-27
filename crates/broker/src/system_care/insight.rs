@@ -17,6 +17,10 @@ use ts_rs::TS;
 #[cfg_attr(windows, path = "insight/windows.rs")]
 mod native;
 
+pub(super) fn local_mount(path: &Path) -> bool {
+    native::local_mount(path)
+}
+
 #[derive(Debug, Default, Serialize, TS)]
 #[ts(export)]
 #[serde(rename_all = "camelCase")]

@@ -5,7 +5,8 @@
 - The sidebar uses all four colours of the logo, one for each place. Pinned tools have their own heading, and **Settings** stays in reach at the bottom. The button that collapses the sidebar is beside the name.
 - Sort selected Downloads and return them later. Compare an archive by content, keep one original in each set of exact copies and check selected project builds. Restore files across saved groups in Safety Net.
 - Check which apps have a file open, look for a backup record, compare apps during installation and check a chosen PDF for private details.
-- Explore System Care by icon. Ask Care opens a room from a short question. See what was checked, switch rooms without losing a selection and return to Safety Net to restore files.
+- See which app locations were checked, compare whole-computer activity with the busiest apps, and see how much storage remains unidentified. Review locked and recent caches separately. Choose low-space warnings and a login reminder without storing an app name.
+- Explore System Care by icon. Icons lift briefly when you open a room or a detail, unless you prefer reduced motion. Ask Care opens a room from a short question. See what was checked, switch rooms without losing a selection and return to Safety Net to restore files.
 - Open Space for a map of measured locations, include personal folders by choice and set a space goal. Choose which exact copy to keep without picking the same files again.
 - Review larger groups of caches, see progress and restore one file or a group. Moving files to Recovery frees no space. Permanent cache deletion needs separate approval.
 - Choose **Check this computer** in System Care to review six results, see which locations could not be checked and confirm one cleanup plan. Remember size totals only if you choose. Use the shared ignore list to keep a source out of cleanup.

@@ -79,7 +79,10 @@ const shown = ref(5);
     <template v-if="registration">
       <p>{{ launch.why }}</p>
       <p class="hint">{{ launch.impact }}</p>
-      <p class="hint">The owner and enabled state are unverified.</p>
+      <p v-if="row.entry.owner" class="hint">
+        Inside <bdi>{{ row.entry.owner }}</bdi>
+      </p>
+      <p v-if="!row.entry.login" class="hint">Check whether this entry is on in your login settings.</p>
     </template>
     <p v-for="reason in reasons" :key="reason" class="hint">{{ reason }}</p>
   </section>

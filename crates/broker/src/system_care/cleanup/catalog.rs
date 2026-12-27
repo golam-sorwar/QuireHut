@@ -3,7 +3,7 @@
 mod downloads;
 mod extra;
 mod project;
-use super::{invalid, leftovers, ordinary, CareSource, Pick, Target, MAX_ITEMS};
+use super::{invalid, leftovers, ordinary, CacheWait, CareSource, Pick, Target, MAX_ITEMS};
 pub(crate) use extra::extra_sources;
 use ff_core::{FfError, Result};
 pub(super) use project::{project_lease, project_restore};
@@ -140,20 +140,22 @@ pub(super) fn local(dir: &Path) -> bool {
 // Check each parent before addressing its children. Only an absent entry
 // under readable, local parents counts as a missing source.
 fn directory(dir: &Path) -> std::result::Result<(), &'static str> {
-    if !dir.is_absolute() {
+    use std::path::Component;
+
+    if !dir.is_absolute() || dir.components().any(|c| c == Component::ParentDir) {
         return Err("Missing or unavailable");
     }
     #[cfg(windows)]
-    if !super::super::apps::fixed_drive(dir) {
+    if !matches!(dir.components().nth(1), Some(Component::RootDir)) || !super::super::apps::fixed_drive(dir) {
         return Err("Missing or unavailable");
     }
-    let mut parent = PathBuf::new();
-    for component in dir.components() {
-        parent.push(component);
-        if !parent.is_absolute() {
-            continue;
-        }
-        match fs::symlink_metadata(&parent) {
+    // A canonical Windows path starts with a verbatim prefix. The bare prefix
+    // (\\?\C:) can already be absolute in Rust, but only \\?\C:\ is a directory
+    // root. Borrow the real ancestors so we never probe a drive device or
+    // normalise an intermediate path before checking it for redirection.
+    let ancestors: Vec<_> = dir.ancestors().collect();
+    for parent in ancestors.into_iter().rev() {
+        match fs::symlink_metadata(parent) {
             Ok(m) if m.is_dir() && ordinary(&m) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err("Missing"),
             _ => return Err("Missing or unavailable"),
@@ -448,6 +450,8 @@ struct Walk {
     pending: Vec<(PathBuf, usize)>,
     current: Option<(fs::ReadDir, usize)>,
     status: &'static str,
+    locked: bool,
+    waiting: CacheWait,
     picks: Vec<Pick>,
 }
 
@@ -457,6 +461,11 @@ impl Walk {
         let status = if let Err(status) = directory(&source.dir) {
             status
         } else if source.locked() || source.editor_busy() {
+            // Metadata only. A locked walk never creates a selectable item, even
+            // when a later read error changes its display status to Partial.
+            if source.verified() {
+                pending.push((source.dir.clone(), 0));
+            }
             "In use or locked"
         } else if !source.verified() {
             "Unverified cache layout"
@@ -469,6 +478,8 @@ impl Walk {
             pending,
             current: None,
             status,
+            locked: status == "In use or locked",
+            waiting: CacheWait::default(),
             picks: vec![],
         }
     }
@@ -528,13 +539,27 @@ impl Walk {
             *skipped += 1;
             return;
         };
-        if !old_enough(&target, self.source.kind) {
-            *skipped += 1;
-            return;
-        }
         if !self.source.accepts(&target.path()) {
             self.status = "Partial";
             *skipped += 1;
+            return;
+        }
+        let recent = !old_enough(&target, self.source.kind);
+        if recent || self.locked {
+            *skipped += 1;
+            let bucket = if recent {
+                &mut self.waiting.recent
+            } else {
+                &mut self.waiting.locked
+            };
+            if let Some(size) = bucket
+                .checked_add(target.identity.len)
+                .filter(|s| *s <= super::super::MAX_BYTES)
+            {
+                *bucket = size;
+            } else {
+                self.status = "Partial";
+            }
             return;
         }
         self.picks.push(Pick {
@@ -600,6 +625,7 @@ fn scan_up_to(sources: Vec<Source>, stop: &AtomicBool, item_limit: usize) -> Res
     for walk in walks {
         let status = if walk.active() { "Partial" } else { walk.status };
         scan.sources.push(CareSource {
+            waiting: (walk.waiting.recent != 0 || walk.waiting.locked != 0).then_some(walk.waiting),
             name: walk.source.label,
             status: status.into(),
             count: walk.picks.len(),
@@ -612,6 +638,57 @@ fn scan_up_to(sources: Vec<Source>, stop: &AtomicBool, item_limit: usize) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn canonical_directory_checks_distinguish_absence_and_blocked_ancestors() {
+        let home = tempfile::tempdir().unwrap();
+        let base = home.path().canonicalize().unwrap();
+        let profile = base.join("Cache #1").join("Local");
+        fs::create_dir_all(&profile).unwrap();
+        assert_eq!(directory(&profile), Ok(()));
+        assert_eq!(directory(&profile.join("missing")), Err("Missing"));
+        fs::write(profile.join("file"), b"keep").unwrap();
+        assert_eq!(
+            directory(&profile.join("file").join("nested")),
+            Err("Missing or unavailable")
+        );
+        // PathBuf::join normalises ".." for verbatim paths, so preserve the original spelling here.
+        let mut upward = profile.as_os_str().to_owned();
+        upward.push(std::path::MAIN_SEPARATOR_STR);
+        upward.push("..");
+        assert!(!local(Path::new(&upward)));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&profile, base.join("redirect")).unwrap();
+            assert_eq!(directory(&base.join("redirect/missing")), Err("Missing or unavailable"));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn verbatim_drive_root_is_checked_without_probing_the_bare_device_prefix() {
+        use std::path::{Component, Prefix};
+
+        let home = tempfile::Builder::new().prefix("care-home-").tempdir().unwrap();
+        let raw = home.path().join("Downloads");
+        fs::create_dir(&raw).unwrap();
+        let canonical = raw.canonicalize().unwrap();
+        let Some(Component::Prefix(prefix)) = canonical.components().next() else {
+            panic!("a canonical Windows path has a drive prefix");
+        };
+        assert!(matches!(prefix.kind(), Prefix::VerbatimDisk(_)));
+        assert!(!local(Path::new(prefix.as_os_str())));
+        assert!(local(canonical.ancestors().last().unwrap()));
+        assert!(local(&raw));
+        assert!(local(&canonical));
+
+        let file = raw.join("fixture.txt");
+        fs::write(&file, b"local").unwrap();
+        let selected = Target::new(&file).unwrap();
+        assert_eq!(selected.parent.path, canonical);
+        assert!(local(&selected.parent.path));
+        assert!(Target::new(&selected.path()).is_ok());
+    }
+
     #[test]
     fn one_large_cache_cannot_fill_the_batch_before_the_next_profile_is_seen() {
         let d = tempfile::tempdir().unwrap();
@@ -761,9 +838,16 @@ mod tests {
             )
             .unwrap()
         };
-        assert_eq!(check().picks.len(), 1);
+        let open = check();
+        assert_eq!(open.picks.len(), 1);
+        assert_eq!(open.sources[0].waiting.as_ref().unwrap().recent, 5);
         fs::write(dir.join("lock"), b"").unwrap();
-        assert_eq!(check().picks.len(), 0);
+        let blocked = check();
+        assert!(blocked.picks.is_empty());
+        let waiting = blocked.sources[0].waiting.as_ref().unwrap();
+        assert_eq!(waiting.recent, 5);
+        assert_eq!(waiting.locked, 9);
+        assert_eq!(blocked.sources[0].status, "In use or locked");
         assert!(Kind::Npm.matches(&"a".repeat(124)));
         assert!(Kind::Pip.matches(&format!("{}.body", "a".repeat(56))));
         assert!(!Kind::Firefox.matches("sessionstore.jsonlz4"));

@@ -1,3 +1,4 @@
+import { asRow, smallerLabel, unknownLabel } from './drive';
 import type { SystemCareSnapshot } from '../contract';
 import { known, type Reading } from './model';
 
@@ -76,5 +77,37 @@ export function historyBars(readings: readonly Reading[], metric: Metric) {
         ? value - prev[metric]
         : null;
     return { at: row.at, value, partial, change, percent: known(value) ? (value / scale) * 100 : null };
+  });
+}
+
+// Put every measured byte into a named block or the expandable remainder. Only the
+// drawing weights have a minimum, so small categories stay reachable by touch.
+export function accountedTiles(rows: readonly Entry[]): Tile[] {
+  const unknown = rows.find((row) => row.name === unknownLabel);
+  const knownRows = rows
+    .filter((row) => row !== unknown && known(row.logical) && row.logical > 0)
+    .sort((a, b) => b.logical - a.logical);
+  const ranking = knownRows.slice(0, 5);
+  const rest = knownRows.slice(5);
+  if (rest.length)
+    ranking.push(
+      asRow({
+        name: smallerLabel,
+        logical: rest.reduce((n, r) => n + r.logical, 0),
+        files: rest.reduce((n, r) => n + r.files, 0),
+      }),
+    );
+  if (unknown) ranking.push(unknown);
+  const total = ranking.reduce((sum, row) => sum + row.logical, 0);
+  if (!total || !ranking.length) return [];
+  const min = Math.max(1, Math.ceil(total * 0.095));
+  const weights = ranking.map((row) => ({ ...row, logical: Math.max(min, row.logical) }));
+  return storageMap(
+    weights,
+    weights.reduce((sum, row) => sum + row.logical, 0),
+    1.42,
+  ).map((tile) => {
+    const row = ranking[weights.indexOf(tile.row!)]!;
+    return { ...tile, row, size: row.logical };
   });
 }

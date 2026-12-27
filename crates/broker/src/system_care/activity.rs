@@ -7,8 +7,10 @@ use std::{
 };
 use ts_rs::TS;
 
-const MAX_PROCESSES: usize = 2048;
-const ROWS: usize = 48;
+mod memory;
+
+// A ceiling on work for an untrusted, rapidly changing process table. Never a display limit.
+const MAX_PROCESSES: usize = 16384;
 
 #[derive(Debug, Serialize, TS)]
 #[ts(export)]
@@ -18,6 +20,33 @@ pub(crate) struct CareActivity {
     elapsed_ms: u64,
     partial: bool,
     entries: Vec<CareProcess>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    total_cpu_percent: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    system_cpu_percent: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    process_count: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    skipped: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    changed: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    memory_missing: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    limited: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    cores: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    memory_pressure: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     host: Option<CareProcess>,
@@ -59,6 +88,7 @@ struct Reading {
 struct Snapshot {
     items: Vec<Reading>,
     partial: bool,
+    skipped: usize,
 }
 
 impl Snapshot {
@@ -66,7 +96,7 @@ impl Snapshot {
         if let Some(item) = item.filter(|p| super::apps::displayable(&p.name)) {
             self.items.push(item);
         } else {
-            self.partial = true;
+            self.skipped += 1;
         }
     }
 }
@@ -76,6 +106,7 @@ impl Snapshot {
 pub(super) fn may_be_running(names: &[&str]) -> bool {
     let running = capture();
     running.partial
+        || running.skipped > 0
         || running.items.is_empty()
         || running.items.iter().any(|r| {
             let name = r.name.to_ascii_lowercase();
@@ -85,7 +116,9 @@ pub(super) fn may_be_running(names: &[&str]) -> bool {
 }
 
 fn combine(first: Snapshot, last: Snapshot, elapsed: Duration, capacity: Option<f64>) -> CareActivity {
-    let mut partial = first.partial || last.partial || last.items.is_empty();
+    let limited = first.partial || last.partial;
+    let mut changed = 0;
+    let mut memory_missing = 0;
     let capacity = capacity.filter(|n| n.is_finite() && *n > 0. && elapsed < Duration::from_secs(3));
     let before: HashMap<_, _> = first.items.into_iter().map(|p| (p.pid, p)).collect();
     let mut groups = HashMap::new();
@@ -100,6 +133,8 @@ fn combine(first: Snapshot, last: Snapshot, elapsed: Duration, capacity: Option<
             .get(&p.pid)
             .filter(|old| old.start == p.start && old.name == p.name)
             .and_then(|old| p.time.checked_sub(old.time));
+        changed += usize::from(ticks.is_none());
+        memory_missing += usize::from(p.memory.is_none());
         // A parent is a launch relationship only. Never assign a helper when the parent changed,
         // started after the child, or when same-name processes have different parents.
         let parent = before
@@ -146,8 +181,7 @@ fn combine(first: Snapshot, last: Snapshot, elapsed: Duration, capacity: Option<
     }
     let mut entries: Vec<_> = groups.into_values().collect();
     for entry in &mut entries {
-        entry.cpu_percent = percent(entry.cpu_percent);
-        partial |= entry.memory_bytes.is_none() || entry.cpu_percent.is_none();
+        entry.cpu_percent = entry.cpu_percent.filter(|n| (0.0..=100.0).contains(n));
     }
     entries.sort_by(|a, b| {
         b.cpu_percent
@@ -156,13 +190,22 @@ fn combine(first: Snapshot, last: Snapshot, elapsed: Duration, capacity: Option<
             .then(b.memory_bytes.cmp(&a.memory_bytes))
             .then(a.name.cmp(&b.name))
     });
-    if entries.len() > ROWS {
-        // Preserve large idle apps as well as a busy foreground group.
-        entries[ROWS / 2..].sort_by_key(|row| std::cmp::Reverse(row.memory_bytes));
-        entries.truncate(ROWS);
-        partial = true;
-    }
+    // A name that disappeared between snapshots or an unavailable memory
+    // counter is not a gap in whole-computer CPU coverage. Keep the veto for
+    // cache operations strict and report even minor misses separately below.
+    let count = last.items.len();
+    let missed = changed + last.skipped;
+    let partial = limited || count == 0 || capacity.is_none() || (missed > 0 && missed * 10 > count + last.skipped);
     CareActivity {
+        total_cpu_percent: None,
+        system_cpu_percent: None,
+        process_count: Some(count),
+        skipped: Some(last.skipped),
+        changed: Some(changed),
+        memory_missing: Some(memory_missing),
+        limited: Some(limited),
+        cores: None,
+        memory_pressure: None,
         observed_at: SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -205,30 +248,70 @@ fn pressure(file: &str) -> Option<f64> {
 
 pub(crate) fn sample() -> CareActivity {
     static RUNNING: Mutex<()> = Mutex::new(());
-    let Ok(_guard) = RUNNING.try_lock() else {
+    measure(&RUNNING, Duration::from_millis(450))
+}
+
+/// Driven only by a visible Speed room. Each interval ends on its own, even
+/// when the client goes away. A manual check does not cancel the longer read.
+pub(crate) fn sample_window() -> CareActivity {
+    static RUNNING: Mutex<()> = Mutex::new(());
+    measure(&RUNNING, Duration::from_secs(2))
+}
+
+fn reconcile(report: &mut CareActivity, busy: u64, total: u64) {
+    if total == 0 || busy > total {
+        return;
+    }
+    let whole = 100. * busy as f64 / total as f64;
+    let attributed: f64 = report.entries.iter().filter_map(|row| row.cpu_percent).sum();
+    report.total_cpu_percent = Some(whole);
+    // System ticks also include other accounts and processes without a matched
+    // start time. Counters can update at different instants. Never invent a
+    // negative residual or silently scale an app to force an exact match.
+    report.system_cpu_percent = (whole >= attributed).then_some(whole - attributed);
+}
+
+fn measure(running: &Mutex<()>, interval: Duration) -> CareActivity {
+    let Ok(_guard) = running.try_lock() else {
         return combine(Snapshot::default(), Snapshot::default(), Duration::ZERO, None);
     };
     let start = Instant::now();
-    #[cfg(target_os = "linux")]
     let before = super::cpu::counters();
     let first = capture();
-    std::thread::sleep(Duration::from_millis(450));
+    std::thread::sleep(interval);
     let elapsed = start.elapsed();
-    #[cfg(target_os = "linux")]
-    let capacity = before
+    let delta = before
         .zip(super::cpu::counters())
-        .and_then(|(a, b)| b.1.checked_sub(a.1))
-        .map(|n| n as f64);
+        .and_then(|(a, b)| Some((b.0.checked_sub(a.0)?, b.1.checked_sub(a.1)?)));
+    #[cfg(target_os = "linux")]
+    let capacity = delta.map(|(_, total)| total as f64);
     #[cfg(not(target_os = "linux"))]
     let capacity = capacity(elapsed);
-    let mut report = combine(first, capture(), elapsed, capacity);
+    let mut last = capture();
+    memory::measure(&mut last);
+    let mut report = combine(first, last, elapsed, capacity);
+    if let Some((busy, total)) = delta.filter(|_| elapsed < Duration::from_secs(3)) {
+        reconcile(&mut report, busy, total);
+    }
+    report.cores = logical_cores();
     report.thermal_pressure = super::device::thermal_pressure();
+    report.memory_pressure = memory::low();
     #[cfg(target_os = "linux")]
     {
         report.io_stall_percent = pressure("/proc/pressure/io");
         report.memory_stall_percent = pressure("/proc/pressure/memory");
     }
     report
+}
+
+fn logical_cores() -> Option<u32> {
+    #[cfg(unix)]
+    // SAFETY: sysconf takes a constant selector and no pointers.
+    let count = u32::try_from(unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) }).ok()?;
+    #[cfg(windows)]
+    // SAFETY: ALL_PROCESSOR_GROUPS, no caller-allocated storage.
+    let count = unsafe { windows_sys::Win32::System::Threading::GetActiveProcessorCount(u16::MAX) };
+    (count > 0).then_some(count)
 }
 
 #[cfg(target_os = "macos")]
@@ -259,11 +342,11 @@ fn capture() -> Snapshot {
         mem::{size_of, size_of_val},
     };
     let mut out = Snapshot::default();
-    let mut ids = [0i32; MAX_PROCESSES];
+    let mut ids = vec![0i32; MAX_PROCESSES];
     // SAFETY: PROC_UID_ONLY (4) lists the current user's process IDs in a byte-bounded array.
     let uid = unsafe { libc::geteuid() };
-    let bytes = unsafe { libc::proc_listpids(4, uid, ids.as_mut_ptr().cast(), size_of_val(&ids) as i32) };
-    out.partial = bytes <= 0 || bytes as usize >= size_of_val(&ids);
+    let bytes = unsafe { libc::proc_listpids(4, uid, ids.as_mut_ptr().cast(), size_of_val(ids.as_slice()) as i32) };
+    out.partial = bytes <= 0 || bytes as usize >= size_of_val(ids.as_slice());
     for pid in ids.into_iter().take(bytes.max(0) as usize / size_of::<i32>()) {
         out.record((|| {
             // SAFETY: taskallinfo is a C structure of integers. Require both the full
@@ -346,10 +429,14 @@ fn capture() -> Snapshot {
             break;
         }
         let Ok(file) = fs::File::open(format!("/proc/{pid}/stat")) else {
-            out.partial = true;
+            out.skipped += 1;
             continue;
         };
-        if !file.metadata().is_ok_and(|m| m.uid() == uid) {
+        let Ok(meta) = file.metadata() else {
+            out.skipped += 1;
+            continue;
+        };
+        if meta.uid() != uid {
             continue;
         }
         let mut line = String::new();
@@ -380,7 +467,7 @@ fn capture() -> Snapshot {
         Foundation::{CloseHandle, FILETIME, INVALID_HANDLE_VALUE},
         System::{
             Diagnostics::ToolHelp::*,
-            ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
+            ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX2},
             RemoteDesktop::ProcessIdToSessionId,
             Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
         },
@@ -404,6 +491,7 @@ fn capture() -> Snapshot {
             ..Default::default()
         };
         let mut ok = Process32FirstW(snapshot, &mut info);
+        out.partial = ok == 0;
         let mut seen = 0;
         while ok != 0 {
             seen += 1;
@@ -413,7 +501,9 @@ fn capture() -> Snapshot {
             }
             let pid = info.th32ProcessID;
             let mut id = 0;
-            if ProcessIdToSessionId(pid, &mut id) != 0 && id == session {
+            if ProcessIdToSessionId(pid, &mut id) == 0 {
+                out.skipped += 1;
+            } else if id == session {
                 out.record((|| {
                     let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
                     if handle.is_null() {
@@ -421,12 +511,18 @@ fn capture() -> Snapshot {
                     }
                     let [mut start, mut end, mut kernel, mut user] = [FILETIME::default(); 4];
                     let timed = GetProcessTimes(handle, &mut start, &mut end, &mut kernel, &mut user) != 0;
-                    let len = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
-                    let mut m = PROCESS_MEMORY_COUNTERS {
+                    let len = size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32;
+                    let mut m = PROCESS_MEMORY_COUNTERS_EX2 {
+                        PrivateWorkingSetSize: usize::MAX,
                         cb: len,
                         ..Default::default()
                     };
-                    let memory = (K32GetProcessMemoryInfo(handle, &mut m, len) != 0).then_some(m.WorkingSetSize as u64);
+                    // SAFETY: EX2 begins with the requested base structure. Older systems may
+                    // leave the extended field untouched. Do not substitute resident memory.
+                    let memory = (K32GetProcessMemoryInfo(handle, (&raw mut m).cast(), len) != 0
+                        && m.PrivateWorkingSetSize != usize::MAX
+                        && m.PrivateWorkingSetSize <= m.WorkingSetSize)
+                        .then_some(m.PrivateWorkingSetSize as u64);
                     CloseHandle(handle);
                     if !timed {
                         return None;
@@ -452,6 +548,9 @@ fn capture() -> Snapshot {
 }
 
 #[cfg(test)]
+mod native_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     #[test]
@@ -466,7 +565,11 @@ mod tests {
         assert!(current.memory.is_some_and(|n| n > 0));
         assert!(super::super::apps::displayable(&current.name));
         let result = sample();
-        assert!(!result.entries.is_empty() && result.entries.len() <= ROWS);
+        assert!(!result.entries.is_empty() && result.entries.len() <= MAX_PROCESSES);
+        assert_eq!(
+            result.process_count,
+            Some(result.entries.iter().map(|p| p.instances as usize).sum())
+        );
         assert!(result.entries.iter().any(|entry| entry.cpu_percent.is_some()));
     }
 
@@ -481,7 +584,10 @@ mod tests {
         }
     }
     fn snapshot(items: Vec<Reading>) -> Snapshot {
-        Snapshot { items, partial: false }
+        Snapshot {
+            items,
+            ..Default::default()
+        }
     }
     #[test]
     fn host_measurement_excludes_other_processes_using_the_same_label() {
@@ -593,6 +699,45 @@ mod tests {
         assert_eq!(group.items.len(), 60);
         let report = combine(Snapshot::default(), group, Duration::ZERO, None);
         assert!(report.partial);
-        assert_eq!(report.entries.len(), ROWS);
+        assert_eq!(report.entries.len(), 60);
+        assert_eq!(report.skipped, Some(1));
+    }
+
+    #[test]
+    fn four_hundred_processes_are_measured_before_display_limits() {
+        let make = |time| {
+            let mut s = Snapshot::default();
+            for pid in 1..=400 {
+                let name = match pid {
+                    1..=40 => "Browser Helper".into(),
+                    41 => "Browser".into(),
+                    _ => format!("Application {pid}"),
+                };
+                s.record(Some(Reading {
+                    name,
+                    parent: if pid <= 40 { 41 } else { 0 },
+                    ..row(pid, if pid == 41 { 1 } else { 2 }, time)
+                }));
+            }
+            s.record(None);
+            s
+        };
+        let mut sample = combine(make(0), make(1), Duration::from_secs(2), Some(1000.));
+        reconcile(&mut sample, 45, 100);
+        assert_eq!(sample.process_count, Some(400));
+        assert_eq!(sample.skipped, Some(1));
+        assert_eq!(sample.entries.len(), 361);
+        let helper = &sample.entries[0];
+        assert_eq!(helper.instances, 40);
+        assert_eq!(helper.name, "Browser Helper");
+        assert_eq!(helper.parent.as_deref(), Some("Browser"));
+        assert_eq!(helper.memory_bytes, Some(40 * 1024));
+        assert!((helper.cpu_percent.unwrap() - 4.).abs() < 0.00001);
+        assert_eq!(sample.entries.iter().map(|row| row.instances).sum::<u32>(), 400);
+        assert!(!sample.partial);
+        assert_eq!(sample.total_cpu_percent, Some(45.));
+        assert!((sample.system_cpu_percent.unwrap() - 5.).abs() < 0.00001);
+        reconcile(&mut sample, 1, 100);
+        assert!(sample.system_cpu_percent.is_none());
     }
 }

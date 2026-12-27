@@ -325,6 +325,7 @@ fn review(scope: &Scope, stop: &AtomicBool, available: impl Fn(&Path, &str) -> b
             status = "Partial";
         }
         scan.sources.push(CareSource {
+            waiting: None,
             name: name.into(),
             count: scan.picks.len() - before,
             status: status.into(),

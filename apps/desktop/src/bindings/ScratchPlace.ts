@@ -11,4 +11,4 @@ name: string | null, free: number | null,
 /**
  * The chosen folder can't be used now, so the usual one is.
  */
-missing: boolean, };
+missing: boolean, capacity?: number, };

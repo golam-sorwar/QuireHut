@@ -206,12 +206,20 @@ pub struct Settings {
     /// `kept` is an older Home. `fresh` is a profile created with the newer shortcuts.
     #[serde(default = "kept_home")]
     pub home_set: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub care_warning_choice: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub care_login_reminder: Option<bool>,
 }
 impl Default for Settings {
     fn default() -> Self {
         Self {
             care_readings: Vec::new(),
             care_ignored: Vec::new(),
+            care_warning_choice: None,
+            care_login_reminder: None,
             keep_care_totals: false,
             care_totals: Vec::new(),
             theme: Theme::System,
@@ -449,6 +457,13 @@ mod tests {
     #[test]
     fn care_preferences_do_not_accept_paths_or_unbounded_history() {
         let mut s = Settings::default();
+        assert!(s.care_warning_choice.is_none());
+        s.care_warning_choice = Some(false);
+        assert_eq!(s.care_login_reminder, None);
+        s.care_login_reminder = Some(true);
+        let reopened: Settings = serde_json::from_slice(&serde_json::to_vec(&s).unwrap()).unwrap();
+        assert_eq!(reopened.care_warning_choice, Some(false));
+        assert_eq!(reopened.care_login_reminder, Some(true));
         assert!(!s.keep_care_totals && s.care_totals.is_empty() && s.care_ignored.is_empty());
         s.care_ignored = vec!["Firefox".into(), "Edge · Profile 1".into(), "Cargo downloads".into()];
         s.care_totals = vec![

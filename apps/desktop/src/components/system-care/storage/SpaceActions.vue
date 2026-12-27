@@ -8,29 +8,15 @@ import { call, draw } from '@/lib/bridge';
 import { openSearched, openTool } from '@/lib/store';
 import { bytes, differs, exact, plural } from '@/lib/format';
 import { blockIcon } from '@/lib/system-care/storage/drive';
+import LargeFiles from './LargeFiles.vue';
 import TidyDownloads from './TidyDownloads.vue';
 import TidyTransfer from './TidyTransfer.vue';
 import CareIcon from '../CareIcon.vue';
 
 const props = defineProps<{ mode: 'tidy' | 'shrink' | 'move' | 'large'; context: SystemCareContext; downloads?: CareRow }>();
-const emit = defineEmits<{ close: [] }>();
+const emit = defineEmits<{ close: []; selected: [number] }>();
 const controls = inject(folderControls, null);
 const sorted = ref(true);
-const kinds = ['All', 'Downloads', 'Installers', 'Pictures', 'Movies'] as const;
-const kind = ref<(typeof kinds)[number]>('All');
-const largest = computed(() =>
-  (controls?.drive?.rows ?? [])
-    .flatMap((row) => (row.largest ?? []).map((file) => ({ ...file, folder: row.name })))
-    .filter((file) => {
-      if (kind.value === 'Downloads') return file.folder === 'Downloads';
-      if (kind.value === 'Installers') return /\.(dmg|pkg|msi|msix|deb|rpm|appinstaller|appimage)$/i.test(file.name);
-      if (kind.value === 'Pictures') return blockIcon(file.name) === 'photo';
-      if (kind.value === 'Movies') return /\.(mp4|mov|avi|mkv|webm|m4v)$/i.test(file.name);
-      return true;
-    })
-    .sort((a, b) => b.logical - a.logical),
-);
-
 const options = [
   { label: 'Compress a PDF', id: 'compress-pdf', icon: 'document' },
   { label: 'Shrink a picture', id: 'compress-image', icon: 'photo' },
@@ -142,26 +128,8 @@ const items = computed(() => (sorted.value ? props.downloads?.breakdown : props.
   <div class="action-view" :data-testid="'sc-space-' + mode">
     <button class="return" @click="emit('close')">‹ Space Map</button>
     <template v-if="mode === 'large'">
-      <h3>Largest files</h3>
-      <template v-if="!controls?.personal && !controls?.libraries">
-        <p>Include local names and sizes from Downloads, Desktop and Documents to see large files. Contents stay closed.</p>
-        <button class="primary" :disabled="lock || controls?.mapping" @click="controls?.mapDrive(true)">
-          Include these folders
-        </button>
-      </template>
-      <template v-else>
-        <p>Up to 12 of the largest file names per included folder. Other files may not be listed.</p>
-        <div class="buttons">
-          <button v-for="name in kinds" :key="name" :aria-pressed="kind === name" @click="kind = name">{{ name }}</button>
-        </div>
-        <p v-if="kind === 'Installers'">The file name cannot tell us whether the app was installed.</p>
-        <p v-if="!largest.length">No matching names in this reading.</p>
-        <div v-for="(file, index) in largest" :key="index" class="entry">
-          <CareIcon :name="blockIcon(file.name)" /><bdi :title="file.name">{{ file.name }}</bdi
-          ><span>{{ file.folder }}</span
-          ><span>{{ bytes(file.logical) }}</span>
-        </div>
-      </template>
+      <h3>Find large files</h3>
+      <LargeFiles :context="context" @selected="emit('selected', $event)" />
     </template>
     <template v-else-if="mode === 'tidy'">
       <h3>Tidy Downloads</h3>
@@ -188,6 +156,7 @@ const items = computed(() => (sorted.value ? props.downloads?.breakdown : props.
     <template v-else-if="mode === 'shrink'">
       <h3>Shrink instead of delete</h3>
       <p>Save a smaller copy, then check it beside the original.</p>
+      <LargeFiles :context="context" shrink @selected="emit('selected', $event)" />
       <div class="kinds">
         <button v-for="choice in options" :key="choice.id" :disabled="lock" @click="openTool(choice.id)">
           <CareIcon :name="choice.icon" /><span>{{ choice.label }}</span>

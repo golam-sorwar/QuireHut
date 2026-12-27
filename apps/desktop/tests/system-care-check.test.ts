@@ -5,6 +5,7 @@ import CareCheck from '@/components/system-care/CareCheck.vue';
 import type { CareItem } from '@/bindings/CareItem';
 import type { CarePlan } from '@/bindings/CarePlan';
 import type { SystemCareContext } from '@/lib/system-care/contract';
+import { background } from '@/lib/system-care/maintenance/background';
 import { settings } from '@/lib/store';
 const call = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/bridge', async (real) => ({ ...(await real<typeof import('@/lib/bridge')>()), call }));
@@ -47,11 +48,41 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.useRealTimers();
+  delete settings.careWarningChoice;
+  background.value = null;
   settings.keepCareTotals = false;
   settings.careIgnored = [];
   settings.careTotals = [];
 });
 describe('Care Check', () => {
+  it.each([true, false])('offers workspace warnings only once and respects the answer %s', async (yes) => {
+    const prior = {
+      settings: { enabled: false, minimumGiB: 2, cpuPercent: 90, quiet: false, mainsOnly: false, intervalMinutes: 5 },
+      running: false,
+      error: false,
+      revision: 1,
+    };
+    call.mockImplementation(async (name, args) => {
+      if (name === 'careMonitor') return prior;
+      if (name === 'careSetMonitor') return { ...prior, revision: 2, running: true, settings: args.settings };
+      return reply(name, args);
+    });
+    const w = open();
+    await w.get('[data-testid=sc-start-check]').trigger('click');
+    await flushPromises();
+    expect(w.get('[data-testid=sc-check-privacy]').text()).toContain('1 browser checked');
+    expect(w.get('[data-testid=sc-check-cleanup]').text()).not.toContain('Nothing worth cleaning');
+    const question = w.get('[data-testid=sc-warning-choice]');
+    expect(call.mock.calls.some((row) => row[0] === 'careSetMonitor')).toBe(false);
+    await question.findAll('button')[yes ? 0 : 1]!.trigger('click');
+    await flushPromises();
+    expect(settings.careWarningChoice).toBe(yes);
+    const sent = call.mock.calls.filter((row) => row[0] === 'careSetMonitor');
+    expect(sent).toHaveLength(yes ? 1 : 0);
+    if (yes) expect(sent[0]![1].settings).toMatchObject({ enabled: true, cpuPercent: 0, minimumGiB: 5 });
+    expect(w.find('[data-testid=sc-warning-choice]').exists()).toBe(false);
+    expect(call.mock.calls.some((row) => row[0] === 'careApply')).toBe(false);
+  });
   it('never counts a repeated selection or offers unverified thumbnails or an ignored profile', () => {
     const data = {
       cleanup: { ...plan(sample), items: [sample, sample, { ...sample, id: 'c', source: 'Thumbnail cache · normal' }] },

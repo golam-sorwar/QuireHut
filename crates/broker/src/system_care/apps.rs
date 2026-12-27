@@ -1,5 +1,15 @@
-//! Inventory reads names and metadata in fixed locations. Only a separate, bounded icon request can look up artwork.
+//! Display discovery has no authority to remove an app. The narrower original
+//! registry and top-level inventory still backs the separate removal review.
+#[cfg(any(target_os = "linux", test))]
+mod desktop;
+mod discovery;
+mod facts;
+#[cfg(target_os = "macos")]
+mod mac;
+#[cfg(windows)]
+mod windows;
 use super::{key, ordinary};
+pub(crate) use facts::app_facts;
 use serde::Serialize;
 use std::{
     collections::hash_map::RandomState,
@@ -52,6 +62,9 @@ struct AppLocation {
     #[serde(skip)]
     incomplete: bool,
     skipped: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    excluded: Option<usize>,
     entries: Vec<AppObservation>,
 }
 
@@ -71,6 +84,30 @@ struct AppObservation {
     #[serde(rename = "lastOpened", skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     last_opened: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    category: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    identity: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    origin: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    architecture: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    login: Option<String>,
+    #[serde(rename = "viewOnly", skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    view_only: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    owner: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    measure: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -97,7 +134,8 @@ impl AppsInventory {
         });
         let (source, entry) = matches.next()?;
         let name = entry.name.as_ref()?;
-        if matches.next().is_some()
+        if entry.view_only == Some(true)
+            || matches.next().is_some()
             || !displayable(name)
             || source.state != AppCoverage::Checked
             || ["quirehut", "foliofern"]
@@ -129,6 +167,7 @@ impl AppsInventory {
                 .applications()
                 .all(|s| matches!(s.state, AppCoverage::Checked | AppCoverage::Missing) && !s.incomplete)
             && !self.contains(label)
+            && !facts::also_seen(label)
     }
 }
 
@@ -147,7 +186,14 @@ pub(super) fn displayable(s: &str) -> bool {
         && s.chars().all(|c| c.is_alphanumeric() || " .-_()+&,[]'!®™".contains(c))
 }
 
+fn opaque(value: &str) -> String {
+    static SEED: OnceLock<RandomState> = OnceLock::new();
+    format!("{:016x}", SEED.get_or_init(RandomState::new).hash_one(value))
+}
 impl AppLocation {
+    fn exclude(&mut self) {
+        *self.excluded.get_or_insert(0) += 1;
+    }
     fn new(label: &'static str, account: bool, kind: AppEvidence) -> Self {
         Self {
             label,
@@ -156,6 +202,7 @@ impl AppLocation {
             state: AppCoverage::Checked,
             incomplete: false,
             skipped: 0,
+            excluded: None,
             entries: vec![],
         }
     }
@@ -167,9 +214,13 @@ impl AppLocation {
         }
         // Only equality within this process matters. The page can compare an earlier app label with
         // a remaining data folder without receiving the names of unrelated personal folders.
-        static SEED: OnceLock<RandomState> = OnceLock::new();
         let lower = name.to_lowercase();
-        let token = format!("{:016x}", SEED.get_or_init(RandomState::new).hash_one(&lower));
+        let token = opaque(&lower);
+        self.push(name, version, modified, token);
+    }
+
+    fn push(&mut self, name: &str, version: Option<String>, modified: Option<u64>, token: String) {
+        let lower = name.to_lowercase();
         let name = if self.kind != AppEvidence::Data {
             Some(name.to_string())
         } else if matches!(
@@ -188,13 +239,23 @@ impl AppLocation {
             publisher: None,
             size_bytes: None,
             last_opened: None,
+            category: None,
+            identity: None,
+            origin: None,
+            architecture: None,
+            login: None,
+            view_only: None,
+            owner: None,
+            measure: None,
         });
     }
 }
 
 struct Scan {
-    #[cfg(any(target_os = "macos", windows))]
-    details_until: Option<Instant>,
+    display: bool,
+    observations: facts::Registry,
+    login_items: Vec<AppObservation>,
+    login_gaps: usize,
     sources: Vec<AppLocation>,
     left: usize,
     until: Instant,
@@ -207,6 +268,10 @@ impl Scan {
             return;
         }
         if let Some(entry) = location.entries.last() {
+            if self.display {
+                self.observations.record(entry, source(), None);
+                return;
+            }
             if let Some(slot) = self.artwork.get_mut(&entry.token) {
                 // Even an unavailable first image counts as a match. Never guess which
                 // of several installations owns an icon.
@@ -220,7 +285,7 @@ impl Scan {
     }
 
     fn take(&mut self, location: &mut AppLocation, index: usize) -> bool {
-        if self.left == 0 || index >= PER_SOURCE || Instant::now() >= self.until {
+        if self.left == 0 || index >= if self.display { 8192 } else { PER_SOURCE } || Instant::now() >= self.until {
             location.state = AppCoverage::Limited;
             return false;
         }
@@ -235,7 +300,12 @@ impl Scan {
         if self.left == 0 || Instant::now() >= self.until {
             location.state = AppCoverage::Limited;
         } else if let Some(root) = root {
-            if let Err(state) = self.visit(&mut location, &root, suffix) {
+            let result = if self.display && matches!(location.kind, AppEvidence::App | AppEvidence::Startup) {
+                self.discover(&mut location, &root, suffix)
+            } else {
+                self.visit(&mut location, &root, suffix)
+            };
+            if let Err(state) = result {
                 location.state = state;
             }
         } else {
@@ -316,15 +386,6 @@ impl Scan {
                 continue;
             }
             location.observe(name, None, m.modified().ok().and_then(millis));
-            #[cfg(target_os = "macos")]
-            if location.kind == AppEvidence::App
-                && self.details_until.is_some_and(|end| Instant::now() < end)
-                && displayable(name)
-            {
-                if let Some(item) = location.entries.last_mut() {
-                    indexed::append(item, &entry.path());
-                }
-            }
             #[cfg(unix)]
             if !self.artwork.is_empty() && displayable(name) {
                 #[cfg(target_os = "macos")]
@@ -338,27 +399,16 @@ impl Scan {
 }
 
 pub(super) fn icon_sources(tokens: &[String]) -> Vec<(String, String)> {
-    let mut scan = Scan::new();
-    scan.artwork = tokens.iter().map(|t| (t.clone(), None)).collect();
-    locations(&mut scan);
-    if scan
-        .sources
-        .iter()
-        .any(|s| s.kind == AppEvidence::App && matches!(s.state, AppCoverage::Unavailable | AppCoverage::Limited))
-    {
-        return Vec::new();
-    }
-    scan.artwork
-        .into_iter()
-        .filter_map(|(k, v)| Some((k, v.filter(|s| !s.is_empty())?)))
-        .collect()
+    facts::icons(tokens)
 }
 
 impl Scan {
     fn new() -> Self {
         Self {
-            #[cfg(any(target_os = "macos", windows))]
-            details_until: None,
+            display: false,
+            observations: Default::default(),
+            login_items: Vec::new(),
+            login_gaps: 0,
             artwork: Default::default(),
             sources: vec![],
             left: TOTAL,
@@ -370,19 +420,27 @@ pub(crate) fn inventory() -> AppsInventory {
     read(Scan::new())
 }
 
-// Additional metadata is for the display only. Removal and absence checks never depend on an index.
+// Display evidence can veto a leftover review, never grant permission to modify a file.
 pub(crate) fn display_inventory() -> AppsInventory {
-    let scan = Scan::new();
-    #[cfg(any(target_os = "macos", windows))]
-    let scan = Scan {
-        details_until: Some(Instant::now() + Duration::from_millis(350)),
-        ..scan
-    };
-    read(scan)
+    read(Scan {
+        display: true,
+        left: 48000,
+        until: Instant::now() + Duration::from_secs(8),
+        ..Scan::new()
+    })
 }
 
 fn read(mut scan: Scan) -> AppsInventory {
     locations(&mut scan);
+    if scan.display {
+        if !scan.login_items.is_empty() || scan.login_gaps > 0 {
+            let mut source = AppLocation::new("Login items inside apps", false, AppEvidence::Startup);
+            source.entries = scan.login_items;
+            source.skipped = scan.login_gaps;
+            scan.sources.push(source);
+        }
+        scan.observations.publish(&scan.sources);
+    }
     AppsInventory {
         observed_at: millis(SystemTime::now()).unwrap_or_default(),
         sources: scan.sources,
@@ -438,6 +496,12 @@ fn locations(scan: &mut Scan) {
     ];
     for (label, kind, path, suffix) in sources {
         let account = !Path::new(path).is_absolute();
+        // Distro-supplied systemd templates and timers do not establish that
+        // an app helper was installed, enabled or running for this person.
+        #[cfg(target_os = "linux")]
+        if scan.display && kind == Background && !account {
+            continue;
+        }
         let root = if account {
             home.as_ref().map(|base| base.join(path))
         } else {
@@ -445,12 +509,21 @@ fn locations(scan: &mut Scan) {
         };
         scan.folder(AppLocation::new(label, account, kind), root, suffix);
     }
+    if scan.display {
+        #[cfg(target_os = "macos")]
+        mac::additional(scan);
+        #[cfg(target_os = "linux")]
+        desktop::additional(scan);
+    }
 }
 
 #[cfg(windows)]
 fn locations(scan: &mut Scan) {
     use AppEvidence::*;
     registry::registrations(scan);
+    if scan.display {
+        windows::additional(scan);
+    }
     let startup = r"Microsoft\Windows\Start Menu\Programs\Startup";
     for (variable, name, kind, tail) in [
         ("APPDATA", "Startup shortcuts", Startup, startup),
@@ -482,6 +555,9 @@ mod registry {
     };
 
     pub(super) fn fixed_drive(root: &Path) -> bool {
+        if !root.is_absolute() {
+            return false;
+        }
         let Some(Component::Prefix(prefix)) = root.components().next() else {
             return false;
         };
@@ -530,7 +606,69 @@ mod registry {
         let text = buf.get(..bytes as usize / 2)?.strip_suffix(&[0])?;
         String::from_utf16(text)
             .ok()
-            .filter(|s| field == "DisplayIcon" || displayable(s))
+            .filter(|s| field == "DisplayIcon" || discovery::label_ok(s))
+    }
+
+    pub(super) fn approved(account: bool, kind: &str, name: &str) -> Option<String> {
+        if !matches!(kind, "Run" | "Run32" | "StartupFolder") {
+            return None;
+        }
+        let mut data = [0u8; 12];
+        let mut length = data.len() as u32;
+        let key = wide(&format!(
+            r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\{kind}"
+        ));
+        // SAFETY: the two UTF-16 names are terminated, the output points to
+        // exactly 12 bytes and only a binary approval record is requested.
+        let result = unsafe {
+            RegGetValueW(
+                if account { HKEY_CURRENT_USER } else { HKEY_LOCAL_MACHINE },
+                key.as_ptr(),
+                wide(name).as_ptr(),
+                RRF_RT_REG_BINARY,
+                null_mut(),
+                data.as_mut_ptr().cast(),
+                &mut length,
+            )
+        };
+        if result != ERROR_SUCCESS {
+            return None;
+        }
+        approval_state(data.get(..length as usize)?)
+    }
+
+    // Only the known 12-byte record layout has an on/off interpretation.
+    // Unknown values must never make an item look enabled.
+    pub(super) fn approval_state(data: &[u8]) -> Option<String> {
+        if data.len() != 12 {
+            return None;
+        }
+        match u32::from_le_bytes(data[..4].try_into().ok()?) {
+            2 => Some("enabled".into()),
+            3 => Some("disabled".into()),
+            _ => None,
+        }
+    }
+
+    fn component(key: &Key, subkey: &[u16]) -> bool {
+        let mut flag = 0u32;
+        let mut bytes = 4u32;
+        // SAFETY: key and terminated subkey are valid and flag is a DWORD.
+        let result = unsafe {
+            RegGetValueW(
+                key.0,
+                subkey.as_ptr(),
+                wide("SystemComponent").as_ptr(),
+                RRF_RT_REG_DWORD,
+                null_mut(),
+                (&raw mut flag).cast(),
+                &mut bytes,
+            )
+        };
+        (result == ERROR_SUCCESS && flag != 0)
+            || value(key, subkey, "ParentKeyName", &mut false).is_some()
+            || value(key, subkey, "ReleaseType", &mut false)
+                .is_some_and(|s| matches!(s.as_str(), "Update" | "Security Update" | "Hotfix" | "Service Pack"))
     }
 
     fn size(key: &Key, subkey: &[u16]) -> Option<u64> {
@@ -628,6 +766,10 @@ mod registry {
                     break;
                 }
             }
+            if scan.display && source.kind == App && component(&key, &name[..=len as usize]) {
+                source.exclude();
+                continue;
+            }
             let (label, version) = if source.kind == App {
                 let subkey = &name[..=len as usize];
                 (
@@ -638,15 +780,29 @@ mod registry {
                 (String::from_utf16(&name[..len as usize]).ok(), None)
             };
             if let Some(label) = label {
-                source.observe(&label, version, None);
-                if source.kind == App && scan.details_until.is_some_and(|end| Instant::now() < end) {
+                if scan.display {
+                    let account = source.account;
+                    let origin = source.label;
+                    let kind = source.kind;
+                    let Some(entry) = source.shown(&label, &label, None, !displayable(&label)) else {
+                        continue;
+                    };
+                    entry.version = version;
+                    if kind == Startup {
+                        entry.login =
+                            approved(account, if origin == "Run (32-bit)" { "Run32" } else { origin }, &label);
+                    }
+                } else {
+                    source.observe(&label, version, None);
+                }
+                if source.kind == App && scan.display {
                     if let Some(item) = source.entries.last_mut() {
                         let subkey = &name[..=len as usize];
                         item.publisher = value(&key, subkey, "Publisher", &mut false);
                         item.size_bytes = size(&key, subkey);
                     }
                 }
-                if source.kind == App && !scan.artwork.is_empty() {
+                if source.kind == App && (scan.display || !scan.artwork.is_empty()) {
                     scan.request_icon(source, || {
                         if source.account {
                             return None;
@@ -691,6 +847,9 @@ mod registry {
         if !scan.artwork.is_empty() {
             return;
         }
+        if scan.display {
+            return;
+        }
         let mut services = AppLocation::new("Services and drivers", false, Background);
         inspect(scan, &mut services, r"SYSTEM\CurrentControlSet\Services", 0);
         scan.sources.push(services);
@@ -713,6 +872,7 @@ mod indexed {
         fn MDItemCreateWithURL(allocator: Ref, url: Ref) -> Ref;
         fn MDItemCopyAttribute(item: Ref, key: Ref) -> Ref;
         static kMDItemPublishers: Ref;
+        static kMDItemExecutableArchitectures: Ref;
         static kMDItemLastUsedDate: Ref;
         static kMDItemFSSize: Ref;
         static kMDItemVersion: Ref;
@@ -782,6 +942,23 @@ mod indexed {
             }
             let get = |key| Owned(MDItemCopyAttribute(entry.0, key));
             item.version = text(get(kMDItemVersion).0);
+            let architectures = get(kMDItemExecutableArchitectures);
+            if !architectures.0.is_null() && CFGetTypeID(architectures.0) == CFArrayGetTypeID() {
+                let count = CFArrayGetCount(architectures.0);
+                if (1..=8).contains(&count) {
+                    let values = (0..count)
+                        .filter_map(|i| text(CFArrayGetValueAtIndex(architectures.0, i)))
+                        .collect::<Vec<_>>();
+                    let intel = values.iter().any(|a| matches!(a.as_str(), "x86_64" | "i386"));
+                    let arm = values.iter().any(|a| matches!(a.as_str(), "arm64" | "arm64e"));
+                    item.architecture = match (intel, arm) {
+                        (true, true) => Some("Universal".into()),
+                        (false, true) => Some("Apple silicon".into()),
+                        (true, false) if values.len() == count as usize => Some("Intel".into()),
+                        _ => None,
+                    };
+                }
+            }
             let publishers = get(kMDItemPublishers);
             if !publishers.0.is_null()
                 && CFGetTypeID(publishers.0) == CFArrayGetTypeID()
@@ -864,8 +1041,10 @@ mod tests {
 
     fn scan() -> Scan {
         Scan {
-            #[cfg(any(target_os = "macos", windows))]
-            details_until: None,
+            display: false,
+            observations: Default::default(),
+            login_items: Vec::new(),
+            login_gaps: 0,
             artwork: Default::default(),
             sources: Vec::new(),
             left: TOTAL,

@@ -46,6 +46,9 @@ enum Layout {
     NuGet,
     Editor,
     Logs,
+    Reports,
+    Managed,
+    Web,
 }
 
 impl Layout {
@@ -70,6 +73,8 @@ impl Layout {
             },
             Self::NuGet => depth == 0,
             Self::Editor | Self::Logs => false,
+            Self::Reports => depth < 2,
+            Self::Managed | Self::Web => depth < 6,
         }
     }
 
@@ -83,6 +88,13 @@ impl Layout {
             }
             Self::NuGet => depth == 1 && name.ends_with(".dat"),
             Self::Editor => depth == 0 && Kind::Chromium.matches(name),
+            Self::Reports => [".log", ".crash", ".ips", ".dmp", ".log.1"]
+                .iter()
+                .any(|suffix| name.ends_with(suffix)),
+            Self::Managed => !name.starts_with('.'),
+            Self::Web => {
+                Kind::Chromium.matches(name) || name.len() == 40 && name.bytes().all(|c| c.is_ascii_hexdigit())
+            }
             Self::Logs => {
                 depth == 0
                     && (name == "server.log"
@@ -133,6 +145,64 @@ fn locations(home: &Path) -> Vec<(&'static str, PathBuf, Layout)> {
     ] {
         list.push((name, base.join(dir).join("Cache/Cache_Data"), Layout::Editor));
     }
+    // These are estimates for the owning application. None of these roots
+    // can mint a token or add an item to a move or deletion plan.
+    let locations: &[(&str, &str, Layout)] = if cfg!(target_os = "macos") {
+        &[
+            (
+                "Safari page cache",
+                "Library/Caches/com.apple.Safari/WebKit/NetworkCache",
+                Layout::Web,
+            ),
+            ("Arc page cache", "Library/Caches/Arc/User Data", Layout::Web),
+            (
+                "Opera page cache",
+                "Library/Caches/com.operasoftware.Opera",
+                Layout::Web,
+            ),
+            ("Spotify cache", "Library/Caches/com.spotify.client", Layout::Managed),
+            ("Zoom cache", "Library/Caches/us.zoom.xos", Layout::Managed),
+            ("Figma cache", "Library/Caches/com.figma.Desktop", Layout::Managed),
+            ("App logs and crash reports", "Library/Logs", Layout::Reports),
+            (
+                "Xcode build folders",
+                "Library/Developer/Xcode/DerivedData",
+                Layout::Managed,
+            ),
+        ]
+    } else if cfg!(windows) {
+        &[
+            (
+                "Opera page cache",
+                "AppData/Local/Opera Software/Opera Stable",
+                Layout::Web,
+            ),
+            ("Arc page cache", "AppData/Local/Arc/User Data", Layout::Web),
+            ("Spotify cache", "AppData/Local/Spotify/Storage", Layout::Managed),
+            (
+                "App logs and crash reports",
+                "AppData/Local/CrashDumps",
+                Layout::Reports,
+            ),
+            (
+                "Visual Studio cache",
+                "AppData/Local/Microsoft/VisualStudio/ComponentModelCache",
+                Layout::Managed,
+            ),
+        ]
+    } else {
+        &[
+            ("Opera page cache", ".cache/opera", Layout::Web),
+            ("Spotify cache", ".cache/spotify", Layout::Managed),
+            ("Zoom cache", ".cache/zoom", Layout::Managed),
+            ("App logs and crash reports", ".local/state", Layout::Reports),
+        ]
+    };
+    list.extend(
+        locations
+            .iter()
+            .map(|(name, path, layout)| (*name, home.join(path), *layout)),
+    );
     list
 }
 
@@ -291,6 +361,35 @@ mod tests {
     fn make(path: &Path, bytes: &[u8]) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, bytes).unwrap();
+    }
+
+    #[test]
+    fn managed_locations_report_only_estimates_without_exposing_log_names_or_browser_secrets() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().canonicalize().unwrap();
+        let roots = locations(&home);
+        for (name, path, _) in &roots {
+            match *name {
+                "App logs and crash reports" => {
+                    make(&path.join("private/project.ips"), b"report");
+                    make(&path.join("private/draft"), b"secret");
+                }
+                "Opera page cache" => {
+                    make(&path.join("Cache/Cache_Data/abcdef0123456789_0"), b"data");
+                    make(&path.join("Cookies"), b"secret");
+                }
+                "Spotify cache" => make(&path.join("album/offline.dat"), b"audio"),
+                _ => {}
+            }
+        }
+        let result = review(&home, &AtomicBool::new(false)).unwrap();
+        let amount = |name| result.sources.iter().find(|row| row.name == name).unwrap().bytes;
+        assert_eq!(amount("App logs and crash reports"), Some(6));
+        assert_eq!(amount("Opera page cache"), Some(4));
+        assert_eq!(amount("Spotify cache"), Some(5));
+        let answer = serde_json::to_string(&result).unwrap();
+        assert!(!answer.contains("offline.dat") && !answer.contains("project.ips") && !answer.contains("Cookies"));
+        assert!(!answer.contains("token") && !answer.contains("plan"));
     }
 
     #[test]

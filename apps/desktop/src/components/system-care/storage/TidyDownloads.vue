@@ -30,6 +30,16 @@ function eligible(file: CareTidyItem) {
   return file.status === (undo.value ? 'moved' : 'ready');
 }
 const chosen = computed(() => rows.value.filter((f) => eligible(f) && selected.value.includes(f.id)));
+const folders = computed(() =>
+  [...new Set(rows.value.filter(eligible).map((row) => row.folder))].map((name) => {
+    const ids = rows.value.filter((f) => f.folder === name && eligible(f)).map((f) => f.id);
+    return { name, ids, all: ids.every((id) => selected.value.includes(id)) };
+  }),
+);
+function chooseFolder(ids: string[], remove: boolean) {
+  if (locked.value || confirming.value || !preview.value) return;
+  selected.value = remove ? selected.value.filter((id) => !ids.includes(id)) : [...new Set([...selected.value, ...ids])];
+}
 const summary = computed(
   () => plural(chosen.value.length, 'file') + ' · ' + bytes(chosen.value.reduce((sum, f) => sum + f.bytes, 0)),
 );
@@ -127,6 +137,17 @@ async function apply() {
       <div v-if="rows.length && !confirming" class="actions">
         <button :disabled="locked" :aria-pressed="!byName" @click="byName = false">By kind</button>
         <button :disabled="locked" :aria-pressed="byName" @click="byName = true">By name</button>
+      </div>
+      <div v-if="preview && !byName && !confirming && folders.length" class="actions">
+        <button
+          v-for="group in folders"
+          :key="group.name"
+          :disabled="locked"
+          :aria-pressed="group.all"
+          @click="chooseFolder(group.ids, group.all)"
+        >
+          {{ group.all ? 'Clear' : 'Select' }} {{ group.name }} · {{ group.ids.length }}
+        </button>
       </div>
       <div v-if="rows.length" class="files">
         <label v-for="file in confirming ? chosen : rows" :key="file.id" class="file">

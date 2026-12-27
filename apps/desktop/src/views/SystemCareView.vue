@@ -2,6 +2,7 @@
 import { computed, defineAsyncComponent, nextTick, ref, watch, type Component } from 'vue';
 import AppIcon from '@/components/AppIcon.vue';
 import CareIcon from '@/components/system-care/CareIcon.vue';
+import { useSpeedWindow } from '@/lib/system-care/performance/window';
 import CareCheck from '@/components/system-care/CareCheck.vue';
 import RoomScene from '@/components/system-care/RoomScene.vue';
 import CarePreferences from '@/components/system-care/CarePreferences.vue';
@@ -79,6 +80,12 @@ const run = useCareRun(
   },
 );
 const { stage, data, held, amount, checked, pending: changing } = run;
+useSpeedWindow(
+  computed(() => active.value === 'performance' && visible.value && !occupied.value && stage.value === 'results'),
+  (performance) => {
+    data.value = { ...data.value, performance };
+  },
+);
 const plan = shareCarePlan(run, showReview);
 const { detailed } = plan;
 const cacheBytes = computed(() =>
@@ -271,7 +278,7 @@ const views = computed(() =>
       ...(s === 'apps' && inventory.value
         ? { inventory: inventory.value.kind, refreshInventory: !!inventory.value.refresh }
         : {}),
-      ...(s === 'apps' && data.value.apps ? { checkedApps: data.value.apps } : {}),
+      ...((s === 'apps' || s === 'performance' || s === 'storage') && data.value.apps ? { checkedApps: data.value.apps } : {}),
       ...((s === 'apps' || s === 'performance') && data.value.performance?.entries.length
         ? { checkedActivity: data.value.performance }
         : {}),
@@ -772,6 +779,37 @@ header {
 .system-care :focus-visible {
   outline: 3px solid var(--focus);
   outline-offset: 2px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion='reduced'])
+    .system-care
+    :is(nav [aria-selected='true'], .room-scene .figure, .room-scene .fact, .tasks .choice, .tasks .trail h2, .drive-view .block)
+    > .care-object {
+    animation: care-arrive 360ms cubic-bezier(0.22, 0.72, 0.28, 1) var(--arrival, 0ms) backwards;
+  }
+  .system-care :is(.fact, .choice, .block):nth-child(2) > .care-object {
+    --arrival: 35ms;
+  }
+  .system-care :is(.fact, .choice, .block):nth-child(n + 3) > .care-object {
+    --arrival: 70ms;
+  }
+}
+@keyframes care-arrive {
+  from {
+    translate: 0 5%;
+    scale: 0.92;
+    rotate: -4deg;
+  }
+  60% {
+    translate: 0 -2%;
+    scale: 1.02;
+    rotate: 1deg;
+  }
+  to {
+    translate: 0 0;
+    scale: 1;
+    rotate: 0deg;
+  }
 }
 @keyframes care-rise {
   from {

@@ -1,3 +1,6 @@
+import { appSummary, sourceGap } from './apps/summary';
+import { speedVerdict, programCount } from './performance/accuracy';
+import { browserCheck } from './coverage';
 import type { Section } from './contract';
 import type { Observations } from './check';
 import { bytes, plural } from '@/lib/format';
@@ -59,16 +62,19 @@ export function askCare(question: string): [Room, string?] | undefined {
 }
 export function appCount(data: Observations, kind: 'app' | 'startup' | 'background') {
   const sources = data.apps?.sources.filter((s) => s.kind === kind);
-  return sources?.some((s) => s.state === 'checked' || s.entries.length)
-    ? sources.reduce((n, s) => n + s.entries.length, 0)
-    : null;
+  if (!sources?.some((s) => s.state === 'checked' || s.entries.length)) return null;
+  const facts = appSummary(data.apps);
+  const number = kind === 'app' ? facts.apps : kind === 'startup' ? facts.startup : facts.background;
+  return !number && sources.some(sourceGap) ? null : number;
+}
+export function appLabel(data: Observations, kind: 'app' | 'startup' | 'background' = 'app') {
+  const count = appCount(data, kind);
+  if (count === null) return 'Not fully checked';
+  const gap = data.apps?.sources.some((s) => s.kind === kind && sourceGap(s));
+  return (gap ? 'At least ' : '') + (kind === 'app' ? plural(count, 'app') : plural(count, 'entry', 'entries'));
 }
 export function speed(data: Observations) {
-  const cpu = data.performance?.entries.reduce<number | null>(
-    (n, e) => (e.cpuPercent === null ? n : Math.max(n ?? 0, e.cpuPercent)),
-    null,
-  );
-  return cpu == null ? 'Unknown' : cpu > 50 ? 'Busy' : data.performance?.partial ? 'Partial' : 'Comfortable';
+  return speedVerdict(data.performance, !!data.storage?.activeCount).label;
 }
 export type Fact = [string, string, string, string];
 export interface Hero {
@@ -81,12 +87,8 @@ export interface Hero {
 const count = (n: number | null | undefined, word: string, rest: string, many?: string) =>
   n == null ? 'Could not check' : plural(n, word, many) + ' ' + rest;
 export function hero(room: Room, data: Observations, amount: number, held: number | null, recents: number | null): Hero {
-  const apps = appCount(data, 'app'),
-    login = appCount(data, 'startup');
-  const busy = speed(data);
-  const top = data.performance?.entries
-    .filter((e) => e.cpuPercent !== null)
-    .sort((a, b) => (b.cpuPercent ?? 0) - (a.cpuPercent ?? 0))[0];
+  const stats = appSummary(data.apps);
+  const busy = speedVerdict(data.performance, !!data.storage?.activeCount);
   const waiting = data.storage?.activeCount;
   const partial =
     !data.cleanup ||
@@ -98,11 +100,13 @@ export function hero(room: Room, data: Observations, amount: number, held: numbe
     case 'cleanup':
       return {
         title:
-          amount >= 100_000_000
-            ? bytes(amount) + ' to review'
+          amount > 0
+            ? amount < 1_000_000
+              ? 'Small files to review'
+              : (partial ? 'At least ' : '') + bytes(amount) + ' to review'
             : partial
               ? 'Some places weren’t checked'
-              : 'Nothing worth cleaning',
+              : 'No eligible files in this check',
         subtitle: amount ? 'You choose what moves to Safety Net.' : 'Your files and unsaved work stay protected.',
         facts: [
           ['clean', 'App caches', count(data.cleanup?.items.length, 'file', 'found'), 'review'],
@@ -114,11 +118,17 @@ export function hero(room: Room, data: Observations, amount: number, held: numbe
       };
     case 'apps':
       return {
-        title: apps === null ? 'Some apps weren’t counted' : plural(apps, 'app') + ' found',
-        subtitle: 'See what opens on its own and what belongs together.',
+        title: appLabel(data),
+        subtitle:
+          [
+            stats.system ? plural(stats.system, 'built-in app') + ' listed separately' : '',
+            stats.appGaps ? plural(stats.appGaps, 'place') + ' not fully checked' : '',
+          ]
+            .filter(Boolean)
+            .join(' · ') || 'See what belongs together.',
         facts: [
-          ['apps', 'Opens at login', count(login, 'entry', 'found', 'entries'), 'startup'],
-          ['gear', 'Background helpers', count(appCount(data, 'background'), 'entry', 'found', 'entries'), 'background'],
+          ['apps', 'Login items', appLabel(data, 'startup'), 'startup'],
+          ['gear', 'Background helpers', appLabel(data, 'background'), 'background'],
           ['package', 'Watch an installation', 'Compare before and after', 'watch'],
         ],
         cta: 'See my apps',
@@ -126,19 +136,14 @@ export function hero(room: Room, data: Observations, amount: number, held: numbe
       };
     case 'performance':
       return {
-        title:
-          busy === 'Comfortable' ? 'Things look comfortable' : busy === 'Busy' ? 'Your computer is busy' : 'A partial picture',
-        subtitle: !top
-          ? 'There’s no clear cause for a slowdown.'
-          : busy === 'Busy'
-            ? (/virtualization/i.test(top.name) ? 'A virtual machine' : top.name) + ' was busiest in this sample.'
-            : 'A short sample can miss a slowdown.',
+        title: busy.label === 'Checking' ? 'Checking activity…' : busy.label === 'Unknown' ? 'No reliable reading' : busy.label,
+        subtitle: busy.detail,
         facts: [
-          ['speed', 'Just now', count(data.performance?.entries.length, 'process', 'sampled', 'processes'), 'moments'],
+          ['speed', 'Just now', count(programCount(data.performance), 'program', 'sampled'), 'moments'],
           ['overview', 'QuireHut’s work', count(waiting, 'job', 'active'), 'speed'],
           ['gear', 'Activity', 'Compare readings over time', 'activity'],
         ],
-        cta: 'See what’s busy',
+        cta: 'Running apps',
         task: 'processes',
       };
     case 'privacy':
@@ -152,7 +157,7 @@ export function hero(room: Room, data: Observations, amount: number, held: numbe
             recents === null ? 'See what’s remembered' : plural(recents, 'file') + ' remembered',
             'recent',
           ],
-          ['overview', 'Browsers', count(data.privacy?.items.length, 'cache file', 'found'), 'cache'],
+          ['overview', 'Browsers', browserCheck(data.privacy), 'cache'],
           ['folder', 'Before you share', 'Find hidden details in a photo or PDF', 'sharing'],
         ],
         cta: 'Check a file before sharing',

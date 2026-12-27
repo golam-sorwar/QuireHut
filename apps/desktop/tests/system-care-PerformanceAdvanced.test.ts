@@ -144,10 +144,12 @@ describe('Slowdown evidence', () => {
     expect(slowdown(series, 2)).toMatchObject({ changed: true, after: { memory: null, seconds: null, cpu: null } });
   });
   it('suggests a new app reading only for sustained CPU and puts a full drive first', () => {
-    const list = [sample(0, 0), sample(1, 90), sample(2, 180), sample(3, 265)];
-    expect(suggestion(list.slice(0, 3))).toBeUndefined();
+    const list = [sample(0, 0), sample(1, 90), sample(2, 180), sample(3, 265), sample(4, 346), sample(5, 428)];
+    expect(suggestion(list.slice(0, 5))).toBeUndefined();
     expect(suggestion(list)?.task).toBe('processes');
-    list[3]!.vitals.scratchFree = 0;
+    list[5]!.vitals.cpuTicks = [426, 500];
+    expect(suggestion(list)).toBeUndefined();
+    list[5]!.vitals.scratchFree = 0;
     expect(suggestion(list)?.task).toBe('maintenance');
     expect(suggestion([sample(0, 0, { freeMemoryMiB: 390 })])?.task).toBe('previews');
   });

@@ -73,7 +73,11 @@ export function compareInventory(now: AppsInventory, before: AppsInventory | nul
       byName.set(entry.token, matches);
       if (!before) continue;
       const exact = prior.findIndex(
-        (r) => r.entry.version === entry.version && r.entry.modified === entry.modified && r.name === row.name,
+        (r) =>
+          r.entry.version === entry.version &&
+          r.entry.modified === entry.modified &&
+          r.entry.login === entry.login &&
+          r.name === row.name,
       );
       if (exact >= 0) prior.splice(exact, 1);
       else if (!complete(source) || !complete(oldSources.get(location(source)))) row.change = 'Check coverage';
@@ -131,6 +135,8 @@ export function canTryLogin(row: Finding) {
     !row.source.label.startsWith('RunOnce') &&
     !!row.entry.name &&
     !!row.entry.token &&
+    !row.entry.viewOnly &&
+    !['disabled', 'hidden'].includes(row.entry.login ?? '') &&
     !/(?:backup|security|password|antivirus|firewall|keychain|sync|onedrive|dropbox|defender|quirehut|foliofern)/i.test(
       row.name,
     ) &&
@@ -144,6 +150,7 @@ export interface LoginTrial {
   token: string;
   modified: number | null;
   version: string | null;
+  login?: string;
   baseline: number;
   at: number;
   reply?: 'missed' | 'fine';
@@ -157,6 +164,7 @@ export function startTrial(row: Finding, inventory: AppsInventory): LoginTrial |
     token: row.entry.token,
     modified: row.entry.modified,
     version: row.entry.version,
+    login: row.entry.login,
     baseline: inventory.observedAt,
     at: Date.now(),
   };
@@ -174,11 +182,15 @@ export function trialEvidence(trial: LoginTrial, inventory: AppsInventory) {
   if (!matches.length) return 'absent';
   const entry = matches[0]!;
   if (matches.length !== 1 || !source.entries.includes(entry) || entry.name !== trial.name) return 'uncertain';
+  if (entry.login === 'disabled' || entry.login === 'hidden') return 'disabled';
+  if (entry.login === 'enabled') return 'enabled';
   if (entry.modified !== trial.modified || entry.version !== trial.version) return 'changed';
   return 'present';
 }
 
 export const trialNotes = {
+  disabled: 'This registration is now marked off or hidden. Other ways to start may remain.',
+  enabled: 'This registration is still marked on. Check the same entry in login settings.',
   pending: 'Check the entry again after changing your login settings.',
   uncertain: 'The original entry could not be matched reliably. Check your login settings.',
   absent: 'No matching registration in the original location. Other ways to start may remain.',

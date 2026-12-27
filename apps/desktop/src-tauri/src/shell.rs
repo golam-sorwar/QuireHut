@@ -90,6 +90,13 @@ impl Shell for Desktop {
             .open_url(target, None::<&str>)
             .map_err(std::io::Error::other)
     }
+    #[cfg(windows)]
+    fn storage_settings(&self) -> std::io::Result<()> {
+        self.0
+            .opener()
+            .open_url("ms-settings:storagesense", None::<&str>)
+            .map_err(std::io::Error::other)
+    }
     fn open_trash(&self) -> std::io::Result<()> {
         #[cfg(target_os = "macos")]
         {

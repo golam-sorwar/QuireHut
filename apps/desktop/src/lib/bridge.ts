@@ -200,6 +200,9 @@ interface Results {
   systemCare: SystemCareSnapshot;
   careApps: AppsInventory;
   careActivity: CareActivity;
+  careAppFacts: import('@/bindings/CareAppFact').CareAppFact[];
+  careSpeed: CareActivity;
+  careSpaceDeep: import('@/bindings/CareFolder').CareFolder;
   careIcons: CareIcon[];
   careAppReview: CareAppReview;
   careAppRemove: CareAppReview;
@@ -212,6 +215,7 @@ interface Results {
   careManage: null;
   careTrash: import('@/bindings/CareTrash').CareTrash;
   careOpenTrash: null;
+  careStorageSettings: null;
   carePrivacySettings: null;
   careVitals: CareVitals;
   careSpace: import('@/bindings/CareFolder').CareFolder;

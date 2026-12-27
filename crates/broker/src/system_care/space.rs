@@ -1,4 +1,6 @@
 //! Automatic observations return category totals. They never mint folder or file grants.
+mod platform;
+
 use super::{
     duplicates::managed, label, ordinary, scan, unavailable, Broker, CareFolder, CareRow, Reviews, Scope, MAX_BYTES,
     MAX_DEPTH,
@@ -20,6 +22,35 @@ pub(super) struct CareSlice {
     name: String,
     logical: u64,
     files: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    allocated: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    modified: Option<u64>,
+}
+
+#[derive(Debug, Default, Serialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct CareSpaceFacts {
+    cache_bytes: u64,
+    identified: u64,
+    unknown: Option<u64>,
+    additional: Option<u64>,
+    continuing: bool,
+    overlap: bool,
+    reasons: Vec<String>,
+    volumes: Vec<CareDriveVolume>,
+    cloud: usize,
+}
+
+#[derive(Debug, Serialize, TS)]
+#[ts(export)]
+struct CareDriveVolume {
+    name: String,
+    free: u64,
+    capacity: u64,
 }
 
 fn family(path: &Path) -> &'static str {
@@ -51,6 +82,9 @@ fn approved(home: &Path, relative: &str) -> Result<Option<Scope>> {
     let mut path = home.to_path_buf();
     for dir in relative.split('/') {
         path.push(dir);
+        if !super::insight::local_mount(&path) {
+            return Err(unavailable());
+        }
         match fs::symlink_metadata(&path) {
             Ok(m) if ordinary(&m) && m.is_dir() => (),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -64,19 +98,59 @@ fn approved(home: &Path, relative: &str) -> Result<Option<Scope>> {
     Ok(Some(scope))
 }
 
-const PERSONAL: [(&str, &str); 3] = [
+const PERSONAL: &[(&str, &str)] = &[
     ("Downloads", "Downloads"),
     ("Documents", "Documents"),
     ("Desktop", "Desktop"),
 ];
+
+// This additional access is requested separately. Only the displayed names and top-level
+// groups leave the broker. We never traverse accounts, Keychains, Mail or cloud containers.
 const LIBRARIES: &[(&str, &str)] = &[
-    ("Pictures", "Pictures"),
-    ("Music", "Music"),
     ("Movies", "Movies"),
     ("Videos", "Videos"),
+    ("Pictures", "Pictures"),
+    ("Music", "Music"),
     ("Projects", "Projects"),
+    ("Developer", "Projects"),
+    ("Code", "Projects"),
+    ("Repos", "Projects"),
+    ("src", "Projects"),
+    ("VirtualBox VMs", "Virtual machines"),
+    ("Virtual Machines", "Virtual machines"),
+    ("Parallels", "Virtual machines"),
+    #[cfg(target_os = "macos")]
+    ("Library/Application Support/MobileSync/Backup", "Phone backups"),
+    #[cfg(target_os = "macos")]
+    ("Library/Application Support", "App data"),
+    #[cfg(target_os = "macos")]
+    (".Trash", "Trash"),
+    #[cfg(target_os = "linux")]
+    (".local/share/Trash/files", "Trash"),
+    #[cfg(target_os = "linux")]
+    (".local/share", "App data"),
+    #[cfg(target_os = "linux")]
+    (".var/app", "App data"),
+    #[cfg(windows)]
+    ("Apple/MobileSync/Backup", "Phone backups"),
+    #[cfg(windows)]
+    ("AppData/Roaming/Apple Computer/MobileSync/Backup", "Phone backups"),
+    #[cfg(windows)]
+    ("AppData/Local", "App data"),
+    #[cfg(windows)]
+    ("AppData/Roaming", "App data"),
 ];
+
 const KNOWN: &[(&str, &str)] = &[
+    #[cfg(target_os = "macos")]
+    ("Library/Caches", "App caches"),
+    #[cfg(windows)]
+    ("AppData/Local/Temp", "App temporary files"),
+    #[cfg(windows)]
+    ("AppData/Local/Microsoft/Edge/User Data/Default/Cache", "Edge cache"),
+    #[cfg(windows)]
+    ("AppData/Local/Google/Chrome/User Data/Default/Cache", "Chrome cache"),
+    (".cache", "Local cache"),
     (".cargo/registry/cache", "Cargo downloads"),
     (".nuget/packages", "NuGet packages"),
     (".gradle/caches", "Gradle caches"),
@@ -84,40 +158,177 @@ const KNOWN: &[(&str, &str)] = &[
     (".lmstudio/models", "LM Studio models"),
     #[cfg(unix)]
     (".npm/_cacache", "npm cache"),
-    #[cfg(target_os = "macos")]
-    ("Library/Caches", "App caches"),
     #[cfg(windows)]
     ("AppData/Local/npm-cache", "npm cache"),
     #[cfg(windows)]
-    ("AppData/Local/Temp", "App temporary files"),
-    #[cfg(windows)]
-    ("AppData/Local/Microsoft/Edge/User Data/Default/Cache", "Edge cache"),
-    #[cfg(windows)]
-    ("AppData/Local/Google/Chrome/User Data/Default/Cache", "Chrome cache"),
-    #[cfg(windows)]
     ("AppData/Local/pip/Cache", "pip cache"),
-    (".cache", "Local cache"),
 ];
+
+const EXTRA: &[(&str, &str)] = &[
+    ("Applications", "Apps"),
+    #[cfg(target_os = "macos")]
+    ("Library/Developer", "Developer tools"),
+    #[cfg(target_os = "linux")]
+    (".local/share/flatpak/app", "Apps"),
+    #[cfg(target_os = "linux")]
+    (".local/share/flatpak/runtime", "Flatpak runtimes"),
+    #[cfg(target_os = "linux")]
+    (".rustup/toolchains", "Developer tools"),
+    #[cfg(windows)]
+    ("AppData/Local/Programs", "Apps"),
+    #[cfg(windows)]
+    ("AppData/Local/Android/Sdk", "Developer tools"),
+    #[cfg(windows)]
+    ("AppData/Local/Docker", "Developer tools"),
+];
+
+#[cfg(target_os = "macos")]
+const SYSTEM: &[(&str, &str)] = &[
+    ("Applications", "Apps"),
+    ("System/Applications", "Apps"),
+    ("Library/Developer", "Developer tools"),
+    ("System/Library", "System"),
+];
+#[cfg(target_os = "linux")]
+const SYSTEM: &[(&str, &str)] = &[
+    ("opt", "Apps"),
+    ("usr/bin", "Apps"),
+    ("usr/local/bin", "Apps"),
+    ("var/lib/flatpak/app", "Apps"),
+    ("var/lib/flatpak/runtime", "Flatpak runtimes"),
+    ("var/lib/snapd/snaps", "Snap packages"),
+    ("var/cache/apt/archives", "Package downloads"),
+    ("usr/lib", "System"),
+    ("usr/share", "System"),
+    ("var/log", "System logs"),
+    ("boot", "Boot files"),
+];
+#[cfg(windows)]
+const SYSTEM: &[(&str, &str)] = &[
+    ("Program Files", "Apps"),
+    ("Program Files (x86)", "Apps"),
+    ("Windows", "System"),
+    ("Windows.old", "Previous Windows"),
+];
+
+fn cache(label: &str) -> bool {
+    matches!(
+        label,
+        "Local cache" | "App caches" | "Edge cache" | "Chrome cache" | "App temporary files"
+    )
+}
 
 struct Walk<'a> {
     stop: &'a AtomicBool,
     until: Instant,
     left: usize,
     seen: HashSet<(u64, u64)>,
+    deep: bool,
+    facts: CareSpaceFacts,
 }
 
+fn private_name(path: &Path) -> String {
+    path.components()
+        .next()
+        .map(|n| label(n.as_os_str()))
+        .unwrap_or_default()
+}
+
+fn photo(name: &str) -> bool {
+    name.ends_with(".photoslibrary") || name.ends_with(".photolibrary")
+}
+fn cloud(name: &str) -> bool {
+    name.ends_with(".icloud")
+        || matches!(
+            name,
+            "icloud drive"
+                | "onedrive"
+                | "mobile documents"
+                | "cloudstorage"
+                | "dropbox"
+                | "google drive"
+                | "googledrive"
+                | "nextcloud"
+        )
+        || name.starts_with("onedrive - ")
+}
+
+fn detail(relative: &Path, category: &str, names: bool) -> String {
+    let first = private_name(relative);
+    if names
+        && (matches!(
+            category,
+            "App data"
+                | "Phone backups"
+                | "Virtual machines"
+                | "Projects"
+                | "Ollama models"
+                | "LM Studio models"
+                | "Apps"
+        ) || photo(&first.to_ascii_lowercase()))
+    {
+        return first;
+    }
+    family(relative).to_string()
+}
+
+fn combined(slices: &mut Vec<CareSlice>, mut slice: CareSlice) {
+    if let Some(old) = slices.iter_mut().find(|r| r.name == slice.name) {
+        old.logical += slice.logical;
+        old.files += slice.files;
+        old.allocated = old.allocated.zip(slice.allocated).map(|(a, b)| a + b);
+        old.modified = old.modified.max(slice.modified);
+    } else {
+        if slice.name.is_empty() {
+            slice.name = "Other files".into();
+        }
+        slices.push(slice);
+    }
+}
+
+fn top(slices: &mut Vec<CareSlice>, count: usize) {
+    slices.sort_by_key(|s| std::cmp::Reverse(s.allocated.unwrap_or(s.logical)));
+    slices.truncate(count);
+}
+
+fn add_row(total: &mut CareFolder, mut row: CareRow) {
+    if let Some(old) = total.rows.iter_mut().find(|other| other.name == row.name) {
+        old.logical += row.logical;
+        old.files += row.files;
+        old.allocated = old.allocated.zip(row.allocated).map(|(a, b)| a + b);
+        old.skipped += row.skipped;
+        let groups = old.breakdown.get_or_insert_default();
+        for slice in row.breakdown.take().unwrap_or_default() {
+            combined(groups, slice);
+        }
+        let large = old.largest.get_or_insert_default();
+        large.extend(row.largest.take().unwrap_or_default());
+        top(large, 24);
+    } else {
+        total.rows.push(row);
+    }
+}
 impl Walk<'_> {
-    fn area(&mut self, root: &Scope, total: &mut CareFolder, label_name: &str, personal: bool) -> Result<CareRow> {
+    fn area(
+        &mut self,
+        root: &Scope,
+        total: &mut CareFolder,
+        category: &str,
+        names: bool,
+        personal: bool,
+        roots: &HashSet<std::path::PathBuf>,
+    ) -> Result<CareRow> {
         root.root.check()?;
         let mut row = CareRow {
-            name: label_name.into(),
+            name: category.into(),
             directory: true,
+            allocated: Some(0),
             ..Default::default()
         };
         let mut stack = vec![fs::read_dir(&root.path).map_err(|_| unavailable())?];
-        let mut groups = BTreeMap::<&'static str, CareSlice>::new();
+        let mut groups = BTreeMap::<String, CareSlice>::new();
         let mut largest = Vec::new();
-        let mut local = 25_000;
+        let mut local = if self.deep { 2_000_000 } else { 5_000 };
         while let Some(dir) = stack.last_mut() {
             if self.stop.load(Relaxed) {
                 return Err(FfError::Cancelled);
@@ -140,8 +351,25 @@ impl Walk<'_> {
             };
             let path = entry.path();
             let name = entry.file_name();
-            if managed(&name) || !root.accepts(&path, &meta) || (personal && name.to_string_lossy().starts_with('.')) {
+            let lower = name.to_string_lossy().to_ascii_lowercase();
+            if meta.is_dir() && roots.contains(&path) {
+                // A more specific area (e.g. phone backups inside app data) has its own reading.
+                continue;
+            }
+            let bundle = lower.ends_with(".app") && category == "Apps" || photo(&lower) && category == "Pictures";
+            if !root.accepts(&path, &meta)
+                || managed(&name) && !bundle
+                || (personal && lower.starts_with('.'))
+                || category == "App data"
+                    && matches!(
+                        lower.as_str(),
+                        "cookies" | "passwords" | "keychains" | "credentials" | "wallet" | "mail" | "secrets"
+                    )
+            {
                 row.skipped += 1;
+                if cloud(&lower) {
+                    self.facts.cloud += 1;
+                }
                 continue;
             }
             if meta.is_dir() {
@@ -157,42 +385,76 @@ impl Walk<'_> {
                 }
                 continue;
             }
-            if total.logical.saturating_add(meta.len()) > MAX_BYTES {
+            let Some(allocated) = platform::allocated(&entry, &meta) else {
+                row.skipped += 1;
+                continue;
+            };
+            if total.logical.saturating_add(meta.len()) > MAX_BYTES
+                || total.allocated.unwrap_or(0).saturating_add(allocated) > MAX_BYTES
+            {
                 row.skipped += 1;
                 continue;
             }
             if !scan::count_once(&entry, &meta, &mut self.seen, &mut total.linked, &mut row.skipped) {
                 continue;
             }
-            let group = family(&path);
-            let slice = groups.entry(group).or_insert_with(|| CareSlice {
-                name: group.into(),
+            let relative = path.strip_prefix(&root.path).map_err(|_| unavailable())?;
+            let group = detail(relative, category, names);
+            let key = if groups.len() < 256 || groups.contains_key(&group) {
+                group
+            } else {
+                "Other files".into()
+            };
+            let modified = names
+                .then(|| {
+                    meta.modified()
+                        .ok()?
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .ok()
+                        .map(|d| d.as_millis() as u64)
+                })
+                .flatten()
+                .filter(|n| *n <= MAX_BYTES);
+            let slice = groups.entry(key.clone()).or_insert_with(|| CareSlice {
+                name: key,
+                allocated: Some(0),
                 ..Default::default()
             });
             slice.logical += meta.len();
+            *slice.allocated.get_or_insert(0) += allocated;
+            slice.modified = slice.modified.max(modified);
             slice.files += 1;
             row.logical += meta.len();
+            *row.allocated.get_or_insert(0) += allocated;
             row.files += 1;
             total.logical += meta.len();
+            *total.allocated.get_or_insert(0) += allocated;
             total.files += 1;
-            if personal && meta.len() > 0 {
+            if cache(category) {
+                self.facts.cache_bytes += meta.len();
+            }
+            if personal
+                && meta.len() > 0
+                && !matches!(category, "App data" | "Phone backups" | "Trash" | "Virtual machines")
+                && !photo(&private_name(relative).to_ascii_lowercase())
+            {
                 largest.push(CareSlice {
                     name: label(&name),
                     logical: meta.len(),
                     files: 1,
+                    allocated: Some(allocated),
+                    modified,
                 });
-                if largest.len() == 32 {
-                    largest.sort_by_key(|s| std::cmp::Reverse(s.logical));
-                    largest.truncate(12);
+                if largest.len() == 48 {
+                    top(&mut largest, 24);
                 }
             }
         }
         let mut slices: Vec<_> = groups.into_values().collect();
-        slices.sort_by_key(|s| std::cmp::Reverse(s.logical));
+        slices.sort_by_key(|s| std::cmp::Reverse(s.allocated.unwrap_or(s.logical)));
         row.breakdown = Some(slices);
         if personal {
-            largest.sort_by_key(|s| std::cmp::Reverse(s.logical));
-            largest.truncate(12);
+            top(&mut largest, 24);
             row.largest = Some(largest);
         }
         total.skipped += row.skipped;
@@ -200,13 +462,35 @@ impl Walk<'_> {
     }
 }
 
-fn measure(home: &Path, personal: bool, libraries: bool, stop: &AtomicBool) -> Result<CareFolder> {
+fn reconcile(facts: &mut CareSpaceFacts, total: &CareFolder) {
+    let used = total.capacity.zip(total.free).and_then(|(c, f)| c.checked_sub(f));
+    let measured = total.allocated.unwrap_or(0);
+    // Shared extents, snapshots or a concurrent change can make allocation exceed volume usage.
+    // We cannot attribute the excess to a file. Show the separate readings, never scale the claims.
+    facts.overlap = used.is_some_and(|n| n < measured);
+    facts.identified = if facts.overlap { 0 } else { measured };
+    facts.unknown = used.map(|n| n - facts.identified);
+}
+
+#[derive(Clone, Copy)]
+enum Phase {
+    First,
+    Full,
+    #[cfg(test)]
+    Fixture,
+}
+
+fn measure_map(home: &Path, personal: bool, libraries: bool, stop: &AtomicBool, phase: Phase) -> Result<CareFolder> {
+    if stop.load(Relaxed) {
+        return Err(FfError::Cancelled);
+    }
     #[cfg(windows)]
     if !super::apps::fixed_drive(home) {
         return Err(unavailable());
     }
     if !home.is_absolute()
         || home.iter().any(managed)
+        || !super::insight::local_mount(home)
         || home
             .ancestors()
             .any(|p| !fs::symlink_metadata(p).is_ok_and(|m| ordinary(&m) && m.is_dir()))
@@ -214,62 +498,111 @@ fn measure(home: &Path, personal: bool, libraries: bool, stop: &AtomicBool) -> R
         return Err(unavailable());
     }
     let home = Scope::new(home)?;
-    let space = ff_export::disk::space(&home.path);
+    let deep = !matches!(phase, Phase::First);
+    let system = matches!(phase, Phase::Full);
     let mut total = CareFolder {
-        free: space.map(|s| s.0).filter(|v| *v <= MAX_BYTES),
-        capacity: space.and_then(|(f, c)| (c >= f && c > 0 && c <= MAX_BYTES).then_some(c)),
+        allocated: Some(0),
         ..Default::default()
     };
     let mut walk = Walk {
         stop,
-        until: Instant::now() + Duration::from_secs(4),
-        left: 100_000,
+        deep,
+        until: Instant::now()
+            + if deep {
+                Duration::from_secs(300)
+            } else {
+                Duration::from_millis(1250)
+            },
+        left: if deep { 5_000_000 } else { 50_000 },
         seen: HashSet::new(),
+        facts: CareSpaceFacts {
+            continuing: !deep,
+            ..Default::default()
+        },
     };
-    for (relative, name) in PERSONAL
+    let mut areas = Vec::new();
+    for &(relative, label) in PERSONAL
         .iter()
         .filter(|_| personal)
+        .chain(KNOWN)
+        .chain(EXTRA.iter().filter(|_| deep))
         .chain(LIBRARIES.iter().filter(|_| libraries))
-        .chain(KNOWN.iter())
     {
+        let files = PERSONAL.iter().chain(LIBRARIES).any(|(path, _)| *path == relative);
+        let names = files || libraries && matches!(label, "Apps" | "Ollama models" | "LM Studio models");
+        areas.push((home.path.as_path(), relative, label, names, files));
+    }
+    if system {
+        let start = home.path.ancestors().last().ok_or_else(unavailable)?;
+        for &(relative, label) in SYSTEM {
+            areas.push((start, relative, label, libraries && label == "Apps", false));
+        }
+    }
+    let roots = areas.iter().map(|(base, relative, ..)| base.join(relative)).collect();
+    for (base, relative, name, names, files) in areas {
         if stop.load(Relaxed) {
             return Err(FfError::Cancelled);
         }
-        let scope = match approved(&home.path, relative) {
+        let scope = match approved(base, relative) {
             Ok(Some(s)) if !s.key.zip(home.key).is_some_and(|(a, b)| a.0 != b.0) => s,
-            Ok(None) if !PERSONAL.iter().any(|(path, _)| path == relative) => continue,
+            Ok(None) if !PERSONAL.iter().any(|(path, _)| *path == relative) => continue,
             _ => {
                 total.skipped += 1;
+                walk.facts.reasons.push(name.into());
                 continue;
             }
         };
-        let personal = PERSONAL
-            .iter()
-            .chain(LIBRARIES.iter())
-            .any(|(path, _)| path == relative);
-        match walk.area(&scope, &mut total, name, personal) {
-            Ok(row) if row.files > 0 || personal => total.rows.push(row),
+        match walk.area(&scope, &mut total, name, names, files, &roots) {
+            Ok(row) if row.files > 0 || files || row.skipped > 0 => add_row(&mut total, row),
             Ok(_) => (),
             Err(FfError::Cancelled) => return Err(FfError::Cancelled),
-            Err(_) => total.skipped += 1,
+            Err(_) => {
+                total.skipped += 1;
+                walk.facts.reasons.push(name.into());
+            }
         }
-        if scope.root.check().is_err() {
-            return Err(unavailable());
-        }
+        scope.root.check()?;
     }
     home.root.check()?;
+    if let Some((free, capacity)) =
+        ff_export::disk::space(&home.path).filter(|(f, c)| c >= f && *c > 0 && *c <= MAX_BYTES)
+    {
+        total.free = Some(free);
+        total.capacity = Some(capacity);
+        if system {
+            walk.facts.additional = platform::additional(&home.path, free, capacity);
+        }
+    }
+    if system {
+        walk.facts.volumes = platform::volumes(&home.path);
+    }
+    walk.facts.reasons.sort();
+    walk.facts.reasons.dedup();
     scan::trim(&mut total);
+    reconcile(&mut walk.facts, &total);
+    total.space = Some(walk.facts);
     Ok(total)
+}
+
+#[cfg(test)]
+fn measure(home: &Path, personal: bool, libraries: bool, stop: &AtomicBool) -> Result<CareFolder> {
+    measure_map(home, personal, libraries, stop, Phase::Fixture)
 }
 
 impl Reviews {
     pub fn space(&self, broker: &Broker, id: &str, personal: bool, libraries: bool) -> Result<CareFolder> {
+        self.drive(broker, id, personal, libraries, Phase::First)
+    }
+    pub fn space_deep(&self, broker: &Broker, id: &str, personal: bool, libraries: bool) -> Result<CareFolder> {
+        self.drive(broker, id, personal, libraries, Phase::Full)
+    }
+    fn drive(&self, broker: &Broker, id: &str, personal: bool, libraries: bool, phase: Phase) -> Result<CareFolder> {
         self.task(id, None, |_, stop| {
             if broker.queue.active() > 0 {
                 return Err(FfError::invalid("wait for the export to finish"));
             }
             let home = std::env::home_dir().ok_or_else(unavailable)?;
-            let mut map = measure(&home, personal, libraries, stop)?;
+            let mut map = measure_map(&home, personal, libraries, stop, phase)?;
             map.external_drive = super::insight::external_drive();
             Ok(map)
         })
@@ -310,5 +643,93 @@ mod tests {
         assert!(included.skipped >= 2);
         stop.store(true, Relaxed);
         assert!(matches!(measure(&home, true, true, &stop), Err(FfError::Cancelled)));
+    }
+
+    #[test]
+    fn coverage_measures_the_difference_without_scaling_unknown_space() {
+        let mut facts = CareSpaceFacts::default();
+        for (used, allocated, known, unknown) in
+            [(100, 70, 70, 30), (100, 80, 80, 20), (100, 101, 0, 100), (0, 0, 0, 0)]
+        {
+            let total = CareFolder {
+                capacity: Some(500),
+                free: Some(500 - used),
+                allocated: Some(allocated),
+                ..Default::default()
+            };
+            reconcile(&mut facts, &total);
+            assert_eq!(facts.identified, known);
+            assert_eq!(facts.unknown, Some(unknown));
+            assert_eq!(facts.identified + facts.unknown.unwrap(), used);
+            assert_eq!(facts.overlap, allocated > used);
+        }
+        reconcile(&mut facts, &CareFolder::default());
+        assert_eq!(facts.unknown, None);
+    }
+
+    #[test]
+    fn libraries_count_a_sparse_disk_once_and_keep_the_photo_library_together() {
+        let folder = tempfile::tempdir().unwrap();
+        let home = folder.path().canonicalize().unwrap();
+        for group in [
+            "Movies",
+            "Pictures/Memories.photoslibrary",
+            "Projects",
+            "VirtualBox VMs/Test",
+            ".cache",
+        ] {
+            fs::create_dir_all(home.join(group)).unwrap();
+        }
+        let film = home.join("Movies/holiday.mp4");
+        fs::write(&film, vec![1u8; 65536]).unwrap();
+        fs::hard_link(&film, home.join("Projects/holiday.mp4")).unwrap();
+        let picture = home.join("Pictures/Memories.photoslibrary/private.jpg");
+        fs::write(&picture, b"local").unwrap();
+        let cache = home.join(".cache/protected.bin");
+        fs::write(&cache, b"cached").unwrap();
+        let disk = home.join("VirtualBox VMs/Test/virtual.vdi");
+        fs::File::create(&disk).unwrap().set_len(64 << 20).unwrap();
+        let stop = AtomicBool::new(false);
+        let result = measure(&home, false, true, &stop).unwrap();
+        let facts = result.space.as_ref().unwrap();
+        assert_eq!(facts.cache_bytes, 6);
+        assert_eq!(result.linked, 1);
+        assert_eq!(result.logical, (64 << 20) + 65536 + 11);
+        assert_eq!(result.files, 4);
+        assert_eq!(
+            result.allocated,
+            Some(result.rows.iter().map(|r| r.allocated.unwrap()).sum::<u64>())
+        );
+        assert_eq!(
+            facts.identified + facts.unknown.unwrap(),
+            result.capacity.unwrap() - result.free.unwrap()
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let actual = [film, picture, cache, disk]
+                .iter()
+                .map(|p| fs::metadata(p).unwrap().blocks() * 512)
+                .sum::<u64>();
+            assert_eq!(result.allocated, Some(actual));
+        }
+        let shown = serde_json::to_string(&result).unwrap();
+        assert!(shown.contains("Memories.photoslibrary") && shown.contains("Movies"));
+        assert!(!shown.contains("private.jpg") && !shown.contains("protected.bin") && !shown.contains("virtual.vdi"));
+    }
+
+    #[test]
+    fn early_and_complete_readings_distinguish_limits_from_counts() {
+        let folder = tempfile::tempdir().unwrap();
+        let home = folder.path().canonicalize().unwrap();
+        fs::create_dir(home.join("Movies")).unwrap();
+        fs::write(home.join("Movies/Film.mov"), b"frames").unwrap();
+        let stop = AtomicBool::new(false);
+        let quick = measure_map(&home, false, true, &stop, Phase::First).unwrap();
+        assert!(quick.space.unwrap().continuing);
+        let measured = measure(&home, false, true, &stop).unwrap();
+        assert!(!measured.space.unwrap().continuing);
+        assert_eq!(measured.rows[0].name, "Movies");
+        assert_eq!(measured.rows[0].logical, 6);
     }
 }

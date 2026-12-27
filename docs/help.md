@@ -113,7 +113,7 @@ More tools are under **All tools → Video Tools** and **Audio Tools**:
 
 ## System Care
 
-Open **System Care** from Home. You can start without a document. Choose an icon on the left for an answer about one area. For more choices, open the list of tools below the answer. **Ask Care** understands short questions such as “My laptop is full”. It opens the relevant screen on this computer and never changes your files.
+Open **System Care** from Home. Icons move briefly as you open rooms and details. Reduce motion in Settings or on your computer to keep them still. You can start without a document. Choose an icon on the left for an answer about one area. For more choices, open the list of tools below the answer. **Ask Care** understands short questions such as “My laptop is full”. It opens the relevant screen on this computer and never changes your files.
 
 ### Run a Care Check
 
@@ -138,7 +138,9 @@ Choose **Device info** to check the macOS version, Windows build or Linux kernel
 
 ### Find copies and see what grew
 
-**Space** opens a map of measured locations. The drive reading covers more than these blocks. Select a block to see its contents. Choose **Include Downloads, Desktop and Documents** to look in those folders too. Open **Details** for a separate choice to include Pictures, Music, Movies, Videos and Projects. You can exclude them again. For a space goal, choose **10 GB**, **20 GB**, **50 GB** or **Other**. **Select caches for goal** suggests eligible groups when available. Check what is selected before choosing **Review**. A goal can exceed the available selection.
+In **Space → Details** on Windows, open Storage settings to review system files. Removing a previous Windows installation takes away the option to go back. On Linux, expand **Check with your system** to copy read-only checks for the areas found. QuireHut never runs them.
+
+**Space** opens a map of measured locations. The map can keep measuring after the first reading. Choose **Not identified** for reasons some space cannot be explained. A second amount on a Mac estimates what the system might make available later. Only the first amount is free now. The drive reading covers more than these blocks. Select a block to see its contents. Choose **Include Downloads, Desktop and Documents** to look in those folders too. Open **Details** for a separate choice to include Pictures, Music, Movies, Videos and Projects. You can exclude them again. For a space goal, choose **10 GB**, **20 GB**, **50 GB** or **Other**. **Select caches for goal** suggests eligible groups when available. Check what is selected before choosing **Review**. A goal can exceed the available selection.
 
 1. For a closer look, choose **Another drive or folder**. Subfolders are included at first. Open a folder and use the trail above the map to go back. Filter by type, minimum size, old installers, downloads or projects. For a longer check, pause and resume within five minutes. **Protect as reference** keeps the chosen folder and its subfolders out of cleanup until you change or clear the folder or close the tab. Use the back button to open another task. In **Track folder size**, choose **Save comparison point** to keep the current sizes in this tab. Choose **Refresh reading** later to see what changed. **Save totals** keeps a dated reading after you quit. Readings omit folder names, so keep track of which folder you checked.
 2. Open **Find copies & similar photos**. For pictures, turn on **Also look for similar photos**. Choose **Compare file contents** to find exact matches. Small previews start blurred. Compare similar pictures side by side or with the slider. **Zoom both** shows the same part of each picture. Zooming a preview can miss fine detail, so check the originals.
@@ -195,6 +197,7 @@ If the reviewed app is absent from the checked locations, **Check leftovers** ma
 
 ### Check startup and privacy
 
+- Choose **See my apps** in **Apps**. Search and sort the list. **At least** means the check missed part of a location. Built-in apps are listed separately. Open **Detailed** for coverage. A login trial can leave a reminder here after restarting. The reminder keeps no app name.
 - In **Apps**, choose **What opens at login?** or **Background apps**. These lists show entries that may start automatically. They cannot tell you what is running now. Open the system controls or folders to make changes. On Linux, these shortcuts open the file manager. Choose **Check for changes** to compare the last two readings.
 - In **Privacy → Check before sharing**, drop a photo or PDF or choose **Check a file**. Review the hidden details found in a local PDF or photo. Choose **Prepare a clean copy** and pick the original again. Review what the cleaning tool will remove and save a new copy. Return to **Check before sharing** and use **Compare another copy** to check an export of the same kind. Keep signed originals. Also review what is visible on each page or in the picture.
 - In **Privacy → Clear the recent list**, choose **Review recent list** when history is on. Check the count before clearing the list. Your files stay in place. Use **Undo clear** before quitting. In **Review local records**, **Keep this reading** lets you compare settings and counts after a refresh.
@@ -203,7 +206,7 @@ If the reviewed app is absent from the checked locations, **Check leftovers** ma
 
 ### Check a busy queue or a large job
 
-In **Speed**, open **Just now** to compare recent samples. In **Running apps**, compare processor and memory use. Take another reading to see what changed. Apps with the same name can appear together. A short check can miss a spike.
+Open **Speed** for a short observation. The ten busiest groups are only part of the measured programs. A sustained warning needs several readings. In **Speed**, open **Just now** to compare recent samples. In **Running apps**, compare processor and memory use. Take another reading to see what changed. Apps with the same name can appear together. A short check can miss a spike.
 
 In **Speed → See what’s busy**, choose **Start checking** and **Mark slowdown** to compare processor use and active workers before and after a delay. The timeline compares processor use, available memory, free space on the temporary drive and power when measured. The processor chart needs two readings. Choose **Keep for comparison** to compare another run. Choose **Free unused previews** to release idle previews. Files load again when you return to them. Open **Adjust job speed** to preview a change before choosing **Save speed**. Active files continue. You can restore the previous choice here until the speed changes again or the tab closes.
 
@@ -218,6 +221,8 @@ For a call, recording, presentation or trip, open **Get ready**. **Help someone*
 **Will it fit?** can use a waiting job as a starting point. The size of an input is no guarantee of the size of the result. In **Fix it → Check space before a job**, enter your expected output and temporary space. Include other work that needs space at the same time. Choose **Check space** for an estimate. To watch temporary space only while this panel is visible, open **Remind me while I’m here**. Set a warning level and frequency, then choose **Start checks**. Leaving the panel or refreshing stops these checks.
 
 ### Get warnings while QuireHut is open
+
+After your first check, you can choose whether to get low-space warnings. Choosing **Yes** checks space for your work every five minutes while the app is open. It never changes files. For more choices, use **Fix it**.
 
 1. Open **Fix it → Get warnings → Choose warnings**. Select a frequency and a threshold for free space on the temporary drive, CPU use or both. You can pause overnight or require external power.
 2. Choose **Enable background checks**. This replaces the panel timer. Checks continue when you leave System Care or minimise QuireHut. They wait for active jobs to finish.

@@ -59,6 +59,20 @@ export function useCareReview(tabId: string, visible: ComputedRef<boolean>) {
     mapIssue.value = 'Check stopped. The previous map is unchanged.';
     void call('cancelSystemCare', { id }).catch(() => {});
   }
+  async function finishDrive(id: string, include: boolean, media: boolean) {
+    try {
+      const reading = await call('careSpaceDeep', { id, personal: include, libraries: media });
+      if (mapping.value !== id || !visible.value) return;
+      if (!reading?.space || !Array.isArray(reading.rows)) throw new Error();
+      drive.value = reading;
+      mappedAt.value = Date.now();
+    } catch {
+      if (mapping.value === id) mapIssue.value = 'Showing the first reading. Recheck to finish measuring.';
+    } finally {
+      if (mapping.value === id) mapping.value = '';
+    }
+  }
+
   async function mapDrive(include = personal.value, media = libraries.value) {
     if (!visible.value || mapping.value) return;
     requestedPersonal = include;
@@ -86,6 +100,12 @@ export function useCareReview(tabId: string, visible: ComputedRef<boolean>) {
       personal.value = include;
       libraries.value = media;
       mappedAt.value = Date.now();
+      if (reading.space?.continuing) {
+        // The first result is useful immediately. Scope changes and cancellation invalidate the background reading.
+        const next = crypto.randomUUID();
+        mapping.value = next;
+        void finishDrive(next, include, media);
+      }
     } catch {
       if (mapping.value === id) {
         // A failed refresh must not make an old free-space figure look current in Overview.

@@ -10,7 +10,7 @@ export function blockIcon(title: string) {
   if (/project|npm |gradle|source code|model/i.test(title)) return 'code';
   if (/archive|install|package|\.pkg$|\.dmg$/i.test(title)) return 'package';
   if (/app|browser|temp|cache/i.test(title)) return 'apps';
-  if (/system|other|unclassified/i.test(title)) return 'gear';
+  if (/system|other|unclassified|not identified/i.test(title)) return 'gear';
   return 'folder';
 }
 
@@ -43,8 +43,20 @@ export function towardsGoal(groups: Group[], goal: number, selected: number) {
   return keys;
 }
 
-export function asRow({ name, logical, files }: { name: string; logical: number; files: number }): CareRow {
-  return { name, logical, files, directory: false, allocated: null, skipped: 0 };
+export function asRow({
+  name,
+  logical,
+  files,
+  allocated,
+  modified,
+}: {
+  name: string;
+  logical: number;
+  files: number;
+  allocated?: number;
+  modified?: number;
+}): CareRow {
+  return { name, logical, files, directory: false, allocated: allocated ?? null, skipped: 0, modified };
 }
 
 export function volume(reading: CareFolder | null) {
@@ -69,4 +81,35 @@ export function grew(before: CareFolder | null, now: CareFolder | null) {
     .map((row) => ({ name: row.name, bytes: row.logical - (prior.get(row.name) ?? row.logical) }))
     .filter((row) => row.bytes > 0)
     .sort((a, b) => b.bytes - a.bytes);
+}
+
+export const unknownLabel = 'Not identified';
+export const smallerLabel = 'Other measured items';
+
+export function coverage(reading: CareFolder | null) {
+  const disk = volume(reading);
+  const facts = reading?.space;
+  if (!disk || !reading || !facts) return null;
+  const sum = reading.rows.reduce((n, r) => n + (known(r.allocated) ? r.allocated : 0), 0);
+  const reliable =
+    !facts.overlap &&
+    known(facts.identified) &&
+    known(facts.unknown) &&
+    facts.identified === sum &&
+    facts.identified + facts.unknown === disk.used;
+  const identified = reliable ? sum : 0;
+  const unknown = disk.used - identified;
+  return { identified, unknown, reliable, used: disk.used, enough: disk.used > 0 && identified >= disk.used * 0.8 };
+}
+
+export function mapAreas(reading: CareFolder | null, part?: CareRow) {
+  const rows = part?.breakdown?.map(asRow) ?? reading?.rows ?? [];
+  if (!reading?.space) return rows;
+  const allocation = rows
+    .map((row) => ({ ...row, logical: known(row.allocated) ? row.allocated : 0 }))
+    .sort((a, b) => b.logical - a.logical);
+  const fact = coverage(reading);
+  if (part || !fact) return allocation;
+  const identified = fact.reliable ? allocation : [];
+  return [...identified, asRow({ name: unknownLabel, logical: fact.unknown, files: 0 })];
 }

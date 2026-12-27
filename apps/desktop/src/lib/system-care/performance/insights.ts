@@ -1,5 +1,6 @@
 import type { CareActivity } from '@/bindings/CareActivity';
 import { cpuPercent, sampleInterval, type Sample } from './monitor';
+import { speedVerdict } from './accuracy';
 
 export type Metric = 'cpuPercent' | 'memoryBytes' | 'instances';
 
@@ -80,19 +81,20 @@ export function suggestion(samples: readonly Sample[]) {
       hint: 'Check the drive used for temporary work before starting another job.',
       icon: 'folder',
     } as const;
-  const recent = samples.slice(-4);
+  const recent = samples.slice(-6);
   const sustained =
-    recent.length === 4 &&
+    recent.length === 6 &&
+    v.observedAt - recent[0]!.vitals.observedAt >= 10_000 &&
     recent.slice(1).every((s, i) => {
       const previous = recent[i]!.vitals;
       const dt = s.vitals.observedAt - previous.observedAt;
-      return dt > 0 && dt < 2 * sampleInterval && (cpuPercent(previous.cpuTicks, s.vitals.cpuTicks) ?? 0) >= 85;
+      return dt > 0 && dt < 2 * sampleInterval && (cpuPercent(previous.cpuTicks, s.vitals.cpuTicks) ?? 0) > 80;
     });
   if (sustained)
     return {
       task: 'processes',
       title: 'See running apps',
-      hint: 'CPU stayed at 85% or more for three intervals. Check which apps are busy now.',
+      hint: 'Processor use stayed above 80% for ten seconds. Check which apps are busy now.',
       icon: 'apps',
     } as const;
   if ((v.running > 1 || v.onBattery) && speed !== 'eco' && (speed !== 'auto' || v.platform === 'macos' || !v.onBattery))
@@ -121,6 +123,7 @@ export function family(activity: CareActivity, name: string) {
 }
 
 export function activitySummary(activity: CareActivity) {
+  if (activity.totalCpuPercent != null) return speedVerdict(activity).detail;
   const dominant = activity.entries.filter((e) => e.cpuPercent !== null && e.cpuPercent > 50);
   if (dominant.length === 1) return dominant[0]!.name + ' used more than half of the processor in this brief check.';
   if (activity.thermalPressure === 'Critical' || activity.thermalPressure === 'High')

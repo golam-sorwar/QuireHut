@@ -54,6 +54,8 @@ const defaults: Settings = {
   markdown: { mode: 'split', size: 15, leading: 1.6, width: 80, side: true, typewriter: false, focus: false },
   careReadings: [],
   careIgnored: [],
+  careWarningChoice: undefined,
+  careLoginReminder: undefined,
   keepCareTotals: false,
   careTotals: [],
   pins: [],

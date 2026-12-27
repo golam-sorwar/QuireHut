@@ -12,6 +12,8 @@ import CareGuide from '../CareGuide.vue';
 import { destinations, type Destination } from '@/lib/system-care/guide';
 import CareIcon from '../CareIcon.vue';
 import { useCarePlan } from '@/lib/system-care/sharedPlan';
+import { appCount } from '@/lib/system-care/scenes';
+import CacheCoverage from './CacheCoverage.vue';
 import ChangeTimeline from './ChangeTimeline.vue';
 import TidyDownloads from '../storage/TidyDownloads.vue';
 import TrashReview from './TrashReview.vue';
@@ -35,11 +37,11 @@ type Change =
 const reading = ref<Review | null>(null);
 function countEntries(inventory: AppsInventory | null, kind: 'app' | 'startup' | 'background') {
   const sources = inventory?.sources.filter((source) => source.kind === kind) ?? [];
-  const readable = sources.some((s) => s.state === 'checked' || s.entries.length);
+  const count = appCount({ apps: inventory }, kind);
   const partial = sources.some((s) => s.skipped > 0 || s.state === 'unavailable' || s.state === 'limited');
   return {
-    value: readable ? sources.reduce((sum, s) => sum + s.entries.length, 0).toLocaleString() : '—',
-    partial: !readable || partial,
+    value: count == null ? '—' : count.toLocaleString(),
+    partial: count == null || partial,
   };
 }
 function entryTotals(inventory: AppsInventory | null) {
@@ -512,7 +514,9 @@ async function confirm() {
       <span
         >{{ row.label }}<small v-if="row.partial">{{ row.value === '—' ? ' · Unavailable' : ' · Partial' }}</small></span
       >
-      <strong>{{ row.value }}</strong>
+      <span
+        ><small v-if="row.partial && row.value !== '—'">At least </small><strong>{{ row.value }}</strong></span
+      >
       <AppIcon name="chevron" :size="15" />
     </button>
   </div>
@@ -584,12 +588,18 @@ async function confirm() {
           >{{ plural(plan.skipped, 'item') }} left out{{ copies ? ', including the files kept for comparison' : '' }}.</template
         >
       </p>
+      <CacheCoverage v-if="!copies && !leftover" :drive="context.drive" :plans="[plan]" />
       <details v-if="plan.sources.length" :open="leftover">
         <summary>{{ leftover ? 'App cache check' : 'Cache locations checked' }}</summary>
         <ul class="care-list scroll" tabindex="0">
           <li v-for="(source, index) in plan.sources" :key="index">
             <bdi class="grow">{{ source.name }}</bdi>
-            <span>{{ source.status }} · {{ plural(source.count, 'item') }}</span>
+            <span
+              >{{ source.status
+              }}<template v-if="source.count || source.status === 'Checked'"> · {{ plural(source.count, 'item') }}</template>
+              <template v-if="source.waiting?.recent"> · {{ bytes(source.waiting.recent) }} too recent</template>
+              <template v-if="source.waiting?.locked"> · {{ bytes(source.waiting.locked) }} locked</template></span
+            >
           </li>
         </ul>
       </details>

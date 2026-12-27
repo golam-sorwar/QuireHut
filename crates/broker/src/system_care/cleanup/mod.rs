@@ -71,9 +71,19 @@ pub(crate) struct CarePlan {
 #[derive(Serialize, TS)]
 #[ts(export)]
 struct CareSource {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    waiting: Option<CacheWait>,
     name: String,
     status: String,
     count: usize,
+}
+
+#[derive(Default, Serialize, TS)]
+#[ts(export)]
+struct CacheWait {
+    recent: u64,
+    locked: u64,
 }
 
 #[derive(Serialize, TS)]
