@@ -1,0 +1,537 @@
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue';
+import { copyText } from '@/lib/clipboard';
+import { clamp, columnAt, columnName, gridText, rowWindow, type GridRange } from './grid';
+
+const props = withDefaults(
+  defineProps<{
+    rows: number;
+    columns: number;
+    cell: (row: number, column: number) => string;
+    label?: string;
+    rowLabel?: (row: number) => string;
+    columnLabel?: (column: number) => string;
+    widths?: readonly number[];
+    frozenRows?: number;
+    frozenColumns?: number;
+    zoom?: number;
+    menu?: readonly { label: string; run: () => void }[];
+  }>(),
+  { label: 'Table', rowLabel: String, columnLabel: columnName, zoom: 100, frozenRows: 0, frozenColumns: 0 },
+);
+const emit = defineEmits<{ copy: [event: Event] }>();
+const selection = defineModel<GridRange>('selection');
+const id = useId();
+const grid = ref<HTMLElement>();
+const width = ref(640),
+  height = ref(320),
+  left = ref(0),
+  top = ref(0);
+const scale = computed(() => clamp(props.zoom, 50, 300) / 100);
+const fontSize = computed(() => Math.max(12, Math.round(13 * scale.value)));
+const line = computed(() => Math.max(24, Math.round(28 * scale.value)));
+const vertical = computed(() => rowWindow(props.rows, line.value, height.value, top.value, props.frozenRows));
+const sizes = ref<Record<number, number>>({});
+const edges = computed(() => {
+  const offsets = [Math.max(52, Math.ceil(String(props.rows).length * fontSize.value * 0.68) + 16)];
+  for (let c = 1; c <= props.columns; c++) {
+    const initial = (props.widths?.[c - 1] || 120) * scale.value;
+    offsets.push(offsets[c - 1]! + clamp(Math.round(sizes.value[c] ?? initial), 44, 1200));
+  }
+  return offsets;
+});
+const fullWidth = computed(() => edges.value[props.columns]!);
+const start = (c: number) => (c ? edges.value[c - 1]! : 0);
+const size = (c: number) => edges.value[c]! - start(c);
+const horizontal = computed(() => {
+  const offset = clamp(left.value, 0, fullWidth.value - width.value);
+  const fixed = Math.min(props.columns, clamp(props.frozenColumns, 0, columnAt(edges.value, width.value - 56) - 1));
+  const cols = Array.from({ length: fixed + 1 }, (_, i) => i);
+  const first = Math.max(fixed + 1, columnAt(edges.value, offset + edges.value[fixed]!) - 1);
+  const last = Math.min(props.columns, columnAt(edges.value, offset + width.value) + 1);
+  for (let c = first; c <= last; c++) cols.push(c);
+  return { offset, fixed, cols };
+});
+const xOf = (c: number) => start(c) - (c <= horizontal.value.fixed ? 0 : horizontal.value.offset);
+const yOf = (r: number) => r * line.value - (r <= vertical.value.fixed ? 0 : vertical.value.top);
+function measure() {
+  const el = grid.value;
+  if (!el) return;
+  width.value = el.clientWidth || width.value;
+  height.value = el.clientHeight || height.value;
+  top.value = el.scrollTop;
+  left.value = el.scrollLeft;
+}
+let observer: ResizeObserver | undefined;
+onMounted(() => {
+  measure();
+  if (typeof ResizeObserver !== 'undefined') {
+    observer = new ResizeObserver(measure);
+    observer.observe(grid.value!);
+  }
+  reveal();
+});
+onBeforeUnmount(() => observer?.disconnect());
+const populated = computed(() => props.rows > 0 && props.columns > 0);
+const point = (r: number, c: number) => ({ r: clamp(r, 1, props.rows), c: clamp(c, 1, props.columns) });
+const anchor = ref(point(1, 1)),
+  active = ref(point(1, 1));
+const mode = ref<'cells' | 'rows' | 'columns' | 'all'>('cells');
+const region = computed<GridRange>(() => {
+  const allRows = mode.value === 'all' || mode.value === 'columns';
+  const allColumns = mode.value === 'all' || mode.value === 'rows';
+  return {
+    firstRow: allRows ? 1 : Math.min(anchor.value.r, active.value.r),
+    lastRow: allRows ? props.rows : Math.max(anchor.value.r, active.value.r),
+    firstColumn: allColumns ? 1 : Math.min(anchor.value.c, active.value.c),
+    lastColumn: allColumns ? props.columns : Math.max(anchor.value.c, active.value.c),
+  };
+});
+function same(a: GridRange | undefined, b: GridRange) {
+  return (
+    a?.firstRow === b.firstRow && a.lastRow === b.lastRow && a.firstColumn === b.firstColumn && a.lastColumn === b.lastColumn
+  );
+}
+const address = (r: number, c: number) => props.columnLabel(c) + props.rowLabel(r);
+const currentId = computed(() => {
+  const { r, c } = active.value;
+  return populated.value && vertical.value.rows.includes(r) && horizontal.value.cols.includes(c) ? cellId(r, c) : undefined;
+});
+const cellId = (r: number, c: number) => id + '-' + r + '-' + c;
+const notice = ref('');
+const description = computed(() => {
+  if (!populated.value) return 'No cells';
+  const { firstRow, lastRow, firstColumn, lastColumn } = region.value;
+  const count = (lastRow - firstRow + 1) * (lastColumn - firstColumn + 1);
+  const p = active.value;
+  return address(p.r, p.c) + (count === 1 ? ', 1 cell selected' : ', ' + count.toLocaleString() + ' cells selected');
+});
+function selected(r: number, c: number) {
+  const area = region.value;
+  if (!r && !c)
+    return (
+      populated.value &&
+      area.firstRow === 1 &&
+      area.firstColumn === 1 &&
+      area.lastRow === props.rows &&
+      area.lastColumn === props.columns
+    );
+  return (
+    populated.value &&
+    (r === 0 || (r >= area.firstRow && r <= area.lastRow)) &&
+    (c === 0 || (c >= area.firstColumn && c <= area.lastColumn))
+  );
+}
+function focus() {
+  grid.value?.focus({ preventScroll: true });
+}
+function reveal() {
+  const el = grid.value;
+  if (!el || !populated.value) return;
+  const { r, c } = active.value;
+  const v = vertical.value,
+    h = horizontal.value;
+  if (r > v.fixed) {
+    const offset = clamp(v.top, (r + 1) * line.value - height.value, (r - 1 - v.fixed) * line.value);
+    el.scrollTop = Math.max(0, Math.round(offset / v.ratio));
+  }
+  if (c > h.fixed) {
+    const limit = start(c) - edges.value[h.fixed]!;
+    el.scrollLeft = Math.max(0, Math.min(limit, Math.max(h.offset, edges.value[c]! - width.value)));
+  }
+  measure();
+}
+function select(row: number, column: number, extend = false) {
+  if (!populated.value) return;
+  const nextMode = row ? (column ? 'cells' : 'rows') : column ? 'columns' : 'all';
+  const end = point(row || active.value.r, column || active.value.c);
+  if (!extend) anchor.value = end;
+  active.value = end;
+  mode.value = nextMode;
+  notice.value = '';
+  if (!same(selection.value, region.value)) selection.value = region.value;
+  reveal();
+}
+watch(
+  selection,
+  (area) => {
+    if (!area || same(area, region.value)) return;
+    anchor.value = point(area.firstRow, area.firstColumn);
+    active.value = point(area.lastRow, area.lastColumn);
+    mode.value = 'cells';
+    void nextTick(reveal);
+  },
+  { immediate: true },
+);
+watch(
+  () => [props.rows, props.columns],
+  () => {
+    anchor.value = point(anchor.value.r, anchor.value.c);
+    active.value = point(active.value.r, active.value.c);
+    if (populated.value && !same(selection.value, region.value)) selection.value = region.value;
+    void nextTick(reveal);
+  },
+);
+watch(
+  () => [props.zoom, props.widths],
+  () => {
+    sizes.value = {};
+    void nextTick(reveal);
+  },
+);
+async function copy() {
+  if (!populated.value) return false;
+  const text = gridText(region.value, props.cell);
+  if (text === null) {
+    notice.value = 'Select fewer cells and copy again.';
+    return false;
+  }
+  const ok = await copyText(text).catch(() => false);
+  notice.value = ok ? 'Copied' : 'Could not copy. Check clipboard access and try again.';
+  return ok;
+}
+function requestCopy() {
+  const event = new Event('copy', { cancelable: true });
+  emit('copy', event);
+  if (!event.defaultPrevented) void copy();
+}
+defineExpose({ focus, select, copy });
+function resize(c: number, w: number) {
+  sizes.value[c] = clamp(Math.round(w), 44, 1200);
+}
+function fit(c: number) {
+  const ctx = document.createElement('canvas').getContext('2d');
+  if (ctx) ctx.font = getComputedStyle(grid.value!.querySelector('.window')!).font;
+  const pixels = (t: string) => (ctx ? ctx.measureText(t.slice(0, 512)).width : t.length * fontSize.value);
+  let widest = pixels(props.columnLabel(c));
+  for (let row = 1; row <= props.rows && widest < 1200; row++) widest = Math.max(widest, pixels(props.cell(row, c)));
+  resize(c, Math.ceil(widest) + 24);
+}
+function key(event: KeyboardEvent) {
+  if (event.defaultPrevented || event.isComposing || !populated.value) return;
+  const { key, shiftKey, altKey } = event;
+  const ctrl = event.ctrlKey || event.metaKey;
+  let { r, c } = active.value;
+  if (key === 'ContextMenu' || (key === 'F10' && shiftKey)) {
+    reveal();
+    showMenu(xOf(c) + 8, yOf(r) + line.value);
+  } else if (ctrl && key.toLowerCase() === 'c') requestCopy();
+  else if (ctrl && key.toLowerCase() === 'a') select(0, 0);
+  else if (key === ' ' && (shiftKey || ctrl)) select(ctrl ? 0 : r, shiftKey ? 0 : c);
+  else if (altKey && (key === 'ArrowLeft' || key === 'ArrowRight')) {
+    resize(c, size(c) + (key === 'ArrowLeft' ? -16 : 16));
+    reveal();
+  } else {
+    const dr = key === 'ArrowUp' ? -1 : key === 'ArrowDown' ? 1 : 0;
+    const dc = key === 'ArrowLeft' ? -1 : key === 'ArrowRight' ? 1 : 0;
+    if (dr || dc) {
+      do {
+        const next = point(r + dr, c + dc);
+        if (next.r === r && next.c === c) break;
+        r = next.r;
+        c = next.c;
+      } while (ctrl && props.cell(r, c) === '');
+    } else if (key === 'Home' || key === 'End') {
+      c = key === 'Home' ? 1 : props.columns;
+      if (ctrl) {
+        r = key === 'Home' ? 1 : props.rows;
+        // A frozen cell is already visible even when the rest of the sheet is at the far end.
+        if (key === 'Home' && grid.value) {
+          grid.value.scrollTop = 0;
+          grid.value.scrollLeft = 0;
+          measure();
+        }
+      }
+    } else if (key === 'PageUp' || key === 'PageDown') {
+      r += (key === 'PageUp' ? -1 : 1) * vertical.value.page;
+    } else return;
+    select(r, c, shiftKey);
+  }
+  event.preventDefault();
+  event.stopPropagation();
+}
+
+const menuAt = ref<{ x: number; y: number }>();
+const menuBox = ref<HTMLElement>();
+const actions = computed(() => [
+  ...(props.menu ?? []),
+  { label: 'Copy', run: requestCopy },
+  { label: 'Fit column to content', run: () => fit(active.value.c) },
+  { label: 'Select row', run: () => select(active.value.r, 0) },
+  { label: 'Select column', run: () => select(0, active.value.c) },
+  { label: 'Select all', run: () => select(0, 0) },
+]);
+async function showMenu(x: number, y: number) {
+  if (!populated.value) return;
+  menuAt.value = { x, y };
+  await nextTick();
+  const el = menuBox.value;
+  if (!el) return;
+  menuAt.value = { x: clamp(x, 0, width.value - el.offsetWidth), y: clamp(y, 0, height.value - el.offsetHeight) };
+  el.querySelector('button')?.focus({ preventScroll: true });
+}
+function context(e: MouseEvent, r: number, c: number) {
+  if (!selected(r, c) || !r || !c) select(r, c);
+  const rect = grid.value!.getBoundingClientRect();
+  void showMenu(e.clientX - rect.left, e.clientY - rect.top);
+}
+function closeMenu() {
+  menuAt.value = undefined;
+  focus();
+}
+function menuKey(event: KeyboardEvent) {
+  const buttons = Array.from(menuBox.value!.querySelectorAll('button'));
+  const index = buttons.findIndex((b) => b === document.activeElement);
+  if (event.key === 'Tab') {
+    closeMenu();
+    return;
+  }
+  if (event.key === 'Escape') closeMenu();
+  else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    buttons[(index + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length]?.focus();
+  } else if (event.key === 'Home') buttons[0]?.focus();
+  else if (event.key === 'End') buttons.at(-1)?.focus();
+  else return;
+  event.preventDefault();
+}
+
+let drag: { column: number; start: number; width: number } | undefined;
+function down(e: PointerEvent, r: number, c: number, resizeColumn = false) {
+  if (e.button !== 0 || !populated.value || e.pointerType === 'touch') return;
+  e.preventDefault();
+  menuAt.value = undefined;
+  focus();
+  if (!resizeColumn) select(r, c, e.shiftKey);
+  drag = { column: resizeColumn ? c : 0, start: e.clientX, width: size(c) };
+  const target = resizeColumn ? (e.currentTarget as HTMLElement) : grid.value;
+  target?.setPointerCapture?.(e.pointerId);
+}
+function move(e: PointerEvent) {
+  if (!drag || !e.buttons) return;
+  if (drag.column) {
+    resize(drag.column, drag.width + e.clientX - drag.start);
+    return;
+  }
+  const rect = grid.value!.getBoundingClientRect();
+  const x = e.clientX - rect.left,
+    y = e.clientY - rect.top;
+  const col = columnAt(edges.value, x + (x >= edges.value[horizontal.value.fixed]! ? horizontal.value.offset : 0));
+  const row = Math.floor((y + (y >= (vertical.value.fixed + 1) * line.value ? vertical.value.top : 0)) / line.value);
+  const r = mode.value === 'columns' || mode.value === 'all' ? 0 : Math.max(1, row);
+  const c = mode.value === 'rows' || mode.value === 'all' ? 0 : Math.max(1, col);
+  select(r, c, true);
+}
+</script>
+
+<template>
+  <div
+    ref="grid"
+    role="grid"
+    class="work-grid scroll"
+    tabindex="0"
+    aria-readonly="true"
+    aria-multiselectable="true"
+    :aria-label="label"
+    :aria-rowcount="rows + 1"
+    :aria-colcount="columns + 1"
+    :aria-activedescendant="currentId"
+    :aria-describedby="id + '-help'"
+    @scroll="measure"
+    @keydown="key"
+    @pointermove="move"
+    @lostpointercapture="drag = undefined"
+    @pointerup="drag = undefined"
+    @focusout="!grid?.contains($event.relatedTarget as Node | null) && (menuAt = undefined)"
+  >
+    <div role="presentation" :style="{ width: fullWidth + 'px', height: vertical.track + 'px' }">
+      <div role="presentation" class="window" :style="{ width: width + 'px', height: height + 'px', fontSize: fontSize + 'px' }">
+        <div
+          v-for="r in vertical.rows"
+          :key="r"
+          role="row"
+          :aria-rowindex="r + 1"
+          class="grid-row"
+          :class="{ fixed: r <= vertical.fixed, seam: r === vertical.fixed && r !== 0 }"
+          :style="{ top: yOf(r) + 'px', height: line + 'px' }"
+        >
+          <div
+            v-for="c in horizontal.cols"
+            :key="c"
+            :id="cellId(r, c)"
+            :role="!r ? 'columnheader' : !c ? 'rowheader' : 'gridcell'"
+            :aria-colindex="c + 1"
+            :aria-selected="selected(r, c)"
+            :aria-label="!r && !c ? 'Select all' : undefined"
+            class="cell"
+            :class="{
+              fixed: c <= horizontal.fixed,
+              seam: c === horizontal.fixed && c !== 0,
+              heading: !r || !c,
+              current: r === active.r && c === active.c,
+            }"
+            :style="{ left: xOf(c) + 'px', width: size(c) + 'px' }"
+            @pointerdown="down($event, r, c)"
+            @contextmenu.prevent="context($event, r, c)"
+          >
+            <template v-if="!r && c">
+              <span class="clip">{{ columnLabel(c) }}</span>
+              <span class="handle" aria-hidden="true" @pointerdown.stop="down($event, r, c, true)" @dblclick.stop="fit(c)"></span>
+            </template>
+            <template v-else-if="r && !c">{{ rowLabel(r) }}</template>
+            <template v-else-if="r && c">
+              <slot v-if="$slots.cell" name="cell" :row="r" :column="c" :text="cell(r, c)" />
+              <span v-else class="clip">{{ cell(r, c) }}</span>
+            </template>
+            <span v-else class="corner"></span>
+          </div>
+        </div>
+        <div
+          v-if="menuAt"
+          ref="menuBox"
+          role="menu"
+          aria-label="Selection"
+          class="grid-menu"
+          :style="{ left: menuAt.x + 'px', top: menuAt.y + 'px' }"
+          @keydown.stop="menuKey"
+        >
+          <button
+            v-for="item in actions"
+            :key="item.label"
+            role="menuitem"
+            type="button"
+            tabindex="-1"
+            @click="
+              closeMenu();
+              item.run();
+            "
+          >
+            {{ item.label }}
+          </button>
+        </div>
+        <span :id="id + '-help'" class="sr"
+          >Arrows move. Hold Shift to select. Shift and Space selects a row, Control and Space a column. Alt and left or right
+          changes the column width. Shift and F10 opens the menu.</span
+        >
+        <span role="status" class="sr">{{ notice || description }}</span>
+      </div>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.work-grid {
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  isolation: isolate;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  font-variant-numeric: tabular-nums;
+  overflow-anchor: none;
+}
+.work-grid:focus-visible {
+  outline-offset: -2px;
+}
+.window {
+  position: sticky;
+  top: 0;
+  left: 0;
+  overflow: hidden;
+}
+.grid-row,
+.cell {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+}
+.grid-row {
+  z-index: 0;
+}
+.fixed {
+  z-index: 1;
+}
+.cell {
+  display: flex;
+  align-items: center;
+  height: 100%;
+  padding: 0 8px;
+  overflow: hidden;
+  color: var(--ink);
+  background: var(--panel);
+  border-right: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+.grid-row.seam .cell {
+  border-bottom-color: var(--line-strong);
+}
+.cell.seam {
+  border-right-color: var(--line-strong);
+}
+.heading {
+  justify-content: center;
+  color: var(--muted);
+  background: var(--canvas);
+  font-weight: 600;
+  cursor: pointer;
+}
+.cell[aria-selected='true'] {
+  background: var(--tint);
+  color: var(--tint-ink);
+}
+.heading[aria-selected='true'] {
+  background: var(--action);
+  color: var(--on-action);
+}
+.cell.current {
+  outline: 2px solid var(--action);
+  outline-offset: -2px;
+}
+.corner {
+  width: 12px;
+  height: 12px;
+  background: currentColor;
+  clip-path: polygon(100% 0, 100% 100%, 0 100%);
+}
+.handle {
+  position: absolute;
+  right: 0;
+  width: 8px;
+  top: 0;
+  bottom: 0;
+  cursor: col-resize;
+}
+.handle:hover {
+  background: var(--focus);
+}
+.grid-menu {
+  position: absolute;
+  z-index: 2;
+  display: grid;
+  width: max-content;
+  max-height: 100%;
+  max-width: 100%;
+  overflow: auto;
+  background: var(--raised);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r);
+  box-shadow: var(--shadow-2);
+  padding: 4px;
+}
+.grid-menu button {
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: var(--r-s);
+  font-size: 13px;
+}
+.grid-menu button:hover,
+.grid-menu button:focus {
+  background: var(--tint);
+  color: var(--tint-ink);
+  outline-offset: -2px;
+}
+</style>
