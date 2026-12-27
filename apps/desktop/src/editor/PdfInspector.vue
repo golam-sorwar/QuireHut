@@ -1147,7 +1147,7 @@ onUnmounted(() => {
           <AppIcon name="shield" :size="18" />This file is password protected. Saving changes makes a new copy that opens without
           its password. Passwords are never saved in drafts or logs.
         </div>
-        <div class="note" role="status" aria-label="Completion summary">
+        <div class="note form-summary" role="status" aria-label="Completion summary">
           <AppIcon name="checklist" :size="18" />
           <div>
             <strong>{{ summary.filled }} of {{ summary.total }} fields filled</strong>
@@ -1409,6 +1409,18 @@ onUnmounted(() => {
 }
 .inspector > .btn {
   width: 100%;
+}
+.row.wrap {
+  flex-wrap: wrap;
+}
+.row.wrap .btn {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.form-summary > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 dl {
   display: grid;
