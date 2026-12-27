@@ -3,7 +3,14 @@ import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { formatAmount, ISO_CODES, readAmount } from '@/lib/amounts';
 import * as bridge from '@/lib/bridge';
-import { createDecisionStack, pushDecision, undoDecision, type DataTable, type ReconcileReport } from '@/lib/data';
+import {
+  phoneCountryCode,
+  createDecisionStack,
+  pushDecision,
+  undoDecision,
+  type DataTable,
+  type ReconcileReport,
+} from '@/lib/data';
 import { closeTab, closing, notices, openTool, tabs, unsaved } from '@/lib/store';
 import DataStudio from '@/views/DataStudio.vue';
 
@@ -411,19 +418,19 @@ describe('what Data Studio shows and saves', () => {
     const w = await comparedStudio();
     expect(w.text()).toContain('were read with a dot for decimals');
     await decide(w, 'DUP', 'Mark matched');
-    await decide(w, 'TWO', 'Accept left');
+    await decide(w, 'TWO', 'Use left.csv');
     await decide(w, 'IGN', 'Ignore');
     await decide(w, '12345678901234567890', 'Ignore');
     expect(stats(w)).toEqual([
       'Matched4',
       'Changed2',
-      'Left only2',
-      'Right only1',
-      'Ambiguous1',
+      'Only in left.csv2',
+      'Only in right.csv1',
+      'Needs your decision1',
       'Invalid0',
       'Accounted10/10 · 9/9',
     ]);
-    expect(w.text()).toContain('Left 2298.000001');
+    expect(w.text()).toContain('left.csv 2298.000001');
     await click(w, 'Save results');
     await click(w, 'Save JSON report');
     expect(runs.at(-1)!.params.report).toEqual(fixture('data-review-decided'));
@@ -446,7 +453,7 @@ describe('what Data Studio shows and saves', () => {
   it('keeps a different date convention on each side of the comparison', async () => {
     application();
     const w = studio();
-    await click(w, 'Right');
+    await click(w, 'right.csv');
     await w.get('select[aria-label="Date convention"]').setValue('dmy');
     await flushPromises();
     await click(w, '2. Match columns');
@@ -469,9 +476,9 @@ describe('what Data Studio shows and saves', () => {
     expect(disabled(w, '4. Save')).toBe(false);
 
     await click(w, '1. Open');
-    await w.get('button[aria-label="Paste cells into left table"]').trigger('click');
+    await w.get('button[aria-label="Paste cells into first table"]').trigger('click');
     await w.get('#pasted-cells').setValue('id\tamount\nC1\t1\n');
-    await click(w, 'Use as left table');
+    await click(w, 'Use as first table');
     expect(disabled(w, '4. Save')).toBe(true);
     w.unmount();
   });
@@ -512,7 +519,7 @@ describe('what Data Studio shows and saves', () => {
     await click(w, 'Keep reviewing');
     expect(runs.filter((r) => r.kind === 'data.import')).toEqual([]);
 
-    const paste = w.get<HTMLButtonElement>('button[aria-label="Paste cells into left table"]');
+    const paste = w.get<HTMLButtonElement>('button[aria-label="Paste cells into first table"]');
     document.body.append(w.element);
     paste.element.focus();
     await paste.trigger('click');
@@ -535,9 +542,9 @@ describe('what Data Studio shows and saves', () => {
     let changed = 0;
     application({ 'data.transform': () => table('clipboard', `T${++changed}`) });
     const w = studio({ initialLeft: null });
-    await w.get('button[aria-label="Paste cells into left table"]').trigger('click');
+    await w.get('button[aria-label="Paste cells into first table"]').trigger('click');
     await w.get('#pasted-cells').setValue('id\tamount\nC1\t1\n');
-    await click(w, 'Use as left table');
+    await click(w, 'Use as first table');
     await click(w, 'Transform (0)');
     await w.get('[aria-label="Transform operation"]').setValue('append');
     await click(w, 'Add step');
@@ -546,7 +553,7 @@ describe('what Data Studio shows and saves', () => {
     await click(w, 'Apply preview');
     const sent = runs.filter((r) => r.kind === 'data.transform').map((r) => r.params.table.rows[0].cells[0]);
     expect(sent).toEqual(['C1', 'C1']);
-    await click(w, 'Right');
+    await click(w, 'right.csv');
     expect(button(w, 'Transform (0)')).toBeDefined();
     w.unmount();
   });
@@ -556,7 +563,7 @@ describe('what Data Studio shows and saves', () => {
     const w = mount(DataStudio, {
       props: { initialLeft: table('scan.pdf', 'R1'), files: [{ handle: 'scan', name: 'scan.pdf' } as never] },
     });
-    await click(w, 'Choose right file');
+    await click(w, 'Choose second file');
     await click(w, '2. Match columns');
     await click(w, 'Compare tables');
     const sent = runs.find((r) => r.kind === 'data.reconcile')!;
@@ -590,7 +597,7 @@ describe('what Data Studio shows and saves', () => {
     expect(sent.params.leftTable.rows[0].cells[0]).toBe('OPENED');
     expect(w.get('[role="alert"]').text()).toContain('left.csv has changed');
 
-    await click(w, 'Reload left table');
+    await click(w, 'Reload left.csv');
     expect(w.find('[role="alert"]').exists()).toBe(false);
     await click(w, '1. Open');
     expect(w.text()).toContain('REWRITTEN');
@@ -608,7 +615,7 @@ describe('what Data Studio shows and saves', () => {
     });
     const w = mount(DataStudio, { props: { files: twoFiles as never } });
     await flushPromises();
-    await click(w, 'Left');
+    await click(w, 'left.csv');
     await click(w, 'Transform (0)');
     await w.get('[aria-label="Transform operation"]').setValue('join');
     await click(w, 'Add step');
@@ -661,7 +668,7 @@ it('requires the queued recipe to be applied and keeps it unsaved after exportin
   expect(w.text()).toContain('Discard your transform steps?');
   await click(w, 'Keep reviewing');
   expect(button(w, 'Transform (1)')).toBeDefined();
-  await w.get('button[aria-label="Paste cells into left table"]').trigger('click');
+  await w.get('button[aria-label="Paste cells into first table"]').trigger('click');
   expect(w.text()).toContain('Discard your transform steps?');
   await click(w, 'Keep reviewing');
   await w.get('button[aria-label="Remove step 1"]').trigger('click');
@@ -683,7 +690,7 @@ it('saves only the selected steps, reloads for review, and lets undo return to t
   expect(unsaved.get('recipe')?.()).toBe(true);
   await click(w, 'Undo');
   expect(unsaved.get('recipe')?.()).toBe(false);
-  await click(w, 'Right');
+  await click(w, 'right.csv');
   await click(w, 'Load steps');
   expect(w.text()).toContain('Sort by id');
   expect(disabled(w, '2. Match columns')).toBe(true);
@@ -699,11 +706,11 @@ it('requires applying a join again when its right input changes', async () => {
   await click(w, 'Add step');
   await click(w, 'Apply preview');
   expect(disabled(w, '2. Match columns')).toBe(false);
-  await w.get('button[aria-label="Paste cells into right table"]').trigger('click');
+  await w.get('button[aria-label="Paste cells into second table"]').trigger('click');
   await w.get('#pasted-cells').setValue('id\nabc');
-  await click(w, 'Use as right table');
+  await click(w, 'Use as second table');
   expect(disabled(w, '2. Match columns')).toBe(true);
-  await click(w, 'Left');
+  await click(w, 'left.csv');
   await click(w, 'Apply preview');
   expect(disabled(w, '2. Match columns')).toBe(false);
   expect(runs.filter((r) => r.kind === 'data.transform').at(-1)?.params.rightTable.rows[0].cells[0]).toBe('C1');
@@ -773,7 +780,7 @@ it('protects both initial tables until the slower import finishes', async () => 
   });
   try {
     await flushPromises();
-    const paste = w.get<HTMLButtonElement>('button[aria-label="Paste cells into right table"]');
+    const paste = w.get<HTMLButtonElement>('button[aria-label="Paste cells into second table"]');
     expect(paste.element.disabled).toBe(true);
     expect(w.text()).toContain('Opening right.csv');
     finish(table('right.csv', 'RIGHT'));
@@ -857,4 +864,124 @@ it('names the chosen export and distinguishes saved exceptions from a full revie
   expect(notices.at(-1)?.text).toBe('audit.json was written.');
   expect(w.text()).not.toContain('Review decisions are unsaved');
   w.unmount();
+});
+
+describe('Compare inside Spreadsheet Studio', () => {
+  it('names the sources, distinguishes repeated names and keeps the formula count accurate', async () => {
+    application();
+    const w = studio({
+      initialLeft: {
+        ...table('Orders.xlsx'),
+        sheetName: 'Sales',
+        warnings: [
+          { code: 'formulas_not_evaluated', detail: '50 formula cell(s) were not evaluated. 30 have no stored result.' },
+          { code: 'ragged_rows', detail: 'Some rows have extra columns.' },
+        ],
+      },
+      initialRight: { ...table('Orders.xlsx'), sheetName: 'Returns' },
+    });
+    expect(w.text()).toContain('30 formulas have no saved result. They are shown empty.');
+    expect(w.text()).toContain('Some rows have extra columns.');
+    expect(w.text()).not.toContain('ragged_rows');
+    expect(w.text()).not.toContain('formulas_not_evaluated');
+    expect(w.get('h1').text()).toBe('Compare tables');
+    await click(w, '2. Match columns');
+    expect(w.get('.mapping-table').text()).toContain('Identifies a row');
+    expect(w.get('.mapping-table').text()).toContain('Orders.xlsx · Sales');
+    expect(w.get('.mapping-table').text()).toContain('Orders.xlsx · Returns');
+    await click(w, 'Compare tables');
+    expect(w.text()).toContain('Needs your decision');
+    expect(w.text()).toContain('Amount is different');
+    expect(w.text()).not.toMatch(/field\(s\) differ|Duplicate key|\bAmbiguous\b/);
+    expect(button(w, 'Use Orders.xlsx · Sales')).toBeDefined();
+    expect(button(w, 'Use Orders.xlsx · Returns')).toBeDefined();
+    w.unmount();
+  });
+
+  it('uses the region for a new comparison and respects a saved profile with no prefix', async () => {
+    const profile = { version: 1, name: 'Local numbers', options: { ...compared().options, defaultCountryCode: null } };
+    application({ 'data.loadProfile': () => profile });
+    const w = studio();
+    await click(w, '2. Match columns');
+    const prefix = w.get<HTMLInputElement>('[placeholder="Country code"]');
+    expect(prefix.element.value).toBe(phoneCountryCode());
+    await click(w, 'Load profile');
+    expect(prefix.element.value).toBe('');
+    await click(w, 'Save profile');
+    expect(runs.at(-1)?.params.profile).toEqual(profile);
+    w.unmount();
+  });
+
+  it('moves decisions by row and choice, accepts with Enter and undoes without changing the note', async () => {
+    application();
+    const w = mount(DataStudio, {
+      attachTo: document.body,
+      props: { initialLeft: table('orders.csv'), initialRight: table('sales.csv'), initialReport: compared() },
+    });
+    await click(w, '3. Review');
+    const region = w.get<HTMLElement>('.entries-viewport');
+    region.element.focus();
+    async function key(key: string, ctrlKey = false) {
+      const current = document.activeElement!;
+      current.dispatchEvent(new KeyboardEvent('keydown', { key, ctrlKey, bubbles: true, cancelable: true }));
+      await flushPromises();
+      return document.activeElement?.textContent?.trim();
+    }
+    expect(await key('ArrowDown')).toBe('Use orders.csv');
+    expect(await key('ArrowRight')).toBe('Use sales.csv');
+    await key('ArrowDown');
+    await key('ArrowDown');
+    expect(document.activeElement?.closest('article')).toBe(w.findAll('article')[2]?.element);
+    await key('Enter');
+    expect(w.get('.resolved').text()).toBe('Used sales.csv');
+    expect(disabled(w, 'Undo')).toBe(false);
+    const note = w.get<HTMLInputElement>('[aria-label="Decision note"]');
+    note.element.focus();
+    await key('z', true);
+    expect(w.find('.resolved').exists()).toBe(true);
+    region.element.focus();
+    await key('z', true);
+    expect(w.find('.resolved').exists()).toBe(false);
+    expect(disabled(w, 'Undo')).toBe(true);
+
+    await w
+      .findAll('.pill-btn')
+      .find((b) => b.text().startsWith('Changed'))!
+      .trigger('click');
+    region.element.focus();
+    await key('ArrowDown');
+    await key('Enter');
+    expect(region.element.contains(document.activeElement)).toBe(true);
+    await key('z', true);
+    expect(disabled(w, 'Undo')).toBe(true);
+    w.unmount();
+  });
+
+  it('asks before leaving a sheet comparison with unsaved steps or decisions', async () => {
+    application();
+    const w = await comparedStudio({ embedded: true, id: 'embedded-review' });
+    await decide(w, 'TWO', 'Use left.csv');
+    await click(w, 'Back to sheet');
+    expect(w.emitted('back')).toBeUndefined();
+    await click(w, 'Keep reviewing');
+    await click(w, '1. Open');
+    await click(w, 'Transform (0)');
+    await click(w, 'Add step');
+    await click(w, 'Back to sheet');
+    expect(w.text()).toContain('Discard your transform steps?');
+    expect(w.text()).toContain('Review changes have not been saved');
+    await click(w, 'Discard and continue');
+    expect(w.emitted('back')).toHaveLength(1);
+    w.unmount();
+    expect(unsaved.has('embedded-review')).toBe(false);
+  });
+});
+
+it('uses only a known region for a new phone prefix', () => {
+  expect(phoneCountryCode('en-IE')).toBe('+353');
+  expect(phoneCountryCode('bn-BD')).toBe('+880');
+  expect(phoneCountryCode('en-US')).toBe('+1');
+  expect(phoneCountryCode('zh-Hant-HK')).toBe('+852');
+  expect(phoneCountryCode('fr')).toBe('');
+  expect(phoneCountryCode('bad_locale')).toBe('');
 });

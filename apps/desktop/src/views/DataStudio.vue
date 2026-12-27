@@ -12,6 +12,9 @@ import {
   canRedoStep,
   canUndoDecision,
   canUndoStep,
+  comparisonWarning,
+  comparisonReason,
+  phoneCountryCode,
   createDecisionStack,
   createTransformStack,
   defaultImportOptions,
@@ -59,12 +62,15 @@ type Side = 'left' | 'right';
 type TransformOpKind = TransformStep['op'];
 
 const props = defineProps<{
+  embedded?: boolean;
   id?: string;
   files?: OpenedFile[];
   initialLeft?: DataTable | null;
   initialRight?: DataTable | null;
   initialReport?: ReconcileReport | null;
 }>();
+
+const emit = defineEmits<{ back: [] }>();
 
 const STEPS: Array<{ id: StepId; label: string; icon: IconName }> = [
   { id: 'open', label: '1. Open', icon: 'open' },
@@ -96,10 +102,30 @@ const rightTable = shallowRef<DataTable | null>(props.initialRight ?? null);
 /** Each table as it was opened, which is what its steps start from. */
 const opened: Record<Side, DataTable | null> = { left: leftTable.value, right: rightTable.value };
 
+const names = computed(() => {
+  function source(table: DataTable | null, position: Side) {
+    if (!table) return position === 'left' ? 'First table' : 'Second table';
+    const original = opened[position] ?? table;
+    return original.sourceKind === 'clipboard' ? 'Pasted cells' : original.sourceName;
+  }
+  const left = source(leftTable.value, 'left'),
+    right = source(rightTable.value, 'right');
+  if (left !== right) return { left, right };
+  const first = leftTable.value?.sheetName,
+    second = rightTable.value?.sheetName;
+  if (first && second && first !== second) return { left: left + ' · ' + first, right: right + ' · ' + second };
+  return { left: left + ' (1)', right: right + ' (2)' };
+});
+function countLabel(value: number, label: string) {
+  return value.toLocaleString() + ' ' + label + (value === 1 ? '' : 's');
+}
+const ordinal = { left: 'first', right: 'second' };
+
 const inspectSide = ref<Side>('left');
 const openMode = ref<'preview' | 'transform'>('preview');
 
-const reconcileOptions = reactive<ReconcileOptions>(defaultReconcileOptions());
+const localPrefix = phoneCountryCode();
+const reconcileOptions = reactive<ReconcileOptions>({ ...defaultReconcileOptions(), defaultCountryCode: localPrefix || null });
 const profileName = ref('Standard comparison');
 
 const decisionStack = shallowRef<DecisionStack | null>(props.initialReport ? createDecisionStack(props.initialReport) : null);
@@ -155,7 +181,7 @@ const draftTransform = reactive({
   caseSensitive: false,
   regex: false,
   dateConvention: 'ymd',
-  countryCode: '+1',
+  countryCode: localPrefix,
   leftKey: '',
   rightKey: '',
   joinKind: 'left' as JoinKind,
@@ -262,7 +288,7 @@ const bothLoaded = computed(() => Boolean(leftTable.value && rightTable.value));
 
 const mappingErrors = computed(() => {
   if (!leftTable.value || !rightTable.value) return ['Open both tables before matching columns.'];
-  return validateRequiredHeaders(reconcileOptions.mappings, leftTable.value.headers, rightTable.value.headers);
+  return validateRequiredHeaders(reconcileOptions.mappings, leftTable.value.headers, rightTable.value.headers, names.value);
 });
 
 // A comparison counts only while the tables and rules it was made from are the ones on screen.
@@ -294,7 +320,8 @@ const unsavedDecisions = computed(() => {
     ? stack.decisions !== baseline.decisions
     : stack.decisions.length > 0 || stack.decisions === recoveredDecisions;
 });
-if (props.id) unsaved.set(props.id, () => unsavedDecisions.value || sides.some(unsavedSteps));
+const hasUnsavedChanges = () => unsavedDecisions.value || sides.some(unsavedSteps);
+if (props.id) unsaved.set(props.id, hasUnsavedChanges);
 
 // A draft needs its original rows. Replaying a recipe on its preview would apply it twice.
 const keeper = reviewKeeper(crypto.randomUUID().replaceAll('-', ''));
@@ -361,15 +388,24 @@ watch([decisionStack, checkpoint], () => {
   if (!restoring) void keepChanges().catch(report);
 });
 onBeforeUnmount(() => {
+  if (props.id && unsaved.get(props.id) === hasUnsavedChanges) unsaved.delete(props.id);
   closed = true;
   void keeper([], null).catch(report);
 });
 
-const discard = shallowRef<{ go: () => void; stay?: () => void; side?: Side; stepsOnly?: boolean } | null>(null);
+const discard = shallowRef<{ go: () => void; stay?: () => void; side?: Side; stepsOnly?: boolean; leaving?: boolean } | null>(
+  null,
+);
 /** Runs `go` at once, or after a question when it would lose review decisions. */
 function mayDiscard(go: () => void, side?: Side, stay?: () => void) {
   if (side && unsavedSteps(side)) discard.value = { go, stay, side };
   else if (unsavedDecisions.value) discard.value = { go, stay };
+  else go();
+}
+function backToSheet() {
+  const go = () => emit('back');
+  const side = sides.find(unsavedSteps);
+  if (side || unsavedDecisions.value) discard.value = { go, side, leaving: true };
   else go();
 }
 async function answerDiscard(yes: boolean) {
@@ -661,6 +697,42 @@ function onReviewScroll(event: Event) {
   reviewScrollTop.value = el.scrollTop;
 }
 
+function reviewKey(event: KeyboardEvent) {
+  if (event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey) return;
+  if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
+  if (event.ctrlKey || event.metaKey) {
+    if (event.key.toLowerCase() === 'z' && decisionStack.value && canUndoDecision(decisionStack.value)) {
+      event.preventDefault();
+      undoLastDecision();
+    }
+    return;
+  }
+  const viewport = reviewScroller.value;
+  if (!viewport || !viewport.contains(event.target as Node) || !filteredEntries.value.length) return;
+  const target = event.target as HTMLElement;
+  const card = target.closest<HTMLElement>('.entry-card');
+  if (event.key === 'Enter' && target instanceof HTMLButtonElement) {
+    event.preventDefault();
+    if (!event.repeat) target.click();
+    return;
+  }
+  if (!['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+  event.preventDefault();
+  const current = card ? Number(card.dataset.index) : Math.floor(viewport.scrollTop / ENTRY_HEIGHT);
+  const delta = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0;
+  const row = Math.min(filteredEntries.value.length - 1, Math.max(0, current + (card ? delta : 0)));
+  const button = card ? [...card.querySelectorAll('button')].findIndex((b) => b === target) : 0;
+  const choice = button + (event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0);
+  if (row < reviewWindow.value.start || row >= reviewWindow.value.end) {
+    viewport.scrollTop = row * ENTRY_HEIGHT;
+    reviewScrollTop.value = viewport.scrollTop;
+  }
+  void nextTick(() => {
+    const actions = viewport.querySelectorAll<HTMLButtonElement>(`[data-index="${row}"] .decision-bar button`);
+    actions[Math.max(0, Math.min(actions.length - 1, choice))]?.focus();
+  });
+}
+
 function onMappingScroll(event: Event) {
   mappingScrollTop.value = (event.target as HTMLElement).scrollTop;
 }
@@ -741,7 +813,7 @@ function comparedSide(side: Side): ComparedSide {
 async function restore(from: RecoveredReview) {
   restoring = true;
   try {
-    Object.assign(reconcileOptions, from.options);
+    Object.assign(reconcileOptions, defaultReconcileOptions(), from.options);
     for (const side of sides) {
       const was = from[side];
       if ('empty' in was) continue;
@@ -834,7 +906,7 @@ async function runCompare() {
     searchQuery.value = '';
     reviewScrollTop.value = 0;
     if (currentReport.value) step.value = 'review';
-    statusNote.value = `Compared ${result.summary.leftTotalRows.toLocaleString()} left and ${result.summary.rightTotalRows.toLocaleString()} right rows.`;
+    statusNote.value = `Compared ${result.summary.leftTotalRows.toLocaleString()} rows from ${names.value.left} and ${result.summary.rightTotalRows.toLocaleString()} from ${names.value.right}.`;
     await checkFiles();
   } catch (e) {
     report(e);
@@ -842,6 +914,13 @@ async function runCompare() {
     busy.value = '';
   }
 }
+
+// A decision can remove the focused row from a filtered list. Keep undo and the arrows available.
+watch(decisionStack, async () => {
+  if (!reviewScroller.value?.contains(document.activeElement)) return;
+  await nextTick();
+  if (document.activeElement === document.body) reviewScroller.value?.focus({ preventScroll: true });
+});
 
 function applyManualDecision(entryId: string, action: DecisionAction) {
   if (!decisionStack.value) return;
@@ -913,7 +992,7 @@ function buildDraftTransformStep(): TransformStep | null {
     case 'normalize-date':
       return col ? { op: 'normalize-date', column: col, inputConvention: draftTransform.dateConvention } : null;
     case 'normalize-phone':
-      return col ? { op: 'normalize-phone', column: col, defaultCountryCode: draftTransform.countryCode.trim() || '+1' } : null;
+      return col ? { op: 'normalize-phone', column: col, defaultCountryCode: draftTransform.countryCode.trim() } : null;
     case 'join':
       return draftTransform.leftKey && draftTransform.rightKey
         ? {
@@ -1124,30 +1203,33 @@ function summarizeValues(rows: Array<Record<string, string>>): string {
     .join(' | ');
 }
 
-const statusLabels: Record<MatchStatus | 'all', string> = {
+const statusLabels = computed<Record<MatchStatus | 'all', string>>(() => ({
   all: 'All',
   matched: 'Matched',
   changed: 'Changed',
-  'left-only': 'Left only',
-  'right-only': 'Right only',
-  ambiguous: 'Ambiguous',
+  'left-only': 'Only in ' + names.value.left,
+  'right-only': 'Only in ' + names.value.right,
+  ambiguous: 'Needs your decision',
   invalid: 'Invalid',
-};
+}));
 </script>
 
 <template>
-  <section class="studio" aria-label="Data Studio">
+  <section class="studio" aria-label="Compare tables">
     <header class="topbar fit-760">
       <div class="row title-row">
-        <h1>Data Studio</h1>
+        <button v-if="embedded" class="btn" type="button" :disabled="!!busy" @click="backToSheet">
+          <AppIcon name="left" :size="16" />Back to sheet
+        </button>
+        <h1>Compare tables</h1>
         <span v-if="busy" class="pill busy-pill" role="status" aria-live="polite">{{ busy }}</span>
         <span v-else-if="statusNote" class="hint clip" role="status" aria-live="polite">{{ statusNote }}</span>
         <span v-if="pendingSides.length" role="status" class="badge warn"
-          >Apply preview on the {{ pendingSides.join(' and ') }} before comparing.</span
+          >Apply preview to {{ pendingSides.map((side) => names[side]).join(' and ') }} before comparing.</span
         >
         <span v-else-if="outdated" class="badge warn" role="status">Compare again to include your changes</span>
       </div>
-      <nav class="steps" role="tablist" aria-label="Data Studio steps">
+      <nav class="steps" role="tablist" aria-label="Comparison steps">
         <button
           v-for="(item, index) in STEPS"
           :key="item.id"
@@ -1174,7 +1256,7 @@ const statusLabels: Record<MatchStatus | 'all', string> = {
             {{ (side === 'left' ? leftFile : rightFile)?.name }} has changed, or can no longer be read, since it was opened. The
             rows here are the ones that were opened.
           </span>
-          <button type="button" class="btn" :disabled="!!busy" @click="reloadChanged(side)">Reload {{ side }} table</button>
+          <button type="button" class="btn" :disabled="!!busy" @click="reloadChanged(side)">Reload {{ names[side] }}</button>
         </li>
       </ul>
     </header>
@@ -1185,25 +1267,24 @@ const statusLabels: Record<MatchStatus | 'all', string> = {
         <article class="card">
           <div class="row between card-head">
             <div class="grow">
-              <h2>Left table</h2>
-              <p class="hint" :class="{ clip: leftTable }">
-                {{ leftTable ? leftTable.sourceName : 'CSV, TSV, Excel, JSON, XML, HTML or Markdown' }}
-              </p>
+              <h2 class="clip" :title="names.left">{{ names.left }}</h2>
+              <p class="hint" v-if="!leftTable">CSV, TSV, Excel, JSON, XML, HTML or Markdown</p>
             </div>
             <div class="row wrap card-actions">
               <button
                 type="button"
-                class="btn primary"
+                class="btn"
+                :class="{ primary: !leftTable }"
                 :disabled="!!busy"
                 @click="mayDiscard(() => pickSideFile('left'), 'left')"
               >
-                {{ leftTable ? 'Change file' : 'Choose left file' }}
+                {{ leftTable ? 'Change file' : 'Choose first file' }}
               </button>
               <button
                 type="button"
                 class="btn"
                 :disabled="!!busy"
-                :aria-label="'Paste cells into left table'"
+                aria-label="Paste cells into first table"
                 @click="openPaste('left')"
               >
                 Paste cells
@@ -1212,34 +1293,35 @@ const statusLabels: Record<MatchStatus | 'all', string> = {
           </div>
           <div v-if="leftTable" class="meta-strip">
             <span class="badge">{{ leftTable.sourceKind.toUpperCase() }}</span>
-            <span class="num">{{ leftTable.rows.length.toLocaleString() }} rows</span>
-            <span class="num">{{ leftTable.headers.length }} columns</span>
-            <span v-if="leftTable.warnings.length" class="badge warn">{{ leftTable.warnings.length }} warnings</span>
+            <span class="num">{{ countLabel(leftTable.rows.length, 'row') }}</span>
+            <span class="num">{{ countLabel(leftTable.headers.length, 'column') }}</span>
+            <span v-if="leftTable.warnings.length" class="badge warn">{{
+              countLabel(leftTable.warnings.length, 'warning')
+            }}</span>
           </div>
         </article>
 
         <article class="card">
           <div class="row between card-head">
             <div class="grow">
-              <h2>Right table</h2>
-              <p class="hint" :class="{ clip: rightTable }">
-                {{ rightTable ? rightTable.sourceName : 'CSV, TSV, Excel, JSON, XML, HTML or Markdown' }}
-              </p>
+              <h2 class="clip" :title="names.right">{{ names.right }}</h2>
+              <p class="hint" v-if="!rightTable">CSV, TSV, Excel, JSON, XML, HTML or Markdown</p>
             </div>
             <div class="row wrap card-actions">
               <button
                 type="button"
-                class="btn primary"
+                class="btn"
+                :class="{ primary: leftTable && !rightTable }"
                 :disabled="!!busy"
                 @click="mayDiscard(() => pickSideFile('right'), 'right')"
               >
-                {{ rightTable ? 'Change file' : 'Choose right file' }}
+                {{ rightTable ? 'Change file' : 'Choose second file' }}
               </button>
               <button
                 type="button"
                 class="btn"
                 :disabled="!!busy"
-                :aria-label="'Paste cells into right table'"
+                aria-label="Paste cells into second table"
                 @click="openPaste('right')"
               >
                 Paste cells
@@ -1248,33 +1330,37 @@ const statusLabels: Record<MatchStatus | 'all', string> = {
           </div>
           <div v-if="rightTable" class="meta-strip">
             <span class="badge">{{ rightTable.sourceKind.toUpperCase() }}</span>
-            <span class="num">{{ rightTable.rows.length.toLocaleString() }} rows</span>
-            <span class="num">{{ rightTable.headers.length }} columns</span>
-            <span v-if="rightTable.warnings.length" class="badge warn">{{ rightTable.warnings.length }} warnings</span>
+            <span class="num">{{ countLabel(rightTable.rows.length, 'row') }}</span>
+            <span class="num">{{ countLabel(rightTable.headers.length, 'column') }}</span>
+            <span v-if="rightTable.warnings.length" class="badge warn">{{
+              countLabel(rightTable.warnings.length, 'warning')
+            }}</span>
           </div>
         </article>
       </div>
 
       <div class="workspace-card">
         <div class="toolbar">
-          <div class="seg compact" role="tablist" aria-label="Table side">
+          <div class="seg compact" role="tablist" aria-label="Choose a table">
             <button
               type="button"
               role="tab"
+              :title="names.left"
               :aria-selected="inspectSide === 'left'"
               :disabled="!leftTable"
               @click="inspectTable('left')"
             >
-              Left
+              {{ names.left }}
             </button>
             <button
               type="button"
               role="tab"
+              :title="names.right"
               :aria-selected="inspectSide === 'right'"
               :disabled="!rightTable"
               @click="inspectTable('right')"
             >
-              Right
+              {{ names.right }}
             </button>
           </div>
 
@@ -1362,7 +1448,7 @@ const statusLabels: Record<MatchStatus | 'all', string> = {
 
         <ul v-if="activeTable?.warnings.length" class="warning-list" aria-label="Import warnings">
           <li v-for="(warning, idx) in activeTable.warnings" :key="`${warning.code}-${idx}`" class="warning-item">
-            <strong>{{ warning.code }}:</strong> {{ warning.detail }}
+            {{ comparisonWarning(warning, names) }}
           </li>
         </ul>
 
@@ -1464,8 +1550,8 @@ const statusLabels: Record<MatchStatus | 'all', string> = {
                 <option value="find-replace">Find and replace</option>
                 <option value="normalize-date">Normalize date</option>
                 <option value="normalize-phone">Normalize phone</option>
-                <option value="join">Join with right table</option>
-                <option value="append">Append right table</option>
+                <option value="join">Join with {{ names.right }}</option>
+                <option value="append">Append {{ names.right }}</option>
               </select>
             </label>
 
@@ -1572,19 +1658,19 @@ const statusLabels: Record<MatchStatus | 'all', string> = {
             <template v-else-if="transformOp === 'normalize-phone'">
               <label class="field">
                 <span class="label">Default country code</span>
-                <input v-model="draftTransform.countryCode" type="text" class="input" placeholder="+1" />
+                <input v-model="draftTransform.countryCode" type="text" class="input" placeholder="Country code" />
               </label>
             </template>
 
             <template v-else-if="transformOp === 'join'">
               <label class="field">
-                <span class="label">Left key</span>
+                <span class="label">Identifies a row in {{ names.left }}</span>
                 <select v-model="draftTransform.leftKey" class="select">
                   <option v-for="h in leftTable?.headers ?? []" :key="h" :value="h">{{ h }}</option>
                 </select>
               </label>
               <label class="field">
-                <span class="label">Right key</span>
+                <span class="label">Identifies a row in {{ names.right }}</span>
                 <select v-model="draftTransform.rightKey" class="select">
                   <option v-for="h in rightTable?.headers ?? []" :key="h" :value="h">{{ h }}</option>
                 </select>
@@ -1592,9 +1678,9 @@ const statusLabels: Record<MatchStatus | 'all', string> = {
               <label class="field">
                 <span class="label">Join kind</span>
                 <select v-model="draftTransform.joinKind" class="select">
-                  <option value="left">Left</option>
-                  <option value="inner">Inner</option>
-                  <option value="full">Full</option>
+                  <option value="left">Keep every row in {{ names.left }}</option>
+                  <option value="inner">Keep matched rows</option>
+                  <option value="full">Keep all rows</option>
                 </select>
               </label>
             </template>
@@ -1635,7 +1721,7 @@ const statusLabels: Record<MatchStatus | 'all', string> = {
             :aria-label="queued(inspectSide) ? 'Queued transform steps' : 'Applied transform steps'"
           >
             <li v-for="(item, idx) in transformStack.steps" :key="idx" class="step-item">
-              <span>{{ idx + 1 }}. {{ describeTransformStep(item) }}</span>
+              <span>{{ idx + 1 }}. {{ describeTransformStep(item, names) }}</span>
               <button
                 type="button"
                 class="btn quiet"
@@ -1653,7 +1739,15 @@ const statusLabels: Record<MatchStatus | 'all', string> = {
 
       <footer class="footer-bar">
         <span class="hint">Original files stay untouched.</span>
-        <button type="button" class="btn primary" :disabled="!canOpen('match')" @click="goStep('match')">Match columns</button>
+        <button
+          type="button"
+          class="btn"
+          :class="{ primary: bothLoaded && openMode === 'preview' }"
+          :disabled="!canOpen('match')"
+          @click="goStep('match')"
+        >
+          Match columns
+        </button>
       </footer>
     </div>
 
@@ -1663,7 +1757,9 @@ const statusLabels: Record<MatchStatus | 'all', string> = {
         <div class="toolbar between">
           <div>
             <h2>Column mapping</h2>
-            <p class="hint">Exact comparison is used by default. Mark at least one Key column.</p>
+            <p class="hint">
+              Choose at least one column that identifies a row. Values must match exactly unless you change the rules.
+            </p>
           </div>
           <div class="row">
             <button type="button" class="btn" @click="refreshSuggestedMappings">Auto-match</button>
@@ -1686,9 +1782,9 @@ const statusLabels: Record<MatchStatus | 'all', string> = {
           <table class="mapping-table" aria-label="Column mappings">
             <thead>
               <tr>
-                <th scope="col">Left column</th>
-                <th scope="col">Right column</th>
-                <th scope="col">Key</th>
+                <th scope="col" :title="names.left">{{ names.left }}</th>
+                <th scope="col" :title="names.right">{{ names.right }}</th>
+                <th scope="col">Identifies a row</th>
                 <th scope="col">Amount</th>
                 <th scope="col">Date</th>
                 <th scope="col">Currency</th>
@@ -1704,7 +1800,7 @@ const statusLabels: Record<MatchStatus | 'all', string> = {
                 <td>
                   <select
                     class="select"
-                    :aria-label="`Left column for row ${idx + 1}`"
+                    :aria-label="`${names.left} column for row ${idx + 1}`"
                     :value="mapping.left"
                     @change="updateMapping(idx, { left: ($event.target as HTMLSelectElement).value })"
                   >
@@ -1715,7 +1811,7 @@ const statusLabels: Record<MatchStatus | 'all', string> = {
                 <td>
                   <select
                     class="select"
-                    :aria-label="`Right column for row ${idx + 1}`"
+                    :aria-label="`${names.right} column for row ${idx + 1}`"
                     :value="mapping.right"
                     @change="updateMapping(idx, { right: ($event.target as HTMLSelectElement).value })"
                   >
@@ -1726,7 +1822,7 @@ const statusLabels: Record<MatchStatus | 'all', string> = {
                 <td class="center">
                   <input
                     type="checkbox"
-                    :aria-label="`Key toggle for row ${idx + 1}`"
+                    :aria-label="`Identifies a row, mapping ${idx + 1}`"
                     :checked="mapping.isKey"
                     @change="updateMapping(idx, { isKey: ($event.target as HTMLInputElement).checked })"
                   />
@@ -1803,7 +1899,7 @@ const statusLabels: Record<MatchStatus | 'all', string> = {
                 <input
                   type="text"
                   class="input"
-                  placeholder="+1"
+                  placeholder="Country code"
                   :value="reconcileOptions.defaultCountryCode ?? ''"
                   @input="reconcileOptions.defaultCountryCode = setOptionalText(($event.target as HTMLInputElement).value)"
                 />
@@ -1867,7 +1963,13 @@ const statusLabels: Record<MatchStatus | 'all', string> = {
     </div>
 
     <!-- Step 3: Review -->
-    <div v-else-if="step === 'review' && currentReport" class="stage" role="tabpanel" aria-label="Review differences">
+    <div
+      v-else-if="step === 'review' && currentReport"
+      class="stage"
+      role="tabpanel"
+      aria-label="Review differences"
+      @keydown="reviewKey"
+    >
       <div class="summary-strip" aria-label="Comparison summary">
         <div class="stat">
           <span class="hint">Matched</span>
@@ -1878,15 +1980,15 @@ const statusLabels: Record<MatchStatus | 'all', string> = {
           <strong class="num">{{ currentReport.summary.changed.toLocaleString() }}</strong>
         </div>
         <div class="stat">
-          <span class="hint">Left only</span>
+          <span class="hint clip" :title="names.left">Only in {{ names.left }}</span>
           <strong class="num">{{ currentReport.summary.leftOnly.toLocaleString() }}</strong>
         </div>
         <div class="stat">
-          <span class="hint">Right only</span>
+          <span class="hint clip" :title="names.right">Only in {{ names.right }}</span>
           <strong class="num">{{ currentReport.summary.rightOnly.toLocaleString() }}</strong>
         </div>
         <div class="stat">
-          <span class="hint">Ambiguous</span>
+          <span class="hint">Needs your decision</span>
           <strong class="num">{{ currentReport.summary.ambiguousGroups.toLocaleString() }}</strong>
         </div>
         <div class="stat">
@@ -1906,16 +2008,16 @@ const statusLabels: Record<MatchStatus | 'all', string> = {
 
       <div v-if="currentReport.summary.currencyTotals.length" class="currency-strip" aria-label="Currency totals">
         <div v-for="tot in currentReport.summary.currencyTotals" :key="tot.currency" class="currency-chip">
-          <strong>{{ tot.currency }}</strong>
-          <span class="num">Left {{ tot.leftTotal }}</span>
-          <span class="num">Right {{ tot.rightTotal }}</span>
-          <span class="num">Diff {{ tot.difference }}</span>
+          <strong>{{ tot.currency === 'UNSPECIFIED' ? 'No currency' : tot.currency }}</strong>
+          <span class="num">{{ names.left }} {{ tot.leftTotal }}</span>
+          <span class="num">{{ names.right }} {{ tot.rightTotal }}</span>
+          <span class="num">Difference {{ tot.difference }}</span>
         </div>
       </div>
 
       <ul v-if="currentReport.warnings.length" class="warning-list" aria-label="Comparison notes">
         <li v-for="(warning, idx) in currentReport.warnings" :key="`${warning.code}-${idx}`" class="warning-item">
-          {{ warning.detail }}
+          {{ comparisonWarning(warning, names) }}
         </li>
       </ul>
 
@@ -1927,6 +2029,7 @@ const statusLabels: Record<MatchStatus | 'all', string> = {
               :key="key"
               type="button"
               class="btn quiet pill-btn"
+              :title="statusLabels[key]"
               :aria-pressed="statusFilter === key"
               @click="statusFilter = key"
             >
@@ -1934,13 +2037,14 @@ const statusLabels: Record<MatchStatus | 'all', string> = {
             </button>
           </div>
 
+          <span class="hint">Arrows to move, Enter to choose, Ctrl+Z to undo</span>
           <div class="row filter-right">
             <input
               v-model="searchQuery"
               type="search"
               class="input search-input"
               aria-label="Filter entries"
-              placeholder="Search key, value, reason, or row"
+              placeholder="Find a value or row"
             />
             <input
               v-model="decisionNote"
@@ -1954,6 +2058,7 @@ const statusLabels: Record<MatchStatus | 'all', string> = {
               class="btn"
               :disabled="!decisionStack || !canUndoDecision(decisionStack)"
               aria-label="Undo"
+              aria-keyshortcuts="Control+z Meta+z"
               title="Undo"
               @click="undoLastDecision"
             >
@@ -1983,27 +2088,32 @@ const statusLabels: Record<MatchStatus | 'all', string> = {
           <p v-if="!filteredEntries.length" class="empty-note muted">No entries match the current filter.</p>
           <div v-else class="entries-canvas">
             <div v-if="reviewWindow.offsetY > 0" :style="{ height: `${reviewWindow.offsetY}px` }" aria-hidden="true"></div>
-            <article v-for="entry in visibleEntries" :key="entry.id" class="entry-card">
+            <article
+              v-for="(entry, offset) in visibleEntries"
+              :key="entry.id"
+              :data-index="reviewWindow.start + offset"
+              class="entry-card"
+            >
               <div class="row between">
                 <div class="row wrap">
                   <span class="badge" :class="`status-${entry.status}`">{{ statusLabels[entry.status] }}</span>
-                  <strong>{{ entry.keyValues.join(' / ') || entry.id }}</strong>
-                  <span class="hint">{{ formatRowLocations(entry.leftRows, entry.rightRows) }}</span>
+                  <strong>{{ entry.keyValues.join(' / ') || 'No identifier' }}</strong>
+                  <span class="hint">{{ formatRowLocations(entry.leftRows, entry.rightRows, names) }}</span>
                 </div>
                 <span v-if="entry.decision && !(entry.split && entry.status !== 'matched')" class="badge resolved">
-                  {{ formatDecisionAction(entry.decision.action) }}
+                  {{ formatDecisionAction(entry.decision.action, names) }}
                 </span>
               </div>
 
-              <p class="reason">{{ entry.reason }}</p>
+              <p class="reason">{{ comparisonReason(entry, names) }}</p>
 
               <div class="values-grid">
                 <div>
-                  <span class="hint">Left:</span>
+                  <span class="hint">{{ names.left }}</span>
                   <span class="selectable">{{ summarizeValues(entry.leftValues) }}</span>
                 </div>
                 <div>
-                  <span class="hint">Right:</span>
+                  <span class="hint">{{ names.right }}</span>
                   <span class="selectable">{{ summarizeValues(entry.rightValues) }}</span>
                 </div>
               </div>
@@ -2018,9 +2128,16 @@ const statusLabels: Record<MatchStatus | 'all', string> = {
               </ul>
 
               <div class="row decision-bar">
-                <button type="button" class="btn quiet" @click="applyManualDecision(entry.id, 'accept-left')">Accept left</button>
-                <button type="button" class="btn quiet" @click="applyManualDecision(entry.id, 'accept-right')">
-                  Accept right
+                <button type="button" :title="names.left" class="btn quiet" @click="applyManualDecision(entry.id, 'accept-left')">
+                  Use {{ names.left }}
+                </button>
+                <button
+                  type="button"
+                  :title="names.right"
+                  class="btn quiet"
+                  @click="applyManualDecision(entry.id, 'accept-right')"
+                >
+                  Use {{ names.right }}
                 </button>
                 <button type="button" class="btn quiet" @click="applyManualDecision(entry.id, 'mark-matched')">
                   Mark matched
@@ -2054,7 +2171,7 @@ const statusLabels: Record<MatchStatus | 'all', string> = {
 
         <article class="card stack">
           <h2>CSV exceptions (.csv)</h2>
-          <p class="hint">Changed, missing, ambiguous, and invalid rows with source row numbers.</p>
+          <p class="hint">Changed, missing and invalid rows, plus those needing a decision, with their original row numbers.</p>
           <p class="hint">Exceptions only. Save Excel or JSON to keep all review decisions.</p>
           <button type="button" class="btn" :disabled="!!busy" @click="exportResult('csv')">Save CSV exceptions</button>
         </article>
@@ -2084,7 +2201,15 @@ const statusLabels: Record<MatchStatus | 'all', string> = {
       @close="answerDiscard(false)"
     >
       <p v-if="discard.side" class="muted">
-        Continuing will discard unsaved steps on the {{ discard.side }}. A report does not save these steps.
+        Continuing will discard unsaved steps for
+        {{
+          discard.leaving
+            ? sides
+                .filter(unsavedSteps)
+                .map((side) => names[side])
+                .join(' and ')
+            : names[discard.side]
+        }}. A report does not save these steps.
       </p>
       <p v-if="unsavedDecisions && !discard.stepsOnly" class="muted">
         Review changes have not been saved in an Excel or JSON report. Continuing replaces the comparison they belong to.
@@ -2095,14 +2220,14 @@ const statusLabels: Record<MatchStatus | 'all', string> = {
       </div>
     </ModalDialog>
 
-    <ModalDialog v-if="pasteOpen" :title="`Paste cells into ${pasteSide} table`" @close="pasteOpen = false">
-      <p class="hint">Paste from a spreadsheet. Nothing is read until you choose a side.</p>
+    <ModalDialog v-if="pasteOpen" :title="`Paste cells into ${ordinal[pasteSide]} table`" @close="pasteOpen = false">
+      <p class="hint">Paste from a spreadsheet. The other table stays as it is.</p>
       <label class="paste-label" for="pasted-cells">Pasted cells</label>
       <textarea id="pasted-cells" v-model="pasteText" rows="8" spellcheck="false"></textarea>
       <div class="actions">
         <button type="button" class="btn" @click="pasteOpen = false">Cancel</button>
         <button type="button" class="btn primary" :disabled="!!busy || !pasteText.trim()" @click="usePasted(pasteSide)">
-          Use as {{ pasteSide }} table
+          Use as {{ ordinal[pasteSide] }} table
         </button>
       </div>
     </ModalDialog>
@@ -2119,6 +2244,7 @@ const statusLabels: Record<MatchStatus | 'all', string> = {
   padding: 16px 20px;
   min-height: 0;
   overflow: hidden;
+  overflow-wrap: anywhere;
 }
 
 .topbar {
@@ -2130,7 +2256,65 @@ const statusLabels: Record<MatchStatus | 'all', string> = {
 }
 
 .title-row {
-  gap: 10px;
+  gap: 8px;
+  max-width: 100%;
+}
+.title-row h1 {
+  font-size: 20px;
+  flex: none;
+}
+.title-row .hint {
+  max-width: min(250px, 25vw);
+}
+.stat,
+.entry-card,
+.entries-canvas,
+.card,
+.card-head {
+  min-width: 0;
+}
+.card-head {
+  flex-wrap: wrap;
+}
+.card-head .grow {
+  min-width: min(160px, 100%);
+}
+.entries-canvas {
+  grid-template-columns: minmax(0, 1fr);
+}
+.entry-card:focus-within {
+  border-color: var(--action);
+}
+.decision-bar button,
+.pill-btn,
+.seg.compact button,
+.mapping-table th {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.currency-chip,
+.entry-card > .row,
+.entry-card .row {
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+.seg.compact button {
+  flex: 0 1 auto;
+}
+.decision-bar button,
+.pill-btn {
+  display: block;
+}
+.values-grid > div {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  column-gap: 8px;
+}
+.diff-list strong {
+  margin-right: 4px;
 }
 
 .steps {
@@ -2192,7 +2376,7 @@ const statusLabels: Record<MatchStatus | 'all', string> = {
 
 .workspace-card {
   flex: 1 1 0%;
-  min-height: 320px;
+  min-height: 280px;
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -2262,6 +2446,7 @@ const statusLabels: Record<MatchStatus | 'all', string> = {
 }
 
 .seg.compact {
+  max-width: 100%;
   flex: none;
 }
 
@@ -2311,7 +2496,8 @@ const statusLabels: Record<MatchStatus | 'all', string> = {
 .grid-viewport,
 .entries-viewport {
   flex: 1;
-  min-height: 180px;
+  contain: size;
+  min-height: 120px;
   min-width: 0;
   max-width: 100%;
   border: 1px solid var(--line);
@@ -2319,6 +2505,12 @@ const statusLabels: Record<MatchStatus | 'all', string> = {
   background: var(--sunken);
 }
 
+.entries-viewport {
+  min-height: 238px;
+}
+.workspace-card:not(.scroll) {
+  flex: 1 0 auto;
+}
 .mapping-viewport {
   min-width: 0;
   max-width: 100%;
@@ -2421,7 +2613,8 @@ const statusLabels: Record<MatchStatus | 'all', string> = {
 
 .transform-pane {
   flex: 1;
-  min-height: 180px;
+  contain: size;
+  min-height: 120px;
   display: grid;
   gap: 12px;
   align-content: start;
@@ -2540,8 +2733,8 @@ const statusLabels: Record<MatchStatus | 'all', string> = {
 
 .pill-btn {
   min-height: 28px;
-  padding: 0 10px;
-  font-size: 12.5px;
+  padding: 0 6px;
+  font-size: 13px;
 }
 
 .filter-right {
@@ -2582,13 +2775,13 @@ const statusLabels: Record<MatchStatus | 'all', string> = {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
-  font-size: 12.5px;
+  font-size: 13px;
 }
 
 .diff-list {
   display: grid;
   gap: 2px;
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--muted);
 }
 
