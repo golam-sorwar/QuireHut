@@ -15,6 +15,10 @@ fn reply(answer: &impl Serialize, limit: usize) -> Result<Value> {
 }
 
 pub(crate) fn run(kind: &str, inputs: &[Input], params: &Value, out: Option<&Path>) -> Result<Value> {
+    if kind == "sheet.new" && inputs.is_empty() {
+        workbook::save::blank(File::create(out.ok_or(FfError::PermissionDenied)?)?)?;
+        return Ok(Value::Bool(true));
+    }
     if kind == "sheet.aggregate" && inputs.is_empty() && out.is_none() {
         use std::borrow::Cow;
         let config = &params["config"];
@@ -88,6 +92,12 @@ pub(crate) fn run(kind: &str, inputs: &[Input], params: &Value, out: Option<&Pat
         Some(v) => serde_json::from_value(v.clone()).map_err(|_| FfError::invalid("Check the reading options."))?,
     };
     let limit = JSON_LIMIT as usize - br#"{"tool":}"#.len();
+    if kind == "sheet.summary" && params["windowed"] == true {
+        let store = workbook::store::Store::preview(File::open(&input.path)?, &input.name, "", &options)?;
+        let mut book = reply(&store.summary(), limit)?;
+        book["windowed"] = Value::Bool(true);
+        return Ok(book);
+    }
     let mut bytes = Vec::new();
     File::open(&input.path)?
         .take(workbook::MAX_BYTES as u64 + 1)
@@ -108,6 +118,17 @@ pub(crate) fn run(kind: &str, inputs: &[Input], params: &Value, out: Option<&Pat
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn new_spreadsheet_contains_a_blank_grid_and_requires_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("blank.xlsx");
+        assert!(run("sheet.new", &[], &json!({}), None).is_err());
+        assert_eq!(run("sheet.new", &[], &json!({}), Some(&path)).unwrap(), true);
+        let sheet =
+            workbook::store::Store::open(File::open(path).unwrap(), "blank.xlsx", "", &Default::default()).unwrap();
+        assert!(sheet.rows() >= 100 && sheet.columns() >= 26);
+        assert_eq!(sheet.raw(0, 0), "");
+    }
     #[test]
     fn small_sheet_projection_matches_the_rows_behind_each_month() {
         let mut p = json!({"config":{"rows":1,"columns":2,"values":3,"calc":"sum","period":"month"},"convention":"dmy",

@@ -1,0 +1,449 @@
+import { computed, ref, shallowRef, nextTick, onBeforeUnmount, watch, type Ref } from 'vue';
+import type { OpenedFile } from '@/bindings/OpenedFile';
+import type { SheetCell } from '@/bindings/SheetCell';
+import type { GridRange } from '@/components/grid/grid';
+import type WorkGrid from '@/components/grid/WorkGrid.vue';
+import { AppError, call } from '@/lib/bridge';
+import { unsaved, savers, settings } from '@/lib/store';
+import { useShortcuts } from '@/lib/shortcuts';
+import { readFailure } from './read';
+import { typed, pasted, nextValue, shifted, type Edit, type Style } from './edit';
+
+export interface State {
+  revision: number;
+  changes: number;
+  canUndo: boolean;
+  canRedo: boolean;
+  dirty: boolean;
+  steps?: {
+    op: string;
+    at?: number;
+    to?: number;
+    name?: string;
+    rows?: number;
+    columns?: number;
+    firstRow?: number;
+    lastRow?: number;
+    firstColumn?: number;
+    lastColumn?: number;
+    kind?: string;
+    fill?: string;
+    value?: string;
+    values?: string[];
+  }[];
+  editedSheets: string[];
+  rows: number;
+  heading: number;
+}
+type Draft = { edits: Edit[]; steps?: unknown[] };
+type Field = { cell: SheetCell; style?: Style; source: number };
+type Request = <T>(name: string, params?: Record<string, unknown>, grant?: string) => Promise<T | undefined>;
+interface Options {
+  id?: string;
+  file: OpenedFile;
+  sheet: () => string;
+  range: Ref<GridRange>;
+  grid: Ref<InstanceType<typeof WorkGrid> | undefined>;
+  detail: Ref<Field | undefined>;
+  ask: Request;
+  busy: Ref<string>;
+  error: Ref<string>;
+  message: Ref<string>;
+  allowed: () => boolean;
+  refresh: (state: State) => Promise<void>;
+  replaced: (file: OpenedFile) => void;
+}
+const sensitive = /password|passphrase|secret|token|authorization|cookie|api[ _-]?key|private[ _-]?key|bearer\s/i;
+export function windowEditor(o: Options) {
+  const state = shallowRef<State>();
+  const line = ref<HTMLTextAreaElement>();
+  const draft = ref<{ row: number; column: number; initial?: string; text: string }>();
+  const changing = ref(false),
+    replace = ref(false),
+    recovered = shallowRef<Draft>(),
+    recoveryError = ref('');
+  const copyLook = shallowRef<Style>();
+  const editable = computed(() => o.allowed() && !recovered.value);
+  const locked = computed(() => changing.value || !!o.busy.value);
+  const dirty = () => !!state.value?.dirty || changing.value || (!!draft.value && draft.value.initial !== draft.value.text);
+  const label = computed(() => (dirty() ? 'Not saved' : 'Saved'));
+  const progress = ref(0);
+  let stopFill = false;
+  let alive = true,
+    ticket = 0;
+  let recovery: ReturnType<typeof setTimeout> | undefined;
+  let writes = Promise.resolve();
+  const checked = new Set<string>();
+  const privateSheets = new Set<string>();
+  const attempted = new Set<string>();
+  function fail(e: unknown) {
+    o.error.value =
+      e instanceof AppError && 'detail' in e.info
+        ? e.info.detail
+        : e instanceof Error && !(e instanceof AppError)
+          ? e.message
+          : readFailure(e);
+  }
+  const send = (sheet: string, act: 'save' | 'clear' | 'read', data?: Draft) =>
+    call('runTool', { kind: 'sheet.draft', handles: [o.file.handle], params: { act, sheet, ...data } });
+  function keep(sheet: string, data?: Draft) {
+    if (!data && !attempted.has(sheet)) return;
+    if (data) attempted.add(sheet);
+    else attempted.delete(sheet);
+    writes = writes.then(async () => {
+      try {
+        if ((await send(sheet, data ? 'save' : 'clear', data)) === false) throw Error();
+      } catch {
+        recoveryError.value = 'Recovery is unavailable. Save a copy regularly.';
+      }
+    });
+  }
+  async function checkpoint() {
+    clearTimeout(recovery);
+    recovery = undefined;
+    const name = o.sheet(),
+      revision = state.value?.revision;
+    if (!settings.keepUnsaved || privateSheets.has(name) || !state.value?.editedSheets.includes(name)) {
+      keep(name);
+      return;
+    }
+    try {
+      const data = await o.ask<Draft>('draft');
+      if (!data || revision !== state.value?.revision || !alive) return;
+      if (data.edits.some((e) => sensitive.test(e.value ?? ''))) {
+        recoveryError.value = 'Recovery is off for private fields. Save a copy regularly.';
+        keep(name);
+      } else keep(name, data);
+    } catch {
+      recoveryError.value = 'Recovery is unavailable. Save a copy regularly.';
+    }
+  }
+  async function load(next: State | undefined, privateColumns: boolean) {
+    state.value = next;
+    const name = o.sheet();
+    if (privateColumns) privateSheets.add(name);
+    if (!settings.keepUnsaved || checked.has(name) || !o.allowed()) return;
+    checked.add(name);
+    if (privateColumns) {
+      recoveryError.value = 'Recovery is off for private fields. Save a copy regularly.';
+      return;
+    }
+    try {
+      const found = (await send(name, 'read')) as Draft | null;
+      if (alive && name === o.sheet() && (found?.edits?.length || found?.steps?.length)) {
+        recovered.value = found;
+        attempted.add(name);
+      }
+    } catch {
+      recoveryError.value = 'Could not check for a recovery copy.';
+    }
+  }
+  function clearRecovery() {
+    clearTimeout(recovery);
+    recovery = undefined;
+    recovered.value = undefined;
+    keep(o.sheet());
+  }
+  watch(
+    () => settings.keepUnsaved,
+    (enabled) => {
+      if (!enabled) {
+        clearRecovery();
+        for (const n of attempted) keep(n);
+      }
+    },
+  );
+  async function update(name: string, params: Record<string, unknown>) {
+    let next = await o.ask<State & { progress?: number }>(name, params);
+    try {
+      while (next?.progress && alive) {
+        progress.value = next.progress;
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        if (stopFill) {
+          await o.ask('change', { operation: 'cancelFill' });
+          o.message.value = 'Fill cancelled. The original cells are unchanged.';
+          return;
+        }
+        next = await o.ask<State & { progress?: number }>('change', { operation: 'continueFill' });
+      }
+    } finally {
+      progress.value = 0;
+      stopFill = false;
+    }
+    if (!next || !alive) return;
+    state.value = next;
+    if (settings.keepUnsaved && !recovery && !recoveryError.value) recovery = setTimeout(() => void checkpoint(), 1600);
+    await o.refresh(next);
+  }
+  async function run(operation: () => Promise<void>, restoring = false) {
+    if (locked.value || (!editable.value && !restoring)) return false;
+    changing.value = true;
+    o.error.value = o.message.value = '';
+    try {
+      await operation();
+      return alive;
+    } catch (e) {
+      if (alive) fail(e);
+      return false;
+    } finally {
+      changing.value = false;
+      // Changing the notice or progress row resizes the viewport. Keep the
+      // active end of a selection in reach, even at the last indexed row.
+      await nextTick();
+      if (alive) o.grid.value?.reveal();
+    }
+  }
+  const change = (edits: Edit[]) => update('change', { view: true, edits });
+  async function restore() {
+    if (!recovered.value) return;
+    if (await run(() => update('history', { act: 'restore', ...recovered.value }), true)) recovered.value = undefined;
+  }
+  function focusLine() {
+    void nextTick(() => {
+      if (!draft.value) return;
+      line.value?.focus();
+      line.value?.setSelectionRange(draft.value.text.length, draft.value.text.length);
+    });
+  }
+  async function begin(text?: string) {
+    if (!editable.value || locked.value || draft.value) return;
+    o.error.value = o.message.value = '';
+    const { firstRow: row, firstColumn: column } = o.range.value;
+    if (text !== undefined) {
+      draft.value = { row, column, text };
+      focusLine();
+      return;
+    }
+    const id = ++ticket;
+    try {
+      const data = o.detail.value ?? (await o.ask<Field>('cell', { row, column }));
+      if (
+        id !== ticket ||
+        !data?.cell ||
+        !alive ||
+        draft.value ||
+        row !== o.range.value.firstRow ||
+        column !== o.range.value.firstColumn
+      )
+        return;
+      const c = data.cell,
+        raw = c.raw ?? c.text;
+      const initial = c.formula ? '=' + c.formula.replace(/^=/, '') : c.kind === 'text' && /^[=']/.test(raw) ? "'" + raw : raw;
+      draft.value = { row, column, initial, text: initial };
+      focusLine();
+    } catch (e) {
+      fail(e);
+    }
+  }
+  function cancel() {
+    ticket++;
+    draft.value = undefined;
+    o.error.value = '';
+    void nextTick(() => o.grid.value?.focus());
+  }
+  async function commit(move?: 'Tab' | 'Enter', back = false) {
+    const d = draft.value;
+    if (!d) return true;
+    if (locked.value) return false;
+    if (d.text !== d.initial && !(await run(() => change([{ row: d.row, column: d.column, ...typed(d.text, true) }])))) {
+      focusLine();
+      return false;
+    }
+    draft.value = undefined;
+    await nextTick();
+    const n = back ? -1 : 1;
+    if (move) o.grid.value?.select(d.row + (move === 'Enter' ? n : 0), d.column + (move === 'Tab' ? n : 0));
+    o.grid.value?.focus();
+    return true;
+  }
+  function lineKey(e: KeyboardEvent) {
+    if (e.isComposing) return;
+    if (e.key === 'Escape') cancel();
+    else if (e.key === 'Tab' || (e.key === 'Enter' && !e.altKey)) void commit(e.key, e.shiftKey);
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
+  }
+  function pasteInLine(e: ClipboardEvent) {
+    const el = e.target as HTMLTextAreaElement;
+    const text = e.clipboardData?.getData('text/plain') ?? '';
+    if (!draft.value || el.selectionStart !== 0 || !text.startsWith('=')) return;
+    e.preventDefault();
+    el.setRangeText("'" + text, el.selectionStart, el.selectionEnd, 'end');
+    draft.value.text = el.value;
+  }
+  function paste(e: ClipboardEvent) {
+    const text = e.clipboardData?.getData('text/plain');
+    if (!text || draft.value || !editable.value) return;
+    e.preventDefault();
+    e.stopPropagation();
+    void pasteBlock(text, false);
+  }
+  function pasteBlock(text: string, formulas: boolean) {
+    const { firstRow, firstColumn } = o.range.value;
+    return run(() =>
+      change(
+        pasted(text).flatMap((fields, i) =>
+          fields.map((value, j) => ({
+            row: firstRow + i,
+            column: firstColumn + j,
+            ...typed(value, formulas && value.startsWith('=')),
+          })),
+        ),
+      ),
+    );
+  }
+  function block(firstRow: number, fn: (row: number, column: number) => Partial<Edit>) {
+    const { firstColumn, lastColumn, lastRow } = o.range.value;
+    if (firstRow > lastRow) throw Error('Select a starting cell and at least one row below it.');
+    if ((lastColumn - firstColumn + 1) * (lastRow - firstRow + 1) > 10000) throw Error('Choose up to 10,000 cells.');
+    const edits: Edit[] = [];
+    for (let r = firstRow; r <= lastRow; r++)
+      for (let c = firstColumn; c <= lastColumn; c++) edits.push({ row: r, column: c, ...fn(r, c) });
+    return change(edits);
+  }
+  const clear = () => run(() => block(o.range.value.firstRow, () => typed('', false)));
+  const format = (style: Style) => run(() => block(o.range.value.firstRow, () => ({ style })));
+  async function fill(series = false) {
+    await run(async () => {
+      const { firstRow, firstColumn, lastColumn, lastRow } = o.range.value;
+      if (lastColumn - firstColumn >= 256) throw Error('Choose fewer columns.');
+      const seeds = new Map<number, Field>();
+      for (let column = firstColumn; column <= lastColumn; column++) {
+        const field = await o.ask<Field>('cell', { row: firstRow, column });
+        if (!field) throw Error('Select a starting cell.');
+        seeds.set(column, field);
+      }
+      const first = seeds.get(firstColumn)!;
+      if (!series && lastRow - firstRow >= 10000 && firstColumn === lastColumn && first.cell.formula) {
+        await update('change', { operation: 'fill', range: o.range.value });
+        return;
+      }
+      await block(firstRow + 1, (row, col) => {
+        const { cell, style } = seeds.get(col)!;
+        const n = row - firstRow;
+        const data = series
+          ? typed(nextValue(cell.raw, n), false)
+          : cell.formula
+            ? typed('=' + shifted(cell.formula, n), true)
+            : cell.kind === 'text' && cell.raw
+              ? { kind: 'text' as const, value: cell.raw }
+              : typed(cell.raw, false);
+        return style ? { ...data, style } : data;
+      });
+    });
+  }
+  async function undo(redo = false) {
+    if (draft.value || !(redo ? state.value?.canRedo : state.value?.canUndo)) return;
+    await run(() => update('history', { act: redo ? 'redo' : 'undo' }));
+    await nextTick();
+    o.grid.value?.focus();
+  }
+  async function save(original = false) {
+    replace.value = false;
+    if (locked.value || !(await commit()) || !state.value?.changes) return false;
+    let saved = false;
+    await run(async () => {
+      const name = original
+        ? o.file.name
+        : o.file.name.replace(/\.[^.]+$/, '') + '-copy.' + (/\.xlsm$/i.test(o.file.name) ? 'xlsm' : 'xlsx');
+      const chosen = await call('pickSave', { name });
+      if (!chosen || !alive) return;
+      const reply = await o.ask<{ bytes: number; file?: OpenedFile; pending?: number }>(
+        'save',
+        { replace: original },
+        chosen.grant,
+      );
+      if (!reply?.bytes || (original && !reply.file)) throw Error('The saved copy could not be confirmed.');
+      clearRecovery();
+      for (const n of attempted) keep(n);
+      if (reply.file && original) {
+        o.replaced(reply.file);
+        saved = true;
+        return;
+      }
+      const status = await o.ask<State>('history', { act: 'saved' });
+      if (status) state.value = status;
+      saved = true;
+      o.message.value = 'Saved a checked workbook copy. Your original is unchanged.';
+      if (reply.pending) o.message.value += ' Some saved results may be out of date until Excel recalculates them.';
+    });
+    return saved;
+  }
+  function key(e: KeyboardEvent) {
+    if (e.defaultPrevented || e.isComposing || e.target !== e.currentTarget || !editable.value || locked.value) return;
+    const cmd = e.metaKey || e.ctrlKey,
+      k = e.key.toLowerCase();
+    if (cmd && (k === 'z' || k === 'y')) void undo(k === 'y' || e.shiftKey);
+    else if (cmd && k === 's') void save();
+    else if (cmd && k === 'd') void fill();
+    else if (!cmd && !e.altKey) {
+      if (e.key === 'F2' || e.key === 'Enter') void begin();
+      else if (e.key === 'Delete' || e.key === 'Backspace') void clear();
+      else if (e.key.length === 1 && !(e.shiftKey && e.key === ' ')) void begin(e.key);
+      else return;
+    } else return;
+    e.preventDefault();
+    e.stopPropagation();
+  }
+  const saveTab = () => save();
+  // The comparison and workbook share a tab. While both are mounted a
+  // workbook-only save cannot safely dismiss unsaved review decisions.
+  let review: (() => boolean) | undefined;
+  const guard = () => dirty() || !!review?.();
+  function embedding(embedded: boolean) {
+    if (!o.id || !alive) return;
+    const previous = unsaved.get(o.id);
+    review = embedded && previous !== guard ? previous : undefined;
+    unsaved.set(o.id, guard);
+    if (embedded) savers.delete(o.id);
+    else savers.set(o.id, saveTab);
+  }
+  embedding(false);
+  useShortcuts({ save: () => void save(), 'save-as': () => void save(), undo: () => void undo(), redo: () => void undo(true) });
+  onBeforeUnmount(() => {
+    alive = false;
+    clearTimeout(recovery);
+    if (o.id && unsaved.get(o.id) === guard) unsaved.delete(o.id);
+    if (o.id && savers.get(o.id) === saveTab) savers.delete(o.id);
+    if (!recovered.value) for (const n of attempted) keep(n);
+  });
+  return {
+    embedding,
+    progress,
+    cancelFill: () => {
+      stopFill = true;
+    },
+    state,
+    line,
+    draft,
+    changing,
+    replace,
+    recovered,
+    recoveryError,
+    copyLook,
+    editable,
+    locked,
+    label,
+    load,
+    checkpoint,
+    clearRecovery,
+    restore,
+    run,
+    update,
+    change,
+    begin,
+    cancel,
+    commit,
+    lineKey,
+    pasteInLine,
+    paste,
+    pasteBlock,
+    clear,
+    format,
+    fill,
+    undo,
+    save,
+    key,
+  };
+}

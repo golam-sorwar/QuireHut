@@ -85,13 +85,7 @@ enum Question {
 #[derive(Subcommand)]
 enum Cmd {
     /// Run an API Studio project against local servers. Read secrets from QUIREHUT_SECRET_NAME.
-    Api {
-        file: PathBuf,
-        #[arg(long)]
-        environment: Option<String>,
-        #[arg(long)]
-        allow_writes: bool,
-    },
+    Api(api::Options),
     /// Read Computer Care totals without opening a workspace or changing files
     Care {
         #[arg(value_enum)]
@@ -825,11 +819,7 @@ fn run(mut cmd: Cmd) -> Result<bool> {
             }
             return Ok(true);
         }
-        Cmd::Api {
-            file,
-            environment,
-            allow_writes,
-        } => return api::run(&file, environment.as_deref(), allow_writes),
+        Cmd::Api(options) => return api::run(options),
         Cmd::Har { file } => {
             let s = scratch()?;
             let viewer = Viewer::new(worker()?, s.0.clone());

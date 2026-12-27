@@ -1965,10 +1965,23 @@ impl Broker {
                 params,
                 save_grant,
             } => {
+                if kind == "sheet.new" {
+                    if !handles.is_empty() || save_grant.is_some() {
+                        return Err(FfError::PermissionDenied);
+                    }
+                    return self.blank_sheet();
+                }
+                if kind == "words.draft" {
+                    if save_grant.is_some() {
+                        return Err(FfError::PermissionDenied);
+                    }
+                    return self.word_draft(&handles, &params);
+                }
                 if matches!(kind.as_str(), "table.close" | "table.cancel") {
-                    let [handle] = handles.as_slice() else {
+                    let handle = handles.first().ok_or_else(|| missing("workbook"))?;
+                    if handles.len() > 1 && (kind != "table.shape" || handles.len() > 65) {
                         return Err(missing("workbook"));
-                    };
+                    }
                     if let Some(w) = self.tables.lock().unwrap_or_else(|e| e.into_inner()).remove(handle) {
                         w.cancel();
                         w.end();
@@ -2043,7 +2056,7 @@ impl Broker {
                     }
                     return self.sheet_draft(&handles, &params);
                 }
-                if matches!(kind.as_str(), "sheet.edit" | "sheet.check") {
+                if matches!(kind.as_str(), "sheet.edit" | "sheet.check" | "table.save") {
                     return self.sheet_edit(&kind, &handles, params, save_grant.as_deref());
                 }
                 let table = if kind.starts_with("table.") {
@@ -2052,6 +2065,19 @@ impl Broker {
                     };
                     let grant = save_grant.as_ref().map(|g| self.allowed(g)).transpose()?;
                     crate::sheet::validate_job(&kind, grant.as_ref())?;
+                    if kind == "table.export" {
+                        let Some(Allowed::File(path)) = grant.as_ref() else {
+                            return Err(FfError::PermissionDenied);
+                        };
+                        if !path
+                            .extension()
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case(params["format"].as_str().unwrap_or_default()))
+                        {
+                            return Err(FfError::invalid(
+                                "Choose a file name ending in the selected export format.",
+                            ));
+                        }
+                    }
                     Some(self.table_worker(
                         handle,
                         &self.file(handle)?,
@@ -2109,7 +2135,10 @@ impl Broker {
                 } else {
                     &self.thumbs
                 };
-                let new_workbook = kind == "table.xlsx";
+                let new_workbook = matches!(
+                    kind.as_str(),
+                    "table.xlsx" | "table.export" | "table.chart" | "table.shape"
+                );
                 let ask = Ask::RunTool {
                     kind,
                     inputs,

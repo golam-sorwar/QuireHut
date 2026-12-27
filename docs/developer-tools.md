@@ -235,6 +235,8 @@ payload,label,copies
 
 ## API Studio
 
+Choose **New project**, **Open project** or **Import**. The [command line](cli.md#run-a-local-api-project) can run a saved project against a local server with a row of data per run.
+
 Use **New request** to choose a method and address. Set query fields, headers and a body. For a variable named host, write <code v-pre>{{host}}</code> and enter its value under **Variables**. Mark credentials as secret before typing them. Keep them out of plain text. Open requests in tabs and organise them in folders.
 
 **Save project** remembers the file you choose. It checks for outside changes before replacing the file and offers a copy if the original changed. An older project opens without changing the source and saves in format 2. Secret fields reopen empty, including after recovering unfinished work.

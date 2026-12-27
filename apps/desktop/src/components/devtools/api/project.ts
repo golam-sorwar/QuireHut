@@ -1,9 +1,11 @@
 import { onMounted, onBeforeUnmount, ref, watch, type Ref } from 'vue';
 import type { ApiProject } from '@/bindings/ApiProject';
 import { call } from '@/lib/bridge';
+import { settings, refreshHistory } from '@/lib/store';
+import { rememberMethods } from './covers';
 import { projectProblem, serializable, type Secrets } from './request';
 
-type Saved = { handle?: string; changed?: boolean };
+type Saved = { name?: string; handle?: string; changed?: boolean };
 
 // A single writer also orders the last pending edit before a subsequent clear.
 let drafts = Promise.resolve();
@@ -126,6 +128,10 @@ export function projectFile(
         }
       }
       if (!copy) {
+        if (result?.name && recoverable && settings.keepRecents) {
+          rememberMethods(result.name, data.requests);
+          void refreshHistory();
+        }
         baseline.value = snapshot;
         if (file.value === snapshot) await draft(null);
       }

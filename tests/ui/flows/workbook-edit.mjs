@@ -88,7 +88,7 @@ export default async function workbookEdit({ page, home, out, post, answer, view
     const grid = pane.getByRole('grid', { name: 'Sales' });
     const line = pane.getByLabel('Value or formula', { exact: true });
     const at = (r, c) => grid.locator('[aria-rowindex="' + (r + 1) + '"] [role=gridcell][aria-colindex="' + (c + 1) + '"]');
-    await pane.getByRole('button', { name: 'Edit cells', exact: true }).waitFor();
+    await pane.getByText('Saved', { exact: true }).waitFor();
     await pane.locator('[role=grid]:not([inert])').waitFor();
     await grid.focus();
     await page.keyboard.press('ArrowDown');
@@ -101,6 +101,7 @@ export default async function workbookEdit({ page, home, out, post, answer, view
       await line.press('Enter');
       await at(2, 6).getByText('3.75', { exact: true }).waitFor();
       await page.keyboard.press('Control+z');
+      await at(2, 2).getByText('2', { exact: true }).waitFor();
       assert.equal((await at(2, 2).textContent()).trim(), '2');
       await page.keyboard.press('Control+y');
       await at(2, 2).getByText('3', { exact: true }).waitFor();
@@ -157,7 +158,7 @@ export default async function workbookEdit({ page, home, out, post, answer, view
       await button('Replace this file…').click();
       await answer(source);
       await warning.getByRole('button', { name: 'Replace this file' }).click();
-      await button('Edit cells').waitFor();
+      await pane.getByText('Saved', { exact: true }).waitFor();
       const backup = join(home, source === xlsx ? 'Check (backup).xlsx' : 'Preserve (backup).xlsm');
       assert.deepEqual(readFileSync(backup), bytes);
       execFileSync('python3', ['-I', '-c', verify, backup, source]);

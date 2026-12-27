@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import StudioHeader from '@/components/work/StudioHeader.vue';
 import SendTo from '@/components/work/SendTo.vue';
 import {
   computed,
@@ -572,6 +573,20 @@ function closeSearch() {
 
 // Printing and saving
 const printing = ref(false);
+const readerMenus = {
+  File: [
+    { label: 'Save as PDF', run: () => emit('savePreview') },
+    { label: 'Print', run: () => (printing.value = true) },
+  ],
+  View: [
+    { label: 'Show pages and bookmarks', run: () => (railOpen.value = !railOpen.value) },
+    { label: 'Find', run: openSearch },
+  ],
+  Tools: [
+    { label: 'Read aloud and reading tools', run: () => (reader.value = !reader.value) },
+    { label: 'Add note', run: () => privateNotes.value?.open() },
+  ],
+};
 async function present() {
   if (await ed.settle()) presenting.value = true;
 }
@@ -712,7 +727,65 @@ useShortcuts({
 <template>
   <div class="editor" :class="{ preview, norail: !railOpen || ed.mode.value === 'pages', quiet }" @keydown="keys">
     <h1 class="sr">{{ preview ? 'Document Studio' : 'PDF editor' }} · {{ props.tab.title }}</h1>
-    <div class="strip fit-1280" role="toolbar" aria-label="PDF tools">
+    <StudioHeader
+      v-if="preview"
+      v-show="!quiet"
+      class="reader-head"
+      kind="document"
+      :name="tab.title"
+      state="Preview"
+      :menus="readerMenus"
+    >
+      <template #name
+        ><strong class="clip" :title="tab.title">{{ tab.title }}</strong></template
+      >
+      <template #actions><slot name="previewActions" /></template>
+      <template #toolbar>
+        <button
+          type="button"
+          class="btn quiet"
+          aria-label="Show pages and bookmarks"
+          :aria-pressed="railOpen"
+          @click="railOpen = !railOpen"
+        >
+          <AppIcon name="sidebar" :size="16" />Pages
+        </button>
+        <button type="button" class="btn quiet" aria-label="Print" :title="hint('print')" @click="printing = true">
+          <AppIcon name="print" :size="16" />Print
+        </button>
+        <button
+          type="button"
+          class="btn quiet"
+          aria-label="Read aloud and reading tools"
+          :aria-pressed="reader"
+          @click="reader = !reader"
+        >
+          <AppIcon name="audio" :size="16" />Read aloud
+        </button>
+        <button
+          class="btn quiet"
+          type="button"
+          v-if="tab.session.info.type === 'pdf'"
+          aria-label="Add note"
+          :aria-expanded="privateOpen"
+          @click="privateNotes?.open()"
+        >
+          <AppIcon name="book" :size="16" />Add note
+        </button>
+        <button v-if="linked" type="button" class="btn quiet" @click="backToNote(tab.file.handle)">Back to note</button>
+        <SendTo
+          v-if="!privateOpen && tab.session.info.type === 'pdf'"
+          :file="tab.file"
+          :session="tab.session"
+          :page="(ed.selected.value?.page ?? ed.current.value) + 1"
+          :quote="ed.selected.value?.text"
+        />
+        <span class="grow" /><button type="button" class="btn quiet" :title="hint('find')" @click="openSearch">
+          <AppIcon name="search" :size="16" />Find
+        </button>
+      </template>
+    </StudioHeader>
+    <div v-else class="strip fit-1280" role="toolbar" aria-label="PDF tools">
       <button
         type="button"
         class="icon-btn"
@@ -723,11 +796,7 @@ useShortcuts({
       >
         <AppIcon name="sidebar" />
       </button>
-      <template v-if="preview"
-        ><strong class="clip preview-name">{{ tab.title }}</strong
-        ><span class="preview-label" :id="prefix + 'view'">Preview</span></template
-      >
-      <div v-else class="seg" role="tablist" aria-label="Mode" @keydown="moveFocus">
+      <div class="seg" role="tablist" aria-label="Mode" @keydown="moveFocus">
         <button
           v-for="m in modes"
           :key="m.id"
@@ -870,8 +939,7 @@ useShortcuts({
       <button type="button" class="icon-btn" aria-label="Print" :title="hint('print')" @click="printing = true">
         <AppIcon name="print" />
       </button>
-      <slot v-if="preview" name="previewActions" />
-      <div v-else class="save" @focusout="leaveMenu">
+      <div class="save" @focusout="leaveMenu">
         <button type="button" class="btn primary" aria-label="Save a copy" :title="hint('save')" @click="save">
           <AppIcon name="save" :size="18" /><span class="bar-word">Save a copy</span></button
         ><button
@@ -1672,6 +1740,13 @@ useShortcuts({
     right: 0;
   }
 }
+.reader-head {
+  grid-column: 1/-1;
+  z-index: 6;
+}
+.reader-head strong {
+  font-size: 17px;
+}
 .editor.preview:not(.quiet) {
   grid-template: auto minmax(0, 1fr) 36px / 176px minmax(0, 1fr);
 }
@@ -1682,24 +1757,5 @@ useShortcuts({
 }
 .editor.preview.norail:not(.quiet) {
   grid-template-columns: minmax(0, 1fr);
-}
-.preview-name {
-  max-width: min(20vw, 300px);
-  font-size: 14px;
-}
-.preview-label {
-  font-size: 12px;
-  padding: 4px 8px;
-  border-radius: 6px;
-  background: var(--tint);
-  margin-left: 4px;
-}
-@media (max-width: 1000px) {
-  .preview-name {
-    max-width: 120px;
-  }
-  .preview .strip {
-    padding: 4px 8px;
-  }
 }
 </style>

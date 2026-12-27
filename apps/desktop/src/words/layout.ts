@@ -16,6 +16,7 @@ export interface Appearance {
   pageBreak?: boolean;
 }
 export interface Grid {
+  original?: boolean;
   rows: string[][];
   header: boolean;
   spans?: number[][];

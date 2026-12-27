@@ -19,7 +19,13 @@ export type Style = {
   format?: 'general' | 'currency' | 'percent' | 'date' | 'number';
   wrap?: boolean;
 };
-export type Edit = { row: number; column: number; kind?: 'text' | 'number' | 'clear' | 'formula'; value?: string; style?: Style };
+export type Edit = {
+  row: number;
+  column: number;
+  kind?: 'text' | 'number' | 'clear' | 'formula' | 'boolean' | 'date';
+  value?: string;
+  style?: Style;
+};
 type Entry = { edit: Edit; cell: SheetCell };
 type Position = { row: number; column: number };
 type Delta = { key: string; before?: Entry; after: Entry };
@@ -57,17 +63,25 @@ function display(raw: string, format: Style['format'], convention: string) {
 }
 
 // Never infer a number from an identifier, a date or a value Excel would round.
-function typed(text: string, allowFormula: boolean): Pick<Edit, 'kind' | 'value'> {
+export function typed(text: string, allowFormula: boolean): Pick<Edit, 'kind' | 'value'> {
   if (text.length > 32767 || /[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(text)) throw Error('Enter plain text up to 32,767 characters.');
   if (!text) return { kind: 'clear', value: '' };
   if (allowFormula && text.startsWith('=')) return { kind: 'formula', value: text };
+  if (allowFormula && /^(TRUE|FALSE)$/i.test(text)) return { kind: 'boolean', value: text.toUpperCase() };
+  if (
+    allowFormula &&
+    /^\d{4}-\d{2}-\d{2}$/.test(text) &&
+    Number.isFinite(Date.parse(text)) &&
+    new Date(text).toISOString().slice(0, 10) === text
+  )
+    return { kind: 'date', value: text };
   if (allowFormula && text.startsWith("'")) return { kind: 'text', value: text.slice(1) };
   if (/^-?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(text) && text.replace(/[-.]/g, '').length <= 15) return { kind: 'number', value: text };
   return { kind: 'text', value: text };
 }
 
 // Excel's clipboard text quotes embedded tabs and line breaks.
-function pasted(text: string) {
+export function pasted(text: string) {
   if (text.length > 900000) throw limit();
   const lines: string[][] = [];
   let row: string[] = [],
@@ -110,14 +124,14 @@ function pasted(text: string) {
   if (!lines.length) throw Error('Copy some cells first.');
   return lines;
 }
-function shifted(text: string, n: number) {
+export function shifted(text: string, n: number) {
   return text.replace(
     /'(?:[^']|'')*'!|[A-Za-z_][A-Za-z_0-9.]*!|(?:\d+(?:\.\d+)?[Ee][+-]?\d+)|(\$?[A-Za-z]{1,3})(\$?)(\d+)/g,
     (token, name, absolute, row) => (!name ? token : name + absolute + (absolute ? row : Number(row) + n)),
   );
 }
 const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-function nextValue(seed: string, index: number) {
+export function nextValue(seed: string, index: number) {
   const day = days.indexOf(seed);
   if (day !== -1) return days[(day + index) % 7]!;
   if (/^\d{4}-\d\d-\d\d$/.test(seed)) {

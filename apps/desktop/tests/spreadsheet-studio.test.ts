@@ -9,6 +9,17 @@ import { book, sheet } from './workspace-examples';
 
 const call = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/bridge', async (real) => ({ ...(await real<typeof import('@/lib/bridge')>()), call }));
+vi.mock('@/notes/jump', async (real) => {
+  const mod = await real<typeof import('@/notes/jump')>();
+  return {
+    ...mod,
+    usePlace: (handle: () => string | undefined, arrive: (p: unknown) => void) => {
+      if (handle() !== 'linked-test') return mod.usePlace(handle, arrive);
+      arrive({ sheet: 'Archive', cells: 'A1' });
+      return { value: true };
+    },
+  };
+});
 const opened: OpenedFile = { handle: 'picked', revision: 'one', name: book.name, bytes: 1024, info: null, error: null };
 const table: DataTable = {
   sourceKind: 'clipboard',
@@ -73,12 +84,12 @@ describe('Spreadsheet Studio', () => {
       expect(calls('sheet.summary')).toHaveLength(0);
     },
   );
-  it('lets the small workbook reader open a macro-enabled workbook without running macros', async () => {
+  it('uses the same windowed reader for a tiny macro-enabled workbook without running macros', async () => {
     const { press } = screen([]);
     call.mockResolvedValueOnce([{ ...opened, name: 'Reports.xlsm', bytes: 1024 }]);
     await press('Open spreadsheet');
-    expect(calls('sheet.summary')).toHaveLength(1);
-    expect(calls('table.preview')).toHaveLength(0);
+    expect(calls('sheet.summary')).toHaveLength(0);
+    expect(calls('table.preview')).toHaveLength(1);
   });
   it.each([
     { ...opened, name: 'Reports.xlsm.exe' },
@@ -102,7 +113,8 @@ describe('Spreadsheet Studio', () => {
   });
   it('starts without a picker and sends only the chosen handle for the summary and first sheet', async () => {
     const { w, press } = screen([]);
-    expect(w.text()).toContain('Open a spreadsheet to see its rows.');
+    expect(w.text()).toContain("See what's in your sheet");
+    expect(w.text()).toContain('New spreadsheet');
     expect(call).not.toHaveBeenCalled();
     await press('Open spreadsheet');
     expect(calls('sheet.summary')[0]?.[1]).toMatchObject({ handles: ['picked'], params: { options: {} } });
@@ -383,4 +395,25 @@ describe('Spreadsheet Studio', () => {
     await plainScreen.press('Save a copy');
     expect(plainScreen.w.get('aside').text()).toContain('All rows (2)');
   });
+});
+
+it.each([1024, 524287, 524288, 90000000])('uses one worker viewport for ordinary workbook files of %i bytes', async (bytes) => {
+  call.mockResolvedValueOnce({ ...book, windowed: true });
+  const { w } = screen([{ ...opened, bytes }]);
+  await flushPromises();
+  expect(calls('table.preview')).toHaveLength(1);
+  expect(calls('sheet.content')).toHaveLength(0);
+  expect(w.text()).not.toContain('Edit cells');
+});
+
+it('uses the windowed reader when following a saved link into a named worksheet', async () => {
+  call.mockImplementation(async (_, p) => {
+    if (p.kind === 'sheet.summary') return { ...book, windowed: true };
+    if (p.kind === 'table.preview') return new Promise(() => {});
+  });
+  screen([{ ...opened, handle: 'linked-test' }]);
+  await flushPromises();
+  expect(calls('sheet.summary')[0]?.[1].params.windowed).toBe(true);
+  expect(calls('table.preview')[0]?.[1].params.sheet).toBe('Archive');
+  expect(calls('sheet.content')).toHaveLength(0);
 });

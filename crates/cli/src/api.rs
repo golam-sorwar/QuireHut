@@ -265,7 +265,207 @@ impl Report {
     }
 }
 
-pub(super) fn run(file: &PathBuf, env: Option<&str>, allow_writes: bool) -> Result<bool> {
+#[derive(clap::Args)]
+pub(super) struct Options {
+    file: PathBuf,
+    #[arg(long)]
+    environment: Option<String>,
+    /// Approve writes to an environment marked as protected.
+    #[arg(long)]
+    allow_writes: bool,
+    /// Run once per row of this CSV, TSV or XLSX file. Use column headings as variable names.
+    #[arg(long)]
+    data: Option<PathBuf>,
+    /// Use a named worksheet in the data file.
+    #[arg(long, requires = "data")]
+    sheet: Option<String>,
+    /// Save a new JUnit XML file containing only row and request numbers, timing and outcomes.
+    #[arg(long)]
+    junit: Option<PathBuf>,
+}
+
+fn table_error() -> FfError {
+    FfError::invalid("Choose a CSV, TSV or XLSX file with unique headings, up to 8 MiB and 10,000 requests in total.")
+}
+
+fn records(viewer: &Viewer, options: &Options, count: usize, protected: &[&str]) -> Result<Vec<Variables>> {
+    let Some(file) = &options.data else {
+        return Ok(vec![Variables::new()]);
+    };
+    let input = canonical_input(file)?;
+    let ext = input
+        .path
+        .extension()
+        .and_then(|v| v.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if !matches!(ext.as_str(), "csv" | "tsv" | "xlsx")
+        || (options.sheet.is_some() && ext != "xlsx")
+        || input.path.metadata()?.len() > 8 << 20
+    {
+        return Err(table_error());
+    }
+    // Ask for row one as plain values. Header detection can rename duplicate
+    // columns, which would otherwise mask ambiguous substitutions.
+    let Answer::Tool(value)=viewer.ask(None,Ask::RunTool{
+        kind:"data.import".into(),inputs:vec![input],out:None,
+        params:json!({"options":ff_core::DataImportOptions {has_header:false,sheet:options.sheet.clone(),..Default::default()}}),
+    }).map_err(|_|table_error())?.0 else {return Err(table_error());};
+    let table: ff_core::DataTable = serde_json::from_value(value).map_err(|_| table_error())?;
+    if table.rows.len() < 2 || (table.rows.len() - 1).saturating_mul(count) > 10000 {
+        return Err(table_error());
+    }
+    let mut rows = table.rows.into_iter();
+    let heading = rows.next().ok_or_else(table_error)?;
+    let names: Vec<_> = heading.cells.iter().map(|n| n.trim()).collect();
+    let mut seen = std::collections::HashSet::new();
+    if names.is_empty()
+        || names.len() > 256
+        || names.iter().any(|name| {
+            name.is_empty() || name.len() > 128 || name.contains(['{', '}']) || !seen.insert(name.to_ascii_lowercase())
+        })
+    {
+        return Err(table_error());
+    }
+    if names.iter().any(|name| {
+        let key = name.to_ascii_lowercase().replace(['-', '_', ' '], "");
+        protected.iter().any(|slot| name.eq_ignore_ascii_case(slot))
+            || [
+                "token",
+                "password",
+                "passwd",
+                "apikey",
+                "authorization",
+                "cookie",
+                "secret",
+                "sessionid",
+                "privatekey",
+            ]
+            .iter()
+            .any(|s| key.ends_with(s))
+    }) {
+        return Err(FfError::invalid(
+            "Remove secret columns from the table. Use QUIREHUT_SECRET_ variables instead.",
+        ));
+    }
+    rows.map(|row| {
+        if row.cells.len() != names.len()
+            || !row.doubtful.is_empty()
+            || row.cells.iter().any(|cell| cell.len() > 1 << 20)
+        {
+            return Err(table_error());
+        }
+        Ok(names.iter().map(|n| (*n).to_owned()).zip(row.cells).collect())
+    })
+    .collect()
+}
+
+#[derive(Default)]
+struct Suite {
+    tests: usize,
+    failures: usize,
+    errors: usize,
+    skipped: usize,
+    elapsed: u128,
+    cases: String,
+}
+impl Suite {
+    fn record(&mut self, row: usize, request: usize, result: Option<(u16, u128, bool)>) {
+        self.tests += 1;
+        let mut time = 0;
+        let details = match result {
+            Some((status, elapsed, passed)) => {
+                time = elapsed;
+                self.elapsed += time;
+                println!(
+                    "Row {row} · Request {request} · {status} · {elapsed} ms · {}",
+                    if passed { "passed" } else { "failed" }
+                );
+                if passed {
+                    ""
+                } else {
+                    self.failures += 1;
+                    r#"<failure message="Response check failed"/>"#
+                }
+            }
+            None => {
+                self.skipped += 1;
+                "<skipped/>"
+            }
+        };
+        self.cases.push_str(&format!(
+            r#"<testcase classname="Row {row}" name="Request {request}" time="{}.{:03}">{details}</testcase>"#,
+            time / 1000,
+            time % 1000
+        ));
+    }
+    fn error(&mut self, row: usize, request: usize) {
+        self.tests += 1;
+        self.errors += 1;
+        println!("Row {row} · Request {request} · Could not complete the local request.");
+        self.cases.push_str(&format!(r#"<testcase classname="Row {row}" name="Request {request}" time="0"><error message="Local request could not be completed"/></testcase>"#));
+    }
+    fn xml(&self) -> String {
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="Local requests" tests="{}" failures="{}" errors="{}" skipped="{}" time="{}.{:03}">{}</testsuite>
+"#,
+            self.tests,
+            self.failures,
+            self.errors,
+            self.skipped,
+            self.elapsed / 1000,
+            self.elapsed % 1000,
+            self.cases
+        )
+    }
+}
+
+fn send(mut r: ApiRequest) -> Result<Report> {
+    let body = ff_broker::ApiBody::for_cli(&r)?;
+    if let Some(mime) = &body.content_type {
+        if !r
+            .headers
+            .iter()
+            .any(|f| matches!(f,ApiField::Plain{name,..} if name.eq_ignore_ascii_case("content-type")))
+        {
+            r.headers.push(ApiField::Plain {
+                name: "Content-Type".into(),
+                value: mime.clone(),
+            })
+        }
+    }
+    let length = body.length;
+    let (mut report, status, elapsed) = ff_mail::local_client::send_stream(
+        &r,
+        body,
+        length,
+        || false,
+        |headers| {
+            Ok(Report {
+                headers,
+                body: vec![],
+                status: 0,
+                elapsed: 0,
+            })
+        },
+    )?;
+    report.status = status;
+    report.elapsed = elapsed.as_millis();
+    Ok(report)
+}
+
+pub(super) fn run(options: Options) -> Result<bool> {
+    let file = &options.file;
+    let env = options.environment.as_deref();
+    if let Some(output) = &options.junit {
+        let mut inputs = vec![file.clone()];
+        inputs.extend(options.data.iter().cloned());
+        super::refuse_output_alias(output, &inputs)?;
+        if output.symlink_metadata().is_ok() {
+            return Err(FfError::DestinationExists);
+        }
+    }
     let dir = scratch()?;
     let viewer = Viewer::new(worker()?, dir.0.clone());
     let Answer::Tool(data) = viewer
@@ -289,7 +489,7 @@ pub(super) fn run(file: &PathBuf, env: Option<&str>, allow_writes: bool) -> Resu
         .find(|e| env.is_none_or(|name| name == e.name))
         .ok_or_else(invalid)?;
     if selected.protected == Some(true)
-        && !allow_writes
+        && !options.allow_writes
         && project
             .requests
             .iter()
@@ -312,54 +512,60 @@ pub(super) fn run(file: &PathBuf, env: Option<&str>, allow_writes: bool) -> Resu
         };
         vars.insert(name.trim().to_owned(), value);
     }
-    for i in 0..project.requests.len() {
-        let mut r = prepare(&project, i, &vars, &mut hidden)?;
-        let body = ff_broker::ApiBody::for_cli(&r)?;
-        if let Some(mime) = &body.content_type {
-            if !r
-                .headers
+    let protected: Vec<_> = selected
+        .variables
+        .iter()
+        .filter_map(|field| match field {
+            ApiField::Secret { name } => Some(name.trim()),
+            ApiField::Plain { .. } => None,
+        })
+        .collect();
+    let rows = records(&viewer, &options, project.requests.len(), &protected)?;
+    let mut suite = Suite::default();
+    for (row, values) in rows.into_iter().enumerate() {
+        let mut context = vars.clone();
+        context.extend(values);
+        let mut failed = false;
+        for i in 0..project.requests.len() {
+            let (n, m) = (row + 1, i + 1);
+            if failed {
+                suite.record(n, m, None);
+                continue;
+            }
+            let mut secrets = hidden.clone();
+            let request = prepare(&project, i, &context, &mut secrets)?;
+            let checks = project
+                .checks
+                .as_ref()
+                .and_then(|v| v.get(i))
+                .map_or(&[][..], Vec::as_slice);
+            if checks
                 .iter()
-                .any(|f| matches!(f,ApiField::Plain{name,..} if name.eq_ignore_ascii_case("content-type")))
+                .any(|c| c.kind == "capture" && protected.iter().any(|slot| slot.eq_ignore_ascii_case(&c.value)))
             {
-                r.headers.push(ApiField::Plain {
-                    name: "Content-Type".into(),
-                    value: mime.clone(),
-                })
+                return Err(invalid());
+            }
+            match send(request) {
+                Ok(report) => {
+                    let passed = report.evaluate(checks, &mut context, &secrets);
+                    suite.record(n, m, Some((report.status, report.elapsed, passed)));
+                    failed = !passed;
+                }
+                Err(_) => {
+                    suite.error(n, m);
+                    failed = true;
+                }
             }
         }
-        let length = body.length;
-        let (mut report, status, elapsed) = ff_mail::local_client::send_stream(
-            &r,
-            body,
-            length,
-            || false,
-            |headers| {
-                Ok(Report {
-                    headers,
-                    body: vec![],
-                    status: 0,
-                    elapsed: 0,
-                })
-            },
-        )?;
-        report.status = status;
-        report.elapsed = elapsed.as_millis();
-        let checks = project
-            .checks
-            .as_ref()
-            .and_then(|v| v.get(i))
-            .map_or(&[][..], Vec::as_slice);
-        let passed = report.evaluate(checks, &mut vars, &hidden);
-        println!(
-            "Request {} · {} · {} ms · {}",
-            i + 1,
-            status,
-            report.elapsed,
-            if passed { "passed" } else { "failed" }
-        );
-        if !passed {
-            return Ok(false);
-        }
     }
-    Ok(true)
+    if let Some(dest) = &options.junit {
+        let output = dir.0.join("results.xml");
+        let body = suite.xml();
+        std::fs::write(&output, body.as_bytes())?;
+        if std::fs::read(&output)? != body.as_bytes() {
+            return Err(FfError::damaged("The local test report could not be checked."));
+        }
+        super::stage_publish(&output, dest, ff_core::recipe::Conflict::Skip)?;
+    }
+    Ok(suite.failures == 0 && suite.errors == 0)
 }

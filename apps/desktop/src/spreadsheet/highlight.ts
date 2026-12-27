@@ -41,7 +41,17 @@ export function contrast(fill: string) {
 // Work only with the visible grid positions. The editor resolves their source addresses
 // once it has checked every matching cell for merged areas and imported formulas.
 export function highlights(view: SheetView, { kind, value, fill }: Highlight) {
-  const { firstRow, lastRow, firstColumn, lastColumn } = view.selection;
+  return highlightRange(view.selection, (row, col) => view.cell(view.rows[row - 1]!, view.columns[col - 1]!), {
+    kind,
+    value,
+    fill,
+  });
+}
+export function highlightRange(
+  { firstRow, lastRow, firstColumn, lastColumn }: SheetView['selection'],
+  read: (row: number, column: number) => { text: string; raw: string; kind: string } | undefined,
+  { kind, value, fill }: Highlight,
+) {
   if ((lastRow - firstRow + 1) * (lastColumn - firstColumn + 1) > 10000) throw Error('Select up to 10,000 cells to highlight.');
   if (!/^#[a-f0-9]{6}$/i.test(fill)) throw Error('Choose a fill colour.');
   const needle = value.trim().toLowerCase();
@@ -59,7 +69,7 @@ export function highlights(view: SheetView, { kind, value, fill }: Highlight) {
     low = Infinity;
   for (let r = firstRow; r <= lastRow; r++) {
     for (let c = firstColumn; c <= lastColumn; c++) {
-      const cell = view.cell(view.rows[r - 1]!, view.columns[c - 1]!);
+      const cell = read(r, c);
       if (!cell?.text.trim()) continue;
       let text = '',
         n = Number.NaN;

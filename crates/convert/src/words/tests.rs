@@ -313,3 +313,193 @@ fn page_setup_for_new_documents_is_local_escaped_and_preserved_on_reopen() {
     state.blocks[0].paper.as_mut().unwrap().margin = 80;
     assert!(write(None, &state, true).is_err());
 }
+
+fn with_body(body: &str) -> Vec<u8> {
+    let mut parts = blank();
+    set(
+        &mut parts,
+        MAIN,
+        format!("{HEAD}<w:document xmlns:w=\"{W}\"><w:body>{body}</w:body></w:document>"),
+    );
+    package(&parts).unwrap()
+}
+
+#[test]
+fn editing_one_run_preserves_its_language_and_untouched_paragraphs() {
+    let untouched = r#"<w:p w:rsidR="76543210"><w:r><w:t>Never  rewrite me</w:t></w:r></w:p>"#;
+    let file = with_body(&format!(
+        r#"<w:p><w:r><w:t>Hello </w:t></w:r><w:r><w:rPr><w:b/><w:lang w:val="bn-BD"/></w:rPr><w:t>বাংলা</w:t></w:r><w:r><w:t> !</w:t></w:r></w:p>{untouched}<w:sectPr/>"#
+    ));
+    let mut state = read(Some(&file)).unwrap();
+    let b = &mut state.blocks[0];
+    assert!(!b.locked);
+    assert_eq!(b.runs.len(), 3);
+    b.runs[1].text.push_str(" العربية");
+    b.runs[1].format.as_mut().unwrap().italic = Some(true);
+    b.text = "Hello বাংলা العربية !".into();
+    state.blocks.insert(
+        1,
+        Block {
+            text: "Between".into(),
+            ..Default::default()
+        },
+    );
+    let saved = write(Some(&file), &state, true).unwrap();
+    let parts = unpack(&saved).unwrap();
+    let main = xml(&parts, MAIN).unwrap();
+    assert!(main.contains(untouched) && main.contains("bn-BD"));
+    let reopened = read(Some(&saved)).unwrap();
+    assert_eq!(reopened.blocks[0].text, state.blocks[0].text);
+    let look = reopened.blocks[0].runs[1].format.as_ref().unwrap();
+    assert_eq!((look.bold, look.italic), (Some(true), Some(true)));
+    assert_eq!(reopened.blocks[1].text, "Between");
+}
+
+#[test]
+fn removing_a_protected_object_or_forging_run_text_is_refused() {
+    let file = fixture();
+    let mut state = read(Some(&file)).unwrap();
+    state.blocks.pop();
+    assert!(write(Some(&file), &state, true).is_err());
+    let mut state = read(None).unwrap();
+    state.blocks[0]
+        .runs
+        .push(serde_json::from_value(serde_json::json!({"text":"different"})).unwrap());
+    assert!(write(None, &state, true).is_err());
+}
+
+#[test]
+fn existing_table_text_edits_keep_borders_and_unmodified_cells() {
+    let cell = r#"<w:tc><w:p><w:r><w:t>One</w:t></w:r></w:p></w:tc>"#;
+    let file = with_body(&format!(
+        r#"<w:tbl><w:tblPr><w:tblStyle w:val="Custom"/></w:tblPr><w:tblGrid><w:gridCol w:w="4234"/><w:gridCol w:w="4234"/></w:tblGrid><w:tr>{cell}<w:tc><w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Two</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#
+    ));
+    let mut state = read(Some(&file)).unwrap();
+    let b = &mut state.blocks[0];
+    assert!(!b.locked);
+    b.table.as_mut().unwrap().rows[0][1] = "0009 & friends".into();
+    b.text = "One\t0009 & friends".into();
+    let saved = unpack(&write(Some(&file), &state, true).unwrap()).unwrap();
+    let main = xml(&saved, MAIN).unwrap();
+    assert!(
+        main.contains("Custom")
+            && main.contains(cell)
+            && main.contains("<w:b/>")
+            && main.contains("0009 &amp; friends")
+    );
+}
+
+#[test]
+fn sections_lists_links_and_footnotes_roundtrip_without_replacing_the_body() {
+    let file = with_body(r#"<w:p><w:r><w:t>First</w:t></w:r></w:p><w:sectPr><w:cols w:num="2"/></w:sectPr>"#);
+    let mut state = read(Some(&file)).unwrap();
+    state.blocks[0].section = Some(page::Paper {
+        size: "Letter".into(),
+        landscape: false,
+        margin: 20,
+        header: "Campus".into(),
+        footer: "Visit".into(),
+        numbers: true,
+    });
+    state.blocks.push(serde_json::from_value(serde_json::json!({"text":"Read more","list":{"kind":"number","level":2},"runs":[{"text":"Read "},{"text":"more","link":"https://example.org/a?b=1&c=2","footnote":"See the index"}]})).unwrap());
+    let file = write(Some(&file), &state, true).unwrap();
+    let parts = unpack(&file).unwrap();
+    let main = xml(&parts, MAIN).unwrap();
+    assert!(
+        main.contains("<w:cols")
+            && main.contains("w:numPr")
+            && main.contains("w:hyperlink")
+            && main.contains("w:footnoteReference")
+    );
+    assert!(xml(&parts, "word/footnotes.xml").unwrap().contains("See the index"));
+    assert!(xml(&parts, "word/numbering.xml").unwrap().contains("decimal"));
+    let state = read(Some(&file)).unwrap();
+    assert_eq!(state.setup.unwrap().header, "Campus");
+    assert_eq!(state.blocks[1].list.as_ref().unwrap().level, 2);
+    assert!(!state.blocks[1].locked);
+    assert_eq!(state.blocks[1].runs[1].footnote.as_deref(), Some("See the index"));
+    assert_eq!(
+        state.blocks[1].runs[1].link.as_deref(),
+        Some("https://example.org/a?b=1&c=2")
+    );
+}
+
+#[test]
+fn unsafe_links_are_never_written_to_a_relationship_part() {
+    for link in [
+        "file:///tmp/x",
+        "javascript:alert(1)",
+        "https://user:pass@example.org",
+        "//example.org",
+    ] {
+        let mut state = read(None).unwrap();
+        state.blocks[0] =
+            serde_json::from_value(serde_json::json!({"text":"Link","runs":[{"text":"Link","link":link}]})).unwrap();
+        assert!(write(None, &state, true).is_err());
+    }
+}
+
+#[test]
+fn changing_only_the_header_on_an_existing_copy_updates_the_part() {
+    let mut state = read(None).unwrap();
+    let mut paper = page::Paper {
+        size: "A4".into(),
+        landscape: false,
+        margin: 20,
+        header: "Before".into(),
+        footer: String::new(),
+        numbers: false,
+    };
+    state.blocks[0].paper = Some(paper.clone());
+    let saved = write(None, &state, true).unwrap();
+    let mut state = read(Some(&saved)).unwrap();
+    paper.header = "After".into();
+    state.blocks[0].section = Some(paper);
+    let revised = write(Some(&saved), &state, true).unwrap();
+    assert_eq!(read(Some(&revised)).unwrap().setup.unwrap().header, "After");
+    assert_eq!(
+        xml(&unpack(&saved).unwrap(), MAIN).unwrap(),
+        xml(&unpack(&revised).unwrap(), MAIN).unwrap()
+    );
+}
+
+#[test]
+fn editing_a_link_label_preserves_the_original_note_and_relationship_parts() {
+    let mut state = read(None).unwrap();
+    state.blocks[0]=serde_json::from_value(serde_json::json!({"text":"First","runs":[{"text":"First","link":"https://example.org/a","footnote":"Details"}]})).unwrap();
+    let file = write(None, &state, true).unwrap();
+    let mut state = read(Some(&file)).unwrap();
+    state.blocks[0].text = "Second".to_owned();
+    state.blocks[0].runs[0].text = "Second".to_owned();
+    let copy = write(Some(&file), &state, true).unwrap();
+    let original = unpack(&file).unwrap();
+    let edited = unpack(&copy).unwrap();
+    for name in [RELS, "word/footnotes.xml"] {
+        assert_eq!(xml(&original, name).unwrap(), xml(&edited, name).unwrap());
+    }
+    let edited = read(Some(&copy)).unwrap();
+    assert_eq!(edited.blocks[0].runs[0].footnote.as_deref(), Some("Details"));
+}
+
+#[test]
+fn a_repeated_large_target_is_bounded_before_cloning_each_piece() {
+    let mut parts = blank();
+    set(
+        &mut parts,
+        MAIN,
+        format!(
+            r#"{HEAD}<w:document xmlns:w="{W}" xmlns:r="{REL}"><w:body><w:p><w:hyperlink r:id="url">{}</w:hyperlink></w:p></w:body></w:document>"#,
+            "<w:r><w:t>x</w:t></w:r>".repeat(3000)
+        ),
+    );
+    set(
+        &mut parts,
+        RELS,
+        format!(
+            r#"{HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="url" Type="{REL}/hyperlink" Target="https://example.org/{}" TargetMode="External"/></Relationships>"#,
+            "a".repeat(1900)
+        ),
+    );
+    let file = package(&parts).unwrap();
+    assert!(read(Some(&file)).is_err());
+}

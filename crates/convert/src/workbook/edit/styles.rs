@@ -2,7 +2,7 @@
 use super::*;
 #[derive(Debug, Default, Clone, PartialEq, Eq, Hash, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Style {
+pub(crate) struct Style {
     bold: Option<bool>,
     italic: Option<bool>,
     wrap: Option<bool>,
@@ -57,7 +57,7 @@ impl List {
     }
 }
 #[derive(Default)]
-pub(super) struct Styles<'a> {
+pub(crate) struct Styles<'a> {
     src: Option<&'a str>,
     fonts: List,
     fills: List,
@@ -221,5 +221,14 @@ impl<'a> Styles<'a> {
             }
         }
         patch(src, changes).map(Some)
+    }
+}
+
+impl Style {
+    pub(super) fn date() -> Self {
+        Self {
+            format: Some("date".into()),
+            ..Self::default()
+        }
     }
 }

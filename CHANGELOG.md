@@ -2,8 +2,9 @@
 
 ## Unreleased
 
-- Edit small spreadsheets, fill a range, calculate formulas, copy formatting and highlight values. Save a checked Excel copy or confirm replacement of an eligible workbook with a backup.
-- Format paragraphs, add pictures and tables, and preview pages in a Word copy. Set paper size, margins, headers, footers and page numbers for a new document.
+- Edit cells directly, recover changes and save edits across multiple sheets. Use typed formulas, dropdowns, colour rules, reusable cleanup steps and editable Excel charts. Export a selection, visible rows or the full sheet.
+- Format selected words in mixed paragraphs, edit lists and tables, and recover a Word draft. Set headers, footers, page numbers and paper size in a new document or a supported existing copy.
+- Launch quietly at sign-in by choice. Run a saved API project against local test data from the command line and write a JUnit report.
 - Use **Send to** to move work between tools. Refresh a linked table in an open document after reviewing changes. Open a large answer as a spreadsheet.
 - Save searches in Notes and link a note to a request in a saved project. Opening the link leaves the request ready for review.
 

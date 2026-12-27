@@ -1,5 +1,5 @@
 use super::*;
-fn save(input: &[u8], name: &str, sheet: &str, edits: Value) -> Result<(Value, Vec<u8>)> {
+pub(super) fn save(input: &[u8], name: &str, sheet: &str, edits: Value) -> Result<(Value, Vec<u8>)> {
     let out = tempfile::tempdir()?;
     let path = out.path().join("copy.xlsx");
     let v = prepare(input, name, &json!({"sheet":sheet,"edits":edits}), Some(&path))?;

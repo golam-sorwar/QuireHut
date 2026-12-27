@@ -16,8 +16,16 @@ use std::{
 };
 use zip::{write::SimpleFileOptions, ZipArchive, ZipWriter};
 mod calculate;
+mod chart;
+pub use chart::chart;
+mod metadata;
+mod rules;
+mod structure;
+use calculate::Data;
+#[cfg(test)]
+mod advanced_tests;
 mod statistics;
-mod styles;
+pub(crate) mod styles;
 #[cfg(test)]
 mod tests;
 type Coord = (usize, usize);
@@ -34,6 +42,8 @@ struct Edit {
     value: String,
     #[serde(default)]
     style: Option<styles::Style>,
+    #[serde(skip)]
+    spill: Option<Coord>,
 }
 fn invalid() -> FfError {
     FfError::invalid("Check the selected cells, numbers and formatting.")
@@ -122,7 +132,8 @@ fn opening(src: &str, node: El, attrs: &[(&str, Option<String>)]) -> Result<Stri
             insert.push_str(&format!(r#" {name}="{}""#, x(v)))
         }
     }
-    Ok(format!("{}{}>", patch(tag.trim_end_matches('/'), changes)?, insert))
+    let retained = patch(tag.trim_end_matches('/'), changes)?;
+    Ok(format!("{}{}>", retained.trim_end(), insert))
 }
 fn inside<'a>(src: &'a str, node: El) -> Result<&'a str> {
     let raw = &src[node.range()];
@@ -142,7 +153,7 @@ fn append_to(src: &str, node: El, extra: &str, attrs: &[(&str, Option<String>)])
         node.tag_name().name()
     ))
 }
-fn cell_xml(src: &str, old: Option<El>, e: &Edit, value: Option<f64>, looks: &mut styles::Styles) -> Result<String> {
+fn cell_xml(src: &str, old: Option<El>, e: &Edit, value: Option<&Data>, looks: &mut styles::Styles) -> Result<String> {
     let mut attrs = vec![("r", Some(address((e.row, e.column))))];
     if let Some(style) = &e.style {
         let base = old
@@ -160,16 +171,33 @@ fn cell_xml(src: &str, old: Option<El>, e: &Edit, value: Option<f64>, looks: &mu
                 "An existing formula or linked cell is protected. Choose another cell.",
             ));
         }
-        attrs.push(("t", (kind == "text").then(|| "inlineStr".into())));
+        attrs.push((
+            "t",
+            match kind {
+                "text" => Some("inlineStr".to_owned()),
+                "boolean" => Some("b".into()),
+                "date" => Some("d".into()),
+                "formula" => value.and_then(Data::xlsx_type),
+                _ => None,
+            },
+        ));
         match kind {
             "text" => inline(&e.value)?,
             "clear" => String::new(),
             "number" => format!("<v>{}</v>", formula::number(&e.value)?),
-            "formula" => format!(
-                "<f>{}</f><v>{}</v>",
-                x(e.value.trim().strip_prefix('=').ok_or_else(invalid)?),
-                value.ok_or_else(invalid)?
-            ),
+            "boolean" => format!("<v>{}</v>", Data::raw("boolean", &e.value, false)?.cache()?),
+            "date" => format!("<v>{}</v>", x(&e.value)),
+            "formula" => {
+                let attrs = e
+                    .spill
+                    .map(|end| format!(r#" t="array" ref="{}:{}""#, address((e.row, e.column)), address(end)))
+                    .unwrap_or_default();
+                format!(
+                    "<f{attrs}>{}</f><v>{}</v>",
+                    x(&excel_formula(e.value.trim().strip_prefix('=').ok_or_else(invalid)?)),
+                    value.ok_or_else(invalid)?.cache()?
+                )
+            }
             _ => return Err(invalid()),
         }
     } else if let Some(c) = old {
@@ -177,7 +205,11 @@ fn cell_xml(src: &str, old: Option<El>, e: &Edit, value: Option<f64>, looks: &mu
         if let (Some(_), Some(v), Some(n)) = (c.kid("f"), c.kid("v"), value) {
             let at = c.range().start + src[c.range()].find('>').ok_or_else(unsupported)? + 1;
             let span = v.range();
-            patch(inner, vec![(span.start - at..span.end - at, format!("<v>{n}</v>"))])?
+            attrs.push(("t", n.xlsx_type()));
+            patch(
+                inner,
+                vec![(span.start - at..span.end - at, format!("<v>{}</v>", n.cache()?))],
+            )?
         } else {
             inner.to_owned()
         }
@@ -201,7 +233,7 @@ fn cell_xml(src: &str, old: Option<El>, e: &Edit, value: Option<f64>, looks: &mu
 fn update_sheet(
     src: &str,
     edits: &BTreeMap<Coord, Edit>,
-    results: &HashMap<Coord, f64>,
+    results: &HashMap<Coord, Data>,
     styles: &mut styles::Styles,
 ) -> Result<String> {
     let doc = tree(src)?;
@@ -224,6 +256,21 @@ fn update_sheet(
         for (&(_, column), _) in edits.range((r + 1, c + 1)..=(b + 1, d + 1)) {
             checks = checks.checked_sub(1).ok_or_else(large)?;
             if column > c && column <= d + 1 {
+                return Err(unsupported());
+            }
+        }
+    }
+    for f in data
+        .descendants()
+        .filter(|n| n.is("f") && matches!(n.at("t"), Some("array" | "dataTable")))
+    {
+        let [r, c, b, d] = f
+            .at("ref")
+            .and_then(crate::builtin::xlsx::area)
+            .ok_or_else(unsupported)?;
+        for (&(_, column), e) in edits.range((r + 1, c + 1)..=(b + 1, d + 1)) {
+            checks = checks.checked_sub(1).ok_or_else(large)?;
+            if column > c && column <= d + 1 && e.kind.is_some() {
                 return Err(unsupported());
             }
         }
@@ -270,7 +317,7 @@ fn update_sheet(
             let mut fill = String::new();
             for e in items {
                 let c = cells.get(&e.column).copied();
-                let text = cell_xml(src, c, e, results.get(&(n, e.column)).copied(), styles)?;
+                let text = cell_xml(src, c, e, results.get(&(n, e.column)), styles)?;
                 if let Some(node) = c {
                     changes.push((node.range(), text));
                 } else if let Some((_, next)) = cells.range(e.column..).next() {
@@ -295,7 +342,7 @@ fn update_sheet(
         } else {
             let mut line = format!(r#"<row r="{n}">"#);
             for e in items {
-                line.push_str(&cell_xml(src, None, e, results.get(&(n, e.column)).copied(), styles)?);
+                line.push_str(&cell_xml(src, None, e, results.get(&(n, e.column)), styles)?);
             }
             line.push_str("</row>");
             if let Some((_, next)) = rows.range(n..).next() {
@@ -336,9 +383,16 @@ fn update_sheet(
                 continue;
             }
             if let (Some(value), Some(old)) = (results.get(&(*n, col)), c.kid("v")) {
-                if c.at("t").is_none_or(|t| t == "n") && old.text().and_then(|v| v.parse::<f64>().ok()) != Some(*value)
+                let serialized = value.cache()?;
+                if old.text().unwrap_or("") != serialized
+                    || c.at("t").unwrap_or("n") != value.xlsx_type().as_deref().unwrap_or("n")
                 {
-                    changes.push((old.range(), format!("<v>{value}</v>")));
+                    let edit = Edit {
+                        row: *n,
+                        column: col,
+                        ..Default::default()
+                    };
+                    changes.push((c.range(), cell_xml(src, Some(c), &edit, Some(value), styles)?));
                 }
             }
         }
@@ -348,7 +402,12 @@ fn update_sheet(
 
 // Reopen the private file and compare every unmodified part, including parts
 // whose formats this program does not interpret.
-fn write_checked(bytes: &[u8], path: &Path, changed: &HashMap<String, String>) -> Result<()> {
+fn write_checked(
+    bytes: &[u8],
+    path: &Path,
+    changed: &HashMap<String, String>,
+    removed: &HashSet<String>,
+) -> Result<()> {
     let mut orig = ZipArchive::new(Cursor::new(bytes)).map_err(|_| missing())?;
     let mut writer = ZipWriter::new(File::create(path)?);
     let mut names = HashSet::new();
@@ -357,6 +416,9 @@ fn write_checked(bytes: &[u8], path: &Path, changed: &HashMap<String, String>) -
         let name = f.name().map_err(|_| missing())?.into_owned();
         if !names.insert(name.to_lowercase()) {
             return Err(unsupported());
+        }
+        if removed.contains(&name) {
+            continue;
         }
         if let Some(new) = changed.get(&name) {
             tree(new)?;
@@ -368,10 +430,35 @@ fn write_checked(bytes: &[u8], path: &Path, changed: &HashMap<String, String>) -
             writer.raw_copy_file(f).map_err(|_| missing())?;
         }
     }
+    let mut extra = Vec::new();
+    for (name, text) in changed {
+        if !names.contains(&name.to_lowercase()) {
+            tree(text)?;
+            writer
+                .start_file(name, SimpleFileOptions::default())
+                .map_err(|_| missing())?;
+            writer.write_all(text.as_bytes())?;
+            extra.push(name);
+        }
+    }
     writer.finish().map_err(|_| missing())?.sync_all()?;
     let mut check = ZipArchive::new(File::open(path)?).map_err(|_| missing())?;
-    if orig.len() != check.len() || !changed.keys().all(|n| check.by_name(n).is_ok()) {
+    if orig.len() + extra.len() != check.len() + removed.len()
+        || removed.iter().any(|n| check.by_name(n).is_ok())
+        || !changed.keys().all(|n| check.by_name(n).is_ok())
+    {
         return Err(unsupported());
+    }
+    for name in extra {
+        let mut bytes = Vec::new();
+        check
+            .by_name(name)
+            .map_err(|_| unsupported())?
+            .take((SIZE + 1) as u64)
+            .read_to_end(&mut bytes)?;
+        if bytes != changed[name].as_bytes() {
+            return Err(FfError::verify("A new worksheet did not match."));
+        }
     }
     let mut a = [0u8; 16384];
     let mut b = [0u8; 16384];
@@ -379,6 +466,9 @@ fn write_checked(bytes: &[u8], path: &Path, changed: &HashMap<String, String>) -
     for i in 0..orig.len() {
         let old = orig.by_index(i).map_err(|_| missing())?;
         let name = old.name().map_err(|_| missing())?;
+        if removed.contains(name.as_ref() as &str) {
+            continue;
+        }
         let mut saved = check.by_name(&name).map_err(|_| missing())?;
         let mut expected: Box<dyn Read + '_> = if let Some(new) = changed.get(name.as_ref()) {
             Box::new(new.as_bytes())
@@ -402,7 +492,7 @@ fn write_checked(bytes: &[u8], path: &Path, changed: &HashMap<String, String>) -
     }
     Ok(())
 }
-fn recalc(xml: &str) -> Result<String> {
+pub(crate) fn recalc(xml: &str) -> Result<String> {
     let doc = tree(xml)?;
     let root = doc.root_element();
     if root
@@ -454,9 +544,8 @@ fn read_text(book: &mut Book, name: &str) -> Result<String> {
     }
     String::from_utf8(data).map_err(|_| unsupported())
 }
-fn prepare(bytes: &[u8], name: &str, params: &Value, out: Option<&Path>) -> Result<Value> {
-    let kind = super::kind(bytes, name)?;
-    let edits: Vec<Edit> = serde_json::from_value(params["edits"].clone()).map_err(|_| invalid())?;
+fn collect_edits(raw: &Value) -> Result<BTreeMap<Coord, Edit>> {
+    let edits: Vec<Edit> = serde_json::from_value(raw.clone()).map_err(|_| invalid())?;
     if edits.is_empty() || edits.len() > 10_000 {
         return Err(large());
     }
@@ -470,9 +559,43 @@ fn prepare(bytes: &[u8], name: &str, params: &Value, out: Option<&Path>) -> Resu
             return Err(invalid());
         }
     }
+    Ok(by_cell)
+}
+fn prepare(bytes: &[u8], name: &str, params: &Value, out: Option<&Path>) -> Result<Value> {
+    let kind = super::kind(bytes, name)?;
+    let parse_edits = |item: &Value| {
+        if (out.is_none() || params["sheets"].is_array() || item["steps"].as_array().is_some_and(|s| !s.is_empty()))
+            && item["edits"].as_array().is_some_and(Vec::is_empty)
+        {
+            Ok(BTreeMap::new())
+        } else {
+            collect_edits(&item["edits"])
+        }
+    };
+    let mut sheets = BTreeMap::new();
+    let mut by_cell = if let Some(batch) = params["sheets"].as_array() {
+        if kind != "xlsx" || batch.is_empty() || batch.len() > 32 {
+            return Err(invalid());
+        }
+        for item in batch {
+            let name = item["sheet"].as_str().ok_or_else(invalid)?;
+            if sheets.insert(name.to_string(), parse_edits(item)?).is_some() {
+                return Err(invalid());
+            }
+        }
+        BTreeMap::new()
+    } else {
+        parse_edits(params)?
+    };
     let generated;
     let (bytes, sheet) = if kind == "xlsx" {
-        (bytes, params["sheet"].as_str().ok_or_else(invalid)?)
+        (
+            bytes,
+            params["sheet"]
+                .as_str()
+                .or_else(|| sheets.keys().next().map(String::as_str))
+                .ok_or_else(invalid)?,
+        )
     } else {
         let options = if params["options"].is_null() {
             Default::default()
@@ -501,45 +624,96 @@ fn prepare(bytes: &[u8], name: &str, params: &Value, out: Option<&Path>) -> Resu
         .find(|r| r.kind == "officeDocument" && !r.outside)
         .map_or("xl/workbook.xml".to_owned(), |r| r.target);
     let index = read_text(&mut book, &main)?;
-    let target = book
-        .sheets
-        .iter()
-        .find(|(s, _)| !s.hidden && s.name == sheet)
-        .ok_or_else(missing)?
-        .1
-        .clone();
-    let xml = read_text(&mut book, &target)?;
+    let plan = metadata::plan(params, sheet)?;
+    if sheets.is_empty() {
+        sheets.insert(sheet.to_owned(), std::mem::take(&mut by_cell));
+    }
+    let any_edits = sheets.values().any(|e| !e.is_empty());
+    if !any_edits && plan.is_empty() && out.is_some() {
+        return Err(invalid());
+    }
     let mut changed = HashMap::from([(main, recalc(&index)?)]);
     let style_path = book
         .rels
         .values()
         .find(|r| !r.outside && r.kind == "styles")
         .map(|r| r.target.clone());
-    let style_src = if by_cell.values().any(|e| e.style.is_some()) {
-        Some(read_text(&mut book, style_path.as_deref().ok_or_else(unsupported)?)?)
+    let style_src = if sheets
+        .values()
+        .flat_map(|m| m.values())
+        .any(|e| e.style.is_some() || e.kind.as_deref() == Some("formula"))
+    {
+        style_path.as_deref().map(|p| read_text(&mut book, p)).transpose()?
     } else {
         None
     };
     let mut styles = styles::Styles::new(style_src.as_deref())?;
-    let calculate::Report {
-        results,
-        recalculated,
-        pending,
-        updated,
-    } = calculate::evaluate(&mut book, sheet, &xml, &by_cell)?;
-    let all = by_cell;
-    let values: Vec<_> = results
-        .iter()
-        .filter(|(k, _)| all.get(k).is_some_and(|e| e.kind.as_deref() == Some("formula")))
-        .map(|(&(row, column), &value)| json!({"row":row,"column":column,"value":value}))
-        .collect();
-    changed.insert(target, update_sheet(&xml, &all, &results, &mut styles)?);
+    let mut reply = Value::Null;
+    let mut replies = Vec::new();
+    for (sheet, edits) in &sheets {
+        let target = book
+            .sheets
+            .iter()
+            .find(|(s, _)| !s.hidden && s.name == *sheet)
+            .ok_or_else(missing)?
+            .1
+            .clone();
+        if edits.is_empty() && !any_edits && out.is_some() {
+            reply = json!({"results":[],"pending":0,"updated":[],"marked":[],"recalculated":0});
+            if sheets.len() > 1 {
+                replies.push(json!({"sheet":sheet,"result":reply}));
+            }
+            continue;
+        }
+        let xml = read_text(&mut book, &target)?;
+        let report = calculate::evaluate(&mut book, sheet, &xml, edits, &index, &sheets)?;
+        let mut all = edits.clone();
+        for (at, end) in report.spills {
+            all.get_mut(&at).ok_or_else(invalid)?.spill = Some(end);
+        }
+        if style_src.is_some() {
+            for (at, cell) in &report.results {
+                if matches!(cell, Data::Date(_)) {
+                    if let Some(e) = all.get_mut(at) {
+                        if e.style.is_none() {
+                            e.style = Some(styles::Style::date());
+                        }
+                    }
+                }
+            }
+        }
+        for ((row, column), data) in report.children {
+            all.insert(
+                (row, column),
+                Edit {
+                    row,
+                    column,
+                    kind: Some(data.kind().to_owned()),
+                    value: data.canonical(book.late)?,
+                    ..Default::default()
+                },
+            );
+        }
+        if changed
+            .insert(target, update_sheet(&xml, &all, &report.results, &mut styles)?)
+            .is_some()
+        {
+            return Err(unsupported());
+        }
+        reply = report.reply;
+        if sheets.len() > 1 {
+            replies.push(json!({"sheet":sheet,"result":reply}));
+        }
+    }
     if let (Some(path), Some(text)) = (style_path, styles.finish()?) {
         changed.insert(path, text);
     }
-    let mut reply = json!({"results":values,"recalculated":recalculated,"pending":pending,"updated":updated});
+    if !replies.is_empty() {
+        reply["sheets"] = json!(replies);
+    }
+    let removed = metadata::apply(&mut book, &mut changed, plan)?;
     if let Some(path) = out {
-        write_checked(bytes, path, &changed)?;
+        write_checked(bytes, path, &changed, &removed)?;
         reply["bytes"] = json!(path.metadata()?.len());
     }
     Ok(reply)
@@ -551,4 +725,176 @@ pub fn run(source: &Path, name: &str, params: &Value, out: Option<&Path>) -> Res
         return Err(large());
     }
     prepare(&data, name, params, out)
+}
+
+pub fn calculate_store(store: &super::store::Store, edits: &Value) -> Result<Value> {
+    let changes = collect_edits(edits)?;
+    if let Some(layout) = &store.excel {
+        layout.check_writes(changes.iter().filter_map(|(&pos, e)| e.kind.is_some().then_some(pos)))?;
+    }
+    calculate::store(store, &changes)
+}
+pub fn shift_formula(expression: &str, first: usize, row: usize) -> Result<String> {
+    if expression.len() > 1024 || first == 0 || row == 0 || !expression.trim().starts_with('=') {
+        return Err(invalid());
+    }
+    let mut result = String::new();
+    let mut index = 0;
+    let mut previous = 0;
+    let mut quote = None;
+    let bytes = expression.as_bytes();
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if let Some(c) = quote {
+            if byte == c {
+                quote = None;
+            }
+        } else if matches!(byte, b'\'' | b'"') {
+            quote = Some(byte);
+        } else if byte.is_ascii_alphabetic()
+            && (index == 0 || !matches!(bytes[index-1],b'0'..=b'9'|b'a'..=b'z'|b'A'..=b'Z'|b'_'|b'.'))
+        {
+            let start = index;
+            while bytes.get(index).is_some_and(u8::is_ascii_alphabetic) {
+                index += 1;
+            }
+            let end = index;
+            while bytes.get(index).is_some_and(u8::is_ascii_digit) {
+                index += 1;
+            }
+            if index > end
+                && !matches!(bytes.get(index), Some(b'!' | b'(' | b'.' | b'_'))
+                && crate::builtin::xlsx::cell_at(&expression[start..index]).is_some()
+            {
+                let n = expression[end..index].parse::<usize>().map_err(|_| invalid())?;
+                let shifted = n
+                    .checked_add(row)
+                    .and_then(|v| v.checked_sub(first))
+                    .filter(|n| (1..=1048576).contains(n))
+                    .ok_or_else(invalid)?;
+                result.push_str(&expression[previous..end]);
+                result.push_str(&shifted.to_string());
+                previous = index;
+            }
+            continue;
+        }
+        index += 1;
+    }
+    result.push_str(&expression[previous..]);
+    if quote.is_some() || result.len() > 1024 {
+        return Err(invalid());
+    }
+    Ok(result)
+}
+pub fn fill_formula(
+    store: &super::store::Store,
+    expression: &str,
+    first: usize,
+    row: usize,
+) -> Result<(String, String, &'static str)> {
+    let shifted = shift_formula(expression, first, row)?;
+    let v = calculate::fill(store, &shifted, row)?;
+    Ok((shifted, v.canonical(store.late())?, v.kind()))
+}
+
+/// Replace a bounded worksheet fragment only after the worker validated the
+/// complete edit layer. The caller retains sheet-level protection checks.
+pub(crate) fn update_rows(
+    xml: &str,
+    edits: &Value,
+    store: &crate::workbook::store::Store,
+    styles: &mut styles::Styles,
+) -> Result<String> {
+    let changes = collect_edits(edits)?;
+    let cached = |cell: &ff_core::SheetCell| -> Result<Data> {
+        let value = match cell.kind {
+            SheetKind::Number => Data::Num(
+                cell.raw
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|v| v.is_finite() && v.abs() < 1e308)
+                    .ok_or_else(invalid)?,
+            ),
+            SheetKind::Text => Data::raw("text", &cell.raw, store.late())?,
+            SheetKind::Date => Data::raw("date", &cell.raw, store.late())?,
+            SheetKind::Boolean => Data::raw("boolean", &cell.raw, store.late())?,
+            SheetKind::Error => return Err(unsupported()),
+        };
+        Ok(value)
+    };
+    let mut results = HashMap::new();
+    for (&(r, c), e) in &changes {
+        if e.kind.as_deref() != Some("formula") {
+            continue;
+        }
+        let row = store.source_index(r).ok_or_else(invalid)?;
+        let cell = store.changed(row, c - 1).ok_or_else(invalid)?;
+        let expr = e.value.trim().strip_prefix('=').ok_or_else(invalid)?;
+        let upper = expr.to_ascii_uppercase();
+        if cell.formula.as_deref() != Some(expr)
+            || cell.doubtful
+            || ["SEQUENCE", "SORT", "FILTER", "TRANSPOSE", "UNIQUE"]
+                .iter()
+                .any(|f| upper.contains(f))
+        {
+            return Err(unsupported());
+        }
+        results.insert((r, c), cached(cell)?);
+    }
+    // A changed input can update other formula cells on this streamed row.
+    // Read only verified values from the same transactional edit layer.
+    for r in changes.keys().map(|pos| pos.0).collect::<HashSet<_>>() {
+        let index = store.source_index(r).ok_or_else(invalid)?;
+        for (c, cell) in store.changed_formulas(index) {
+            if changes.get(&(r, c)).and_then(|e| e.kind.as_ref()).is_none() {
+                results.insert((r, c), cached(cell)?);
+            }
+        }
+    }
+    update_sheet(xml, &changes, &results, styles)
+}
+
+/// Newer Excel functions are identified by their compatibility prefixes in
+/// worksheet XML. Never rewrite a quoted string, a label, or a cell address.
+pub(crate) fn excel_formula(source: &str) -> String {
+    let mut output = String::new();
+    let mut quoted = None;
+    let bytes = source.as_bytes();
+    let mut last = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        let c = bytes[i];
+        if let Some(q) = quoted {
+            if c == q {
+                quoted = None
+            }
+        } else if matches!(c, b'"' | b'\'') {
+            quoted = Some(c)
+        } else if c.is_ascii_alphabetic() || c == b'_' {
+            let start = i;
+            while bytes
+                .get(i)
+                .is_some_and(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.'))
+            {
+                i += 1;
+            }
+            if source[i..].trim_ascii_start().starts_with('(') {
+                let prefix = match source[start..i].to_ascii_uppercase().as_str() {
+                    "FILTER" | "SORT" => "_xlfn._xlws.",
+                    "IFNA" | "XOR" | "CONCAT" | "SWITCH" | "TEXTJOIN" | "XLOOKUP" | "XMATCH" | "UNIQUE"
+                    | "SEQUENCE" | "MINIFS" | "MAXIFS" | "RANK.EQ" => "_xlfn.",
+                    _ => "",
+                };
+                if !prefix.is_empty() {
+                    output.push_str(&source[last..start]);
+                    output.push_str(prefix);
+                    last = start;
+                }
+            }
+            continue;
+        }
+        i += 1;
+    }
+    output.push_str(&source[last..]);
+    output
 }

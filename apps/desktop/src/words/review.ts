@@ -1,3 +1,4 @@
+import { typed, type Piece } from './runs';
 import type { Appearance, Grid, Picture } from './layout';
 export interface Paper {
   size: 'A4' | 'Letter' | 'Legal';
@@ -8,6 +9,12 @@ export interface Paper {
   numbers: boolean;
 }
 export interface Block {
+  source?: number;
+  origin?: number;
+  runs?: Piece[];
+  beforeRuns?: Piece[];
+  section?: Paper;
+  list?: { kind: 'number' | 'bullet'; level: number };
   /** New-document settings live on block zero to share undo and preview snapshots. */
   paper?: Paper;
   text: string;
@@ -23,25 +30,65 @@ export interface Block {
   author?: string;
 }
 export interface Review {
+  setup?: Paper;
   blocks: Block[];
   revision: string;
   comments: boolean;
   notes?: { author: string; index: number | null; date?: string; text: string }[];
 }
 export function edit(block: Block, text: string, suggest: boolean, author = 'Reviewer'): Block {
-  const out = { ...block, text };
   if (block.locked || block.table || block.picture || block.text === text) return block;
+  return track(block, typed(block, text), suggest, author);
+}
+/** Walk the matches and the inline pieces in order. A match can extend into the next
+ * piece. Its replacement inherits the formatting of its first letter. */
+export function replaceMatches(block: Block, query: string, value: string, suggest: boolean, author: string): Block {
+  if (!query || query === value || block.locked || block.table || block.picture) return block;
+  let match = block.text.indexOf(query);
+  if (match < 0) return block;
+  if (!block.runs?.length)
+    return edit(
+      block,
+      block.text.replaceAll(query, () => value),
+      suggest,
+      author,
+    );
+  let start = 0,
+    cursor = 0;
+  const runs = block.runs.flatMap((piece) => {
+    const end = start + piece.text.length;
+    let text = '';
+    while (match >= 0 && match < end) {
+      text += block.text.slice(cursor, match) + value;
+      cursor = match + query.length;
+      match = block.text.indexOf(query, cursor);
+    }
+    text += block.text.slice(cursor, end);
+    cursor = Math.max(cursor, end);
+    start = end;
+    return text ? [{ ...piece, text }] : [];
+  });
+  const result = { ...block, text: runs.map((p) => p.text).join(''), runs: runs.length ? runs : undefined };
+  return track(block, result, suggest, author);
+}
+export function track(block: Block, out: Block, suggest: boolean, author: string) {
   if (suggest && out.before === undefined) {
     out.before = block.text;
+    if (block.runs) out.beforeRuns = block.runs;
     out.author = author;
     out.date = new Date().toISOString();
   }
-  if (out.before === text) return resolve(out, true);
+  if (out.before === out.text) return resolve(out, true);
   return out;
 }
 export function resolve(block: Block, accept: boolean): Block {
   const out = { ...block };
-  if (!accept && out.before !== undefined) out.text = out.before;
+  if (!accept && out.before !== undefined) {
+    const prior = typed(out, out.before);
+    out.text = out.before;
+    out.runs = out.beforeRuns ?? prior.runs;
+  }
+  delete out.beforeRuns;
   delete out.before;
   if (!out.comment) {
     delete out.date;

@@ -9,6 +9,11 @@ use ff_core::{FfError, Result};
 use std::io::{BufRead, BufReader, Read, Seek, Write};
 use zip::{write::SimpleFileOptions, ZipArchive, ZipWriter};
 
+#[path = "save_changes.rs"]
+mod changes;
+pub use changes::edited;
+use changes::Changes;
+
 const NS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const SHEET: &str = "xl/worksheets/sheet1.xml";
 const BLOCK: usize = 64 * 1024;
@@ -52,7 +57,7 @@ fn limit() -> FfError {
 }
 
 fn check(store: &Store, order: &[u32], heading: usize, calculated: Option<(&str, &Formula)>) -> Result<Vec<bool>> {
-    if !matches!(store.summary().kind.as_str(), "csv" | "tsv")
+    if !matches!(store.summary().kind.as_str(), "csv" | "tsv" | "ods")
         || !store.hidden_rows().is_empty()
         || !store.hidden_columns().is_empty()
     {
@@ -131,7 +136,7 @@ pub(super) fn escape(buf: &mut Vec<u8>, text: &str) -> Result<()> {
     Ok(())
 }
 
-fn literal(buf: &mut Vec<u8>, text: &str) -> Result<()> {
+pub(super) fn literal(buf: &mut Vec<u8>, text: &str) -> Result<()> {
     if text.is_empty() {
         buf.extend_from_slice(b"/>");
         return Ok(());
@@ -148,6 +153,7 @@ fn sheet(
     heading: usize,
     calculated: Option<(&str, &Formula)>,
     numeric: &[bool],
+    changes: Option<&Changes>,
     mut send: impl FnMut(&[u8]) -> Result<()>,
 ) -> Result<()> {
     let labels: Vec<_> = (0..store.columns()).map(column).collect();
@@ -159,21 +165,42 @@ fn sheet(
     };
     let mut buf = Vec::with_capacity(BLOCK);
     let mut left = MAX_XML;
+    // A quoted CSV field may span physical lines. In an edited workbook,
+    // formula addresses must still identify the same source cells.
+    let preserve_rows = changes.is_some_and(|c| !c.formulas.is_empty());
+    let last_row = if preserve_rows {
+        store.source_row(order.len() - 1)
+    } else {
+        order.len()
+    };
+    if last_row > 1_048_576 {
+        return Err(limit());
+    }
     write!(
         buf,
         r#"{HEAD}<worksheet xmlns="{NS}"><dimension ref="A1:{last}{}"/><sheetData>"#,
-        order.len()
+        last_row
     )?;
     for (i, &row) in order.iter().enumerate() {
         let source = row as usize;
-        let dest = i + 1;
+        let dest = if preserve_rows { store.source_row(source) } else { i + 1 };
         write!(buf, r#"<row r="{dest}">"#)?;
         for (c, label) in labels.iter().enumerate() {
             write!(buf, r#"<c r="{label}{dest}""#)?;
             let raw = store.raw(source, c);
             // Referenced values must be actual numbers: Excel SUM ignores strings.
             // Every other source field is literal, even if it starts with '='.
-            if dest > heading && numeric[c] {
+            if let Some((changes, cell)) = changes.zip(store.changed(source, c)) {
+                changes.write(&mut buf, cell, source, c, false)?;
+            } else if let Some((changes, cell)) = changes.zip(store.filled(source, c)) {
+                changes.write(&mut buf, &cell, source, c, true)?;
+            } else if changes.is_some()
+                && i >= heading
+                && store.inferred.get(c) == Some(&ff_core::SheetKind::Number)
+                && number(raw).is_ok()
+            {
+                write!(buf, "><v>{}</v></c>", raw.trim())?;
+            } else if dest > heading && numeric[c] {
                 let n = number(raw)?;
                 write!(buf, "><v>{n}</v></c>")?;
             } else {
@@ -216,6 +243,16 @@ pub fn export(
     heading: usize,
     calculated: Option<(&str, &Formula)>,
 ) -> Result<()> {
+    export_inner(out, store, order, heading, calculated, None)
+}
+fn export_inner(
+    out: impl Write + Seek,
+    store: &Store,
+    order: &[u32],
+    heading: usize,
+    calculated: Option<(&str, &Formula)>,
+    changes: Option<&Changes>,
+) -> Result<()> {
     let numeric = check(store, order, heading, calculated)?;
     let mut writer = ZipWriter::new(out);
     let opt = SimpleFileOptions::default()
@@ -223,12 +260,12 @@ pub fn export(
         .compression_level(Some(1))
         .last_modified_time(zip::DateTime::default());
     let failed = |_| FfError::invalid("Could not write the Excel copy. Check free space and try again.");
-    for (name, body) in parts() {
+    for (name, body) in changes.map_or_else(parts, Changes::files) {
         writer.start_file(name, opt).map_err(failed)?;
         writer.write_all(body.as_bytes())?;
     }
     writer.start_file(SHEET, opt).map_err(failed)?;
-    sheet(store, order, heading, calculated, &numeric, |bytes| {
+    sheet(store, order, heading, calculated, &numeric, changes, |bytes| {
         Ok(writer.write_all(bytes)?)
     })?;
     writer.finish().map_err(failed)?.flush()?;
@@ -248,9 +285,19 @@ pub fn verify(
     heading: usize,
     calculated: Option<(&str, &Formula)>,
 ) -> Result<()> {
+    verify_inner(input, store, order, heading, calculated, None)
+}
+fn verify_inner(
+    input: impl Read + Seek,
+    store: &Store,
+    order: &[u32],
+    heading: usize,
+    calculated: Option<(&str, &Formula)>,
+    changes: Option<&Changes>,
+) -> Result<()> {
     let numeric = check(store, order, heading, calculated)?;
     let mut zip = ZipArchive::new(input).map_err(|_| mismatch())?;
-    let metadata = parts();
+    let metadata = changes.map_or_else(parts, Changes::files);
     if zip.len() != metadata.len() + 1 {
         return Err(mismatch());
     }
@@ -266,7 +313,7 @@ pub fn verify(
         }
     }
     let mut reader = BufReader::with_capacity(BLOCK, zip.by_name(SHEET).map_err(|_| mismatch())?);
-    sheet(store, order, heading, calculated, &numeric, |mut want| {
+    sheet(store, order, heading, calculated, &numeric, changes, |mut want| {
         while !want.is_empty() {
             let got = reader.fill_buf().map_err(|_| mismatch())?;
             let n = got.len().min(want.len());
@@ -283,6 +330,24 @@ pub fn verify(
     }
     Ok(())
 }
+/// Only the last blank cell is stored. The reader fills in intervening empty rows.
+pub fn blank(out: impl Write + Seek) -> Result<()> {
+    let mut writer = ZipWriter::new(out);
+    let opt = SimpleFileOptions::default();
+    let failed = |_| FfError::invalid("Could not create a blank workbook.");
+    for (name, body) in parts() {
+        writer.start_file(name, opt).map_err(failed)?;
+        writer.write_all(body.as_bytes())?;
+    }
+    writer.start_file(SHEET, opt).map_err(failed)?;
+    write!(
+        writer,
+        r#"{HEAD}<worksheet xmlns="{NS}"><dimension ref="A1:AZ1000"/><sheetData><row r="1"><c r="A1"/></row><row r="1000"><c r="AZ1000"/></row></sheetData></worksheet>"#
+    )?;
+    writer.finish().map_err(failed)?.flush()?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -290,6 +355,26 @@ mod tests {
 
     fn sample(text: &str, name: &str) -> Store {
         Store::open(Cursor::new(text.as_bytes()), name, "", &Default::default()).unwrap()
+    }
+
+    #[test]
+    fn formatting_an_imported_value_never_authorizes_its_original_formula() {
+        let mut store = sample("Task,Cost\nBill,12\n", "orders.csv");
+        let mut imported = store.details(1, 1);
+        imported.formula = Some("unknown_imported_function()".into());
+        store.changes(std::collections::HashMap::from([((1, 1), imported)]));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("copy.xlsx");
+        edited(
+            &path,
+            &store,
+            &serde_json::json!([{"row":2,"column":2,"style":{"bold":true}}]),
+        )
+        .unwrap();
+        let copy = Store::open(std::fs::File::open(path).unwrap(), "copy.xlsx", "", &Default::default()).unwrap();
+        assert_eq!(copy.raw(1, 1), "12");
+        assert!(copy.details(1, 1).formula.is_none());
+        assert!(copy.looks()[copy.details(1, 1).look].bold);
     }
 
     #[test]

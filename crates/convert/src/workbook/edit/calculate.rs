@@ -1,23 +1,61 @@
-//! Evaluate only the arithmetic subset. The parser cannot resolve a path,
-//! a macro or a workbook other than the one the user opened.
+//! Evaluate only local, allow-listed functions. A workbook can't supply code,
+//! external data, or references to another file.
+mod arrays;
+mod data;
+mod dates;
+mod functions;
+mod money;
+mod parser;
 mod ranges;
+mod text;
 use super::formula::{function, number, Action};
 use super::*;
-use crate::builtin::xlsx::cell_at;
+use crate::{builtin::xlsx::cell_at, workbook::store::Store};
+pub(super) use data::Data;
+use data::Input;
 
 #[derive(Default)]
 struct Values {
-    numbers: HashMap<Coord, f64>,
-    text: HashSet<Coord>,
+    cells: HashMap<Coord, Data>,
     formulas: HashMap<Coord, String>,
     blocked: HashSet<Coord>,
+    hidden: HashSet<usize>,
+    last_row: usize,
 }
-fn read(xml: &str) -> Result<Values> {
+fn bad() -> FfError {
+    FfError::invalid("Check the formula, its arguments and its cell references.")
+}
+fn import_strings(book: &mut Book) -> Result<Vec<String>> {
+    let Some(path) = book
+        .rels
+        .values()
+        .find(|r| !r.outside && r.kind == "sharedStrings")
+        .map(|r| r.target.clone())
+    else {
+        return Ok(Vec::new());
+    };
+    let src = read_text(book, &path)?;
+    let doc = tree(&src)?;
+    Ok(doc.root_element().kids("si").map(inline_text).collect())
+}
+fn inline_text(n: El) -> String {
+    n.descendants()
+        .filter(|c| {
+            c.is_element() && c.tag_name().name() == "t" && !c.ancestors().any(|a| a.tag_name().name() == "rPh")
+        })
+        .filter_map(|c| c.text())
+        .collect()
+}
+fn read(xml: &str, strings: &[String], late: bool) -> Result<Values> {
     let d = tree(xml)?;
     let mut v = Values::default();
     let mut row = 0;
+    let mut budget = SIZE;
     for r in d.root_element().kid("sheetData").ok_or_else(missing)?.kids("row") {
         row = row_number(r, row)?;
+        if matches!(r.at("hidden"), Some("1" | "true")) {
+            v.hidden.insert(row);
+        }
         let mut col = 0;
         for c in r.kids("c") {
             col = column_number(c, row, col)?;
@@ -29,63 +67,184 @@ fn read(xml: &str) -> Result<Values> {
                     v.formulas.insert(pos, f.words());
                 }
             }
-            if c.at("t").is_none_or(|t| t == "n") {
-                if let Some(raw) = c.kid("v").and_then(|n| n.text()) {
-                    if let Ok(n) = raw.parse::<f64>() {
-                        v.numbers.insert(pos, n);
-                    } else {
-                        v.blocked.insert(pos);
-                    }
+            let raw = c.kid("v").and_then(|n| n.text()).unwrap_or("");
+            let value = match c.at("t").unwrap_or("n") {
+                "inlineStr" => c.kid("is").map(|i| Data::Text(inline_text(i))),
+                "s" => {
+                    let text = raw.parse::<usize>().ok().and_then(|i| strings.get(i)).ok_or_else(bad)?;
+                    budget = budget.checked_sub(text.len()).ok_or_else(large)?;
+                    Some(Data::Text(text.clone()))
                 }
-            } else if c.at("t") == Some("e") {
-                v.blocked.insert(pos);
-            } else {
-                v.text.insert(pos);
+                "str" => Some(Data::Text(raw.to_owned())),
+                "e" => Some(Data::fault(raw)),
+                "b" => Some(Data::raw("boolean", raw, late)?),
+                "d" => Some(Data::raw("date", raw, late)?),
+                "n" if raw.is_empty() => None,
+                "n" => Some(Data::Num(raw.parse().map_err(|_| bad())?).check()?),
+                _ => {
+                    v.blocked.insert(pos);
+                    None
+                }
+            };
+            if let Some(value) = value {
+                v.cells.insert(pos, value);
             }
         }
     }
+    v.last_row = row;
     Ok(v)
 }
 struct Page<'a> {
     values: &'a Values,
     edits: &'a BTreeMap<Coord, Edit>,
+    store: Option<&'a Store>,
     visiting: HashSet<Coord>,
-    computed: HashMap<Coord, f64>,
-    other: HashMap<String, Values>,
+    computed: HashMap<Coord, Data>,
+    other: &'a HashMap<String, Values>,
     name: &'a str,
     remaining: usize,
+    text_left: usize,
+    late: bool,
+    names: &'a HashMap<String, String>,
+    at: Coord,
+    spills: BTreeMap<Coord, Coord>,
+    children: HashMap<Coord, Data>,
 }
-fn bad() -> FfError {
-    FfError::invalid("Check the formula. Use numbers, cell addresses or supported functions.")
-}
-impl Page<'_> {
+impl<'a> Page<'a> {
+    fn new(
+        values: &'a Values,
+        edits: &'a BTreeMap<Coord, Edit>,
+        other: &'a HashMap<String, Values>,
+        name: &'a str,
+        names: &'a HashMap<String, String>,
+        late: bool,
+    ) -> Self {
+        Self {
+            values,
+            edits,
+            store: None,
+            visiting: HashSet::new(),
+            computed: HashMap::new(),
+            other,
+            name,
+            remaining: 2_100_000,
+            text_left: SIZE,
+            late,
+            names,
+            at: (1, 1),
+            spills: BTreeMap::new(),
+            children: HashMap::new(),
+        }
+    }
+    fn last_row(&self) -> usize {
+        self.values
+            .last_row
+            .max(self.edits.keys().next_back().map_or(0, |p| p.0))
+            .max(self.store.map_or(0, |s| s.source_row(s.rows().saturating_sub(1))))
+    }
+    fn local(&self, sheet: &str) -> bool {
+        sheet.is_empty() || sheet.eq_ignore_ascii_case(self.name)
+    }
+    fn exclude(&self, sheet: &str, at: Coord, hidden: bool) -> Result<bool> {
+        let v = if self.local(sheet) {
+            self.values
+        } else {
+            self.other.get(&sheet.to_ascii_lowercase()).ok_or_else(bad)?
+        };
+        let f = self
+            .edits
+            .get(&at)
+            .filter(|e| self.local(sheet) && e.kind.as_deref() == Some("formula"))
+            .map(|e| &e.value)
+            .or_else(|| v.formulas.get(&at));
+        Ok(
+            hidden && (v.hidden.contains(&at.0) || self.store.is_some_and(|s| s.hidden_rows().contains(&at.0)))
+                || f.is_some_and(|s| s.to_ascii_uppercase().contains("SUBTOTAL(")),
+        )
+    }
+    fn region(&mut self, sheet: &str, at: Coord, height: usize, width: usize, whole: bool) -> Result<Input> {
+        if at.0 == 0
+            || at.1 == 0
+            || height == 0
+            || width == 0
+            || at.0.saturating_add(height) > 1_048_577
+            || at.1.saturating_add(width) > 16_385
+            || height.saturating_mul(width) > if whole { 1_048_576 } else { 100_000 }
+        {
+            return Err(bad());
+        }
+        let mut items = Vec::with_capacity(height * width);
+        for row in at.0..at.0 + height {
+            for col in at.1..at.1 + width {
+                let v = self.typed_cell(sheet, (row, col))?;
+                if let Data::Text(t) = &v {
+                    self.text_left = self.text_left.checked_sub(t.len()).ok_or_else(large)?;
+                }
+                items.push(v)
+            }
+        }
+        let mut input = Input::grid(items, width)?;
+        input.reference = Some((sheet.into(), at));
+        Ok(input)
+    }
+    fn original(&self, at: Coord) -> Result<Data> {
+        let Some(s) = self.store else {
+            return Ok(self.values.cells.get(&at).cloned().unwrap_or(Data::Empty));
+        };
+        let Some(r) = s.source_index(at.0) else {
+            return Ok(Data::Empty);
+        };
+        if at.1 > s.columns() {
+            return Ok(Data::Empty);
+        }
+        let c = s.details(r, at.1 - 1);
+        if c.raw.is_empty() {
+            return Ok(Data::Empty);
+        }
+        match c.kind {
+            SheetKind::Text => Data::Text(c.raw).check(),
+            SheetKind::Number => Data::Num(c.raw.parse().map_err(|_| bad())?).check(),
+            SheetKind::Date => match c.raw.parse::<f64>() {
+                Ok(d) => Data::Date(d).check(),
+                Err(_) => Data::raw("date", &c.raw, self.late),
+            },
+            SheetKind::Boolean => Data::raw("boolean", &c.raw, self.late),
+            SheetKind::Error => Ok(Data::fault(&c.raw)),
+        }
+    }
     fn cell(&mut self, sheet: &str, at: Coord) -> Result<Option<f64>> {
+        let d = self.typed_cell(sheet, at)?;
+        if matches!(d, Data::Fault(_)) {
+            return Err(bad());
+        }
+        Ok(d.numeric())
+    }
+    fn typed_cell(&mut self, sheet: &str, at: Coord) -> Result<Data> {
         self.remaining = self.remaining.checked_sub(1).ok_or_else(large)?;
-        if !sheet.is_empty() && !sheet.eq_ignore_ascii_case(self.name) {
+        if !self.local(sheet) {
             let v = self.other.get(&sheet.to_ascii_lowercase()).ok_or_else(bad)?;
             if v.blocked.contains(&at) || v.formulas.contains_key(&at) {
                 return Err(bad());
             }
-            return Ok(v.numbers.get(&at).copied());
+            return Ok(v.cells.get(&at).cloned().unwrap_or(Data::Empty));
         }
-        if let Some(n) = self.computed.get(&at) {
-            return Ok(Some(*n));
+        if let Some(v) = self.computed.get(&at).or_else(|| self.children.get(&at)) {
+            return Ok(v.clone());
         }
         let e = self.edits.get(&at);
-        let expr = match e.and_then(|e| e.kind.as_deref()) {
-            Some("number") => return number(&e.ok_or_else(bad)?.value).map(Some),
-            Some("text" | "clear") => return Ok(None),
-            Some("formula") => e.ok_or_else(bad)?.value.trim().strip_prefix('=').ok_or_else(bad)?,
-            Some(_) => return Err(invalid()),
-            None => {
-                if self.values.blocked.contains(&at) {
-                    return Err(bad());
-                }
-                let Some(f) = self.values.formulas.get(&at) else {
-                    return Ok(self.values.numbers.get(&at).copied());
-                };
-                f
+        let expr = if let Some((kind, value)) = e.and_then(|e| e.kind.as_deref().map(|k| (k, e.value.as_str()))) {
+            if kind != "formula" {
+                return Data::raw(kind, value, self.late);
             }
+            value.trim().strip_prefix('=').ok_or_else(bad)?
+        } else {
+            if self.values.blocked.contains(&at) {
+                return Err(bad());
+            }
+            let Some(f) = self.values.formulas.get(&at) else {
+                return self.original(at);
+            };
+            f.as_str()
         };
         if self.visiting.len() >= 24 || expr.len() > 1024 {
             return Err(large());
@@ -96,14 +255,64 @@ impl Page<'_> {
                 address(at)
             )));
         }
-        let mut p = Parser { src: expr, page: self };
-        let result = p
-            .expr(0, 0)
-            .and_then(|v| if p.src.trim().is_empty() { Ok(v) } else { Err(bad()) });
+        let old = std::mem::replace(&mut self.at, at);
+        let result = self.parse(expr);
+        self.at = old;
         self.visiting.remove(&at);
-        let n = result?;
-        self.computed.insert(at, n);
-        Ok(Some(n))
+        let input = result?;
+        if input.items.len() > 1 || input.blanks > 0 {
+            if input.items.len() > 10000
+                || input.blanks > 0
+                || self.children.len() + input.items.len() > 10000
+                || e.is_none()
+            {
+                return Err(large());
+            }
+            let end = (at.0 + input.height() - 1, at.1 + input.width - 1);
+            if end.0 > 1_048_576 || end.1 > 16384 {
+                return Err(large());
+            }
+            let mut cells = Vec::new();
+            for (i, d) in input.items.iter().enumerate().skip(1) {
+                let k = (at.0 + i / input.width, at.1 + i % input.width);
+                if self.children.contains_key(&k)
+                    || self.edits.contains_key(&k)
+                    || self.values.formulas.contains_key(&k)
+                    || self.values.blocked.contains(&k)
+                    || self.original(k)? != Data::Empty
+                {
+                    return Err(FfError::invalid(format!(
+                        "{} would overwrite {}. Make room for the result.",
+                        address(at),
+                        address(k)
+                    )));
+                }
+                cells.push((k, d.clone()));
+            }
+            self.children.extend(cells);
+            self.spills.insert(at, end);
+        }
+        let first = input.items.into_iter().next().ok_or_else(bad)?;
+        let value = if first == Data::Empty { Data::Num(0.) } else { first };
+        if let Data::Fault(code) = value {
+            return Err(FfError::invalid(format!(
+                "{} gives {code}. Check the formula.",
+                address(at)
+            )));
+        }
+        if let Data::Text(t) = &value {
+            self.text_left = self.text_left.checked_sub(t.len()).ok_or_else(large)?;
+        }
+        self.computed.insert(at, value.clone());
+        Ok(value)
+    }
+    fn parse(&mut self, expr: &str) -> Result<Input> {
+        let mut p = Parser { src: expr, page: self };
+        let v = p.typed(0, 0)?;
+        if !p.src.trim().is_empty() {
+            return Err(bad());
+        }
+        Ok(v)
     }
 }
 struct Parser<'s, 'a, 'b> {
@@ -166,180 +375,127 @@ impl<'s> Parser<'s, '_, '_> {
         }
         Ok((sheet, (r + 1, c + 1)))
     }
-    fn expr(&mut self, min: u8, depth: usize) -> Result<f64> {
-        if depth >= 24 {
-            return Err(large());
-        }
-        self.trim();
-        let mut n = if self.accept('(') {
-            let v = self.expr(0, depth + 1)?;
-            if !self.accept(')') {
-                return Err(bad());
-            }
-            v
-        } else if self.accept('-') {
-            -self.expr(4, depth + 1)?
-        } else if self.accept('+') {
-            self.expr(4, depth + 1)?
-        } else if self
-            .src
-            .as_bytes()
-            .first()
-            .is_some_and(|b| b.is_ascii_digit() || *b == b'.')
-        {
-            let k = self
-                .src
-                .bytes()
-                .take_while(|b| b.is_ascii_digit() || *b == b'.')
-                .count();
-            let (s, t) = self.src.split_at(k);
-            self.src = t;
-            number(s)?
-        } else {
-            let at = self.src;
-            let name = self.word().to_ascii_uppercase();
-            if self.accept('(') {
-                self.call(&name, depth + 1)?
-            } else {
-                self.src = at;
-                let (sheet, cell) = self.reference()?;
-                self.page
-                    .cell(sheet, cell)?
-                    .ok_or_else(|| FfError::invalid(format!("{} needs a number.", address(cell))))?
-            }
-        };
-        loop {
-            self.trim();
-            let (op, level) = match self.src.as_bytes().first() {
-                Some(b'+') => (Action::Add, 1),
-                Some(b'-') => (Action::Subtract, 1),
-                Some(b'*') => (Action::Multiply, 2),
-                Some(b'/') => (Action::Divide, 2),
-                Some(b'^') => (Action::Power, 3),
-                _ => break,
-            };
-            if level < min {
-                break;
-            }
-            self.src = &self.src[1..];
-            let right = self.expr(level + 1, depth + 1)?;
-            n = op.apply(&[n, right]).map_err(FfError::invalid)?;
-        }
-        if !n.is_finite() || n.abs() >= 1e308 {
-            return Err(bad());
-        }
-        Ok(n)
-    }
-    fn call(&mut self, name: &str, depth: usize) -> Result<f64> {
-        if matches!(
-            name,
-            "SUMIF"
-                | "SUMIFS"
-                | "COUNTIF"
-                | "COUNTIFS"
-                | "AVERAGEIF"
-                | "AVERAGEIFS"
-                | "MINIFS"
-                | "MAXIFS"
-                | "IF"
-                | "INDEX"
-                | "MATCH"
-                | "VLOOKUP"
-                | "HLOOKUP"
-                | "LARGE"
-                | "SMALL"
-                | "PERCENTILE"
-                | "QUARTILE"
-                | "SUMPRODUCT"
-                | "CORREL"
-                | "ROWS"
-                | "COLUMNS"
-                | "ROW"
-                | "COLUMN"
-        ) {
-            return self.special(name, depth);
-        }
-        let mut vals = vec![];
-        let aggregate = matches!(
-            name,
-            "SUM" | "MIN" | "MAX" | "COUNT" | "AVERAGE" | "PRODUCT" | "MEDIAN" | "STDEV" | "VAR"
-        );
-        loop {
-            let start = self.src;
-            if let Ok((sheet, (row, col))) = self.reference() {
-                if self.accept(':') {
-                    if !aggregate {
-                        return Err(bad());
-                    }
-                    let (end_sheet, (r, c)) = self.reference()?;
-                    if !end_sheet.is_empty()
-                        || row > r
-                        || col > c
-                        || (r - row + 1).saturating_mul(c - col + 1) > 100_000
-                    {
-                        return Err(bad());
-                    }
-                    for i in row..=r {
-                        for j in col..=c {
-                            if let Some(n) = self.page.cell(sheet, (i, j))? {
-                                vals.push(n)
-                            }
-                        }
-                    }
-                } else {
-                    self.src = start;
-                    vals.push(self.expr(0, depth)?);
-                }
-            } else {
-                self.src = start;
-                vals.push(self.expr(0, depth)?)
-            }
-            if self.accept(')') {
-                break;
-            }
-            if !self.accept(',') || vals.len() > 100_000 {
-                return Err(bad());
-            }
-        }
-        if vals.is_empty() {
-            return match name {
-                "SUM" | "MIN" | "MAX" | "PRODUCT" | "COUNT" => Ok(0.),
-                _ => Err(bad()),
-            };
-        }
-        if let Some(result) = statistics::scalar(name, &vals) {
-            return result;
-        }
-        match name {
-            "CHOOSE" if vals.len() >= 2 && vals[0].fract() == 0. && vals[0] >= 1. && vals[0] < vals.len() as f64 => {
-                Ok(vals[vals[0] as usize])
-            }
-            "MEDIAN" => {
-                vals.sort_by(f64::total_cmp);
-                Ok((vals[vals.len() / 2] + vals[(vals.len() - 1) / 2]) / 2.)
-            }
-            "STDEV" | "VAR" if vals.len() > 1 => {
-                let avg = vals.iter().sum::<f64>() / vals.len() as f64;
-                let var = vals.iter().map(|n| (n - avg).powi(2)).sum::<f64>() / (vals.len() - 1) as f64;
-                Ok(if name == "VAR" { var } else { var.sqrt() })
-            }
-            _ => function(name, if aggregate { 1 } else { vals.len() })?
-                .apply(&vals)
-                .map_err(FfError::invalid),
-        }
-    }
 }
 
 pub(super) struct Report {
-    pub results: HashMap<Coord, f64>,
-    pub recalculated: usize,
-    pub pending: usize,
-    pub updated: Vec<Value>,
+    pub results: HashMap<Coord, Data>,
+    pub spills: BTreeMap<Coord, Coord>,
+    pub children: HashMap<Coord, Data>,
+    pub reply: Value,
 }
-pub(super) fn evaluate(book: &mut Book, name: &str, src: &str, edits: &BTreeMap<Coord, Edit>) -> Result<Report> {
-    let mut values = read(src)?;
+fn run_page(mut page: Page<'_>) -> Result<Report> {
+    for (pos, e) in page.edits {
+        if e.kind.is_some() {
+            page.typed_cell("", *pos)?;
+        }
+    }
+    let mut total = 0;
+    let mut pending = page.values.blocked.len();
+    let mut marked: Vec<_> = page
+        .values
+        .blocked
+        .iter()
+        .take(1000)
+        .map(|pos| json!({"row":pos.0,"column":pos.1,"reason":"Kept the saved result. Check this formula in Excel."}))
+        .collect();
+    for pos in page.values.formulas.keys() {
+        if page.edits.get(pos).is_some_and(|e| e.kind.is_some()) {
+            continue;
+        }
+        if page.typed_cell("", *pos).is_ok() {
+            total += 1
+        } else {
+            pending += 1;
+            if marked.len() < 1000 {
+                marked.push(
+                    json!({"row":pos.0,"column":pos.1,"reason":"Kept the saved result. Check this formula in Excel."}),
+                )
+            }
+        }
+    }
+    let mut updated = Vec::new();
+    let mut results = Vec::new();
+    for (&at, v) in &page.computed {
+        if page
+            .edits
+            .get(&at)
+            .is_some_and(|e| e.kind.as_deref() == Some("formula"))
+        {
+            let mut cell = v.json(at, page.late)?;
+            if let Some(end) = page.spills.get(&at) {
+                cell["spillEnd"] = json!(end);
+            }
+            results.push(cell)
+        } else if updated.len() < 10000
+            && page.values.formulas.contains_key(&at)
+            && page.values.cells.get(&at) != Some(v)
+        {
+            updated.push(v.json(at, page.late)?)
+        }
+    }
+    for (&at, v) in &page.children {
+        let mut cell = v.json(at, page.late)?;
+        cell["spill"] = json!(true);
+        updated.push(cell);
+    }
+    let reply = json!({"results":results,"pending":pending,"marked":marked,"recalculated":total,"updated":updated});
+    if serde_json::to_vec(&reply).map_err(|_| large())?.len() > 3 << 20 {
+        return Err(large());
+    }
+    Ok(Report {
+        results: page.computed,
+        children: page.children,
+        spills: page.spills,
+        reply,
+    })
+}
+
+fn verify(mut page: Page<'_>) -> HashSet<Coord> {
+    let mut rejected = HashSet::new();
+    for at in page.values.formulas.keys() {
+        let Some(saved) = page.values.cells.get(at) else {
+            rejected.insert(*at);
+            continue;
+        };
+        if !matches!(page.typed_cell("",*at),Ok(v) if v.same(saved)) {
+            rejected.insert(*at);
+        }
+    }
+    rejected
+}
+fn block(values: &mut Values, rejected: HashSet<Coord>) {
+    for at in rejected {
+        values.formulas.remove(&at);
+        values.blocked.insert(at);
+    }
+}
+pub(super) fn evaluate(
+    book: &mut Book,
+    name: &str,
+    src: &str,
+    edits: &BTreeMap<Coord, Edit>,
+    index: &str,
+    all: &BTreeMap<String, BTreeMap<Coord, Edit>>,
+) -> Result<Report> {
+    let strings = import_strings(book)?;
+    let mut values = read(src, &strings, book.late)?;
     let mut other = HashMap::new();
-    if values.formulas.values().any(|f| f.contains('!'))
+    let mut names = HashMap::new();
+    let d = tree(index)?;
+    if let Some(defined) = d.root_element().kid("definedNames") {
+        for n in defined.kids("definedName") {
+            let Some(label) = n.at("name") else { continue };
+            if n.at("localSheetId").is_none()
+                && !matches!(n.at("hidden"), Some("1" | "true"))
+                && label.len() <= 256
+                && n.text().is_some_and(|s| s.len() <= 256)
+            {
+                names.insert(label.to_ascii_uppercase(), n.words());
+            }
+        }
+    }
+    if !names.is_empty()
+        || values.formulas.values().any(|f| f.contains('!'))
         || edits
             .values()
             .any(|e| e.kind.as_deref() == Some("formula") && e.value.contains('!'))
@@ -354,71 +510,105 @@ pub(super) fn evaluate(book: &mut Book, name: &str, src: &str, edits: &BTreeMap<
             }
             let xml = read_text(book, &path)?;
             budget = budget.checked_sub(xml.len()).ok_or_else(large)?;
-            other.insert(s.name.to_ascii_lowercase(), read(&xml)?);
+            other.insert(s.name.to_ascii_lowercase(), read(&xml, &strings, book.late)?);
         }
     }
-    if !values.formulas.is_empty() {
-        let none = BTreeMap::new();
-        let mut before = Page {
-            values: &values,
-            edits: &none,
-            visiting: HashSet::new(),
-            computed: HashMap::new(),
-            other,
-            name,
-            remaining: 1_000_000,
-        };
-        let rejected: Vec<Coord> = values
-            .formulas
-            .keys()
-            .copied()
-            .filter(|pos| {
-                let Some(saved) = values.numbers.get(pos) else {
-                    return true;
-                };
-                match before.cell("", *pos) {
-                    Ok(Some(v)) => (saved - v).abs() > 1e-12 * saved.abs().max(1.),
-                    _ => true,
+    let none = BTreeMap::new();
+    let rejected = verify(Page::new(&values, &none, &other, name, &names, book.late));
+    block(&mut values, rejected);
+    for (sheet, changes) in all {
+        if let Some(target) = other.get_mut(&sheet.to_ascii_lowercase()) {
+            for (at, e) in changes {
+                if let Some(kind) = e.kind.as_deref() {
+                    if kind == "formula" {
+                        target.blocked.insert(*at);
+                    } else {
+                        target.cells.insert(*at, Data::raw(kind, &e.value, book.late)?);
+                    }
                 }
-            })
-            .collect();
-        other = before.other;
-        for pos in rejected {
-            values.formulas.remove(&pos);
-            values.blocked.insert(pos);
+            }
         }
     }
-    let mut page = Page {
-        values: &values,
-        edits,
-        visiting: HashSet::new(),
-        computed: HashMap::new(),
-        other,
-        name,
-        remaining: 1_000_000,
+    run_page(Page::new(&values, edits, &other, name, &names, book.late))
+}
+pub(super) fn store(s: &Store, edits: &BTreeMap<Coord, Edit>) -> Result<Value> {
+    let mut values = Values::default();
+    let other = HashMap::new();
+    let empty_names = HashMap::new();
+    let names = s.excel.as_ref().map_or(&empty_names, |l| &l.names);
+    let none = BTreeMap::new();
+    let positions = if let Some(layout) = &s.excel {
+        let positions = layout.formula_positions(10001);
+        if positions.len() <= 10000 {
+            positions
+        } else {
+            // A million-row fill commonly repeats one same-row formula. Keep
+            // this edit local and let Excel recalculate other rows on open.
+            let mut active = Vec::new();
+            let mut budget = 100_000;
+            let mut last = None;
+            for &(source, _) in edits.keys() {
+                if last == Some(source) {
+                    continue;
+                }
+                last = Some(source);
+                let Some(row) = s.source_index(source) else { continue };
+                for col in 0..s.columns() {
+                    if budget == 0 || active.len() == 10_000 {
+                        break;
+                    }
+                    budget -= 1;
+                    if layout.formula(row, col).is_some() {
+                        active.push((row, col));
+                    }
+                }
+            }
+            active
+        }
+    } else if s.summary().kind == "ods" && s.rows().saturating_mul(s.columns()) <= 100000 {
+        (0..s.rows())
+            .flat_map(|r| (0..s.columns()).map(move |c| (r, c)))
+            .collect()
+    } else {
+        Vec::new()
     };
-    for (pos, e) in edits {
-        if e.kind.as_deref() == Some("formula") {
-            page.cell("", *pos)?;
+    for (row, col) in positions {
+        let c = s.details(row, col);
+        if let Some(expr) = c.formula {
+            let at = (s.source_row(row), col + 1);
+            values.formulas.insert(at, expr.trim_start_matches('=').to_string());
+            let value = match c.kind {
+                SheetKind::Number | SheetKind::Date => c.raw.parse().ok().map(Data::Num),
+                SheetKind::Text => Some(Data::Text(c.raw)),
+                SheetKind::Boolean => Data::raw("boolean", &c.raw, s.late()).ok(),
+                SheetKind::Error => None,
+            };
+            if let Some(v) = value {
+                values.cells.insert(at, v);
+            }
         }
     }
-    let mut total = 0;
-    for pos in values.formulas.keys() {
-        if page.cell("", *pos).is_ok() {
-            total += 1
-        }
+    let mut check = Page::new(&values, &none, &other, &s.sheet().name, names, s.late());
+    check.store = Some(s);
+    let rejected = verify(check);
+    block(&mut values, rejected);
+    let mut page = Page::new(&values, edits, &other, &s.sheet().name, names, s.late());
+    page.store = Some(s);
+    Ok(run_page(page)?.reply)
+}
+pub(super) fn fill(s: &Store, expression: &str, row: usize) -> Result<Data> {
+    let values = Values::default();
+    let edits = BTreeMap::new();
+    let other = HashMap::new();
+    let empty_names = HashMap::new();
+    let names = s.excel.as_ref().map_or(&empty_names, |l| &l.names);
+    let mut page = Page::new(&values, &edits, &other, &s.sheet().name, names, s.late());
+    page.store = Some(s);
+    page.at = (row, 1);
+    let input = page.parse(expression.trim().strip_prefix('=').ok_or_else(bad)?)?;
+    let result = input.single()?.clone();
+    if matches!(result, Data::Fault(_)) {
+        return Err(bad());
     }
-    let updated = page
-        .computed
-        .iter()
-        .filter(|(k, n)| values.formulas.contains_key(k) && values.numbers.get(k) != Some(*n))
-        .take(10000)
-        .map(|(&(row, column), &value)| json!({"row":row,"column":column,"value":value}))
-        .collect();
-    Ok(Report {
-        results: page.computed,
-        recalculated: total,
-        pending: values.formulas.len() - total + values.blocked.len(),
-        updated,
-    })
+    Ok(result)
 }

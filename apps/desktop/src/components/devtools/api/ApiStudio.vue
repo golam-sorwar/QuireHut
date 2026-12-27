@@ -3,6 +3,7 @@ import SendTo from '@/components/work/SendTo.vue';
 import { computed, nextTick, onBeforeUnmount, reactive, ref, shallowRef, useSlots, watch } from 'vue';
 import type { ApiProject } from '@/bindings/ApiProject';
 import AppIcon from '@/components/AppIcon.vue';
+import StudioScene from '@/components/work/StudioScene.vue';
 import ModalDialog from '@/components/ModalDialog.vue';
 import type { ApiUpload } from '@/bindings/ApiUpload';
 import BodyEditor from './BodyEditor.vue';
@@ -28,7 +29,8 @@ import { projectFile } from './project';
 import { assignFolder, treeRows, relocate, duplicateRequest, type TreeRow } from './tree';
 import { asTable } from './response';
 import { readReply } from './checks';
-import { openReviewedTable } from '@/lib/store';
+import { openReviewedTable, history, settings, refreshHistory } from '@/lib/store';
+import { projectCovers, rememberMethods } from './covers';
 import { apiLink, apiInput, chooseServer, type RunInput } from '@/lib/sendTo/route';
 import type { OpenedFile } from '@/bindings/OpenedFile';
 import FieldList from './FieldList.vue';
@@ -139,6 +141,24 @@ const { changed, recovery, recover, save, selectFile } = projectFile(
   status,
   !!props.recoverable,
 );
+const landing = ref(!!props.recoverable);
+const recentProjects = computed(() =>
+  settings.keepRecents
+    ? history.value.filter((h) => h.file && (/\.api\.json$/i.test(h.name) || projectCovers.has(h.name))).slice(0, 3)
+    : [],
+);
+async function recentProject(file: OpenedFile) {
+  if (busy.value || !landing.value) return;
+  landing.value = false;
+  await apply('open', file);
+}
+watch(
+  [apiInput, apiLink, chooseServer, recovery],
+  ([input, link, server, draft]) => {
+    if (input || link || server || draft) landing.value = false;
+  },
+  { flush: 'sync', immediate: true },
+);
 type Change = 'open' | 'new' | 'import' | 'linked';
 const exchange = ref<'import' | 'guide'>();
 let incoming: Collection | undefined;
@@ -157,7 +177,7 @@ async function replace(action: Change) {
   }
   await apply(action);
 }
-async function apply(action: Change) {
+async function apply(action: Change, recent?: OpenedFile) {
   const target = action === 'linked' ? apiLink.value : undefined;
   if (action === 'linked') {
     apiLink.value = undefined;
@@ -171,7 +191,7 @@ async function apply(action: Change) {
     let next = blankProject(),
       nextHandle = '';
     if (action === 'open' || target) {
-      const picked = target?.file ?? (await call('pickFiles', { many: false, kinds: ['file'], any: true }))[0];
+      const picked = recent ?? target?.file ?? (await call('pickFiles', { many: false, kinds: ['file'], any: true }))[0];
       if (!picked) return;
       const source = (await call('apiStudio', { ask: { act: 'open', handle: picked.handle } })) as ApiProject;
       if (target && !source.requests[target.request - 1]) {
@@ -186,6 +206,10 @@ async function apply(action: Change) {
       }
       next = serializable(source);
       nextHandle = picked.handle;
+      if (props.recoverable && settings.keepRecents) {
+        rememberMethods(picked.name, next.requests);
+        void refreshHistory();
+      }
     }
     if (action === 'import' && incoming) next = incoming.project;
     await call('apiStudio', { ask: { act: 'stop' } });
@@ -651,7 +675,37 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
+  <StudioScene
+    v-if="landing"
+    kind="api"
+    :actions="[
+      { label: 'New project', run: () => (landing = false) },
+      {
+        label: 'Open project',
+        run: () => {
+          landing = false;
+          void replace('open');
+        },
+      },
+      {
+        label: 'Import',
+        run: () => {
+          landing = false;
+          exchange = 'import';
+        },
+      },
+    ]"
+  >
+    <div v-if="recentProjects.length" class="recent-projects">
+      <button v-for="h in recentProjects" :key="h.id" type="button" class="clip" :title="h.name" @click="recentProject(h.file!)">
+        <span class="methods" aria-hidden="true"
+          ><span v-for="(verb, i) of projectCovers.get(h.name)" :key="i">{{ verb }}</span></span
+        >{{ h.name }}
+      </button>
+    </div>
+  </StudioScene>
   <section
+    v-else
     class="api-studio"
     aria-label="API project"
     @keydown.ctrl.enter.prevent.stop="area === 'requests' && !exchange && !discard && !rename && send()"
@@ -1342,6 +1396,44 @@ onBeforeUnmount(() => {
   </section>
 </template>
 <style scoped>
+.recent-projects {
+  display: flex;
+  gap: 12px;
+  margin-top: 18px;
+}
+.recent-projects button {
+  border: 1px solid #ffffff50;
+  background: #ffffff14;
+  font-size: 12px;
+  text-align: left;
+  max-width: 31%;
+  padding: 10px;
+  border-radius: 10px;
+  color: white;
+  cursor: pointer;
+}
+.methods {
+  display: grid;
+  font-size: 10px;
+  line-height: 1.55;
+  gap: 2px;
+  min-width: 100px;
+}
+.methods:not(:empty) {
+  margin-bottom: 5px;
+}
+.methods span {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.methods span:after {
+  content: '';
+  flex: 1;
+  background: #ffffff90;
+  height: 3px;
+  border-radius: 3px;
+}
 .api-studio {
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --api-ink: #42289c;

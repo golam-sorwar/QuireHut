@@ -447,11 +447,13 @@ Open a Word file to see its pages. Press **Ctrl+F** (**⌘F** on Mac) to find a 
 
 Choose **Edit a copy** for a DOCX file or start a **New document**. Change a paragraph directly or use **Suggesting**. Review the old and new words before choosing **Accept** or **Refuse**. **Compare** works best when the two copies have the same paragraphs in the same order. Save a Word copy to keep comments and suggestions. A PDF uses the proposed wording. Check a printed page before sending a long document.
 
-Choose a paragraph to set its style, font and alignment. **Page break before** starts that paragraph on a new page. Use **Insert table** and **Table options** to add rows, change column widths or merge neighbouring cells. Insert a picture and choose **Show pages** to check the layout of the PDF. In a new document, use **Page setup** to change the paper, margins, header, footer and page numbers.
+Select the words to change their font, size, colour, highlight or link. Press **Enter** to split a paragraph or **Backspace** at the start to join it to the previous one. Use **Insert table** or insert a picture at the cursor. Click inside a supported Word table to change the text in a cell. Choose **Show pages** to check the layout.
+
+Use **File → Page setup** for paper size, margins, a header, a footer and page numbers. Some documents have several page layouts that must stay as they are. If QuireHut closed unexpectedly, reopen the same file or start a new document for an untitled draft. Check the recovery offer before discarding it.
 
 Choose **Letters from a list** in the editor. Open a CSV, TSV or XLSX file with column headings. Put the cursor where a name or number belongs and select the column. Choose **Preview letters**, check the recipients and fill any missing values. Save one document, separate letters in a ZIP file or a sheet of labels.
 
-Use **Add note** to keep a private reminder beside the current page. **Add to note** links the page to a notebook entry. Use **Back to note** after following a link. Private page notes stay on this computer when you share the original.
+Choose **Add note** to keep a private reminder beside the current page. In that panel, **Add to note** links the page to a notebook entry. Use **Back to note** after following a link. Private page notes stay on this computer when you share the original.
 
 Choose **Edit as PDF** to work on a PDF copy. **Export text** saves the text of every page as plain text or Markdown. Pictures are left out. Renaming changes the original’s name. Choose **Duplicate** to keep both.
 
@@ -471,29 +473,29 @@ Choose **Quick note** from the tray or the File menu in Notes. Type a thought an
 
 Use **Checklist** and tick items in **Preview**. Choose **Remind me**, pick a date and check the next dates if it repeats. A date without a time means 9 am in the chosen time zone. **Later** gives you another hour. **Done** completes this occurrence. For a note with a linked place, choose **Open when due** to return to the page or cell. If the file has changed, check the link before using it again.
 
-QuireHut reminds you while it is running. Missed reminders appear when you open it. If you turn off desktop notifications, check Home or **Due** in Notes.
+QuireHut reminds you while it is running. Missed reminders appear when you open it. If you turn off desktop notifications, check Home or **Due** in Notes. To start quietly when you sign in, open **Tools → Start at login**. This option starts off. You can turn it off again in the same place.
 
 ## Spreadsheet Studio {#data-studio}
 
 Search for **Data Studio** to open Spreadsheet Studio. Choose **Compare two files** for a new comparison. Your saved steps and mappings still work.
 
-Use **Open spreadsheet** for CSV, TSV, XLSX, XLSM or ODS files. Large sheets show a preview while the rest of the table loads. Wait for the row count before choosing **Save visible rows as CSV**. Use **Add to note** to link a selection to a note.
+Choose **New spreadsheet** for a blank grid or **Open spreadsheet** for a CSV, TSV, XLSX, XLSM or ODS file. Larger files show their first rows while the rest load. Wait for the row count before editing. Use **Add to note** to link a selection to a note.
 
-On a small sheet, choose **Edit cells**. Type to replace a value, or press **F2** to change it. Press **Enter** to apply or **Escape** to cancel. Begin a formula with `=`, for example `=SUM(B2:B10)`. Start with a single quote to enter literal text. Pasted formulas stay text. Select a range to fill down or change its appearance under **Format**. **Highlight once** colours the current matches. Repeat it after changing values.
+Type to replace a value, or press **F2** to change it. Press **Enter** to apply or **Escape** to cancel. Begin a formula with `=`, for example `=SUM(B2:B10)`. Start with a single quote to enter literal text. Normal paste keeps formulas as text. Use **Edit → Paste formulas** only for formulas you trust. Select a range to fill down or change its appearance under **Format**. **Highlight once** keeps the current colours. Use a colour rule for a highlight that updates with the values.
 
-Choose **Save a copy** after editing to keep the rows in their original order. Changes apply to one sheet at a time. For an eligible Excel workbook, **File → Replace this file** asks you to confirm and select the original. QuireHut checks the result first and leaves a backup beside the file. Check saved formulas in Excel before relying on them. If recovery is on, reopen the unchanged file and choose **Restore edits** to recover saved changes.
+Use **Layout** to manage the sheets or change rows and columns. Check the pending changes and save a copy to see the finished layout. **Save a copy** keeps the original row order and can save changes from several sheets together. For an eligible Excel workbook, **File → Replace this file** asks you to confirm and select the original. QuireHut checks the result first and leaves a backup beside the file. Check flagged formulas before relying on them. If recovery is on, reopen the unchanged file and choose **Restore edits** to recover saved changes.
 
 Use **Send to** to choose a destination. **Document with a refreshable table** lets you review changes from the original while the document tab stays open. The saved Word file keeps the displayed values. Choose **Back** to return to the source. When starting letters or a folder run, check the full saved list before continuing.
 
-Choose **Summary** and select the fields for rows, columns and values. Pick a calculation. Select a total to inspect its rows, then choose **Back to summary**. Use **Chart** to change the chart type or save a picture. Choose **Open as sheet** to work with a separate copy of the totals in a new tab. **Back** returns to the filtered table.
+Choose **Summary** and select the fields for rows, columns and values. Pick a calculation. Select a total to inspect its rows, then choose **Back to summary**. Use **Chart** to preview a chart with your data. Save a picture or choose **Save chart in Excel** for an editable chart and its source values. Choose **Open as sheet** to work with a separate copy of the totals in a new tab.
 
 In a CSV or TSV file with headings in the first row, choose **Summary → Values → Calculate a column**. Name the column and enter a formula such as `=ROUND(C2*D2, 2)`. Use numbers in the same row. Check the sample and totals, then choose **Save as Excel**. This creates a new file with the visible rows and the calculated column.
 
 To keep a table beside a note, select a small range in the original order and choose **Add to note → Include a table I can refresh**. In the note, choose **Refresh**. If the file changed, choose the updated file and check the differences. **Update table** accepts them. Cancel to keep the previous values.
 
-On smaller sheets, choose a sheet and check the heading row. **Ctrl+F** (**⌘F** on Mac) finds a value. Filter from a column heading. **Original order** removes the sort. When exporting a table without cell edits, choose **Save a copy** and check **Visible rows** or **All rows**. This table copy keeps displayed values from this sheet. It leaves out hidden workbook rows and columns, formulas and colours. Keep your original workbook.
+**Ctrl+F** (**⌘F** on Mac) finds a value. Filter from a column heading. **Original order** removes the sort. Choose **Export** for the selected cells, the visible rows or the whole sheet. All rows and columns includes hidden data. Check the selection before sharing. A table export keeps values. Use **Save a copy** to keep workbook formulas and formatting.
 
-In **Clean**, preview changes before applying them. Reorder steps or turn one off to see how it affects the result. Choose **Use on another file** to compare two lists after the same cleanup.
+In **Clean**, preview changes before applying them. **Combine and reshape** can group similar spellings, turn columns into rows and back, match a column in another table or join files with the same headings. Change a step, move it up or down and choose **Preview steps** to check the result. **Save clean copy** writes a new CSV. **Reuse last steps** asks for any other files again.
 
 To change how a file is read after cleaning, undo the cleaning steps first. Choose **Compare** with a range selected. After checking the second table, use **Back to sheet** to return to the same selection and filters.
 

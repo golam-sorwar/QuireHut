@@ -1,0 +1,599 @@
+use super::tests::save;
+use super::*;
+const SOURCE: &[u8] = b"name,n,key\nA,1,1\nB,2,2\nA,2,3";
+
+#[test]
+fn typed_functions_use_real_cells_and_results_survive_the_writer() {
+    let checks = [
+        (r#"COUNTA(A1:A5)"#, "4"),
+        ("COUNTBLANK(A2:A5)", "1"),
+        ("SUBTOTAL(9,B2:B4)", "5"),
+        ("AND(1,TRUE,B2=1)", "TRUE"),
+        ("OR(FALSE,B2>1)", "FALSE"),
+        ("NOT(FALSE)", "TRUE"),
+        ("XOR(TRUE,1,TRUE)", "TRUE"),
+        (r#"SWITCH(A2,"A",1,"B",2,3)"#, "1"),
+        ("IFERROR(1/0,8)", "8"),
+        ("IFNA(XMATCH(8,B2:B4),9)", "9"),
+        ("ISBLANK(G1)", "TRUE"),
+        ("ISNUMBER(B2)", "TRUE"),
+        ("ISTEXT(A2)", "TRUE"),
+        ("ISERROR(1/0)", "TRUE"),
+        (r#"XLOOKUP("B",A2:A4,C2:C4)"#, "2"),
+        ("XMATCH(3,C2:C4)", "3"),
+        ("OFFSET(A1,1,1)", "1"),
+        (r#"INDIRECT("A3")"#, "B"),
+        ("CONCAT(A2:A4)", "ABA"),
+        (r#"TEXTJOIN("|",TRUE,A2:A5)"#, "A|B|A"),
+        (r#"LEFT("abc",2)"#, "ab"),
+        (r#"RIGHT("你好",1)"#, "好"),
+        (r#"MID("abcdef",3,2)"#, "cd"),
+        (r#"LEN("বাংলা")"#, "5"),
+        (r#"FIND("b","abc")"#, "2"),
+        (r#"SEARCH("B","abc")"#, "2"),
+        (r#"REPLACE("abc",2,1,"u")"#, "auc"),
+        (r#"SUBSTITUTE("tea tea","tea","cup",2)"#, "tea cup"),
+        (r#"TRIM(" a   b  ")"#, "a b"),
+        ("CLEAN(\"a\tb\")", "ab"),
+        (r#"UPPER("abc")"#, "ABC"),
+        (r#"LOWER("ABC")"#, "abc"),
+        (r#"PROPER("li fe")"#, "Li Fe"),
+        (r#"TEXT(4.5,"0.00")"#, "4.50"),
+        (r#"VALUE("12.5%")"#, "0.125"),
+        (r#"EXACT("A","a")"#, "FALSE"),
+        (r#"REPT("é",3)"#, "ééé"),
+        ("DATE(2024,2,29)", "2024-02-29"),
+        ("TIME(12,0,0)", "0.5"),
+        ("YEAR(DATE(2024,1,1))", "2024"),
+        ("MONTH(DATE(2024,2,1))", "2"),
+        ("DAY(DATE(2024,2,29))", "29"),
+        ("HOUR(TIME(12,0,1))", "12"),
+        ("MINUTE(TIME(12,7,0))", "7"),
+        ("WEEKDAY(DATE(2024,1,1),2)", "1"),
+        ("WEEKNUM(DATE(2024,1,8),2)", "2"),
+        ("EDATE(DATE(2024,1,31),1)", "2024-02-29"),
+        ("EOMONTH(DATE(2024,2,10),0)", "2024-02-29"),
+        (r#"DATEDIF(DATE(2023,1,1),DATE(2024,2,1),"M")"#, "13"),
+        ("DAYS(DATE(2024,3,1),DATE(2024,2,28))", "2"),
+        ("NETWORKDAYS(DATE(2024,1,1),DATE(2024,1,7))", "5"),
+        ("WORKDAY(DATE(2024,1,5),1)", "2024-01-08"),
+        ("RANDBETWEEN(4,4)", "4"),
+        ("NPV(0,B2:B4)", "5"),
+        ("RANK(1,B2:B4)", "3"),
+        ("IF(A2=A4,\"yes\",\"no\")", "yes"),
+        ("SUM(FILTER(B2:B4,A2:A4=\"A\"))", "3"),
+        ("CONCAT(SORT(A2:A4))", "AAB"),
+        ("CONCAT(UNIQUE(A2:A4))", "AB"),
+        ("SUM(SEQUENCE(2,2))", "10"),
+        ("CONCAT(TRANSPOSE(A2:B3))", "AB12"),
+        ("COUNT(B:B)", "3"),
+        ("ISNUMBER(NOW())", "TRUE"),
+        ("ISNUMBER(TODAY())", "TRUE"),
+        ("AND(RAND()>=0,RAND()<1)", "TRUE"),
+        ("ROUND(RATE(1,0,-100,110),5)", "0.1"),
+        ("ROUND(IRR(C7:C8),5)", "0.1"),
+    ];
+    let mut edits: Vec<_> = checks
+        .iter()
+        .enumerate()
+        .map(|(i, (expr, _))| json!({"row":i+1,"column":5,"kind":"formula","value":format!("={expr}")}))
+        .collect();
+    edits.extend([
+        json!({"row":7,"column":3,"kind":"number","value":"-100"}),
+        json!({"row":8,"column":3,"kind":"number","value":"110"}),
+        json!({"row":7,"column":1,"kind":"date","value":"2024-02-29"}),
+        json!({"row":7,"column":2,"kind":"boolean","value":"TRUE"}),
+    ]);
+    let (reply, file) = save(SOURCE, "notes.csv", "Data", Value::Array(edits)).unwrap();
+    let results = reply["results"].as_array().unwrap();
+    assert_eq!(results.len(), checks.len());
+    for cell in results {
+        assert!(cell.get("spillEnd").is_none());
+        let (f, expected) = checks[cell["row"].as_u64().unwrap() as usize - 1];
+        let got = cell["value"]
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| cell["value"].as_f64().unwrap().to_string());
+        assert_eq!(got, expected, "{f}");
+    }
+    let mut book = Book::open(&file).unwrap();
+    let content = read_text(&mut book, "xl/worksheets/sheet1.xml").unwrap();
+    assert!(content.contains("t=\"str\"") && content.contains("t=\"b\""));
+    let (again, _) = save(
+        &file,
+        "book.xlsx",
+        "Data",
+        json!([{"row":2,"column":1,"kind":"text","value":"Q"}]),
+    )
+    .unwrap();
+    assert!(again["updated"].as_array().unwrap().iter().any(|e| e["value"] == "QBA"));
+}
+
+#[test]
+fn unsafe_links_unknown_calls_overflow_and_cycles_are_not_caught_as_cell_errors() {
+    for expr in [
+        r#"INDIRECT("[Elsewhere]Other!A1")"#,
+        r#"IFERROR(WEBSERVICE("url"),1)"#,
+        r#"IF(1,1,INDIRECT("[bad]A1"))"#,
+        "SUM(A1:XFD900000)",
+        "A6",
+        r#"REPT("a",40000)"#,
+        "SEQUENCE(200000,1000)",
+        "XLOOKUP(1,B2:B4,A2:A3)",
+        "WORKDAY(1,1000000000)",
+        "TIME(1,2,-3)",
+        "IRR(B2:B4)",
+        "RANDBETWEEN(5,2)",
+        "OFFSET(A1,-1,0)",
+    ] {
+        assert!(
+            save(
+                SOURCE,
+                "t.csv",
+                "Data",
+                json!([{"row":6,"column":1,"kind":"formula","value":format!("={expr}")}])
+            )
+            .is_err(),
+            "{expr}"
+        );
+    }
+}
+
+#[test]
+fn array_spills_are_checked_against_source_and_other_edits() {
+    let seed = json!({"row":6,"column":2,"kind":"formula","value":"=SEQUENCE(2,2)"});
+    let (v, book) = save(SOURCE, "a.csv", "Data", json!([seed])).unwrap();
+    assert_eq!(v["updated"].as_array().unwrap().len(), 3);
+    assert_eq!(v["results"][0]["spillEnd"], json!([7, 3]));
+    assert!(v["updated"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|cell| cell.get("spillEnd").is_none()));
+    let mut b = Book::open(&book).unwrap();
+    let xml = read_text(&mut b, "xl/worksheets/sheet1.xml").unwrap();
+    assert!(xml.contains("ref=\"B6:C7\"") && xml.contains("<v>4</v>"));
+    assert!(save(
+        SOURCE,
+        "a.csv",
+        "Data",
+        json!([seed,{"row":7,"column":3,"kind":"text","value":"keep"}])
+    )
+    .is_err());
+    assert!(save(
+        SOURCE,
+        "a.csv",
+        "Data",
+        json!([{"row":1,"column":1,"kind":"formula","value":"=SEQUENCE(3,3)"}])
+    )
+    .is_err());
+}
+
+#[test]
+fn empty_wrong_and_excessive_arguments_are_bounded_for_each_new_function() {
+    let store = super::super::store::Store::empty("Data", "csv");
+    let names="COUNTA COUNTBLANK SUBTOTAL AND OR NOT XOR SWITCH IFERROR IFNA ISBLANK ISNUMBER ISTEXT ISERROR XLOOKUP XMATCH OFFSET INDIRECT CONCAT TEXTJOIN LEFT RIGHT MID LEN FIND SEARCH REPLACE SUBSTITUTE TRIM CLEAN UPPER LOWER PROPER TEXT VALUE EXACT REPT TODAY NOW DATE TIME YEAR MONTH DAY HOUR MINUTE WEEKDAY WEEKNUM EDATE EOMONTH DATEDIF DAYS NETWORKDAYS WORKDAY RAND RANDBETWEEN NPV IRR RATE RANK FILTER SORT UNIQUE SEQUENCE TRANSPOSE";
+    for name in names.split_whitespace() {
+        let run = |argument: &str| fill_formula(&store, &format!("={name}({argument})"), 1, 1);
+        assert_eq!(run("").is_ok(), matches!(name, "TODAY" | "NOW" | "RAND"), "{name}");
+        assert!(run("A0").is_err(), "{name}");
+        assert!(run("1e999").is_err(), "{name}");
+        assert!(run("A1:XFD1048576").is_err(), "{name}");
+        assert!(run(&("1,".repeat(255) + "1")).is_err(), "{name}");
+    }
+    for (expression, expected) in [
+        ("=COUNTBLANK(A:A)", "1048576"),
+        ("=COUNTA(A1:A5)", "0"),
+        ("=IFERROR(1/A1,13)", "13"),
+        ("=IFNA(XLOOKUP(9,B2:B4,A2:A4),\"absent\")", "absent"),
+        ("=WORKDAY(DATE(2024,1,1),1,DATE(2024,1,2))", "2024-01-03"),
+        ("=YEAR(DATE(2020,13,1))", "2021"),
+        ("=DAY(60)", "29"),
+        ("=DAYS(61,59)", "2"),
+        ("=IFERROR(VALUE(\"invalid\"),7)", "7"),
+        ("=COUNTA(\"\",B5)", "1"),
+        ("=COUNTBLANK(B5)", "1"),
+        ("=RANK(1,SEQUENCE(4),1)", "1"),
+        ("=IFERROR(XMATCH(2,B2:B4),\"none\")", "none"),
+    ] {
+        assert_eq!(
+            fill_formula(&store, expression, 1, 1).unwrap().1,
+            expected,
+            "{expression}"
+        );
+    }
+}
+
+#[test]
+fn lazy_fill_preserves_quotes_absolute_rows_and_original_coordinates() {
+    let store =
+        super::super::store::Store::open(Cursor::new(SOURCE), "Data.csv", "", &DataImportOptions::default()).unwrap();
+    let (shifted, value, kind) = fill_formula(&store, "=B2+$C2+$C$2", 2, 4).unwrap();
+    assert_eq!(shifted, "=B4+$C4+$C$2");
+    assert_eq!((value.as_str(), kind), ("6", "number"));
+    assert_eq!(
+        shift_formula("=\"B2\"&'Q3'!A2&$B2&B$2&1E3", 2, 10).unwrap(),
+        "=\"B2\"&'Q3'!A10&$B10&B$2&1E3"
+    );
+    assert!(shift_formula("=A1", 4, 1).is_err());
+    let reply = calculate_store(
+        &store,
+        &json!([
+            {"row":2,"column":3,"kind":"formula","value":"=IF(B2=4,\"Revised\",\"Original\")"},
+            {"row":2,"column":2,"kind":"number","value":"4"}
+        ]),
+    )
+    .unwrap();
+    assert_eq!(reply["results"][0]["kind"], "text");
+    assert_eq!(reply["results"][0]["value"], "Revised");
+}
+
+#[test]
+fn names_and_saved_unknown_values_survive_changes_to_two_sheets() {
+    let mut parts: Vec<_> = save::parts()
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v.into_bytes()))
+        .collect();
+    for (name, data) in &mut parts {
+        let text = std::str::from_utf8(data).unwrap();
+        *data=match name.as_str(){
+            "xl/workbook.xml"=>text.replace("</sheets>",r#"<sheet name="Rates" sheetId="2" r:id="rates"/></sheets><definedNames><definedName name="Tax">Rates!$A$1</definedName></definedNames>"#),
+            "xl/_rels/workbook.xml.rels"=>text.replace("</Relationships>",r#"<Relationship Id="rates" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/></Relationships>"#),
+            _=>continue,
+        }.into_bytes();
+    }
+    let preserved = r#"<c r="B1"><f>CANNOT(B2)</f><v>55</v></c><c r="C1"><f>A1+2</f><v>99</v></c>"#;
+    for i in [1, 2] {
+        let extra = if i == 1 { preserved } else { "" };
+        parts.push((format!("xl/worksheets/sheet{i}.xml"),format!(r#"<worksheet xmlns="{NS}"><sheetData><row r="1"><c r="A1"><v>{i}</v></c>{extra}</row></sheetData></worksheet>"#).into_bytes()));
+    }
+    let bytes = package(&parts).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("updated.xlsx");
+    let reply = prepare(
+        &bytes,
+        "a.xlsx",
+        &json!({"sheets":[
+            {"sheet":"Data","edits":[{"row":2,"column":1,"kind":"formula","value":"=Tax+5"}]},
+            {"sheet":"Rates","edits":[{"row":1,"column":1,"kind":"number","value":"8"}]}
+        ]}),
+        Some(&dest),
+    )
+    .unwrap();
+    let first = &reply["sheets"][0]["result"];
+    assert_eq!(first["pending"], 2);
+    assert_eq!(first["marked"].as_array().unwrap().len(), 2);
+    assert_eq!(first["results"][0]["value"], 13.);
+    let output = std::fs::read(dest).unwrap();
+    let mut book = Book::open(&output).unwrap();
+    assert!(read_text(&mut book, "xl/worksheets/sheet1.xml")
+        .unwrap()
+        .contains(preserved));
+    assert!(read_text(&mut book, "xl/worksheets/sheet2.xml")
+        .unwrap()
+        .contains("<v>8</v>"));
+}
+
+fn steps(file: &[u8], sheet: &str, steps: Value) -> Result<Vec<u8>> {
+    let dir = tempfile::tempdir()?;
+    let out = dir.path().join("copy.xlsx");
+    prepare(
+        file,
+        "test.xlsx",
+        &json!({"sheet":sheet,"steps":steps,"edits":[]}),
+        Some(&out),
+    )?;
+    Ok(std::fs::read(out)?)
+}
+#[test]
+fn sheet_steps_keep_original_values_and_create_real_independent_sheets() {
+    let source = from_text(SOURCE, "csv", &Default::default()).unwrap();
+    let output=steps(&source,"Data",json!([
+        {"op":"freeze","rows":1,"columns":1},{"op":"hideColumn","at":3},
+        {"op":"hideRow","at":4},{"op":"merge","firstRow":6,"lastRow":7,"firstColumn":1,"lastColumn":3},
+        {"op":"addSheet","name":"Blank"},{"op":"copySheet","name":"Copy"},{"op":"renameSheet","name":"Income & tax"},
+        {"op":"moveSheet","at":2}
+    ])).unwrap();
+    let mut book = Book::open(&output).unwrap();
+    assert_eq!(
+        book.sheets.iter().map(|(s, _)| s.name.as_str()).collect::<Vec<_>>(),
+        ["Blank", "Income & tax", "Copy"]
+    );
+    for i in [1, 2] {
+        let path = book.sheets[i].1.clone();
+        let sheet = read_text(&mut book, &path).unwrap();
+        assert!(sheet.contains("topLeftCell=\"B2\"") && sheet.matches("hidden=\"1\"").count() == 2);
+        assert!(sheet.contains("ref=\"A6:C7\"") && sheet.contains(">name<"));
+    }
+    let removed = book.sheets[2].1.clone();
+    let output = steps(&output, "Copy", json!([{"op":"deleteSheet"}])).unwrap();
+    let mut book = Book::open(&output).unwrap();
+    assert_eq!(book.sheets.len(), 2);
+    assert!(book.pack.bytes(&removed).is_none());
+    assert_eq!(Book::open(&source).unwrap().sheets.len(), 1);
+}
+#[test]
+fn unsafe_sheet_changes_do_not_hide_drop_or_merge_populated_cells() {
+    let source = from_text(SOURCE, "csv", &Default::default()).unwrap();
+    for step in [
+        json!({"op":"freeze","rows":1048576,"columns":0}),
+        json!({"op":"hideColumn","at":0}),
+        json!({"op":"renameSheet","name":"Bad/Name"}),
+        json!({"op":"copySheet","name":"dATa"}),
+        json!({"op":"deleteSheet"}),
+        json!({"op":"addSheet","name":""}),
+        json!({"op":"merge","firstRow":1,"firstColumn":1,"lastRow":2,"lastColumn":2}),
+        json!({"op":"unsupported"}),
+        json!({"op":"moveSheet","at":9}),
+    ] {
+        assert!(steps(&source, "Data", json!([step])).is_err(), "{step}");
+    }
+}
+#[test]
+fn queued_layout_steps_follow_original_records_and_reject_ambiguous_ranges() {
+    let source = from_text(
+        b"a,b,c,d,e\n11,12,13,14,15\n21,22,23,24,25\n31,32,33,34,35\n41,42,43,44,45",
+        "csv",
+        &Default::default(),
+    )
+    .unwrap();
+    let output = steps(
+        &source,
+        "Data",
+        json!([
+            {"op":"deleteRow","at":2},{"op":"deleteRow","at":3},
+            {"op":"deleteColumn","at":2},{"op":"deleteColumn","at":3}
+        ]),
+    )
+    .unwrap();
+    let s = super::super::store::Store::open(Cursor::new(&output), "out.xlsx", "Data", &Default::default()).unwrap();
+    assert_eq!(s.raw(1, 1), "34");
+    assert_eq!(s.raw(2, 2), "45");
+    let output = steps(
+        &source,
+        "Data",
+        json!([
+            {"op":"insertRow","at":2},{"op":"hideRow","at":3},
+            {"op":"moveColumn","at":2,"to":4},{"op":"deleteColumn","at":3}
+        ]),
+    )
+    .unwrap();
+    let s = super::super::store::Store::open(Cursor::new(&output), "out.xlsx", "Data", &Default::default()).unwrap();
+    assert_eq!(s.hidden_rows(), &[4]);
+    assert_eq!(s.raw(2, 1), "14");
+    assert_eq!(s.raw(2, 2), "12");
+    for plan in [
+        json!([{"op":"deleteRow","at":2},{"op":"deleteRow","at":2}]),
+        json!([{"op":"deleteColumn","at":3},{"op":"hideColumn","at":3}]),
+        json!([{"op":"insertRow","at":3},{"op":"choiceList","firstRow":2,"lastRow":4,"firstColumn":1,"lastColumn":1,"values":["x"]}]),
+    ] {
+        assert!(steps(&source, "Data", plan).is_err());
+    }
+}
+#[test]
+fn insert_rows_makes_absolute_and_relative_references_follow_the_data() {
+    let (_, source) = save(
+        SOURCE,
+        "a.csv",
+        "Data",
+        json!([{"row":2,"column":4,"kind":"formula","value":"=B2+$C$3"}]),
+    )
+    .unwrap();
+    let output = steps(
+        &source,
+        "Data",
+        json!([{"op":"insertRow","at":2},{"op":"insertColumn","at":2}]),
+    )
+    .unwrap();
+    let mut book = Book::open(&output).unwrap();
+    let sheet = read_text(&mut book, "xl/worksheets/sheet1.xml").unwrap();
+    assert!(sheet.contains("r=\"E3\"") && sheet.contains("<f>C3+$D$4</f>"));
+    assert!(steps(&output, "Data", json!([{"op":"deleteRow","at":4}])).is_err());
+    let plain = from_text(SOURCE, "csv", &Default::default()).unwrap();
+    let changed=steps(&plain,"Data",json!([{"op":"moveColumn","at":2,"to":1},{"op":"moveRow","at":1,"to":3},{"op":"deleteColumn","at":3},{"op":"deleteRow","at":4}])).unwrap();
+    let mut book = Book::open(&changed).unwrap();
+    let sheet = read_text(&mut book, "xl/worksheets/sheet1.xml").unwrap();
+    assert!(sheet.contains("r=\"A3\"") && !sheet.contains("r=\"C1\"") && !sheet.contains("r=\"A4\""));
+}
+
+#[test]
+fn streamed_formula_rows_require_the_approved_overlay_before_writing() {
+    let mut store =
+        super::super::store::Store::open(Cursor::new(SOURCE), "Data.csv", "", &DataImportOptions::default()).unwrap();
+    let edits = json!([{"row":2,"column":3,"kind":"formula","value":"=B2*2"}]);
+    let input = format!(
+        r#"<worksheet xmlns="{NS}"><sheetData><row r="2"><c r="C2"><v>7</v></c></row></sheetData></worksheet>"#
+    );
+    let mut styles = styles::Styles::new(None).unwrap();
+    assert!(update_rows(&input, &edits, &store, &mut styles).is_err());
+    let mut cell = store.details(1, 2);
+    cell.formula = Some("B2*2".into());
+    cell.kind = SheetKind::Number;
+    cell.raw = "2".into();
+    store.changes(HashMap::from([((1, 2), cell)]));
+    let out = update_rows(&input, &edits, &store, &mut styles).unwrap();
+    assert!(out.contains("<f>B2*2</f><v>2</v>"));
+    assert!(update_rows(
+        &input,
+        &json!([{"row":2,"column":3,"kind":"formula","value":"=WEBSERVICE(A1)"}]),
+        &store,
+        &mut styles
+    )
+    .is_err());
+}
+#[test]
+fn dropdown_lists_and_colour_rules_serialize_only_safe_literals() {
+    let bytes = from_text(SOURCE, "csv", &Default::default()).unwrap();
+    let range = json!({"firstRow":2,"firstColumn":1,"lastRow":4,"lastColumn":1});
+    let mut list = range.clone();
+    list["op"] = json!("choiceList");
+    list["values"] = json!(["A & B", "C"]);
+    let mut rule = range;
+    rule["op"] = json!("colourRule");
+    rule["kind"] = json!("contains");
+    rule["fill"] = json!("#a1b2c3");
+    rule["value"] = json!("A\"B");
+    let mut number = rule.clone();
+    number["kind"] = json!("greater");
+    number["value"] = json!("10");
+    let output = steps(&bytes, "Data", json!([list, rule, number])).unwrap();
+    let mut book = Book::open(&output).unwrap();
+    let data = read_text(&mut book, "xl/worksheets/sheet1.xml").unwrap();
+    let styles = read_text(&mut book, "xl/styles.xml").unwrap();
+    assert!(styles.contains("<dxfs count=\"2\"") && styles.contains("FFA1B2C3"));
+    assert!(data.contains("type=\"list\"") && data.contains("A &amp; B,C") && data.contains("sqref=\"A2:A4\""));
+    assert!(data.contains("containsText") && data.contains("operator=\"greaterThan\"") && data.contains("dxfId=\"1\""));
+    number["value"] = json!("=EXTERNAL()");
+    assert!(steps(&bytes, "Data", json!([number])).is_err());
+    list["values"] = json!(["Not,one"]);
+    assert!(steps(&bytes, "Data", json!([list])).is_err());
+}
+
+#[test]
+fn the_windowed_reader_updates_only_real_formula_positions_and_marks_saved_mismatches() {
+    let mut parts: Vec<_> = save::parts()
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v.into_bytes()))
+        .collect();
+    let xml = format!(
+        r#"<worksheet xmlns="{NS}"><sheetData>
+    <row r="1"><c r="A1"><v>3</v></c><c r="B1"><f>A1*2</f><v>6</v></c></row>
+    <row r="2"><c r="A2"><f>UNKNOWN(A1)</f><v>22</v></c><c r="B2"><f>A1+2</f><v>99</v></c></row>
+    <row r="50001"><c r="C50001"><v>4</v></c></row></sheetData></worksheet>"#
+    );
+    parts.push(("xl/worksheets/sheet1.xml".into(), xml.into_bytes()));
+    let file = package(&parts).unwrap();
+    let s =
+        super::super::store::Store::open(Cursor::new(&file), "a.xlsx", "Data", &DataImportOptions::default()).unwrap();
+    let reply = calculate_store(&s, &json!([{"row":1,"column":1,"kind":"number","value":"7"}])).unwrap();
+    assert_eq!(reply["updated"][0]["value"], 14.);
+    assert_eq!(reply["marked"].as_array().unwrap().len(), 2);
+    assert_eq!(reply["pending"], 2);
+    assert_eq!(s.raw(1, 0), "22");
+}
+
+#[test]
+fn array_children_are_not_replaced_independently_on_reopen() {
+    let (_, source) = save(
+        SOURCE,
+        "a.csv",
+        "Data",
+        json!([{"row":5,"column":2,"kind":"formula","value":"=SEQUENCE(2,2)"}]),
+    )
+    .unwrap();
+    assert!(save(
+        &source,
+        "test.xlsx",
+        "Data",
+        json!([{"row":6,"column":3,"kind":"number","value":"5"}])
+    )
+    .is_err());
+    let mut b = Book::open(&source).unwrap();
+    assert!(read_text(&mut b, "xl/worksheets/sheet1.xml")
+        .unwrap()
+        .contains("_xlfn.SEQUENCE("));
+}
+
+#[test]
+fn the_windowed_editor_resolves_names_and_local_qualified_whole_columns() {
+    let mut parts: Vec<_> = save::parts()
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v.into_bytes()))
+        .collect();
+    for (name, data) in &mut parts {
+        if name == "xl/workbook.xml" {
+            *data = std::str::from_utf8(data)
+                .unwrap()
+                .replace(
+                    "</sheets>",
+                    r#"</sheets><definedNames><definedName name="Costs">Data!$A$1:$A$2</definedName></definedNames>"#,
+                )
+                .into_bytes();
+        }
+    }
+    parts.push((
+        "xl/worksheets/sheet1.xml".into(),
+        format!(
+            r#"<worksheet xmlns="{NS}"><sheetData>
+    <row r="1"><c r="A1"><v>5</v></c><c r="B1"><f>SUM(Costs)</f><v>12</v></c></row>
+    <row r="2"><c r="A2"><v>7</v></c><c r="B2"><v>2</v></c></row></sheetData></worksheet>"#
+        )
+        .into_bytes(),
+    ));
+    let file = package(&parts).unwrap();
+    let s = super::super::store::Store::open(Cursor::new(&file), "a.xlsx", "Data", &Default::default()).unwrap();
+    let edits = json!([{"row":2,"column":1,"kind":"number","value":"1"},{"row":2,"column":2,"kind":"formula","value":"=SUM('Data'!A:A)+SUM(Costs)"}]);
+    let v = calculate_store(&s, &edits).unwrap();
+    assert_eq!(v["results"][0]["value"], 12.);
+    assert_eq!(v["updated"][0]["value"], 6.);
+    assert_eq!(v["pending"], 0);
+    let unchanged = prepare(&file, "t.xlsx", &json!({"sheet":"Data","edits":[]}), None).unwrap();
+    assert_eq!(unchanged["recalculated"], 1);
+    assert!(prepare(
+        &file,
+        "t.xlsx",
+        &json!({"sheet":"Data","edits":[]}),
+        Some(&tempfile::tempdir().unwrap().path().join("not-used.xlsx"))
+    )
+    .is_err());
+}
+#[test]
+fn inserting_cells_rebases_named_ranges_and_other_sheet_formulas_without_touching_literals() {
+    let mut parts: Vec<_> = save::parts()
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v.into_bytes()))
+        .collect();
+    for (name, data) in &mut parts {
+        let text = std::str::from_utf8(data).unwrap();
+        *data=match name.as_str(){
+            "xl/workbook.xml"=>text.replace("</sheets>",r#"<sheet name="Rate list" sheetId="2" r:id="rates"/></sheets><definedNames><definedName name="Prices">'Rate list'!$A$2:$A$3</definedName></definedNames>"#),
+            "xl/_rels/workbook.xml.rels"=>text.replace("</Relationships>",r#"<Relationship Id="rates" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/></Relationships>"#),
+            _=>continue,
+        }.into_bytes();
+    }
+    let body1 = r#"<row r="2"><c r="A2"><v>5</v></c><c r="B2"><f>A2+'Rate list'!$A$2</f><v>12</v></c><c r="C2" t="str"><f>"'Rate list'!A2"</f><v>'Rate list'!A2</v></c></row>"#;
+    let body2 = r#"<row r="2"><c r="A2"><v>7</v></c><c r="B2"><f>A2+Data!A2</f><v>12</v></c></row><row r="3"><c r="A3"><v>3</v></c></row>"#;
+    for (i, body) in [body1, body2].iter().enumerate() {
+        parts.push((
+            format!("xl/worksheets/sheet{}.xml", i + 1),
+            format!(r#"<worksheet xmlns="{NS}"><sheetData>{body}</sheetData></worksheet>"#).into_bytes(),
+        ));
+    }
+    let file = package(&parts).unwrap();
+    let result = steps(
+        &file,
+        "Rate list",
+        json!([{"op":"insertRow","at":2},{"op":"insertColumn","at":1}]),
+    )
+    .unwrap();
+    let mut b = Book::open(&result).unwrap();
+    let index = read_text(&mut b, "xl/workbook.xml").unwrap();
+    let first = read_text(&mut b, "xl/worksheets/sheet1.xml").unwrap();
+    let second = read_text(&mut b, "xl/worksheets/sheet2.xml").unwrap();
+    assert!(index.contains("'Rate list'!$B$3:$B$4"));
+    assert!(first.contains("A2+'Rate list'!$B$3") && first.contains("<f>\"'Rate list'!A2\"</f>"));
+    assert!(second.contains("B3+Data!A2"));
+}
+
+#[test]
+fn the_last_row_of_a_long_formula_run_updates_without_a_full_recalculation() {
+    let mut parts: Vec<_> = save::parts()
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v.into_bytes()))
+        .collect();
+    let mut xml = format!(r#"<worksheet xmlns="{NS}"><sheetData>"#);
+    for row in 1..=10010 {
+        xml.push_str(&format!(
+            r#"<row r="{row}"><c r="A{row}"><v>5</v></c><c r="B{row}"><f>A{row}*2</f><v>10</v></c></row>"#
+        ));
+    }
+    xml.push_str("</sheetData></worksheet>");
+    parts.push(("xl/worksheets/sheet1.xml".into(), xml.into_bytes()));
+    let file = package(&parts).unwrap();
+    let s = super::super::store::Store::open(Cursor::new(&file), "a.xlsx", "Data", &Default::default()).unwrap();
+    let edits = json!([{"row":10010,"column":1,"kind":"number","value":"6"}]);
+    let v = calculate_store(&s, &edits).unwrap();
+    assert_eq!(v["recalculated"], 1);
+    assert_eq!(v["updated"][0]["row"], 10010);
+    assert_eq!(v["updated"][0]["value"], 12.);
+}

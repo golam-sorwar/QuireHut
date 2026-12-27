@@ -1,11 +1,14 @@
-//! Worker-local, read-only view over the compact store. Every request carries its
+//! Worker-local view and sparse changes over the compact store. Every request carries its
 //! sheet and view description so that a cold viewer can rebuild the same order.
 mod calculated;
+mod changes;
 mod scan;
+mod shape;
 use ff_convert::workbook::{store::Store, summary};
 use ff_core::{protocol::Input, DataImportOptions, FfError, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::{
     borrow::Cow,
     collections::HashSet,
@@ -24,7 +27,7 @@ fn bounded(v: Value) -> Result<Value> {
     Ok(v)
 }
 #[derive(Default)]
-pub(crate) struct Window(Option<Active>);
+pub(crate) struct Window(Option<Active>, changes::Book);
 struct Active {
     source: PathBuf,
     preview: bool,
@@ -94,6 +97,10 @@ impl Window {
         } else {
             serde_json::from_value(p["options"].clone()).map_err(|_| bad())?
         };
+        if self.0.as_ref().is_some_and(|a| a.source != input.path) {
+            self.1 = changes::Book::default();
+        }
+        self.1.guard(p)?;
         if self
             .0
             .as_ref()
@@ -119,6 +126,10 @@ impl Window {
                 query: None,
                 heading: 0,
             });
+            if let Err(err) = self.1.load(self.0.as_mut().ok_or_else(bad)?, input) {
+                self.0 = None;
+                return Err(err);
+            }
         }
         let a = self.0.as_mut().ok_or_else(bad)?;
         let query = if p["query"].is_null() {
@@ -129,7 +140,14 @@ impl Window {
         if a.query.as_ref() != Some(&query) {
             a.update(query)?;
         }
-        let mut reply = a.answer(kind, p, out)?;
+        let mut reply = if matches!(kind, "table.change" | "table.history" | "table.save" | "table.draft") {
+            self.1.handle(kind, a, input, p, out)?
+        } else {
+            a.answer(kind, p, out, &self.1)?
+        };
+        if kind == "table.open" {
+            reply["state"] = self.1.status(a);
+        }
         reply["version"] = json!(p["version"].as_u64().unwrap_or(0));
         bounded(reply)
     }
@@ -237,7 +255,7 @@ impl Active {
         self.query = Some(q);
         Ok(())
     }
-    fn answer(&self, kind: &str, p: &Value, out: Option<&Path>) -> Result<Value> {
+    fn answer(&self, kind: &str, p: &Value, out: Option<&Path>, book: &changes::Book) -> Result<Value> {
         let s = &self.store;
         let rows = self.order.len();
         let heading = self.heading;
@@ -269,10 +287,20 @@ impl Active {
                 Ok(
                     json!({"rows":rows,"columns":columns,"heading":heading,"name":s.name(),"book":book,"headings":headings,
         "widths":self.cols.iter().map(|&c|s.widths().get(c).copied().unwrap_or_default()).collect::<Vec<_>>(),
-        "sourceColumns":self.cols.iter().map(|&c|c+1).collect::<Vec<_>>(),"frozen":s.frozen_columns(),
+        "sourceColumns":self.cols.iter().map(|&c|c+1).collect::<Vec<_>>(),"frozen":s.frozen_columns(),"frozenRows":s.frozen_rows(),
         "notices":s.sheet().notices,"looks":s.looks().iter().take(256).collect::<Vec<_>>() }),
                 )
             }
+            "table.chart" => ff_convert::workbook::edit::chart(&p["chart"], out.ok_or_else(bad)?),
+            "table.export" if self.preview => Err(bad()),
+            "table.export" => ff_convert::workbook::give_back::export(
+                s,
+                p,
+                out.ok_or(FfError::PermissionDenied)?,
+                &self.order,
+                &self.cols,
+                heading,
+            ),
             "table.xlsx" => self.save_column(p, out),
             "table.summary" => {
                 let config = &p["config"];
@@ -320,6 +348,22 @@ impl Active {
                     )
                 });
                 summary::aggregate(config, records, &s.sheet().date_convention)
+            }
+            "table.view" if !p["choices"].is_null() => {
+                let c = col(index("choices")?)?;
+                let mut values = std::collections::BTreeSet::new();
+                if rows <= 512 {
+                    for &r in &self.order[heading..] {
+                        let value = s.raw(r as usize, c);
+                        if value.len() > 1024 || values.len() > 100 {
+                            return Ok(json!({"choices":[]}));
+                        }
+                        if !value.is_empty() {
+                            values.insert(value);
+                        }
+                    }
+                }
+                Ok(json!({"choices":values}))
             }
             "table.view" => Ok(json!({"rows":rows,"heading":heading})),
             "table.link" => {
@@ -372,6 +416,7 @@ impl Active {
                     let r = row(i)?;
                     let mut values = Vec::with_capacity(cc.len());
                     let mut styles = Vec::with_capacity(cc.len());
+                    let mut extra = BTreeMap::new();
                     for &j in &cc {
                         let c = col(j)?;
                         let cell = s.details(r, c);
@@ -385,16 +430,21 @@ impl Active {
                             return Err(FfError::invalid("Select a smaller part of the sheet."));
                         }
                         values.push(text);
-                        styles.push((cell.kind, cell.look));
+                        if let Some(appearance) = book.style(s, r, c) {
+                            extra.insert(j, appearance);
+                        }
+                        styles.push((cell.kind, cell.look, cell.doubtful && cell.formula.is_some()));
                     }
-                    data.push(json!({"row":i,"source":s.source_row(r),"values":values,"styles":styles}));
+                    data.push(json!({"row":i,"source":s.source_row(r),"values":values,"styles":styles,"extra":extra}));
                 }
                 Ok(json!({"data":data}))
             }
             "table.cell" => {
                 let r = row(index("row")?)?;
                 let c = col(index("column")?)?;
-                Ok(json!({"source":s.source_row(r),"cell":s.details(r,c),"comment":s.comment(r,c)}))
+                Ok(
+                    json!({"source":s.source_row(r),"cell":s.details(r,c),"style":book.style(s,r,c),"comment":s.comment(r,c)}),
+                )
             }
             "table.position" if !p["direction"].is_null() => {
                 let direction = p["direction"].as_str().ok_or_else(bad)?;
@@ -492,6 +542,29 @@ impl Active {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn only_doubtful_formula_values_are_marked_in_the_requested_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = Input {
+            path: dir.path().join("prices.csv"),
+            name: "prices.csv".into(),
+            ..Default::default()
+        };
+        std::fs::write(&file.path, "Price,Cost\n3,27\n").unwrap();
+        let mut session = Window::default();
+        session.run("table.open", &file, &json!({}), None).unwrap();
+        let store = &mut session.0.as_mut().unwrap().store;
+        let mut old = store.details(1, 1);
+        old.formula = Some("UNSUPPORTED(9)".to_owned());
+        old.doubtful = true;
+        store.changes(std::collections::HashMap::from([((1, 1), old)]));
+        let result = session
+            .run("table.window", &file, &json!({"rows":[2],"columns":[1,2]}), None)
+            .unwrap();
+        assert_eq!(result["data"][0]["styles"][0][2], false);
+        assert_eq!(result["data"][0]["styles"][1][2], true);
+        assert_eq!(result["data"][0]["values"][1], "27");
+    }
     #[test]
     fn projected_calculations_follow_source_lines_and_the_chosen_separator() {
         let dir = tempfile::tempdir().unwrap();

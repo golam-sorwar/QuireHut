@@ -17,7 +17,25 @@ import WordPicture from './WordPicture.vue';
 import WordFormat from './WordFormat.vue';
 import WordPages from './WordPages.vue';
 import WordPaper from './WordPaper.vue';
-import { compare, edit, resolve, type Block, type Review } from './review';
+import { useWordRecovery } from './recovery';
+import {
+  pieceAt,
+  cut,
+  rangeStyle,
+  valid,
+  markers,
+  merge,
+  pasteAt,
+  pasteBlocks,
+  split,
+  spliceText,
+  type Mark,
+  type Span,
+} from './runs';
+import { selection, place } from './selection';
+import WordLine from './WordLine.vue';
+import { allowedLink } from './clipboard';
+import { compare, edit, replaceMatches, resolve, track, type Block, type Review } from './review';
 
 const props = defineProps<{ id: string; file?: OpenedFile; input?: WordInput }>();
 const emit = defineEmits<{ close: [] }>();
@@ -57,8 +75,14 @@ const draft = ref(''),
 const loaded = shallowRef<Review>(),
   blocks = shallowRef<Block[]>([]),
   saved = shallowRef<Block[]>([]);
-const back = shallowRef<Block[][]>([]),
-  forward = shallowRef<Block[][]>([]);
+interface HistoryEntry {
+  blocks: Block[];
+  index: number;
+  selection?: Span;
+}
+const historyEntry = (): HistoryEntry => ({ blocks: blocks.value, index: index.value, selection: span.value });
+const back = shallowRef<HistoryEntry[]>([]),
+  forward = shallowRef<HistoryEntry[]>([]);
 const selected = computed(() => blocks.value[index.value]);
 const changes = computed(() =>
   blocks.value.map((block, i) => ({ block, i })).filter(({ block }) => block.before !== undefined || block.comment),
@@ -71,6 +95,29 @@ const list = computed(() =>
     .filter(({ block, i }) => (query.value ? block.text.toLowerCase().includes(query.value.toLowerCase()) : block.heading || !i)),
 );
 const dirty = computed(() => blocks.value !== saved.value || !!draft.value.trim());
+const { available, issue, resume, discard } = useWordRecovery<{
+  revision: string;
+  blocks: Block[];
+  draft: string;
+  index: number;
+}>(
+  props,
+  () =>
+    loaded.value && dirty.value
+      ? { revision: loaded.value.revision, blocks: blocks.value, draft: draft.value, index: index.value }
+      : null,
+  (value) => {
+    if (value.revision !== loaded.value?.revision || !value.blocks.length || !value.blocks[value.index]) {
+      message.value = 'This file has changed. Its recovery copy cannot be applied safely.';
+      return;
+    }
+    change(value.blocks);
+    index.value = value.index;
+    draft.value = value.draft;
+    message.value = 'Recovered your changes. Save a copy to keep them.';
+    focus(index.value);
+  },
+);
 const ready = computed(() => !!loaded.value && !busy.value);
 const status = computed(() =>
   busy.value
@@ -112,20 +159,29 @@ onMounted(async () => {
 });
 function change(next: Block[]) {
   if (busy.value) return;
-  back.value = [...back.value.slice(-99), blocks.value];
+  if (next.length > 10000) {
+    message.value = 'Keep this document under 10,000 paragraphs and objects.';
+    return;
+  }
+  if (next[0] !== blocks.value[0] && next[0]) {
+    const first = blocks.value[0];
+    if (first?.paper && !next[0].paper) next[0] = { ...next[0], paper: first.paper };
+    if (first?.section && !next[0].section) next[0] = { ...next[0], section: first.section };
+  }
+  back.value = [...back.value.slice(-199), historyEntry()];
   forward.value = [];
   blocks.value = next;
   message.value = '';
 }
 function replace(i: number, b: Block) {
   const next = blocks.value.slice();
-  next[i] = b;
+  next[i] = { ...b, source: blocks.value[i]?.source };
   change(next);
 }
-function input(event: Event) {
+function input(text: string) {
   const block = selected.value;
   if (!block || busy.value) return;
-  const next = edit(block, (event.target as HTMLTextAreaElement).value, mode.value === 'suggest', settings.author);
+  const next = edit(block, text, mode.value === 'suggest', settings.author);
   if (next !== block) replace(index.value, next);
   if (next.before !== undefined && !pages.value) panel.value = true;
 }
@@ -133,25 +189,41 @@ function undo(redo = false) {
   const from = redo ? forward : back,
     to = redo ? back : forward;
   if (busy.value || !from.value.length) return;
-  if (draft.value.trim() && (from.value.at(-1)?.length ?? 0) <= index.value) {
+  const entry = from.value.at(-1)!;
+  if (draft.value.trim() && (entry.blocks.length <= index.value || entry.index !== index.value)) {
     message.value = 'Add or clear the comment before removing its paragraph.';
     panel.value = true;
     return;
   }
-  to.value = [...to.value, blocks.value];
-  blocks.value = from.value.at(-1)!;
+  to.value = [...to.value, historyEntry()];
+  blocks.value = entry.blocks;
   from.value = from.value.slice(0, -1);
-  index.value = Math.min(index.value, blocks.value.length - 1);
+  index.value = Math.min(entry.index, blocks.value.length - 1);
+  span.value = entry.selection;
+  const sel = entry.selection;
+  if (sel && sel.start === index.value && sel.end === index.value && paragraph(selected.value)) {
+    const indexBefore = index.value;
+    void nextTick(() => {
+      if (index.value !== indexBefore) return;
+      const target = page.value?.querySelector<HTMLElement>('[data-at="' + indexBefore + '"]');
+      if (!target) return;
+      if (document.activeElement?.closest('[data-at]')) target.focus();
+      place(target, sel.from, sel.to);
+    });
+  }
 }
-function focus(i: number) {
+function focus(i: number, offset?: number, end = offset) {
   if (i !== index.value && draft.value.trim()) {
     message.value = 'Add or clear the comment before switching paragraphs.';
     return;
   }
   index.value = i;
+  const at = offset ?? blocks.value[i]?.text.length ?? 0;
+  span.value = { start: i, end: i, from: at, to: end ?? at };
   void nextTick(() => {
     const target = page.value?.querySelector<HTMLElement>('[data-at="' + i + '"]');
     target?.focus();
+    if (target) place(target, at, end ?? at);
     target?.scrollIntoView?.({ block: 'nearest' });
   });
 }
@@ -164,10 +236,213 @@ function append() {
   focus(blocks.value.length - 1);
 }
 const canFormat = computed(() => ready.value && paragraph(selected.value));
+const span = shallowRef<Span>();
+const bullet = computed(() => markers(blocks.value));
+const activeFormat = computed(() => {
+  const b = selected.value;
+  if (!b?.runs?.length) return b;
+  const at = span.value?.from ?? 0;
+  return { ...b, format: { ...b.format, ...pieceAt(b, at).format } };
+});
+function capture(event: Event) {
+  const el = event.target as HTMLElement;
+  const range = selection(el, index.value);
+  if (range) span.value = range;
+}
+function current(): Span {
+  const i = index.value;
+  const fallback = selected.value?.text.length ?? 0;
+  return span.value && span.value.start <= i && span.value.end >= i
+    ? span.value
+    : { start: i, end: i, from: fallback, to: fallback };
+}
+function activeRange() {
+  const s = current();
+  if (s.start === s.end && s.from === s.to) return { ...s, from: 0, to: selected.value?.text.length ?? 0 };
+  return s;
+}
+function blocked() {
+  message.value = 'Choose editable paragraphs without comments or pending suggestions.';
+}
+function mark(style: Mark) {
+  const range = activeRange();
+  const next = rangeStyle(blocks.value, range, style);
+  if (!next) return blocked();
+  change(next);
+  const s = current();
+  if (s.start === s.end && document.activeElement?.closest('.writer [data-at]')) focus(s.start, s.from, s.to);
+}
+function format(b: Block) {
+  const s = activeRange();
+  if (!valid(blocks.value, s)) return blocked();
+  const next = blocks.value.slice();
+  for (let i = s.start; i <= s.end; i++) {
+    const block = next[i]!;
+    if (!b.format) {
+      next[i] = { ...block, format: undefined, runs: block.runs?.map((p) => ({ ...p, format: undefined })) };
+    } else {
+      const { size, bold } = b.format;
+      next[i] = {
+        ...block,
+        heading: b.heading,
+        format: { ...block.format, size, bold },
+        runs: block.runs?.map((p) => ({ ...p, format: { ...p.format, size, bold } })),
+      };
+    }
+  }
+  change(next);
+}
+function listStyle(kind: 'bullet' | 'number' | 'deeper' | 'less') {
+  const s = activeRange();
+  if (!valid(blocks.value, s)) return blocked();
+  change(
+    blocks.value.map((b, i) => {
+      if (i < s.start || i > s.end) return b;
+      const level = b.list?.level ?? 0;
+      if (kind === 'deeper' || kind === 'less')
+        return {
+          ...b,
+          list:
+            kind === 'less' && !level
+              ? undefined
+              : { kind: b.list?.kind ?? 'bullet', level: Math.min(8, level + (kind === 'deeper' ? 1 : -1)) },
+        };
+      return { ...b, list: b.list?.kind === kind ? undefined : { kind, level } };
+    }),
+  );
+}
+function choose(i: number, event: MouseEvent) {
+  if (event.shiftKey && paragraph(selected.value)) {
+    extend(i);
+    return;
+  }
+  const el = event.currentTarget as HTMLElement;
+  const range = selection(el, i);
+  focus(i, range?.from, range?.to);
+}
+function extend(i: number) {
+  const s = current(),
+    anchor = index.value;
+  const range: Span =
+    i < anchor
+      ? { start: i, end: anchor, from: 0, to: s.end === anchor ? s.to : s.from }
+      : { start: anchor, end: i, from: s.start === anchor ? s.from : s.to, to: blocks.value[i]?.text.length ?? 0 };
+  if (!valid(blocks.value, range)) return blocked();
+  span.value = range;
+  page.value?.querySelector('[data-at="' + i + '"]')?.scrollIntoView?.({ block: 'nearest' });
+}
+function insertItems(items: Block[]) {
+  if (!ready.value || !items.length || draft.value.trim()) return;
+  const s = current(),
+    next = blocks.value.slice();
+  let i = s.start;
+  if (!paragraph(selected.value)) {
+    next.splice(++i, 0, ...items);
+  } else {
+    if (!valid(next, s, true)) return blocked();
+    const [left] = split(next[s.start]!, s.from),
+      [, right] = split(next[s.end]!, s.to);
+    const before = !!left.text || !right.text;
+    const sequence = [
+      ...(before ? [left] : []),
+      ...items,
+      ...(right.text
+        ? [before ? right : { ...right, source: next[s.start]!.source, paper: left.paper, section: left.section }]
+        : []),
+    ];
+    if (!before) {
+      delete sequence.at(-1)!.paper;
+      delete sequence.at(-1)!.section;
+    }
+    next.splice(i, s.end - i + 1, ...sequence);
+    if (before) i++;
+  }
+  change(next);
+  focus(i);
+}
 function object(block: Block) {
-  if (!ready.value || draft.value.trim()) return;
-  change([...blocks.value, block]);
-  focus(blocks.value.length - 1);
+  insertItems([block]);
+}
+function contents() {
+  const headings = blocks.value.filter((b) => b.heading && b.text.trim() && !b.hidden);
+  if (!headings.length) {
+    message.value = 'Apply a heading style to add entries to the contents list.';
+    return;
+  }
+  insertItems([
+    { locked: false, text: 'Contents', format: { bold: true, size: 16 } },
+    ...headings.map((b) => ({ text: '  '.repeat((b.heading ?? 1) - 1) + b.text, locked: false })),
+  ]);
+  message.value = 'Inserted a list of the current headings. It stays as text when headings change.';
+}
+const adding = ref<'Link' | 'Footnote'>(),
+  annotation = ref('');
+function openAnnotation(kind: 'Link' | 'Footnote') {
+  const s = activeRange();
+  const b = blocks.value[s.start];
+  if (!b || s.start !== s.end || s.from === s.to) {
+    message.value = 'Select words in one paragraph first.';
+    return;
+  }
+  const piece = pieceAt(b, s.from);
+  annotation.value = (kind === 'Link' ? piece.link : piece.footnote) ?? '';
+  adding.value = kind;
+}
+const validAnnotation = computed(() => adding.value !== 'Link' || !annotation.value || allowedLink(annotation.value.trim()));
+function annotate() {
+  if (!validAnnotation.value) return;
+  const value = annotation.value.trim() || undefined;
+  mark(adding.value === 'Link' ? { link: value } : { footnote: value });
+  adding.value = undefined;
+}
+function clipboard(e: ClipboardEvent) {
+  const s = current();
+  if (s.start === s.end || !e.clipboardData || !valid(blocks.value, s)) return;
+  e.preventDefault();
+  const data = blocks.value
+    .slice(s.start, s.end + 1)
+    .map((b, j) => b.text.slice(j === 0 ? s.from : 0, s.start + j === s.end ? s.to : undefined))
+    .join('\n');
+  e.clipboardData.setData('text/plain', data);
+  if (e.type === 'cut') {
+    const next = cut(blocks.value, s);
+    if (!next || draft.value.trim()) return blocked();
+    change(next);
+    focus(s.start, s.from);
+  }
+}
+function paste(e: ClipboardEvent) {
+  e.preventDefault();
+  const text = e.clipboardData?.getData('text/plain');
+  if (!text || busy.value || !paragraph(selected.value)) return;
+  if (current().start === current().end) capture(e);
+  const s = current(),
+    items = pasteBlocks(text, e.clipboardData?.getData('text/html'));
+  if (!items.length) {
+    message.value = 'Paste a smaller selection.';
+    return;
+  }
+  if (items[0]!.table) {
+    insertItems(items);
+    return;
+  }
+  if (s.start === s.end && items.length === 1) {
+    const b = selected.value!;
+    const inserted = items[0]!.text;
+    const next = pasteAt(b, s.from, s.to, items[0]!);
+    replace(s.start, track(b, next, mode.value === 'suggest', settings.author));
+    focus(s.start, s.from + inserted.length);
+    return;
+  }
+  const next = cut(blocks.value, s);
+  if (!next) return blocked();
+  const [left, right] = split(next[s.start]!, s.from);
+  items[0] = merge(left, items[0]!);
+  const end = items.at(-1)!.text.length;
+  items[items.length - 1] = merge(items.at(-1)!, right);
+  next.splice(s.start, 1, ...items);
+  change(next);
+  focus(s.start + items.length - 1, end);
 }
 function insertTable() {
   object(tableBlock({ header: true, rows: Array.from({ length: 3 }, () => ['', '', '']) }));
@@ -192,7 +467,7 @@ async function insertPicture() {
 function toggle(key: 'bold' | 'italic' | 'underline') {
   const b = selected.value;
   if (!paragraph(b)) return;
-  replace(index.value, { ...b, format: { ...b.format, [key]: !b.format?.[key] } });
+  mark({ [key]: !activeFormat.value?.format?.[key] });
 }
 function showPages(on: boolean) {
   pages.value = on;
@@ -208,12 +483,14 @@ const replaceCount = computed(() =>
 function replaceAll() {
   if (!query.value || !replaceCount.value) return;
   const q = query.value;
-  change(
-    blocks.value.map((b) =>
-      paragraph(b) ? edit(b, b.text.split(q).join(replacement.value), mode.value === 'suggest', settings.author) : b,
-    ),
-  );
   confirmation.value = false;
+  const encoder = new TextEncoder();
+  const total = blocks.value.reduce((sum, b) => sum + encoder.encode(b.text).length, 0);
+  if (total + replaceCount.value * (encoder.encode(replacement.value).length - encoder.encode(q).length) > 2 << 20) {
+    message.value = 'This replacement would make the document too large. Try a shorter replacement.';
+    return;
+  }
+  change(blocks.value.map((b) => replaceMatches(b, q, replacement.value, mode.value === 'suggest', settings.author)));
 }
 function tableFocus(i: number) {
   if (!draft.value.trim()) index.value = i;
@@ -298,6 +575,7 @@ async function save(format = 'docx'): Promise<boolean> {
       params: { revision: loaded.value!.revision, comments: loaded.value!.comments, blocks: snapshot, format },
     })) as { warnings: Warning[] };
     if (format === 'docx') {
+      discard();
       saved.value = snapshot;
       savedOnce.value = true;
     }
@@ -353,23 +631,122 @@ useShortcuts({
   },
 });
 function keys(e: KeyboardEvent) {
-  if (!(e.ctrlKey || e.metaKey) || e.isComposing) return;
-  const key = e.key.toLowerCase();
-  if (e.target instanceof HTMLTextAreaElement && e.target.hasAttribute('data-at') && ['b', 'i', 'u'].includes(key)) {
+  if (e.isComposing || busy.value || !(e.target instanceof HTMLElement)) return;
+  const cmd = e.ctrlKey || e.metaKey,
+    key = e.key.toLowerCase();
+  const stop = () => {
     e.preventDefault();
     e.stopPropagation();
+  };
+  if (cmd && (key === 'z' || key === 'y') && e.target.closest('[data-at]')) {
+    stop();
+    undo(e.shiftKey || key === 'y');
+    return;
+  }
+  if (!e.target.hasAttribute('data-at') || !paragraph(selected.value) || !e.target.matches('textarea,[contenteditable=true]'))
+    return;
+  if (!span.value || span.value.start === span.value.end) capture(e);
+  const s = current(),
+    b = selected.value,
+    multi = s.start !== s.end;
+  if (cmd && ['b', 'i', 'u'].includes(key)) {
+    stop();
     toggle(key === 'b' ? 'bold' : key === 'i' ? 'italic' : 'underline');
     return;
   }
-  if ((key === 'z' || key === 'y') && e.target instanceof HTMLElement && e.target.hasAttribute('data-at')) {
-    e.preventDefault();
-    e.stopPropagation();
-    undo(e.shiftKey || key === 'y');
+  if (cmd && key === 'k') {
+    stop();
+    openAnnotation('Link');
+    return;
   }
+  if (cmd && key === 'a' && s.from === 0 && s.to === b.text.length) {
+    stop();
+    let start = index.value,
+      end = start;
+    while (start > 0 && paragraph(blocks.value[start - 1])) start--;
+    while (paragraph(blocks.value[end + 1])) end++;
+    span.value = { start, end, from: 0, to: blocks.value[end]!.text.length };
+    return;
+  }
+  if (e.shiftKey && (key === 'arrowdown' || key === 'arrowup')) {
+    const i = key === 'arrowdown' ? s.end + 1 : s.start - 1;
+    if (paragraph(blocks.value[i])) {
+      stop();
+      extend(i);
+    }
+    return;
+  }
+  if (key === 'tab' && b.list) {
+    stop();
+    listStyle(e.shiftKey ? 'less' : 'deeper');
+    return;
+  }
+  if (multi && key === 'escape') {
+    stop();
+    focus(index.value);
+    return;
+  }
+  if (multi && !cmd && (key === 'backspace' || key === 'delete' || key === 'enter' || e.key.length === 1)) {
+    stop();
+    const next = cut(blocks.value, s);
+    if (!next) return blocked();
+    const added = e.key.length === 1 ? e.key : '';
+    if (key === 'enter') next.splice(s.start, 1, ...split(next[s.start]!, s.from));
+    else if (added) next[s.start] = spliceText(next[s.start]!, s.from, s.from, added);
+    change(next);
+    focus(key === 'enter' ? s.start + 1 : s.start, key === 'enter' ? 0 : s.from + added.length);
+    return;
+  }
+  if (key === 'enter' && e.shiftKey && b.runs) {
+    stop();
+    replace(s.start, spliceText(b, s.from, s.to, '\n'));
+    focus(s.start, s.from + 1);
+    return;
+  }
+  if (key === 'enter' && !e.shiftKey) {
+    stop();
+    if (b.list && !b.text) {
+      listStyle('less');
+      return;
+    }
+    const next = cut(blocks.value, s);
+    if (!next || draft.value.trim()) return blocked();
+    const halves = split(next[s.start]!, s.from);
+    if (!halves[1].text && b.heading) {
+      delete halves[1].heading;
+      delete halves[1].format;
+    }
+    next.splice(s.start, 1, ...halves);
+    change(next);
+    focus(s.start + 1, 0);
+    return;
+  }
+  if ((key === 'home' || key === 'end') && !cmd && !e.shiftKey) {
+    stop();
+    focus(index.value, key === 'home' ? 0 : b.text.length);
+    return;
+  }
+  if (s.from !== s.to || e.shiftKey) return;
+  const backwards = (key === 'backspace' || key === 'arrowleft') && s.from === 0;
+  const forwards = (key === 'delete' || key === 'arrowright') && s.from === b.text.length;
+  if (!backwards && !forwards) return;
+  const neighbour = backwards ? s.start - 1 : s.start + 1;
+  if (!paragraph(blocks.value[neighbour])) return;
+  stop();
+  if (key.startsWith('arrow')) {
+    focus(neighbour, backwards ? undefined : 0);
+    return;
+  }
+  const first = Math.min(s.start, neighbour),
+    length = blocks.value[first]!.text.length;
+  const next = cut(blocks.value, { start: first, end: first + 1, from: length, to: 0 });
+  if (!next || draft.value.trim()) return blocked();
+  change(next);
+  focus(first, length);
 }
 const menus = computed(() => ({
   File: [
-    ...(!props.file
+    ...(!props.file || loaded.value?.setup
       ? [
           {
             label: 'Page setup',
@@ -399,16 +776,29 @@ const menus = computed(() => ({
     { label: rail.value ? 'Hide outline' : 'Show outline', run: () => (rail.value = !rail.value) },
   ],
   Insert: [
-    { label: 'Append table', run: insertTable, disabled: !ready.value || !!draft.value.trim() },
-    { label: 'Append picture', run: insertPicture, disabled: !ready.value || !!draft.value.trim() },
+    { label: 'Link', run: () => openAnnotation('Link'), disabled: !canFormat.value },
+    { label: 'Footnote', run: () => openAnnotation('Footnote'), disabled: !canFormat.value },
+    { label: 'Contents list', run: contents, disabled: !ready.value || !!draft.value.trim() },
+    { label: 'Insert table', run: insertTable, disabled: !ready.value || !!draft.value.trim() },
+    { label: 'Insert picture', run: insertPicture, disabled: !ready.value || !!draft.value.trim() },
     { label: 'Add paragraph', run: append, disabled: !ready.value },
   ],
   Format: [
+    {
+      label: 'Page break before',
+      run: () => mark({ pageBreak: !selected.value?.format?.pageBreak }),
+      disabled: !canFormat.value,
+    },
+    { label: 'Bulleted list', run: () => listStyle('bullet'), disabled: !canFormat.value },
+    { label: 'Numbered list', run: () => listStyle('number'), disabled: !canFormat.value },
+    { label: 'Increase list level', run: () => listStyle('deeper'), disabled: !canFormat.value },
+    { label: 'Decrease list level', run: () => listStyle('less'), disabled: !canFormat.value },
+
     { label: 'Colour, alignment and line spacing', run: () => formatter.value?.open(), disabled: !canFormat.value },
-    { label: 'Copy formatting', run: () => (copied.value = { ...selected.value?.format }), disabled: !canFormat.value },
+    { label: 'Copy formatting', run: () => (copied.value = { ...activeFormat.value?.format }), disabled: !canFormat.value },
     {
       label: 'Apply copied formatting',
-      run: () => replace(index.value, { ...selected.value!, format: { ...copied.value } }),
+      run: () => mark({ ...copied.value }),
       disabled: !copied.value || !canFormat.value,
     },
   ],
@@ -447,7 +837,43 @@ const menus = computed(() => ({
           <AppIcon name="redo" :size="18" /><span class="sr">Redo</span>
         </button>
         <span class="separator" />
-        <WordFormat ref="formatter" v-if="selected" :block="selected" :disabled="!canFormat" @change="(b) => replace(index, b)" />
+        <WordFormat
+          ref="formatter"
+          v-if="activeFormat"
+          :block="activeFormat"
+          :disabled="!canFormat"
+          @change="format"
+          @apply="mark"
+        />
+        <button
+          class="btn quiet list-icon"
+          :aria-pressed="selected?.list?.kind === 'bullet'"
+          aria-label="Bulleted list"
+          title="Bulleted list · Tab to nest"
+          :disabled="!canFormat"
+          @click="listStyle('bullet')"
+        >
+          • ≡
+        </button>
+        <button
+          class="btn quiet list-icon"
+          :aria-pressed="selected?.list?.kind === 'number'"
+          aria-label="Numbered list"
+          title="Numbered list · Tab to nest"
+          :disabled="!canFormat"
+          @click="listStyle('number')"
+        >
+          1. ≡
+        </button>
+        <button
+          class="btn quiet"
+          aria-label="Insert link"
+          title="Insert link"
+          :disabled="!canFormat"
+          @click="openAnnotation('Link')"
+        >
+          <AppIcon name="link" :size="17" />
+        </button>
         <span class="separator" />
         <button
           v-if="!file"
@@ -461,7 +887,7 @@ const menus = computed(() => ({
         </button>
         <button
           class="btn quiet"
-          title="Append table"
+          title="Insert table at the cursor"
           aria-label="Insert table"
           :disabled="!ready || !!draft.trim()"
           @click="insertTable"
@@ -470,7 +896,7 @@ const menus = computed(() => ({
         </button>
         <button
           class="btn quiet"
-          title="Append a reduced PNG or JPEG copy without camera metadata"
+          title="Insert a reduced PNG or JPEG copy without camera metadata"
           aria-label="Insert picture"
           :disabled="!ready || !!draft.trim()"
           @click="insertPicture"
@@ -520,6 +946,7 @@ const menus = computed(() => ({
         </button>
       </template>
     </StudioHeader>
+    <div v-if="issue" class="status" role="status">{{ issue }}</div>
     <div v-if="message" class="status" role="status">{{ message }}</div>
     <div v-if="loaded?.blocks.some((b) => b.hidden)" class="status">
       Hidden text stays in the Word copy. Letters omit paragraphs with hidden text.
@@ -543,9 +970,20 @@ const menus = computed(() => ({
         <span v-if="!list.length && query" class="muted">No matches.</span>
       </aside>
       <div class="canvas scroll">
-        <article ref="page">
+        <article ref="page" @copy="clipboard" @cut="clipboard">
           <p v-if="!loaded" class="muted">{{ busy ? 'Opening the copy…' : 'Return to the preview to read this document.' }}</p>
-          <div v-for="(b, i) of blocks" :key="i" class="block" :class="{ heading: b.heading, proposed: b.before !== undefined }">
+          <div
+            v-for="(b, i) of blocks"
+            :key="i"
+            class="block"
+            :class="{
+              heading: b.heading,
+              proposed: b.before !== undefined,
+              multiselected: span && span.start !== span.end && i >= span.start && i <= span.end,
+            }"
+            :style="b.list ? { paddingInlineStart: (b.list.level + 1) * 1.6 + 'em' } : undefined"
+          >
+            <span v-if="b.list" class="marker">{{ bullet[i] }}</span>
             <div v-if="b.format?.pageBreak" class="break"><span>Page break</span></div>
             <WordTable
               v-if="b.table"
@@ -568,14 +1006,14 @@ const menus = computed(() => ({
               <small>{{
                 b.before !== undefined
                   ? 'Tracked paragraph · Accept or refuse in Review'
-                  : loaded?.blocks[i]?.before !== undefined
+                  : loaded?.blocks[b.source ?? i]?.before !== undefined
                     ? 'Resolved · Read only'
                     : 'Kept as it is'
               }}</small>
               <div>{{ b.text }}</div>
             </div>
             <textarea
-              v-else-if="index === i"
+              v-else-if="index === i && !b.runs?.length"
               :data-at="i"
               :disabled="busy"
               :value="b.text"
@@ -590,20 +1028,32 @@ const menus = computed(() => ({
               "
               :aria-label="'Paragraph ' + (i + 1)"
               placeholder="Write here…"
-              @input="input"
+              @input="
+                input(($event.target as HTMLTextAreaElement).value);
+                capture($event);
+              "
+              @focus="capture"
+              @mouseup="capture"
+              @select="capture"
+              @keyup="(!span || span.start === span.end) && capture($event)"
+              @paste="paste"
             />
-            <button
+            <WordLine
               v-else
-              class="para"
-              dir="auto"
-              :style="display(b)"
-              :data-at="i"
-              :aria-label="'Edit paragraph ' + (i + 1)"
+              :index="i"
+              :block="b"
+              :active="index === i"
               :disabled="busy"
-              @click="focus(i)"
-            >
-              {{ b.text || ' ' }}
-            </button>
+              @type="input"
+              @range="
+                (s) => {
+                  if (!span || span.start === span.end) span = s;
+                }
+              "
+              @choose="choose(i, $event)"
+              @paste="paste"
+            />
+            <small v-for="(r, j) of b.runs?.filter((r) => !!r.footnote)" :key="j" class="footnote">* {{ r.footnote }}</small>
           </div>
         </article>
       </div>
@@ -687,9 +1137,36 @@ const menus = computed(() => ({
       </aside>
     </div>
     <footer>
-      {{ words.toLocaleString() }} words · {{ blocks.length }} paragraphs and objects · Paragraph formatting · Show pages for PDF
-      layout
+      {{ words.toLocaleString() }} words · {{ blocks.length }} paragraphs and objects · Select words to format · Shift + ↓ to
+      extend
     </footer>
+    <ModalDialog v-if="available && loaded" title="Recover unsaved changes?" @close="resume">
+      <p>An earlier editing session left a copy on this computer. The original stays unchanged.</p>
+      <div class="row">
+        <button class="btn" @click="discard">Discard changes</button
+        ><button class="btn primary" @click="resume">Recover changes</button>
+      </div>
+    </ModalDialog>
+    <ModalDialog v-if="adding" :title="adding" @close="adding = undefined">
+      <form class="annotation" @submit.prevent="annotate">
+        <label
+          >{{ adding === 'Link' ? 'Web or email address' : 'Footnote text'
+          }}<input
+            class="input"
+            v-model="annotation"
+            :maxlength="adding === 'Link' ? 2048 : 800"
+            :placeholder="adding === 'Link' ? 'https://…' : 'Write a note'"
+        /></label>
+        <p v-if="!validAnnotation">Use https://, http:// or mailto: without sign-in details.</p>
+        <p v-else-if="adding === 'Link'">The address is saved in the copy. Nothing is opened.</p>
+        <div class="row">
+          <button type="button" class="btn" @click="adding = undefined">Cancel</button
+          ><button type="submit" class="btn primary" :disabled="!validAnnotation">
+            {{ annotation.trim() ? 'Apply' : 'Remove' }}
+          </button>
+        </div>
+      </form>
+    </ModalDialog>
     <ModalDialog v-if="confirmation" title="Replace matching text?" @close="confirmation = false"
       ><p>
         Change {{ replaceCount }} occurrences of “{{ query }}” in editable paragraphs.
@@ -701,12 +1178,12 @@ const menus = computed(() => ({
       </div></ModalDialog
     >
     <WordPaper
-      v-if="settingPaper && !file && blocks[0]"
-      :paper="blocks[0].paper"
+      v-if="settingPaper && blocks[0]"
+      :paper="blocks[0].section ?? blocks[0].paper ?? loaded?.setup"
       @close="settingPaper = false"
       @apply="
         (paper) => {
-          replace(0, { ...blocks[0]!, paper });
+          replace(0, { ...blocks[0]!, ...(file ? { section: paper } : { paper }) });
           settingPaper = false;
           message = 'Page setup applied. Check the layout with Show pages.';
         }
@@ -726,7 +1203,15 @@ const menus = computed(() => ({
       ><p>Leaving discards unsaved changes. Your original stays unchanged.</p>
       <div class="row">
         <button class="btn" :disabled="busy" @click="leave = false">Keep editing</button
-        ><button class="btn" :disabled="busy" @click="emit('close')">Discard</button
+        ><button
+          class="btn"
+          :disabled="busy"
+          @click="
+            discard();
+            emit('close');
+          "
+        >
+          Discard</button
         ><button class="btn primary" :disabled="busy" @click="saveAndExit">Save copy</button>
       </div></ModalDialog
     >
@@ -853,7 +1338,31 @@ article {
   font: 15px/1.65 var(--font);
 }
 .block {
+  position: relative;
   margin-bottom: 12px;
+}
+.marker {
+  position: absolute;
+  transform: translateX(-100%);
+  padding: 6px 5px 0 0;
+  font-variant-numeric: tabular-nums;
+}
+.list-icon {
+  white-space: nowrap;
+  letter-spacing: -0.4px;
+}
+.footnote {
+  padding: 5px;
+  border-top: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.multiselected {
+  background: color-mix(in srgb, var(--blue) 16%, transparent);
+}
+.annotation .input {
+  display: block;
+  width: 100%;
+  margin: 12px 0;
 }
 .heading {
   font: 600 18px/1.35 var(--font);
@@ -879,6 +1388,7 @@ article {
   border: 1px solid transparent;
 }
 .para:hover,
+.para:focus,
 .block textarea:focus {
   border-color: var(--line);
   border-radius: 4px;
@@ -1061,12 +1571,41 @@ footer {
   position: relative;
   gap: 2px;
 }
-@container (max-width:1140px) {
+@container (max-width:1320px) {
   .wide-name {
     display: none;
   }
   .writer .studio-head .quiet {
     padding-inline: 4px;
+  }
+}
+@container (max-width:1130px) {
+  .writer .studio-head :deep(.commands button) {
+    padding-inline: 3px;
+  }
+  .writer .studio-head :deep(.commands .separator) {
+    margin-inline: 2px;
+  }
+  .writer .studio-head :deep(.commands) {
+    gap: 1px;
+  }
+  .writer .studio-head :deep(.commands select[aria-label='Font']) {
+    width: 70px;
+  }
+  .writer .studio-head :deep(.commands .points) {
+    width: 42px;
+  }
+  .writer .studio-head :deep(.commands [title='Compare']),
+  .writer .studio-head :deep(.commands [title='Letters from a list']) {
+    display: none;
+  }
+}
+@container (max-width:980px) {
+  .writer .studio-head :deep(.commands [title='Find and replace']),
+  .writer .studio-head :deep(.commands [aria-label='Insert link']),
+  .writer .studio-head :deep(.commands [aria-label='Page break before']),
+  .writer .studio-head :deep(.commands [title='Add paragraph']) {
+    display: none;
   }
 }
 </style>

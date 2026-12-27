@@ -22,9 +22,11 @@ pub mod edit;
 #[path = "workbook/xlsx.rs"]
 mod excel;
 pub mod formula;
+pub mod give_back;
 mod others;
 pub mod save;
 pub mod store;
+pub mod stream_save;
 pub mod summary;
 
 pub const MAX_BYTES: usize = 256 << 20;

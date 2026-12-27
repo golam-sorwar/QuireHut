@@ -1,0 +1,38 @@
+import { flushPromises, mount } from '@vue/test-utils';
+import { expect, it, vi } from 'vitest';
+import QuietStart from '@/notes/QuietStart.vue';
+const quietStart = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/bridge', async (real) => ({ ...(await real<typeof import('@/lib/bridge')>()), quietStart }));
+it('checks the login preference without enabling it and waits for explicit confirmation', async () => {
+  quietStart.mockReset().mockResolvedValue({ enabled: false, available: true });
+  const ui = mount(QuietStart);
+  await flushPromises();
+  expect(quietStart).toHaveBeenCalledTimes(1);
+  expect(quietStart).toHaveBeenCalledWith(undefined);
+  const checkbox = ui.get<HTMLInputElement>('input[type=checkbox]');
+  expect(checkbox.element.checked).toBe(false);
+  await checkbox.setValue(true);
+  expect(quietStart).toHaveBeenCalledTimes(1);
+  quietStart.mockResolvedValueOnce({ enabled: true, available: true });
+  await ui.get('form').trigger('submit');
+  await flushPromises();
+  expect(quietStart).toHaveBeenLastCalledWith(true);
+  expect(ui.emitted('close')).toHaveLength(1);
+  ui.unmount();
+});
+it('refuses quiet startup without a tray and still offers to turn an existing preference off', async () => {
+  quietStart.mockReset().mockResolvedValue({ enabled: false, available: false });
+  let ui = mount(QuietStart);
+  await flushPromises();
+  expect(ui.get<HTMLInputElement>('input').element.disabled).toBe(true);
+  ui.unmount();
+  quietStart.mockResolvedValue({ enabled: true, available: false });
+  ui = mount(QuietStart);
+  await flushPromises();
+  await ui.get('input').setValue(false);
+  quietStart.mockResolvedValueOnce({ enabled: false, available: false });
+  await ui.get('form').trigger('submit');
+  await flushPromises();
+  expect(quietStart).toHaveBeenLastCalledWith(false);
+  ui.unmount();
+});

@@ -26,6 +26,7 @@ export default async function answerSheet({ page, view, tool, press, shot }) {
   try {
     await tool('Developer Tools');
     await view().getByRole('tab', {name:/API Studio/}).click();
+    await view().getByRole('button',{name:'New project',exact:true}).click();
     await view().getByLabel('Address', {exact:true}).fill('http://127.0.0.1:' + server.address().port + '/records');
     await press('Send request');
     await view().getByRole('button',{name:'Send to',exact:true}).click({timeout:60000});

@@ -18,7 +18,7 @@ Large batches wait their turn. **Settings → General → Speed** decides how ma
 
 - A summary can show up to 400 row groups and 24 column groups. Filter the rows first if there are more.
 - A linked table in a note can contain up to 200 cells, 50 rows, 16 columns and 16 KB of values.
-- Edit a Word copy up to 32 MB with up to 10,000 paragraphs and objects. Split longer documents. Use up to 1,000 recipients per letter list.
+- Edit a Word copy up to 32 MB with up to 10,000 paragraphs and objects and 2,097,152 bytes of text. Very detailed formatting can reach the limit sooner. Split longer documents. Use up to 1,000 recipients per letter list.
 - Bring in up to 2,000 notes and 32 MB at a time. Split larger exports. A note keeps up to 50 earlier versions for 30 days.
 
 ## JSON Studio
@@ -38,6 +38,8 @@ Use a text file up to 2,097,152 bytes with at most 100,000 values. For a larger 
 ## Sample records and local requests
 
 Use up to 100,000 sample rows and five million cells across all tables. A project can use up to 4,194,304 bytes and an imported collection up to 2,097,152 bytes. Keep typed bodies within 1,048,576 bytes. Each file and answer can use up to 104,857,600 bytes. You can run up to 10,000 requests with up to 50 rows at once. Set the wait between 1 and 300 seconds. Live keeps up to 10,000 messages or 33,554,432 bytes, whichever fills first. The mock server accepts up to 200 routes and shows the latest 200 requests.
+
+For local tests run from the command line, choose a CSV, TSV or XLSX file up to 8,388,608 bytes with up to 256 columns. Give each column a different heading. Multiply the number of data rows by the number of requests in the project. Keep the total at or below 10,000. Split larger lists into separate runs.
 
 ## Email Sandbox
 
@@ -104,8 +106,17 @@ A **Largest file allowed** that you set is never exceeded. If a picture can't be
 
 | What | Limit | If you need more |
 | --- | --- | --- |
-| Editing cells | Files under 524,288 bytes, up to 10,000 changed cells and 900,000 bytes of changes | Save and reopen a copy before making more changes |
-| Tables in a Word copy | Up to 100 rows, 16 columns and 1,000 cells | Divide a long table |
+| Editing cells | Up to 10,000 individual cell changes and 898,000 bytes of changes per sheet. Undo keeps up to 200 steps per sheet | Save a copy and reopen it to continue |
+| Saving several Excel sheets together | Up to 32 changed sheets and 900,000 bytes of changes in all. Large workbooks support changes to cells across sheets. Some layout changes need a smaller copy | Save and reopen a copy between groups |
+| Filling a long formula column | One column below the heading in an unsorted, unfiltered CSV or TSV. Use numbers from the same row, through row 1,048,576 | Restore the original order and clear filters first |
+| Reshaping tables | Up to 24 steps, 64 additional files, 1,024 columns, 2,100,000 cells and 50,331,648 bytes of text | Work in smaller groups |
+| Summary charts | Up to 12 groups with totals | Narrow the summary first |
+| Saving spreadsheet values as Excel | Up to 1,048,576 rows and 16,384 columns | Export smaller selections |
+| Printing spreadsheet values to PDF | Up to 32 columns and 120,000 cells at a time | Choose fewer columns or split the rows |
+| Tables in a Word copy | Up to 100 rows, 16 columns, 1,000 cells and 524,288 bytes of text | Divide a long table |
+| Word page settings | A4, Letter or Legal with margins of 15 to 45 mm. Up to 120 characters each for a simple header and footer | Shorten the text or keep the current layout |
+| Word pictures | Up to eight added pictures in one copy | Save the copy and open it to add more |
+| Recovery for Word and spreadsheets | Up to 64 drafts together for seven days. A Word draft can use 8,388,608 bytes and a sheet draft 1,048,576 bytes | Save a copy before closing |
 | Saved searches | 64 per notebook | Remove a search to make room |
 | Smaller spreadsheet previews | 268,435,456 bytes and up to five million cells | Split the workbook if it needs too much memory |
 | Large CSV and TSV files | Up to 1,073,741,824 bytes and five million rows, depending on available memory | Open fewer rows |

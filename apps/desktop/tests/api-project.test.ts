@@ -49,6 +49,8 @@ it('uses the first destination again and offers a copy if an outside edit interv
       await flushPromises();
     };
     await flushPromises();
+    expect(w.get('.scene.api').text()).toContain("Test it before it's built");
+    await w.get('.scene.api .cta').trigger('click');
     await w.get('[aria-label="Project name"]').setValue('First');
     await save();
     await w.get('[aria-label="Project name"]').setValue('Second');

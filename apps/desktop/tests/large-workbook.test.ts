@@ -1,5 +1,6 @@
 import { mount, flushPromises } from '@vue/test-utils';
 import { it, expect, vi } from 'vitest';
+import { savers, unsaved } from '@/lib/store';
 import LargeWorkbook from '@/spreadsheet/LargeWorkbook.vue';
 const call = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/bridge', async (real) => ({ ...(await real<typeof import('@/lib/bridge')>()), call }));
@@ -57,7 +58,7 @@ it('reads the first window and the full index in order without ever asking for e
 
 const copyText = vi.hoisted(() => vi.fn().mockResolvedValue(true));
 vi.mock('@/lib/clipboard', async (real) => ({ ...(await real<typeof import('@/lib/clipboard')>()), copyText }));
-async function openCell(text: string, formula: string | null = null) {
+async function openCell(text: string, formula: string | null = null, id?: string, stale = false) {
   call.mockReset().mockImplementation(async (_, { kind, params }) => {
     const { version } = params;
     if (['table.open', 'table.preview'].includes(kind))
@@ -73,18 +74,36 @@ async function openCell(text: string, formula: string | null = null) {
         notices: ['Saved results only.'],
         looks: [],
       };
-    if (kind === 'table.cell') return { version, source: 1, cell: { text, formula, doubtful: formula !== null && !text } };
+    if (kind === 'table.change')
+      return {
+        version,
+        rows: 1,
+        heading: 1,
+        revision: 1,
+        changes: 1,
+        canUndo: true,
+        canRedo: false,
+        dirty: true,
+        editedSheets: ['List'],
+      };
+    if (kind === 'table.cell')
+      return { version, source: 1, cell: { text, formula, doubtful: stale || (formula !== null && !text) } };
     if (kind === 'table.window')
       return {
         version,
         data: [
-          { row: 1, source: 1, values: [!params.copy && text.length > 4096 ? text.slice(0, 4096) + '…' : text], styles: [] },
+          {
+            row: 1,
+            source: 1,
+            values: [!params.copy && text.length > 4096 ? text.slice(0, 4096) + '…' : text],
+            styles: [['number', 0, stale]],
+          },
         ],
       };
     return { version };
   });
   const w = mount(LargeWorkbook, {
-    props: { file: { name: 'List.xlsm', bytes: 900000, handle: 'one', revision: 'x', info: null, error: null } },
+    props: { id, file: { name: 'List.xlsm', bytes: 900000, handle: 'one', revision: 'x', info: null, error: null } },
   });
   await flushPromises();
   return w;
@@ -197,6 +216,238 @@ it('restores a large sheet’s range, zoom, ordering and filters without applyin
       sort: [{ desc: true }],
     });
   } finally {
+    w.unmount();
+  }
+});
+
+it('edits the last visible row through one sparse message and restores the exact text with keyboard undo', async () => {
+  let content = '000127',
+    revision = 0;
+  call.mockReset().mockImplementation(async (_, { kind, params }) => {
+    const { version } = params;
+    const state = () => ({
+      revision,
+      rows: 1000001,
+      heading: 1,
+      changes: content === '000127' ? 0 : 1,
+      dirty: content !== '000127',
+      canUndo: content !== '000127',
+      canRedo: revision === 2,
+      editedSheets: ['List'],
+    });
+    if (['table.open', 'table.preview'].includes(kind))
+      return {
+        version,
+        rows: kind === 'table.open' ? 1000001 : 128,
+        columns: 1,
+        heading: 1,
+        name: 'List',
+        sourceColumns: [1],
+        widths: [],
+        looks: [],
+        notices: [],
+        book: { sheets: [{ name: 'List' }] },
+        state: state(),
+      };
+    if (kind === 'table.window')
+      return { version, data: params.rows.map((row: number) => ({ row, source: row, values: [content], styles: [] })) };
+    if (kind === 'table.change') {
+      content = params.edits[0].value;
+      revision++;
+      return { version, ...state() };
+    }
+    if (kind === 'table.history') {
+      content = '000127';
+      revision++;
+      return { version, ...state() };
+    }
+    if (kind === 'table.cell') return { version, source: params.row, cell: { text: content, raw: content, kind: 'text' } };
+    return { version };
+  });
+  const w = mount(LargeWorkbook, {
+    props: { file: { name: 'List.csv', bytes: 90000000, handle: 'one', revision: 'x', info: null, error: null } },
+  });
+  try {
+    await flushPromises();
+    const grid = w.get('[role=grid]');
+    expect(grid.attributes('aria-readonly')).toBe('false');
+    await grid.trigger('keydown', { key: 'End', ctrlKey: true });
+    await flushPromises();
+    await grid.trigger('keydown', { key: '7' });
+    await flushPromises();
+    const line = w.get<HTMLTextAreaElement>('[aria-label="Value or formula"]');
+    expect(line.element.value).toBe('7');
+    await line.setValue('000128');
+    await line.trigger('keydown', { key: 'Enter' });
+    await flushPromises();
+    expect(call.mock.calls.find(([, p]) => p.kind === 'table.change')?.[1].params).toMatchObject({
+      view: true,
+      revision: 0,
+      edits: [{ row: 1000001, column: 1, kind: 'text', value: '000128' }],
+    });
+    expect(w.text()).toContain('Not saved');
+    expect(w.text()).toContain('000128');
+    await grid.trigger('keydown', { key: 'z', ctrlKey: true });
+    await flushPromises();
+    expect(w.text()).toContain('000127');
+    expect(w.text()).toContain('Saved');
+    expect(call.mock.calls.find(([, p]) => p.kind === 'table.history')?.[1].params).toMatchObject({ act: 'undo', revision: 1 });
+    expect(call.mock.calls.some(([, p]) => p.kind === 'sheet.content')).toBe(false);
+  } finally {
+    w.unmount();
+  }
+});
+it('sends replace and cleaning to the worker rather than gathering rows on the page', async () => {
+  const w = await openCell('Example');
+  try {
+    const press = async (label: string) => {
+      await w
+        .findAll('button')
+        .find((b) => b.text().trim() === label)!
+        .trigger('click');
+      await flushPromises();
+    };
+    await press('Find');
+    await w.get('input[type=search]').setValue('Example');
+    await w.get('input[aria-label="Replace with"]').setValue('Corrected');
+    await press('Replace all');
+    expect(call.mock.calls.find(([, p]) => p.kind === 'table.change')?.[1].params).toMatchObject({
+      operation: 'replace',
+      needle: 'Example',
+      replace: 'Corrected',
+    });
+    await press('Clean');
+    await w.get('select[aria-label=Action]').setValue('spaces');
+    await w.get('aside form').trigger('submit');
+    await flushPromises();
+    expect(call.mock.calls.find(([, p]) => p.params.operation === 'previewClean')?.[1].params).toMatchObject({
+      action: 'spaces',
+      column: 1,
+    });
+    expect(call.mock.calls.some(([, p]) => p.kind === 'sheet.content' || p.kind === 'data.import')).toBe(false);
+  } finally {
+    w.unmount();
+  }
+});
+it('sends a single list rule and a colour rule for the selected range', async () => {
+  const w = await openCell('Example');
+  try {
+    await w
+      .findAll('button')
+      .find((b) => b.text().trim() === 'Layout')!
+      .trigger('click');
+    await w.get('select[aria-label="Layout action"]').setValue('choiceList');
+    await w.get('textarea[aria-label="List items"]').setValue('Accepted\nPending');
+    await w.get('aside form').trigger('submit');
+    await flushPromises();
+    await w.get('select[aria-label="Layout action"]').setValue('colourRule');
+    await w.get('input[aria-label="Compare value"]').setValue('80');
+    await w.get('aside form').trigger('submit');
+    await flushPromises();
+    const steps = call.mock.calls.filter(([, p]) => p.kind === 'table.change').map(([, p]) => p.params.step);
+    expect(steps[0]).toEqual({
+      op: 'choiceList',
+      firstRow: 1,
+      firstColumn: 1,
+      lastRow: 1,
+      lastColumn: 1,
+      values: ['Accepted', 'Pending'],
+    });
+    expect(steps[1]).toMatchObject({
+      op: 'colourRule',
+      firstRow: 1,
+      firstColumn: 1,
+      lastRow: 1,
+      lastColumn: 1,
+      kind: 'greater',
+      value: '80',
+    });
+  } finally {
+    w.unmount();
+  }
+});
+it('evaluates pasted formulas only after an explicit menu action and confirmation', async () => {
+  const w = await openCell('Example');
+  try {
+    const press = async (label: string) => {
+      const control = w.findAll('button').find((b) => b.text().trim() === label);
+      expect(control).toBeDefined();
+      await control!.trigger('click');
+    };
+    await w.get('[role=grid]').trigger('paste', { clipboardData: { getData: () => '=1+2' } });
+    await flushPromises();
+    const changes = () => call.mock.calls.filter(([, p]) => p.kind === 'table.change').map(([, p]) => p.params.edits);
+    expect(changes()).toEqual([[{ row: 1, column: 1, kind: 'text', value: '=1+2' }]]);
+    await press('Edit');
+    await press('Paste formulas…');
+    await w.get('textarea[aria-label="Formulas and values"]').setValue('=1+2');
+    expect(changes()).toHaveLength(1);
+    await w.get('aside form').trigger('submit');
+    await flushPromises();
+    expect(changes()[1]).toEqual([{ row: 1, column: 1, kind: 'formula', value: '=1+2' }]);
+    expect(w.find('textarea[aria-label="Formulas and values"]').exists()).toBe(false);
+  } finally {
+    w.unmount();
+  }
+});
+
+it('keeps unsaved changes protected during and after a comparison', async () => {
+  const id = 'compare-guard';
+  const w = await openCell('Example', null, id);
+  try {
+    await w.get('[role=grid]').trigger('keydown', { key: 'Delete' });
+    await flushPromises();
+    expect(unsaved.get(id)?.()).toBe(true);
+    unsaved.set(id, () => false);
+    await w.setProps({ embedded: true });
+    await flushPromises();
+    expect(unsaved.get(id)?.()).toBe(true);
+    expect(savers.has(id)).toBe(false);
+    await w.setProps({ embedded: false });
+    await flushPromises();
+    expect(unsaved.get(id)?.()).toBe(true);
+    expect(savers.has(id)).toBe(true);
+  } finally {
+    w.unmount();
+  }
+  expect(unsaved.has(id)).toBe(false);
+});
+
+it('marks a stale saved formula while retaining the last known result', async () => {
+  const w = await openCell('27', 'UNSUPPORTED(9)', undefined, true);
+  try {
+    expect(w.get('[role=gridcell] .unverified').text()).toBe('27');
+    expect(w.text()).toContain('Showing the saved result. Check this formula in Excel.');
+    expect(w.get<HTMLTextAreaElement>('[aria-label="Value or formula"]').element.value).toBe('=UNSUPPORTED(9)');
+  } finally {
+    w.unmount();
+  }
+});
+
+it('waits for the accepted edit revision before refreshing a resized viewport', async () => {
+  const w = await openCell('before');
+  const respond = call.getMockImplementation()!;
+  let release!: () => void;
+  const pause = new Promise<void>((resolve) => (release = resolve));
+  try {
+    await w.get('[role=grid]').trigger('keydown', { key: '2' });
+    await flushPromises();
+    call.mockImplementation(async (op, payload) => {
+      if (payload.kind === 'table.change') await pause;
+      return respond(op, payload);
+    });
+    await w.get('[aria-label="Value or formula"]').trigger('keydown', { key: 'Enter' });
+    await flushPromises();
+    expect(call.mock.calls.at(-1)?.[1].kind).toBe('table.change');
+    call.mockClear();
+    w.getComponent({ name: 'WorkGrid' }).vm.$emit('viewport', [1], [1]);
+    await flushPromises();
+    expect(call.mock.calls.filter(([, p]) => p.kind === 'table.window')).toHaveLength(0);
+    release();
+    await flushPromises();
+    expect(call.mock.calls.find(([, p]) => p.kind === 'table.window')?.[1].params.revision).toBe(1);
+  } finally {
+    release();
     w.unmount();
   }
 });

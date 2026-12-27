@@ -16,6 +16,7 @@ export default async function apiWorkflow({ page, view, tool, press, shot }) {
 
   await tool('Developer Tools');
   await tab(/API Studio/);
+    await view().getByRole('button',{name:'New project',exact:true}).click();
   await view().getByText('Server stopped').waitFor();
   await address.fill('{{base}}/orders');
   await view().getByText('Enter base in Variables', { exact: false }).waitFor();

@@ -59,7 +59,7 @@ function leave(e: FocusEvent) {
           <slot name="name"
             ><h1 class="clip" :title="name">{{ name }}</h1></slot
           >
-          <span class="clip muted" role="status">{{ state }}</span>
+          <span class="clip muted" :title="state" role="status">{{ state }}</span>
         </div>
         <div
           ref="box"
@@ -252,7 +252,8 @@ function leave(e: FocusEvent) {
 }
 @container (max-width:980px) {
   .name span {
-    display: none;
+    flex-shrink: 0;
+    max-width: 46%;
   }
   .identity {
     padding-inline: 10px;

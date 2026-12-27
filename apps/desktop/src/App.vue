@@ -659,7 +659,9 @@ main {
   flex: 1;
   min-height: 0;
 }
-main:focus-visible,
+main:focus-visible {
+  outline: none;
+}
 .tab > button:first-child:focus-visible {
   outline-offset: -2px;
 }

@@ -976,6 +976,15 @@ impl Viewer {
                 params,
                 out,
             } if kind.starts_with("table.") => {
+                if kind == "table.shape" {
+                    let (input, others) = inputs.split_first().ok_or(FfError::PermissionDenied)?;
+                    return just(Answer::Tool(self.table.shape(
+                        input,
+                        others,
+                        &params,
+                        out.as_deref(),
+                    )?));
+                }
                 let [input] = inputs.as_slice() else {
                     return Err(FfError::invalid("Choose one workbook."));
                 };

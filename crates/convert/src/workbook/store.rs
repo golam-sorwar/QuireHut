@@ -1,10 +1,12 @@
 //! Positions in a sheet are zero-based. Only source_row and the wire metadata use file addresses.
+mod fill;
 use super::{csv, excel, missing, others};
 use crate::{builtin::numbers, data::transform};
 use ff_core::{
     DataCellType, DataImportOptions, DataRow, FfError, Result, SheetCell, SheetContent, SheetInfo, SheetKind,
     SheetLook, WorkbookSummary,
 };
+pub use fill::Fill;
 use std::{
     borrow::Cow,
     collections::HashMap,
@@ -76,6 +78,10 @@ pub struct Store {
     pub(super) excel: Option<excel::Layout>,
     pub(super) imported: others::Imported,
     // A far-right value on a mostly empty sheet must never allocate all cells to its left.
+    pub fill: Option<Fill>,
+    /// Array anchors and their last cells, both in one-based file coordinates.
+    pub spill_ends: HashMap<(usize, usize), (usize, usize)>,
+    changes: HashMap<(usize, usize), SheetCell>,
     pub(super) sparse: HashMap<(u32, u16), Span>,
 }
 
@@ -176,6 +182,9 @@ impl Store {
             excel: None,
             imported: Default::default(),
             inferred: vec![],
+            fill: None,
+            spill_ends: HashMap::new(),
+            changes: HashMap::new(),
             sparse: HashMap::new(),
         }
     }
@@ -260,6 +269,53 @@ impl Store {
     pub fn source_row(&self, row: usize) -> usize {
         self.rows.get(row).map_or(0, |r| r.source as usize)
     }
+    /// Store positions are zero-based. CSV source rows may skip a physical line after quoted text.
+    pub fn source_index(&self, source_row: usize) -> Option<usize> {
+        self.rows.binary_search_by_key(&source_row, |r| r.source as usize).ok()
+    }
+    pub fn needs_stream_save(&self) -> bool {
+        self.excel.as_ref().is_some_and(|x| x.stream_save)
+    }
+    pub fn late(&self) -> bool {
+        self.excel.as_ref().is_some_and(|excel| excel.late)
+    }
+    /// Swap a complete sparse revision, returning the previous layer for transactional rollback.
+    /// No source bytes or offsets are modified, even during undo.
+    pub fn changes(&mut self, next: HashMap<(usize, usize), SheetCell>) -> HashMap<(usize, usize), SheetCell> {
+        std::mem::replace(&mut self.changes, next)
+    }
+    #[inline]
+    pub fn changed(&self, row: usize, col: usize) -> Option<&SheetCell> {
+        if self.changes.is_empty() {
+            return None;
+        }
+        self.changes.get(&(row, col))
+    }
+    /// Recalculated formulas on a single stored row. Column labels are one based
+    /// so the writer can match them against the addresses in the worksheet.
+    pub(crate) fn changed_formulas(&self, row: usize) -> impl Iterator<Item = (usize, &SheetCell)> {
+        self.changes.iter().filter_map(move |(&(r, c), cell)| {
+            (r == row && cell.formula.is_some() && !cell.doubtful).then_some((c + 1, cell))
+        })
+    }
+    pub fn format_value(&self, cell: &SheetCell, code: &str) -> Result<String> {
+        let format = match code {
+            "general" => return Ok(cell.raw.clone()),
+            "date" => "yyyy-mm-dd",
+            "currency" => "$#,##0.00",
+            "percent" => "0.00%",
+            "number" => "#,##0.00",
+            _ => return Err(FfError::invalid("Choose a supported number format.")),
+        };
+        let number = cell.raw.parse::<f64>().ok().filter(|v| v.is_finite());
+        Ok(if matches!(cell.kind, SheetKind::Number | SheetKind::Date) {
+            number
+                .map(|n| numbers::show(n, format, self.late()).text)
+                .unwrap_or_else(|| cell.text.clone())
+        } else {
+            cell.text.clone()
+        })
+    }
     pub fn comment(&self, row: usize, col: usize) -> Option<&str> {
         self.excel.as_ref()?.comments.get(&(row, col)).map(String::as_str)
     }
@@ -281,9 +337,21 @@ impl Store {
     }
     #[inline]
     pub fn raw(&self, row: usize, col: usize) -> &str {
+        if let Some(cell) = self.changed(row, col) {
+            return &cell.raw;
+        }
+        if let Some(raw) = self.fill.as_ref().and_then(|f| f.raw(row, col)) {
+            return raw;
+        }
         self.span(row, col).text(&self.bytes)
     }
     pub fn value(&self, row: usize, col: usize) -> Cow<'_, str> {
+        if let Some(cell) = self.changed(row, col) {
+            return Cow::Borrowed(&cell.text);
+        }
+        if let Some(raw) = self.fill.as_ref().and_then(|f| f.raw(row, col)) {
+            return Cow::Borrowed(raw);
+        }
         let span = self.span(row, col);
         let raw = span.text(&self.bytes);
         let Some(excel) = &self.excel else {
@@ -322,7 +390,16 @@ impl Store {
             _ => Cow::Borrowed(raw),
         }
     }
+    pub fn filled(&self, row: usize, col: usize) -> Option<SheetCell> {
+        self.fill.as_ref()?.cell(row, col)
+    }
     pub fn details(&self, row: usize, col: usize) -> SheetCell {
+        if let Some(cell) = self.changed(row, col) {
+            return cell.clone();
+        }
+        if let Some(cell) = self.fill.as_ref().and_then(|f| f.cell(row, col)) {
+            return cell;
+        }
         let span = self.span(row, col);
         let raw = span.text(&self.bytes);
         let (kind, look, formula) = if let Some(excel) = &self.excel {
@@ -364,5 +441,34 @@ impl Store {
             formula,
             doubtful: span.kind() == MISSING || span.kind() & REVIEW != 0,
         }
+    }
+}
+
+#[cfg(test)]
+mod overlay_tests {
+    use super::*;
+    use std::io::Cursor;
+    #[test]
+    fn changes_override_all_accessors_without_touching_the_source() {
+        let bytes = b"a,b\n1,\"a\nb\"\n2,0003\n";
+        let mut s = Store::open(Cursor::new(bytes), "a.csv", "", &Default::default()).unwrap();
+        assert_eq!(s.source_index(4), Some(2));
+        assert_eq!(s.source_index(3), None);
+        assert!(!s.late());
+        let original = s.details(2, 1);
+        let mut changed = original.clone();
+        changed.raw = "100".into();
+        changed.text = "$100".into();
+        changed.kind = SheetKind::Number;
+        changed.formula = Some("A4*50".into());
+        let clean = s.changes(HashMap::from([((2, 1), changed.clone())]));
+        assert_eq!(s.raw(2, 1), "100");
+        assert_eq!(s.value(2, 1), "$100");
+        assert_eq!(s.details(2, 1), changed);
+        assert_eq!(s.changed_formulas(2).collect::<Vec<_>>(), vec![(2, &changed)]);
+        assert_eq!(s.changed_formulas(1).count(), 0);
+        s.changes(clean);
+        assert_eq!(s.changed_formulas(2).count(), 0);
+        assert_eq!(s.details(2, 1), original);
     }
 }

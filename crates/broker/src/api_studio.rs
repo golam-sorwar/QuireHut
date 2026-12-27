@@ -1,4 +1,5 @@
 use crate::{
+    history::Visit,
     store::{to_json, Allowed},
     Broker, Command, Reply,
 };
@@ -106,6 +107,7 @@ impl Broker {
                     save_grant: None,
                 })?;
                 file.identity.check(&file.path)?;
+                self.history.add(std::slice::from_ref(&file.path), Visit::Opened);
                 self.api_files
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -122,11 +124,13 @@ impl Broker {
                 }
                 let handle = ff_jobs::id();
                 let identity = ff_export::Identity::of(&to)?;
+                self.history.add(std::slice::from_ref(&to), Visit::Saved);
+                let name = to.file_name().unwrap_or_default().to_string_lossy().into_owned();
                 self.api_files
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .insert(handle.clone(), (to, identity));
-                to_json(serde_json::json!({"handle":handle}))
+                to_json(serde_json::json!({"handle":handle,"name":name}))
             }
             ApiStudioAsk::Update { handle, project } => {
                 let mut files = self.api_files.lock().unwrap_or_else(|e| e.into_inner());
@@ -139,7 +143,12 @@ impl Broker {
                     other => other?,
                 }
                 *identity = ff_export::Identity::of(to)?;
-                to_json(serde_json::json!({"handle":handle}))
+                let saved = to.clone();
+                drop(files);
+                self.history.add(std::slice::from_ref(&saved), Visit::Saved);
+                to_json(
+                    serde_json::json!({"handle":handle,"name":saved.file_name().unwrap_or_default().to_string_lossy()}),
+                )
             }
             ApiStudioAsk::CloseProject { handle } => {
                 self.api_files.lock().unwrap_or_else(|e| e.into_inner()).remove(&handle);

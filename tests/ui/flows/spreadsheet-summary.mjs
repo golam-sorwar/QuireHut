@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -20,7 +21,7 @@ export default async function spreadsheetSummary({ page, home, out, post, press,
   await post('/open', [source]);
   const pane = view().getByRole('region', { name: 'Spreadsheet Studio' });
   const grid = pane.getByRole('grid');
-  await pane.getByText('Read only', { exact: true }).waitFor();
+  await pane.getByText('Saved', { exact: true }).waitFor();
   await press('Filter Month');
   const filter = pane.getByRole('complementary', { name: 'Filter' });
   await filter.getByLabel('Value', { exact: true }).fill('January');
@@ -52,11 +53,17 @@ export default async function spreadsheetSummary({ page, home, out, post, press,
   assert.equal(await digits(total), 4000);
   assert.equal(await grid.getAttribute('aria-rowcount'), '4002');
   await press('Chart');
+  assert.equal(await pane.locator('.chart-previews button').count(),6);
   await pane.getByLabel('Chart type').selectOption({ label: 'Line' });
   const svg = join(out, 'sales.svg');
   await answer(svg);
   await press('Save chart as SVG');
   await pane.getByText('Saved a chart picture.').waitFor();
+  const native=join(out,'Chart.xlsx');
+  await answer(native);
+  await press('Save chart in Excel');
+  await pane.getByText('Saved an editable Excel chart.').waitFor();
+  execFileSync('python3',['-I','-c','import sys,openpyxl; b=openpyxl.load_workbook(sys.argv[1]); assert len(b.active._charts)==1; assert b.active._charts[0].__class__.__name__=="LineChart";assert b.active.max_row>1',native]);
   const picture = readFileSync(svg, 'utf8');
   assert.match(picture, /<svg\b/);
   assert.match(picture, /<polyline\b/);

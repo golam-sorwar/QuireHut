@@ -52,13 +52,63 @@ fn find<T>(runs: &[Run<T>], row: usize) -> Option<&Run<T>> {
 #[derive(Default)]
 pub(super) struct Layout {
     pub late: bool,
+    pub names: HashMap<String, String>,
+    pub path: String,
+    pub workbook_path: String,
+    pub style_path: Option<String>,
+    pub stream_save: bool,
     pub zeros: bool,
     pub comments: HashMap<(usize, usize), String>,
     formats: Vec<Style>,
     styles: Vec<Vec<Run<usize>>>,
     formulas: Vec<Vec<Run<String>>>,
+    // Single-row patches do not see anchors on other rows. Keep only the
+    // rectangles, never expand a reference to every cell it covers.
+    formula_ranges: Vec<[usize; 4]>,
+    incomplete_ranges: bool,
 }
 impl Layout {
+    /// Enumerate compressed formula runs without walking empty cells or unrelated columns.
+    pub(super) fn formula_positions(&self, limit: usize) -> Vec<(usize, usize)> {
+        self.formulas
+            .iter()
+            .enumerate()
+            .flat_map(|(column, runs)| {
+                runs.iter()
+                    .flat_map(move |run| (run.first..=run.last).map(move |row| (row, column)))
+            })
+            .take(limit)
+            .collect()
+    }
+
+    pub(super) fn check_writes(&self, coordinates: impl IntoIterator<Item = (usize, usize)>) -> Result<()> {
+        if self.formula_ranges.is_empty() && !self.incomplete_ranges {
+            return Ok(());
+        }
+        let targets = coordinates.into_iter().collect::<std::collections::BTreeSet<_>>();
+        if targets.is_empty() {
+            return Ok(());
+        }
+        let protected =
+            || FfError::invalid("An array formula or data table controls these values. Choose another cell.");
+        if self.incomplete_ranges {
+            return Err(protected());
+        }
+        let mut budget = 2_000_000usize;
+        for &[top, left, bottom, right] in &self.formula_ranges {
+            for &(_, col) in targets.range((top, left)..=(bottom, right)) {
+                budget = budget.checked_sub(1).ok_or_else(limit)?;
+                if (left..=right).contains(&col) {
+                    return Err(protected());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn has_formulas(&self) -> bool {
+        !self.formulas.is_empty()
+    }
     pub fn style(&self, row: usize, col: usize) -> &Style {
         let i = self
             .styles
@@ -167,7 +217,11 @@ fn small<R: Read + Seek>(zip: &mut ZipArchive<R>, name: &str) -> Result<Vec<u8>>
     Ok(bytes)
 }
 
-pub(super) fn read(input: impl Read + Seek, name: &str, kind: &str, sheet: &str, preview: bool) -> Result<Store> {
+pub(super) fn read(mut input: impl Read + Seek, name: &str, kind: &str, sheet: &str, preview: bool) -> Result<Store> {
+    // Use the same writer when moving between tabs of a large workbook.
+    let large_input = input.seek(std::io::SeekFrom::End(0))? > (32 << 20);
+    input.rewind()?;
+    let mut large_parts = HashSet::new();
     let mut zip = ZipArchive::new(input).map_err(|_| damaged())?;
     if zip.len() > 50000 {
         return Err(limit());
@@ -185,6 +239,9 @@ pub(super) fn read(input: impl Read + Seek, name: &str, kind: &str, sheet: &str,
             || !names.insert(path.to_string())
         {
             return Err(damaged());
+        }
+        if file.size() > (32 << 20) {
+            large_parts.insert(path.to_string());
         }
         total = total.saturating_add(file.size());
         if total > UNPACKED {
@@ -230,10 +287,32 @@ pub(super) fn read(input: impl Read + Seek, name: &str, kind: &str, sheet: &str,
             .push("Macros are not run. Check the saved values.".into())
     }
     let mut layout = Layout {
+        path: path.clone(),
+        workbook_path: main.clone(),
+        style_path: book
+            .rels
+            .values()
+            .find(|r| r.kind == "styles" && !r.outside)
+            .map(|r| r.target.clone()),
         late: book.late,
         zeros: true,
         ..Default::default()
     };
+    if let Some((_, bytes)) = parts.iter().find(|(name, _)| name == &main) {
+        let workbook = tree(std::str::from_utf8(bytes).map_err(|_| damaged())?)?;
+        if let Some(names) = workbook.root_element().kid("definedNames") {
+            for item in names.kids("definedName").take(10000) {
+                let Some(label) = item.at("name") else { continue };
+                if label.len() <= 256
+                    && item.at("localSheetId").is_none()
+                    && !item.at("hidden").is_some_and(on)
+                    && item.text().is_some_and(|s| s.len() <= 256)
+                {
+                    layout.names.insert(label.to_ascii_uppercase(), item.words());
+                }
+            }
+        }
+    }
     let rels = relations(path);
     let mut metadata = Vec::new();
     if names.contains(&rels) {
@@ -302,6 +381,7 @@ pub(super) fn read(input: impl Read + Seek, name: &str, kind: &str, sheet: &str,
         })?;
     }
     let mut file = zip.by_name(path).map_err(|_| damaged())?;
+    layout.stream_save = large_input || book.sheets.iter().any(|(_, path)| large_parts.contains(path));
     if preview || file.size() < 4 << 20 {
         worksheet(file, &mut s, &mut layout, &strings, preview)?;
     } else {
@@ -689,8 +769,17 @@ fn worksheet(input: impl Read, s: &mut Store, layout: &mut Layout, strings: &[Sp
             }
             ("f", true) if in_cell => {
                 cell.has_formula = true;
-                if at("t") == Some("shared") {
-                    cell.shared_index = integer("si")?
+                match at("t") {
+                    Some("shared") => cell.shared_index = integer("si")?,
+                    Some("array" | "dataTable") => match at("ref").and_then(xlsx::area) {
+                        Some([a, b, c, d]) if a == c && b == d && a + 1 == row && b + 1 == col => {}
+                        Some(area) if layout.formula_ranges.len() < 100_000 => {
+                            layout.formula_ranges.push(area.map(|n| n + 1));
+                        }
+                        _ => layout.incomplete_ranges = true,
+                    },
+                    Some(t) if t.contains('&') => layout.incomplete_ranges = true,
+                    _ => {}
                 }
             }
             ("f", false) if in_cell => append(&mut cell.formula, body)?,

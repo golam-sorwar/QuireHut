@@ -134,6 +134,7 @@ function focus() {
   grid.value?.focus({ preventScroll: true });
 }
 function reveal() {
+  measure();
   const el = grid.value;
   if (!el || !populated.value) return;
   const { r, c } = active.value;
@@ -203,7 +204,7 @@ function requestCopy() {
   emit('copy', event);
   if (!event.defaultPrevented) void copy();
 }
-defineExpose({ focus, select, copy });
+defineExpose({ focus, select, copy, reveal });
 function resize(c: number, w: number) {
   sizes.value[c] = clamp(Math.round(w), 44, 1200);
 }
@@ -386,7 +387,19 @@ function move(e: PointerEvent) {
     @focusout="!grid?.contains($event.relatedTarget as Node | null) && (menuAt = undefined)"
   >
     <div role="presentation" :style="{ width: fullWidth + 'px', height: vertical.track + 'px' }">
-      <div role="presentation" class="window" :style="{ width: width + 'px', height: height + 'px', fontSize: fontSize + 'px' }">
+      <div
+        role="presentation"
+        class="window"
+        :style="{
+          width: width + 'px',
+          height: height + 'px',
+          fontSize: fontSize + 'px',
+          '--line-height': line + 'px',
+          '--offset': (-vertical.top % line) + 'px',
+          '--end': fullWidth - horizontal.offset + 'px',
+          '--empty': Math.round(120 * scale) + 'px',
+        }"
+      >
         <div
           v-for="r in vertical.rows"
           :key="r"
@@ -495,6 +508,15 @@ function move(e: PointerEvent) {
   outline-offset: -2px;
 }
 .window {
+  background-image:
+    linear-gradient(to bottom, transparent calc(100% - 1px), var(--line) 0),
+    linear-gradient(to right, transparent calc(100% - 1px), var(--line) 0);
+  background-size:
+    100% var(--line-height),
+    var(--empty) 100%;
+  background-position:
+    0 var(--offset),
+    var(--end) 0;
   position: sticky;
   top: 0;
   left: 0;

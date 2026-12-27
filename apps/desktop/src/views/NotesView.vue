@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import QuietStart from '@/notes/QuietStart.vue';
+import { native } from '@/lib/bridge';
 import { reminderInput } from '@/lib/sendTo/route';
 import SendTo from '@/components/work/SendTo.vue';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch, type Component } from 'vue';
@@ -9,6 +11,7 @@ import StudioHeader from '@/components/work/StudioHeader.vue';
 import Planner from '@/notes/board/Planner.vue';
 import { today } from '@/notes/board/tasks';
 import AppIcon from '@/components/AppIcon.vue';
+import StudioScene from '@/components/work/StudioScene.vue';
 import NoticeLine from '@/components/work/NoticeLine.vue';
 import SourceEditor from '@/markdown/SourceEditor.vue';
 import ModalDialog from '@/components/ModalDialog.vue';
@@ -31,6 +34,7 @@ import { put } from '@/lib/markdown/text';
 import { useShortcuts, useVisible } from '@/lib/shortcuts';
 
 const props = defineProps<{ id: string; routeSerial?: number; quick?: boolean; newNote?: boolean; noteId?: string }>();
+const howSaved = ref(!!props.newNote);
 const parts = import.meta.glob<Component>(['../notes/links/NoteLinks.vue', '../notes/reminders/NoteReminder.vue'], {
   eager: true,
   import: 'default',
@@ -138,6 +142,8 @@ function template(title: string, text: string) {
     change({ title });
   }, true);
 }
+const startup = ref(false);
+const loginActions: WorkAction[] = native ? [{ label: 'Start at login…', run: () => (startup.value = true) }] : [];
 const menus = computed((): Record<string, WorkAction[]> => {
   const choices: WorkAction[] = modes.map((name) => ({ label: name, run: () => switchTo(name) }));
   if (view.value !== 'Notes')
@@ -152,7 +158,7 @@ const menus = computed((): Record<string, WorkAction[]> => {
         { label: 'Redo task change', run: () => planner.value?.redo(), disabled: !planner.value?.repeatMove },
       ],
       View: choices,
-      Tools: [{ label: 'Refresh tasks', run: () => planner.value?.refresh() }],
+      Tools: [{ label: 'Refresh tasks', run: () => planner.value?.refresh() }, ...loginActions],
     };
   const locked = !note.value || preview.value;
   return {
@@ -206,6 +212,7 @@ const menus = computed((): Record<string, WorkAction[]> => {
         disabled: !note.value,
         run: () => change({ pinned: !note.value?.pinned }),
       },
+      ...loginActions,
       { label: 'Move to Deleted', disabled: !note.value?.id, run: remove },
     ],
   };
@@ -636,6 +643,7 @@ onBeforeUnmount(() => {
 </script>
 <template>
   <section class="notes" aria-label="Notes &amp; Reminders">
+    <QuietStart v-if="startup" @close="startup = false" />
     <QuickNote
       v-if="quickOpen"
       ref="capture"
@@ -653,13 +661,19 @@ onBeforeUnmount(() => {
       :message="error"
       :action="{ label: 'Try again', run: () => retry(), disabled: busy }"
     />
-    <section v-if="books === null || (!books && error)" class="welcome stack">
-      <AppIcon name="book" :size="40" />
-      <h1>Notes &amp; Reminders</h1>
-      <p>Your notes are normal files. Choose where to keep them.</p>
-      <p class="muted">Try a folder called <strong>QuireHut Notes</strong> in Documents.</p>
-      <button class="btn primary" :disabled="busy" @click="start(true)"><AppIcon name="folder" />Choose a folder</button>
-    </section>
+    <StudioScene
+      v-if="books === null || (!books && error)"
+      kind="notes"
+      :actions="[
+        { label: 'Choose a folder', run: () => start(true), disabled: busy },
+        { label: 'Quick note', run: quickNote },
+        { label: 'How notes are saved', run: () => (howSaved = !howSaved) },
+      ]"
+    >
+      <p v-if="howSaved" role="status">
+        Your notes are normal files. Choose where to keep them. Try a folder called <strong>QuireHut Notes</strong> in Documents.
+      </p>
+    </StudioScene>
     <p v-else-if="!books && busy" class="welcome" role="status">Opening notes…</p>
     <template v-else-if="books">
       <VersionHistory v-if="versions && note" :note="note" @close="versions = false" @restored="restored" />

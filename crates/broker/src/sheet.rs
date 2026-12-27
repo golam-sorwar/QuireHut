@@ -19,7 +19,22 @@ fn workbook_factor(path: &Path) -> Option<u64> {
 
 pub(crate) fn validate_job(kind: &str, grant: Option<&Allowed>) -> Result<()> {
     match (kind, grant) {
-        ("table.xlsx", Some(Allowed::File(path)))
+        ("table.shape", None) => Ok(()),
+        ("table.shape", Some(Allowed::File(path)))
+            if path.extension().is_some_and(|s| s.eq_ignore_ascii_case("csv")) =>
+        {
+            Ok(())
+        }
+        ("table.export", Some(Allowed::File(path)))
+            if path.extension().and_then(|v| v.to_str()).is_some_and(|ext| {
+                ["csv", "xlsx", "json", "md", "html", "sql", "pdf"]
+                    .iter()
+                    .any(|e| ext.eq_ignore_ascii_case(e))
+            }) =>
+        {
+            Ok(())
+        }
+        ("table.xlsx" | "table.chart", Some(Allowed::File(path)))
             if path.extension().is_some_and(|s| s.eq_ignore_ascii_case("xlsx")) =>
         {
             Ok(())
@@ -31,7 +46,8 @@ pub(crate) fn validate_job(kind: &str, grant: Option<&Allowed>) -> Result<()> {
         ("table.csv", _) => Err(FfError::invalid("Choose a .csv file for the visible rows.")),
         (
             "table.open" | "table.preview" | "table.view" | "table.window" | "table.cell" | "table.position"
-            | "table.find" | "table.selection" | "table.summary" | "table.link",
+            | "table.find" | "table.change" | "table.history" | "table.draft" | "table.selection" | "table.summary"
+            | "table.link",
             None,
         ) => Ok(()),
         _ => Err(FfError::invalid(
@@ -86,6 +102,13 @@ mod tests {
         assert!(validate_job("table.window", Some(&csv)).is_err());
         assert!(validate_job("table.unknown", None).is_err());
         assert!(validate_job("table.window", None).is_ok());
+        assert!(validate_job("table.export", Some(&csv)).is_ok());
+        assert!(validate_job("table.export", Some(&Allowed::File("orders.exe".into()))).is_err());
+        assert!(validate_job("table.export", None).is_err());
+        for command in ["table.change", "table.draft", "table.history"] {
+            assert!(validate_job(command, None).is_ok());
+            assert!(validate_job(command, Some(&csv)).is_err());
+        }
     }
     #[test]
     fn table_permissions_match_the_workbook_readers() {
@@ -104,6 +127,46 @@ mod tests {
 // Keep the replacement path separate from ordinary exports. A file-picker
 // grant and an explicit choice are both needed to touch the original.
 impl Broker {
+    pub(crate) fn blank_sheet(&self) -> Result<crate::Reply> {
+        use ff_core::protocol::{Answer, Ask};
+        // A separate stable recovery slot for each new workbook in this session.
+        let mut next = 1u32;
+        let folder = loop {
+            let candidate = self.scratch.join(format!("new-sheet-{next}"));
+            match std::fs::create_dir(&candidate) {
+                Ok(()) => break candidate,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && next < 10000 => next += 1,
+                Err(e) => return Err(e.into()),
+            }
+        };
+        let dest = folder.join("Untitled.xlsx");
+        let run = || {
+            let (Answer::Tool(serde_json::Value::Bool(true)), _) = self.compares.ask(
+                None,
+                Ask::RunTool {
+                    kind: "sheet.new".into(),
+                    inputs: vec![],
+                    params: serde_json::json!({}),
+                    out: Some(dest.clone()),
+                },
+            )?
+            else {
+                return Err(FfError::WorkerCrashed);
+            };
+            let f = self
+                .add(vec![dest.clone()])
+                .pop()
+                .filter(|f| f.error.is_none())
+                .ok_or(FfError::WorkerCrashed)?;
+            Ok(crate::Reply::Json(serde_json::json!(f)))
+        };
+        let result = run();
+        if result.is_err() {
+            let _ = std::fs::remove_file(dest);
+            let _ = std::fs::remove_dir(folder);
+        }
+        result
+    }
     pub(crate) fn sheet_edit(
         &self,
         kind: &str,
@@ -121,7 +184,10 @@ impl Broker {
             return Err(FfError::PermissionDenied);
         };
         let file = self.file(handle)?;
-        if file.copy || (kind == "sheet.edit") != grant.is_some() {
+        if file.path.starts_with(&self.scratch) && params["replace"] == true {
+            return Err(FfError::PermissionDenied);
+        }
+        if file.copy || matches!(kind, "sheet.edit" | "table.save") != grant.is_some() {
             return Err(FfError::PermissionDenied);
         }
         file.identity.check(&file.path)?;
@@ -138,6 +204,11 @@ impl Broker {
             None if !replace => None,
             _ => return Err(FfError::PermissionDenied),
         };
+        let live = if kind == "table.save" {
+            Some(self.table_worker(handle, &file, false)?)
+        } else {
+            None
+        };
         let staged = dest.map(|_| self.scratch.join(ff_jobs::id()));
         let perform = || -> Result<Reply> {
             let request = Ask::RunTool {
@@ -146,7 +217,7 @@ impl Broker {
                 params,
                 out: staged.clone(),
             };
-            let (Answer::Tool(mut val), _) = self.compares.ask(None, request)? else {
+            let (Answer::Tool(mut val), _) = live.as_deref().unwrap_or(&self.compares).ask(None, request)? else {
                 return Err(FfError::WorkerCrashed);
             };
             file.identity.check(&file.path)?;
@@ -193,7 +264,7 @@ fn validate_edit(source: &Path, to: &Path, replace: bool) -> Result<()> {
         .to_ascii_lowercase();
     let expected = match ext.as_str() {
         "xlsx" | "xlsm" => ext.as_str(),
-        "csv" | "tsv" if !replace => "xlsx",
+        "csv" | "tsv" | "ods" if !replace => "xlsx",
         _ => return Err(FfError::PermissionDenied),
     };
     if !to.extension().is_some_and(|s| s.eq_ignore_ascii_case(expected)) {
@@ -214,6 +285,9 @@ mod edit_checks {
         let csv = Path::new("table.csv");
         assert!(validate_edit(x, y, false).is_err());
         assert!(validate_edit(csv, y, false).is_ok());
+        let ods = Path::new("source.ods");
+        assert!(validate_edit(ods, y, false).is_ok());
+        assert!(validate_edit(ods, ods, true).is_err());
         assert!(validate_edit(csv, csv, true).is_err());
         assert!(validate_edit(y, Path::new("other.xlsx"), true).is_err());
         assert!(validate_edit(x, Path::new("other.XLSM"), false).is_ok());

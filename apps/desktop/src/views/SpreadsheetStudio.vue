@@ -11,8 +11,9 @@ import { defaultImportOptions, invokeDataCommand } from '@/lib/data';
 import { useVisible } from '@/lib/shortcuts';
 import { notify, recoveredReviews, saveSettings, settings, tabs } from '@/lib/store';
 import ModalDialog from '@/components/ModalDialog.vue';
-import AppIcon from '@/components/AppIcon.vue';
-import EmptyScreen from '@/components/work/EmptyScreen.vue';
+import { covers } from '@/spreadsheet/presentation';
+import StudioScene from '@/components/work/StudioScene.vue';
+import { history } from '@/lib/store';
 import NoticeLine from '@/components/work/NoticeLine.vue';
 import DataStudio from './DataStudio.vue';
 import WorkbookScreen from '@/spreadsheet/WorkbookScreen.vue';
@@ -22,12 +23,16 @@ import { sheetView, plainSheet, type SheetView, type Position } from '@/spreadsh
 const props = defineProps<{ id: string; files: OpenedFile[]; initialLeft: DataTable | null; asSheet?: boolean }>();
 const source = shallowRef(props.files[0] ?? null);
 const view = shallowRef<SheetView>();
+const windowed = ref(false);
+const workerTable = shallowRef<DataTable>();
+const workerPartner = shallowRef<{ file: OpenedFile; table: DataTable }>();
+const workerCompare = ref(false);
 const large = computed(
   () =>
     !!source.value?.handle &&
     !source.value.error &&
     isSpreadsheet(source.value.name) &&
-    (source.value.bytes >= 512 * 1024 || /\.ods$/i.test(source.value.name)),
+    (windowed.value || /\.(ods|xlsm)$/i.test(source.value.name)),
 );
 const available = shallowRef<WorkbookSummary>();
 const attempted = ref<string>();
@@ -76,6 +81,7 @@ async function load(file: OpenedFile, requested?: string, options = defaultImpor
   error.value = '';
   if (!requested || source.value !== file) available.value = undefined;
   attempted.value = requested;
+  if (file !== source.value) windowed.value = false;
   source.value = file;
   title(file.name);
   if (large.value) {
@@ -89,7 +95,18 @@ async function load(file: OpenedFile, requested?: string, options = defaultImpor
     const book =
       available.value && requested && options.headerRow === null && !options.delimiter
         ? available.value
-        : await summary(file, options);
+        : requested && previous
+          ? await summary(file, options)
+          : ((await call('runTool', {
+              kind: 'sheet.summary',
+              handles: [file.handle],
+              params: { options, windowed: true },
+            })) as WorkbookSummary & { windowed?: boolean });
+    if (current === generation && 'windowed' in book && book.windowed) {
+      windowed.value = true;
+      view.value = undefined;
+      return;
+    }
     if (current !== generation) return;
     const info = requested
       ? book.sheets.find((s) => s.name === requested)
@@ -128,6 +145,18 @@ async function load(file: OpenedFile, requested?: string, options = defaultImpor
     if (current === generation) loading.value = '';
   }
 }
+async function blank() {
+  if (loading.value) return;
+  try {
+    const file = (await call('runTool', { kind: 'sheet.new', handles: [], params: {} })) as OpenedFile;
+    await load(file);
+  } catch (e) {
+    error.value = readFailure(e);
+  }
+}
+const previous = computed(() =>
+  settings.keepRecents ? history.value.filter((h) => h.file && isSpreadsheet(h.name)).slice(0, 3) : [],
+);
 async function pick() {
   if (loading.value) return;
   const current = ++generation;
@@ -171,9 +200,17 @@ async function paste() {
 }
 const comparisonFiles = computed(() => {
   const left = props.files.length ? props.files : source.value ? [source.value] : [];
+  if (workerPartner.value) return [...left, workerPartner.value.file];
   return view.value?.partner ? [...left, view.value.partner.file] : left;
 });
 function back() {
+  if (large.value) {
+    comparing.value = false;
+    workerTable.value = undefined;
+    workerPartner.value = undefined;
+    workerCompare.value = false;
+    return;
+  }
   if (!view.value) return;
   comparing.value = false;
   view.value.compare = null;
@@ -209,13 +246,33 @@ if (source.value && !comparing.value && !linked.value) void load(source.value);
     v-if="comparing || view?.compare"
     :id="id"
     :files="comparisonFiles"
-    :initial-right="view?.partner?.table"
-    :initial-left="view?.compare ?? view?.table ?? initialLeft"
-    :embedded="!!view"
+    :initial-right="workerPartner?.table ?? view?.partner?.table"
+    :initial-left="workerTable ?? view?.compare ?? view?.table ?? initialLeft"
+    :embedded="!!view || workerCompare"
     @back="back"
   />
   <section v-show="!(comparing || view?.compare)" class="spreadsheet" aria-label="Spreadsheet Studio" :aria-busy="!!loading">
-    <LargeWorkbook v-if="!comparing && large && source" :file="source" :key="source.handle" />
+    <LargeWorkbook
+      v-if="large && source && (!comparing || workerCompare)"
+      :id="id"
+      :file="source"
+      :key="source.handle"
+      :embedded="workerCompare"
+      @compare="
+        (data, right) => {
+          workerTable = data;
+          workerPartner = right;
+          workerCompare = true;
+          comparing = true;
+        }
+      "
+      @replaced="
+        (file) => {
+          source = file;
+          title(file.name);
+        }
+      "
+    />
     <div v-else-if="!view && !loading && error && alternative && available" class="start scroll">
       <form class="stack" @submit.prevent="source && load(source, alternative)">
         <h1 class="clip">{{ available.name }}</h1>
@@ -231,24 +288,32 @@ if (source.value && !comparing.value && !linked.value) void load(source.value);
         <button type="submit" class="btn primary">Open sheet</button>
       </form>
     </div>
-    <div v-else-if="!view && (!loading || pasting)" class="start scroll">
-      <div>
-        <AppIcon name="table" :size="40" />
-        <h1>Spreadsheet Studio</h1>
-        <EmptyScreen
-          sentence="Open a spreadsheet to see its rows."
-          :primary="{ label: 'Open spreadsheet', run: pick }"
-          :example="{
-            label: 'Paste cells',
-            run: () => {
-              pasting = true;
-              error = '';
-            },
-          }"
-        />
-        <button type="button" class="btn quiet" @click="comparing = true">Compare two files</button>
+    <StudioScene
+      v-else-if="!view && (!loading || pasting)"
+      kind="sheet"
+      :actions="[
+        { label: 'Open spreadsheet', run: pick },
+        { label: 'New spreadsheet', run: blank },
+        {
+          label: 'Paste cells',
+          run: () => {
+            pasting = true;
+            error = '';
+          },
+        },
+      ]"
+    >
+      <button class="more" @click="comparing = true">Compare two files</button>
+      <div v-if="previous.length" class="recents">
+        <button type="button" class="more clip" v-for="h in previous" :key="h.id" @click="load(h.file!)">
+          <span v-if="covers.has(h.file!.revision)" class="sample" aria-hidden="true"
+            ><span v-for="(row, i) in covers.get(h.file!.revision)" :key="i"
+              ><span class="clip" v-for="(v, j) in row" :key="j">{{ v }}</span></span
+            ></span
+          >{{ h.name }}
+        </button>
       </div>
-    </div>
+    </StudioScene>
     <p role="status" v-if="loading && !pasting" class="loading">{{ loading }}</p>
     <NoticeLine
       v-if="error && !pasting"
@@ -307,6 +372,44 @@ if (source.value && !comparing.value && !linked.value) void load(source.value);
   </section>
 </template>
 <style scoped>
+.more {
+  display: block;
+  color: white;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  padding-block: 10px;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  max-width: 100%;
+}
+.sample {
+  display: grid;
+  font-size: 10px;
+  width: 144px;
+  background: var(--panel);
+  color: var(--ink);
+  border-radius: 6px;
+  overflow: hidden;
+  padding: 4px;
+}
+.sample > span {
+  display: flex;
+}
+.sample > span > span {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid var(--line);
+  padding: 1px 3px;
+}
+.sample > span:first-child {
+  background: var(--tint);
+}
+.recents {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+}
 .spreadsheet {
   height: 100%;
   display: flex;

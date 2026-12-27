@@ -17,10 +17,12 @@ pub mod format;
 #[cfg(test)]
 mod letter_tests;
 pub mod letters;
+pub mod lists;
 pub mod page;
 pub mod picture;
 mod privacy;
 mod review;
+pub mod rich;
 pub mod table;
 #[cfg(test)]
 mod tests;
@@ -34,6 +36,17 @@ type Parts = Vec<(String, Vec<u8>)>;
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Block {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub runs: Vec<rich::Piece>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub list: Option<lists::List>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<page::Paper>,
+
     pub text: String,
     #[serde(default)]
     pub locked: bool,
@@ -60,6 +73,8 @@ pub struct Block {
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Review {
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub setup: Option<page::Paper>,
     pub revision: String,
     pub blocks: Vec<Block>,
     pub comments: bool,
@@ -156,41 +171,20 @@ fn identify(src: Option<&[u8]>) -> String {
     .unwrap_or_default()
 }
 
-fn scan(n: Node<'_, '_>, src: &str, hidden: &privacy::Hidden) -> Block {
+fn scan(n: Node<'_, '_>, src: &str, hidden: &privacy::Hidden, extras: &rich::Extras, source: Option<usize>) -> Block {
     let mut b = Block {
-        locked: !n.has_tag_name((W, "p")),
-        ..Block::default()
+        source,
+        locked: true,
+        ..Default::default()
     };
-    let mut previous = None;
-    for child in n.children().filter(Node::is_element) {
-        if child.has_tag_name((W, "pPr")) {
-            for p in child.children() {
-                if p.has_tag_name((W, "pStyle")) {
-                    b.heading = p
-                        .attribute((W, "val"))
-                        .and_then(|v| v.strip_prefix("Heading"))
-                        .and_then(|v| v.parse().ok())
-                        .filter(|v| (1..=9).contains(v));
-                }
-            }
-        } else if child.has_tag_name((W, "r")) {
-            let mut props = "";
-            for t in child.children().filter(Node::is_element) {
-                if t.has_tag_name((W, "rPr")) {
-                    props = &src[t.range()]
-                } else if !(t.has_tag_name((W, "t"))
-                    || t.has_tag_name((W, "br")) && t.attributes().len() == 0
-                    || t.has_tag_name((W, "tab")))
-                {
-                    b.locked = true
-                }
-            }
-            if previous.replace(props).is_some_and(|last| last != props) {
-                b.locked = true
-            }
-        } else {
-            b.locked = true
-        }
+    if let Some(p) = n.children().find(|c| c.has_tag_name((W, "pPr"))) {
+        b.heading = p
+            .children()
+            .find(|p| p.has_tag_name((W, "pStyle")))
+            .and_then(|p| p.attribute((W, "val")))
+            .and_then(|v| v.strip_prefix("Heading"))
+            .and_then(|v| v.parse().ok())
+            .filter(|v| (1..=9).contains(v));
     }
     for t in n.descendants() {
         if hidden.contains(t) {
@@ -208,16 +202,13 @@ fn scan(n: Node<'_, '_>, src: &str, hidden: &privacy::Hidden) -> Block {
             b.text.push('\n');
         }
     }
-    if n.lookup_namespace_uri(Some("w")) != Some(W) {
-        b.locked = true
-    }
-    if !b.hidden {
+    if !b.hidden && n.lookup_namespace_uri(Some("w")) == Some(W) {
         if let Some((table, editable)) = table::read(n, src) {
             b.text = table::plain(&table.rows);
             b.locked = !editable;
             b.table = Some(table);
-        } else if !b.locked {
-            b.format = format::read(n);
+        } else {
+            b.locked = !extras.paragraph(n, &mut b);
         }
         review::recognize(n, src, &mut b);
     }
@@ -244,16 +235,23 @@ pub fn read(source: Option<&[u8]>) -> Result<Review> {
     let doc = tree(src)?;
     let styles = privacy::Styles::read(&parts)?;
     let hidden = styles.hidden(doc.root_element());
+    let extras = rich::Extras::read(&parts, &styles)?;
+    extras.check_budget(body(&doc)?)?;
     let blocks: Vec<_> = body(&doc)?
         .children()
         .filter(paragraph)
         .take(10001)
-        .map(|p| scan(p, src, &hidden))
+        .enumerate()
+        .map(|(i, p)| scan(p, src, &hidden, &extras, source.map(|_| i)))
         .collect();
-    if blocks.len() > 10000 || blocks.iter().map(|b| b.text.len()).sum::<usize>() > 2 << 20 {
+    if blocks.len() > 10000
+        || blocks.iter().map(|b| b.runs.len()).sum::<usize>() > 100000
+        || blocks.iter().map(|b| b.text.len()).sum::<usize>() > 2 << 20
+    {
         return Err(large());
     }
     Ok(Review {
+        setup: page::read(&parts, body(&doc)?, &styles),
         revision: identify(source),
         blocks,
         notes: review::notes(&parts, body(&doc)?, &styles)?,
@@ -274,14 +272,8 @@ fn run(text: &str, style: &str, deleted: bool) -> String {
         .join("<w:br/>");
     format!("<w:r>{style}{txt}</w:r>")
 }
-fn render(
-    b: &Block,
-    original: Option<Node<'_, '_>>,
-    src: &str,
-    track: bool,
-    id: u64,
-    comments: &mut String,
-) -> Result<String> {
+fn render(b: &Block, original: Option<Node<'_, '_>>, src: &str, writer: &mut rich::Writer<'_, '_>) -> Result<String> {
+    let (track, id) = (writer.track, writer.id);
     let mut out = String::from("<w:p>");
     if let Some(grid) = &b.table {
         if b.text != table::plain(&grid.rows)
@@ -292,14 +284,22 @@ fn render(
         {
             return Err(bad());
         }
-        return grid.write();
+        return table::write(grid, original, src);
     }
     if let Some(n) = original {
         let raw = &src[n.range()];
         let open = &raw[..raw.find('>').ok_or_else(bad)?];
         out = format!("{}>", open.trim_end_matches('/'));
     }
-    let (paragraph, style) = format::properties(b, original, src)?;
+    let numbering = writer.extras.lists.change(original, b.list.as_ref())?;
+    let (paragraph, mut style) = format::properties(b, original, src, numbering)?;
+    if original.is_none() && b.runs.is_empty() {
+        if let Some(origin) = b.origin {
+            let donor = writer.origins.get(&origin).copied().ok_or_else(bad)?;
+            style = format::properties(b, Some(donor), src, None)?.1;
+        }
+    }
+    let pieces = writer.pieces(b, src, &style, original)?;
     out.push_str(&paragraph);
     let style = style.as_str();
     let mut who = format!("w:author=\"{}\"", x(b.author.as_deref().unwrap_or("Reviewer")));
@@ -320,20 +320,16 @@ fn render(
             ))
         }
         if !b.text.is_empty() {
-            out.push_str(&format!(
-                "<w:ins w:id=\"{}\" {who}>{}</w:ins>",
-                id + 1,
-                run(&b.text, style, false)
-            ))
+            out.push_str(&format!("<w:ins w:id=\"{}\" {who}>{}</w:ins>", id + 1, pieces))
         }
     } else {
-        out.push_str(&run(&b.text, style, false))
+        out.push_str(&pieces)
     }
     if let Some(comment) = b.comment.as_ref().filter(|_| track) {
         out.push_str(&format!(
             "<w:commentRangeEnd w:id=\"{id}\"/><w:r><w:commentReference w:id=\"{id}\"/></w:r>"
         ));
-        comments.push_str(&format!(
+        writer.comments.push_str(&format!(
             "<w:comment w:id=\"{id}\" {who}><w:p>{}</w:p></w:comment>",
             run(comment, "", false)
         ));
@@ -397,7 +393,7 @@ pub fn write(source: Option<&[u8]>, review: &Review, track: bool) -> Result<Vec<
     let body = body(&doc)?;
     let styles = privacy::Styles::read(&parts)?;
     let hidden = styles.hidden(doc.root_element());
-    let mut id = doc
+    let id = doc
         .descendants()
         .filter_map(|n| {
             n.attribute((W, "id"))
@@ -410,13 +406,83 @@ pub fn write(source: Option<&[u8]>, review: &Review, track: bool) -> Result<Vec<
     if id > 2_000_000_000 {
         return Err(bad());
     }
-    let mut next = review.blocks.iter();
-    let (mut output, mut comments) = (String::new(), String::new());
-    let mut at = 0;
-    for n in body.children().filter(paragraph) {
-        let requested = next.next().ok_or_else(bad)?;
-        let current = scan(n, src, &hidden);
-        if current.locked && current.before.is_some() && (!track || &current != requested) {
+    let mut writer = rich::Writer {
+        extras: rich::Extras::read(&parts, &styles)?,
+        track,
+        id,
+        comments: String::new(),
+        origins: Default::default(),
+    };
+    writer.extras.check_budget(body)?;
+    let original: Vec<_> = body
+        .children()
+        .filter(paragraph)
+        .enumerate()
+        .map(|(i, n)| {
+            let original = scan(n, src, &hidden, &writer.extras, Some(i));
+            if !original.locked && original.table.is_none() {
+                for r in n.descendants().filter(|n| n.has_tag_name((W, "r"))) {
+                    writer.origins.insert(r.range().start, r);
+                }
+            }
+            (n, original)
+        })
+        .collect();
+    let section = body.children().find(|n| n.has_tag_name((W, "sectPr")));
+    let pos = section
+        .map(|n| n.range().start)
+        .or_else(|| src[body.range()].rfind("</").map(|offset| body.range().start + offset))
+        .ok_or_else(bad)?;
+    let (mut output, mut at, mut next, mut pictures) = (String::new(), 0, 0, 0);
+    if review.blocks.is_empty()
+        || review
+            .blocks
+            .iter()
+            .skip(1)
+            .any(|b| b.section.is_some() || b.paper.is_some())
+        || review.blocks.iter().map(|b| b.text.len()).sum::<usize>() > 2 << 20
+        || review.blocks.iter().map(|b| b.runs.len()).sum::<usize>() > 100000
+    {
+        return Err(large());
+    }
+    for b in &review.blocks {
+        if output.len() > 12 << 20 {
+            return Err(large());
+        }
+        writer.id += 2;
+        let Some(i) = b.source else {
+            if b.locked || b.hidden {
+                return Err(bad());
+            }
+            let insert = original.get(next).map_or(pos, |(n, _)| n.range().start);
+            output.push_str(src.get(at..insert).ok_or_else(bad)?);
+            at = insert;
+            if let Some(pic) = &b.picture {
+                pictures += 1;
+                if pictures > 8 || !b.text.is_empty() || b.table.is_some() || b.comment.is_some() || b.before.is_some()
+                {
+                    return Err(bad());
+                }
+                output.push_str(&picture::add(&mut parts, pic, writer.id)?);
+            } else {
+                output.push_str(&render(b, None, src, &mut writer)?);
+            }
+            continue;
+        };
+        let (n, current) = original.get(i).ok_or_else(bad)?;
+        for (omitted, block) in original.get(next..i).ok_or_else(bad)? {
+            if block.locked || block.table.is_some() {
+                return Err(bad());
+            }
+            output.push_str(src.get(at..omitted.range().start).ok_or_else(bad)?);
+            at = omitted.range().end;
+        }
+        next = i + 1;
+        output.push_str(src.get(at..n.range().start).ok_or_else(bad)?);
+        at = n.range().end;
+        let mut requested = b.clone();
+        requested.section = None;
+        if current.locked && current.before.is_some() && (!track || *current != requested) {
             if (track && requested.before.is_some())
                 || !requested.locked
                 || requested.comment.is_some()
@@ -424,63 +490,50 @@ pub fn write(source: Option<&[u8]>, review: &Review, track: bool) -> Result<Vec<
             {
                 return Err(bad());
             }
-            output.push_str(&src[at..n.range().start]);
-            output.push_str(&review::resolve(n, src, requested.text == current.text)?);
-            at = n.range().end;
-            continue;
-        }
-        if &current == requested {
-            continue;
-        }
-        if current.locked
-            || requested.locked
-            || requested.hidden
-            || requested.picture.is_some()
-            || current.table.is_some() != requested.table.is_some()
-        {
-            return Err(bad());
-        }
-        id += 2;
-        output.push_str(&src[at..n.range().start]);
-        output.push_str(&render(requested, Some(n), src, track, id, &mut comments)?);
-        at = n.range().end;
-    }
-    let pos = body
-        .children()
-        .find(|n| n.has_tag_name((W, "sectPr")))
-        .map(|n| n.range().start)
-        .or_else(|| src[body.range()].rfind("</").map(|offset| body.range().start + offset))
-        .ok_or_else(bad)?;
-    output.push_str(src.get(at..pos).ok_or_else(bad)?);
-    let mut picture_count = 0;
-    for b in next {
-        if b.locked || b.hidden {
-            return Err(bad());
-        }
-        id += 2;
-        if let Some(picture) = &b.picture {
-            picture_count += 1;
-            if picture_count > 8 || !b.text.is_empty() || b.table.is_some() || b.comment.is_some() || b.before.is_some()
+            output.push_str(&review::resolve(*n, src, requested.text == current.text)?);
+        } else if *current == requested {
+            output.push_str(&src[n.range()]);
+        } else {
+            if current.locked
+                || requested.locked
+                || requested.hidden
+                || requested.picture.is_some()
+                || current.table.is_some() != requested.table.is_some()
             {
                 return Err(bad());
             }
-            output.push_str(&picture::add(&mut parts, picture, id)?);
-        } else {
-            output.push_str(&render(b, None, src, track, id, &mut comments)?);
+            output.push_str(&render(&requested, Some(*n), src, &mut writer)?);
         }
     }
-    if review.blocks.iter().skip(1).any(|b| b.paper.is_some()) {
-        return Err(bad());
+    for (n, block) in &original[next..] {
+        if block.locked || block.table.is_some() {
+            return Err(bad());
+        }
+        output.push_str(src.get(at..n.range().start).ok_or_else(bad)?);
+        at = n.range().end;
     }
-    if let Some(paper) = review.blocks.first().and_then(|b| b.paper.as_ref()) {
-        if source.is_some() {
+    output.push_str(src.get(at..pos).ok_or_else(bad)?);
+    let first = &review.blocks[0];
+    let mut after = pos;
+    if let Some(paper) = &first.paper {
+        if source.is_some() || first.section.is_some() {
             return Err(bad());
         }
         output.push_str(&page::render(&mut parts, paper)?);
     }
-    output.push_str(&src[pos..]);
-    if let Some(original) = source.filter(|_| track && output == src) {
+    if let Some(paper) = &first.section {
+        let old = page::read(&parts, body, &styles).ok_or_else(bad)?;
+        output.push_str(&page::update(&mut parts, paper, &old, section, src)?);
+        after = section.map_or(pos, |s| s.range().end);
+    }
+    output.push_str(&src[after..]);
+    let comments = writer.comments;
+    writer.extras.finish(&mut parts)?;
+    if let Some(original) = source.filter(|_| track && output == src && first.section.is_none()) {
         return Ok(original.to_vec());
+    }
+    if output.len() > 12 << 20 {
+        return Err(large());
     }
     tree(&output)?;
     set(&mut parts, MAIN, output);

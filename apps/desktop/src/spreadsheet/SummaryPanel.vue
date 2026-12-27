@@ -324,7 +324,7 @@ function swap(field: (typeof fields)[number]) {
   margin: 0;
 }
 .pivot {
-  width: clamp(300px, 27vw, 360px);
+  width: min(360px, 46vw);
   flex-shrink: 0;
   font-size: 13px;
 }
@@ -384,6 +384,7 @@ select option {
   font-size: 13px;
 }
 .matrix {
+  overflow: auto;
   border: 1px solid var(--line);
   border-radius: 8px;
   max-height: 300px;
@@ -403,6 +404,14 @@ td {
   max-width: 180px;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+th:last-child,
+td:last-child {
+  max-width: none;
+  position: sticky;
+  right: 0;
+  background: var(--panel);
+  box-shadow: -1px 0 var(--line);
 }
 th:first-child {
   text-align: left;

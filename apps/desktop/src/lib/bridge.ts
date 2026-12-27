@@ -627,3 +627,10 @@ export async function onCaptureState(handler: (state: CaptureSessionSnapshot) =>
   const { listen: on } = await import('@tauri-apps/api/event');
   return on<CaptureSessionSnapshot>('capture-state', (e) => handler(e.payload));
 }
+
+/** A read has no argument. Only the installed application knows its login item. */
+export async function quietStart(enabled?: boolean): Promise<{ enabled: boolean; available: boolean }> {
+  if (!native) return { enabled: false, available: false };
+  const { invoke } = await import('@tauri-apps/api/core');
+  return invoke('quiet_start', { enabled: enabled ?? null });
+}

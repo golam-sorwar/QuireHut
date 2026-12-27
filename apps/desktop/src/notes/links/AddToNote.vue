@@ -3,6 +3,7 @@ import { computed, nextTick, ref, shallowRef } from 'vue';
 import type { OpenedFile } from '@/bindings/OpenedFile';
 import type { Session } from '@/bindings/Session';
 import type { NoteFile } from '@/bindings/NoteFile';
+import AppIcon from '@/components/AppIcon.vue';
 import ModalDialog from '@/components/ModalDialog.vue';
 import { call } from '@/lib/bridge';
 import { openReminder } from '@/lib/store';
@@ -156,7 +157,17 @@ async function submit() {
 }
 </script>
 <template>
-  <button v-if="!hidden" type="button" class="btn" aria-haspopup="dialog" @click="start">Add to note</button>
+  <button
+    v-if="!hidden"
+    type="button"
+    class="btn"
+    title="Add to note"
+    aria-label="Add to note"
+    aria-haspopup="dialog"
+    @click="start"
+  >
+    <AppIcon name="note" :size="16" /><span class="note-caption">Add to note</span>
+  </button>
   <Teleport to="body">
     <ModalDialog v-if="target" title="Add to note" @close="close">
       <form class="attach stack" @submit.prevent="submit">

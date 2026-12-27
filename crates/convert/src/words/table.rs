@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 #[serde(default)]
 pub struct Grid {
     pub rows: Vec<Vec<String>>,
+    pub original: bool,
     pub header: bool,
     pub spans: Vec<Vec<usize>>,
     pub widths: Vec<u32>,
@@ -156,5 +157,107 @@ pub(super) fn read(n: Node<'_, '_>, src: &str) -> Option<(Grid, bool)> {
             editable = grid.write().ok()? == src[n.range()];
         }
     }
+    if !editable && editable_cells(n, grid.rows[0].len()) {
+        grid.original = true;
+        editable = true;
+    }
     Some((grid, editable))
+}
+
+// A Word table need not have been created here to change a cell. Keep every
+// other byte, including style references, cell shading and border settings.
+fn editable_cells(n: Node<'_, '_>, cols: usize) -> bool {
+    let Some(grid) = n.children().find(|c| c.has_tag_name((W, "tblGrid"))) else {
+        return false;
+    };
+    if grid.children().filter(|c| c.has_tag_name((W, "gridCol"))).count() != cols {
+        return false;
+    }
+    n.descendants().filter(|c| c.has_tag_name((W, "tc"))).all(|cell| {
+        if cell.descendants().any(|c| c.has_tag_name((W, "vMerge"))) {
+            return false;
+        }
+        let mut ps = cell.children().filter(|p| p.has_tag_name((W, "p")));
+        let Some(p) = ps.next() else {
+            return false;
+        };
+        ps.next().is_none()
+            && p.children().filter(Node::is_element).all(|r| {
+                r.has_tag_name((W, "pPr"))
+                    || r.has_tag_name((W, "r"))
+                        && r.children().filter(Node::is_element).all(|child| {
+                            child.has_tag_name((W, "t"))
+                                || child.has_tag_name((W, "rPr"))
+                                || child.has_tag_name((W, "tab"))
+                                || child.has_tag_name((W, "br")) && child.attributes().len() == 0
+                        })
+            })
+    })
+}
+
+pub(super) fn write(grid: &Grid, original: Option<Node<'_, '_>>, src: &str) -> Result<String> {
+    grid.check()?;
+    let Some(node) = original else {
+        return grid.write();
+    };
+    let (old, true) = read(node, src).ok_or_else(bad)? else {
+        return Err(bad());
+    };
+    if !old.original {
+        return grid.write();
+    }
+    if old.header != grid.header
+        || old.widths != grid.widths
+        || old.spans != grid.spans
+        || old.rows.len() != grid.rows.len()
+        || old.rows[0].len() != grid.rows[0].len()
+    {
+        return Err(bad());
+    }
+    let mut out = String::new();
+    let mut at = node.range().start;
+    for (i, tr) in node.children().filter(|c| c.has_tag_name((W, "tr"))).enumerate() {
+        let mut j = 0;
+        for cell in tr.children().filter(|c| c.has_tag_name((W, "tc"))) {
+            let text = &grid.rows[i][j];
+            if &old.rows[i][j] != text {
+                let p = cell.children().find(|p| p.has_tag_name((W, "p"))).ok_or_else(bad)?;
+                out.push_str(&src[at..p.range().start]);
+                let raw = &src[p.range()];
+                let open = raw.split_once('>').ok_or_else(bad)?.0.trim_end_matches('/');
+                out.push_str(open);
+                out.push('>');
+                if let Some(props) = p.children().find(|c| c.has_tag_name((W, "pPr"))) {
+                    out.push_str(&src[props.range()]);
+                }
+                let mut chars = text.chars().peekable();
+                let mut runs = p.children().filter(|n| n.has_tag_name((W, "r"))).peekable();
+                if runs.peek().is_none() {
+                    out.push_str(&run(text, "", false));
+                }
+                while let Some(r) = runs.next() {
+                    let style = r
+                        .children()
+                        .find(|c| c.has_tag_name((W, "rPr")))
+                        .map_or("", |s| &src[s.range()]);
+                    let count = if runs.peek().is_none() {
+                        usize::MAX
+                    } else {
+                        r.children()
+                            .filter(|t| t.has_tag_name((W, "t")))
+                            .filter_map(|t| t.text())
+                            .map(|s| s.chars().count())
+                            .sum()
+                    };
+                    let piece: String = chars.by_ref().take(count).collect();
+                    out.push_str(&run(&piece, style, false));
+                }
+                out.push_str("</w:p>");
+                at = p.range().end;
+            }
+            j += old.span(i, j);
+        }
+    }
+    out.push_str(&src[at..node.range().end]);
+    Ok(out)
 }

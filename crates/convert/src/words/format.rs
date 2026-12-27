@@ -36,6 +36,8 @@ fn enabled(s: Option<&str>) -> bool {
 fn props<'a, 'b>(p: Node<'a, 'b>, para: bool) -> Option<Node<'a, 'b>> {
     if para {
         p.children().find(|c| c.has_tag_name((W, "pPr")))
+    } else if p.has_tag_name((W, "r")) {
+        p.children().find(|c| c.has_tag_name((W, "rPr")))
     } else {
         p.children()
             .filter(|c| c.has_tag_name((W, "r")))
@@ -107,7 +109,12 @@ fn rewrite(src: &str, old: Option<Node<'_, '_>>, name: &str, mut changes: Vec<(&
     format!("<w:{name}>{before}{kept}</w:{name}>")
 }
 
-pub(super) fn properties(block: &Block, original: Option<Node<'_, '_>>, src: &str) -> Result<(String, String)> {
+pub(super) fn properties(
+    block: &Block,
+    original: Option<Node<'_, '_>>,
+    src: &str,
+    numbering: Option<String>,
+) -> Result<(String, String)> {
     let old = original.and_then(read).unwrap_or_default();
     let look = block.format.clone().unwrap_or_default();
     if look.font.as_deref().is_some_and(|s| !font(s))
@@ -147,6 +154,9 @@ pub(super) fn properties(block: &Block, original: Option<Node<'_, '_>>, src: &st
                 String::new()
             },
         ));
+    }
+    if let Some(xml) = numbering {
+        para.push(("numPr", xml));
     }
     if old.spacing != look.spacing {
         let mut attrs = String::new();

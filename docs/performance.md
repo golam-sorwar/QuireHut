@@ -14,6 +14,8 @@ The [local desktop check](benchmarks.md#desktop-workspaces-on-macos) measured a 
 
 ## Spreadsheet Studio
 
+In a separate two-column test on a Mac, changing the last of a million records took 129 ms. Undo took 47 ms and redo took 24 ms. Saving and checking a new Excel copy took 6.88 seconds. See the [editing measurements](benchmarks.md#spreadsheet-studio-on-macos) for the scope of this test.
+
 Two runs on a Mac with debug binaries and other tests running gave these results. The [local workbook checks](benchmarks.md#spreadsheet-studio-on-macos) describe the fixtures and what each timer includes. The second run also checked a full Excel copy and a larger CSV.
 
 | Task | First run | Extended run | Target |

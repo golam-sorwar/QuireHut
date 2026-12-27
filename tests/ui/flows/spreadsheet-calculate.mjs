@@ -105,7 +105,7 @@ export default async function spreadsheetCalculate({ page, home, out, post, pres
   const start = Date.now();
   await post('/open', [source]);
   const pane = view().getByRole('region', { name: 'Spreadsheet Studio' });
-  await pane.getByText('Read only', { exact: true }).waitFor({ timeout });
+  await pane.getByText('Saved', { exact: true }).waitFor({ timeout });
   const loaded = Date.now();
   await press('Filter Month');
   const filter = pane.getByRole('complementary', { name: 'Filter' });

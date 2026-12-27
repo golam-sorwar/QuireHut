@@ -1,0 +1,773 @@
+//! Change only the requested worksheet layout or sheet list. Relationships
+//! attached to complex sheets are never detached or copied by approximation.
+use super::*;
+use crate::ooxml::{HEAD, REL};
+use structure::Change;
+const TYPES: &str = "[Content_Types].xml";
+const RELS: &str = "xl/_rels/workbook.xml.rels";
+const INDEX: &str = "xl/workbook.xml";
+
+#[derive(Deserialize, Debug)]
+#[serde(
+    tag = "op",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub(super) enum Operation {
+    ChoiceList {
+        first_row: usize,
+        last_row: usize,
+        first_column: usize,
+        last_column: usize,
+        values: Vec<String>,
+    },
+    ColourRule {
+        first_row: usize,
+        last_row: usize,
+        first_column: usize,
+        last_column: usize,
+        kind: String,
+        value: String,
+        fill: String,
+    },
+    Freeze {
+        rows: usize,
+        columns: usize,
+    },
+    HideRow {
+        at: usize,
+    },
+    HideColumn {
+        at: usize,
+    },
+    Merge {
+        first_row: usize,
+        last_row: usize,
+        first_column: usize,
+        last_column: usize,
+    },
+    AddSheet {
+        name: String,
+    },
+    RenameSheet {
+        name: String,
+    },
+    CopySheet {
+        name: String,
+    },
+    DeleteSheet,
+    MoveSheet {
+        at: usize,
+    },
+    InsertRow {
+        at: usize,
+    },
+    InsertColumn {
+        at: usize,
+    },
+    DeleteRow {
+        at: usize,
+    },
+    DeleteColumn {
+        at: usize,
+    },
+    MoveRow {
+        at: usize,
+        to: usize,
+    },
+    MoveColumn {
+        at: usize,
+        to: usize,
+    },
+}
+// Selections are made on the original grid. The writer patches a fresh
+// revision after every step, so translate each selection through the exact
+// same shifts as the worksheet. A move destination and freeze counts are
+// absolute layout positions, not selections of source records.
+fn rebase(actions: &mut [Operation]) -> Result<()> {
+    use Operation::*;
+    let mut shifts: Vec<Change> = Vec::new();
+    let ambiguous = || {
+        FfError::invalid(
+        "An earlier change removed or split this selection. Undo that change or reopen the saved copy and select again."
+    )
+    };
+    for action in actions {
+        for &shift in &shifts {
+            let follow = |n: &mut usize| -> Result<()> {
+                *n = shift.remap(check(*n, shift.row)?)?.ok_or_else(ambiguous)?;
+                Ok(())
+            };
+            match action {
+                InsertRow { at } | DeleteRow { at } | MoveRow { at, .. } | HideRow { at } if shift.row => follow(at)?,
+                InsertColumn { at } | DeleteColumn { at } | MoveColumn { at, .. } | HideColumn { at } if !shift.row => {
+                    follow(at)?
+                }
+                Merge {
+                    first_row,
+                    last_row,
+                    first_column,
+                    last_column,
+                }
+                | ChoiceList {
+                    first_row,
+                    last_row,
+                    first_column,
+                    last_column,
+                    ..
+                }
+                | ColourRule {
+                    first_row,
+                    last_row,
+                    first_column,
+                    last_column,
+                    ..
+                } => {
+                    let (lo, hi) = if shift.row {
+                        (first_row, last_row)
+                    } else {
+                        (first_column, last_column)
+                    };
+                    if *lo > *hi {
+                        return Err(invalid());
+                    }
+                    let span = *hi - *lo;
+                    // If one selected record moved, the resulting set may no
+                    // longer be contiguous even when its endpoints did not move.
+                    if span > 0 && shift.to.is_some() && (*lo..=*hi).contains(&shift.at) {
+                        return Err(ambiguous());
+                    }
+                    follow(lo)?;
+                    follow(hi)?;
+                    if hi.checked_sub(*lo) != Some(span) {
+                        return Err(ambiguous());
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(shift) = movement(action)? {
+            shifts.push(shift);
+        }
+    }
+    Ok(())
+}
+
+fn movement(op: &Operation) -> Result<Option<Change>> {
+    use Operation::*;
+    let (row, at, to, delete) = match *op {
+        InsertRow { at } => (true, at, None, false),
+        InsertColumn { at } => (false, at, None, false),
+        DeleteRow { at } => (true, at, None, true),
+        DeleteColumn { at } => (false, at, None, true),
+        MoveRow { at, to } => (true, at, Some(to), false),
+        MoveColumn { at, to } => (false, at, Some(to), false),
+        _ => return Ok(None),
+    };
+    Ok(Some(Change {
+        row,
+        at: check(at, row)?,
+        to: to.map(|n| check(n, row)).transpose()?,
+        delete,
+    }))
+}
+
+type Plan = Vec<(String, Vec<Operation>)>;
+pub(super) fn plan(params: &Value, default: &str) -> Result<Plan> {
+    let mut list = Vec::new();
+    let mut count = 0;
+    for item in params["sheets"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_else(|| std::slice::from_ref(params))
+    {
+        if item["steps"].is_null() {
+            continue;
+        }
+        let mut actions: Vec<Operation> = serde_json::from_value(item["steps"].clone()).map_err(|_| invalid())?;
+        if actions.is_empty() {
+            continue;
+        }
+        count += actions.len();
+        if count > 128 {
+            return Err(large());
+        }
+        if actions.iter().any(|op| matches!(op, Operation::DeleteSheet))
+            && (actions.len() > 1 || item["edits"].as_array().is_some_and(|a| !a.is_empty()))
+        {
+            return Err(invalid());
+        }
+        let name = if params["sheets"].is_array() {
+            item["sheet"].as_str().ok_or_else(invalid)?
+        } else {
+            default
+        };
+        rebase(&mut actions)?;
+        list.push((name.to_owned(), actions));
+    }
+    Ok(list)
+}
+
+fn check(at: usize, row: bool) -> Result<usize> {
+    if at == 0 || at > if row { 1048576 } else { 16384 } {
+        return Err(invalid());
+    }
+    Ok(at)
+}
+fn freeze(src: &str, root: El, rows: usize, columns: usize) -> Result<String> {
+    if rows >= 1048576 || columns >= 16384 {
+        return Err(invalid());
+    }
+    let mut pane = String::new();
+    if rows > 0 || columns > 0 {
+        let first = address((rows + 1, columns + 1));
+        let active = if rows == 0 {
+            "topRight"
+        } else if columns == 0 {
+            "bottomLeft"
+        } else {
+            "bottomRight"
+        };
+        pane = format!(
+            r#"<pane xSplit="{columns}" ySplit="{rows}" topLeftCell="{first}" activePane="{active}" state="frozen"/><selection pane="{active}" activeCell="{first}" sqref="{first}"/>"#
+        );
+    }
+    let fresh = format!(r#"<sheetView workbookViewId="0">{pane}</sheetView>"#);
+    if let Some(views) = root.kid("sheetViews") {
+        if views.kids("sheetView").count() != 1 {
+            return Err(unsupported());
+        }
+        let view = views.kid("sheetView").ok_or_else(unsupported)?;
+        let mut content = opening(src, view, &[("topLeftCell", None)])? + &pane;
+        for child in view.children().filter(|n| !n.is("pane") && !n.is("selection")) {
+            content.push_str(&src[child.range()]);
+        }
+        content.push_str("</sheetView>");
+        return patch(src, vec![(view.range(), content)]);
+    }
+    let at = root
+        .children()
+        .find(|c| c.is_element() && !c.is("sheetPr") && !c.is("dimension"))
+        .ok_or_else(unsupported)?
+        .range()
+        .start;
+    patch(src, vec![(at..at, format!("<sheetViews>{fresh}</sheetViews>"))])
+}
+fn hide_row(src: &str, root: El, at: usize) -> Result<String> {
+    check(at, true)?;
+    let data = root.kid("sheetData").ok_or_else(unsupported)?;
+    let mut n = 0;
+    let new = format!(r#"<row r="{at}" hidden="1"/>"#);
+    for row in data.kids("row") {
+        n = row_number(row, n)?;
+        if n == at {
+            let value = append_to(src, row, "", &[("hidden", Some("1".into()))])?;
+            return patch(src, vec![(row.range(), value)]);
+        }
+        if n > at {
+            let pos = row.range().start;
+            return patch(src, vec![(pos..pos, new)]);
+        }
+    }
+    patch(src, vec![(data.range(), append_to(src, data, &new, &[])?)])
+}
+fn hide_col(src: &str, root: El, at: usize) -> Result<String> {
+    check(at, false)?;
+    let new = format!(r#"<col min="{at}" max="{at}" hidden="1"/>"#);
+    let Some(cols) = root.kid("cols") else {
+        let pos = root.kid("sheetData").ok_or_else(unsupported)?.range().start;
+        return patch(src, vec![(pos..pos, format!("<cols>{new}</cols>"))]);
+    };
+    if root.kids("cols").count() != 1 {
+        return Err(unsupported());
+    }
+    let mut previous = 0;
+    let mut updated = opening(src, cols, &[])?;
+    let mut found = false;
+    for col in cols.children().filter(|c| c.is_element()) {
+        if !col.is("col") {
+            return Err(unsupported());
+        }
+        let get = |key: &str| {
+            col.at(key)
+                .and_then(|s| s.parse::<usize>().ok())
+                .ok_or_else(unsupported)
+        };
+        let (min, max) = (get("min")?, get("max")?);
+        if min <= previous || max < min || max > 16384 {
+            return Err(unsupported());
+        }
+        previous = max;
+        if !found && at < min {
+            updated.push_str(&new);
+            found = true;
+        }
+        if (min..=max).contains(&at) {
+            let span = |a: usize, b: usize, hidden: bool| {
+                let mut attrs = vec![("min", Some(a.to_string())), ("max", Some(b.to_string()))];
+                if hidden {
+                    attrs.push(("hidden", Some("1".into())))
+                }
+                append_to(src, col, "", &attrs)
+            };
+            if min < at {
+                updated.push_str(&span(min, at - 1, false)?)
+            }
+            updated.push_str(&span(at, at, true)?);
+            if max > at {
+                updated.push_str(&span(at + 1, max, false)?)
+            }
+            found = true;
+        } else {
+            updated.push_str(&src[col.range()])
+        }
+    }
+    if !found {
+        updated.push_str(&new)
+    }
+    updated.push_str("</cols>");
+    patch(src, vec![(cols.range(), updated)])
+}
+fn merge(src: &str, root: El, start: Coord, end: Coord) -> Result<String> {
+    let (a, b) = (check(start.0, true)?, check(start.1, false)?);
+    let (c, d) = (check(end.0, true)?, check(end.1, false)?);
+    if c < a || d < b || start == end || (c - a + 1).saturating_mul(d - b + 1) > 100000 {
+        return Err(invalid());
+    }
+    let mut r = 0;
+    for row in root.kid("sheetData").ok_or_else(unsupported)?.kids("row") {
+        r = row_number(row, r)?;
+        if r < a || r > c {
+            continue;
+        }
+        let mut n = 0;
+        for cell in row.kids("c") {
+            n = column_number(cell, r, n)?;
+            if (b..=d).contains(&n)
+                && (r, n) != start
+                && (cell.children().any(|ch| ch.is_element()) || cell.at("cm").is_some() || cell.at("vm").is_some())
+            {
+                return Err(FfError::invalid(
+                    "Only the first cell of a merged range can contain a value. Move the other values first.",
+                ));
+            }
+        }
+    }
+    let new = format!(r#"<mergeCell ref="{}:{}"/>"#, address(start), address(end));
+    if let Some(merges) = root.kid("mergeCells") {
+        let mut count = 1;
+        for existing in merges.kids("mergeCell") {
+            let [r, k, s, l] = existing
+                .at("ref")
+                .and_then(crate::builtin::xlsx::area)
+                .ok_or_else(unsupported)?;
+            if r < c && k < d && s + 1 >= a && l + 1 >= b {
+                return Err(unsupported());
+            }
+            count += 1;
+        }
+        return patch(
+            src,
+            vec![(
+                merges.range(),
+                append_to(src, merges, &new, &[("count", Some(count.to_string()))])?,
+            )],
+        );
+    }
+    let at = root
+        .children()
+        .filter(|c| c.is_element())
+        .filter(|c| {
+            matches!(
+                c.tag_name().name(),
+                "sheetData"
+                    | "sheetCalcPr"
+                    | "sheetProtection"
+                    | "protectedRanges"
+                    | "scenarios"
+                    | "autoFilter"
+                    | "sortState"
+                    | "dataConsolidate"
+                    | "customSheetViews"
+            )
+        })
+        .map(|c| c.range().end)
+        .next_back()
+        .ok_or_else(unsupported)?;
+    patch(
+        src,
+        vec![(at..at, format!(r#"<mergeCells count="1">{new}</mergeCells>"#))],
+    )
+}
+fn layout(src: &str, op: &Operation, sheet: &str) -> Result<Option<String>> {
+    use Operation::*;
+    let d = tree(src)?;
+    let root = d.root_element();
+    if root.lookup_namespace_uri(None) != Some(NS) || root.kid("sheetProtection").is_some() {
+        return Err(unsupported());
+    }
+    let result = match *op {
+        Freeze { rows, columns } => freeze(src, root, rows, columns)?,
+        HideRow { at } => hide_row(src, root, at)?,
+        HideColumn { at } => hide_col(src, root, at)?,
+        Merge {
+            first_row,
+            last_row,
+            first_column,
+            last_column,
+        } => merge(src, root, (first_row, first_column), (last_row, last_column))?,
+        _ => match movement(op)? {
+            Some(change) => structure::shift(src, change, sheet)?,
+            None => return Ok(None),
+        },
+    };
+    Ok(Some(result))
+}
+
+struct Tab {
+    source: String,
+    name: String,
+    xml: String,
+    id: u32,
+    rid: String,
+    hidden: bool,
+    index: usize,
+}
+fn available(name: &str, tabs: &[Tab]) -> Result<()> {
+    if name.trim().is_empty()
+        || name.trim() != name
+        || name.encode_utf16().count() > 31
+        || name.contains(['*', '?', ':', '/', '\\', '[', ']'])
+        || name.chars().any(char::is_control)
+        || name.starts_with('\'')
+        || name.ends_with('\'')
+        || name.eq_ignore_ascii_case("history")
+        || tabs.iter().any(|t| t.name.to_lowercase() == name.to_lowercase())
+    {
+        return Err(FfError::invalid(
+            "Choose a different sheet name of up to 31 characters.",
+        ));
+    }
+    Ok(())
+}
+fn part(book: &mut Book, changed: &HashMap<String, String>, path: &str) -> Result<String> {
+    changed.get(path).cloned().map_or_else(|| read_text(book, path), Ok)
+}
+fn add_item(src: &str, element: &str) -> Result<String> {
+    let d = tree(src)?;
+    let root = d.root_element();
+    patch(src, vec![(root.range(), append_to(src, root, element, &[])?)])
+}
+fn remove_item(src: &str, key: &str, value: &str) -> Result<String> {
+    let d = tree(src)?;
+    let root = d.root_element();
+    let mut found = root.children().filter(|n| n.is_element() && n.at(key) == Some(value));
+    let item = found.next().ok_or_else(unsupported)?;
+    if found.next().is_some() {
+        return Err(unsupported());
+    }
+    patch(src, vec![(item.range(), String::new())])
+}
+fn guard(book: &mut Book, changed: &HashMap<String, String>, files: &HashSet<String>, index: El) -> Result<()> {
+    if index
+        .kid("definedNames")
+        .is_some_and(|node| node.kid("definedName").is_some())
+        || files.iter().any(|s| {
+            s.starts_with("xl/charts/")
+                || s.starts_with("xl/pivot")
+                || s.starts_with("xl/tables/")
+                || s.ends_with(".bin")
+                || s == "xl/calcchain.xml"
+        })
+    {
+        return Err(unsupported());
+    }
+    let mut bytes = SIZE;
+    for (_, path) in book.sheets.clone() {
+        let text = part(book, changed, &path)?;
+        bytes = bytes.checked_sub(text.len()).ok_or_else(large)?;
+        if text.contains('!') || text.to_ascii_uppercase().contains("INDIRECT(") {
+            return Err(unsupported());
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn apply(book: &mut Book, changed: &mut HashMap<String, String>, plan: Plan) -> Result<HashSet<String>> {
+    use Operation::*;
+    let mut removed = HashSet::new();
+    if plan.is_empty() {
+        return Ok(removed);
+    }
+    let mut files: HashSet<_> = book.pack.names().into_iter().map(|s| s.to_lowercase()).collect();
+    let index = changed.get(INDEX).cloned().ok_or_else(unsupported)?;
+    let doc = tree(&index)?;
+    let root = doc.root_element();
+    if root.lookup_namespace_uri(None) != Some(NS) {
+        return Err(unsupported());
+    }
+    let group = root.kid("sheets").ok_or_else(unsupported)?;
+    let mut tabs = Vec::new();
+    for (i, node) in group.kids("sheet").enumerate() {
+        let name = node.at("name").ok_or_else(unsupported)?.to_owned();
+        let hidden = node.at("state").is_some_and(|v| v != "visible");
+        tabs.push(Tab {
+            source: name.clone(),
+            name,
+            xml: index[node.range()].to_owned(),
+            id: node
+                .at("sheetId")
+                .and_then(|s| s.parse().ok())
+                .ok_or_else(unsupported)?,
+            rid: node.rel("id").ok_or_else(unsupported)?.to_owned(),
+            hidden,
+            index: i,
+        });
+    }
+    if tabs.len() != book.sheets.len() {
+        return Err(unsupported());
+    }
+    let mut next = tabs.iter().map(|t| t.id).max().ok_or_else(unsupported)?;
+    let expand_links = plan.iter().flat_map(|(_, ops)| ops).all(|op| {
+        !matches!(
+            op,
+            DeleteSheet
+                | RenameSheet { .. }
+                | MoveSheet { .. }
+                | AddSheet { .. }
+                | CopySheet { .. }
+                | MoveRow { .. }
+                | MoveColumn { .. }
+                | DeleteRow { .. }
+                | DeleteColumn { .. }
+        )
+    });
+    let mut checked = false;
+    let mut reorder = false;
+    let mut budget = 256usize << 20;
+    for (sheet, actions) in plan {
+        let path = book
+            .sheets
+            .iter()
+            .find(|(s, _)| !s.hidden && s.name == sheet)
+            .ok_or_else(missing)?
+            .1
+            .clone();
+        let base = path.strip_prefix("xl/worksheets/").ok_or_else(unsupported)?;
+        let related = files.contains(&format!("xl/worksheets/_rels/{}.rels", base.to_lowercase()));
+        for action in actions {
+            let src = part(book, changed, &path)?;
+            budget = budget.checked_sub(src.len()).ok_or_else(large)?;
+            let structure = matches!(
+                action,
+                InsertRow { .. }
+                    | InsertColumn { .. }
+                    | DeleteRow { .. }
+                    | DeleteColumn { .. }
+                    | MoveRow { .. }
+                    | MoveColumn { .. }
+            );
+            if structure && expand_links {
+                if files.iter().any(|s| {
+                    s.starts_with("xl/charts/")
+                        || s.starts_with("xl/pivot")
+                        || s.starts_with("xl/tables/")
+                        || s.ends_with(".bin")
+                        || s == "xl/calcchain.xml"
+                }) {
+                    return Err(unsupported());
+                }
+                let row = matches!(action, InsertRow { .. });
+                let at = match action {
+                    InsertRow { at } | InsertColumn { at } => check(at, row)?,
+                    _ => return Err(unsupported()),
+                };
+                let change = Change {
+                    row,
+                    at,
+                    delete: false,
+                    to: None,
+                };
+                let index = changed.get(INDEX).ok_or_else(unsupported)?;
+                if let Some(new) = structure::linked(index, change, &sheet, false)? {
+                    changed.insert(INDEX.into(), new);
+                }
+                for (other, target) in book.sheets.clone() {
+                    if target == path {
+                        continue;
+                    }
+                    let xml = part(book, changed, &target)?;
+                    budget = budget.checked_sub(xml.len()).ok_or_else(large)?;
+                    if let Some(new) = structure::linked(&xml, change, &sheet, other.hidden)? {
+                        changed.insert(target, new);
+                    }
+                }
+            } else if !checked && (structure || matches!(action, DeleteSheet | RenameSheet { .. } | MoveSheet { .. })) {
+                guard(book, changed, &files, root)?;
+                checked = true;
+            }
+            if related && (structure || matches!(action, DeleteSheet | CopySheet { .. } | Merge { .. })) {
+                return Err(unsupported());
+            }
+            if let Some(result) = layout(&src, &action, &sheet)? {
+                changed.insert(path.clone(), result);
+                continue;
+            }
+            match &action {
+                ChoiceList {
+                    first_row,
+                    last_row,
+                    first_column,
+                    last_column,
+                    values,
+                } => {
+                    let range = rules::range((*first_row, *first_column), (*last_row, *last_column))?;
+                    changed.insert(path.clone(), rules::dropdown(&src, &range, values)?);
+                    continue;
+                }
+                ColourRule {
+                    first_row,
+                    last_row,
+                    first_column,
+                    last_column,
+                    kind,
+                    value,
+                    fill,
+                } => {
+                    let range = rules::range((*first_row, *first_column), (*last_row, *last_column))?;
+                    let key = book
+                        .rels
+                        .values()
+                        .find(|r| !r.outside && r.kind == "styles")
+                        .ok_or_else(unsupported)?
+                        .target
+                        .clone();
+                    let (styles, id) = rules::differential(&part(book, changed, &key)?, fill)?;
+                    changed.insert(key, styles);
+                    changed.insert(path.clone(), rules::colour(&src, &range, kind, value, id)?);
+                    continue;
+                }
+                _ => {}
+            }
+            let pos = tabs.iter().position(|t| t.source == sheet).ok_or_else(unsupported)?;
+            let copying = matches!(action, CopySheet { .. });
+            match action {
+                MoveSheet { at } => {
+                    if at == 0 || at > tabs.len() {
+                        return Err(invalid());
+                    }
+                    let tab = tabs.remove(pos);
+                    tabs.insert(at - 1, tab);
+                }
+                RenameSheet { name } => {
+                    available(&name, &tabs)?;
+                    let original = group.kids("sheet").nth(tabs[pos].index).ok_or_else(unsupported)?;
+                    tabs[pos].xml = append_to(&index, original, "", &[("name", Some(name.clone()))])?;
+                    tabs[pos].name = name;
+                }
+                DeleteSheet => {
+                    if tabs.iter().filter(|t| !t.hidden).count() < 2 || src.contains("t=\"s\"") || src.contains("t='s'")
+                    {
+                        return Err(unsupported());
+                    }
+                    let tab = tabs.remove(pos);
+                    changed.insert(RELS.into(), remove_item(&part(book, changed, RELS)?, "Id", &tab.rid)?);
+                    changed.insert(
+                        TYPES.into(),
+                        remove_item(&part(book, changed, TYPES)?, "PartName", &format!("/{path}"))?,
+                    );
+                    changed.remove(&path);
+                    removed.insert(path.clone());
+                }
+                AddSheet { name } | CopySheet { name } => {
+                    available(&name, &tabs)?;
+
+                    let xml = if copying {
+                        let d = tree(&src)?;
+                        if d.descendants().any(|n| {
+                            n.is_element()
+                                && (n.at("codeName").is_some()
+                                    || n.rel("id").is_some()
+                                    || n.at("tabSelected").is_some_and(crate::builtin::pack::on))
+                        }) {
+                            return Err(unsupported());
+                        }
+                        src
+                    } else {
+                        format!(r#"{HEAD}<worksheet xmlns="{NS}"><sheetData/></worksheet>"#)
+                    };
+                    let mut rels = part(book, changed, RELS)?;
+                    let (part_name, rid) = loop {
+                        next = next.checked_add(1).filter(|v| *v <= 65534).ok_or_else(large)?;
+                        let p = format!("xl/worksheets/sheet{next}.xml");
+                        let rid = format!("rSheet{next}");
+                        if !files.contains(&p) && !rels.contains(&rid) {
+                            break (p, rid);
+                        }
+                    };
+                    let rel = format!(
+                        r#"<Relationship Id="{rid}" Type="{REL}/worksheet" Target="worksheets/sheet{next}.xml"/>"#
+                    );
+                    rels = add_item(&rels, &rel)?;
+                    changed.insert(RELS.into(), rels);
+                    let over = format!(
+                        r#"<Override PartName="/{part_name}" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>"#
+                    );
+                    changed.insert(TYPES.into(), add_item(&part(book, changed, TYPES)?, &over)?);
+                    files.insert(part_name.clone());
+                    changed.insert(part_name, xml);
+                    let xml = format!(
+                        r#"<sheet xmlns:r="{REL}" name="{}" sheetId="{next}" r:id="{rid}"/>"#,
+                        x(&name)
+                    );
+                    tabs.push(Tab {
+                        source: String::new(),
+                        name,
+                        xml,
+                        id: next,
+                        rid,
+                        hidden: false,
+                        index: usize::MAX,
+                    });
+                }
+                _ => return Err(invalid()),
+            }
+            reorder = true;
+        }
+    }
+    if reorder {
+        let mut changes = Vec::new();
+        if let Some(views) = root.kid("bookViews") {
+            for view in views.kids("workbookView") {
+                let mut attrs = Vec::new();
+                for key in ["activeTab", "firstSheet"] {
+                    let old = view
+                        .at(key)
+                        .unwrap_or("0")
+                        .parse::<usize>()
+                        .map_err(|_| unsupported())?;
+                    let new = tabs
+                        .iter()
+                        .position(|t| t.index == old)
+                        .or_else(|| tabs.iter().position(|t| !t.hidden))
+                        .ok_or_else(unsupported)?;
+                    if old != new {
+                        attrs.push((key, Some(new.to_string())))
+                    }
+                }
+                if !attrs.is_empty() {
+                    changes.push((view.range(), append_to(&index, view, "", &attrs)?))
+                }
+            }
+        }
+        let mut listed = opening(&index, group, &[])?;
+        for tab in tabs {
+            listed.push_str(&tab.xml)
+        }
+        listed.push_str("</sheets>");
+        changes.push((group.range(), listed));
+        changed.insert(INDEX.into(), patch(&index, changes)?);
+    }
+    Ok(removed)
+}

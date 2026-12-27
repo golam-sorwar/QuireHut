@@ -82,6 +82,46 @@ async function picture() {
   pen.drawImage(image, 0, 0, png.width, png.height);
   return png.toDataURL('image/png');
 }
+const types = ['Bar', 'Column', 'Area', 'Line', 'Pie', 'Scatter'];
+const miniature = computed(() =>
+  y.value.map((n, i) => ({
+    x: 6 + (i / (y.value.length - 1 || 1)) * 62,
+    scatter: scatter.value
+      ? 6 + ((x.value[i]! - Math.min(...x.value)) / (Math.max(...x.value) - Math.min(...x.value) || 1)) * 62
+      : 6 + (i / (y.value.length - 1 || 1)) * 62,
+    y: 36 - 30 * unit(n),
+  })),
+);
+const line = computed(() => miniature.value.map((p) => p.x + ',' + p.y).join(' '));
+const saving = ref(false);
+async function saveExcel() {
+  if (!props.handle || saving.value) return;
+  saving.value = true;
+  try {
+    const choice = await call('pickSave', { name: (props.name ?? 'Summary').replace(/\.[^.]+$/, '') + '-chart.xlsx' });
+    if (!choice) return;
+    const stack = kind.value === 'Bar' && stacked.value;
+    const series = stack
+      ? props.data.columns
+          .map((name, i) => ({ name, values: rows.value.map((r) => r.values[i] ?? null) }))
+          .filter((s) => s.values.some((v) => v != null))
+      : [{ name: caption.value, values: y.value }];
+    const chart = {
+      title: caption.value,
+      kind: stack ? 'Stacked' : kind.value,
+      labels: rows.value.map((r) => r.label),
+      showLabels: labels.value,
+      colours: colours.value,
+      series,
+    };
+    await call('runTool', { kind: 'table.chart', handles: [props.handle], params: { chart }, saveGrant: choice.grant });
+    message.value = 'Saved an editable Excel chart.';
+  } catch (e) {
+    message.value = readFailure(e);
+  } finally {
+    saving.value = false;
+  }
+}
 async function save() {
   message.value = '';
   try {
@@ -105,6 +145,73 @@ async function save() {
 </script>
 <template>
   <div v-if="edit" class="options">
+    <div class="chart-previews">
+      <button
+        type="button"
+        class="btn"
+        v-for="name in types"
+        :key="name"
+        :aria-pressed="kind === name"
+        @click="style = name"
+        :disabled="(name === 'Pie' && !pie) || (name === 'Scatter' && !scatter)"
+        :title="
+          name === 'Scatter' && !scatter ? 'Choose numeric row labels' : name === 'Pie' && !pie ? 'Choose positive values' : name
+        "
+      >
+        <svg aria-hidden="true" viewBox="0 0 74 42" :fill="tone(0)">
+          <template v-if="name === 'Bar'">
+            <rect
+              v-for="(pt, i) in miniature"
+              :key="i"
+              x="5"
+              :y="4 + (i * 34) / y.length"
+              :width="(36 - pt.y) * 2.1"
+              :height="28 / y.length"
+              rx="1"
+            />
+          </template>
+          <template v-else-if="name === 'Column'">
+            <rect
+              v-for="(pt, i) in miniature"
+              :key="i"
+              :x="6 + (i * 64) / y.length"
+              :y="pt.y"
+              :width="52 / y.length"
+              :height="36 - pt.y"
+              rx="1"
+            />
+          </template>
+          <template v-else-if="name === 'Pie' && pie">
+            <circle
+              v-for="(p, i) in slices"
+              :key="i"
+              fill="none"
+              cx="37"
+              cy="21"
+              r="9"
+              stroke-width="18"
+              :stroke="tone(i)"
+              pathLength="100"
+              :stroke-dasharray="p.value + ' 100'"
+              :stroke-dashoffset="-p.start"
+            />
+          </template>
+          <template v-else-if="name === 'Scatter' && scatter">
+            <circle v-for="(pt, i) in miniature" :key="i" :cx="pt.scatter" :cy="pt.y" r="2.5" />
+          </template>
+          <polyline
+            v-else-if="name === 'Area' || name === 'Line'"
+            :stroke="tone(0)"
+            stroke-width="2"
+            :fill="name === 'Area' ? tone(0) : 'none'"
+            :points="name === 'Area' ? '6,36 ' + line + ' 68,36' : line"
+          />
+          <text v-else x="37" y="25" text-anchor="middle" fill="currentColor" font-size="10">
+            {{ name === 'Pie' ? 'Positive' : 'Numeric' }}
+          </text></svg
+        >{{ name }}
+      </button>
+    </div>
     <label
       >Chart type<select class="select" v-model="style">
         <option>Auto</option>
@@ -231,10 +338,35 @@ async function save() {
     </g>
   </svg>
   <p v-if="data.rows.length > 12" class="muted">Chart shows up to the first 12 groups with values.</p>
-  <button v-if="edit" class="btn" @click="save">Save chart as SVG</button><span role="status">{{ message }}</span>
+  <button v-if="edit" class="btn" @click="save">Save chart as SVG</button
+  ><button class="btn" type="button" v-if="edit && handle" :disabled="saving || !rows.length" @click="saveExcel">
+    Save chart in Excel</button
+  ><span role="status">{{ message }}</span>
   <SendTo v-if="edit && rows.length" :title="[caption, name].filter(Boolean).join(' · ')" :picture="picture" />
 </template>
 <style scoped>
+.chart-previews {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+}
+.chart-previews button {
+  height: auto;
+  flex-direction: column;
+  gap: 0;
+  padding: 4px;
+  min-width: 0;
+  font-size: 12px;
+}
+.chart-previews button[aria-pressed='true'] {
+  border-color: var(--action);
+  background: var(--tint);
+}
+.chart-previews svg {
+  width: 100%;
+  margin: 0;
+  height: 40px;
+}
 svg {
   display: block;
   width: 100%;

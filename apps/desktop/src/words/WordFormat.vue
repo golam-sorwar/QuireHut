@@ -6,7 +6,7 @@ import type { Appearance } from './layout';
 import { heading } from './layout';
 import type { Block } from './review';
 const props = defineProps<{ block: Block; disabled: boolean }>();
-const emit = defineEmits<{ change: [block: Block] }>();
+const emit = defineEmits<{ change: [block: Block]; apply: [updates: Appearance] }>();
 const look = computed(() => props.block.format ?? {});
 const functions = [
   ['bold', 'Bold'],
@@ -28,7 +28,7 @@ const fonts = computed(() => [
 ]);
 const more = ref(false);
 function apply(updates: Appearance) {
-  if (!props.disabled) emit('change', { ...props.block, format: { ...look.value, ...updates } });
+  if (!props.disabled) emit('apply', updates);
 }
 defineExpose({ open: () => (more.value = true) });
 </script>
@@ -76,7 +76,7 @@ defineExpose({ open: () => (more.value = true) });
     v-for="[key, name] in functions"
     :key="key"
     class="btn quiet"
-    :title="name + ' for this paragraph'"
+    :title="name + ' (selection or paragraph)'"
     :aria-label="name"
     :aria-pressed="!!look[key]"
     :disabled="disabled"
@@ -86,7 +86,7 @@ defineExpose({ open: () => (more.value = true) });
   </button>
   <button
     class="btn quiet"
-    title="Highlight paragraph"
+    title="Highlight text"
     aria-label="Highlight"
     :aria-pressed="!!look.highlight && look.highlight !== 'none'"
     :disabled="disabled"
@@ -158,7 +158,7 @@ defineExpose({ open: () => (more.value = true) });
             <option value="480">Double</option>
           </select></label
         >
-        <p class="muted">Changes apply to this whole paragraph. Use Undo to step back.</p>
+        <p class="muted">Choose text to format specific words. Alignment and spacing apply to paragraphs.</p>
         <div class="row">
           <button class="btn" @click="emit('change', { ...block, format: undefined })">Clear direct formatting</button
           ><button class="btn primary" @click="more = false">Done</button>

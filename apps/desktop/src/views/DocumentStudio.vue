@@ -4,6 +4,8 @@ import type { OpenedFile } from '@/bindings/OpenedFile';
 import type { OfficePreview } from '@/bindings/OfficePreview';
 import type { HistoryItem } from '@/bindings/HistoryItem';
 import AppIcon from '@/components/AppIcon.vue';
+import StudioScene from '@/components/work/StudioScene.vue';
+import { activeId, closeTab, active } from '@/lib/store';
 import FileThumb from '@/components/FileThumb.vue';
 import PdfEditor from './PdfEditor.vue';
 import { asError, call } from '@/lib/bridge';
@@ -20,7 +22,7 @@ const sent = incoming.get(props.id);
 incoming.delete(props.id);
 const editing = ref(!!sent);
 const useSent = ref(!!sent);
-const additions = import.meta.glob<import('vue').Component>('../documents/{organise,export,privateNotes}.vue', {
+const additions = import.meta.glob<import('vue').Component>('../documents/{organise,export}.vue', {
   import: 'default',
 });
 const slot = (name: string) => {
@@ -28,8 +30,7 @@ const slot = (name: string) => {
   return load && defineAsyncComponent(load);
 };
 const Organise = slot('organise'),
-  ExportText = slot('export'),
-  PrivateNotes = slot('privateNotes');
+  ExportText = slot('export');
 const source = computed(() => props.files[0]),
   query = ref(''),
   saving = ref(false);
@@ -90,9 +91,21 @@ onBeforeUnmount(() => {
   stop();
   if (result.value) release(result.value.session.session);
 });
+const shelf = ref<HTMLElement>();
+function finishOpen() {
+  const opened = active.value;
+  if (
+    activeId.value !== props.id &&
+    (opened.kind === 'document' || (opened.kind === 'tool' && opened.tool === 'document-studio' && opened.files.length > 0)) &&
+    !source.value &&
+    !editing.value
+  )
+    closeTab(props.id);
+}
 async function choose() {
   try {
     await openFiles(await call('pickFiles', { many: true, kinds: ['document'] }));
+    finishOpen();
   } catch (e) {
     report(e);
   }
@@ -136,17 +149,22 @@ const similar = computed(() => warnings.value.some((w) => w.code === 'fonts-miss
     "
   />
   <section v-if="!source && !editing" class="library scroll">
-    <header class="page-head">
-      <div class="head-title">
-        <span class="head-ic"><AppIcon name="doc" :size="22" /></span>
-        <h1>Document Studio</h1>
-      </div>
-      <div class="row">
-        <button class="btn" type="button" @click="editing = true">New document</button>
-        <button class="btn primary" type="button" @click="choose">Open document</button>
-      </div>
-    </header>
-    <div class="shelf">
+    <StudioScene
+      kind="document"
+      :style="recent.length ? { height: 'max(370px,67%)' } : {}"
+      :actions="[
+        { label: 'Open document', run: choose },
+        { label: 'New document', run: () => (editing = true) },
+        {
+          label: 'Recent documents',
+          run: () => {
+            shelf?.scrollIntoView();
+            shelf?.focus();
+          },
+        },
+      ]"
+    />
+    <div class="shelf" ref="shelf" tabindex="-1">
       <div class="row">
         <h2 class="grow">Recent documents</h2>
         <input
@@ -160,7 +178,7 @@ const similar = computed(() => warnings.value.some((w) => w.code === 'fonts-miss
       </div>
       <ul v-if="recent.length">
         <li v-for="h of recent" :key="h.id" class="row">
-          <button type="button" class="entry grow" @click="reopen(h)">
+          <button type="button" class="entry grow" @click="reopen(h).then(finishOpen)">
             <img v-if="covers.has(h.file!.revision)" :src="covers.get(h.file!.revision)" alt="" /><FileThumb
               v-else
               :handle="h.file!.handle"
@@ -223,7 +241,6 @@ const similar = computed(() => warnings.value.some((w) => w.code === 'fonts-miss
     <div class="paper">
       <PdfEditor :tab="reader" preview @save-preview="save()">
         <template #previewActions>
-          <component :is="PrivateNotes" v-if="PrivateNotes" :tab="reader" />
           <component :is="ExportText" v-if="ExportText" :tab="reader" />
           <button v-if="/\.docx$/i.test(source.name)" type="button" class="btn" :disabled="saving" @click="editing = true">
             Edit a copy
@@ -236,30 +253,6 @@ const similar = computed(() => warnings.value.some((w) => w.code === 'fonts-miss
   </div>
 </template>
 <style scoped>
-.page-head,
-.head-title {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-.page-head {
-  justify-content: space-between;
-  margin: auto;
-  padding: 32px 24px 16px;
-  max-width: 980px;
-}
-.head-title h1 {
-  font-size: 27px;
-}
-.head-ic {
-  display: grid;
-  place-items: center;
-  background: var(--tint);
-  color: var(--action);
-  width: 48px;
-  height: 48px;
-  border-radius: 14px;
-}
 .shelf input {
   width: min(270px, 42%);
 }
