@@ -13,7 +13,13 @@ import { bytes } from '@/lib/format';
 import FieldList from './FieldList.vue';
 import type { Secrets } from './request';
 
-const props = defineProps<{ request: ApiRequest; credentials: Secrets; uploads: ApiUpload[]; externalType?: boolean }>();
+const props = defineProps<{
+  request: ApiRequest;
+  credentials: Secrets;
+  uploads: ApiUpload[];
+  externalType?: boolean;
+  missing?: string[];
+}>();
 const formats = {
   json: 'JSON',
   form: 'Form',
@@ -130,6 +136,7 @@ async function attach() {
         class="body-code"
         label="Request body"
         :text="request.body"
+        :missing-variables="missing ?? []"
         :wrap="false"
         @change="request.body = $event"
       />

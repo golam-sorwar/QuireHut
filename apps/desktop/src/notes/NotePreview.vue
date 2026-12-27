@@ -1,22 +1,35 @@
 <script setup lang="ts">
-import { onMounted, ref, useTemplateRef } from 'vue';
+import { onBeforeUnmount, onMounted, ref, useTemplateRef } from 'vue';
 import NoticeLine from '@/components/work/NoticeLine.vue';
 import { type Desk, keyOf } from '@/lib/markdown/desk';
 import { build, places, type Shows } from '@/lib/markdown/preview';
 import { tick } from '@/lib/markdown/lists';
 import '@/markdown/reading.css';
 import { picture } from './pictures';
+import { Figures } from '@/lib/markdown/figures';
 
 const props = defineProps<{ desk: Desk }>();
 const body = useTemplateRef<HTMLElement>('body');
 const error = ref(false);
 const more = ref(false);
+const emit = defineEmits<{ edit: [] }>();
+const external = ref(false);
+const localOnly = () => {
+  external.value = true;
+};
+const figures = new Figures(
+  props.desk,
+  { allow: localOnly, relink: localOnly, data: localOnly, show: () => emit('edit') },
+  () => {},
+);
+onBeforeUnmount(() => {
+  figures.tidy(true);
+  figures.forget();
+});
 const shows: Shows = {
   picture,
-  formula(box, text) {
-    box.textContent = text;
-  },
-  drawing() {},
+  formula: figures.formula,
+  drawing: figures.drawing,
   contents() {},
   note(label) {
     return label;
@@ -66,6 +79,7 @@ onMounted(show);
 </script>
 <template>
   <div class="live scroll" aria-label="Note preview" tabindex="0">
+    <p v-if="external" role="status">Open this file in Markdown Studio to choose external drawing data.</p>
     <div ref="body" />
     <p v-if="!desk.lines.length" class="muted">Write something to see it here.</p>
     <NoticeLine
@@ -79,14 +93,42 @@ onMounted(show);
 </template>
 <style scoped>
 .live {
-  flex: 1;
+  flex: none;
   min-height: 0;
-  padding: 24px;
-  font-size: 14px;
+  overflow: visible;
+  padding: 14px 24px 6px;
+  font-size: 15px;
   line-height: 1.6;
 }
 .live :deep(img) {
   max-width: 100%;
   height: auto;
+}
+.live :deep(li.task) {
+  margin-block: 10px;
+}
+.live :deep(li.task > input[type='checkbox']) {
+  width: 19px;
+  height: 19px;
+  vertical-align: middle;
+  accent-color: var(--action);
+  cursor: pointer;
+}
+.live :deep(li.task:has(> input:checked)) {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .live :deep(li.task > input:checked) {
+    animation: checked 0.18s ease-out;
+  }
+}
+@keyframes checked {
+  from {
+    transform: scale(0.75);
+  }
+  to {
+    transform: scale(1);
+  }
 }
 </style>

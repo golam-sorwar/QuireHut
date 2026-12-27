@@ -83,7 +83,35 @@ const quick = computed(() =>
       ],
 );
 const passed = computed(() => [...quick.value, ...checks.value].filter((c) => c.ok).length);
+const timing = computed(() =>
+  (['connect', 'wait', 'receive'] as const).flatMap((part) => {
+    const ms = props.response?.[part];
+    return ms == null ? [] : [{ part, ms }];
+  }),
+);
 const words: Record<number, string> = {
+  100: 'Continue',
+  101: 'Switching protocols',
+  203: 'Non-authoritative information',
+  205: 'Reset content',
+  206: 'Partial content',
+  207: 'Multi-status',
+  300: 'Multiple choices',
+  303: 'See other',
+  307: 'Temporary redirect',
+  308: 'Permanent redirect',
+  402: 'Payment required',
+  406: 'Not acceptable',
+  408: 'Request timeout',
+  410: 'Gone',
+  412: 'Precondition failed',
+  413: 'Content too large',
+  415: 'Unsupported media type',
+  418: "I'm a teapot",
+  423: 'Locked',
+  501: 'Not implemented',
+  504: 'Gateway timeout',
+  505: 'HTTP version not supported',
   200: 'OK',
   201: 'Created',
   202: 'Accepted',
@@ -328,10 +356,11 @@ async function copy(text: string) {
               <li v-for="(hop, i) in response.redirects" :key="i">{{ hop }}</li>
             </ol>
           </template>
-          <div v-for="part in ['connect', 'wait', 'receive'] as const" :key="part">
-            <label v-if="response[part] != null"
-              >{{ part }} · {{ response[part] }} ms <progress :max="response.elapsed || 1" :value="response[part]"></progress
-            ></label>
+          <div v-if="timing.some((t) => t.ms)" class="timing" aria-hidden="true">
+            <span v-for="{ part, ms } of timing" :key="part" :class="part" :style="{ flexGrow: ms }"></span>
+          </div>
+          <div v-for="{ part, ms } of timing" :key="part" class="duration">
+            <span :class="part"></span>{{ part }} · {{ ms }} ms
           </div>
         </template>
         <template v-if="tab === 'Compare' && previous">
@@ -411,6 +440,34 @@ async function copy(text: string) {
 }
 .headline .btn + .btn {
   margin-left: -4px;
+}
+.timing {
+  display: flex;
+  border-radius: 4px;
+  overflow: hidden;
+  height: 12px;
+  margin: 12px 0;
+}
+.duration {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  line-height: 2;
+  font-variant-numeric: tabular-nums;
+}
+.duration span {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+}
+.connect {
+  background: var(--api-blue);
+}
+.wait {
+  background: var(--api-ink);
+}
+.receive {
+  background: var(--action);
 }
 .status {
   color: var(--tint-ink);

@@ -59,6 +59,13 @@ export default async function apiWorkflow({ page, view, tool, press, shot }) {
   await field('Expected value').fill(first[1]);
   await field('Field').fill('0.customer_id');
   await view().getByText('Field matches').waitFor();
+  const previousSize = page.viewportSize();
+  for (const [width, height] of [[900, 600], [1024, 640], [1440, 900], [1920, 1080]]) {
+    await page.setViewportSize({ width, height });
+    const commands = view().locator('.api-studio .commands');
+    assert.ok(await commands.evaluate((el) => el.scrollWidth <= el.clientWidth), 'Toolbar clipped at ' + width);
+  }
+  await page.setViewportSize(previousSize);
   await shot('api-response');
 
   await field('Method').selectOption('DELETE');

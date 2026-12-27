@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Group filtered rows by two fields, inspect the rows behind a total and export a chart. Apply the same cleaning steps to another file and compare the results.
+- Edit a Word copy, review suggestions and comments, compare corresponding paragraphs and make letters or labels from a list.
+- Preview note imports, undo the last import, restore an earlier version and review changes to a linked table before accepting them.
+- API Studio shows the project on its tab, marks missing body variables and breaks down measured response times on a single bar.
+
 - Open a CSV, TSV, XLSX, XLSM or ODS file in **Spreadsheet Studio**. Larger tables show the first rows while the rest load. Save visible rows as CSV. Find and print a row, filter and sort, preview cleaning steps or compare a selection. Save a separate table of displayed values. Search for **Data Studio** to find your comparisons.
 - Read and search a document in **Document Studio**. Keep private page notes separately and link a page or spreadsheet cell to a note. Rename or duplicate it, save the preview as a PDF, export the text or edit a PDF copy.
 - Keep Markdown files in a folder you choose with **Notes & Reminders**. Search, pin, tick tasks and set reminders. Missed reminders appear on Home when you return. Open a linked page or cell from a reminder, add a quick note to today’s page, and plan checklist items in Today, Board or Calendar.

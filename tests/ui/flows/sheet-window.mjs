@@ -34,7 +34,8 @@ export default async function sheetWindow({page,home,out,post,answer,shot,view})
  await enter('Filter');
  await view().getByLabel('Value',{exact:true}).pressSequentially('Cork');
  await enter('Apply filter');
- await view().getByText('500,000 rows',{exact:true}).waitFor({timeout:30000});
+ await view().getByText('500,000 of 1,000,000 rows',{exact:true}).waitFor({timeout:30000});
+ await view().getByText('Column B',{exact:true}).waitFor();
  await shot('sheet-filter');
  await enter('Close Filter');
  await enter('Find');

@@ -105,7 +105,7 @@ pub struct Broker {
     /// Goes through whole documents, so that pictures never wait for it.
     checks: Viewer,
     /// Comparisons and data tools, which may take minutes, so that nothing else waits for them.
-    compares: Viewer,
+    pub(crate) compares: Viewer,
     // A cancelled sheet must not interrupt a document preview or comparison.
     samples: Viewer,
     sample_job: Mutex<Option<(String, bool)>>,
@@ -1987,6 +1987,41 @@ impl Broker {
                     }
                     return Ok(Reply::Json(json!(false)));
                 }
+                // The import answer contains whole notes and pictures. Only the
+                // notebook preview may receive this message from the worker.
+                if kind == "notes.preview" {
+                    return Err(FfError::PermissionDenied);
+                }
+                let words = kind.starts_with("words.");
+                if words {
+                    match (kind.as_str(), save_grant.as_ref()) {
+                        ("words.read" | "words.list" | "words.preview", None) => {}
+                        ("words.letters", Some(g)) => {
+                            let format = params["format"].as_str().unwrap_or_default();
+                            let ext = if params["layout"] == "separate" { "zip" } else { format };
+                            let Allowed::File(to) = self.allowed(g)? else {
+                                return Err(FfError::PermissionDenied);
+                            };
+                            if !matches!(format, "docx" | "pdf")
+                                || !to.extension().is_some_and(|s| s.eq_ignore_ascii_case(ext))
+                            {
+                                return Err(FfError::invalid("Use the chosen letters format for the copy."));
+                            }
+                        }
+                        ("words.save", Some(g)) => {
+                            let format = params["format"].as_str().unwrap_or_default();
+                            let Allowed::File(to) = self.allowed(g)? else {
+                                return Err(FfError::PermissionDenied);
+                            };
+                            if !matches!(format, "docx" | "txt" | "md" | "pdf" | "html")
+                                || !to.extension().is_some_and(|s| s.eq_ignore_ascii_case(format))
+                            {
+                                return Err(FfError::invalid("Use the chosen document format for the copy."));
+                            }
+                        }
+                        _ => return Err(FfError::PermissionDenied),
+                    }
+                }
                 if kind == "calendar.write" {
                     let Some(grant) = save_grant.as_ref() else {
                         return Err(FfError::invalid("Choose a calendar destination."));
@@ -2024,14 +2059,14 @@ impl Broker {
                     refs.iter().map(|f| (f.path.clone(), f.identity.clone())).collect();
                 let staged = save_grant.as_ref().map(|_| self.scratch.join(id()));
                 let log_page = kind == "devtools.logPage";
-                if log_page {
+                if log_page || words {
                     for (path, identity) in &guards {
                         identity.check(path)?;
                     }
                 }
                 let mut params = params;
                 let sample = kind == "api.sample";
-                let sheet = kind == "devtools.sheet";
+                let sheet = matches!(kind.as_str(), "devtools.sheet" | "words.letters");
                 let worker = if let Some(w) = table.as_deref() {
                     w
                 } else if sample {
@@ -2052,7 +2087,7 @@ impl Broker {
                         .ok_or_else(|| FfError::invalid("Choose a PDF destination."))?;
                     let mut job = self.sheet_job.lock().unwrap_or_else(|e| e.into_inner());
                     if job.is_some() {
-                        return Err(FfError::invalid("Wait for the current label PDF to finish."));
+                        return Err(FfError::invalid("Wait for the current letters or labels to finish."));
                     }
                     *job = Some((grant.clone(), false));
                     &self.sheets
@@ -2061,6 +2096,7 @@ impl Broker {
                 } else {
                     &self.thumbs
                 };
+                let new_workbook = kind == "table.xlsx";
                 let ask = Ask::RunTool {
                     kind,
                     inputs,
@@ -2075,7 +2111,8 @@ impl Broker {
                         result = Err(FfError::Cancelled);
                     }
                 }
-                if (log_page || table.is_some()) && guards.iter().any(|(path, identity)| identity.check(path).is_err())
+                if (log_page || words || table.is_some())
+                    && guards.iter().any(|(path, identity)| identity.check(path).is_err())
                 {
                     result = Err(FfError::InputChanged);
                 }
@@ -2097,7 +2134,11 @@ impl Broker {
                         keep_original(&to, &guards)?;
                         let dir = to.parent().unwrap_or(Path::new("."));
                         let name = to.file_name().unwrap_or_default().to_string_lossy();
-                        let conflict = if sample { Conflict::Ask } else { Conflict::Replace };
+                        let conflict = if sample || new_workbook {
+                            Conflict::Ask
+                        } else {
+                            Conflict::Replace
+                        };
                         publish(tmp, dir, &name, conflict, &guards)?;
                         self.history.add(&[to], Visit::Saved);
                         Ok(())

@@ -44,7 +44,7 @@ import {
 } from './request';
 
 const props = defineProps<{ recoverable?: boolean }>();
-const emit = defineEmits<{ dirty: [value: boolean]; exit: [] }>();
+const emit = defineEmits<{ dirty: [value: boolean]; projectName: [value: string]; exit: [] }>();
 const slots = useSlots();
 type Area = 'requests' | 'samples' | 'server' | 'run' | 'history' | 'live';
 const modes = { requests: 'Requests', samples: 'Sample data', server: 'Mock server' } as const;
@@ -53,6 +53,11 @@ const tabs = ['Query', 'Headers', 'Body', 'Sign-in', 'Before and after', 'Checks
 const tab = ref<(typeof tabs)[number]>('Query');
 const language = ref<Language>('cURL');
 const project = ref(blankProject());
+watch(
+  () => project.value.name,
+  (title) => emit('projectName', title.trim() === 'Untitled' ? '' : title.trim()),
+  { immediate: true },
+);
 const generation = ref(0);
 const credentials: Secrets = reactive(new Map());
 const selected = ref(0),
@@ -1066,6 +1071,7 @@ onBeforeUnmount(() => {
               v-if="tab === 'Body'"
               :key="selected"
               external-type
+              :missing="ready.missing"
               :request="request"
               :credentials="credentials"
               :uploads="uploads"
@@ -1802,12 +1808,27 @@ footer :deep(.btn) {
     padding-inline: 6px;
   }
 }
-@media (min-width: 1100px) and (max-width: 1340px) {
+@media (min-width: 1100px) and (max-width: 1399px) {
   .api-studio :deep(.commands) .long {
     display: none;
   }
 }
+@media (min-width: 1400px) and (max-width: 1559px) {
+  .api-studio :deep(.commands) .btn {
+    padding-inline: 5px;
+  }
+  .api-studio :deep(.commands) [aria-label='History'] .long,
+  .api-studio :deep(.commands) [aria-label='Find requests'] .long {
+    display: none;
+  }
+}
 @media (max-width: 959px) {
+  .areas :deep(svg) {
+    display: none;
+  }
+  .api-studio :deep(.commands) {
+    gap: 2px;
+  }
   .rail {
     display: none;
   }

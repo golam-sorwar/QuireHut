@@ -1,0 +1,226 @@
+//! Aggregate a projected view in one pass. Distinct axes and their cross product
+//! stay bounded, regardless of the number of input rows.
+use ff_core::{FfError, Result};
+use serde_json::{json, Value};
+use std::borrow::Cow;
+use std::collections::HashMap;
+
+fn invalid() -> FfError {
+    FfError::invalid("Check the fields and calculation in Summary.")
+}
+
+pub fn group<'a>(text: Cow<'a, str>, period: &str, convention: &str) -> Cow<'a, str> {
+    if period == "display" {
+        return text;
+    }
+    let Some((year, month, _)) = crate::data::dates::parse_date(&text, convention) else {
+        return text;
+    };
+    match period {
+        "month" => format!("{year:04}-{month:02}").into(),
+        "quarter" => format!("{year:04} Q{}", (month - 1) / 3 + 1).into(),
+        "year" => format!("{year:04}").into(),
+        _ => text,
+    }
+}
+
+#[derive(Default, Clone, Copy)]
+struct Stats {
+    count: usize,
+    sum: f64,
+    compensation: f64,
+    min: f64,
+    max: f64,
+}
+
+impl Stats {
+    fn add(&mut self, value: f64) {
+        if self.count == 0 {
+            self.min = value;
+            self.max = value;
+        }
+        self.count += 1;
+        self.min = self.min.min(value);
+        self.max = self.max.max(value);
+        // Compensate rounding when a long run of small amounts is added.
+        let delta = value - self.compensation;
+        let next = self.sum + delta;
+        self.compensation = (next - self.sum) - delta;
+        self.sum = next;
+    }
+    fn value(&self, calc: &str, total: f64) -> Result<Option<f64>> {
+        if self.count == 0 {
+            return Ok(None);
+        }
+        let n = match calc {
+            "sum" => self.sum,
+            "average" => self.sum / self.count as f64,
+            "count" => self.count as f64,
+            "smallest" => self.min,
+            "largest" => self.max,
+            "share" if total == 0. => {
+                return Err(FfError::invalid("The total is zero. Choose a different calculation."))
+            }
+            "share" => 100. * self.sum / total,
+            _ => return Err(invalid()),
+        };
+        if !n.is_finite() {
+            return Err(FfError::invalid(
+                "The summary would be too large. Filter the rows first.",
+            ));
+        }
+        Ok(Some(n))
+    }
+}
+
+const WIDTH: usize = 24;
+fn index<'a>(map: &mut HashMap<Cow<'a, str>, usize>, key: Cow<'a, str>, limit: usize) -> Result<usize> {
+    let next = map.len();
+    if key.len() > 512 {
+        return Err(FfError::invalid("Choose a shorter label for grouping."));
+    }
+    let pos = *map.entry(key).or_insert(next);
+    if pos >= limit {
+        return Err(FfError::invalid(
+            "Too many groups. Filter the rows or choose a field with fewer values.",
+        ));
+    }
+    Ok(pos)
+}
+fn labels(map: HashMap<Cow<'_, str>, usize>) -> Vec<String> {
+    let mut names = vec![String::new(); map.len()];
+    for (name, i) in map {
+        names[i] = name.into_owned();
+    }
+    names
+}
+
+pub fn aggregate<'a>(
+    config: &Value,
+    records: impl IntoIterator<Item = (Cow<'a, str>, Cow<'a, str>, &'a str)>,
+    convention: &str,
+) -> Result<Value> {
+    aggregate_with(config, records, convention, |_, text| {
+        Ok(text.trim().parse::<f64>().ok().filter(|n| n.is_finite()))
+    })
+}
+
+pub fn aggregate_with<'a>(
+    config: &Value,
+    records: impl IntoIterator<Item = (Cow<'a, str>, Cow<'a, str>, &'a str)>,
+    convention: &str,
+    mut number: impl FnMut(usize, &str) -> Result<Option<f64>>,
+) -> Result<Value> {
+    let calc = config["calc"]
+        .as_str()
+        .filter(|v| matches!(*v, "sum" | "count" | "average" | "smallest" | "largest" | "share"))
+        .ok_or_else(invalid)?;
+    let period = config["period"]
+        .as_str()
+        .filter(|v| matches!(*v, "display" | "month" | "quarter" | "year"))
+        .ok_or_else(invalid)?;
+    let mut lines = Vec::<([Stats; WIDTH], Stats)>::new();
+    let mut totals = [Stats::default(); WIDTH];
+    let mut total = Stats::default();
+    let (mut rows, mut cols) = (HashMap::new(), HashMap::new());
+    let mut count = 0usize;
+    for (name, col, text) in records {
+        let i = index(&mut rows, group(name, period, convention), 400)?;
+        let j = index(&mut cols, col, WIDTH)?;
+        if i == lines.len() {
+            lines.push(([Stats::default(); WIDTH], Stats::default()));
+        }
+        count += 1;
+        let measured = number(count - 1, text)?;
+        let n = if calc == "count" {
+            1.
+        } else {
+            let Some(number) = measured else {
+                continue;
+            };
+            number
+        };
+        lines[i].0[j].add(n);
+        lines[i].1.add(n);
+        totals[j].add(n);
+        total.add(n);
+    }
+    let columns = labels(cols);
+    let values = |cells: &[Stats; WIDTH]| {
+        cells[..columns.len()]
+            .iter()
+            .map(|s| s.value(calc, total.sum))
+            .collect::<Result<Vec<_>>>()
+    };
+    let rows = labels(rows)
+        .into_iter()
+        .zip(lines)
+        .map(|(label, (cells, group))| {
+            Ok(json!({"label":label,"values":values(&cells)?,"total":group.value(calc,total.sum)?}))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let sums = values(&totals)?;
+    Ok(
+        json!({"count":count,"skipped":count-total.count,"rows":rows,"columns":columns,"totals":sums,"total":total.value(calc,total.sum)?}),
+    )
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn totals_use_rows_instead_of_averaging_averages() {
+        let rows = [
+            ("Cork", "open", "1"),
+            ("Cork", "open", "3"),
+            ("Dublin", "paid", "8"),
+            ("Galway", "open", "oops"),
+        ];
+        for (calc, expected) in [
+            ("sum", 12.),
+            ("average", 4.),
+            ("smallest", 1.),
+            ("largest", 8.),
+            ("count", 4.),
+            ("share", 100.),
+        ] {
+            let p = json!({"rows":1,"columns":2,"values":3,"calc":calc,"period":"display"});
+            let answer = aggregate(
+                &p,
+                rows.iter().map(|&(a, b, c)| (Cow::Borrowed(a), Cow::Borrowed(b), c)),
+                "ymd",
+            )
+            .unwrap();
+            assert_eq!(answer["total"], expected);
+            if calc == "share" {
+                assert_eq!(answer["rows"][0]["total"], 100. * 4. / 12.);
+                assert_eq!(answer["skipped"], 1);
+            }
+        }
+    }
+    #[test]
+    fn a_million_rows_need_only_a_small_answer() {
+        let p = json!({"rows":1,"columns":2,"values":3,"calc":"sum","period":"display"});
+        let rows = (0..1_000_000).map(|i| {
+            (
+                Cow::Borrowed(if i % 2 == 0 { "Cork" } else { "Galway" }),
+                Cow::Borrowed(if i % 3 == 0 { "paid" } else { "open" }),
+                "0.10",
+            )
+        });
+        let answer = aggregate(&p, rows, "ymd").unwrap();
+        assert_eq!(answer["count"], 1_000_000);
+        assert_eq!(answer["total"], 100000.);
+        assert!(answer.to_string().len() < 1_000);
+    }
+    #[test]
+    fn too_many_distinct_values_are_refused_instead_of_truncated() {
+        let p = json!({"rows":1,"columns":0,"values":1,"calc":"count","period":"display"});
+        assert!(aggregate(
+            &p,
+            (0..2000).map(|n| (Cow::Owned(n.to_string()), Cow::Borrowed(""), "")),
+            "ymd"
+        )
+        .is_err());
+    }
+}

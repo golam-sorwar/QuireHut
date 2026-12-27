@@ -9,6 +9,7 @@ const props = defineProps<{
   rows?: Branch[];
   error?: string;
   readonly?: boolean;
+  missingVariables?: string[];
 }>();
 const emit = defineEmits<{ change: [text: string]; scroll: [ratio: number]; cursor: [line: number, column: number] }>();
 const input = ref<HTMLTextAreaElement>(),
@@ -60,7 +61,7 @@ const pair = computed(() =>
 const tokens = computed(() => {
   if (!rich.value) return [];
   const current = fold.value ? undefined : pair.value;
-  return Array.from(
+  const source = Array.from(
     display.value.matchAll(
       /"(?:[^"\\]|\\.)*"(?=\s*:)|"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|\b(?:true|false|null|export|class|type|interface|final|public|INSERT|CREATE|INTO|VALUES|TABLE|readonly|return|const)\b|\s+|[^]/g,
     ),
@@ -81,6 +82,28 @@ const tokens = computed(() => {
       return { t, cls };
     },
   );
+  if (!props.missingVariables || !display.value.includes('{{')) return source;
+  // Overlay the exact source characters so caret offsets and clipboard text stay intact.
+  const missing = new Set(props.missingVariables);
+  const out: { t: string; cls: string }[] = [];
+  let token = 0,
+    at = 0;
+  function paintUntil(end: number, cls?: string) {
+    while (at < end && token < source.length) {
+      const current = source[token]!;
+      const take = Math.min(end - at, current.t.length);
+      out.push({ t: current.t.slice(0, take), cls: cls ?? current.cls });
+      at += take;
+      if (take === current.t.length) token++;
+      else current.t = current.t.slice(take);
+    }
+  }
+  for (const match of display.value.matchAll(/\{\{\s*([^{}\r\n]{1,128}?)\s*\}\}/g)) {
+    paintUntil(match.index);
+    paintUntil(match.index + match[0].length, missing.has(match[1]!) ? 'variable missing' : 'variable');
+  }
+  paintUntil(display.value.length);
+  return out;
 });
 function sync() {
   const el = input.value;
@@ -286,6 +309,15 @@ textarea::placeholder {
 .errorline {
   background: var(--danger-tint);
   border-bottom: 1px dotted var(--danger);
+}
+.variable {
+  color: var(--api-ink);
+  background: var(--api-soft);
+}
+.variable.missing {
+  color: var(--danger);
+  background: var(--danger-tint);
+  text-decoration: underline dotted;
 }
 .matched {
   background: var(--line);

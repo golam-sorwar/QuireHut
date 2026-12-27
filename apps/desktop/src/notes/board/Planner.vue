@@ -9,29 +9,43 @@ import TaskCalendar from '../calendar/TaskCalendar.vue';
 import TodayList from '../today/TodayList.vue';
 import { writeCalendar, readCalendar } from '../calendar/ics';
 import { blank, columns, today, shift, taskLine, type Task, type Column, type Entry } from './tasks';
+import { folderOf } from '../organize';
+import { decodeLink, label } from '../links/place';
 import { useTasks } from './notebook';
 const props = defineProps<{
   view: 'Today' | 'Board' | 'Calendar';
   search: string;
   priority: string;
+  folder?: string;
+  tag?: string;
   beside: boolean;
   period: 'Month' | 'Week';
 }>();
 const emit = defineEmits<{ open: [id: string]; listed: [list: NoteList] }>();
-const { tasks, notes, error, status, busy, loading, restore, undo, refresh, change, append } = useTasks((book) =>
-  emit('listed', book),
+const { tasks, notes, error, status, busy, loading, restore, undo, redo, repeatMove, refresh, change, append } = useTasks(
+  (book) => emit('listed', book),
 );
 const now = today();
+const byId = computed(() => new Map(notes.value.map((n) => [n.id, n])));
+function location(note: string) {
+  const place = byId.value
+    .get(note)
+    ?.links.map(decodeLink)
+    .find((p) => !!p);
+  return place ? label(place) : '';
+}
 const filtered = computed(() => {
   const q = props.search.toLowerCase().trim();
   return tasks.value.filter(
     (t) =>
+      (!props.tag || byId.value.get(t.note)?.tags.includes(props.tag)) &&
+      (!props.folder || folderOf(byId.value.get(t.note)!) === props.folder) &&
       (!props.priority || t.priority === props.priority) &&
       (!q || t.title.toLowerCase().includes(q) || t.source.toLowerCase().includes(q)),
   );
 });
 const lanes = computed(() => columns.map((name) => ({ name, tasks: filtered.value.filter((t) => t.column === name) })));
-const count = computed(() => tasks.value.filter((t) => t.column !== 'Done').length);
+const count = computed(() => filtered.value.filter((t) => t.column !== 'Done').length);
 const draft = ref<Entry>();
 const existing = shallowRef<Task>();
 const destination = ref(''),
@@ -157,7 +171,7 @@ async function importTasks() {
   if (await append('', 'Calendar tasks', list.map((item) => taskLine(item)).join('\n'))) imported.value = undefined;
   else issue.value = error.value;
 }
-defineExpose({ create, exportCalendar, importCalendar, refresh, undo, restore, count, busy, loading });
+defineExpose({ redo, repeatMove, create, exportCalendar, importCalendar, refresh, undo, restore, count, busy, loading });
 </script>
 <template>
   <section class="planning" :aria-label="view" :aria-busy="loading || busy" @dragend="dragged = undefined">
@@ -231,6 +245,15 @@ defineExpose({ create, exportCalendar, importCalendar, refresh, undo, restore, c
               :aria-label="task.completed + ' of ' + task.total + ' done'"
             />
             <span class="muted" v-if="task.total">{{ task.completed }} of {{ task.total }} done</span>
+            <button
+              v-if="location(task.note)"
+              type="button"
+              class="clip origin accent"
+              :title="location(task.note)"
+              @click="emit('open', task.note)"
+            >
+              <AppIcon name="link" :size="14" /> {{ location(task.note) }}
+            </button>
             <div class="row detail">
               <span :class="{ accent: task.date && index !== 2 }">{{ when(task) }}</span>
               <button class="clip origin" type="button" :title="'Open ' + task.source" @click="emit('open', task.note)">
@@ -401,7 +424,7 @@ h2 i {
   position: relative;
   display: grid;
   gap: 8px;
-  border-radius: 14px;
+  border-radius: 11px;
   background: var(--panel);
   overflow: hidden;
   padding: 14px;
@@ -424,7 +447,8 @@ h2 i {
 }
 .card.dragging {
   box-shadow: var(--shadow-2);
-  opacity: 0.7;
+  opacity: 0.82;
+  transform: translateY(-3px);
 }
 .heading {
   align-items: flex-start;
@@ -475,6 +499,12 @@ progress {
   accent-color: var(--warn);
   height: 6px;
   border: none;
+}
+.card:focus-within {
+  box-shadow: 0 0 0 2px var(--focus);
+}
+.detail .accent svg {
+  vertical-align: middle;
 }
 .add {
   align-self: flex-start;

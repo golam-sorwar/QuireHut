@@ -15,6 +15,8 @@ import { columnName, gridText } from '@/components/grid/grid';
 import { copyText } from '@/lib/clipboard';
 import { call } from '@/lib/bridge';
 import { readFailure } from './read';
+import SummaryPanel from './SummaryPanel.vue';
+import type { Config, Detail, Aggregate } from './summary';
 
 interface Meta {
   name: string;
@@ -26,6 +28,7 @@ interface Meta {
   frozen: number;
   notices: string[];
   sourceColumns: number[];
+  headings?: string[];
   book: WorkbookSummary;
 }
 interface Filter {
@@ -66,6 +69,10 @@ const filters = ref<Filter[]>([]),
   sort = ref<Sort[]>([]);
 const detail = shallowRef<{ source: number; cell: SheetCell; comment?: string }>(),
   stats = shallowRef<{ count: number; sum: number | null; average: number | null }>();
+const config = shallowRef<Config>();
+const beforeDrill = shallowRef<Filter[]>();
+const headings = computed(() => labels.value.map((letter, i) => meta.value?.headings?.[i] || 'Column ' + letter));
+const totalRows = ref(0);
 const selected = computed(() => range.value.firstColumn);
 const labels = computed(() => meta.value?.sourceColumns.map(columnName) ?? []);
 let version = 0,
@@ -197,10 +204,35 @@ watch(range, () => {
   clearTimeout(timer);
   timer = setTimeout(() => void showSelection(), 80);
 });
+function snapshot() {
+  const el = grid.value?.$el as HTMLElement | undefined;
+  return {
+    range: { ...range.value },
+    zoom: zoom.value,
+    filters: filters.value,
+    sort: sort.value,
+    config: config.value,
+    before: beforeDrill.value,
+    total: totalRows.value,
+    top: el?.scrollTop ?? 0,
+    left: el?.scrollLeft ?? 0,
+  };
+}
+const positions = new Map<string, ReturnType<typeof snapshot>>();
 async function open(name = '') {
+  if (meta.value && !partial.value) positions.set(meta.value.name, snapshot());
+  const saved = positions.get(name);
+  ++windowId;
+  ++readId;
+  after = 0;
+  last = '';
+  zoom.value = saved?.zoom ?? 100;
   const current = ++version;
   ++turn;
   sheet.value = name;
+  config.value = undefined;
+  beforeDrill.value = undefined;
+  totalRows.value = 0;
   error.value = message.value = '';
   busy.value = 'Opening the first rows…';
   meta.value = undefined;
@@ -221,10 +253,30 @@ async function open(name = '') {
     meta.value = preview;
     busy.value = preview.rows.toLocaleString() + ' rows ready. Loading the rest…';
     await nextTick();
-    const full = await ask<Meta>('open', { preview: false });
+    const full = await ask<Meta>('open', { preview: false, query: { filters: saved?.filters ?? [], sort: saved?.sort ?? [] } });
     if (!full) return;
     partial.value = false;
     meta.value = full;
+    totalRows.value = saved?.total ?? Math.max(0, full.rows - full.heading);
+    if (saved) {
+      filters.value = saved.filters;
+      sort.value = saved.sort;
+      config.value = saved.config;
+      beforeDrill.value = saved.before;
+      screen.value = undefined;
+      await nextTick();
+      if (current !== version || !alive) return;
+      range.value = saved.range;
+      await nextTick();
+      await nextTick();
+      if (current !== version || !alive) return;
+      const el = grid.value?.$el as HTMLElement | undefined;
+      if (el) {
+        el.scrollTop = saved.top;
+        el.scrollLeft = saved.left;
+        el.dispatchEvent(new Event('scroll'));
+      }
+    }
   } catch (e) {
     if (current === version) fail(e);
   } finally {
@@ -306,7 +358,7 @@ async function action(label: string, f: () => Promise<void>) {
     }
   }
 }
-function apply(next: Filter[], ordering: Sort[]) {
+function apply(next: Filter[], ordering: Sort[], done?: () => void) {
   void action('Applying view…', async () => {
     ++version;
     const data = await ask<{ rows: number; heading: number }>('view', { query: { filters: next, sort: ordering } });
@@ -316,7 +368,25 @@ function apply(next: Filter[], ordering: Sort[]) {
     meta.value = { ...meta.value, rows: data.rows, heading: data.heading };
     screen.value = undefined;
     await nextTick();
-    grid.value?.select(1, 1);
+    grid.value?.select(1, selected.value);
+    beforeDrill.value = undefined;
+    done?.();
+  });
+}
+const calculate: import('./summary').Compute = (config, calculated, grant) =>
+  ask<Aggregate>(grant ? 'xlsx' : 'summary', { config, calculated }, grant);
+function summarize(fields: Config) {
+  return ask<Aggregate>('summary', { config: fields });
+}
+function detailRows({ config: c, row, column }: Detail) {
+  const previous = filters.value;
+  const next = previous.slice();
+  if (row !== null) next.push({ col: c.rows, op: c.period, value: row });
+  if (column !== null) next.push({ col: c.columns, op: 'display', value: column });
+  apply(next, sort.value, () => {
+    beforeDrill.value = previous;
+    panel.value = '';
+    grid.value?.focus();
   });
 }
 function filter() {
@@ -384,6 +454,8 @@ const menus = computed(() => ({
   ],
   Data: [
     { label: 'Filter and sort', run: () => show('Filter') },
+    { label: 'Summary', run: () => show('Summary'), disabled: partial.value || !meta.value?.columns },
+    { label: 'Chart', run: () => show('Chart'), disabled: partial.value || !meta.value?.columns },
     { label: 'Original order', run: () => apply([], []) },
   ],
 }));
@@ -415,8 +487,37 @@ void open(pending?.sheet);
         </button>
         <span class="separator" />
         <button class="btn quiet" :aria-pressed="panel === 'Filter'" @click="show('Filter')">Filter</button>
+        <button
+          v-if="meta?.columns"
+          class="btn quiet"
+          :disabled="partial || !!busy"
+          :aria-pressed="panel === 'Summary'"
+          @click="show('Summary')"
+        >
+          <AppIcon name="table" :size="16" />Summary
+        </button>
+        <button
+          v-if="meta?.columns"
+          class="btn quiet"
+          :disabled="partial || !!busy"
+          :aria-pressed="panel === 'Chart'"
+          @click="show('Chart')"
+        >
+          <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M1 14h14M4 12V6m4 6V2m4 10V4" stroke="currentColor" fill="none" /></svg
+          >Chart
+        </button>
+        <button v-if="beforeDrill" class="btn" :disabled="!!busy" @click="apply(beforeDrill, sort, () => (panel = 'Summary'))">
+          Back to summary
+        </button>
         <button v-if="filters.length || sort.length" class="btn quiet" @click="apply([], [])">Original order</button>
-        <AddToNote v-if="meta && address && !partial" :file="file" :sheet="meta.name" :cells="address" />
+        <AddToNote
+          v-if="meta && address && !partial"
+          :file="file"
+          :sheet="meta.name"
+          :cells="address"
+          :can-link-table="!sort.length && !filters.length"
+        />
         <div class="grow" />
         <button class="btn quiet" :aria-pressed="panel === 'Find'" @click="show('Find')">
           <AppIcon name="search" :size="16" />Find
@@ -456,13 +557,39 @@ void open(pending?.sheet);
           @copy="copy"
         >
           <template #cell="{ row, column, text }"
-            ><span class="entry clip" :class="{ waiting: !screen?.rows.has(row) }" :style="look(row, column)">{{
-              text
-            }}</span></template
+            ><span class="entry clip" :class="{ waiting: !screen?.rows.has(row) }" :style="look(row, column)">
+              <button
+                v-if="row === meta.heading"
+                class="filter-heading"
+                tabindex="-1"
+                :aria-label="'Filter ' + (text || labels[column - 1])"
+                @pointerdown.stop.prevent
+                @click.stop="
+                  grid?.select(row, column);
+                  panel = 'Filter';
+                "
+              >
+                <AppIcon name="chevron-down" :size="14" /></button
+              >{{ text }}
+            </span></template
           >
         </WorkGrid>
         <p v-else class="info">This sheet is empty.</p>
-        <SidePanel v-if="panel" :title="panel" @close="panel = ''">
+        <SummaryPanel
+          v-if="panel === 'Summary' || panel === 'Chart'"
+          :title="panel"
+          :scope="meta"
+          :headings="headings"
+          :handle="file.handle"
+          :name="file.name"
+          :initial="config"
+          :run="summarize"
+          :compute="/\.[ct]sv$/i.test(file.name) && meta.heading === 1 ? calculate : undefined"
+          @change="config = $event"
+          @detail="detailRows"
+          @close="panel = ''"
+        />
+        <SidePanel v-else-if="panel" :title="panel" @close="panel = ''">
           <form v-if="panel === 'Find'" class="stack" @submit.prevent="find">
             <label>Find in sheet<input ref="field" class="input" v-model="needle" maxlength="1024" /></label
             ><button class="btn" :disabled="!!busy || !needle">Find next</button>
@@ -485,7 +612,7 @@ void open(pending?.sheet);
             <label><input type="checkbox" v-model="numeric" />Sort as numbers</label>
             <button class="btn" :disabled="!!busy" @click="order(false)">Sort ascending</button>
             <button class="btn" :disabled="!!busy" @click="order(true)">Sort descending</button>
-            <p v-for="f of filters" :key="f.col">{{ labels[f.col - 1] }} · {{ f.op }} {{ f.value }}</p>
+            <p v-for="(f, i) of filters" :key="i">{{ labels[f.col - 1] }} · {{ f.op }} {{ f.value }}</p>
           </div>
         </SidePanel>
       </div>
@@ -496,12 +623,14 @@ void open(pending?.sheet);
           :disabled="!!busy"
           :aria-pressed="s.name === meta.name"
           class="btn quiet"
-          @click="open(s.name)"
+          @click="s.name !== meta.name && open(s.name)"
         >
           {{ s.name }}{{ s.hidden ? ' · Hidden' : '' }}
         </button>
         <div class="grow" />
-        <span>{{ Math.max(meta.rows - meta.heading, 0).toLocaleString() }} rows</span
+        <span
+          >{{ Math.max(meta.rows - meta.heading, 0).toLocaleString()
+          }}{{ filters.length ? ' of ' + totalRows.toLocaleString() : '' }} rows</span
         ><template v-if="stats"
           ><span v-if="stats.sum != null"
             >Sum {{ stats.sum.toLocaleString() }} · Average {{ stats.average?.toLocaleString() }}</span
@@ -528,7 +657,18 @@ void open(pending?.sheet);
   flex: 1;
   min-width: 0;
 }
+.area :deep([role='gridcell']) {
+  padding: 0;
+}
+.filter-heading {
+  float: right;
+  color: inherit;
+  height: 100%;
+}
 .entry {
+  padding: 0 8px;
+  height: 100%;
+  align-content: center;
   display: block;
   width: 100%;
 }
@@ -569,6 +709,12 @@ footer,
   color: inherit;
   border: none;
   flex: 1;
+}
+footer button[aria-pressed='true'] {
+  color: var(--tint-ink);
+  background: var(--tint);
+  box-shadow: inset 0 2px var(--action);
+  border-radius: 0;
 }
 footer {
   overflow-x: auto;

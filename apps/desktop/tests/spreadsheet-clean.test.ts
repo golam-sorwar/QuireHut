@@ -145,6 +145,93 @@ describe('Spreadsheet cleaning', () => {
     expect(view.text(4, 2)).toBe('  Alex   Bell ');
     expect(view.table).toBeNull();
   });
+  it('replays the steps on another file and compares the two working copies without overwriting either', async () => {
+    const { view, press } = screen('clean');
+    await press('Load steps');
+    await press('Apply 1 change');
+    const before = view.table;
+    const second = { ...source, handle: 'next', name: 'February.xlsx' };
+    const other = example().sheet;
+    call
+      .mockResolvedValueOnce([second])
+      .mockResolvedValueOnce({ ...book, name: second.name, sheets: [{ ...book.sheets[0]!, rows: 7 }] })
+      .mockResolvedValueOnce(other);
+    await press('Use on another file');
+    expect(view.compare).toBe(before);
+    expect(view.partner?.file.handle).toBe('next');
+    expect(view.partner?.table.rows.map((r) => r.sourceRow)).toEqual([4, 6, 7]);
+    expect(view.table).toBe(before);
+    expect(requests('data.transform').at(-1)?.params.steps).toEqual(steps);
+    expect(requests('sheet.export')).toHaveLength(0);
+  });
+  it('leaves the first sheet unchanged if the second selection is unreadable', async () => {
+    const { view, w, press } = screen('clean');
+    await press('Load steps');
+    await press('Apply 1 change');
+    const before = view.table;
+    call.mockResolvedValueOnce([{ ...source, handle: '', error: { code: 'permissionDenied' } }]);
+    await press('Use on another file');
+    expect(w.find('[role=alert]').exists()).toBe(true);
+    expect(view.compare).toBeNull();
+    expect(view.table).toBe(before);
+  });
+  it('replays enabled steps in their new order, preserving the original after switches and edits', async () => {
+    const { view, w, press } = screen('clean');
+    await w.get('[aria-label="Action"]').setValue('spaces');
+    await w.get('[aria-label="Column"]').setValue('Customer');
+    await press('Preview changes');
+    expect(view.preview?.(4, 2)).toBe('Alex Bell');
+    expect(view.text(4, 2)).toBe('  Alex   Bell ');
+    await press('Apply 1 change');
+    await press('Load steps');
+    expect(view.preview?.(5, 1)).toBe('Removed');
+    await press('Apply 1 change');
+    await w.get('[aria-label="Move step 2 up"]').trigger('click');
+    await flushPromises();
+    expect(
+      requests('data.transform')
+        .at(-1)
+        ?.params.steps.map((s: TransformStep) => s.op),
+    ).toEqual(['remove-duplicates', 'find-replace']);
+    await w.get('[aria-label="Enable step 1"]').setValue(false);
+    await flushPromises();
+    expect(view.rows).toEqual([3, 4, 5, 6, 7]);
+    expect(view.text(4, 2)).toBe('Alex Bell');
+    await press('Save steps');
+    expect(requests('data.saveProfile').at(-1)?.params.profile.steps).toEqual([expect.objectContaining({ op: 'find-replace' })]);
+    await w.get('[aria-label="Enable step 1"]').setValue(true);
+    await flushPromises();
+    expect(view.rows).toEqual([3, 4, 6, 7]);
+    await w.get('[aria-label="Edit step 2"]').trigger('click');
+    await flushPromises();
+    await w.get('[aria-label="Action"]').setValue('normalize-date');
+    await press('Preview changes');
+    expect(view.text(4, 2)).toBe('Alex Bell');
+    await press('Apply 1 change');
+    await press('Save steps');
+    expect(
+      requests('data.saveProfile')
+        .at(-1)
+        ?.params.profile.steps.map((s: TransformStep) => s.op),
+    ).toEqual(['remove-duplicates', 'normalize-date']);
+    expect(view.text(4, 2)).toBe('  Alex   Bell ');
+  });
+  it('keeps the previous steps if a move fails validation', async () => {
+    const { w, view, press } = screen('clean');
+    await press('Load steps');
+    await press('Apply 1 change');
+    await w.get('[aria-label="Action"]').setValue('spaces');
+    await press('Preview changes');
+    await press('Apply 1 change');
+    const before = view.table;
+    call.mockRejectedValueOnce({ code: 'invalidRequest', detail: 'Check the column.' });
+    await w.get('[aria-label="Move step 2 up"]').trigger('click');
+    await flushPromises();
+    expect(view.table).toBe(before);
+    expect(w.get('[role=alert]').text()).toContain('Check the column');
+    await press('Save steps');
+    expect(requests('data.saveProfile').at(-1)?.params.profile.steps[0]).toEqual(steps[0]);
+  });
   it('invalidates a preview on edit or closing the panel', async () => {
     const { w, view, press } = screen('clean');
     await press('Load steps');

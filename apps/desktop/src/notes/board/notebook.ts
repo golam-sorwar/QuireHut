@@ -16,7 +16,9 @@ export function useTasks(listed: (book: NoteList) => void) {
   let sequence = 0;
   let refreshTimer: number;
   let undoTimer: number;
-  const restore = shallowRef<{ before: NoteFile; after: NoteFile }>();
+  type History = { before: NoteFile; after: NoteFile };
+  const restore = shallowRef<History>(),
+    repeatMove = shallowRef<History>();
   // A derived index for this view only. Files and their revisions always decide the result.
   let cached = new Map<string, { revision: string; tasks: Task[] }>();
   async function refresh() {
@@ -82,13 +84,16 @@ export function useTasks(listed: (book: NoteList) => void) {
       if (!active) return true;
       cached.set(after.id, { revision: after.revision, tasks: readTasks(after) });
       window.clearTimeout(undoTimer);
-      restore.value = undefined;
+      restore.value = repeatMove.value = undefined;
       if (id && id !== after.id) status.value = 'Saved as a new note. The original is unchanged.';
-      else if (id && !undoing) {
-        restore.value = { before, after };
-        undoTimer = window.setTimeout(() => {
-          restore.value = undefined;
-        }, 5000);
+      else if (id) {
+        if (undoing) repeatMove.value = { before, after };
+        else {
+          restore.value = { before, after };
+          undoTimer = window.setTimeout(() => {
+            restore.value = undefined;
+          }, 5000);
+        }
       }
       return true;
     } catch (e) {
@@ -113,8 +118,7 @@ export function useTasks(listed: (book: NoteList) => void) {
       };
     });
   }
-  function undo() {
-    const action = restore.value;
+  function reverse(action: History | undefined, undoing: boolean) {
     if (!action) return;
     return write(
       action.after.id,
@@ -122,8 +126,10 @@ export function useTasks(listed: (book: NoteList) => void) {
         if (n.revision !== action.after.revision) throw new Error('This note has changed. Open the note to review it.');
         return { ...n, text: action.before.text };
       },
-      true,
+      undoing,
     );
   }
-  return { tasks, notes, error, status, busy, loading, restore, undo, refresh, change, append };
+  const undo = () => reverse(restore.value, true),
+    redo = () => reverse(repeatMove.value, false);
+  return { redo, repeatMove, tasks, notes, error, status, busy, loading, restore, undo, refresh, change, append };
 }

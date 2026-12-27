@@ -1,4 +1,6 @@
 //! Markdown in one user-chosen folder. Only IDs and relative references to pasted pictures leave the broker.
+mod import;
+mod versions;
 use crate::{settings, store::to_json, Broker, Reply};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use ff_core::{recipe::Conflict, FfError, NoteFile, Result};
@@ -33,6 +35,22 @@ const PREFIX: &str = ".note-saving-";
 pub enum NotebookAsk {
     Choose {},
     List {},
+    Versions {
+        id: String,
+    },
+    ReadVersion {
+        id: String,
+        key: String,
+    },
+    PreviewImport {
+        handles: Vec<String>,
+    },
+    Import {
+        token: String,
+    },
+    UndoImport {
+        token: String,
+    },
     Search {
         query: String,
     },
@@ -63,13 +81,44 @@ pub enum NotebookAsk {
 #[derive(Default)]
 pub(crate) struct Notebook(Mutex<Option<Book>>);
 
+// Search the whole text, but return only the title and first non-empty line.
+// Reads and writes still validate the on-disk file, even for cached search hits.
+struct Entry {
+    preview: NoteFile,
+    search: String,
+    deleted: bool,
+}
+impl Entry {
+    fn from_note(note: &NoteFile, deleted: bool) -> Self {
+        let mut preview = note.clone();
+        preview.text = note
+            .text
+            .lines()
+            .find(|line| !line.trim().is_empty())
+            .unwrap_or_default()
+            .chars()
+            .take(160)
+            .collect();
+        Self {
+            preview,
+            search: format!("{}\n{}\n{}", note.title, note.tags.join("\n"), note.text).to_lowercase(),
+            deleted,
+        }
+    }
+}
 struct Book {
+    cache: HashMap<String, Entry>,
+    refreshed: Option<std::time::Instant>,
+    preview: Option<import::Preview>,
+    undo: Option<import::Undo>,
     folder: PathBuf,
     index: HashMap<String, (PathBuf, u64)>,
 }
 
 #[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct Listing {
+    folder_name: String,
     notes: Vec<NoteFile>,
     deleted: Vec<NoteFile>,
 }
@@ -267,6 +316,15 @@ fn place_file(from: &Path, folder: &Path, name: &str, conflict: Conflict) -> Res
 /// A complete staged note left by an interrupted save reopens as a separate draft.
 /// It never replaces a newer copy that another program might have written in the meantime.
 fn write_file(folder: &Path, name: &str, bytes: &[u8], previous: Option<&Identity>) -> Result<PathBuf> {
+    write_at(folder, name, bytes, previous, None)
+}
+fn write_at(
+    folder: &Path,
+    name: &str,
+    bytes: &[u8],
+    previous: Option<&Identity>,
+    modified: Option<std::time::SystemTime>,
+) -> Result<PathBuf> {
     check_folder(folder)?;
     let ext = if name.to_ascii_lowercase().ends_with(".md") {
         "md"
@@ -284,6 +342,9 @@ fn write_file(folder: &Path, name: &str, bytes: &[u8], previous: Option<&Identit
     let mut file = opts.open(&temp)?;
     let result = (|| {
         file.write_all(bytes)?;
+        if let Some(time) = modified {
+            file.set_modified(time)?;
+        }
         file.sync_all()?;
         let staged = Identity::of_file(&file)?;
         drop(file);
@@ -321,6 +382,10 @@ impl Book {
     fn new(folder: PathBuf) -> Self {
         Self {
             folder,
+            cache: HashMap::new(),
+            refreshed: None,
+            preview: None,
+            undo: None,
             index: HashMap::new(),
         }
     }
@@ -330,7 +395,33 @@ impl Book {
             return Err(FfError::invalid("Use a shorter search."));
         }
         let query = query.trim().to_lowercase();
-        let mut results = Listing::default();
+        let mut results = Listing {
+            folder_name: self
+                .folder
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            ..Listing::default()
+        };
+        // Explicit List always notices external edits. Expire the search
+        // snapshot while typing so an outside change cannot stay hidden indefinitely.
+        if !query.is_empty() && self.refreshed.is_some_and(|t| t.elapsed().as_secs() < 30) {
+            for entry in self.cache.values().filter(|e| e.search.contains(&query)) {
+                let group = if entry.deleted {
+                    &mut results.deleted
+                } else {
+                    &mut results.notes
+                };
+                group.push(entry.preview.clone());
+            }
+            for group in [&mut results.notes, &mut results.deleted] {
+                group.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.id.cmp(&b.id)));
+            }
+            return Ok(results);
+        }
+        self.refreshed = None;
+        let mut cache = HashMap::new();
         let mut index = HashMap::new();
         let mut size = 0;
         for (dir, group) in [
@@ -363,25 +454,19 @@ impl Book {
                         "Two notes share an identifier. Check the copied note's header.",
                     ));
                 }
-                if !query.is_empty()
-                    && !note.title.to_lowercase().contains(&query)
-                    && !note.tags.iter().any(|tag| tag.to_lowercase().contains(&query))
-                    && !note.text.to_lowercase().contains(&query)
-                {
+                let record = Entry::from_note(&note, dir != &self.folder);
+                let found = record.search.contains(&query);
+                note = record.preview.clone();
+                cache.insert(note.id.clone(), record);
+                if !found {
                     continue;
                 }
-                note.text = note
-                    .text
-                    .lines()
-                    .find(|line| !line.trim().is_empty())
-                    .unwrap_or_default()
-                    .chars()
-                    .take(160)
-                    .collect();
                 group.push(note);
             }
             group.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.id.cmp(&b.id)));
         }
+        self.cache = cache;
+        self.refreshed = Some(std::time::Instant::now());
         self.index = index;
         Ok(results)
     }
@@ -398,6 +483,10 @@ impl Book {
 
     fn remember(&mut self, path: PathBuf) -> Result<NoteFile> {
         let (identity, note) = read_note(&path)?;
+        self.cache.insert(
+            note.id.clone(),
+            Entry::from_note(&note, path.parent() != Some(&self.folder)),
+        );
         self.index.insert(note.id.clone(), (path, identity.len));
         Ok(note)
     }
@@ -441,7 +530,7 @@ impl Book {
             .and_then(|f| f.to_str())
             .ok_or_else(|| FfError::invalid("Use a Unicode file name."))?;
         // Commit the typed text first. If renaming is interrupted the old name still holds every edit.
-        let mut saved = write_file(&self.folder, prior, &bytes, Some(&identity))?;
+        let mut saved = self.replace_note(&old, prior, &bytes, &identity)?;
         if (note.title != old.title || recovery_id(&path, identity.len).is_some()) && name != prior {
             saved = place_file(&saved, &self.folder, &name, Conflict::Number)?;
         }
@@ -546,6 +635,11 @@ impl Broker {
         check_folder(&book.folder)?;
         match ask {
             NotebookAsk::Choose {} => unreachable!(),
+            NotebookAsk::PreviewImport { handles } => self.preview_notes(book, handles),
+            NotebookAsk::Import { token } => book.import(&token),
+            NotebookAsk::UndoImport { token } => book.undo_import(&token),
+            NotebookAsk::Versions { id } => to_json(book.versions(&id)?),
+            NotebookAsk::ReadVersion { id, key } => to_json(book.read_version(&id, &key)?),
             NotebookAsk::List {} => to_json(book.list("")?),
             NotebookAsk::Search { query } => to_json(book.list(&query)?),
             NotebookAsk::Read { id } => to_json(book.current(&id)?.2),

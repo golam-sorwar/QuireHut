@@ -16,7 +16,7 @@ export interface Position {
   confirmed: boolean;
 }
 
-export type Panel = 'read' | 'find' | 'filter' | 'clean' | 'save' | 'range';
+export type Panel = 'read' | 'find' | 'filter' | 'clean' | 'save' | 'range' | 'summary' | 'chart';
 
 /** Only the grid uses view positions. All row and column lists contain one-based source indices. */
 export interface SheetView extends Position {
@@ -35,7 +35,9 @@ export interface SheetView extends Position {
   order: number[] | null;
   table: DataTable | null;
   compare: DataTable | null;
+  partner: { file: OpenedFile; table: DataTable } | null;
   mark: ((row: number, column: number) => boolean) | null;
+  preview: ((row: number, column: number) => string | undefined) | null;
   menu: { label: string; run: () => void }[];
   copy: (() => void) | null;
   cell: (row: number, column: number) => SheetCell | undefined;
@@ -133,12 +135,14 @@ export function sheetView(
     grid: null,
     table,
     compare: null,
+    partner: null,
     filter: null,
     sort: null,
     order: null,
     menu: [],
     copy: null,
     mark: null,
+    preview: null,
     panel: null,
     selection: { firstRow: 1, firstColumn: 1, lastRow: 1, lastColumn: 1 },
     heading: sheet.heading,

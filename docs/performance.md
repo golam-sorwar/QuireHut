@@ -12,6 +12,29 @@ A [folder review on macOS](benchmarks.md#quirehut-computer-care-folder-review-on
 
 The [local desktop check](benchmarks.md#desktop-workspaces-on-macos) measured a 1,314,691 byte increase after compressing the built page and three debug executables. Installer sizes and cold launch times can differ.
 
+## Spreadsheet Studio
+
+Two runs on a Mac with debug binaries and other tests running gave these results. The [local workbook checks](benchmarks.md#spreadsheet-studio-on-macos) describe the fixtures and what each timer includes. The second run also checked a full Excel copy and a larger CSV.
+
+| Task | First run | Extended run | Target |
+| --- | ---: | ---: | ---: |
+| Preview a CSV | 83 ms | 210 ms | 300 ms |
+| Index a million CSV rows | 493 ms | 1,137 ms | 1,000 ms |
+| Harness and worker resident memory after indexing | 290 MiB | 271 MiB | 600 MiB |
+| Filter one column | 168 ms | 160 ms | 100 ms |
+| Search ten million cells for a code | 267 ms | 688 ms | 300 ms |
+| Sort numbers | 421 ms | 434 ms | 300 ms |
+| Sort text | 485 ms | 482 ms | 1,000 ms |
+| Find duplicates | 355 ms | 412 ms | 500 ms |
+| Group by two columns | 972 ms | 1,003 ms | 300 ms |
+| Calculate amounts and group | 1,818 ms | 2,450 ms | 450 ms combined |
+| Create and check a new Excel copy | — | 22,452 ms | 8,000 ms |
+| Preview the Excel file | — | 66 ms | 300 ms |
+| Index a million Excel formula rows | — | 52,613 ms | 3,000 ms |
+| Index five million CSV rows | — | 2,882 ms | 5,000 ms |
+
+The filter, numeric sort, grouping, calculation and full workbook operations exceeded their targets. Search and CSV indexing varied between runs. Saving a fresh workbook takes different work from changing one cell in an existing file. These measurements do not establish release performance or peak memory.
+
 ## API Studio
 
 A 100 MiB local binary answer reached the private file and returned its first 64 KiB in a median of 130 ms during parallel builds. Five runs on the combined build gave a median of 54 ms on the same Apple silicon Mac. This measures a debug build against a loopback server without secret matches. It does not predict internet transfer time.

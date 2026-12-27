@@ -76,6 +76,29 @@ export function label(step: TransformStep) {
   }
 }
 
+/** Preserve steps with options the simple field editor cannot represent. */
+export function editFields(step: TransformStep): Partial<Draft> | undefined {
+  switch (step.op) {
+    case 'remove-duplicates':
+      return step.columns.length === 1 ? { op: step.op, column: step.columns[0], keepLast: step.keepLast } : undefined;
+    case 'merge-columns':
+      return step.columns.length === 2
+        ? { op: step.op, column: step.columns[0], second: step.columns[1], target: step.into, separator: step.separator }
+        : undefined;
+    case 'split-column':
+      return step.into.some((n) => n.includes(','))
+        ? undefined
+        : { op: step.op, column: step.column, split: step.into.join(', '), delimiter: step.delimiter };
+    case 'normalize-date':
+      return { op: step.op, column: step.column, date: step.inputConvention };
+    case 'normalize-phone':
+      return { op: step.op, column: step.column, country: step.defaultCountryCode };
+    case 'find-replace':
+      if (!step.column) return;
+      if (step.regex) return step.find === spaces && step.replace === '$1' ? { op: 'spaces', column: step.column } : undefined;
+      return { op: step.op, column: step.column, find: step.find, replace: step.replace, caseSensitive: step.caseSensitive };
+  }
+}
 // Compare by physical row, even when the visible rows were filtered or sorted.
 // For columns about to be added, highlight their inputs in the existing grid.
 export function changes(before: DataTable, after: DataTable, steps: TransformStep[], columns: number[]) {
@@ -100,7 +123,8 @@ export function changes(before: DataTable, after: DataTable, steps: TransformSte
       example ??= { row: id, from: row.cells[0] ?? '', to: following ? 'Moved' : 'Removed' };
       return;
     }
-    const changed = following.cells.findIndex((value, j) => value !== (row.cells[j] ?? ''));
+    let changed = following.cells.findIndex((value, j) => value !== row.cells[j]);
+    if (changed === -1 && following.cells.length < row.cells.length) changed = following.cells.length;
     if (changed >= 0) {
       count++;
       rows.set(id, i);
@@ -117,14 +141,29 @@ export function changes(before: DataTable, after: DataTable, steps: TransformSte
       updated = after.rows[next.get(row)!]!.cells;
     return old[j] !== updated[j] || (source.includes(j) && updated.slice(old.length).some(Boolean));
   }
-  return { count, example, mark };
+  function preview(row: number, column: number) {
+    const i = rows.get(row),
+      j = indexes.get(column);
+    if (i === undefined || j === undefined) return;
+    if (i === -1) return next.has(row) ? 'Moved' : 'Removed';
+    const old = before.rows[i]!.cells,
+      updated = after.rows[next.get(row)!]!.cells;
+    if (old[j] === updated[j] && source.includes(j)) return updated.slice(old.length).join(' · ');
+    return updated[j] ?? 'Removed';
+  }
+  if (after.rows.length > before.rows.length || steps.some((step) => step.op === 'remove-duplicates' || step.op === 'filter')) {
+    const previous = new Set(before.rows.map((r) => r.sourceRow));
+    for (const item of after.rows) if (!previous.has(item.sourceRow)) count++;
+  }
+  return { count, example, mark, preview };
 }
 
 // Recreating the sheet screen must keep its working copy until the workbook is closed.
 interface History {
   original: DataTable;
-  table: DataTable;
+  table: DataTable | null;
   steps: TransformStep[];
+  disabled: Set<TransformStep>;
 }
 const books = new WeakMap<SheetView['book'], Map<string, History>>();
 export function history(view: SheetView) {

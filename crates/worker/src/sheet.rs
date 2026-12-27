@@ -15,6 +15,40 @@ fn reply(answer: &impl Serialize, limit: usize) -> Result<Value> {
 }
 
 pub(crate) fn run(kind: &str, inputs: &[Input], params: &Value, out: Option<&Path>) -> Result<Value> {
+    if kind == "sheet.aggregate" && inputs.is_empty() && out.is_none() {
+        use std::borrow::Cow;
+        let config = &params["config"];
+        let convention = params["convention"].as_str().unwrap_or("ymd");
+        let records = params["data"]
+            .as_array()
+            .filter(|r| r.len() <= 100_000)
+            .ok_or_else(workbook::too_wide)?;
+        let rows = records
+            .iter()
+            .map(|r| {
+                let field = |i: usize| r[i].as_str().ok_or_else(workbook::too_wide);
+                Ok((Cow::Borrowed(field(0)?), Cow::Borrowed(field(1)?), field(2)?))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let answer = if let Some(detail) = params["detail"].as_object() {
+            let row = detail.get("row").and_then(Value::as_str);
+            let col = detail.get("column").and_then(Value::as_str);
+            let period = config["period"].as_str().unwrap_or("display");
+            let matches = rows
+                .into_iter()
+                .enumerate()
+                .filter_map(|(i, (key, c, _))| {
+                    (row.is_none_or(|v| workbook::summary::group(key, period, convention) == v)
+                        && col.is_none_or(|v| c == v))
+                    .then_some(i)
+                })
+                .collect::<Vec<_>>();
+            serde_json::json!({"matches":matches})
+        } else {
+            workbook::summary::aggregate(config, rows, convention)?
+        };
+        return reply(&answer, 999_000);
+    }
     if kind == "sheet.export" {
         let path = out.ok_or_else(|| FfError::invalid("Choose a destination for the copy."))?;
         let table: ff_core::DataTable =
@@ -68,6 +102,18 @@ pub(crate) fn run(kind: &str, inputs: &[Input], params: &Value, out: Option<&Pat
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn small_sheet_projection_matches_the_rows_behind_each_month() {
+        let mut p = json!({"config":{"rows":1,"columns":2,"values":3,"calc":"sum","period":"month"},"convention":"dmy",
+            "data":[["01/02/2025","Open","001"],["01/03/2025","Open","9"],["03/02/2025","Open","4"],["04/02/2025","Closed","8"]]});
+        let answer = run("sheet.aggregate", &[], &p, None).unwrap();
+        assert_eq!(answer["rows"][0]["label"], "2025-02");
+        assert_eq!(answer["rows"][0]["values"], json!([5., 8.]));
+        p["detail"] = json!({"row":"2025-02","column":"Open"});
+        assert_eq!(run("sheet.aggregate", &[], &p, None).unwrap()["matches"], json!([0, 2]));
+        p["data"] = json!([["missing"]]);
+        assert!(run("sheet.aggregate", &[], &p, None).is_err());
+    }
     #[test]
     fn the_visible_table_saves_as_data_and_never_formula_code() {
         let tmp = tempfile::tempdir().unwrap();

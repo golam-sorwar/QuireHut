@@ -14,6 +14,13 @@ QuireHut has no quotas. Nothing is counted, sold or unlocked. The limits below p
 
 Large batches wait their turn. **Settings → General → Speed** decides how many files are worked on at once.
 
+## Sheets, letters and notes
+
+- A summary can show up to 400 row groups and 24 column groups. Filter the rows first if there are more.
+- A linked table in a note can contain up to 200 cells, 50 rows, 16 columns and 16 KB of values.
+- Edit a Word copy up to 32 MB with up to 10,000 paragraphs and objects. Split longer documents. Use up to 1,000 recipients per letter list.
+- Bring in up to 2,000 notes and 32 MB at a time. Split larger exports. A note keeps up to 50 earlier versions for 30 days.
+
 ## JSON Studio
 
 Use a text file up to 2,097,152 bytes with at most 100,000 values. For a larger file, work on a smaller part. The table and a CSV file fit up to 250,000 cells. A saved result can be up to 8,388,608 bytes.

@@ -1,0 +1,401 @@
+<script setup lang="ts">
+import { computed, ref, shallowRef, watch, onBeforeUnmount } from 'vue';
+import SidePanel from '@/components/work/SidePanel.vue';
+import { copyText } from '@/lib/clipboard';
+import { gridText } from '@/components/grid/grid';
+import { call } from '@/lib/bridge';
+import { readFailure } from './read';
+import { suggest, type Aggregate, type Config, type Detail } from './summary';
+import SummaryChart from './SummaryChart.vue';
+
+const props = defineProps<{
+  title: 'Summary' | 'Chart';
+  headings: string[];
+  run: (config: Config) => Promise<Aggregate | undefined>;
+  initial?: Config;
+  scope?: object;
+  compute?: import('./summary').Compute;
+  handle?: string;
+  name?: string;
+}>();
+const emit = defineEmits<{ close: []; detail: [value: Detail]; change: [config: Config] }>();
+const fields = ['rows', 'columns', 'values'] as const;
+const config = ref<Config>({ ...(props.initial ?? suggest(props.headings)) });
+const result = shallowRef<Aggregate>();
+const formulaName = ref(config.value.calculated?.name ?? 'Total');
+const expression = ref(config.value.calculated?.expression ?? '');
+const dirty = computed(
+  () =>
+    config.value.calculated?.name !== formulaName.value.trim() || config.value.calculated?.expression !== expression.value.trim(),
+);
+const saving = ref(false),
+  saved = ref('');
+function applyFormula() {
+  const calculated = { name: formulaName.value.trim(), expression: expression.value.trim() };
+  const c = config.value;
+  config.value = { ...c, values: -1, calculated, calc: c.calc === 'count' ? 'sum' : c.calc };
+}
+async function saveExcel() {
+  const c = config.value;
+  const snapshot = turn;
+  if (!props.compute || !c.calculated || !result.value || dirty.value || saving.value) return;
+  saving.value = true;
+  saved.value = '';
+  try {
+    const choice = await call('pickSave', { name: (props.name ?? 'Sheet').replace(/\.[^.]+$/, '') + '-calculated.xlsx' });
+    if (!choice || snapshot !== turn || config.value !== c || dirty.value) return;
+    const ok = await props.compute(c, c.calculated, choice.grant);
+    if (ok && snapshot === turn) saved.value = 'Saved a checked Excel copy.';
+  } catch (e) {
+    saved.value = readFailure(e);
+  } finally {
+    saving.value = false;
+  }
+}
+const error = ref(''),
+  copied = ref(''),
+  first = ref(0);
+let turn = 0;
+const page = 20;
+const rows = computed(() => result.value?.rows.slice(first.value, first.value + page) ?? []);
+const label = (i: number) =>
+  i === 0 ? 'All rows' : i === -1 ? (config.value.calculated?.name ?? 'Calculation') : (props.headings[i - 1] ?? '');
+const title = computed(
+  () =>
+    (config.value.calc === 'count' ? 'Count' : label(config.value.values)) +
+    ' by ' +
+    label(config.value.rows) +
+    (config.value.columns ? ' and ' + label(config.value.columns) : ''),
+);
+const formatted = new Intl.NumberFormat(undefined, { maximumFractionDigits: 4 });
+function display(n: number | null) {
+  if (n == null) return '—';
+  return formatted.format(n) + (config.value.calc === 'share' ? '%' : '');
+}
+watch(
+  [() => ({ ...config.value }), () => props.scope] as const,
+  async ([c]) => {
+    const id = ++turn;
+    result.value = undefined;
+    first.value = 0;
+    error.value = copied.value = '';
+    emit('change', c);
+    try {
+      saved.value = '';
+      if (c.values === -1 && (!c.calculated || dirty.value || c.calc === 'count')) return;
+      const answer = c.values === -1 && props.compute && c.calculated ? await props.compute(c, c.calculated) : await props.run(c);
+      if (id === turn) result.value = answer;
+    } catch (e) {
+      if (id === turn) error.value = e instanceof Error && e.message.startsWith('Filter the rows') ? e.message : readFailure(e);
+    }
+  },
+  { immediate: true },
+);
+onBeforeUnmount(() => ++turn);
+function detail(row: string | null, column: string | null) {
+  if (!config.value.rows) row = null;
+  emit('detail', { config: { ...config.value }, row, column });
+}
+async function copy() {
+  const p = result.value;
+  if (!p) return;
+  const cross = !!config.value.columns;
+  const matrix = [
+    [label(config.value.rows), ...(cross ? p.columns : []), 'Total'],
+    ...p.rows.map((r) => [r.label, ...(cross ? r.values.map(display) : []), display(r.total)]),
+    ['Total', ...(cross ? p.totals.map(display) : []), display(p.total)],
+  ];
+  const text = gridText(
+    { firstRow: 1, firstColumn: 1, lastRow: matrix.length, lastColumn: matrix[0]!.length },
+    (i, j) => matrix[i - 1]![j - 1]!,
+  );
+  copied.value = text && (await copyText(text)) ? 'Copied' : 'Could not copy. Check clipboard access.';
+}
+let dragged: (typeof fields)[number] | undefined;
+function swap(field: (typeof fields)[number]) {
+  if (!dragged || config.value[field] <= 0 || config.value[dragged] <= 0) return;
+  const c = config.value;
+  config.value = { ...c, [field]: c[dragged], [dragged]: c[field] };
+  dragged = undefined;
+}
+</script>
+<template>
+  <SidePanel class="pivot" :title="props.title" @close="emit('close')">
+    <div class="controls">
+      <label v-for="field in fields" :key="field">
+        <span>{{ field[0]!.toUpperCase() + field.slice(1) }}</span>
+        <div
+          class="chip"
+          draggable="true"
+          @dragstart="dragged = field"
+          @dragover.prevent
+          @drop.prevent="swap(field)"
+          @dragend="dragged = undefined"
+        >
+          <span aria-hidden="true">⠿</span>
+          <select v-model="config[field]" :aria-label="'Summary ' + field">
+            <option v-if="compute && field === 'values'" :value="-1">Calculate a column…</option>
+            <option v-if="field === 'rows'" :value="0">All rows</option>
+            <option v-if="field === 'columns'" :value="0">None</option>
+            <option v-for="(h, i) of headings" :key="i" :value="i + 1">{{ h }}</option>
+          </select>
+        </div>
+      </label>
+      <div class="pair">
+        <select aria-label="Calculation" v-model="config.calc" class="select">
+          <option value="sum">Sum</option>
+          <option value="count" :disabled="config.values === -1">Count rows</option>
+          <option value="average">Average</option>
+          <option value="smallest">Smallest</option>
+          <option value="largest">Largest</option>
+          <option value="share">Share of sum</option>
+        </select>
+        <select aria-label="Group row dates" v-model="config.period" class="select">
+          <option value="display">As shown</option>
+          <option value="month">By month</option>
+          <option value="quarter">By quarter</option>
+          <option value="year">By year</option>
+        </select>
+      </div>
+    </div>
+    <form class="stack calculation" v-if="compute && config.values === -1" @submit.prevent="applyFormula">
+      <label>New column name<input class="input" v-model="formulaName" required maxlength="64" :disabled="saving" /></label>
+      <label
+        >Formula for row 2<input
+          class="input"
+          placeholder="=ROUND(C2*D2, 2)"
+          v-model="expression"
+          required
+          maxlength="512"
+          :disabled="saving"
+          spellcheck="false"
+      /></label>
+      <p class="hint">Use numbers from the same row. The formula follows the visible rows into a new Excel file.</p>
+      <button class="btn" :disabled="!expression.trim() || !formulaName.trim() || saving">Calculate column</button>
+      <template v-if="!dirty && result?.sample?.length">
+        <p v-for="item of result.sample" :key="item.row">Row {{ item.row }} · {{ item.value }}</p>
+        <button type="button" class="btn primary" :disabled="saving" @click="saveExcel">
+          {{ saving ? 'Checking copy…' : 'Save as Excel' }}
+        </button>
+        <p v-if="saved" role="status">{{ saved }}</p>
+      </template>
+    </form>
+    <p v-if="config.values === -1 && (dirty || config.calc === 'count')" class="hint">Calculate the column to see its summary.</p>
+    <p v-else-if="error" role="alert">{{ error }}</p>
+    <p v-else-if="!result" role="status">Making summary…</p>
+    <p v-else-if="!result.count">No rows match. Clear a filter to see more.</p>
+    <template v-else>
+      <p role="status" v-if="result.skipped">{{ result.skipped.toLocaleString() }} blank or non-numeric values left out.</p>
+      <template v-if="props.title === 'Summary'">
+        <div class="matrix scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>{{ label(config.rows) }}</th>
+                <template v-if="config.columns"
+                  ><th v-for="col of result.columns" :key="col">{{ col || '(Empty)' }}</th></template
+                >
+                <th>Total</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="row of rows" :key="row.label">
+                <th>{{ row.label || '(Empty)' }}</th>
+                <template v-if="config.columns">
+                  <td v-for="(n, j) of row.values" :key="j">
+                    <button
+                      v-if="n != null"
+                      :title="String(n)"
+                      :aria-label="
+                        'Show rows for ' + (row.label || 'empty') + ', ' + (result.columns[j] || 'empty') + ', ' + display(n)
+                      "
+                      @click="detail(row.label, result.columns[j]!)"
+                    >
+                      {{ display(n) }}
+                    </button>
+                    <span v-else>—</span>
+                  </td>
+                </template>
+                <td>
+                  <button
+                    v-if="row.total != null"
+                    :title="String(row.total)"
+                    :aria-label="'Show rows for ' + (row.label || 'empty') + ', ' + display(row.total)"
+                    @click="detail(row.label, null)"
+                  >
+                    {{ display(row.total) }}</button><span v-else>—</span>
+                </td>
+              </tr>
+            </tbody>
+            <tfoot>
+              <tr>
+                <th>Total</th>
+                <template v-if="config.columns"
+                  ><td v-for="(n, j) of result.totals" :key="j">
+                    <button v-if="n != null" :title="String(n)" @click="detail(null, result.columns[j]!)">
+                      {{ display(n) }}</button><span v-else>—</span>
+                  </td></template
+                >
+                <td :title="String(result.total ?? '')">{{ display(result.total) }}</td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+        <div v-if="result.rows.length > page" class="row">
+          <button class="btn quiet" :disabled="!first" @click="first -= page">Previous</button
+          ><span>{{ first + 1 }}–{{ first + rows.length }} of {{ result.rows.length }}</span
+          ><button class="btn quiet" :disabled="first + page >= result.rows.length" @click="first += page">Next</button>
+        </div>
+        <p class="muted">{{ result.count.toLocaleString() }} rows. Click a number to see its rows.</p>
+      </template>
+      <SummaryChart
+        v-if="result.total != null"
+        :data="result"
+        :config="config"
+        :title="title"
+        :edit="props.title === 'Chart'"
+        :handle="handle"
+        :name="name"
+      />
+      <div class="row wrap">
+        <button class="btn" @click="copy">Copy summary</button><span role="status">{{ copied }}</span>
+      </div>
+    </template>
+  </SidePanel>
+</template>
+<style scoped>
+.calculation {
+  gap: 6px;
+  margin: 12px 0;
+}
+.calculation label {
+  display: grid;
+  gap: 3px;
+}
+.calculation p {
+  margin: 0;
+}
+.pivot {
+  width: clamp(300px, 27vw, 360px);
+  flex-shrink: 0;
+  font-size: 13px;
+}
+.pivot :deep(header) {
+  padding: 8px 10px 0 16px;
+  border: 0;
+}
+.pivot :deep(header h2) {
+  font-size: 15px;
+}
+.pivot :deep(header + div) {
+  padding-top: 6px;
+}
+.controls {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.controls label {
+  display: grid;
+  grid-template-columns: 66px minmax(0, 1fr);
+  align-items: center;
+  color: var(--muted);
+}
+.chip {
+  display: flex;
+  align-items: center;
+  background: var(--tint);
+  color: var(--tint-ink);
+  padding: 0 6px;
+  border-radius: 7px;
+  cursor: grab;
+}
+.chip select {
+  min-width: 0;
+  flex: 1;
+  background: transparent;
+  color: inherit;
+  padding: 5px;
+  border: none;
+  font-weight: 550;
+  font-size: 13px;
+}
+select option {
+  background: var(--panel);
+  color: var(--ink);
+}
+.pair {
+  display: flex;
+  gap: 6px;
+}
+.pair select {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 8px;
+  min-height: 30px;
+  font-size: 13px;
+}
+.matrix {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  max-height: 300px;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+th,
+td {
+  padding: 0 6px;
+  height: 30px;
+  white-space: nowrap;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+th:first-child {
+  text-align: left;
+}
+thead {
+  position: sticky;
+  top: 0;
+  background: var(--sunken);
+  color: var(--muted);
+}
+tfoot {
+  position: sticky;
+  bottom: 0;
+  background: var(--panel);
+}
+tbody th {
+  font-weight: 400;
+}
+tbody tr,
+tfoot {
+  border-top: 1px solid var(--line);
+}
+td:last-child,
+tfoot {
+  font-weight: 600;
+}
+td button {
+  color: inherit;
+  font: inherit;
+  min-height: 28px;
+}
+td button:hover {
+  text-decoration: underline;
+  color: var(--action);
+}
+p {
+  font-size: 12px;
+  margin: 6px 0 12px;
+}
+.row {
+  margin-top: 10px;
+  font-size: 12px;
+}
+</style>

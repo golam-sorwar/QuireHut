@@ -20,8 +20,11 @@ use std::rc::Rc;
 mod csv;
 #[path = "workbook/xlsx.rs"]
 mod excel;
+pub mod formula;
 mod others;
+pub mod save;
 pub mod store;
+pub mod summary;
 
 pub const MAX_BYTES: usize = 256 << 20;
 const MAX_CELLS: usize = 5_000_000;

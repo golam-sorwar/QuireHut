@@ -9,6 +9,17 @@ import { today } from '@/notes/board/tasks';
 import AppIcon from '@/components/AppIcon.vue';
 import NoticeLine from '@/components/work/NoticeLine.vue';
 import SourceEditor from '@/markdown/SourceEditor.vue';
+import ModalDialog from '@/components/ModalDialog.vue';
+import DrawingDialog from '@/markdown/DrawingDialog.vue';
+import { written } from '@/lib/markdown/drawings';
+import PasteTable from '@/markdown/PasteTable.vue';
+import { guess, lines, toTable } from '@/lib/markdown/paste';
+import { MOST_COLUMNS } from '@/lib/markdown/table';
+import ImportNotes from '@/notes/import/ImportNotes.vue';
+import LinkPlace from '@/notes/links/LinkPlace.vue';
+import { alerts } from '@/notes/reminders/schedule';
+import { folderOf, groupsOf, relative, reminderLabel } from '@/notes/organize';
+import VersionHistory from '@/notes/VersionHistory.vue';
 import QuickNote from '@/notes/capture/QuickNote.vue';
 import NotePreview from '@/notes/NotePreview.vue';
 import { nameOf, notebook, problem, useDraft, type NoteList } from '@/notes/notebook';
@@ -31,7 +42,20 @@ const source = useTemplateRef<InstanceType<typeof SourceEditor>>('source');
 const mode = useTemplateRef<HTMLButtonElement>('mode');
 const search = useTemplateRef<HTMLInputElement>('search');
 const list = useTemplateRef<HTMLElement>('list');
+const places = useTemplateRef<HTMLElement>('places');
+const notebookGeneration = ref(0);
 const region = ref<'menu' | 'list' | 'editor'>('menu');
+const versions = ref(false);
+function history() {
+  void run(async () => {
+    versions.value = !!note.value?.id;
+  });
+}
+function restored(value: NoteFile) {
+  versions.value = false;
+  saved(value);
+  open(value.id);
+}
 const quickOpen = ref(!!props.quick);
 const capture = useTemplateRef<InstanceType<typeof QuickNote>>('capture');
 function quickNote() {
@@ -121,7 +145,10 @@ const menus = computed((): Record<string, WorkAction[]> => {
         { label: 'Import calendar…', run: () => planner.value?.importCalendar() },
         { label: 'Export calendar…', run: () => planner.value?.exportCalendar() },
       ],
-      Edit: [{ label: 'Undo task change', run: () => planner.value?.undo(), disabled: !planner.value?.restore }],
+      Edit: [
+        { label: 'Undo task change', run: () => planner.value?.undo(), disabled: !planner.value?.restore },
+        { label: 'Redo task change', run: () => planner.value?.redo(), disabled: !planner.value?.repeatMove },
+      ],
       View: choices,
       Tools: [{ label: 'Refresh tasks', run: () => planner.value?.refresh() }],
     };
@@ -130,6 +157,10 @@ const menus = computed((): Record<string, WorkAction[]> => {
     File: [
       { label: 'New note', run: () => create() },
       { label: 'Quick note', run: quickNote },
+      { label: 'Version history', run: history, disabled: !note.value?.id },
+      { label: 'Open Markdown folder…', run: switchFolder },
+      { label: 'Import notes…', run: () => organizer.value?.open() },
+      ...(organizer.value?.batch ? [{ label: 'Undo import', run: () => organizer.value?.open(true) }] : []),
       { label: 'Save note', run: () => save(), disabled: !dirty.value },
     ],
     Edit: [
@@ -140,18 +171,34 @@ const menus = computed((): Record<string, WorkAction[]> => {
     View: choices,
     Insert: [
       { label: 'Checklist', run: checklist, disabled: locked },
+      { label: 'Add an item', run: addItem, disabled: !note.value },
+      { label: 'Table', run: insertTable, disabled: locked },
+      { label: 'Picture', run: () => pictureInput.value?.click(), disabled: locked },
+      { label: 'Drawing', run: () => (drawing.value = true), disabled: locked },
+      { label: 'Formula', run: () => insert('$x = y$'), disabled: locked },
+      {
+        label: 'Link a place',
+        run: () => (linkOpen.value = true),
+        disabled: locked || (!!note.value && note.value.links.length >= 100),
+      },
       { label: 'Link a note', run: () => insert('[['), disabled: locked },
       { label: 'Meeting note', run: () => template('Meeting', '## Agenda\n\n## Decisions\n\n## Actions\n\n- [ ] ') },
       { label: 'Project plan', run: () => template('Project plan', '## Goal\n\n## Steps\n\n- [ ] ') },
-      { label: 'Daily page', run: () => template(today(), '## Today\n\n- [ ] \n\n## Notes\n\n') },
+      { label: 'Daily page', run: daily },
     ],
     Format: [
+      { label: 'Bullet list', run: () => format({ do: 'bullets' }), disabled: locked },
+      { label: 'Numbered list', run: () => format({ do: 'numbers' }), disabled: locked },
+      { label: 'Code', run: () => format({ do: 'code' }), disabled: locked },
       { label: 'Heading', run: () => format({ do: 'heading', level: 2 }), disabled: locked },
       { label: 'Bold', run: () => format({ do: 'strong' }), disabled: locked },
       { label: 'Italic', run: () => format({ do: 'emphasis' }), disabled: locked },
       { label: 'Strike through', run: () => format({ do: 'strike' }), disabled: locked },
     ],
     Tools: [
+      { label: 'Organize note', run: organizeNote, disabled: !note.value },
+      { label: 'Save search', run: saveSearch, disabled: !query.value.trim() || searches.value.includes(query.value.trim()) },
+      { label: 'Remind me', run: () => reminder.value?.open(), disabled: !note.value },
       {
         label: note.value?.pinned ? 'Unpin note' : 'Pin note',
         disabled: !note.value,
@@ -162,6 +209,97 @@ const menus = computed((): Record<string, WorkAction[]> => {
   };
 });
 
+const organizer = useTemplateRef<InstanceType<typeof ImportNotes>>('organizer');
+const linkOpen = ref(false),
+  drawing = ref(false),
+  organize = ref(false),
+  folderName = ref('');
+const reminder = useTemplateRef<{ open: () => Promise<void> }>('reminder');
+const pictureInput = useTemplateRef<HTMLInputElement>('pictureInput');
+const taskTag = ref(''),
+  taskFolder = ref(''),
+  folder = ref('');
+const searches = ref<string[]>([]);
+const groups = computed(() => groupsOf(books.value?.notes ?? []));
+const times = computed(
+  () => new Map(alerts.value.filter((r) => r.note && r.state !== 'done').map((r) => [r.note, reminderLabel(r)])),
+);
+function saveSearch() {
+  const value = query.value.trim();
+  if (value && !searches.value.includes(value)) searches.value.push(value);
+}
+function chooseFolder(name: string) {
+  choose('All');
+  folder.value = name;
+}
+function organizeNote() {
+  if (!note.value) return;
+  folderName.value = folderOf(note.value);
+  organize.value = true;
+}
+function applyFolder() {
+  if (!note.value) return;
+  const name = folderName.value.trim();
+  const keep = note.value.tags.filter((tag) => !tag.startsWith('folder/'));
+  if (name) keep.push('folder/' + name);
+  tags.value = keep.join(', ');
+  change({ tags: keep });
+  organize.value = false;
+}
+function link(raw: string) {
+  linkOpen.value = false;
+  if (note.value && note.value.links.length < 100) change({ links: [...note.value.links, raw] });
+}
+function insertTable() {
+  insert('\n\n| Column 1 | Column 2 |\n| --- | --- |\n|  |  |\n');
+}
+function addItem() {
+  const editor = desk.value;
+  if (!editor) return;
+  preview.value = false;
+  const end = editor.lines.length;
+  editor.edit(put(end, end, (end && !editor.lines.all().endsWith('\n') ? '\n' : '') + '- [ ] '));
+  void nextTick(() => source.value?.focus());
+}
+function daily() {
+  const id = books.value?.notes.find((n) => n.title === today())?.id;
+  if (id) open(id);
+  else template(today(), '## Today\n\n- [ ] \n\n## Notes\n\n');
+}
+function refreshed() {
+  void run(async () => {
+    const listing = await notebook<NoteList>({ act: 'list' });
+    books.value = listing;
+    if (note.value?.id && !listing.notes.some((n) => n.id === note.value?.id)) close();
+    resetList();
+    if (!note.value && listing.notes[0]) await show(listing.notes[0].id);
+  });
+}
+function switchFolder() {
+  void run(async () => {
+    const listing = await notebook<NoteList | null>({ act: 'choose' });
+    if (!listing) return;
+    close();
+    deleted.value = undefined;
+    books.value = listing;
+    notebookGeneration.value++;
+    searches.value = [];
+    taskTag.value = taskFolder.value = '';
+    resetList();
+    region.value = 'menu';
+    if (listing.notes[0]) await show(listing.notes[0].id);
+  });
+}
+function countFor(label: string) {
+  const b = books.value;
+  if (!b) return 0;
+  if (label === 'All') return b.notes.length;
+  if (label === 'Pinned') return b.notes.filter((n) => n.pinned).length;
+  if (label === 'Deleted') return b.deleted.length;
+  if (label === 'Daily pages') return b.notes.filter(isDaily).length;
+  return (label === 'Due' ? due : done).value.length;
+}
+const isDaily = (n: NoteFile) => /^\d{4}-\d{2}-\d{2}$/.test(n.title);
 const query = ref('');
 const matches = shallowRef<NoteList>();
 const finding = ref(false);
@@ -169,7 +307,7 @@ const searchError = ref('');
 const filter = ref('All');
 const tag = ref('');
 const count = ref(80);
-const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
+
 const categories = computed(() => [
   { label: 'All', icon: 'book' as const },
   { label: 'Pinned', icon: 'pin' as const },
@@ -181,10 +319,12 @@ const categories = computed(() => [
     : []),
   { label: 'Deleted', icon: 'trash' as const },
 ]);
-const allTags = computed(() => [...new Set(books.value?.notes.flatMap((n) => n.tags))].sort());
+
 const shown = computed(() => {
   const book = query.value.trim() ? matches.value : books.value;
   if (!book) return [];
+  if (folder.value) return book.notes.filter((n) => folderOf(n) === folder.value);
+  if (filter.value === 'Daily pages') return book.notes.filter(isDaily);
   if (tag.value) return book.notes.filter((n) => n.tags.includes(tag.value));
   if (filter.value === 'Deleted') return book.deleted;
   if (filter.value === 'Pinned') return book.notes.filter((n) => n.pinned);
@@ -216,10 +356,10 @@ function find() {
     } finally {
       if (own === serial) finding.value = false;
     }
-  }, 150);
+  }, 35);
 }
 watch(query, find);
-watch([query, filter, tag], () => {
+watch([query, filter, tag, folder], () => {
   count.value = 80;
   list.value?.scrollTo(0, 0);
 });
@@ -233,12 +373,14 @@ function saved(n: NoteFile) {
   find();
 }
 function choose(label: string, selectedTag = '') {
+  folder.value = '';
   filter.value = label;
   tag.value = selectedTag;
   region.value = 'list';
-  nextTick(() => search.value?.focus());
+  nextTick(focusResult);
 }
 function resetList() {
+  folder.value = '';
   filter.value = 'All';
   tag.value = '';
   query.value = '';
@@ -250,7 +392,7 @@ function back() {
   } else {
     region.value = 'menu';
     query.value = '';
-    nextTick(() => search.value?.focus());
+    nextTick(() => places.value?.querySelector<HTMLButtonElement>('button[aria-current="true"]')?.focus());
   }
 }
 function focusResult() {
@@ -373,6 +515,21 @@ async function checklist() {
   }
 }
 const pasteError = ref('');
+const pasteText = ref('');
+function putPaste(text: string) {
+  const editor = desk.value;
+  pasteText.value = '';
+  if (!editor) return;
+  source.value?.make(put(editor.selection.value.start, editor.selection.value.end, source.value.ends(text)));
+  void nextTick(() => source.value?.focus());
+}
+function putTable(rows: string[][], plain: boolean) {
+  const table = toTable(rows, '', plain);
+  if (rows.some((row) => row.length > MOST_COLUMNS || row.length > table.sides.length)) {
+    pasteError.value = 'The table is too wide. Pasted the original text to keep every column.';
+    putPaste(pasteText.value);
+  } else putPaste('\n\n' + lines(table, '\n') + '\n');
+}
 function paste(e: ClipboardEvent) {
   const file = e.clipboardData?.files[0];
   const editor = desk.value;
@@ -380,9 +537,15 @@ function paste(e: ClipboardEvent) {
   pasteError.value = '';
   if (!file) {
     const text = e.clipboardData?.getData('text/plain');
-    if (text) source.value?.make(put(editor.selection.value.start, editor.selection.value.end, source.value.ends(text)));
+    if (text && text.length <= 200000 && guess(text)) pasteText.value = text;
+    else if (text) putPaste(text);
     return;
   }
+  attach(file);
+}
+function attach(file: File) {
+  const editor = desk.value;
+  if (!editor || preview.value) return;
   if (file.size > 8 * 1024 * 1024 || !['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
     pasteError.value = 'Paste a PNG, JPEG or WebP picture up to 8 MB.';
     return;
@@ -436,6 +599,65 @@ onBeforeUnmount(() => {
     </section>
     <p v-else-if="!books && busy" class="welcome" role="status">Opening notes…</p>
     <template v-else-if="books">
+      <VersionHistory v-if="versions && note" :note="note" @close="versions = false" @restored="restored" />
+      <PasteTable v-if="pasteText" :text="pasteText" @close="pasteText = ''" @words="putPaste(pasteText)" @table="putTable" />
+      <ImportNotes :key="notebookGeneration" ref="organizer" :save="save" @changed="refreshed" />
+      <LinkPlace
+        v-if="linkOpen"
+        @close="linkOpen = false"
+        @add="link"
+        @wiki="
+          linkOpen = false;
+          insert('[[');
+        "
+      />
+      <DrawingDialog
+        v-if="drawing && desk"
+        :desk="desk"
+        @close="drawing = false"
+        @put="
+          (item) => {
+            drawing = false;
+            insert('\n' + written(item).replace('\u0001', '') + '\n');
+          }
+        "
+      />
+      <input
+        ref="pictureInput"
+        type="file"
+        hidden
+        accept="image/png,image/jpeg,image/webp"
+        aria-label="Picture file"
+        @change="
+          (e) => {
+            const el = e.target as HTMLInputElement;
+            if (el.files?.[0]) attach(el.files[0]);
+            el.value = '';
+          }
+        "
+      />
+      <ModalDialog v-if="organize" title="Organize note" @close="organize = false">
+        <form class="stack" @submit.prevent="applyFolder">
+          <label
+            >Folder<input
+              class="input"
+              v-model="folderName"
+              autofocus
+              maxlength="52"
+              pattern="[^,]+"
+              placeholder="No folder"
+              list="folders"
+          /></label>
+          <datalist id="folders"><option v-for="[name] of groups.folders" :key="name" :value="name" /></datalist>
+          <p class="muted">
+            Folders use tags such as folder/Work. Your files stay in the notebook. Leave the field blank to remove the folder.
+          </p>
+          <div class="actions">
+            <button type="button" class="btn" @click="organize = false">Cancel</button
+            ><button type="submit" class="btn primary">Apply</button>
+          </div>
+        </form>
+      </ModalDialog>
       <StudioHeader kind="notes" name="Notes &amp; Reminders" :state="countLabel" :menus="menus">
         <template #center>
           <div class="modes" role="group" aria-label="Notebook views">
@@ -484,7 +706,13 @@ onBeforeUnmount(() => {
         </template>
         <template #toolbar>
           <template v-if="view === 'Notes'">
-            <button v-if="region !== 'menu'" type="button" class="btn quiet back" @click="back">
+            <button
+              v-if="region !== 'menu'"
+              type="button"
+              class="btn quiet back"
+              :aria-label="region === 'editor' ? 'Back to note list' : 'Back to folders and tags'"
+              @click="back"
+            >
               <AppIcon name="left" />Back
             </button>
             <template v-if="note">
@@ -526,17 +754,62 @@ onBeforeUnmount(() => {
                 >
                   <s>S</s>
                 </button>
-                <button type="button" class="btn quiet" @click="insert('[[')">
-                  <AppIcon name="link" :size="16" />Link a note
+                <span class="separator" />
+                <button
+                  type="button"
+                  class="icon-btn"
+                  title="Bullet list"
+                  aria-label="Bullet list"
+                  @click="format({ do: 'bullets' })"
+                >
+                  ☰
+                </button>
+                <button type="button" class="icon-btn" title="Checklist" aria-label="Checklist" @click="checklist">
+                  <AppIcon name="checklist" :size="17" />
+                </button>
+                <button type="button" class="icon-btn" title="Insert table" aria-label="Insert table" @click="insertTable">
+                  <AppIcon name="table" :size="17" />
+                </button>
+                <button type="button" class="icon-btn" title="Code" aria-label="Code" @click="format({ do: 'code' })">
+                  <AppIcon name="code" :size="17" />
+                </button>
+                <button
+                  type="button"
+                  class="icon-btn"
+                  title="Insert picture"
+                  aria-label="Insert picture"
+                  @click="pictureInput?.click()"
+                >
+                  <AppIcon name="image" :size="17" />
+                </button>
+                <span class="separator" />
+                <button
+                  type="button"
+                  class="btn quiet"
+                  :disabled="note.links.length >= 100"
+                  aria-label="Link a place"
+                  title="Link a place"
+                  @click="linkOpen = true"
+                >
+                  <AppIcon name="link" :size="16" /><span class="long">Link a place</span>
                 </button>
               </template>
               <button ref="mode" class="btn" :aria-pressed="preview" @click="switchMode">
                 <AppIcon :name="preview ? 'pen' : 'page'" :size="17" />{{ preview ? 'Edit' : 'Preview' }}
               </button>
-              <button v-if="!preview" class="btn quiet" @click="checklist">
-                <AppIcon name="checklist" :size="17" />Checklist
+              <button
+                class="btn quiet"
+                aria-label="Remind me"
+                title="Remind me"
+                :disabled="!note.id && !note.title && !dirty"
+                @click="reminder?.open()"
+              >
+                <AppIcon name="history" :size="16" /><span class="long">Remind me</span>
               </button>
               <div class="grow" />
+              <button type="button" class="icon-btn" title="Organize note" aria-label="Organize note" @click="organizeNote">
+                <AppIcon name="folder" :size="17" />
+              </button>
               <button
                 class="icon-btn"
                 :aria-pressed="note.pinned"
@@ -555,9 +828,6 @@ onBeforeUnmount(() => {
               >
                 <AppIcon name="trash" />
               </button>
-              <span role="status" class="hint muted">{{
-                saving ? 'Saving…' : dirty ? 'Unsaved' : note.id ? 'Saved' : 'New note'
-              }}</span>
               <button class="btn" :disabled="saving || !dirty" @click="save()">Save</button>
             </template>
             <template v-else-if="deleted"
@@ -577,6 +847,24 @@ onBeforeUnmount(() => {
               <AppIcon name="undo" :size="16" />
             </button>
             <span class="separator" />
+            <button
+              type="button"
+              class="icon-btn"
+              title="Redo task change"
+              aria-label="Redo task change"
+              :disabled="!planner?.repeatMove"
+              @click="planner?.redo()"
+            >
+              <AppIcon name="redo" :size="16" />
+            </button>
+            <select class="input priorities" aria-label="Task folder" v-model="taskFolder">
+              <option value="">All folders</option>
+              <option v-for="[name] in groups.folders" :key="name">{{ name }}</option>
+            </select>
+            <select class="input priorities" aria-label="Task tag" v-model="taskTag">
+              <option value="">All tags</option>
+              <option v-for="[name] in groups.tags" :key="name">{{ name }}</option>
+            </select>
             <select class="input priorities" v-model="priority" aria-label="Task priority">
               <option value="">All priorities</option>
               <option value="high">High</option>
@@ -604,29 +892,97 @@ onBeforeUnmount(() => {
         :period="period"
         :search="taskSearch"
         :priority="priority"
+        :tag="taskTag"
+        :folder="taskFolder"
         :beside="beside"
         @open="open"
         @listed="books = $event"
       />
       <div v-show="view === 'Notes'" class="regions" :data-region="region" :aria-busy="busy">
-        <nav class="scroll" aria-label="Browse notes">
+        <p class="sr narrow" role="status">
+          {{
+            region === 'menu'
+              ? 'Folders and tags'
+              : region === 'list'
+                ? 'Note list'
+                : note
+                  ? 'Editing ' + nameOf(note)
+                  : 'Read-only note'
+          }}
+        </p>
+        <nav ref="places" class="scroll" aria-label="Browse notes">
           <button
             v-for="group in categories"
             :key="group.label"
             class="row"
-            :aria-current="!tag && filter === group.label"
+            :aria-label="group.label"
+            :aria-current="!folder && !tag && filter === group.label"
             @click="choose(group.label)"
           >
-            <AppIcon :name="group.icon" :size="17" />{{ group.label }}
+            <AppIcon :name="group.icon" :size="17" /><span class="clip grow">{{
+              group.label === 'All' ? 'All notes' : group.label
+            }}</span
+            ><span>{{ countFor(group.label) }}</span>
           </button>
-          <h3 v-if="allTags.length" class="muted">Tags</h3>
-          <button v-for="item in allTags" :key="item" class="row" :aria-current="tag === item" @click="choose('All', item)">
-            <AppIcon name="tag" :size="17" /><span class="clip">{{ item }}</span>
+          <h3 class="muted">Folders</h3>
+          <button
+            v-for="[item, total] of groups.folders"
+            :key="item"
+            class="row"
+            :aria-current="folder === item"
+            @click="chooseFolder(item)"
+          >
+            <AppIcon name="folder" :size="17" /><span class="clip grow">{{ item }}</span
+            ><span>{{ total }}</span>
           </button>
+          <button class="row" :aria-current="filter === 'Daily pages'" @click="choose('Daily pages')">
+            <AppIcon name="folder" :size="17" /><span class="clip grow">Daily pages</span
+            ><span>{{ countFor('Daily pages') }}</span>
+          </button>
+          <h3 v-if="groups.tags.size" class="muted">Tags</h3>
+          <button
+            v-for="[item, total] in groups.tags"
+            :key="item"
+            class="row"
+            :aria-label="item"
+            :aria-current="tag === item"
+            @click="choose('All', item)"
+          >
+            <AppIcon name="tag" :size="17" /><span class="clip grow">{{ item }}</span
+            ><span>{{ total }}</span>
+          </button>
+          <h3 v-if="searches.length" class="muted">Saved searches · this session</h3>
+          <div class="row saved" v-for="(q, i) in searches" :key="q">
+            <button
+              class="clip grow"
+              :aria-label="'Search for ' + q"
+              @click="
+                resetList();
+                query = q;
+                region = 'list';
+              "
+            >
+              {{ q }}</button><button
+              class="icon-btn"
+              :aria-label="'Remove saved search for ' + q"
+              @click="searches.splice(i, 1)"
+            >
+              <AppIcon name="close" :size="14" />
+            </button>
+          </div>
         </nav>
-        <section class="inbox">
-          <h2 class="row">
-            <span class="clip grow">{{ tag || filter }}</span><span class="hint muted" role="status">{{
+        <section class="inbox" aria-label="Note list">
+          <h2 class="row" v-if="query || tag || folder || filter !== 'All'">
+            <button
+              type="button"
+              class="btn quiet"
+              v-if="query.trim()"
+              :disabled="searches.includes(query.trim())"
+              @click="saveSearch"
+            >
+              Save search
+            </button>
+            <span class="clip grow">{{ folder || tag || filter }}</span><span class="hint muted" role="status">{{
               finding ? 'Searching…' : shown.length
             }}</span>
           </h2>
@@ -638,6 +994,7 @@ onBeforeUnmount(() => {
               class="entry"
               :aria-label="nameOf(item)"
               :aria-current="(note || deleted)?.id === item.id"
+              :aria-description="[item.pinned ? 'Pinned' : '', times.get(item.id), item.text].filter(Boolean).join('. ')"
               :disabled="busy"
               @click="open(item.id)"
             >
@@ -645,7 +1002,12 @@ onBeforeUnmount(() => {
                 ><AppIcon v-if="item.pinned" name="pin" :size="14" /><span class="clip">{{ nameOf(item) }}</span></strong
               >
               <span class="clip">{{ item.text || 'Empty note' }}</span>
-              <time class="muted">{{ date.format(item.modified) }}</time>
+              <span class="row when"
+                ><time class="muted">{{ relative(today(new Date(item.modified))) }}</time
+                ><span class="alarm clip" v-if="times.get(item.id)"
+                  ><AppIcon name="history" :size="14" /> {{ times.get(item.id) }}</span
+                ></span
+              >
             </button>
             <button v-if="shown.length > count" class="btn wide" @click="count += 80">Show more notes</button>
             <p v-if="!shown.length && !finding && !searchError" class="muted">
@@ -659,7 +1021,7 @@ onBeforeUnmount(() => {
             </p>
           </div>
         </section>
-        <article :inert="busy">
+        <article :inert="busy" :aria-label="note ? nameOf(note) : deleted ? 'Deleted note' : 'Note'">
           <template v-if="note && desk">
             <NoticeLine
               v-if="copied"
@@ -700,6 +1062,7 @@ onBeforeUnmount(() => {
           </template>
           <component
             :is="reminders"
+            ref="reminder"
             v-if="reminders"
             :note="note ?? null"
             :save="save"
@@ -707,7 +1070,7 @@ onBeforeUnmount(() => {
             @done="done = $event"
           />
           <template v-if="note && desk">
-            <NotePreview v-if="preview" :key="desk.session" :desk="desk" />
+            <NotePreview v-if="preview" :key="desk.session" :desk="desk" @edit="switchMode" />
             <SourceEditor
               v-else
               ref="source"
@@ -723,6 +1086,9 @@ onBeforeUnmount(() => {
               @pasted="paste"
               @key="editorKey"
             />
+            <button type="button" class="btn quiet add-item" @click="addItem">
+              <AppIcon name="plus" :size="16" />Add an item
+            </button>
             <p v-if="!preview" class="leave muted">Press Esc to return to the note controls.</p>
           </template>
           <div v-else-if="deleted" class="deleted scroll selectable">
@@ -745,17 +1111,14 @@ onBeforeUnmount(() => {
         </article>
       </div>
       <footer>
-        <span>{{
-          view === 'Notes'
-            ? failure
-              ? 'Could not save'
-              : saving
-                ? 'Saving…'
-                : dirty
-                  ? 'Unsaved'
-                  : 'Your notes are Markdown files.'
-            : 'Tasks come from your notes. A tick here is a tick there.'
-        }}</span><span>QuireHut reminds you while it is running.</span>
+        <span v-if="view === 'Notes'" class="row"
+          ><span role="status" v-if="note">{{
+            failure ? 'Could not save' : saving ? 'Saving…' : dirty ? 'Unsaved' : note.id ? 'Saved' : 'New note'
+          }}</span>
+          <span class="clip notebook-status">Markdown files in {{ books.folderName || 'your notebook' }}</span></span
+        >
+        <span v-else>Tasks come from your notes. A tick here is a tick there.</span>
+        <span>QuireHut reminds you while it is running.</span>
       </footer>
     </template>
   </section>
@@ -770,6 +1133,36 @@ onBeforeUnmount(() => {
   min-height: 0;
   min-width: 0;
   background: var(--canvas);
+}
+.notebook-status {
+  max-width: min(38vw, 460px);
+}
+[role='status'] + .notebook-status {
+  border-left: 1px solid var(--line);
+  padding-left: 14px;
+}
+.add-item {
+  align-self: flex-start;
+  margin-inline: 24px;
+  color: var(--muted);
+}
+nav button {
+  text-align: left;
+}
+.saved button {
+  width: auto;
+}
+.alarm {
+  color: var(--warn);
+  display: flex;
+  align-items: center;
+  font-size: 12px;
+  gap: 4px;
+}
+@container (max-width:1130px) {
+  .long {
+    display: none;
+  }
 }
 .welcome {
   margin: auto;
@@ -796,6 +1189,7 @@ nav button {
   width: 100%;
   padding: 8px;
   border-radius: var(--r-s);
+  font-size: 13px;
 }
 nav h3 {
   margin: 16px 8px 4px;
@@ -834,6 +1228,9 @@ article {
   font-size: 13px;
   grid-template-columns: minmax(0, 1fr);
 }
+.entry .clip:not(.alarm) {
+  font-size: 14px;
+}
 .entry strong {
   font-size: 14px;
 }
@@ -859,8 +1256,10 @@ nav button:hover,
 article {
   grid-area: note;
   overflow: auto;
+  padding-inline: max(0px, calc((100% - 708px) / 2));
   --reading: 100%;
 }
+.narrow,
 .back {
   display: none;
 }
@@ -871,12 +1270,11 @@ article {
   border: 0;
 }
 .title {
-  margin-top: 16px;
+  margin-top: 28px;
   font: 600 27px/1.3 var(--display);
 }
 .tags {
-  padding: 8px 0 12px;
-  border-bottom: 1px solid var(--line);
+  padding: 2px 0 4px;
   color: var(--muted);
   font-size: 13px;
 }
@@ -929,9 +1327,9 @@ input::placeholder {
   font-weight: 600;
 }
 .filter {
-  max-width: 180px;
+  max-width: 230px;
   min-width: 0;
-  width: clamp(120px, 13vw, 180px);
+  width: clamp(128px, 16vw, 230px);
 }
 .priorities {
   width: auto;
@@ -1015,7 +1413,7 @@ article:has(.linked) > :deep(.source) {
   .filter {
     width: 128px;
   }
-  footer span + span {
+  footer > span + span {
     display: none;
   }
 }
@@ -1034,6 +1432,9 @@ article:has(.linked) > :deep(.source) {
   .regions:not([data-region='list']) .inbox,
   .regions:not([data-region='editor']) article {
     display: none;
+  }
+  .narrow {
+    display: block;
   }
   .back {
     display: inline-flex;

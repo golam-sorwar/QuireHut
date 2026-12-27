@@ -1,4 +1,7 @@
+import { fits } from '@/lib/sendTo/linkedTable';
 export interface Place {
+  table?: string[][];
+  reading?: { delimiter: string; encoding: string };
   key: string;
   id: string;
   name: string;
@@ -25,12 +28,12 @@ function cell(value: string) {
   const col = [...match[1]!].reduce((n, c) => n * 26 + c.charCodeAt(0) - 64, 0);
   return col <= 16384 && Number(match[2]) <= 5000000;
 }
-const fields = new Set(['version', 'key', 'id', 'name', 'page', 'sheet', 'cells', 'quote']);
+const fields = new Set(['version', 'key', 'id', 'name', 'page', 'sheet', 'cells', 'quote', 'table', 'reading']);
 const printable = (value: unknown): value is string => typeof value === 'string' && !/[\p{Cc}\p{Cs}]/u.test(value);
 
 // Markdown headers can also have been written by another app. Never treat a link as a path or a command.
 export function decodeLink(text: string): Place | undefined {
-  if (typeof text !== 'string' || text.length > 4096) return;
+  if (typeof text !== 'string' || text.length > 20480) return;
   try {
     const data = JSON.parse(text);
     if (!data || data.version !== 1 || Object.keys(data).some((k) => !fields.has(k))) return;
@@ -48,6 +51,19 @@ export function decodeLink(text: string): Place | undefined {
     if (cells !== undefined && (typeof cells !== 'string' || cells.split(':').length > 2 || !cells.split(':').every(cell)))
       return;
     if (quote !== undefined && (!printable(quote) || Array.from(quote).length > 200)) return;
+    if (place.table !== undefined ? !fits(cells, place.table) : text.length > 4096) return;
+    if (place.reading !== undefined) {
+      const o = place.reading;
+      if (
+        !place.table ||
+        !o ||
+        typeof o !== 'object' ||
+        Object.keys(o).length !== 2 ||
+        ![',', ';', '|', '\t'].includes(o.delimiter) ||
+        !['utf-8', 'utf-8-bom', 'utf-16le', 'utf-16be', 'windows-1252', 'iso-8859-1'].includes(o.encoding)
+      )
+        return;
+    }
     return place;
   } catch {
     return;

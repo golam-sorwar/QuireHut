@@ -6,6 +6,14 @@ On an Apple silicon Mac, the page files and the debug desktop, worker and comman
 
 The local Chromium harness reloaded Home five times per build. The median time from navigation to the first visible main heading was 375.8 ms before and 52.6 ms afterwards. These warm reloads depend on cache state and other work on the computer. They do not measure a cold desktop launch.
 
+## Spreadsheet Studio on macOS
+
+On 27 December 2026, an 11-core M3 Pro with 18 GiB of memory ran `FF_PROFILE=debug node scripts/measure.mjs --sheets` and the same command with `--long`. Local tests ran in parallel. Each command generated its own CSV with ten columns and one million orders plus headings. The [timings](performance.md#spreadsheet-studio) include local requests through the broker. The search used an eight-digit order code. Sorting used quantity and campus. Totals for the two summaries were 3,000,000 units and 3,750,000 after pricing. The memory sample sums resident sizes of the harness and its direct children after indexing. The extended run created a new workbook with one million formulas, opened it again and indexed a second CSV with five million orders.
+
+In a separate browser run, `FF_MILLION_ROWS=1 node tests/ui/run.mjs spreadsheet-calculate` opened a seven-column CSV with a million orders in 1.884 s. After filtering the list to 500,000 rows, calculation and summary took 2.562 s. Writing and checking the new Excel copy took 9.976 s. An independent reader checked cell types and leading zeros. A second pass checked every formula address and cached amount in the output column. The original CSV hash was unchanged.
+
+The built page and three debug executables totalled 288,466,486 bytes or 75,516,029 bytes after compressing each file separately. That is 580,682 compressed bytes above the earlier combined API build. Five warm Home reloads had a median of 44.8 ms. These measurements exclude the installer.
+
 ## API Studio on macOS
 
 With history enabled, a debug build received a 104,857,600-byte binary response over loopback in 44, 130 and 199 ms. The timer covered the private file write and serialising the first 64 KiB for the page. Other builds ran during this test. It used synthetic data without secret patterns and did not time durable storage or a separate download.

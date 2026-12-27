@@ -18,13 +18,19 @@ fn workbook_factor(path: &Path) -> Option<u64> {
 
 pub(crate) fn validate_job(kind: &str, grant: Option<&Allowed>) -> Result<()> {
     match (kind, grant) {
+        ("table.xlsx", Some(Allowed::File(path)))
+            if path.extension().is_some_and(|s| s.eq_ignore_ascii_case("xlsx")) =>
+        {
+            Ok(())
+        }
+        ("table.xlsx", _) => Err(FfError::invalid("Choose a new .xlsx file for this calculation.")),
         ("table.csv", Some(Allowed::File(path))) if path.extension().is_some_and(|s| s.eq_ignore_ascii_case("csv")) => {
             Ok(())
         }
         ("table.csv", _) => Err(FfError::invalid("Choose a .csv file for the visible rows.")),
         (
             "table.open" | "table.preview" | "table.view" | "table.window" | "table.cell" | "table.position"
-            | "table.find" | "table.selection",
+            | "table.find" | "table.selection" | "table.summary" | "table.link",
             None,
         ) => Ok(()),
         _ => Err(FfError::invalid(

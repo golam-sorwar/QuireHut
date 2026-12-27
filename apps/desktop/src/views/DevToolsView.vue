@@ -13,7 +13,7 @@ import DesignWorkspace from '@/components/devtools/DesignWorkspace.vue';
 import CodesWorkspace from '@/components/devtools/CodesWorkspace.vue';
 import type { IconName } from '@/lib/icons';
 import { prepareTransfer } from '@/lib/devtools/transfers';
-import { unsaved } from '@/lib/store';
+import { tabs as workTabs, unsaved } from '@/lib/store';
 import { useVisible } from '@/lib/shortcuts';
 import { devToolById, searchDevTools, type DevToolId } from '@/lib/devtools';
 import {
@@ -62,6 +62,16 @@ function restore(event: KeyboardEvent) {
 const searchQuery = ref('');
 const activeToolId = ref<DevToolId>(props.initialTool === 'codegen' ? 'structured' : props.initialTool);
 
+const apiTitle = ref('');
+watch(
+  [activeToolId, apiTitle],
+  ([tool, title]) => {
+    const tab = workTabs.find((t) => t.id === props.id);
+    if (tab?.kind === 'tool' && tab.tool === 'developer-tools')
+      tab.title = tool === 'api' ? title || 'API Studio' : 'Developer Tools';
+  },
+  { immediate: true },
+);
 const jsonStudio = ref<InstanceType<typeof JsonStudio>>();
 const textWorkspace = ref<InstanceType<typeof TextTransformWorkspace>>();
 const utilWorkspace = ref<InstanceType<typeof UtilitiesWorkspace>>();
@@ -369,7 +379,13 @@ defineExpose({
         <h2 v-if="activeToolId === 'api'" id="devtool-title" class="sr">API Studio</h2>
         <WorkspaceSize v-if="activeToolId === 'api'" v-model="expanded" class="api-size" />
         <KeepAlive
-          ><ApiStudio v-if="activeToolId === 'api'" recoverable @exit="selectTool('structured')" @dirty="dirtyMap.api = $event">
+          ><ApiStudio
+            v-if="activeToolId === 'api'"
+            recoverable
+            @project-name="apiTitle = $event"
+            @exit="selectTool('structured')"
+            @dirty="dirtyMap.api = $event"
+          >
             <template #samples="{ project }"><SampleData :project="project" /></template>
             <template #server="{ project }"><MockServer :project="project" /></template>
             <template #serverStatus="{ project }"><ServerStatus :project="project" /></template>

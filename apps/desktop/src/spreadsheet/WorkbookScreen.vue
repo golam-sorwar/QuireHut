@@ -1,14 +1,18 @@
 <script setup lang="ts">
-import { computed, shallowRef, watchEffect, type Component } from 'vue';
+import { computed, ref, shallowRef, watchEffect, watch, type Component } from 'vue';
 import AddToNote from '@/notes/links/AddToNote.vue';
 import WorkGrid from '@/components/grid/WorkGrid.vue';
 import { columnName } from '@/components/grid/grid';
 import AppIcon from '@/components/AppIcon.vue';
-import WorkspaceBar from '@/components/work/WorkspaceBar.vue';
+import StudioHeader from '@/components/work/StudioHeader.vue';
+import SummaryPanel from './SummaryPanel.vue';
+import { project, type Config, type Detail } from './summary';
+import { headings } from './save';
+import { readFailure } from './read';
 import NoticeLine from '@/components/work/NoticeLine.vue';
 import ReadingOptions from './ReadingOptions.vue';
 import { address, totals, type SheetView, type Panel } from './view';
-import type { DataImportOptions } from '@/lib/data';
+import { defaultImportOptions, type DataImportOptions } from '@/lib/data';
 
 const props = defineProps<{ view: SheetView }>();
 const emit = defineEmits<{ sheet: [name: string]; read: [options: DataImportOptions]; compare: [] }>();
@@ -17,18 +21,92 @@ watchEffect(() => {
   props.view.grid = grid.value ?? null;
 });
 const panels = import.meta.glob<Component>('./{find,filter,clean,range,save}.vue', { eager: true, import: 'default' });
-const actions = (['find', 'filter', 'clean', 'range'] as const)
-  .filter((name) => panels['./' + name + '.vue'])
-  .map((name) => ({
-    label: name === 'range' ? 'Compare' : name[0]!.toUpperCase() + name.slice(1),
-    run: () => toggle(name),
-  }));
 function toggle(panel: Panel) {
   props.view.panel = props.view.panel === panel ? null : panel;
 }
-const primary = panels['./save.vue']
-  ? { label: 'Save a copy', run: () => toggle('save') }
-  : { label: 'Compare two files', run: () => emit('compare') };
+const menus = {
+  File: [{ label: 'Save a copy', run: () => toggle('save') }],
+  View: [
+    { label: 'Find', run: () => toggle('find') },
+    { label: 'Fit sheet to 100%', run: () => (props.view.zoom = 100) },
+    { label: 'How was this read?', run: () => toggle('read') },
+  ],
+  Data: [
+    { label: 'Filter and sort', run: () => toggle('filter') },
+    { label: 'Summary', run: () => toggle('summary') },
+    { label: 'Chart', run: () => toggle('chart') },
+    { label: 'Clean', run: () => toggle('clean') },
+    { label: 'Compare', run: () => toggle('range') },
+  ],
+};
+const config = shallowRef<Config>();
+const summaryLabels = computed(() => headings(props.view));
+const before = shallowRef<{ order: number[] | null; current: number[] }>();
+const summaryError = ref('');
+watch([() => props.view, () => props.view.table, () => props.view.heading], () => {
+  config.value = undefined;
+  before.value = undefined;
+  summaryError.value = '';
+});
+watch(
+  () => props.view.order,
+  (order) => {
+    if (before.value?.current !== order) before.value = undefined;
+  },
+);
+const calculate: import('./summary').Compute = async (config, calculated, saveGrant) => {
+  const view = props.view;
+  if (!view.file || view.table || view.heading !== 1) return;
+  const sourceRows = view.rows.filter((r) => r > view.heading);
+  const { call } = await import('@/lib/bridge');
+  try {
+    return (await call('runTool', {
+      kind: saveGrant ? 'table.xlsx' : 'table.summary',
+      handles: [view.file.handle],
+      params: {
+        config,
+        calculated,
+        sourceRows,
+        options: {
+          ...defaultImportOptions(),
+          delimiter: view.sheet.delimiter,
+          encoding: view.sheet.encoding.toLowerCase(),
+          dateConvention: view.sheet.dateConvention,
+          headerRow: 0,
+        },
+      },
+      saveGrant,
+    })) as import('./summary').Aggregate;
+  } finally {
+    await call('runTool', { kind: 'table.close', handles: [view.file.handle], params: {} }).catch(() => {});
+  }
+};
+async function summarize(c: Config) {
+  const result = await project(props.view, c);
+  if (!Array.isArray(result)) return result;
+}
+async function drill(detail: Detail) {
+  const v = props.view,
+    rows = v.rows;
+  try {
+    const result = await project(v, detail.config, detail);
+    if (!Array.isArray(result) || v !== props.view || rows !== v.rows || v.panel !== 'summary') return;
+    const current = [...rows.filter((r) => r <= v.heading), ...result];
+    before.value = { order: v.order, current };
+    v.order = current;
+    v.panel = null;
+    v.grid?.select(1, 1);
+    v.grid?.focus();
+  } catch (e) {
+    summaryError.value = readFailure(e);
+  }
+}
+function restore() {
+  if (!before.value) return;
+  props.view.order = before.value.order;
+  before.value = undefined;
+  props.view.panel = 'summary';
+}
 const notices = computed(() => [...new Set([...props.view.sheet.notices, ...props.view.book.notices])]);
 const stats = computed(() => totals(props.view));
 const count = computed(() => {
@@ -110,9 +188,40 @@ function sheetKey(e: KeyboardEvent, index: number) {
 }
 </script>
 <template>
-  <WorkspaceBar :name="view.book.name" state="Read only" :actions="actions" :primary="primary" />
+  <StudioHeader kind="sheet" :name="view.book.name" state="Read only" :menus="menus">
+    <template #actions>
+      <button class="btn" @click="toggle('range')"><AppIcon name="compare" :size="16" />Compare</button>
+      <button class="btn primary" @click="toggle('save')"><AppIcon name="save" :size="16" />Save a copy</button>
+    </template>
+    <template #toolbar>
+      <button class="icon-btn" title="Zoom out" aria-label="Zoom out" :disabled="view.zoom <= 70" @click="view.zoom -= 10">
+        <AppIcon name="minus" :size="16" />
+      </button>
+      <button class="btn quiet" title="Reset zoom" @click="view.zoom = 100">{{ view.zoom }}%</button>
+      <button class="icon-btn" title="Zoom in" aria-label="Zoom in" :disabled="view.zoom >= 200" @click="view.zoom += 10">
+        <AppIcon name="plus" :size="16" />
+      </button>
+      <span class="separator" />
+      <button class="btn quiet" :aria-pressed="view.panel === 'filter'" @click="toggle('filter')">Filter</button>
+      <button v-if="view.columns.length" class="btn quiet" :aria-pressed="view.panel === 'summary'" @click="toggle('summary')">
+        <AppIcon name="table" :size="16" />Summary
+      </button>
+      <button v-if="view.columns.length" class="btn quiet" :aria-pressed="view.panel === 'chart'" @click="toggle('chart')">
+        <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+          <path d="M1 14h14M4 12V6m4 6V2m4 10V4" stroke="currentColor" fill="none" /></svg
+        >Chart
+      </button>
+      <button class="btn quiet" :aria-pressed="view.panel === 'clean'" @click="toggle('clean')">Clean</button>
+      <button v-if="before" class="btn" @click="restore">Back to summary</button>
+      <div class="grow" />
+      <button class="btn quiet" :aria-pressed="view.panel === 'find'" @click="toggle('find')">
+        <AppIcon name="search" :size="16" />Find
+      </button>
+    </template>
+  </StudioHeader>
   <div class="line">
     <output class="address clip" :title="selected.address">{{ selected.address }}</output>
+    <i aria-hidden="true" class="muted">ƒx</i>
     <textarea aria-label="Value or formula" class="value" :rows="selected.lines" :value="selected.value" wrap="off" readonly />
     <AddToNote
       v-if="view.file && !view.table && view.rows.length && view.columns.length"
@@ -120,6 +229,10 @@ function sheetKey(e: KeyboardEvent, index: number) {
       :sheet="view.sheet.name"
       :cells="selected.address"
       :sample="sample"
+      :reading="
+        view.sheet.delimiter ? { delimiter: view.sheet.delimiter, encoding: view.sheet.encoding.toLowerCase() } : undefined
+      "
+      :can-link-table="!view.sort && !view.filter && !view.order"
     />
     <span v-if="selected.merged" class="hint">Merged {{ selected.merged }}</span>
     <button
@@ -133,6 +246,7 @@ function sheetKey(e: KeyboardEvent, index: number) {
     </button>
   </div>
   <div class="messages scroll">
+    <p v-if="summaryError" role="alert">{{ summaryError }}</p>
     <div v-if="view.filter || view.sort" class="row wrap applied">
       <template v-if="view.filter"
         ><span class="clip grow">{{ view.filter.label }}</span
@@ -204,12 +318,34 @@ function sheetKey(e: KeyboardEvent, index: number) {
               "
             >
               <AppIcon name="chevron-down" :size="14" /></button
-            >{{ text }}</span
+            ><template v-if="view.preview && view.mark?.(view.rows[row - 1]!, view.columns[column - 1]!)"
+              ><del>{{ text }}</del> →
+              <strong>{{ view.preview(view.rows[row - 1]!, view.columns[column - 1]!) || 'Empty' }}</strong></template
+            ><template v-else>{{ text }}</template></span
           ></template
         >
       </WorkGrid>
       <p v-else class="hint">This sheet is empty.</p>
     </div>
+    <SummaryPanel
+      v-if="view.panel === 'summary' || view.panel === 'chart'"
+      :key="view.sheet.name"
+      :scope="view.rows"
+      :title="view.panel === 'summary' ? 'Summary' : 'Chart'"
+      :headings="summaryLabels"
+      :handle="view.file?.handle"
+      :name="view.book.name"
+      :initial="config"
+      :run="summarize"
+      :compute="
+        view.file && /\.[ct]sv$/i.test(view.file.name) && !view.table && view.heading === 1 && view.rows.length <= 100001
+          ? calculate
+          : undefined
+      "
+      @change="config = $event"
+      @detail="drill"
+      @close="view.panel = null"
+    />
     <ReadingOptions
       :key="view.sheet.name"
       v-if="view.panel === 'read'"
@@ -226,36 +362,29 @@ function sheetKey(e: KeyboardEvent, index: number) {
     />
     <component v-for="(part, key) in panels" :is="part" :key="view.sheet.name + key" :view="view" />
   </div>
-  <nav role="tablist" aria-label="Sheets" class="sheet-tabs scroll">
-    <button
-      v-for="(sheet, i) in view.book.sheets"
-      :key="sheet.name"
-      type="button"
-      role="tab"
-      :aria-selected="sheet.name === view.sheet.name"
-      :tabindex="sheet.name === view.sheet.name ? 0 : -1"
-      :aria-label="sheet.name + (sheet.hidden ? ', Hidden' : '')"
-      @keydown="sheetKey($event, i)"
-      @click="sheet.name !== view.sheet.name && emit('sheet', sheet.name)"
-    >
-      {{ sheet.name }}<span v-if="sheet.hidden">Hidden</span>
-    </button>
-  </nav>
-  <footer class="status">
-    <span>{{ count }}</span>
-    <span v-if="stats.sum">Sum {{ stats.sum }}</span>
-    <span v-if="stats.average">Average {{ stats.average }}</span>
-    <span>Count {{ stats.count.toLocaleString() }}</span>
-    <div class="row">
-      <button type="button" class="icon-btn" aria-label="Zoom out" :disabled="view.zoom <= 70" @click="view.zoom -= 10">
-        <AppIcon name="minus" :size="16" />
+  <div class="bottom">
+    <nav role="tablist" aria-label="Sheets" class="sheet-tabs scroll">
+      <button
+        v-for="(sheet, i) in view.book.sheets"
+        :key="sheet.name"
+        type="button"
+        role="tab"
+        :aria-selected="sheet.name === view.sheet.name"
+        :tabindex="sheet.name === view.sheet.name ? 0 : -1"
+        :aria-label="sheet.name + (sheet.hidden ? ', Hidden' : '')"
+        @keydown="sheetKey($event, i)"
+        @click="sheet.name !== view.sheet.name && emit('sheet', sheet.name)"
+      >
+        {{ sheet.name }}<span v-if="sheet.hidden">Hidden</span>
       </button>
-      <span>{{ view.zoom }}%</span>
-      <button type="button" class="icon-btn" aria-label="Zoom in" :disabled="view.zoom >= 200" @click="view.zoom += 10">
-        <AppIcon name="plus" :size="16" />
-      </button>
-    </div>
-  </footer>
+    </nav>
+    <footer class="status">
+      <span>{{ count }}</span>
+      <span v-if="stats.sum">Sum {{ stats.sum }}</span>
+      <span v-if="stats.average">Average {{ stats.average }}</span>
+      <span>Count {{ stats.count.toLocaleString() }}</span>
+    </footer>
+  </div>
 </template>
 <style scoped>
 .line,
@@ -318,7 +447,7 @@ function sheetKey(e: KeyboardEvent, index: number) {
 .surface {
   flex: 1;
   min-width: 0;
-  padding: 8px 12px;
+  padding: 0;
 }
 .surface :deep([role='gridcell']) {
   padding: 0;
@@ -357,7 +486,8 @@ function sheetKey(e: KeyboardEvent, index: number) {
 .sheet-tabs button[aria-selected='true'] {
   color: var(--tint-ink);
   background: var(--tint);
-  box-shadow: inset 0 -2px var(--action);
+  box-shadow: inset 0 2px var(--action);
+  border-radius: 0;
 }
 .sheet-tabs span {
   font-size: 12px;
@@ -380,5 +510,29 @@ function sheetKey(e: KeyboardEvent, index: number) {
   float: right;
   color: inherit;
   height: 100%;
+}
+.bottom {
+  display: flex;
+  align-items: center;
+  border-top: 1px solid var(--line);
+  background: var(--panel);
+  overflow-x: auto;
+  min-height: 36px;
+}
+.sheet-tabs {
+  padding-block: 0;
+  border: 0;
+  flex: 1;
+  min-width: 100px;
+}
+.status {
+  background: var(--panel);
+  border: 0;
+  white-space: nowrap;
+  gap: 12px;
+}
+.status span + span {
+  border-left: 1px solid var(--line);
+  padding-left: 12px;
 }
 </style>

@@ -2,7 +2,7 @@
 // Measures the engine on this computer with generated files and prints a Markdown table.
 // Needs release builds: `cargo build --release -p ff-harness -p ff-worker` and Python with Pillow.
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { openSync, closeSync, writeFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { cpus, tmpdir, totalmem } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -56,18 +56,117 @@ const linuxFamily = (pid) =>
 // macOS reports RSS in KiB. Only count the harness and its direct workers.
 const macFamily = (pid) => {
   const list = execFileSync('ps', ['-axo', 'pid=,ppid=,rss='], { encoding: 'utf8' });
-  return list.trim().split('\n').reduce((total, row) => {
-    const [id, parent, rss] = row.trim().split(/\s+/).map(Number);
-    return total + (id === pid || parent === pid ? rss : 0);
-  }, 0);
+  return list
+    .trim()
+    .split('\n')
+    .reduce((total, row) => {
+      const [id, parent, rss] = row.trim().split(/\s+/).map(Number);
+      return total + (id === pid || parent === pid ? rss : 0);
+    }, 0);
 };
 const family = process.platform === 'darwin' ? macFamily : process.platform === 'linux' ? linuxFamily : null;
 const profile = process.env.FF_PROFILE === 'debug' ? 'debug' : 'release';
 let server;
+// Run separately with --sheets so a long scan does not warm the media benchmarks.
+// Every request goes through the actual broker and window worker. No user files.
+async function measureSheets() {
+  const count = 1_000_000;
+  const make = async (n) => {
+    const name = 'orders-' + n + '.csv';
+    const dest = openSync(join(home, name), 'wx');
+    try {
+      let block = 'Id,Campus,Status,Quantity,Price,Month,Customer,Group,Method,Description\n';
+      for (let i = 0; i < n; i++) {
+        block +=
+          [
+            String(i + 1).padStart(8, '0'),
+            i % 2 ? 'Dublin' : 'Cork',
+            i & 2 ? 'open' : 'paid',
+            (i % 5) + 1,
+            '1.25',
+            (i % 12) + 1,
+            'Customer ' + (i % 81),
+            i % 27,
+            'Card',
+            'Description for a classroom order ' + (i % 61),
+          ].join(',') + '\n';
+        if (block.length > 262144) {
+          writeFileSync(dest, block);
+          block = '';
+        }
+      }
+      writeFileSync(dest, block);
+    } finally {
+      closeSync(dest);
+    }
+    await post('/shell', [join(home, name)]);
+    return (await call('pickFiles', { many: false, kinds: ['file'], any: true }))[0];
+  };
+  const measure = async (label, task, limit) => {
+    let result;
+    const duration = await timed(async () => {
+      result = await task();
+    });
+    add(label, Math.round(duration) + ' ms', limit + ' ms');
+    return result;
+  };
+  let file = await make(count);
+  const tool = (name, params = {}, saveGrant) =>
+    call('runTool', { kind: 'table.' + name, params, handles: [file.handle], saveGrant });
+  const first = async () => {
+    await tool('preview');
+    return tool('window', { preview: true, rows: [1, 2, 3], columns: [1, 2, 3, 4, 5] });
+  };
+  try {
+    const preview = await measure('First CSV rows', first, 300);
+    if (preview.data[1].values[0] !== '00000001') throw Error('Missing leading zeros');
+    const opened = await measure('Index one million rows', () => tool('open'), 1000);
+    if (opened.rows !== count + 1) throw Error('Wrong row count');
+    if (family) add('Harness and worker after indexing', mib(family(server.pid)), '600 MiB');
+    const query = (q) => tool('view', { query: q });
+    const filtered = await measure('Filter one column', () => query({ filters: [{ col: 2, op: 'equals', value: 'Cork' }] }), 100);
+    if (filtered.rows !== count / 2 + 1) throw Error('Unexpected filter result');
+    await query({});
+    const hit = await measure('Find in ten million cells', () => tool('find', { needle: '00999999' }), 300);
+    if (hit.count !== 1) throw Error('Unexpected search count');
+    await measure('Sort a number', () => query({ sort: [{ col: 4, number: true }] }), 300);
+    await query({});
+    await measure('Sort text', () => query({ sort: [{ col: 2, number: false }] }), 1000);
+    await query({});
+    await measure('Find duplicates', () => query({ filters: [{ col: 7, op: 'duplicate', value: '' }] }), 500);
+    await query({});
+    const config = { rows: 2, columns: 3, values: 4, calc: 'sum', period: 'display' };
+    const calculated = { name: 'Amount', expression: '=ROUND(D2*E2, 2)' };
+    const totals = await measure('Group by campus and status', () => tool('summary', { config }), 300);
+    if (totals.total !== 3000000) throw Error('Unexpected total');
+    const amounts = await measure('Calculate and group one million amounts', () => tool('summary', { config, calculated }), 450);
+    if (amounts.total !== 3750000) throw Error('Unexpected calculated total');
+    if (process.argv.includes('--long')) {
+      const excel = join(home, 'amounts.xlsx');
+      await post('/shell', [excel]);
+      const dest = await call('pickSave', { name: 'amounts.xlsx' });
+      await measure('Create and verify a new workbook', () => tool('xlsx', { calculated }, dest.grant), 8000);
+      await tool('close');
+      await post('/shell', [excel]);
+      file = (await call('pickFiles', { many: false, kinds: ['file'], any: true }))[0];
+      await measure('First workbook rows', first, 300);
+      const full = await measure('Index workbook with one million formulas', () => tool('open'), 3000);
+      if (full.rows !== count + 1) throw Error('Missing calculated rows');
+      await tool('close');
+      file = await make(5 * count);
+      const all = await measure('Index five million rows', () => tool('open'), 5000);
+      if (all.rows !== 5 * count + 1) throw Error('Wrong long count');
+    }
+  } finally {
+    await tool('close');
+  }
+}
+const sheets = process.argv.includes('--sheets');
 try {
-  execFileSync(process.platform === 'win32' ? 'python' : 'python3', [
-    '-c',
-    `
+  if (!sheets)
+    execFileSync(process.platform === 'win32' ? 'python' : 'python3', [
+      '-c',
+      `
 import sys, random
 from PIL import Image, ImageFilter
 random.seed(4)
@@ -79,8 +178,8 @@ photo.save(d + "/photo.jpg", quality=92)
 pages = [photo.resize((1240, 1754)).convert("RGB") for _ in range(100)]
 pages[0].save(d + "/long.pdf", save_all=True, append_images=pages[1:], resolution=150)
 `,
-    home,
-  ]);
+      home,
+    ]);
   mkdirSync(join(home, 'out'));
   server = spawn(join(root, 'target', profile, 'ff-harness'), [join(root, 'apps/desktop/dist'), join(home, 'state'), '4890'], {
     stdio: ['ignore', 'pipe', 'inherit'],
@@ -91,6 +190,18 @@ pages[0].save(d + "/long.pdf", save_all=True, append_images=pages[1:], resolutio
     server.stdout.once('data', ok);
   });
 
+  if (sheets) await measureSheets();
+  else await measureMedia();
+  console.log(
+    `Measured with ${profile} binaries on ${cpus().length} × ${cpus()[0].model.trim()}, ${Math.round(totalmem() / 2 ** 30)} GiB, ${process.platform} ${process.arch}.\n`,
+  );
+  console.log(`| Measurement | Result | Target |\n| --- | --- | --- |\n${rows.join('\n')}`);
+} finally {
+  server?.kill();
+  rmSync(home, { recursive: true, force: true });
+}
+
+async function measureMedia() {
   const run = async (name, steps) => {
     const f = await pick(name);
     const request = { schema: 1, inputs: [{ handle: f.handle, revision: f.revision }], steps };
@@ -105,7 +216,9 @@ pages[0].save(d + "/long.pdf", save_all=True, append_images=pages[1:], resolutio
     }
   };
   let peak = 0;
-  const watch = family ? setInterval(() => (peak = Math.max(peak, family(server.pid))), process.platform === 'darwin' ? 100 : 25) : null;
+  const watch = family
+    ? setInterval(() => (peak = Math.max(peak, family(server.pid))), process.platform === 'darwin' ? 100 : 25)
+    : null;
   watch?.unref();
   const small = [
     { op: 'resize', longest: 1920 },
@@ -136,7 +249,10 @@ pages[0].save(d + "/long.pdf", save_all=True, append_images=pages[1:], resolutio
   const viewing = () => {
     // Limit argument inspection to children of the disposable test harness.
     const children = execFileSync('ps', ['-axo', 'pid=,ppid='], { encoding: 'utf8' })
-      .trim().split('\n').map((line) => line.trim().split(/\s+/)).filter(([, ppid]) => Number(ppid) === server.pid);
+      .trim()
+      .split('\n')
+      .map((line) => line.trim().split(/\s+/))
+      .filter(([, ppid]) => Number(ppid) === server.pid);
     if (!children.length) return false;
     const pids = [server.pid, ...children.map(([pid]) => pid)].join(',');
     const command = execFileSync('ps', ['-ww', '-p', pids, '-o', 'args='], { encoding: 'utf8' });
@@ -149,11 +265,7 @@ pages[0].save(d + "/long.pdf", save_all=True, append_images=pages[1:], resolutio
     times.push(performance.now() - begin);
     await call('close', { session });
   }
-  add(
-    'First page of a 100-page scan',
-    s(times.sort((a, b) => a - b)[2]),
-    'within 1.5 s',
-  );
+  add('First page of a 100-page scan', s(times.sort((a, b) => a - b)[2]), 'within 1.5 s');
   if (family) {
     const settle = async () => {
       await sleep(600);
@@ -201,11 +313,4 @@ pages[0].save(d + "/long.pdf", save_all=True, append_images=pages[1:], resolutio
     }
   });
   add('Cancelling a running AVIF export', s(stop), 'within 2 s');
-  console.log(
-    `Measured with ${profile} binaries on ${cpus().length} × ${cpus()[0].model.trim()}, ${Math.round(totalmem() / 2 ** 30)} GiB, ${process.platform} ${process.arch}.\n`,
-  );
-  console.log(`| Measurement | Result | Target |\n| --- | --- | --- |\n${rows.join('\n')}`);
-} finally {
-  server?.kill();
-  rmSync(home, { recursive: true, force: true });
 }

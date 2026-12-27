@@ -1,6 +1,8 @@
 //! Worker-local, read-only view over the compact store. Every request carries its
 //! sheet and view description so that a cold viewer can rebuild the same order.
-use ff_convert::workbook::store::Store;
+mod calculated;
+mod scan;
+use ff_convert::workbook::{store::Store, summary};
 use ff_core::{protocol::Input, DataImportOptions, FfError, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -176,6 +178,10 @@ impl Active {
                     | "before"
                     | "after"
                     | "colour"
+                    | "display"
+                    | "month"
+                    | "quarter"
+                    | "year"
             ) {
                 return Err(bad());
             }
@@ -194,6 +200,9 @@ impl Active {
                     "less" => number(text).zip(test).is_some_and(|(x, y)| x < y),
                     "before" => s.value(row, c).as_ref() < val,
                     "after" => s.value(row, c).as_ref() > val,
+                    "display" | "month" | "quarter" | "year" => {
+                        summary::group(s.value(row, c), &f.op, &s.sheet().date_convention) == val
+                    }
                     "colour" => s.looks().get(s.details(row, c).look).and_then(|l| l.fill.as_deref()) == Some(val),
                     _ => repeated.contains(text),
                 }
@@ -245,14 +254,110 @@ impl Active {
         match kind {
             "table.open" | "table.preview" => {
                 let book = s.summary();
+                let mut remaining = 64 * 1024usize;
+                let headings = self
+                    .cols
+                    .iter()
+                    .take(512)
+                    .map(|&c| {
+                        let name = s.value(s.heading(), c);
+                        let end = name.floor_char_boundary(remaining.min(128).min(name.len()));
+                        remaining -= end;
+                        name[..end].to_string()
+                    })
+                    .collect::<Vec<_>>();
                 Ok(
-                    json!({"rows":rows,"columns":columns,"heading":heading,"name":s.name(),"book":book,
+                    json!({"rows":rows,"columns":columns,"heading":heading,"name":s.name(),"book":book,"headings":headings,
         "widths":self.cols.iter().map(|&c|s.widths().get(c).copied().unwrap_or_default()).collect::<Vec<_>>(),
         "sourceColumns":self.cols.iter().map(|&c|c+1).collect::<Vec<_>>(),"frozen":s.frozen_columns(),
         "notices":s.sheet().notices,"looks":s.looks().iter().take(256).collect::<Vec<_>>() }),
                 )
             }
+            "table.xlsx" => self.save_column(p, out),
+            "table.summary" => {
+                let config = &p["config"];
+                let field = |k: &str| config[k].as_u64().and_then(|v| usize::try_from(v).ok()).ok_or_else(bad);
+                let keys = match field("rows")? {
+                    0 => None,
+                    n => Some(col(n)?),
+                };
+                let cross = match field("columns")? {
+                    0 => None,
+                    i => Some(col(i)?),
+                };
+                if !p["calculated"].is_null() {
+                    let c = self.column(p)?;
+                    let order = &c.order[heading..];
+                    let records = order.iter().map(|&r| {
+                        let i = r as usize;
+                        (
+                            keys.map_or(Cow::Borrowed("All rows"), |c| s.value(i, c)),
+                            cross.map_or(Cow::Borrowed(""), |c| s.value(i, c)),
+                            "",
+                        )
+                    });
+                    let values = self.calculate(order, &c.formula)?;
+                    let mut values = values.iter().flatten();
+                    let mut sample = vec![];
+                    let mut result = summary::aggregate_with(config, records, &s.sheet().date_convention, |i, _| {
+                        let row = order[i] as usize;
+                        let value = *values.next().ok_or_else(bad)?;
+                        if sample.len() < 3 {
+                            sample.push(json!({"row":s.source_row(row),"value":value}));
+                        }
+                        Ok(Some(value))
+                    })?;
+                    result["sample"] = json!(sample);
+                    return Ok(result);
+                }
+                let values = col(field("values")?)?;
+                let records = self.order[heading..].iter().map(|&r| {
+                    let i = r as usize;
+                    (
+                        keys.map_or(Cow::Borrowed("All rows"), |c| s.value(i, c)),
+                        cross.map_or(Cow::Borrowed(""), |c| s.value(i, c)),
+                        s.raw(i, values),
+                    )
+                });
+                summary::aggregate(config, records, &s.sheet().date_convention)
+            }
             "table.view" => Ok(json!({"rows":rows,"heading":heading})),
+            "table.link" => {
+                let (top, left, height, width) = (index("row")?, index("column")?, index("height")?, index("width")?);
+                if top == 0
+                    || top > 5_000_000
+                    || left == 0
+                    || left > 16_384
+                    || !(1..=50).contains(&height)
+                    || !(1..=16).contains(&width)
+                    || height * width > 200
+                    || left + width - 1 > s.columns()
+                    || (left..left + width).any(|c| s.hidden_columns().contains(&c))
+                {
+                    return Err(bad());
+                }
+                // A reference uses source coordinates, never the positions in
+                // a filtered view. Refuse holes and hidden data.
+                let start = (0..s.rows()).find(|&r| s.source_row(r) == top).ok_or_else(bad)?;
+                let mut data = Vec::new();
+                let mut bytes = 0;
+                for i in 0..height {
+                    if s.source_row(start + i) != top + i || s.hidden_rows().contains(&(top + i)) {
+                        return Err(bad());
+                    }
+                    let mut line = Vec::new();
+                    for c in left - 1..left - 1 + width {
+                        let text = s.details(start + i, c).text;
+                        bytes += text.len();
+                        if bytes > 16384 {
+                            return Err(FfError::invalid("Choose a smaller table to link."));
+                        }
+                        line.push(text);
+                    }
+                    data.push(line);
+                }
+                Ok(json!({"rows":data}))
+            }
             "table.window" => {
                 let numbers = |key: &str| serde_json::from_value::<Vec<usize>>(p[key].clone()).map_err(|_| bad());
                 let rr = numbers("rows")?;
@@ -323,21 +428,7 @@ impl Active {
                     .ok_or_else(bad)?;
                 let key = lower(key);
                 let start = p["after"].as_u64().unwrap_or_default() as usize;
-                let (mut first, mut next, mut count) = (None, None, 0);
-                for (i, &r) in self.order.iter().enumerate() {
-                    for (j, &c) in self.cols.iter().enumerate() {
-                        if contains(&s.value(r as usize, c), &key) {
-                            count += 1;
-                            let pos = (i + 1, j + 1);
-                            first.get_or_insert(pos);
-                            if i * columns + j >= start {
-                                next.get_or_insert(pos);
-                            }
-                        }
-                    }
-                }
-                let (r, c) = next.or(first).unwrap_or_default();
-                Ok(json!({"count":count,"row":r,"column":c}))
+                self.find(&key, start)
             }
             "table.selection" => {
                 let a: Range = serde_json::from_value(p["range"].clone()).map_err(|_| bad())?;
@@ -402,6 +493,25 @@ mod tests {
     use super::*;
     use serde_json::json;
     #[test]
+    fn projected_calculations_follow_source_lines_and_the_chosen_separator() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = Input {
+            path: dir.path().join("lists.csv"),
+            name: "lists.csv".into(),
+            password: Default::default(),
+        };
+        std::fs::write(&file.path, "Name;Qty;Price\n\"Class\nvisit\";4;3\nTrip;3;5\n").unwrap();
+        let mut session = Window::default();
+        let mut p = json!({"sourceRows":[4,2],"calculated":{"name":"Cost","expression":"=B2*C2"},
+            "options":{"delimiter":";","headerRow":0},"config":{"rows":1,"columns":0,"values":-1,"period":"display","calc":"sum"}});
+        let summary = session.run("table.summary", &file, &p, None).unwrap();
+        assert_eq!(summary["total"], 27.0);
+        assert_eq!(summary["sample"][0]["row"], 4);
+        assert_eq!(summary["sample"][0]["value"], 15.0);
+        p["sourceRows"] = json!([2, 3]);
+        assert!(session.run("table.summary", &file, &p, None).is_err());
+    }
+    #[test]
     fn windows_filter_and_restore_source_rows_without_serializing_the_table() {
         let dir = tempfile::tempdir().unwrap();
         let file = Input {
@@ -422,6 +532,20 @@ mod tests {
         let call = |s: &mut Window, a: &str, p: Value| s.run(a, &file, &p, None).unwrap();
         let meta = call(&mut session, "table.open", json!({}));
         assert_eq!(meta["rows"], 1001);
+        let linked = call(
+            &mut session,
+            "table.link",
+            json!({"row":2,"column":1,"width":2,"height":2}),
+        );
+        assert_eq!(linked["rows"], json!([["000001", "Dublin"], ["000002", "Cork"]]));
+        assert!(session
+            .run(
+                "table.link",
+                &file,
+                &json!({"row":1001,"column":1,"width":2,"height":2}),
+                None
+            )
+            .is_err());
         assert!(!meta.to_string().contains("Dublin"));
         let p = json!({"rows":[1,500,501],"columns":[1,2],"version":2});
         let portion = call(&mut session, "table.window", p);
@@ -451,6 +575,35 @@ mod tests {
         );
         assert_eq!(call(&mut session, "table.view", json!({}))["rows"], 1001);
         assert_eq!(std::fs::read_to_string(file.path).unwrap(), csv);
+    }
+    #[test]
+    fn summaries_respect_the_view_and_drill_back_to_original_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = Input {
+            path: dir.path().join("sales.csv"),
+            name: "sales.csv".into(),
+            password: Default::default(),
+        };
+        std::fs::write(&file.path, "Day,Place,Amount,State\n2025-01-01,Cork,2,paid\n2025-03-01,Cork,7,open\n2025-02-01,Limerick,4,paid\n2025-04-04,Cork,6,paid\n2025-01-03,Cork,3,paid\n").unwrap();
+        let mut session = Window::default();
+        let mut p = json!({"query":{"filters":[{"col":4,"op":"equals","value":"paid"}],"sort":[]},
+            "config":{"rows":1,"columns":2,"values":3,"calc":"sum","period":"quarter"}});
+        let answer = session.run("table.summary", &file, &p, None).unwrap();
+        assert_eq!(answer["count"], 4);
+        assert_eq!(answer["rows"][0]["label"], "2025 Q1");
+        assert_eq!(answer["rows"][0]["values"], json!([5.0, 4.0]));
+        assert_eq!(answer["totals"], json!([11.0, 4.0]));
+        assert_eq!(answer["total"], 15.0);
+        let filters = p["query"]["filters"].as_array_mut().unwrap();
+        filters.push(json!({"col":1,"op":"quarter","value":"2025 Q1"}));
+        filters.push(json!({"col":2,"op":"display","value":"Cork"}));
+        p["rows"] = json!([2, 3]);
+        p["columns"] = json!([3]);
+        let detail = session.run("table.window", &file, &p, None).unwrap();
+        assert_eq!(detail["data"][0]["source"], 2);
+        assert_eq!(detail["data"][1]["source"], 6);
+        p["config"]["values"] = json!(0);
+        assert!(session.run("table.summary", &file, &p, None).is_err());
     }
     #[test]
     fn directed_jumps_use_filtered_positions_and_stop_at_sheet_edges() {

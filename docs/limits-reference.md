@@ -37,6 +37,14 @@ The [everyday page](limits.md) lists the limits people meet. This one names ever
 | Calendar files up to 2 MiB | safety measure | `crates/worker/src/calendar.rs` `LIMIT: usize = 2 * 1024 * 1024` | Split the calendar |
 | Standard spreadsheet preview up to 256 MiB | safety measure | `crates/convert/src/workbook.rs` `MAX_BYTES: usize = 256 << 20` | Split the workbook |
 | Five million cells | safety measure | `crates/convert/src/workbook.rs` `MAX_CELLS: usize = 5_000_000` | Split the sheet |
+| Word copy input up to 32 MiB | safety measure | `crates/convert/src/words.rs` `b.len() > 32 << 20` | Split the document |
+| 1,000 letters per list | safety measure | `crates/convert/src/words/letters.rs` `table.rows.len() > 1000` | Use another list |
+| 400 row groups per summary | display | `crates/convert/src/workbook/summary.rs` `convention), 400` | Filter the rows |
+| 24 column groups per summary | display | `crates/convert/src/workbook/summary.rs` `WIDTH: usize = 24` | Choose fewer columns |
+| 32 MiB note import | safety measure | `crates/convert/src/notes_import.rs` `MAX: usize = 32 << 20` | Split the export |
+| 2,000 imported notes | safety measure | `crates/convert/src/notes_import.rs` `COUNT: usize = 2_000` | Import several batches |
+| 50 previous versions per note | safety measure | `crates/broker/src/notebook/versions.rs` `KEEP: usize = 50` | Keep a separate copy |
+| 200 cells per linked table | safety measure | `crates/worker/src/table.rs` `height * width > 200` | Link a smaller selection |
 | 20,000 notes | safety measure | `crates/broker/src/notebook.rs` `NOTES: usize = 20_000` | Archive older notes |
 | Notebook up to 128 MiB | safety measure | `crates/broker/src/notebook.rs` `BOOK_BYTES: u64 = 128 << 20` | Archive older notes |
 | Note body up to 2 MiB | safety measure | `crates/broker/src/notebook.rs` `BODY: usize = 2 << 20` | Split the note |

@@ -164,10 +164,15 @@ async function paste() {
     if (current === generation) loading.value = '';
   }
 }
+const comparisonFiles = computed(() => {
+  const left = props.files.length ? props.files : source.value ? [source.value] : [];
+  return view.value?.partner ? [...left, view.value.partner.file] : left;
+});
 function back() {
   if (!view.value) return;
   comparing.value = false;
   view.value.compare = null;
+  view.value.partner = null;
   view.value.panel = null;
   void nextTick(() => view.value?.grid?.focus());
 }
@@ -198,7 +203,8 @@ if (source.value && !comparing.value && !linked.value) void load(source.value);
   <DataStudio
     v-if="comparing || view?.compare"
     :id="id"
-    :files="files.length ? files : source ? [source] : []"
+    :files="comparisonFiles"
+    :initial-right="view?.partner?.table"
     :initial-left="view?.compare ?? view?.table ?? initialLeft"
     :embedded="!!view"
     @back="back"

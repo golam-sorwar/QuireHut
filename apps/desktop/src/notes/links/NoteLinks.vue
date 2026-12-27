@@ -6,6 +6,7 @@ import { call } from '@/lib/bridge';
 import { nameOf, problem } from '../notebook';
 import { openLinked } from '../jump';
 import { decodeLink, label, type Place } from './place';
+import LinkedTable from './LinkedTable.vue';
 import { picture } from './previews';
 
 const props = defineProps<LinkedNote>();
@@ -61,6 +62,18 @@ async function visit(index: number, raw: string, place: Place, find = false) {
     if (mine === serial) busy.value = false;
   }
 }
+function replace(index: number, raw: string, place: Place) {
+  if (props.note.links[index] !== raw) return;
+  const next = JSON.stringify({ version: 1, ...place });
+  if (!decodeLink(next)) {
+    error.value = 'This table is too large to link.';
+    return;
+  }
+  const links = props.note.links.slice();
+  links[index] = next;
+  emit('links', links);
+  void nextTick().then(() => props.save());
+}
 function remove(index: number, raw: string) {
   if (props.note.links[index] !== raw) return;
   reset();
@@ -106,6 +119,7 @@ function remove(index: number, raw: string) {
         </span>
         <span class="btn">Open</span>
       </button>
+      <LinkedTable v-if="place.table" :key="place.key" :place="place" :save="props.save" @apply="replace(index, raw, $event)" />
       <div v-if="repair === index" role="alert" class="row wrap repair">
         <p>{{ error }}</p>
         <button class="btn" type="button" :disabled="busy" @click="visit(index, raw, place, true)">Find the file</button>

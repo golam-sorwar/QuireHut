@@ -8,6 +8,7 @@ import { ask, Desk } from '@/lib/markdown/desk';
 import { unsaved } from '@/lib/store';
 
 export interface NoteList {
+  folderName?: string;
   notes: NoteFile[];
   deleted: NoteFile[];
 }

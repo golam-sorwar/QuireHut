@@ -180,12 +180,12 @@ function paste(e: ClipboardEvent) {
 }
 </script>
 <template>
-  <ModalDialog title="Quick note" @close="finish()">
+  <ModalDialog class="quick-window" title="Quick note" @close="finish()">
     <div class="stack quick">
       <textarea
         class="input"
         ref="input"
-        rows="7"
+        rows="3"
         autofocus
         aria-label="Quick note text"
         placeholder="Write a thought, paste a picture or paste a table…"
@@ -195,7 +195,7 @@ function paste(e: ClipboardEvent) {
         @keydown.ctrl.enter.prevent="finish()"
         @keydown.meta.enter.prevent="finish()"
       ></textarea>
-      <div class="row wrap">
+      <div class="row wrap quick-tools">
         <button class="btn quiet" type="button" v-if="capture" :disabled="busy" @click="add('screenshot')">Screenshot</button>
         <button class="btn quiet" type="button" v-if="desk" :disabled="busy" @click="drawing = true">Drawing</button>
         <button class="btn quiet" type="button" :disabled="busy" @click="add('text')">Text from picture</button>
@@ -223,13 +223,32 @@ function paste(e: ClipboardEvent) {
   />
 </template>
 <style scoped>
+.quick-window :deep(.dialog) {
+  width: min(420px, 100%);
+  padding: 16px;
+  gap: 8px;
+}
 .quick {
-  gap: 10px;
+  gap: 7px;
+}
+.quick-tools {
+  gap: 4px;
+}
+.quick-tools .btn {
+  font-size: 13px;
+  padding: 4px 8px;
+  min-height: 28px;
+}
+.quick p {
+  font-size: 12px;
+}
+.quick textarea {
+  font-size: 15px;
 }
 textarea {
   width: 100%;
   resize: vertical;
-  min-height: 84px;
+  min-height: 78px;
   line-height: 1.55;
 }
 [role='alert'] {

@@ -62,7 +62,12 @@ const pins = computed(() =>
 );
 const narrow = ref(false),
   inCare = computed(() => active.value.kind === 'tool' && active.value.tool === 'system-care'),
-  collapsed = computed(() => !!apiFrame.value || inCare.value || settings.sidebarCollapsed || narrow.value);
+  inStudio = computed(
+    () =>
+      !!apiFrame.value ||
+      (active.value.kind === 'tool' && ['document-studio', 'data-studio', 'notes'].includes(active.value.tool)),
+  ),
+  collapsed = computed(() => inStudio.value || inCare.value || settings.sidebarCollapsed || narrow.value);
 const query = matchMedia('(max-width: 1100px)'),
   measure = () => {
     narrow.value = query.matches;
@@ -221,7 +226,7 @@ function openBatch() {
       <div class="brand">
         <BrandMark :size="28" /><span v-if="!collapsed">Quire<b>Hut</b></span>
         <button
-          v-if="!narrow && !inCare && !apiFrame"
+          v-if="!narrow && !inCare && !inStudio"
           type="button"
           class="toggle"
           :aria-label="collapsed ? 'Expand the sidebar' : 'Collapse the sidebar'"

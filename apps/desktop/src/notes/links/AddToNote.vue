@@ -9,6 +9,7 @@ import { openReminder } from '@/lib/store';
 import { nameOf, notebook, problem, type NoteList } from '../notebook';
 import { label, excerpt, decodeLink, type Location } from './place';
 import { attached, ready } from './target';
+import { bounds, readTable } from '@/lib/sendTo/linkedTable';
 import { remember } from './previews';
 
 const props = defineProps<{
@@ -19,7 +20,10 @@ const props = defineProps<{
   quote?: string;
   session?: Session;
   sample?: string[][];
+  canLinkTable?: boolean;
+  reading?: import('./place').Place['reading'];
 }>();
+const includeTable = ref(false);
 const target = shallowRef<Location>();
 const book = shallowRef<NoteList | null>();
 const existing = ref(''),
@@ -66,6 +70,7 @@ async function load(choose = false) {
   }
 }
 function start() {
+  includeTable.value = false;
   source = props.file.handle;
   target.value = {
     name: props.file.name,
@@ -102,12 +107,17 @@ async function submit() {
       error.value = 'This note already has 100 links. Choose another note.';
       return;
     }
+    if (source !== props.file.handle) throw new Error('The active file changed.');
+    const reading = includeTable.value ? props.reading : undefined;
+    const table = includeTable.value ? await readTable(props.file, where.sheet, where.cells, false, reading) : undefined;
     const id = await call('linkFile', { handle: source });
     const raw = JSON.stringify({
       version: 1,
       key: crypto.randomUUID(),
       id,
       ...where,
+      table,
+      reading,
       quote: include.value ? where.quote : undefined,
     });
     const link = decodeLink(raw);
@@ -157,6 +167,9 @@ async function submit() {
           <label v-if="!existing"
             >Note title<input class="input" aria-label="Note title" v-model="title" maxlength="240" :disabled="saving"
           /></label>
+          <label v-if="canLinkTable && bounds(target.cells)" class="excerpt"
+            ><input type="checkbox" v-model="includeTable" :disabled="saving" />Include a table I can refresh</label
+          >
           <label v-if="target.quote" class="excerpt"
             ><input type="checkbox" v-model="include" :disabled="saving" />Include selected text in the note</label
           >

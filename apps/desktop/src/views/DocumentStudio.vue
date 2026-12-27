@@ -9,11 +9,13 @@ import PdfEditor from './PdfEditor.vue';
 import { asError, call } from '@/lib/bridge';
 import { explain, note } from '@/lib/format';
 import { forget } from '@/lib/tiles';
-import { history, notify, openFiles, openTool, refreshHistory, reopen, report, settings, type Tab } from '@/lib/store';
+import { history, notify, openFiles, refreshHistory, reopen, report, settings, type Tab } from '@/lib/store';
 import { isDocument } from '@/documents/kinds';
 import { rememberCover, covers } from '@/documents/preview';
 
 const props = defineProps<{ files: OpenedFile[]; id: string }>();
+const WordReview = defineAsyncComponent(() => import('@/words/WordReview.vue'));
+const editing = ref(false);
 const additions = import.meta.glob<import('vue').Component>('../documents/{organise,export,privateNotes}.vue', {
   import: 'default',
 });
@@ -119,14 +121,15 @@ const warnings = computed(() => result.value?.warnings ?? []);
 const similar = computed(() => warnings.value.some((w) => w.code === 'fonts-missing'));
 </script>
 <template>
-  <section v-if="!source" class="library scroll">
+  <WordReview v-if="editing" :id="id" :file="source" @close="editing = false" />
+  <section v-if="!source && !editing" class="library scroll">
     <header class="page-head">
       <div class="head-title">
         <span class="head-ic"><AppIcon name="doc" :size="22" /></span>
         <h1>Document Studio</h1>
       </div>
       <div class="row">
-        <button class="btn" type="button" @click="openTool('markdown-studio')">New document</button>
+        <button class="btn" type="button" @click="editing = true">New document</button>
         <button class="btn primary" type="button" @click="choose">Open document</button>
       </div>
     </header>
@@ -176,7 +179,7 @@ const similar = computed(() => warnings.value.some((w) => w.code === 'fonts-miss
       </div>
     </div>
   </section>
-  <div v-else-if="!reader" class="blank" role="status">
+  <div v-else-if="source && !reader" class="blank" role="status">
     <h1>{{ source.name }}</h1>
     <template v-if="problem"
       ><h2>{{ problem.title }}</h2>
@@ -188,7 +191,7 @@ const similar = computed(() => warnings.value.some((w) => w.code === 'fonts-miss
       <button class="btn" type="button" @click="stop">Cancel</button></template
     >
   </div>
-  <div v-else class="reading">
+  <div v-else-if="reader && source" v-show="!editing" class="reading">
     <div v-if="warnings.length" class="notice">
       <details>
         <summary>
@@ -209,6 +212,9 @@ const similar = computed(() => warnings.value.some((w) => w.code === 'fonts-miss
         <template #previewActions>
           <component :is="PrivateNotes" v-if="PrivateNotes" :tab="reader" />
           <component :is="ExportText" v-if="ExportText" :tab="reader" />
+          <button v-if="/\.docx$/i.test(source.name)" type="button" class="btn" :disabled="saving" @click="editing = true">
+            Edit a copy
+          </button>
           <button type="button" class="btn" :disabled="saving" @click="save(true)">Edit as PDF</button>
           <button type="button" class="btn primary" :disabled="saving" @click="save()">Save as PDF</button>
         </template>

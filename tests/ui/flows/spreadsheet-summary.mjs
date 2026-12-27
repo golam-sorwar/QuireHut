@@ -1,0 +1,58 @@
+import assert from 'node:assert/strict';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+export default async function spreadsheetSummary({ page, home, out, post, press, answer, shot, view }) {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const source = join(home, 'Sales.csv');
+  const rows = Array.from({ length: 8000 }, (_, i) =>
+    [
+      String(i + 1).padStart(6, '0'),
+      i % 2 ? 'Dublin' : 'Cork',
+      i & 2 ? 'open' : 'paid',
+      i & 4 ? 'February' : 'January',
+      1,
+      'Example row for a local order list. Keep the original unchanged.',
+    ].join(','),
+  );
+  const input = ['Order,Campus,Status,Month,Total,Notes', ...rows].join('\n') + '\n';
+  writeFileSync(source, input);
+  await post('/open', [source]);
+  const pane = view().getByRole('region', { name: 'Spreadsheet Studio' });
+  const grid = pane.getByRole('grid');
+  await pane.getByText('Read only', { exact: true }).waitFor();
+  await press('Filter Month');
+  const filter = pane.getByRole('complementary', { name: 'Filter' });
+  await filter.getByLabel('Value', { exact: true }).fill('January');
+  await press('Apply filter');
+  await pane.locator('[role="grid"][aria-rowcount="4002"]').waitFor();
+  await press('Summary');
+  const panel = pane.getByRole('complementary', { name: 'Summary' });
+  const total = panel.locator('tfoot td').last();
+  const digits = async (el) => Number((await el.innerText()).replace(/\D/g, ''));
+  await total.waitFor();
+  assert.equal(await digits(total), 4000);
+  const value = panel.getByRole('button', { name: /Show rows for Cork, paid/ });
+  assert.equal(await digits(value), 1000);
+  await panel.getByRole('img').waitFor();
+  await shot('spreadsheet-summary');
+  await value.press('Enter');
+  await pane.locator('[role="grid"][aria-rowcount="1002"]').waitFor();
+  await grid.getByText('000009', { exact: true }).waitFor();
+  assert.equal(await grid.getByText('February', { exact: true }).count(), 0);
+  await press('Back to summary');
+  await total.waitFor();
+  assert.equal(await digits(total), 4000);
+  assert.equal(await grid.getAttribute('aria-rowcount'), '4002');
+  await press('Chart');
+  await pane.getByLabel('Chart type').selectOption({ label: 'Line' });
+  const svg = join(out, 'sales.svg');
+  await answer(svg);
+  await press('Save chart as SVG');
+  await pane.getByText('Saved a chart picture.').waitFor();
+  const picture = readFileSync(svg, 'utf8');
+  assert.match(picture, /<svg\b/);
+  assert.match(picture, /<polyline\b/);
+  assert.doesNotMatch(picture, /<script\b/i);
+  assert.equal(readFileSync(source, 'utf8'), input);
+}

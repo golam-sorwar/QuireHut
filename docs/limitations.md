@@ -36,9 +36,9 @@ Check this page before an important task. Keep your original and look over the s
 
 ## Spreadsheets, document previews and notes
 
-- **Spreadsheet Studio** shows saved formula results. It cannot calculate missing results or run macros. Large sheets offer a CSV copy of the visible rows. A saved table leaves out formulas, colours, hidden rows and hidden columns. Review long numbers and dates before sharing.
-- **Document Studio** shows a preview. The page breaks can differ from the original. Text export leaves out pictures.
-- **Notes & Reminders** can open a note from a reminder. It can reopen linked pages and cells while the file is available. If a link no longer works, open the file and link it again. Alerts need QuireHut to be running. Missed reminders appear when you reopen it. A sudden stop can lose the last few letters if they are still being saved. Wait for **Saved** before quitting.
+- **Spreadsheet Studio** can add a same-row calculation to a new Excel copy of a CSV or TSV file. In existing workbooks it shows saved formula results. It cannot calculate missing results or run macros. Large sheets offer a CSV copy of the visible rows. A saved table leaves out formulas, colours, hidden rows and hidden columns. Review long numbers and dates before sharing.
+- **Document Studio** edits paragraphs in a Word copy. Complex objects and existing comments can be read-only. Changed paragraphs may lose some formatting. Comparison follows paragraph order. Page breaks can differ, and text export leaves out pictures. A letter leaves out any paragraph containing hidden text. A Word copy can still contain that text.
+- **Notes & Reminders** imports text and supported pictures. Check the preview for missing items. Rich formatting and some links may change. Undo applies only to the last unchanged import in the open notebook. Notes can open a note from a reminder. It can reopen linked pages and cells while the file is available. If a link no longer works, open the file and link it again. Alerts need QuireHut to be running. Missed reminders appear when you reopen it. A sudden stop can lose the last few letters if they are still being saved. Wait for **Saved** before quitting.
 - [The request editor](developer-tools.md#api-studio) needs your permission to contact another server. The test server and webhook inbox only accept requests on this computer. Imported scripts never run. Check skipped steps and fill in secret fields again.
 
 ## Office files and Markdown

@@ -80,7 +80,7 @@ fn normal_markdown_keeps_its_identity_through_renaming_deletion_and_restore() {
     let app = Book::new(dir.path());
     assert!(app.ask(json!({"act":"list"})).unwrap().is_null());
     assert!(app.save(&draft("Kitchen")).is_err());
-    assert_eq!(app.choose(), json!({"notes":[],"deleted":[]}));
+    assert_eq!(app.choose(), json!({"notes":[],"deleted":[],"folderName":"Notes"}));
     let mut first = app.save(&draft("Kitchen")).unwrap();
     let second = app.save(&draft("Kitchen")).unwrap();
     assert_ne!(first["id"], second["id"]);
@@ -281,4 +281,87 @@ fn editing_imported_markdown_preserves_the_original_and_marks_the_copy_with_an_o
     assert!(source.starts_with("---\nnote: {"));
     assert!(source.contains(changed["id"].as_str().unwrap()));
     assert_eq!(app.read(&changed).unwrap()["text"], "On Monday");
+}
+
+#[test]
+fn failed_edits_to_a_read_only_note_leave_its_versions_untouched() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = Book::new(dir.path());
+    app.choose();
+    let mut current = app.save(&draft("Archive")).unwrap();
+    current["text"] = json!("Latest saved version");
+    current = app.save(&current).unwrap();
+    let versions = || app.ask(json!({"act":"versions","id":current["id"]})).unwrap();
+    let before = versions();
+    let path = app.folder.join("Archive.md");
+    let original = fs::metadata(&path).unwrap().permissions();
+    let mut protected = original.clone();
+    protected.set_readonly(true);
+    fs::set_permissions(&path, protected).unwrap();
+    let mut edit = app.read(&current).unwrap();
+    edit["text"] = json!("Unsaved edits");
+    for _ in 0..3 {
+        assert!(app.save(&edit).is_err());
+    }
+    fs::set_permissions(path, original).unwrap();
+    assert_eq!(versions(), before);
+    assert_eq!(app.read(&current).unwrap()["text"], "Latest saved version");
+}
+
+#[test]
+fn previous_versions_survive_restart_and_require_the_current_revision() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = Book::new(dir.path());
+    app.choose();
+    let mut current = app.save(&draft("Days")).unwrap();
+    let other = app.save(&draft("Other")).unwrap();
+    for i in 0..52 {
+        current["text"] = json!(format!("Version {i}"));
+        current = app.save(&current).unwrap();
+    }
+    drop(app);
+    let app = Book::new(dir.path());
+    let versions = app.ask(json!({"act":"versions","id":current["id"]})).unwrap();
+    assert_eq!(versions.as_array().unwrap().len(), 50);
+    let read = |id: &Value, key: &Value| app.ask(json!({"act":"readVersion","id":id,"key":key}));
+    assert!(read(&current["id"], &json!("../Days")).is_err());
+    let key = &versions[0]["key"];
+    assert!(read(&other["id"], key).is_err());
+    let mut old = read(&current["id"], key).unwrap();
+    assert_eq!(old["text"], "Version 50");
+    assert!(app.save(&old).is_err());
+    old["revision"] = current["revision"].clone();
+    assert_eq!(app.save(&old).unwrap()["text"], "Version 50");
+    let path = app
+        .folder
+        .join(".versions")
+        .join(current["id"].as_str().unwrap())
+        .join(format!("snapshot-{}.md", key.as_str().unwrap()));
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1709200800))
+        .unwrap();
+    assert!(read(&current["id"], key).is_err());
+    assert!(!path.exists());
+}
+
+#[test]
+fn search_tracks_edits_moves_and_explicit_rescans() {
+    let t = tempfile::tempdir().unwrap();
+    let app = Book::new(t.path());
+    app.choose();
+    let search = |s: &str| app.ask(json!({"act":"search","query":s})).unwrap();
+    let mut note = app.save(&draft("Days")).unwrap();
+    assert_eq!(search("mug")["notes"].as_array().unwrap().len(), 1);
+    note["text"] = json!("Next trip");
+    let changed = app.save(&note).unwrap();
+    assert_eq!(search("mug")["notes"].as_array().unwrap().len(), 0);
+    app.ask(json!({"act":"delete","id":changed["id"],"revision":changed["revision"]}))
+        .unwrap();
+    assert_eq!(search("TRIP")["deleted"][0]["id"], changed["id"]);
+    fs::write(app.folder.join("Elsewhere.md"), "From outside").unwrap();
+    app.ask(json!({"act":"list"})).unwrap();
+    assert_eq!(search("outside")["notes"][0]["title"], "Elsewhere");
 }

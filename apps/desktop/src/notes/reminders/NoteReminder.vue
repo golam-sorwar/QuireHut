@@ -7,6 +7,7 @@ import { report } from '@/lib/store';
 import { localDate, scheduled } from '../dates';
 import { alerts, saveReminder, due, upcomingDates } from './schedule';
 import { decodeLink, label, type Place } from '../links/place';
+import { reminderLabel } from '../organize';
 import DueList from './DueList.vue';
 const props = defineProps<{ note: NoteFile | null; save: () => Promise<boolean> }>();
 const emit = defineEmits<{ due: [ids: string[]]; done: [ids: string[]] }>();
@@ -87,11 +88,12 @@ async function submit() {
     busy.value = false;
   }
 }
+defineExpose({ open });
 </script>
 <template>
-  <div v-if="note" class="remind">
+  <div v-if="note && current" class="remind">
     <button type="button" class="btn quiet" :disabled="!note.id && !note.title && !note.text" @click="open">
-      {{ current ? 'Reminder · ' + current.date + ' ' + (current.time ?? '09:00') : 'Remind me' }}
+      {{ reminderLabel(current) }} · {{ current.repeat.charAt(0).toUpperCase() + current.repeat.slice(1) }}
     </button>
     <DueList v-if="note.id" :note="note.id" />
   </div>

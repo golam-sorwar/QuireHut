@@ -140,3 +140,63 @@ it.each([
     w.unmount();
   }
 });
+
+it('restores a large sheet’s range, zoom, ordering and filters without applying them to its neighbour', async () => {
+  call.mockReset().mockImplementation(async (_, { kind, params }) => {
+    const { version, query, sheet } = params;
+    if (['table.open', 'table.preview', 'table.view'].includes(kind))
+      return {
+        version,
+        rows: kind === 'table.preview' ? 8 : query.filters.length ? 51 : 1000001,
+        columns: 2,
+        name: sheet || 'January',
+        heading: 1,
+        sourceColumns: [1, 2],
+        headings: ['Order', 'Campus'],
+        book: { sheets: [{ name: 'January' }, { name: 'February' }], notices: [] },
+        widths: [],
+        notices: [],
+        looks: [],
+      };
+    if (kind === 'table.window')
+      return { version, data: params.rows.map((r: number) => ({ row: r, source: r, values: ['000127', 'Cork'], styles: [] })) };
+    return { version };
+  });
+  const w = mount(LargeWorkbook, {
+    props: { file: { name: 'year.xlsx', handle: 'year', revision: 'x', bytes: 98000000, info: null, error: null } },
+  });
+  try {
+    const click = async (label: string) => {
+      await w
+        .findAll('button')
+        .find((b) => b.text().trim() === label)!
+        .trigger('click');
+      await flushPromises();
+    };
+    await flushPromises();
+    await w.get('[aria-label="Zoom in"]').trigger('click');
+    await w.get('[role=grid]').trigger('keydown', { key: 'ArrowRight' });
+    await click('Filter');
+    await w.get('aside input:not([type=checkbox])').setValue('Cork');
+    await click('Apply filter');
+    await click('Sort descending');
+    await w.get('[role=grid]').trigger('keydown', { key: 'End', ctrlKey: true });
+    await flushPromises();
+    const top = (w.get('[role=grid]').element as HTMLElement).scrollTop;
+    expect(top).toBeGreaterThan(0);
+    await click('February');
+    expect(w.text()).toContain('100%');
+    expect(w.get('[role=grid]').attributes('aria-rowcount')).toBe('1000002');
+    await click('January');
+    expect(w.text()).toContain('110%');
+    expect(w.get('[role=grid]').attributes('aria-rowcount')).toBe('52');
+    expect(w.get('[role=row][aria-rowindex="52"] [aria-colindex="3"]').attributes('aria-selected')).toBe('true');
+    expect((w.get('[role=grid]').element as HTMLElement).scrollTop).toBe(top);
+    expect(call.mock.calls.filter(([, p]) => p.kind === 'table.open').at(-1)?.[1].params.query).toMatchObject({
+      filters: [{ col: 2, value: 'Cork' }],
+      sort: [{ desc: true }],
+    });
+  } finally {
+    w.unmount();
+  }
+});
