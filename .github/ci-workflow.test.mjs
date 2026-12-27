@@ -327,6 +327,87 @@ test('the entries that only a release needs are read in every run on main, under
   }
 });
 
+test('CI reads and lists every engine under the key and the path with which the release stores it', () => {
+  const text = (name) => readFileSync(`.github/workflows/${name}.yml`, 'utf8');
+  /** The value of one input of a step: a word, a block of lines, or an alias for either. */
+  const input = (source, step, name) => {
+    const found = step.match(new RegExp(`\\b${name}: (?:&[\\w-]+ )?(.+)((?:\\n {12}.+)*)`));
+    if (!found) return '';
+    const [, first, block] = found;
+    if (first.startsWith('*')) return input(source, source.split(`: &${first.slice(1)} `)[1].replace(/^/, `${name}: `), name);
+    return first === '|' ? block.replace(/^ +/gm, '').trim() : first.replace(/ \}$/, '');
+  };
+  const describe = (source, step, key) =>
+    [
+      input(source, step, 'path').replace('${{ runner.temp }}', '/Users/runner/work/_temp'),
+      /enableCrossOsArchive: true/.test(step),
+      key,
+    ]
+      .join(' | ')
+      .replaceAll('steps.pins.outputs.', 'needs.scope.outputs.');
+  const release = text('release');
+  // More than one job can name the same machine.
+  const pairs = new Map([...release.matchAll(/\{ os: ([\w.-]+), name: ([\w-]+) \}/g)].map(([, os, name]) => [name, os]));
+  const machines = [...pairs].map(([name, os]) => ({ os, name }));
+  deepStrictEqual(machines.map(({ name }) => name).sort(), ['linux-x64', 'macos-apple-silicon', 'macos-intel', 'windows-x64']);
+  const stored = new Set();
+  // Jobs share one list of steps there, so the text is taken apart as a whole.
+  const steps = release.split(/^(?=      - )/m);
+  for (const step of steps.filter((step) => /uses: actions\/cache(?:\/save)?@/.test(step))) {
+    let key = input(release, step, 'key');
+    const id = key.match(/steps\.(\w+)\.outputs\.cache-primary-key/)?.[1];
+    if (id)
+      key = input(
+        release,
+        steps.find((s) => s.includes(`id: ${id}\n`) && s.includes('actions/cache/restore@')),
+        'key',
+      );
+    for (const { os, name } of machines)
+      stored.add(describe(release, step, key.replace('${{ matrix.os }}', os).replace('${{ matrix.name }}', name)));
+  }
+  const reading = Object.values(jobsOf(workflow))
+    .flatMap(stepsOf)
+    .filter((step) => /actions\/cache\/restore@/.test(step))
+    .map((step) => [step, input(workflow, step, 'key')])
+    .filter(([, key]) => /^(?:media|ocr|model-data|mac-tools)-/.test(key))
+    .flatMap(([step, key]) =>
+      key.includes('matrix.media')
+        ? ['linux-x64', 'macos-apple-silicon'].map((name) => [step, key.replace('${{ matrix.media }}', name)])
+        : [[step, key]],
+    );
+  strictEqual(reading.length, 10);
+  for (const [step, key] of reading) {
+    ok(stored.has(describe(workflow, step, key)), key);
+    // The first run after an engine changed finds none. That is reported and is no error.
+    ok(!step.includes('fail-on-cache-miss'));
+  }
+  // The other way round. Only the Intel Mac lacks tools that have to be built.
+  const read = new Set(reading.map(([step, key]) => describe(workflow, step, key)));
+  for (const entry of stored) if (!entry.includes('| mac-tools-')) ok(read.has(entry), entry);
+
+  const listed = jobsOf(workflow)['caches-tests'];
+  const table = [...listed.matchAll(/^ {10}(EXPECTED_(?!RUST)\w+): /gm)].map(([line, name]) =>
+    input(workflow, listed.slice(listed.indexOf(line)), name),
+  );
+  deepStrictEqual(table.sort(), reading.map(([, key]) => key).sort());
+  // The Rust action names an entry after its key and the job, or after the shared key alone.
+  const rust = workflow.split('EXPECTED_RUST: |\n')[1].split(/^ {10}\w/m)[0];
+  for (const [job, name] of [
+    ['build', 'linux-x64'],
+    ['build', 'macos-apple-silicon'],
+    ['build-windows', 'windows-x64'],
+    ['build-intel', 'macos-intel'],
+  ]) {
+    ok(jobsOf(release)[job].includes(`name: ${name} }`), job);
+    ok(rust.includes(`            v0-rust-${name}-build-\n`), name);
+    ok(name === 'macos-intel' || `${name}-${job}-`.startsWith(`${name}-build-`));
+  }
+  match(
+    release,
+    /shared-key: \$\{\{ matrix\.name == 'macos-intel' && 'macos-intel-build' \|\| '' \}\}\n +key: \$\{\{ matrix\.name \}\}\n/,
+  );
+});
+
 test('lint and test entries are cleaned on main as soon as their own jobs have ended', () => {
   const jobs = jobsOf(workflow);
   const cleaning = { 'caches-lint': ['lint', 'ci-lint'], 'caches-tests': ['test', 'ci-test'] };
@@ -555,7 +636,9 @@ test('Linux and Mac use the page that was tested, and only after comparing its d
   mkdirSync(join(dir, 'apps/desktop'), { recursive: true });
   writeFileSync(join(dir, 'made/dist/index.html'), 'page');
   execFileSync('tar', ['-cf', join(dir, 'frontend.tar'), '-C', join(dir, 'made'), 'dist']);
-  const digest = createHash('sha256').update(readFileSync(join(dir, 'frontend.tar'))).digest('hex');
+  const digest = createHash('sha256')
+    .update(readFileSync(join(dir, 'frontend.tar')))
+    .digest('hex');
   const script = verify.split('        run: |\n')[1];
   const page = join(dir, 'apps/desktop/dist/index.html');
   for (const [expected, pass] of [
