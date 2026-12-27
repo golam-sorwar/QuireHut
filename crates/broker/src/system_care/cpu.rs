@@ -7,20 +7,41 @@ pub(super) fn counters() -> Option<(u64, u64)> {
         static mach_task_self_: libc::mach_port_t;
         fn mach_port_deallocate(task: libc::mach_port_t, name: libc::mach_port_t) -> libc::kern_return_t;
     }
-    let mut ticks = [0_u32; libc::HOST_CPU_LOAD_INFO_COUNT as usize];
-    let mut count = libc::HOST_CPU_LOAD_INFO_COUNT;
-    // SAFETY: the CPU load reply is an array of natural_t words. Release our host send right even on error.
+    const STATES: usize = libc::CPU_STATE_MAX as usize;
+    let mut processors = 0;
+    let mut words = 0;
+    let mut list: libc::processor_info_array_t = std::ptr::null_mut();
+    // Ask for every processor. The sum for the whole computer (host_statistics) is limited to a few
+    // readings a second for all programs together. After that it repeats old numbers without an error.
+    // SAFETY: the three outputs are writable. Release our host send right even on error.
     let result = unsafe {
         let host = mach_host_self();
-        let result = libc::host_statistics(host, libc::HOST_CPU_LOAD_INFO, ticks.as_mut_ptr().cast(), &mut count);
+        let result = libc::host_processor_info(
+            host,
+            libc::PROCESSOR_CPU_LOAD_INFO,
+            &mut processors,
+            &mut list,
+            &mut words,
+        );
         mach_port_deallocate(mach_task_self_, host);
         result
     };
-    if result != libc::KERN_SUCCESS || count != libc::HOST_CPU_LOAD_INFO_COUNT {
+    if result != libc::KERN_SUCCESS || list.is_null() {
         return None;
     }
-    let total = ticks.into_iter().map(u64::from).sum::<u64>();
-    Some((total - u64::from(ticks[libc::CPU_STATE_IDLE as usize]), total))
+    // SAFETY: on success the kernel gives us its own array of this many words, which we release once.
+    let ticks = unsafe {
+        let ticks = std::slice::from_raw_parts(list.cast::<u32>(), words as usize).to_vec();
+        libc::vm_deallocate(mach_task_self_, list as usize, words as usize * size_of::<u32>());
+        ticks
+    };
+    if processors == 0 || ticks.len() != processors as usize * STATES {
+        return None;
+    }
+    let total = ticks.iter().copied().map(u64::from).sum::<u64>();
+    let idle = ticks.as_chunks::<STATES>().0.iter();
+    let idle = idle.map(|one| u64::from(one[libc::CPU_STATE_IDLE as usize]));
+    Some((total - idle.sum::<u64>(), total))
 }
 
 #[cfg(windows)]
@@ -80,6 +101,23 @@ pub(super) fn counters() -> Option<(u64, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // macOS repeats old sums when programs ask often. Two equal readings would leave the
+    // whole computer without a figure.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn processor_time_moves_on_however_often_programs_ask() {
+        let read = || {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            counters().unwrap()
+        };
+        let mut before = read();
+        for _ in 0..30 {
+            let after = read();
+            assert!(after.1 > before.1 && after.0 >= before.0, "{before:?} {after:?}");
+            before = after;
+        }
+    }
 
     #[test]
     fn windows_converts_total_time_only_after_accounting_for_idle() {
