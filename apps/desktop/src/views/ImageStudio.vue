@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /** Edit one picture: every change is a setting over the untouched original, previewed live. */
-import { computed, onUnmounted, reactive, ref, shallowRef, toRaw, useTemplateRef, watch } from 'vue';
+import { computed, nextTick, onUnmounted, reactive, ref, shallowRef, toRaw, useTemplateRef, watch } from 'vue';
 import type { ImageFormat } from '@/bindings/ImageFormat';
 import type { Operation } from '@/bindings/Operation';
 import type { ImageInfo } from '@/bindings/ImageInfo';
@@ -28,6 +28,17 @@ import { call, draw } from '@/lib/bridge';
 import { useCandidate } from '@/lib/candidate';
 import { bytes, change, explain, note } from '@/lib/format';
 import type { IconName } from '@/lib/icons';
+import {
+  commitHistory,
+  createHistory,
+  jumpHistory,
+  listHistory,
+  redoHistory,
+  resetHistory,
+  undoHistory,
+  type HistoryState,
+  type HistoryStepView,
+} from '@/lib/imageHistory';
 import { hint, useShortcuts, useVisible } from '@/lib/shortcuts';
 import { handoff, identify, imageEdits, notify, report, saveSettings, settings, show, type Tab } from '@/lib/store';
 import * as studio from '@/lib/studio';
@@ -61,12 +72,21 @@ if (info.format === 'svg') s.format = 'png';
 
 // History: whole settings, one entry per pause in editing.
 const plain = () => JSON.parse(JSON.stringify(toRaw(s))) as Studio;
-const past = ref<string[]>([]),
-  future = ref<string[]>([]);
-let last = JSON.stringify(plain()),
-  settle = 0,
+const history = shallowRef<HistoryState>(createHistory(plain()));
+const first = history.value.current.snapshot;
+const past = computed(() => history.value.past);
+const future = computed(() => history.value.future);
+const historySteps = computed(() => listHistory(history.value));
+const historyIndex = computed(() => history.value.past.length);
+const historyOpen = ref(false);
+const historyButton = useTemplateRef<HTMLButtonElement>('historyButton');
+const historyMenu = useTemplateRef<HTMLElement>('historyMenu');
+const historyListId = `image-history-${props.tab.id}`;
+const historyButtonLabel = computed(() =>
+  historySteps.value.length > 1 ? `Edit history, step ${historyIndex.value + 1} of ${historySteps.value.length}` : 'Edit history',
+);
+let settle = 0,
   quiet = false;
-const first = last;
 let savedCopy: { settings: string; handle: string } | undefined;
 imageEdits.set(props.tab.id, {
   saved: () =>
@@ -81,41 +101,85 @@ imageEdits.set(props.tab.id, {
 });
 function commit() {
   clearTimeout(settle);
-  const now = JSON.stringify(plain());
-  if (now === last) return;
-  past.value.push(last);
-  if (past.value.length > 100) past.value.shift();
-  future.value = [];
-  last = now;
+  const res = commitHistory(history.value, plain());
+  if (res.changed) history.value = res.history;
 }
 function restore(text: string) {
+  clearTimeout(settle);
   quiet = true;
   Object.assign(s, JSON.parse(text) as Studio);
-  last = text;
   picked.value = -1;
+}
+function applyStep(result: ReturnType<typeof jumpHistory>) {
+  if (result.snapshot === null) return;
+  history.value = result.history;
+  restore(result.snapshot);
 }
 function undo() {
   commit();
-  const p = past.value.pop();
-  if (p) {
-    future.value.push(last);
-    restore(p);
-  }
+  applyStep(undoHistory(history.value));
 }
 function redo() {
-  const f = future.value.pop();
-  if (f) {
-    past.value.push(last);
-    restore(f);
-  }
+  // A fresh edit can still be waiting for the end of the slider gesture.
+  commit();
+  applyStep(redoHistory(history.value));
 }
 function reset() {
   commit();
-  if (last !== first) {
-    past.value.push(last);
-    restore(first);
-  }
+  applyStep(resetHistory(history.value, first));
 }
+function jumpTo(index: number) {
+  commit();
+  applyStep(jumpHistory(history.value, index));
+}
+function stepAriaLabel(step: HistoryStepView) {
+  const pos = `Step ${step.index + 1} of ${historySteps.value.length}: ${step.label}`;
+  if (step.state === 'current') return `${pos} (current)`;
+  if (step.state === 'future') return `${pos} (undone)`;
+  return pos;
+}
+function toggleHistory() {
+  if (historyOpen.value) {
+    closeHistory(false);
+    return;
+  }
+  commit();
+  historyOpen.value = true;
+  void nextTick(() => {
+    const active = historyMenu.value?.querySelector<HTMLButtonElement>('[aria-current="step"]');
+    active?.scrollIntoView?.({ block: 'nearest' });
+    active?.focus();
+  });
+}
+function closeHistory(refocus = false) {
+  historyOpen.value = false;
+  if (refocus) void nextTick(() => historyButton.value?.focus());
+}
+function leaveHistory(e: FocusEvent) {
+  const host = e.currentTarget as HTMLElement | null;
+  if (!host?.contains(e.relatedTarget as Node | null)) historyOpen.value = false;
+}
+function moveHistoryFocus(e: KeyboardEvent) {
+  const items = [...(historyMenu.value?.querySelectorAll<HTMLButtonElement>('.history-step') ?? [])];
+  if (!items.length) return;
+  const i = items.indexOf(document.activeElement as HTMLButtonElement);
+  let next = -1;
+  if (e.key === 'ArrowDown') next = i < 0 ? 0 : (i + 1) % items.length;
+  else if (e.key === 'ArrowUp') next = i < 0 ? items.length - 1 : (i - 1 + items.length) % items.length;
+  else if (e.key === 'Home') next = 0;
+  else if (e.key === 'End') next = items.length - 1;
+  else return;
+  e.preventDefault();
+  items[next]?.focus();
+}
+function outsideHistory(e: PointerEvent) {
+  const wrap = historyButton.value?.parentElement;
+  if (wrap && !wrap.contains(e.target as Node | null)) historyOpen.value = false;
+}
+watch(historyOpen, (open) => {
+  if (open) window.addEventListener('pointerdown', outsideHistory, true);
+  else window.removeEventListener('pointerdown', outsideHistory, true);
+});
 
 /** Pages of one file can differ in size. */
 const whole = computed(() => info.pageSizes[s.page] ?? [info.width, info.height]);
@@ -238,6 +302,7 @@ onUnmounted(() => {
   alive = false;
   clearTimeout(soon);
   clearTimeout(settle);
+  window.removeEventListener('pointerdown', outsideHistory, true);
 });
 
 // Resize
@@ -817,7 +882,7 @@ const opaque = computed(() => s.format === 'jpeg' || s.format === 'bmp');
 async function keep() {
   if (!ready.value) return;
   commit();
-  const savingState = last;
+  const savingState = history.value.current.snapshot;
   const result = await save();
   if (result && JSON.stringify(plain()) === savingState) {
     savedCopy = { settings: savingState, handle: result.handle };
@@ -902,8 +967,56 @@ useShortcuts({
       <button type="button" class="icon-btn" :disabled="!future.length" :title="hint('redo')" aria-label="Redo" @click="redo">
         <AppIcon name="redo" />
       </button>
+      <div class="history-wrap" @focusout="leaveHistory">
+        <button
+          ref="historyButton"
+          type="button"
+          class="icon-btn history-btn"
+          :aria-expanded="historyOpen"
+          :aria-controls="historyOpen ? historyListId : undefined"
+          :aria-label="historyButtonLabel"
+          :title="historyButtonLabel"
+          @click="toggleHistory"
+        >
+          <AppIcon name="history" />
+          <span v-if="historySteps.length > 1" class="history-count num" aria-hidden="true">{{ historySteps.length - 1 }}</span>
+        </button>
+        <div
+          v-if="historyOpen"
+          ref="historyMenu"
+          class="menu history-menu"
+          role="region"
+          aria-label="Edit history"
+          @keydown="moveHistoryFocus"
+          @keydown.esc.stop="closeHistory(true)"
+        >
+          <div class="history-head">
+            <h3>History</h3>
+            <span class="muted num">{{ historyIndex + 1 }} / {{ historySteps.length }}</span>
+          </div>
+          <ol :id="historyListId" class="history-list scroll" aria-label="Edit history steps">
+            <li v-for="step in historySteps" :key="step.index">
+              <button
+                type="button"
+                class="history-step"
+                :class="step.state"
+                :tabindex="step.state === 'current' ? 0 : -1"
+                :aria-current="step.state === 'current' ? 'step' : undefined"
+                :aria-label="stepAriaLabel(step)"
+                @click="jumpTo(step.index)"
+              >
+                <span class="step-dot" aria-hidden="true" />
+                <span class="clip grow">{{ step.label }}</span>
+                <span v-if="step.state === 'current'" class="step-tag" aria-hidden="true">Now</span>
+                <span v-else-if="step.state === 'future'" class="step-tag muted" aria-hidden="true">Undone</span>
+              </button>
+            </li>
+          </ol>
+          <p v-if="historySteps.length === 1" class="hint history-empty">Changes appear here as you edit.</p>
+        </div>
+      </div>
       <button type="button" class="btn quiet" aria-label="Reset" title="Reset" :disabled="!tab.session.dirty" @click="reset">
-        <AppIcon name="history" :size="18" /><span class="bar-word">Reset</span>
+        <AppIcon name="retry" :size="18" /><span class="bar-word">Reset</span>
       </button>
     </div>
     <StudioCompare
@@ -1705,6 +1818,120 @@ useShortcuts({
   display: flex;
   align-items: center;
   gap: 7px;
+}
+.history-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.history-btn {
+  position: relative;
+}
+.history-count {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 3px;
+  border-radius: 99px;
+  background: var(--action);
+  color: var(--on-action);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 15px;
+  text-align: center;
+  pointer-events: none;
+}
+.history-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 30;
+  width: 248px;
+  max-width: calc(100vw - 24px);
+  padding: 8px;
+  border-radius: var(--r);
+  border: 1px solid var(--line);
+  background: var(--raised);
+  box-shadow: var(--shadow-2);
+  display: grid;
+  gap: 6px;
+}
+.history-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 6px;
+  font-size: 12.5px;
+}
+.history-list {
+  padding: 3px;
+  max-height: min(280px, calc(100vh - 140px));
+  display: grid;
+  gap: 2px;
+}
+.history-step {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+  padding: 4px 8px;
+  border-radius: var(--r-s);
+  border: 1px solid transparent;
+  text-align: left;
+  font-size: 13px;
+  color: var(--ink);
+  transition:
+    background var(--fast),
+    border-color var(--fast),
+    color var(--fast);
+}
+.history-step:hover {
+  background: var(--sunken);
+}
+.history-step.current {
+  background: var(--tint);
+  border-color: var(--action);
+  color: var(--tint-ink);
+  font-weight: 550;
+}
+.history-step.future {
+  color: var(--muted);
+}
+.step-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--line-strong);
+}
+.history-step.current .step-dot {
+  background: var(--action);
+}
+.history-step.future .step-dot {
+  background: transparent;
+  border: 1.5px solid var(--line-strong);
+}
+.step-tag {
+  font-size: 11.5px;
+  font-weight: 500;
+  flex: none;
+}
+.history-empty {
+  padding: 0 6px 2px;
+}
+@media (forced-colors: active) {
+  .history-menu {
+    border: 1px solid CanvasText;
+  }
+  .history-step.current {
+    background: Highlight;
+    color: HighlightText;
+    forced-color-adjust: none;
+  }
 }
 .panel {
   display: flex;
