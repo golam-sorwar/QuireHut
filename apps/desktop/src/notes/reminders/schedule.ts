@@ -1,7 +1,7 @@
 import { computed, ref } from 'vue';
 import type { Reminder } from '@/bindings/Reminder';
 import { call } from '@/lib/bridge';
-import { dueDate } from '../dates';
+import { dueDate, localDate, nextDates, scheduled } from '../dates';
 
 export const alerts = ref<Reminder[]>([]);
 export const due = computed(() => alerts.value.filter((r) => r.state === 'due'));
@@ -29,7 +29,25 @@ export function check(now = Date.now()) {
   });
 }
 export function saveReminder(r: Reminder) {
-  return serial(() => put(r)).then(() => check());
+  return serial(() => {
+    // The clock may have advanced, or the user may have picked Later, since the dialog opened.
+    const current = alerts.value.find((item) => item.id === r.id);
+    if (
+      current &&
+      current.date === r.date &&
+      (current.time ?? '09:00') === (r.time ?? '09:00') &&
+      current.zone === r.zone &&
+      current.repeat === r.repeat
+    )
+      return put({ ...current, title: r.title, time: r.time });
+    return put({ ...r, state: 'waiting', laterUntil: null, shown: [] });
+  }).then(() => check());
+}
+export function upcomingDates(r: Reminder, now = Date.now()) {
+  const today = localDate(now, r.zone);
+  // nextDates starts strictly after its second argument. Include today only if the time is still ahead.
+  const after = scheduled(r, today) > now ? new Date(Date.parse(today) - 86400000).toISOString().slice(0, 10) : today;
+  return nextDates(r, after);
 }
 export function finish(r: Reminder) {
   return serial(() => put({ ...r, state: r.repeat === 'once' ? 'done' : 'waiting', laterUntil: null }));

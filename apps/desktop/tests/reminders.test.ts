@@ -1,6 +1,6 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Reminder } from '@/bindings/Reminder';
-import { check, alerts, finish, later, due } from '@/notes/reminders/schedule';
+import { check, alerts, finish, later, due, saveReminder, upcomingDates } from '@/notes/reminders/schedule';
 const call = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/bridge', async (real) => ({ ...(await real<typeof import('@/lib/bridge')>()), call }));
 const now = Date.parse('2026-03-30T10:00:00Z');
@@ -58,4 +58,51 @@ it('returns a snoozed item once, and advances a repeating item from its original
   await check(now + 86400000);
   expect(due.value).toHaveLength(1);
   expect(notifications).toBe(3);
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+it('keeps the occurrence that fell due while the reminder was being edited', async () => {
+  vi.spyOn(Date, 'now').mockReturnValue(now);
+  stored[0]!.repeat = 'daily';
+  const draft = { ...stored[0]! };
+  await Promise.all([check(now), saveReminder(draft)]);
+  await saveReminder({ ...draft, title: 'Revised title', time: '09:00' });
+  await check(now);
+  expect(notifications).toBe(1);
+  expect(stored[0]).toMatchObject({ title: 'Revised title', state: 'due', shown: ['2026-03-30'] });
+});
+it('keeps Later and Done through edits that do not reschedule the reminder', async () => {
+  vi.spyOn(Date, 'now').mockReturnValue(now);
+  const draft = { ...stored[0]! };
+  await check(now);
+  await later(due.value[0]!, now);
+  await saveReminder({ ...draft, title: 'Edited while waiting' });
+  expect(stored[0]).toMatchObject({ state: 'waiting', laterUntil: now + 3600000, shown: [draft.date] });
+  expect(notifications).toBe(1);
+  await check(now + 3600000);
+  expect(notifications).toBe(2);
+  await finish(due.value[0]!);
+  await saveReminder(draft);
+  expect(stored[0]!.state).toBe('done');
+  expect(notifications).toBe(2);
+});
+it('starts a new schedule when the time changes, even for an already shown date', async () => {
+  vi.spyOn(Date, 'now').mockReturnValue(now);
+  stored[0]!.repeat = 'daily';
+  stored[0]!.date = '2026-03-30';
+  await check(now);
+  await saveReminder({ ...stored[0]!, time: '13:00' });
+  expect(stored[0]).toMatchObject({ state: 'waiting', laterUntil: null, shown: [] });
+  await check(Date.parse('2026-03-30T12:00:00Z'));
+  expect(notifications).toBe(2);
+  expect(stored[0]!.shown).toEqual(['2026-03-30']);
+});
+it('shows only the next three future occurrences of an existing repeat, in its saved zone', () => {
+  const monthly: Reminder = { ...stored[0]!, repeat: 'monthly', date: '2025-01-31' };
+  const morning = Date.parse('2026-03-31T07:59:00Z');
+  expect(upcomingDates(monthly, morning)).toEqual(['2026-03-31', '2026-04-30', '2026-05-31']);
+  expect(upcomingDates(monthly, morning + 60000)).toEqual(['2026-04-30', '2026-05-31', '2026-06-30']);
+  expect(upcomingDates({ ...monthly, date: '2026-06-30' }, morning)).toEqual(['2026-06-30', '2026-07-30', '2026-08-30']);
 });
