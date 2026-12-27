@@ -2,7 +2,7 @@ import type { OpenedFile } from '@/bindings/OpenedFile';
 import type { SheetContent } from '@/bindings/SheetContent';
 import type { WorkbookSummary } from '@/bindings/WorkbookSummary';
 import { asError, call } from '@/lib/bridge';
-import { defaultImportOptions, invokeDataCommand, type DataTable, type DataImportOptions } from '@/lib/data';
+import { defaultImportOptions, type DataTable, type DataImportOptions } from '@/lib/data';
 import { explain } from '@/lib/format';
 import { plainSheet } from './view';
 
@@ -22,9 +22,17 @@ export async function content(file: OpenedFile, sheet: string, options: DataImpo
   } catch (e) {
     const error = asError(e);
     if (!('detail' in error && /open the plain table/i.test(error.detail))) throw e;
-    const table = await invokeDataCommand<DataTable>('dataLoad', { handle: file.handle, options: { ...options, sheet } });
-    const result = plainSheet(table, sheet, (options.headerRow ?? 0) + 1);
-    result.notices.unshift('This sheet is shown without formatting because the full preview was too large.');
+    const { heading, hiddenRows, hiddenColumns, ...table } = (await call('runTool', {
+      kind: 'sheet.plain',
+      handles: [file.handle],
+      params: { sheet, options },
+    })) as DataTable & Pick<SheetContent, 'heading' | 'hiddenRows' | 'hiddenColumns'>;
+    const result = plainSheet(table, sheet, heading);
+    result.hiddenRows = hiddenRows;
+    result.hiddenColumns = hiddenColumns;
+    result.notices.unshift(
+      'This sheet is shown without formatting because the full preview was too large. Hidden rows and columns are omitted.',
+    );
     return { sheet: result, table };
   }
 }

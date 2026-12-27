@@ -28,7 +28,7 @@ function toggle(panel: Panel) {
 const primary = panels['./save.vue']
   ? { label: 'Save a copy', run: () => toggle('save') }
   : { label: 'Compare two files', run: () => emit('compare') };
-const notices = computed(() => [...new Set([...props.view.book.notices, ...props.view.sheet.notices])]);
+const notices = computed(() => [...new Set([...props.view.sheet.notices, ...props.view.book.notices])]);
 const stats = computed(() => totals(props.view));
 const count = computed(() => {
   const { rows, allRows, heading } = props.view;
@@ -47,13 +47,16 @@ const selected = computed(() => {
   const r = view.rows[firstRow - 1] ?? 1,
     c = view.columns[firstColumn - 1] ?? 1;
   const cell = view.cell(r, c);
+  const value = cell?.formula ? '=' + cell.formula.replace(/^=/, '') : (cell?.text ?? '');
   const begin = address(view, firstRow, firstColumn),
     end = address(view, lastRow, lastColumn);
   const merged = view.sheet.merged.find(([top, left, bottom, right]) => r >= top && r <= bottom && c >= left && c <= right);
   return {
     address: begin === end ? begin : begin + ':' + end,
-    value: cell?.formula ? '=' + cell.formula.replace(/^=/, '') : (cell?.text ?? ''),
-    noResult: !!cell?.formula && !cell.text && cell.doubtful,
+    value,
+    lines: value.split(/\r\n?|\n/, 3).length,
+    // A continuation of a shared formula can have an empty expression.
+    noResult: cell?.formula != null && !cell.text && cell.doubtful,
     merged: merged ? columnName(merged[1]) + merged[0] + ':' + columnName(merged[3]) + merged[2] : '',
   };
 });
@@ -101,7 +104,7 @@ function sheetKey(e: KeyboardEvent, index: number) {
   <WorkspaceBar :name="view.book.name" state="Read only" :actions="actions" :primary="primary" />
   <div class="line">
     <output class="address clip" :title="selected.address">{{ selected.address }}</output>
-    <input aria-label="Value or formula" class="value" :value="selected.value" readonly />
+    <textarea aria-label="Value or formula" class="value" :rows="selected.lines" :value="selected.value" wrap="off" readonly />
     <span v-if="selected.merged" class="hint">Merged {{ selected.merged }}</span>
     <button
       type="button"
@@ -261,6 +264,8 @@ function sheetKey(e: KeyboardEvent, index: number) {
   flex: 1;
   min-width: 0;
   font: inherit;
+  line-height: 20px;
+  resize: none;
   color: var(--ink);
   background: var(--panel);
   padding: 4px 8px;

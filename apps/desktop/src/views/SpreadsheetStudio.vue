@@ -20,6 +20,9 @@ import { sheetView, plainSheet, type SheetView, type Position } from '@/spreadsh
 const props = defineProps<{ id: string; files: OpenedFile[]; initialLeft: DataTable | null; asSheet?: boolean }>();
 const source = shallowRef(props.files[0] ?? null);
 const view = shallowRef<SheetView>();
+const available = shallowRef<WorkbookSummary>();
+const attempted = ref<string>();
+const alternative = ref('');
 const positions = new Map<string, Position>();
 const comparing = ref((!!props.initialLeft && !props.asSheet) || props.files.length > 1 || recoveredReviews.has(props.id));
 const loading = ref(''),
@@ -53,14 +56,16 @@ async function load(file: OpenedFile, requested?: string, options = defaultImpor
   }
   const current = ++generation;
   error.value = '';
+  if (!requested || source.value !== file) available.value = undefined;
+  attempted.value = requested;
   source.value = file;
   title(file.name);
   loading.value = 'Reading ' + (requested ?? file.name) + '…';
   try {
     const previous = view.value;
     const book =
-      previous && requested && previous.file === file && !options.headerRow && !options.delimiter
-        ? previous.book
+      available.value && requested && options.headerRow === null && !options.delimiter
+        ? available.value
         : await summary(file, options);
     if (current !== generation) return;
     const info = requested
@@ -70,6 +75,8 @@ async function load(file: OpenedFile, requested?: string, options = defaultImpor
       error.value = 'This workbook has no sheets to show. Open another spreadsheet.';
       return;
     }
+    available.value = book;
+    attempted.value = info.name;
     const { sheet, table } = await content(file, info.name, options);
     if (current !== generation) return;
     if (previous)
@@ -82,13 +89,17 @@ async function load(file: OpenedFile, requested?: string, options = defaultImpor
     const saved = positions.get(sheet.name);
     const screen = sheetView(props.id, file, book, info, sheet, saved, table);
     if (options.headerRow !== null) {
-      screen.heading = options.headerRow + 1;
+      if (!table) screen.heading = options.headerRow + 1;
       screen.confirmed = true;
     } else if (!saved && [...book.notices, ...sheet.notices].some((n) => /encoding|quoted field|separator/i.test(n)))
       screen.panel = 'read';
     view.value = screen;
   } catch (e) {
-    if (current === generation) error.value = readFailure(e);
+    if (current === generation) {
+      error.value = readFailure(e);
+      const others = available.value?.sheets.filter((s) => s.name !== attempted.value);
+      alternative.value = others?.find((s) => !s.hidden)?.name ?? others?.[0]?.name ?? '';
+    }
   } finally {
     if (current === generation) loading.value = '';
   }
@@ -152,7 +163,22 @@ if (source.value && !comparing.value) void load(source.value);
     @back="back"
   />
   <section v-show="!(comparing || view?.compare)" class="spreadsheet" aria-label="Spreadsheet Studio" :aria-busy="!!loading">
-    <div v-if="!view && (!loading || pasting)" class="start scroll">
+    <div v-if="!view && !loading && error && alternative && available" class="start scroll">
+      <form class="stack" @submit.prevent="source && load(source, alternative)">
+        <h1 class="clip">{{ available.name }}</h1>
+        <p>Could not open {{ attempted }}.</p>
+        <label class="stack"
+          >Choose another sheet
+          <select aria-label="Choose another sheet" class="select" v-model="alternative">
+            <option v-for="s of available.sheets" :key="s.name" :value="s.name" :disabled="s.name === attempted">
+              {{ s.name }}{{ s.hidden ? ' · Hidden' : '' }}
+            </option>
+          </select>
+        </label>
+        <button type="submit" class="btn primary">Open sheet</button>
+      </form>
+    </div>
+    <div v-else-if="!view && (!loading || pasting)" class="start scroll">
       <div>
         <AppIcon name="table" :size="40" />
         <h1>Spreadsheet Studio</h1>
@@ -175,7 +201,9 @@ if (source.value && !comparing.value) void load(source.value);
       v-if="error && !pasting"
       tone="failed"
       :message="error"
-      :action="source ? { label: 'Try again', run: () => source && load(source) } : { label: 'Choose another', run: pick }"
+      :action="
+        source ? { label: 'Try again', run: () => source && load(source, attempted) } : { label: 'Choose another', run: pick }
+      "
     />
     <WorkbookScreen
       v-if="view"
@@ -241,6 +269,7 @@ if (source.value && !comparing.value) void load(source.value);
 .start :deep(section) {
   padding-bottom: 4px;
 }
+.start > form,
 .start > div {
   max-width: 100%;
 }

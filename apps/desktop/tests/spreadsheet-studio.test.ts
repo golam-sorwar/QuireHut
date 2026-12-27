@@ -49,7 +49,7 @@ beforeEach(() => {
     if (name === 'runTool') {
       if (p.kind === 'sheet.summary') return book;
       if (p.kind === 'sheet.content') return p.params.sheet === 'Archive' ? { ...plain, name: 'Archive', rows: [] } : sheet;
-      if (p.kind === 'data.paste' || p.kind === 'data.import') return table;
+      if (p.kind === 'data.paste') return table;
     }
     throw new Error('Unexpected request');
   });
@@ -83,9 +83,52 @@ describe('Spreadsheet Studio', () => {
     expect(w.text()).not.toContain('Row 3 looks like the heading.');
     await key('End', { ctrlKey: true });
     expect(w.text()).toContain('B4');
-    expect(w.get<HTMLInputElement>('[aria-label="Value or formula"]').element.value).toBe('=SUM(C4:D4)');
+    expect(w.get<HTMLTextAreaElement>('[aria-label="Value or formula"]').element.value).toBe('=SUM(C4:D4)');
     expect(w.text()).toContain('This formula has no saved result.');
     expect(w.get('[role=row][aria-rowindex="5"] [aria-colindex="3"]').text()).toBe('');
+  });
+  it('preserves line breaks in the full value of a quoted cell', async () => {
+    const value = 'Bring a pen.\nMeet in the hall.';
+    call.mockResolvedValueOnce({ ...book, name: 'orders.csv', kind: 'csv' }).mockResolvedValueOnce({
+      ...plain,
+      delimiter: ',',
+      rows: [
+        { row: 1, cells: [{ ...sheet.rows[0]!.cells[0]!, text: 'Notes' }] },
+        { row: 2, cells: [{ ...sheet.rows[0]!.cells[0]!, text: value, raw: value }] },
+        { row: 4, cells: [{ ...sheet.rows[0]!.cells[0]!, text: 'Next order' }] },
+      ],
+    });
+    const { w, key } = screen([{ ...opened, name: 'orders.csv' }]);
+    await flushPromises();
+    await key('ArrowDown');
+    const full = w.get<HTMLTextAreaElement>('textarea[aria-label="Value or formula"]');
+    expect(full.element.value).toBe(value);
+    expect(full.element.readOnly).toBe(true);
+    expect(Number(full.element.rows)).toBe(2);
+    await key('ArrowDown');
+    expect(w.get('.address').text()).toBe('A4');
+    expect(full.element.value).toBe('Next order');
+    expect(Number(full.element.rows)).toBe(1);
+  });
+  it('marks a shared formula with no expression and no saved result but still shows a saved zero', async () => {
+    const formula = { ...sheet.rows[2]!.cells[1]!, formula: '' };
+    call.mockResolvedValueOnce(book).mockResolvedValueOnce({
+      ...plain,
+      rows: [
+        { row: 1, cells: [{ ...sheet.rows[0]!.cells[0]!, text: 'Total' }] },
+        { row: 3, cells: [{ ...formula, text: '0', raw: '0', doubtful: false }] },
+        { row: 4, cells: [formula] },
+      ],
+    });
+    const { w, key } = screen();
+    await flushPromises();
+    await key('End', { ctrlKey: true });
+    expect(w.get('.address').text()).toBe('B4');
+    expect(w.get<HTMLTextAreaElement>('[aria-label="Value or formula"]').element.value).toBe('');
+    expect(w.text()).toContain('This formula has no saved result.');
+    await key('ArrowUp');
+    expect(w.get<HTMLTextAreaElement>('[aria-label="Value or formula"]').element.value).toBe('0');
+    expect(w.text()).not.toContain('This formula has no saved result.');
   });
   it('stores the active sheet, zoom and position when switching tabs and revisiting a hidden sheet', async () => {
     const { w, press, key } = screen();
@@ -244,16 +287,58 @@ describe('Spreadsheet Studio', () => {
     await press('Try again');
     expect(w.text()).toContain('000127');
   });
-  it('explains a hard size limit, and falls back to the existing table reader when just the looks exceed the limit', async () => {
+  it('can open another sheet if the first is too large even as a plain table', async () => {
+    call
+      .mockResolvedValueOnce(book)
+      .mockRejectedValueOnce({ code: 'invalidRequest', detail: 'Open the plain table.' })
+      .mockRejectedValueOnce({ code: 'invalidRequest', detail: 'too many cells' });
+    const { w, press } = screen();
+    await flushPromises();
+    expect(w.get('[role=alert]').text()).toContain('Split it, or open one sheet.');
+    expect(w.get('select[aria-label="Choose another sheet"]').text()).toContain('Archive · Hidden');
+    await press('Open sheet');
+    expect(w.get('[role=tab][aria-selected=true]').text()).toContain('Archive');
+    expect(calls('sheet.summary')).toHaveLength(1);
+    expect(calls('sheet.content').at(-1)?.[1].params.sheet).toBe('Archive');
+    expect(call.mock.calls.some(([name]) => name === 'pickFiles')).toBe(false);
+  });
+  it('explains a hard size limit and keeps hidden gaps when falling back without formatting', async () => {
     call.mockRejectedValueOnce({ code: 'invalidRequest', detail: 'too many cells' });
     const { w } = screen();
     await flushPromises();
     expect(w.text()).toContain('This file has more cells than QuireHut can show. Split it, or open one sheet.');
-    call.mockResolvedValueOnce(book).mockRejectedValueOnce({ code: 'invalidRequest', detail: 'Open the plain table.' });
+    call
+      .mockResolvedValueOnce({
+        ...book,
+        notices: ['Check pictures in the original file.'],
+        sheets: [{ ...book.sheets[0], columns: 3, rows: 6 }],
+      })
+      .mockRejectedValueOnce({ code: 'invalidRequest', detail: 'Open the plain table.' })
+      .mockResolvedValueOnce({
+        ...table,
+        sourceKind: 'xlsx',
+        heading: 3,
+        hiddenRows: [5],
+        hiddenColumns: [2],
+        headers: ['Order', 'Units'],
+        rows: [
+          { sourceRow: 4, cells: ['000127', '1'] },
+          { sourceRow: 6, cells: ['000129', '3'] },
+        ],
+      });
     const plainScreen = screen();
     await flushPromises();
-    expect(calls('data.import')[0]?.[1]).toMatchObject({ handles: ['picked'], params: { options: { sheet: 'Orders' } } });
+    expect(calls('sheet.plain')[0]?.[1]).toMatchObject({ handles: ['picked'], params: { sheet: 'Orders', options: {} } });
+    expect(calls('data.import')).toHaveLength(0);
     expect(plainScreen.w.text()).toContain('000127');
     expect(plainScreen.w.text()).toContain('without formatting');
+    expect(plainScreen.w.text()).toContain('Hidden rows and columns are omitted.');
+    expect(plainScreen.w.findAll('[role=rowheader]').map((h) => h.text())).toEqual(['3', '4', '6']);
+    expect(plainScreen.w.findAll('[role=columnheader]').map((h) => h.text())).toEqual(['', 'A', 'C']);
+    await plainScreen.key('End', { ctrlKey: true });
+    expect(plainScreen.w.get('.address').text()).toBe('C6');
+    expect(plainScreen.w.get<HTMLTextAreaElement>('[aria-label="Value or formula"]').element.value).toBe('3');
+    await plainScreen.press('Save a copy');
+    expect(plainScreen.w.get('aside').text()).toContain('All rows (2)');
   });
 });
