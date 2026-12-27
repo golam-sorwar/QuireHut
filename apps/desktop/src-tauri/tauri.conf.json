@@ -86,6 +86,7 @@
       {"ext": ["ppt"], "mimeType": "application/vnd.ms-powerpoint", "name": "PPT", "role": "Viewer", "rank": "Alternate"},
       {"ext": ["rtf"], "mimeType": "application/rtf", "name": "RTF", "role": "Viewer", "rank": "Alternate"},
       {"ext": ["csv"], "mimeType": "text/csv", "name": "CSV", "role": "Viewer", "rank": "Alternate"},
+      {"ext": ["tsv"], "mimeType": "text/tab-separated-values", "name": "TSV", "role": "Viewer", "rank": "Alternate"},
       {"ext": ["html", "htm"], "mimeType": "text/html", "name": "HTML", "role": "Viewer", "rank": "Alternate"},
       {"ext": ["txt"], "mimeType": "text/plain", "name": "TXT", "role": "Viewer", "rank": "Alternate"},
       {"ext": ["mp4"], "mimeType": "video/mp4", "name": "MP4", "role": "Viewer", "rank": "Alternate"},
