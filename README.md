@@ -50,14 +50,14 @@ The pictures show the version in development. [Step-by-step guides](https://quir
 
 Links download the [latest release](https://github.com/golam-sorwar/QuireHut/releases/latest). Sizes are approximate and may change between releases.
 
-| Your computer | Download | Size (v1.0.1) |
+| Your computer | Download | Size (v1.1.0) |
 | --- | --- | ---: |
-| **Windows** 10 or 11, x64 | [Installer (.exe)](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-windows-x64-setup.exe) | 433 MB |
-| **Mac with Apple silicon**, macOS 12+ | [Disk image (.dmg)](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-macos-apple-silicon.dmg) | 164 MB |
-| **Mac with Intel**, macOS 12+ | [Disk image (.dmg)](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-macos-intel.dmg) | 175 MB |
-| **Ubuntu 24.04, Debian 13** or later, x64 | [Package (.deb)](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-linux-x64.deb) | 170 MB |
-| **Other recent Linux**, x64 | [AppImage](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-linux-x64.AppImage) | 238 MB |
-| **Linux graphical setup**, x64 (GTK 3, Python 3 with PyGObject) | [Archive (.tar.gz)](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-linux-x64-setup.tar.gz) | 237 MB |
+| **Windows** 10 or 11, x64 | [Installer (.exe)](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-windows-x64-setup.exe) | 438 MB |
+| **Mac with Apple silicon**, macOS 12+ | [Disk image (.dmg)](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-macos-apple-silicon.dmg) | 170 MB |
+| **Mac with Intel**, macOS 12+ | [Disk image (.dmg)](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-macos-intel.dmg) | 180 MB |
+| **Ubuntu 24.04, Debian 13** or later, x64 | [Package (.deb)](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-linux-x64.deb) | 175 MB |
+| **Other recent Linux**, x64 | [AppImage](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-linux-x64.AppImage) | 243 MB |
+| **Linux graphical setup**, x64 (GTK 3, Python 3 with PyGObject) | [Archive (.tar.gz)](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-linux-x64-setup.tar.gz) | 243 MB |
 
 <a id="opening-it-on-a-mac"></a>
 
