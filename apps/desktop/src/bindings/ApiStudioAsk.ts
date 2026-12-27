@@ -4,4 +4,4 @@ import type { ApiRequest } from "./ApiRequest";
 import type { MockRoute } from "./MockRoute";
 import type { SampleDefinition } from "./SampleDefinition";
 
-export type ApiStudioAsk = { "act": "open", handle: string, } | { "act": "save", grant: string, project: ApiProject, } | { "act": "start", port: number, routes: Array<MockRoute>, samples: SampleDefinition, } | { "act": "stop", } | { "act": "status", } | { "act": "reset", } | { "act": "send", request: ApiRequest, secrets: Array<string>, };
+export type ApiStudioAsk = { "act": "open", handle: string, } | { "act": "save", grant: string, copy?: boolean, project: ApiProject, } | { "act": "update", handle: string, project: ApiProject, } | { "act": "closeProject", handle: string, } | { "act": "recover", } | { "act": "draft", project: ApiProject | null, } | { "act": "start", port: number, routes: Array<MockRoute>, samples: SampleDefinition, } | { "act": "stop", } | { "act": "status", } | { "act": "reset", } | { "act": "send", request: ApiRequest, secrets: Array<string>, };

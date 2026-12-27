@@ -359,7 +359,7 @@ defineExpose({
           <WorkspaceSize v-model="expanded" />
         </div>
         <KeepAlive
-          ><ApiStudio v-if="activeToolId === 'api'" @dirty="dirtyMap.api = $event">
+          ><ApiStudio v-if="activeToolId === 'api'" recoverable @dirty="dirtyMap.api = $event">
             <template #samples="{ project }"><SampleData :project="project" /></template>
             <template #server="{ project }"><MockServer :project="project" /></template>
             <template #serverStatus="{ project }"><ServerStatus :project="project" /></template>

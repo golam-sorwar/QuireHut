@@ -1,4 +1,5 @@
 //! Shared contracts: operations, page selections, units, errors and recipes.
+mod api_project;
 pub mod components;
 pub mod convert;
 pub mod data;

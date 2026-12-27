@@ -7,6 +7,7 @@ import ModeBar from '../ModeBar.vue';
 import { call } from '@/lib/bridge';
 import { copyToClipboard } from '@/lib/devtools';
 import type { ModeTabSpec } from '@/lib/devtools/navigation';
+import { projectFile } from './project';
 import FieldList from './FieldList.vue';
 import {
   blankProject,
@@ -21,6 +22,7 @@ import {
   type Secrets,
 } from './request';
 
+const props = defineProps<{ recoverable?: boolean }>();
 const emit = defineEmits<{ dirty: [value: boolean] }>();
 const slots = useSlots();
 type Area = 'requests' | 'samples' | 'server';
@@ -60,6 +62,16 @@ watch(
   },
   { flush: 'sync' },
 );
+const { changed, recovery, recover, save, selectFile } = projectFile(
+  project,
+  file,
+  baseline,
+  credentials,
+  busy,
+  failure,
+  status,
+  !!props.recoverable,
+);
 const discard = ref<'open' | 'new'>();
 const title = ref<HTMLInputElement>();
 async function replace(action: 'open' | 'new') {
@@ -76,7 +88,8 @@ async function apply(action: 'open' | 'new') {
   busy.value = true;
   failure.value = '';
   try {
-    let next = blankProject();
+    let next = blankProject(),
+      nextHandle = '';
     if (action === 'open') {
       const [picked] = await call('pickFiles', { many: false, kinds: ['file'], any: true });
       if (!picked) return;
@@ -86,6 +99,7 @@ async function apply(action: 'open' | 'new') {
         return;
       }
       next = serializable(source);
+      nextHandle = picked.handle;
     }
     await call('apiStudio', { ask: { act: 'stop' } });
     selected.value = 0;
@@ -93,36 +107,13 @@ async function apply(action: 'open' | 'new') {
     tab.value = 'Query';
     area.value = 'requests';
     credentials.clear();
+    selectFile(nextHandle);
     project.value = next;
     baseline.value = file.value;
     generation.value++;
     status.value = action === 'open' ? 'Project opened.' : 'New project ready.';
   } catch {
     failure.value = 'Could not open this project. Check the file and try again.';
-  } finally {
-    busy.value = false;
-  }
-}
-async function save(copy: boolean) {
-  if (busy.value) return;
-  busy.value = true;
-  failure.value = '';
-  try {
-    failure.value = projectProblem(project.value);
-    if (failure.value) return;
-    const snapshot = file.value;
-    const base =
-      project.value.name
-        .replace(/[^\p{L}\p{N} _.-]/gu, '_')
-        .trim()
-        .slice(0, 100) || 'Project';
-    const grant = await call('pickSave', { name: base + (copy ? '.json' : '.api.json') });
-    if (!grant) return;
-    await call('apiStudio', { ask: { act: 'save', grant: grant.grant, project: JSON.parse(snapshot) as ApiProject } });
-    if (!copy) baseline.value = snapshot;
-    status.value = copy ? 'Exported a copy without secret values.' : 'Project saved without secret values.';
-  } catch {
-    failure.value = 'Could not save this project. Choose a new file name and keep the project under 4 MiB.';
   } finally {
     busy.value = false;
   }
@@ -334,6 +325,20 @@ onBeforeUnmount(() => {
     <section v-if="slots.server" v-show="area === 'server'" :key="'server' + generation" aria-label="Mock server">
       <slot name="server" :project="project" />
     </section>
+    <ModalDialog v-if="recovery" title="Recover unsaved work?" @close="recover">
+      <p>{{ recovery.name }} was left unsaved. Secret values were left out.</p>
+      <div class="actions">
+        <button type="button" class="btn" autofocus @click="recover">Recover project</button>
+        <button type="button" class="btn danger" @click="selectFile()">Discard recovery</button>
+      </div>
+    </ModalDialog>
+    <ModalDialog v-if="changed" title="The project changed outside QuireHut" @close="changed = false">
+      <p>The original file has been moved or edited. Save a separate copy to keep both versions.</p>
+      <div class="actions">
+        <button type="button" class="btn" autofocus @click="save(false, true)">Save a copy</button>
+        <button type="button" class="btn" @click="changed = false">Keep editing</button>
+      </div>
+    </ModalDialog>
     <ModalDialog v-if="discard" title="Discard this project’s changes?" @close="discard = undefined">
       <p>Unsaved edits and temporary secret values will be lost when you switch projects.</p>
       <div class="actions">

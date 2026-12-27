@@ -125,6 +125,8 @@ pub struct Broker {
     /// What a rename cut off by a crash got back at this start, until the window has been told.
     restored: Mutex<ff_export::rename::Restored>,
     pub(crate) watch_state: Mutex<watch::Tracker>,
+    pub(crate) api_files: Mutex<HashMap<String, (PathBuf, Identity)>>,
+    pub(crate) api_draft: Mutex<()>,
     pub(crate) mock: Mutex<Option<ff_mail::mock::Mock>>,
     /// The mailbox of the Email Sandbox, once it could be opened. See [`Self::mail`].
     mail: Mutex<Option<Arc<ff_mail::MailService>>>,
@@ -314,6 +316,7 @@ impl Broker {
         let recovery = Recovery::new(&places.cache, &run);
         if !settings.keep_unsaved {
             recovery.clear_inactive(&work)?;
+            crate::api_studio::clear_draft(&places.config)?;
         }
         let b = Arc::new(Self {
             history,
@@ -337,6 +340,8 @@ impl Broker {
             scanned: AtomicU32::new(0),
             restored: Mutex::new(restored),
             watch_state: Mutex::default(),
+            api_files: Mutex::default(),
+            api_draft: Mutex::default(),
             mock: Mutex::default(),
             mail: Mutex::default(),
             care: Default::default(),
@@ -3198,6 +3203,10 @@ impl Broker {
                         crate::system_care::forget_selections();
                     }
                     state.settings = settings.clone();
+                }
+                if !settings.keep_unsaved {
+                    let _guard = self.api_draft.lock().unwrap_or_else(|e| e.into_inner());
+                    crate::api_studio::clear_draft(self.config())?;
                 }
                 self.shell.emit(Event::SettingsChanged(Box::new(settings)));
                 done()

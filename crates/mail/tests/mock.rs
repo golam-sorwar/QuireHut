@@ -9,6 +9,7 @@ use std::{
 
 fn route(method: &str, path: &str) -> MockRoute {
     MockRoute {
+        when: None,
         method: method.into(),
         path: path.into(),
         headers: vec![],
@@ -139,6 +140,11 @@ fn a_later_read_cannot_recover_a_secret_from_an_edited_mock_record() {
     let port = mock.port();
     let secret = "sample-secret";
     let request = ff_core::ApiRequest {
+        description: None,
+        sign_in: None,
+        fields: None,
+        variables: None,
+        timeout: None,
         name: "Add".into(),
         address: format!("http://localhost:{port}/items"),
         method: "POST".into(),

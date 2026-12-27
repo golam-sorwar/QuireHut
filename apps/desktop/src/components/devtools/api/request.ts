@@ -50,8 +50,21 @@ function persisted(field: ApiField): ApiField {
 export function serializable(project: ApiProject): ApiProject {
   return {
     name: project.name,
-    environments: project.environments.map((e) => ({ name: e.name, variables: e.variables.map(persisted) })),
-    requests: project.requests.map((r) => ({ ...r, headers: r.headers.map(persisted), query: r.query.map(persisted) })),
+    format: project.format,
+    folders: project.folders,
+    checks: project.checks,
+    groups: project.groups,
+    environments: project.environments.map((e) => ({
+      name: e.name,
+      protected: e.protected,
+      variables: e.variables.map(persisted),
+    })),
+    requests: project.requests.map((r) => ({
+      ...r,
+      fields: r.fields?.map(persisted),
+      headers: r.headers.map(persisted),
+      query: r.query.map(persisted),
+    })),
     routes: project.routes.map((r) => ({ ...r, headers: r.headers.map(persisted) })),
     samples: project.samples,
   };
@@ -157,13 +170,39 @@ export function unsafeRoute(route: MockRoute) {
 
 /** Keep credentials in temporary fields even when pasted directly into a request. */
 export function inlineCredential(request: ApiRequest): boolean {
+  if (request.fields?.some(pastedField) || pasted(request.variables ?? '') || pasted(request.description ?? '')) return true;
   if (request.headers.some(pastedField) || request.query.some(pastedField) || addressCredential(request.address)) return true;
   if (request.format === 'form') return params(request.body);
   return pasted(request.body);
 }
 
 /** Save and open cover every environment, including ones hidden in the editor. */
-export function projectProblem(project: ApiProject): string {
+export function projectProblem(project: ApiProject, values: Secrets = new Map()): string {
+  const snapshot = serializable(project);
+  const known = [...values.values()].filter(Boolean);
+  function unsafe(value: unknown): boolean {
+    if (typeof value === 'string') return known.some((v) => value === v || (v.length >= 4 && value.includes(v)));
+    return !!value && typeof value === 'object' && Object.values(value).some(unsafe);
+  }
+  if (known.length && unsafe(snapshot)) return 'Move passwords and tokens into a secret variable before saving.';
+  const names = [
+    project.name,
+    ...project.requests.map((r) => r.name),
+    ...project.environments.map((e) => e.name),
+    ...(project.folders ?? []).flat(),
+  ];
+  if (
+    names.some(pasted) ||
+    (project.checks ?? [])
+      .flat()
+      .some(
+        ({ kind, field, value }) =>
+          [kind, field, value].some(pasted) ||
+          (kind !== 'capture' && literal(field.split('.').at(-1) ?? field, value)) ||
+          (kind === 'capture' && (sensitive(value) || field.split('.').some(sensitive))),
+      )
+  )
+    return 'Remove secret values from names, folders and checks.';
   if (project.routes.some(unsafeRoute)) return 'Remove secrets from mock paths, headers and responses.';
   const variables = project.environments.filter((env) => env.variables.some((field) => field.kind === 'plain'));
   const check = (request: ApiRequest) =>

@@ -99,7 +99,10 @@ export async function launch({
     );
     await page.goto(url);
     await observeNotices();
-    page.on('domcontentloaded', () => observeNotices().catch((e) => errors.push(String(e))));
+    page.on('domcontentloaded', () => {
+      // The temporary blank page during a forced restart has no app to observe.
+      if (page.url() !== 'about:blank') observeNotices().catch((e) => errors.push(String(e)));
+    });
     await page.getByRole('heading', { level: 1 }).waitFor();
     return {
       page,

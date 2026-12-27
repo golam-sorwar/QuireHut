@@ -7,6 +7,11 @@ use std::{
 };
 fn request(address: &str) -> ApiRequest {
     ApiRequest {
+        description: None,
+        sign_in: None,
+        fields: None,
+        variables: None,
+        timeout: None,
         name: "List".into(),
         method: "GET".into(),
         address: address.into(),
