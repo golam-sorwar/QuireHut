@@ -4,7 +4,7 @@ use super::{
     ink::{hex, Caps, Fill, Ink, Look, Rgb, Rule, Target},
     lines::{Align, Edge},
     numbers::{self, INDEXED},
-    pack::{on, tree, El, Pack, Step},
+    pack::{on, tree, El, Pack, Rels, Step},
     shapes::Scene,
     sheet::{cell_name, Area, Cell, Format, Sheet, Side, Value},
 };
@@ -60,7 +60,7 @@ pub fn cell_at(s: &str) -> Option<(usize, usize)> {
     Some((row.checked_sub(1)?, col.checked_sub(1)?))
 }
 /// Whether a cell holds a formula without its result. An empty result is one only for words.
-fn unworked(c: El) -> bool {
+pub(crate) fn unworked(c: El) -> bool {
     let words = matches!(c.at("t"), Some("str" | "s" | "inlineStr"));
     c.kid("f").is_some() && c.kid("is").is_none() && c.kid("v").is_none_or(|v| !words && v.words().trim().is_empty())
 }
@@ -466,8 +466,7 @@ fn iso(t: &str, late: bool) -> Option<f64> {
     Some(days as f64 + secs / 86_400.0)
 }
 
-pub fn read(b: &[u8], ink: &mut Ink) -> Result<Vec<Sheet>> {
-    let mut pack = Pack::open(b)?;
+pub(crate) fn index(pack: &mut Pack) -> Result<(String, Rels)> {
     let main = pack
         .rels("")
         .into_values()
@@ -476,12 +475,15 @@ pub fn read(b: &[u8], ink: &mut Ink) -> Result<Vec<Sheet>> {
     let text = pack
         .text(&main)
         .ok_or_else(|| FfError::damaged("the workbook has no list of sheets"))?;
-    let doc = tree(&text)?;
-    let book = doc.root_element();
-    if !book.is("workbook") {
-        return Err(FfError::damaged("the workbook has no list of sheets"));
-    }
-    let rels = pack.rels(&main);
+    Ok((text, pack.rels(&main)))
+}
+
+pub(crate) struct Formats {
+    styles: Styles,
+    strings: Vec<Rich>,
+}
+
+pub(crate) fn formats(pack: &mut Pack, rels: &Rels, ink: &mut Ink) -> Result<Formats> {
     let part = |k: &str| {
         rels.values()
             .find(|r| r.kind == k && !r.outside)
@@ -507,6 +509,18 @@ pub fn read(b: &[u8], ink: &mut Ink) -> Result<Vec<Sheet>> {
     if let Some(t) = part("sharedStrings").and_then(|p| pack.text(&p)) {
         strings = tree(&t)?.root_element().kids("si").map(|s| rich(s, &styles)).collect();
     }
+    Ok(Formats { styles, strings })
+}
+
+pub fn read(b: &[u8], ink: &mut Ink) -> Result<Vec<Sheet>> {
+    let mut pack = Pack::open(b)?;
+    let (text, rels) = index(&mut pack)?;
+    let doc = tree(&text)?;
+    let book = doc.root_element();
+    if !book.is("workbook") {
+        return Err(FfError::damaged("the workbook has no list of sheets"));
+    }
+    let formats = formats(&mut pack, &rels, ink)?;
     let late = book.kid("workbookPr").and_then(|p| p.at("date1904")).is_some_and(on);
     let mut names: HashMap<(usize, String), String> = HashMap::new();
     for n in book
@@ -537,14 +551,10 @@ pub fn read(b: &[u8], ink: &mut Ink) -> Result<Vec<Sheet>> {
             return Err(FfError::damaged("a sheet of the workbook is missing"));
         };
         let d = tree(&t)?;
-        let mut sheet = Reader {
-            styles: &styles,
-            strings: &strings,
-            late,
-            pack: &mut pack,
-            ink,
-        }
-        .sheet(d.root_element(), s.at("name").unwrap_or(""), &r.target)?;
+        let mut sheet =
+            formats
+                .reader(late, &mut pack, ink)
+                .sheet(d.root_element(), s.at("name").unwrap_or(""), &r.target)?;
         total += sheet.cells.len();
         if total > MOST_CELLS {
             return Err(FfError::invalid("the workbook has more than three million cells"));
@@ -576,7 +586,19 @@ pub fn read(b: &[u8], ink: &mut Ink) -> Result<Vec<Sheet>> {
     Ok(out)
 }
 
-struct Reader<'a, 'b> {
+impl Formats {
+    pub(crate) fn reader<'a, 'b>(&'a self, late: bool, pack: &'a mut Pack<'b>, ink: &'a mut Ink) -> Reader<'a, 'b> {
+        Reader {
+            styles: &self.styles,
+            strings: &self.strings,
+            late,
+            pack,
+            ink,
+        }
+    }
+}
+
+pub(crate) struct Reader<'a, 'b> {
     styles: &'a Styles,
     strings: &'a [Rich],
     late: bool,
@@ -584,7 +606,7 @@ struct Reader<'a, 'b> {
     ink: &'a mut Ink,
 }
 impl Reader<'_, '_> {
-    fn sheet(&mut self, e: El, name: &str, part: &str) -> Result<Sheet> {
+    pub(crate) fn layout(&mut self, e: El, name: &str) -> Result<Sheet> {
         let mut s = Sheet {
             name: name.to_owned(),
             paper: (612.0, 792.0),
@@ -611,7 +633,6 @@ impl Reader<'_, '_> {
             .and_then(|f| f.number("defaultRowHeight"))
             .unwrap_or(usual.size * 1.36)
             .clamp(0.0, 409.5);
-        let empty_hidden = f.and_then(|f| f.at("zeroHeight")).is_some_and(on);
         for c in e.kid("cols").into_iter().flat_map(|c| c.kids("col")).take(20_000) {
             let (Some(a), Some(b)) = (c.whole("min"), c.whole("max")) else {
                 continue;
@@ -627,11 +648,6 @@ impl Reader<'_, '_> {
         }
         let v = e.kid("sheetViews").and_then(|v| v.kid("sheetView"));
         s.rtl = v.and_then(|v| v.at("rightToLeft")).is_some_and(on);
-        let zeros = v.and_then(|v| v.at("showZeros")).is_none_or(on);
-        self.cells(e, &mut s, zeros)?;
-        if empty_hidden {
-            s.height = 0.0;
-        }
         for m in e
             .kid("mergeCells")
             .into_iter()
@@ -641,6 +657,18 @@ impl Reader<'_, '_> {
             if let Some(a) = m.at("ref").and_then(area) {
                 s.merged.push(a);
             }
+        }
+        Ok(s)
+    }
+    fn sheet(&mut self, e: El, name: &str, part: &str) -> Result<Sheet> {
+        let mut s = self.layout(e, name)?;
+        let zeros = e
+            .path("sheetViews/sheetView")
+            .and_then(|v| v.at("showZeros"))
+            .is_none_or(on);
+        self.cells(e, &mut s, zeros)?;
+        if e.kid("sheetFormatPr").and_then(|f| f.at("zeroHeight")).is_some_and(on) {
+            s.height = 0.0;
         }
         let own = self.pack.rels(part);
         for h in e
@@ -720,7 +748,7 @@ impl Reader<'_, '_> {
                     cell.value = Value::Other;
                     pending.push(((at, col), c, code));
                 } else {
-                    self.value(c, code, zeros, &mut cell, None);
+                    self.value(c, code, zeros, &mut cell, None, None);
                 }
                 if missing || !cell.text.is_empty() || i > 0 {
                     s.cells.insert((at, col), cell);
@@ -739,18 +767,43 @@ impl Reader<'_, '_> {
                 .filter(|_| c.at("t").unwrap_or("n") == "n")
                 .and_then(|f| uncached_total(&f.words(), s, &mut budget));
             if let (Some(value), Some(cell)) = (result, s.cells.get_mut(&pos)) {
-                self.value(c, code, zeros, cell, Some(value));
+                self.value(c, code, zeros, cell, Some(value), None);
             } else {
                 self.ink.unworked(&s.name, cell_name(pos.0, pos.1));
             }
         }
         Ok(())
     }
-    fn value(&mut self, c: El, code: &str, zeros: bool, cell: &mut Cell, computed: Option<f64>) {
+    /// Read only the saved result. The print pass may supply a missing total, but a grid must never do so.
+    pub(crate) fn saved(&self, c: El, zeros: bool) -> (Cell, String) {
+        let i = c.whole("s").unwrap_or(0).max(0) as usize;
+        let (format, code) = self.styles.formats.get(i).unwrap_or(&self.styles.formats[0]);
+        let mut cell = Cell {
+            format: format.clone(),
+            ..Default::default()
+        };
+        let mut raw = String::new();
+        if !unworked(c) {
+            self.value(c, code, zeros, &mut cell, None, Some(&mut raw));
+        }
+        (cell, raw)
+    }
+    fn value(
+        &self,
+        c: El,
+        code: &str,
+        zeros: bool,
+        cell: &mut Cell,
+        computed: Option<f64>,
+        mut original: Option<&mut String>,
+    ) {
         let look = cell.format.look.clone();
         let v = computed
             .map(|v| v.to_string())
             .or_else(|| c.kid("v").map(|v| v.words()));
+        if let Some(raw) = original.as_deref_mut() {
+            raw.push_str(v.as_deref().unwrap_or_default());
+        }
         let text = |t: String, code: &str| if code == "General" { t } else { numbers::text(&t, code) };
         match c.at("t").unwrap_or("n") {
             "s" | "inlineStr" => {
@@ -765,6 +818,10 @@ impl Reader<'_, '_> {
                         None => return,
                     }
                 };
+                if let Some(raw) = original {
+                    raw.clear();
+                    raw.extend(r.iter().map(|(text, _)| text.as_str()));
+                }
                 cell.value = Value::Text;
                 cell.text = r
                     .iter()
@@ -804,6 +861,7 @@ impl Reader<'_, '_> {
                 }
                 let shown = numbers::show(v, code, self.late);
                 cell.value = Value::Number(v, shown.general);
+                cell.date = shown.date;
                 cell.fill = shown.fill;
                 let look = match shown.colour {
                     Some(c) => Rc::new(Look {

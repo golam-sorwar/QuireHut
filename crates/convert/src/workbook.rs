@@ -1,1 +1,531 @@
+//! Read-only sheets. Coordinates are one-based and empty rows and cells take no space.
+use crate::{
+    builtin::{
+        ink::{Fill, Ink, Rgb},
+        lines::Align,
+        pack::{on, tree, El, Pack, Rels, Step},
+        sheet::{Cell, Side, Value},
+        xlsx,
+    },
+    data::{import, transform},
+    office,
+};
+use ff_core::{
+    protocol::JSON_LIMIT, DataCellType, DataImportOptions, DataRow, FfError, Result, SheetCell, SheetContent,
+    SheetInfo, SheetKind, SheetLook, SheetRow, WorkbookSummary,
+};
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
+pub const MAX_BYTES: usize = 256 << 20;
+const MAX_CELLS: usize = 5_000_000;
+// Fixed JSON keys alone take at least this much space. Refuse impossible replies before
+// expanding repeated strings. The worker checks exact encoded bytes before sending.
+const CELL_OVERHEAD: usize = 70;
+
+pub fn too_wide() -> FfError {
+    FfError::invalid("This sheet is too large to show with its formatting. Open the plain table or split the sheet.")
+}
+
+fn kind(bytes: &[u8], name: &str) -> Result<String> {
+    if bytes.len() > MAX_BYTES {
+        return Err(FfError::invalid("This file is too large. Split it into smaller files."));
+    }
+    let kind = name
+        .rsplit_once('.')
+        .map(|(_, s)| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    if !matches!(kind.as_str(), "xlsx" | "csv" | "tsv") {
+        return Err(FfError::unsupported("Choose a CSV, TSV or XLSX file."));
+    }
+    Ok(kind)
+}
+
+pub fn summary(bytes: &[u8], name: &str, options: &DataImportOptions) -> Result<WorkbookSummary> {
+    let kind = kind(bytes, name)?;
+    let (sheets, notices) = if kind == "xlsx" {
+        let mut book = Book::open(bytes)?;
+        for (sheet, path) in &mut book.sheets {
+            let text = book.pack.text(path).ok_or_else(missing)?;
+            let doc = tree(&text)?;
+            (sheet.rows, sheet.columns) = dimensions(doc.root_element())?;
+        }
+        (book.sheets.into_iter().map(|(s, _)| s).collect(), book.notices)
+    } else {
+        let table = delimited(bytes, &kind, options)?;
+        let rows = table.rows.last().map_or(0, |r| r.source_row);
+        (
+            vec![SheetInfo {
+                name: name.to_owned(),
+                hidden: false,
+                rows,
+                columns: table.columns,
+            }],
+            table.notices,
+        )
+    };
+    Ok(WorkbookSummary {
+        name: name.to_owned(),
+        kind,
+        sheets,
+        notices,
+    })
+}
+
+pub fn content(bytes: &[u8], name: &str, sheet: &str, options: &DataImportOptions) -> Result<SheetContent> {
+    let kind = kind(bytes, name)?;
+    let mut result = if kind == "xlsx" {
+        Book::open(bytes)?.sheet(sheet)?
+    } else {
+        if sheet != name {
+            return Err(missing());
+        }
+        delimited(bytes, &kind, options)?.sheet(name, options)?
+    };
+    if let Some(header) = options.header_row {
+        result.heading = header
+            .checked_add(1)
+            .filter(|n| *n <= result.rows.last().map_or(0, |r| r.row))
+            .ok_or_else(|| FfError::invalid("Choose a heading row in the sheet."))?;
+    }
+    Ok(result)
+}
+
+fn heading(rows: &[SheetRow]) -> usize {
+    // A single title above a row of names is common in both spreadsheets and CSV exports.
+    rows.iter()
+        .take(20)
+        .find(|r| r.cells.len() > 1 && r.cells.iter().all(|c| c.kind == SheetKind::Text))
+        .or_else(|| rows.first())
+        .map_or(1, |r| r.row)
+}
+
+fn missing() -> FfError {
+    FfError::damaged("A sheet is missing. Choose another workbook.")
+}
+
+struct Book<'a> {
+    pack: Pack<'a>,
+    rels: Rels,
+    late: bool,
+    sheets: Vec<(SheetInfo, String)>,
+    notices: Vec<String>,
+}
+
+impl<'a> Book<'a> {
+    fn open(bytes: &'a [u8]) -> Result<Self> {
+        let mut pack = Pack::open(bytes)?;
+        let mut notices = Vec::new();
+        if office::check_archive(bytes)? {
+            notices.push("Macros are not run. Check the saved values.".into());
+        }
+        let (index, rels) = xlsx::index(&mut pack)?;
+        let doc = tree(&index)?;
+        let root = doc.root_element();
+        let late = root.kid("workbookPr").and_then(|p| p.at("date1904")).is_some_and(on);
+        let mut sheets = vec![];
+        let mut targets = HashSet::new();
+        let mut names = HashSet::new();
+        let mut unsupported = false;
+        if !root.is("workbook") {
+            return Err(missing());
+        }
+        for s in root.kid("sheets").ok_or_else(missing)?.kids("sheet") {
+            let name = s.at("name").filter(|n| !n.is_empty()).ok_or_else(missing)?;
+            if !names.insert(name) || names.len() > 50_000 || name.len() > 1024 {
+                return Err(missing());
+            }
+            let rel = s.rel("id").and_then(|id| rels.get(id)).ok_or_else(missing)?;
+            if rel.outside || rel.kind != "worksheet" {
+                unsupported = true;
+                continue;
+            }
+            if !targets.insert(&rel.target) || rel.target.len() > 4096 {
+                return Err(missing());
+            }
+            let hidden = matches!(s.at("state"), Some("hidden" | "veryHidden"));
+            sheets.push((
+                SheetInfo {
+                    name: name.to_owned(),
+                    hidden,
+                    rows: 0,
+                    columns: 0,
+                },
+                rel.target.clone(),
+            ));
+        }
+        if sheets.is_empty() {
+            return Err(missing());
+        }
+        if unsupported {
+            notices.push("Only worksheets are shown. Check other sheets in the original file.".into());
+        }
+        Ok(Self {
+            pack,
+            rels,
+            late,
+            sheets,
+            notices,
+        })
+    }
+
+    fn sheet(mut self, name: &str) -> Result<SheetContent> {
+        let (_, part) = self.sheets.iter().find(|(s, _)| s.name == name).ok_or_else(missing)?;
+        let text = self.pack.text(part).ok_or_else(missing)?;
+        let doc = tree(&text)?;
+        let root = doc.root_element();
+        let (_, columns) = dimensions(root)?;
+        if root.kid("drawing").is_some() || root.kid("conditionalFormatting").is_some() {
+            self.notices
+                .push("Pictures and conditional formatting may be missing. Check the original file.".into());
+        }
+        let mut ink = Ink::new();
+        let formats = xlsx::formats(&mut self.pack, &self.rels, &mut ink)?;
+        let mut reader = formats.reader(self.late, &mut self.pack, &mut ink);
+        let layout = reader.layout(root, name)?;
+        let view = root.path("sheetViews/sheetView");
+        let zeros = view.and_then(|v| v.at("showZeros")).is_none_or(on);
+        let pane = view
+            .and_then(|v| v.kid("pane"))
+            .filter(|p| matches!(p.at("state"), Some("frozen" | "frozenSplit")));
+        let split = |key| pane.and_then(|p| p.whole(key)).unwrap_or_default().max(0) as usize;
+        let mut looks = Vec::new();
+        let mut styles = HashMap::new();
+        let mut rows = Vec::new();
+        let mut hidden_rows = Vec::new();
+        let mut no_result = 0;
+        let mut budget = JSON_LIMIT as usize;
+        let mut row = 0;
+        for r in root.kid("sheetData").into_iter().flat_map(|d| d.kids("row")) {
+            row = row_number(r, row)?;
+            if r.at("hidden").is_some_and(on) || r.number("ht") == Some(0.) {
+                hidden_rows.push(row);
+            }
+            let mut cells = vec![];
+            let mut column = 0;
+            for c in r.kids("c") {
+                column = column_number(c, row, column)?;
+                let formula = c.kid("f").map(|f| f.words());
+                let (cell, raw) = reader.saved(c, zeros);
+                if raw.is_empty() && formula.is_none() && cell.text.is_empty() && c.at("s").is_none() {
+                    continue;
+                }
+                let doubtful = xlsx::unworked(c);
+                no_result += usize::from(doubtful);
+                let kind = match c.at("t").unwrap_or("n") {
+                    "b" => SheetKind::Boolean,
+                    "e" => SheetKind::Error,
+                    "d" => SheetKind::Date,
+                    "n" if cell.date => SheetKind::Date,
+                    "n" => SheetKind::Number,
+                    _ => SheetKind::Text,
+                };
+                let mut text = cell.text.iter().map(|(t, _)| t.as_str()).collect::<String>();
+                // The paper layout shortens long general numbers. A grid can scroll to keep every digit.
+                if matches!(cell.value, Value::Number(_, true))
+                    && raw.len() > 15
+                    && raw.bytes().all(|b| b.is_ascii_digit())
+                {
+                    text.clone_from(&raw);
+                }
+                budget = budget
+                    .checked_sub(CELL_OVERHEAD + raw.len() + text.len() + formula.as_ref().map_or(0, String::len))
+                    .ok_or_else(too_wide)?;
+                let look = look(&cell, &mut styles, &mut looks)?;
+                cells.push(SheetCell {
+                    column,
+                    text,
+                    raw,
+                    formula,
+                    kind,
+                    look,
+                    doubtful,
+                });
+            }
+            if !cells.is_empty() {
+                rows.push(SheetRow { row, cells });
+            }
+        }
+        if no_result > 0 {
+            self.notices.push(if no_result == 1 {
+                "One formula has no saved result. It is shown empty.".into()
+            } else {
+                format!("{no_result} formulas have no saved result. They are shown empty.")
+            });
+        }
+        let hidden_columns = layout
+            .cols
+            .iter()
+            .filter_map(|(&i, &w)| (w == 0.).then_some(i + 1))
+            .collect();
+        let widths = (0..columns).map(|i| (layout.col(i) * 96. / 72.).round()).collect();
+        Ok(SheetContent {
+            name: name.to_owned(),
+            heading: heading(&rows),
+            rows,
+            looks,
+            hidden_rows,
+            hidden_columns,
+            widths,
+            merged: layout.merged.into_iter().map(|a| a.map(|n| n + 1)).collect(),
+            frozen_rows: split("ySplit").min(1_048_576),
+            frozen_columns: split("xSplit").min(16_384),
+            delimiter: None,
+            encoding: "UTF-8".into(),
+            date_convention: if self.late { "1904" } else { "1900" }.into(),
+            notices: self.notices,
+        })
+    }
+}
+
+fn row_number(r: El, previous: usize) -> Result<usize> {
+    let row = match r.at("r") {
+        Some(n) => n.parse().map_err(|_| missing())?,
+        None => r
+            .kid("c")
+            .and_then(|c| c.at("r"))
+            .and_then(xlsx::cell_at)
+            .map_or(previous + 1, |(i, _)| i + 1),
+    };
+    if row <= previous || row > 1_048_576 {
+        return Err(missing());
+    }
+    Ok(row)
+}
+
+fn column_number(c: El, row: usize, previous: usize) -> Result<usize> {
+    let col = match c.at("r") {
+        Some(address) => xlsx::cell_at(address)
+            .filter(|&(i, _)| i + 1 == row)
+            .map(|(_, j)| j + 1)
+            .ok_or_else(missing)?,
+        None => previous + 1,
+    };
+    if col <= previous || col > 16_384 {
+        return Err(missing());
+    }
+    Ok(col)
+}
+
+fn dimensions(root: El) -> Result<(usize, usize)> {
+    if !root.is("worksheet") {
+        return Err(missing());
+    }
+    // Each column range is expanded by the layout reader. Bound even overlapping ranges.
+    let mut spans = 0usize;
+    for col in root.kid("cols").into_iter().flat_map(|d| d.kids("col")) {
+        if let (Some(a), Some(b)) = (col.whole("min"), col.whole("max")) {
+            if a < 1 || b < a || b > 16384 {
+                return Err(missing());
+            }
+            spans += (b - a + 1) as usize;
+            if spans > MAX_CELLS {
+                return Err(FfError::invalid(
+                    "This file has more cells than QuireHut can show. Split it, or open one sheet.",
+                ));
+            }
+        }
+    }
+    let (mut row, mut width, mut count) = (0, 0, 0);
+    for r in root.kid("sheetData").into_iter().flat_map(|d| d.kids("row")) {
+        row = row_number(r, row)?;
+        let mut col = 0;
+        for c in r.kids("c") {
+            col = column_number(c, row, col)?;
+            count += 1;
+            if count > MAX_CELLS {
+                return Err(FfError::invalid(
+                    "This file has more cells than QuireHut can show. Split it, or open one sheet.",
+                ));
+            }
+        }
+        width = width.max(col);
+    }
+    for m in root.kid("mergeCells").into_iter().flat_map(|d| d.kids("mergeCell")) {
+        if let Some([_, _, r, c]) = m.at("ref").and_then(xlsx::area) {
+            row = row.max(r + 1);
+            width = width.max(c + 1);
+        }
+    }
+    Ok((row, width))
+}
+
+type LookKey = (Rc<str>, u64, bool, bool, Rgb, Option<Rgb>, &'static str);
+
+fn look(cell: &Cell, styles: &mut HashMap<LookKey, usize>, looks: &mut Vec<SheetLook>) -> Result<usize> {
+    let f = &cell.format;
+    let font = cell.text.first().map_or(&f.look, |(_, l)| l);
+    let fill = match &f.fill {
+        Some(Fill::Flat(c, _)) => Some(*c),
+        Some(Fill::Shade { stops, .. }) => stops.first().map(|(_, c)| *c),
+        None => None,
+    };
+    let align = match f.side {
+        Side::Is(Align::Centre) | Side::Across => "center",
+        Side::Is(Align::End) => "right",
+        Side::Kind if matches!(cell.value, Value::Number(..)) => "right",
+        _ => "left",
+    };
+    let key = (
+        font.family.clone(),
+        font.size.to_bits(),
+        font.bold,
+        font.italic,
+        font.colour,
+        fill,
+        align,
+    );
+    if let Some(i) = styles.get(&key) {
+        return Ok(*i);
+    }
+    if looks.len() >= 70_000 || font.family.len() > 256 {
+        return Err(too_wide());
+    }
+    let hex = |[r, g, b]: Rgb| format!("#{r:02x}{g:02x}{b:02x}");
+    let index = looks.len();
+    looks.push(SheetLook {
+        font: font.family.to_string(),
+        size: font.size * 96. / 72.,
+        bold: font.bold,
+        italic: font.italic,
+        colour: (font.colour != [0; 3] || fill.is_some()).then(|| hex(font.colour)),
+        fill: fill.map(hex),
+        align: align.into(),
+    });
+    styles.insert(key, index);
+    Ok(index)
+}
+
+struct Delimited {
+    rows: Vec<import::ParsedRow>,
+    encoding: String,
+    delimiter: char,
+    columns: usize,
+    notices: Vec<String>,
+}
+
+fn delimited(bytes: &[u8], kind: &str, options: &DataImportOptions) -> Result<Delimited> {
+    // Use the table parser before it pads ragged input or treats a title as a heading.
+    let mut warnings = Vec::new();
+    let (text, encoding) = import::decode_text(bytes, options.encoding.as_deref(), &mut warnings)?;
+    let delimiter = options
+        .delimiter
+        .unwrap_or_else(|| import::detect_delimiter(&text, Some(kind)));
+    let (rows, unclosed) = import::parse_csv_records(&text, delimiter, None)?;
+    let columns = rows.iter().map(|r| r.cells.len()).max().unwrap_or(0);
+    let mut notices = Vec::new();
+    if !warnings.is_empty() {
+        notices.push("Some characters may look different. Check the encoding.".into());
+    }
+    if unclosed {
+        notices.push("A quoted field has no closing quote. Check the final row.".into());
+    }
+    if rows.iter().any(|r| r.cells.len() != columns) {
+        notices.push("Some rows have fewer cells. Check the separator.".into());
+    }
+    Ok(Delimited {
+        rows,
+        encoding,
+        delimiter,
+        columns,
+        notices,
+    })
+}
+
+impl Delimited {
+    fn sheet(self, name: &str, options: &DataImportOptions) -> Result<SheetContent> {
+        let date_convention = options.date_convention.clone().unwrap_or_else(|| "ymd".into());
+        let header = options
+            .header_row
+            .map(|n| n.saturating_add(1))
+            .or_else(|| {
+                self.rows
+                    .iter()
+                    .take(20)
+                    .find(|r| r.cells.len() > 1)
+                    .map(|r| r.source_row)
+            })
+            .or_else(|| self.rows.first().map(|r| r.source_row))
+            .unwrap_or(1);
+        let mut budget = JSON_LIMIT as usize;
+        let mut records = Vec::with_capacity(self.rows.len());
+        for r in self.rows {
+            for s in r.cells.iter().filter(|s| !s.is_empty()) {
+                budget = budget.checked_sub(CELL_OVERHEAD + s.len() * 2).ok_or_else(too_wide)?;
+            }
+            records.push(DataRow {
+                source_row: r.source_row,
+                cells: r.cells,
+                formulas: vec![],
+                doubtful: vec![],
+            });
+        }
+        let start = records.partition_point(|r| r.source_row <= header);
+        // Keep inference bounded even for a sparse input with one unusually wide record.
+        let end = records.len().min(start + MAX_CELLS / self.columns.max(1));
+        let meta = transform::infer_columns(
+            &vec![String::new(); self.columns],
+            &records[start..end],
+            &date_convention,
+        );
+        let mut rows = Vec::with_capacity(records.len());
+        for r in records {
+            let mut cells = Vec::new();
+            for (i, text) in r.cells.into_iter().enumerate() {
+                if text.is_empty() {
+                    continue;
+                }
+                let kind = if r.source_row <= header {
+                    SheetKind::Text
+                } else {
+                    match meta[i].inferred {
+                        DataCellType::Number | DataCellType::Decimal => SheetKind::Number,
+                        DataCellType::Date => SheetKind::Date,
+                        DataCellType::Boolean => SheetKind::Boolean,
+                        _ => SheetKind::Text,
+                    }
+                };
+                cells.push(SheetCell {
+                    column: i + 1,
+                    raw: text.clone(),
+                    text,
+                    formula: None,
+                    kind,
+                    look: 0,
+                    doubtful: false,
+                });
+            }
+            if !cells.is_empty() {
+                rows.push(SheetRow {
+                    row: r.source_row,
+                    cells,
+                });
+            }
+        }
+        let style = SheetLook {
+            font: String::new(),
+            size: 13.,
+            bold: false,
+            italic: false,
+            colour: None,
+            fill: None,
+            align: "left".into(),
+        };
+        Ok(SheetContent {
+            name: name.to_owned(),
+            rows,
+            heading: header,
+            looks: vec![style],
+            merged: vec![],
+            widths: vec![],
+            hidden_rows: vec![],
+            hidden_columns: vec![],
+            frozen_rows: 0,
+            frozen_columns: 0,
+            delimiter: Some(self.delimiter.to_string()),
+            encoding: self.encoding,
+            date_convention,
+            notices: self.notices,
+        })
+    }
+}

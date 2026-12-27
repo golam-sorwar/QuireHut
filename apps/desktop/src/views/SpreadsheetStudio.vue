@@ -1,7 +1,230 @@
 <script setup lang="ts">
-import DataStudio from './DataStudio.vue';
+import { nextTick, onBeforeUnmount, ref, shallowRef } from 'vue';
 import type { OpenedFile } from '@/bindings/OpenedFile';
 import type { DataTable } from '@/bindings/DataTable';
-defineProps<{ id: string; files: OpenedFile[]; initialLeft: DataTable | null }>();
+import type { WorkbookSummary } from '@/bindings/WorkbookSummary';
+import { call } from '@/lib/bridge';
+import { defaultImportOptions, invokeDataCommand } from '@/lib/data';
+import { recoveredReviews, tabs } from '@/lib/store';
+import ModalDialog from '@/components/ModalDialog.vue';
+import AppIcon from '@/components/AppIcon.vue';
+import EmptyScreen from '@/components/work/EmptyScreen.vue';
+import NoticeLine from '@/components/work/NoticeLine.vue';
+import DataStudio from './DataStudio.vue';
+import WorkbookScreen from '@/spreadsheet/WorkbookScreen.vue';
+import { summary, content, readFailure } from '@/spreadsheet/read';
+import { sheetView, plainSheet, type SheetView, type Position } from '@/spreadsheet/view';
+
+const props = defineProps<{ id: string; files: OpenedFile[]; initialLeft: DataTable | null }>();
+const source = shallowRef(props.files[0] ?? null);
+const view = shallowRef<SheetView>();
+const positions = new Map<string, Position>();
+const comparing = ref(!!props.initialLeft || props.files.length > 1 || recoveredReviews.has(props.id));
+const loading = ref(''),
+  error = ref(''),
+  pasting = ref(false),
+  text = ref('');
+let generation = 0;
+onBeforeUnmount(() => generation++);
+function title(name: string) {
+  const tab = tabs.find((t) => t.id === props.id);
+  if (tab?.kind === 'tool') {
+    tab.title = name;
+    tab.files = source.value ? [source.value] : [];
+  }
+}
+async function load(file: OpenedFile, requested?: string, options = defaultImportOptions()) {
+  if (!/\.(csv|tsv|xlsx)$/i.test(file.name)) {
+    comparing.value = true;
+    return;
+  }
+  const current = ++generation;
+  error.value = '';
+  source.value = file;
+  title(file.name);
+  loading.value = 'Reading ' + (requested ?? file.name) + '…';
+  try {
+    const previous = view.value;
+    const book =
+      previous && requested && previous.file === file && !options.headerRow && !options.delimiter
+        ? previous.book
+        : await summary(file, options);
+    if (current !== generation) return;
+    const info = requested
+      ? book.sheets.find((s) => s.name === requested)
+      : (book.sheets.find((s) => !s.hidden) ?? book.sheets[0]);
+    if (!info) {
+      error.value = 'This workbook has no sheets to show. Open another spreadsheet.';
+      return;
+    }
+    const { sheet, table } = await content(file, info.name, options);
+    if (current !== generation) return;
+    if (previous)
+      positions.set(previous.sheet.name, {
+        heading: previous.heading,
+        confirmed: previous.confirmed,
+        selection: previous.selection,
+        zoom: previous.zoom,
+      });
+    const saved = positions.get(sheet.name);
+    const screen = sheetView(props.id, file, book, info, sheet, saved, table);
+    if (options.headerRow !== null) {
+      screen.heading = options.headerRow + 1;
+      screen.confirmed = true;
+    } else if (!saved && [...book.notices, ...sheet.notices].some((n) => /encoding|quoted field|separator/i.test(n)))
+      screen.panel = 'read';
+    view.value = screen;
+  } catch (e) {
+    if (current === generation) error.value = readFailure(e);
+  } finally {
+    if (current === generation) loading.value = '';
+  }
+}
+async function pick() {
+  if (loading.value) return;
+  const current = ++generation;
+  try {
+    const [file] = await call('pickFiles', { many: false, kinds: ['file', 'document'] });
+    if (!file || current !== generation) return;
+    if (!/\.(csv|tsv|xlsx)$/i.test(file.name)) {
+      error.value = 'Choose a CSV, TSV or Excel workbook. For other tables, choose Compare two files.';
+      return;
+    }
+    await load(file);
+  } catch (e) {
+    if (current === generation) error.value = readFailure(e);
+  }
+}
+async function paste() {
+  if (loading.value || !text.value.trim()) return;
+  const current = ++generation;
+  loading.value = 'Reading pasted cells…';
+  error.value = '';
+  try {
+    const table = await invokeDataCommand<DataTable>('dataPaste', { text: text.value });
+    if (current !== generation) return;
+    const info = { name: 'Pasted cells', hidden: false, rows: table.rows.length + 1, columns: table.headers.length };
+    const book: WorkbookSummary = { name: info.name, kind: 'clipboard', sheets: [info], notices: [] };
+    source.value = null;
+    view.value = sheetView(props.id, null, book, info, plainSheet(table, info.name), undefined, table);
+    title(book.name);
+    pasting.value = false;
+    text.value = '';
+  } catch (e) {
+    if (current === generation) error.value = readFailure(e);
+  } finally {
+    if (current === generation) loading.value = '';
+  }
+}
+function back() {
+  if (!view.value) return;
+  comparing.value = false;
+  view.value.compare = null;
+  view.value.panel = null;
+  void nextTick(() => view.value?.grid?.focus());
+}
+if (source.value && !comparing.value) void load(source.value);
 </script>
-<template><DataStudio :id="id" :files="files" :initial-left="initialLeft" /></template>
+<template>
+  <DataStudio
+    v-if="comparing || view?.compare"
+    :id="id"
+    :files="files.length ? files : source ? [source] : []"
+    :initial-left="view?.compare ?? view?.table ?? initialLeft"
+    :embedded="!!view"
+    @back="back"
+  />
+  <section v-show="!(comparing || view?.compare)" class="spreadsheet" aria-label="Spreadsheet Studio" :aria-busy="!!loading">
+    <div v-if="!view && (!loading || pasting)" class="start scroll">
+      <div>
+        <AppIcon name="table" :size="40" />
+        <h1>Spreadsheet Studio</h1>
+        <EmptyScreen
+          sentence="Open a spreadsheet to see its rows."
+          :primary="{ label: 'Open spreadsheet', run: pick }"
+          :example="{
+            label: 'Paste cells',
+            run: () => {
+              pasting = true;
+              error = '';
+            },
+          }"
+        />
+        <button type="button" class="btn quiet" @click="comparing = true">Compare two files</button>
+      </div>
+    </div>
+    <p role="status" v-if="loading && !pasting" class="loading">{{ loading }}</p>
+    <NoticeLine
+      v-if="error && !pasting"
+      tone="failed"
+      :message="error"
+      :action="source ? { label: 'Try again', run: () => source && load(source) } : { label: 'Choose another', run: pick }"
+    />
+    <WorkbookScreen
+      v-if="view"
+      :view="view"
+      @sheet="(name) => source && load(source, name)"
+      @read="(options) => source && load(source, view?.sheet.name, options)"
+      @compare="comparing = true"
+    />
+    <ModalDialog v-if="pasting" title="Paste cells" @close="!loading && (pasting = false)">
+      <label class="stack"
+        >Pasted cells<textarea
+          class="input"
+          v-model="text"
+          rows="8"
+          autofocus
+          :disabled="!!loading"
+          spellcheck="false"
+        ></textarea>
+      </label>
+      <p role="alert" v-if="error">{{ error }}</p>
+      <div class="row">
+        <button
+          type="button"
+          class="btn"
+          :disabled="!!loading"
+          @click="
+            pasting = false;
+            error = '';
+          "
+        >
+          Cancel
+        </button>
+        <button type="button" class="btn primary" :disabled="!text.trim() || !!loading" @click="paste">
+          {{ loading || 'Show cells' }}
+        </button>
+      </div>
+    </ModalDialog>
+  </section>
+</template>
+<style scoped>
+.spreadsheet {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.loading {
+  padding: 12px 16px;
+  color: var(--muted);
+}
+.start {
+  display: grid;
+  place-items: center;
+  min-height: 0;
+  flex: 1;
+  padding: 24px 16px;
+  text-align: center;
+}
+.start svg {
+  color: var(--action);
+  margin: 0 auto 16px;
+}
+.start :deep(section) {
+  padding-bottom: 4px;
+}
+.start > div {
+  max-width: 100%;
+}
+</style>

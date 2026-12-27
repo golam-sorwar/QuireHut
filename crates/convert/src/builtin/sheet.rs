@@ -83,6 +83,7 @@ pub struct Cell {
     pub format: Rc<Format>,
     pub text: Vec<(String, Rc<Look>)>,
     pub value: Value,
+    pub date: bool,
     /// A letter that fills the room, and the place it stands at.
     pub fill: Option<(usize, char)>,
     /// Share of the cell that a bar behind the number covers.
