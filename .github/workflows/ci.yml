@@ -232,6 +232,64 @@ jobs:
       - run: node scripts/setup.mjs
       - name: Clippy
         run: node .github/ci-report.mjs run Clippy -- cargo clippy --locked --workspace --all-targets ${{ matrix.features }} -- -D warnings
+      # GitHub deletes what no run has read for 7 days, and an engine takes up to 17 minutes to build. Only a
+      # release reads these. The paths and the packing are the same on Linux and Mac, so one machine finds all but
+      # the entry of Windows. The tests read the other two media engines.
+      - name: Keep the media engine for Windows in use
+        if: runner.os == 'Linux' && github.ref == 'refs/heads/main' && !cancelled()
+        uses: actions/cache/restore@v6
+        with:
+          path: vendor/ffmpeg
+          key: &media-windows media-windows-x64-${{ hashFiles('scripts/ffmpeg.mjs', 'packaging/engines.json') }}
+      - name: Keep the media engine for Intel Macs in use
+        if: runner.os == 'Linux' && github.ref == 'refs/heads/main' && !cancelled()
+        uses: actions/cache/restore@v6
+        with:
+          path: vendor/ffmpeg
+          key: &media-intel media-macos-intel-${{ hashFiles('scripts/ffmpeg.mjs', 'packaging/engines.json') }}
+      - name: Keep the OCR engine for Linux in use
+        if: runner.os == 'Linux' && github.ref == 'refs/heads/main' && !cancelled()
+        uses: actions/cache/restore@v6
+        with:
+          path: &ocr-files |
+            vendor/tesseract/.built
+            vendor/tesseract/quirehut-tesseract*
+            vendor/tesseract/LICENSE-*
+          key: &ocr-linux ocr-ubuntu-24.04-${{ needs.scope.outputs.ocr }}-${{ hashFiles('scripts/tesseract.mjs') }}
+      - name: Keep the OCR engine for Apple silicon in use
+        if: runner.os == 'Linux' && github.ref == 'refs/heads/main' && !cancelled()
+        uses: actions/cache/restore@v6
+        with:
+          path: *ocr-files
+          key: &ocr-mac ocr-macos-15-${{ needs.scope.outputs.ocr }}-${{ hashFiles('scripts/tesseract.mjs') }}
+      - name: Keep the OCR engine for Intel Macs in use
+        if: runner.os == 'Linux' && github.ref == 'refs/heads/main' && !cancelled()
+        uses: actions/cache/restore@v6
+        with:
+          path: *ocr-files
+          key: &ocr-intel ocr-macos-15-intel-${{ needs.scope.outputs.ocr }}-${{ hashFiles('scripts/tesseract.mjs') }}
+      - name: Keep the OCR engine for Windows in use
+        if: runner.os == 'Windows' && github.ref == 'refs/heads/main' && !cancelled()
+        uses: actions/cache/restore@v6
+        with:
+          path: *ocr-files
+          key: &ocr-windows ocr-windows-2022-${{ needs.scope.outputs.ocr }}-${{ hashFiles('scripts/tesseract.mjs') }}
+      - name: Keep the languages and models in use
+        if: runner.os == 'Linux' && github.ref == 'refs/heads/main' && !cancelled()
+        uses: actions/cache/restore@v6
+        with:
+          enableCrossOsArchive: true
+          path: |
+            vendor/tesseract/tessdata
+            vendor/models
+          key: &data model-data-${{ needs.scope.outputs.data }}-${{ hashFiles('scripts/setup.mjs', 'scripts/languages.mjs', 'scripts/models.mjs', 'crates/core/src/languages.rs', 'crates/core/assets/languages.tsv', 'crates/core/assets/component*') }}
+      - name: Keep the tools for Intel Macs in use
+        if: runner.os == 'Linux' && github.ref == 'refs/heads/main' && !cancelled()
+        uses: actions/cache/restore@v6
+        with:
+          # The folder on the Mac, because the path is a part of what identifies the entry.
+          path: /Users/runner/work/_temp/quirehut-tools/bin
+          key: &tools mac-tools-macos-15-intel-${{ hashFiles('scripts/mac-build-tools.sh') }}
       - &times
         name: Write build times
         if: always()
@@ -549,16 +607,6 @@ jobs:
           key: ${{ steps.browser.outputs.cache-primary-key }}
       - run: node scripts/notices.mjs --check
         if: runner.os == 'Linux'
-      # See the caches job. This entry can only be found on Windows. The tests above must not see its files.
-      - name: Keep the OCR engine for Windows in use
-        if: runner.os == 'Windows' && github.ref == 'refs/heads/main' && !cancelled()
-        uses: actions/cache/restore@v6
-        with:
-          path: &ocr-files |
-            vendor/tesseract/.built
-            vendor/tesseract/quirehut-tesseract*
-            vendor/tesseract/LICENSE-*
-          key: &ocr-windows ocr-windows-2022-${{ needs.scope.outputs.ocr }}-${{ hashFiles('scripts/tesseract.mjs') }}
       # Also after a failed test, so that one run shows everything. Either failure fails the job.
       - name: Clippy
         if: runner.os == 'macOS' && needs.scope.outputs.route == 'full' && steps.programs.outcome == 'success' && !cancelled()
@@ -622,21 +670,31 @@ jobs:
                 else "| \(.name) | \($start - $created) | \($end - $start) |" end)
             ' >> "$GITHUB_STEP_SUMMARY"
 
-  # Last, because the entry of a job is stored when the job ends. No check waits for this one.
+  # Last, because the entry of a job is stored when the job ends. No check waits for this one, but a release waits
+  # for the end of the run. So it is short, and its steps are given up before the job runs out of time.
   caches:
     needs: [scope, lint, test]
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && !cancelled()
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 3
     continue-on-error: true
     permissions:
       contents: read
       actions: write
     steps:
       - uses: actions/checkout@v7
+        timeout-minutes: 1
+        continue-on-error: true
         with:
           persist-credentials: false
+          sparse-checkout: |
+            .github
+            crates/core
+            packaging
+            scripts
       - name: Delete replaced Rust entries and list the others
+        timeout-minutes: 1
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
           EXPECTED_RUST: |
@@ -652,54 +710,12 @@ jobs:
             v0-rust-macos-intel-build-
           EXPECTED_MEDIA_LINUX: media-linux-x64-${{ hashFiles('scripts/ffmpeg.mjs', 'packaging/engines.json') }}
           EXPECTED_MEDIA_MAC: media-macos-apple-silicon-${{ hashFiles('scripts/ffmpeg.mjs', 'packaging/engines.json') }}
-          EXPECTED_MEDIA_INTEL: &media-intel media-macos-intel-${{ hashFiles('scripts/ffmpeg.mjs', 'packaging/engines.json') }}
-          EXPECTED_MEDIA_WINDOWS: &media-windows media-windows-x64-${{ hashFiles('scripts/ffmpeg.mjs', 'packaging/engines.json') }}
-          EXPECTED_OCR_LINUX: &ocr-linux ocr-ubuntu-24.04-${{ needs.scope.outputs.ocr }}-${{ hashFiles('scripts/tesseract.mjs') }}
-          EXPECTED_OCR_MAC: &ocr-mac ocr-macos-15-${{ needs.scope.outputs.ocr }}-${{ hashFiles('scripts/tesseract.mjs') }}
-          EXPECTED_OCR_INTEL: &ocr-intel ocr-macos-15-intel-${{ needs.scope.outputs.ocr }}-${{ hashFiles('scripts/tesseract.mjs') }}
+          EXPECTED_MEDIA_INTEL: *media-intel
+          EXPECTED_MEDIA_WINDOWS: *media-windows
+          EXPECTED_OCR_LINUX: *ocr-linux
+          EXPECTED_OCR_MAC: *ocr-mac
+          EXPECTED_OCR_INTEL: *ocr-intel
           EXPECTED_OCR_WINDOWS: *ocr-windows
-          EXPECTED_DATA: &data model-data-${{ needs.scope.outputs.data }}-${{ hashFiles('scripts/setup.mjs', 'scripts/languages.mjs', 'scripts/models.mjs', 'crates/core/src/languages.rs', 'crates/core/assets/languages.tsv', 'crates/core/assets/component*') }}
-          EXPECTED_TOOLS: &tools mac-tools-macos-15-intel-${{ hashFiles('scripts/mac-build-tools.sh') }}
+          EXPECTED_DATA: *data
+          EXPECTED_TOOLS: *tools
         run: node .github/ci-caches.mjs
-      # GitHub deletes what no run has read for 7 days, and an engine takes up to 17 minutes to build. Only a
-      # release reads these. The paths and the packing are the same on Linux and Mac, so one machine finds all but
-      # the entry of Windows, which its test job reads. The tests read the other two media engines.
-      - name: Keep the media engine for Windows in use
-        uses: actions/cache/restore@v6
-        with:
-          path: vendor/ffmpeg
-          key: *media-windows
-      - name: Keep the media engine for Intel Macs in use
-        uses: actions/cache/restore@v6
-        with:
-          path: vendor/ffmpeg
-          key: *media-intel
-      - name: Keep the OCR engine for Linux in use
-        uses: actions/cache/restore@v6
-        with:
-          path: *ocr-files
-          key: *ocr-linux
-      - name: Keep the OCR engine for Apple silicon in use
-        uses: actions/cache/restore@v6
-        with:
-          path: *ocr-files
-          key: *ocr-mac
-      - name: Keep the OCR engine for Intel Macs in use
-        uses: actions/cache/restore@v6
-        with:
-          path: *ocr-files
-          key: *ocr-intel
-      - name: Keep the languages and models in use
-        uses: actions/cache/restore@v6
-        with:
-          enableCrossOsArchive: true
-          path: |
-            vendor/tesseract/tessdata
-            vendor/models
-          key: *data
-      - name: Keep the tools for Intel Macs in use
-        uses: actions/cache/restore@v6
-        with:
-          # The folder on the Mac, because the path is a part of what identifies the entry.
-          path: /Users/runner/work/_temp/quirehut-tools/bin
-          key: *tools

@@ -108,7 +108,11 @@ test('every lint and test job that builds Rust restores its libraries and saves 
 
 test('one Mac runs the tests and then the complete lints, also when a test failed', () => {
   const { lint, test: tests, ...others } = jobsOf(workflow);
-  ok(!/macos/i.test(lint));
+  deepStrictEqual(
+    [...lint.matchAll(/^ +- \{ os: ([\w.-]+),/gm)].map((m) => m[1]),
+    ['ubuntu-24.04', 'windows-2022'],
+  );
+  match(lint, /^    runs-on: \$\{\{ matrix\.os \}\}\n/m);
   for (const job of ['scope', 'preflight', 'result', 'caches']) ok(!/runs-on: macos/.test(others[job]), job);
   const steps = stepsOf(tests);
   const command = (step) =>
@@ -195,7 +199,7 @@ test('the entries that only a release needs are read in every run on main, under
   strictEqual(pins(workflow), pins(release));
   const hashes = (text) => [...text.matchAll(/hashFiles\([^)]*\)/g)].map(([call]) => call);
   const known = new Set(hashes(release));
-  const read = [...stepsOf(jobs.caches), ...stepsOf(jobs.test)].filter((step) => step.includes('actions/cache/restore@'));
+  const read = [...stepsOf(jobs.lint), ...stepsOf(jobs.test)].filter((step) => step.includes('actions/cache/restore@'));
   const named = new Map([...workflow.matchAll(/: &([\w-]+) (.+)$/gm)].map(([, name, key]) => [name, key]));
   const keys = read
     .map((step) => step.match(/\bkey: (?:&[\w-]+ )?(?:\*([\w-]+)|(.+))/))
@@ -213,9 +217,17 @@ test('the entries that only a release needs are read in every run on main, under
     }
   // The systems that run the tests read their own media engine there.
   ok(keys.some((k) => k.startsWith('media-${{ matrix.media }}-')));
-  // A Windows entry has another version, so only a Windows machine finds it, and only after its tests.
-  const steps = stepsOf(jobs.test);
-  ok(steps.findIndex((s) => /key: &ocr-windows /.test(s)) > steps.findIndex((s) => /name: Interrupted batch/.test(s)));
+  // They are read beside the tests, which must not see their files and which take longest. Clippy is over by then,
+  // and a warning in it changes nothing. A Windows entry has another version, so only a Windows machine finds it.
+  const steps = stepsOf(jobs.lint);
+  const clippy = steps.findIndex((step) => step.includes('cargo clippy'));
+  const kept = steps.filter((step) => step.includes('actions/cache/restore@'));
+  strictEqual(kept.length, 8);
+  for (const step of kept) {
+    ok(steps.indexOf(step) > clippy);
+    const system = /ocr-windows/.test(step) ? 'Windows' : 'Linux';
+    strictEqual(valueOf(step, 'if'), `runner.os == '${system}' && github.ref == 'refs/heads/main' && !cancelled()`);
+  }
 });
 
 test('the caches are cleaned in a last job on main that cannot fail a run', () => {
@@ -226,9 +238,17 @@ test('the caches are cleaned in a last job on main that cannot fail a run', () =
   ok(allows(valueOf(caches, 'if'), onMain));
   for (const github of elsewhere) ok(!allows(valueOf(caches, 'if'), github));
   match(caches, /run: node \.github\/ci-caches\.mjs\n/);
-  // The key to the entries goes to that program alone, before anything stored is unpacked.
+  // The key to the entries goes to that program alone, and nothing stored is unpacked beside it.
   strictEqual(caches.match(/github\.token/g).length, 1);
-  ok(caches.indexOf('ci-caches.mjs') < caches.indexOf('actions/cache/restore@'));
+  // A release waits for the end of the whole run. So this job does nothing else and is given up soon, in a way that
+  // counts as passed: a failed step is forgiven, while a job that runs out of time would be cancelled.
+  const steps = stepsOf(caches).filter(Boolean);
+  strictEqual(steps.length, 2);
+  for (const step of steps) {
+    strictEqual(valueOf(step, 'continue-on-error'), 'true');
+    strictEqual(valueOf(step, 'timeout-minutes'), '1');
+  }
+  strictEqual(valueOf(caches, 'timeout-minutes'), '3');
   for (const [name, job] of Object.entries(others)) {
     ok(!/^    needs: .*\bcaches\b/m.test(job), name);
     ok(!/actions: write/.test(job), name);
