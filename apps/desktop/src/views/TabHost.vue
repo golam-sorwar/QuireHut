@@ -20,6 +20,7 @@ const CleanView = defineAsyncComponent(() => import('./CleanView.vue')),
 const CaptureView = defineAsyncComponent(() => import('./CaptureView.vue'));
 const DataStudio = defineAsyncComponent(() => import('./DataStudio.vue'));
 const FilesView = defineAsyncComponent(() => import('./FilesView.vue'));
+const SystemCareView = defineAsyncComponent(() => import('./SystemCareView.vue'));
 const DevToolsView = defineAsyncComponent(() => import('./DevToolsView.vue'));
 const MarkdownStudio = defineAsyncComponent(() => import('./MarkdownStudio.vue'));
 const ReviewText = defineAsyncComponent(() => import('./ReviewText.vue'));
@@ -86,7 +87,11 @@ const form = computed(() => {
         :id="tab.id"
         :route-serial="Number(tab.values?.routeSerial ?? 0)"
         :section="String(tab.values?.section ?? '')"
-        :incoming="tab.files" /><DevToolsView
+        :incoming="tab.files" /><SystemCareView
+        v-else-if="tab.tool === 'system-care'"
+        :id="tab.id"
+        :route-serial="Number(tab.values?.routeSerial ?? 0)"
+        :section="String(tab.values?.section ?? '')" /><DevToolsView
         v-else-if="tab.tool === 'developer-tools'"
         :id="tab.id"
         :route-serial="Number(tab.values?.routeSerial ?? 0)"

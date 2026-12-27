@@ -74,6 +74,22 @@ Check suggested repairs before applying them. Changing formats can change the or
 
 [Log Filter](developer-tools.md#logs-env-compare) reads large files in sections. Reopen the log if it changes. Narrow your filter if the saved report would exceed the [size limit](limits.md#developer-tools). Choose the file encoding yourself for older text without a marker. Hidden values can still appear in unusual fields. [Review the result before sharing](privacy.md#what-can-remain-on-disk). An email preview can differ from a real inbox. [Email Sandbox](developer-tools.md#inspect-a-message) never delivers test messages, opens outside links or predicts which messages will reach a recipient.
 
+## System Care
+
+**Care Check** covers recognised locations. A missing reading stays unknown. The review can miss custom downloads, active profiles and files on other drives. A project folder name cannot prove its contents are safe to remove. Project files, model files and unverified thumbnails stay protected. Trash estimates cover the home bin on Mac and Linux, and supported local drives on Windows.
+
+**Recovery takes space on the same drive.** A move can fail if a file is in use, has changed or is on another drive. If a folder is missing or a name is taken, restoration can leave files in Recovery. Extra copies and app leftovers can only be restored here. Permanent deletion of standard and browser cache batches is final.
+
+**Storage** can miss files in large or changing folders. Linked files can count twice on Windows. Matching contents can have different tags, permissions or uses. Similar photos can differ in small details, edits or motion. A folder comparison checks names and sizes. It cannot verify a backup. Saved totals can come from different folders. Shared space makes savings hard to predict.
+
+**Apps & Startup** checks common locations. It cannot list every app, confirm a startup cause or change login settings. A missing icon or a similar name cannot tell you whether an app is installed or running. Direct removal covers selected Mac bundles, Windows Installer products and Linux Flatpaks for the current account. Use the system controls or your software manager for other apps. A removal request can fail or remain in progress. Checking again only covers the locations QuireHut can read. [Leftover checks](help.md#review-an-app-before-removing-it) cover specific older caches. Recovery can restore these files, but you may need to reinstall the app separately.
+
+**Privacy** checks selected browser caches. It cannot verify every browser has quit. A PDF or photo check can miss personal details, especially visible ones. Site reset and permission guides use your answers. Clearing the recent list leaves files in place. Undo can fail if the restored list would be too long.
+
+**Performance** changes how much new QuireHut work can start. The main processor reading covers the whole computer. **Running apps** can miss short-lived apps and count shared memory more than once. Two readings cannot tell you what caused a slowdown. Device details may be incomplete, and the number of processors available to QuireHut can differ from the installed count.
+
+**Maintenance** estimates cannot reserve space or guarantee that a job will finish. Panel checks stop when hidden. Optional background checks work only while QuireHut is open. Jobs, sleep, quiet hours or missing measurements can delay warnings. There is no automatic cleanup or repair. See [review limits](limits.md#system-care).
+
 ## Not fully tested
 
 - The installers for Windows and Mac passed automatic checks, but nobody has used the application there by hand yet.

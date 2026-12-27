@@ -14,6 +14,21 @@ import type { Verdict } from '@/bindings/Verdict';
 import type { Event as AppEvent } from '@/bindings/Event';
 import type { FfError } from '@/bindings/FfError';
 import type { FoundTable } from '@/bindings/FoundTable';
+import type { AppsInventory } from '@/bindings/AppsInventory';
+import type { CareMonitorStatus } from '@/bindings/CareMonitorStatus';
+import type { CareDevice } from '@/bindings/CareDevice';
+import type { CareAppReview } from '@/bindings/CareAppReview';
+import type { CareActivity } from '@/bindings/CareActivity';
+import type { CareIcon } from '@/bindings/CareIcon';
+import type { CareVitals } from '@/bindings/CareVitals';
+import type { CareDuplicates } from '@/bindings/CareDuplicates';
+import type { CareScanProgress } from '@/bindings/CareScanProgress';
+import type { CareExtraReview } from '@/bindings/CareExtraReview';
+import type { CarePlan } from '@/bindings/CarePlan';
+import type { CareResult } from '@/bindings/CareResult';
+import type { CareRecovery } from '@/bindings/CareRecovery';
+import type { CareHistoryReview } from '@/bindings/CareHistoryReview';
+import type { SystemCareSnapshot } from '@/bindings/SystemCareSnapshot';
 import type { Grant } from '@/bindings/Grant';
 import type { HiddenItem } from '@/bindings/HiddenItem';
 import type { HistoryItem } from '@/bindings/HistoryItem';
@@ -175,6 +190,40 @@ interface Results {
   clearHistory: null;
   openFile: null;
   revealFile: null;
+  pickCareFolder: Grant | null;
+  careScanProgress: CareScanProgress | null;
+  enterCareFolder: Grant;
+  careReference: boolean;
+  careExtraSources: CareExtraReview;
+  forgetCareFolder: null;
+  systemCare: SystemCareSnapshot;
+  careApps: AppsInventory;
+  careActivity: CareActivity;
+  careIcons: CareIcon[];
+  careAppReview: CareAppReview;
+  careAppRemove: CareAppReview;
+  careAppVerify: CareAppReview;
+  careAppDismiss: null;
+  careLeftovers: CarePlan;
+  careMonitor: CareMonitorStatus;
+  careSetMonitor: CareMonitorStatus;
+  careDevice: CareDevice;
+  careManage: null;
+  careTrash: import('@/bindings/CareTrash').CareTrash;
+  careOpenTrash: null;
+  carePrivacySettings: null;
+  careVitals: CareVitals;
+  careDuplicates: CareDuplicates;
+  careCaches: CarePlan;
+  careCopies: CarePlan | null;
+  careApply: CareResult;
+  careDismiss: null;
+  careRecovery: CareRecovery;
+  careShowRecovery: null;
+  careRestore: CareResult;
+  careDiscardCache: CareResult;
+  careHistory: CareHistoryReview;
+  cancelSystemCare: null;
   cacheBytes: number;
   clearCache: number;
   releaseMemory: null;
@@ -294,6 +343,8 @@ const chosenNothing: Partial<Record<Command['do'], unknown>> = {
   pickFiles: [],
   pickInputFolder: [],
   pickFolder: null,
+  pickCareFolder: null,
+  careCopies: null,
   pickSave: null,
   pickTransfer: null,
 };

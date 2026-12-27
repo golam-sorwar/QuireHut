@@ -1,0 +1,290 @@
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue';
+import type { CareMonitorSettings } from '@/bindings/CareMonitorSettings';
+import type { CareMonitorReading } from '@/bindings/CareMonitorReading';
+import AppIcon from '@/components/AppIcon.vue';
+import { call } from '@/lib/bridge';
+import { acceptMonitor, background as status, loadMonitor } from '@/lib/system-care/maintenance/background';
+import { bytes } from '@/lib/format';
+import { gib } from '@/lib/system-care/maintenance/model';
+
+import WarningHistory from './WarningHistory.vue';
+import { previewThresholds } from '@/lib/system-care/maintenance/history';
+
+const emit = defineEmits<{ review: [task: 'space' | 'performance'] }>();
+const props = defineProps<{ visible: boolean }>();
+const editing = ref(false);
+const busy = ref(false);
+defineExpose({ busy });
+const failed = ref(false);
+const interval = ref(5);
+const space = ref(true);
+const cpu = ref(true);
+const minimum = ref<number | ''>(2);
+const maximum = ref<number | ''>(90);
+const quiet = ref(false);
+const mains = ref(false);
+const running = computed(() => status.value?.running === true);
+const latest = computed(() => status.value?.history[0]);
+const options = computed<CareMonitorSettings | null>(() => {
+  if (!space.value && !cpu.value) return null;
+  if (space.value && (!Number.isInteger(minimum.value) || !minimum.value || minimum.value < 1 || minimum.value > 16_384))
+    return null;
+  if (cpu.value && (!Number.isInteger(maximum.value) || !maximum.value || maximum.value < 10 || maximum.value > 100)) return null;
+  return {
+    enabled: true,
+    intervalMinutes: interval.value,
+    minimumGiB: space.value ? Number(minimum.value) : 0,
+    cpuPercent: cpu.value ? Number(maximum.value) : 0,
+    mainsOnly: mains.value,
+    quiet: quiet.value,
+  };
+});
+
+const preview = computed(() =>
+  status.value && options.value ? previewThresholds(status.value.history, status.value.settings, options.value) : [],
+);
+function edit() {
+  const values = status.value?.settings;
+  if (!values) return;
+  interval.value = values.intervalMinutes;
+  space.value = values.minimumGiB > 0;
+  cpu.value = values.cpuPercent > 0;
+  minimum.value = values.minimumGiB || 2;
+  maximum.value = values.cpuPercent || 90;
+  mains.value = values.mainsOnly;
+  quiet.value = values.quiet;
+  editing.value = true;
+}
+watch(
+  () => props.visible,
+  (visible) => {
+    if (!visible) editing.value = false;
+  },
+);
+
+async function apply(enable: boolean) {
+  if (!props.visible || busy.value || !status.value) return;
+  const settings = enable ? options.value : { ...status.value.settings, enabled: false };
+  if (!settings) return;
+  failed.value = false;
+  busy.value = true;
+  try {
+    acceptMonitor(await call('careSetMonitor', { settings }));
+    editing.value = false;
+  } catch {
+    failed.value = true;
+    await loadMonitor();
+  } finally {
+    busy.value = false;
+  }
+}
+
+function summary(reading: CareMonitorReading) {
+  const settings = status.value?.settings;
+  if (reading.reason === 'quiet') return 'Waiting for quiet hours to end';
+  if (reading.reason === 'work') return 'Waiting for active jobs';
+  if (reading.reason === 'power') return 'Waiting for confirmed external power';
+  const readings = [];
+  if (settings?.minimumGiB)
+    readings.push(reading.free == null ? 'Space unavailable' : bytes(reading.free) + ' · ' + gib(reading.free) + ' free');
+  if (settings?.cpuPercent) readings.push(reading.cpu == null ? 'CPU pending or unavailable' : reading.cpu + '% CPU');
+  return readings.join(' · ');
+}
+</script>
+
+<template>
+  <section class="care-card monitor" data-testid="sc-background">
+    <div class="care-actions">
+      <AppIcon name="desktop" :size="19" />
+      <h3 class="grow">Background checks</h3>
+      <span class="badge" :class="{ good: running }" data-testid="sc-background-state">{{
+        running ? 'On' : status ? 'Off' : 'Unknown'
+      }}</span>
+      <button v-if="!status" type="button" class="btn" :disabled="!visible" @click="loadMonitor()">
+        <AppIcon name="retry" :size="16" />Check status
+      </button>
+      <template v-else>
+        <button
+          v-if="!editing"
+          type="button"
+          class="btn"
+          :class="{ primary: !running }"
+          data-testid="sc-background-edit"
+          :disabled="!visible || busy"
+          @click="edit"
+        >
+          <AppIcon name="sliders" :size="16" />{{ running ? 'Adjust' : 'Choose warnings' }}
+        </button>
+        <button
+          v-if="running || status.settings.enabled || status.error"
+          type="button"
+          class="btn"
+          data-testid="sc-background-stop"
+          :disabled="!visible || busy"
+          @click="apply(false)"
+        >
+          <AppIcon name="pause" :size="16" />{{ running ? 'Turn off' : 'Save as off' }}
+        </button>
+      </template>
+    </div>
+    <p v-if="status?.error" role="alert" class="note warn">
+      Monitoring stopped. Check write access and save again before quitting. Earlier settings may return.
+    </p>
+    <p v-else-if="failed" role="alert" class="note warn">
+      The change could not be confirmed. Check the current setting and try again.
+    </p>
+    <p v-if="!running || editing" class="hint">
+      Watch for low space or high CPU use, even when minimized. Checks resume when you reopen QuireHut and replace reminders on
+      this screen. Checks also include available memory and power for the tray menu when supported.
+    </p>
+    <div v-if="status && editing" class="stack">
+      <div class="options">
+        <label class="field"
+          ><span class="label">Check every</span>
+          <select v-model="interval" class="select" :disabled="busy" data-testid="sc-background-frequency">
+            <option v-for="n in [1, 5, 15, 30, 60]" :key="n" :value="n">{{ n }} {{ n === 1 ? 'minute' : 'minutes' }}</option>
+          </select>
+        </label>
+        <div class="field">
+          <label class="row"
+            ><input type="checkbox" v-model="space" :disabled="busy" data-testid="sc-background-disk" />Free space below</label
+          >
+          <div class="row">
+            <input
+              type="number"
+              class="input"
+              min="1"
+              max="16384"
+              step="1"
+              aria-label="Minimum free space in GiB"
+              v-model="minimum"
+              :disabled="!space || busy"
+              data-testid="sc-background-minimum"
+            />
+            GiB
+          </div>
+        </div>
+        <div class="field">
+          <label class="row"
+            ><input type="checkbox" v-model="cpu" :disabled="busy" data-testid="sc-background-cpu" />CPU use at or above</label
+          >
+          <div class="row">
+            <input
+              type="number"
+              class="input"
+              min="10"
+              max="100"
+              step="1"
+              aria-label="CPU threshold in percent"
+              v-model="maximum"
+              :disabled="!cpu || busy"
+              data-testid="sc-background-maximum"
+            />
+            %
+          </div>
+        </div>
+      </div>
+      <div class="care-actions">
+        <label class="row"><input v-model="quiet" type="checkbox" :disabled="busy" />Pause 22:00–07:00 local</label>
+        <label class="row"><input v-model="mains" type="checkbox" :disabled="busy" />External power only</label>
+      </div>
+      <p v-if="!options" class="hint" role="status">Choose a check. Use whole numbers from 1 to 16,384 GiB or 10 to 100% CPU.</p>
+      <section v-if="preview.length" class="care-note" data-testid="sc-threshold-preview">
+        <h3>With these thresholds</h3>
+        <p v-for="p in preview" :key="p.label" class="num">{{ p.label }} · {{ p.hits }} of {{ p.total }} earlier readings</p>
+        <p class="hint">Uses the previous schedule. Individual readings may not trigger a warning.</p>
+      </section>
+      <p class="hint">
+        Checks wait for jobs to finish. Only your settings are saved. Changing or stopping checks clears recent readings.
+      </p>
+      <div class="care-actions">
+        <button
+          type="button"
+          class="btn primary"
+          data-testid="sc-background-enable"
+          :disabled="!visible || busy || !options"
+          @click="apply(true)"
+        >
+          <AppIcon name="check" :size="16" />{{ running ? 'Save changes' : 'Enable background checks' }}
+        </button>
+        <button type="button" class="btn quiet" :disabled="busy" @click="editing = false">Cancel</button>
+      </div>
+    </div>
+    <template v-if="status && running">
+      <div class="care-actions hint">
+        <span>{{ status.settings.intervalMinutes }} min</span>
+        <span v-if="status.settings.minimumGiB">Below {{ status.settings.minimumGiB }} GiB</span>
+        <span v-if="status.settings.cpuPercent">CPU ≥ {{ status.settings.cpuPercent }}%</span>
+        <span v-if="status.settings.quiet">Quiet 22:00–07:00</span>
+        <span v-if="status.settings.mainsOnly">External power only</span>
+      </div>
+      <div v-if="status.lowSpace || status.highCpu" class="care-actions note warn" data-testid="sc-background-warning">
+        <AppIcon name="warning" :size="18" />
+        <span v-if="status.lowSpace">Low temporary space</span>
+        <span v-if="status.highCpu">High CPU use</span>
+        <span
+          v-if="
+            latest?.reason !== 'checked' || (status.lowSpace && latest?.free == null) || (status.highCpu && latest?.cpu == null)
+          "
+          >Last confirmed earlier</span
+        >
+      </div>
+      <div v-if="latest" class="care-actions" data-testid="sc-background-latest">
+        <AppIcon name="history" :size="17" />
+        <span class="grow">{{ summary(latest) }}</span>
+        <span class="hint">{{ new Date(latest.at).toLocaleTimeString() }}</span>
+      </div>
+      <p v-else class="hint">Waiting for the first check.</p>
+      <WarningHistory v-if="latest && !editing" :status="status" @review="emit('review', $event)" />
+      <details>
+        <summary>Recent checks · {{ status.history.length }}</summary>
+        <p class="hint">
+          Two consecutive readings raise or clear a warning. A full drive warns immediately. CPU uses the time between checks.
+          Only the last 20 readings stay in memory.
+        </p>
+        <ul class="care-list scroll">
+          <li v-for="(sample, index) in status.history" :key="index">
+            <span class="grow">{{ summary(sample) }}</span>
+            <span class="hint">{{ new Date(sample.at).toLocaleString() }}</span>
+          </li>
+        </ul>
+      </details>
+    </template>
+  </section>
+</template>
+
+<style scoped>
+.monitor :deep(svg),
+summary {
+  color: var(--action);
+}
+.monitor .primary :deep(svg) {
+  color: inherit;
+}
+.options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(160px, 100%), 1fr));
+  gap: 16px;
+  align-items: end;
+}
+.options .field,
+.options input {
+  min-width: 0;
+}
+.options input[type='number'] {
+  flex: 1;
+}
+.options .row {
+  gap: 6px;
+}
+summary {
+  cursor: pointer;
+}
+details[open] summary {
+  margin-bottom: 8px;
+}
+.care-list {
+  max-height: 200px;
+}
+</style>

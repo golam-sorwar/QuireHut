@@ -60,6 +60,58 @@ impl Shell for Desktop {
     fn reveal(&self, p: &Path) -> std::io::Result<()> {
         self.0.opener().reveal_item_in_dir(p).map_err(std::io::Error::other)
     }
+    #[cfg(any(target_os = "macos", windows))]
+    fn manage_apps(&self, startup: bool) -> std::io::Result<()> {
+        #[cfg(target_os = "macos")]
+        let target = if startup {
+            "x-apple.systempreferences:com.apple.LoginItems-Settings.extension"
+        } else {
+            return self.open(Path::new("/Applications"));
+        };
+        #[cfg(windows)]
+        let target = if startup {
+            "ms-settings:startupapps"
+        } else {
+            "ms-settings:appsfeatures"
+        };
+        self.0
+            .opener()
+            .open_url(target, None::<&str>)
+            .map_err(std::io::Error::other)
+    }
+    #[cfg(any(target_os = "macos", windows))]
+    fn privacy_settings(&self) -> std::io::Result<()> {
+        #[cfg(target_os = "macos")]
+        let target = "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension";
+        #[cfg(windows)]
+        let target = "ms-settings:privacy";
+        self.0
+            .opener()
+            .open_url(target, None::<&str>)
+            .map_err(std::io::Error::other)
+    }
+    fn open_trash(&self) -> std::io::Result<()> {
+        #[cfg(target_os = "macos")]
+        {
+            let home = std::env::home_dir().ok_or(std::io::ErrorKind::NotFound)?;
+            let trash = home.join(".Trash");
+            if !std::fs::symlink_metadata(&trash)?.is_dir() {
+                return Err(std::io::ErrorKind::NotFound.into());
+            }
+            self.open(&trash)
+        }
+        #[cfg(any(windows, target_os = "linux"))]
+        {
+            #[cfg(windows)]
+            let target = "shell:RecycleBinFolder";
+            #[cfg(target_os = "linux")]
+            let target = "trash:///";
+            self.0
+                .opener()
+                .open_url(target, None::<&str>)
+                .map_err(std::io::Error::other)
+        }
+    }
     fn open_website(&self) -> std::io::Result<()> {
         self.0
             .opener()

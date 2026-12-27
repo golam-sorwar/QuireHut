@@ -14,6 +14,36 @@ The desktop accepts native paths and local file URLs. It rejects URLs with remot
 
 For an icon containing an opaque RGB PNG, the worker requires one matching size and checks the entry boundaries and picture dimensions before reading pixels.
 
+## System Care
+
+Care Check has no additional filesystem authority. Its cancellable review combines separate broker-issued plans. The broker rechecks source exceptions and reference folders before moving an item or permanently discarding a cache. Ignore entries contain recognised source labels. Progress events carry opaque identifiers and outcomes, with no paths. App and folder names are excluded from optional aggregate history.
+
+Restores and final cache deletions are limited to the reviewed item identifiers. The broker serialises changes and Recovery reads with a profile lock. A stopped Unix deletion can be rolled back on the next Recovery review. The final Unix removal is name-based inside the private directory. A process with write access to that directory could interfere. A changed or unreadable object requires inspection. Windows uses a verified file handle for deletion.
+
+The folder picker grants read access scoped to System Care. Metadata review skips detected links and placeholders. A nested folder needs a token issued for a listed direct child, a live parent grant and a new identity check. The selected root can be protected against cleanup while its grant is live. Content comparison is a separate request. It reopens candidates under the granted root and checks identity before and after reading. Optional photo previews use private temporary copies and a dedicated worker. The page receives display labels and small previews. A storage provider may still fetch content for a mounted or synced location.
+
+Archive checks use a separate folder selection. Saving a storage reading retains totals, time and the subfolder choice without paths or folder identifiers. Storage results cannot authorise moves. Cleanup accepts a separate native selection of copies or a fixed set of recognised cache layouts in the current account. The broker issues expiring one-use plans. It rechecks identities, app activity and eligibility, and compares each selected copy byte for byte with the retained reference before a move. Cache locks are best-effort signals. Close applications using the cache before moving or restoring it.
+
+Recovery stores files and receipts under the local application configuration. Receipts include original locations, identity metadata and any retained reference. Protect that directory and its backups. The broker writes and rereads a receipt before starting exclusive same-volume moves. It checks each result individually. There is no overwrite, recursive removal or cross-volume copy fallback. A failed operation may leave a partial batch. Restoration refuses occupied names. Permanent deletion requires a separately confirmed standard or browser cache batch. App leftovers and extra copies are ineligible. File and directory checks cannot exclude all races with concurrent processes. Deletion provides no secure erasure.
+
+The app inventory reads labels and metadata without running discovered programs or reading startup commands. Data-folder matches use process-local tokens. The management shortcuts open fixed system settings or folders. QuireHut does not edit startup entries. A separate removal review requires a unique inventory entry. The broker checks a short-lived, single-use plan and the exact confirmation name, then rechecks the installation. These checks do not authenticate the publisher.
+
+- **macOS** uses a file reference and the system Trash API for eligible user-owned bundles. It checks the bundle and executable identities and looks for running apps. There is no recursive deletion fallback.
+- **Windows** invokes the system copy of Windows Installer for a verified MSI product code. It ignores uninstall command strings in the registry. The installer can prompt for privileges, run package actions or affect other users.
+- **Linux** uses a fixed Flatpak executable and a restricted environment. The request names one current-account app deployment and omits data deletion. It cannot remove a system installation.
+
+Icon requests accept inventory tokens only. The broker resolves them again and returns small PNGs. Windows uses a restricted set of local resources without running the registered program. Linux checks system ownership, permissions and file identity before sending a private copy to a worker. Icons and names cannot authenticate an app or authorise its removal.
+
+An accepted removal request does not establish absence. A fresh check must find no remaining matching installation in the covered sources before the broker will inspect a supported leftover cache. It rechecks absence before applying the selection. Only recognised older cache records with the expected index layout can move to Recovery. Folder-name matches alone grant no access. Missing lock markers cannot rule out active use. Restoring a batch cannot reverse an uninstall.
+
+Extra model and project checks and system Trash measurements are read-only. Settings and Trash shortcuts accept no URL or path from the page. Display metadata from package registrations and the Mac index is advisory. Browser checks target eligible cache files, which can contain sensitive data. They exclude cookies, credentials, history and session stores. Manual site review uses fixed choices.
+
+The recent-list preview returns a count and opaque token. Clearing requires the reviewed list to still match. One undo copy remains in broker memory until restoration, discard, a conflicting history edit or exit. Speed changes persist through the existing settings service. Monitoring and comparisons are local and initiate no network requests.
+
+The on-demand activity review returns grouped program names, counts and resource readings. It excludes process identifiers, arguments, environment variables and executable paths from the response. A matching name grants no control over a process. Sharing checks use the existing file inspection pipeline and leave the selected originals unchanged.
+
+Device details use local OS and processor metadata. The broker omits host names and hardware identifiers. Optional background monitoring samples aggregate CPU counters, space on the temporary drive, memory and power while QuireHut runs. Tray actions only request fixed sections. It persists only its configuration. Readings and warnings stay in memory. Monitoring has no permission to initiate cleanup or app removal.
+
 ## JSON Studio
 
 File handles travel through the broker. The worker bounds UTF-8 reads and rejects XML document types and external entities. The editor treats text as data. Schema references are refused and generated code and SQL are never run. Copy and save are explicit and can include secrets. CSV export prefixes potential spreadsheet formulas with an apostrophe. Review exported data before opening it elsewhere.

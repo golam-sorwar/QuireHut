@@ -4,6 +4,25 @@ On **Home**, search for a tool by the name in bold. With a document open, press 
 
 [PDFs and forms](#pdfs-and-forms) · [Pictures and scans](#pictures-and-scans) · [Markdown](#markdown-studio) · [Spreadsheets](#data-studio) · [Video and audio](#capture-and-media) · [Files and automation](#files-and-automation)
 
+## System Care
+
+Open [System Care](help.md#system-care) from Home without a document.
+
+| You want to | Start here |
+| --- | --- |
+| Check memory, processor, uptime or free space | **Device info** in the [System Care header](help.md#system-care) |
+| Find matching files or similar photos | **Storage → Choose a folder**, then **Compare file contents** |
+| Review older caches or move an extra copy | **System Cleanup → Check caches** or **Check copies** |
+| Undo a move after restarting | **System Cleanup → Open Recovery** |
+| Investigate an app that opens at sign-in | **Apps & Startup → Review local apps** |
+| Review an uninstall and check for leftover caches | [Remove an app](help.md#review-an-app-before-removing-it) in **Apps & Startup** |
+| Check browser caches or clear the recent list | **Privacy** |
+| Compare queue activity during a slowdown | **Performance → Start sampling** |
+| Estimate space for a job | **Maintenance → Check space** |
+| Watch free space or CPU while using other tools | [Maintenance → Background checks](help.md#get-warnings-while-quirehut-is-open) |
+
+A move keeps the files on the same drive. [How to restore them](help.md#move-files-and-undo-a-move)
+
 ## PDFs and forms
 
 To correct a sentence, [edit a paragraph in the PDF](help.md#change-what-is-already-on-the-page). Compare the saved copy with the original, especially line endings, page breaks and fonts.

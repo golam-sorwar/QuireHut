@@ -1843,10 +1843,15 @@ dependencies = [
  "ff-mail",
  "ff-pdf",
  "image",
+ "libc",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
  "serde",
  "serde_json",
  "tempfile",
  "ts-rs",
+ "windows-sys 0.61.2",
  "zip",
 ]
 

@@ -160,7 +160,7 @@ fn line(v: &impl Serialize) -> Result<Vec<u8>> {
 pub(crate) fn plain(n: &str) -> bool {
     !n.is_empty() && n.len() <= 64 && n.bytes().all(|c| c.is_ascii_alphanumeric())
 }
-fn media_name(name: &str) -> bool {
+pub(crate) fn media_name(name: &str) -> bool {
     matches!(name, "Screen recording.mp4" | "Screen recording.webm")
         || name
             .strip_prefix("Scanned page ")

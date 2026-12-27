@@ -1,5 +1,11 @@
 # Local engine checks
 
+## System Care folder review on macOS
+
+The debug browser harness on an Apple M3 Pro checked 120 synthetic directories with 200 one-byte files each. A preliminary walk returned progress at 1,973 files. While paused, cancellation took 45 ms from the local request to the cancelled reply. Three subsequent recursive metadata requests took 84, 70 and 70 ms. Each reported 24,000 files, 24,000 logical bytes, zero skipped entries and 100 displayed top-level rows.
+
+Timing used a monotonic clock around the local request. Generation and browser rendering were excluded. The files were freshly written and the filesystem cache was warm. Other checks were running. A large, remote or cold drive can take much longer.
+
 ## Mixed order on macOS
 
 On an Apple M3 Pro with 18 GiB, macOS 27.3 arm64, a debug CLI run compressed the synthetic `mixed-order.pdf` from 1,490,780 to 481,403 bytes with `compress --max 500000`. The 4.98 s run overlapped other tests. The original SHA-256 stayed unchanged. Generate the file with `python3 tests/fixtures/make.py <folder>`.

@@ -34,6 +34,30 @@ One test message can be up to 52,428,800 bytes, including the message text and e
 
 Picture previews accept up to 8,388,608 bytes and PDF previews up to 20,971,520 bytes. Long text previews show the first 524,288 bytes. If a preview is unavailable, you can still save the attachment. [Inspect a message](developer-tools.md#inspect-a-message)
 
+## System Care
+
+| Check | How much one review covers |
+| --- | --- |
+| Care Check | Confirm a cleanup review within five minutes. Optional history keeps 24 sets of totals. The ignore list holds 100 sources |
+| Folder sizes | Up to 1,000,000 entries, 24 levels and about three minutes of active checking. Resume a pause within five minutes. The 100 largest top-level entries and five recent readings can be shown. Save up to 12 totals on this device |
+| Matching files in Storage | Up to 100,000 entries in the first 30 seconds, 536,870,912 bytes per file and 4,294,967,296 bytes read in about 90 seconds. Up to 40 groups with 12 names each |
+| Similar pictures | Up to 64 previews of JPEG, PNG or WebP files, each up to 16,777,216 bytes |
+| Check copies in System Cleanup | Choose 2 to 32 files, each up to 134,217,728 bytes. Comparisons can read 536,870,912 bytes in total, including repeated reads |
+| Developer & AI tools | Up to 4,096 entries and 32 model rows per source. About three seconds for all sources |
+| Trash on Mac and Linux | Up to 20,000 entries and 24 levels in about five seconds |
+| Cache review | Up to 20,000 entries in about five seconds. Browser files must be at least 7 days old. Other cache files must be at least 30 days old |
+| Moves and Recovery | Up to 128 items per batch and 32 batches in Recovery. Confirm a preview within five minutes or check again |
+| Apps & Startup | Up to 512 entries per location and 6,000 in total in about 1.5 seconds. Compare the last two readings or up to eight apps at once |
+| App removal | Up to 16 open reviews. Confirm one app within five minutes. Check its status in the same review within one hour |
+| App leftovers | Supported cache entries must be at least 30 days old. Each move follows the same preview and Recovery limits. Permanent deletion is unavailable |
+| Recent list | Up to 200 entries including newer ones when undoing a clear. One cleared list can be restored during this session |
+| Running apps | Two brief readings check up to 2,048 processes each. The list shows up to 48 groups by name |
+| Performance | Up to 32 jobs and 256 files. Sampling takes up to 30 readings about two seconds apart |
+| Maintenance panel | Refresh space estimates after five minutes. Check temporary space every 1, 5 or 15 minutes or weekly. The tab keeps the last 20 checks |
+| Background checks | Choose every 1, 5, 15, 30 or 60 minutes. Choose a low space warning, a CPU threshold of 10–100% or both. The last 20 checks stay in memory |
+
+A slow drive can take longer. If a review is partial, choose a smaller folder or fewer files. Leaving Performance or Maintenance stops its panel timer. Optional [background checks](help.md#get-warnings-while-quirehut-is-open) replace the Maintenance timer and run while QuireHut is open.
+
 ## PDFs
 
 | What | Limit | If you need more |

@@ -1,0 +1,391 @@
+//! An explicit size check. No file opens, model parsing, folder grants or cleanup plans.
+use super::{directory, home, local, ordinary, FfError, Kind, Result};
+use crate::system_care::{key, label, MAX_BYTES};
+use serde::Serialize;
+use std::{
+    collections::HashSet,
+    fs,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering::Relaxed},
+    time::{Duration, Instant, UNIX_EPOCH},
+};
+use ts_rs::TS;
+
+const MODEL_LIMIT: usize = 32;
+const PER_SOURCE: usize = 4096;
+
+#[derive(Serialize, TS)]
+#[ts(export)]
+pub(crate) struct CareExtraReview {
+    sources: Vec<CareExtraSource>,
+}
+
+#[derive(Serialize, TS)]
+#[ts(export)]
+struct CareExtraSource {
+    name: String,
+    status: String,
+    bytes: Option<u64>,
+    files: usize,
+    models: Vec<CareLocalModel>,
+}
+
+#[derive(Serialize, TS)]
+#[ts(export)]
+struct CareLocalModel {
+    name: String,
+    bytes: u64,
+    modified: Option<u64>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Layout {
+    Studio,
+    Hub,
+    Gradle,
+    NuGet,
+    Editor,
+    Logs,
+}
+
+impl Layout {
+    fn descend(self, depth: usize, name: &str) -> bool {
+        if name.starts_with('.') || name.len() > 160 {
+            return false;
+        }
+        match self {
+            Self::Studio => depth < 2,
+            Self::Hub => match depth {
+                0 => name.starts_with("models--") && name.len() > 8,
+                1 => name == "blobs",
+                _ => false,
+            },
+            Self::Gradle => match depth {
+                0 => name.starts_with("gradle-") && (name.ends_with("-bin") || name.ends_with("-all")),
+                1 => name.bytes().all(|c| c.is_ascii_alphanumeric()),
+                2 => name.starts_with("gradle-"),
+                3 => name == "lib",
+                4 => matches!(name, "plugins" | "agents"),
+                _ => false,
+            },
+            Self::NuGet => depth == 0,
+            Self::Editor | Self::Logs => false,
+        }
+    }
+
+    fn accepts(self, depth: usize, name: &str) -> bool {
+        match self {
+            Self::Studio => depth == 2 && !name.starts_with('.') && name.ends_with(".gguf"),
+            Self::Hub => depth == 2 && matches!(name.len(), 40 | 64) && name.bytes().all(|c| c.is_ascii_hexdigit()),
+            Self::Gradle => {
+                (depth == 2 && name.starts_with("gradle-") && name.ends_with(".zip"))
+                    || (matches!(depth, 4 | 5) && name.ends_with(".jar"))
+            }
+            Self::NuGet => depth == 1 && name.ends_with(".dat"),
+            Self::Editor => depth == 0 && Kind::Chromium.matches(name),
+            Self::Logs => {
+                depth == 0
+                    && (name == "server.log"
+                        || name
+                            .strip_prefix("server-")
+                            .and_then(|s| s.strip_suffix(".log"))
+                            .is_some_and(|s| s.parse::<u16>().is_ok()))
+            }
+        }
+    }
+}
+
+fn locations(home: &Path) -> Vec<(&'static str, PathBuf, Layout)> {
+    let nuget = if cfg!(windows) {
+        "AppData/Local/NuGet/v3-cache"
+    } else {
+        ".local/share/NuGet/v3-cache"
+    };
+    let mut list = vec![
+        ("LM Studio", home.join(".lmstudio/models"), Layout::Studio),
+        ("Hugging Face", home.join(".cache/huggingface/hub"), Layout::Hub),
+        ("NuGet", home.join(nuget), Layout::NuGet),
+        ("Gradle", home.join(".gradle/wrapper/dists"), Layout::Gradle),
+    ];
+    if !cfg!(target_os = "linux") {
+        let path = if cfg!(windows) {
+            "AppData/Local/Ollama"
+        } else {
+            ".ollama/logs"
+        };
+        list.push(("Ollama", home.join(path), Layout::Logs));
+    }
+    let base = home.join(if cfg!(target_os = "macos") {
+        "Library/Application Support"
+    } else if cfg!(windows) {
+        "AppData/Roaming"
+    } else {
+        ".config"
+    });
+    for (name, dir) in [
+        ("Visual Studio Code", "Code"),
+        ("VSCodium", "VSCodium"),
+        ("Slack", "Slack"),
+        ("Discord", "discord"),
+        ("Obsidian", "obsidian"),
+    ] {
+        list.push((name, base.join(dir).join("Cache/Cache_Data"), Layout::Editor));
+    }
+    list
+}
+
+impl CareExtraSource {
+    fn add(&mut self, layout: Layout, root: &Path, file: &Path, m: &fs::Metadata) -> bool {
+        let Some(total) = self.bytes.unwrap_or(0).checked_add(m.len()).filter(|n| *n <= MAX_BYTES) else {
+            return false;
+        };
+        if matches!(layout, Layout::Hub | Layout::Studio) {
+            let name = if layout == Layout::Hub {
+                let Some(component) = file.strip_prefix(root).ok().and_then(|p| p.iter().next()) else {
+                    return false;
+                };
+                label(component).trim_start_matches("models--").replace("--", " · ")
+            } else {
+                label(file.file_name().unwrap_or_default())
+            };
+            let modified = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|t| t.as_millis() as u64)
+                .filter(|n| *n <= MAX_BYTES);
+            if let Some(model) = self.models.iter_mut().find(|row| row.name == name) {
+                // A Hub model spans several blobs. GGUF files with the same leaf
+                // in different directories are distinct, even if labels coincide.
+                if layout != Layout::Hub {
+                    return false;
+                }
+                model.bytes += m.len();
+                model.modified = model.modified.zip(modified).map(|(a, b)| a.max(b));
+            } else {
+                if self.models.len() >= MODEL_LIMIT {
+                    return false;
+                }
+                self.models.push(CareLocalModel {
+                    name,
+                    bytes: m.len(),
+                    modified,
+                });
+            }
+        }
+        self.bytes = Some(total);
+        self.files += 1;
+        true
+    }
+}
+
+fn inspect(name: &str, root: &Path, layout: Layout, stop: &AtomicBool, until: Instant) -> Result<CareExtraSource> {
+    let mut source = CareExtraSource {
+        name: name.into(),
+        status: "Checked".into(),
+        bytes: None,
+        files: 0,
+        models: vec![],
+    };
+    if let Err(state) = directory(root) {
+        source.status = state.into();
+        return Ok(source);
+    }
+    if layout == Layout::Editor
+        && (!local(&root.join("index-dir"))
+            || !["index", "index-dir/the-real-index"].iter().all(|entry| {
+                fs::symlink_metadata(root.join(entry)).is_ok_and(|m| ordinary(&m) && m.is_file() && m.len() > 0)
+            }))
+    {
+        source.status = "Unverified".into();
+        return Ok(source);
+    }
+    let device = fs::symlink_metadata(root).ok().and_then(|m| key(&m)).map(|k| k.0);
+    let mut todo = vec![(root.to_path_buf(), 0)];
+    let mut seen = HashSet::new();
+    let mut left = PER_SOURCE;
+    let mut partial = false;
+    'folders: while let Some((dir, depth)) = todo.pop() {
+        if stop.load(Relaxed) {
+            return Err(FfError::Cancelled);
+        }
+        if left == 0 || Instant::now() >= until {
+            partial = true;
+            break;
+        }
+        if !local(&dir) {
+            partial = true;
+            continue;
+        }
+        let Ok(entries) = fs::read_dir(&dir) else {
+            partial = true;
+            continue;
+        };
+        for entry in entries {
+            if stop.load(Relaxed) {
+                return Err(FfError::Cancelled);
+            }
+            if left == 0 || Instant::now() >= until {
+                partial = true;
+                break 'folders;
+            }
+            left -= 1;
+            let Ok(entry) = entry else {
+                partial = true;
+                continue;
+            };
+            let leaf = entry.file_name();
+            let Some(name) = leaf.to_str() else {
+                partial = true;
+                continue;
+            };
+            if !layout.descend(depth, name) && !layout.accepts(depth, name) {
+                continue;
+            }
+            let Ok(m) = entry.metadata() else {
+                partial = true;
+                continue;
+            };
+            if !ordinary(&m) || key(&m).is_some_and(|k| Some(k.0) != device || !seen.insert(k)) {
+                partial = true;
+                continue;
+            }
+            if m.is_dir() && layout.descend(depth, name) {
+                todo.push((entry.path(), depth + 1));
+            } else if m.is_file() && layout.accepts(depth, name) && !source.add(layout, root, &entry.path(), &m) {
+                partial = true;
+                break 'folders;
+            }
+        }
+    }
+    if partial {
+        source.status = "Partial".into();
+    }
+    source.models.sort_by_key(|m| std::cmp::Reverse(m.bytes));
+    Ok(source)
+}
+
+fn review(home: &Path, stop: &AtomicBool) -> Result<CareExtraReview> {
+    let until = Instant::now() + Duration::from_secs(3);
+    let mut sources = vec![];
+    for (name, dir, layout) in locations(home) {
+        if stop.load(Relaxed) {
+            return Err(FfError::Cancelled);
+        }
+        sources.push(inspect(name, &dir, layout, stop, until)?);
+    }
+    sources.sort_by_key(|s| std::cmp::Reverse(s.bytes));
+    Ok(CareExtraReview { sources })
+}
+
+pub(crate) fn extra_sources(stop: &AtomicBool) -> Result<CareExtraReview> {
+    review(&home()?, stop)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make(path: &Path, bytes: &[u8]) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes).unwrap();
+    }
+
+    #[test]
+    fn only_model_metadata_and_recognised_cache_sizes_leave_the_broker() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let where_is = |name| locations(&home).into_iter().find(|(n, _, _)| *n == name).unwrap().1;
+        let studio = where_is("LM Studio");
+        make(&studio.join("owner/display/tool.gguf"), b"no-parse");
+        make(&studio.join("owner/display/history.json"), b"secret");
+        make(&studio.join("unrelated.gguf"), b"secret");
+        let hub = where_is("Hugging Face");
+        for name in ["a", "b"] {
+            make(&hub.join("models--maker--dataset/blobs").join(name.repeat(64)), b"blob");
+        }
+        make(&hub.join("datasets--hidden/blobs").join("b".repeat(64)), b"secret");
+        make(&hub.join("models--maker--dataset/snapshots/user"), b"secret");
+        make(&where_is("NuGet").join("account/nupkg_package.dat"), b"archive");
+        make(&where_is("NuGet").join("account/private.nupkg"), b"secret");
+        make(
+            &where_is("Gradle").join("gradle-8.8-bin/a1/gradle-8.8/lib/tool.jar"),
+            b"library",
+        );
+        let slack = where_is("Slack");
+        make(&slack.join("index"), b"index");
+        make(&slack.join("index-dir/the-real-index"), b"index");
+        make(&slack.join("1234567890abcdef_0"), b"example");
+        make(&slack.join("messages.sqlite"), b"secret");
+        make(&where_is("Discord").join("1234567890abcdef_0"), b"unverified");
+        let data = review(&home, &AtomicBool::new(false)).unwrap();
+        let row = |name| data.sources.iter().find(|s| s.name == name).unwrap();
+        assert_eq!(row("LM Studio").models[0].name, "tool.gguf");
+        assert_eq!(row("LM Studio").models[0].bytes, 8);
+        assert!(row("LM Studio").models[0].modified.is_some());
+        assert_eq!(row("Hugging Face").models.len(), 1);
+        assert_eq!(row("Hugging Face").models[0].bytes, 8);
+        for name in ["NuGet", "Gradle", "Slack"] {
+            assert_eq!(row(name).bytes, Some(7));
+            assert_eq!(row(name).files, 1);
+        }
+        assert_eq!(row("Discord").status, "Unverified");
+        assert_eq!(row("Discord").bytes, None);
+        assert_eq!(row("Visual Studio Code").status, "Missing");
+        let json = serde_json::to_string(&data).unwrap();
+        for word in [
+            "secret",
+            "private.nupkg",
+            "messages.sqlite",
+            "history.json",
+            "account",
+            "hidden",
+            "no-parse",
+            "nupkg_package",
+            "1234567890abcdef",
+            "tool.jar",
+            "blob",
+        ] {
+            assert!(!json.contains(word));
+        }
+    }
+
+    #[test]
+    fn stopping_or_hitting_a_limit_cannot_report_a_complete_review() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().canonicalize().unwrap();
+        assert!(matches!(review(&dir, &AtomicBool::new(true)), Err(FfError::Cancelled)));
+        let read = |until| inspect("demo", &dir, Layout::Studio, &AtomicBool::new(false), until).unwrap();
+        let expired = read(Instant::now());
+        assert_eq!(expired.status, "Partial");
+        assert_eq!(expired.bytes, None);
+        for n in 0..=MODEL_LIMIT {
+            make(&dir.join(format!("vendor/model/{n}.gguf")), b"file");
+        }
+        let limited = read(Instant::now() + Duration::from_secs(3));
+        assert_eq!(limited.models.len(), MODEL_LIMIT);
+        assert_eq!(limited.status, "Partial");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_check_never_follows_a_link_to_an_unrelated_folder() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().canonicalize().unwrap();
+        let root = dir.join("studio");
+        make(&dir.join("outside/model/tool.gguf"), b"protected");
+        fs::create_dir(&root).unwrap();
+        std::os::unix::fs::symlink(dir.join("outside"), root.join("vendor")).unwrap();
+        let row = inspect(
+            "demo",
+            &root,
+            Layout::Studio,
+            &AtomicBool::new(false),
+            Instant::now() + Duration::from_secs(3),
+        )
+        .unwrap();
+        assert_eq!(row.status, "Partial");
+        assert_eq!(row.bytes, None);
+        assert!(row.models.is_empty());
+    }
+}

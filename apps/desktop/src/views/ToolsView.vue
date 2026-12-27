@@ -6,7 +6,19 @@ import { chooseAnother, currentOffer, openSearched, openTool, saveSettings, sett
 import { catalogue } from '@/lib/search';
 import { groups } from '@/lib/tools';
 const query = ref('');
-const families = ['All', 'PDF', 'Image', 'Media', 'Markdown', 'Data', 'Files', 'Capture', 'Developer', 'Batch'] as const;
+const families = [
+  'All',
+  'PDF',
+  'Image',
+  'Media',
+  'Markdown',
+  'Data',
+  'Files',
+  'Capture',
+  'Developer',
+  'System',
+  'Batch',
+] as const;
 const family = ref<(typeof families)[number]>('All');
 const matches = computed(() => catalogue(query.value));
 const found = computed(() => matches.value.tools);

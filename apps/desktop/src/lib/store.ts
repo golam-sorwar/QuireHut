@@ -1,4 +1,5 @@
 /** Application state shared by the views. Documents and results stay on the native side. */
+import { acceptMonitor, background, loadMonitor } from '@/lib/system-care/maintenance/background';
 import type { Capabilities } from '@/bindings/Capabilities';
 import type { FfError } from '@/bindings/FfError';
 import type { HistoryItem } from '@/bindings/HistoryItem';
@@ -51,6 +52,10 @@ const defaults: Settings = {
   clipEmail: { bytes: 20_000_000, height: 480 },
   clipMessaging: { bytes: 16_000_000, height: 720 },
   markdown: { mode: 'split', size: 15, leading: 1.6, width: 80, side: true, typewriter: false, focus: false },
+  careReadings: [],
+  careIgnored: [],
+  keepCareTotals: false,
+  careTotals: [],
   pins: [],
   homeSet: 'kept',
 };
@@ -320,7 +325,7 @@ export function openTool(tool: string, files: OpenedFile[] = [], values: Values 
     return;
   }
   const from = decision.filesFrom ? tabs.find((x) => x.id === decision.filesFrom) : undefined;
-  const input = files.length ? files : from?.kind === 'document' ? [carryDocument(from)] : [];
+  const input = tool === 'system-care' ? [] : files.length ? files : from?.kind === 'document' ? [carryDocument(from)] : [];
   if (tool === 'capture' && !files.length) {
     const open = tabs.find((x) => x.kind === 'tool' && x.tool === tool);
     if (open) {
@@ -349,7 +354,10 @@ export function openTool(tool: string, files: OpenedFile[] = [], values: Values 
   }
   // A workspace that is already open keeps its draft and only changes panel.
   const open = tabs.find((x) => x.kind === 'tool' && x.tool === tool && !chosen.length);
-  if (open?.kind === 'tool' && (tool === 'files' || tool === 'developer-tools' || tool === 'data-studio' || tool === 'capture')) {
+  if (
+    open?.kind === 'tool' &&
+    (tool === 'files' || tool === 'developer-tools' || tool === 'data-studio' || tool === 'capture' || tool === 'system-care')
+  ) {
     if (Object.keys(values).length) open.values = { ...open.values, ...values };
     activeId.value = open.id;
     return;
@@ -795,7 +803,28 @@ export async function start(): Promise<void> {
     } else if (e.type === 'scanned') scanned.value?.(e.data.file, e.data.blank);
     else if (e.type === 'markdown') outside.set(e.data.session, e.data.change);
     else if (e.type === 'transfer') transfers.set(e.data.id, e.data);
-    else if (e.type === 'mail') {
+    else if (e.type === 'careProgress') careProgress.value = e.data;
+    else if (e.type === 'careOpen') {
+      if (['cleanup', 'maintenance', 'storage', 'performance'].includes(e.data))
+        openTool('system-care', [], { section: e.data, routeSerial: ++routeSerial });
+    } else if (e.type === 'careMonitor') {
+      const previous = background.value;
+      if (acceptMonitor(e.data)) {
+        const space = e.data.lowSpace && !previous?.lowSpace;
+        const cpu = e.data.highCpu && !previous?.highCpu;
+        if (space || cpu)
+          notify(
+            'System Care',
+            space && cpu
+              ? 'Low temporary space and sustained high CPU use.'
+              : space
+                ? 'Temporary space is low.'
+                : 'Sustained high CPU use.',
+            'info',
+            { label: 'Review', run: () => openSearched('Maintenance', 'system-care') },
+          );
+      }
+    } else if (e.type === 'mail') {
       mailEvents.set(e.data.project, (mailEvents.get(e.data.project) ?? 0) + 1);
     } else Object.assign(settings, e.data);
   }, leave);
@@ -810,6 +839,7 @@ export async function start(): Promise<void> {
     r.dataset.motion = settings.motion;
   });
   await listening;
+  void loadMonitor();
   void windowDo('ready');
   void refreshHistory();
   leftovers.value = await call('unsaved').catch(() => []);
@@ -833,6 +863,7 @@ export async function tellRestoredNames(): Promise<void> {
     true,
   );
 }
+export const careProgress = ref<{ item: string; status: string }>();
 export const savingSettings = ref(0);
 export async function saveSettings(patch: Partial<Settings>): Promise<void> {
   savingSettings.value++;

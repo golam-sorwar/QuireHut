@@ -2,6 +2,12 @@
 
 ## Desktop · Unreleased
 
+- Choose **Check this computer** in System Care to review six results, see which locations could not be checked and confirm one cleanup plan. Remember size totals only if you choose. Use the shared ignore list to keep a source out of cleanup.
+- Review selected package downloads, local models, projects and Trash. Move selected cache files or verified extra copies into local Recovery. Restore batches after restarting.
+- Explore Space Map, pause a large check, protect a reference folder, compare with an archive and save totals without folder names. Find exact copies and compare similar photos with a slider.
+- Compare apps, recognise them by their icons where available and review removal in **Apps & Startup**. For eligible installations, send a Mac app to Trash, open Windows Installer or request removal of a Linux Flatpak for your account. After checking the result, you can review older cache files for supported apps. Recovery can restore these files. It cannot reinstall an app.
+- Compare a PDF or photo with the copy you intend to share. Review browser caches, including Vivaldi, and clear QuireHut’s recent list with undo until you quit.
+- See which apps are busy, compare readings before and after a job speed change, and check readiness before recording or exporting. Preview warning thresholds, open a section from the tray, get help with common problems or darken the screen for cleaning.
 - On Mac, QuireHut now opens the files you select in Finder even when the app is closed. Finder also lists QuireHut under **Open With** for Markdown files.
 - **Open with** now covers the file types in **Open files** on Mac, Windows and Linux. The Linux setup wizard passes all selected files to QuireHut.
 - Files opened from your computer wait for password and close questions. They open separately even when the current tool accepts dropped files.

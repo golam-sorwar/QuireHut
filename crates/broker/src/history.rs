@@ -29,7 +29,7 @@ pub enum Visit {
     Opened,
     Saved,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 struct Entry {
     id: String,
     path: PathBuf,
@@ -52,7 +52,22 @@ pub struct HistoryItem {
     pub file: Option<OpenedFile>,
 }
 
+#[derive(Serialize, TS)]
+#[ts(export)]
+pub(crate) struct CareHistoryReview {
+    count: usize,
+    token: String,
+    restorable: usize,
+}
+
+#[derive(Default)]
+struct Pending {
+    preview: Option<(String, Vec<Entry>)>,
+    undo: Option<(String, Vec<Entry>)>,
+}
+
 pub struct History {
+    pending: Mutex<Pending>,
     config: PathBuf,
     scratch: PathBuf,
     on: AtomicBool,
@@ -65,6 +80,7 @@ impl History {
             scratch: scratch.into(),
             on: AtomicBool::new(on),
             turn: Mutex::default(),
+            pending: Mutex::default(),
         };
         if !on {
             h.clear();
@@ -151,14 +167,100 @@ impl History {
             })
             .collect()
     }
+    /// Only a count and an opaque token reach the page. A new entry invalidates the preview.
+    pub(crate) fn review(&self, action: &str, token: Option<&str>) -> ff_core::Result<CareHistoryReview> {
+        let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        let stale = || ff_core::FfError::invalid("review recent files again");
+        if !self.on.load(Ordering::Relaxed) || !matches!(self.former().try_exists(), Ok(false)) {
+            return Err(stale());
+        }
+        let current: Vec<Entry> = match fs::symlink_metadata(self.file()) {
+            Ok(m) if m.is_file() => read(&self.file()).ok_or_else(stale)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            _ => return Err(stale()),
+        };
+        if current.len() > MOST {
+            return Err(stale());
+        }
+        let update = |entries: &[Entry]| -> ff_core::Result<()> {
+            write(&self.file(), &entries)?;
+            if read::<Vec<Entry>>(&self.file()).as_deref() != Some(entries) {
+                return Err(stale());
+            }
+            Ok(())
+        };
+        match action {
+            "preview" => {
+                if let Some((id, old)) = &pending.undo {
+                    return Ok(CareHistoryReview {
+                        count: current.len(),
+                        token: id.clone(),
+                        restorable: old.len(),
+                    });
+                }
+                let id = ff_jobs::id();
+                let count = current.len();
+                pending.preview = Some((id.clone(), current));
+                Ok(CareHistoryReview {
+                    count,
+                    token: id,
+                    restorable: 0,
+                })
+            }
+            "clear" => {
+                let (id, entries) = pending.preview.take().ok_or_else(stale)?;
+                if Some(id.as_str()) != token || entries.is_empty() || current != entries {
+                    return Err(stale());
+                }
+                let id = ff_jobs::id();
+                pending.undo = Some((id.clone(), entries));
+                update(&[])?;
+                Ok(CareHistoryReview {
+                    count: 0,
+                    token: id,
+                    restorable: current.len(),
+                })
+            }
+            "undo" | "release" => {
+                let (id, entries) = pending.undo.as_ref().ok_or_else(stale)?;
+                if Some(id.as_str()) != token {
+                    return Err(stale());
+                }
+                let mut merged = current;
+                if action == "undo" {
+                    let extra = entries
+                        .iter()
+                        .filter(|old| !merged.iter().any(|e| e.path == old.path))
+                        .cloned()
+                        .collect::<Vec<_>>();
+                    if merged.len() + extra.len() > MOST {
+                        return Err(stale());
+                    }
+                    merged.extend(extra);
+                    update(&merged)?;
+                }
+                *pending = Pending::default();
+                Ok(CareHistoryReview {
+                    count: merged.len(),
+                    token: String::new(),
+                    restorable: 0,
+                })
+            }
+            _ => Err(stale()),
+        }
+    }
+
     pub fn forget(&self, id: &str) {
         let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
+        *self.pending.lock().unwrap_or_else(|e| e.into_inner()) = Pending::default();
         let mut v = self.load();
         v.retain(|e| e.id != id);
         self.store(&v);
     }
     pub fn clear(&self) {
         let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
+        *self.pending.lock().unwrap_or_else(|e| e.into_inner()) = Pending::default();
         let _ = fs::remove_file(self.file());
         let _ = fs::remove_file(self.former());
     }
@@ -167,5 +269,31 @@ impl History {
         if !on {
             self.clear();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn history_review_refuses_a_stale_count_and_undo_preserves_new_visits() {
+        let dir = tempfile::tempdir().unwrap();
+        let h = History::new(dir.path(), &dir.path().join("scratch"), true);
+        let add = |name: &str| h.add(&[dir.path().join(name)], Visit::Opened);
+        add("one.pdf");
+        let p = h.review("preview", None).unwrap();
+        assert_eq!(p.count, 1);
+        assert!(!serde_json::to_string(&p).unwrap().contains("one.pdf"));
+        add("two.pdf");
+        assert!(h.review("clear", Some(&p.token)).is_err());
+        let p = h.review("preview", None).unwrap();
+        let cleared = h.review("clear", Some(&p.token)).unwrap();
+        assert_eq!(cleared.restorable, 2);
+        assert_eq!(h.load().len(), 0);
+        add("three.pdf");
+        assert!(h.review("undo", Some("forged")).is_err());
+        assert_eq!(h.review("undo", Some(&cleared.token)).unwrap().count, 3);
+        assert!(h.load()[0].path.ends_with("three.pdf"));
+        assert!(h.review("undo", Some(&cleared.token)).is_err());
     }
 }

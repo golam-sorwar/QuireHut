@@ -122,6 +122,14 @@
       "mode": ""
     },
     {
+      "id": "system-care",
+      "name": "System Care",
+      "group": "Automate",
+      "view": "page",
+      "aliases": "system cleanup",
+      "mode": ""
+    },
+    {
       "id": "developer-tools",
       "name": "Developer Tools",
       "group": "Automate",

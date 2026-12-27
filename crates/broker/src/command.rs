@@ -652,6 +652,105 @@ pub enum Command {
     RevealFile {
         handle: String,
     },
+    /// A short-lived folder grant for metadata and explicitly requested content reviews.
+    PickCareFolder,
+    CareScanProgress {
+        id: String,
+        paused: Option<bool>,
+    },
+    EnterCareFolder {
+        grant: String,
+        token: String,
+    },
+    CareReference {
+        grant: String,
+        protect: bool,
+    },
+    CareExtraSources {
+        id: String,
+    },
+    CareDevice,
+    CareApps,
+    CareActivity,
+    CareIcons {
+        tokens: Vec<String>,
+    },
+    CareAppReview {
+        token: String,
+    },
+    CareAppRemove {
+        plan: String,
+        confirmation: String,
+    },
+    CareAppVerify {
+        plan: String,
+    },
+    CareAppDismiss {
+        plan: String,
+    },
+    CareLeftovers {
+        id: String,
+        plan: String,
+    },
+    CareMonitor,
+    CareSetMonitor {
+        settings: crate::CareMonitorSettings,
+    },
+    CareTrash {
+        id: String,
+    },
+    CareOpenTrash,
+    CarePrivacySettings,
+    CareManage {
+        startup: bool,
+    },
+    CareVitals,
+    CareDuplicates {
+        id: String,
+        grant: String,
+        recursive: bool,
+        photos: bool,
+    },
+    CareCaches {
+        id: String,
+        browser: bool,
+    },
+    CareCopies {
+        id: String,
+    },
+    CareApply {
+        plan: String,
+        items: Vec<String>,
+    },
+    CareDismiss {
+        plan: String,
+    },
+    CareRecovery,
+    CareShowRecovery,
+    CareRestore {
+        batch: String,
+        items: Vec<String>,
+    },
+    CareDiscardCache {
+        batch: String,
+        items: Vec<String>,
+        confirmation: String,
+    },
+    CareHistory {
+        action: String,
+        token: Option<String>,
+    },
+    ForgetCareFolder {
+        grant: String,
+    },
+    SystemCare {
+        id: String,
+        recursive: bool,
+        grant: Option<String>,
+    },
+    CancelSystemCare {
+        id: String,
+    },
     CacheBytes,
     ClearCache,
     ReleaseMemory,
@@ -831,10 +930,16 @@ pub enum Reply {
 #[serde(tag = "type", content = "data", rename_all = "camelCase")]
 #[ts(export)]
 pub enum Event {
+    CareOpen(String),
+    CareProgress {
+        item: String,
+        status: String,
+    },
+    CareMonitor(Box<crate::CareMonitorStatus>),
     Job(JobEvent),
     Opened(Vec<OpenedFile>),
     Dropped(Vec<OpenedFile>),
-    SettingsChanged(Settings),
+    SettingsChanged(Box<Settings>),
     Scanned {
         file: Box<OpenedFile>,
         blank: bool,

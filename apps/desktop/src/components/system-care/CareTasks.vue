@@ -1,0 +1,277 @@
+<script setup lang="ts">
+import { computed, nextTick, ref, watch } from 'vue';
+import AppIcon from '@/components/AppIcon.vue';
+import type { IconName } from '@/lib/icons';
+
+interface Task {
+  id: string;
+  title: string;
+  hint: string;
+  icon: IconName;
+  testId?: string;
+  hidden?: boolean;
+  disabled?: boolean;
+}
+const props = defineProps<{
+  section: string;
+  modelValue: string;
+  items: readonly Task[];
+  disabled?: boolean;
+  detailTitle?: string;
+  guidedTask?: string;
+}>();
+const emit = defineEmits<{ 'update:modelValue': [id: string] }>();
+const active = computed(() => props.items.find((item) => item.id === props.modelValue));
+const choices = computed(() => props.items.filter((item) => !item.hidden));
+const root = ref<HTMLElement>();
+const title = ref<HTMLElement>();
+watch(
+  () => props.guidedTask,
+  (id) => {
+    if (id && !props.disabled && choices.value.some((item) => item.id === id && !item.disabled)) emit('update:modelValue', id);
+  },
+  { immediate: true },
+);
+
+watch(
+  () => props.modelValue,
+  async (id, previous) => {
+    await nextTick();
+    const element = root.value;
+    if (
+      !element?.offsetWidth ||
+      element.closest('[inert]') ||
+      element.closest('[role="tabpanel"]')?.querySelector('[role="dialog"]')
+    )
+      return;
+    const panel = element.closest('[role="tabpanel"]');
+    if (panel) panel.scrollTop = 0;
+    if (id) title.value?.focus({ preventScroll: true });
+    else {
+      const index = choices.value.findIndex((item) => item.id === previous);
+      const focus =
+        index === -1 ? panel?.querySelector<HTMLButtonElement>('.overview button') : element.querySelectorAll('button')[index];
+      focus?.focus({ preventScroll: true });
+    }
+  },
+);
+</script>
+
+<template>
+  <div ref="root" class="tasks">
+    <div v-if="modelValue" class="trail">
+      <button
+        type="button"
+        class="btn quiet"
+        data-testid="sc-task-back"
+        :aria-label="'Back to ' + section"
+        :disabled="disabled"
+        @click="emit('update:modelValue', '')"
+      >
+        <AppIcon name="left" :size="18" />{{ section }}
+      </button>
+      <AppIcon name="chevron" :size="16" class="divider" />
+      <h2 tabindex="-1" ref="title">{{ detailTitle || active?.title || section }}</h2>
+      <slot name="actions" />
+    </div>
+    <div
+      v-else
+      class="choices"
+      :class="{ pairs: choices.length === 4 || choices.length === 2, five: choices.length === 5 }"
+      role="group"
+      :aria-label="section + ' tasks'"
+    >
+      <button
+        v-for="item in choices"
+        :key="item.id"
+        type="button"
+        class="choice"
+        :data-testid="item.testId ?? 'sc-task-' + item.id"
+        :aria-label="item.title"
+        :aria-description="item.hint"
+        :disabled="disabled || item.disabled"
+        @click="emit('update:modelValue', item.id)"
+      >
+        <span class="tile"><AppIcon :name="item.icon" :size="25" /></span>
+        <span class="words"
+          ><span class="label-text">{{ item.title }}</span
+          ><span class="description">{{ item.hint }}</span></span
+        >
+        <AppIcon name="chevron" :size="17" class="next" />
+      </button>
+    </div>
+  </div>
+</template>
+<style scoped>
+.tasks {
+  min-width: 0;
+}
+.choices {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+.choices.pairs {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.choices.five {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+.five .choice {
+  grid-column: span 2;
+}
+.five .choice:nth-child(n + 4) {
+  grid-column: span 3;
+}
+.choice {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  text-align: left;
+  min-height: 104px;
+  gap: 14px;
+  padding: clamp(14px, 1.65cqw, 22px);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--r-l);
+  box-shadow: var(--shadow-1);
+  color: var(--ink);
+  transition:
+    background var(--fast),
+    border-color var(--fast);
+}
+.choice:hover:enabled {
+  border-color: color-mix(in srgb, var(--action) 55%, var(--line));
+  background: color-mix(in srgb, var(--tint) 32%, var(--panel));
+}
+.choice:hover:enabled .next {
+  color: var(--action);
+}
+.tile {
+  width: 48px;
+  height: 48px;
+  border-radius: 15px;
+  display: grid;
+  place-items: center;
+  background: linear-gradient(145deg, color-mix(in srgb, var(--qh-mint) 16%, var(--panel)), var(--tint));
+  color: var(--action);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--action) 6%, transparent);
+}
+.choice:nth-child(3n + 2) .tile {
+  color: var(--warn);
+  background: var(--warn-tint);
+}
+.choice:nth-child(3n) .tile {
+  background: var(--sunken);
+  color: var(--ink);
+}
+.next,
+.divider,
+.description {
+  color: var(--muted);
+}
+.words {
+  display: grid;
+  gap: 5px;
+}
+.label-text {
+  font: 500 clamp(15px, 1.5cqw, 18px)/1.25 var(--display);
+  letter-spacing: -0.02em;
+}
+.description {
+  font-size: 13px;
+  line-height: 1.42;
+  font-weight: 400;
+  text-wrap: pretty;
+}
+.trail {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.trail .btn {
+  font-weight: 450;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  padding-left: 7px;
+  gap: 4px;
+}
+.trail .btn:hover:enabled {
+  background: var(--tint);
+}
+.trail h2 {
+  flex: 1;
+  min-width: min(160px, 100%);
+  font: 500 clamp(19px, 2.1cqw, 25px)/1.22 var(--display);
+  letter-spacing: -0.025em;
+  outline: none;
+}
+@container (max-width: 1000px) {
+  .choices {
+    gap: 10px;
+  }
+  .choice {
+    min-height: 90px;
+    gap: 10px;
+    padding: 14px;
+  }
+  .tile {
+    width: 42px;
+    height: 42px;
+    border-radius: 13px;
+  }
+}
+@container (max-width:800px) {
+  .choices,
+  .choices.five {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .five .choice,
+  .five .choice:nth-child(n + 4) {
+    grid-column: auto;
+  }
+  .choices .choice:last-child:nth-child(odd) {
+    grid-column: 1/-1;
+  }
+}
+@container (max-width:550px) {
+  .choices,
+  .choices.pairs,
+  .choices.five {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .trail {
+    gap: 6px;
+  }
+  .trail h2 {
+    min-width: 110px;
+  }
+}
+@media (max-height: 740px) {
+  @container (min-width:890px) {
+    .choices {
+      gap: 9px;
+    }
+    .choice {
+      padding: 10px 12px;
+      gap: 9px;
+      min-height: 79px;
+    }
+    .words {
+      gap: 2px;
+    }
+    .description {
+      font-size: 12px;
+      line-height: 1.32;
+    }
+    .label-text {
+      font-size: 14px;
+    }
+    .tile {
+      width: 37px;
+      height: 37px;
+    }
+  }
+}
+</style>

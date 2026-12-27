@@ -158,6 +158,10 @@ impl MailService {
             .ok_or_else(|| FfError::invalid("that email sandbox project no longer exists"))
     }
 
+    pub fn auto_start_count(&self) -> Result<u32> {
+        self.store().auto_start_count()
+    }
+
     pub fn projects(&self) -> Result<Vec<MailProject>> {
         self.store().projects()
     }

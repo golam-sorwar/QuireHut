@@ -85,7 +85,9 @@ fn start(shell: Arc<Fake>, dir: &Path) -> Arc<Broker> {
     Broker::new(shell, places).unwrap()
 }
 fn app() -> App {
-    let dir = tempfile::tempdir().unwrap();
+    app_in(tempfile::tempdir().unwrap())
+}
+fn app_in(dir: tempfile::TempDir) -> App {
     let (tx, events) = mpsc::channel();
     let shell = Arc::new(Fake {
         events: Mutex::new(Some(tx)),
@@ -2556,4 +2558,303 @@ fn updates_are_not_looked_for_until_asked_and_the_choice_survives_a_restart() {
         (&after["checkUpdates"], &after["downloadUpdates"]),
         (&json!(true), &json!(false))
     );
+}
+
+#[test]
+fn system_care_reviews_only_the_selected_scope_and_cannot_reuse_a_save_grant() {
+    let a = app();
+    let folder = a.path("out");
+    let file = folder.join("item.txt");
+    std::fs::write(&file, b"local").unwrap();
+    let sub = folder.join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    std::fs::write(sub.join("private.txt"), b"extra").unwrap();
+    let regular = a.call(json!({"do":"pickFolder"})).unwrap();
+    let picked = a.call(json!({"do":"pickCareFolder"})).unwrap();
+    let review = |grant: &Value, recursive: bool| {
+        a.call(json!({"do":"systemCare", "id":"a", "grant":grant, "recursive":recursive}))
+    };
+    assert!(review(&regular["grant"], true).is_err());
+    let grant = &picked["grant"];
+    let result = review(grant, false).unwrap();
+    assert_eq!(result["folder"]["logical"], 5);
+    assert_eq!(result["folder"]["directories"], 1);
+    assert!(result["mailAutoStart"].is_number());
+    assert!(result.get("freeMemoryMiB").is_some());
+    let full = review(grant, true).unwrap();
+    assert_eq!(full["folder"]["logical"], 10);
+    assert!(!full.to_string().contains("private.txt"));
+    assert!(!full.to_string().contains(&folder.to_string_lossy()[..]));
+    let moved = a.path("away");
+    std::fs::rename(&folder, &moved).unwrap();
+    let partial = review(grant, true).unwrap();
+    assert!(partial["folder"].is_null());
+    assert_eq!(partial["platform"], result["platform"]);
+    assert_eq!(partial["mailAutoStart"], result["mailAutoStart"]);
+    std::fs::rename(&moved, &folder).unwrap();
+    a.call(json!({"do":"forgetCareFolder","grant":grant})).unwrap();
+    assert!(review(grant, true).is_err());
+    assert_eq!(std::fs::read(file).unwrap(), b"local");
+    assert!(review(&Value::Null, false).unwrap()["folder"].is_null());
+}
+
+#[test]
+fn a_review_leaves_an_unavailable_mailbox_closed_and_keeps_other_readings() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("config/mail");
+    let other = ff_mail::Store::open(&root).unwrap();
+    let b = start(Arc::new(Fake::default()), dir.path());
+    let Reply::Json(review) = b
+        .run(Command::SystemCare {
+            id: "local".into(),
+            grant: None,
+            recursive: false,
+        })
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert!(review["mailAutoStart"].is_null());
+    assert!(review["unsavedCount"].is_number());
+    b.close();
+    drop(other);
+}
+
+fn system_care_preview(a: &App) -> (Value, Value) {
+    let (one, two) = (a.path("keep.txt"), a.path("extra.txt"));
+    std::fs::write(&one, b"synthetic duplicate").unwrap();
+    std::fs::write(&two, b"synthetic duplicate").unwrap();
+    *a.shell.files.lock().unwrap() = vec![one, two.clone()];
+    let p = a.call(json!({"do":"careCopies","id":"compare"})).unwrap();
+    assert_eq!(p["items"].as_array().unwrap().len(), 1, "{p}");
+    assert!(p["items"][0]["keeper"].as_str().unwrap().ends_with("keep.txt"));
+    assert!(p["items"][0]["name"].as_str().unwrap().ends_with("extra.txt"));
+    assert!(!p.to_string().contains(a.dir.path().to_str().unwrap()));
+    assert_eq!(std::fs::read(two).unwrap(), b"synthetic duplicate");
+    let apply = json!({"do":"careApply","plan":p["plan"],"items":[p["items"][0]["id"]]});
+    (p, apply)
+}
+
+#[test]
+fn system_care_recovery_survives_restart_and_never_replaces_a_new_file() {
+    let a = app_in(tempfile::Builder::new().prefix("sample-").tempdir().unwrap());
+    let (preview, apply) = system_care_preview(&a);
+    let r = a.call(apply.clone()).unwrap();
+    assert_eq!(r["outcomes"][0]["status"], "moved", "{r}");
+    assert!(a.call(apply).is_err());
+    assert_eq!(std::fs::read(a.path("keep.txt")).unwrap(), b"synthetic duplicate");
+    assert!(!a.path("extra.txt").exists());
+    let a = a.reopen();
+    let list = a.call(json!({"do":"careRecovery"})).unwrap();
+    assert_eq!(list["batches"][0]["batch"], r["batch"]);
+    assert_eq!(list["batches"][0]["cache"], false);
+    assert!(a
+        .call(json!({"do":"careDiscardCache","batch":r["batch"],"items":[preview["items"][0]["id"]],"confirmation":"DELETE"}))
+        .is_err());
+    assert!(a
+        .call(json!({"do":"careRestore","batch":r["batch"],"items":["not-reviewed"]}))
+        .is_err());
+    let undo = json!({"do":"careRestore","batch":r["batch"],"items":[preview["items"][0]["id"]]});
+    std::fs::write(a.path("extra.txt"), b"new").unwrap();
+    assert_eq!(a.call(undo.clone()).unwrap()["outcomes"][0]["status"], "conflict");
+    assert_eq!(std::fs::read(a.path("extra.txt")).unwrap(), b"new");
+    std::fs::rename(a.path("extra.txt"), a.path("new.txt")).unwrap();
+    assert_eq!(a.call(undo.clone()).unwrap()["outcomes"][0]["status"], "restored");
+    assert_eq!(std::fs::read(a.path("extra.txt")).unwrap(), b"synthetic duplicate");
+    assert!(a.call(undo).is_err());
+    assert_eq!(a.call(json!({"do":"careRecovery"})).unwrap()["batches"], json!([]));
+}
+
+#[test]
+fn system_care_rechecks_both_files_and_rejects_replayed_or_forged_selections() {
+    let a = app_in(tempfile::Builder::new().prefix("sample-").tempdir().unwrap());
+    for name in ["extra.txt", "keep.txt"] {
+        let (_, apply) = system_care_preview(&a);
+        std::fs::write(a.path(name), b"edited").unwrap();
+        assert_eq!(a.call(apply).unwrap()["outcomes"][0]["status"], "skipped");
+        assert_eq!(std::fs::read(a.path(name)).unwrap(), b"edited");
+        assert!(a.path("extra.txt").exists());
+    }
+    let (p, apply) = system_care_preview(&a);
+    assert!(a
+        .call(json!({"do":"careApply","plan":p["plan"],"items":["not-selected"]}))
+        .is_err());
+    assert!(a.call(apply).is_err());
+    let (p, apply) = system_care_preview(&a);
+    a.call(json!({"do":"careDismiss","plan":p["plan"]})).unwrap();
+    assert!(a.call(apply).is_err());
+    let (_, apply) = system_care_preview(&a);
+    std::fs::hard_link(a.path("extra.txt"), a.path("alias.txt")).unwrap();
+    assert_eq!(a.call(apply).unwrap()["outcomes"][0]["status"], "skipped");
+    assert!(a.path("extra.txt").exists());
+    assert!(a.call(json!({"do":"careRestore","batch":"..","items":[]})).is_err());
+    let v = a.call(json!({"do":"careVitals"})).unwrap();
+    assert!(v["cores"].as_u64().unwrap() > 0);
+    assert!(v.get("folder").is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn system_care_refuses_a_redirected_parent_and_a_replaced_selection() {
+    let a = app_in(tempfile::Builder::new().prefix("sample-").tempdir().unwrap());
+    let (_, apply) = system_care_preview(&a);
+    std::fs::rename(a.path("extra.txt"), a.path("actual.txt")).unwrap();
+    std::os::unix::fs::symlink(a.path("actual.txt"), a.path("extra.txt")).unwrap();
+    assert_eq!(a.call(apply).unwrap()["outcomes"][0]["status"], "skipped");
+    std::os::unix::fs::symlink(a.dir.path(), a.path("alias")).unwrap();
+    *a.shell.files.lock().unwrap() = vec![a.path("keep.txt"), a.path("alias/actual.txt")];
+    let p = a.call(json!({"do":"careCopies","id":"linked"})).unwrap();
+    assert_eq!(p["items"], json!([]));
+    assert_eq!(std::fs::read(a.path("actual.txt")).unwrap(), b"synthetic duplicate");
+}
+
+#[test]
+fn system_care_applies_only_the_previewed_cache_and_can_restore_before_discard() {
+    // Use a separate process so this fixture never redirects another test's home folder.
+    const FIXTURE: &str = "QH_SYNTHETIC_CACHE_HOME";
+    let Some(path) = std::env::var_os(FIXTURE) else {
+        let home = tempfile::Builder::new().prefix("sample-").tempdir().unwrap();
+        let root = home.path().canonicalize().unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "system_care_applies_only_the_previewed_cache_and_can_restore_before_discard",
+            ])
+            .env("HOME", &root)
+            .env("USERPROFILE", &root)
+            .env(FIXTURE, &root)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    };
+    let home = PathBuf::from(path);
+    assert_eq!(std::env::home_dir().as_deref(), Some(home.as_path()));
+    assert_eq!(
+        home.parent(),
+        Some(std::env::temp_dir().canonicalize().unwrap().as_path())
+    );
+    assert!(std::fs::read_dir(&home).unwrap().next().is_none());
+    let dir = home
+        .join(if cfg!(windows) {
+            "AppData/Local/npm-cache"
+        } else {
+            ".npm"
+        })
+        .join("_cacache/content-v2/sha512/aa/bb");
+    std::fs::create_dir_all(&dir).unwrap();
+    let original = dir.join("a".repeat(124));
+    let recent = dir.join("b".repeat(124));
+    std::fs::write(&recent, b"still in use").unwrap();
+    let mut f = std::fs::File::create_new(&original).unwrap();
+    std::io::Write::write_all(&mut f, b"old cache").unwrap();
+    f.set_modified(std::time::SystemTime::now() - Duration::from_secs(31 * 86400))
+        .unwrap();
+    drop(f);
+    let a = app();
+    let hold = || {
+        let p = a
+            .call(json!({"do":"careCaches","id":"synthetic","browser":false}))
+            .unwrap();
+        assert_eq!(p["items"].as_array().unwrap().len(), 1, "{p}");
+        assert_eq!(std::fs::read(&original).unwrap(), b"old cache");
+        let ids = json!([p["items"][0]["id"]]);
+        let result = a.call(json!({"do":"careApply","plan":p["plan"],"items":ids})).unwrap();
+        assert_eq!(result["outcomes"][0]["status"], "moved");
+        assert!(!original.exists());
+        (result["batch"].clone(), ids)
+    };
+    let (batch, items) = hold();
+    let restored = a.call(json!({"do":"careRestore","batch":batch,"items":items})).unwrap();
+    assert_eq!(restored["outcomes"][0]["status"], "restored");
+    let (batch, items) = hold();
+    assert!(a
+        .call(json!({"do":"careDiscardCache","batch":batch,"items":items,"confirmation":"delete"}))
+        .is_err());
+    assert!(a
+        .call(json!({"do":"careDiscardCache","batch":batch,"items":["wrong"],"confirmation":"DELETE"}))
+        .is_err());
+    assert_eq!(
+        a.call(json!({"do":"careRecovery"})).unwrap()["batches"][0]["items"][0]["id"],
+        items[0]
+    );
+    let discarded = a
+        .call(json!({"do":"careDiscardCache","batch":batch,"items":items,"confirmation":"DELETE"}))
+        .unwrap();
+    assert_eq!(discarded["outcomes"][0]["status"], "discarded");
+    assert_eq!(a.call(json!({"do":"careRecovery"})).unwrap()["batches"], json!([]));
+    assert!(!original.exists());
+    assert_eq!(std::fs::read(&recent).unwrap(), b"still in use");
+}
+
+#[test]
+fn system_care_management_never_accepts_a_program_or_destination() {
+    for field in ["url", "path", "command", "uninstall"] {
+        let mut request = json!({"do":"careManage","startup":true});
+        request[field] = json!("example");
+        assert!(serde_json::from_value::<Command>(request).is_err());
+    }
+    for startup in [true, false] {
+        assert!(serde_json::from_value::<Command>(json!({"do":"careManage","startup":startup})).is_ok());
+    }
+}
+
+#[test]
+fn system_care_monitoring_requires_consent_and_keeps_only_the_settings_after_restart() {
+    let a = app();
+    let initial = a.call(json!({"do":"careMonitor"})).unwrap();
+    assert_eq!(initial["running"], false);
+    assert_eq!(initial["history"], json!([]));
+    let mut settings = initial["settings"].clone();
+    settings["enabled"] = json!(true);
+    settings["intervalMinutes"] = json!(2);
+    assert!(a.call(json!({"do":"careSetMonitor","settings":settings})).is_err());
+    settings["intervalMinutes"] = json!(1);
+    let status = a.call(json!({"do":"careSetMonitor","settings":settings})).unwrap();
+    assert_eq!(status["running"], true);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let event = a
+            .events
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .unwrap();
+        if let Event::CareMonitor(s) = event {
+            if !s.history.is_empty() {
+                assert_eq!(s.history.len(), 1);
+                assert_eq!(s.history[0].reason, "checked");
+                break;
+            }
+        }
+    }
+    let file = a.path("config/system-care-monitor.json");
+    let stored: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+    assert_eq!(stored, settings);
+    let a = a.reopen();
+    assert_eq!(a.b.care_monitor().settings.interval_minutes, 1);
+    assert!(a.b.care_monitor().running);
+    settings["enabled"] = json!(false);
+    let stopped = a.call(json!({"do":"careSetMonitor","settings":settings})).unwrap();
+    assert_eq!(stopped["running"], false);
+    assert_eq!(stopped["history"], json!([]));
+    assert!(!a.reopen().b.care_monitor().running);
+}
+
+#[test]
+fn system_care_rejects_unreviewed_app_changes_and_cannot_take_a_path_or_command() {
+    let a = app();
+    for mut request in [
+        json!({"do":"careAppReview","token":"../example"}),
+        json!({"do":"careAppRemove","plan":"forged","confirmation":"Example"}),
+        json!({"do":"careAppVerify","plan":"forged"}),
+        json!({"do":"careLeftovers","plan":"forged","id":"example"}),
+    ] {
+        assert!(a.call(request.clone()).is_err());
+        request["command"] = json!("example");
+        assert!(serde_json::from_value::<Command>(request).is_err());
+    }
+    let details = a.call(json!({"do":"careDevice"})).unwrap();
+    assert_eq!(details["platform"], std::env::consts::OS);
+    assert_eq!(details["architecture"], std::env::consts::ARCH);
+    assert!(details.get("totalMemoryMiB").is_some());
+    assert!(details.get("osVersion").is_some());
 }

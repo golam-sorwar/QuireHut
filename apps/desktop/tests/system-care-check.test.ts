@@ -1,0 +1,157 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mount, flushPromises, enableAutoUnmount } from '@vue/test-utils';
+import { cacheTotal, eligibleRows, findings, keyFor, recoveryTotal, summarise, verdict } from '@/lib/system-care/check';
+import CareCheck from '@/components/system-care/CareCheck.vue';
+import type { CareItem } from '@/bindings/CareItem';
+import type { CarePlan } from '@/bindings/CarePlan';
+import type { SystemCareContext } from '@/lib/system-care/contract';
+import { settings } from '@/lib/store';
+const call = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/bridge', async (real) => ({ ...(await real<typeof import('@/lib/bridge')>()), call }));
+const context: SystemCareContext = {
+  tabId: 'test',
+  revision: 1,
+  visible: true,
+  busy: false,
+  error: '',
+  snapshot: null,
+  folder: null,
+};
+const sample: CareItem = { id: 'a', source: 'npm downloads', name: 'Package cache', bytes: 1024, keeper: null, modified: 123 };
+const web: CareItem = { ...sample, id: 'b', name: 'Page data', source: 'Firefox · profile 1' };
+const plan = (item: CareItem): CarePlan => ({
+  plan: 'plan-' + item.id,
+  items: [item],
+  skipped: 0,
+  limited: false,
+  sources: [{ name: item.source, status: 'Checked', count: 1 }],
+});
+const open = () => mount(CareCheck, { props: { context, enabled: true } });
+function reply(name: string, args: { browser?: boolean; plan?: string } = {}) {
+  if (name === 'careCaches') return plan(args.browser ? web : sample);
+  if (name === 'careApps') throw new Error('inaccessible');
+  if (name === 'careApply') {
+    if (args.plan === 'plan-a') throw new Error('old plan');
+    return { batch: 'batch-b', outcomes: [{ ...web, status: 'moved' }] };
+  }
+  if (name === 'careRestore') return { batch: 'batch-b', outcomes: [{ ...web, status: 'restored' }] };
+  if (name === 'careRecovery') return { batches: [], unavailable: 0 };
+  return null;
+}
+enableAutoUnmount(afterEach);
+beforeEach(() => {
+  call.mockReset().mockImplementation(async (...args) => reply(args[0], args[1]));
+  settings.keepCareTotals = false;
+  settings.careIgnored = [];
+  settings.careTotals = [];
+});
+afterEach(() => {
+  vi.useRealTimers();
+  settings.keepCareTotals = false;
+  settings.careIgnored = [];
+  settings.careTotals = [];
+});
+describe('Care Check', () => {
+  it('never counts a repeated selection or offers unverified thumbnails or an ignored profile', () => {
+    const data = {
+      cleanup: { ...plan(sample), items: [sample, sample, { ...sample, id: 'c', source: 'Thumbnail cache · normal' }] },
+      privacy: plan(web),
+    };
+    expect(
+      eligibleRows(data, [keyFor('Firefox · profile 9')])
+        .filter((r) => r.allowed)
+        .map((r) => r.item.id),
+    ).toEqual(['a']);
+    expect(eligibleRows(data, []).map((r) => r.safety)).toEqual(['Rebuilds at a cost', 'Protected', 'Rebuilds at a cost']);
+  });
+  it('keeps failed and incomplete readings distinct from an empty result', () => {
+    expect(verdict(findings({}, [], undefined)).title).toBe('Not fully checked');
+    expect(cacheTotal({ ...plan(web), limited: true })).toBeNull();
+    expect(
+      cacheTotal({ ...plan(web), items: [], sources: [{ name: 'Firefox', count: 0, status: 'In use or locked' }] }),
+    ).toBeNull();
+    expect(recoveryTotal({ batches: [], unavailable: 1 })).toBeNull();
+    expect(recoveryTotal({ batches: [], unavailable: 0 })).toBe(0);
+    expect(findings({ privacy: null }, [], false).find((r) => r.id === 'privacy')!.value).toBe('Not fully checked');
+  });
+  it('does not offer undo for an unreported or mismatched file identifier', () => {
+    const result = summarise({ batch: 'c', outcomes: [{ ...sample, id: 'b', status: 'moved' }] }, [sample, web], 'moved');
+    expect(result.failed).toEqual([sample, web]);
+    expect(result.done).toEqual([]);
+  });
+  it('finishes the remaining areas, confirms both sources, and restores only the successful part', async () => {
+    const w = open();
+    await w.get('[data-testid=sc-start-check]').trigger('click');
+    await flushPromises();
+    expect(w.findAll('article.result')).toHaveLength(6);
+    expect(w.text()).toContain('Not fully checked');
+    expect(w.get('[data-testid=sc-review-plan]').attributes('disabled')).toBeDefined();
+    await w.get('[data-testid=sc-check-cleanup]').trigger('click');
+    await w.get('[data-testid=sc-check-item]').setValue(true);
+    await w
+      .findAll('button')
+      .find((b) => b.text() === 'Browser caches')!
+      .trigger('click');
+    await w.get('[data-testid=sc-check-item]').setValue(true);
+    await w.get('[data-testid=sc-review-plan]').trigger('click');
+    expect(w.get('[data-testid=sc-check-apply]').attributes('disabled')).toBeDefined();
+    expect(call.mock.calls.filter(([cmd]) => cmd === 'careApply')).toHaveLength(0);
+    await w.get('[data-testid=sc-check-closed]').setValue(true);
+    await w.get('[data-testid=sc-check-apply]').trigger('click');
+    await flushPromises();
+    expect(call.mock.calls.filter(([cmd]) => cmd === 'careApply').map(([, args]) => args.items)).toEqual([['a'], ['b']]);
+    expect(w.text()).toContain('1 unverified');
+    expect(w.text()).toContain('Moving freed 0 B');
+    expect(w.findAll('[data-testid=sc-check-undo]')).toHaveLength(1);
+    await w.get('[data-testid=sc-check-undo]').trigger('click');
+    await flushPromises();
+    expect(call).toHaveBeenCalledWith('careRestore', { batch: 'batch-b', items: ['b'] });
+    expect(call.mock.calls.some(([cmd]) => cmd === 'careDiscardCache' || cmd === 'setSettings')).toBe(false);
+  });
+  it('drops a late reply on cancellation and releases its unused plan', async () => {
+    let resolve!: (p: CarePlan) => void;
+    const waiting = new Promise<CarePlan>((r) => {
+      resolve = r;
+    });
+    call.mockImplementation(async (name, args) => (name === 'careCaches' && !args.browser ? waiting : reply(name, args)));
+    const w = open();
+    await w.get('[data-testid=sc-start-check]').trigger('click');
+    await flushPromises();
+    await w.get('[data-testid=sc-stop-check]').trigger('click');
+    resolve(plan(sample));
+    await flushPromises();
+    expect(w.text()).toContain('Check cancelled');
+    expect(call).toHaveBeenCalledWith('careDismiss', { plan: 'plan-a' });
+    expect(call).toHaveBeenCalledWith('careDismiss', { plan: 'plan-b' });
+  });
+  it('prevents a stale plan from applying and saves only explicitly enabled aggregate readings', async () => {
+    vi.useFakeTimers();
+    settings.keepCareTotals = true;
+    const w = open();
+    await w.get('[data-testid=sc-start-check]').trigger('click');
+    await flushPromises();
+    expect(settings.careTotals[0]).toEqual({ at: expect.any(Number), caches: 1024, browser: 1024, held: 0 });
+    await w.get('[data-testid=sc-check-cleanup]').trigger('click');
+    await w.get('[data-testid=sc-check-item]').setValue(true);
+    await vi.advanceTimersByTimeAsync(300000);
+    expect(w.text()).toContain('out of date');
+    expect(call.mock.calls.some(([cmd]) => cmd === 'careApply')).toBe(false);
+  });
+  it('always leaving a source clears its current selection and keeps the other source available', async () => {
+    const w = open();
+    await w.get('[data-testid=sc-start-check]').trigger('click');
+    await flushPromises();
+    await w.get('[data-testid=sc-check-cleanup]').trigger('click');
+    await w.get('[data-testid=sc-check-item]').setValue(true);
+    await w.get('[data-testid=sc-always-leave]').trigger('click');
+    await flushPromises();
+    expect(settings.careIgnored).toEqual(['npm downloads']);
+    expect(w.get('[data-testid=sc-check-item]').attributes('disabled')).toBeDefined();
+    expect(w.get('[data-testid=sc-review-plan]').attributes('disabled')).toBeDefined();
+    await w
+      .findAll('button')
+      .find((b) => b.text() === 'Browser caches')!
+      .trigger('click');
+    expect(w.get('[data-testid=sc-check-item]').attributes('disabled')).toBeUndefined();
+  });
+});

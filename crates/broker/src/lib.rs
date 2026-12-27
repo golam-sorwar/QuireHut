@@ -10,6 +10,7 @@ mod publish;
 mod recovery;
 mod settings;
 mod store;
+mod system_care;
 mod unfinished;
 mod watch;
 
@@ -21,6 +22,7 @@ pub use publish::{MarkdownFormat, MarkdownStage, MarkdownStaged, Publishing};
 pub use recovery::Unsaved;
 pub use settings::{SavedRecipe, Settings, WatchRule};
 pub use store::{Broker, Work};
+pub use system_care::monitor::{CareMonitorSettings, CareMonitorStatus};
 pub use unfinished::Unfinished;
 
 use std::path::{Path, PathBuf};
@@ -36,6 +38,16 @@ pub trait Shell: Send + Sync {
     fn pick_save(&self, name: &str) -> Option<PathBuf>;
     fn open(&self, path: &Path) -> std::io::Result<()>;
     fn reveal(&self, path: &Path) -> std::io::Result<()>;
+    /// A fixed system destination. The caller cannot supply a path, URL or uninstaller.
+    fn open_trash(&self) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+    fn privacy_settings(&self) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+    fn manage_apps(&self, _startup: bool) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
     /// Opens [`WEBSITE`] in the default browser. It takes no address, so no other one can be asked for.
     fn open_website(&self) -> std::io::Result<()>;
     /// RGBA pixels of a picture on the clipboard.
