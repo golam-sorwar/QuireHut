@@ -3,6 +3,7 @@ import { ref } from 'vue';
 import { call } from '@/lib/bridge';
 
 export const clearedPlaces = ref(0);
+export const legacyChanges = ref(0);
 
 export async function loadLastPlace(handle: string, pageCount: number, keepRecents: boolean): Promise<number | null> {
   if (!handle || !keepRecents || pageCount <= 1) return null;

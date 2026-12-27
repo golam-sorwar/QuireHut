@@ -60,8 +60,10 @@ const theme = set('theme'),
   recents = computed({
     get: () => settings.keepRecents,
     set: (v: boolean) => {
-      if (!v) clearLegacyPlaces();
-      void saveSettings({ keepRecents: v }).then(refreshHistory);
+      void saveSettings({ keepRecents: v }).then(() => {
+        if (!settings.keepRecents) clearLegacyPlaces();
+        return refreshHistory();
+      });
     },
   });
 function clearLegacyPlaces() {
@@ -340,7 +342,7 @@ const parts = computed(() => {
                   <ToggleSwitch
                     v-model="recents"
                     label="Keep a list of files you opened and saved"
-                    hint="Names and times, only on this computer. Turning this off deletes the list."
+                    hint="Turning this off deletes the list, saved reading positions and private reading notes on this computer."
                   />
                   <ToggleSwitch
                     v-model="unsavedKept"

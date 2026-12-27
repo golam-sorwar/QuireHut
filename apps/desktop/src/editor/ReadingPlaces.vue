@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /** Places a person marked while reading. Kept in the app's private folder, never in the PDF. */
 import { computed, inject, ref, watch } from 'vue';
-import { clearedPlaces } from './lastPlace';
+import { clearedPlaces, legacyChanges } from './lastPlace';
 import type { ReadingPlace } from '@/bindings/ReadingPlace';
 import AppIcon from '@/components/AppIcon.vue';
 import { call } from '@/lib/bridge';
@@ -25,13 +25,12 @@ function readLegacy(): ReadingPlace[] {
     if (!raw) return [];
     const found: unknown = JSON.parse(raw);
     if (!Array.isArray(found)) return [];
-    const count = ed.info.value.pages.length;
     return found
       .flatMap((x): ReadingPlace[] => {
         if (!x || typeof x !== 'object') return [];
         const page = (x as { page?: unknown }).page,
           text = (x as { note?: unknown }).note;
-        return typeof page === 'number' && Number.isInteger(page) && page >= 0 && page < count
+        return typeof page === 'number' && Number.isInteger(page) && page >= 0 && Number.isSafeInteger(page)
           ? [{ page, note: typeof text === 'string' ? text.trim().slice(0, 300) : '' }]
           : [];
       })
@@ -47,8 +46,15 @@ function clearLegacyKey() {
   } catch {
     // Storage may be unavailable.
   }
+  legacyChanges.value++;
   legacy.value = [];
 }
+
+const incompatible = computed(() => legacy.value.some((p) => p.page >= ed.info.value.pages.length));
+// Resolving an old name in one tab also retires its offer in other tabs.
+watch(legacyChanges, () => {
+  legacy.value = settings.keepRecents ? readLegacy() : [];
+});
 
 let serial = 0;
 async function load() {
@@ -129,6 +135,7 @@ function remove(i: number) {
 }
 
 async function keepLegacy() {
+  if (incompatible.value) return;
   const token = serial;
   const merged = [...list.value];
   for (const item of legacy.value) {
@@ -154,6 +161,7 @@ function deleteLegacy() {
     <p v-if="changed" class="hint">This file has changed. Earlier notes are kept separate.</p>
     <div v-if="legacy.length && loaded" class="legacy stack" role="region" aria-label="Earlier notes">
       <p>These notes may belong to another file with the same name.</p>
+      <p v-if="incompatible">Some marked pages are missing here. Open the longer file to keep these notes.</p>
       <ul class="legacy-list">
         <li v-for="(p, i) in legacy" :key="`old-${p.page}-${i}`">
           <strong>Page {{ label(p.page) }}</strong
@@ -161,7 +169,7 @@ function deleteLegacy() {
         </li>
       </ul>
       <div class="row">
-        <button type="button" class="btn primary grow" :disabled="saving" @click="keepLegacy">Keep</button>
+        <button type="button" class="btn primary grow" :disabled="saving || incompatible" @click="keepLegacy">Keep</button>
         <button type="button" class="btn grow" :disabled="saving" @click="deleteLegacy">Delete</button>
       </div>
     </div>

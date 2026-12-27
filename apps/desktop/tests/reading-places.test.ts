@@ -130,6 +130,27 @@ describe('private reading places', () => {
     second.wrapper.unmount();
   });
 
+  it('preserves the whole set of earlier notes if a same-named PDF is too short', async () => {
+    const key = 'quirehut.reader:contract.pdf';
+    const raw = JSON.stringify([
+      { page: 0, note: 'Opening' },
+      { page: 4, note: 'Ending' },
+    ]);
+    localStorage.setItem(key, raw);
+    const short = mountPlaces('short', 'contract.pdf', 2);
+    const long = mountPlaces('long', 'contract.pdf', 6);
+    await flushPromises();
+    expect(short.wrapper.get('.legacy .primary').attributes('disabled')).toBeDefined();
+    expect(localStorage.getItem(key)).toBe(raw);
+    await long.wrapper.get('.legacy .primary').trigger('click');
+    await flushPromises();
+    expect(byHandle.get('long')).toEqual(JSON.parse(raw));
+    expect(short.wrapper.find('.legacy').exists()).toBe(false);
+    expect(byHandle.has('short')).toBe(false);
+    short.wrapper.unmount();
+    long.wrapper.unmount();
+  });
+
   it('stores nothing when history is turned off', async () => {
     settings.keepRecents = false;
     const view = mountPlaces('handle-secret', 'secret.pdf');
