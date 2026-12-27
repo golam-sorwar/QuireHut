@@ -618,6 +618,20 @@ impl Broker {
         to_json(serde_json::json!({ "markdown": o }))
     }
 
+    /// Clear the editor recovery copy only for the exact text that the notebook saved.
+    /// A later keystroke or an unavailable worker leaves the draft recoverable.
+    pub(crate) fn saved_note(&self, id: &str, text: &str) {
+        let Ok(paper) = self.paper(id) else { return };
+        let mut p = lock(&paper);
+        if p.path.is_some() || p.name != "Note.md" || p.is_saved() {
+            return;
+        }
+        if matches!(self.answer(id, &p, MdAsk::Wish(MdWish::Text)),Ok(MdAnswer::Text(value)) if value==text) {
+            p.saved = p.state();
+            self.keep_draft(id, &mut p, &[]);
+        }
+    }
+
     /// The present bytes as a private file.
     fn written(&self, id: &str, p: &Paper) -> Result<PathBuf> {
         let to = self.scratch.join(ff_jobs::id());

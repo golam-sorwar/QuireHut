@@ -184,7 +184,7 @@ describe('the notebook', () => {
     await click('Preview');
     await wrapper.get('input[type=checkbox]').setValue(true);
     await click('Save');
-    expect(saves.at(-1)?.text).toBe('# 🍐\n\n- [x] Bring the forms.');
+    await vi.waitFor(() => expect(saves.at(-1)?.text).toBe('# 🍐\n\n- [x] Bring the forms.'));
   });
   it('reads deleted notes without editing them, then restores', async () => {
     const { wrapper, click } = await setup({ noteId: note.id });
