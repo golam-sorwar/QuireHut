@@ -74,7 +74,7 @@ function assertNoCollision(jobs, jobId, artifacts, attempt) {
   const harmless = /^(?:try-(?:linux|windows) \([^()]+\)|wait-for-ci|draft)$/.test(name);
   ok(target || harmless || ['plan', 'media'].includes(name), 'Unknown retry scope');
   for (const artifact of artifacts) {
-    const diagnostic = artifact.name.match(/^tried-[a-z0-9-]+-attempt-([1-9]\d*)$/);
+    const diagnostic = artifact.name.match(/^(?:tried|engine-log)-[a-z0-9-]+-attempt-([1-9]\d*)$/);
     if (diagnostic && Number(diagnostic[1]) <= attempt) continue;
     ok(
       !diagnostic &&

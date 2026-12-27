@@ -142,7 +142,7 @@ async function trialArtifacts(run, jobs, get) {
   const page = await get('actions/runs/' + run.id + '/artifacts?per_page=100');
   if (page.artifacts.length !== page.total_count) return false;
   for (const artifact of page.artifacts) {
-    const diagnostic = artifact.name.match(/^tried-[a-z0-9-]+-attempt-([1-9]\d*)$/);
+    const diagnostic = artifact.name.match(/^(?:tried|engine-log)-[a-z0-9-]+-attempt-([1-9]\d*)$/);
     if (diagnostic && Number(diagnostic[1]) <= run.run_attempt) continue;
     if (artifact.expired !== false || !id(artifact.size_in_bytes) || !expected.delete(artifact.name)) return false;
   }

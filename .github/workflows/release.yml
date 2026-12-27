@@ -139,6 +139,14 @@ jobs:
         run: |
           sudo apt-get -o Acquire::Retries=3 update && sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends g++-mingw-w64-x86-64-posix nasm meson ninja-build pkgconf
           node scripts/ffmpeg.mjs windows-x64
+      - name: Keep the engine build log after a failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: engine-log-media-windows-x64-attempt-${{ github.run_attempt }}
+          path: vendor/logs/
+          if-no-files-found: ignore
+          retention-days: 7
       - run: |
           node scripts/ffmpeg.mjs --sources "$RUNNER_TEMP/sources"
           mkdir installers
@@ -279,6 +287,14 @@ jobs:
           node scripts/setup.mjs
           node scripts/tesseract.mjs
           node scripts/models.mjs bundle vendor/models restore restore-gentle
+      - name: Keep the engine build log after a failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: engine-log-${{ matrix.name }}-attempt-${{ github.run_attempt }}
+          path: vendor/logs/
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Save the native OCR engine
         if: github.ref == 'refs/heads/main' && steps.ocr.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6

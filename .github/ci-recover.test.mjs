@@ -442,6 +442,7 @@ function trial(branch = 'work/fix-mac-release-bundle') {
     'installer-linux-x64',
     'installer-windows-x64',
     'tried-linux-x64-attempt-1',
+    'engine-log-macos-apple-silicon-attempt-1',
     'tools-linux-x64',
     'tools-windows-x64',
   ].map((name) => ({ name, expired: false, size_in_bytes: 100 }));
@@ -595,6 +596,7 @@ test('owner trial recovery stops when evidence changes or an artifact would coll
     (s) => s.artifacts.splice(0, 1),
     (s) => s.artifacts.push({ ...s.artifacts[0], name: 'installer-macos-apple-silicon' }),
     (s) => s.artifacts.push({ ...s.artifacts[0], name: 'tried-macos-apple-silicon-attempt-2' }),
+    (s) => s.artifacts.push({ ...s.artifacts[0], name: 'engine-log-macos-apple-silicon-attempt-2' }),
   ]) {
     const s = trial();
     let waited = false;

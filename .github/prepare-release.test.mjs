@@ -425,6 +425,7 @@ test('a confirmed capacity failure retries only the affected draft job before an
       delete f.release;
     };
     f.artifacts.push({ name: 'tried-linux-x64-attempt-1', expired: false, size_in_bytes: 10 });
+    f.artifacts.push({ name: 'engine-log-linux-x64-attempt-1', expired: false, size_in_bytes: 10 });
     if (collision) {
       f.artifacts.push({ name: 'installer-linux-x64', expired: false, size_in_bytes: 10 });
       await rejects(f.execute(), /colliding artifact/);
@@ -914,6 +915,20 @@ test('old Rust caches are deleted after each group of builds, only on main and n
     match(jobs[name], /\n    if: github.ref == 'refs\/heads\/main' && !inputs.publish && !cancelled\(\)/);
     match(jobs[name], /\n    permissions:\n      contents: read\n      actions: write\n    steps:/);
     ok((jobs[name] + '\n').includes('run: node .github/ci-caches.mjs ' + entries + '\n'), name);
+  }
+});
+
+test('the log of a failed engine build is kept and never counts as an installer', () => {
+  const steps = (name) => section(name).split(/\n(?=      - )/);
+  const after = (list, text) => list[list.findIndex((step) => step.includes(text)) + 1];
+  for (const [list, build, name] of [
+    [steps('media'), 'node scripts/ffmpeg.mjs windows-x64', 'media-windows-x64'],
+    [steps('build'), 'name: Prepare PDF, OCR and model files', '${{ matrix.name }}'],
+  ]) {
+    const keep = after(list, build);
+    match(keep, /\n        if: failure\(\)\n/);
+    ok(keep.includes('name: engine-log-' + name + '-attempt-${{ github.run_attempt }}\n'), name);
+    match(keep, /path: vendor\/logs\/\n          if-no-files-found: ignore/);
   }
 });
 
