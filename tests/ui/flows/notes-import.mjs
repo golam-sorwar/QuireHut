@@ -33,9 +33,10 @@ with zipfile.ZipFile(sys.argv[1], 'x') as out:
   const body = view().getByLabel('Markdown source', { exact: true });
   const saved = () => view().getByText('Saved', { exact: true }).first().waitFor();
   await keys.press('ControlOrMeta+k');
-  await keys.type('Notes & Reminders');
-  await page.waitForTimeout(170);
-  await keys.press('Enter');
+  const box = page.getByRole('combobox', { name: 'Search tools' });
+  await box.fill('Notes & Reminders');
+  await page.getByRole('option', { selected: true }).filter({ hasText: 'Notes & Reminders' }).waitFor();
+  await box.press('Enter');
   await answer(notebook);
   await enter('Choose a folder');
   await enter('New note');

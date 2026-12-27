@@ -39,7 +39,15 @@ export default async function linkedTable({page, home, post, answer, shot, view}
   await shot('table-refresh');
   await button('Update table',modal).click();
   await linked.getByRole('cell',{name:'43'}).waitFor();
-  for(let i=0;i<60&&!readFileSync(path,'utf8').includes('\\\"43\\\"');i++)await page.waitForTimeout(100);
+  let saved = false;
+  for (let i = 0; i < 150; i++) {
+    if (readFileSync(path, 'utf8').includes('\\"43\\"')) {
+      saved = true;
+      break;
+    }
+    await page.waitForTimeout(100);
+  }
+  assert.ok(saved, 'linked note did not save the refreshed table value');
   const after=readFileSync(path,'utf8');
   assert.match(after,/000127/);
   assert.notEqual(after,before);

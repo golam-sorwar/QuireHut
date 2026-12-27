@@ -15,12 +15,12 @@ export default async function projectFile({ page, view, tool, answer, press, cra
     samples: { seed: 1, tables: [] }, routes: [],
   });
   const read = (file) => readFileSync(file, 'utf8');
-  const until = async (test) => {
-    for (let n = 0; n < 100; n++) {
+  const until = async (test, what = 'API project change was not recorded') => {
+    for (let n = 0; n < 150; n++) {
       if (await test()) return;
-      await page.waitForTimeout(80);
+      await page.waitForTimeout(100);
     }
-    assert.fail('API project change was not recorded');
+    assert.fail(what);
   };
   const openStudio = async () => {
     await tool('Developer Tools');

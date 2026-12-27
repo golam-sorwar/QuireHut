@@ -11,9 +11,10 @@ export default async function reminderRestart(a) {
   mkdirSync(notes);
 
   await k.press('ControlOrMeta+k');
-  await k.type('Notes & Reminders');
-  await p.waitForTimeout(170);
-  await k.press('Enter');
+  const box = p.getByRole('combobox', { name: 'Search tools' });
+  await box.fill('Notes & Reminders');
+  await p.getByRole('option', { selected: true }).filter({ hasText: 'Notes & Reminders' }).waitFor();
+  await box.press('Enter');
   await a.answer(notes);
   await enter('Choose a folder');
   await enter('New note');

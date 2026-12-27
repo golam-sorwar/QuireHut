@@ -19,24 +19,27 @@ const digest = (f) => createHash('sha256').update(readFileSync(f)).digest('hex')
 const helpers = (app) => {
   const { page } = app;
   const view = () => page.locator('.host:visible');
+  /** Opens a tool through the search box, waiting for its active result instead of sleeping. */
+  const pick = async (name) => {
+    await page.keyboard.press('ControlOrMeta+k');
+    const box = page.getByRole('combobox', { name: 'Search tools' });
+    await box.fill(name);
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    await page.locator('#palette-list [aria-selected="true"]').first().waitFor();
+    await box.press('Enter');
+  };
   return {
     ...app,
     view,
     shot: async (name) => shots && page.screenshot({ path: join(shots, `${name}.png`) }),
     /** The start page of Markdown Studio, or its next tab. */
     studio: async () => {
-      await page.keyboard.press('ControlOrMeta+k');
-      await page.keyboard.type('Markdown Studio');
-      await page.waitForTimeout(150);
-      await page.keyboard.press('Enter');
+      await pick('Markdown Studio');
       await view().getByRole('heading', { level: 1, name: 'Markdown Studio' }).waitFor();
     },
     /** Opens a tool the way a person would: through the search box. */
     tool: async (name, heading = name, level = 1) => {
-      await page.keyboard.press('ControlOrMeta+k');
-      await page.keyboard.type(name);
-      await page.waitForTimeout(150);
-      await page.keyboard.press('Enter');
+      await pick(name);
       await view().getByRole('heading', { level, name: heading }).waitFor();
     },
     choose: async (...files) => {
@@ -1361,7 +1364,7 @@ print(json.dumps(dict(exceptions=records('Exceptions'), matched=records('Matched
     await answer(join(out, 'studio.png'));
     const save = page.getByRole('button', { name: 'Save a copy' });
     await save.click({ timeout: 90000 });
-    for (let i = 0; i < 300 && !existsSync(join(out, 'studio.png')); i++) await page.waitForTimeout(100);
+    await until(() => existsSync(join(out, 'studio.png')), 'the saved studio image', 300);
     const b = readFileSync(join(out, 'studio.png'));
     assert.equal(b.readUInt32BE(16), 600, 'the file has the chosen width');
   },
@@ -1555,7 +1558,7 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     await shot('pages');
     await answer(join(out, 'edited.pdf'));
     await page.getByRole('button', { name: 'Save a copy' }).click();
-    for (let i = 0; i < 40 && !existsSync(join(out, 'edited.pdf')); i++) await page.waitForTimeout(100);
+    await until(() => existsSync(join(out, 'edited.pdf')), 'the redacted PDF copy', 150);
     const raw = readFileSync(join(out, 'edited.pdf'), 'latin1');
     assert.ok(!raw.includes('01 555 0100') && !/quirehut|sorwar/i.test(raw), 'the copy contains text it must not');
   },
@@ -1941,7 +1944,7 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     });
     await answer(join(out, 'edited.pdf'));
     await page.getByRole('button', { name: 'Save a copy' }).click();
-    for (let i = 0; i < 40 && !existsSync(join(out, 'edited.pdf')); i++) await page.waitForTimeout(100);
+    await until(() => existsSync(join(out, 'edited.pdf')), 'the edited PDF copy', 150);
     const said = execFileSync('pdftotext', ['-layout', join(out, 'edited.pdf'), '-']).toString();
     assert.match(
       said.replace(/\s+/g, ' '),
@@ -2386,7 +2389,7 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     await shot('shapes');
     await answer(join(out, 'flat.jpg'));
     await press('Save a copy');
-    for (let i = 0; i < 60 && !existsSync(join(out, 'flat.jpg')); i++) await page.waitForTimeout(100);
+    await until(() => existsSync(join(out, 'flat.jpg')), 'the straightened scan image', 150);
     assert.ok(existsSync(join(out, 'flat.jpg')));
     assert.equal(digest(join(fx, 'page-photo.jpg')), before);
     // Carry the saved edits, never the unedited original. Then choose a different pair.
@@ -4947,7 +4950,7 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
       const named = [];
       for (const [width, height] of sizes) {
         await page.setViewportSize({ width, height });
-        await page.waitForTimeout(150);
+        await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
         const found = await view().evaluate((host) => {
           const shown = (e) => e.getClientRects().length > 0;
           return [...host.querySelectorAll('[class*="fit-"]')].filter((bar) => shown(bar) && bar.querySelector('.bar-word')).map((bar) => {
@@ -5394,7 +5397,7 @@ const expected = `
   objects trust signing convert scan forms build share batch transfer jobs credit prepare ask foresee collide squeeze
   languages models review reviewing comparing printing assembling tables webpage markdown write outside grids
   studio drawings papers device profiles jam clips access tool-bars small-window json-studio system-care developer-tools text-base64 developer-files data-studio updates reviewed-ledger email-sandbox
-  feature-fixtures studio-budget workbook-layout workbook-fill document-letter weekly-plan api-keyboard document-runs workbook-million studio-starts answer-sheet document-formatting send-to workbook-edit sheet-window old-profile spreadsheet-print spreadsheet-visible spreadsheet-compare workspace-opening document-search document-review document-letters linked-places linked-table reminder-restart notes-import quick-note spreadsheet-repeat spreadsheet-summary spreadsheet-calculate api-project api-run api-workflow workspace-keys
+  feature-fixtures studio-budget workbook-layout workbook-fill document-letter weekly-plan api-keyboard document-runs workbook-million studio-starts answer-sheet document-formatting send-to workbook-edit sheet-window old-profile spreadsheet-print spreadsheet-visible spreadsheet-compare workspace-opening document-search document-review document-letters linked-places linked-table reminder-restart notes-import quick-note spreadsheet-repeat spreadsheet-summary spreadsheet-calculate api-project api-run api-full-run api-workflow workspace-keys
 `
   .trim()
   .split(/\s+/);

@@ -77,9 +77,10 @@ export default async function linkedPlaces({ page:p,home,post,answer,crash,shot,
   await link.waitFor();
   await crash();
   await k.press('ControlOrMeta+k');
-  await k.type('Notes & Reminders');
-  await p.waitForTimeout(170);
-  await k.press('Enter');
+  const box = p.getByRole('combobox', { name: 'Search tools' });
+  await box.fill('Notes & Reminders');
+  await p.getByRole('option', { selected: true }).filter({ hasText: 'Notes & Reminders' }).waitFor();
+  await box.press('Enter');
   await view().getByLabel('Search notes').pressSequentially('orders.xlsx');
   await view().locator('.entry').filter({hasText:'cell B7'}).first().press('Enter');
   await link.press('Enter');

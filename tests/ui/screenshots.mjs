@@ -6,35 +6,94 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { launch, root } from './app.mjs';
 
-const output = process.env.FF_SHOTS || join(root, 'docs/screenshots');
+const studiosOnly = process.argv.includes('--studios') || process.env.FF_STUDIOS === '1';
+const output = process.env.FF_SHOTS || join(root, studiosOnly ? '.private/studio-shots' : 'docs/screenshots');
 const images = new Map();
 async function capture(options, run) {
   const app = await launch({ scale: 2, ...options });
   const { page, answer } = app;
-  /** Opens a tool through the search box, wherever its shortcut stands. */
+  /** Opens a tool through the search box, waiting for its active result instead of sleeping. */
   const tool = async (name) => {
-    await page.keyboard.press('Control+k');
-    await page.keyboard.type(name);
-    await page.waitForTimeout(150);
-    await page.keyboard.press('Enter');
+    await page.keyboard.press('ControlOrMeta+k');
+    const box = page.getByRole('combobox', { name: 'Search tools' });
+    await box.fill(name);
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    await page.locator('#palette-list [aria-selected="true"]').first().waitFor();
+    await box.press('Enter');
   };
   try {
     const shot = async (name) => {
       await page.mouse.move(0, 0);
       await page.evaluate(() => document.fonts.ready);
+      await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
       await page.waitForFunction(() => [...document.images].every((img) => img.complete && img.naturalWidth));
-      await page.waitForTimeout(500);
+      await page.waitForTimeout(250);
       assert.equal(await page.title(), 'QuireHut');
       assert.deepEqual(app.remote, []);
       assert.deepEqual(app.errors, []);
       images.set(name, await page.screenshot({ animations: 'disabled', caret: 'hide' }));
       console.log(name);
     };
-    await run({ page, answer, shot, tool, home: app.home });
+    await run({ page, answer, shot, tool, home: app.home, post: app.post });
   } finally {
     await app.close();
   }
 }
+
+if (studiosOnly) {
+  const sizes = [
+    [1440, 900],
+    [900, 600],
+  ];
+  for (const theme of ['light', 'dark']) {
+    await capture({ theme, width: 1440, height: 900 }, async ({ page, answer, shot, tool, home, post }) => {
+      const view = () => page.locator('.host:visible');
+      execFileSync('python3', ['-I', join(root, 'tests/fixtures/features/make.py'), home]);
+      const notesDir = join(home, 'Notebook');
+      mkdirSync(notesDir);
+
+      // 1. Spreadsheet Studio
+      await post('/open', [join(home, 'orders.xlsx')]);
+      await view().getByRole('grid', { name: 'Orders' }).waitFor({ timeout: 30000 });
+      for (const [width, height] of sizes) {
+        await page.setViewportSize({ width, height });
+        await shot(`spreadsheet-${theme}-${width}x${height}`);
+      }
+
+      // 2. Document Studio
+      await post('/open', [join(home, 'letter.docx')]);
+      await view().locator('.reading .pages canvas').first().waitFor({ timeout: 60000 });
+      for (const [width, height] of sizes) {
+        await page.setViewportSize({ width, height });
+        await shot(`document-${theme}-${width}x${height}`);
+      }
+
+      // 3. Notes & Reminders
+      await tool('Notes & Reminders');
+      await view().getByRole('button', { name: 'Choose a folder', exact: true }).waitFor();
+      await answer(notesDir);
+      await view().getByRole('button', { name: 'Choose a folder', exact: true }).click();
+      await view().getByRole('button', { name: 'New note', exact: true }).click();
+      await view().getByLabel('Title', { exact: true }).fill('Garden plan');
+      await view().getByLabel('Markdown source', { exact: true }).fill('# Garden plan\n\n- [x] Measure beds\n- [ ] Order seeds\n');
+      for (const [width, height] of sizes) {
+        await page.setViewportSize({ width, height });
+        await shot(`notes-${theme}-${width}x${height}`);
+      }
+
+      // 4. API Studio
+      await tool('Developer Tools');
+      await view().getByRole('tab', { name: /API Studio/ }).click();
+      await view().getByRole('button', { name: 'New project', exact: true }).click();
+      await view().getByLabel('Address', { exact: true }).waitFor();
+      await view().getByText('Server stopped').waitFor();
+      for (const [width, height] of sizes) {
+        await page.setViewportSize({ width, height });
+        await shot(`api-${theme}-${width}x${height}`);
+      }
+    });
+  }
+} else {
 
 await capture({ width: 1024, height: 640 }, ({ shot }) => shot('small-1024x640'));
 await capture({ theme: 'dark' }, async ({ page, answer, shot, tool }) => {
@@ -108,6 +167,7 @@ await capture({}, async ({ page, answer, shot, tool, home }) => {
   await page.waitForTimeout(800);
   await shot('markdown');
 });
+}
 mkdirSync(output, { recursive: true });
 // The application packs its own pictures. WebP is a tenth of the size at this sharpness.
 const raw = mkdtempSync(join(tmpdir(), 'ff-shots-'));

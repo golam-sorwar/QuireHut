@@ -37,7 +37,15 @@ export default async function documentLetter({ page, tool, view, answer, post, o
   await dialog.getByLabel('Add page numbers to the footer').press('Space');
   await enter('Apply page setup', dialog);
   const checkpoint = () => post('/call', { do: 'runTool', kind: 'words.draft', handles: [], params: { act: 'read' } });
-  for (let i = 0; i < 100 && !(await checkpoint())?.blocks?.[0]?.paper?.numbers; i++) await page.waitForTimeout(100);
+  let checkpointed = false;
+  for (let i = 0; i < 150; i++) {
+    if ((await checkpoint())?.blocks?.[0]?.paper?.numbers) {
+      checkpointed = true;
+      break;
+    }
+    await page.waitForTimeout(100);
+  }
+  assert.ok(checkpointed, 'page setup checkpoint was not saved before restart');
   assert.equal((await checkpoint()).blocks[0].paper.header, 'School library');
   await crash();
   await open();
