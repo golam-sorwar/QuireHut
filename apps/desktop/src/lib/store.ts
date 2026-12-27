@@ -143,7 +143,12 @@ export const modeSetters = new Map<string, (mode: string) => void | Promise<bool
 export const imageEdits = new Map<string, { changed: () => boolean; showExport: () => void; saved: () => string | undefined }>();
 export const handovers = new Map<
   string,
-  { unfinished: () => boolean; ready: () => Promise<boolean>; markedOnly?: () => object | null }
+  {
+    unfinished: () => boolean;
+    ready: () => Promise<boolean>;
+    markedOnly?: () => object | null;
+    flushPosition?: () => Promise<void>;
+  }
 >();
 /** Opens export for the Markdown document already on screen, including unsaved text. */
 export const studioActions = new Map<string, { export: () => void }>();
@@ -615,6 +620,15 @@ export function underWay(job: string): boolean {
   return !!s && !ended(s.state);
 }
 
+// A pending reading position needs the session until the write finishes.
+async function closeDocument(session: string, flushPosition?: () => Promise<void>) {
+  try {
+    if (flushPosition) await flushPosition();
+  } finally {
+    await call('close', { session });
+  }
+}
+
 export const closing = ref<Tab | null>(null);
 export function closeTab(id: string, sure = false): void {
   const i = tabs.findIndex((t) => t.id === id),
@@ -632,6 +646,7 @@ export function closeTab(id: string, sure = false): void {
   savers.delete(id);
   actions.delete(id);
   modeSetters.delete(id);
+  const flushPosition = handovers.get(id)?.flushPosition;
   handovers.delete(id);
   reviewedTables.delete(id);
   recoveredReviews.delete(id);
@@ -641,7 +656,7 @@ export function closeTab(id: string, sure = false): void {
   }
   if (t.kind === 'document') {
     forget(t.session.session);
-    void call('close', { session: t.session.session }).catch(report);
+    void closeDocument(t.session.session, flushPosition).catch(report);
   }
   if (activeId.value === id) activeId.value = (tabs[i] ?? tabs[i - 1] ?? home).id;
 }

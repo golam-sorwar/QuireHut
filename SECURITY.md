@@ -10,7 +10,7 @@ If you accidentally exposed a credential, revoke or rotate it immediately. Never
 
 ## Private reading records
 
-The broker checks the opened file identity and matches its canonical path and SHA-256 digest before returning stored reading places. Equal names or equal bytes in another folder do not transfer a note. The page receives an opaque reference. Explicit renames inside the app update stored locations. Earlier name-only entries need a decision before migration.
+The broker checks the opened file identity and matches its canonical path and SHA-256 digest before returning stored reading places. Equal names or equal bytes in another folder do not transfer a note. The page receives an opaque reference. Explicit renames inside the app update stored locations. The broker reuses a digest for an open file only while its identity, length and modification time match. A successful in-place save carries the record to the saved bytes. After an external change the reader sees only a count until they request the earlier notes. Earlier name-only entries need a decision before migration.
 
 Reading records are local application data and may contain sensitive text and file paths. They are separate from PDF annotations. Clear private notes removes the stored records. Turning off file history also disables persistence. The viewer excludes working copies from this store.
 

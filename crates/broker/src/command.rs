@@ -652,6 +652,14 @@ pub enum Command {
     FilePlaces {
         handle: String,
     },
+    EarlierPlaces {
+        handle: String,
+    },
+    ResolvePlaces {
+        handle: String,
+        id: String,
+        keep: bool,
+    },
     SavePlaces {
         handle: String,
         places: Vec<crate::ReadingPlace>,

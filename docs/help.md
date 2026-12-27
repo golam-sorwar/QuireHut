@@ -457,7 +457,11 @@ As you fill in a form, the panel lists required fields, values that may not fit,
 
 With history on, reopening the same PDF takes you back to the last page you read. Choose **Back to page 1** when the message appears to start again. In **Read**, open **My places** to mark a page and add a private note. The PDF stays unchanged.
 
-An earlier version grouped notes by file name. If a warning appears, check the notes before choosing **Keep**. If the file is too short, open the longer file first. **Delete** removes those earlier notes. **Settings → Privacy → Clear private notes** removes saved places, notes and reading positions for all PDFs. Turning off file history also clears them.
+When you replace the open PDF in QuireHut, your notes and reading position follow it. A new copy starts without them. If a page disappears, its note stays in **My places** and the page is marked as missing. You can jump to it again if you undo the edit.
+
+If another app changes the PDF, **My places** shows how many earlier notes it found. Choose **Show them**, then **Keep for this version** or **Delete**. You can leave them for later. Older versions of QuireHut grouped notes by file name. Check those notes before choosing **Keep**. If the file is too short, open the longer file first.
+
+**Settings → Privacy → Clear private notes** removes saved places, notes and reading positions for all PDFs. Turning off file history also clears them.
 
 ## Many files
 

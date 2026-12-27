@@ -47,6 +47,10 @@ pub struct FilePlaces {
     pub status: FileRefStatus,
     pub places: Vec<ReadingPlace>,
     pub last_page: Option<u32>,
+    // Number of marks in the previous version offered for review.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub earlier: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -198,88 +202,164 @@ impl ReadingStore {
         records.iter().position(|r| r.path == canon && r.sha256 == sha256)
     }
 
-    /// Reads the saved places and last page for a file without exposing any path.
-    pub fn for_path(&self, path: &Path) -> Result<FilePlaces> {
-        let (canon, sha256, _) = self.fingerprint(path)?;
-        let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
-        if !self.on.load(Ordering::Relaxed) || self.is_scratch(&canon) {
-            return Ok(FilePlaces {
-                id: String::new(),
-                status: FileRefStatus::Found,
-                places: vec![],
-                last_page: None,
-            });
-        }
-        let records = self.load()?;
-        if let Some(i) = Self::find_index(&records, &canon, &sha256) {
-            let r = &records[i];
-            return Ok(FilePlaces {
-                id: r.id.clone(),
-                status: FileRefStatus::Found,
-                places: r.places.clone(),
-                last_page: r.last_page,
-            });
-        }
-        Ok(FilePlaces {
-            id: String::new(),
-            status: if records.iter().any(|r| r.path == canon) {
+    fn previous<'a>(records: &'a [Record], path: &Path, hash: &str) -> Option<&'a Record> {
+        records
+            .iter()
+            .find(|r| r.path == path && r.sha256 != hash && !r.places.is_empty())
+    }
+
+    fn view(records: &[Record], path: &Path, hash: &str) -> FilePlaces {
+        let current = Self::find_index(records, path, hash).map(|i| &records[i]);
+        let earlier = Self::previous(records, path, hash).map(|r| r.places.len());
+        let changed = earlier.is_some() || (current.is_none() && records.iter().any(|r| r.path == path));
+        FilePlaces {
+            id: current.map(|r| r.id.clone()).unwrap_or_default(),
+            places: current.map(|r| r.places.clone()).unwrap_or_default(),
+            last_page: current.and_then(|r| r.last_page),
+            earlier,
+            status: if changed {
                 FileRefStatus::Changed
             } else {
                 FileRefStatus::Found
             },
-            places: vec![],
+        }
+    }
+
+    /// The default reply contains only the count of earlier marks. Reading them
+    /// requires the separate action in the open document.
+    pub fn for_path(&self, path: &Path) -> Result<FilePlaces> {
+        if !self.on.load(Ordering::Relaxed) || self.is_scratch(path) {
+            return Ok(Self::view(&[], path, ""));
+        }
+        let (canon, hash, _) = self.fingerprint(path)?;
+        let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(Self::view(&self.load()?, &canon, &hash))
+    }
+
+    pub fn earlier(&self, path: &Path) -> Result<FilePlaces> {
+        let (canon, hash, _) = self.fingerprint(path)?;
+        let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
+        let records = self.load()?;
+        let old = Self::previous(&records, &canon, &hash).ok_or(FfError::InputChanged)?;
+        Ok(FilePlaces {
+            id: old.id.clone(),
+            status: FileRefStatus::Changed,
+            places: old.places.clone(),
             last_page: None,
+            earlier: None,
         })
     }
 
-    /// Saves reading places for a file. Does nothing when privacy settings forbid storing history.
-    pub fn set_places(&self, path: &Path, places: Vec<ReadingPlace>) -> Result<FilePlaces> {
-        let (canon, sha256, bytes) = self.fingerprint(path)?;
+    fn join_marks(current: &mut Record, previous: Record) -> Result<()> {
+        current.places.extend(previous.places);
+        current
+            .places
+            .sort_by(|a, b| a.page.cmp(&b.page).then_with(|| a.note.cmp(&b.note)));
+        current.places.dedup();
+        if current.places.len() > MAX_PLACES {
+            return Err(FfError::invalid("too many places for this file"));
+        }
+        current.last_page = current.last_page.or(previous.last_page);
+        Ok(())
+    }
+
+    /// Move only the reviewed version, leaving newer notes and other files alone.
+    pub fn resolve(&self, path: &Path, id: &str, keep: bool) -> Result<FilePlaces> {
+        let (canon, hash, bytes) = self.fingerprint(path)?;
         let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
+        let mut records = self.load()?;
+        let i = records
+            .iter()
+            .position(|r| r.path == canon && r.sha256 != hash && !r.places.is_empty())
+            .ok_or(FfError::InputChanged)?;
+        if !self.on.load(Ordering::Relaxed) || records[i].id != id {
+            return Err(FfError::InputChanged);
+        }
+        let mut old = records.remove(i);
+        if keep {
+            if let Some(i) = Self::find_index(&records, &canon, &hash) {
+                Self::join_marks(&mut records[i], old)?;
+                records[i].updated_at = now_secs();
+            } else {
+                old.sha256 = hash.clone();
+                old.bytes = bytes;
+                old.updated_at = now_secs();
+                records.push(old);
+            }
+        }
+        self.save(&mut records)?;
+        Ok(Self::view(&records, &canon, &hash))
+    }
+
+    /// Only the record for the exact source may follow a replacement. A second
+    /// path to the same file is a different destination for reading places.
+    pub fn before_replace(&self, path: &Path, to: &Path) -> Option<String> {
+        if !self.on.load(Ordering::Relaxed) || !self.file().is_file() || canonical(path) != canonical(to) {
+            return None;
+        }
+        let current = self.for_path(path).ok()?;
+        (!current.id.is_empty()).then_some(current.id)
+    }
+
+    /// Use the verified output's digest. Reading the destination again could
+    /// instead attach the notes to a subsequent edit by a different program.
+    pub fn replaced(&self, to: &Path, id: &str, hash: String, bytes: u64) -> Result<()> {
+        let path = canonical(to);
+        let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
+        let mut records = self.load()?;
+        let Some(i) = records.iter().position(|r| r.id == id && r.path == path) else {
+            // Clearing notes during a save must not recreate them.
+            return Ok(());
+        };
+        let mut current = records.remove(i);
+        if let Some(j) = Self::find_index(&records, &path, &hash) {
+            Self::join_marks(&mut current, records.remove(j))?;
+        }
+        current.sha256 = hash;
+        current.bytes = bytes;
+        current.updated_at = now_secs();
+        records.push(current);
+        self.save(&mut records)
+    }
+
+    /// Saves all marked pages, including any no longer present in the PDF.
+    pub fn set_places(&self, path: &Path, places: Vec<ReadingPlace>) -> Result<FilePlaces> {
         if places.len() > MAX_PLACES {
             return Err(FfError::invalid("too many places for this file"));
         }
         let cleaned = clean_places(places);
-        if !self.on.load(Ordering::Relaxed) || self.is_scratch(&canon) {
+        if !self.on.load(Ordering::Relaxed) || self.is_scratch(path) {
             return Ok(FilePlaces {
-                id: String::new(),
-                status: FileRefStatus::Found,
                 places: cleaned,
-                last_page: None,
+                ..Self::view(&[], path, "")
             });
+        }
+        let (canon, hash, bytes) = self.fingerprint(path)?;
+        let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
+        if !self.on.load(Ordering::Relaxed) {
+            return Ok(Self::view(&[], path, ""));
         }
         let mut records = self.load()?;
-        let at = now_secs();
-        let idx = if let Some(i) = Self::find_index(&records, &canon, &sha256) {
-            records[i].path = canon;
-            records[i].sha256 = sha256;
-            records[i].bytes = bytes;
-            records[i].places = cleaned.clone();
-            records[i].updated_at = at;
-            i
-        } else {
+        if let Some(i) = Self::find_index(&records, &canon, &hash) {
+            if cleaned.is_empty() && records[i].last_page.is_none() {
+                records.remove(i);
+            } else {
+                records[i].places = cleaned;
+                records[i].updated_at = now_secs();
+            }
+        } else if !cleaned.is_empty() {
             records.push(Record {
                 id: ff_jobs::id(),
-                sha256,
+                sha256: hash.clone(),
                 bytes,
-                path: canon,
-                places: cleaned.clone(),
+                path: canon.clone(),
+                places: cleaned,
                 last_page: None,
-                updated_at: at,
+                updated_at: now_secs(),
             });
-            records.len() - 1
-        };
-        let result = FilePlaces {
-            id: records[idx].id.clone(),
-            status: FileRefStatus::Found,
-            places: records[idx].places.clone(),
-            last_page: records[idx].last_page,
-        };
-        if records[idx].places.is_empty() && records[idx].last_page.is_none() {
-            records.remove(idx);
         }
         self.save(&mut records)?;
-        Ok(result)
+        Ok(Self::view(&records, &canon, &hash))
     }
 
     /// Records the page where a person stopped reading, following the same privacy setting.

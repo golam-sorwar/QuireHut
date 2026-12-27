@@ -193,6 +193,8 @@ interface Results {
   forgetHistory: null;
   clearHistory: null;
   filePlaces: FilePlaces;
+  earlierPlaces: FilePlaces;
+  resolvePlaces: FilePlaces;
   savePlaces: FilePlaces;
   setLastPlace: null;
   placeStatus: FileRefStatus;

@@ -100,7 +100,6 @@ watch(
 );
 editors.set(props.tab.id, ed);
 unsaved.set(props.tab.id, () => ed.pending.value);
-handovers.set(props.tab.id, { unfinished: ed.unfinished, ready: ed.ready, markedOnly: ed.markedOnly });
 const visible = useVisible(),
   root = useTemplateRef<HTMLElement>('root'),
   rail = useTemplateRef<HTMLElement>('rail');
@@ -475,13 +474,19 @@ onMounted(() => {
   void nextTick(() => lastPlace.restore());
 });
 const lastPlace = createLastPlaceTracker({
-  handle: () => props.tab.file.handle,
+  handle: () => props.tab.session.session,
   pageCount: () => pages.value.length,
   currentPage: () => ed.current.value,
   keepRecents: () => settings.keepRecents,
   jumpTo: (page) => {
     void jumpTo(page, 0);
   },
+});
+handovers.set(props.tab.id, {
+  unfinished: ed.unfinished,
+  ready: ed.ready,
+  markedOnly: ed.markedOnly,
+  flushPosition: lastPlace.flush,
 });
 watch(ed.current, (page) => {
   lastPlace.record(page);
@@ -1293,7 +1298,8 @@ useShortcuts({
   background: var(--panel);
   border-bottom: 1px solid var(--line);
   position: relative;
-  z-index: 6;
+  /* The save menu must open above the reading panel. */
+  z-index: 13;
 }
 .strip .seg button {
   flex: none;

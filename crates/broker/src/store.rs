@@ -691,6 +691,14 @@ impl Broker {
             .or_else(|| state.sessions.get(h).map(|s| s.file.clone()))
             .ok_or_else(|| missing("file"))
     }
+    fn reading_file(&self, handle: &str) -> Result<FileRef> {
+        let f = self.file_or_session(handle)?;
+        if f.copy || !self.lock().settings.keep_recents {
+            return Err(FfError::InputChanged);
+        }
+        f.identity.check(&f.path)?;
+        Ok(f)
+    }
     fn input(f: &FileRef) -> Input {
         Input {
             path: f.path.clone(),
@@ -1704,6 +1712,11 @@ impl Broker {
         if same && changed {
             return Err(FfError::InputChanged);
         }
+        let reading = if same && !own.copy {
+            self.reading.before_replace(&own.path, &to)
+        } else {
+            None
+        };
         let f = self.snapshot(&d)?;
         let (dir, name) = (
             to.parent().unwrap_or(Path::new(".")).to_path_buf(),
@@ -1714,9 +1727,23 @@ impl Broker {
         } else {
             vec![]
         };
-        let r = publish(&f.path, &dir, &name, Conflict::Replace, &guards);
+        let digest = std::cell::Cell::new(None);
+        let remember = |_: &Path, hash: &str| digest.set(Some(hash.to_owned()));
+        let r = ff_export::publish_noted(
+            &f.path,
+            &dir,
+            &name,
+            Conflict::Replace,
+            &guards,
+            if reading.is_some() { Some(&remember) } else { None },
+        );
         let _ = fs::remove_file(&f.path);
         r?;
+        if let (Some(id), Some(hash)) = (reading, digest.into_inner()) {
+            // The PDF has already been saved. If the private write fails, the
+            // original record remains available for review as an earlier version.
+            let _ = self.reading.replaced(&to, &id, hash, f.identity.len);
+        }
         let mut a = a;
         if same {
             // The file on disk is the new starting point; earlier states no longer exist.
@@ -3223,6 +3250,14 @@ impl Broker {
                 self.history.clear();
                 done()
             }
+            Command::EarlierPlaces { handle } => {
+                let f = self.reading_file(&handle)?;
+                to_json(self.reading.earlier(&f.path)?)
+            }
+            Command::ResolvePlaces { handle, id, keep } => {
+                let f = self.reading_file(&handle)?;
+                to_json(self.reading.resolve(&f.path, &id, keep)?)
+            }
             Command::FilePlaces { handle } => {
                 let f = self.file_or_session(&handle)?;
                 f.identity.check(&f.path)?;
@@ -3232,6 +3267,7 @@ impl Broker {
                         status: crate::FileRefStatus::Found,
                         places: vec![],
                         last_page: None,
+                        earlier: None,
                     });
                 }
                 to_json(self.reading.for_path(&f.path)?)
@@ -3245,6 +3281,7 @@ impl Broker {
                         status: crate::FileRefStatus::Found,
                         places,
                         last_page: None,
+                        earlier: None,
                     });
                 }
                 to_json(self.reading.set_places(&f.path, places)?)

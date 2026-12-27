@@ -351,6 +351,94 @@ fn cancel_pause_and_conflicts() {
     assert_eq!(go("number").items[0].error, Some(FfError::InputChanged));
 }
 
+#[test]
+fn reading_notes_follow_only_a_successful_replacement_and_survive_restart() {
+    let a = app();
+    let file = a.file("letter.pdf", &document(3));
+    let s = a.call(json!({"do":"open","handle":file["handle"]})).unwrap()["session"].clone();
+    let places = json!([{"page":2,"note":"Closing paragraph"}]);
+    let read = |handle: &Value| a.call(json!({"do":"filePlaces","handle":handle})).unwrap();
+    let saved = a.call(json!({"do":"savePlaces","handle":s,"places":places})).unwrap();
+    a.call(json!({"do":"setLastPlace","handle":s,"page":1})).unwrap();
+    a.call(json!({"do":"edit","session":s,"op":{"op":"delete-pages","pages":"3"}}))
+        .unwrap();
+    assert_eq!(read(&s)["places"], places);
+    a.call(json!({"do":"undo","session":s})).unwrap();
+    assert_eq!(read(&s)["places"], places);
+    a.call(json!({"do":"redo","session":s})).unwrap();
+    let save = |path: &str, replace: bool| {
+        *a.shell.save.lock().unwrap() = Some(a.path(path));
+        let g = a.call(json!({"do":"pickSave","name":"letter.pdf"})).unwrap()["grant"].clone();
+        a.call(json!({"do":"saveSession","session":s,"grant":g,"replaceOriginal":replace}))
+    };
+    save("out/letter.pdf", false).unwrap();
+    let copy = a.pick(&[a.path("out/letter.pdf")]);
+    let separate = read(&copy["handle"]);
+    assert_eq!(separate["places"], json!([]));
+    assert!(separate["lastPage"].is_null());
+    assert_eq!(save("letter.pdf", false), Err(FfError::DestinationExists));
+    assert_eq!(read(&s), saved_with_page(&saved, 1));
+    save("letter.pdf", true).unwrap();
+    assert_eq!(read(&s), saved_with_page(&saved, 1));
+    a.call(json!({"do":"savePlaces","handle":s,"places":places})).unwrap();
+    a.b.close();
+    let a = a.reopen();
+    let again = a.pick(&[a.path("letter.pdf")]);
+    let got = a.call(json!({"do":"filePlaces","handle":again["handle"]})).unwrap();
+    assert_eq!(got, saved_with_page(&saved, 1));
+}
+
+fn saved_with_page(saved: &Value, page: u32) -> Value {
+    let mut result = saved.clone();
+    result["lastPage"] = json!(page);
+    result
+}
+
+#[test]
+fn earlier_notes_need_an_explicit_choice_for_this_exact_file() {
+    let a = app();
+    let old = a.file("letter.pdf", &document(4));
+    let notes = json!([{"page":1,"note":"Middle"},{"page":3,"note":"End"}]);
+    let saved = a
+        .call(json!({"do":"savePlaces","handle":old["handle"],"places":notes}))
+        .unwrap();
+    a.call(json!({"do":"setLastPlace","handle":old["handle"],"page":3}))
+        .unwrap();
+    let changed = a.file("letter.pdf", &document(2));
+    let h = &changed["handle"];
+    let read = || a.call(json!({"do":"filePlaces","handle":h})).unwrap();
+    assert_eq!(read()["status"], "changed");
+    assert_eq!(read()["earlier"], 2);
+    assert!(!read().to_string().contains("Middle"));
+    a.call(json!({"do":"setLastPlace","handle":h,"page":1})).unwrap();
+    a.call(json!({"do":"savePlaces","handle":h,"places":[{"page":0,"note":"New"}]}))
+        .unwrap();
+    assert_eq!(read()["earlier"], 2);
+    let shown = a.call(json!({"do":"earlierPlaces","handle":h})).unwrap();
+    assert_eq!(shown["places"], notes);
+    assert_eq!(shown["id"], saved["id"]);
+    let other = a.file("out/letter.pdf", &document(2));
+    assert!(a
+        .call(json!({"do":"resolvePlaces","handle":other["handle"],"id":shown["id"],"keep":true}))
+        .is_err());
+    let keep = json!({"do":"resolvePlaces","handle":h,"id":shown["id"],"keep":true});
+    a.call(keep.clone()).unwrap();
+    assert!(a.call(keep).is_err());
+    assert_eq!(
+        read()["places"],
+        json!([{"page":0,"note":"New"},{"page":1,"note":"Middle"},{"page":3,"note":"End"}])
+    );
+    assert_eq!(read()["lastPage"], 1);
+    let next = a.file("letter.pdf", &document(1));
+    let h = &next["handle"];
+    let earlier = a.call(json!({"do":"earlierPlaces","handle":h})).unwrap();
+    a.call(json!({"do":"resolvePlaces","handle":h,"id":earlier["id"],"keep":false}))
+        .unwrap();
+    let result = a.call(json!({"do":"filePlaces","handle":h})).unwrap();
+    assert_eq!(result["places"], json!([]));
+    assert_eq!(result["status"], "found");
+}
+
 /// Sessions: edits, undo, redo, saving and surviving a lost worker.
 #[test]
 fn document_sessions() {

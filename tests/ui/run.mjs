@@ -1549,6 +1549,20 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     await page.keyboard.press('Enter');
     await page.getByRole('button', { name: /Edit text: Yearly report/ }).waitFor();
     await shot('edit');
+    // Keep the save menu reachable while reviewing private notes in a small window.
+    const size = page.viewportSize();
+    await page.setViewportSize({ width: 900, height: 600 });
+    await page.getByRole('button', { name: 'Read aloud and reading tools' }).click();
+    const reader = page.getByRole('dialog', { name: 'Reading tools' });
+    await reader.getByRole('region', { name: 'My places' }).waitFor();
+    await page.getByRole('button', { name: 'More save options' }).click();
+    await page.getByRole('menuitem', { name: 'Replace original…' }).click();
+    const replace = page.getByRole('dialog', { name: 'Replace the original file?' });
+    await replace.waitFor();
+    await page.keyboard.press('Escape');
+    await replace.waitFor({ state: 'hidden' });
+    await reader.getByRole('button', { name: 'Close reading tools' }).click();
+    await page.setViewportSize(size);
     await mode('Redact');
     await page.getByLabel('Text to remove').fill('01 555 0100');
     await page.getByRole('button', { name: 'Mark', exact: true }).click();
