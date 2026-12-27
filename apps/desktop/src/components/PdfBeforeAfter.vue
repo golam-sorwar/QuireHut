@@ -57,21 +57,19 @@ const afterSize = computed(() => {
 });
 
 let round = 0;
-async function releaseSessions() {
+function closePreview(s: Session) {
+  forget(s.session);
+  void call('close', { session: s.session }).catch(() => undefined);
+}
+function releaseSessions() {
   const b = beforeSession.value;
   const a = afterSession.value;
   const h = afterHandle.value;
   beforeSession.value = null;
   afterSession.value = null;
   afterHandle.value = '';
-  if (b) {
-    forget(b.session);
-    void call('close', { session: b.session }).catch(() => undefined);
-  }
-  if (a) {
-    forget(a.session);
-    void call('close', { session: a.session }).catch(() => undefined);
-  }
+  if (b) closePreview(b);
+  if (a) closePreview(a);
   if (h) void call('forget', { handles: [h] }).catch(() => undefined);
 }
 
@@ -79,24 +77,27 @@ async function openPair() {
   const mine = ++round;
   loading.value = true;
   fault.value = '';
-  await releaseSessions();
+  releaseSessions();
   try {
     const outFile = await call('useOutput', { handle: props.after.handle, keep: false });
     if (mine !== round) {
       void call('forget', { handles: [outFile.handle] }).catch(() => undefined);
       return;
     }
-    afterHandle.value = outFile.handle;
-    const [b, a] = await Promise.all([call('open', { handle: props.before.handle }), call('open', { handle: outFile.handle })]);
-    if (mine !== round) {
-      for (const s of [b, a]) {
-        forget(s.session);
-        void call('close', { session: s.session }).catch(() => undefined);
-      }
+    const [b, a] = await Promise.allSettled([
+      call('open', { handle: props.before.handle }),
+      call('open', { handle: outFile.handle }),
+    ]);
+    if (mine !== round || b.status === 'rejected' || a.status === 'rejected') {
+      if (b.status === 'fulfilled') closePreview(b.value);
+      if (a.status === 'fulfilled') closePreview(a.value);
+      void call('forget', { handles: [outFile.handle] }).catch(() => undefined);
+      if (mine === round) fault.value = 'Could not open the before and after preview for this PDF.';
       return;
     }
-    beforeSession.value = b;
-    afterSession.value = a;
+    afterHandle.value = outFile.handle;
+    beforeSession.value = b.value;
+    afterSession.value = a.value;
     const count = pageCount.value;
     page.value = Math.min(Math.max(0, props.initialPage ?? 0), count - 1);
   } catch {
@@ -116,7 +117,7 @@ watch(
 
 onUnmounted(() => {
   round++;
-  void releaseSessions();
+  releaseSessions();
 });
 
 const put = new WeakMap<HTMLElement, [number, number]>();

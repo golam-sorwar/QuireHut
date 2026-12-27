@@ -10,6 +10,11 @@ import type { SizeReport } from '@/bindings/SizeReport';
 import { bytes, plural } from './format';
 import type { Values } from './tools';
 
+// Failed inputs have no output, so the position in the result list can differ.
+export function sourceOfOutput(items: { outputs: { handle: string }[] }[], handle: string): number {
+  return items.findIndex((item) => item.outputs.some((file) => file.handle === handle));
+}
+
 /** Picks the 0-indexed page with the largest expected size reduction so before/after opens there first. */
 export function largestChangePage(report: SizeReport | undefined, pageCount = report?.pages ?? 0): number {
   if (!report || pageCount <= 1) return 0;

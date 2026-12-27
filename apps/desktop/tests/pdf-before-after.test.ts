@@ -3,8 +3,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { OpenedFile } from '@/bindings/OpenedFile';
 import type { OutputFile } from '@/bindings/OutputFile';
 import type { SizeReport } from '@/bindings/SizeReport';
-import { largestChangePage } from '@/lib/size';
+import { largestChangePage, sourceOfOutput } from '@/lib/size';
 
+let refuseDraft = false;
 const calls: { name: string; args?: Record<string, unknown> }[] = [];
 vi.mock('@/lib/bridge', async (real) => ({
   ...(await real<typeof import('@/lib/bridge')>()),
@@ -15,6 +16,7 @@ vi.mock('@/lib/bridge', async (real) => ({
     }
     if (name === 'open') {
       const h = String(args?.handle ?? '');
+      if (refuseDraft && h === 'after-file') throw new Error('unreadable');
       return {
         session: `sess-${h}`,
         name: h === 'after-file' ? 'compressed.pdf' : 'original.pdf',
@@ -93,6 +95,31 @@ describe('ED-1 Compress PDF before and after preview', () => {
     };
     expect(largestChangePage(report)).toBe(2);
     expect(largestChangePage(undefined)).toBe(0);
+  });
+
+  it('pairs a compressed PDF with its own input after an earlier file fails', () => {
+    const items = [{ outputs: [] }, { outputs: [{ handle: 'out' }] }];
+    expect(sourceOfOutput(items, 'out')).toBe(1);
+    expect(sourceOfOutput(items, 'missing')).toBe(-1);
+  });
+
+  it('closes the original when the compressed preview fails to open', async () => {
+    refuseDraft = true;
+    try {
+      const w = mount(PdfBeforeAfter, {
+        props: {
+          before: { handle: 'orig', bytes: 42 } as OpenedFile,
+          after: { handle: 'draft', facts: { bytes: 34 } } as OutputFile,
+        },
+      });
+      await flushPromises();
+      expect(w.get('[role="alert"]').text()).toContain('Could not open');
+      expect(calls.filter((c) => c.name === 'close').map((c) => c.args?.session)).toEqual(['sess-orig']);
+      expect(calls.find((c) => c.name === 'forget')?.args?.handles).toEqual(['after-file']);
+      w.unmount();
+    } finally {
+      refuseDraft = false;
+    }
   });
 
   it('opens at the largest-change page, zooms to 200%, switches modes, and releases sessions on unmount', async () => {

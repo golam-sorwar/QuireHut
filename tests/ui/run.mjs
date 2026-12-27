@@ -3093,6 +3093,13 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
       .click();
     await view().getByText('Ready to save').waitFor({ timeout: 120000 });
     assert.equal(await view().locator('form.stack').count(), 0, 'the settings stand beside a finished result');
+    const preview = view().getByRole('region', { name: 'Before and after PDF preview' });
+    const divider = preview.getByRole('slider', { name: 'Comparison divider' });
+    await divider.press('ArrowRight');
+    assert.equal(await divider.getAttribute('aria-valuenow'), '52');
+    const zoom = preview.getByRole('group', { name: 'Magnification' }).getByRole('button', { name: '200%', exact: true });
+    await zoom.press('Enter');
+    assert.equal(await zoom.getAttribute('aria-pressed'), 'true');
     await press('See what is still large');
     const rest = view().getByRole('region', { name: 'What is still large' });
     await rest.getByRole('heading', { name: 'Largest parts' }).waitFor({ timeout: 60000 });
@@ -3105,7 +3112,7 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     assert.equal(digest(join(fx, 'scans.pdf')), before, 'the original changed');
 
     // Rebuilding shows what is lost, asks, and can make the pages searchable again.
-    await page.getByRole('button', { name: 'Close Compress PDF' }).click();
+    await page.getByRole('button', { name: 'Close scans.pdf' }).click();
     await tool('Compress PDF');
     await choose('survey.pdf');
     await view().getByLabel('Compression').selectOption('reconstruct');

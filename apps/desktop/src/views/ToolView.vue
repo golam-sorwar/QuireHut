@@ -52,7 +52,7 @@ import {
   pageSelectionSummary,
   type MergePageSlot,
 } from '@/lib/mergePages';
-import { asked as sizeAsk, largestChangePage, ways, type Way } from '@/lib/size';
+import { asked as sizeAsk, largestChangePage, sourceOfOutput, ways, type Way } from '@/lib/size';
 import { problems, type Tool, type Values } from '@/lib/tools';
 const props = defineProps<{ id: string; tool: Extract<Tool, { view: 'form' }>; files: OpenedFile[]; values: Values }>();
 const files = ref<OpenedFile[]>([...props.files]),
@@ -156,11 +156,12 @@ const changedPage = ref(0);
 const comparedIndex = ref(0);
 const comparedPair = computed(() => {
   if (!weighing.value || stale.value || !outputs.value.length) return null;
-  const i = Math.min(comparedIndex.value, Math.min(usable.value.length, outputs.value.length) - 1);
-  if (i < 0) return null;
-  const before = usable.value[i];
-  const after = outputs.value[i];
-  return before && after && /\.pdf$/i.test(after.name) ? { before, after } : null;
+  const after = outputs.value[Math.min(comparedIndex.value, outputs.value.length - 1)];
+  const items = job.value && jobs.get(job.value)?.items;
+  if (!items || !after || !/\.pdf$/i.test(after.name)) return null;
+  const index = sourceOfOutput(items, after.handle);
+  const before = usable.value[index];
+  return before ? { before, after, index } : null;
 });
 const missed = computed(() => {
   const s = weighing.value && usable.value.length === 1 && job.value ? jobs.get(job.value) : undefined;
@@ -529,7 +530,7 @@ onUnmounted(() => {
           :key="`${job}-${comparedPair.after.handle}`"
           :before="comparedPair.before"
           :after="comparedPair.after"
-          :initial-page="comparedIndex === 0 ? changedPage : 0"
+          :initial-page="comparedPair.index === 0 ? changedPage : 0"
         />
       </template>
       <ResultPreview v-else-if="outputs.length" :key="job" :outputs="outputs" />
