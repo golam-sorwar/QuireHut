@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -63,5 +63,38 @@ test('updater manifest uses the standard Windows installer and verifies signed v
     assert.throws(() => execFileSync('node', [join(root, 'scripts/updates.mjs'), dir], { cwd: root, stdio: 'pipe' }));
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('stronger Linux and Mac repacking preserves contents byte for byte', () => {
+  const pkg = readFileSync(join(root, 'scripts/package.mjs'), 'utf8');
+  assert.match(pkg, /-format', 'ULMO'/);
+  assert.match(pkg, /'-Zxz', '-z9'/);
+  assert.match(pkg, /'-comp', 'xz'/);
+  assert.match(pkg, /diff', \['-qr'/);
+
+  if (process.platform === 'darwin') {
+    const work = mkdtempSync(join(tmpdir(), 'qh-ulmo-test-'));
+    try {
+      const src = join(work, 'src');
+      mkdirSync(src);
+      // Repetitive text compresses significantly better with ULMO (LZMA) than UDZO (zlib).
+      writeFileSync(join(src, 'sample.txt'), 'QuireHut offline document engine\n'.repeat(120_000));
+      const udzo = join(work, 'udzo.dmg');
+      const ulmo = join(work, 'ulmo.dmg');
+      execFileSync('hdiutil', ['create', '-srcfolder', src, '-format', 'UDZO', '-ov', udzo], { stdio: 'pipe' });
+      execFileSync('hdiutil', ['convert', udzo, '-format', 'ULMO', '-o', ulmo], { stdio: 'pipe' });
+      assert.ok(statSync(ulmo).size < statSync(udzo).size, 'ULMO should be smaller than UDZO');
+      const mount = join(work, 'mount');
+      mkdirSync(mount);
+      execFileSync('hdiutil', ['attach', ulmo, '-nobrowse', '-mountpoint', mount], { stdio: 'pipe' });
+      try {
+        execFileSync('diff', ['-qr', src, mount], { stdio: 'pipe' });
+      } finally {
+        execFileSync('hdiutil', ['detach', mount], { stdio: 'pipe' });
+      }
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
   }
 });
