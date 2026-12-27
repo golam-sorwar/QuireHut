@@ -531,6 +531,13 @@ describe('rendered HTML preview', () => {
 describe('what is shown, copied and saved', () => {
   it('is the same text', async () => {
     for (const tool of DEV_TOOLS) {
+      if (tool.id === 'api') {
+        const panel = open(tool.id);
+        expect(panel.get('#devtool-title').text()).toBe('API Studio');
+        expect(panel.find('[data-testid="save-output-btn"]').exists()).toBe(false);
+        panel.unmount();
+        continue;
+      }
       if (tool.id === 'email' || tool.id === 'design') continue;
       app.calls.length = 0;
       app.copied.length = 0;

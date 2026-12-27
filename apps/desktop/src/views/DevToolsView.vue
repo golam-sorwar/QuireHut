@@ -1,6 +1,6 @@
 <script setup lang="ts">
-/** Developer tools shell: preserves all 8 sidebar shortcuts and protected JSON Studio / Email Sandbox views. */
-import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue';
+/** Developer workspaces share a sidebar and keep their drafts when switching tools. */
+import { defineAsyncComponent, computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue';
 import AppIcon from '@/components/AppIcon.vue';
 import WorkspaceSize from '@/components/WorkspaceSize.vue';
 import EmailSandboxView from '@/views/EmailSandboxView.vue';
@@ -38,6 +38,7 @@ const props = withDefaults(
   },
 );
 
+const ApiStudio = defineAsyncComponent(() => import('@/components/devtools/api/ApiStudio.vue'));
 const expanded = ref(false);
 const visible = useVisible();
 const panel = ref<HTMLElement>();
@@ -230,6 +231,7 @@ const toolIcons: Record<DevToolId, IconName> = {
   'http-jwt': 'shield',
   design: 'contrast',
   email: 'mail',
+  api: 'code',
   codes: 'grid',
 };
 
@@ -343,6 +345,11 @@ defineExpose({
         aria-labelledby="devtool-title"
         @keydown.esc="restore"
       >
+        <div v-if="activeToolId === 'api'" class="tool-topbar">
+          <h2 id="devtool-title">API Studio</h2>
+          <WorkspaceSize v-model="expanded" />
+        </div>
+        <KeepAlive><ApiStudio v-if="activeToolId === 'api'" /></KeepAlive>
         <!-- Protected Email Sandbox topbar & view (unchanged) -->
         <template v-if="emailActive">
           <div class="tool-topbar fit-760">

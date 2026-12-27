@@ -328,13 +328,34 @@ const office = (id: string, name: string, icon: IconName, aliases: string, summa
 export const tools: Tool[] = [
   ...mediaTools,
   {
+    id: 'document-studio',
+    kinds: ['document'],
+    name: 'Document Studio',
+    summary: 'Read documents and save a copy',
+    icon: 'doc',
+    aliases: 'read office document preview docx odt rtf pptx presentation',
+    group: 'Automate',
+    view: 'page',
+  },
+  {
+    id: 'notes',
+    kinds: [],
+    name: 'Notes & Reminders',
+    summary: 'Write notes and set reminders on this computer',
+    icon: 'checklist',
+    aliases: 'new note notes reminders notebook',
+    group: 'Automate',
+    view: 'page',
+  },
+
+  {
     id: 'data-studio',
     view: 'page',
-    name: 'Data Studio',
+    name: 'Spreadsheet Studio',
     summary: 'Open, match, review, clean and export spreadsheets and tables',
     icon: 'table',
     group: 'Automate',
-    aliases: 'csv tsv xlsx excel reconcile compare spreadsheets exceptions table clean transform',
+    aliases: 'data studio csv tsv xlsx excel reconcile compare spreadsheets exceptions table clean transform',
     kinds: ['document', 'file'],
     many: true,
   },
@@ -378,7 +399,7 @@ export const tools: Tool[] = [
     icon: 'code',
     group: 'Automate',
     aliases:
-      'json studio formatter validator structured data code from typescript json diff xml yaml toml json base64 uuid cron jwt har regex qr barcode developer email sandbox smtp mail testing email testing local mail mail catcher email preview text encoding url unicode lines pipeline uuid v4 v7 unix time timestamp log filter .env compare jwt decoder har inspector design css units gradient html preview wcag contrast ean-13 check image batch labels printable pdf sheets large logs utf-16 windows-1252 iso-8859-1',
+      'api studio mock server sample data json studio formatter validator structured data code from typescript json diff xml yaml toml json base64 uuid cron jwt har regex qr barcode developer email sandbox smtp mail testing email testing local mail mail catcher email preview text encoding url unicode lines pipeline uuid v4 v7 unix time timestamp log filter .env compare jwt decoder har inspector design css units gradient html preview wcag contrast ean-13 check image batch labels printable pdf sheets large logs utf-16 windows-1252 iso-8859-1',
     kinds: ['file'],
   },
   {

@@ -1766,6 +1766,10 @@ impl Broker {
     pub fn run(&self, c: Command) -> Result<Reply> {
         let done = || Ok(Reply::Json(Value::Null));
         match c {
+            Command::Notebook { ask } => self.notebook(*ask),
+            Command::Reminders { ask } => self.reminders(*ask),
+            Command::OfficePreview { ask } => self.office_preview(*ask),
+            Command::ApiStudio { ask } => self.api_studio(*ask),
             Command::Capabilities => {
                 let (a, _) = self.thumbs.ask(None, Ask::Capabilities)?;
                 let Answer::Capabilities(mut c) = a else {

@@ -1,0 +1,40 @@
+import { describe, expect, it } from 'vitest';
+import { directAction, familyOf } from '@/lib/navigate';
+import { searchTools } from '@/lib/search';
+import { DEV_TOOLS } from '@/lib/devtools';
+import { activeId, openTool, settings, tabs } from '@/lib/store';
+import { toolById } from '@/lib/tools';
+
+describe('workspace shortcuts', () => {
+  it('opens a pinned Data Studio by its old id and finds it once under its old name', () => {
+    settings.pins = ['data-studio'];
+    openTool(settings.pins[0]!);
+    expect(tabs.find((tab) => tab.id === activeId.value)).toMatchObject({
+      kind: 'tool',
+      tool: 'data-studio',
+      title: 'Spreadsheet Studio',
+    });
+    expect(searchTools('data studio').map((t) => t.id)).toEqual(['data-studio']);
+    expect(familyOf('data-studio', 'Automate')).toBe('Spreadsheets');
+  });
+  it('keeps new work in separate groups and conversion tools available', () => {
+    for (const [id, title, group] of [
+      ['document-studio', 'Document Studio', 'Documents'],
+      ['notes', 'Notes & Reminders', 'Productivity'],
+    ] as const) {
+      expect(toolById(id)?.name).toBe(title);
+      expect(familyOf(id, 'Automate')).toBe(group);
+      expect(searchTools(title)[0]?.id).toBe(id);
+    }
+    for (const [name, id] of [
+      ['Word to PDF', 'office-to-pdf'],
+      ['Excel to PDF', 'sheets-to-pdf'],
+    ] as const)
+      expect(searchTools(name)[0]).toMatchObject({ id, view: 'form' });
+  });
+  it('adds API Studio after the eight developer shortcuts', () => {
+    expect(DEV_TOOLS[8]).toMatchObject({ id: 'api', title: 'API Studio' });
+    expect(directAction('api studio')).toEqual({ tool: 'developer-tools', values: { utility: 'api' } });
+    expect(searchTools('API Studio')[0]?.id).toBe('developer-tools');
+  });
+});

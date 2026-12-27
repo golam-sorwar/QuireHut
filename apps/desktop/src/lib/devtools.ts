@@ -5,9 +5,10 @@ import { readJson, writeJson } from '@/lib/exact_json';
 
 export { lookRegex, testRegexBounded, type RegexMatchItem, type RegexResult } from '@/lib/regex';
 
-export type DevToolId = 'structured' | 'codegen' | 'text' | 'utilities' | 'logs-env' | 'http-jwt' | 'design' | 'codes' | 'email';
+export type DevToolId =
+  'structured' | 'codegen' | 'text' | 'utilities' | 'logs-env' | 'http-jwt' | 'design' | 'codes' | 'email' | 'api';
 
-export type DevToolCode = 'U01' | 'U02' | 'U03' | 'U04' | 'U05' | 'U06' | 'U07' | 'U08' | 'U09';
+export type DevToolCode = 'U01' | 'U02' | 'U03' | 'U04' | 'U05' | 'U06' | 'U07' | 'U08' | 'U09' | 'U10';
 
 export interface DevToolExample {
   label: string;
@@ -309,6 +310,15 @@ export const DEV_TOOLS: readonly DevToolSpec[] = [
       mode: 'ean13',
       input: '4006381333931',
     },
+  },
+  {
+    id: 'api',
+    code: 'U10',
+    title: 'API Studio',
+    category: 'API',
+    summary: 'Design requests and test them on this computer.',
+    keywords: ['mock server', 'sample data', 'local requests'],
+    example: { label: 'Orders', input: '' },
   },
 ];
 

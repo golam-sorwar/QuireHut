@@ -9,4 +9,5 @@ pub mod structured;
 pub mod text_tools;
 pub mod utilities;
 
+pub mod sample;
 pub mod studio;

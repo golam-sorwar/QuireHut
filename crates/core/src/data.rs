@@ -535,3 +535,294 @@ pub struct RenameUndoManifest {
     pub batch_id: String,
     pub entries: Vec<RenameUndoEntry>,
 }
+
+/// Sheet coordinates are one-based, inclusive and refer to source positions.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export)]
+pub struct WorkbookSummary {
+    pub name: String,
+    pub kind: String,
+    pub sheets: Vec<SheetInfo>,
+    pub notices: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export)]
+pub struct SheetInfo {
+    pub name: String,
+    pub hidden: bool,
+    pub rows: usize,
+    pub columns: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export)]
+pub struct SheetContent {
+    pub name: String,
+    pub rows: Vec<SheetRow>,
+    pub merged: Vec<[usize; 4]>,
+    pub widths: Vec<f64>,
+    pub hidden_rows: Vec<usize>,
+    pub hidden_columns: Vec<usize>,
+    pub frozen_rows: usize,
+    pub frozen_columns: usize,
+    pub heading: usize,
+    pub looks: Vec<SheetLook>,
+    pub delimiter: Option<String>,
+    pub encoding: String,
+    pub date_convention: String,
+    pub notices: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export)]
+pub struct SheetRow {
+    pub row: usize,
+    pub cells: Vec<SheetCell>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export)]
+pub struct SheetCell {
+    pub column: usize,
+    pub text: String,
+    pub raw: String,
+    pub formula: Option<String>,
+    pub kind: SheetKind,
+    pub look: usize,
+    pub doubtful: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export)]
+pub enum SheetKind {
+    Text,
+    Number,
+    Date,
+    Boolean,
+    Error,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export)]
+pub struct SheetLook {
+    pub font: String,
+    pub size: f64,
+    pub bold: bool,
+    pub italic: bool,
+    pub colour: Option<String>,
+    pub fill: Option<String>,
+    pub align: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export)]
+pub struct SheetSelection {
+    pub sheet: String,
+    pub first_row: usize,
+    pub last_row: usize,
+    pub first_column: usize,
+    pub last_column: usize,
+    pub heading: usize,
+    pub include_hidden: bool,
+    pub include_filtered: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export)]
+pub struct OfficePreview {
+    pub session: crate::Session,
+    pub name: String,
+    pub kind: String,
+    pub warnings: Vec<Warning>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export)]
+pub struct NoteFile {
+    pub id: String,
+    pub title: String,
+    pub tags: Vec<String>,
+    pub pinned: bool,
+    pub links: Vec<String>,
+    pub text: String,
+    pub revision: String,
+    pub modified: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export)]
+pub struct Reminder {
+    pub id: String,
+    pub title: String,
+    pub date: String,
+    pub time: Option<String>,
+    pub zone: String,
+    pub repeat: RepeatRule,
+    pub note: Option<String>,
+    pub state: ReminderState,
+    pub later_until: Option<u64>,
+    pub shown: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export)]
+pub enum ReminderState {
+    Waiting,
+    Due,
+    Done,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export)]
+pub enum RepeatRule {
+    Once,
+    Daily,
+    Weekdays,
+    Weekly,
+    Monthly,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export)]
+pub struct SampleDefinition {
+    pub seed: u32,
+    pub tables: Vec<SampleTable>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export)]
+pub struct SampleTable {
+    pub name: String,
+    pub rows: usize,
+    pub fields: Vec<SampleField>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export)]
+pub struct SampleField {
+    pub name: String,
+    pub kind: SampleKind,
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    pub empty: u8,
+    pub unique: bool,
+    pub reference: Option<String>,
+    pub choices: Vec<SampleChoice>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export)]
+pub enum SampleKind {
+    Sequence,
+    Uuid,
+    Code,
+    FirstName,
+    LastName,
+    Company,
+    Email,
+    Phone,
+    Address,
+    Text,
+    Integer,
+    Decimal,
+    Price,
+    Date,
+    After,
+    Boolean,
+    Choice,
+    Link,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export)]
+pub struct SampleChoice {
+    pub value: String,
+    pub weight: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export)]
+pub struct ApiProject {
+    pub name: String,
+    pub environments: Vec<ApiEnvironment>,
+    pub requests: Vec<ApiRequest>,
+    pub samples: SampleDefinition,
+    pub routes: Vec<MockRoute>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export)]
+pub struct ApiEnvironment {
+    pub name: String,
+    pub variables: Vec<ApiField>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export)]
+pub enum ApiField {
+    Plain {
+        name: String,
+        value: String,
+    },
+    /// The value exists only during the current session.
+    Secret {
+        name: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export)]
+pub struct ApiRequest {
+    pub name: String,
+    pub method: String,
+    pub address: String,
+    pub query: Vec<ApiField>,
+    pub headers: Vec<ApiField>,
+    pub body: String,
+    pub format: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export)]
+pub struct MockRoute {
+    pub method: String,
+    pub path: String,
+    pub status: u16,
+    pub headers: Vec<ApiField>,
+    pub delay: u32,
+    pub body: String,
+    pub table: Option<String>,
+}
+
+#[test]
+fn a_saved_secret_slot_cannot_contain_a_value() {
+    let slot = serde_json::json!({"kind":"secret","name":"token"});
+    let secret = serde_json::from_value::<ApiField>(slot.clone()).unwrap();
+    assert_eq!(serde_json::to_value(secret).unwrap(), slot);
+    let with_value = serde_json::json!({"kind":"secret","name":"token","value":"synthetic"});
+    assert!(serde_json::from_value::<ApiField>(with_value).is_err());
+}

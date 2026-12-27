@@ -98,8 +98,24 @@
       "mode": ""
     },
     {
+      "id": "document-studio",
+      "name": "Document Studio",
+      "group": "Automate",
+      "view": "page",
+      "aliases": "read office document preview docx odt rtf pptx presentation",
+      "mode": ""
+    },
+    {
+      "id": "notes",
+      "name": "Notes & Reminders",
+      "group": "Automate",
+      "view": "page",
+      "aliases": "new note notes reminders notebook",
+      "mode": ""
+    },
+    {
       "id": "data-studio",
-      "name": "Data Studio",
+      "name": "Spreadsheet Studio",
       "group": "Automate",
       "view": "page",
       "aliases": "csv tsv xlsx excel reconcile compare spreadsheets exceptions table clean transform",

@@ -262,6 +262,10 @@ interface Results {
   guessLanguage: LanguageGuess;
   /** Depends on what is asked, see `lib/markdown/desk`. */
   markdown: unknown;
+  notebook: unknown;
+  reminders: unknown;
+  officePreview: unknown;
+  apiStudio: unknown;
   runTool: unknown;
   previewRename: RenamePreviewItem[];
   applyRename: RenameUndoManifest;

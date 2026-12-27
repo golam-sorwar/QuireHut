@@ -18,7 +18,9 @@ const CleanView = defineAsyncComponent(() => import('./CleanView.vue')),
   FormBuilder = defineAsyncComponent(() => import('./FormBuilder.vue')),
   RedactMany = defineAsyncComponent(() => import('./RedactMany.vue'));
 const CaptureView = defineAsyncComponent(() => import('./CaptureView.vue'));
-const DataStudio = defineAsyncComponent(() => import('./DataStudio.vue'));
+const SpreadsheetStudio = defineAsyncComponent(() => import('./SpreadsheetStudio.vue'));
+const DocumentStudio = defineAsyncComponent(() => import('./DocumentStudio.vue'));
+const NotesView = defineAsyncComponent(() => import('./NotesView.vue'));
 const FilesView = defineAsyncComponent(() => import('./FilesView.vue'));
 const SystemCareView = defineAsyncComponent(() => import('./SystemCareView.vue'));
 const DevToolsView = defineAsyncComponent(() => import('./DevToolsView.vue'));
@@ -36,13 +38,13 @@ const asked = props.tab.kind === 'tool' && props.tab.tool === 'command' ? props.
 const command = asked
   ? understand(String(asked.text), capabilities.value?.ocrLanguages ?? [], settings.ocrLanguages).commands[Number(asked.option)]
   : undefined;
-const devIds = new Set(['structured', 'codegen', 'text', 'utilities', 'logs-env', 'http-jwt', 'design', 'codes', 'email']);
+const devIds = new Set(['structured', 'codegen', 'text', 'utilities', 'logs-env', 'http-jwt', 'design', 'codes', 'email', 'api']);
 function devTool(
   tab: Tab,
-): 'structured' | 'codegen' | 'text' | 'utilities' | 'logs-env' | 'http-jwt' | 'design' | 'codes' | 'email' | undefined {
+): 'structured' | 'codegen' | 'text' | 'utilities' | 'logs-env' | 'http-jwt' | 'design' | 'codes' | 'email' | 'api' | undefined {
   const id = tab.kind === 'tool' ? String(tab.values?.utility ?? '') : '';
   return devIds.has(id)
-    ? (id as 'structured' | 'codegen' | 'text' | 'utilities' | 'logs-env' | 'http-jwt' | 'design' | 'codes' | 'email')
+    ? (id as 'structured' | 'codegen' | 'text' | 'utilities' | 'logs-env' | 'http-jwt' | 'design' | 'codes' | 'email' | 'api')
     : undefined;
 }
 const form = computed(() => {
@@ -75,7 +77,12 @@ const form = computed(() => {
         :id="tab.id"
         :files="tab.files" /><TablesView v-else-if="tab.tool === 'tables'" :id="tab.id" :files="tab.files" /><ScanView
         v-else-if="tab.tool === 'scan'"
-        :id="tab.id" /><MarkdownStudio v-else-if="tab.tool === 'markdown-studio'" :id="tab.id" :files="tab.files" /><DataStudio
+        :id="tab.id" /><MarkdownStudio
+        v-else-if="tab.tool === 'markdown-studio'"
+        :id="tab.id"
+        :files="tab.files" /><DocumentStudio v-else-if="tab.tool === 'document-studio'" :id="tab.id" :files="tab.files" />
+      <NotesView v-else-if="tab.tool === 'notes'" :id="tab.id" />
+      <SpreadsheetStudio
         v-else-if="tab.tool === 'data-studio'"
         :id="tab.id"
         :files="tab.files"

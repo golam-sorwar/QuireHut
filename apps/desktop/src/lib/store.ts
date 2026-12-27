@@ -418,7 +418,7 @@ export function openReviewedTable(table: DataTable, file?: OpenedFile): void {
   tabs.push({
     id,
     kind: 'tool',
-    title: table.sheetName || 'Data Studio',
+    title: table.sheetName || 'Spreadsheet Studio',
     tool: 'data-studio',
     files: file ? [file] : [],
   });
@@ -429,7 +429,7 @@ export const recoveredReviews = new Map<string, RecoveredReview>();
 export function openReview(review: RecoveredReview): void {
   const id = `tool-${++next}`;
   recoveredReviews.set(id, review);
-  tabs.push({ id, kind: 'tool', title: 'Data Studio', tool: 'data-studio', files: [] });
+  tabs.push({ id, kind: 'tool', title: 'Spreadsheet Studio', tool: 'data-studio', files: [] });
   activeId.value = id;
 }
 /** Markdown documents that are already open and wait for their tab, by its name. */

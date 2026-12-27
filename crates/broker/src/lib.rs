@@ -76,3 +76,11 @@ pub struct Places {
 }
 mod preview;
 pub use preview::Preview;
+mod notebook;
+pub use notebook::NotebookAsk;
+mod reminders;
+pub use reminders::RemindersAsk;
+mod office_preview;
+pub use office_preview::OfficePreviewAsk;
+mod api_studio;
+pub use api_studio::ApiStudioAsk;
