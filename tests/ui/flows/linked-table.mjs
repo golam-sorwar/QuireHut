@@ -12,6 +12,7 @@ export default async function linkedTable({page, home, post, answer, shot, view}
   await page.keyboard.press('ArrowDown');
   await page.keyboard.press('Shift+ArrowRight');
   const button=(name,where=view())=>where.getByRole('button',{name,exact:true}).filter({visible:true}).first();
+  await button('Show all tools').click();
   await button('Add to note').click();
   await answer(folder);
   const dialog=page.getByRole('dialog',{name:'Add to note'});

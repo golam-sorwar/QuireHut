@@ -620,6 +620,9 @@ pub struct SheetLook {
     pub colour: Option<String>,
     pub fill: Option<String>,
     pub align: String,
+    pub underline: bool,
+    pub strike: bool,
+    pub valign: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

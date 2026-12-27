@@ -51,6 +51,7 @@ function show() {
   error.value = '';
   shown.value = true;
 }
+defineExpose({ start: show });
 function step(n: number) {
   const items = buttons.value?.querySelectorAll<HTMLButtonElement>('button:enabled');
   if (!items?.length) return;

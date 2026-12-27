@@ -1,41 +1,46 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed } from 'vue';
 import AppIcon from '@/components/AppIcon.vue';
-import ModalDialog from '@/components/ModalDialog.vue';
+import ColourMenu from '@/components/work/ColourMenu.vue';
+import DropMenu from '@/components/work/DropMenu.vue';
+import { label as keys } from '@/lib/shortcuts';
 import type { Appearance } from './layout';
 import { heading } from './layout';
 import type { Block } from './review';
+import { alignItems, fonts, shades, spacingItems, textStyles, type Formatting } from './formatting';
 const props = defineProps<{ block: Block; disabled: boolean }>();
 const emit = defineEmits<{ change: [block: Block]; apply: [updates: Appearance] }>();
 const look = computed(() => props.block.format ?? {});
-const functions = [
-  ['bold', 'Bold'],
-  ['italic', 'Italic'],
-  ['underline', 'Underline'],
-] as const;
-const fonts = computed(() => [
-  ...new Set([
-    'Arial',
-    'Calibri',
-    'Cambria',
-    'Courier New',
-    'Georgia',
-    'Inter',
-    'Times New Roman',
-    'Verdana',
-    ...(look.value.font ? [look.value.font] : []),
-  ]),
-]);
-const more = ref(false);
+const names = computed(() => [...new Set([...fonts, ...(look.value.font ? [look.value.font] : [])])]);
+const palette = shades.map(([, name, colour]) => [name, colour] as const);
+const highlight = computed(() => shades.find(([id]) => id === look.value.highlight)?.[2]);
 function apply(updates: Appearance) {
   if (!props.disabled) emit('apply', updates);
 }
-defineExpose({ open: () => (more.value = true) });
+function mark(colour: string) {
+  apply({ highlight: shades.find(([, , shade]) => shade === colour)?.[0] });
+}
+function resize(n: number) {
+  apply({ size: Number.isFinite(n) ? Math.min(96, Math.max(6, Math.round(n))) : undefined });
+}
+const formatting = computed<Formatting>(() => ({
+  block: props.block,
+  disabled: props.disabled,
+  apply,
+  change: (block) => emit('change', block),
+}));
+const side = computed(
+  () =>
+    (({ center: 'align-centre', right: 'align-right', both: 'align-justify' }) as const)[
+      look.value.align as 'center' | 'right' | 'both'
+    ] ?? 'align-left',
+);
 </script>
 <template>
   <select
     class="style"
     aria-label="Paragraph style"
+    title="Paragraph style"
     :value="block.heading ?? 0"
     :disabled="disabled"
     @change="emit('change', heading(block, Number(($event.target as HTMLSelectElement).value)))"
@@ -45,12 +50,13 @@ defineExpose({ open: () => (more.value = true) });
   </select>
   <select
     aria-label="Font"
+    title="Font"
     :value="look.font ?? ''"
     :disabled="disabled"
     @change="apply({ font: ($event.target as HTMLSelectElement).value || undefined })"
   >
     <option value="">Font</option>
-    <option v-for="name of fonts" :key="name" :value="name">{{ name }}</option>
+    <option v-for="name of names" :key="name" :value="name">{{ name }}</option>
   </select>
   <input
     class="points"
@@ -63,20 +69,14 @@ defineExpose({ open: () => (more.value = true) });
     title="Size in points"
     :value="look.size ?? ''"
     placeholder="pt"
-    @change="
-      apply({
-        size: ($event.target as HTMLInputElement).value
-          ? Math.min(96, Math.max(6, Math.round(Number(($event.target as HTMLInputElement).value))))
-          : undefined,
-      })
-    "
+    @change="resize(($event.target as HTMLInputElement).valueAsNumber)"
   />
   <span class="separator" />
   <button
-    v-for="[key, name] in functions"
+    v-for="[key, name, combo] in textStyles"
     :key="key"
     class="btn quiet"
-    :title="name + ' (selection or paragraph)'"
+    :title="`${name} (${keys(combo)})`"
     :aria-label="name"
     :aria-pressed="!!look[key]"
     :disabled="disabled"
@@ -84,88 +84,26 @@ defineExpose({ open: () => (more.value = true) });
   >
     <AppIcon :name="key" :size="18" />
   </button>
-  <button
-    class="btn quiet"
-    title="Highlight text"
-    aria-label="Highlight"
-    :aria-pressed="!!look.highlight && look.highlight !== 'none'"
+  <ColourMenu
+    label="Text colour"
+    icon="text-colour"
+    none="Automatic"
+    :value="look.color ? '#' + look.color : '#000000'"
     :disabled="disabled"
-    @click="apply({ highlight: look.highlight && look.highlight !== 'none' ? undefined : 'yellow' })"
-  >
-    <AppIcon name="highlight" :size="18" />
-  </button>
-  <button
-    class="btn quiet"
-    title="Colour, alignment and spacing"
-    aria-label="More formatting"
+    @pick="apply({ color: $event.slice(1) || undefined })"
+  />
+  <ColourMenu
+    label="Highlight"
+    icon="highlight"
+    none="No highlight"
+    :only="palette"
+    :value="highlight"
     :disabled="disabled"
-    @click="more = true"
-  >
-    <AppIcon name="brush" :size="18" />
-  </button>
-  <button
-    class="btn quiet"
-    title="Page break before this paragraph"
-    aria-label="Page break before"
-    :disabled="disabled"
-    :aria-pressed="!!look.pageBreak"
-    @click="apply({ pageBreak: !look.pageBreak })"
-  >
-    <AppIcon name="page" :size="18" />
-  </button>
-  <Teleport to="body"
-    ><ModalDialog v-if="more" title="Format paragraph" @close="more = false">
-      <div class="choices">
-        <label
-          >Text colour<input
-            type="color"
-            :value="'#' + (look.color ?? '19233c')"
-            @change="apply({ color: ($event.target as HTMLInputElement).value.slice(1) })"
-        /></label>
-        <label
-          >Highlight<select
-            class="input"
-            :value="look.highlight ?? ''"
-            @change="apply({ highlight: ($event.target as HTMLSelectElement).value || undefined })"
-          >
-            <option value="">None</option>
-            <option v-for="shade of ['yellow', 'green', 'cyan', 'magenta', 'lightGray']" :key="shade">{{ shade }}</option>
-          </select></label
-        >
-        <label
-          >Alignment<select
-            class="input"
-            :value="look.align ?? ''"
-            @change="apply({ align: (($event.target as HTMLSelectElement).value || undefined) as Appearance['align'] })"
-          >
-            <option value="">Use style</option>
-            <option value="left">Left</option>
-            <option value="center">Centre</option>
-            <option value="right">Right</option>
-            <option value="both">Justified</option>
-          </select></label
-        >
-        <label
-          >Line spacing<select
-            class="input"
-            :value="look.spacing ?? ''"
-            @change="apply({ spacing: Number(($event.target as HTMLSelectElement).value) || undefined })"
-          >
-            <option value="">Use style</option>
-            <option value="240">Single</option>
-            <option value="276">1.15</option>
-            <option value="360">1.5</option>
-            <option value="480">Double</option>
-          </select></label
-        >
-        <p class="muted">Choose text to format specific words. Alignment and spacing apply to paragraphs.</p>
-        <div class="row">
-          <button class="btn" @click="emit('change', { ...block, format: undefined })">Clear direct formatting</button
-          ><button class="btn primary" @click="more = false">Done</button>
-        </div>
-      </div></ModalDialog
-    ></Teleport
-  >
+    @pick="mark"
+  />
+  <span class="separator" />
+  <DropMenu label="Alignment" :icon="side" :disabled="disabled" :items="alignItems(formatting)" />
+  <DropMenu label="Line spacing" icon="line-space" :disabled="disabled" :items="spacingItems(formatting)" />
 </template>
 <style scoped>
 select,
@@ -190,21 +128,12 @@ select:hover,
 .points:hover {
   background: var(--panel);
 }
+select:disabled,
+.points:disabled {
+  opacity: 0.45;
+}
 .btn.quiet {
   padding: 4px 6px;
   border-color: transparent;
-}
-.choices {
-  display: grid;
-  gap: 12px;
-}
-.choices label {
-  display: grid;
-  grid-template-columns: 125px 1fr;
-  align-items: center;
-}
-.choices select {
-  width: 100%;
-  border: 1px solid var(--line-strong);
 }
 </style>

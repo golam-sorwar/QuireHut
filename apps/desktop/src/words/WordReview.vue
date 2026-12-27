@@ -4,7 +4,9 @@ import type { OpenedFile } from '@/bindings/OpenedFile';
 import type { Warning } from '@/bindings/Warning';
 import { call, asError } from '@/lib/bridge';
 import { explain, note } from '@/lib/format';
-import { useShortcuts } from '@/lib/shortcuts';
+import { label as keyLabel, useShortcuts } from '@/lib/shortcuts';
+import type { MenuEntry } from '@/components/work/action';
+import { alignItems, highlightItems, spacingItems, styleItems, textItems, type Formatting } from './formatting';
 import { savers, unsaved, settings } from '@/lib/store';
 import StudioHeader from '@/components/work/StudioHeader.vue';
 import ModalDialog from '@/components/ModalDialog.vue';
@@ -69,7 +71,6 @@ const title = computed(
 const pages = ref(false),
   replacement = ref(''),
   confirmation = ref(false);
-const formatter = ref<InstanceType<typeof WordFormat>>();
 const copied = shallowRef<Appearance>();
 const mode = ref('edit'),
   index = ref(0),
@@ -472,7 +473,7 @@ async function insertPicture() {
   if (!ready.value || draft.value.trim()) return;
   busy.value = true;
   try {
-    const [file] = await call('pickFiles', { many: false, kinds: ['file'], any: true });
+    const [file] = await call('pickFiles', { many: false, kinds: ['image'], only: ['png', 'jpg', 'jpeg', 'jfif'] });
     if (!file || !alive) return;
     const picture = (await call('runTool', { kind: 'words.picture', handles: [file.handle], params: {} })) as Picture;
     if (!alive) return;
@@ -543,7 +544,7 @@ async function older() {
   if (!ready.value) return;
   busy.value = true;
   try {
-    const [file] = await call('pickFiles', { many: false, kinds: ['document'] });
+    const [file] = await call('pickFiles', { many: false, kinds: ['document'], only: ['docx'] });
     if (!file || !alive) return;
     if (!/\.docx$/i.test(file.name)) {
       message.value = 'Choose an earlier DOCX file.';
@@ -765,77 +766,149 @@ function keys(e: KeyboardEvent) {
   change(next);
   focus(first, length);
 }
-const menus = computed(() => ({
-  File: [
-    ...(!props.file || loaded.value?.setup
-      ? [
-          {
-            label: 'Page setup',
-            run: () => {
-              settingPaper.value = true;
+const formatting = computed<Formatting | undefined>(() =>
+  activeFormat.value ? { block: activeFormat.value, disabled: !canFormat.value, apply: mark, change: format } : undefined,
+);
+const canInsert = computed(() => ready.value && !draft.value.trim());
+const canSetPaper = computed(() => !props.file || !!loaded.value?.setup);
+const canWriteLetters = computed(() => canInsert.value && blocks.value.some(paragraph));
+const menus = computed<Record<string, MenuEntry[]>>(() => {
+  const list = (kind: Parameters<typeof listStyle>[0], label: string, icon: MenuEntry['icon']): MenuEntry => ({
+    label,
+    icon,
+    disabled: !canFormat.value,
+    ...(kind === 'bullet' || kind === 'number' ? { checked: selected.value?.list?.kind === kind } : {}),
+    run: () => listStyle(kind),
+  });
+  const f = formatting.value;
+  return {
+    File: [
+      { label: 'Save a Word copy', icon: 'save', keys: keyLabel('Mod+S'), run: saveCopy, disabled: !ready.value },
+      {
+        label: 'Export',
+        icon: 'extract',
+        disabled: !ready.value,
+        items: (['pdf', 'html', 'md', 'txt'] as const).map((format) => ({
+          label: 'Export ' + (format === 'md' ? 'Markdown' : format.toUpperCase()),
+          icon: 'doc' as const,
+          run: () => void save(format),
+          disabled: !ready.value,
+        })),
+      },
+      ...(canSetPaper.value
+        ? [
+            {
+              label: 'Page setup',
+              icon: 'settings' as const,
+              divide: true,
+              run: () => (settingPaper.value = true),
+              disabled: !ready.value,
             },
-            disabled: !ready.value,
+          ]
+        : []),
+      {
+        label: 'Return to ' + (props.file ? 'preview' : 'documents'),
+        icon: 'left',
+        divide: true,
+        run: close,
+        disabled: busy.value,
+      },
+    ],
+    Edit: [
+      { label: 'Undo', icon: 'undo', keys: keyLabel('Mod+Z'), run: () => undo(), disabled: busy.value || !back.value.length },
+      {
+        label: 'Redo',
+        icon: 'redo',
+        keys: keyLabel('Mod+Shift+Z'),
+        run: () => undo(true),
+        disabled: busy.value || !forward.value.length,
+      },
+      { label: 'Find and replace', icon: 'search', keys: keyLabel('Mod+F'), divide: true, run: find },
+    ],
+    View: [
+      { label: 'Outline', icon: 'sidebar', checked: rail.value, run: () => (rail.value = !rail.value) },
+      { label: 'Show pages', icon: 'book', checked: pages.value, run: () => showPages(!pages.value), disabled: !ready.value },
+      { label: 'Review', icon: 'note', checked: panel.value && !pages.value, run: toggleReview },
+    ],
+    Insert: [
+      { label: 'Insert picture', icon: 'image', run: insertPicture, disabled: !canInsert.value },
+      { label: 'Insert table', icon: 'table', run: insertTable, disabled: !canInsert.value },
+      {
+        label: 'Link',
+        icon: 'link',
+        keys: keyLabel('Mod+K'),
+        run: () => openAnnotation('Link'),
+        disabled: !canFormat.value,
+      },
+      { label: 'Footnote', icon: 'note', run: () => openAnnotation('Footnote'), disabled: !canFormat.value },
+      { label: 'Contents list', icon: 'numbers', run: contents, disabled: !canInsert.value },
+      {
+        label: 'Page break before',
+        icon: 'page-break',
+        divide: true,
+        checked: !!f?.block.format?.pageBreak,
+        run: () => mark({ pageBreak: !selected.value?.format?.pageBreak }),
+        disabled: !canFormat.value,
+      },
+      { label: 'Add paragraph', icon: 'plus', run: append, disabled: !ready.value },
+    ],
+    Format: f
+      ? [
+          { label: 'Text', icon: 'bold', items: textItems(f) },
+          { label: 'Highlight', icon: 'highlight', items: highlightItems(f) },
+          { label: 'Paragraph style', icon: 'text', items: styleItems(f) },
+          { label: 'Alignment', icon: 'align-left', items: alignItems(f) },
+          { label: 'Line spacing', icon: 'line-space', items: spacingItems(f) },
+          {
+            label: 'Lists',
+            icon: 'bullets',
+            items: [
+              list('bullet', 'Bulleted list', 'bullets'),
+              list('number', 'Numbered list', 'numbers'),
+              { ...list('deeper', 'Increase list level', 'indent-more'), divide: true },
+              list('less', 'Decrease list level', 'indent-less'),
+            ],
+          },
+          {
+            label: 'Copy formatting',
+            icon: 'roller',
+            divide: true,
+            run: () => (copied.value = { ...activeFormat.value?.format }),
+            disabled: f.disabled,
+          },
+          {
+            label: 'Paste formatting',
+            icon: 'paste',
+            run: () => mark({ ...copied.value }),
+            disabled: !copied.value || f.disabled,
+          },
+          {
+            label: 'Clear formatting',
+            icon: 'clear-format',
+            run: () => format({ ...f.block, format: undefined }),
+            disabled: f.disabled,
           },
         ]
-      : []),
-    { label: 'Save a Word copy', run: saveCopy, disabled: !ready.value },
-    ...['pdf', 'html', 'md', 'txt'].map((f) => ({
-      label: 'Export ' + (f === 'md' ? 'Markdown' : f.toUpperCase()),
-      run: () => save(f),
-      disabled: !ready.value,
-    })),
-    { label: 'Return to ' + (props.file ? 'preview' : 'documents'), run: close, disabled: busy.value },
-  ],
-  Edit: [
-    { label: 'Undo', run: () => undo(), disabled: !back.value.length },
-    { label: 'Redo', run: () => undo(true), disabled: !forward.value.length },
-    { label: 'Add paragraph', run: append, disabled: !ready.value },
-  ],
-  View: [
-    { label: 'Find and replace', run: find },
-    { label: pages.value ? 'Hide pages' : 'Show pages', run: () => showPages(!pages.value), disabled: !ready.value },
-    { label: rail.value ? 'Hide outline' : 'Show outline', run: () => (rail.value = !rail.value) },
-  ],
-  Insert: [
-    { label: 'Link', run: () => openAnnotation('Link'), disabled: !canFormat.value },
-    { label: 'Footnote', run: () => openAnnotation('Footnote'), disabled: !canFormat.value },
-    { label: 'Contents list', run: contents, disabled: !ready.value || !!draft.value.trim() },
-    { label: 'Insert table', run: insertTable, disabled: !ready.value || !!draft.value.trim() },
-    { label: 'Insert picture', run: insertPicture, disabled: !ready.value || !!draft.value.trim() },
-    { label: 'Add paragraph', run: append, disabled: !ready.value },
-  ],
-  Format: [
-    {
-      label: 'Page break before',
-      run: () => mark({ pageBreak: !selected.value?.format?.pageBreak }),
-      disabled: !canFormat.value,
-    },
-    { label: 'Bulleted list', run: () => listStyle('bullet'), disabled: !canFormat.value },
-    { label: 'Numbered list', run: () => listStyle('number'), disabled: !canFormat.value },
-    { label: 'Increase list level', run: () => listStyle('deeper'), disabled: !canFormat.value },
-    { label: 'Decrease list level', run: () => listStyle('less'), disabled: !canFormat.value },
-
-    { label: 'Colour, alignment and line spacing', run: () => formatter.value?.open(), disabled: !canFormat.value },
-    { label: 'Copy formatting', run: () => (copied.value = { ...activeFormat.value?.format }), disabled: !canFormat.value },
-    {
-      label: 'Apply copied formatting',
-      run: () => mark({ ...copied.value }),
-      disabled: !copied.value || !canFormat.value,
-    },
-  ],
-  Letters: [
-    {
-      label: 'Letters from a list',
-      run: () => (letters.value = true),
-      disabled: !ready.value || !blocks.value.some(paragraph) || !!draft.value.trim(),
-    },
-  ],
-  Review: [
-    { label: 'Compare with earlier DOCX', run: older, disabled: !ready.value },
-    { label: 'Accept all', run: () => resolveSome(true), disabled: !pending.value || busy.value },
-    { label: 'Refuse all', run: () => resolveSome(false), disabled: !pending.value || busy.value },
-  ],
-}));
+      : [],
+    Tools: [
+      { label: 'Letters from a list', icon: 'copy', run: () => (letters.value = true), disabled: !canWriteLetters.value },
+      { label: 'Compare with earlier DOCX', icon: 'compare', run: older, disabled: !ready.value },
+      {
+        label: 'Suggest changes while writing',
+        icon: 'pen',
+        divide: true,
+        checked: mode.value === 'suggest',
+        run: () => (mode.value = mode.value === 'suggest' ? 'edit' : 'suggest'),
+      },
+      { label: 'Accept all', icon: 'check', run: () => resolveSome(true), disabled: !pending.value || busy.value },
+      { label: 'Refuse all', icon: 'close', run: () => resolveSome(false), disabled: !pending.value || busy.value },
+    ],
+  };
+});
+function toggleReview() {
+  panel.value = pages.value || !panel.value;
+  pages.value = false;
+}
 </script>
 <template>
   <section ref="shell" class="writer" aria-label="Word copy" @keydown="keys">
@@ -845,103 +918,78 @@ const menus = computed(() => ({
         <button class="btn primary" :disabled="!ready" @click="save()"><AppIcon name="save" :size="17" />Save copy</button>
       </template>
       <template #toolbar>
-        <button class="btn quiet" :disabled="busy" @click="close" :title="file ? 'Preview' : 'Documents'">
-          <AppIcon name="book" :size="18" /><span class="sr">{{ file ? 'Preview' : 'Documents' }}</span>
+        <button class="btn quiet" title="Outline" aria-label="Outline" :aria-pressed="rail" @click="rail = !rail">
+          <AppIcon name="sidebar" :size="18" />
         </button>
-        <button class="btn quiet" :aria-pressed="rail" @click="rail = !rail" title="Outline">
-          <AppIcon name="sidebar" :size="18" /><span class="sr">Outline</span>
+        <button
+          class="btn quiet"
+          :title="`Undo (${keyLabel('Mod+Z')})`"
+          aria-label="Undo"
+          :disabled="busy || !back.length"
+          @click="undo()"
+        >
+          <AppIcon name="undo" :size="18" />
         </button>
-        <button class="btn quiet" :disabled="busy || !back.length" @click="undo()" title="Undo">
-          <AppIcon name="undo" :size="18" /><span class="sr">Undo</span>
-        </button>
-        <button class="btn quiet" :disabled="busy || !forward.length" @click="undo(true)" title="Redo">
-          <AppIcon name="redo" :size="18" /><span class="sr">Redo</span>
+        <button
+          class="btn quiet"
+          :title="`Redo (${keyLabel('Mod+Shift+Z')})`"
+          aria-label="Redo"
+          :disabled="busy || !forward.length"
+          @click="undo(true)"
+        >
+          <AppIcon name="redo" :size="18" />
         </button>
         <span class="separator" />
-        <WordFormat
-          ref="formatter"
-          v-if="activeFormat"
-          :block="activeFormat"
-          :disabled="!canFormat"
-          @change="format"
-          @apply="mark"
-        />
+        <WordFormat v-if="activeFormat" :block="activeFormat" :disabled="!canFormat" @change="format" @apply="mark" />
         <button
-          class="btn quiet list-icon"
+          class="btn quiet"
           :aria-pressed="selected?.list?.kind === 'bullet'"
           aria-label="Bulleted list"
           title="Bulleted list · Tab to nest"
           :disabled="!canFormat"
           @click="listStyle('bullet')"
         >
-          • ≡
+          <AppIcon name="bullets" :size="18" />
         </button>
         <button
-          class="btn quiet list-icon"
+          class="btn quiet"
           :aria-pressed="selected?.list?.kind === 'number'"
           aria-label="Numbered list"
           title="Numbered list · Tab to nest"
           :disabled="!canFormat"
           @click="listStyle('number')"
         >
-          1. ≡
-        </button>
-        <button
-          class="btn quiet"
-          aria-label="Insert link"
-          title="Insert link"
-          :disabled="!canFormat"
-          @click="openAnnotation('Link')"
-        >
-          <AppIcon name="link" :size="17" />
+          <AppIcon name="numbers" :size="18" />
         </button>
         <span class="separator" />
         <button
-          v-if="!file"
           class="btn quiet"
-          aria-label="Page setup"
-          title="Paper, margins, header and footer"
-          :disabled="!ready"
-          @click="settingPaper = true"
+          aria-label="Insert link"
+          :title="`Insert link (${keyLabel('Mod+K')})`"
+          :disabled="!canFormat"
+          @click="openAnnotation('Link')"
         >
-          <AppIcon name="settings" :size="18" />
-        </button>
-        <button
-          class="btn quiet"
-          title="Insert table at the cursor"
-          aria-label="Insert table"
-          :disabled="!ready || !!draft.trim()"
-          @click="insertTable"
-        >
-          <AppIcon name="table" :size="18" />
+          <AppIcon name="link" :size="18" />
         </button>
         <button
           class="btn quiet"
           title="Insert a reduced PNG or JPEG copy without camera metadata"
           aria-label="Insert picture"
-          :disabled="!ready || !!draft.trim()"
+          :disabled="!canInsert"
           @click="insertPicture"
         >
           <AppIcon name="image" :size="18" />
         </button>
-        <select v-model="mode" class="input" aria-label="Writing mode">
-          <option value="edit">Editing</option>
-          <option value="suggest">Suggesting</option>
-        </select>
-        <button class="btn quiet" title="Add paragraph" :disabled="!ready" @click="append">
-          <AppIcon name="plus" :size="16" /><span class="sr">Add paragraph</span>
-        </button>
-        <button class="btn quiet" title="Compare" :disabled="!ready" @click="older">
-          <AppIcon name="compare" :size="17" /><span class="sr">Compare</span>
-        </button>
         <button
           class="btn quiet"
-          title="Letters from a list"
-          :disabled="!ready || !blocks.some(paragraph) || !!draft.trim()"
-          @click="letters = true"
+          title="Insert table at the cursor"
+          aria-label="Insert table"
+          :disabled="!canInsert"
+          @click="insertTable"
         >
-          <AppIcon name="table" :size="17" /><span class="sr">Letters from a list</span>
+          <AppIcon name="table" :size="18" />
         </button>
+        <span class="separator" />
         <button
           class="btn quiet"
           aria-label="Show pages"
@@ -950,18 +998,20 @@ const menus = computed(() => ({
           :disabled="!ready"
           @click="showPages(!pages)"
         >
-          <AppIcon name="book" :size="18" /><span class="wide-name">Show pages</span>
+          <AppIcon name="book" :size="18" />
         </button>
-        <button class="btn quiet" aria-label="Find and replace" title="Find and replace" @click="find">
+        <button class="btn quiet" aria-label="Find and replace" :title="`Find and replace (${keyLabel('Mod+F')})`" @click="find">
           <AppIcon name="search" :size="18" />
         </button>
+        <select v-model="mode" class="input" aria-label="Writing mode">
+          <option value="edit">Editing</option>
+          <option value="suggest">Suggesting</option>
+        </select>
         <button
           class="btn quiet review-toggle"
-          :aria-pressed="panel"
-          @click="
-            pages = false;
-            panel = !panel;
-          "
+          title="Changes and comments"
+          :aria-pressed="panel && !pages"
+          @click="toggleReview"
         >
           <AppIcon name="note" :size="17" />Review ({{ changes.length + (loaded?.notes?.length ?? 0) }})
         </button>
@@ -1422,10 +1472,6 @@ article.paper-sheet {
   padding: 2px 6px 0 0;
   font-variant-numeric: tabular-nums;
 }
-.list-icon {
-  white-space: nowrap;
-  letter-spacing: -0.4px;
-}
 .footnote {
   padding: 4px 2px;
   color: #4a5568;
@@ -1599,9 +1645,6 @@ footer {
     padding-inline: 5px;
     gap: 2px;
   }
-  .wide-name {
-    display: none;
-  }
   article {
     padding: 30px;
   }
@@ -1653,9 +1696,6 @@ footer {
   gap: 2px;
 }
 @container (max-width:1320px) {
-  .wide-name {
-    display: none;
-  }
   .writer .studio-head .quiet {
     padding-inline: 4px;
   }
@@ -1682,10 +1722,7 @@ footer {
   }
 }
 @container (max-width:980px) {
-  .writer .studio-head :deep(.commands [title='Find and replace']),
-  .writer .studio-head :deep(.commands [aria-label='Insert link']),
-  .writer .studio-head :deep(.commands [aria-label='Page break before']),
-  .writer .studio-head :deep(.commands [title='Add paragraph']) {
+  .writer .studio-head :deep(.commands [aria-label='Insert link']) {
     display: none;
   }
 }

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 
-export default async function documentLetter({ page, tool, view, answer, post, out, crash, shot }) {
+export default async function documentLetter({ page, tool, view, answer, post, out, crash, shot, menu }) {
   const button = (name, root = view()) => root.getByRole('button', { name, exact: true });
   const enter = (name, root) => button(name, root).press('Enter');
   const field = (name) => view().getByLabel(name, { exact: true });
@@ -30,7 +30,7 @@ export default async function documentLetter({ page, tool, view, answer, post, o
   await line(3).press('Enter');
   await line(4).press('Tab');
   await line(4).pressSequentially('Ask at the front desk.');
-  await enter('Page setup');
+  await menu('File', 'Page setup');
   const dialog = page.getByRole('dialog', { name: 'Page setup' });
   await dialog.getByLabel('Header', { exact: true }).pressSequentially('School library');
   await dialog.getByLabel('Footer', { exact: true }).pressSequentially('Library visits');
@@ -65,8 +65,7 @@ export default async function documentLetter({ page, tool, view, answer, post, o
   await view().locator('.reading .pages canvas').first().waitFor({ timeout: 60000 });
   await enter('Edit a copy');
   await line(1).waitFor();
-  await enter('File');
-  await enter('Page setup');
+  await menu('File', 'Page setup');
   const header = dialog.getByLabel('Header', { exact: true });
   assert.equal(await header.inputValue(), 'School library');
   assert.equal(await dialog.getByLabel('Footer', { exact: true }).inputValue(), 'Library visits');

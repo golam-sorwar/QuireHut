@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 
-export default async function studioBudget({ page, tool, view, answer, out, shot, post }) {
+export default async function studioBudget({ page, tool, view, answer, out, shot, post, menu }) {
   await page.setViewportSize({ width: 1024, height: 640 });
   await tool('Spreadsheet Studio');
   const enter = async (label) => view().getByRole('button', { name: label, exact: true }).press('Enter');
@@ -76,7 +76,7 @@ export default async function studioBudget({ page, tool, view, answer, out, shot
   await grid.press('ControlOrMeta+Home');
   await grid.press('Shift+ArrowRight');
   for (let i = 0; i < 4; i++) await grid.press('Shift+ArrowDown');
-  await enter('Export');
+  await menu('File', 'Export…');
   const dialog = page.getByRole('dialog', { name: 'Export spreadsheet' });
   await dialog.getByLabel(/^Rows/).press('s');
   await dialog.getByLabel(/^Format/).press('j');
@@ -94,7 +94,7 @@ export default async function studioBudget({ page, tool, view, answer, out, shot
   await post('/open', [raw]);
   await view().getByRole('heading', { name: 'Visits.csv' }).waitFor();
   await ready();
-  await enter('Clean');
+  await menu('Data', 'Clean');
   const shape = view().locator('.shape');
   await shape.locator('summary').press('Enter');
   assert.equal(await shape.getByLabel('Match or keep').inputValue(), 'Campus');

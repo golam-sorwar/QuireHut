@@ -188,12 +188,12 @@ it('restores a large sheet’s range, zoom, ordering and filters without applyin
     const click = async (label: string) => {
       await w
         .findAll('button')
-        .find((b) => b.text().trim() === label)!
+        .find((b) => b.text().trim() === label || b.attributes('aria-label') === label)!
         .trigger('click');
       await flushPromises();
     };
     await flushPromises();
-    await w.get('[aria-label="Zoom in"]').trigger('click');
+    await w.get('select[aria-label=Zoom]').setValue('120');
     await w.get('[role=grid]').trigger('keydown', { key: 'ArrowRight' });
     await click('Filter');
     await w.get('aside input:not([type=checkbox])').setValue('Cork');
@@ -204,10 +204,10 @@ it('restores a large sheet’s range, zoom, ordering and filters without applyin
     const top = (w.get('[role=grid]').element as HTMLElement).scrollTop;
     expect(top).toBeGreaterThan(0);
     await click('February');
-    expect(w.text()).toContain('100%');
+    expect(w.get<HTMLSelectElement>('select[aria-label=Zoom]').element.value).toBe('100');
     expect(w.get('[role=grid]').attributes('aria-rowcount')).toBe('1000002');
     await click('January');
-    expect(w.text()).toContain('110%');
+    expect(w.get<HTMLSelectElement>('select[aria-label=Zoom]').element.value).toBe('120');
     expect(w.get('[role=grid]').attributes('aria-rowcount')).toBe('52');
     expect(w.get('[role=row][aria-rowindex="52"] [aria-colindex="3"]').attributes('aria-selected')).toBe('true');
     expect((w.get('[role=grid]').element as HTMLElement).scrollTop).toBe(top);
@@ -303,7 +303,7 @@ it('sends replace and cleaning to the worker rather than gathering rows on the p
     const press = async (label: string) => {
       await w
         .findAll('button')
-        .find((b) => b.text().trim() === label)!
+        .find((b) => b.text().trim() === label || b.attributes('aria-label') === label)!
         .trigger('click');
       await flushPromises();
     };
@@ -332,10 +332,8 @@ it('sends replace and cleaning to the worker rather than gathering rows on the p
 it('sends a single list rule and a colour rule for the selected range', async () => {
   const w = await openCell('Example');
   try {
-    await w
-      .findAll('button')
-      .find((b) => b.text().trim() === 'Layout')!
-      .trigger('click');
+    await w.get('[data-title=Edit]').trigger('click');
+    await w.get('[aria-label="More workbook changes…"]').trigger('click');
     await w.get('select[aria-label="Layout action"]').setValue('choiceList');
     await w.get('textarea[aria-label="List items"]').setValue('Accepted\nPending');
     await w.get('aside form').trigger('submit');
@@ -370,7 +368,7 @@ it('evaluates pasted formulas only after an explicit menu action and confirmatio
   const w = await openCell('Example');
   try {
     const press = async (label: string) => {
-      const control = w.findAll('button').find((b) => b.text().trim() === label);
+      const control = w.findAll('button').find((b) => b.text().trim() === label || b.attributes('aria-label') === label);
       expect(control).toBeDefined();
       await control!.trigger('click');
     };
@@ -518,7 +516,7 @@ it('refreshes layout metadata immediately and exposes insert, delete, hide, and 
     const click = async (label: string) => {
       await w
         .findAll('button')
-        .find((b) => b.text().trim() === label)!
+        .find((b) => b.text().trim() === label || b.attributes('aria-label') === label)!
         .trigger('click');
       await flushPromises();
     };
@@ -570,10 +568,8 @@ it('disables and explains streaming-blocked layout actions before starting on hu
   });
   try {
     await flushPromises();
-    await w
-      .findAll('button')
-      .find((b) => b.text().trim() === 'Layout')!
-      .trigger('click');
+    await w.get('[data-title=Edit]').trigger('click');
+    await w.get('[aria-label="More workbook changes…"]').trigger('click');
     await flushPromises();
     await w.get('select[aria-label="Layout action"]').setValue('insertColumn');
     await flushPromises();

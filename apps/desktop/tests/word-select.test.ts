@@ -37,7 +37,7 @@ it('formats a selected word and reverts a mixed edit as one action', async () =>
   expect(savedBlocks[0].runs.map((r: { text: string }) => r.text)).toEqual(['One ', 'two', ' three']);
   expect(savedBlocks[0].runs[1].format.bold).toBe(true);
   expect(ui.get('[contenteditable=true]').text()).toBe('One two three');
-  await ui.get('[title="Undo"]').trigger('click');
+  await ui.get('[aria-label="Undo"]').trigger('click');
   expect(ui.get<HTMLTextAreaElement>('[aria-label="Paragraph 1"]').element.value).toBe('One two three');
   ui.unmount();
 });
@@ -104,7 +104,7 @@ it('copies a keyboard range across paragraphs and cuts it as one undoable change
   await box.trigger('cut', { clipboardData: clipboard });
   expect(clipboard.setData).toHaveBeenCalledWith('text/plain', 'two three\nSecond');
   expect((await saved())[0].text).toBe('One ');
-  await ui.get('[title="Undo"]').trigger('click');
+  await ui.get('[aria-label="Undo"]').trigger('click');
   expect(await saved()).toHaveLength(2);
   ui.unmount();
 });
@@ -125,7 +125,7 @@ it('restores the selected paragraph and caret when undoing a join', async () => 
   const second = ui.get<HTMLTextAreaElement>('[aria-label="Paragraph 2"]');
   second.element.setSelectionRange(0, 0);
   await second.trigger('keydown', { key: 'Backspace' });
-  await ui.get('[title="Undo"]').trigger('click');
+  await ui.get('[aria-label="Undo"]').trigger('click');
   await flushPromises();
   expect(ui.get<HTMLTextAreaElement>('[aria-label="Paragraph 2"]').element.selectionStart).toBe(0);
   ui.unmount();

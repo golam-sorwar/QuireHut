@@ -29,6 +29,11 @@ const formats = {
   sql: 'SQL',
   pdf: 'PDF for printing',
 };
+function start() {
+  opened.value = true;
+  error.value = '';
+}
+defineExpose({ start });
 async function write() {
   if (busy.value || props.disabled) return;
   busy.value = true;
@@ -60,55 +65,48 @@ async function write() {
 }
 </script>
 <template>
-  <button
-    class="btn quiet"
-    title="Export"
-    aria-label="Export"
-    type="button"
-    :disabled="disabled"
-    @click="
-      opened = true;
-      error = '';
-    "
-  >
+  <button class="btn quiet" title="Export" aria-label="Export" type="button" :disabled="disabled" @click="start">
     <AppIcon name="extract" :size="16" /><span class="export-caption">Export</span>
   </button>
-  <ModalDialog v-if="opened" title="Export spreadsheet" @close="!busy && (opened = false)">
-    <form class="stack" @submit.prevent="write">
-      <label
-        >Rows<select class="input" v-model="scope">
-          <option value="all">All rows and columns, including hidden ones</option>
-          <option value="visible">Visible rows and columns</option>
-          <option value="selection">Selected cells</option>
-        </select></label
-      >
-      <label
-        >Format<select class="input" v-model="format">
-          <option v-for="(label, key) in formats" :key="key" :value="key">{{ label }}</option>
-        </select></label
-      >
-      <template v-if="format === 'pdf'"
-        ><label
-          >Page break every (0 for automatic)<input
-            class="input"
-            v-model.number="breakEvery"
-            type="number"
-            min="0"
-            max="1048576"
-            required
-          />
-          rows</label
+  <!-- The button can be folded away in a small window. Its dialog must not go with it. -->
+  <Teleport to="body">
+    <ModalDialog v-if="opened" title="Export spreadsheet" @close="!busy && (opened = false)">
+      <form class="stack" @submit.prevent="write">
+        <label
+          >Rows<select class="input" v-model="scope">
+            <option value="all">All rows and columns, including hidden ones</option>
+            <option value="visible">Visible rows and columns</option>
+            <option value="selection">Selected cells</option>
+          </select></label
         >
-        <label><input type="checkbox" v-model="repeatHeading" />Repeat heading on each page</label></template
-      >
-      <p class="muted">Exports the displayed values on this sheet. Use Save a copy to keep formulas and workbook formatting.</p>
-      <p role="alert" v-if="error">{{ error }}</p>
-      <div class="row">
-        <button class="btn" type="button" :disabled="busy" @click="opened = false">Cancel</button
-        ><button class="btn primary" type="submit" :disabled="busy">{{ busy ? 'Exporting…' : 'Save export' }}</button>
-      </div>
-    </form></ModalDialog
-  >
+        <label
+          >Format<select class="input" v-model="format">
+            <option v-for="(label, key) in formats" :key="key" :value="key">{{ label }}</option>
+          </select></label
+        >
+        <template v-if="format === 'pdf'"
+          ><label
+            >Page break every (0 for automatic)<input
+              class="input"
+              v-model.number="breakEvery"
+              type="number"
+              min="0"
+              max="1048576"
+              required
+            />
+            rows</label
+          >
+          <label><input type="checkbox" v-model="repeatHeading" />Repeat heading on each page</label></template
+        >
+        <p class="muted">Exports the displayed values on this sheet. Use Save a copy to keep formulas and workbook formatting.</p>
+        <p role="alert" v-if="error">{{ error }}</p>
+        <div class="row">
+          <button class="btn" type="button" :disabled="busy" @click="opened = false">Cancel</button
+          ><button class="btn primary" type="submit" :disabled="busy">{{ busy ? 'Exporting…' : 'Save export' }}</button>
+        </div>
+      </form></ModalDialog
+    >
+  </Teleport>
 </template>
 <style scoped>
 label {

@@ -21,6 +21,7 @@ it('formats a heading, applies a page break, previews the current snapshot and k
   await flushPromises();
   await ui.get('[aria-label="Paragraph style"]').setValue('2');
   await ui.get('button[aria-label="Italic"]').trigger('click');
+  await ui.get('[data-title=Insert]').trigger('click');
   await ui.get('button[aria-label="Page break before"]').trigger('click');
   await ui.get('button[aria-label="Show pages"]').trigger('click');
   await flushPromises();
@@ -70,7 +71,7 @@ it('saves table edits as exact text, merges cells with both values and restores 
     .find((b) => b.text() === 'Merge right')!
     .trigger('click');
   expect((ui.get('[aria-label="Row 1, column 1"]').element as HTMLTextAreaElement).value).toBe('Left\n0009');
-  await ui.get('button[title="Undo"]').trigger('click');
+  await ui.get('button[aria-label="Undo"]').trigger('click');
   expect((ui.get('[aria-label="Row 1, column 2"]').element as HTMLTextAreaElement).value).toBe('0009');
   expect(await savers.get('words')?.()).toBe(true);
   ui.unmount();
@@ -80,9 +81,9 @@ it('keeps 100 native textarea edits reversible in both directions', async () => 
   await flushPromises();
   const edit = ui.get('textarea[aria-label="Paragraph 1"]');
   for (let i = 0; i < 100; i++) await edit.setValue('বই · 日本語 · العربية · 中文 · ' + i);
-  for (let i = 0; i < 100; i++) await ui.get('[title="Undo"]').trigger('click');
+  for (let i = 0; i < 100; i++) await ui.get('[aria-label="Undo"]').trigger('click');
   expect((edit.element as HTMLTextAreaElement).value).toBe('One');
-  for (let i = 0; i < 100; i++) await ui.get('[title="Redo"]').trigger('click');
+  for (let i = 0; i < 100; i++) await ui.get('[aria-label="Redo"]').trigger('click');
   expect((edit.element as HTMLTextAreaElement).value).toBe('বই · 日本語 · العربية · 中文 · 99');
   ui.unmount();
 });
@@ -90,6 +91,7 @@ it('keeps 100 native textarea edits reversible in both directions', async () => 
 it('applies new page settings as one undoable change shared by PDF preview and DOCX save', async () => {
   const ui = setup();
   await flushPromises();
+  await ui.get('[data-title=File]').trigger('click');
   await ui.get('[aria-label="Page setup"]').trigger('click');
   await flushPromises();
   const dialog = document.querySelector('[role=dialog]')!;
@@ -100,9 +102,9 @@ it('applies new page settings as one undoable change shared by PDF preview and D
   dialog.querySelector<HTMLElement>('button[type=submit]')!.click();
   await flushPromises();
   expect(unsaved.get('words')?.()).toBe(true);
-  await ui.get('button[title="Undo"]').trigger('click');
+  await ui.get('button[aria-label="Undo"]').trigger('click');
   expect(unsaved.get('words')?.()).toBe(false);
-  await ui.get('button[title="Redo"]').trigger('click');
+  await ui.get('button[aria-label="Redo"]').trigger('click');
   await ui.get('button[aria-label="Show pages"]').trigger('click');
   await flushPromises();
   expect(await savers.get('words')?.()).toBe(true);

@@ -1,4 +1,4 @@
-import { mount } from '@vue/test-utils';
+import { flushPromises, mount } from '@vue/test-utils';
 import { expect, it, vi } from 'vitest';
 import StudioHeader from '@/components/work/StudioHeader.vue';
 
@@ -20,8 +20,8 @@ it('finds functions in any menu by keyboard, skips unavailable actions and retur
       },
     },
   });
-  expect(w.findAll('button').map((x) => x.text())).toEqual(['File', 'View']);
-  const button = w.get('button');
+  expect(w.findAll('[data-title]').map((x) => x.text())).toEqual(['File', 'View']);
+  const button = w.get('[aria-label="Find a function"]');
   await button.trigger('click');
   const input = w.get('input');
   await input.setValue('find');
@@ -31,5 +31,38 @@ it('finds functions in any menu by keyboard, skips unavailable actions and retur
   await button.trigger('click');
   await w.get('input').trigger('keydown', { key: 'Escape' });
   expect(document.activeElement).toBe(button.element);
+  w.unmount();
+});
+
+it('opens menus inside menus from the keyboard and runs the chosen entry once', async () => {
+  const run = vi.fn();
+  const w = mount(StudioHeader, {
+    attachTo: document.body,
+    props: {
+      kind: 'sheet',
+      name: 'Orders',
+      state: 'Saved',
+      menus: {
+        File: [{ label: 'Print', run: () => {} }],
+        Format: [{ label: 'Text', items: [{ label: 'Bold', icon: 'bold', keys: '⌘B', checked: true, run }] }],
+      },
+    },
+  });
+  const format = w.get('[data-title=Format]');
+  await format.trigger('click');
+  await w.get('[aria-label=Text]').trigger('keydown', { key: 'ArrowRight' });
+  await flushPromises();
+  const bold = w.get('[aria-label=Bold]');
+  expect(document.activeElement).toBe(bold.element);
+  expect(bold.attributes('aria-pressed')).toBe('true');
+  await bold.trigger('keydown', { key: 'ArrowLeft' });
+  await flushPromises();
+  expect(document.activeElement).toBe(w.get('[aria-label=Text]').element);
+  await w.get('[aria-label=Text]').trigger('click');
+  await flushPromises();
+  await w.get('[aria-label=Bold]').trigger('click');
+  expect(run).toHaveBeenCalledOnce();
+  expect(w.find('.functions').exists()).toBe(false);
+  expect(document.activeElement).toBe(format.element);
   w.unmount();
 });

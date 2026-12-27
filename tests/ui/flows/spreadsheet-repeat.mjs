@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-export default async function spreadsheetRepeat({ page, home, out, post, press, answer, view, shot }) {
+export default async function spreadsheetRepeat({ page, home, out, post, press, menu, answer, view, shot }) {
   await page.setViewportSize({ width: 1024, height: 640 });
   const first = join(home, 'January.csv'),
     second = join(home, 'February.csv');
@@ -11,7 +11,8 @@ export default async function spreadsheetRepeat({ page, home, out, post, press, 
   writeFileSync(first, old);
   writeFileSync(second, next);
   await post('/open', [first]);
-  await press('Clean');
+  await view().getByText('Saved', { exact: true }).waitFor();
+  await menu('Data', 'Clean');
   const panel = view().getByRole('complementary', { name: 'Clean' });
   await panel.getByLabel('Action', { exact: true }).selectOption('spaces');
   await panel.getByLabel('Column', { exact: true }).selectOption('Customer');

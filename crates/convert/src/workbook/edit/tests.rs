@@ -281,3 +281,65 @@ fn raw_coordinates_cannot_change_hidden_columns_or_merged_cells() {
         assert!(update_sheet(&src, &changes, &HashMap::new(), &mut styles::Styles::new(None).unwrap()).is_err());
     }
 }
+
+#[test]
+fn text_lines_vertical_place_and_number_formats_survive_a_save() {
+    use crate::workbook::store::Store;
+    let open = |bytes: &[u8]| Store::open(Cursor::new(bytes.to_vec()), "a.xlsx", "", &Default::default()).unwrap();
+    let (_, first) = save(
+        b"id,amount\n1,1234.5\n2,0.125\n3,9",
+        "a.csv",
+        "a.csv",
+        json!([
+            {"row":2,"column":2,"style":{"underline":true,"strike":true,"valign":"top","format":"currency","symbol":"€","decimals":1}},
+            {"row":3,"column":2,"style":{"format":"percent","decimals":1,"fill":"#ffee55","colour":"#aa0000"}},
+            {"row":4,"column":2,"style":{"format":"number","decimals":3}}
+        ]),
+    )
+    .unwrap();
+    let store = open(&first);
+    let cell = store.details(1, 1);
+    assert_eq!(cell.text, "€1,234.5");
+    let look = &store.looks()[cell.look];
+    assert!(look.underline && look.strike);
+    assert_eq!(look.valign, "top");
+    assert_eq!(store.details(2, 1).text, "12.5%");
+    assert_eq!(store.details(3, 1).text, "9.000");
+
+    // A second save adds to the list of formats, and clearing gives back the normal style.
+    let (_, second) = save(
+        &first,
+        "a.xlsx",
+        "Data",
+        json!([
+            {"row":2,"column":2,"style":{"underline":false,"format":"currency","symbol":"£","decimals":0}},
+            {"row":3,"column":2,"style":{"fill":"none","colour":"auto"}},
+            {"row":4,"column":2,"style":{"reset":true,"bold":true}}
+        ]),
+    )
+    .unwrap();
+    let store = open(&second);
+    let cell = store.details(1, 1);
+    assert_eq!(cell.text, "£1,235");
+    let look = &store.looks()[cell.look];
+    assert!(!look.underline && look.strike);
+    let cell = store.details(2, 1);
+    assert_eq!(cell.text, "12.5%");
+    let look = &store.looks()[cell.look];
+    assert_eq!((&look.fill, &look.colour), (&None, &None));
+    let cell = store.details(3, 1);
+    assert_eq!(cell.text, "9");
+    assert!(store.looks()[cell.look].bold);
+}
+
+#[test]
+fn unknown_number_formats_are_refused() {
+    for style in [
+        json!({"format":"currency","symbol":"\"x"}),
+        json!({"format":"number","decimals":11}),
+        json!({"format":"0.00"}),
+        json!({"valign":"middle"}),
+    ] {
+        assert!(save(b"a\n1", "a.csv", "a.csv", json!([{"row":2,"column":1,"style":style}])).is_err());
+    }
+}

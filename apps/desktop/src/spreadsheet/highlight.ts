@@ -1,5 +1,6 @@
 import type { SheetView } from './view';
 import type { Style } from './edit';
+import type { SheetLook } from '@/bindings/SheetLook';
 
 export const conditions = {
   greater: 'Greater than',
@@ -113,6 +114,25 @@ export function highlightRange(
       return { r, c, style: { fill: colour, colour: contrast(colour) } };
     });
 }
+/** Workbooks are read in screen pixels. People choose sizes in points. */
+export const points = (pixels: number) => {
+  const n = Math.round(pixels * 0.75);
+  return n >= 6 && n <= 96 ? n : undefined;
+};
+/** How a cell looks with its own changes on top of what the file says. */
+export function drawn(look: Partial<SheetLook> | undefined, local?: Style) {
+  const base = local?.reset ? undefined : look;
+  const style = { ...base, ...local };
+  const line = [style.underline && 'underline', style.strike && 'line-through'].filter(Boolean).join(' ');
+  return {
+    ...style,
+    fill: style.fill === 'none' ? undefined : style.fill,
+    colour: style.colour === 'auto' ? undefined : style.colour,
+    pixels: local?.size ? (local.size * 4) / 3 : base?.size,
+    line: line || undefined,
+    place: local?.valign === 'bottom' ? 'end' : style.valign === 'top' ? 'start' : undefined,
+  };
+}
 export function appearance(view: SheetView, local?: Style): Style {
   const { firstRow, firstColumn } = view.selection;
   const source = view.cell(view.rows[firstRow - 1]!, view.columns[firstColumn - 1]!);
@@ -122,12 +142,16 @@ export function appearance(view: SheetView, local?: Style): Style {
     result.bold = look.bold;
     result.italic = look.italic;
     if (/^[\p{L}\p{N} -]{1,64}$/u.test(look.font)) result.font = look.font;
-    if (look.size >= 6 && look.size <= 96) result.size = Math.round(look.size);
+    const size = points(look.size);
+    if (size) result.size = size;
     for (const k of ['fill', 'colour'] as const) {
       const value = look[k];
       if (value && /^#[a-f0-9]{6}$/i.test(value)) result[k] = value;
     }
     if (look.align === 'left' || look.align === 'right' || look.align === 'center') result.align = look.align;
+    result.underline = look.underline;
+    result.strike = look.strike;
+    if (look.valign === 'top' || look.valign === 'center') result.valign = look.valign;
   }
-  return { ...result, ...local };
+  return local?.reset ? { ...local } : { ...result, ...local };
 }

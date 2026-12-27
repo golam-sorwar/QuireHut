@@ -113,7 +113,7 @@ it('compares a selection with the second sheet of another workbook then returns 
   const { w, click } = await mountSheet();
   const grid = w.get('[role=grid]');
   await click('Use row 3');
-  await click('Zoom in');
+  await w.get('select[aria-label=Zoom]').setValue('120');
   await grid.trigger('keydown', { key: 'End', ctrlKey: true });
   await grid.trigger('keydown', { key: 'ArrowLeft', shiftKey: true });
   expect(w.get('.address').text()).toBe('A4:B4');
@@ -140,7 +140,7 @@ it('compares a selection with the second sheet of another workbook then returns 
   expect(w.get('button[aria-label="3. Review"]').attributes('aria-selected')).toBe('true');
   await click('Back to sheet');
   expect(w.get('.address').text()).toBe('A4:B4');
-  expect(w.text()).toContain('110%');
+  expect(w.get<HTMLSelectElement>('select[aria-label=Zoom]').element.value).toBe('120');
   expect(w.get('[role=grid]').element).toBe(grid.element);
   expect(document.activeElement).toBe(grid.element);
   expect(call.mock.calls.filter(([, p]) => p?.kind === 'sheet.content')).toHaveLength(1);

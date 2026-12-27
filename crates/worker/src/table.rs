@@ -585,6 +585,118 @@ mod tests {
         assert_eq!(result["data"][0]["values"][1], "27");
     }
     #[test]
+    fn a_number_format_shows_at_once_and_clearing_it_brings_back_the_plain_value() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = Input {
+            path: dir.path().join("prices.csv"),
+            name: "prices.csv".into(),
+            ..Default::default()
+        };
+        std::fs::write(&file.path, "Price\n1234.5\n").unwrap();
+        let mut session = Window::default();
+        let mut style = |style: Value| {
+            let edit = json!({"view":true,"edits":[{"row":2,"column":1,"style":style}]});
+            session.run("table.change", &file, &edit, None).unwrap();
+            let data = session
+                .run("table.window", &file, &json!({"rows":[2],"columns":[1]}), None)
+                .unwrap()["data"][0]
+                .clone();
+            (
+                data["values"][0].as_str().unwrap().to_owned(),
+                data["extra"]["1"].clone(),
+            )
+        };
+        let euro = json!({"bold":true,"format":"currency","symbol":"€","decimals":1});
+        assert_eq!(style(euro).0, "€1,234.5");
+        let (text, look) = style(json!({"decimals":0,"format":"percent"}));
+        assert_eq!(text, "123450%");
+        assert_eq!(look["bold"], true);
+        let (text, look) = style(json!({"reset":true,"format":"general"}));
+        assert_eq!(text, "1234.5");
+        assert!(look["bold"].is_null() && look["decimals"].is_null());
+    }
+    #[test]
+    fn a_renamed_sheet_keeps_its_edits_through_undo_redo_and_saving() {
+        use ff_convert::workbook::{edit, save};
+        let dir = tempfile::tempdir().unwrap();
+        let blank = dir.path().join("blank.xlsx");
+        save::blank(File::create(&blank).unwrap()).unwrap();
+        let file = Input {
+            path: dir.path().join("two.xlsx"),
+            name: "two.xlsx".into(),
+            ..Default::default()
+        };
+        let make = json!({"sheet":"Data","edits":[{"row":1,"column":1,"kind":"text","value":"Item"}],
+            "steps":[{"op":"copySheet","name":"Other"}]});
+        edit::run(&blank, "two.xlsx", &make, Some(&file.path)).unwrap();
+        let mut session = Window::default();
+        let mut run = |kind: &str, p: Value| {
+            session
+                .run(kind, &file, &p, None)
+                .unwrap_or_else(|e| panic!("{kind} {p}: {e:?}"))
+        };
+        let typed = |sheet: &str, value: &str| json!({"sheet":sheet,"edits":[{"row":2,"column":1,"kind":"text","value":value}]});
+        run("table.change", typed("Other", "elsewhere"));
+        run("table.change", typed("Data", "before"));
+        let rename = json!({"sheet":"Data","operation":"layout","step":{"op":"renameSheet","name":"Budget"}});
+        let state = run("table.change", rename);
+        assert_eq!(state["name"], "Budget");
+        assert_eq!(state["canUndo"], true);
+        assert_eq!(state["changes"], 3);
+        run("table.change", typed("Data", "after"));
+        let cell = json!({"sheet":"Data","row":2,"column":1});
+        assert_eq!(run("table.cell", cell.clone())["cell"]["raw"], "after");
+        run("table.history", json!({"sheet":"Data","act":"undo"}));
+        assert_eq!(run("table.cell", cell.clone())["cell"]["raw"], "before");
+        let state = run("table.history", json!({"sheet":"Data","act":"undo"}));
+        assert_eq!(state["name"], "Data");
+        run("table.history", json!({"sheet":"Data","act":"redo"}));
+        let state = run("table.history", json!({"sheet":"Data","act":"redo"}));
+        assert_eq!(state["name"], "Budget");
+        let state = run("table.open", json!({"sheet":"Other"}))["state"].clone();
+        assert_eq!(state["editedSheets"], json!(["Data", "Other"]));
+        assert_eq!(run("table.cell", cell)["cell"]["raw"], "after");
+        let out = dir.path().join("saved.xlsx");
+        session.run("table.save", &file, &json!({}), Some(&out)).unwrap();
+        for (sheet, value) in [("Budget", "after"), ("Other", "elsewhere")] {
+            let saved = Store::open(File::open(&out).unwrap(), "saved.xlsx", sheet, &Default::default()).unwrap();
+            assert_eq!((saved.name(), saved.raw(1, 0)), (sheet, value));
+        }
+    }
+    #[test]
+    fn a_hidden_or_duplicated_sheet_is_saved_with_its_edits() {
+        use ff_convert::workbook::{edit, save};
+        let dir = tempfile::tempdir().unwrap();
+        let blank = dir.path().join("blank.xlsx");
+        save::blank(File::create(&blank).unwrap()).unwrap();
+        let file = Input {
+            path: dir.path().join("two.xlsx"),
+            name: "two.xlsx".into(),
+            ..Default::default()
+        };
+        let make = json!({"sheet":"Data","edits":[{"row":1,"column":1,"kind":"text","value":"Item"}],
+            "steps":[{"op":"copySheet","name":"Other"}]});
+        edit::run(&blank, "two.xlsx", &make, Some(&file.path)).unwrap();
+        for (step, sheet, hidden) in [
+            (json!({"op":"hideSheet"}), "Data", true),
+            (json!({"op":"copySheet","name":"Data 2"}), "Data 2", false),
+        ] {
+            let mut session = Window::default();
+            let edit = json!({"sheet":"Data","edits":[{"row":2,"column":1,"kind":"text","value":"kept"}]});
+            session.run("table.change", &file, &edit, None).unwrap();
+            let layout = json!({"sheet":"Data","operation":"layout","step":step});
+            session.run("table.change", &file, &layout, None).unwrap();
+            let out = dir.path().join("saved.xlsx");
+            session
+                .run("table.save", &file, &json!({"sheet":"Data"}), Some(&out))
+                .unwrap();
+            let saved = Store::open(File::open(&out).unwrap(), "saved.xlsx", sheet, &Default::default()).unwrap();
+            assert_eq!(saved.raw(1, 0), "kept");
+            let sheets = saved.summary().sheets;
+            assert_eq!(sheets.iter().find(|s| s.name == sheet).unwrap().hidden, hidden);
+        }
+    }
+    #[test]
     fn projected_calculations_follow_source_lines_and_the_chosen_separator() {
         let dir = tempfile::tempdir().unwrap();
         let file = Input {

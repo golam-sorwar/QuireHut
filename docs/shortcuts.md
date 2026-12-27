@@ -33,8 +33,17 @@ Undo affects the open document. To check a file on disk, [find the saved copy](h
 | Find in a sheet or document preview | ⌘F | Ctrl+F |
 | Select the current spreadsheet row with the grid in focus | Shift+Space | Shift+Space |
 | Check the selection before printing | ⌘P | Ctrl+P |
+| Bold, italic or underline in selected cells or Word text | ⌘B, ⌘I, ⌘U | Ctrl+B, Ctrl+I, Ctrl+U |
+| Edit the selected cell | F2 | F2 |
+| Fill the selected cells down | ⌘D | Ctrl+D |
+| Clear the selected cells | Delete | Delete |
+| Undo in a sheet or Word copy | ⌘Z | Ctrl+Z |
+| Redo in a sheet or Word copy | ⌘⇧Z | Ctrl+Shift+Z or Ctrl+Y |
+| Add a link to selected Word text | ⌘K | Ctrl+K |
 | Search your notebook | ⌘F | Ctrl+F |
 | Save the current note | ⌘S | Ctrl+S |
+
+The shortcuts for cells work while the grid has focus. The menus in both editors show the shortcut beside each command.
 
 To start writing from another tool, open search with **⌘K** or **Ctrl+K**, type **New note** and press **Enter**. Choose a notebook folder the first time.
 

@@ -4,7 +4,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { root } from '../app.mjs';
 
-export default async function spreadsheetCompare({ page, home, post, view, press, answer, shot }) {
+export default async function spreadsheetCompare({ page, home, post, view, press, answer, shot, menu }) {
   execFileSync('python3', ['-I', join(root, 'tests/fixtures/features/make.py'), home]);
   const source = join(home, 'orders.xlsx');
   const before = readFileSync(source);
@@ -24,7 +24,7 @@ export default async function spreadsheetCompare({ page, home, post, view, press
   await address.waitFor();
   const position = await grid.evaluate((el) => el.scrollTop);
   assert.ok(position > 0);
-  await press('Compare');
+  await menu('Data', 'Compare two files');
   await view().getByText('2 rows · 2 columns').waitFor();
   await press('Use these cells');
   await answer(register);

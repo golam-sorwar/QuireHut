@@ -67,6 +67,10 @@ if not macro:
         assert sheet[pos].fill.patternType=='solid'
         assert sheet[pos].fill.fgColor.rgb.upper()=='FFF3BC61'
     assert sheet['E2'].data_type=='s' and sheet['E2'].value=='=1+2'
+    assert '€' in sheet['C2'].number_format and sheet['C2'].number_format.endswith('0.00'),sheet['C2'].number_format
+    assert sheet['C3'].number_format=='#,##0.0',sheet['C3'].number_format
+    assert sheet['C4'].font.underline=='single' and sheet['C4'].alignment.vertical=='center'
+    assert sheet['C3'].font.underline is None and [sheet[f'C{i}'].value for i in [2,3,4]]==[1.25]*3
     for i in [2,3,4]:
         assert sheet['D'+str(i)].value==f'=B{i}*C{i}'
     cached=load_workbook(dest,data_only=True)
@@ -74,7 +78,66 @@ if not macro:
     assert [cached['Sales'][f'D{i}'].value for i in [2,3,4]]==[3.75,5,7.5]
 `;
 
-export default async function workbookEdit({ page, home, out, post, answer, view, shot, crash }) {
+const months = String.raw`
+import sys,openpyxl
+b=openpyxl.Workbook()
+s=b.active
+s.title='January'
+s.append(['Visits',5])
+s=b.create_sheet('February')
+s.append(['Visits',7])
+s.append(['Twice','=B1*2'])
+b.save(sys.argv[1])`;
+const verifyTabs = String.raw`
+import sys,openpyxl
+b=openpyxl.load_workbook(sys.argv[1])
+assert b.sheetnames==['Spring visits','February','Spring visits copy','Sheet1'],b.sheetnames
+assert b['February']['B1'].value==7 and b['February']['B2'].value=='=B1*2'
+assert b['Spring visits']['B1'].value==5 and b['Spring visits copy']['B1'].value==5
+assert b['Sheet1']['A1'].value is None`;
+
+/** Sheets are named, copied and added from their tabs, and the opened file is in the history. */
+async function sheetTabs({ page, home, out, post, answer, view, shot }) {
+  const source = join(home, 'Months.xlsx'),
+    target = join(out, 'Seasons.xlsx');
+  execFileSync('python3', ['-I', '-c', months, source]);
+  const bytes = readFileSync(source);
+  await post('/open', [source]);
+  const pane = view().getByRole('region', { name: 'Spreadsheet Studio' });
+  const button = (name) => pane.getByRole('button', { name, exact: true });
+  await pane.getByText('Saved', { exact: true }).waitFor();
+  const options = async (tab, entry) => {
+    await button('Options for ' + tab).click();
+    await page.getByRole('group', { name: 'Options for ' + tab }).getByRole('button', { name: entry, exact: true }).click();
+  };
+  await options('January', 'Rename…');
+  const rename = page.getByRole('dialog', { name: 'Rename this sheet' });
+  assert.equal(await rename.getByLabel('Sheet name').inputValue(), 'January');
+  await rename.getByLabel('Sheet name').fill('Spring visits');
+  await rename.getByRole('button', { name: 'Rename', exact: true }).click();
+  await pane.getByRole('tab', { name: 'Spring visits', exact: true, selected: true }).waitFor();
+  await options('Spring visits', 'Duplicate…');
+  await page.getByRole('dialog', { name: 'Duplicate this sheet' }).getByRole('button', { name: 'Duplicate', exact: true }).click();
+  await pane.getByRole('tab', { name: 'Spring visits copy, New', exact: true }).waitFor();
+  await button('New sheet').click();
+  await page.getByRole('dialog', { name: 'New sheet' }).getByRole('button', { name: 'Add sheet', exact: true }).click();
+  await pane.getByRole('tab', { name: 'Sheet1, New', exact: true }).waitFor();
+  await shot('workbook-tabs');
+  await answer(target);
+  await button('Save a copy').click();
+  await pane.getByText('Saved a checked workbook copy.', { exact: false }).waitFor();
+  assert.deepEqual(readFileSync(source), bytes);
+  execFileSync('python3', ['-I', '-c', verifyTabs, target]);
+
+  await page.getByRole('button', { name: 'History', exact: true }).click();
+  const past = page.locator('.past');
+  await past.getByRole('radio', { name: 'Opened' }).click();
+  await shot('workbook-history');
+  await past.getByRole('button', { name: /^Months\.xlsx/ }).click();
+  await pane.getByRole('heading', { name: 'Months.xlsx' }).waitFor();
+}
+
+export default async function workbookEdit({ page, home, out, post, answer, view, shot, crash, menu }) {
   const xlsx = join(home, 'Check.xlsx'),
     xlsm = join(home, 'Preserve.xlsm');
   execFileSync('python3', ['-I', '-c', fixture, xlsx, xlsm]);
@@ -106,23 +169,23 @@ export default async function workbookEdit({ page, home, out, post, answer, view
       await page.keyboard.press('Control+y');
       await at(2, 2).getByText('3', { exact: true }).waitFor();
       await at(2, 2).click();
-      await pane.getByRole('group', { name: 'Check.xlsx tools' }).getByRole('button', { name: 'Format', exact: true }).click();
       await button('Bold').click();
       await grid.locator('.cell.current').waitFor();
       await pane.locator('[role=grid]:not([inert])').waitFor();
-      await button('Copy appearance').click();
+      assert.equal(await button('Bold').getAttribute('aria-pressed'), 'true');
+      await menu('Format', 'Copy formatting');
       await at(3, 2).click();
-      await button('Paste appearance').click();
+      await menu('Format', 'Paste formatting');
       await pane.locator('[role=grid]:not([inert])').waitFor();
       await at(2, 2).click();
       await page.keyboard.press('Shift+ArrowDown');
       await page.keyboard.press('Shift+ArrowDown');
-      await button('Highlight once').click();
+      await menu('Format', 'Highlight cells…');
       await pane.getByLabel('Compare with').fill('3');
       await button('Apply highlights').click();
       await pane.getByText('Highlighted 2 cells.', { exact: false }).waitFor();
       await shot('workbook-highlight');
-      await button('Close Format cells').click();
+      await button('Close Highlight cells').click();
       await at(2, 4).click();
       await page.keyboard.press('=');
       await line.fill('=B2*C2');
@@ -131,7 +194,7 @@ export default async function workbookEdit({ page, home, out, post, answer, view
       await at(2, 4).click();
       await page.keyboard.press('Shift+ArrowDown');
       await page.keyboard.press('Shift+ArrowDown');
-      await button('Fill down').click();
+      await menu('Edit', 'Fill down');
       await at(4, 4).getByText('7.5', { exact: true }).waitFor();
       await at(2, 5).click();
       await grid.evaluate((el) => {
@@ -140,6 +203,22 @@ export default async function workbookEdit({ page, home, out, post, answer, view
         el.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
       });
       await at(2, 5).getByText('=1+2', { exact: true }).waitFor();
+      // Formats change how a number looks, never the number.
+      await at(2, 3).click();
+      await menu('Format', 'Number', 'Euro · €1,234.00');
+      await at(2, 3).getByText('€1.25', { exact: true }).waitFor();
+      await at(3, 3).click();
+      await button('Show all tools').click();
+      await button('Fewer decimals').click();
+      await at(3, 3).getByText('1.3', { exact: true }).waitFor();
+      await at(4, 3).click();
+      await pane.locator('[role=grid]:not([inert])').waitFor();
+      await grid.press('ControlOrMeta+u');
+      await pane.getByRole('button', { name: 'Underline', pressed: true, exact: true }).waitFor();
+      await button('Align up and down').click();
+      await page.getByRole('group', { name: 'Align up and down' }).getByRole('button', { name: 'Middle', exact: true }).click();
+      await pane.locator('[role=grid]:not([inert])').waitFor();
+      await button('Show fewer tools').click();
       await shot('workbook-edit');
     }
     await answer(target);
@@ -164,6 +243,8 @@ export default async function workbookEdit({ page, home, out, post, answer, view
       execFileSync('python3', ['-I', '-c', verify, backup, source]);
     }
   }
+
+  await sheetTabs({ page, home, out, post, answer, view, shot });
 
   // Recovery must survive the loss of both the page and the broker.
   const source = join(home, 'recover.csv');

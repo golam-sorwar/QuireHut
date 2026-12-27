@@ -146,7 +146,7 @@ describe('Workbook fill and replacement', () => {
       const click = async (label: string) => {
         await w
           .findAll('button')
-          .find((b) => b.text().trim() === label)!
+          .find((b) => b.text().trim() === label || b.attributes('aria-label') === label)!
           .trigger('click');
         await flushPromises();
       };
@@ -330,7 +330,7 @@ describe('Live workbook layout changes and undo/redo', () => {
       const click = async (label: string) => {
         await w
           .findAll('button')
-          .find((b) => b.text().trim() === label)!
+          .find((b) => b.text().trim() === label || b.attributes('aria-label') === label)!
           .trigger('click');
         await flushPromises();
       };
@@ -452,6 +452,27 @@ describe('Live workbook layout changes and undo/redo', () => {
     expect(v.book.sheets.some((s) => s.name === 'Sales')).toBe(false);
   });
 
+  it('turns bold and underline on and off from the keyboard', async () => {
+    const w = mount(WorkbookScreen, { props: { view: view() }, attachTo: document.body });
+    try {
+      const edit = w.findAll('button').find((b) => b.text() === 'Edit cells');
+      await edit?.trigger('click');
+      const pressed = (name: string) => w.get(`.commands button[aria-label^="${name}"]`).attributes('aria-pressed') === 'true';
+      const press = async (keys: object) => {
+        await w.get('[role=grid]').trigger('keydown', keys);
+        await flushPromises();
+      };
+      await press({ key: 'ArrowDown' });
+      const before = pressed('Bold');
+      await press({ key: 'b', ctrlKey: true });
+      await press({ key: 'u', metaKey: true });
+      expect([pressed('Bold'), pressed('Underline')]).toEqual([!before, true]);
+      await press({ key: 'b', ctrlKey: true });
+      expect([pressed('Bold'), pressed('Underline')]).toEqual([before, true]);
+    } finally {
+      w.unmount();
+    }
+  });
   it('exposes layout actions in the grid right-click menu', async () => {
     const v = view();
     const w = mount(WorkbookScreen, { props: { view: v }, attachTo: document.body });

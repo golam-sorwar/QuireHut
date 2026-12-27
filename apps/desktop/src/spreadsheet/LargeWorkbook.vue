@@ -1,16 +1,21 @@
 <script setup lang="ts">
 import { windowEditor, type State } from './windowEditor';
-import { contrast, highlightRange, type Highlight } from './highlight';
+import { contrast, drawn, highlightRange, points, type Highlight } from './highlight';
+import { nameOf, sheetMenus, styleOf, type CommandId, type Handler, type Handlers } from './commands';
+import { freeName, sheetTabs, type SheetStep, type SheetTab } from './tabs';
+import SheetToolbar from './SheetToolbar.vue';
+import DropMenu from '@/components/work/DropMenu.vue';
+import type { MenuEntry } from '@/components/work/action';
 import type { Style } from './edit';
 import SheetLayout from './SheetLayout.vue';
 import WindowActions from './WindowActions.vue';
 import { useShortcuts } from '@/lib/shortcuts';
 import GiveBack from './GiveBack.vue';
 import { fit, numeric as looksNumeric, rememberSample } from './presentation';
-import { settings } from '@/lib/store';
+import { openTool, pickAndOpen, settings } from '@/lib/store';
 const fitted = ref<number[]>([]);
 import FormulaHints from './FormulaHints.vue';
-import FormatCells from './FormatCells.vue';
+import HighlightCells from './HighlightCells.vue';
 import ModalDialog from '@/components/ModalDialog.vue';
 import SendTo from '@/components/work/SendTo.vue';
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
@@ -126,6 +131,11 @@ const headings = computed(() => labels.value.map((letter, i) => meta.value?.head
 const totalRows = ref(0);
 const selected = computed(() => range.value.firstColumn);
 const labels = computed(() => meta.value?.sourceColumns.map(columnName) ?? []);
+// The name of the sheet in the file. A new name is only in the unsaved changes.
+const opened = ref('');
+const original = shallowRef<WorkbookSummary['sheets']>([]);
+const sheetChanges = shallowRef<ReadonlyMap<string, readonly SheetStep[]>>(new Map());
+const tabs = computed(() => sheetTabs(original.value, sheetChanges.value));
 const editor = windowEditor({
   id: props.id,
   file: props.file,
@@ -136,8 +146,8 @@ const editor = windowEditor({
   busy,
   message,
   ask,
-  sheet: () => meta.value?.name ?? '',
-  allowed: () => !!meta.value && !partial.value && !meta.value.book.sheets.some((s) => s.hidden && s.name === meta.value?.name),
+  sheet: () => opened.value,
+  allowed: () => !!meta.value && !partial.value && !original.value.some((s) => s.hidden && s.name === opened.value),
   replaced: (file) => emit('replaced', file),
   refresh: async (data) => {
     if (!meta.value) return;
@@ -146,6 +156,11 @@ const editor = windowEditor({
     ++readId;
     pendingView = pendingSelection = false;
     clearTimeout(timer);
+    const colsChanged =
+      (data.columns !== undefined &&
+        (data.columns !== meta.value.columns ||
+          (data.sourceColumns !== undefined && data.sourceColumns.join(',') !== meta.value.sourceColumns.join(',')))) ||
+      (data.widths !== undefined && data.widths.join(',') !== meta.value.widths.join(','));
     meta.value = {
       ...meta.value,
       rows: data.rows,
@@ -161,10 +176,17 @@ const editor = windowEditor({
       ...(data.book !== undefined ? { book: data.book } : {}),
     };
     await nextTick();
-    await Promise.all([paint(), showSelection()]);
+    await Promise.all([refreshCells(), showSelection()]);
+    if (colsChanged && screen.value) {
+      const sample = [...screen.value.rows.values()].map((r) => r.values);
+      if (sample.length) fitted.value = fit(sample);
+    }
   },
 });
 const { state, editable, locked, line, draft, changing, recovered, replace: replaceOriginal, copyLook, recoveryError } = editor;
+watch(state, (now) => {
+  if (now && opened.value) sheetChanges.value = new Map(sheetChanges.value).set(opened.value, now.steps ?? []);
+});
 const resolvedWidths = computed(() => {
   const widths = meta.value?.widths ?? [];
   const count = Math.max(widths.length, fitted.value.length);
@@ -199,18 +221,97 @@ function currentLayoutCoords() {
 }
 const currentStyle = computed<Style>(() => {
   const design = meta.value?.looks[detail.value?.cell?.look ?? -1];
-  const style: Style = {};
-  if (design) {
-    style.bold = design.bold;
-    style.italic = design.italic;
-    if (design.fill) style.fill = design.fill;
-    if (design.colour) style.colour = design.colour;
+  const local = detail.value?.style;
+  if (!design || local?.reset) return { ...local };
+  const style: Style = {
+    bold: design.bold,
+    italic: design.italic,
+    underline: design.underline,
+    strike: design.strike,
+  };
+  if (design.fill) style.fill = design.fill;
+  if (design.colour) style.colour = design.colour;
+  // A new workbook is shown in the font of the application until one is chosen.
+  if (!fresh.value) {
     if (design.font) style.font = design.font;
-    if (design.size >= 6 && design.size <= 96) style.size = Math.round(design.size);
-    if (['left', 'center', 'right'].includes(design.align)) style.align = design.align as Style['align'];
+    const size = points(design.size);
+    if (size) style.size = size;
   }
-  return { ...style, ...detail.value?.style };
+  if (['left', 'center', 'right'].includes(design.align)) style.align = design.align as Style['align'];
+  if (design.valign === 'top' || design.valign === 'center') style.valign = design.valign;
+  return { ...style, ...local };
 });
+const fresh = computed(() => props.file.name === 'Untitled.xlsx');
+async function format(style: Style) {
+  await editor.format(style);
+  grid.value?.focus();
+}
+const painting = ref(false);
+function rememberLook() {
+  // What the first cell does not have is said too, so the other cells lose it.
+  copyLook.value = {
+    bold: false,
+    italic: false,
+    underline: false,
+    strike: false,
+    fill: 'none',
+    colour: 'auto',
+    ...currentStyle.value,
+  };
+}
+function paint() {
+  if (painting.value) {
+    painting.value = false;
+    return;
+  }
+  rememberLook();
+  painting.value = true;
+  message.value = 'Select the cells to format. Press Escape to stop.';
+  void nextTick(() => grid.value?.focus());
+}
+function painted() {
+  if (!painting.value || !copyLook.value) return;
+  painting.value = false;
+  message.value = '';
+  void format(copyLook.value);
+}
+function gridKey(e: KeyboardEvent) {
+  const style = styleOf(e);
+  if (painting.value && (e.key === 'Escape' || e.key === 'Enter')) {
+    if (e.key === 'Enter') painted();
+    else {
+      painting.value = false;
+      message.value = '';
+    }
+  } else if (style && formatting.value && !formatting.value.disabled) void format({ [style]: !currentStyle.value[style] });
+  else return editor.key(e);
+  e.preventDefault();
+  e.stopPropagation();
+}
+/** Starts a formula that people can still change: below the selection, or for the numbers above one cell. */
+async function insertFunction(name: string) {
+  const { firstRow, firstColumn: c, lastRow, lastColumn } = range.value;
+  let row = firstRow,
+    from = firstRow,
+    to = lastRow;
+  if (firstRow === lastRow && c === lastColumn) {
+    to = firstRow - 1;
+    from = firstRow;
+    while (from > 1 && looksNumeric(cell(from - 1, c).replace(/[,\s$€£¥]/g, ''))) from--;
+  } else {
+    row = lastRow + 1;
+    while (screen.value?.rows.has(row) && cell(row, c)) row++;
+    if (!screen.value?.rows.has(row)) {
+      error.value = 'There is no empty cell in view below these cells. Select the cell for the result first.';
+      return;
+    }
+  }
+  const at = (r: number, column: number) => labels.value[column - 1]! + (rowLabel(r) || detail.value?.source || r);
+  const text = '=' + name + '(' + (from <= to ? at(from, c) + ':' + at(to, lastColumn) + ')' : '');
+  grid.value?.select(row, c);
+  await nextTick();
+  await editor.begin(text);
+}
 async function highlight(rule: Highlight) {
   await editor.run(async () => {
     const area = range.value;
@@ -280,7 +381,7 @@ function store(data: Data, cols: number[]) {
   screen.value = { index: new Map(cols.map((n, i) => [n, i])), rows: new Map(data.data.map((r) => [r.row, r])) };
 }
 const first = (n: number) => Array.from({ length: n }, (_, i) => i + 1);
-async function paint() {
+async function refreshCells() {
   if (fetching || !meta.value || busy.value) return;
   fetching = true;
   const id = windowId,
@@ -294,7 +395,7 @@ async function paint() {
     if (serial === version && alive) fail(e);
   } finally {
     fetching = false;
-    if (id !== windowId && alive) void paint();
+    if (id !== windowId && alive) void refreshCells();
   }
 }
 // Resizing while an edit is in flight must not read the previous revision.
@@ -302,7 +403,7 @@ let pendingView = false;
 let pendingSelection = false;
 watch(changing, (writing) => {
   if (writing || !alive) return;
-  if (pendingView) void paint();
+  if (pendingView) void refreshCells();
   if (pendingSelection) void showSelection();
   pendingView = pendingSelection = false;
 });
@@ -310,7 +411,7 @@ function viewport(rows: number[], columns: number[]) {
   want = { rows, columns };
   ++windowId;
   if (changing.value) pendingView = true;
-  else if (!busy.value) void paint();
+  else if (!busy.value) void refreshCells();
 }
 async function nextFilled(row: number, column: number, direction: string) {
   if (busy.value) return;
@@ -353,7 +454,8 @@ function unverified(r: number, c: number) {
 function look(r: number, c: number) {
   const i = screen.value?.index.get(c);
   const style = i == null ? undefined : screen.value?.rows.get(r)?.styles[i];
-  const design = { ...(style && meta.value?.looks[style[1]]), ...screen.value?.rows.get(r)?.extra?.[c] };
+  const local = screen.value?.rows.get(r)?.extra?.[c];
+  const design = drawn(style && meta.value?.looks[style[1]], local);
   const rule = layoutRule('colourRule', r, c);
   if (rule?.fill && rule.value) {
     const text = cell(r, c),
@@ -370,8 +472,10 @@ function look(r: number, c: number) {
       design.colour = contrast(rule.fill);
     }
   }
-  const fresh = props.file.name === 'Untitled.xlsx' && !screen.value?.rows.get(r)?.extra?.[c];
-  const align = fresh ? screen.value?.rows.get(r)?.extra?.[c]?.align : design.align;
+  // A new workbook keeps the font of the application until one is chosen.
+  const pixels = fresh.value && !local?.size ? undefined : design.pixels,
+    font = fresh.value ? local?.font : design.font,
+    align = fresh.value ? local?.align : design.align;
   return {
     textAlign:
       align === 'left' || align === 'right' || align === 'center'
@@ -379,10 +483,12 @@ function look(r: number, c: number) {
         : style?.[0] === 'number' || (r !== meta.value?.heading && looksNumeric(cell(r, c)))
           ? 'right'
           : 'left',
-    fontSize: design.size && !fresh ? Math.max(10, Math.min(96, Math.round((design.size * zoom.value) / 100))) + 'px' : undefined,
-    fontFamily: !fresh && design.font ? '"' + design.font.replace(/["\\]/g, '') + '", sans-serif' : undefined,
+    fontSize: pixels ? Math.max(8, Math.min(128, Math.round((pixels * zoom.value) / 100))) + 'px' : undefined,
+    fontFamily: font ? '"' + font.replace(/["\\]/g, '') + '", sans-serif' : undefined,
     whiteSpace: design.wrap ? 'pre-wrap' : undefined,
     boxShadow: design.border ? 'inset 0 0 0 1px currentColor' : undefined,
+    textDecorationLine: design.line,
+    alignContent: design.place,
     fontWeight: design?.bold || r === meta.value?.heading ? 600 : 400,
     fontStyle: design?.italic ? 'italic' : 'normal',
     backgroundColor: design?.fill ?? undefined,
@@ -457,7 +563,8 @@ const positions = new Map<string, ReturnType<typeof snapshot>>();
 async function open(name = '') {
   if (changing.value || draft.value || recovered.value) return;
   if (state.value?.dirty) await editor.checkpoint();
-  if (meta.value && !partial.value) positions.set(meta.value.name, snapshot());
+  if (meta.value && !partial.value) positions.set(opened.value, snapshot());
+  painting.value = false;
   const saved = positions.get(name);
   ++windowId;
   ++readId;
@@ -484,6 +591,8 @@ async function open(name = '') {
   try {
     const preview = await ask<Meta>('preview');
     if (!preview) return;
+    if (!original.value.length) original.value = preview.book.sheets;
+    opened.value = preview.name;
     const cols = first(Math.min(preview.columns, 24));
     const initial = await ask<Data>('window', { rows: first(Math.min(48, preview.rows)), columns: cols });
     if (!initial) return;
@@ -535,7 +644,7 @@ async function open(name = '') {
       await nextTick();
       if (meta.value) {
         if (pending && !partial.value) void navigate(pending);
-        void paint();
+        void refreshCells();
         void showSelection();
       }
     }
@@ -545,7 +654,7 @@ async function navigate(place: Place) {
   if (!place.cells) return;
   pending = place;
   if (!meta.value || busy.value) return;
-  if (place.sheet && place.sheet !== meta.value.name && !/\.[ct]sv$/i.test(props.file.name)) return void open(place.sheet);
+  if (place.sheet && place.sheet !== opened.value && !/\.[ct]sv$/i.test(props.file.name)) return void open(place.sheet);
   pending = undefined;
   const at = async (address: string) => {
     const parts = /^([A-Z]+)(\d+)$/.exec(address);
@@ -610,7 +719,7 @@ async function action(label: string, f: () => Promise<void>) {
   } finally {
     if (alive && own === turn) {
       busy.value = '';
-      void paint();
+      void refreshCells();
       void showSelection();
     }
   }
@@ -701,8 +810,8 @@ async function selectionRows() {
   if (!data || data.data.length !== h) return;
   return data.data.map((r) => r.values);
 }
-async function copy(event: Event) {
-  event.preventDefault();
+async function copy(event?: Event) {
+  event?.preventDefault();
   const a = range.value;
   const h = a.lastRow - a.firstRow + 1,
     w = a.lastColumn - a.firstColumn + 1;
@@ -750,139 +859,212 @@ function openPrint() {
   if (!draft.value && !locked.value) panel.value = 'Print';
 }
 useShortcuts({ find: openFind, print: openPrint });
-const contextMenu = computed(() => {
-  const items: { label: string; run: () => void }[] = [];
-  if (canQuickLayout.value) {
-    const { r, c } = currentLayoutCoords();
-    if (r) {
-      items.push(
-        { label: 'Insert row above', run: () => void editor.layout({ op: 'insertRow', at: r }) },
-        { label: 'Delete row', run: () => void editor.layout({ op: 'deleteRow', at: r }) },
-        { label: 'Hide row', run: () => void editor.layout({ op: 'hideRow', at: r }) },
-        { label: 'Unhide rows', run: () => void editor.layout({ op: 'unhideRow' }) },
-      );
-    }
-    if (c && !isStreaming.value) {
-      items.push(
-        { label: 'Insert column left', run: () => void editor.layout({ op: 'insertColumn', at: c }) },
-        { label: 'Delete column', run: () => void editor.layout({ op: 'deleteColumn', at: c }) },
-        { label: 'Hide column', run: () => void editor.layout({ op: 'hideColumn', at: c }) },
-        { label: 'Unhide columns', run: () => void editor.layout({ op: 'unhideColumn' }) },
-      );
-    }
-    items.push(
-      {
-        label: 'Freeze panes here',
-        run: () =>
-          void editor.layout({
+const giveBack = shallowRef<InstanceType<typeof GiveBack>>();
+const sendTo = shallowRef<InstanceType<typeof SendTo>>();
+const addToNote = shallowRef<InstanceType<typeof AddToNote>>();
+const layoutStart = ref('');
+function showLayout(change = '') {
+  layoutStart.value = change;
+  panel.value = 'Layout';
+}
+async function newSpreadsheet() {
+  try {
+    openTool('data-studio', [(await call('runTool', { kind: 'sheet.new', handles: [], params: {} })) as OpenedFile]);
+  } catch (e) {
+    fail(e);
+  }
+}
+function sortBy(desc: boolean) {
+  // Numbers sort by size only when every value in view is one. Codes keep their order as text.
+  const values = [...(screen.value?.rows.keys() ?? [])]
+    .filter((r) => r > (meta.value?.heading ?? 0))
+    .map((r) => cell(r, selected.value).trim())
+    .filter(Boolean);
+  numeric.value = !!values.length && values.every((v) => looksNumeric(v));
+  order(desc);
+}
+const formatting = computed(() =>
+  meta.value && !partial.value && editable.value
+    ? {
+        look: currentStyle.value,
+        text: detail.value?.cell?.text ?? cell(range.value.firstRow, selected.value),
+        disabled: locked.value || !!draft.value,
+        apply: (style: Style) => void format(style),
+        insert: (name: string) => void insertFunction(name),
+      }
+    : undefined,
+);
+const commands = computed<Handlers>(() => {
+  const { r, c, lastR, lastC } = currentLayoutCoords();
+  const ready = !partial.value && !!meta.value,
+    still = locked.value || !!draft.value,
+    fixed = still || !editable.value;
+  const quick = (step: Record<string, unknown>, possible = true): Handler => ({
+    run: () => void editor.layout(step),
+    disabled: !canQuickLayout.value || !possible,
+  });
+  const small = (step: Record<string, unknown>, possible = true): Handler => ({
+    ...quick(step, possible && !isStreaming.value),
+    ...(isStreaming.value ? { note: 'smaller files only' } : {}),
+  });
+  const area = { firstRow: r, lastRow: lastR, firstColumn: c, lastColumn: lastC };
+  const open = (name: string, disabled: boolean): Handler => ({ run: () => show(name), disabled, on: panel.value === name });
+  const analysis = !ready || !meta.value?.columns || !!busy.value;
+  return {
+    new: { run: () => void newSpreadsheet() },
+    open: { run: () => void pickAndOpen() },
+    save: { run: showSave, disabled: locked.value || !ready },
+    ...(excelFile.value && !fresh.value
+      ? { replace: { run: () => (replaceOriginal.value = true), disabled: locked.value || !state.value?.changes } }
+      : {}),
+    export: { run: () => giveBack.value?.start(), disabled: still || !ready },
+    sendTo: { run: () => sendTo.value?.start(), disabled: !sendTo.value },
+    addToNote: { run: () => addToNote.value?.start(), disabled: !addToNote.value },
+    csv: { run: save, disabled: locked.value || !ready },
+    print: { run: openPrint, disabled: still || !ready },
+    undo: { run: () => void editor.undo(), disabled: still || !state.value?.canUndo },
+    redo: { run: () => void editor.undo(true), disabled: still || !state.value?.canRedo },
+    edit: { run: () => void editor.begin(), disabled: fixed },
+    copy: { run: () => void copy(), disabled: !ready },
+    pasteFormulas: open('Paste formulas', fixed),
+    fill: { run: () => void editor.fill(), disabled: fixed },
+    series: { run: () => void editor.fill(true), disabled: fixed },
+    clear: { run: () => void editor.clear(), disabled: fixed },
+    find: open('Find', false),
+    sortUp: { run: () => sortBy(false), disabled: analysis || still },
+    sortDown: { run: () => sortBy(true), disabled: analysis || still },
+    filter: open('Filter', !ready),
+    ...(hasFilterOrSort.value ? { original: { run: () => apply([], []), disabled: !!busy.value } } : {}),
+    ...(beforeDrill.value
+      ? { back: { run: () => apply(beforeDrill.value!, sort.value, () => (panel.value = 'Summary')), disabled: !!busy.value } }
+      : {}),
+    clean: open('Clean', fixed),
+    compare: open('Compare', locked.value || !ready),
+    summary: open('Summary', analysis),
+    chart: open('Chart', analysis),
+    ...(editable.value
+      ? {
+          highlight: open('Highlight', fixed),
+          copyLook: { run: rememberLook, disabled: fixed },
+          pasteLook: { run: () => copyLook.value && void format(copyLook.value), disabled: fixed || !copyLook.value },
+        }
+      : {}),
+    ...(excelFile.value && editable.value
+      ? {
+          layout: { run: () => showLayout(), disabled: fixed },
+          freezeRow: quick({ op: 'freeze', rows: 1, columns: 0 }),
+          freezeColumn: quick({ op: 'freeze', rows: 0, columns: 1 }),
+          freezeHere: quick({
             op: 'freeze',
             rows: Math.max(0, range.value.firstRow - 1),
             columns: Math.max(0, range.value.firstColumn - 1),
           }),
-      },
-      { label: 'Unfreeze panes', run: () => void editor.layout({ op: 'unfreeze' }) },
-    );
-  }
-  items.push({ label: 'Print selection', run: openPrint }, { label: 'Filter this column', run: () => show('Filter') });
-  return items;
-});
-const menus = computed(() => {
-  const { r, c, lastR, lastC } = currentLayoutCoords();
-  return {
-    File: [
-      { label: 'Save a copy', run: showSave, disabled: locked.value || partial.value },
-      { label: 'Print selection', run: openPrint, disabled: locked.value },
-      {
-        label: 'Replace this file…',
-        run: () => {
-          replaceOriginal.value = true;
-        },
-        disabled:
-          locked.value || !state.value?.changes || !/\.xls[xm]$/i.test(props.file.name) || props.file.name === 'Untitled.xlsx',
-      },
-      { label: 'Save visible rows as CSV', run: save, disabled: locked.value || partial.value },
-    ],
-    Edit: [
-      { label: 'Undo', run: () => void editor.undo(), disabled: locked.value || !state.value?.canUndo },
-      { label: 'Redo', run: () => void editor.undo(true), disabled: locked.value || !state.value?.canRedo },
-      { label: 'Paste formulas…', run: () => show('Paste formulas'), disabled: locked.value || !editable.value || !!draft.value },
-      { label: 'Fill down', run: () => void editor.fill(), disabled: locked.value || !editable.value },
-      { label: 'Fill series', run: () => void editor.fill(true), disabled: locked.value || !editable.value },
-      { label: 'Clear selected cells', run: () => void editor.clear(), disabled: locked.value || !editable.value },
-    ],
-    Insert: excelFile.value
-      ? [
-          {
-            label: 'Insert row above',
-            run: () => void editor.layout({ op: 'insertRow', at: r }),
-            disabled: !canQuickLayout.value || !r,
-          },
-          {
-            label: 'Delete row',
-            run: () => void editor.layout({ op: 'deleteRow', at: r }),
-            disabled: !canQuickLayout.value || !r,
-          },
-          {
-            label: isStreaming.value ? 'Insert column left (smaller files only)' : 'Insert column left',
-            run: () => void editor.layout({ op: 'insertColumn', at: c }),
-            disabled: !canQuickLayout.value || !c || isStreaming.value,
-          },
-          {
-            label: isStreaming.value ? 'Delete column (smaller files only)' : 'Delete column',
-            run: () => void editor.layout({ op: 'deleteColumn', at: c }),
-            disabled: !canQuickLayout.value || !c || isStreaming.value,
-          },
-          { label: 'Hide row', run: () => void editor.layout({ op: 'hideRow', at: r }), disabled: !canQuickLayout.value || !r },
-          { label: 'Unhide rows', run: () => void editor.layout({ op: 'unhideRow' }), disabled: !canQuickLayout.value },
-          {
-            label: isStreaming.value ? 'Hide column (smaller files only)' : 'Hide column',
-            run: () => void editor.layout({ op: 'hideColumn', at: c }),
-            disabled: !canQuickLayout.value || !c || isStreaming.value,
-          },
-          {
-            label: isStreaming.value ? 'Unhide columns (smaller files only)' : 'Unhide columns',
-            run: () => void editor.layout({ op: 'unhideColumn' }),
-            disabled: !canQuickLayout.value || isStreaming.value,
-          },
-          {
-            label: 'Freeze panes here',
-            run: () =>
-              void editor.layout({
-                op: 'freeze',
-                rows: Math.max(0, range.value.firstRow - 1),
-                columns: Math.max(0, range.value.firstColumn - 1),
-              }),
-            disabled: !canQuickLayout.value,
-          },
-          { label: 'Unfreeze panes', run: () => void editor.layout({ op: 'unfreeze' }), disabled: !canQuickLayout.value },
-          {
-            label: 'Merge selected cells',
-            run: () => void editor.layout({ op: 'merge', firstRow: r, lastRow: lastR, firstColumn: c, lastColumn: lastC }),
-            disabled: !canQuickLayout.value || !r || !c || (r === lastR && c === lastC),
-          },
-          {
-            label: 'Unmerge cells',
-            run: () => void editor.layout({ op: 'unmerge', firstRow: r, lastRow: lastR, firstColumn: c, lastColumn: lastC }),
-            disabled: !canQuickLayout.value || !r || !c,
-          },
-          { label: 'Workbook layout', run: () => show('Layout'), disabled: !editable.value },
-        ]
-      : [],
-    Format: [{ label: 'Format cells', run: () => show('Format'), disabled: !editable.value }],
-    View: [
-      { label: 'Find', run: () => show('Find') },
-      { label: 'Fit sheet to 100%', run: () => (zoom.value = 100) },
-    ],
-    Data: [
-      { label: 'Compare two files', run: () => show('Compare'), disabled: locked.value },
-      { label: 'Clean', run: () => show('Clean'), disabled: locked.value || !editable.value },
-      { label: 'Filter and sort', run: () => show('Filter') },
-      { label: 'Summary', run: () => show('Summary'), disabled: partial.value || !meta.value?.columns },
-      { label: 'Chart', run: () => show('Chart'), disabled: partial.value || !meta.value?.columns },
-      { label: 'Original order', run: () => apply([], []) },
-    ],
+          unfreeze: quick({ op: 'unfreeze' }),
+          hideRow: quick({ op: 'hideRow', at: r }, !!r),
+          unhideRows: quick({ op: 'unhideRow' }),
+          hideColumn: small({ op: 'hideColumn', at: c }, !!c),
+          unhideColumns: small({ op: 'unhideColumn' }),
+          rowAbove: quick({ op: 'insertRow', at: r }, !!r),
+          rowBelow: quick({ op: 'insertRow', at: lastR + 1 }, !!lastR),
+          deleteRow: quick({ op: 'deleteRow', at: r }, !!r),
+          columnLeft: small({ op: 'insertColumn', at: c }, !!c),
+          columnRight: small({ op: 'insertColumn', at: lastC + 1 }, !!lastC),
+          deleteColumn: small({ op: 'deleteColumn', at: c }, !!c),
+          addSheet: { ...small({}), run: () => askName('addSheet') },
+          choices: { run: () => showLayout('choiceList'), disabled: !canQuickLayout.value },
+          colourRule: { run: () => showLayout('colourRule'), disabled: !canQuickLayout.value },
+          merge: quick({ op: 'merge', ...area }, !!r && !!c && (r !== lastR || c !== lastC)),
+          unmerge: quick({ op: 'unmerge', ...area }, !!r && !!c),
+        }
+      : {}),
   };
 });
+const menus = computed(() => sheetMenus(commands.value, formatting.value, { at: zoom.value, set: (n) => (zoom.value = n) }));
+const contextMenu = computed(() => {
+  const ids: CommandId[] = [
+    'rowAbove',
+    'rowBelow',
+    'deleteRow',
+    'hideRow',
+    'unhideRows',
+    'columnLeft',
+    'columnRight',
+    'deleteColumn',
+    'hideColumn',
+    'unhideColumns',
+    'freezeHere',
+    'unfreeze',
+    'merge',
+  ];
+  return [
+    ...ids.flatMap((id) => {
+      const command = commands.value[id];
+      return command && !command.disabled ? [{ label: nameOf(id), run: command.run }] : [];
+    }),
+    { label: 'Print selection', run: openPrint },
+    { label: 'Filter this column', run: () => show('Filter') },
+  ];
+});
+
+const naming = ref<{ op: 'addSheet' | 'copySheet' | 'renameSheet'; name: string }>();
+const namings = {
+  addSheet: { title: 'New sheet', button: 'Add sheet' },
+  copySheet: { title: 'Duplicate this sheet', button: 'Duplicate' },
+  renameSheet: { title: 'Rename this sheet', button: 'Rename' },
+};
+const activeTab = computed(() => tabs.value.find((t) => t.source === opened.value));
+function askName(op: NonNullable<typeof naming.value>['op']) {
+  const taken = tabs.value.map((t) => t.name),
+    now = activeTab.value?.name ?? '';
+  naming.value = { op, name: op === 'renameSheet' ? now : freeName(op === 'addSheet' ? 'Sheet' : now + ' copy', taken) };
+}
+async function nameSheet() {
+  const chosen = naming.value;
+  if (!chosen?.name.trim()) return;
+  naming.value = undefined;
+  if (!(await editor.layout({ op: chosen.op, name: chosen.name.trim() })) || error.value) return;
+  if (chosen.op !== 'renameSheet') message.value = 'Sheet added. Save a copy and open it to work on the new sheet.';
+}
+const tabItems = computed<MenuEntry[]>(() => {
+  const at = tabs.value.findIndex((t) => t.source === opened.value),
+    shown = tabs.value.filter((t) => !t.hidden && !t.removed),
+    disabled = !canQuickLayout.value || isStreaming.value || !!activeTab.value?.removed;
+  const step = (op: string, more: Record<string, unknown> = {}) => void editor.layout({ op, ...more });
+  const hidden = tabs.value.filter((t) => t.hidden && !t.removed);
+  return [
+    { label: 'Rename…', icon: 'pen', disabled, run: () => askName('renameSheet') },
+    { label: 'Duplicate…', icon: 'copy', disabled, run: () => askName('copySheet') },
+    { label: 'Move left', icon: 'left', disabled: disabled || at < 1, divide: true, run: () => step('moveSheet', { at }) },
+    {
+      label: 'Move right',
+      icon: 'chevron',
+      disabled: disabled || at >= tabs.value.length - 1,
+      run: () => step('moveSheet', { at: at + 2 }),
+    },
+    { label: 'Hide sheet', icon: 'hide', disabled: disabled || shown.length < 2, divide: true, run: () => step('hideSheet') },
+    ...(hidden.length
+      ? [
+          {
+            label: 'Show hidden sheet',
+            icon: 'table' as const,
+            disabled,
+            items: hidden.map((t) => ({ label: t.name, run: () => step('showSheet', { name: t.name }) })),
+          },
+        ]
+      : []),
+    {
+      label: 'Delete sheet',
+      icon: 'trash',
+      disabled: disabled || shown.length < 2,
+      divide: true,
+      run: () => step('deleteSheet'),
+    },
+  ];
+});
+function openTab(tab: SheetTab) {
+  if (!tab.source) message.value = 'This sheet is new. Save a copy and open it to work on it.';
+  else if (tab.source !== opened.value) void open(tab.source);
+}
 function shortcut(e: KeyboardEvent) {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
     e.stopPropagation();
@@ -910,179 +1092,26 @@ void open(pending?.sheet);
         </button></template
       >
       <template #toolbar>
-        <button
-          class="btn quiet"
-          :disabled="locked || !!draft || !state?.canUndo"
-          @click="editor.undo()"
-          title="Undo"
-          aria-label="Undo"
-        >
-          <AppIcon name="undo" :size="16" />
-        </button>
-        <button
-          class="btn quiet"
-          :disabled="locked || !!draft || !state?.canRedo"
-          @click="editor.undo(true)"
-          title="Redo"
-          aria-label="Redo"
-        >
-          <AppIcon name="redo" :size="16" />
-        </button>
-        <span class="separator" />
-        <button
-          title="Fill down"
-          aria-label="Fill down"
-          class="btn quiet"
-          :disabled="locked || !!draft || !editable"
-          @click="editor.fill()"
-        >
-          <AppIcon name="down" :size="16" /><span class="wide-tool">Fill down</span>
-        </button>
-        <button
-          title="Fill series"
-          aria-label="Fill series"
-          class="btn quiet"
-          :disabled="locked || !!draft || !editable"
-          @click="editor.fill(true)"
-        >
-          <AppIcon name="layers" :size="16" /><span class="wide-tool">Fill series</span>
-        </button>
-        <button
-          title="Clear cells"
-          aria-label="Clear cells"
-          class="btn quiet"
-          :disabled="locked || !!draft || !editable"
-          @click="editor.clear()"
-        >
-          <AppIcon name="trash" :size="16" /><span class="wide-tool">Clear cells</span>
-        </button>
-        <button
-          title="Format"
-          aria-label="Format"
-          class="btn quiet"
-          :disabled="locked || !!draft || !editable"
-          :aria-pressed="panel === 'Format'"
-          @click="show('Format')"
-        >
-          <AppIcon name="pen" :size="16" /><span class="mid-tool">Format</span>
-        </button>
-        <span class="separator" />
-        <button class="icon-btn" title="Zoom out" aria-label="Zoom out" :disabled="zoom <= 70" @click="zoom -= 10">
-          <AppIcon name="minus" />
-        </button>
-        <button class="btn quiet" title="Reset zoom" @click="zoom = 100">{{ zoom }}%</button>
-        <button class="icon-btn" title="Zoom in" aria-label="Zoom in" :disabled="zoom >= 200" @click="zoom += 10">
-          <AppIcon name="plus" />
-        </button>
-        <span class="separator" />
-        <button
-          title="Layout"
-          aria-label="Layout"
-          class="btn quiet"
-          v-if="excelFile"
-          :disabled="locked || !editable"
-          :aria-pressed="panel === 'Layout'"
-          @click="show('Layout')"
-        >
-          <AppIcon name="grid" :size="16" /><span class="wide-tool">Layout</span>
-        </button>
-        <button
-          title="Clean"
-          aria-label="Clean"
-          class="btn quiet"
-          :disabled="locked || !editable"
-          :aria-pressed="panel === 'Clean'"
-          @click="show('Clean')"
-        >
-          <AppIcon name="brush" :size="16" /><span class="main-tool">Clean</span>
-        </button>
-        <button
-          title="Compare"
-          aria-label="Compare"
-          class="btn quiet"
-          :disabled="locked"
-          :aria-pressed="panel === 'Compare'"
-          @click="show('Compare')"
-        >
-          <AppIcon name="compare" :size="16" /><span class="mid-tool">Compare</span>
-        </button>
-        <button title="Filter" aria-label="Filter" class="btn quiet" :aria-pressed="panel === 'Filter'" @click="show('Filter')">
-          <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
-            <path d="M1 3h14M4 8h8M6 13h4" stroke="currentColor" fill="none" /></svg
-          ><span class="main-tool">Filter</span>
-        </button>
-        <button
-          title="Summary"
-          aria-label="Summary"
-          v-if="meta?.columns"
-          class="btn quiet"
-          :disabled="partial || !!busy"
-          :aria-pressed="panel === 'Summary'"
-          @click="show('Summary')"
-        >
-          <AppIcon name="table" :size="16" /><span class="main-tool">Summary</span>
-        </button>
-        <button
-          title="Chart"
-          aria-label="Chart"
-          v-if="meta?.columns"
-          class="btn quiet"
-          :disabled="partial || !!busy"
-          :aria-pressed="panel === 'Chart'"
-          @click="show('Chart')"
-        >
-          <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
-            <path d="M1 14h14M4 12V6m4 6V2m4 10V4" stroke="currentColor" fill="none" /></svg
-          ><span class="main-tool">Chart</span>
-        </button>
-        <button
-          title="Back to summary"
-          aria-label="Back to summary"
-          v-if="beforeDrill"
-          class="btn"
-          :disabled="!!busy"
-          @click="apply(beforeDrill, sort, () => (panel = 'Summary'))"
-        >
-          <AppIcon name="left" :size="16" /><span class="wide-tool">Back to summary</span>
-        </button>
-        <button
-          title="Original order"
-          aria-label="Original order"
-          v-if="filters.length || sort.length"
-          class="btn quiet"
-          @click="apply([], [])"
-        >
-          <AppIcon name="history" :size="16" /><span class="wide-tool">Original order</span>
-        </button>
-        <SendTo
-          v-if="meta && address && !partial"
-          :file="file"
-          :sheet="meta.name"
-          :cells="address"
-          :rows="selectionRows"
-          :can-link-table="!sort.length && !filters.length"
-        />
-        <AddToNote
-          v-if="meta && address && !partial"
-          :file="file"
-          :sheet="meta.name"
-          :cells="address"
-          :can-link-table="!sort.length && !filters.length"
-        />
-        <div class="grow" />
-        <button
-          title="Save visible rows as CSV"
-          aria-label="Save visible rows as CSV"
-          class="btn quiet"
-          :disabled="partial || locked"
-          @click="save"
-        >
-          <AppIcon name="save" :size="16" /><span class="wide-tool">Save visible rows as CSV</span>
-        </button>
-        <GiveBack :file="file" :ask="ask" :selection="range" :disabled="partial || locked || !!draft" />
-        <button title="Find" aria-label="Find" class="btn quiet" :aria-pressed="panel === 'Find'" @click="show('Find')">
-          <AppIcon name="search" :size="16" /><span class="mid-tool">Find</span>
-        </button>
+        <SheetToolbar v-model:zoom="zoom" :commands="commands" :formatting="formatting" :painting="painting" @paint="paint">
+          <SendTo
+            ref="sendTo"
+            v-if="meta && address && !partial"
+            :file="file"
+            :sheet="opened"
+            :cells="address"
+            :rows="selectionRows"
+            :can-link-table="!sort.length && !filters.length"
+          />
+          <AddToNote
+            ref="addToNote"
+            v-if="meta && address && !partial"
+            :file="file"
+            :sheet="opened"
+            :cells="address"
+            :can-link-table="!sort.length && !filters.length"
+          />
+          <GiveBack ref="giveBack" :file="file" :ask="ask" :selection="range" :disabled="partial || locked || !!draft" />
+        </SheetToolbar>
       </template>
     </StudioHeader>
     <div class="row info" role="status" v-if="editor.progress.value">
@@ -1155,7 +1184,7 @@ void open(pending?.sheet);
       <div class="area">
         <WorkGrid
           v-if="meta.rows && meta.columns"
-          :key="meta.name"
+          :key="opened"
           ref="grid"
           :rows="meta.rows"
           :columns="meta.columns"
@@ -1172,7 +1201,9 @@ void open(pending?.sheet);
           :editable="editable"
           :menu="contextMenu"
           :inert="!!draft || changing"
-          @keydown="editor.key"
+          :class="{ painting }"
+          @keydown="gridKey"
+          @pointerup="painted"
           @dblclick="($event.target as HTMLElement).closest('[role=gridcell]') && editor.begin()"
           @paste="editor.paste"
           @fill="editor.fill()"
@@ -1218,20 +1249,17 @@ void open(pending?.sheet);
           @detail="detailRows"
           @close="panel = ''"
         />
-        <FormatCells
-          v-else-if="panel === 'Format'"
+        <HighlightCells
+          v-else-if="panel === 'Highlight'"
           :address="address"
-          :look="currentStyle"
           :busy="locked || !!draft"
-          :has-copy="!!copyLook"
-          @apply="editor.format"
-          @copy-look="copyLook = currentStyle"
-          @paste-look="copyLook && editor.format(copyLook)"
           @highlight="highlight"
-          @close="panel = ''"
+          @close="closeTools"
         />
         <SheetLayout
           v-else-if="panel === 'Layout'"
+          :key="layoutStart"
+          :initial="layoutStart"
           :editor="editor"
           :sheet="meta.name"
           :selection="range"
@@ -1326,18 +1354,36 @@ void open(pending?.sheet);
       </div>
       <footer class="row">
         <button
-          v-for="s of meta.book.sheets"
-          :key="s.name"
-          :disabled="locked || !!draft"
-          role="tab"
-          :aria-label="s.name + (s.hidden ? ', Hidden' : '')"
-          :aria-selected="s.name === meta.name"
-          :aria-pressed="s.name === meta.name"
+          v-if="commands.addSheet"
           class="btn quiet"
-          @click="s.name !== meta.name && open(s.name)"
+          title="New sheet"
+          aria-label="New sheet"
+          :disabled="commands.addSheet.disabled"
+          @click="commands.addSheet.run()"
         >
-          {{ s.name }}{{ s.hidden ? ' · Hidden' : '' }}
+          <AppIcon name="plus" :size="16" />
         </button>
+        <template v-for="t of tabs" :key="(t.source ?? 'new') + t.name">
+          <button
+            :disabled="locked || !!draft"
+            role="tab"
+            :aria-label="t.name + (t.hidden ? ', Hidden' : '') + (t.removed ? ', Deleted' : '') + (t.source ? '' : ', New')"
+            :aria-selected="t.source === opened"
+            :aria-pressed="t.source === opened"
+            class="btn quiet"
+            :class="{ removed: t.removed }"
+            @click="openTab(t)"
+            @dblclick="t.source === opened && !tabItems[0]?.disabled && askName('renameSheet')"
+          >
+            {{ t.name }}{{ t.hidden ? ' · Hidden' : '' }}{{ t.source ? '' : ' · New' }}
+          </button>
+          <DropMenu
+            v-if="excelFile && editable && t.source === opened"
+            :label="'Options for ' + t.name"
+            :disabled="locked || !!draft"
+            :items="tabItems"
+          />
+        </template>
         <div class="grow" />
         <span
           >{{ (meta.usedRows ?? Math.max(meta.rows - meta.heading, 0)).toLocaleString()
@@ -1355,6 +1401,15 @@ void open(pending?.sheet);
         <button class="btn primary" :disabled="locked" @click="editor.restore">Restore edits</button>
         <button class="btn" :disabled="locked" @click="editor.clearRecovery">Discard recovery copy</button>
       </div>
+    </ModalDialog>
+    <ModalDialog v-if="naming" :title="namings[naming.op].title" @close="naming = undefined">
+      <form class="stack" @submit.prevent="nameSheet">
+        <label>Sheet name<input v-model="naming.name" class="input" maxlength="31" required aria-label="Sheet name" /></label>
+        <div class="row">
+          <button type="button" class="btn" @click="naming = undefined">Cancel</button>
+          <button class="btn primary">{{ namings[naming.op].button }}</button>
+        </div>
+      </form>
     </ModalDialog>
     <ModalDialog v-if="replaceOriginal" title="Replace this file?" @close="replaceOriginal = false">
       <p>
@@ -1377,58 +1432,6 @@ void open(pending?.sheet);
   min-height: 0;
   background: var(--panel);
 }
-@container (max-width: 1660px) {
-  .wide-tool,
-  .book :deep(.commands .note-caption) {
-    display: none;
-  }
-}
-@container (max-width: 1320px) {
-  .book :deep(.commands) {
-    gap: 2px;
-    padding-inline: 5px;
-  }
-  .book :deep(.commands button) {
-    padding-inline: 6px;
-    min-width: 30px;
-  }
-  .book :deep(.commands .separator) {
-    margin-inline: 2px;
-  }
-  .book :deep(.commands .send span) {
-    display: none;
-  }
-}
-@container (max-width: 1090px) {
-  .mid-tool,
-  .book :deep(.commands .export-caption) {
-    display: none;
-  }
-}
-@container (max-width: 925px) {
-  .book :deep(.commands button:has(.wide-tool)),
-  .book :deep(.commands button:has(.mid-tool)),
-  .book :deep(.commands .icon-btn) {
-    width: 28px;
-  }
-  .book :deep(.commands button[aria-label='Clean'] .main-tool),
-  .book :deep(.commands button[aria-label='Filter'] .main-tool) {
-    display: none;
-  }
-  .book :deep(.commands) {
-    gap: 1px;
-  }
-  .book :deep(.commands button) {
-    padding-inline: 4px;
-    min-width: 28px;
-    gap: 3px;
-  }
-}
-@container (max-width: 805px) {
-  .main-tool {
-    display: none;
-  }
-}
 .area {
   display: flex;
   min-height: 0;
@@ -1440,10 +1443,6 @@ void open(pending?.sheet);
 .area :deep(.work-grid:focus-visible .current) {
   outline: 2px solid var(--action);
   outline-offset: -2px;
-}
-.book :deep(.commands button.btn) {
-  padding-inline: 7px;
-  gap: 4px;
 }
 .area :deep(.work-grid) {
   border-radius: 0;
@@ -1464,6 +1463,12 @@ void open(pending?.sheet);
   align-content: center;
   display: block;
   width: 100%;
+}
+.painting :deep([role='gridcell']) {
+  cursor: copy;
+}
+footer .removed {
+  text-decoration: line-through;
 }
 .unverified {
   box-shadow: inset 0 -2px var(--warn);
@@ -1518,10 +1523,5 @@ footer {
   border-top: 1px solid var(--line);
   white-space: nowrap;
   gap: 14px;
-}
-footer button[aria-pressed='true'] {
-  color: var(--tint-ink);
-  background: var(--tint);
-  box-shadow: inset 0 2px var(--action);
 }
 </style>

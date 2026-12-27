@@ -183,7 +183,14 @@ export type Style = {
   fill?: string;
   align?: 'left' | 'center' | 'right';
   format?: 'general' | 'currency' | 'percent' | 'date' | 'number';
+  decimals?: number;
+  symbol?: string;
   wrap?: boolean;
+  underline?: boolean;
+  strike?: boolean;
+  valign?: 'top' | 'center' | 'bottom';
+  /** Start again from a plain cell. */
+  reset?: boolean;
 };
 export type Edit = {
   row: number;
@@ -231,16 +238,14 @@ const key = (r: number, c: number) => r + ',' + c;
 const maxCells = 10000;
 const encoder = new TextEncoder();
 const limit = () => Error('Choose fewer cells. A workbook copy can include up to 10,000 changed cells and 900 KB of changes.');
-const currency = new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD' });
-const percent = new Intl.NumberFormat(undefined, { style: 'percent', minimumFractionDigits: 2, maximumFractionDigits: 2 });
-const decimal = new Intl.NumberFormat(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
-function display(raw: string, format: Style['format'], convention: string) {
+function display(raw: string, { format, decimals: minimumFractionDigits = 2, symbol = '$' }: Style, convention: string) {
   const n = Number(raw);
   if (!Number.isFinite(n)) return raw;
-  if (format === 'number') return decimal.format(n);
-  if (format === 'percent') return percent.format(n);
-  if (format === 'currency') return currency.format(n);
+  const places = { minimumFractionDigits, maximumFractionDigits: minimumFractionDigits };
+  if (format === 'number') return n.toLocaleString(undefined, places);
+  if (format === 'percent') return n.toLocaleString(undefined, { style: 'percent', ...places });
+  if (format === 'currency') return (n < 0 ? '-' : '') + symbol + Math.abs(n).toLocaleString(undefined, places);
   if (format === 'date') {
     if (n < 0 || n > 2958465) throw Error('Use an Excel date number between 0 and 2958465.');
     if (convention !== '1904' && Math.floor(n) === 60) return '1900-02-29';
@@ -619,7 +624,7 @@ export function createEditor(view: SheetView) {
         .filter((m): m is [number, number, number, number] => m !== null);
       if (step.op === 'insertColumn') {
         nextColCount++;
-        if (at - 1 <= nextWidths.length) nextWidths.splice(at - 1, 0, 120);
+        if (at - 1 <= nextWidths.length) nextWidths.splice(at - 1, 0, -1);
         if (at <= nextFrozenCols) nextFrozenCols++;
       } else if (step.op === 'deleteColumn') {
         nextColCount--;
@@ -804,7 +809,7 @@ export function createEditor(view: SheetView) {
     const raw = kind === 'formula' ? String(result) : (value ?? source?.raw ?? '');
     const numeric = kind === 'formula' || kind === 'number' || (!kind && source?.kind === 'number');
     const text =
-      !kind && !style?.format ? (source?.text ?? '') : numeric ? display(raw, style?.format, view.sheet.dateConvention) : raw;
+      !kind && !style?.format ? (source?.text ?? '') : numeric ? display(raw, style ?? {}, view.sheet.dateConvention) : raw;
     return {
       edit,
       cell: {
@@ -831,7 +836,11 @@ export function createEditor(view: SheetView) {
       }
       const k = key(patch.row, patch.column);
       const old = edits.get(k);
-      edits.set(k, { ...old, ...patch, ...(patch.style ? { style: { ...old?.style, ...patch.style } } : {}) });
+      edits.set(k, {
+        ...old,
+        ...patch,
+        ...(patch.style ? { style: patch.style.reset ? patch.style : { ...old?.style, ...patch.style } } : {}),
+      });
     }
     if (edits.size > maxCells) throw limit();
     const request = params([...edits.values()]);

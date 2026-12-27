@@ -105,7 +105,7 @@ export function useEditing(getView: () => SheetView, replaced: (file: OpenedFile
     if (!enabled.value || busy.value || recovered.value) return false;
     const v = getView();
     if (!v.rows.length || !v.columns.length) v.extend(v.rows.length ? 0 : 1, v.columns.length ? 0 : 1);
-    if (v.panel !== 'format') v.panel = null;
+    if (v.panel !== 'highlight') v.panel = null;
     active.value = true;
     notice.value = warning.value = '';
     return true;

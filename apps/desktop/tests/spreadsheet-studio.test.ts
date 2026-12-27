@@ -47,7 +47,7 @@ function screen(files: OpenedFile[] = [opened], initialLeft: DataTable | null = 
   const press = async (label: string) => {
     await w
       .findAll('button')
-      .find((b) => b.text().trim() === label)!
+      .find((b) => b.text().trim() === label || b.attributes('aria-label') === label)!
       .trigger('click');
     await flushPromises();
   };
@@ -191,13 +191,13 @@ describe('Spreadsheet Studio', () => {
     await flushPromises();
     await press('Use row 3');
     await key('End', { ctrlKey: true });
-    await w.get('[aria-label="Zoom in"]').trigger('click');
+    await w.get('select[aria-label=Zoom]').setValue('120');
     await w.get('[role="tab"][aria-label="Archive, Hidden"]').trigger('click');
     await flushPromises();
     expect(w.text()).toContain('This sheet is empty.');
     await press('Orders');
     expect(w.text()).toContain('B4');
-    expect(w.text()).toContain('110%');
+    expect(w.get<HTMLSelectElement>('select[aria-label=Zoom]').element.value).toBe('120');
     expect(w.text()).not.toContain('Row 3 looks like the heading.');
     (w.element as HTMLElement).style.display = 'none';
     await nextTick();

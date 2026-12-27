@@ -40,6 +40,7 @@ The [everyday page](limits.md) lists the limits people meet. This one names ever
 | Streamed Excel row buffer up to 16 MiB | safety measure | `crates/convert/src/workbook/stream_save.rs` `MAX_ROW: usize = 16 << 20` | Split extremely wide rows |
 | Dropdown list up to 255 UTF-16 units including separators | format limit | `crates/convert/src/workbook/edit/rules.rs` `joined.encode_utf16().count() > 255` | Use shorter choices |
 | 1,024 bytes per formula and up to 24 nested evaluations | safety measure | `crates/convert/src/workbook/edit/calculate.rs` `self.visiting.len() >= 24` and `expr.len() > 1024` | Shorten the expression or split the calculation |
+| Up to 10 decimals in a cell format | safety measure | `crates/convert/src/workbook/edit/styles.rs` `places > 10` | The cell keeps its full value |
 | Up to 10,000 cells in an array result | safety measure | `crates/convert/src/workbook/edit/calculate.rs` `input.items.len() > 10000` | Choose a smaller result range |
 | Up to 1,000 individual formula warnings | display | `crates/convert/src/workbook/edit/calculate.rs` `marked.len() < 1000` | Recalculate the workbook in Excel |
 | One large CSV or TSV formula fill up to worksheet row 1,048,576 and 64 MiB of result text | safety measure | `crates/convert/src/workbook/store/fill.rs` `end >= 1048576` and `self.bytes.len() > 64 << 20` | Split the input and keep original order |

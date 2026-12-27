@@ -1,7 +1,7 @@
 //! Spreadsheet readers and checked exports. Coordinates are one-based and empty rows and cells take no space.
 use crate::{
     builtin::{
-        ink::{Fill, Ink, Rgb},
+        ink::{Fill, Ink, Rgb, Rule},
         lines::Align,
         pack::{on, tree, El, Pack, Rels, Step},
         sheet::{Cell, Side, Value},
@@ -535,7 +535,7 @@ fn dimensions(root: El, enforce_limit: bool) -> Result<(usize, usize)> {
     Ok((row, width))
 }
 
-type LookKey = (Rc<str>, u64, bool, bool, Rgb, Option<Rgb>, &'static str);
+type LookKey = (Rc<str>, u64, [bool; 4], Rgb, Option<Rgb>, &'static str, &'static str);
 
 fn look(cell: &Cell, styles: &mut HashMap<LookKey, usize>, looks: &mut Vec<SheetLook>) -> Result<usize> {
     let f = &cell.format;
@@ -551,14 +551,20 @@ fn look(cell: &Cell, styles: &mut HashMap<LookKey, usize>, looks: &mut Vec<Sheet
         Side::Kind if matches!(cell.value, Value::Number(..)) => "right",
         _ => "left",
     };
+    let valign = match f.valign {
+        v if v < 0.25 => "top",
+        v if v < 0.75 => "center",
+        _ => "bottom",
+    };
+    let (underline, strike) = (font.under != Rule::None, font.strike != Rule::None);
     let key = (
         font.family.clone(),
         font.size.to_bits(),
-        font.bold,
-        font.italic,
+        [font.bold, font.italic, underline, strike],
         font.colour,
         fill,
         align,
+        valign,
     );
     if let Some(i) = styles.get(&key) {
         return Ok(*i);
@@ -576,6 +582,9 @@ fn look(cell: &Cell, styles: &mut HashMap<LookKey, usize>, looks: &mut Vec<Sheet
         colour: (font.colour != [0; 3] || fill.is_some()).then(|| hex(font.colour)),
         fill: fill.map(hex),
         align: align.into(),
+        underline,
+        strike,
+        valign: valign.into(),
     });
     styles.insert(key, index);
     Ok(index)
@@ -693,6 +702,9 @@ impl Delimited {
             colour: None,
             fill: None,
             align: "left".into(),
+            underline: false,
+            strike: false,
+            valign: "bottom".into(),
         };
         Ok(SheetContent {
             name: name.to_owned(),

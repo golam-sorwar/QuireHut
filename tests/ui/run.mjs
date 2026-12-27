@@ -49,6 +49,12 @@ const helpers = (app) => {
         .click();
     },
     press: (name) => view().getByRole('button', { name, exact: true }).click(),
+    /** Chooses from the menus above a document or spreadsheet: the title, any submenu, then the entry. */
+    menu: async (title, ...entries) => {
+      const bar = view().locator('.studio-head .menu');
+      await bar.locator('.titles').getByRole('button', { name: title, exact: true }).click();
+      for (const name of entries) await bar.locator('.functions').getByRole('button', { name, exact: true }).click();
+    },
     saveAs: async (name) => {
       await view().getByText('Ready to save').waitFor({ timeout: 60000 });
       await app.answer(join(app.out, name));

@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-export default async function documentReview({ page, home, out, post, answer, view, shot }) {
+export default async function documentReview({ page, home, out, post, answer, view, shot, menu }) {
   const source = join(home, 'Contract.docx'),
     earlier = join(home, 'Earlier.docx'),
     copy = join(out, 'Contract-review.docx'),
@@ -36,7 +36,7 @@ for path,time in zip(sys.argv[1:],('noon','midnight')):
   await editor.getByLabel('Comment', { exact: true }).fill('Check with payroll');
   await enter('Add comment');
   await answer(earlier);
-  await enter('Compare');
+  await menu('Tools', 'Compare with earlier DOCX');
   await editor.getByText('Delivery by midnight', { exact: true }).waitFor();
   await shot('word-review');
   // Accessible card labels must scroll with the review panel, never the outer window.
@@ -76,7 +76,7 @@ with pymupdf.open(sys.argv[2]) as d:
     copy,
     pdf,
   ]);
-  await enter('Preview');
+  await menu('File', 'Return to preview');
   await view().locator('.reading .pages canvas').first().waitFor();
   const accepted = join(out, 'Resolved.docx'),
     reviewed = readFileSync(copy);

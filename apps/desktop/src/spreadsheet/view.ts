@@ -17,7 +17,7 @@ export interface Position {
   confirmed: boolean;
 }
 
-export type Panel = 'read' | 'find' | 'filter' | 'clean' | 'save' | 'range' | 'summary' | 'chart' | 'format';
+export type Panel = 'read' | 'find' | 'filter' | 'clean' | 'save' | 'range' | 'summary' | 'chart' | 'highlight';
 
 /** Only the grid uses view positions. All row and column lists contain one-based source indices. */
 export interface SheetView extends Position {

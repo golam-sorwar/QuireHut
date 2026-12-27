@@ -68,6 +68,7 @@ export default async function linkedPlaces({ page:p,home,post,answer,crash,shot,
   await k.press('ArrowRight');
   for(let i=0;i<6;i++)await k.press('ArrowDown');
   await view().getByText('B7',{exact:true}).waitFor();
+  await enter('Show all tools');
   await enter('Add to note');
   await dialog.getByLabel('Note title').waitFor();
   await enter('Add link',dialog);

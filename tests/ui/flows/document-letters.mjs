@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-export default async function documentLetters({ page, home, out, post, answer, view, shot }) {
+export default async function documentLetters({ page, home, out, post, answer, view, shot, menu }) {
   const source = join(home, 'Form.docx'),
     sheet = join(home, 'Class.xlsx'),
     copy = join(out, 'Letters.docx');
@@ -35,7 +35,7 @@ book.save(sys.argv[2])
   await view().locator('.reading .pages canvas').first().waitFor({ timeout: 60000 });
   await enter('Edit a copy');
   await view().getByLabel('Paragraph 1', { exact: true }).waitFor();
-  await enter('Letters from a list');
+  await menu('Tools', 'Letters from a list');
   await answer(sheet);
   await enter('Choose spreadsheet');
   const dialog = page.getByRole('dialog', { name: 'Letters from a list' });

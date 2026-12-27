@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {writeFileSync,readFileSync} from 'node:fs';
 import {join} from 'node:path';
 
-export default async function sheetWindow({page,home,out,post,answer,shot,view}) {
+export default async function sheetWindow({page,home,out,post,answer,shot,view,menu}) {
  const file=join(home,'register.csv');
  const rows=1000000;
  const chunk=Array.from({length:10000},(_,i)=>[String(i+1).padStart(6,'0'),i%2?'Dublin':'Cork',i%30,'Quirehut',i%3?'paid':'open'].join(',')).join('\n')+'\n';
@@ -47,7 +47,7 @@ export default async function sheetWindow({page,home,out,post,answer,shot,view})
  await enter('Close Find');
  const copy=join(out,'cork.csv');
  await answer(copy);
- await enter('Save visible rows as CSV');
+ await menu('File','Save visible rows as CSV');
  await view().getByText('Saved a CSV copy of the visible rows.',{exact:true}).waitFor({timeout:60000});
  const saved=readFileSync(copy,'utf8');
  assert.equal(saved.trim().split('\n').length,500001);

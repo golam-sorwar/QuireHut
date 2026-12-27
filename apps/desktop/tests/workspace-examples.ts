@@ -50,7 +50,20 @@ export const sheet: SheetContent = {
   frozenRows: 1,
   frozenColumns: 0,
   heading: 3,
-  looks: [{ font: 'Arial', size: 12, bold: false, italic: false, colour: null, fill: null, align: 'left' }],
+  looks: [
+    {
+      font: 'Arial',
+      size: 12,
+      bold: false,
+      italic: false,
+      colour: null,
+      fill: null,
+      align: 'left',
+      underline: false,
+      strike: false,
+      valign: 'bottom',
+    },
+  ],
   notices: [],
 };
 export const selection: SheetSelection = {

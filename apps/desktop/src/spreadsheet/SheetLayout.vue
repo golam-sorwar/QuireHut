@@ -15,6 +15,8 @@ const props = defineProps<{
   filtered: boolean;
   sheet: string;
   streaming?: boolean;
+  /** The change to start with. */
+  initial?: string;
 }>();
 const emit = defineEmits<{ close: [] }>();
 const actions = {
@@ -58,7 +60,7 @@ const streamingBlocked = new Set<Op>([
   'hideSheet',
   'showSheet',
 ]);
-const action = ref<Op>('freeze'),
+const action = ref<Op>(props.initial && props.initial in actions ? (props.initial as Op) : 'freeze'),
   name = ref(''),
   position = ref(1);
 const list = ref(''),

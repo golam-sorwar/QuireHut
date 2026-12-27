@@ -40,8 +40,22 @@ b.save(sys.argv[1])`,
   const choose = async (option) => layout.getByLabel('Layout action').selectOption(option);
   await pane.getByText('Saved', { exact: true }).waitFor();
   await press(['ArrowDown', 'Shift+ArrowDown']);
-  await btn('Layout').press('Enter');
-  await choose('choiceList');
+  // The menus work from the keyboard alone, submenus included.
+  const title = (name) => pane.getByRole('group', { name: 'Year.xlsx menus' }).getByRole('button', { name, exact: true });
+  const focused = (name) => page.waitForFunction((n) => document.activeElement?.getAttribute('aria-label') === n, name);
+  await title('View').focus();
+  await page.keyboard.press('ArrowDown');
+  await focused('Zoom');
+  await page.keyboard.press('ArrowRight');
+  await focused('70%');
+  await page.keyboard.press('End');
+  await page.keyboard.press('Enter');
+  assert.equal(await pane.getByLabel('Zoom', { exact: true }).inputValue(), '200');
+  await pane.getByLabel('Zoom', { exact: true }).selectOption('100');
+  await title('Insert').press('ArrowDown');
+  await focused('Insert row above');
+  await btn('Dropdown list…').press('Enter');
+  assert.equal(await layout.getByLabel('Layout action').inputValue(), 'choiceList');
   await layout.getByLabel('List items').fill('Pending\nAccepted');
   await apply('Dropdown list');
   await pane.getByLabel('Choose cell value').selectOption('Accepted');
@@ -57,6 +71,8 @@ b.save(sys.argv[1])`,
   await shot('workbook-layout');
   await pane.getByRole('tab', { name: 'February' }).press('Enter');
   await grid.getByText('000007', { exact: true }).waitFor();
+  // The first rows show before the sheet can be changed.
+  await pane.getByRole('button', { name: 'Save a copy', exact: true, disabled: false }).waitFor();
   await press(['ArrowDown', '0']);
   const line = pane.getByLabel('Value or formula', { exact: true });
   await line.pressSequentially('00008');
@@ -109,6 +125,8 @@ with zipfile.ZipFile(sys.argv[2],'a') as z:
   await grid.locator('[aria-rowindex="3"]').getByText('Accepted', { exact: true }).waitFor();
   await pane.getByRole('tab', { name: 'February' }).press('Enter');
   await grid.getByText('000007', { exact: true }).waitFor();
+  // The first rows show before the sheet can be changed.
+  await pane.getByRole('button', { name: 'Save a copy', exact: true, disabled: false }).waitFor();
   await press(['ControlOrMeta+Home', 'ArrowDown', '0']);
   await line.pressSequentially('00009');
   await line.press('Enter');

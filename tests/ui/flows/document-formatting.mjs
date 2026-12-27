@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-export default async function documentFormatting({ home, out, post, answer, view, shot, page, tool }) {
+export default async function documentFormatting({ home, out, post, answer, view, shot, page, tool, menu }) {
   const source = join(home, 'Visit.docx'),
     picture = join(home, 'Map.png'),
     copy = join(out, 'Formatted.docx'),
@@ -35,7 +35,7 @@ export default async function documentFormatting({ home, out, post, answer, view
   await editor.getByLabel('Paragraph style').selectOption('2');
   await enter('Italic');
   await enter('Edit paragraph 2');
-  await enter('Page break before');
+  await menu('Insert', 'Page break before');
   await enter('Insert table');
   const cell = (i, j) => editor.getByLabel('Row ' + i + ', column ' + j, { exact: true });
   await cell(1, 1).fill('Name');
@@ -72,12 +72,15 @@ export default async function documentFormatting({ home, out, post, answer, view
       'assert doc.tables[0].cell(1,1).text=="0004"',
       'assert doc.tables[0].cell(2,1).text.startswith("Merged")',
       'assert len(doc.inline_shapes)==1',
+      'paper=lambda d: [(s.page_width,s.page_height,s.left_margin,s.top_margin) for s in d.sections]',
+      'assert paper(doc)==paper(Document(sys.argv[3])),paper(doc)',
       'with pymupdf.open(sys.argv[2]) as d:',
       '    assert len(d)==2 and "Campus visits" in d[0].get_text()',
       '    assert "Collect badges" in d[1].get_text() and "0004" in d[1].get_text()',
     ].join('\n'),
     copy,
     pdf,
+    source,
   ]);
   await post('/open', [copy]);
   await view().getByRole('heading', { name: 'Document Studio · Formatted.docx', exact: true }).waitFor({ timeout: 60000 });
@@ -87,16 +90,49 @@ export default async function documentFormatting({ home, out, post, answer, view
   assert.equal(await cell(3, 2).count(), 0);
   assert.deepEqual(readFileSync(source), original);
   assert.deepEqual(readFileSync(picture), pixels);
-  // Existing files must preserve their sections. Only new documents expose page setup.
-  assert.equal(await editor.getByRole('button', { name: 'Page setup' }).count(), 0);
+  // A file whose paper is known offers page setup, and shows the paper it has.
+  await menu('File', 'Page setup');
+  const dialog = page.getByRole('dialog', { name: 'Page setup' });
+  assert.equal(await dialog.getByLabel('Paper size').inputValue(), 'Letter');
+  assert.equal(await dialog.getByLabel('Landscape').isChecked(), false);
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'detached' });
   await tool('Document Studio');
   await enter('New document');
   await editor.getByLabel('Paragraph 1', { exact: true }).fill('Opening notes');
-  await enter('Add paragraph');
+  await menu('Insert', 'Add paragraph');
   await editor.getByLabel('Paragraph 2', { exact: true }).fill('Closing notes');
-  await enter('Page break before');
-  await enter('Page setup');
-  const dialog = page.getByRole('dialog', { name: 'Page setup' });
+  await menu('Insert', 'Page break before');
+  // The strip under the icon stays visible when the text colour is close to the toolbar's own.
+  const colour = editor.getByRole('button', { name: 'Text colour', exact: true });
+  const band = colour.locator('.band');
+  const before = await page.evaluate(() => document.documentElement.dataset.theme);
+  for (const [theme, pick, shown] of [
+    ['light', 'White', 'rgb(255, 255, 255)'],
+    ['dark', 'Automatic', 'rgb(0, 0, 0)'],
+  ]) {
+    await page.evaluate((name) => (document.documentElement.dataset.theme = name), theme);
+    await colour.click();
+    await page.getByRole('button', { name: pick, exact: true }).click();
+    const [fill, edge, behind, width] = await band.evaluate((el) => {
+      let back = el.parentElement;
+      while (getComputedStyle(back).backgroundColor === 'rgba(0, 0, 0, 0)') back = back.parentElement;
+      const look = getComputedStyle(el);
+      return [look.backgroundColor, look.borderTopColor, getComputedStyle(back).backgroundColor, parseFloat(look.borderTopWidth)];
+    });
+    const light = (rgb) =>
+      rgb
+        .match(/[\d.]+/g)
+        .slice(0, 3)
+        .map((n) => (n / 255 <= 0.04045 ? n / 255 / 12.92 : ((n / 255 + 0.055) / 1.055) ** 2.4))
+        .reduce((sum, n, i) => sum + n * [0.2126, 0.7152, 0.0722][i], 0);
+    const [low, high] = [light(edge), light(behind)].sort((a, b) => a - b);
+    assert.equal(fill, shown);
+    assert.ok(width >= 1 && (high + 0.05) / (low + 0.05) >= 4.5, `${theme}: ${edge} on ${behind}`);
+    await shot('text-colour-' + theme);
+  }
+  await page.evaluate((name) => (document.documentElement.dataset.theme = name), before);
+  await menu('File', 'Page setup');
   await dialog.getByLabel('Paper size').selectOption('Letter');
   await dialog.getByLabel('Landscape').check();
   await dialog.getByLabel('Margins in mm').fill('20');

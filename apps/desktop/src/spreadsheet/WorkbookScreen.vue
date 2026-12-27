@@ -4,7 +4,10 @@ import SendTo from '@/components/work/SendTo.vue';
 import AddToNote from '@/notes/links/AddToNote.vue';
 import ModalDialog from '@/components/ModalDialog.vue';
 import type { OpenedFile } from '@/bindings/OpenedFile';
-import FormatCells from './FormatCells.vue';
+import HighlightCells from './HighlightCells.vue';
+import SheetToolbar from './SheetToolbar.vue';
+import { nameOf, sheetMenus, styleOf, type CommandId, type Handler, type Handlers } from './commands';
+import { drawn } from './highlight';
 import { useEditing } from './useEditing';
 import WorkGrid from '@/components/grid/WorkGrid.vue';
 import { columnName } from '@/components/grid/grid';
@@ -71,10 +74,6 @@ function openSave() {
   if (modified.value) void save();
   else toggle('save');
 }
-function formatCells() {
-  if (!active.value) enter();
-  toggle('format');
-}
 function pickSheet(name: string) {
   if (name === props.view.sheet.name) return;
   if (props.view.protectedEdits?.()) {
@@ -93,8 +92,15 @@ watch(
 );
 function copyLook() {
   copiedLook.value = { ...look.value };
-  notice.value = 'Appearance copied. Select the destination cells, then choose Paste appearance.';
+  notice.value = 'Formatting copied. Select the destination cells, then choose Paste formatting.';
   warning.value = '';
+}
+function gridKey(e: KeyboardEvent) {
+  const style = styleOf(e);
+  if (!style || !formatting.value || formatting.value.disabled) return key(e);
+  e.preventDefault();
+  e.stopPropagation();
+  void format({ [style]: !look.value[style] });
 }
 const grid = shallowRef<InstanceType<typeof WorkGrid>>();
 watchEffect(() => {
@@ -106,12 +112,13 @@ function toggle(panel: Panel) {
     warning.value = 'Finish the current cell first.';
     return;
   }
-  if (modified.value && panel !== 'format') {
+  if (modified.value && panel !== 'highlight') {
     warning.value = 'Save a workbook copy and finish editing to use this tool.';
     return;
   }
-  if (panel !== 'format') active.value = false;
-
+  if (panel === 'highlight') {
+    if (!active.value) enter();
+  } else active.value = false;
   props.view.panel = props.view.panel === panel ? null : panel;
 }
 function currentCoords() {
@@ -127,43 +134,6 @@ function currentCoords() {
   };
 }
 const canLayout = computed(() => enabled.value && !props.view.order && !busy.value && !draft.value);
-const contextMenu = computed(() => {
-  const base = active.value ? [] : props.view.menu;
-  if (!canLayout.value) return base;
-  const { r, c, lastR, lastC, viewRow, viewCol } = currentCoords();
-  return [
-    ...base,
-    { label: 'Insert row above', run: () => void layout({ op: 'insertRow', at: r }) },
-    { label: 'Delete row', run: () => void layout({ op: 'deleteRow', at: r }) },
-    { label: 'Insert column left', run: () => void layout({ op: 'insertColumn', at: c }) },
-    { label: 'Delete column', run: () => void layout({ op: 'deleteColumn', at: c }) },
-    { label: 'Hide row', run: () => void layout({ op: 'hideRow', at: r }) },
-    { label: 'Unhide rows', run: () => void layout({ op: 'unhideRow' }) },
-    { label: 'Hide column', run: () => void layout({ op: 'hideColumn', at: c }) },
-    { label: 'Unhide columns', run: () => void layout({ op: 'unhideColumn' }) },
-    {
-      label: 'Freeze panes here',
-      run: () => void layout({ op: 'freeze', rows: Math.max(0, viewRow - 1), columns: Math.max(0, viewCol - 1) }),
-    },
-    { label: 'Unfreeze panes', run: () => void layout({ op: 'unfreeze' }) },
-    ...(r !== lastR || c !== lastC
-      ? [
-          {
-            label: 'Merge selected cells',
-            run: () => void layout({ op: 'merge', firstRow: r, lastRow: lastR, firstColumn: c, lastColumn: lastC }),
-          },
-        ]
-      : []),
-    ...(props.view.sheet.merged.length
-      ? [
-          {
-            label: 'Unmerge cells',
-            run: () => void layout({ op: 'unmerge', firstRow: r, lastRow: lastR, firstColumn: c, lastColumn: lastC }),
-          },
-        ]
-      : []),
-  ];
-});
 const dropdown = computed(() => {
   const { r, c } = currentCoords();
   return editor.value.dropdownAt(r, c);
@@ -177,77 +147,94 @@ function chooseDropdown(event: Event) {
       warning.value = e instanceof Error ? e.message : String(e);
     });
 }
-const menus = computed(() => {
+const formatting = computed(() =>
+  enabled.value
+    ? {
+        look: look.value,
+        text: cell(props.view.selection.firstRow, props.view.selection.firstColumn),
+        disabled: busy.value || !!draft.value,
+        apply: (style: ReturnType<typeof editor.value.appearance>) => void format(style),
+        insert: (name: string) => begin('=' + name + '('),
+      }
+    : undefined,
+);
+const commands = computed<Handlers>(() => {
   const { r, c, lastR, lastC, viewRow, viewCol } = currentCoords();
+  const still = busy.value || !!draft.value;
+  const step = (change: Parameters<typeof layout>[0], possible = true): Handler => ({
+    run: () => void layout(change),
+    disabled: !canLayout.value || !possible,
+  });
+  const open = (panel: Panel): Handler => ({ run: () => toggle(panel), on: props.view.panel === panel });
+  const area = { firstRow: r, lastRow: lastR, firstColumn: c, lastColumn: lastC };
   return {
-    File: [
-      { label: 'Save a copy', run: openSave },
-      ...(canReplace.value
-        ? [
-            {
-              label: 'Replace this file…',
-              run: () => {
-                dialog.value = 'replace';
-              },
-            },
-          ]
-        : []),
-    ],
-    Edit: enabled.value
-      ? [
-          { label: 'Edit cell (F2)', run: () => begin() },
-          { label: 'Undo', disabled: !editor.value.canUndo, run: () => undo() },
-          { label: 'Redo', disabled: !editor.value.canRedo, run: () => undo(true) },
-          { label: 'Fill down', run: () => void fill() },
-          { label: 'Fill series', run: () => void fill(true) },
-          { label: 'Clear selected cells', run: () => void clear() },
-        ]
-      : [],
-    Insert:
-      enabled.value && !props.view.order
-        ? [
-            { label: 'Insert row above', disabled: !canLayout.value, run: () => void layout({ op: 'insertRow', at: r }) },
-            { label: 'Delete row', disabled: !canLayout.value, run: () => void layout({ op: 'deleteRow', at: r }) },
-            { label: 'Insert column left', disabled: !canLayout.value, run: () => void layout({ op: 'insertColumn', at: c }) },
-            { label: 'Delete column', disabled: !canLayout.value, run: () => void layout({ op: 'deleteColumn', at: c }) },
-            { label: 'Add row at bottom', disabled: busy.value || !!draft.value, run: () => void extend(true) },
-            { label: 'Add column at right', disabled: busy.value || !!draft.value, run: () => void extend(false) },
-            { label: 'Hide row', disabled: !canLayout.value, run: () => void layout({ op: 'hideRow', at: r }) },
-            { label: 'Unhide rows', disabled: !canLayout.value, run: () => void layout({ op: 'unhideRow' }) },
-            { label: 'Hide column', disabled: !canLayout.value, run: () => void layout({ op: 'hideColumn', at: c }) },
-            { label: 'Unhide columns', disabled: !canLayout.value, run: () => void layout({ op: 'unhideColumn' }) },
-            {
-              label: 'Freeze panes here',
-              disabled: !canLayout.value,
-              run: () => void layout({ op: 'freeze', rows: Math.max(0, viewRow - 1), columns: Math.max(0, viewCol - 1) }),
-            },
-            { label: 'Unfreeze panes', disabled: !canLayout.value, run: () => void layout({ op: 'unfreeze' }) },
-            {
-              label: 'Merge selected cells',
-              disabled: !canLayout.value || (r === lastR && c === lastC),
-              run: () => void layout({ op: 'merge', firstRow: r, lastRow: lastR, firstColumn: c, lastColumn: lastC }),
-            },
-            {
-              label: 'Unmerge cells',
-              disabled: !canLayout.value || !props.view.sheet.merged.length,
-              run: () => void layout({ op: 'unmerge', firstRow: r, lastRow: lastR, firstColumn: c, lastColumn: lastC }),
-            },
-          ]
-        : [],
-    Format: enabled.value ? [{ label: 'Format cells', run: formatCells }] : [],
-    View: [
-      { label: 'Find', run: () => toggle('find') },
-      { label: 'Fit sheet to 100%', run: () => (props.view.zoom = 100) },
-      { label: 'How was this read?', run: () => toggle('read') },
-    ],
-    Data: [
-      { label: 'Filter and sort', run: () => toggle('filter') },
-      { label: 'Summary', run: () => toggle('summary') },
-      { label: 'Chart', run: () => toggle('chart') },
-      { label: 'Clean', run: () => toggle('clean') },
-      { label: 'Compare', run: () => toggle('range') },
-    ],
+    save: { run: openSave, disabled: busy.value },
+    ...(canReplace.value ? { replace: { run: () => (dialog.value = 'replace') } } : {}),
+    find: open('find'),
+    reading: open('read'),
+    filter: open('filter'),
+    clean: open('clean'),
+    compare: open('range'),
+    ...(props.view.columns.length ? { summary: open('summary'), chart: open('chart') } : {}),
+    ...(before.value ? { back: { run: restore } } : {}),
+    ...(enabled.value
+      ? {
+          undo: { run: () => undo(), disabled: still || !editor.value.canUndo },
+          redo: { run: () => undo(true), disabled: still || !editor.value.canRedo },
+          edit: { run: () => begin(), disabled: still },
+          fill: { run: () => void fill(), disabled: still },
+          series: { run: () => void fill(true), disabled: still },
+          clear: { run: () => void clear(), disabled: still },
+          highlight: { ...open('highlight'), disabled: still },
+          copyLook: { run: copyLook, disabled: still },
+          pasteLook: { run: () => copiedLook.value && void format(copiedLook.value), disabled: still || !copiedLook.value },
+        }
+      : {}),
+    ...(enabled.value && !props.view.order
+      ? {
+          rowAbove: step({ op: 'insertRow', at: r }),
+          deleteRow: step({ op: 'deleteRow', at: r }),
+          columnLeft: step({ op: 'insertColumn', at: c }),
+          deleteColumn: step({ op: 'deleteColumn', at: c }),
+          rowEnd: { run: () => void extend(true), disabled: still },
+          columnEnd: { run: () => void extend(false), disabled: still },
+          hideRow: step({ op: 'hideRow', at: r }),
+          unhideRows: step({ op: 'unhideRow' }),
+          hideColumn: step({ op: 'hideColumn', at: c }),
+          unhideColumns: step({ op: 'unhideColumn' }),
+          freezeHere: step({ op: 'freeze', rows: Math.max(0, viewRow - 1), columns: Math.max(0, viewCol - 1) }),
+          unfreeze: step({ op: 'unfreeze' }),
+          merge: step({ op: 'merge', ...area }, r !== lastR || c !== lastC),
+          unmerge: step({ op: 'unmerge', ...area }, !!props.view.sheet.merged.length),
+        }
+      : {}),
   };
+});
+const menus = computed(() =>
+  sheetMenus(commands.value, formatting.value, { at: props.view.zoom, set: (n) => (props.view.zoom = n) }),
+);
+const contextMenu = computed(() => {
+  const ids: CommandId[] = [
+    'rowAbove',
+    'deleteRow',
+    'columnLeft',
+    'deleteColumn',
+    'hideRow',
+    'unhideRows',
+    'hideColumn',
+    'unhideColumns',
+    'freezeHere',
+    'unfreeze',
+    'merge',
+    'unmerge',
+  ];
+  return [
+    ...(active.value ? [] : props.view.menu),
+    ...ids.flatMap((id) => {
+      const command = commands.value[id];
+      return command && !command.disabled ? [{ label: nameOf(id), run: command.run }] : [];
+    }),
+  ];
 });
 const config = shallowRef<Config>();
 const summaryLabels = computed(() => headings(props.view));
@@ -372,19 +359,20 @@ function style(r: number, c: number) {
     col = view.columns[c - 1]!;
   const data = view.cell(row, col);
   const look = {
-    ...view.sheet.looks[data?.look ?? -1],
-    ...editor.value.lookup(row, col)?.style,
+    ...drawn(view.sheet.looks[data?.look ?? -1], editor.value.lookup(row, col)?.style),
     ...editor.value.colourStyle(row, col),
   };
   const colour = (s?: string | null) => (s && /^#[a-f0-9]{6}$/i.test(s) ? s : undefined);
   return {
     fontWeight: (editor.value.lookup(row, col)?.style?.bold ?? (look?.bold || row === view.heading)) ? 600 : 400,
+    textDecorationLine: look.line,
+    alignContent: look.place,
     whiteSpace: look.wrap ? 'pre-wrap' : undefined,
     overflowWrap: look.wrap ? 'anywhere' : undefined,
     boxShadow: look.border ? 'inset 0 0 0 1px currentColor' : undefined,
     fontStyle: look?.italic ? 'italic' : undefined,
     fontFamily: look?.font && /^[\p{L}\p{N} -]{1,80}$/u.test(look.font) ? look.font : undefined,
-    fontSize: look?.size ? Math.max(10, Math.min(96, Math.round((look.size * view.zoom) / 100))) + 'px' : undefined,
+    fontSize: look.pixels ? Math.max(8, Math.min(128, Math.round((look.pixels * view.zoom) / 100))) + 'px' : undefined,
     color: colour(look?.colour) ?? (look?.fill ? '#1b263b' : undefined),
     backgroundColor: colour(look?.fill) ?? (look?.colour ? '#ffffff' : undefined),
     textAlign: look?.align === 'center' ? 'center' : look?.align === 'right' || data?.kind === 'number' ? 'right' : 'left',
@@ -419,44 +407,7 @@ function sheetKey(e: KeyboardEvent, index: number) {
       <button class="btn primary" :disabled="busy" @click="openSave"><AppIcon name="save" :size="16" />Save a copy</button>
     </template>
     <template #toolbar>
-      <template v-if="active">
-        <button class="btn quiet" :disabled="busy || !!draft || !editor.canUndo" @click="undo()">Undo</button>
-        <button class="btn quiet" :disabled="busy || !!draft || !editor.canRedo" @click="undo(true)">Redo</button>
-        <span class="separator" />
-        <button class="btn quiet" :disabled="busy || !!draft" @click="begin()">Edit cell</button>
-        <button class="btn quiet" :disabled="busy || !!draft" @click="fill()">Fill down</button>
-        <button class="btn quiet" :disabled="busy || !!draft" @click="fill(true)">Fill series</button>
-        <button class="btn quiet" :disabled="busy || !!draft" @click="clear()">Clear cells</button>
-        <button class="btn quiet" :disabled="busy || !!draft" :aria-pressed="view.panel === 'format'" @click="formatCells">
-          Format
-        </button>
-        <span class="separator" />
-      </template>
-      <template v-else>
-        <button class="icon-btn" title="Zoom out" aria-label="Zoom out" :disabled="view.zoom <= 70" @click="view.zoom -= 10">
-          <AppIcon name="minus" :size="16" />
-        </button>
-        <button class="btn quiet" title="Reset zoom" @click="view.zoom = 100">{{ view.zoom }}%</button>
-        <button class="icon-btn" title="Zoom in" aria-label="Zoom in" :disabled="view.zoom >= 200" @click="view.zoom += 10">
-          <AppIcon name="plus" :size="16" />
-        </button>
-        <span class="separator" />
-        <button class="btn quiet" :aria-pressed="view.panel === 'filter'" @click="toggle('filter')">Filter</button>
-        <button v-if="view.columns.length" class="btn quiet" :aria-pressed="view.panel === 'summary'" @click="toggle('summary')">
-          <AppIcon name="table" :size="16" />Summary
-        </button>
-        <button v-if="view.columns.length" class="btn quiet" :aria-pressed="view.panel === 'chart'" @click="toggle('chart')">
-          <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
-            <path d="M1 14h14M4 12V6m4 6V2m4 10V4" stroke="currentColor" fill="none" /></svg
-          >Chart
-        </button>
-        <button class="btn quiet" :aria-pressed="view.panel === 'clean'" @click="toggle('clean')">Clean</button>
-        <button v-if="before" class="btn" @click="restore">Back to summary</button>
-        <div class="grow" />
-        <button class="btn quiet" :aria-pressed="view.panel === 'find'" @click="toggle('find')">
-          <AppIcon name="search" :size="16" />Find
-        </button>
-      </template>
+      <SheetToolbar v-model:zoom="view.zoom" :commands="commands" :formatting="formatting" />
     </template>
   </StudioHeader>
   <div class="line">
@@ -604,7 +555,7 @@ function sheetKey(e: KeyboardEvent, index: number) {
         :menu="contextMenu"
         :inert="!!draft || busy"
         :editable="active"
-        @keydown="key"
+        @keydown="gridKey"
         @dblclick="enabled && ($event.target as HTMLElement).closest('[role=gridcell]') && begin()"
         @paste="paste"
         @fill="fill()"
@@ -647,16 +598,11 @@ function sheetKey(e: KeyboardEvent, index: number) {
       </WorkGrid>
       <p v-else class="hint">This sheet is empty.</p>
     </div>
-    <FormatCells
-      v-if="view.panel === 'format'"
-      :look="look"
+    <HighlightCells
+      v-if="view.panel === 'highlight'"
       :address="selected.address"
       :busy="busy || !!draft"
-      :has-copy="!!copiedLook"
-      @copy-look="copyLook"
-      @paste-look="copiedLook && format(copiedLook)"
       @highlight="highlight"
-      @apply="format"
       @close="view.panel = null"
     />
     <SummaryPanel

@@ -94,6 +94,9 @@ impl Store {
             colour: None,
             fill: None,
             align: "left".into(),
+            underline: false,
+            strike: false,
+            valign: "bottom".into(),
         });
         // Existing structured readers sometimes synthesize headings for records numbered from
         // one. Reserve a display row for those headings, preserving gaps between source rows.

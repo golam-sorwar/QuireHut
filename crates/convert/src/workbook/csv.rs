@@ -58,6 +58,9 @@ pub(super) fn read(
         colour: None,
         fill: None,
         align: "left".into(),
+        underline: false,
+        strike: false,
+        valign: "bottom".into(),
     });
     if !warnings.is_empty() {
         store

@@ -27,6 +27,7 @@ export default async function sendTo({ page, home, post, answer, view, shot }) {
   await grid.press('ControlOrMeta+Home');
   await page.keyboard.press('ArrowDown');
   await page.keyboard.press('Shift+ArrowRight');
+  await enter('Show all tools');
   await choose('Notes & Reminders');
   const add = page.getByRole('dialog', { name: 'Add to note' });
   await answer(folder);

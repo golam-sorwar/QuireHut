@@ -64,7 +64,7 @@ it('shows the summary and chart of the current million-row view, then drills int
   const click = async (label: string) => {
     await w
       .findAll('button')
-      .find((b) => b.text().trim() === label)!
+      .find((b) => b.text().trim() === label || b.attributes('aria-label') === label)!
       .trigger('click');
     await flushPromises();
   };
@@ -142,7 +142,7 @@ it('projects only filtered visible fields from a pasted table and restores it af
   const click = async (label: string) => {
     await w
       .findAll('button')
-      .find((b) => b.text().trim() === label)!
+      .find((b) => b.text().trim() === label || b.attributes('aria-label') === label)!
       .trigger('click');
     await flushPromises();
   };

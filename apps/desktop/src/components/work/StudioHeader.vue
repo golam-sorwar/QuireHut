@@ -1,53 +1,96 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, useTemplateRef } from 'vue';
-import type { WorkAction } from './action';
+import { flatten, type MenuEntry } from './action';
+import { useDismiss } from './dismiss';
 import AppIcon from '@/components/AppIcon.vue';
+import MenuList from './MenuList.vue';
 const props = defineProps<{
   kind: 'sheet' | 'notes' | 'document' | 'api';
   name: string;
   state: string;
-  menus: Record<string, readonly WorkAction[]>;
+  menus: Record<string, readonly MenuEntry[]>;
 }>();
 const tiles = { sheet: 'table', document: 'page', notes: 'book', api: 'code' } as const;
-const available = computed(() => Object.entries(props.menus).filter(([, actions]) => actions.length));
+const available = computed(() => Object.entries(props.menus).filter(([, entries]) => entries.length));
 const active = ref(''),
+  searching = ref(false),
   query = ref('');
-const options = computed(() => {
-  const q = query.value.trim().toLowerCase();
-  return q
-    ? available.value.flatMap(([, a]) => a).filter((a) => a.label.toLowerCase().includes(q))
-    : (props.menus[active.value] ?? []);
+const matches = computed(() => {
+  const words = query.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return [];
+  return available.value
+    .flatMap(([title, entries]) => flatten(entries, title))
+    .filter((a) => words.every((w) => (a.path + ' ' + a.label).toLowerCase().includes(w)))
+    .map((a) => ({ ...a, divide: false }))
+    .slice(0, 12);
 });
 const box = useTemplateRef<HTMLElement>('box'),
-  input = useTemplateRef<HTMLInputElement>('input');
+  input = useTemplateRef<HTMLInputElement>('input'),
+  list = useTemplateRef<InstanceType<typeof MenuList>>('list');
+const left = ref('0px');
 let owner: HTMLElement | undefined;
-function close() {
-  if (!active.value) return;
+function hide() {
   active.value = '';
+  searching.value = false;
+}
+function close() {
+  if (!active.value && !searching.value) return;
+  hide();
   owner?.focus();
 }
-function toggle(name: string, event: MouseEvent) {
-  if (active.value === name) {
+useDismiss(
+  () => !!active.value || searching.value,
+  () => [box.value],
+  hide,
+);
+function from(button: HTMLElement) {
+  owner = button;
+  left.value = button.offsetLeft + 'px';
+}
+function open(name: string, button: HTMLElement) {
+  from(button);
+  searching.value = false;
+  active.value = name;
+  void nextTick(() => list.value?.focus());
+}
+function toggle(name: string, event: Event) {
+  if (active.value === name) close();
+  else open(name, event.currentTarget as HTMLElement);
+}
+function slide(name: string, event: Event) {
+  // Moving along the row follows the pointer once a menu is open, as in other programs.
+  if (active.value && active.value !== name) open(name, event.currentTarget as HTMLElement);
+}
+function search(event: Event) {
+  if (searching.value) {
     close();
     return;
   }
-  owner = event.currentTarget as HTMLElement;
-  active.value = name;
-  query.value = '';
+  from(event.currentTarget as HTMLElement);
+  active.value = query.value = '';
+  searching.value = true;
   void nextTick(() => input.value?.focus());
 }
-function run(action?: WorkAction) {
-  if (!action || action.disabled) return;
+function enter() {
+  const action = matches.value.find((a) => !a.disabled);
+  if (!action) return;
   close();
   action.run();
 }
 function step(n: number) {
-  const items = box.value?.querySelectorAll<HTMLElement>('input,.functions button:enabled');
-  if (!items?.length) return;
-  items[([...items].indexOf(document.activeElement as HTMLElement) + items.length + n) % items.length]?.focus();
+  const titles = [...(box.value?.querySelectorAll<HTMLElement>('.titles > button') ?? [])];
+  const at = titles.indexOf(active.value && owner ? owner : (document.activeElement as HTMLElement));
+  if (at < 0) return;
+  const next = titles[(at + titles.length + n) % titles.length]!;
+  next.focus();
+  if (active.value) {
+    if (next.dataset.title) open(next.dataset.title, next);
+    else hide();
+  }
 }
-function leave(e: FocusEvent) {
-  if (!box.value?.contains(e.relatedTarget as Node | null)) active.value = '';
+function down(event: Event) {
+  const button = (event.target as HTMLElement).closest<HTMLElement>('[data-title]');
+  if (!active.value && button) open(button.dataset.title!, button);
 }
 </script>
 <template>
@@ -61,37 +104,60 @@ function leave(e: FocusEvent) {
           >
           <span class="clip muted" :title="state" role="status">{{ state }}</span>
         </div>
-        <div
-          ref="box"
-          class="menu"
-          @focusout="leave"
-          @keydown.esc.stop.prevent="close"
-          @keydown.down.prevent="step(1)"
-          @keydown.up.prevent="step(-1)"
-        >
-          <button
-            v-for="[title] of available"
-            :key="title"
-            type="button"
-            :aria-expanded="title === active"
-            @click="toggle(title, $event)"
+        <div ref="box" class="menu" @keydown.esc.stop.prevent="close">
+          <div
+            class="titles"
+            role="group"
+            :aria-label="name + ' menus'"
+            @keydown.left.prevent="step(-1)"
+            @keydown.right.prevent="step(1)"
+            @keydown.down.prevent="down"
           >
-            {{ title }}
-          </button>
-          <div v-if="active" class="functions scroll">
+            <button
+              v-for="[title] of available"
+              :key="title"
+              type="button"
+              :data-title="title"
+              :aria-expanded="title === active"
+              @pointerenter="slide(title, $event)"
+              @click="toggle(title, $event)"
+            >
+              {{ title }}
+            </button>
+            <button
+              v-if="available.length"
+              type="button"
+              class="search"
+              title="Find a function"
+              aria-label="Find a function"
+              :aria-expanded="searching"
+              @click="search"
+            >
+              <AppIcon name="search" :size="15" />
+            </button>
+          </div>
+          <div
+            v-if="active"
+            class="functions"
+            :style="{ left }"
+            @keydown.left.prevent="step(-1)"
+            @keydown.right.prevent="step(1)"
+          >
+            <MenuList ref="list" :key="active" :items="menus[active] ?? []" @done="close" />
+          </div>
+          <div v-else-if="searching" class="functions finder" :style="{ left }">
             <input
               ref="input"
               v-model="query"
               type="search"
               class="input"
-              aria-label="Find a function"
-              placeholder="Find a function"
-              @keydown.enter.prevent="run(options.find((x) => !x.disabled))"
+              aria-label="Function name"
+              placeholder="Try “bold” or “freeze”"
+              @keydown.enter.prevent="enter"
+              @keydown.down.prevent="list?.focus()"
             />
-            <button v-for="a of options" :key="a.label" type="button" :disabled="a.disabled" @click="run(a)">
-              {{ a.label }}
-            </button>
-            <span v-if="!options.length" class="muted">No matching functions.</span>
+            <MenuList v-if="matches.length" ref="list" :items="matches" @done="close" />
+            <p v-else-if="query.trim()" class="muted" role="status">No matching functions.</p>
           </div>
         </div>
       </div>
@@ -184,38 +250,54 @@ function leave(e: FocusEvent) {
   margin-left: -5px;
   position: relative;
 }
-.menu button {
+.titles {
+  display: flex;
+  align-items: center;
+}
+.titles button {
   background: none;
   color: inherit;
-  padding: 2px 6px;
+  padding: 2px 7px;
   border-radius: 5px;
   line-height: 18px;
   border: 0;
-  text-align: left;
   cursor: pointer;
 }
-.menu button:hover,
-.menu button[aria-expanded='true'] {
+.titles button:hover,
+.titles button[aria-expanded='true'] {
   background: var(--light);
   color: var(--accent);
 }
+.search {
+  display: grid;
+  height: 22px;
+  place-items: center;
+}
 .functions {
   position: absolute;
-  top: 100%;
-  left: 0;
+  top: calc(100% + 2px);
   z-index: 20;
+}
+.finder {
+  display: grid;
+  gap: 6px;
+  width: 340px;
+  padding: 8px;
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: 10px;
-  display: grid;
-  gap: 4px;
-  padding: 7px;
   box-shadow: var(--shadow-2);
-  min-width: 236px;
-  max-height: 55vh;
 }
-.functions button {
-  padding: 7px 10px;
+.finder :deep(.menu-list) {
+  width: 100%;
+}
+.finder :deep(.entries) {
+  padding: 0;
+  border: 0;
+  box-shadow: none;
+}
+.finder p {
+  margin: 4px 6px;
 }
 .main-actions {
   margin-left: auto;
@@ -265,8 +347,8 @@ function leave(e: FocusEvent) {
   .main-actions {
     gap: 5px;
   }
-  .menu button {
-    padding-inline: 4px;
+  .titles button {
+    padding-inline: 5px;
   }
 }
 @container (max-width:640px) {
@@ -279,7 +361,7 @@ function leave(e: FocusEvent) {
   .caption {
     min-width: 200px;
   }
-  .menu {
+  .titles {
     flex-wrap: wrap;
   }
 }

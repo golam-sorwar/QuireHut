@@ -24,7 +24,7 @@ async function setup() {
   const ui = mount(WordReview, { props: { id: 'words', file } });
   await flushPromises();
   const action = async (label: string) => {
-    const button = ui.findAll('button').find((b) => b.text() === label);
+    const button = ui.findAll('button').find((b) => b.text() === label || b.attributes('aria-label') === label);
     expect(button, label).toBeDefined();
     await button!.trigger('click');
     await flushPromises();
@@ -63,7 +63,8 @@ it('edits a copy, keeps protected blocks and passes only the chosen grant and so
 });
 it('reviews changes against an earlier copy, undoes a refusal and keeps DOCX dirty after PDF export', async () => {
   const { ui, action } = await setup();
-  await action('Compare');
+  await action('Tools');
+  await action('Compare with earlier DOCX');
   await action('Refuse');
   expect((ui.get('textarea[aria-label="Paragraph 1"]').element as HTMLTextAreaElement).value).toBe('Earlier');
   await action('Undo');
@@ -100,6 +101,7 @@ it('displays imported review authors, dates and anchored comments and allows acc
 });
 it('protects a draft comment from moving to an earlier paragraph through undo', async () => {
   const { ui, action } = await setup();
+  await action('Insert');
   await action('Add paragraph');
   await ui.get('textarea[aria-label="Comment"]').setValue('Only for paragraph three');
   await action('Undo');

@@ -1844,8 +1844,13 @@ impl Layer {
         for (&key, e) in &self.entries {
             let at = index(s, key)?;
             let Some(cell) = next.get_mut(&at) else { continue };
-            if let Some(code) = e["style"]["format"].as_str() {
-                cell.text = s.format_value(cell, code)?;
+            let style = &e["style"];
+            if let Some(code) = style["format"].as_str() {
+                let decimals = match style["decimals"].as_u64() {
+                    Some(n) => Some(u8::try_from(n).map_err(|_| bad())?),
+                    None => None,
+                };
+                cell.text = s.format_value(cell, code, decimals, style["symbol"].as_str())?;
             }
         }
         Ok(next)

@@ -859,19 +859,21 @@ impl Store {
             (r == row && cell.formula.is_some() && !cell.doubtful).then_some((c + 1, cell))
         })
     }
-    pub fn format_value(&self, cell: &SheetCell, code: &str) -> Result<String> {
-        let format = match code {
-            "general" => return Ok(cell.raw.clone()),
-            "date" => "yyyy-mm-dd",
-            "currency" => "$#,##0.00",
-            "percent" => "0.00%",
-            "number" => "#,##0.00",
-            _ => return Err(FfError::invalid("Choose a supported number format.")),
-        };
+    pub fn format_value(
+        &self,
+        cell: &SheetCell,
+        code: &str,
+        decimals: Option<u8>,
+        symbol: Option<&str>,
+    ) -> Result<String> {
+        if code == "general" {
+            return Ok(cell.raw.clone());
+        }
+        let format = super::edit::styles::number_code(code, decimals, symbol)?;
         let number = cell.raw.parse::<f64>().ok().filter(|v| v.is_finite());
         Ok(if matches!(cell.kind, SheetKind::Number | SheetKind::Date) {
             number
-                .map(|n| numbers::show(n, format, self.late()).text)
+                .map(|n| numbers::show(n, &format, self.late()).text)
                 .unwrap_or_else(|| cell.text.clone())
         } else {
             cell.text.clone()

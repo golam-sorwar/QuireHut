@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Find spreadsheet commands in the **File**, **Edit**, **View**, **Insert**, **Format** and **Data** menus, with icons and shortcuts. **Find a function** searches them by name.
+- Format cells from the toolbar without opening a side panel. Choose a currency, percentages, decimals, fonts, colours, borders, alignment and wrapping. Copy a look to other cells with **Paint formatting**. Underline and strikethrough are new.
+- Rename, duplicate, move, hide, show or delete a sheet from the menu on its tab. Add one with **New sheet**. Save a copy and open it to work on a new or duplicated sheet.
+- Edit Word documents with a toolbar of icons and menus in groups. Pick text colours and highlights from a palette, and alignment and line spacing from short lists. Page setup is under **File**. Letters and comparing are under **Tools**.
+- **History** now also lists the spreadsheets, Word documents, text and JSON files, videos and recordings you open. It updates at once. Settings files such as .env are left out.
+- **Open** in Spreadsheet, Document and Markdown Studio now offers only files that studio can open. Lists, pictures and saved steps are filtered the same way. An ODS spreadsheet no longer opens a second tab in Document Studio.
+- A renamed, hidden or duplicated sheet keeps its unsaved edits, and they can be undone and saved.
+
 - Edit cells directly, recover changes and save edits across multiple sheets. Use typed formulas, dropdowns, colour rules, reusable cleanup steps and editable Excel charts. Export a selection, visible rows or the full sheet.
 - Format selected words in mixed paragraphs, edit lists and tables, and recover a Word draft. Set headers, footers, page numbers and paper size in a new document or a supported existing copy.
 - Launch quietly at sign-in by choice. Run a saved API project against local test data from the command line and write a JUnit report.

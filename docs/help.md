@@ -445,13 +445,13 @@ When filling a form in the document, the panel lists required fields, values tha
 
 Open a Word file to see its pages. Press **Ctrl+F** (**⌘F** on Mac) to find a phrase. Check the preview for differences in fonts and page breaks. See [supported documents](formats.md#documents) if a file needs LibreOffice.
 
-Choose **Edit a copy** for a DOCX file or start a **New document**. Change a paragraph directly or use **Suggesting**. Review the old and new words before choosing **Accept** or **Refuse**. **Compare** works best when the two copies have the same paragraphs in the same order. Save a Word copy to keep comments and suggestions. A PDF uses the proposed wording. Check a printed page before sending a long document.
+Choose **Edit a copy** for a DOCX file or start a **New document**. Change a paragraph directly or use **Suggesting**. Review the old and new words before choosing **Accept** or **Refuse**. **Tools → Compare with earlier DOCX** works best when the two copies have the same paragraphs in the same order. Save a Word copy to keep comments and suggestions. A PDF uses the proposed wording. Check a printed page before sending a long document.
 
-Select the words to change their font, size, colour, highlight or link. Press **Enter** to split a paragraph or **Backspace** at the start to join it to the previous one. Use **Insert table** or insert a picture at the cursor. Click inside a supported Word table to change the text in a cell. Choose **Show pages** to check the layout.
+Select the words to change their font, size, colour, highlight or link. The toolbar also has lists for alignment and line spacing. Other commands are in the menus. Use **Insert → Page break before** to start a paragraph on a new page. Choose **Find a function**, the magnifier beside the menus, to look for a command by name. Press **Enter** to split a paragraph or **Backspace** at the start to join it to the previous one. Use **Insert table** or insert a picture at the cursor. Click inside a supported Word table to change the text in a cell. Choose **Show pages** to check the layout.
 
 Use **File → Page setup** for paper size, margins, a header, a footer and page numbers. Some documents have several page layouts that must stay as they are. If QuireHut closed unexpectedly, reopen the same file or start a new document for an untitled draft. Check the recovery offer before discarding it.
 
-Choose **Letters from a list** in the editor. Open a CSV, TSV or XLSX file with column headings. Put the cursor where a name or number belongs and select the column. Choose **Preview letters**, check the recipients and fill any missing values. Save one document, separate letters in a ZIP file or a sheet of labels.
+Choose **Tools → Letters from a list** in the editor. Open a CSV, TSV or XLSX file with column headings. Put the cursor where a name or number belongs and select the column. Choose **Preview letters**, check the recipients and fill any missing values. Save one document, separate letters in a ZIP file or a sheet of labels.
 
 Choose **Add note** to keep a private reminder beside the current page. In that panel, **Add to note** links the page to a notebook entry. Use **Back to note** after following a link. Private page notes stay on this computer when you share the original.
 
@@ -479,11 +479,17 @@ QuireHut reminds you while it is running. Missed reminders appear when you open 
 
 Search for **Data Studio** to open Spreadsheet Studio. Choose **Compare two files** for a new comparison. Your saved steps and mappings still work.
 
-Choose **New spreadsheet** for a blank grid or **Open spreadsheet** for a CSV, TSV, XLSX, XLSM or ODS file. Larger files show their first rows while the rest load. Wait for the row count before editing. Use **Add to note** to link a selection to a note.
+Choose **New spreadsheet** for a blank grid or **Open spreadsheet** for a CSV, TSV, XLSX, XLSM or ODS file. Only these files can be chosen. Larger files show their first rows while the rest load. Wait for the row count before editing. Use **Add to note** to link a selection to a note.
 
-Type to replace a value, or press **F2** to change it. Press **Enter** to apply or **Escape** to cancel. Begin a formula with `=`, for example `=SUM(B2:B10)`. Start with a single quote to enter literal text. Normal paste keeps formulas as text. Use **Edit → Paste formulas** only for formulas you trust. Select a range to fill down or change its appearance under **Format**. **Highlight once** keeps the current colours. Use a colour rule for a highlight that updates with the values.
+Type to replace a value, or press **F2** to change it. Press **Enter** to apply or **Escape** to cancel. Begin a formula with `=`, for example `=SUM(B2:B10)`. Start with a single quote to enter literal text. Normal paste keeps formulas as text. Use **Edit → Paste formulas** only for formulas you trust. Select a range and choose **Edit → Fill down** to repeat the first row.
 
-Use **Layout** to manage the sheets or change rows and columns. Check the pending changes and save a copy to see the finished layout. **Save a copy** keeps the original row order and can save changes from several sheets together. For an eligible Excel workbook, **File → Replace this file** asks you to confirm and select the original. QuireHut checks the result first and leaves a backup beside the file. Check flagged formulas before relying on them. If recovery is on, reopen the unchanged file and choose **Restore edits** to recover saved changes.
+Use the toolbar to format the selected cells. It has number formats, fonts, colours, borders, alignment and wrapping. The currency button follows the region of your computer. Choose **Number format** for dollars, euros, pounds or yen. **Borders** draws a thin line around each selected cell. To copy a look, select a cell, choose **Paint formatting** and select the cells to change. Press **Escape** to stop. In a narrow window, choose **Show all tools** to see the rest.
+
+Most commands are also in the menus. Fonts and colours are in the toolbar. Choose **Find a function**, the magnifier beside them, and type a word such as “freeze”. **Format → Highlight cells** colours the cells that match now. Those colours stay when the values change. In an Excel file, use **Format → Colour rule** for a colour that follows the values.
+
+In an Excel file, use **Insert**, **Edit** and **View** to add, delete, hide or freeze rows and columns. **Edit → More workbook changes** has the rest, such as moving a row. Clear filters and restore the original order first. Open the menu beside the name of the current sheet to rename, duplicate, move, hide or delete it, or to show a hidden sheet. **New sheet** is the plus button beside the tabs. Save a copy and open it to work on a new or duplicated sheet. Some of these changes are unavailable in very large files.
+
+**Save a copy** keeps the original row order and can save changes from several sheets together. For an eligible Excel workbook, **File → Replace this file** asks you to confirm and select the original. QuireHut checks the result first and leaves a backup beside the file. Check flagged formulas before relying on them. If recovery is on, reopen the unchanged file and choose **Restore edits** to recover saved changes.
 
 Use **Send to** to choose a destination. **Document with a refreshable table** lets you review changes from the original while the document tab stays open. The saved Word file keeps the displayed values. Choose **Back** to return to the source. When starting letters or a folder run, check the full saved list before continuing.
 
@@ -573,7 +579,7 @@ Wait for the recording to finish saving before closing the tab. Cancelling disca
 
 ## Your data
 
-Temporary results use a private folder. Recovery copies can outlive a session, depending on the tool and your settings. **Settings** can clear them now. If QuireHut closes unexpectedly, review decisions you had not saved in Data Studio are offered on Home; opening them compares the same data again and applies them. Saving an Excel or JSON report, closing the tab or turning off **Keep unfinished work** removes them. **History** lists the files you opened and saved. You can open them again, remove one, clear the list, or turn it off under **Settings**, **Privacy**. Clearing does not securely erase a disk or backups.
+Temporary results use a private folder. Recovery copies can outlive a session, depending on the tool and your settings. **Settings** can clear them now. If QuireHut closes unexpectedly, review decisions you had not saved in Data Studio are offered on Home; opening them compares the same data again and applies them. Saving an Excel or JSON report, closing the tab or turning off **Keep unfinished work** removes them. **History** lists the files you opened and saved, including spreadsheets, Word documents, videos and recordings. Developer Tools adds ordinary files such as text and JSON, and leaves out settings files such as .env. You can open them again, remove one, clear the list, or turn it off under **Settings**, **Privacy**. Clearing does not securely erase a disk or backups.
 
 ### Recovery and sync safety
 

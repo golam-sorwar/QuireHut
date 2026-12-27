@@ -111,6 +111,7 @@ A **Largest file allowed** that you set is never exceeded. If a picture can't be
 | Filling a long formula column | One column below the heading in an unsorted, unfiltered CSV or TSV. Use numbers from the same row, through row 1,048,576 | Restore the original order and clear filters first |
 | Reshaping tables | Up to 24 steps, 64 additional files, 1,024 columns, 2,100,000 cells and 50,331,648 bytes of text | Work in smaller groups |
 | Summary charts | Up to 12 groups with totals | Narrow the summary first |
+| Decimals shown in a cell | Up to 10 | The cell keeps its full value |
 | Saving spreadsheet values as Excel | Up to 1,048,576 rows and 16,384 columns | Export smaller selections |
 | Printing spreadsheet values to PDF | Up to 32 columns and 120,000 cells at a time | Choose fewer columns or split the rows |
 | Tables in a Word copy | Up to 100 rows, 16 columns, 1,000 cells and 524,288 bytes of text | Divide a long table |
