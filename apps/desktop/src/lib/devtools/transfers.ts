@@ -1,4 +1,6 @@
-/** Session-only in-memory transfer contract strictly between the 4 redesigned workspaces (never JSON Studio or Email Sandbox). */
+/** Developer workspaces exchange selected text. JSON tables use a separate typed handoff. */
+import type { DataTable } from '@/bindings/DataTable';
+import type { Table } from '@/lib/studio/transform';
 import { ref } from 'vue';
 import type { DevToolId } from '@/lib/devtools';
 
@@ -71,4 +73,29 @@ export function acceptPendingTransfer(id: string): TransferPayload | null {
   if (!cur || cur.id !== id) return null;
   pendingTransfer.value = null;
   return cur;
+}
+
+/** Data Studio gets its own copy. A CSV round trip would risk changing identifiers and formula-like text. */
+export function tableToDataStudio({ columns, rows }: Table, sample: boolean): DataTable {
+  const sheetName = sample ? 'Sample data' : 'JSON table';
+  return {
+    sourceName: 'JSON Studio',
+    sourceKind: 'json',
+    sheetName,
+    availableSheets: [sheetName],
+    delimiter: null,
+    encoding: 'utf-8',
+    dateConvention: 'ymd',
+    headers: [...columns],
+    columns: columns.map((name, index) => ({
+      index,
+      name,
+      inferred: 'text',
+      emptyCount: rows.filter((r) => !r[index]).length,
+      hasLeadingZeros: rows.some((r) => /^0\d+$/.test(r[index]!)),
+      hasLongDigits: rows.some((r) => /^-?\d{15,}$/.test(r[index]!)),
+    })),
+    rows: rows.map((row, index) => ({ sourceRow: index + 1, cells: [...row] })),
+    warnings: [],
+  };
 }
