@@ -118,7 +118,7 @@ async function trialArtifacts(run, jobs, get) {
   const targets = new Set();
   const expected = new Set();
   for (const job of jobs) {
-    if (job.conclusion === 'skipped' || job.name === 'plan') continue;
+    if (job.conclusion === 'skipped' || ['plan', 'caches'].includes(job.name)) continue;
     if (job.name === 'media') {
       if (job.conclusion === 'success') {
         expected.add('media-windows-x64');
@@ -175,7 +175,8 @@ export async function planRetry(run, jobs, get) {
     }
   } else if (run.path !== ci) return null;
 
-  const failed = jobs.filter((j) => !['skipped', 'success'].includes(j.conclusion));
+  // The clean-up of caches changes neither a verdict nor an installer. It is repeated with the jobs it follows.
+  const failed = jobs.filter((j) => j.name !== 'caches' && !['skipped', 'success'].includes(j.conclusion));
   const cancelled = run.conclusion === 'cancelled';
   if (cancelled && failed.length !== 1) return null;
   const targets = failed.filter(
@@ -201,7 +202,7 @@ export async function planRetry(run, jobs, get) {
   // A parallel failure of unknown origin must be investigated before anything is repeated.
   if (targets.length !== 1 || !['failure', 'cancelled'].includes(targets[0].conclusion)) return null;
   const job = targets[0];
-  if (run.path !== ci && !/^(?:media|build(?:-intel|-windows)? \(.+\)|draft)$/.test(job.name)) return null;
+  if (run.path !== ci && !/^(?:media|build(?:-intel|-windows)? \(.+\)|wait-for-ci|draft)$/.test(job.name)) return null;
   const reason = await cause(job, get, cancelled);
   return reason ? { jobId: job.id, delaySeconds, reason } : null;
 }

@@ -54,6 +54,8 @@ test('manual promotion is owner-only and automation must have explicit live auth
   }
   env.EXPECTED_SHA = sha;
   env.PUBLISH = 'false';
+  for (const run of [undefined, '', '0', '4 or 5']) assert.throws(() => authorize({ ...env, CI_RUN: run }, version, get));
+  env.CI_RUN = '4';
   authorize(env, version, get);
   releases = [{ tag_name: 'v1.0.0', draft: true }];
   assert.throws(() => authorize(env, version, get));
@@ -116,6 +118,7 @@ test('each installer needs a successful launch and signing step in the accepted 
     'build (macos-15, macos-apple-silicon)',
     'build-intel (macos-15-intel, macos-intel)',
     'build-windows (windows-2022, windows-x64)',
+    'wait-for-ci',
     'draft',
   ].map((name) => ({
     name,
@@ -127,7 +130,13 @@ test('each installer needs a successful launch and signing step in the accepted 
     })),
   }));
   checkJobs(jobs, 2);
-  assert.throws(() => checkJobs(jobs.slice(1), 2));
+  for (const { name } of jobs)
+    assert.throws(() =>
+      checkJobs(
+        jobs.filter((job) => job.name !== name),
+        2,
+      ),
+    );
   assert.throws(() => checkJobs([...jobs, jobs[0]], 2));
   jobs[2].run_attempt = 1;
   assert.throws(() => checkJobs(jobs, 2));
@@ -173,6 +182,7 @@ test('installer trials must be requested by the owner on the current main or a w
     { GITHUB_REF: 'refs/heads/external' },
     { GITHUB_SHA: 'b'.repeat(40) },
     { CONTROLLER: '23' },
+    { CI_RUN: '23' },
   ]) assert.throws(() => authorize({ ...env, ...change }, version, get));
   authorize({ ...env, GITHUB_TRIGGERING_ACTOR: 'github-actions[bot]', GITHUB_RUN_ATTEMPT: '2' }, version, get);
 });

@@ -100,6 +100,7 @@ export function checkJobs(jobs, attempt) {
     'build (macos-15, macos-apple-silicon)',
     'build-intel (macos-15-intel, macos-intel)',
     'build-windows (windows-2022, windows-x64)',
+    'wait-for-ci',
     'draft',
   ];
   for (const name of required) {

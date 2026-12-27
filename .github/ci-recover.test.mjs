@@ -156,7 +156,36 @@ test('a release plan must prove that publication and draft writes never ran', as
     const plan = await planRetry(release, [{ ...download, steps: [...download.steps, write] }, publish], log('ECONNRESET'));
     strictEqual(plan?.jobId, conclusion === 'skipped' ? job.id : undefined);
   }
+  // Waiting for CI writes nothing, so an interrupted runner may repeat it. Its verdict may not.
+  const waiting = { ...job, name: 'wait-for-ci' };
+  strictEqual((await planRetry(release, [waiting, draft, publish], unavailable)).jobId, job.id);
+  const refused = { ...transfer('Wait until CI is green on this commit'), name: 'wait-for-ci' };
+  strictEqual(await planRetry(release, [refused, draft, publish], log('HTTP 502')), null);
   await recover(release, { get: fail, wait: fail, retry: fail });
+});
+
+test('a failed cache clean-up never hides a real failure and never stops the recovery of a missing Mac', async () => {
+  const gate = { ...result, steps: [{ name: 'Require every selected check to succeed', conclusion: 'failure' }] };
+  const release = { ...run, path: '.github/workflows/release.yml' };
+  const skipped = (name, id) => ({ ...job, id, name, conclusion: 'skipped' });
+  const build = { ...job, name: 'build (macos-15, macos-apple-silicon)' };
+  const broken = transfer('Rust tests');
+  for (const conclusion of ['failure', 'cancelled']) {
+    const caches = { ...job, id: 40, name: 'caches', conclusion, runner_id: 9, steps: [{ name: 'Delete', conclusion }] };
+    strictEqual((await planRetry(run, [job, passed, gate, caches], unavailable))?.jobId, job.id);
+    strictEqual((await planRetry({ ...run, conclusion: 'cancelled' }, [job, passed, caches], unavailable))?.jobId, job.id);
+    const other = [skipped('draft', 41), skipped('publish', 42), caches];
+    strictEqual((await planRetry(release, [build, ...other], unavailable))?.jobId, job.id);
+
+    // Everything else is judged as if the clean-up did not exist. On its own it is no reason to repeat anything.
+    strictEqual(await planRetry(run, [broken, gate, caches], log('assertion failed')), null);
+    strictEqual(await planRetry(run, [job, { ...broken, id: 43, name: 'preflight' }, gate, caches], unavailable), null);
+    strictEqual(await planRetry(release, [{ ...build, ...broken, name: build.name }, ...other], log('assertion failed')), null);
+    strictEqual(await planRetry(run, [passed, caches], fail), null);
+    strictEqual(await planRetry(release, [{ ...build, conclusion: 'success' }, ...other], fail), null);
+    // Only the exact name counts.
+    strictEqual(await planRetry(run, [job, gate, { ...caches, name: 'test (caches)' }], unavailable), null);
+  }
 });
 
 // Model an API that retains successful jobs while replacing the interrupted job on each attempt.
@@ -453,6 +482,15 @@ test('an owner trial can recover an unassigned installer job on the current work
   windows.artifacts[3].name = 'installer-macos-apple-silicon';
   await recover(windows.trigger, windows);
   deepStrictEqual(windows.posts, [10]);
+});
+
+test('a trial on main is recovered whatever became of its cache clean-up', async () => {
+  for (const conclusion of ['success', 'failure', 'skipped']) {
+    const s = trial('main');
+    s.jobs.push({ ...passed, name: 'caches', id: 18, conclusion });
+    await recover(s.trigger, s);
+    deepStrictEqual(s.posts, [10]);
+  }
 });
 
 test('media recovery requires the dependent Windows job to have produced no payload', async () => {

@@ -12,6 +12,10 @@ on:
         description: Run ID supplied only by Prepare and Publish Release
         type: string
         default: ''
+      ci_run:
+        description: CI run ID supplied only by Prepare and Publish Release
+        type: string
+        default: ''
       intel:
         description: Include Intel Mac in a trial (always included for drafts and publishing)
         type: boolean
@@ -54,6 +58,7 @@ concurrency:
   group: release-${{ github.ref }}-${{ inputs.publish && 'promote' || inputs.draft && 'draft' || inputs.intel && 'trial-intel' || 'trial' }}
   cancel-in-progress: ${{ !inputs.draft && !inputs.publish }}
 env:
+  CI_RUN: ${{ inputs.ci_run }}
   CONTROLLER: ${{ inputs.controller }}
   DRAFT: ${{ inputs.draft }}
   EXPECTED_SHA: ${{ inputs.expected_sha }}
@@ -443,10 +448,32 @@ jobs:
     defaults: *defaults
     steps: *steps
 
+  # The release controller builds the installers while CI still runs. This job starts after the last
+  # installer, so that a missing Mac can be recovered at once. It waits outside the group release-write
+  # and can only read. The wait also ends when the controller stops or main moves.
+  wait-for-ci:
+    if: ${{ inputs.draft && !inputs.publish }}
+    needs: [media, build, build-intel, build-windows]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 255
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - name: Wait until CI is green on this commit
+        if: inputs.controller != ''
+        run: scripts/publish.sh --wait-ci
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Leave the CI check of a manual draft to its publication
+        if: inputs.controller == ''
+        run: echo "This draft was started by hand. Its CI run is checked before publication." >> "$GITHUB_STEP_SUMMARY"
   # The owner looks at the draft, then promotes that exact run without rebuilding.
   draft:
     if: ${{ inputs.draft && !inputs.publish }}
-    needs: [media, build, build-intel, build-windows]
+    needs: [media, build, build-intel, build-windows, wait-for-ci]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     concurrency: { group: release-write, cancel-in-progress: false }
@@ -472,6 +499,8 @@ jobs:
           title="QuireHut ${tag#v}"
           states=$(gh release list --limit 100 --json tagName --jq ".[] | select(.tagName == \"$tag\") | .tagName")
           [[ -z "$states" ]] || { echo "::error::A release for $tag already exists."; exit 1; }
+          # CI may have been repeated since the wait ended. Nothing may stand between this look and the write.
+          if [[ -n "$CONTROLLER" ]]; then scripts/publish.sh --check-ci; fi
           gh release create "$tag" --draft --target "$GITHUB_SHA" --title "$title" --notes-file docs/release-notes.md all/*
           draft_id=$(gh release view "$tag" --json databaseId --jq .databaseId)
           manifest_sha=$(sha256sum all/SHA256SUMS.txt | awk '{print $1}')

@@ -1,6 +1,9 @@
 import { test } from 'node:test';
-import { deepEqual, equal, fail, rejects } from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { deepEqual, equal, fail, match, ok, rejects } from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { delimiter, join } from 'node:path';
 import { prepare, requiredJobs } from './prepare-release.mjs';
 import { planRetry } from './ci-recover.mjs';
 
@@ -121,11 +124,20 @@ function fixture() {
   }
   function post(path, body) {
     calls.push({ path, ...body });
+    if (path.endsWith('/cancel')) {
+      if (state.refuseCancel) throw new Error('HTTP 409');
+      Object.assign(
+        runs.find((r) => r.id === Number(path.split('/')[2])),
+        { status: 'completed', conclusion: 'cancelled' },
+      );
+      return {};
+    }
     if (path.endsWith('/rerun')) {
       const run = runs[0];
       run.run_attempt++;
       run.conclusion = 'success';
       state.release = state.saved;
+      state.afterRerun?.(run);
       return;
     }
     const run = add(path.includes('ci.yml') ? 1 : body.inputs.publish === 'true' ? 3 : 2);
@@ -155,7 +167,7 @@ test('one dispatch builds once and promotes only the exact independently verifie
     f.calls.map((c) => c.inputs),
     [
       { expected_sha: sha },
-      { draft: 'true', publish: 'false', expected_sha: sha, controller: '99' },
+      { draft: 'true', publish: 'false', expected_sha: sha, ci_run: '1', controller: '99' },
       { publish: 'true', draft: 'false', ...evidence, controller: '99' },
     ],
   );
@@ -529,4 +541,268 @@ test('a Windows retry reuses its upstream media but cannot replace an installer'
       equal(f.calls[1].path, 'actions/jobs/15/rerun');
     }
   }
+});
+
+// Both runs take simulated minutes. The release run ends well only once CI is green, as its own gate demands.
+function live(events) {
+  const f = fixture();
+  const queue = [];
+  let now = 0;
+  f.env.AUTHORIZE_PUBLICATION = 'false';
+  f.run = (id) => f.runs.find((r) => r.id === id);
+  f.busy = (r) => Object.assign(r, { status: 'in_progress', conclusion: null });
+  f.finish = (id, conclusion) => Object.assign(f.run(id), { status: 'completed', conclusion });
+  f.afterDispatch = (r) => {
+    if (r.id === 3) return;
+    f.busy(r);
+    if (r.id === 2) {
+      f.saved = f.release;
+      delete f.release;
+      f.started = now;
+    }
+  };
+  function pump() {
+    queue.sort((a, b) => a.at - b.at);
+    const next = queue.shift();
+    now = Math.max(now, next.at);
+    if (now > 350 * 60000) fail('Waited longer than the controller may run');
+    for (const minute of Object.keys(events).map(Number)) {
+      if (minute * 60000 > now) continue;
+      const event = events[minute];
+      delete events[minute];
+      event(f);
+    }
+    if (f.installed && f.run(1).conclusion === 'success' && f.run(2).status === 'in_progress') {
+      f.finish(2, 'success');
+      f.release = f.saved;
+    }
+    f.ended = now / 60000;
+    next.resolve();
+  }
+  f.wait = (ms) =>
+    new Promise((resolve) => {
+      queue.push({ at: now + ms, resolve });
+      setImmediate(pump);
+    });
+  f.paths = () => f.calls.map((c) => c.path);
+  return f;
+}
+const dispatches = ['actions/workflows/ci.yml/dispatches', 'actions/workflows/release.yml/dispatches'];
+const stopCi = 'actions/runs/1/cancel';
+const stopDraft = 'actions/runs/2/cancel';
+const installed = (f) => (f.installed = true);
+const green = (f) => f.finish(1, 'success');
+// A failed assertion on a runner that was assigned. Nothing about it is temporary.
+function brokenTest(f, id, name, step) {
+  f.edit = (jobs, of) => {
+    if (of !== id || f.run(id).conclusion !== 'failure') return;
+    for (const job of jobs) if (id === 2 && ['wait-for-ci', 'draft'].includes(job.name)) job.conclusion = 'skipped';
+    if (id === 2) jobs[2].conclusion = 'success';
+    const job = jobs.find((j) => j.name.startsWith(name));
+    Object.assign(job, { conclusion: 'failure', runner_id: 7, steps: [{ name: step, conclusion: 'failure' }] });
+  };
+  f.finish(id, 'failure');
+}
+const missingMac = (f) => {
+  f.edit = (jobs, id) => {
+    if (id !== 1 || f.run(1).conclusion !== 'failure') return;
+    Object.assign(
+      jobs.find((j) => j.name.startsWith('test (macos')),
+      { conclusion: 'cancelled', runner_id: 0 },
+    );
+    jobs.find((j) => j.name === 'CI result').conclusion = 'failure';
+  };
+  f.finish(1, 'failure');
+};
+
+test('CI and the installers start together and the draft appears when both have passed', async () => {
+  for (const [events, minutes] of [
+    [{ 24: green, 45: installed }, 45],
+    [{ 20: installed, 40: green }, 40],
+  ]) {
+    const f = live(events);
+    equal((await f.execute()).public, false);
+    deepEqual(f.paths(), dispatches);
+    equal(f.calls[1].inputs.ci_run, '1');
+    equal(f.started, 0);
+    equal(f.ended, minutes);
+  }
+});
+
+test('a real CI failure stops the installers and no draft is ever written', async () => {
+  const f = live({ 10: (f) => brokenTest(f, 1, 'test (ubuntu', 'Rust tests'), 20: installed });
+  await rejects(f.execute(), /without a confirmed temporary cause/);
+  deepEqual(f.paths(), [...dispatches, stopDraft]);
+  equal(f.release, undefined);
+  equal(f.checks.length, 0);
+  equal(f.ended, 10);
+});
+
+test('a CI run that recovers from a missing Mac still leads to one draft from the same installers', async () => {
+  const f = live({
+    5: missingMac,
+    8: (f) => {
+      f.run(1).run_attempt++;
+      f.busy(f.run(1));
+    },
+    20: installed,
+    33: green,
+  });
+  equal((await f.execute()).public, false);
+  deepEqual(f.paths(), dispatches);
+  equal(f.ended, 33);
+});
+
+test('a missing Mac for an installer is recovered while CI is still running', async () => {
+  const f = live({
+    10: (f) => f.finish(2, 'failure'),
+    30: installed,
+    50: green,
+  });
+  f.afterRerun = (run) => {
+    f.busy(run);
+    delete f.release;
+  };
+  equal((await f.execute()).public, false);
+  deepEqual(f.paths(), [...dispatches, 'actions/jobs/12/rerun']);
+  equal(f.ended, 50);
+});
+
+test('a real installer failure also stops the CI run of this controller but never one started by the owner', async () => {
+  for (const own of [true, false]) {
+    const f = live({ 15: (f) => brokenTest(f, 2, 'build-windows', 'Install it and try it') });
+    if (!own) f.busy(f.add(1));
+    await rejects(f.execute(), /without a confirmed temporary cause/);
+    deepEqual(f.paths(), own ? [...dispatches, stopCi] : dispatches.slice(1));
+    equal(f.run(1).conclusion, own ? 'cancelled' : null);
+  }
+});
+
+test('when main moves the controller stops both runs without waiting for them to end', async () => {
+  const f = live({ 10: (f) => (f.sha = 'e'.repeat(40)) });
+  await rejects(f.execute(), /Main moved/);
+  deepEqual(f.paths().sort(), [...dispatches, stopCi, stopDraft].sort());
+  equal(f.ended, 10);
+});
+
+test('a release run is left alone once CI is green because it may be writing the draft', async () => {
+  const f = live({ 10: green, 20: (f) => (f.sha = 'e'.repeat(40)) });
+  await rejects(f.execute(), /Main moved/);
+  deepEqual(f.paths(), dispatches);
+});
+
+test('an unreadable answer from GitHub ends the controller but cancels nothing', async () => {
+  const once = (f) => {
+    f.observe = () => {
+      delete f.observe;
+      throw new Error('HTTP 502');
+    };
+  };
+  const f = live({ 10: once });
+  await rejects(f.execute(), /HTTP 502/);
+  deepEqual(f.paths(), dispatches);
+});
+
+test('a run that cannot be stopped does not hide why the release stopped', async () => {
+  const f = live({ 10: (f) => brokenTest(f, 1, 'preflight', 'Rust tests') });
+  f.refuseCancel = true;
+  await rejects(f.execute(), /without a confirmed temporary cause/);
+  deepEqual(f.paths(), [...dispatches, stopDraft]);
+});
+
+test('a later CI run cannot take the place of the one this controller chose', async () => {
+  const f = live({
+    10: (f) => {
+      const other = { ...f.run(1), id: 7, status: 'completed', conclusion: 'success' };
+      f.runs.unshift(other);
+    },
+    20: installed,
+    30: green,
+  });
+  f.env.AUTHORIZE_PUBLICATION = 'true';
+  await rejects(f.execute(), /Production evidence changed/);
+  deepEqual(f.paths(), dispatches);
+});
+
+test('a missing required CI job stops the release even when CI calls itself green', async () => {
+  for (const name of [...requiredJobs('ci'), 'scope', 'website / verify']) {
+    const f = live({ 20: installed, 30: green });
+    f.edit = (jobs, id) => {
+      if (id === 1)
+        jobs.splice(
+          jobs.findIndex((j) => j.name === name),
+          1,
+        );
+    };
+    await rejects(f.execute(), /Missing mandatory production job/);
+    deepEqual(f.paths(), dispatches);
+  }
+});
+
+const release = readFileSync('.github/workflows/release.yml', 'utf8');
+const section = (name) => release.split('\n  ' + name + ':\n')[1].split(/\n  (?:#|[a-z][\w-]*:\n)/)[0];
+
+test('waiting for CI holds no write access and does not block another release', () => {
+  const gate = section('wait-for-ci');
+  match(gate, /needs: \[media, build, build-intel, build-windows\]/);
+  match(gate, /if: \$\{\{ inputs.draft && !inputs.publish \}\}/);
+  match(gate, /scripts\/publish.sh --wait-ci/);
+  match(gate, /permissions:\n      contents: read\n      actions: read\n    steps:/);
+  ok(!/write|concurrency|secrets\./.test(gate));
+  match(section('draft'), /needs: \[media, build, build-intel, build-windows, wait-for-ci\]/);
+  const minutes = Number(gate.match(/timeout-minutes: (\d+)/)[1]);
+  const script = Number(readFileSync('scripts/publish.sh', 'utf8').match(/date \+%s\) \+ (\d+) \* 3600/)[1]) * 60;
+  const controller = Number(readFileSync('.github/workflows/prepare-release.yml', 'utf8').match(/timeout-minutes: (\d+)/)[1]);
+  ok(script < minutes && minutes < controller);
+});
+
+test('the step that writes a draft looks at CI immediately before and writes nothing when it is not green', (t) => {
+  const step = section('draft').split('- name: Make the draft after checking main again\n')[1];
+  const script = step
+    .split('run: |\n')[1]
+    .split('\n        env:')[0]
+    .replaceAll(/^ {10}/gm, '');
+  const cwd = mkdtempSync(join(tmpdir(), 'draft-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  for (const dir of ['bin', 'scripts', '.github', 'apps/desktop', 'all']) mkdirSync(join(cwd, dir), { recursive: true });
+  writeFileSync(join(cwd, 'apps/desktop/package.json'), '{"version":"1.2.3"}');
+  writeFileSync(join(cwd, 'all/SHA256SUMS.txt'), 'sums');
+  writeFileSync(
+    join(cwd, '.github/release-authority.mjs'),
+    "import { appendFileSync } from 'node:fs'; appendFileSync('log', 'authority\\n'); if (process.env.BAD === 'authority') process.exit(1);",
+  );
+  const record = (name) => '#!/usr/bin/env bash\necho "' + name + ' $*" >> log\n';
+  writeFileSync(join(cwd, 'scripts/publish.sh'), record('check') + '[[ "$1" != "$BAD" ]]\n', { mode: 0o755 });
+  writeFileSync(join(cwd, 'bin/gh'), record('gh') + 'if [[ "$2" == view ]]; then echo 5; fi\n', { mode: 0o755 });
+  const steps = (controller, bad) => {
+    writeFileSync(join(cwd, 'log'), '');
+    const { status, stderr } = spawnSync('bash', ['-c', script], {
+      cwd,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        PATH: join(cwd, 'bin') + delimiter + process.env.PATH,
+        CONTROLLER: controller,
+        BAD: bad,
+        GITHUB_SHA: sha,
+        GITHUB_RUN_ID: '2',
+        GITHUB_RUN_ATTEMPT: '1',
+        GITHUB_STEP_SUMMARY: join(cwd, 'summary'),
+      },
+    });
+    const log = readFileSync(join(cwd, 'log'), 'utf8').trim().split('\n');
+    return { status, stderr, log: log.map((line) => line.split(' ').slice(0, 3).join(' ')) };
+  };
+  const good = steps('99', '');
+  equal(good.status, 0, good.stderr);
+  deepEqual(good.log.slice(-3), ['check --check-ci', 'gh release create', 'gh release view']);
+  for (const bad of ['authority', '--check-draft', '--check-ci']) {
+    const { status, log } = steps('99', bad);
+    ok(status !== 0, bad);
+    ok(!log.includes('gh release create'), bad);
+  }
+  // A draft started by hand is written as before. Publication checks its CI run.
+  const manual = steps('', '--check-ci');
+  equal(manual.status, 0, manual.stderr);
+  ok(!manual.log.includes('check --check-ci'));
 });

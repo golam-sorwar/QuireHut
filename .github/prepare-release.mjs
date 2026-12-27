@@ -1,5 +1,5 @@
 // Manual owner workflow only. Signing and publication stay in the protected release workflow.
-import { ok } from 'node:assert/strict';
+import { AssertionError, ok } from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -53,7 +53,7 @@ export function requiredJobs(kind) {
     .split('required_' + kind + '_jobs=(\n')[1]
     ?.split('\n)')[0];
   const names = list?.split('\n').map((line) => line.match(/^  "([^"]+)"$/)?.[1]);
-  ok(names?.every(Boolean) && names.length >= (kind === 'ci' ? 8 : 7), 'Cannot read the release gates');
+  ok(names?.every(Boolean) && names.length >= 8, 'Cannot read the release gates');
   return names;
 }
 
@@ -70,7 +70,7 @@ function passed(jobs, name) {
 function assertNoCollision(jobs, jobId, artifacts, attempt) {
   const name = jobs.find((j) => j.id === jobId)?.name;
   const target = name?.match(/^build(?:-intel|-windows)? \([^,]+, ([a-z0-9-]+)\)$/)?.[1];
-  ok(target || ['plan', 'media', 'draft'].includes(name), 'Unknown retry scope');
+  ok(target || ['plan', 'media', 'wait-for-ci', 'draft'].includes(name), 'Unknown retry scope');
   for (const artifact of artifacts) {
     const diagnostic = artifact.name.match(/^tried-[a-z0-9-]+-attempt-([1-9]\d*)$/);
     if (diagnostic && Number(diagnostic[1]) <= attempt) continue;
@@ -78,7 +78,7 @@ function assertNoCollision(jobs, jobId, artifacts, attempt) {
       !diagnostic &&
         artifact.expired === false &&
         artifact.size_in_bytes > 0 &&
-        (name === 'draft' ||
+        (['wait-for-ci', 'draft'].includes(name) ||
           (target && artifact.name !== 'installer-' + target) ||
           (name === 'media' && !/(-windows-x64|-media-source)$/.test(artifact.name))),
       'An expired or colliding artifact prevents safe recovery',
@@ -136,7 +136,14 @@ export async function prepare(env, { get, post, verify, checkDraft, wait, planRe
     );
   }
   let production;
+  let stopped = false;
+  // The wait for the other run may still be under way when one of them has stopped the release.
+  async function pause(ms) {
+    await wait(ms);
+    ok(!stopped, 'The release has stopped');
+  }
   async function beforeWrite() {
+    ok(!stopped, 'The release has stopped');
     if (production) {
       const latest = (await runs('ci'))[0];
       ok(
@@ -206,14 +213,15 @@ export async function prepare(env, { get, post, verify, checkDraft, wait, planRe
           const left = titleDeadline - Date.now();
           ok(left > 0 && titlePolls < 24, titleTimeout);
           titlePolls++;
-          await wait(Math.min(5000, left));
+          await pause(Math.min(5000, left));
           continue;
         }
         ok(titleDeadline === undefined || Date.now() <= titleDeadline, titleTimeout);
         titleDeadline = undefined;
       }
       if (r.status !== 'completed') {
-        await wait(30000);
+        if (mode === 'draft') await frozen();
+        await pause(30000);
         continue;
       }
       await frozen();
@@ -223,7 +231,7 @@ export async function prepare(env, { get, post, verify, checkDraft, wait, planRe
       const { jobId, delaySeconds } = await retry(r, list);
       if (mode === 'draft') {
         // Only the controller's own draft may retry, before any write, on unchanged evidence.
-        await wait(delaySeconds * 1000);
+        await pause(delaySeconds * 1000);
         const fresh = await current(workflow, id);
         ok(
           fresh.display_title === title &&
@@ -245,13 +253,48 @@ export async function prepare(env, { get, post, verify, checkDraft, wait, planRe
       expected = r.run_attempt + 1;
       for (let n = 0; ; n++) {
         ok(n < 50, 'Timed out waiting for recovery');
-        await wait(30000);
+        await pause(30000);
         const next = await current(workflow, id);
         if (title) ok(next.display_title === title && controllerActor(next), 'Unexpected release recovery');
         if (next.run_attempt === expected) break;
         ok(next.run_attempt === r.run_attempt, 'Unexpected recovery attempt');
       }
       report('- Recovery started for job ' + jobId + ' on attempt ' + expected);
+    }
+  }
+
+  async function acceptCi(ci) {
+    ok(
+      [...requiredJobs('ci'), 'scope', 'website / verify'].every((name) => passed(ci.list, name)),
+      'Missing mandatory production job',
+    );
+    production = ci.run;
+  }
+  async function cancel(workflow, id) {
+    try {
+      if ((await current(workflow, id)).status === 'completed') return;
+      await post('actions/runs/' + id + '/cancel', {});
+      report('- Stopped run ' + id);
+    } catch {
+      // The reason why the release stopped matters more than this.
+      report('- Could not stop run ' + id + '. Check it in Actions');
+    }
+  }
+  // The installers are built while CI runs. Their run writes no draft before this CI run is green.
+  async function together(ciId, ownCi, draftId) {
+    try {
+      const both = [waitForRun('ci', ciId, 'ci').then(acceptCi), waitForRun('release', draftId, 'draft')];
+      return (await Promise.all(both))[1];
+    } catch (error) {
+      stopped = true;
+      // Only a verdict stops the other run. An unreadable answer says nothing about either.
+      if (error instanceof AssertionError) {
+        // After a green CI the release run may be writing its draft. Half a draft would block this version.
+        const ci = await current('ci', ciId).catch(() => null);
+        if (ci && ci.conclusion !== 'success') await cancel('release', draftId);
+        if (ownCi) await cancel('ci', ciId);
+      }
+      throw error;
     }
   }
 
@@ -321,19 +364,16 @@ export async function prepare(env, { get, post, verify, checkDraft, wait, planRe
     await checkDraft();
     const latest = (await runs('ci'))[0];
     const id = latest ? latest.id : await start('ci', { expected_sha: sha });
-    const ci = await waitForRun('ci', id, 'ci');
-    ok(
-      [...requiredJobs('ci'), 'scope', 'website / verify'].every((name) => passed(ci.list, name)),
-      'Missing mandatory production job',
-    );
-    production = ci.run;
+    // A finished run is judged first, so that a known failure never starts a build.
+    const early = !r && latest?.status !== 'completed';
+    if (!early) await acceptCi(await waitForRun('ci', id, 'ci'));
     if (!r) {
       ok(
         !(await release()) && (await runs('release')).every((run) => run.status === 'completed'),
-        'Another release operation started during CI',
+        'Another release operation has started',
       );
-      const draftId = await start('release', { draft: 'true', publish: 'false', expected_sha: sha });
-      draft = await waitForRun('release', draftId, 'draft');
+      const draftId = await start('release', { draft: 'true', publish: 'false', expected_sha: sha, ci_run: String(id) });
+      draft = early ? await together(id, !latest, draftId) : await waitForRun('release', draftId, 'draft');
       r = await release();
       ok(r?.draft, 'Expected a private draft');
     }
