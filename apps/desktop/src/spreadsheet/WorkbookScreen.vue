@@ -124,7 +124,7 @@ function sheetKey(e: KeyboardEvent, index: number) {
         ><button type="button" class="btn quiet" @click="view.sort.clear">Original order</button></template
       >
     </div>
-    <div v-if="!view.confirmed" class="row wrap check">
+    <div v-if="!view.confirmed && !view.table" class="row wrap check">
       <p>Row {{ view.heading }} looks like the heading.</p>
       <button class="btn" type="button" @click="view.confirmed = true">Use row {{ view.heading }}</button>
       <button class="btn quiet" type="button" @click="view.panel = 'read'">Choose another</button>

@@ -13,6 +13,7 @@ const encoding = ref(sheet.encoding.toLowerCase());
 const dates = ref(sheet.dateConvention);
 function apply() {
   const view = props.view;
+  if (view.table) return;
   if (
     delimited &&
     (delimiter.value !== sheet.delimiter ||
@@ -37,7 +38,11 @@ function apply() {
   <SidePanel title="How was this read?" @close="view.panel = null">
     <form class="stack" @submit.prevent="apply">
       <p v-for="line in notices" :key="line" class="hint">{{ line }}</p>
-      <label class="stack"
+      <p v-if="view.table" class="hint">
+        Heading row {{ view.heading }} is fixed for this table.
+        <span v-if="view.file && view.sheet.rows.length">Undo the cleaning steps to change how the file is read.</span>
+      </p>
+      <label v-else class="stack"
         >Heading row<input
           aria-label="Heading row"
           class="input"
@@ -47,7 +52,7 @@ function apply() {
           min="1"
           :max="view.allRows.at(-1)"
       /></label>
-      <template v-if="delimited">
+      <template v-if="delimited && !view.table">
         <label class="stack"
           >Separator
           <select v-model="delimiter" class="select" aria-label="Separator">
@@ -86,7 +91,7 @@ function apply() {
           {{ ['1900', '1904'].includes(sheet.dateConvention) ? 'Excel ' + sheet.dateConvention : sheet.dateConvention }}
         </p>
       </template>
-      <button type="submit" class="btn">{{ delimited ? 'Read again' : 'Use heading row' }}</button>
+      <button v-if="!view.table" type="submit" class="btn">{{ delimited ? 'Read again' : 'Use heading row' }}</button>
     </form>
   </SidePanel>
 </template>

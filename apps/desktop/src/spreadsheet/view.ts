@@ -75,9 +75,10 @@ function tableCell(
   heading: number,
   row: number,
   column: number,
+  at: number | undefined,
 ): SheetCell | undefined {
+  if (at === undefined) return;
   const data = table.rows[index.get(row) ?? -1];
-  const at = column - 1;
   const text = (row === heading ? table.headers : data?.cells)?.[at];
   if (text === undefined) return;
   const inferred = table.columns[at]?.inferred;
@@ -112,9 +113,17 @@ export function sheetView(
     if (sheet.delimiter) return sheet.rows.map((row) => row.row);
     return visible(info.rows, sheet.hiddenRows);
   });
-  const columns = computed(() =>
-    view.table ? visible(view.table.headers.length, []) : visible(info.columns, sheet.hiddenColumns),
-  );
+  // Cleaning packs only visible columns into the table. Preserve the physical
+  // numbers used by filters, sorting and selections, then append new columns.
+  const sourceColumns = visible(info.columns, sheet.hiddenColumns);
+  const columns = computed(() => {
+    if (!view.table) return sourceColumns;
+    const count = view.table.headers.length;
+    const result = sourceColumns.slice(0, count);
+    for (let column = info.columns + 1; result.length < count; column++) result.push(column);
+    return result;
+  });
+  const columnIndex = computed(() => new Map(columns.value.map((column, i) => [column, i])));
   const widths = computed(() => columns.value.map((c) => sheet.widths[c - 1] ?? 120));
   const view: SheetView = shallowReactive<SheetView>({
     id,
@@ -149,7 +158,7 @@ export function sheetView(
       return widths.value;
     },
     cell(row, column) {
-      if (view.table) return tableCell(view.table, rowIndex.value, view.heading, row, column);
+      if (view.table) return tableCell(view.table, rowIndex.value, view.heading, row, column, columnIndex.value.get(column));
       const cells = original.get(row);
       if (!cells) return;
       if (cells[column - 1]?.column === column) return cells[column - 1];
