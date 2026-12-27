@@ -8,6 +8,7 @@ import type { MarkdownChange } from '@/bindings/MarkdownChange';
 import type { MarkdownOpened } from '@/bindings/MarkdownOpened';
 import type { OpenedFile } from '@/bindings/OpenedFile';
 import type { Operation } from '@/bindings/Operation';
+import type { PlaceReview } from '@/bindings/PlaceReview';
 import type { Session } from '@/bindings/Session';
 import type { Unsaved } from '@/bindings/Unsaved';
 import type { Settings } from '@/bindings/Settings';
@@ -893,12 +894,12 @@ export async function tellRestoredNames(): Promise<void> {
 }
 export const careProgress = ref<{ item: string; status: string }>();
 export const savingSettings = ref(0);
-export async function saveSettings(patch: Partial<Settings>): Promise<void> {
+export async function saveSettings(patch: Partial<Settings>, review?: PlaceReview): Promise<void> {
   savingSettings.value++;
   const old = { ...settings };
   Object.assign(settings, patch);
   try {
-    await call('setSettings', { settings: { ...settings } });
+    await call('setSettings', { settings: { ...settings }, review });
     if (patch.keepUnsaved === false) leftovers.value = [];
   } catch (e) {
     Object.assign(settings, old);

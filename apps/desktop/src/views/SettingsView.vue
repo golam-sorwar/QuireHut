@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { clearedPlaces } from '@/editor/lastPlace';
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
+import type { PlaceReview } from '@/bindings/PlaceReview';
 import type { ScratchPlace } from '@/bindings/ScratchPlace';
 import type { Settings } from '@/bindings/Settings';
 import UpdatesPanel from '@/components/UpdatesPanel.vue';
@@ -11,11 +12,12 @@ import BrandMark from '@/components/BrandMark.vue';
 import ComponentManager from '@/components/ComponentManager.vue';
 import LanguageField from '@/components/LanguageField.vue';
 import LanguageManager from '@/components/LanguageManager.vue';
+import ModalDialog from '@/components/ModalDialog.vue';
 import SegmentedControl from '@/components/SegmentedControl.vue';
 import ToggleSwitch from '@/components/ToggleSwitch.vue';
 import { call } from '@/lib/bridge';
 import { settingsAt } from '@/lib/components';
-import { bytes } from '@/lib/format';
+import { bytes, plural } from '@/lib/format';
 import type { IconName } from '@/lib/icons';
 import { languages, refreshLanguages } from '@/lib/languages';
 import { combo, commands, label, pressed, type CommandName } from '@/lib/shortcuts';
@@ -56,34 +58,97 @@ const theme = set('theme'),
   resource = set('resource'),
   conflict = set('conflict'),
   unsavedKept = set('keepUnsaved'),
-  ocrLanguages = set('ocrLanguages'),
-  recents = computed({
-    get: () => settings.keepRecents,
-    set: (v: boolean) => {
-      void saveSettings({ keepRecents: v }).then(() => {
-        if (!settings.keepRecents) clearLegacyPlaces();
-        return refreshHistory();
-      });
-    },
-  });
-function clearLegacyPlaces() {
+  ocrLanguages = set('ocrLanguages');
+
+// Earlier notes are grouped by name. A name cannot identify a file in the current list.
+function earlierNotes() {
+  const entries = new Map<string, string>();
+  let notes = 0,
+    files = 0;
   try {
-    for (let i = localStorage.length - 1; i >= 0; i--) {
-      const k = localStorage.key(i);
-      if (k?.startsWith('quirehut.reader:')) localStorage.removeItem(k);
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (!key?.startsWith('quirehut.reader:')) continue;
+      const raw = localStorage.getItem(key);
+      if (raw === null) continue;
+      const places: unknown = JSON.parse(raw);
+      if (!Array.isArray(places) || places.some((p) => !Number.isSafeInteger(p?.page) || p.page < 0)) return null;
+      entries.set(key, raw);
+      if (places.length) files++;
+      notes += places.length;
     }
+    return { entries, notes, files };
   } catch {
-    // Storage may be unavailable.
+    return null;
   }
 }
-async function clearPrivateNotes() {
+
+function earlierNotesUnchanged(entries: Map<string, string>) {
+  const current = earlierNotes();
+  return current && entries.size === current.entries.size && [...entries].every(([key, raw]) => current.entries.get(key) === raw);
+}
+
+const pending = shallowRef<{
+  turnOff: boolean;
+  review: PlaceReview;
+  earlier: Pick<PlaceReview, 'notes' | 'files'>;
+  answer: (approved: boolean) => void;
+}>();
+onBeforeUnmount(() => pending.value?.answer(false));
+let busy = false;
+
+function changeHistory(on: boolean) {
+  if (busy) return;
+  if (on) void saveSettings({ keepRecents: true }).then(refreshHistory);
+  else void reviewNotes(true);
+}
+
+async function reviewNotes(turnOff: boolean) {
+  if (busy) return;
+  busy = true;
   try {
-    await call('clearPlaces');
-    clearLegacyPlaces();
-    clearedPlaces.value++;
-    notify('Private notes cleared', 'Saved reading places and notes were removed from this computer.');
+    const review = await call('reviewPlaces');
+    const earlier = earlierNotes();
+    if (!earlier) {
+      notify('Couldn’t check earlier notes', 'Nothing was changed. Try again.', 'error');
+      return;
+    }
+    if (review.notes || earlier.notes) {
+      const approved = await new Promise<boolean>((answer) => {
+        pending.value = { turnOff, review, earlier, answer };
+      });
+      pending.value = undefined;
+      if (!approved) return;
+      if (!earlierNotesUnchanged(earlier.entries)) {
+        notify('Earlier notes changed', 'Nothing was changed. Review the notes again.', 'error');
+        return;
+      }
+    }
+    if (turnOff) {
+      await saveSettings({ keepRecents: false }, review);
+      if (settings.keepRecents) return;
+      await refreshHistory();
+    } else {
+      await call('clearPlaces', { review });
+    }
+    // A reader may have changed these notes while the request was in progress.
+    try {
+      if (!earlierNotesUnchanged(earlier.entries)) {
+        notify('Earlier notes changed', 'Those notes were kept. Review them again.', 'error');
+        return;
+      }
+      for (const key of earlier.entries.keys()) localStorage.removeItem(key);
+    } catch {
+      notify('Couldn’t clear all earlier notes', 'Check your private notes and try again.', 'error');
+      return;
+    } finally {
+      if (!turnOff && settings.keepRecents) clearedPlaces.value++;
+    }
+    if (!turnOff) notify('Private notes cleared', 'Saved reading places and notes were removed from this computer.');
   } catch (e) {
     report(e);
+  } finally {
+    busy = false;
   }
 }
 const speeds: Record<Settings['resource'], string> = {
@@ -340,7 +405,8 @@ const parts = computed(() => {
                 <div class="group-name">History and recovery</div>
                 <div class="rows">
                   <ToggleSwitch
-                    v-model="recents"
+                    :model-value="settings.keepRecents"
+                    @update:model-value="changeHistory"
                     label="Keep a list of files you opened and saved"
                     hint="Turning this off deletes the list, saved reading positions and private reading notes on this computer."
                   />
@@ -354,7 +420,7 @@ const parts = computed(() => {
                       <h3>Private reading notes</h3>
                       <p>Saved pages and notes stay on this computer and follow your history setting.</p>
                     </div>
-                    <button type="button" class="btn" @click="clearPrivateNotes">Clear private notes</button>
+                    <button type="button" class="btn" @click="reviewNotes(false)">Clear private notes</button>
                   </div>
                 </div>
               </div>
@@ -509,6 +575,28 @@ const parts = computed(() => {
         </section>
       </div>
     </div>
+    <ModalDialog
+      v-if="pending"
+      :title="pending.turnOff ? 'Turn off file history?' : 'Clear private notes?'"
+      @close="pending.answer(false)"
+    >
+      <p v-if="pending.review.notes">
+        {{ plural(pending.review.notes, 'note') }} in {{ plural(pending.review.files, 'file') }} will be deleted.
+      </p>
+      <p v-if="pending.earlier.notes">
+        {{ plural(pending.earlier.notes, 'earlier note') }} saved under {{ plural(pending.earlier.files, 'file name') }} will be
+        deleted.
+      </p>
+      <p v-if="pending.turnOff">Your file list and saved reading positions will also be deleted.</p>
+      <p v-else>Your saved reading positions will also be deleted.</p>
+      <p>Your files stay unchanged. You can’t undo this.</p>
+      <div class="actions">
+        <button type="button" class="btn" autofocus @click="pending.answer(false)">Cancel</button>
+        <button type="button" class="btn danger" @click="pending.answer(true)">
+          {{ pending.turnOff ? 'Turn off history' : 'Clear private notes' }}
+        </button>
+      </div>
+    </ModalDialog>
   </div>
 </template>
 <style scoped>

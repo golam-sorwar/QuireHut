@@ -439,6 +439,50 @@ fn earlier_notes_need_an_explicit_choice_for_this_exact_file() {
     assert_eq!(result["status"], "found");
 }
 
+#[test]
+fn clearing_reading_notes_requires_a_current_count_for_both_actions() {
+    let a = app();
+    let f = a.file("a.pdf", &document(2));
+    let first = json!({"do":"savePlaces","handle":f["handle"],"places":[{"page":1,"note":"Start"}]});
+    a.call(first.clone()).unwrap();
+    let mut settings = a.call(json!({"do":"settings"})).unwrap();
+    settings["keepRecents"] = json!(false);
+    assert!(a.call(json!({"do":"clearPlaces"})).is_err());
+    assert!(a.call(json!({"do":"setSettings","settings":settings})).is_err());
+    assert_eq!(a.call(json!({"do":"settings"})).unwrap()["keepRecents"], true);
+    let review = || a.call(json!({"do":"reviewPlaces"})).unwrap();
+    let previous = review();
+    assert_eq!(previous["notes"], 1);
+    a.call(json!({"do":"savePlaces","handle":f["handle"],"places":[{"page":0,"note":"Updated"}]}))
+        .unwrap();
+    assert!(a.call(json!({"do":"clearPlaces","review":previous})).is_err());
+    let previous = review();
+    a.call(json!({"do":"setLastPlace","handle":f["handle"],"page":1}))
+        .unwrap();
+    assert_eq!(review(), previous, "a pending page turn did not change the notes");
+    let changed = a.file("a.pdf", &document(3));
+    a.call(json!({"do":"savePlaces","handle":changed["handle"],"places":[{"page":0,"note":"New"}]}))
+        .unwrap();
+    let second = a.file("b.pdf", &document(1));
+    a.call(json!({"do":"savePlaces","handle":second["handle"],"places":[{"page":0,"note":""}]}))
+        .unwrap();
+    let third = a.file("c.pdf", &document(2));
+    a.call(json!({"do":"setLastPlace","handle":third["handle"],"page":1}))
+        .unwrap();
+    assert!(a.call(json!({"do":"clearPlaces","review":previous})).is_err());
+    assert_eq!(review()["notes"], 3);
+    assert_eq!(review()["files"], 2);
+    a.call(json!({"do":"clearPlaces","review":review()})).unwrap();
+    assert_eq!(review()["notes"], 0);
+    a.call(json!({"do":"clearPlaces"})).unwrap();
+    a.call(json!({"do":"savePlaces","handle":changed["handle"],"places":[{"page":1,"note":"Second"}]}))
+        .unwrap();
+    a.call(json!({"do":"setSettings","settings":settings,"review":review()}))
+        .unwrap();
+    assert_eq!(review()["notes"], 0);
+    assert!(!a.path("config/places.json").exists());
+}
+
 /// Sessions: edits, undo, redo, saving and surviving a lost worker.
 #[test]
 fn document_sessions() {

@@ -3148,11 +3148,16 @@ impl Broker {
             Command::MailDisableSimulations { project } => to_json(self.mail()?.disable_simulations(&project)?),
 
             Command::Settings => to_json(&self.lock().settings),
-            Command::SetSettings { settings } => {
+            Command::SetSettings { settings, review } => {
                 settings.check()?;
+                let previous = self.lock().settings.clone();
+                let _turn = if previous.keep_recents && !settings.keep_recents {
+                    Some(self.reading.approve(review.as_ref())?)
+                } else {
+                    None
+                };
                 write(&self.config().join("settings.json"), &settings)?;
                 self.queue.set_limit(settings.resource);
-                let previous = self.lock().settings.clone();
                 if previous.keep_unsaved && !settings.keep_unsaved {
                     self.recovery.clear_inactive(&self.places.cache.join("work"))?;
                     self.batches.end_all();
@@ -3162,8 +3167,11 @@ impl Broker {
                         .keep_notes(settings.keep_unsaved.then(|| self.copies.clone()));
                 }
                 if previous.keep_recents != settings.keep_recents {
+                    if let Err(e) = self.reading.keep(settings.keep_recents) {
+                        write(&self.config().join("settings.json"), &previous)?;
+                        return Err(e);
+                    }
                     self.history.keep(settings.keep_recents);
-                    self.reading.keep(settings.keep_recents);
                 }
                 {
                     // Invalidate capabilities before publishing a narrower choice. No
@@ -3295,7 +3303,9 @@ impl Broker {
                 done()
             }
             Command::PlaceStatus { id } => to_json(self.reading.status(&id)),
-            Command::ClearPlaces => {
+            Command::ReviewPlaces => to_json(self.reading.review()?),
+            Command::ClearPlaces { review } => {
+                let _turn = self.reading.approve(review.as_ref())?;
                 self.reading.clear()?;
                 done()
             }

@@ -461,7 +461,7 @@ When you replace the open PDF in QuireHut, your notes and reading position follo
 
 If another app changes the PDF, **My places** shows how many earlier notes it found. Choose **Show them**, then **Keep for this version** or **Delete**. You can leave them for later. Older versions of QuireHut grouped notes by file name. Check those notes before choosing **Keep**. If the file is too short, open the longer file first.
 
-**Settings → Privacy → Clear private notes** removes saved places, notes and reading positions for all PDFs. Turning off file history also clears them.
+**Settings → Privacy → Clear private notes** removes saved places, notes and reading positions for all PDFs. Turning off file history also clears them. If you have notes, check the counts before confirming. **Cancel** is selected first.
 
 ## Many files
 

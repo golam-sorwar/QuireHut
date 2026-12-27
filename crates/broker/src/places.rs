@@ -5,12 +5,12 @@ use ff_core::{FfError, Result};
 use ff_export::Identity;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU32, Ordering},
+        Arc, Mutex, MutexGuard,
     },
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -51,6 +51,15 @@ pub struct FilePlaces {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub earlier: Option<usize>,
+}
+
+/// Counts only. A preview never needs to reveal which files have notes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct PlaceReview {
+    pub notes: usize,
+    pub files: usize,
+    pub revision: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -112,6 +121,7 @@ pub struct ReadingStore {
     config: PathBuf,
     scratch: PathBuf,
     on: AtomicBool,
+    revision: AtomicU32,
     turn: Mutex<()>,
     #[cfg(test)]
     reads: std::sync::atomic::AtomicUsize,
@@ -123,6 +133,7 @@ impl ReadingStore {
             config: config.into(),
             scratch: scratch.into(),
             on: AtomicBool::new(on),
+            revision: AtomicU32::new(0),
             turn: Mutex::default(),
             digests: Mutex::default(),
             #[cfg(test)]
@@ -164,6 +175,13 @@ impl ReadingStore {
             return Err(FfError::invalid("saved places are full"));
         }
         write(&self.file(), records)
+    }
+
+    // A pending reading position does not change the notes under review.
+    fn save_notes(&self, records: &mut Vec<Record>) -> Result<()> {
+        self.save(records)?;
+        self.revision.fetch_add(1, Ordering::Relaxed);
+        Ok(())
     }
 
     fn fingerprint(&self, path: &Path) -> Result<(PathBuf, String, u64)> {
@@ -287,7 +305,7 @@ impl ReadingStore {
                 records.push(old);
             }
         }
-        self.save(&mut records)?;
+        self.save_notes(&mut records)?;
         Ok(Self::view(&records, &canon, &hash))
     }
 
@@ -319,7 +337,7 @@ impl ReadingStore {
         current.bytes = bytes;
         current.updated_at = now_secs();
         records.push(current);
-        self.save(&mut records)
+        self.save_notes(&mut records)
     }
 
     /// Saves all marked pages, including any no longer present in the PDF.
@@ -358,7 +376,7 @@ impl ReadingStore {
                 updated_at: now_secs(),
             });
         }
-        self.save(&mut records)?;
+        self.save_notes(&mut records)?;
         Ok(Self::view(&records, &canon, &hash))
     }
 
@@ -442,25 +460,54 @@ impl ReadingStore {
             }
         }
         if changed {
-            let _ = self.save(&mut records);
+            let _ = self.save_notes(&mut records);
         }
     }
 
-    pub fn clear(&self) -> Result<()> {
+    fn counts(&self) -> Result<PlaceReview> {
+        let records = self.load()?;
+        let marked = records.iter().filter(|r| !r.places.is_empty());
+        Ok(PlaceReview {
+            notes: marked.clone().map(|r| r.places.len()).sum(),
+            files: marked.map(|r| &r.path).collect::<HashSet<_>>().len(),
+            revision: self.revision.load(Ordering::Relaxed),
+        })
+    }
+
+    pub fn review(&self) -> Result<PlaceReview> {
         let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
+        self.counts()
+    }
+
+    // Keep the lock from the final count through deletion. A new mark must
+    // never be cleared on the strength of an earlier confirmation.
+    pub fn approve(&self, review: Option<&PlaceReview>) -> Result<MutexGuard<'_, ()>> {
+        let turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
+        let current = self.counts()?;
+        if current.notes > 0 && review != Some(&current) {
+            return Err(FfError::InputChanged);
+        }
+        Ok(turn)
+    }
+
+    pub fn clear(&self) -> Result<()> {
         self.digests.lock().unwrap_or_else(|e| e.into_inner()).clear();
         match fs::remove_file(self.file()) {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                self.revision.fetch_add(1, Ordering::Relaxed);
+                Ok(())
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(e.into()),
         }
     }
 
-    pub fn keep(&self, on: bool) {
-        self.on.store(on, Ordering::Relaxed);
+    pub fn keep(&self, on: bool) -> Result<()> {
         if !on {
-            let _ = self.clear();
+            self.clear()?;
         }
+        self.on.store(on, Ordering::Relaxed);
+        Ok(())
     }
 }
 
@@ -596,7 +643,7 @@ mod tests {
         assert!(store.for_path(&pdf).unwrap().places.is_empty());
 
         // Enabling, saving, then turning off deletes the stored file.
-        store.keep(true);
+        store.keep(true).unwrap();
         store
             .set_places(
                 &pdf,
@@ -607,7 +654,7 @@ mod tests {
             )
             .unwrap();
         assert!(cfg.join("places.json").exists());
-        store.keep(false);
+        store.keep(false).unwrap();
         assert!(!cfg.join("places.json").exists());
     }
 

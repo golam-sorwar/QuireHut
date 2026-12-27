@@ -15,6 +15,7 @@ import type { Verdict } from '@/bindings/Verdict';
 import type { Event as AppEvent } from '@/bindings/Event';
 import type { FfError } from '@/bindings/FfError';
 import type { FilePlaces } from '@/bindings/FilePlaces';
+import type { PlaceReview } from '@/bindings/PlaceReview';
 import type { FileRefStatus } from '@/bindings/FileRefStatus';
 import type { FoundTable } from '@/bindings/FoundTable';
 import type { AppsInventory } from '@/bindings/AppsInventory';
@@ -198,6 +199,7 @@ interface Results {
   savePlaces: FilePlaces;
   setLastPlace: null;
   placeStatus: FileRefStatus;
+  reviewPlaces: PlaceReview;
   clearPlaces: null;
   openFile: null;
   revealFile: null;

@@ -617,6 +617,7 @@ pub enum Command {
     Settings,
     SetSettings {
         settings: Settings,
+        review: Option<crate::PlaceReview>,
     },
     Recipes,
     SaveRecipe {
@@ -671,7 +672,10 @@ pub enum Command {
     PlaceStatus {
         id: String,
     },
-    ClearPlaces,
+    ReviewPlaces,
+    ClearPlaces {
+        review: Option<crate::PlaceReview>,
+    },
     /// Opens a file of the history with the program the computer uses for it.
     OpenFile {
         handle: String,
