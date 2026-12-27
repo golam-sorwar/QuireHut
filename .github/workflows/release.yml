@@ -331,6 +331,12 @@ jobs:
           else
             node scripts/package.mjs
           fi
+      # The Rust cache is saved at the end of a job that succeeds, or when this variable is set. From here
+      # on the libraries are complete, so a failure in signing or testing does not cost them. An unfinished
+      # build is not saved: the key would be taken, and an entry is never replaced under the same key.
+      - name: Keep the compiled libraries even if a later step fails
+        if: github.ref == 'refs/heads/main'
+        run: echo "CACHE_ON_FAILURE=true" >> "$GITHUB_ENV"
       - run: node scripts/collect.mjs ${{ matrix.name }}
       - name: Check package and asset sizes
         run: |

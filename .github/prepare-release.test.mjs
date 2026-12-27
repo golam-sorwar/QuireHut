@@ -814,6 +814,20 @@ test('waiting for CI holds no write access and does not block another release', 
   ok(script < minutes && minutes < controller);
 });
 
+test('a release build on main keeps its Rust libraries when a later step fails, but never an unfinished build', () => {
+  const steps = section('build').split('\n    steps: &steps\n')[1].split(/\n(?=      - )/);
+  const at = (text) => steps.findIndex((step) => step.includes(text));
+  const cache = steps[at('uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 ')];
+  match(cache, /save-if: \$\{\{ github.ref == 'refs\/heads\/main' \}\}/);
+  // Set there, it would also store a build that broke off, and an entry with the same key is never replaced.
+  ok(!cache.includes('cache-on-failure'));
+  const keep = at('CACHE_ON_FAILURE');
+  equal(keep, at('name: Build the installer') + 1);
+  match(steps[keep], /\n        if: github.ref == 'refs\/heads\/main'\n/);
+  match(steps[keep], /run: echo "CACHE_ON_FAILURE=true" >> "\$GITHUB_ENV"/);
+  equal(release.split('CACHE_ON_FAILURE').length, 2);
+});
+
 test('the step that writes a draft looks at CI immediately before and writes nothing when it is not green', (t) => {
   const step = section('draft').split('- name: Make the draft after checking main again\n')[1];
   const script = step
