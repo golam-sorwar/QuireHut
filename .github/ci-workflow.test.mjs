@@ -86,20 +86,77 @@ test('every lint and test job that builds Rust restores its libraries and saves 
   deepStrictEqual(building, ['lint', 'test']);
   for (const name of building) {
     const steps = stepsOf(jobs[name]);
-    const at = steps.findIndex((step) => /uses: Swatinem\/rust-cache@[0-9a-f]{40} /.test(step));
-    ok(at > 0 && at < steps.findIndex((step) => /cargo (?:build|clippy|test) /.test(step)), name);
-    // One step restores at once and saves at the end of the job. A condition would leave a system without either.
-    strictEqual(steps.filter((step) => step.includes('Swatinem/rust-cache@')).length, 1, name);
-    strictEqual(valueOf(steps[at], 'if'), undefined, name);
-    ok(!steps[at].includes('lookup-only'));
-    const save = valueOf(steps[at], 'save-if');
-    ok(allows(save, onMain), name);
-    for (const github of elsewhere) ok(!allows(save, github), `${name} ${github.ref}`);
+    // One step restores at once and saves at the end of the job.
+    const [own, ...more] = steps.filter((step) => /uses: Swatinem\/rust-cache@[0-9a-f]{40} /.test(step));
+    ok(steps.indexOf(own) < steps.findIndex((step) => /cargo (?:build|clippy|test) /.test(step)), name);
+    // A condition would leave a system without either.
+    strictEqual(valueOf(own, 'if'), undefined, name);
     match(
-      valueOf(steps[at], 'shared-key'),
+      valueOf(own, 'shared-key'),
       /^ci-\$\{\{ github\.job \}\}-\$\{\{ matrix\.os \}\}-\$\{\{ matrix\.os == 'ubuntu-24\.04' && 'heif' \|\| 'base' \}\}-\$\{\{ needs\.scope\.outputs\.profile \}\}$/,
     );
+    // Only the lints of the Mac, which run in its test job, have another one.
+    strictEqual(more.length, name === 'test' ? 1 : 0);
+    for (const step of [own, ...more]) {
+      ok(!step.includes('lookup-only'));
+      const save = valueOf(step, 'save-if');
+      ok(allows(save, onMain), name);
+      for (const github of elsewhere) ok(!allows(save, github), `${name} ${github.ref}`);
+    }
   }
+});
+
+test('one Mac runs the tests and then the complete lints, also when a test failed', () => {
+  const { lint, test: tests, ...others } = jobsOf(workflow);
+  ok(!/macos/i.test(lint));
+  for (const job of ['scope', 'preflight', 'result', 'caches']) ok(!/runs-on: macos/.test(others[job]), job);
+  const steps = stepsOf(tests);
+  const command = (step) =>
+    step.match(/^        run: (node .*cargo clippy .+)$/m)?.[1].replace(/ \$\{\{ matrix\.features \}\}/, '');
+  const at = steps.findIndex(command);
+  const clippy = steps[at];
+  strictEqual(command(clippy), command(stepsOf(lint).find(command)));
+  match(command(clippy), / -- cargo clippy --locked --workspace --all-targets -- -D warnings$/);
+  ok(!/continue-on-error/.test(clippy));
+  // After everything that only a Mac tests.
+  ok(steps.findLastIndex((step) => /if: runner\.os == 'macOS'\n/.test(step)) < at);
+  ok(steps.findIndex((step) => /nextest run/.test(step)) < at);
+
+  const runs = (step, { os = 'macOS', route = 'full', programs = 'success', cancelled = false } = {}) =>
+    new Function('runner', 'needs', 'steps', 'cancelled', `return ${valueOf(step, 'if')}`)(
+      { os },
+      { scope: { outputs: { route } } },
+      { programs: { outcome: programs } },
+      () => cancelled,
+    );
+  // Without a status function GitHub adds success(), and a failed test would skip the lints.
+  match(valueOf(clippy, 'if'), /!cancelled\(\)/);
+  strictEqual(runs(clippy), true);
+  for (const more of [{ os: 'Linux' }, { os: 'Windows' }, { route: 'mac' }, { cancelled: true }, { programs: 'skipped' }])
+    strictEqual(runs(clippy, more), false, JSON.stringify(more));
+  match(tests, /id: programs\n        run: node .* cargo build /);
+
+  // Its libraries have an entry of their own. The entry of the tests is not stored again while the locked
+  // libraries stay the same, so it would never receive them.
+  const cache = steps.find((step) => /shared-key: ci-lint-macos-15-base-\$\{\{ needs\.scope\.outputs\.profile \}\}\n/.test(step));
+  ok(steps.indexOf(cache) < at);
+  strictEqual(runs(cache), true);
+  for (const more of [{ os: 'Linux' }, { os: 'Windows' }, { route: 'mac' }]) strictEqual(runs(cache, more), false);
+  const folder = valueOf(clippy, 'CARGO_TARGET_DIR');
+  const stored = (step) =>
+    step
+      .match(/cache-directories: \|\n((?: +!?target\/.*\n)+)/)[1]
+      .trim()
+      .split(/\s+/);
+  const own = stored(steps.find((step) => step.includes('- &rust-cache')));
+  deepStrictEqual(
+    stored(cache),
+    own.map((path) => path.replace('target/debug/', `${folder}/debug/`)),
+  );
+  match(
+    tests,
+    /rustup toolchain install 1\.100\.1 --profile minimal \$\{\{ runner\.os == 'macOS' && '--component clippy' \|\| '' \}\}/,
+  );
 });
 
 test('nothing in a pull request can save a cache', () => {

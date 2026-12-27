@@ -170,6 +170,7 @@ jobs:
           echo "### Preflight (${{ job.status }})" >> "$GITHUB_STEP_SUMMARY"
           echo "- Commit: \`${{ github.sha }}\`" >> "$GITHUB_STEP_SUMMARY"
           echo "- Event: \`${{ github.event_name }}\`" >> "$GITHUB_STEP_SUMMARY"
+  # The Mac runs its lints at the end of its test job. Two Macs at once often have to be waited for.
   lint:
     if: needs.scope.outputs.route == 'full' && needs.scope.outputs.app == 'true'
     needs: [scope, preflight]
@@ -179,7 +180,6 @@ jobs:
         include:
           - { os: ubuntu-24.04, features: --features ff-worker/heif }
           - { os: windows-2022, features: '' }
-          - { os: macos-15, features: '' }
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -229,10 +229,6 @@ jobs:
           }
           retry choco install -y nasm
           echo "C:\Program Files\NASM" >> "$GITHUB_PATH"
-      - if: runner.os == 'macOS'
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: "1"
-        run: brew install nasm pkgconf || { sleep 10; brew install nasm pkgconf; }
       - run: node scripts/setup.mjs
       - name: Clippy
         run: node .github/ci-report.mjs run Clippy -- cargo clippy --locked --workspace --all-targets ${{ matrix.features }} -- -D warnings
@@ -296,9 +292,25 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - run: rustup toolchain install 1.100.1 --profile minimal
+      - run: rustup toolchain install 1.100.1 --profile minimal ${{ runner.os == 'macOS' && '--component clippy' || '' }}
       - *rust-cache
       - *found
+      # The lints need other parts of the libraries. The entry of the tests is not stored again while the locked
+      # libraries stay the same, so they get a folder and an entry of their own, like the lints of the other systems.
+      - name: Restore the libraries for the lints of the Mac
+        if: runner.os == 'macOS' && needs.scope.outputs.route == 'full'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: ci-lint-macos-15-base-${{ needs.scope.outputs.profile }}
+          # Tidying up stays inside this folder and leaves the libraries of the tests alone.
+          workspaces: . -> target/lint
+          cache-bin: false
+          cache-targets: false
+          cache-directories: |
+            target/lint/debug/build/*
+            !target/lint/debug/build/ff-*
+            !target/lint/debug/build/quirehut-desktop
+          save-if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
       - name: Read the nextest archive
         id: nextest
         if: needs.scope.outputs.packages != 'none'
@@ -465,6 +477,7 @@ jobs:
           echo "FF_COMPONENT_TESTS=$RUNNER_TEMP/test-models" >> "$GITHUB_ENV"
       # Built on its own first, as it is released: the tests turn on features that would hide a mistake here.
       - name: Build the programs
+        id: programs
         run: node .github/ci-report.mjs run "Build the programs" -- cargo build --config .github/ci-profile.toml --locked --workspace --timings $FEATURES
       # Keep the workspace feature graph intact even when executing a subset of tests.
       - name: Build the tests
@@ -546,6 +559,12 @@ jobs:
             vendor/tesseract/quirehut-tesseract*
             vendor/tesseract/LICENSE-*
           key: &ocr-windows ocr-windows-2022-${{ needs.scope.outputs.ocr }}-${{ hashFiles('scripts/tesseract.mjs') }}
+      # Also after a failed test, so that one run shows everything. Either failure fails the job.
+      - name: Clippy
+        if: runner.os == 'macOS' && needs.scope.outputs.route == 'full' && steps.programs.outcome == 'success' && !cancelled()
+        env:
+          CARGO_TARGET_DIR: target/lint
+        run: node .github/ci-report.mjs run Clippy -- cargo clippy --locked --workspace --all-targets -- -D warnings
       - *times
       - name: Write summary
         if: always()
@@ -623,6 +642,7 @@ jobs:
           EXPECTED_RUST: |
             v0-rust-ci-lint-ubuntu-24.04-heif-${{ needs.scope.outputs.profile }}-
             v0-rust-ci-lint-windows-2022-base-${{ needs.scope.outputs.profile }}-
+            v0-rust-ci-lint-macos-15-base-${{ needs.scope.outputs.profile }}-
             v0-rust-ci-test-ubuntu-24.04-heif-${{ needs.scope.outputs.profile }}-
             v0-rust-ci-test-macos-15-base-${{ needs.scope.outputs.profile }}-
             v0-rust-ci-test-windows-2022-base-${{ needs.scope.outputs.profile }}-
