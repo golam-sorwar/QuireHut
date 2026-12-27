@@ -1,11 +1,12 @@
 import { test } from 'node:test';
-import { deepEqual, equal, fail, match, notEqual, ok, rejects } from 'node:assert/strict';
+import { deepEqual, equal, fail, match, notEqual, ok, rejects, throws } from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { github, prepare, requiredJobs } from './prepare-release.mjs';
 import { planRetry } from './ci-recover.mjs';
+import { checkJobs } from './verify-release.mjs';
 
 const version = JSON.parse(readFileSync('apps/desktop/package.json')).version;
 const sha = 'a'.repeat(40);
@@ -929,6 +930,149 @@ test('the log of a failed engine build is kept and never counts as an installer'
     match(keep, /\n        if: failure\(\)\n/);
     ok(keep.includes('name: engine-log-' + name + '-attempt-${{ github.run_attempt }}\n'), name);
     match(keep, /path: vendor\/logs\/\n          if-no-files-found: ignore/);
+  }
+});
+
+test('every list of release jobs is the one of release.yml, and no draft exists without a single one of them', async () => {
+  const needs = (job) =>
+    section(job)
+      .match(/\n    needs: \[(.+)\]\n/)[1]
+      .split(', ');
+  const real = ['plan', ...needs('draft'), 'draft'].flatMap((job) => {
+    const legs = [...section(job).matchAll(/\n          - \{ os: (\S+), name: (\S+) \}/g)];
+    return legs.length ? legs.map(([, os, name]) => job + ' (' + os + ', ' + name + ')') : [job];
+  });
+  equal(real.filter((name) => name.startsWith('try-')).length, 2);
+  // GitHub starts a job only when all it needs has passed, unless its condition asks for the state itself.
+  deepEqual([...needs('wait-for-ci'), 'wait-for-ci'], needs('draft'));
+  for (const job of ['wait-for-ci', 'draft']) match(section(job), /if: \$\{\{ inputs.draft && !inputs.publish \}\}\n/);
+
+  // publish.sh, which the controller reads too.
+  deepEqual(requiredJobs('draft').sort(), [...real].sort());
+
+  // verify-release.mjs
+  const steps = [...release.matchAll(/^      (?:- |  )name: (.+)$/gm)].map((m) => ({ name: m[1], conclusion: 'success' }));
+  const jobs = real.map((name) => ({ name, conclusion: 'success', run_attempt: 1, steps }));
+  checkJobs(jobs, 1);
+
+  for (const name of real) {
+    const others = jobs.filter((job) => job.name !== name);
+    throws(() => checkJobs(others, 1), /Missing or duplicate/);
+    for (const conclusion of ['failure', 'skipped', 'cancelled']) {
+      throws(() => checkJobs([...others, { ...jobs[0], name, conclusion }], 1), new RegExp(conclusion));
+      const f = fixture();
+      f.edit = (list, id) => id === 2 && (list.find((job) => job.name === name).conclusion = conclusion);
+      await rejects(f.execute(), /Missing mandatory draft job/, name);
+    }
+    const f = fixture();
+    f.edit = (list, id) =>
+      id === 2 &&
+      list.splice(
+        list.findIndex((job) => job.name === name),
+        1,
+      );
+    await rejects(f.execute(), /Missing mandatory draft job/, name);
+
+    // ci-recover.mjs knows each job that a missing machine can stop.
+    if (name === 'plan') continue;
+    const again = live({ 10: (f) => f.finish(2, 'failure'), 30: installed, 50: green });
+    let lost;
+    again.edit = (list, id) => {
+      if (id !== 2 || again.run(2).conclusion !== 'failure') return;
+      list[2].conclusion = 'success';
+      const job = list.find((job) => job.name === name);
+      Object.assign(job, { conclusion: 'cancelled', runner_id: 0 });
+      lost = job.id;
+    };
+    again.afterRerun = (run) => {
+      again.busy(run);
+      delete again.release;
+    };
+    await again.execute();
+    deepEqual(again.paths(), [...dispatches, 'actions/jobs/' + lost + '/rerun'], name);
+  }
+});
+
+test('a trial on main stores every engine and library under the key and paths that a draft reads', () => {
+  const builds = ['build', 'build-intel', 'build-windows'];
+  const machines = builds.flatMap((job) =>
+    [...section(job).matchAll(/\n          - \{ os: (\S+), name: (\S+) \}/g)].map(([, os, name]) => ({ job, os, name })),
+  );
+  deepEqual(machines.map((m) => m.name).sort(), ['linux-x64', 'macos-apple-silicon', 'macos-intel', 'windows-x64']);
+  for (const job of builds.slice(1)) match(section(job), /\n    steps: \*steps/);
+
+  // What was chosen at the start decides which jobs run, but nothing inside a job that builds.
+  for (const job of ['media', ...builds]) {
+    const [head, steps] = section(job).split('\n    steps:');
+    ok(!/inputs\./.test(steps), job);
+    ok(!/\n    env:/.test(head), job);
+    match(head, /(?:^|\n)    if: \$\{\{ !inputs.publish(?: && \(inputs.intel \|\| inputs.draft\))? \}\}/);
+  }
+  // The Rust action puts the values of such variables into its key.
+  const env = release.split('\nenv:\n')[1].split('\njobs:')[0];
+  const chosen = [...env.matchAll(/^  (\w+): \$\{\{/gm)].map((m) => m[1]);
+  equal(chosen.length, 5);
+  for (const name of chosen) ok(!/^(?:CARGO|CC|CFLAGS|CXX|CMAKE|RUST)/.test(name), name);
+
+  const anchors = {};
+  const value = (step, name) => {
+    const text = step.match(new RegExp('\\n {10}' + name + ': (.*(?:\\n {12}.*)*)'))?.[1];
+    const [, sign, anchor, rest] = text?.match(/^([&*])([\w-]+) ?([\s\S]*)$/) ?? [];
+    if (sign === '&') anchors[anchor] = rest;
+    return sign ? anchors[anchor] : text;
+  };
+  const caches = ['media', 'build'].flatMap((job) =>
+    section(job)
+      .split(/\n(?=      - )/)
+      .filter((step) => step.includes('uses: actions/cache'))
+      .map((step) => ({
+        use: step.match(/uses: actions\/(\S+)@/)[1],
+        id: step.match(/\n        id: (\S+)/)?.[1],
+        when: step.match(/\n        if: (.*)/)?.[1],
+        path: value(step, 'path'),
+        key: value(step, 'key'),
+        across: value(step, 'enableCrossOsArchive'),
+      })),
+  );
+  const reads = caches.filter((c) => c.use === 'cache/restore');
+  const writes = caches.filter((c) => c.use === 'cache/save');
+  equal(reads.length, 3);
+  equal(writes.length, 3);
+  for (const save of writes) {
+    const from = save.key.match(/^\$\{\{ steps\.(\w+)\.outputs\.cache-primary-key \}\}$/)?.[1];
+    const read = reads.find((c) => (from ? c.id === from : c.key === save.key));
+    ok(read, save.key);
+    deepEqual([save.path, save.across], [read.path, read.across]);
+    // It is stored when it was not found, on every kind of run.
+    ok(save.when.endsWith('steps.' + read.id + ".outputs.cache-hit != 'true'"), save.when);
+    ok(!/inputs|event/.test(save.when), save.when);
+  }
+  // These two are read and stored by one step: the engine for Windows and the tools of a Mac.
+  deepEqual(
+    caches.filter((c) => c.use === 'cache').map((c) => c.key.split('-$')[0]),
+    ['media-windows-x64', 'mac-tools'],
+  );
+  // No two systems share an entry, except for the files that are the same everywhere.
+  match(reads.find((c) => c.id === 'media').key, /^media-\$\{\{ matrix\.name \}\}-/);
+  match(reads.find((c) => c.id === 'ocr').key, /^ocr-\$\{\{ matrix\.os \}\}-/);
+  deepEqual(
+    reads.filter((c) => c.across).map((c) => c.id),
+    ['data'],
+  );
+
+  // The names of the Rust entries come from the job and the matrix. Each one is cleaned after its own build.
+  const rust = section('build').split('uses: Swatinem/rust-cache@')[1].split('\n      - ')[0];
+  match(rust, /\n          save-if: \$\{\{ github.ref == 'refs\/heads\/main' \}\}/);
+  match(
+    rust,
+    /\n          shared-key: \$\{\{ matrix.name == 'macos-intel' && 'macos-intel-build' \|\| '' \}\}\n          key: \$\{\{ matrix.name \}\}/,
+  );
+  const cleaned = { build: 'caches-build', 'build-intel': 'caches-intel', 'build-windows': 'caches-windows' };
+  for (const { job, name } of machines) {
+    const entry = name === 'macos-intel' ? 'macos-intel-build' : name + '-' + job;
+    const names = section(cleaned[job]).split('ci-caches.mjs ')[1].split('\n')[0].split(' ');
+    equal(names.filter((n) => (entry + '-').startsWith(n + '-')).length, 1, entry);
+    ok(!/inputs\.draft/.test(section(cleaned[job])), 'A trial cleans as well');
   }
 });
 
