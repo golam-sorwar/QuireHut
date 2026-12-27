@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Runs one job from every tool family with external network access cut off and verifies zero outbound connections.
+// Exercises local tool families. Only a network trace can rule out short-lived connection attempts.
 // Usage: node scripts/test-offline.mjs [--cli /path/to/quirehut-cli] [--harness /path/to/ff-harness]
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
@@ -64,31 +64,20 @@ function runOffline(bin, args, cwd, useMacSandbox = false) {
   return execFileSync(bin, args, { cwd, env: offlineEnv, encoding: 'utf8' });
 }
 
-function spawnOffline(bin, args, cwd) {
-  if (hasUnshareNet) {
-    return spawn('unshare', ['-rn', bin, ...args], { cwd, env: offlineEnv, stdio: ['ignore', 'pipe', 'inherit'] });
-  }
-  return spawn(bin, args, { cwd, env: offlineEnv, stdio: ['ignore', 'pipe', 'inherit'] });
-}
-
-/** Verifies the running harness and its child processes hold zero non-loopback network sockets. */
+// The harness and this test client must share a loopback interface.
 function assertNoExternalSockets(rootPid) {
   if (process.platform !== 'darwin' && process.platform !== 'linux') return;
-  try {
-    const pids = execFileSync('ps', ['-axo', 'pid=,ppid='], { encoding: 'utf8' })
-      .trim()
-      .split('\n')
-      .map((l) => l.trim().split(/\s+/).map(Number))
-      .filter(([pid, ppid]) => pid === rootPid || ppid === rootPid)
-      .map(([pid]) => pid);
-    if (!pids.length) return;
-    const out = execFileSync('lsof', ['-nP', '-a', '-p', pids.join(','), '-i'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
-    for (const line of out.trim().split('\n').slice(1)) {
-      assert.match(line, /127\.0\.0\.1|\[::1\]|localhost/i, `Unexpected non-loopback socket: ${line}`);
-    }
-  } catch {
-    // lsof exits 1 when no network sockets exist at all, which is ideal.
-  }
+  const pids = execFileSync('ps', ['-axo', 'pid=,ppid='], { encoding: 'utf8' })
+    .trim().split('\n').map((l) => l.trim().split(/\s+/).map(Number))
+    .filter(([pid, ppid]) => pid === rootPid || ppid === rootPid)
+    .map(([pid]) => pid);
+  assert.ok(pids.includes(rootPid), 'The harness stopped before its sockets could be checked');
+  const sockets = execFileSync('lsof', ['-nP', '-a', '-p', pids.join(','), '-i', '-Fn'], { encoding: 'utf8' });
+  const names = sockets.split('\n').filter((s) => s.startsWith('n'));
+  assert.ok(names.length, 'Expected the harness loopback listener');
+  for (const name of names)
+    for (const endpoint of name.slice(1).split('->'))
+      assert.match(endpoint, /^(?:127\.0\.0\.1|\[::1\]):\d+$/, 'Unexpected non-loopback socket');
 }
 
 const work = mkdtempSync(join(tmpdir(), 'qh-offline-'));
@@ -101,7 +90,7 @@ const out = (name) => {
 const results = [];
 const record = (family, detail) => {
   results.push({ family, detail });
-  console.log(`OFFLINE OK  ${family.padEnd(18)} ${detail}`);
+  console.log(`LOCAL OK  ${family.padEnd(18)} ${detail}`);
 };
 
 let server;
@@ -169,7 +158,7 @@ try {
     }
     record('Video & Sound', 'encode MP4 video and MP3 audio');
   } else {
-    record('Video & Sound', 'skipped (ffmpeg binary not built in this checkout)');
+    assert.fail('Build the bundled media tools before running this check.');
   }
 
   // 5. Markdown family: convert Markdown to PDF
@@ -203,6 +192,28 @@ try {
   assert.ok(readdirSync(officeOut).some((f) => f.endsWith('.pdf')));
   record('Office / Table', 'convert CSV spreadsheet to PDF');
 
+  // Make minimal Office files locally with the standard library.
+  execFileSync(process.platform === 'win32' ? 'python' : 'python3', ['-c', `
+from zipfile import ZipFile
+ns = 'http://schemas.openxmlformats.org/'
+def package(ext, group, file, xml):
+    with ZipFile('example.' + ext, 'w') as archive:
+        archive.writestr('[Content_Types].xml', f'<Types xmlns="{ns}package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/{file}" ContentType="application/vnd.openxmlformats-officedocument.{group}.main+xml"/></Types>')
+        archive.writestr('_rels/.rels', f'<Relationships xmlns="{ns}package/2006/relationships"><Relationship Id="rId1" Type="{ns}officeDocument/2006/relationships/officeDocument" Target="{file}"/></Relationships>')
+        archive.writestr(file, xml)
+package('docx', 'wordprocessingml.document', 'word/document.xml', f'<w:document xmlns:w="{ns}wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Local letter</w:t></w:r></w:p></w:body></w:document>')
+package('xlsx', 'spreadsheetml.sheet', 'xl/workbook.xml', f'<workbook xmlns="{ns}spreadsheetml/2006/main" xmlns:r="{ns}officeDocument/2006/relationships"><sheets><sheet name="Values" sheetId="1" r:id="rId1"/></sheets></workbook>')
+with ZipFile('example.xlsx','a') as book:
+    book.writestr('xl/_rels/workbook.xml.rels', f'<Relationships xmlns="{ns}package/2006/relationships"><Relationship Id="rId1" Type="{ns}officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>')
+    book.writestr('xl/worksheets/sheet1.xml', f'<worksheet xmlns="{ns}spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1"><v>123</v></c></row></sheetData></worksheet>')
+`], { cwd: work });
+  for (const format of ['docx', 'xlsx']) {
+    const target = out(format);
+    runOffline(cli, ['run', '--recipe', officeRecipe, join(work, 'example.' + format), '-o', target], work);
+    assert.ok(readdirSync(target).some((file) => file.endsWith('.pdf')));
+    record(format, 'convert a generated Office file to PDF');
+  }
+
   // 7. Batch family: run one recipe on multiple files
   const batchOut = out('batch');
   const batchRecipe = join(work, 'batch.json');
@@ -215,9 +226,14 @@ try {
   record('Batch', 'run recipe over multiple PDFs');
 
   // 8-11. Broker-backed families (first start, Table/Data, Archive, Developer Tools, Test Email) via ff-harness
-  if (existsSync(harness) && existsSync(join(dist, 'index.html'))) {
+  assert.ok(existsSync(harness) && existsSync(join(dist, 'index.html')), 'Build the harness and desktop first');
+  {
     const port = 4896;
-    server = spawnOffline(harness, [dist, join(work, 'state'), String(port)], work);
+    const worker = join(dirname(cli), `quirehut-worker${exe}`);
+    assert.ok(existsSync(worker), 'Worker missing beside the CLI');
+    server = spawn(harness, [dist, join(work, 'state'), String(port), worker], {
+      cwd: work, env: offlineEnv, stdio: ['ignore', 'pipe', 'inherit'],
+    });
     await new Promise((ok, no) => {
       server.once('error', no);
       server.once('exit', (code) => no(new Error(`ff-harness exited early (${code})`)));
@@ -287,11 +303,20 @@ try {
       assert.equal(view.status.smtpRunning, false, 'Email Sandbox SMTP must not start before asked');
       assert.equal(view.status.apiRunning, false, 'Email Sandbox API must not start before asked');
     }
-    record('Test Email', 'loopback only and idle until asked');
+    const { project } = await post('/call', { do: 'mailNewProject', name: 'Local test' });
+    await post('/call', { do: 'mailStartSmtp', project: project.id });
+    try {
+      const sample = await post('/call', { do: 'mailSendSample', project: project.id, to: 'sample@example.test' });
+      assert.equal(sample.accepted, true);
+      assertNoExternalSockets(server.pid);
+    } finally {
+      await post('/call', { do: 'mailStopSmtp', project: project.id });
+    }
+    record('Test Email', 'capture a sample on loopback only');
     assertNoExternalSockets(server.pid);
   }
 
-  console.log(`\nOffline proof passed (${results.length} checks, zero external network access).`);
+  console.log(`\nLocal checks passed (${results.length} checks). External connection attempts were not counted.`);
 } finally {
   server?.kill();
   rmSync(work, { recursive: true, force: true });

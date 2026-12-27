@@ -44,7 +44,7 @@ Clearing history or deleting a file does not securely erase a disk or its backup
 Only two optional update actions can ever contact the internet, and both start switched off until you ask for them or turn them on:
 
 - **Checking for updates** and **downloading an update** contact GitHub Releases. GitHub receives normal request information such as your IP address. Both **Check automatically** and **Download in the background** start off under **Settings → Updates**. Your documents are never sent with these requests. [How updates work](help.md#updates).
-- **Nothing else in QuireHut connects to the internet.** Every document, picture, scan, video, sound, spreadsheet, archive, batch and developer tool works offline from the first start. Release checks verify every tool family with network access blocked.
+- File tools work locally. The release checks exercise local tasks. They cannot rule out every connection attempt on every system.
 - [Email Sandbox](developer-tools.md#email-sandbox) works only on this computer. Start it yourself or turn on **Start automatically with QuireHut** for a project. It answers this computer only, never delivers a message and never checks online blacklists. Choosing an outside link copies the address without opening it.
 - This documentation site uses GitHub Pages. Search runs in your browser. The [download page](start.md) uses local browser information to highlight a likely operating system. You choose the installer. The site includes no third-party analytics. GitHub serves the pages and receives normal web requests. [GitHub privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
 

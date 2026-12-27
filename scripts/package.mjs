@@ -76,6 +76,8 @@ const config = (name, bundle) => {
 // programs comes afterwards, because the application's build looks for them before they are made.
 const { externalBin, ...early } = bundle;
 const packages = ['ff-worker', 'ff-cli', 'quirehut-desktop'].flatMap((p) => ['-p', p]);
+// The release check drives the installed worker. The harness stays outside the bundle.
+if (process.env.CI) packages.push('-p', 'ff-harness');
 const features = heif ? ['--features', 'ff-worker/heif'] : [];
 run('pnpm', ['tauri', 'build', '--no-bundle', '--config', config('build.json', early), '--', '--locked', ...packages, ...features], app);
 for (const name of ['quirehut-worker', 'quirehut-cli']) {
