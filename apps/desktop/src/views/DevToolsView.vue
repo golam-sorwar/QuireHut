@@ -693,7 +693,7 @@ defineExpose({
 }
 
 .tool-missing {
-  align-items: flex-start;
+  justify-items: start;
   max-width: 60ch;
 }
 
