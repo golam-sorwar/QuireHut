@@ -78,6 +78,7 @@ export interface Card {
   button: string;
   state: 'quiet' | 'review' | 'attention';
   partial: boolean;
+  importantGap?: boolean;
   safety: Safety;
 }
 export function findings(data: Observations, ignored: readonly string[], recents: boolean | undefined): Card[] {
@@ -90,6 +91,14 @@ export function findings(data: Observations, ignored: readonly string[], recents
     const partial = cacheTotal(plan) === null;
     const locked = plan?.sources.find((s) => s.status === 'In use or locked');
     const held = recoveryTotal(data.recovery);
+    // A locked source still qualifies its amount. A failed scan or an
+    // incomplete scan with no verified source prevents an overall all-clear.
+    const unavailable = plan?.sources.some((s) => !['Checked', 'Missing', 'In use or locked'].includes(s.status));
+    const importantGap =
+      !plan ||
+      plan.limited ||
+      (!browser && held === null) ||
+      (!!unavailable && !plan.sources.some((s) => s.status === 'Checked'));
     const ready = plan && (!partial || items.length);
     const reason = locked
       ? 'Quit ' + locked.name.split(' · ')[0] + ' to include its cache.'
@@ -121,6 +130,7 @@ export function findings(data: Observations, ignored: readonly string[], recents
       detail: plan === null ? 'Could not check these caches.' : reason,
       button: items.length ? 'Review files' : browser ? 'Review privacy' : 'See details',
       state: total(items) >= 100_000_000 || (!browser && held) ? 'review' : 'quiet',
+      importantGap,
       partial: partial || (!browser && held === null) || (browser && recents === undefined),
       safety: items.length ? 'Rebuilds at a cost' : 'Protected',
     };
@@ -128,6 +138,17 @@ export function findings(data: Observations, ignored: readonly string[], recents
   const startup = apps?.sources.filter((s) => s.kind === 'startup') ?? [];
   const { startup: count, loginGaps } = appSummary(apps);
   const seen = startup.some((s) => s.state === 'checked' || s.entries.length);
+  const applicationSources = apps?.sources.filter((source) => source.kind === 'app') ?? [];
+  const coreSources = [...applicationSources, ...startup];
+  const principalGap =
+    !seen ||
+    !applicationSources.some((s) => s.state === 'checked' || s.entries.length) ||
+    coreSources.some(
+      (s) =>
+        s.state === 'limited' ||
+        (s.state === 'unavailable' &&
+          ['Applications', 'Desktop launchers', 'Installed programs', 'Autostart', 'Run', 'Login agents'].includes(s.label)),
+    );
   const speed = speedVerdict(performance, !!storage?.activeCount);
   const cpu = performance?.totalCpuPercent;
   const free = storage && !storage.scratchMissing ? storage.scratchFree : null;
@@ -166,7 +187,8 @@ export function findings(data: Observations, ignored: readonly string[], recents
       detail: seen ? 'Registrations can include disabled items.' : 'Could not read the startup list.',
       button: 'Review startup',
       state: 'quiet',
-      partial: !seen || !!apps?.sources.some(sourceGap),
+      partial: principalGap || !!apps?.sources.some(sourceGap),
+      importantGap: principalGap,
       safety: 'Managed elsewhere',
     },
     {
@@ -177,7 +199,9 @@ export function findings(data: Observations, ignored: readonly string[], recents
       detail: speed.detail,
       button: 'Running apps',
       state: ['Busy', 'Short of memory', 'Warm'].includes(speed.label) ? 'review' : 'quiet',
-      partial: cpu == null || !!performance?.partial,
+      partial:
+        cpu == null || !!performance?.partial || !!performance?.memoryMissing || !!performance?.changed || !!performance?.skipped,
+      importantGap: cpu == null || !Number.isFinite(cpu) || cpu < 0 || cpu > 100 || !!performance?.limited,
       safety: 'Managed elsewhere',
     },
     cache('privacy'),
@@ -208,15 +232,16 @@ export function findings(data: Observations, ignored: readonly string[], recents
 }
 export function verdict(cards: Card[]) {
   const partial = cards.some((c) => c.partial);
+  const importantGap = cards.some((c) => c.importantGap ?? c.partial);
   const count = cards.filter((c) => c.state !== 'quiet').length;
   const title = cards.some((c) => c.state === 'attention')
     ? 'Needs attention'
     : count
       ? 'Worth a look'
-      : partial
+      : importantGap
         ? 'Not fully checked'
         : 'All good';
-  return { title, partial, count };
+  return { title, partial, importantGap, count };
 }
 export function summarise(result: CareResult, items: CareItem[], expected: 'moved' | 'restored' | 'discarded') {
   const done: CareItem[] = [];

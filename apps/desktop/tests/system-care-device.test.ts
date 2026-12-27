@@ -74,6 +74,38 @@ afterEach(() => {
 });
 
 describe('device overview', () => {
+  it.each([
+    { platform: 'linux', batteryCondition: 'Good', batteryCycles: 0, batteryCapacityPercent: 82, health: 'Good', cycles: '0' },
+    {
+      platform: 'macos',
+      batteryCondition: 'Service Recommended',
+      batteryCycles: 204,
+      health: 'Service Recommended',
+      cycles: '204',
+    },
+    { platform: 'windows', batteryCycles: 0, batteryCapacityPercent: 93, health: 'Not reported', cycles: 'Not reported' },
+    { platform: 'linux', batteryCondition: '/private/sensor', batteryCycles: -1, health: 'Not reported', cycles: 'Not reported' },
+  ])('shows only reported battery facts for $platform', async ({ health, cycles, ...fields }) => {
+    read.mockResolvedValueOnce({ ...device, ...fields, batteryPresent: true });
+    const dialog = mount(SystemDetails, { props: { snapshot: context().snapshot } });
+    await dialog.get('[data-testid=sc-device]').trigger('click');
+    await flushPromises();
+    expect(dialog.get('[data-testid=sc-battery-health]').text()).toBe(health);
+    expect(dialog.get('[data-testid=sc-battery-cycles]').text()).toBe(cycles);
+    expect(dialog.text()).not.toContain('/private/');
+    if ('batteryCapacityPercent' in fields && fields.batteryCapacityPercent)
+      expect(dialog.text()).toContain(fields.batteryCapacityPercent + '% of design');
+    dialog.unmount();
+  });
+  it('omits battery facts on a desktop even when a power source changes', async () => {
+    read.mockResolvedValueOnce({ ...device, batteryPresent: false, batteryCycles: 100, batteryCondition: 'Good' });
+    const dialog = mount(SystemDetails, { props: { snapshot: context().snapshot } });
+    await dialog.get('[data-testid=sc-device]').trigger('click');
+    await flushPromises();
+    expect(dialog.text()).not.toContain('Battery');
+    expect(dialog.text()).not.toContain('Charge cycles');
+    dialog.unmount();
+  });
   it('shares one reading with the dialog and never polls or scans', async () => {
     const props = context();
     const row = mount(DeviceOverview, { props: { context: props } });

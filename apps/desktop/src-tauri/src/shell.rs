@@ -97,6 +97,26 @@ impl Shell for Desktop {
             .open_url("ms-settings:storagesense", None::<&str>)
             .map_err(std::io::Error::other)
     }
+    #[cfg(target_os = "macos")]
+    fn folder_settings(&self) -> std::io::Result<()> {
+        self.0
+            .opener()
+            .open_url(
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders",
+                None::<&str>,
+            )
+            .map_err(std::io::Error::other)
+    }
+    #[cfg(target_os = "macos")]
+    fn access_settings(&self) -> std::io::Result<()> {
+        self.0
+            .opener()
+            .open_url(
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles",
+                None::<&str>,
+            )
+            .map_err(std::io::Error::other)
+    }
     fn open_trash(&self) -> std::io::Result<()> {
         #[cfg(target_os = "macos")]
         {

@@ -170,7 +170,9 @@ jobs:
         shell: bash
     steps: &steps
       - uses: actions/checkout@v7
-        with: { persist-credentials: false }
+        with:
+          persist-credentials: false
+          fetch-depth: ${{ runner.os == 'macOS' && github.ref == 'refs/heads/main' && '0' || '1' }}
       - uses: pnpm/action-setup@v6
         with: { version: 12 }
       - uses: actions/setup-node@v7
@@ -302,6 +304,9 @@ jobs:
           ACCOUNT: ${{ runner.os == 'macOS' && secrets.APPLE_ID || '' }}
           ACCOUNT_PASSWORD: ${{ runner.os == 'macOS' && secrets.APPLE_PASSWORD || '' }}
           TEAM: ${{ runner.os == 'macOS' && secrets.APPLE_TEAM_ID || '' }}
+          QH_ENVIRONMENT: ${{ runner.environment }}
+          QH_MAC_P12: ${{ runner.os == 'macOS' && github.ref == 'refs/heads/main' && secrets.QH_MAC_P12 || '' }}
+          QH_MAC_PASSWORD: ${{ runner.os == 'macOS' && github.ref == 'refs/heads/main' && secrets.QH_MAC_PASSWORD || '' }}
         run: |
           if [ -n "$CERTIFICATE" ]; then
             # With the owner's certificate, Apple checks the application and the warning disappears. See docs/signing.md.
@@ -316,7 +321,11 @@ jobs:
             export APPLE_SIGNING_IDENTITY=-
           fi
           unset CERTIFICATE CERTIFICATE_PASSWORD ACCOUNT ACCOUNT_PASSWORD TEAM
-          node scripts/package.mjs
+          if [[ "$RUNNER_OS" == macOS && "$GITHUB_REF" == refs/heads/main ]]; then
+            node .github/mac-identity.mjs
+          else
+            node scripts/package.mjs
+          fi
       - run: node scripts/collect.mjs ${{ matrix.name }}
       - name: Check package and asset sizes
         run: |

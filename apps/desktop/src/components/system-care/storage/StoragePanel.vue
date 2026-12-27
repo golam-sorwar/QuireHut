@@ -40,6 +40,7 @@ const task = ref('');
 watch(
   () => props.context.guidedTask,
   (id) => {
+    if (id === 'hidden') task.value = '';
     if (id && ['large', 'copies', 'archive', 'growth', 'drive'].includes(id)) task.value = id;
   },
   { immediate: true },
@@ -247,6 +248,7 @@ function order(key: SortKey) {
       :tasks="tasks"
       @task="task = $event"
       @choose="emit('request', { type: 'choose-folder' })"
+      @navigate="(section, task) => emit('request', { type: 'navigate', section, task })"
       @cleanup="emit('request', { type: 'navigate', section: 'cleanup' })"
     />
     <CareTasks v-if="task" :guided-task="context.guidedTask" v-model="task" section="Storage" :items="tasks" />

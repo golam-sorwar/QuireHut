@@ -1,3 +1,5 @@
+import { settings as accessSettings } from '@/lib/store';
+import { beforeEach as prepareMap } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
 import { afterEach, it, expect, vi } from 'vitest';
 import { active, activeId, tabs } from '@/lib/store';
@@ -75,6 +77,7 @@ it('declines ambiguous or incomplete comparisons and separates a file from a sam
 
 it('checks archive listings with a separate read-only grant and opens content comparison without carrying either grant', async () => {
   const panel = mount(StoragePanel, { props: { context } });
+  await panel.get('[data-testid=sc-space-tools]').trigger('click');
   await panel.get('[data-testid=sc-task-archive]').trigger('click');
   expect(read).not.toHaveBeenCalled();
   read.mockResolvedValue(undefined).mockResolvedValueOnce(grant).mockResolvedValueOnce({ folder: archive, observedAt: 101 });
@@ -105,6 +108,7 @@ it('forgets a late archive picker result without ever scanning a hidden folder',
     }),
   );
   const panel = mount(StoragePanel, { props: { context } });
+  await panel.get('[data-testid=sc-space-tools]').trigger('click');
   await panel.get('[data-testid=sc-task-archive]').trigger('click');
   await panel.get('[data-testid=sc-archive-folder]').trigger('click');
   await panel.setProps({ context: { ...context, visible: false } });
@@ -113,4 +117,8 @@ it('forgets a late archive picker result without ever scanning a hidden folder',
   expect(read.mock.calls.map(([cmd]) => cmd)).toEqual(['pickCareFolder', 'forgetCareFolder']);
   expect(panel.text()).not.toContain('Backup');
   panel.unmount();
+});
+
+prepareMap(() => {
+  accessSettings.careFolderChoice = false;
 });

@@ -52,6 +52,7 @@ const pictures: Record<string, string> = {
   extra: 'code',
   trash: 'package',
   app: 'apps',
+  behind: 'gear',
   startup: 'speed',
   background: 'gear',
   data: 'folder',

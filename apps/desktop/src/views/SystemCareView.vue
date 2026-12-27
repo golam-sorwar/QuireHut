@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, nextTick, ref, watch, type Component } from 'vue';
+import { computed, defineAsyncComponent, provide, nextTick, ref, watch, type Component } from 'vue';
 import AppIcon from '@/components/AppIcon.vue';
 import CareIcon from '@/components/system-care/CareIcon.vue';
 import { useSpeedWindow } from '@/lib/system-care/performance/window';
@@ -15,7 +15,7 @@ import { bytes } from '@/lib/format';
 import { useVisible } from '@/lib/shortcuts';
 import { isSection, sections, type Section, type SystemCareContext, type SystemCareRequest } from '@/lib/system-care/contract';
 import { useCareRun } from '@/lib/system-care/careRun';
-import { useCareReview } from '@/lib/system-care/review';
+import { reviewAccess, useCareReview } from '@/lib/system-care/review';
 import { shareCarePlan } from '@/lib/system-care/sharedPlan';
 import { rooms, rail, scene, hero, askCare, type Room } from '@/lib/system-care/scenes';
 import { background } from '@/lib/system-care/maintenance/background';
@@ -46,6 +46,14 @@ const expanded = ref(false);
 const shell = ref<HTMLElement>();
 const active = ref<Room>(isSection(props.section) ? props.section : 'overview');
 const visited = ref(new Set<Section>());
+const accessRevision = ref(0);
+watch(
+  [() => settings.careFolderChoice, () => settings.careProtectedChoice],
+  (next, previous) => {
+    if (previous.some((value, i) => value === true && next[i] !== true)) accessRevision.value++;
+  },
+  { flush: 'sync' },
+);
 const detail = ref(false);
 const task = ref<string>();
 type InventoryRequest = Extract<SystemCareRequest, { type: 'inventory' }>;
@@ -164,7 +172,7 @@ watch(
       return;
     }
     if (room === 'storage') reviewDrive();
-    if (room !== 'overview' && stage.value === 'welcome') void run.start(section.value);
+    if (room !== 'overview' && stage.value === 'welcome' && task.value !== 'permissions') void run.start(section.value);
   },
   { immediate: true },
 );
@@ -189,6 +197,7 @@ function select(room: Room, focus = false, action?: string, handoff?: InventoryR
     if (focus) shell.value?.querySelector<HTMLElement>('[role=tab][aria-selected=true]')?.focus();
   });
 }
+provide(reviewAccess, () => select('privacy', true, 'permissions'));
 function showReview() {
   if (!['results', 'review'].includes(stage.value)) return;
   select('overview');
@@ -299,11 +308,11 @@ const views = computed(() =>
     class="system-care"
     :class="{ expanded: expanded && visible }"
     :style="scene(active)"
-    aria-label="System Care"
+    aria-label="Computer Care"
     @keydown.esc="restore"
   >
-    <h1 class="sr">System Care</h1>
-    <nav role="tablist" aria-orientation="vertical" aria-label="System Care sections" @keydown="move">
+    <h1 class="sr">Computer Care</h1>
+    <nav role="tablist" aria-orientation="vertical" aria-label="Computer Care sections" @keydown="move">
       <button
         v-for="room in rail"
         :id="id + '-tab-' + room"
@@ -354,6 +363,18 @@ const views = computed(() =>
         <button class="utility" @click="asking = true" data-testid="sc-ask">Ask Care</button>
         <button type="button" class="utility" :aria-pressed="detailed" data-testid="sc-detailed" @click="detailed = !detailed">
           {{ detailed ? 'Simple' : 'Detailed' }}
+        </button>
+        <button
+          v-if="active !== 'overview' && active !== 'safety'"
+          type="button"
+          class="utility"
+          data-testid="sc-open-permissions"
+          @click="select('privacy', true, 'permissions')"
+        >
+          Permissions
+        </button>
+        <button v-if="active === 'storage'" class="utility" data-testid="sc-space-preferences" @click="prefs = 'ignore'">
+          Always leave
         </button>
         <SystemDetails :snapshot="snapshot" />
         <button
@@ -442,6 +463,7 @@ const views = computed(() =>
         <template v-for="{ s, ctx, send } in views" :key="s">
           <component
             :is="panels[s]"
+            :key="s === 'privacy' && ctx.visible ? s : s + accessRevision"
             v-if="room === s && visited.has(s)"
             v-show="ctx.visible && active !== 'safety'"
             :context="active === 'safety' ? { ...ctx, visible: false } : ctx"
@@ -608,7 +630,7 @@ header {
 }
 </style>
 <style>
-/* Shared panel layout is scoped to the System Care workspace. */
+/* Shared panel layout is scoped to the Computer Care workspace. */
 .system-care .care-panel,
 .system-care .care-card {
   display: grid;
@@ -783,7 +805,17 @@ header {
 @media (prefers-reduced-motion: no-preference) {
   :root:not([data-motion='reduced'])
     .system-care
-    :is(nav [aria-selected='true'], .room-scene .figure, .room-scene .fact, .tasks .choice, .tasks .trail h2, .drive-view .block)
+    :is(
+      nav [aria-selected='true'],
+      .room-scene .figure,
+      .room-scene .fact,
+      .tasks .choice,
+      .tasks .trail h2,
+      .drive-view .block,
+      .hidden-space header,
+      .scope-prompt,
+      .tool-trigger
+    )
     > .care-object {
     animation: care-arrive 360ms cubic-bezier(0.22, 0.72, 0.28, 1) var(--arrival, 0ms) backwards;
   }

@@ -34,7 +34,7 @@ One test message can be up to 52,428,800 bytes, including the message text and e
 
 Picture previews accept up to 8,388,608 bytes and PDF previews up to 20,971,520 bytes. Long text previews show the first 524,288 bytes. If a preview is unavailable, you can still save the attachment. [Inspect a message](developer-tools.md#inspect-a-message)
 
-## System Care
+## QuireHut Computer Care
 
 | Check | How much one review covers |
 | --- | --- |
@@ -44,7 +44,10 @@ Picture previews accept up to 8,388,608 bytes and PDF previews up to 20,971,520 
 | Review copies | Up to 32 files including the keepers. Choose one keeper in each group |
 | Watch an installation | Checks about every 30 seconds for up to five minutes while open |
 | Changes this session | Up to 64 actions in this window |
-| Space Map | Up to 50,000 entries on the first pass and five million on the longer check. Up to 24 large entries per area. Large checks can stop after five minutes. The folder view keeps up to 1,024 entries ready to open |
+| Space Map | Up to 50,000 entries in about 1.25 seconds on the first pass, then five million in about five minutes. Each area has its own limit of 5,000 then two million entries. The home folder counts as one area on the deeper personal check. Up to 24 large entries per area. Folder view keeps up to 1,024 entries ready to open |
+| Large file selection | Up to 32 files in the same folder. Pick that folder within ten minutes of the reading. A new reading or a change of access can invalidate the selection sooner |
+| Permissions on a Mac | Three personal folders and a separate check covering up to three protected folders. These results cannot verify all app data |
+| Connected drives | Up to 16 local drives when looking for apps. Locations vary by system |
 | Folder sizes | Up to 1,000,000 entries, 24 levels and about three minutes of active checking. Resume a pause within five minutes. The 100 largest top-level entries and five recent readings can be shown. Save up to 12 totals on this device |
 | Matching files in Space | Up to 100,000 entries in the first 30 seconds, 536,870,912 bytes per file and 4,294,967,296 bytes read in about 90 seconds. Up to 40 groups with 12 names each |
 | Similar pictures | Up to 64 previews of JPEG, PNG or WebP files, each up to 16,777,216 bytes |
@@ -55,7 +58,7 @@ Picture previews accept up to 8,388,608 bytes and PDF previews up to 20,971,520 
 | Moves and Recovery | Up to 8,192 items per batch, 64 batches and 32,768 held items in Recovery. Each record can use up to 8,388,608 bytes. Confirm separate previews within five minutes or check again |
 | Apps | Up to 48,000 entries in about eight seconds for the list. An app change uses a separate check of up to 6,000 entries in about 1.5 seconds. Compare up to eight apps at once |
 | App removal | Up to 16 open reviews. Confirm one app within five minutes. Check its status in the same review within one hour |
-| App leftovers | Supported cache entries must be at least 30 days old. Each move follows the same preview and Recovery limits. Permanent deletion is unavailable |
+| App leftovers | Eligible cache entries must be at least 30 days old. Eight named app layouts and a separate check for verified Flatpak installations are supported. Each move follows the same preview and Recovery limits. Permanent deletion is unavailable |
 | Recent list | Up to 200 entries including newer ones when undoing a clear. One cleared list can be restored during this session |
 | Running apps | Each reading checks up to 16,384 processes. See ten top groups or search for a particular app |
 | Performance | Up to 32 jobs and 256 files. Sampling takes up to 30 readings about two seconds apart |

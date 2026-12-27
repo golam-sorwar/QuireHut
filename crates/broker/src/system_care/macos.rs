@@ -11,6 +11,15 @@ unsafe extern "C" {
 
 #[link(name = "IOKit", kind = "framework")]
 unsafe extern "C" {
+    fn IOServiceMatching(name: *const c_char) -> *const c_void;
+    fn IOServiceGetMatchingService(port: u32, matching: *const c_void) -> u32;
+    fn IORegistryEntryCreateCFProperty(
+        entry: u32,
+        key: *const c_void,
+        allocator: *const c_void,
+        options: u32,
+    ) -> *const c_void;
+    fn IOObjectRelease(entry: u32) -> i32;
     fn IOPSCopyPowerSourcesList(snapshot: *const c_void) -> *const c_void;
     fn IOPSGetPowerSourceDescription(snapshot: *const c_void, source: *const c_void) -> *const c_void;
     fn IOPSCopyPowerSourcesInfo() -> *const c_void;
@@ -73,11 +82,39 @@ pub(super) fn battery() -> Option<bool> {
     source_kind(CStr::from_bytes_until_nul(&name).ok()?.to_bytes())
 }
 
-pub(super) fn battery_level() -> Option<u8> {
+fn charge_cycles() -> Option<u32> {
+    use objc2::rc::Retained;
+    use objc2_foundation::NSString;
+    let key = NSString::from_str("CycleCount");
+    // SAFETY: IOServiceGetMatchingService consumes the matching dictionary.
+    // Read one numeric property only. Release each returned owned object once.
+    unsafe {
+        let matching = IOServiceMatching(c"AppleSmartBattery".as_ptr());
+        if matching.is_null() {
+            return None;
+        }
+        let service = IOServiceGetMatchingService(0, matching);
+        if service == 0 {
+            return None;
+        }
+        let value = IORegistryEntryCreateCFProperty(service, Retained::as_ptr(&key).cast(), std::ptr::null(), 0);
+        IOObjectRelease(service);
+        if value.is_null() {
+            return None;
+        }
+        let mut count = 0i32;
+        let numeric =
+            CFGetTypeID(value) == CFNumberGetTypeID() && CFNumberGetValue(value, 3, (&raw mut count).cast()) != 0;
+        CFRelease(value);
+        (numeric && count >= 0).then_some(count as u32)
+    }
+}
+
+pub(super) fn battery_info() -> Option<super::device::Battery> {
     use objc2::{rc::autoreleasepool, rc::Retained};
     use objc2_foundation::NSString;
     // SAFETY: descriptions and values remain borrowed until both owning copy
-    // references are released. Read only the type and the two capacity numbers.
+    // references are released. Read only internal battery metrics and allowlisted condition labels.
     autoreleasepool(|_| unsafe {
         let info = IOPSCopyPowerSourcesInfo();
         if info.is_null() {
@@ -93,6 +130,7 @@ pub(super) fn battery_level() -> Option<u8> {
             if !(1..=16).contains(&count) {
                 return None;
             }
+            let mut found = None;
             for index in 0..count {
                 let source = CFArrayGetValueAtIndex(sources, index);
                 if source.is_null() {
@@ -117,11 +155,39 @@ pub(super) fn battery_level() -> Option<u8> {
                     // kCFNumberSInt32Type
                     (CFNumberGetValue(value, 3, (&raw mut n).cast()) != 0).then_some(i64::from(n))
                 };
-                let current = number("Current Capacity")?;
-                let full = number("Max Capacity")?;
-                return (full > 0 && (0..=full).contains(&current)).then(|| ((100 * current + full / 2) / full) as u8);
+                if found.is_some() {
+                    return None;
+                }
+                let percent = number("Current Capacity")
+                    .zip(number("Max Capacity"))
+                    .and_then(|(current, full)| {
+                        (full > 0 && (0..=full).contains(&current)).then(|| ((100 * current + full / 2) / full) as u8)
+                    });
+                let condition = ["BatteryHealthCondition", "BatteryHealth"].into_iter().find_map(|key| {
+                    let value = field(key);
+                    if value.is_null() {
+                        return None;
+                    }
+                    [
+                        "Check Battery",
+                        "Permanent Battery Failure",
+                        "Good",
+                        "Fair",
+                        "Poor",
+                        "Normal",
+                        "Service Recommended",
+                    ]
+                    .into_iter()
+                    .find(|label| CFEqual(value, Retained::as_ptr(&NSString::from_str(label)).cast()) != 0)
+                });
+                found = Some(super::device::Battery {
+                    percent,
+                    condition,
+                    cycles: charge_cycles(),
+                    capacity: None,
+                });
             }
-            None
+            found
         })();
         CFRelease(sources);
         CFRelease(info);

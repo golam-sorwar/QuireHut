@@ -726,6 +726,20 @@ pub enum Command {
     },
     CareOpenTrash,
     CareStorageSettings {},
+    CareAccessSettings {},
+    CareFolderSettings {},
+    CareAccess {
+        protected: bool,
+    },
+    CareAppReveal {
+        token: String,
+    },
+    CareHiddenFolder {
+        kind: String,
+    },
+    CareSelectedFiles {
+        tokens: Vec<String>,
+    },
     CarePrivacySettings,
     CareManage {
         startup: bool,

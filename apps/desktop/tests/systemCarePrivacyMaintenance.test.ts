@@ -64,14 +64,15 @@ it('releases the private selection if the copy tool declines it or its revision 
 it('only opens a fixed settings destination on supported desktops and keeps manual guidance on failure', async () => {
   const panel = mount(AccessReview, { props: { platform: 'linux' } });
   expect(panel.find('[data-testid=sc-system-privacy]').exists()).toBe(false);
-  await panel.setProps({ platform: 'windows' });
+  await panel.setProps({ platform: 'macos' });
+  await panel.get('[data-testid=sc-permission-removing]').trigger('click');
   read.mockRejectedValueOnce(new Error('private-error'));
   await panel.get('[data-testid=sc-system-privacy]').trigger('click');
   await flushPromises();
   expect(read).toHaveBeenCalledWith('carePrivacySettings');
   expect(panel.text()).toContain('Couldn’t open settings');
   expect(panel.text()).not.toContain('private-error');
-  await panel.get('[aria-label="Permission to review"]').setValue('clipboard');
+  await panel.get('[data-testid=sc-permission-warnings]').trigger('click');
   expect(panel.find('[data-testid=sc-system-privacy]').exists()).toBe(false);
   panel.unmount();
 });

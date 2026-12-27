@@ -8,7 +8,7 @@ import CacheReview from '@/components/system-care/cleanup/CacheReview.vue';
 import { call } from '@/lib/bridge';
 import type { SystemCareContext, SystemCareRequest } from '@/lib/system-care/contract';
 
-const props = defineProps<{ context: SystemCareContext; token: string; name: string }>();
+const props = defineProps<{ context: SystemCareContext; token: string; name: string; revealToken?: string }>();
 const emit = defineEmits<{ request: [request: SystemCareRequest] }>();
 const review = shallowRef<CareAppReview | null>(null);
 const working = ref(false);
@@ -20,7 +20,7 @@ const canSubmit = computed(
   () =>
     ready.value &&
     saved.value &&
-    confirmation.value === props.name &&
+    (review.value?.method === 'trash' || confirmation.value === props.name) &&
     review.value?.state === 'ready' &&
     ['msi', 'flatpak', 'trash'].includes(review.value.method),
 );
@@ -52,7 +52,7 @@ function clear() {
   saved.value = false;
   confirmation.value = '';
 }
-watch(() => [props.context.visible, props.context.revision, props.token, props.name] as const, clear);
+watch(() => [props.context.visible, props.context.revision, props.token, props.name, props.revealToken] as const, clear);
 onBeforeUnmount(clear);
 
 async function execute(task: 'review' | 'verify' | 'remove' | 'guide') {
@@ -66,10 +66,14 @@ async function execute(task: 'review' | 'verify' | 'remove' | 'guide') {
     let next: CareAppReview;
     if (task === 'review') next = await call('careAppReview', { token: props.token });
     else if (task === 'guide' && entry) {
-      if (props.context.snapshot?.platform !== 'linux') await call('careManage', { startup: false });
+      if (props.revealToken) await call('careAppReveal', { token: props.revealToken });
+      else if (props.context.snapshot?.platform !== 'linux') await call('careManage', { startup: false });
       next = { ...entry, state: 'guided' };
     } else if (task === 'remove' && entry)
-      next = await call('careAppRemove', { plan: entry.plan, confirmation: confirmation.value });
+      next = await call('careAppRemove', {
+        plan: entry.plan,
+        confirmation: entry.method === 'trash' ? entry.name : confirmation.value,
+      });
     else if (entry) next = await call('careAppVerify', { plan: entry.plan });
     else return;
     if (id !== generation || !props.context.visible || next.name !== props.name || (entry && next.plan !== entry.plan)) {
@@ -122,10 +126,10 @@ async function execute(task: 'review' | 'verify' | 'remove' | 'guide') {
         </div>
       </div>
       <template v-if="manual">
-        <p>
-          Direct removal is unavailable. Use the original installer or your system’s app manager. Keep settings and shared files
-          in place.
+        <p v-if="props.revealToken">
+          Use this app’s own uninstaller or your system’s app manager. Keep settings and shared files.
         </p>
+        <p v-else>Use your system’s app manager to remove this app. Keep settings and shared files.</p>
         <p class="hint">Return here to check the entry and review supported leftovers.</p>
       </template>
       <template v-else>
@@ -144,7 +148,7 @@ async function execute(task: 'review' | 'verify' | 'remove' | 'guide') {
           ><input type="checkbox" v-model="saved" :disabled="working" data-testid="sc-app-saved" />I closed the app, saved my work
           and checked my backup.</label
         >
-        <label class="typed"
+        <label v-if="review.method !== 'trash'" class="typed"
           >Type the app name to continue
           <input
             class="input"
@@ -168,7 +172,13 @@ async function execute(task: 'review' | 'verify' | 'remove' | 'guide') {
           @click="execute('guide')"
         >
           <AppIcon name="arrow" :size="16" />{{
-            context.snapshot?.platform === 'linux' ? 'Continue manually' : 'Open app manager'
+            props.revealToken
+              ? context.snapshot?.platform === 'macos'
+                ? 'Show in Finder'
+                : 'Show app folder'
+              : context.snapshot?.platform === 'linux'
+                ? 'Continue manually'
+                : 'Open app manager'
           }}
         </button>
         <button

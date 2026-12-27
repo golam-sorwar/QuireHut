@@ -212,6 +212,12 @@ pub struct Settings {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub care_login_reminder: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub care_folder_choice: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub care_protected_choice: Option<bool>,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -220,6 +226,8 @@ impl Default for Settings {
             care_ignored: Vec::new(),
             care_warning_choice: None,
             care_login_reminder: None,
+            care_folder_choice: None,
+            care_protected_choice: None,
             keep_care_totals: false,
             care_totals: Vec::new(),
             theme: Theme::System,
@@ -455,15 +463,84 @@ pub fn recipes(config: &Path) -> (Vec<SavedRecipe>, Vec<String>) {
 mod tests {
     use super::*;
     #[test]
+    fn computer_care_reopens_legacy_settings_and_saved_history() {
+        let config = tempfile::tempdir().unwrap();
+        let path = config.path().join("settings.json");
+        // Persisted before the display-name change and the new folder choice.
+        let legacy = serde_json::json!({
+            "pins": ["system-care"],
+            "favourites": ["system-care"],
+            "careIgnored": ["Firefox", "Cargo downloads"],
+            "careLoginReminder": true,
+            "careWarningChoice": false,
+            "keepCareTotals": true,
+            "careTotals": [{"at": 500, "caches": null, "browser": 0, "held": 42}],
+            "careReadings": [{"at": 501, "logical": 781, "free": 360, "files": 4, "recursive": true}]
+        });
+        write(&path, &legacy).unwrap();
+        let mut settings: Settings = read(&path).unwrap();
+        settings.check().unwrap();
+        assert_eq!(settings.care_folder_choice, None);
+        settings.care_folder_choice = Some(false);
+        write(&path, &settings).unwrap();
+        assert_eq!(read::<Settings>(&path).unwrap(), settings);
+        let saved: serde_json::Value = read(&path).unwrap();
+        for (key, value) in legacy.as_object().unwrap() {
+            assert_eq!(saved.get(key), Some(value), "{key} must survive a settings edit");
+        }
+    }
+
+    #[test]
+    fn computer_care_finds_pre_rename_safety_net_receipts() {
+        use crate::system_care::cleanup::Cleanup;
+        use ff_export::{transfer::Root, Identity};
+        let config = tempfile::tempdir().unwrap();
+        let root = config.path().join("system-care");
+        let mut private = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            private.mode(0o700);
+        }
+        let batch = ff_jobs::id();
+        let dir = root.join(&batch);
+        private.recursive(true).create(&dir).unwrap();
+        let id = ff_jobs::id();
+        let held = dir.join(&id);
+        fs::write(&held, b"thumbnail").unwrap();
+        // Keep the historical on-disk keys independent of the current receipt serializer.
+        let receipt = serde_json::json!({
+            "when": 530,
+            "picks": [{
+                "id": id, "kind": "Thumbnail", "source": "Thumbnails", "keeper": null,
+                "target": {
+                    "leaf": "original.png", "parent": Root::new(config.path()).unwrap(),
+                    "identity": Identity::of(&held).unwrap()
+                }
+            }]
+        });
+        write(&dir.join("receipt.json"), &receipt).unwrap();
+        let recovery = Cleanup::default().recovery(config.path()).unwrap();
+        let report = serde_json::to_value(recovery).unwrap();
+        assert_eq!(report["unavailable"], 0);
+        assert_eq!(report["batches"][0]["batch"], batch);
+        assert_eq!(report["batches"][0]["items"][0]["id"], id);
+        assert_eq!(fs::read(held).unwrap(), b"thumbnail");
+    }
+
+    #[test]
     fn care_preferences_do_not_accept_paths_or_unbounded_history() {
         let mut s = Settings::default();
         assert!(s.care_warning_choice.is_none());
         s.care_warning_choice = Some(false);
         assert_eq!(s.care_login_reminder, None);
         s.care_login_reminder = Some(true);
+        assert!(s.care_folder_choice.is_none());
+        s.care_folder_choice = Some(false);
         let reopened: Settings = serde_json::from_slice(&serde_json::to_vec(&s).unwrap()).unwrap();
         assert_eq!(reopened.care_warning_choice, Some(false));
         assert_eq!(reopened.care_login_reminder, Some(true));
+        assert_eq!(reopened.care_folder_choice, Some(false));
         assert!(!s.keep_care_totals && s.care_totals.is_empty() && s.care_ignored.is_empty());
         s.care_ignored = vec!["Firefox".into(), "Edge · Profile 1".into(), "Cargo downloads".into()];
         s.care_totals = vec![

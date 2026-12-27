@@ -1,7 +1,7 @@
 //! Downloads is a separate, opt-in file operation. Map entries never grant permission to move files.
 use super::{
     catalog, changed, invalid, label, lock_vault, move_file, now, settings, valid_id, vault, Broker, Cleanup, HashMap,
-    HashSet, Identity, Instant, Mutex, Path, Read, Result, Root, Target, COPY_LIFETIME, MAX_BYTES,
+    HashSet, Identity, Instant, Mutex, Path, Permit, Read, Result, Root, Target, COPY_LIFETIME, MAX_BYTES,
 };
 use serde::{Deserialize, Serialize};
 use std::{fs, io::Write, time::Duration};
@@ -214,13 +214,19 @@ fn item(id: &str, name: &str, identity: &Identity, status: Status) -> CareTidyIt
 }
 
 impl Tidy {
-    fn preview(&self, root: Root, available: impl Fn(&Path) -> bool) -> Result<CareTidyPreview> {
+    pub(super) fn revoke(&self) {
+        self.plans.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+
+    fn preview(&self, root: Root, grant: Permit<'_>, available: impl Fn(&Path) -> bool) -> Result<CareTidyPreview> {
+        grant.check()?;
         root.check()?;
         let mut files = vec![];
         let mut skipped = 0;
         let mut limited = false;
         let until = Instant::now() + Duration::from_secs(3);
         for (index, entry) in fs::read_dir(&root.path)?.enumerate() {
+            grant.check()?;
             if index >= MAX_CHECKED || files.len() == MAX_ROWS || Instant::now() >= until {
                 limited = true;
                 break;
@@ -242,26 +248,28 @@ impl Tidy {
             .map(|f| item(&f.id, &f.target.leaf, &f.target.identity, Status::Ready))
             .collect();
         let plan = ff_jobs::id();
-        if !files.is_empty() {
-            let mut plans = self.plans.lock().unwrap_or_else(|e| e.into_inner());
-            plans.retain(|_, v| v.at.elapsed() < COPY_LIFETIME);
-            if plans.len() >= 4 {
-                return Err(invalid());
+        grant.run(|| {
+            if !files.is_empty() {
+                let mut plans = self.plans.lock().unwrap_or_else(|e| e.into_inner());
+                plans.retain(|_, v| v.at.elapsed() < COPY_LIFETIME);
+                if plans.len() >= 4 {
+                    return Err(invalid());
+                }
+                plans.insert(
+                    plan.clone(),
+                    Review {
+                        at: Instant::now(),
+                        root,
+                        files,
+                    },
+                );
             }
-            plans.insert(
-                plan.clone(),
-                Review {
-                    at: Instant::now(),
-                    root,
-                    files,
-                },
-            );
-        }
-        Ok(CareTidyPreview {
-            plan,
-            items,
-            skipped,
-            limited,
+            Ok(CareTidyPreview {
+                plan,
+                items,
+                skipped,
+                limited,
+            })
         })
     }
 
@@ -293,6 +301,12 @@ fn selection<'a, T>(ids: &'a [String], files: &[T], id: impl Fn(&T) -> &str) -> 
         return Err(invalid());
     }
     Ok(chosen)
+}
+
+#[derive(Clone, Copy)]
+enum Direction<'a> {
+    Organise(Permit<'a>),
+    Undo,
 }
 
 impl Position {
@@ -341,7 +355,13 @@ impl Position {
         item(&self.id, &self.leaf, &self.identity, status)
     }
 
-    fn move_file(&self, root: &Root, undo: bool, available: &impl Fn(&Path) -> bool) -> Status {
+    fn move_file(&self, root: &Root, direction: Direction<'_>, available: &impl Fn(&Path) -> bool) -> Status {
+        if let Direction::Organise(grant) = direction {
+            if grant.check().is_err() {
+                return Status::Protected;
+            }
+        }
+        let undo = matches!(direction, Direction::Undo);
         let (from, to) = self.locations(root, undo);
         if local_directory(&root.path).as_ref().ok() != Some(root)
             || local_directory(&self.destination.path).as_ref().ok() != Some(&self.destination)
@@ -359,7 +379,14 @@ impl Position {
         if !missing(&to.path()) {
             return Status::Conflict;
         }
-        if move_file::move_one(&from, &to).is_err() {
+        let result = match direction {
+            Direction::Organise(grant) => grant.run(|| move_file::move_one(&from, &to)),
+            Direction::Undo => move_file::move_one(&from, &to),
+        };
+        if matches!(result, Err(ff_core::FfError::Cancelled)) {
+            return Status::Protected;
+        }
+        if result.is_err() {
             return if from.open().is_ok() {
                 Status::Protected
             } else {
@@ -444,9 +471,11 @@ fn save_book(config: &Path, book: &[Batch]) -> Result<()> {
 fn prepare(
     root: &Root,
     file: Candidate,
+    grant: Permit<'_>,
     made: &mut HashMap<&'static str, Root>,
     available: &impl Fn(&Path) -> bool,
 ) -> Result<Position> {
+    grant.check()?;
     let t = file.target;
     let group = category(&t.leaf).ok_or_else(invalid)?;
     let dir = root.path.join(group);
@@ -460,7 +489,7 @@ fn prepare(
         created.clone()
     } else {
         root.check()?;
-        create_folder(root, group)?;
+        grant.run(|| create_folder(root, group))?;
         let created = local_directory(&dir)?;
         made.insert(group, created.clone());
         created
@@ -480,8 +509,10 @@ fn organise(
     config: &Path,
     root: Root,
     files: Vec<Candidate>,
+    grant: Permit<'_>,
     available: impl Fn(&Path) -> bool,
 ) -> Result<CareTidyResult> {
+    grant.check()?;
     let mut book = load_book(config, &root)?;
     if book.iter().map(|b| b.files.len()).sum::<usize>() + files.len() > MAX_RECORDS {
         return Err(invalid());
@@ -495,7 +526,7 @@ fn organise(
     let mut ready = vec![];
     for file in files {
         let skipped = item(&file.id, &file.target.leaf, &file.target.identity, Status::Changed);
-        match prepare(&root, file, &mut made, &available) {
+        match prepare(&root, file, grant, &mut made, &available) {
             Ok(f) => ready.push(f),
             Err(_) => result.items.push(skipped),
         }
@@ -512,10 +543,12 @@ fn organise(
         );
         save_book(config, &book)?;
         for f in &book[0].files {
-            result.items.push(f.result(f.move_file(&root, false, &available)));
+            result
+                .items
+                .push(f.result(f.move_file(&root, Direction::Organise(grant), &available)));
         }
         // A failed compaction leaves the durable intent intact for the next reconciliation.
-        if let Ok(remaining) = load_book(config, &root) {
+        if let Ok(remaining) = grant.check().and_then(|_| load_book(config, &root)) {
             let _ = save_book(config, &remaining);
         }
     }
@@ -536,7 +569,7 @@ fn undo(
         .files
         .iter()
         .filter(|f| selected.contains(f.id.as_str()))
-        .map(|f| f.result(f.move_file(root, true, &available)))
+        .map(|f| f.result(f.move_file(root, Direction::Undo, &available)))
         .collect();
     if let Ok(remaining) = load_book(config, root) {
         let _ = save_book(config, &remaining);
@@ -553,8 +586,18 @@ fn available(broker: &Broker, path: &Path) -> bool {
 }
 
 impl Cleanup {
+    fn downloads_permission(&self, broker: &Broker) -> Result<Permit<'_>> {
+        let grant = self.permit();
+        if cfg!(target_os = "macos") && !broker.care_folders() {
+            return Err(ff_core::FfError::invalid("allow folder sizes in Computer Care first"));
+        }
+        grant.check()?;
+        Ok(grant)
+    }
+
     pub(crate) fn tidy_preview(&self, broker: &Broker) -> Result<CareTidyPreview> {
-        self.tidy.preview(downloads()?, |path| available(broker, path))
+        let grant = self.downloads_permission(broker)?;
+        self.tidy.preview(downloads()?, grant, |path| available(broker, path))
     }
 
     pub(crate) fn tidy_dismiss(&self, plan: &str) {
@@ -563,10 +606,11 @@ impl Cleanup {
 
     pub(crate) fn tidy_apply(&self, broker: &Broker, plan: &str, ids: &[String]) -> Result<CareTidyResult> {
         let _guard = self.change.try_lock().map_err(|_| invalid())?;
+        let grant = self.downloads_permission(broker)?;
         let root = downloads()?;
         let files = self.tidy.take(plan, &root, ids)?;
         let _lock = lock_vault(&vault(broker.config(), true)?)?;
-        organise(broker.config(), root, files, |p| available(broker, p))
+        organise(broker.config(), root, files, grant, |p| available(broker, p))
     }
 
     pub(crate) fn tidy_history(&self, broker: &Broker) -> Result<CareTidyHistory> {
@@ -574,6 +618,7 @@ impl Cleanup {
         if missing(&broker.config().join(BOOK)) {
             return Ok(CareTidyHistory { batches: vec![] });
         }
+        let grant = self.downloads_permission(broker)?;
         let root = downloads()?;
         let _lock = lock_vault(&vault(broker.config(), false)?)?;
         let batches = load_book(broker.config(), &root)?
@@ -584,9 +629,11 @@ impl Cleanup {
                 items: b.files.iter().map(|f| f.result(f.status(&root))).collect(),
             })
             .collect();
+        grant.check()?;
         Ok(CareTidyHistory { batches })
     }
 
+    // A verified, explicitly selected receipt can always be returned. It never grants a new move.
     pub(crate) fn tidy_undo(&self, broker: &Broker, batch: &str, ids: &[String]) -> Result<CareTidyResult> {
         let _guard = self.change.try_lock().map_err(|_| invalid())?;
         let _lock = lock_vault(&vault(broker.config(), false)?)?;
@@ -610,7 +657,8 @@ mod tests {
     #[test]
     fn only_selected_downloads_move_and_the_same_objects_return_after_a_restart() {
         let (home, root) = sample();
-        let tidy = Tidy::default();
+        let cleanup = Cleanup::default();
+        let tidy = &cleanup.tidy;
         for name in [
             "invoice.pdf",
             "second.pdf",
@@ -624,7 +672,7 @@ mod tests {
         ] {
             fs::write(root.path.join(name), name).unwrap();
         }
-        let preview = tidy.preview(root.clone(), |_| true).unwrap();
+        let preview = tidy.preview(root.clone(), cleanup.permit(), |_| true).unwrap();
         assert_eq!(preview.items.len(), 3);
         assert!(missing(&root.path.join("Documents")));
         let chosen = preview
@@ -635,7 +683,7 @@ mod tests {
             .collect::<Vec<_>>();
         let files = tidy.take(&preview.plan, &root, &chosen).unwrap();
         assert!(tidy.take(&preview.plan, &root, &chosen).is_err());
-        let reply = organise(home.path(), root.clone(), files, |_| true).unwrap();
+        let reply = organise(home.path(), root.clone(), files, cleanup.permit(), |_| true).unwrap();
         assert_eq!(reply.items.len(), 2);
         assert!(reply.items.iter().all(|i| i.status == Status::Moved));
         assert_eq!(fs::read(root.path.join("picture.jpg")).unwrap(), b"picture.jpg");
@@ -655,23 +703,24 @@ mod tests {
     #[test]
     fn a_replacement_or_a_new_destination_cannot_receive_an_old_move_or_undo() {
         let (home, root) = sample();
-        let tidy = Tidy::default();
+        let cleanup = Cleanup::default();
+        let tidy = &cleanup.tidy;
         let name = root.path.join("photo.jpg");
         fs::write(&name, "original").unwrap();
-        let first = tidy.preview(root.clone(), |_| true).unwrap();
+        let first = tidy.preview(root.clone(), cleanup.permit(), |_| true).unwrap();
         let files = tidy
             .take(&first.plan, &root, std::slice::from_ref(&first.items[0].id))
             .unwrap();
         fs::rename(&name, root.path.join("other.jpg")).unwrap();
         fs::write(&name, "replacement").unwrap();
-        let result = organise(home.path(), root.clone(), files, |_| true).unwrap();
+        let result = organise(home.path(), root.clone(), files, cleanup.permit(), |_| true).unwrap();
         assert!(result.items[0].status == Status::Changed);
         assert_eq!(fs::read(&name).unwrap(), b"replacement");
         assert!(missing(&root.path.join("Pictures")));
-        let checked = tidy.preview(root.clone(), |_| true).unwrap();
+        let checked = tidy.preview(root.clone(), cleanup.permit(), |_| true).unwrap();
         let selection = checked.items.iter().map(|f| f.id.clone()).collect::<Vec<_>>();
         let files = tidy.take(&checked.plan, &root, &selection).unwrap();
-        let moved = organise(home.path(), root.clone(), files, |_| true).unwrap();
+        let moved = organise(home.path(), root.clone(), files, cleanup.permit(), |_| true).unwrap();
         fs::write(&name, "new owner").unwrap();
         let retried = undo(home.path(), &root, &moved.batch, &selection, |_| true).unwrap();
         assert!(retried.items.iter().any(|i| i.status == Status::Conflict));
@@ -683,16 +732,21 @@ mod tests {
     #[test]
     fn invalid_expired_and_unapproved_download_choices_are_rejected() {
         let (_home, root) = sample();
-        let tidy = Tidy::default();
+        let cleanup = Cleanup::default();
+        let tidy = &cleanup.tidy;
         let name = root.path.join("draft.txt");
         fs::write(&name, "draft").unwrap();
-        assert!(tidy.preview(root.clone(), |_| false).unwrap().items.is_empty());
-        let review = tidy.preview(root.clone(), |_| true).unwrap();
+        assert!(tidy
+            .preview(root.clone(), cleanup.permit(), |_| false)
+            .unwrap()
+            .items
+            .is_empty());
+        let review = tidy.preview(root.clone(), cleanup.permit(), |_| true).unwrap();
         let id = review.items[0].id.clone();
         assert!(tidy.take(&review.plan, &root, &[id.clone(), id]).is_err());
-        let review = tidy.preview(root.clone(), |_| true).unwrap();
+        let review = tidy.preview(root.clone(), cleanup.permit(), |_| true).unwrap();
         assert!(tidy.take(&review.plan, &root, &[ff_jobs::id()]).is_err());
-        let review = tidy.preview(root.clone(), |_| true).unwrap();
+        let review = tidy.preview(root.clone(), cleanup.permit(), |_| true).unwrap();
         tidy.plans.lock().unwrap().get_mut(&review.plan).unwrap().at -= COPY_LIFETIME;
         assert!(tidy
             .take(&review.plan, &root, std::slice::from_ref(&review.items[0].id))
@@ -701,14 +755,52 @@ mod tests {
     }
 
     #[test]
+    fn revocation_blocks_pending_late_and_already_consumed_requests_but_keeps_undo() {
+        let (home, root) = sample();
+        let cleanup = Cleanup::default();
+        let tidy = &cleanup.tidy;
+        let path = root.path.join("invoice.pdf");
+        fs::write(&path, "original").unwrap();
+        let old = cleanup.permit();
+        let preview = tidy.preview(root.clone(), old, |_| true).unwrap();
+        let ids = [preview.items[0].id.clone()];
+        cleanup.revoke();
+        assert!(tidy.take(&preview.plan, &root, &ids).is_err());
+        assert!(tidy.preview(root.clone(), old, |_| true).is_err());
+        let next = cleanup.permit();
+        let preview = tidy.preview(root.clone(), next, |_| true).unwrap();
+        let ids = [preview.items[0].id.clone()];
+        let files = tidy.take(&preview.plan, &root, &ids).unwrap();
+        // Simulate withdrawing consent during the last availability check.
+        let result = organise(home.path(), root.clone(), files, next, |_| {
+            cleanup.revoke();
+            true
+        })
+        .unwrap();
+        assert!(result.items[0].status != Status::Moved);
+        assert!(missing(&root.path.join("Documents")));
+        assert_eq!(fs::read(&path).unwrap(), b"original");
+        let grant = cleanup.permit();
+        let preview = tidy.preview(root.clone(), grant, |_| true).unwrap();
+        let ids = [preview.items[0].id.clone()];
+        let files = tidy.take(&preview.plan, &root, &ids).unwrap();
+        let moved = organise(home.path(), root.clone(), files, grant, |_| true).unwrap();
+        cleanup.revoke();
+        assert!(missing(&path));
+        undo(home.path(), &root, &moved.batch, &ids, |_| true).unwrap();
+        assert_eq!(fs::read(path).unwrap(), b"original");
+    }
+
+    #[test]
     fn a_stopped_move_returns_only_actual_verified_destinations() {
         let (home, root) = sample();
+        let cleanup = Cleanup::default();
         let mut made = HashMap::new();
         let files = ["a.pdf", "b.pdf"].map(|name| {
             let path = root.path.join(name);
             fs::write(&path, name).unwrap();
             let checked = propose(&root, &path, &|_| true).unwrap();
-            prepare(&root, checked, &mut made, &|_| true).unwrap()
+            prepare(&root, checked, cleanup.permit(), &mut made, &|_| true).unwrap()
         });
         let receipt = Batch {
             batch: ff_jobs::id(),
@@ -717,7 +809,7 @@ mod tests {
             files: files.into(),
         };
         save_book(home.path(), std::slice::from_ref(&receipt)).unwrap();
-        assert!(receipt.files[0].move_file(&root, false, &|_| true) == Status::Moved);
+        assert!(receipt.files[0].move_file(&root, Direction::Organise(cleanup.permit()), &|_| true) == Status::Moved);
         let book = load_book(home.path(), &root).unwrap();
         assert_eq!(book[0].files.len(), 1);
         assert_eq!(book[0].files[0].leaf, "a.pdf");
@@ -736,14 +828,15 @@ mod tests {
         let name = root.path.join("picture.png");
         fs::write(&name, "image").unwrap();
         std::os::unix::fs::symlink(&name, root.path.join("linked.png")).unwrap();
-        let tidy = Tidy::default();
-        let review = tidy.preview(root.clone(), |_| true).unwrap();
+        let cleanup = Cleanup::default();
+        let tidy = &cleanup.tidy;
+        let review = tidy.preview(root.clone(), cleanup.permit(), |_| true).unwrap();
         assert_eq!(review.items.len(), 1);
         let files = tidy
             .take(&review.plan, &root, std::slice::from_ref(&review.items[0].id))
             .unwrap();
         std::os::unix::fs::symlink(home.path(), root.path.join("Pictures")).unwrap();
-        let reply = organise(home.path(), root.clone(), files, |_| true).unwrap();
+        let reply = organise(home.path(), root.clone(), files, cleanup.permit(), |_| true).unwrap();
         assert!(reply.items[0].status == Status::Changed);
         assert_eq!(fs::read(name).unwrap(), b"image");
         assert!(missing(&home.path().join("picture.png")));

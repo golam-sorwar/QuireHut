@@ -120,18 +120,16 @@ describe('Profile and permission checks', () => {
     panel.unmount();
   });
   it.each([
-    ['windows', 'Desktop apps'],
-    ['macos', 'System Settings'],
+    ['windows', 'Controlled folder access'],
+    ['macos', 'Your Mac may ask'],
     ['linux', 'Flatpak'],
-  ])('explains %s access separately from recent use', async (platform, owner) => {
+  ])('explains %s access without a questionnaire', async (platform, owner) => {
     const panel = mount(AccessReview, { props: { platform } });
     expect(panel.text()).toContain(owner);
-    await panel.get('[data-testid=sc-access-scope]').setValue('broad');
-    expect(panel.text()).toContain('selected item or site');
-    await panel.get('[data-testid=sc-access-use]').setValue('unexpected');
-    expect(panel.text()).toContain('Confirm which app is active');
-    await panel.get('[aria-label="Permission to review"]').setValue('extensions');
-    expect(panel.get<HTMLSelectElement>('[data-testid=sc-access-use]').element.value).toBe('');
+    expect(panel.findAll('.place')).toHaveLength(5);
+    expect(panel.find('select').exists()).toBe(false);
+    await panel.get('[data-testid=sc-permission-warnings]').trigger('click');
+    expect(panel.text()).toContain('read warnings in QuireHut');
     expect(call).not.toHaveBeenCalled();
     panel.unmount();
   });

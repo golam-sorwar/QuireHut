@@ -105,6 +105,7 @@ describe('Storage observations', () => {
 
   it('sorts and filters top-level entries without counting folders as oversized files', async () => {
     const panel = mount(StoragePanel, { props: { context: context() } });
+    await panel.get('[data-testid=sc-space-tools]').trigger('click');
     await panel.get('[data-testid=sc-task-large]').trigger('click');
     expect(panel.text()).toContain('Count it once');
     expect(panel.text()).toContain('Partial review');
@@ -129,6 +130,7 @@ describe('Storage observations', () => {
 
   it('keeps previous readings separate from an interrupted or disconnected selection, and clears on scope changes', async () => {
     const panel = mount(StoragePanel, { props: { context: context() } });
+    await panel.get('[data-testid=sc-space-tools]').trigger('click');
     await panel.get('[data-testid=sc-task-growth]').trigger('click');
     await panel.setProps({ context: context({ ...folder, samePool: false, free: folder.free! + 2000 }, 2) });
     expect(panel.text()).toContain('2 KB more available');
@@ -189,6 +191,7 @@ describe('Storage growth', () => {
 
   it('keeps names only when requested and drops the comparison on a change of depth or grant', async () => {
     const panel = mount(StoragePanel, { props: { context: context(complete) } });
+    await panel.get('[data-testid=sc-space-tools]').trigger('click');
     await panel.get('[data-testid=sc-task-growth]').trigger('click');
     const card = panel.get('[data-testid="sc-growth"]');
     const capture = () => card.get('[data-testid="sc-baseline"]').trigger('click');
@@ -245,6 +248,7 @@ describe('Storage content checks', () => {
     read.mockResolvedValue(matches);
     const panel = mount(StoragePanel, { props: { context: { ...context(), recursive: true } } });
     expect(panel.find('[data-testid=sc-duplicates]').exists()).toBe(false);
+    await panel.get('[data-testid=sc-space-tools]').trigger('click');
     await panel.get('[data-testid=sc-task-copies]').trigger('click');
     const card = panel.get('[data-testid="sc-duplicates"]');
     await card.get('[data-testid="sc-photos"]').setValue(true);
@@ -269,6 +273,7 @@ describe('Storage content checks', () => {
 
   it('cancels the right request and ignores late replies on stop, hiding or refresh', async () => {
     const panel = mount(StoragePanel, { props: { context: context() } });
+    await panel.get('[data-testid=sc-space-tools]').trigger('click');
     await panel.get('[data-testid=sc-task-copies]').trigger('click');
     for (const reason of ['stop', 'hide', 'refresh', 'back']) {
       await panel.setProps({ context: context() });
@@ -297,6 +302,7 @@ describe('Storage content checks', () => {
   it('does not disclose a failure path or start when hidden', async () => {
     read.mockRejectedValue(new Error('/private/inaccessible'));
     const panel = mount(StoragePanel, { props: { context: { ...context(), visible: false } } });
+    await panel.get('[data-testid=sc-space-tools]').trigger('click');
     await panel.get('[data-testid=sc-task-copies]').trigger('click');
     await panel.get('[data-testid="sc-compare"]').trigger('click');
     expect(read).not.toHaveBeenCalled();

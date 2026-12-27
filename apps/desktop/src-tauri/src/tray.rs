@@ -66,7 +66,7 @@ fn destination(id: &str) -> Option<&'static str> {
 
 fn build(app: &AppHandle) -> tauri::Result<Tray> {
     let item = |id: &str, text: &str, on: bool| MenuItem::with_id(app, id, text, on, None::<&str>);
-    let care = Submenu::new(app, "System Care off", false)?;
+    let care = Submenu::new(app, "Computer Care off", false)?;
     let mut facts = vec![];
     for (id, _) in CARE_ROWS {
         let row = item(id, "Waiting for a check", true)?;
@@ -126,15 +126,15 @@ fn build(app: &AppHandle) -> tauri::Result<Tray> {
 
 fn monitoring(status: &ff_broker::CareMonitorStatus) -> &'static str {
     if status.error {
-        "System Care needs attention"
+        "Computer Care needs attention"
     } else if !status.running {
-        "System Care off"
+        "Computer Care off"
     } else if status.low_space {
-        "System Care · Low space"
+        "Computer Care · Low space"
     } else if status.high_cpu {
-        "System Care · High CPU"
+        "Computer Care · High CPU"
     } else {
-        "System Care monitoring"
+        "Computer Care monitoring"
     }
 }
 
@@ -262,15 +262,15 @@ mod tests {
     #[test]
     fn system_care_reports_attention_before_normal_monitoring() {
         let mut status = ff_broker::CareMonitorStatus::default();
-        assert_eq!(monitoring(&status), "System Care off");
+        assert_eq!(monitoring(&status), "Computer Care off");
         status.running = true;
-        assert_eq!(monitoring(&status), "System Care monitoring");
+        assert_eq!(monitoring(&status), "Computer Care monitoring");
         status.high_cpu = true;
-        assert_eq!(monitoring(&status), "System Care · High CPU");
+        assert_eq!(monitoring(&status), "Computer Care · High CPU");
         status.low_space = true;
-        assert_eq!(monitoring(&status), "System Care · Low space");
+        assert_eq!(monitoring(&status), "Computer Care · Low space");
         status.error = true;
-        assert_eq!(monitoring(&status), "System Care needs attention");
+        assert_eq!(monitoring(&status), "Computer Care needs attention");
     }
 
     #[test]

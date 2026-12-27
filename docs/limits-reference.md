@@ -42,7 +42,7 @@ The [everyday page](limits.md) lists the limits people meet. This one names ever
 | PDF attachment preview up to 20 MiB | display | `crates/mail/src/store.rs` `MAX_PDF_PREVIEW_BYTES: usize = 20 << 20` | Save larger files separately |
 | Text attachment preview up to 512 KiB | display | `crates/mail/src/store.rs` `MAX_TEXT_PREVIEW_BYTES: usize = 512 << 10` | Save to read the rest |
 
-## System Care
+## QuireHut Computer Care
 
 | Limit | Kind | Where | Why, and what to do |
 | --- | --- | --- | --- |
@@ -55,9 +55,13 @@ The [everyday page](limits.md) lists the limits people meet. This one names ever
 | 64 recent actions | safety measure | `apps/desktop/src/lib/system-care/timeline.ts` `slice(0, 63)` | Window only |
 | 20,000 entries for private work or the home Trash | safety measure | `crates/broker/src/system_care/mod.rs` `MAX_ENTRIES: usize = 20_000` | Each has its own budget. Windows uses a system bin query |
 | 50,000 entries on the first pass, 5,000,000 on the deeper pass | safety measure | `crates/broker/src/system_care/space.rs` `left: if deep { 5_000_000 } else { 50_000 }` | The deeper pass replaces the first. Neither grants file access |
-| 5,000 entries per area at first, 2,000,000 on the deeper pass | safety measure | `crates/broker/src/system_care/space.rs` `let mut local = if self.deep { 2_000_000 } else { 5_000 }` | Other areas can still appear |
+| 5,000 entries per area at first, 2,000,000 on the deeper pass | safety measure | `crates/broker/src/system_care/space.rs` `let mut local = if self.deep { 2_000_000 } else { 5_000 }` | The deeper personal walk counts the home tree as one area. Other areas can still appear |
 | 1.25 seconds at first and five minutes on the deeper pass | safety measure | `crates/broker/src/system_care/space.rs` `Duration::from_millis(1250)` and `Duration::from_secs(300)` | Time checked between entries |
 | 24 large entries per area with names enabled | display | `crates/broker/src/system_care/space.rs` `top(&mut largest, 24)` | Requires a choice to include the area |
+| 24 large file candidates per category | display | `crates/broker/src/system_care/space/selection.rs` `candidates.truncate(24)` | Only eligible visible files receive a temporary selection identifier |
+| 32 files from one folder and ten minutes per selection session | safety measure | `crates/broker/src/system_care/space/selection.rs` `tokens.len() > 32` and `Duration::from_secs(600)` | The current map and picker grant must agree. Recheck changed files |
+| Three personal and three protected folder probes | safety measure | `crates/broker/src/system_care/permissions.rs` `check` and `probe` | Separate scopes. Each directory access check asks for the first entry, if present |
+| 16 local drive roots | safety measure | `crates/broker/src/system_care/apps/discovery.rs` `volumes.iter().take(16)` | Display only. The inventory budget remains shared |
 | 1,024 precomputed child entries | display | `crates/broker/src/system_care/mod.rs` `let mut preview_slots = 1024` | Other folders need a fresh walk |
 | 1,000,000 entries and 180 active seconds per selected folder | safety measure | `crates/broker/src/system_care/mod.rs` `left: 1_000_000` and `Duration::from_secs(180)` | An explicit review can run longer than an automatic reading |
 | Five minutes per pause | safety measure | `crates/broker/src/system_care/scan.rs` `Duration::from_secs(300)` | Resume in time or review the partial result |
@@ -95,7 +99,7 @@ The [everyday page](limits.md) lists the limits people meet. This one names ever
 | 512 entries per app source for action checks | safety measure | `crates/broker/src/system_care/apps.rs` `PER_SOURCE: usize = 512` | Separate from display discovery |
 | 6,000 entries per app action review | safety measure | `crates/broker/src/system_care/apps.rs` `TOTAL: usize = 6_000` | Includes skipped names and data candidates |
 | 1.5 seconds per app action review | safety measure | `crates/broker/src/system_care/apps.rs` `Duration::from_millis(1500)` | Checked between entries |
-| 48,000 entries, 8,192 per source and eight seconds for app discovery | safety measure | `crates/broker/src/system_care/apps.rs` `left: 48000` and `Duration::from_secs(8)` | Display only. A source may have a lower limit |
+| 48,000 entries, 8,192 per source and eight seconds for app discovery | safety measure | `crates/broker/src/system_care/apps.rs` `scan.left = 48000` and `Duration::from_secs(8)` | Display only. A source may have a lower limit |
 | Six folder levels for recursive app discovery | safety measure | `crates/broker/src/system_care/apps/discovery.rs` `depth >= 6` | No recursion through links |
 | Eight app measurements per request | safety measure | `crates/broker/src/system_care/apps/facts.rs` `tokens.len() > 8` | Up to 80,000 entries and 650 ms per request. Each app has at most 150 ms |
 | Fifteen minutes to request an app observation | safety measure | `crates/broker/src/system_care/apps/facts.rs` `Duration::from_secs(900)` | A new inventory replaces the previous references |
@@ -110,7 +114,7 @@ The [everyday page](limits.md) lists the limits people meet. This one names ever
 | 64 entries in the Mac executable directory | safety measure | `crates/broker/src/system_care/bundle.rs` `index >= 64` | Larger or ambiguous bundles require manual review |
 | 2,048 Windows Installer enumeration calls | safety measure | `crates/broker/src/system_care/packages.rs` `for index in 0..2048` | Incomplete enumeration prevents a direct request |
 | 512 KiB per Flatpak query | safety measure | `crates/broker/src/system_care/packages.rs` `LIMIT: u64 = 512 * 1024` | Read-only checks have a two-second wait budget. A removal may still run after the five-second wait |
-| Five recognised app families for leftover checks | safety measure | `crates/broker/src/system_care/cleanup/leftovers.rs` `PRODUCTS` | Only eligible cache records enter a separate five-minute plan. No permanent deletion |
+| Eight named app layouts and an isolated Flatpak profile check | safety measure | `crates/broker/src/system_care/cleanup/leftovers.rs` `PRODUCTS` and `isolated_profile` | An exact Flatpak ID must match one indexed cache. Only eligible records enter a separate five-minute plan. No permanent deletion |
 | 160 bytes per processor description | display | `crates/broker/src/system_care/device.rs` `raw.len() > 160` | Omit unrecognised or unsafe descriptions |
 | 200 recent entries after undo | safety measure | `crates/broker/src/history.rs` `MOST: usize = 200` | Preserve newer entries and refuse a merge over the limit |
 | Two app readings in memory | display | `apps/desktop/src/components/system-care/apps/AppInventoryReview.vue` `before.value = now.value` | Cleared on refresh or leaving the panel |

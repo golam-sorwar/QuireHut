@@ -56,6 +56,8 @@ const defaults: Settings = {
   careIgnored: [],
   careWarningChoice: undefined,
   careLoginReminder: undefined,
+  careFolderChoice: undefined,
+  careProtectedChoice: undefined,
   keepCareTotals: false,
   careTotals: [],
   pins: [],
@@ -822,7 +824,7 @@ export async function start(): Promise<void> {
         const cpu = e.data.highCpu && !previous?.highCpu;
         if (space || cpu)
           notify(
-            'System Care',
+            'Computer Care',
             space && cpu
               ? 'Low temporary space and sustained high CPU use.'
               : space

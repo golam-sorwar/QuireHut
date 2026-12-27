@@ -1,5 +1,7 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { settings } from '@/lib/store';
+import { reviewAccess } from '@/lib/system-care/review';
 import TrashReview from '@/components/system-care/cleanup/TrashReview.vue';
 import type { SystemCareContext } from '@/lib/system-care/contract';
 
@@ -22,6 +24,23 @@ const check = '[data-testid=sc-trash-check]';
 const open = '[data-testid=sc-trash-open]';
 
 describe('System trash review', () => {
+  it('offers the Mac Trash without requesting a protected size check', async () => {
+    const permissions = vi.fn();
+    const previous = settings.careProtectedChoice;
+    settings.careProtectedChoice = false;
+    try {
+      const panel = mount(TrashReview, {
+        props: { context: { ...context, snapshot: { platform: 'macos' } as NonNullable<SystemCareContext['snapshot']> } },
+        global: { provide: { [reviewAccess as symbol]: permissions } },
+      });
+      expect(panel.find(check).exists()).toBe(false);
+      await panel.get('[data-testid=sc-trash-access]').trigger('click');
+      expect(permissions).toHaveBeenCalledOnce();
+      expect(call).not.toHaveBeenCalled();
+    } finally {
+      settings.careProtectedChoice = previous;
+    }
+  });
   it('distinguishes an empty bin from a missing reading and opens only the system view', async () => {
     call
       .mockResolvedValueOnce({

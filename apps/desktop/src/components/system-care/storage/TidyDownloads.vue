@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import { settings } from '@/lib/store';
+import { reviewAccess } from '@/lib/system-care/review';
+import { computed, inject, onBeforeUnmount, ref, watch } from 'vue';
 import type { CareTidyItem } from '@/bindings/CareTidyItem';
 import type { CareTidyPreview } from '@/bindings/CareTidyPreview';
 import type { CareTidyResult } from '@/bindings/CareTidyResult';
@@ -11,6 +13,8 @@ import CareIcon from '../CareIcon.vue';
 
 const props = defineProps<{ context: SystemCareContext; historyOnly?: boolean }>();
 const emit = defineEmits<{ changed: [] }>();
+const permissions = inject(reviewAccess, null);
+const withheld = computed(() => props.context.snapshot?.platform === 'macos' && settings.careFolderChoice !== true);
 const preview = ref<CareTidyPreview>();
 const history = ref<CareTidyResult[]>();
 const undo = ref<CareTidyResult>();
@@ -64,11 +68,12 @@ function clear() {
   confirming.value = false;
   busy.value = error.value = '';
 }
+watch(withheld, clear, { flush: 'sync' });
 watch([() => props.context.visible, () => props.context.tabId, () => props.historyOnly], clear);
 onBeforeUnmount(clear);
 
 async function open(mode: 'preview' | 'history') {
-  if (locked.value || (props.historyOnly && mode === 'preview')) return;
+  if (withheld.value || locked.value || (props.historyOnly && mode === 'preview')) return;
   clear();
   const ticket = serial;
   busy.value = mode === 'preview' ? 'Checking Downloads…' : 'Checking earlier moves…';
@@ -129,7 +134,14 @@ async function apply() {
 <template>
   <section class="tidy" :class="{ recovery: historyOnly }" aria-label="Organise Downloads">
     <p v-if="busy || error" role="status">{{ busy || error }}</p>
-    <template v-if="preview || undo">
+    <template v-if="withheld">
+      <p>
+        To organise Downloads or check earlier moves, allow personal folders in Privacy → Permissions. Your undo records stay
+        saved.
+      </p>
+      <button v-if="permissions" :disabled="locked" @click="permissions()">Review permissions</button>
+    </template>
+    <template v-else-if="preview || undo">
       <p v-if="confirming">{{ undo ? 'Return these files to Downloads?' : 'Move these files into folders in Downloads?' }}</p>
       <p v-else-if="undo">Choose files to return to Downloads. Empty folders will stay.</p>
       <p v-else-if="!rows.length">No eligible files found at the top of Downloads.</p>

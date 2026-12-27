@@ -50,9 +50,13 @@ describe('Review uninstall', () => {
     expect(submit.text()).toContain(label);
     expect(submit.attributes('disabled')).toBeDefined();
     await wrapper.get(byId('saved')).setValue(true);
-    await wrapper.get(byId('confirmation')).setValue('example studio');
-    expect(submit.attributes('disabled')).toBeDefined();
-    await wrapper.get(byId('confirmation')).setValue(props.name);
+    if (method === 'trash') {
+      expect(wrapper.find(byId('confirmation')).exists()).toBe(false);
+    } else {
+      await wrapper.get(byId('confirmation')).setValue('example studio');
+      expect(submit.attributes('disabled')).toBeDefined();
+      await wrapper.get(byId('confirmation')).setValue(props.name);
+    }
     expect(submit.attributes('disabled')).toBeUndefined();
     await submit.trigger('click');
     await flushPromises();
@@ -68,6 +72,17 @@ describe('Review uninstall', () => {
     expect(call).toHaveBeenLastCalledWith('careAppVerify', { plan: match.plan });
     expect(wrapper.find('[data-testid=sc-leftovers]').exists()).toBe(true);
     expect(call.mock.calls.filter(([name]) => name === 'careAppRemove')).toHaveLength(1);
+  });
+  it('reveals only the reviewed app via an opaque folder token when available', async () => {
+    call.mockResolvedValueOnce({ ...match, method: 'manual' });
+    const wrapper = mount(RemovalReview, { props: { ...props, revealToken: 'demo-capability' } });
+    await wrapper.get(byId('review')).trigger('click');
+    await flushPromises();
+    expect(wrapper.find(byId('submit')).exists()).toBe(false);
+    await wrapper.get(byId('guide')).trigger('click');
+    await flushPromises();
+    expect(call).toHaveBeenLastCalledWith('careAppReveal', { token: 'demo-capability' });
+    expect(wrapper.text()).toContain('Verify removal');
   });
   it('offers only a system handoff for a manual installation', async () => {
     call.mockResolvedValueOnce({ ...match, method: 'manual' });
@@ -101,7 +116,7 @@ describe('Review uninstall', () => {
     await wrapper.get(byId('review')).trigger('click');
     await flushPromises();
     await wrapper.get(byId('saved')).setValue(true);
-    await wrapper.get(byId('confirmation')).setValue(props.name);
+    expect(wrapper.find(byId('confirmation')).exists()).toBe(false);
     await wrapper.get(byId('submit')).trigger('click');
     await flushPromises();
     expect(wrapper.text()).toContain('Could not confirm');

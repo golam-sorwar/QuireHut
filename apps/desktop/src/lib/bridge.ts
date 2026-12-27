@@ -223,6 +223,12 @@ interface Results {
   careTrash: import('@/bindings/CareTrash').CareTrash;
   careOpenTrash: null;
   careStorageSettings: null;
+  careAppReveal: null;
+  careAccessSettings: null;
+  careFolderSettings: null;
+  careAccess: { id: string; status: string }[];
+  careHiddenFolder: null;
+  careSelectedFiles: OpenedFile[];
   carePrivacySettings: null;
   careVitals: CareVitals;
   careSpace: import('@/bindings/CareFolder').CareFolder;

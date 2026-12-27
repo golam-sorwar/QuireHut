@@ -9,7 +9,7 @@ mod mac;
 #[cfg(windows)]
 mod windows;
 use super::{key, ordinary};
-pub(crate) use facts::app_facts;
+pub(crate) use facts::{app_facts, forget_inventory, reveal};
 use serde::Serialize;
 use std::{
     collections::hash_map::RandomState,
@@ -75,6 +75,9 @@ struct AppObservation {
     version: Option<String>,
     modified: Option<u64>,
     token: String,
+    #[serde(rename = "revealToken", skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    reveal_token: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     publisher: Option<String>,
@@ -236,6 +239,7 @@ impl AppLocation {
             version,
             modified,
             token,
+            reveal_token: None,
             publisher: None,
             size_bytes: None,
             last_opened: None,
@@ -252,7 +256,10 @@ impl AppLocation {
 }
 
 struct Scan {
+    epoch: usize,
+    protected: bool,
     display: bool,
+    personal: bool,
     observations: facts::Registry,
     login_items: Vec<AppObservation>,
     login_gaps: usize,
@@ -285,7 +292,11 @@ impl Scan {
     }
 
     fn take(&mut self, location: &mut AppLocation, index: usize) -> bool {
-        if self.left == 0 || index >= if self.display { 8192 } else { PER_SOURCE } || Instant::now() >= self.until {
+        if self.display && self.epoch != facts::generation()
+            || self.left == 0
+            || index >= if self.display { 8192 } else { PER_SOURCE }
+            || Instant::now() >= self.until
+        {
             location.state = AppCoverage::Limited;
             return false;
         }
@@ -297,7 +308,17 @@ impl Scan {
         if !self.artwork.is_empty() && location.kind != AppEvidence::App {
             return;
         }
-        if self.left == 0 || Instant::now() >= self.until {
+        // Removal checks only need applications. Never enumerate personal
+        // app-data folders for them, or when protected access was declined.
+        if location.kind == AppEvidence::Data && !self.display {
+            return;
+        }
+        if self.display && self.epoch != facts::generation() {
+            return;
+        }
+        if location.kind == AppEvidence::Data && !self.protected {
+            location.state = AppCoverage::Unavailable;
+        } else if self.left == 0 || Instant::now() >= self.until {
             location.state = AppCoverage::Limited;
         } else if let Some(root) = root {
             let result = if self.display && matches!(location.kind, AppEvidence::App | AppEvidence::Startup) {
@@ -398,6 +419,10 @@ impl Scan {
     }
 }
 
+pub(super) fn icon_generation() -> usize {
+    facts::generation()
+}
+
 pub(super) fn icon_sources(tokens: &[String]) -> Vec<(String, String)> {
     facts::icons(tokens)
 }
@@ -405,7 +430,10 @@ pub(super) fn icon_sources(tokens: &[String]) -> Vec<(String, String)> {
 impl Scan {
     fn new() -> Self {
         Self {
+            epoch: facts::generation(),
+            protected: false,
             display: false,
+            personal: false,
             observations: Default::default(),
             login_items: Vec::new(),
             login_gaps: 0,
@@ -421,25 +449,36 @@ pub(crate) fn inventory() -> AppsInventory {
 }
 
 // Display evidence can veto a leftover review, never grant permission to modify a file.
-pub(crate) fn display_inventory() -> AppsInventory {
-    read(Scan {
-        display: true,
-        left: 48000,
-        until: Instant::now() + Duration::from_secs(8),
-        ..Scan::new()
-    })
+pub(crate) fn display_inventory(broker: &crate::Broker) -> AppsInventory {
+    // Capture the epoch before reading either setting so an intervening
+    // revocation also invalidates a scan which has not visited a root yet.
+    let mut scan = Scan::new();
+    scan.display = true;
+    scan.personal = broker.care_folders();
+    scan.protected = broker.care_protected();
+    scan.left = 48000;
+    scan.until = Instant::now() + Duration::from_secs(8);
+    read(scan)
 }
 
 fn read(mut scan: Scan) -> AppsInventory {
+    let epoch = scan.epoch;
     locations(&mut scan);
     if scan.display {
+        if scan.personal && epoch == facts::generation() {
+            if let Some(home) = std::env::home_dir() {
+                scan.connected(&super::space::connected_roots(&home));
+            }
+        }
         if !scan.login_items.is_empty() || scan.login_gaps > 0 {
             let mut source = AppLocation::new("Login items inside apps", false, AppEvidence::Startup);
             source.entries = scan.login_items;
             source.skipped = scan.login_gaps;
             scan.sources.push(source);
         }
-        scan.observations.publish(&scan.sources);
+        if !scan.observations.publish(&mut scan.sources, epoch, scan.personal) {
+            scan.sources.clear();
+        }
     }
     AppsInventory {
         observed_at: millis(SystemTime::now()).unwrap_or_default(),
@@ -555,7 +594,7 @@ mod registry {
     };
 
     pub(super) fn fixed_drive(root: &Path) -> bool {
-        if !root.is_absolute() {
+        if !root.is_absolute() || !matches!(root.components().nth(1), Some(Component::RootDir)) {
             return false;
         }
         let Some(Component::Prefix(prefix)) = root.components().next() else {
@@ -606,7 +645,7 @@ mod registry {
         let text = buf.get(..bytes as usize / 2)?.strip_suffix(&[0])?;
         String::from_utf16(text)
             .ok()
-            .filter(|s| field == "DisplayIcon" || discovery::label_ok(s))
+            .filter(|s| matches!(field, "DisplayIcon" | "InstallLocation") || discovery::label_ok(s))
     }
 
     pub(super) fn approved(account: bool, kind: &str, name: &str) -> Option<String> {
@@ -648,6 +687,33 @@ mod registry {
             3 => Some("disabled".into()),
             _ => None,
         }
+    }
+
+    // A publisher-specified install folder is useful for revealing a
+    // registration only if it is an actual subdirectory of Program Files.
+    fn install_folder(key: &Key, subkey: &[u16]) -> Option<PathBuf> {
+        let path = value(key, subkey, "InstallLocation", &mut false)?;
+        if path.len() < 4
+            || path.as_bytes().get(1..3) != Some(b":\\")
+            || path[3..].contains([':', '/', '"', '%', '\0'])
+            || path[3..]
+                .trim_end_matches('\\')
+                .split('\\')
+                .any(|part| part.is_empty() || part.starts_with('.') || part.ends_with(['.', ' ']))
+        {
+            return None;
+        }
+        let path = PathBuf::from(path);
+        if !["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"]
+            .iter()
+            .filter_map(std::env::var_os)
+            .any(|base| path.starts_with(&base) && path != Path::new(&base))
+            || !super::super::insight::local_mount(&path)
+            || !discovery::local_dir(&path)
+        {
+            return None;
+        }
+        Some(path)
     }
 
     fn component(key: &Key, subkey: &[u16]) -> bool {
@@ -802,7 +868,14 @@ mod registry {
                         item.size_bytes = size(&key, subkey);
                     }
                 }
-                if source.kind == App && (scan.display || !scan.artwork.is_empty()) {
+                if source.kind == App && scan.display && !source.account {
+                    if let Some(item) = source.entries.last() {
+                        let subkey = &name[..=len as usize];
+                        let dir = install_folder(&key, subkey);
+                        scan.observations
+                            .record(item, value(&key, subkey, "DisplayIcon", &mut false), dir.as_deref());
+                    }
+                } else if source.kind == App && (scan.display || !scan.artwork.is_empty()) {
                     scan.request_icon(source, || {
                         if source.account {
                             return None;
@@ -1041,14 +1114,8 @@ mod tests {
 
     fn scan() -> Scan {
         Scan {
-            display: false,
-            observations: Default::default(),
-            login_items: Vec::new(),
-            login_gaps: 0,
-            artwork: Default::default(),
-            sources: Vec::new(),
-            left: TOTAL,
             until: Instant::now() + Duration::from_secs(30),
+            ..Scan::new()
         }
     }
 
@@ -1077,6 +1144,31 @@ mod tests {
         assert!(
             !json.contains("secret") && !json.contains("Private") && !json.contains(root.to_string_lossy().as_ref())
         );
+    }
+
+    #[test]
+    fn private_roots_require_display_permission_and_a_current_generation() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        fs::create_dir(base.join("Private")).unwrap();
+        let visit = |scan: &mut Scan| scan.folder(AppLocation::new("Settings", true, Data), Some(base.clone()), None);
+        let mut inventory = scan();
+        visit(&mut inventory);
+        assert!(inventory.sources.is_empty());
+        inventory.display = true;
+        visit(&mut inventory);
+        assert_eq!(inventory.sources[0].state, AppCoverage::Unavailable);
+        assert!(inventory.sources[0].entries.is_empty());
+        inventory.protected = true;
+        visit(&mut inventory);
+        assert_eq!(inventory.sources[1].state, AppCoverage::Checked);
+        assert_eq!(inventory.sources[1].entries.len(), 1);
+        inventory.epoch = facts::generation().wrapping_sub(1);
+        visit(&mut inventory);
+        assert_eq!(inventory.sources.len(), 2);
+        assert!(!inventory
+            .observations
+            .publish(&mut inventory.sources, inventory.epoch, true));
     }
 
     #[test]

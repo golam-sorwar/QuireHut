@@ -10,7 +10,7 @@ const removing = ref(false);
 const amount = (n: number | null) => (n === null ? 'Incomplete' : bytes(n));
 </script>
 <template>
-  <ModalDialog :title="page === 'history' ? 'Care Check history' : 'Ignore list'" @close="emit('close')">
+  <ModalDialog :title="page === 'history' ? 'Care Check history' : 'Always leave'" @close="emit('close')">
     <template v-if="page === 'history'">
       <ChangeTimeline />
       <label class="row"
@@ -56,7 +56,17 @@ const amount = (n: number | null) => (n === null ? 'Incomplete' : bytes(n));
       </button>
     </template>
     <template v-else>
-      <p>Ignored sources stay out of cleanup across System Care. You can still restore files from Recovery.</p>
+      <label class="row"
+        ><input
+          type="checkbox"
+          data-testid="sc-home-choice"
+          :checked="settings.careFolderChoice === true"
+          :disabled="!!savingSettings"
+          @change="saveSettings({ careFolderChoice: settings.careFolderChoice !== true })"
+        />Look at my folders and connected drives to explain space</label
+      >
+      <p class="hint">Only names and sizes are checked. Turn this off to forget the current map.</p>
+      <p>Ignored sources stay out of cleanup across Computer Care. You can still restore files from Recovery.</p>
       <ul class="care-list scroll readings" v-if="settings.careIgnored.length">
         <li v-for="name in settings.careIgnored" :key="name">
           <span class="grow">{{ name }}</span><button

@@ -519,11 +519,9 @@ fn capture() -> Snapshot {
                     };
                     // SAFETY: EX2 begins with the requested base structure. Older systems may
                     // leave the extended field untouched. Do not substitute resident memory.
-                    let memory = (K32GetProcessMemoryInfo(handle, (&raw mut m).cast(), len) != 0
-                        && m.PrivateWorkingSetSize != usize::MAX
-                        && m.PrivateWorkingSetSize <= m.WorkingSetSize)
-                        .then_some(m.PrivateWorkingSetSize as u64);
+                    let reported = K32GetProcessMemoryInfo(handle, (&raw mut m).cast(), len) != 0;
                     CloseHandle(handle);
+                    let memory = memory::private_bytes(pid, reported, m.PrivateWorkingSetSize, m.WorkingSetSize);
                     if !timed {
                         return None;
                     }
