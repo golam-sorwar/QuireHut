@@ -543,6 +543,41 @@ test('a Windows retry reuses its upstream media but cannot replace an installer'
   }
 });
 
+test('the list of required CI jobs has seven names and a shorter list stops the release', (t) => {
+  const names = requiredJobs('ci');
+  deepEqual(names, [
+    'CI result',
+    'preflight',
+    'lint (ubuntu-24.04, --features ff-worker/heif)',
+    'lint (windows-2022)',
+    'test (ubuntu-24.04, true, linux-x64)',
+    'test (macos-15, false, macos-apple-silicon)',
+    'test (windows-2022, false)',
+  ]);
+  const cwd = mkdtempSync(join(tmpdir(), 'gates-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  mkdirSync(join(cwd, 'scripts'));
+  const gates = readFileSync('scripts/publish.sh', 'utf8');
+  const count = (text) => {
+    writeFileSync(join(cwd, 'scripts/publish.sh'), text);
+    const program =
+      "import { requiredJobs } from '" +
+      import.meta.resolve('./prepare-release.mjs') +
+      "'; console.log(String(requiredJobs('ci').length));";
+    const { status, stdout, stderr } = spawnSync(process.execPath, ['--input-type=module', '-e', program], {
+      cwd,
+      encoding: 'utf8',
+    });
+    return status === 0 ? Number(stdout) : stderr.match(/Cannot read the release gates/)?.[0];
+  };
+  equal(count(gates), 7);
+  for (const name of names) {
+    const shorter = gates.replace('  "' + name + '"\n', '');
+    ok(shorter !== gates, name);
+    equal(count(shorter), 'Cannot read the release gates', name);
+  }
+});
+
 // Both runs take simulated minutes. The release run ends well only once CI is green, as its own gate demands.
 function live(events) {
   const f = fixture();

@@ -57,12 +57,11 @@ cat >bin/gh <<'MOCK'
 set -eu
 good_sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 other_sha=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
-ci_jobs='{"total_count":8,"jobs":[
+ci_jobs='{"total_count":7,"jobs":[
   {"name":"CI result","conclusion":"success"},
   {"name":"preflight","conclusion":"success"},
   {"name":"lint (ubuntu-24.04, --features ff-worker/heif)","conclusion":"success"},
   {"name":"lint (windows-2022)","conclusion":"success"},
-  {"name":"lint (macos-15)","conclusion":"success"},
   {"name":"test (ubuntu-24.04, true, linux-x64)","conclusion":"success"},
   {"name":"test (macos-15, false, macos-apple-silicon)","conclusion":"success"},
   {"name":"test (windows-2022, false)","conclusion":"success"}
@@ -380,8 +379,9 @@ reject wrong_ci_sha all 'wrong commit'
 reject many_ci_jobs all 'more than 100 jobs'
 reject cut_ci_jobs all 'incomplete job list'
 reject pending all 'CI is still running'
-for name in 'CI result' preflight 'lint (ubuntu-24.04, --features ff-worker/heif)' 'lint (windows-2022)' 'lint (macos-15)' \
-  'test (ubuntu-24.04, true, linux-x64)' 'test (macos-15, false, macos-apple-silicon)' 'test (windows-2022, false)'; do
+ci_names=('CI result' preflight 'lint (ubuntu-24.04, --features ff-worker/heif)' 'lint (windows-2022)'
+  'test (ubuntu-24.04, true, linux-x64)' 'test (macos-15, false, macos-apple-silicon)' 'test (windows-2022, false)')
+for name in "${ci_names[@]}"; do
   reject "drop_ci_job:$name" all "'$name' on $GOOD_SHA is missing"
 done
 reject missing_job all 'is missing'
@@ -425,7 +425,7 @@ reject failed_result all 'is failure'
     reject "wait:$state" --check-ci "is not green: $state"
     looks 1
   done
-  for name in 'CI result' preflight 'lint (windows-2022)' 'test (macos-15, false, macos-apple-silicon)'; do
+  for name in "${ci_names[@]}"; do
     JOBS="drop_ci_job:$name" reject 'wait:success' --check-ci "'$name' on $GOOD_SHA is missing"
   done
   JOBS=skipped_job reject 'wait:success' --wait-ci 'is skipped'

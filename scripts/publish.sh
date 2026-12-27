@@ -34,7 +34,6 @@ required_ci_jobs=(
   "preflight"
   "lint (ubuntu-24.04, --features ff-worker/heif)"
   "lint (windows-2022)"
-  "lint (macos-15)"
   "test (ubuntu-24.04, true, linux-x64)"
   "test (macos-15, false, macos-apple-silicon)"
   "test (windows-2022, false)"

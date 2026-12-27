@@ -53,7 +53,7 @@ export function requiredJobs(kind) {
     .split('required_' + kind + '_jobs=(\n')[1]
     ?.split('\n)')[0];
   const names = list?.split('\n').map((line) => line.match(/^  "([^"]+)"$/)?.[1]);
-  ok(names?.every(Boolean) && names.length >= 8, 'Cannot read the release gates');
+  ok(names?.every(Boolean) && names.length >= (kind === 'ci' ? 7 : 8), 'Cannot read the release gates');
   return names;
 }
 

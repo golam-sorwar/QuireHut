@@ -182,7 +182,7 @@ export async function planRetry(run, jobs, get) {
   const targets = failed.filter(
     (j) => !(run.path === ci && j.name === 'CI result' && j.conclusion === 'failure' && failed.length > 1),
   );
-  // Both Mac jobs can exhaust the hosted queue together. A failed-jobs
+  // Several jobs can exhaust the hosted queue together. A failed-jobs
   // request is safe only when the gate is the sole additional failure.
   if (run.path === ci && targets.length > 1 && !cancelled) {
     const gate = failed.find((j) => j.name === 'CI result' && j.conclusion === 'failure');
