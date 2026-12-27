@@ -39,7 +39,12 @@ const platforms = [
     icon: 'M3 4l8-1v8H3zm10-1 8-1v9h-8zM3 13h8v8l-8-1zm10 0h8v9l-8-1z',
     files: [
       {
-        label: 'Windows x64',
+        label: 'Windows Standard',
+        file: 'QuireHut-windows-x64-standard-setup.exe',
+        steps: 'Recommended if Microsoft WebView2 is already installed. Setup uses the copy on your computer.'
+      },
+      {
+        label: 'Windows Full offline',
         file: 'QuireHut-windows-x64-setup.exe',
         steps: 'Run the installer and follow the steps. Larger because it includes the Windows browser display component.'
       }
@@ -132,7 +137,7 @@ onMounted(() => {
         Check <strong>Apple menu → About This Mac</strong>. Choose Apple silicon for an Apple chip (M1 or later) or Intel for an Intel processor.
       </p>
       <div class="options">
-        <div v-for="item in os.files" :key="item.file">
+        <div v-for="item in os.files.filter(item => sizeOf(item.file))" :key="item.file">
           <a :href="downloadBase + item.file" :aria-label="`Download ${item.label} (${sizeOf(item.file)})`">
             <svg width="18" height="18" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5" />

@@ -12,6 +12,26 @@ Windows and macOS may warn about an unknown publisher. Before you continue, [che
 
 Stop immediately if a checksum does not match, the file came from an unfamiliar site, unexpected prompts appear, or your work or school device policy forbids unsigned software. If installation is blocked or confusing, [report the problem](https://github.com/golam-sorwar/QuireHut/issues/new/choose) using made-up example files only — never private documents.
 
+## Install on Windows
+
+1. If both editions are listed, choose **Standard** for Windows 11 or a Windows 10 PC with Microsoft WebView2. Choose **Full offline** if you are unsure, need to install offline or see a message that WebView2 is missing. Both install the same app.
+2. [Check the file](#check-the-download), then double-click it. If Windows shows an unknown publisher warning, follow the [Windows safety steps](download-safety.md#open-on-windows-smartscreen).
+3. Follow the installer and open **QuireHut** from the Start menu.
+
+## Install on macOS
+
+1. Open **Apple menu → About This Mac**. Match the chip to **Apple silicon** or **Intel** above.
+2. [Check the download](#check-the-download), open the disk image and drag **QuireHut** into **Applications**.
+3. Open it from **Applications**. If you see an unidentified developer warning, follow the [Mac safety steps](download-safety.md#open-on-macos-sequoia-and-tahoe).
+
+The [Mac terminal installer](https://github.com/golam-sorwar/QuireHut/blob/main/packaging/install-mac.sh) can also choose the disk image and check the download for you. Read the script before running it.
+
+## Install on Linux
+
+1. Choose the **Debian package** or **AppImage** above and [check the download](#check-the-download).
+2. Open the Debian package with your software installer. For an AppImage, open **Properties** and allow the file to run as a program.
+3. Launch QuireHut from the applications menu or double-click the AppImage.
+
 ## Check the download
 
 This check confirms that the file arrived exactly as published. It uses a terminal, so ask your IT support if that is new to you.
