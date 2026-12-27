@@ -337,21 +337,35 @@ fn inspect(name: &str, root: &Path, layout: Layout, stop: &AtomicBool, until: In
     Ok(source)
 }
 
+#[cfg(test)]
 fn review(home: &Path, stop: &AtomicBool) -> Result<CareExtraReview> {
+    authorised_review(home, true, stop)
+}
+fn authorised_review(home: &Path, protected: bool, stop: &AtomicBool) -> Result<CareExtraReview> {
     let until = Instant::now() + Duration::from_secs(3);
     let mut sources = vec![];
     for (name, dir, layout) in locations(home) {
         if stop.load(Relaxed) {
             return Err(FfError::Cancelled);
         }
-        sources.push(inspect(name, &dir, layout, stop, until)?);
+        if !protected && dir.starts_with(home.join("Library")) {
+            sources.push(CareExtraSource {
+                name: name.into(),
+                status: "Permission needed".into(),
+                bytes: None,
+                files: 0,
+                models: vec![],
+            });
+        } else {
+            sources.push(inspect(name, &dir, layout, stop, until)?);
+        }
     }
     sources.sort_by_key(|s| std::cmp::Reverse(s.bytes));
     Ok(CareExtraReview { sources })
 }
 
-pub(crate) fn extra_sources(stop: &AtomicBool) -> Result<CareExtraReview> {
-    review(&home()?, stop)
+pub(crate) fn extra_sources(protected: bool, stop: &AtomicBool) -> Result<CareExtraReview> {
+    authorised_review(&home()?, protected, stop)
 }
 
 #[cfg(test)]

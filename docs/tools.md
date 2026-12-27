@@ -4,25 +4,27 @@ On **Home**, search for a tool by the name in bold. With a document open, press 
 
 [PDFs and forms](#pdfs-and-forms) · [Pictures and scans](#pictures-and-scans) · [Markdown](#markdown-studio) · [Spreadsheets](#data-studio) · [Video and audio](#capture-and-media) · [Files and automation](#files-and-automation)
 
-## System Care
+## QuireHut Computer Care
 
-Open [System Care](help.md#system-care) from Home without a document.
+Open [QuireHut Computer Care](help.md#quirehut-computer-care) from Home without a document.
 
 | You want to | Start here |
 | --- | --- |
-| Sort files by kind | **Space → Tidy Downloads** |
+| Explain hard-to-find disk usage | [Space → Hidden space](help.md#understand-hidden-space) |
+| Check or change what Computer Care may inspect | [Privacy → Permissions](help.md#choose-what-computer-care-can-check) |
+| Sort files by kind | **Space → All tools → Tidy Downloads** |
 | Find an app using a file | **Speed → What is using this?** |
-| Return files after a restart | **Safety Net → Open Recovery** |
+| Understand helpers and old versions | **Apps → Behind the scenes** |
 | Find the right room for a question | **Ask Care** |
 | Check all six areas | **Overview → Check this computer** |
-| Check memory, processor, uptime or free space | **Device info** in the [System Care header](help.md#system-care) |
+| Check memory, processor, battery details or free space | **Device info** in the [QuireHut Computer Care header](help.md#quirehut-computer-care) |
 | Find matching files or similar photos | **Space → Another drive or folder**, then **Compare file contents** |
 | Review older caches or move an extra copy | **Clean up → Check caches** or **Check copies** |
 | Undo a move after restarting | **Safety Net → Open Recovery** |
 | Investigate an app that opens at sign-in | **Apps → Review local apps** |
 | Review an uninstall and check for leftover caches | [Remove an app](help.md#review-an-app-before-removing-it) in **Apps** |
 | Check browser caches or clear the recent list | **Privacy** |
-| Compare queue activity during a slowdown | **Speed → Start sampling** |
+| Compare queue activity during a slowdown | **Speed → See what’s busy → Start checking** |
 | Estimate space for a job | **Fix it → Check space** |
 | Watch free space or CPU while using other tools | [Fix it → Background checks](help.md#get-warnings-while-quirehut-is-open) |
 

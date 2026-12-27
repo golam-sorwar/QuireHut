@@ -28,10 +28,11 @@ pub(crate) fn read(_broker: &Broker, tokens: &[String]) -> Vec<CareIcon> {
     }
     #[cfg(target_os = "linux")]
     let viewer = ff_jobs::Viewer::new(_broker.worker_path().to_path_buf(), _broker.scratch.clone());
+    let epoch = super::apps::icon_generation();
     let until = Instant::now() + Duration::from_secs(3);
     super::apps::icon_sources(tokens)
         .into_iter()
-        .take_while(|_| Instant::now() < until)
+        .take_while(|_| epoch == super::apps::icon_generation() && Instant::now() < until)
         .filter_map(|(token, path)| {
             #[cfg(target_os = "linux")]
             let image = linux_icon(_broker, &viewer, &path, until)?;

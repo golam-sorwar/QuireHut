@@ -474,6 +474,21 @@ impl Broker {
         self.care.is_reference(path)
     }
 
+    pub(crate) fn care_folders(&self) -> bool {
+        self.lock().settings.care_folder_choice == Some(true)
+    }
+
+    pub(crate) fn care_protected(&self) -> bool {
+        !cfg!(target_os = "macos") || self.lock().settings.care_protected_choice == Some(true)
+    }
+
+    fn care_folder_access(&self) -> Result<()> {
+        if self.lock().settings.care_folder_choice != Some(true) {
+            return Err(FfError::invalid("allow folder sizes in Computer Care first"));
+        }
+        Ok(())
+    }
+
     pub(crate) fn care_ignored(&self, source: &str) -> bool {
         self.lock()
             .settings
@@ -3080,7 +3095,26 @@ impl Broker {
                 if previous.keep_recents != settings.keep_recents {
                     self.history.keep(settings.keep_recents);
                 }
-                self.lock().settings = settings.clone();
+                {
+                    // Invalidate capabilities before publishing a narrower choice. No
+                    // reader can combine a new generation with the previous settings.
+                    let mut state = self.lock();
+                    let before = &state.settings;
+                    let revoked = |from: Option<bool>, to: Option<bool>| from == Some(true) && to != Some(true);
+                    if revoked(before.care_folder_choice, settings.care_folder_choice)
+                        || revoked(before.care_protected_choice, settings.care_protected_choice)
+                    {
+                        self.cleanup.revoke();
+                        self.care.cancel_automatic();
+                        crate::system_care::apps::forget_inventory();
+                    }
+                    if before.care_folder_choice != settings.care_folder_choice
+                        || before.care_protected_choice != settings.care_protected_choice
+                    {
+                        crate::system_care::forget_selections();
+                    }
+                    state.settings = settings.clone();
+                }
                 self.shell.emit(Event::SettingsChanged(Box::new(settings)));
                 done()
             }
@@ -3188,13 +3222,82 @@ impl Broker {
                 self.shell.manage_apps(startup)?;
                 done()
             }
-            Command::CareTrash { id } => to_json(
-                self.care
-                    .task(&id, None, |_, stop| crate::system_care::trash::review(stop))?,
-            ),
+            Command::CareTrash { id } => self.cleanup.checked(|| {
+                if !self.care_protected() {
+                    return Err(FfError::invalid("review protected app data before measuring Trash"));
+                }
+                to_json(
+                    self.care
+                        .task(&id, None, |_, stop| crate::system_care::trash::review(stop))?,
+                )
+            }),
             Command::CareOpenTrash => {
                 self.shell.open_trash()?;
                 done()
+            }
+            Command::CareAccess { protected } => self.cleanup.checked(|| {
+                let allowed = if protected {
+                    self.care_protected()
+                } else {
+                    self.care_folders()
+                };
+                to_json(crate::system_care::permissions::reading(protected, allowed))
+            }),
+            Command::CareFolderSettings {} => {
+                self.shell.folder_settings()?;
+                done()
+            }
+            Command::CareAccessSettings {} => {
+                if self.lock().settings.care_protected_choice != Some(true) {
+                    return Err(FfError::invalid("review protected app data first"));
+                }
+                self.shell.access_settings()?;
+                done()
+            }
+            Command::CareAppReveal { token } => {
+                crate::system_care::apps::reveal(self, &token)?;
+                done()
+            }
+            Command::CareHiddenFolder { kind } => {
+                self.care_folder_access()?;
+                #[cfg(target_os = "macos")]
+                {
+                    // Only built-in applications on the sealed system volume are launch targets.
+                    let app = match kind.as_str() {
+                        "messages" => Some("/System/Applications/Messages.app"),
+                        "mail" | "attachments" => Some("/System/Applications/Mail.app"),
+                        "photos" => Some("/System/Applications/Photos.app"),
+                        "notes" => Some("/System/Applications/Notes.app"),
+                        _ => None,
+                    };
+                    if let Some(app) = app {
+                        self.shell.open(std::path::Path::new(app))?;
+                        return done();
+                    }
+                }
+                let folder = self.cleanup.checked(|| {
+                    self.care_folder_access()?;
+                    crate::system_care::hidden_folder(&kind, self.care_protected())
+                })?;
+                self.shell.open(&folder)?;
+                done()
+            }
+            Command::CareSelectedFiles { tokens } => {
+                self.care_folder_access()?;
+                if tokens.is_empty()
+                    || tokens.len() > 32
+                    || tokens.iter().any(|token| token.is_empty() || token.len() > 128)
+                {
+                    return Err(FfError::invalid("choose up to 32 files"));
+                }
+                let Some(folder) = self.shell.pick_folder() else {
+                    return to_json(Vec::<String>::new());
+                };
+                let inputs = self.cleanup.checked(|| {
+                    self.care_folder_access()?;
+                    crate::system_care::selected_files(&tokens, &folder)
+                })?;
+                to_json(self.add(inputs))
             }
             Command::CareStorageSettings {} => {
                 self.shell.storage_settings()?;
@@ -3216,23 +3319,41 @@ impl Broker {
                 done()
             }
             Command::CareLeftovers { id, plan } => {
+                if !self.care_protected() {
+                    return Err(FfError::invalid("review protected app data first"));
+                }
                 let label = self.removals.removed_label(&plan)?;
                 to_json(
                     self.care
-                        .task(&id, None, |_, stop| self.cleanup.leftovers(&label, stop))?,
+                        .task(&id, None, |_, stop| self.cleanup.leftovers(self, &label, stop))?,
                 )
             }
             Command::CareDevice => to_json(crate::system_care::device::details()),
-            Command::CareAppFacts { tokens } => to_json(crate::system_care::apps::app_facts(&tokens)),
+            Command::CareAppFacts { tokens } => self
+                .cleanup
+                .checked(|| to_json(crate::system_care::apps::app_facts(&tokens))),
             Command::CareSpeed => to_json(crate::system_care::activity::sample_window()),
             Command::CareSpaceDeep {
                 id,
                 personal,
                 libraries,
-            } => to_json(self.care.space_deep(self, &id, personal, libraries)?),
+            } => {
+                if personal || libraries {
+                    self.care_folder_access()?;
+                }
+                let result = self.care.space_deep(self, &id, personal, libraries)?;
+                if personal || libraries {
+                    self.care_folder_access()?;
+                }
+                to_json(result)
+            }
             Command::CareActivity => to_json(crate::system_care::activity::sample()),
-            Command::CareIcons { tokens } => to_json(crate::system_care::icons::read(self, &tokens)),
-            Command::CareApps => to_json(crate::system_care::apps::display_inventory()),
+            Command::CareIcons { tokens } => self
+                .cleanup
+                .checked(|| to_json(crate::system_care::icons::read(self, &tokens))),
+            Command::CareApps => self
+                .cleanup
+                .checked(|| to_json(crate::system_care::apps::display_inventory(self))),
             Command::CareVitals => to_json(crate::system_care::vitals(self, self.scratch_place())),
             Command::CareVolumeUse => to_json(crate::system_care::insight::volume_use(self.shell.pick_folder())?),
             Command::CareFileUse => to_json(crate::system_care::insight::file_use(
@@ -3254,7 +3375,17 @@ impl Broker {
                 id,
                 personal,
                 libraries,
-            } => to_json(self.care.space(self, &id, personal, libraries.unwrap_or(false))?),
+            } => {
+                let libraries = libraries.unwrap_or(false);
+                if personal || libraries {
+                    self.care_folder_access()?;
+                }
+                let result = self.care.space(self, &id, personal, libraries)?;
+                if personal || libraries {
+                    self.care_folder_access()?;
+                }
+                to_json(result)
+            }
             Command::CareCompareArchive {
                 id,
                 grant,
@@ -3287,7 +3418,7 @@ impl Broker {
             Command::CareHistory { action, token } => to_json(self.history.review(&action, token.as_deref())?),
             Command::CareCaches { id, browser } => to_json(
                 self.care
-                    .task(&id, None, |_, stop| self.cleanup.caches(browser, stop))?,
+                    .task(&id, None, |_, stop| self.cleanup.caches(self, browser, stop))?,
             ),
             Command::CareCopies { id } => {
                 let chosen = self.shell.pick_files(true, &[]);
@@ -3323,10 +3454,10 @@ impl Broker {
             Command::CareScanProgress { id, paused } => to_json(self.care.progress(&id, paused)),
             Command::EnterCareFolder { grant, token } => to_json(self.care.enter(&grant, &token)?),
             Command::CareReference { grant, protect } => to_json(self.care.reference(&grant, protect)?),
-            Command::CareExtraSources { id } => to_json(
-                self.care
-                    .task(&id, None, |_, stop| crate::system_care::cleanup::extra_sources(stop))?,
-            ),
+            Command::CareExtraSources { id } => to_json(self.care.task(&id, None, |_, stop| {
+                self.cleanup
+                    .checked(|| crate::system_care::cleanup::extra_sources(self.care_protected(), stop))
+            })?),
             Command::PickCareFolder => {
                 let folder = self.shell.pick_folder().map(|p| self.care.grant(p)).transpose()?;
                 to_json(folder)

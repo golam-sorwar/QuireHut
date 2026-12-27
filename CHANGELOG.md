@@ -1,15 +1,19 @@
 # Changelog
 
-## Desktop · Unreleased
+## 1.1.0 · Computer Care
+
+- Open **Space → Hidden space** to see where measured space goes. Compare sizes and see what each choice would change. Locations that couldn’t be measured stay separate.
+- Open **Privacy → Permissions** to choose which folders to include. Protected app data on Mac has a separate choice. You can turn access off and recheck.
+- In **Apps → Behind the scenes**, review helpers and login items. Where the computer can’t verify a detail, follow the steps to check it yourself.
 
 - The sidebar uses all four colours of the logo, one for each place. Pinned tools have their own heading, and **Settings** stays in reach at the bottom. The button that collapses the sidebar is beside the name.
 - Sort selected Downloads and return them later. Compare an archive by content, keep one original in each set of exact copies and check selected project builds. Restore files across saved groups in Safety Net.
 - Check which apps have a file open, look for a backup record, compare apps during installation and check a chosen PDF for private details.
 - See which app locations were checked, compare whole-computer activity with the busiest apps, and see how much storage remains unidentified. Review locked and recent caches separately. Choose low-space warnings and a login reminder without storing an app name.
-- Explore System Care by icon. Icons lift briefly when you open a room or a detail, unless you prefer reduced motion. Ask Care opens a room from a short question. See what was checked, switch rooms without losing a selection and return to Safety Net to restore files.
+- Explore QuireHut Computer Care by icon. Icons lift briefly when you open a room or a detail, unless you prefer reduced motion. Ask Care opens a room from a short question. See what was checked, switch rooms without losing a selection and return to Safety Net to restore files.
 - Open Space for a map of measured locations, include personal folders by choice and set a space goal. Choose which exact copy to keep without picking the same files again.
 - Review larger groups of caches, see progress and restore one file or a group. Moving files to Recovery frees no space. Permanent cache deletion needs separate approval.
-- Choose **Check this computer** in System Care to review six results, see which locations could not be checked and confirm one cleanup plan. Remember size totals only if you choose. Use the shared ignore list to keep a source out of cleanup.
+- Choose **Check this computer** in QuireHut Computer Care to review six results, see which locations could not be checked and confirm one cleanup plan. Remember size totals only if you choose. Use the shared ignore list to keep a source out of cleanup.
 - Review selected package downloads, local models, projects and Trash. Move selected cache files or verified extra copies into local Recovery. Restore batches after restarting.
 - Explore Space Map, pause a large check, protect a reference folder, compare with an archive and save totals without folder names. Find exact copies and compare similar photos with a slider.
 - Compare apps, recognise them by their icons where available and review removal in **Apps**. For eligible installations, send a Mac app to Trash, open Windows Installer or request removal of a Linux Flatpak for your account. After checking the result, you can review older cache files for supported apps. Recovery can restore these files. It cannot reinstall an app.

@@ -2788,6 +2788,26 @@ fn system_care_applies_only_the_previewed_cache_and_can_restore_before_discard()
 }
 
 #[test]
+fn computer_care_cannot_measure_or_open_private_places_without_a_folder_choice() {
+    let a = app();
+    for protected in [true, false] {
+        let reading = a.call(json!({"do":"careAccess","protected":protected})).unwrap();
+        assert!(reading.as_array().unwrap().iter().all(|v| v["status"] == "unknown"));
+    }
+    for req in [
+        json!({"do":"careSpace", "id":"a", "personal":true}),
+        json!({"do":"careSpaceDeep", "id":"b", "personal":false, "libraries":true}),
+        json!({"do":"careHiddenFolder","kind":"backups"}),
+        json!({"do":"careSelectedFiles","tokens":["example"]}),
+        json!({"do":"careAccessSettings"}),
+        #[cfg(target_os = "macos")]
+        json!({"do":"careTrash","id":"trash"}),
+    ] {
+        assert!(a.call(req).is_err());
+    }
+}
+
+#[test]
 fn system_care_management_never_accepts_a_program_or_destination() {
     assert!(serde_json::from_value::<Command>(json!({"do":"careStorageSettings"})).is_ok());
     for field in ["url", "path", "command", "uninstall"] {

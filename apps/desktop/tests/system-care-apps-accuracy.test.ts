@@ -154,3 +154,14 @@ it('separates disabled, hidden and unknown login registrations and never treats 
   expect(panel.get('.preview h3').text()).toBe('Chat');
   expect(read).not.toHaveBeenCalled();
 });
+it('sends a reveal capability instead of exposing a filename or granting uninstall', async () => {
+  const panel = mount(AppInventoryReview, {
+    props: { context: context(source([entry('Packaged tool', { viewOnly: true, revealToken: 'private-capability' })])) },
+  });
+  await flushPromises();
+  expect(panel.find('[data-testid=sc-app-review]').exists()).toBe(false);
+  expect(panel.html()).not.toContain('private-capability');
+  await panel.get('[data-testid=sc-app-reveal]').trigger('click');
+  await flushPromises();
+  expect(read.mock.calls).toEqual([['careAppReveal', { token: 'private-capability' }]]);
+});

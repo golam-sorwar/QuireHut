@@ -81,10 +81,20 @@ pub(super) struct Source {
     pub locks: Vec<PathBuf>,
 }
 impl Source {
+    fn lock_state(&self) -> std::result::Result<bool, &'static str> {
+        let mut locked = false;
+        for path in &self.locks {
+            match fs::symlink_metadata(path) {
+                Ok(_) => locked = true,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return Err("Not allowed"),
+                Err(_) => return Err("Missing or unavailable"),
+            }
+        }
+        Ok(locked)
+    }
     fn locked(&self) -> bool {
-        self.locks
-            .iter()
-            .any(|p| !matches!(fs::symlink_metadata(p),Err(e) if e.kind()==std::io::ErrorKind::NotFound))
+        self.lock_state() != Ok(false)
     }
     // Supporting evidence can disappear after review. Recheck the index, user
     // profile and lock files on every operation, not just during discovery.
@@ -158,6 +168,7 @@ fn directory(dir: &Path) -> std::result::Result<(), &'static str> {
         match fs::symlink_metadata(parent) {
             Ok(m) if m.is_dir() && ordinary(&m) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err("Missing"),
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return Err("Not allowed"),
             _ => return Err("Missing or unavailable"),
         }
     }
@@ -439,6 +450,28 @@ pub(super) fn eligible_at(home: &Path, item: &Pick) -> bool {
     .eligible(item)
 }
 
+pub(super) fn restricted(browser: bool, stop: &AtomicBool) -> Result<Scan> {
+    // Browser profile discovery itself can trigger an OS prompt.
+    let mut result = if browser {
+        scan(Vec::new(), stop)?
+    } else {
+        scan(
+            sources(&home()?, false)
+                .into_iter()
+                .filter(|s| s.kind != Kind::Script)
+                .collect(),
+            stop,
+        )?
+    };
+    result.sources.push(CareSource {
+        name: if browser { "Browser profiles" } else { "Editor caches" }.into(),
+        status: "Permission needed".into(),
+        count: 0,
+        waiting: None,
+    });
+    Ok(result)
+}
+
 pub(super) fn discover(browser: bool, stop: &AtomicBool) -> Result<Scan> {
     scan(sources(&home()?, browser), stop)
 }
@@ -459,6 +492,8 @@ impl Walk {
     fn new(source: Source) -> Self {
         let mut pending = vec![];
         let status = if let Err(status) = directory(&source.dir) {
+            status
+        } else if let Err(status) = source.lock_state() {
             status
         } else if source.locked() || source.editor_busy() {
             // Metadata only. A locked walk never creates a selectable item, even
@@ -498,10 +533,17 @@ impl Walk {
                 self.status = "Partial";
                 return;
             }
-            let Ok(reader) = fs::read_dir(dir) else {
-                *skipped += 1;
-                self.status = "Partial";
-                return;
+            let reader = match fs::read_dir(dir) {
+                Ok(reader) => reader,
+                Err(e) => {
+                    *skipped += 1;
+                    self.status = if e.kind() == std::io::ErrorKind::PermissionDenied {
+                        "Not allowed"
+                    } else {
+                        "Partial"
+                    };
+                    return;
+                }
             };
             self.current = Some((reader, level));
         }

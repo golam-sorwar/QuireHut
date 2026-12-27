@@ -1,5 +1,40 @@
 //! Automatic observations return category totals. They never mint folder or file grants.
+mod access;
+use access::Access;
+#[cfg(test)]
+mod coverage;
+mod hidden;
 mod platform;
+mod selection;
+use hidden::CareHiddenPlace;
+pub(crate) use selection::{forget_selections, selected_files};
+
+pub(super) fn connected_roots(home: &std::path::Path) -> Vec<std::path::PathBuf> {
+    platform::roots(home)
+        .into_iter()
+        .filter(|path| super::insight::local_mount(path))
+        .collect()
+}
+
+pub(crate) fn hidden_folder(kind: &str, protected: bool) -> ff_core::Result<std::path::PathBuf> {
+    let home = std::env::home_dir().ok_or_else(unavailable)?;
+    let relative = hidden::location(kind).ok_or_else(unavailable)?;
+    let access = Access {
+        protected: !cfg!(target_os = "macos") || protected,
+        drives: false,
+    };
+    if access.omits(Path::new(relative)) {
+        return Err(unavailable());
+    }
+    let home = checked_home(&home)?;
+    let area = approved(&home.path, relative)?.ok_or_else(unavailable)?;
+    if area.key.zip(home.key).is_some_and(|(a, b)| a.0 != b.0) {
+        return Err(unavailable());
+    }
+    home.root.check()?;
+    area.root.check()?;
+    Ok(area.path)
+}
 
 use super::{
     duplicates::managed, label, ordinary, scan, unavailable, Broker, CareFolder, CareRow, Reviews, Scope, MAX_BYTES,
@@ -19,6 +54,9 @@ use ts_rs::TS;
 #[derive(Clone, Debug, Default, Serialize, TS)]
 #[ts(export)]
 pub(super) struct CareSlice {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    selection: Option<String>,
     name: String,
     logical: u64,
     files: usize,
@@ -34,6 +72,12 @@ pub(super) struct CareSlice {
 #[ts(export)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct CareSpaceFacts {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    hidden: Option<Vec<CareHiddenPlace>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    visible: Option<u64>,
     cache_bytes: u64,
     identified: u64,
     unknown: Option<u64>,
@@ -104,8 +148,7 @@ const PERSONAL: &[(&str, &str)] = &[
     ("Desktop", "Desktop"),
 ];
 
-// This additional access is requested separately. Only the displayed names and top-level
-// groups leave the broker. We never traverse accounts, Keychains, Mail or cloud containers.
+// Legacy quick-reading areas. Access checks are applied before probing any named root.
 const LIBRARIES: &[(&str, &str)] = &[
     ("Movies", "Movies"),
     ("Videos", "Videos"),
@@ -188,6 +231,16 @@ const SYSTEM: &[(&str, &str)] = &[
     ("System/Applications", "Apps"),
     ("Library/Developer", "Developer tools"),
     ("System/Library", "System"),
+    ("private/var/vm", "Memory and sleep files"),
+    ("Library/Audio", "Sound libraries and plug-ins"),
+    ("Library/Application Support/Logic", "Sound libraries and plug-ins"),
+    ("Library/Application Support/GarageBand", "Sound libraries and plug-ins"),
+    (".Spotlight-V100", "Search index"),
+    ("Library/Updates", "System updates"),
+    (
+        "Library/Application Support/com.apple.idleassetsd",
+        "Apple models and wallpapers",
+    ),
 ];
 #[cfg(target_os = "linux")]
 const SYSTEM: &[(&str, &str)] = &[
@@ -209,6 +262,7 @@ const SYSTEM: &[(&str, &str)] = &[
     ("Program Files (x86)", "Apps"),
     ("Windows", "System"),
     ("Windows.old", "Previous Windows"),
+    ("ProgramData/Microsoft/Search/Data", "Search index"),
 ];
 
 fn cache(label: &str) -> bool {
@@ -219,12 +273,17 @@ fn cache(label: &str) -> bool {
 }
 
 struct Walk<'a> {
+    home: &'a Path,
+    access: Access,
     stop: &'a AtomicBool,
+    revision: Option<usize>,
     until: Instant,
     left: usize,
     seen: HashSet<(u64, u64)>,
     deep: bool,
     facts: CareSpaceFacts,
+    #[cfg(target_os = "linux")]
+    boundaries: HashSet<std::path::PathBuf>,
 }
 
 fn private_name(path: &Path) -> String {
@@ -309,14 +368,16 @@ fn add_row(total: &mut CareFolder, mut row: CareRow) {
     }
 }
 impl Walk<'_> {
+    #[allow(clippy::too_many_arguments)]
     fn area(
         &mut self,
         root: &Scope,
         total: &mut CareFolder,
-        category: &str,
+        category: &'static str,
         names: bool,
         personal: bool,
         roots: &HashSet<std::path::PathBuf>,
+        mut ledger: Option<&mut hidden::Ledger>,
     ) -> Result<CareRow> {
         root.root.check()?;
         let mut row = CareRow {
@@ -325,12 +386,19 @@ impl Walk<'_> {
             allocated: Some(0),
             ..Default::default()
         };
-        let mut stack = vec![fs::read_dir(&root.path).map_err(|_| unavailable())?];
+        let mut stack = vec![(
+            fs::read_dir(&root.path).map_err(|_| unavailable())?,
+            hidden::Area::root(category),
+        )];
         let mut groups = BTreeMap::<String, CareSlice>::new();
         let mut largest = Vec::new();
         let mut local = if self.deep { 2_000_000 } else { 5_000 };
-        while let Some(dir) = stack.last_mut() {
-            if self.stop.load(Relaxed) {
+        while let Some((dir, inherited)) = stack.last_mut() {
+            if self.stop.load(Relaxed)
+                || self
+                    .revision
+                    .is_some_and(|generation| generation != selection::revision())
+            {
                 return Err(FfError::Cancelled);
             }
             let Some(entry) = dir.next() else {
@@ -345,20 +413,62 @@ impl Walk<'_> {
             }
             self.left -= 1;
             local -= 1;
-            let Some((entry, meta)) = entry.ok().and_then(|e| e.metadata().ok().map(|m| (e, m))) else {
+            let Ok(entry) = entry else {
                 row.skipped += 1;
                 continue;
             };
             let path = entry.path();
+            #[cfg(target_os = "linux")]
+            if self.boundaries.contains(&path) {
+                row.skipped += 1;
+                continue;
+            }
             let name = entry.file_name();
             let lower = name.to_string_lossy().to_ascii_lowercase();
+            #[cfg(windows)]
+            if category == "Memory and sleep files"
+                && !matches!(lower.as_str(), "pagefile.sys" | "swapfile.sys" | "hiberfil.sys")
+            {
+                continue;
+            }
+            if cloud(&lower) || ledger.is_some() && inherited.excludes(&lower) {
+                row.skipped += 1;
+                if cloud(&lower) {
+                    self.facts.cloud += 1;
+                }
+                continue;
+            }
+            let in_home = path.strip_prefix(self.home).ok();
+            if in_home.is_some_and(|p| self.access.omits(p)) {
+                if !self.facts.reasons.iter().any(|r| r == "Protected app data") {
+                    self.facts.reasons.push("Protected app data".into());
+                }
+                row.skipped += 1;
+                continue;
+            }
+            let meta = match entry.metadata() {
+                Ok(m) => m,
+                Err(e) => {
+                    if e.kind() == std::io::ErrorKind::PermissionDenied && self.facts.reasons.len() < 64 {
+                        if let Some(reason) = in_home.and_then(access::denial) {
+                            self.facts.reasons.push(reason.into());
+                        }
+                    }
+                    row.skipped += 1;
+                    continue;
+                }
+            };
+            #[cfg(windows)]
+            if category == "Memory and sleep files" && !meta.is_file() {
+                continue;
+            }
             if meta.is_dir() && roots.contains(&path) {
                 // A more specific area (e.g. phone backups inside app data) has its own reading.
                 continue;
             }
             let bundle = lower.ends_with(".app") && category == "Apps" || photo(&lower) && category == "Pictures";
             if !root.accepts(&path, &meta)
-                || managed(&name) && !bundle
+                || ledger.is_none() && managed(&name) && !bundle
                 || (personal && lower.starts_with('.'))
                 || category == "App data"
                     && matches!(
@@ -367,26 +477,38 @@ impl Walk<'_> {
                     )
             {
                 row.skipped += 1;
-                if cloud(&lower) {
-                    self.facts.cloud += 1;
-                }
                 continue;
             }
+            let relative = path.strip_prefix(&root.path).map_err(|_| unavailable())?;
+            let area = if ledger.is_some() {
+                inherited.child(relative, &lower, &meta)
+            } else {
+                *inherited
+            };
             if meta.is_dir() {
                 total.directories += 1;
                 if stack.len() >= MAX_DEPTH {
                     total.truncated = true;
                     total.scan_limited = Some(true);
                     row.skipped += 1;
-                } else if let Ok(entries) = fs::read_dir(path) {
-                    stack.push(entries);
+                } else if let Ok(entries) = fs::read_dir(&path) {
+                    stack.push((entries, area));
                 } else {
                     row.skipped += 1;
+                    if ledger.is_some() && self.facts.reasons.len() < 64 {
+                        self.facts
+                            .reasons
+                            .push(in_home.and_then(access::denial).unwrap_or_else(|| area.reason()).into());
+                    }
                 }
                 continue;
             }
             let Some(allocated) = platform::allocated(&entry, &meta) else {
                 row.skipped += 1;
+                #[cfg(windows)]
+                if category == "Memory and sleep files" {
+                    self.facts.reasons.push(category.into());
+                }
                 continue;
             };
             if total.logical.saturating_add(meta.len()) > MAX_BYTES
@@ -398,7 +520,16 @@ impl Walk<'_> {
             if !scan::count_once(&entry, &meta, &mut self.seen, &mut total.linked, &mut row.skipped) {
                 continue;
             }
-            let relative = path.strip_prefix(&root.path).map_err(|_| unavailable())?;
+            total.logical += meta.len();
+            *total.allocated.get_or_insert(0) += allocated;
+            total.files += 1;
+            if cache(area.category) {
+                self.facts.cache_bytes += meta.len();
+            }
+            if let Some(data) = ledger.as_mut() {
+                data.add(area, &root.path, relative, &meta, allocated);
+                continue;
+            }
             let group = detail(relative, category, names);
             let key = if groups.len() < 256 || groups.contains_key(&group) {
                 group
@@ -427,18 +558,14 @@ impl Walk<'_> {
             row.logical += meta.len();
             *row.allocated.get_or_insert(0) += allocated;
             row.files += 1;
-            total.logical += meta.len();
-            *total.allocated.get_or_insert(0) += allocated;
-            total.files += 1;
-            if cache(category) {
-                self.facts.cache_bytes += meta.len();
-            }
-            if personal
+            if names
+                && personal
                 && meta.len() > 0
                 && !matches!(category, "App data" | "Phone backups" | "Trash" | "Virtual machines")
                 && !photo(&private_name(relative).to_ascii_lowercase())
             {
                 largest.push(CareSlice {
+                    selection: None,
                     name: label(&name),
                     logical: meta.len(),
                     files: 1,
@@ -469,6 +596,11 @@ fn reconcile(facts: &mut CareSpaceFacts, total: &CareFolder) {
     // We cannot attribute the excess to a file. Show the separate readings, never scale the claims.
     facts.overlap = used.is_some_and(|n| n < measured);
     facts.identified = if facts.overlap { 0 } else { measured };
+    if facts.overlap {
+        // Do not turn shared blocks into an invented breakdown of volume usage.
+        facts.visible = None;
+        facts.hidden = None;
+    }
     facts.unknown = used.map(|n| n - facts.identified);
 }
 
@@ -480,15 +612,17 @@ enum Phase {
     Fixture,
 }
 
-fn measure_map(home: &Path, personal: bool, libraries: bool, stop: &AtomicBool, phase: Phase) -> Result<CareFolder> {
-    if stop.load(Relaxed) {
-        return Err(FfError::Cancelled);
-    }
+fn checked_home(home: &Path) -> Result<Scope> {
     #[cfg(windows)]
     if !super::apps::fixed_drive(home) {
         return Err(unavailable());
     }
     if !home.is_absolute()
+        || home.parent().is_none()
+        || matches!(
+            home.to_str(),
+            Some("/home" | "/Users" | "/Volumes" | "/var" | "/private")
+        )
         || home.iter().any(managed)
         || !super::insight::local_mount(home)
         || home
@@ -497,7 +631,34 @@ fn measure_map(home: &Path, personal: bool, libraries: bool, stop: &AtomicBool, 
     {
         return Err(unavailable());
     }
-    let home = Scope::new(home)?;
+    Scope::new(home)
+}
+
+#[cfg(test)]
+fn measure_map(
+    home: &Path,
+    personal: bool,
+    libraries: bool,
+    stop: &AtomicBool,
+    phase: Phase,
+    access: Access,
+) -> Result<CareFolder> {
+    measure_at(home, personal, libraries, stop, phase, access, selection::revision())
+}
+
+fn measure_at(
+    home: &Path,
+    personal: bool,
+    libraries: bool,
+    stop: &AtomicBool,
+    phase: Phase,
+    access: Access,
+    revision: usize,
+) -> Result<CareFolder> {
+    if stop.load(Relaxed) || revision != selection::revision() {
+        return Err(FfError::Cancelled);
+    }
+    let home = checked_home(home)?;
     let deep = !matches!(phase, Phase::First);
     let system = matches!(phase, Phase::Full);
     let mut total = CareFolder {
@@ -505,7 +666,10 @@ fn measure_map(home: &Path, personal: bool, libraries: bool, stop: &AtomicBool, 
         ..Default::default()
     };
     let mut walk = Walk {
+        home: &home.path,
+        access,
         stop,
+        revision: (personal || libraries || access.drives).then_some(revision),
         deep,
         until: Instant::now()
             + if deep {
@@ -515,12 +679,20 @@ fn measure_map(home: &Path, personal: bool, libraries: bool, stop: &AtomicBool, 
             },
         left: if deep { 5_000_000 } else { 50_000 },
         seen: HashSet::new(),
+        #[cfg(target_os = "linux")]
+        boundaries: platform::boundaries().ok_or_else(unavailable)?,
+
         facts: CareSpaceFacts {
             continuing: !deep,
             ..Default::default()
         },
     };
+    let opted_in = personal && libraries;
+    let mut ledger = (opted_in && deep).then(hidden::Ledger::default);
     let mut areas = Vec::new();
+    if let Some(data) = ledger.as_mut() {
+        walk.area(&home, &mut total, "", false, false, &HashSet::new(), Some(data))?;
+    }
     for &(relative, label) in PERSONAL
         .iter()
         .filter(|_| personal)
@@ -528,13 +700,47 @@ fn measure_map(home: &Path, personal: bool, libraries: bool, stop: &AtomicBool, 
         .chain(EXTRA.iter().filter(|_| deep))
         .chain(LIBRARIES.iter().filter(|_| libraries))
     {
+        if ledger.is_some() {
+            break;
+        }
         let files = PERSONAL.iter().chain(LIBRARIES).any(|(path, _)| *path == relative);
         let names = files || libraries && matches!(label, "Apps" | "Ollama models" | "LM Studio models");
-        areas.push((home.path.as_path(), relative, label, names, files));
+        areas.push((home.path.as_path(), relative, label, names && !opted_in, files));
     }
     if system {
         let start = home.path.ancestors().last().ok_or_else(unavailable)?;
+        #[cfg(windows)]
+        if let Some(data) = ledger.as_mut() {
+            if let Ok(root) = Scope::new(start) {
+                let area = walk.area(
+                    &root,
+                    &mut total,
+                    "Memory and sleep files",
+                    false,
+                    false,
+                    &HashSet::new(),
+                    Some(data),
+                );
+                match area {
+                    Ok(_) => root.root.check()?,
+                    Err(FfError::Cancelled) => return Err(FfError::Cancelled),
+                    Err(_) => walk.facts.reasons.push("Memory and sleep files".into()),
+                }
+            }
+        }
         for &(relative, label) in SYSTEM {
+            if ledger.is_none()
+                && matches!(
+                    label,
+                    "Memory and sleep files"
+                        | "Search index"
+                        | "System updates"
+                        | "Apple models and wallpapers"
+                        | "Sound libraries and plug-ins"
+                )
+            {
+                continue;
+            }
             areas.push((start, relative, label, libraries && label == "Apps", false));
         }
     }
@@ -543,8 +749,17 @@ fn measure_map(home: &Path, personal: bool, libraries: bool, stop: &AtomicBool, 
         if stop.load(Relaxed) {
             return Err(FfError::Cancelled);
         }
+        if (base == home.path.as_path() || relative.starts_with("Library/Application Support/"))
+            && access.omits(Path::new(relative))
+        {
+            total.skipped += 1;
+            walk.facts.reasons.push("Protected app data".into());
+            continue;
+        }
         let scope = match approved(base, relative) {
             Ok(Some(s)) if !s.key.zip(home.key).is_some_and(|(a, b)| a.0 != b.0) => s,
+            #[cfg(target_os = "macos")]
+            Ok(Some(s)) if ledger.is_some() && platform::shared_system(&home.path, &s.path) => s,
             Ok(None) if !PERSONAL.iter().any(|(path, _)| *path == relative) => continue,
             _ => {
                 total.skipped += 1;
@@ -552,7 +767,8 @@ fn measure_map(home: &Path, personal: bool, libraries: bool, stop: &AtomicBool, 
                 continue;
             }
         };
-        match walk.area(&scope, &mut total, name, names, files, &roots) {
+        match walk.area(&scope, &mut total, name, names, files, &roots, ledger.as_mut()) {
+            Ok(_) if ledger.is_some() => (),
             Ok(row) if row.files > 0 || files || row.skipped > 0 => add_row(&mut total, row),
             Ok(_) => (),
             Err(FfError::Cancelled) => return Err(FfError::Cancelled),
@@ -573,8 +789,17 @@ fn measure_map(home: &Path, personal: bool, libraries: bool, stop: &AtomicBool, 
             walk.facts.additional = platform::additional(&home.path, free, capacity);
         }
     }
-    if system {
+    if system && access.drives {
         walk.facts.volumes = platform::volumes(&home.path);
+    }
+    if let Some(ledger) = ledger {
+        ledger.finish(&mut total, &mut walk.facts, &home, stop, revision, access)?;
+    }
+    if walk
+        .revision
+        .is_some_and(|generation| generation != selection::revision())
+    {
+        return Err(FfError::Cancelled);
     }
     walk.facts.reasons.sort();
     walk.facts.reasons.dedup();
@@ -586,7 +811,7 @@ fn measure_map(home: &Path, personal: bool, libraries: bool, stop: &AtomicBool, 
 
 #[cfg(test)]
 fn measure(home: &Path, personal: bool, libraries: bool, stop: &AtomicBool) -> Result<CareFolder> {
-    measure_map(home, personal, libraries, stop, Phase::Fixture)
+    measure_map(home, personal, libraries, stop, Phase::Fixture, Access::FULL)
 }
 
 impl Reviews {
@@ -601,9 +826,21 @@ impl Reviews {
             if broker.queue.active() > 0 {
                 return Err(FfError::invalid("wait for the export to finish"));
             }
+            let revision = selection::revision();
+            let folders = broker.care_folders();
+            if (personal || libraries) && !folders {
+                return Err(FfError::Cancelled);
+            }
             let home = std::env::home_dir().ok_or_else(unavailable)?;
-            let mut map = measure_map(&home, personal, libraries, stop, phase)?;
+            let access = Access {
+                protected: !cfg!(target_os = "macos") || (personal || libraries) && broker.care_protected(),
+                drives: !cfg!(target_os = "macos") || folders,
+            };
+            let mut map = measure_at(&home, personal, libraries, stop, phase, access, revision)?;
             map.external_drive = super::insight::external_drive();
+            if revision != selection::revision() {
+                return Err(FfError::Cancelled);
+            }
             Ok(map)
         })
     }
@@ -612,6 +849,22 @@ impl Reviews {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_replaced_permission_snapshot_cannot_publish_new_file_choices() {
+        let folder = tempfile::tempdir().unwrap();
+        let previous = selection::revision().wrapping_sub(1);
+        let result = measure_at(
+            folder.path(),
+            true,
+            true,
+            &AtomicBool::new(false),
+            Phase::Fixture,
+            Access::FULL,
+            previous,
+        );
+        assert!(matches!(result, Err(FfError::Cancelled)));
+    }
+
     #[test]
     fn only_a_personal_check_counts_downloads_and_neither_exposes_cache_names() {
         let folder = tempfile::tempdir().unwrap();
@@ -725,7 +978,7 @@ mod tests {
         fs::create_dir(home.join("Movies")).unwrap();
         fs::write(home.join("Movies/Film.mov"), b"frames").unwrap();
         let stop = AtomicBool::new(false);
-        let quick = measure_map(&home, false, true, &stop, Phase::First).unwrap();
+        let quick = measure_map(&home, false, true, &stop, Phase::First, Access::FULL).unwrap();
         assert!(quick.space.unwrap().continuing);
         let measured = measure(&home, false, true, &stop).unwrap();
         assert!(!measured.space.unwrap().continuing);

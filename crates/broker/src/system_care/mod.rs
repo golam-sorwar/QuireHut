@@ -11,9 +11,11 @@ pub(crate) mod insight;
 pub(crate) mod monitor;
 #[cfg(any(windows, target_os = "linux", test))]
 mod packages;
+pub(crate) mod permissions;
 pub(crate) mod removal;
 mod scan;
 mod space;
+pub(crate) use space::{forget_selections, hidden_folder, selected_files};
 pub(crate) mod trash;
 pub(super) fn absent(label: &str) -> bool {
     apps::inventory().absent(label)
@@ -220,6 +222,12 @@ impl Reviews {
             for task in state.running.values().filter(|t| t.scope.as_ref() == Some(&id)) {
                 task.stop.store(true, Relaxed);
             }
+        }
+    }
+
+    pub(crate) fn cancel_automatic(&self) {
+        for task in self.state().running.values().filter(|task| task.scope.is_none()) {
+            task.stop.store(true, Relaxed);
         }
     }
 
@@ -893,6 +901,22 @@ mod tests {
         let shown = label(std::ffi::OsStr::new(&name));
         assert_eq!(shown.chars().count(), 180);
         assert!(shown.starts_with("a�b�"));
+    }
+
+    #[test]
+    fn automatic_revocation_leaves_explicit_folder_tasks_alone() {
+        let d = tempdir().unwrap();
+        let reviews = Reviews::default();
+        let grant = reviews.grant(d.path().into()).unwrap().grant;
+        let (_, chosen) = reviews.begin("explicit", Some(&grant)).unwrap();
+        let result = reviews.task("probe", None, |_, stop| {
+            reviews.cancel_automatic();
+            assert!(stop.load(Relaxed));
+            Ok("old result")
+        });
+        assert!(matches!(result, Err(FfError::Cancelled)));
+        assert!(!chosen.load(Relaxed));
+        assert!(reviews.task("fresh", None, |_, _| Ok(())).is_ok());
     }
 
     #[test]

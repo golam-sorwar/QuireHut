@@ -235,7 +235,7 @@ const flows = {
     writeFileSync(join(dir, 'Subfolder', 'Nested.txt'), 'other');
     const before = digest(join(dir, 'Example.txt'));
     await page.setViewportSize({ width: 1440, height: 900 });
-    await tool('System Care');
+    await tool('Computer Care');
     const care = view().locator('.system-care');
     const active = care.getByRole('tabpanel');
     const back = () => active.getByTestId('sc-task-back').click();
@@ -306,7 +306,22 @@ const flows = {
       assert(!(await entry.isChecked()));
       await entry.check();
       await room('Space');
-      await active.getByTestId('sc-drive-map').waitFor();
+      await active.getByTestId('sc-folder-prompt').waitFor();
+      await active.getByTestId('sc-decline-folders').click();
+      await active.getByTestId('sc-folder-prompt').waitFor({state:'hidden'});
+      await care.getByTestId('sc-space-preferences').click();
+      const access=page.getByTestId('sc-home-choice');
+      assert(!(await access.isChecked()));
+      await access.check();
+      await page.getByRole('dialog').getByRole('button',{name:'Done'}).click();
+      const hidden=active.getByTestId('sc-hidden-open');
+      await page.waitForFunction(()=>document.querySelector('[data-testid="sc-hidden-open"]')?.textContent.includes('hidden places'));
+      await hidden.click();
+      await active.getByTestId('sc-hidden').waitFor();
+      await active.getByText('What happens if it goes?').waitFor();
+      await shot('care-hidden');
+      await active.getByTestId('sc-hidden-back').click();
+      await active.getByTestId('sc-space-tools').click();
       await page.waitForTimeout(410);
       await shot('care-drive');
       const downloaded=join(home,'Downloads','Measure.pdf');
@@ -397,6 +412,15 @@ const flows = {
       assert.equal(await iconMotion('.trail:visible .detail-icon'), 'none');
       assert.equal(await iconMotion('[aria-selected=true] > .care-object'), 'none');
       await page.emulateMedia({ reducedMotion: null });
+      if (process.platform === 'darwin') {
+        await active.getByTestId('sc-trash-access').click();
+        await active.getByTestId('sc-permission-protected').click();
+        await active.getByTestId('sc-permission-review').click();
+        await active.getByTestId('sc-permission-continue').click();
+        await active.getByTestId('sc-permission-off').waitFor();
+        await tools('Clean up');
+        await chooseTask('trash');
+      }
       await active.getByTestId('sc-trash-check').click();
       await active.getByText(/File sizes can differ/).waitFor();
       assert.equal(await active.getByRole('button', { name: /empty trash/i }).count(), 0);
@@ -589,7 +613,11 @@ const flows = {
     await care.getByTestId('sc-maintenance-due').waitFor();
     await care.getByTestId('sc-maintenance-stop').click();
     await back();
-    await tools('Privacy');
+    await care.getByTestId('sc-open-permissions').click();
+    await active.getByTestId('sc-permission-folders').waitFor();
+    await page.waitForTimeout(430);
+    await shot('care-permissions');
+    await back();
     await chooseTask('sharing');
     await answer(join(fx, 'survey.pdf'));
     await active.getByTestId('sc-share-pick').click();
@@ -621,7 +649,7 @@ const flows = {
         await active.evaluate((el) => { el.scrollTop = 0; });
         await page.waitForTimeout(460);
         assert(await active.evaluate((el) => el.scrollWidth <= el.clientWidth + 1), label + ' needs horizontal scrolling');
-        assert(await care.evaluate((el) => el.scrollWidth <= el.clientWidth + 1), 'System Care header overflows');
+        assert(await care.evaluate((el) => el.scrollWidth <= el.clientWidth + 1), 'Computer Care header overflows');
         assert(await care.getByRole('tablist').evaluate(el=>el.clientHeight>=el.scrollHeight-1));
         assert(await active.locator('img.care-object').evaluateAll(imgs=>imgs.some(img=>img.complete&&img.naturalWidth&&img.clientWidth>32)),label+' needs an icon');
         await shot('care-' + width + '-' + label.toLowerCase().replaceAll(' ',''));
@@ -681,9 +709,7 @@ const flows = {
     await care.getByTestId('sc-app-review').click();
     assert(await page.getByTestId('sc-app-submit').isDisabled());
     await page.getByTestId('sc-app-saved').check();
-    await page.getByTestId('sc-app-confirmation').fill('Different app');
-    assert(await page.getByTestId('sc-app-submit').isDisabled());
-    await page.getByTestId('sc-app-confirmation').fill(demo.name);
+    assert.equal(await page.getByTestId('sc-app-confirmation').count(),0,'Moving a reviewed app to Trash needs the checkbox and normal confirmation');
     assert(await page.getByTestId('sc-app-submit').isEnabled());
     await shot('care-uninstall-preview');
     await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
@@ -694,6 +720,10 @@ const flows = {
     await comparison.getByRole('checkbox').first().check();
     await comparison.getByText(/Open Details for individual uninstall options/).waitFor();
     await shot('care-compare-apps');
+    await back();
+    await chooseTask('behind');
+    await active.getByTestId('sc-behind').waitFor();
+    await shot('care-behind');
     assert(!calls.includes('careAppRemove'));
     assert.equal(digest(join(dir, 'Example.txt')), before);
   },

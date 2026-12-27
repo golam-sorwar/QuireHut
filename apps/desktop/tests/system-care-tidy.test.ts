@@ -4,6 +4,8 @@ import TidyDownloads from '@/components/system-care/storage/TidyDownloads.vue';
 import TidyTransfer from '@/components/system-care/storage/TidyTransfer.vue';
 import SpaceActions from '@/components/system-care/storage/SpaceActions.vue';
 import type { SystemCareContext } from '@/lib/system-care/contract';
+import { settings } from '@/lib/store';
+import { reviewAccess } from '@/lib/system-care/review';
 import { transfers } from '@/lib/transfers';
 
 const mocks = vi.hoisted(() => ({ call: vi.fn(), draw: vi.fn() }));
@@ -33,6 +35,27 @@ async function click(w: VueWrapper, name: string) {
   await button!.trigger('click');
   await flushPromises();
 }
+
+it.each([false, true])('offers Mac access before checking Downloads, history only %s', async (historyOnly) => {
+  const permissions = vi.fn();
+  const original = settings.careFolderChoice;
+  settings.careFolderChoice = false;
+  const w = mount(TidyDownloads, {
+    props: {
+      context: { ...context, snapshot: { platform: 'macos' } as NonNullable<SystemCareContext['snapshot']> },
+      historyOnly,
+    },
+    global: { provide: { [reviewAccess as symbol]: permissions } },
+  });
+  try {
+    await click(w, 'Review permissions');
+    expect(permissions).toHaveBeenCalledOnce();
+    expect(mocks.call).not.toHaveBeenCalled();
+  } finally {
+    w.unmount();
+    settings.careFolderChoice = original;
+  }
+});
 
 it('moves only explicitly reviewed IDs and lets the user return the same file', async () => {
   mocks.call

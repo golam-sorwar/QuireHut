@@ -1,12 +1,12 @@
 # Local engine checks
 
-## System Care Recovery on macOS
+## QuireHut Computer Care Recovery on macOS
 
 The local debug harness measured 2,050 synthetic package cache entries with 4,297,064,456 logical bytes in 0.34 seconds. Sparse files made this a test of record handling and same-volume moves. It does not measure storage bandwidth or reclaimed space. One item stayed unselected. A selected file replaced after preview stayed in place. The other 2,048 moved in 15.00 seconds. After restarting, restoring them took 14.83 seconds. An independent content check verified the results.
 
 A second run stopped the test process during a move and again during restoration. Recovery found 100 held files after the first restart and 79 after the second. All 481 original contents matched after the final restore. This covers two interruption points on a single machine.
 
-## System Care folder review on macOS
+## QuireHut Computer Care folder review on macOS
 
 The debug browser harness on an Apple M3 Pro checked 120 synthetic directories with 200 one-byte files each. A preliminary walk returned progress at 1,973 files. While paused, cancellation took 45 ms from the local request to the cancelled reply. Three subsequent recursive metadata requests took 84, 70 and 70 ms. Each reported 24,000 files, 24,000 logical bytes, zero skipped entries and 100 displayed top-level rows.
 

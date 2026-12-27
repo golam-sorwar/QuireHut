@@ -48,4 +48,4 @@ pins: Array<string>,
 /**
  * `kept` is an older Home. `fresh` is a profile created with the newer shortcuts.
  */
-homeSet: string, careWarningChoice?: boolean, careLoginReminder?: boolean, };
+homeSet: string, careWarningChoice?: boolean, careLoginReminder?: boolean, careFolderChoice?: boolean, careProtectedChoice?: boolean, };

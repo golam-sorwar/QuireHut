@@ -363,8 +363,8 @@ export const tools: Tool[] = [
   {
     id: 'system-care',
     view: 'page',
-    name: 'System Care',
-    summary: 'Review disk space, app activity, privacy and job performance on this computer',
+    name: 'Computer Care',
+    summary: 'Clean up, free space and keep your computer running well.',
     icon: 'desktop',
     group: 'Automate',
     aliases: careAliases,

@@ -83,7 +83,7 @@ enum Question {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Read System Care totals without opening a workspace or changing files
+    /// Read Computer Care totals without opening a workspace or changing files
     Care {
         #[arg(value_enum)]
         question: Question,

@@ -9,6 +9,7 @@ import { appView, groupApps, versionsKey, remainingData, type AppView } from '@/
 import { differences, loginMatches, matchingProcesses, observed, type Difference } from '@/lib/system-care/apps/insights';
 import NativeAppIcon from '@/components/system-care/NativeAppIcon.vue';
 import AppComparison from './AppComparison.vue';
+import BehindScenes from './BehindScenes.vue';
 import AppWatch from './AppWatch.vue';
 import AppInsight from './AppInsight.vue';
 import AppIcon from '@/components/AppIcon.vue';
@@ -276,6 +277,10 @@ async function measure() {
     if (id === reading) measuring.value = false;
   }
 }
+function inspectHelper(entry: Finding['entry']) {
+  const match = findings.value.find((row) => row.current && row.entry === entry);
+  if (match) void inspect(match.id);
+}
 async function inspect(id: number) {
   if (!now.value || loading.value || props.context.busy || !props.context.visible) return;
   task.value = 'all';
@@ -327,6 +332,7 @@ const kinds = [
 // The hero opens the complete inventory. Each card narrows the same reading to one task.
 const tasks = [
   { id: 'all', title: 'Local apps', hint: 'Review apps and startup entries.', icon: 'apps', hidden: true },
+  { id: 'behind', title: 'Behind the scenes', hint: 'Understand helpers, old versions and hidden settings.', icon: 'layers' },
   ...kinds.map(({ key: id, title, hint, icon }) => ({ id, title, hint, icon })),
   {
     id: 'watch',
@@ -399,6 +405,28 @@ function clear(dismiss = true) {
   area.value = filter.value = 'all';
 }
 
+async function showApp(token: string) {
+  if (
+    !props.context.visible ||
+    loading.value ||
+    props.context.busy ||
+    opening.value ||
+    token !== active.value?.entry.revealToken ||
+    !detailApp.value
+  )
+    return;
+  const id = ++request;
+  opening.value = true;
+  error.value = '';
+  try {
+    await call('careAppReveal', { token });
+  } catch {
+    if (id === request && active.value?.entry.revealToken === token)
+      error.value = 'The location changed or is unavailable. Check your apps again.';
+  } finally {
+    if (id === request) opening.value = false;
+  }
+}
 async function manage(startup: boolean) {
   if (!now.value || !destinations.value || opening.value || loading.value || props.context.busy || !props.context.visible) return;
   const id = ++request;
@@ -576,6 +604,16 @@ onBeforeUnmount(stop);
     :disabled="!task && (context.busy || !context.visible)"
   />
   <slot v-if="task === 'about'" name="about" />
+  <BehindScenes
+    v-else-if="task === 'behind' && context.visible"
+    :context="context"
+    :inventory="now"
+    :loading="loading"
+    :error="error"
+    @request="emit('request', $event)"
+    @refresh="check()"
+    @inspect="inspectHelper"
+  />
   <template v-else-if="task && (context.visible || task === 'compare')">
     <div class="care-actions">
       <span class="hint grow" role="status">
@@ -903,6 +941,58 @@ onBeforeUnmount(stop);
               <AppIcon name="scan" :size="16" />{{ measuring ? 'Checking…' : 'Find running names' }}
             </button>
           </div>
+          <p v-if="before" class="hint">
+            <AppIcon name="compare" :size="16" /> {{ plural(changes, 'difference') }} since
+            {{ new Date(before.observedAt).toLocaleTimeString() }}. A change in the list does not prove an install or uninstall.
+          </p>
+          <div v-if="sample && task !== 'data'" class="care-actions" role="group" aria-label="Process name matches">
+            <button
+              type="button"
+              class="filter-chip"
+              data-testid="sc-process-filter"
+              :aria-pressed="onlyActivity"
+              :disabled="!matched.length && !onlyActivity"
+              @click="filterActivity(!onlyActivity)"
+            >
+              <AppIcon name="scan" :size="16" />{{
+                plural(matched.length, 'entry with a matching process name', 'entries with matching process names')
+              }}
+            </button>
+            <span class="hint"
+              >{{ new Date(sample.observedAt).toLocaleTimeString() }} ·
+              {{ sample.partial ? 'Partial sample' : 'Process sample' }}</span
+            >
+            <button type="button" class="btn quiet" @click="clearActivity">
+              <AppIcon name="close" :size="16" />Clear activity
+            </button>
+          </div>
+          <div v-if="before && delta.length" class="care-actions" role="group" aria-label="Compare changes">
+            <button
+              v-for="group in delta"
+              :key="group.name"
+              type="button"
+              class="filter-chip"
+              :aria-pressed="difference === group.name"
+              @click="
+                filter = 'changes';
+                difference = difference === group.name ? undefined : group.name;
+              "
+            >
+              <AppIcon
+                :name="
+                  group.name === 'Newly seen'
+                    ? 'plus'
+                    : group.name === 'No longer seen'
+                      ? 'minus'
+                      : group.name === 'Check coverage'
+                        ? 'warning'
+                        : 'compare'
+                "
+                :size="14"
+              />
+              {{ group.name }} · {{ group.count }}
+            </button>
+          </div>
         </details>
         <div v-if="filter === 'data' && before" class="care-actions">
           <button type="button" class="filter-chip" :aria-pressed="leftBehind" @click="leftBehind = !leftBehind">
@@ -910,56 +1000,18 @@ onBeforeUnmount(stop);
           </button>
           <span class="hint">An absent entry alone cannot confirm a leftover.</span>
         </div>
-        <p v-if="before" class="hint">
-          <AppIcon name="compare" :size="16" /> {{ plural(changes, 'difference') }} since
-          {{ new Date(before.observedAt).toLocaleTimeString() }}. A change in the list does not prove an install or uninstall.
-        </p>
-        <div v-if="sample && task !== 'data'" class="care-actions" role="group" aria-label="Process name matches">
+        <div v-if="onlyActivity || difference" class="care-actions">
+          <button v-if="onlyActivity" type="button" class="app-chip" @click="filterActivity(false)">Clear activity filter</button>
           <button
+            v-if="difference"
             type="button"
-            class="filter-chip"
-            data-testid="sc-process-filter"
-            :aria-pressed="onlyActivity"
-            :disabled="!matched.length && !onlyActivity"
-            @click="filterActivity(!onlyActivity)"
-          >
-            <AppIcon name="scan" :size="16" />{{
-              plural(matched.length, 'entry with a matching process name', 'entries with matching process names')
-            }}
-          </button>
-          <span class="hint"
-            >{{ new Date(sample.observedAt).toLocaleTimeString() }} ·
-            {{ sample.partial ? 'Partial sample' : 'Process sample' }}</span
-          >
-          <button type="button" class="btn quiet" @click="clearActivity">
-            <AppIcon name="close" :size="16" />Clear activity
-          </button>
-        </div>
-        <div v-if="before && delta.length" class="care-actions" role="group" aria-label="Compare changes">
-          <button
-            v-for="group in delta"
-            :key="group.name"
-            type="button"
-            class="filter-chip"
-            :aria-pressed="difference === group.name"
+            class="app-chip"
             @click="
-              filter = 'changes';
-              difference = difference === group.name ? undefined : group.name;
+              filter = kinds.find((kind) => kind.key === task)?.key ?? 'all';
+              difference = undefined;
             "
           >
-            <AppIcon
-              :name="
-                group.name === 'Newly seen'
-                  ? 'plus'
-                  : group.name === 'No longer seen'
-                    ? 'minus'
-                    : group.name === 'Check coverage'
-                      ? 'warning'
-                      : 'compare'
-              "
-              :size="14"
-            />
-            {{ group.name }} · {{ group.count }}
+            Clear changes filter
           </button>
         </div>
         <p v-if="task === 'all' && filter === 'data'" class="care-note">
@@ -1081,11 +1133,29 @@ onBeforeUnmount(stop);
                     : 'This app is protected. Check your system settings.'
               }}
             </p>
+            <button
+              type="button"
+              class="btn"
+              v-if="
+                detailApp &&
+                active.entry.revealToken &&
+                task !== 'watch' &&
+                (areaTab === 'files' || (areaTab === 'overview' && !reviewable))
+              "
+              :disabled="loading || opening || context.busy || !context.visible"
+              data-testid="sc-app-reveal"
+              @click="showApp(active.entry.revealToken)"
+            >
+              <AppIcon name="folder" :size="16" />{{
+                context.snapshot?.platform === 'macos' ? 'Show in Finder' : 'Show app folder'
+              }}
+            </button>
             <RemovalReview
               v-if="!loading && task !== 'watch' && reviewable"
               v-show="areaTab === 'overview' || areaTab === 'remove'"
               :key="active.entry.token + now.observedAt"
               :token="active.entry.token"
+              :reveal-token="active.entry.revealToken"
               :name="active.name"
               :context="context"
               @request="emit('request', $event)"
@@ -1100,10 +1170,13 @@ onBeforeUnmount(stop);
               {{ active.entry.version ? 'Version ' + active.entry.version : 'Version unknown' }}
               <span v-if="active.previous?.version"> · Earlier version {{ active.previous.version }}</span>
             </p>
-            <p v-if="areaTab === 'overview' && active.entry.modified !== null" class="hint">
-              Entry modified {{ new Date(active.entry.modified).toLocaleString() }}.
-              <span v-if="!active.entry.lastOpened">Last use is unknown.</span>
-            </p>
+            <details v-if="areaTab === 'overview' && active.entry.modified !== null">
+              <summary>Entry details</summary>
+              <p class="hint">
+                Entry modified {{ new Date(active.entry.modified).toLocaleString() }}.
+                <span v-if="!active.entry.lastOpened">Last use is unknown.</span>
+              </p>
+            </details>
             <button
               type="button"
               class="btn"

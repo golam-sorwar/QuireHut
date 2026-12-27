@@ -59,9 +59,64 @@ pub(super) fn low() -> Option<bool> {
     }
 }
 
+// GetProcessMemoryInfo can succeed with only the older counter layout.
+// EX2 requires a September 2023 or newer supported Windows client. Never
+// substitute private commit, total working set or an unpopulated zero.
+#[cfg(windows)]
+pub(super) fn private_bytes(pid: u32, reported: bool, private: usize, total: usize) -> Option<u64> {
+    if reported && private != usize::MAX && private > 0 && private <= total {
+        return Some(private as u64);
+    }
+    // QueryWorkingSet needs VM_READ. Never request that access to another process.
+    if pid != std::process::id() {
+        return None;
+    }
+    own_private_bytes()
+}
+
+#[cfg(windows)]
+fn own_private_bytes() -> Option<u64> {
+    use windows_sys::Win32::{
+        Foundation::{GetLastError, ERROR_BAD_LENGTH},
+        System::{
+            ProcessStatus::K32QueryWorkingSet,
+            SystemInformation::{GetNativeSystemInfo, SYSTEM_INFO},
+            Threading::GetCurrentProcess,
+        },
+    };
+    let mut system = SYSTEM_INFO::default();
+    // SAFETY: the OS writes one complete SYSTEM_INFO to initialized local storage.
+    unsafe { GetNativeSystemInfo(&mut system) };
+    // PSAPI_WORKING_SET_INFORMATION is a pointer-sized count followed by
+    // pointer-sized blocks. Cap the buffer and retries if the working set grows.
+    const MAX_ENTRIES: usize = 1 << 20;
+    let mut entries = 32_768usize;
+    for _ in 0..3 {
+        let mut words = vec![0usize; entries + 1];
+        let bytes = u32::try_from(std::mem::size_of_val(words.as_slice())).ok()?;
+        // SAFETY: the pseudo-handle refers to this process and is never closed.
+        // The aligned buffer is exclusively writable for exactly the supplied size.
+        let ok = unsafe { K32QueryWorkingSet(GetCurrentProcess(), words.as_mut_ptr().cast(), bytes) };
+        if ok != 0 {
+            let pages = words[1..].get(..words[0])?;
+            // PSAPI_WORKING_SET_BLOCK.Shared is bit 8, after Protection and ShareCount.
+            let private = pages.iter().filter(|&&flags| flags & (1 << 8) == 0).count();
+            return (private as u64)
+                .checked_mul(u64::from(system.dwPageSize))
+                .filter(|n| *n > 0);
+        }
+        // SAFETY: read the thread-local error immediately after the failed call.
+        if unsafe { GetLastError() } != ERROR_BAD_LENGTH || words[0] > MAX_ENTRIES || entries == MAX_ENTRIES {
+            return None;
+        }
+        entries = (entries * 2).max(words[0] + 1024).min(MAX_ENTRIES);
+    }
+    None
+}
+
 #[cfg(windows)]
 pub(super) fn measure(_: &mut Snapshot) {
-    // Collected with the query-only handle used to read CPU time.
+    // Collected during capture, including the self-only fallback.
 }
 
 #[cfg(windows)]

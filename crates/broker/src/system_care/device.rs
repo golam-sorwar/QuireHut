@@ -19,6 +19,18 @@ pub(crate) struct CareDevice {
     battery_percent: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
+    battery_present: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    battery_cycles: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    battery_condition: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    battery_capacity_percent: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     thermal_pressure: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -27,6 +39,7 @@ pub(crate) struct CareDevice {
 
 pub(crate) fn details() -> CareDevice {
     let (os_version, cpu_model) = platform();
+    let pack = battery_info();
     CareDevice {
         platform: std::env::consts::OS.into(),
         os_version,
@@ -34,28 +47,40 @@ pub(crate) fn details() -> CareDevice {
         architecture: std::env::consts::ARCH.into(),
         logical_processors: std::thread::available_parallelism().ok().map(|n| n.get()),
         total_memory_mib: ff_jobs::memory::measured_total().filter(|n| *n <= super::MAX_BYTES),
-        battery_percent: battery_level(),
+        battery_present: pack.as_ref().map(|_| true),
+        battery_percent: pack.as_ref().and_then(|b| b.percent),
+        battery_cycles: pack.as_ref().and_then(|b| b.cycles).filter(|n| *n < 100_000),
+        battery_condition: pack.as_ref().and_then(|b| b.condition),
+        battery_capacity_percent: pack.and_then(|b| b.capacity),
         thermal_pressure: thermal_pressure(),
         cpu_celsius: cpu_temperature(),
         uptime_seconds: uptime().filter(|n| *n <= super::MAX_BYTES),
     }
 }
 
-#[cfg(target_os = "macos")]
-fn battery_level() -> Option<u8> {
-    super::macos::battery_level()
+pub(super) struct Battery {
+    pub(super) percent: Option<u8>,
+    pub(super) cycles: Option<u32>,
+    pub(super) condition: Option<&'static str>,
+    pub(super) capacity: Option<u8>,
 }
 
-#[cfg(windows)]
-fn battery_level() -> Option<u8> {
-    use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
-    let mut status = SYSTEM_POWER_STATUS::default();
-    // SAFETY: the OS writes a single status block supplied by the caller.
-    if unsafe { GetSystemPowerStatus(&mut status) } == 0 || status.BatteryFlag & 128 != 0 {
+#[cfg(any(test, windows, target_os = "linux"))]
+fn rated_capacity(full: u64, design: u64) -> Option<u8> {
+    if full == 0 || design == 0 {
         return None;
     }
-    (status.BatteryLifePercent <= 100).then_some(status.BatteryLifePercent)
+    let percent = full.checked_mul(100)?.checked_add(design / 2)? / design;
+    (1..=150).contains(&percent).then_some(percent as u8)
 }
+
+#[cfg(target_os = "macos")]
+use super::macos::battery_info;
+
+#[cfg(windows)]
+mod windows_battery;
+#[cfg(windows)]
+use windows_battery::battery_info;
 
 #[cfg(target_os = "linux")]
 fn short_value(path: &std::path::Path, key: &str) -> Option<String> {
@@ -69,26 +94,73 @@ fn short_value(path: &std::path::Path, key: &str) -> Option<String> {
     (s.len() <= 64).then(|| s.trim().into())
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn battery_health(value: &str) -> Option<&'static str> {
+    match value {
+        "Good" => Some("Good"),
+        "Overheat" => Some("Overheating"),
+        "Dead" => Some("Dead"),
+        "Over voltage" => Some("Over voltage"),
+        "Unspecified failure" => Some("Failure"),
+        "Cold" => Some("Cold"),
+        "Warm" => Some("Warm"),
+        "Hot" => Some("Hot"),
+        "Calibration required" => Some("Calibration required"),
+        _ => None,
+    }
+}
+
+#[cfg(any(test, target_os = "linux"))]
+fn system_pack(name: &str, scope: Option<&str>, present: Option<&str>) -> bool {
+    if !matches!(present, None | Some("1")) {
+        return false;
+    }
+    match scope {
+        Some("System") => true,
+        // Older built-in controllers can omit scope. Do not treat HID
+        // accessories as laptop packs just because they publish a capacity.
+        None | Some("Unknown") => ["BAT", "CMB"].iter().any(|base| {
+            name.strip_prefix(*base)
+                .is_some_and(|tail| !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()))
+        }),
+        _ => false,
+    }
+}
+
 #[cfg(target_os = "linux")]
-fn battery_level() -> Option<u8> {
+fn battery_info() -> Option<Battery> {
     let mut found = None;
-    let entries = std::fs::read_dir("/sys/class/power_supply").ok()?;
-    for (index, entry) in entries.enumerate() {
+    for (index, entry) in std::fs::read_dir("/sys/class/power_supply").ok()?.enumerate() {
         if index >= 32 {
             return None;
         }
         let path = entry.ok()?.path();
-        if short_value(&path, "type")?.as_str() != "Battery" || short_value(&path, "scope").as_deref() == Some("Device")
+        let value = |key| short_value(&path, key);
+        if value("type")?.as_str() != "Battery"
+            || !system_pack(
+                path.file_name()?.to_str()?,
+                value("scope").as_deref(),
+                value("present").as_deref(),
+            )
         {
             continue;
         }
-        // Combining percentages from different battery capacities is misleading.
+        // Never attach one pack's cycle count to a combined charge level.
         if found.is_some() {
             return None;
         }
-        found = Some(short_value(&path, "capacity")?.parse::<u8>().ok()?);
+        let number = |key| value(key)?.parse::<u64>().ok();
+        let rated = |full, design| rated_capacity(number(full)?, number(design)?);
+        found = Some(Battery {
+            percent: value("capacity")
+                .and_then(|n| n.parse::<u8>().ok())
+                .filter(|v| *v <= 100),
+            cycles: value("cycle_count").and_then(|n| n.parse().ok()),
+            condition: value("health").as_deref().and_then(battery_health),
+            capacity: rated("energy_full", "energy_full_design").or_else(|| rated("charge_full", "charge_full_design")),
+        });
     }
-    found.filter(|n| *n <= 100)
+    found
 }
 
 #[cfg(any(test, target_os = "linux"))]
@@ -376,6 +448,21 @@ mod tests {
     }
 
     #[test]
+    fn battery_health_is_allowlisted_and_capacity_never_uses_charge() {
+        assert_eq!(rated_capacity(41_100, 50_000), Some(82));
+        assert_eq!(rated_capacity(51_100, 50_000), Some(102));
+        assert_eq!(rated_capacity(2, 0), None);
+        assert_eq!(rated_capacity(u64::MAX, 1), None);
+        assert!(system_pack("BAT0", None, Some("1")));
+        assert!(system_pack("internal", Some("System"), None));
+        assert!(!system_pack("BAT0", Some("Device"), Some("1")));
+        assert!(!system_pack("hid-keyboard", None, None));
+        assert!(!system_pack("BAT1", None, Some("0")));
+        assert_eq!(battery_health("Good"), Some("Good"));
+        assert_eq!(battery_health("Unknown"), None);
+        assert_eq!(battery_health("device-identifier"), None);
+    }
+    #[test]
     fn only_a_recognised_cpu_zone_can_supply_a_temperature() {
         assert_eq!(celsius("x86_pkg_temp", "42590"), Some(43));
         assert_eq!(celsius("battery", "42590"), None);
@@ -393,6 +480,10 @@ mod tests {
             logical_processors: None,
             total_memory_mib: None,
             uptime_seconds: None,
+            battery_present: None,
+            battery_cycles: None,
+            battery_condition: None,
+            battery_capacity_percent: None,
             battery_percent: None,
             thermal_pressure: None,
             cpu_celsius: None,

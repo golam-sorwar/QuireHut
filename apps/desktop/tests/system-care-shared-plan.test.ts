@@ -59,6 +59,8 @@ beforeEach(() => {
   call.mockReset().mockImplementation(async (name, args) => answer(name, args));
   settings.careIgnored = [];
   settings.keepCareTotals = false;
+  settings.careFolderChoice = undefined;
+  settings.careProtectedChoice = undefined;
 });
 afterEach(() => {
   vi.useRealTimers();
@@ -115,6 +117,20 @@ const moves = [
 const undo = moves.map((m) => ({ batch: 'receipt-' + m.plan, items: m.items }));
 
 describe('A shared review across rooms', () => {
+  it.each(['careFolderChoice', 'careProtectedChoice'] as const)('withdraws reviewed evidence on revoking %s', async (key) => {
+    const { run } = await open();
+    settings[key] = true;
+    expect(run.stage.value).toBe('results');
+    run.review();
+    expect(run.stage.value).toBe('confirm');
+    settings[key] = false;
+    expect(run.stage.value).toBe('stopped');
+    expect(run.data.value).toEqual({});
+    expect(run.keys.value).toEqual([]);
+    await run.apply();
+    expect(requestFor('careApply')).toEqual([]);
+  });
+
   it('keeps build outputs separate from deletable caches and honours the exact reviewed IDs', async () => {
     const { plan, run, view, change } = await open();
     expect(run.keys.value).not.toContain('build');

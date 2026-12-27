@@ -131,7 +131,7 @@ const carePhrases: Record<Section, string[]> = {
   performance: ['performance', 'job delay', 'slow jobs'],
   maintenance: ['maintenance', 'system readiness'],
 };
-export const careAliases = sections.flatMap((section) => carePhrases[section]).join(' ');
+export const careAliases = 'system care ' + sections.flatMap((section) => carePhrases[section]).join(' ');
 
 const DIRECT: { phrase: string; tool: string; values: RouteValues }[] = [
   ...sections.flatMap((section) => carePhrases[section].map((phrase) => ({ phrase, tool: 'system-care', values: { section } }))),
@@ -171,7 +171,9 @@ export function directAction(query: string): { tool: string; values: RouteValues
   const hits = DIRECT.filter(
     (d) =>
       q === d.phrase ||
-      (d.tool === 'system-care' ? q === 'system care ' + d.phrase : d.phrase.includes(' ') && q.includes(d.phrase)),
+      (d.tool === 'system-care'
+        ? q === 'system care ' + d.phrase || q === 'computer care ' + d.phrase
+        : d.phrase.includes(' ') && q.includes(d.phrase)),
   );
   hits.sort((a, b) => b.phrase.length - a.phrase.length);
   const hit = hits[0];

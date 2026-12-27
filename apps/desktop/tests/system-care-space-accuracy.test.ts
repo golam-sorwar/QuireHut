@@ -1,6 +1,7 @@
 import { computed, defineComponent, h } from 'vue';
 import { flushPromises, mount } from '@vue/test-utils';
-import { afterEach, expect, it, vi } from 'vitest';
+import { settings } from '@/lib/store';
+import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import type { CareFolder } from '@/bindings/CareFolder';
 import type { SystemCareContext } from '@/lib/system-care/contract';
 import { asRow, coverage, mapAreas, unknownLabel } from '@/lib/system-care/storage/drive';
@@ -9,6 +10,8 @@ import { folderControls, useCareReview } from '@/lib/system-care/review';
 import DriveMap from '@/components/system-care/storage/DriveMap.vue';
 import ManagedStorage from '@/components/system-care/storage/ManagedStorage.vue';
 
+const openTool = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/store', async (real) => ({ ...(await real<typeof import('@/lib/store')>()), openTool }));
 const copyText = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/clipboard', () => ({ copyText }));
 import TidyDownloads from '@/components/system-care/storage/TidyDownloads.vue';
@@ -16,7 +19,13 @@ import LargeFiles from '@/components/system-care/storage/LargeFiles.vue';
 
 const call = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/bridge', async (real) => ({ ...(await real<typeof import('@/lib/bridge')>()), call }));
-afterEach(() => vi.resetAllMocks());
+beforeEach(() => {
+  settings.careFolderChoice = false;
+});
+afterEach(() => {
+  settings.careFolderChoice = undefined;
+  vi.resetAllMocks();
+});
 const context: SystemCareContext = {
   tabId: 'drive',
   visible: true,
@@ -235,5 +244,65 @@ it('selects one Downloads group for preview without preselecting or moving the o
   expect(w.text()).not.toContain('C.jpg');
   expect(w.text()).toContain('Move 2 files');
   expect(call).toHaveBeenCalledOnce();
+  w.unmount();
+});
+
+function selectedFiles() {
+  const drive = sample();
+  drive.rows[0]!.largest = [
+    { name: 'A.mov', logical: 6e9, allocated: 2e9, files: 1, selection: 'opaque-A' },
+    { name: 'B.mov', logical: 7e9, allocated: 3e9, files: 1, selection: 'opaque-B' },
+    { name: 'C.mov', logical: 8e9, allocated: 1e9, files: 1, selection: 'opaque-C' },
+  ];
+  return mount(LargeFiles, {
+    props: { context, shrink: true },
+    global: { provide: { [folderControls as symbol]: { drive, personal: true, libraries: true } } },
+  });
+}
+
+it('requests one containing folder with only the ticked tokens and forwards verified files to Shrink', async () => {
+  const w = selectedFiles();
+  await w.get('input[aria-label="Select B.mov"]').setValue(true);
+  await w.get('input[aria-label="Select A.mov"]').setValue(true);
+  expect(w.text()).toContain('folder containing the selected files once');
+  expect(call).not.toHaveBeenCalled();
+  const picked = [
+    { name: 'B.mov', bytes: 7e9, handle: 'fresh-B' },
+    { name: 'A.mov', bytes: 6e9, handle: 'fresh-A' },
+  ];
+  call.mockResolvedValueOnce(picked);
+  await w.get('button.primary').trigger('click');
+  await flushPromises();
+  expect(call).toHaveBeenCalledExactlyOnceWith('careSelectedFiles', { tokens: ['opaque-A', 'opaque-B'] });
+  expect(openTool).toHaveBeenCalledExactlyOnceWith('convert-video', picked);
+  w.unmount();
+});
+
+it('does not silently fall back to another picker after cancellation, identity failure, or a stale result', async () => {
+  const w = selectedFiles();
+  await w.get('input[aria-label="Select A.mov"]').setValue(true);
+  call.mockResolvedValue(null);
+  call.mockResolvedValueOnce([]);
+  const confirm = () => w.get('button.primary').trigger('click');
+  await confirm();
+  await flushPromises();
+  call.mockRejectedValueOnce(new Error('input changed'));
+  await confirm();
+  await flushPromises();
+  expect(w.get('[role=status]').text()).toContain('Could not open');
+  call.mockResolvedValueOnce([{ name: 'A.mov', bytes: 1, handle: 'changed' }]);
+  await confirm();
+  await flushPromises();
+  expect(call).toHaveBeenLastCalledWith('forget', { handles: ['changed'] });
+  let complete!: (r: unknown) => void;
+  call.mockImplementationOnce(() => new Promise((r) => (complete = r)));
+  await confirm();
+  await w.setProps({ context: { ...context, visible: false } });
+  complete([{ name: 'A.mov', bytes: 6e9, handle: 'late' }]);
+  await flushPromises();
+  expect(call).toHaveBeenLastCalledWith('forget', { handles: ['late'] });
+  expect(call.mock.calls.filter(([name]) => name === 'careSelectedFiles')).toHaveLength(4);
+  expect(call.mock.calls.every(([name]) => name === 'careSelectedFiles' || name === 'forget')).toBe(true);
+  expect(openTool).not.toHaveBeenCalled();
   w.unmount();
 });

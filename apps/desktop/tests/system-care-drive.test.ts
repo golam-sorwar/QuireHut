@@ -2,7 +2,8 @@ import SpaceActions from '@/components/system-care/storage/SpaceActions.vue';
 import { driveTiles } from '@/lib/system-care/storage/analytics';
 import { computed, defineComponent, h, nextTick } from 'vue';
 import { flushPromises, mount } from '@vue/test-utils';
-import { afterEach, expect, it, vi } from 'vitest';
+import { settings } from '@/lib/store';
+import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import type { CareFolder } from '@/bindings/CareFolder';
 import type { SystemCareContext } from '@/lib/system-care/contract';
 import { asRow, grew, towardsGoal, volume } from '@/lib/system-care/storage/drive';
@@ -33,7 +34,13 @@ vi.mock('@/lib/system-care/sharedPlan', () => ({
     toggle: mocks.toggle,
   }),
 }));
-afterEach(() => vi.resetAllMocks());
+beforeEach(() => {
+  settings.careFolderChoice = false;
+});
+afterEach(() => {
+  settings.careFolderChoice = undefined;
+  vi.resetAllMocks();
+});
 const folder: CareFolder = {
   free: 12e9,
   capacity: 40e9,
@@ -113,18 +120,14 @@ it('opens a measured map without a picker and enters blocks without another scan
   expect(mocks.toggle).not.toHaveBeenCalled();
   await wrapper.get('.summary button').trigger('click');
   expect(mocks.toggle).toHaveBeenCalledWith('cache');
-  await wrapper
-    .findAll('button')
-    .find((b) => b.text().includes('Include Downloads'))!
-    .trigger('click');
-  expect(mocks.call).toHaveBeenLastCalledWith('careSpace', { personal: true, id: expect.any(String) });
+  settings.careFolderChoice = undefined;
   await flushPromises();
-  if (!wrapper.find('[data-testid=sc-drive-libraries]').exists()) await wrapper.get('.foot [aria-expanded]').trigger('click');
-  await wrapper.get('[data-testid=sc-drive-libraries]').trigger('click');
+  await wrapper.get('[data-testid=sc-allow-folders]').trigger('click');
   await flushPromises();
   expect(mocks.call).toHaveBeenLastCalledWith('careSpace', { personal: true, libraries: true, id: expect.any(String) });
-  await wrapper.get('[data-testid=sc-drive-libraries]').trigger('click');
-  expect(mocks.call).toHaveBeenLastCalledWith('careSpace', { personal: true, id: expect.any(String) });
+  settings.careFolderChoice = false;
+  await flushPromises();
+  expect(mocks.call).toHaveBeenLastCalledWith('careSpace', { personal: false, id: expect.any(String) });
   wrapper.unmount();
 });
 
@@ -174,6 +177,7 @@ it('promotes one archive option after detecting a drive without asking to open i
     }),
   );
   await flushPromises();
+  await wrapper.get('[data-testid=sc-space-tools]').trigger('click');
   expect(wrapper.findAll('[data-testid=sc-task-archive]')).toHaveLength(1);
   expect(wrapper.get('[data-testid=sc-task-archive]').text()).toContain('External drive detected');
   expect(mocks.call).not.toHaveBeenCalledWith('pickCareFolder');
@@ -352,13 +356,11 @@ it('filters an opted-in reading for installers without asserting they were used'
     }),
   );
   await flushPromises();
+  await wrapper.get('[data-testid=sc-space-tools]').trigger('click');
   await wrapper.get('[data-testid=sc-task-large]').trigger('click');
   const list = wrapper.get('[data-testid=sc-space-large]');
   expect(list.text()).not.toContain('Editor.pkg');
-  await list
-    .findAll('button')
-    .find((b) => b.text() === 'Include these folders')!
-    .trigger('click');
+  settings.careFolderChoice = true;
   await flushPromises();
   expect(list.text()).toContain('Phone.jpg');
   await list

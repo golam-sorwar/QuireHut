@@ -70,13 +70,9 @@ watch(selected, () => {
 onBeforeUnmount(() => {
   version++;
 });
-function include() {
-  if (!controls || locked.value) return;
-  if (controls.mapping) controls.stopMap();
-  void controls.mapDrive(true);
-}
+const folderAccess = computed(() => chosen.value.length > 0 && chosen.value.every((f) => !!f.selection));
 
-// An automatic measurement is never a grant. The chooser authorises each actual input.
+// A fresh folder grant and the earlier file identities are both required.
 // Compare the chosen names and sizes as a guard against accidentally picking different files.
 async function useChosen(shrink: boolean) {
   if (locked.value || !chosen.value.length || (shrink ? !tool.value : chosen.value.length !== 1)) return;
@@ -85,10 +81,12 @@ async function useChosen(shrink: boolean) {
   message.value = '';
   let handles: string[] = [];
   try {
-    const picked = await call(
-      'pickFiles',
-      shrink ? { many: true, kinds: ['pdf', 'image', 'media'] } : { many: false, kinds: [], any: true },
-    );
+    const picked = folderAccess.value
+      ? await call('careSelectedFiles', { tokens: chosen.value.map((f) => f.selection!) })
+      : await call(
+          'pickFiles',
+          shrink ? { many: true, kinds: ['pdf', 'image', 'media'] } : { many: false, kinds: [], any: true },
+        );
     handles = picked.map((f) => f.handle).filter(Boolean);
     if (ticket !== version || !picked.length) return;
     const remaining = [...chosen.value];
@@ -123,8 +121,7 @@ async function useChosen(shrink: boolean) {
 <template>
   <div class="large-files">
     <template v-if="!controls?.personal && !controls?.libraries">
-      <p>Include local names and sizes from Downloads, Desktop and Documents. Contents stay closed.</p>
-      <button class="primary" :disabled="locked || !controls" @click="include">Include these folders</button>
+      <p>Allow folder sizes in Always leave to find large files. Contents stay closed.</p>
     </template>
     <template v-else>
       <div class="tools">
@@ -165,7 +162,14 @@ async function useChosen(shrink: boolean) {
           <input v-model.number="reduction" type="range" min="5" max="90" step="5" aria-label="Example size reduction" />
           <span>{{ bytes(Math.round(logical * (1 - reduction / 100))) }} copy target</span>
         </label>
-        <p>Confirm the same files in the system picker. Originals stay in place.</p>
+        <p>
+          {{
+            folderAccess
+              ? 'Choose the folder containing the selected files once. Work with one folder at a time.'
+              : 'Confirm the same files in the system picker.'
+          }}
+          Originals stay in place.
+        </p>
         <div class="tools">
           <button v-if="tool" class="primary" :disabled="locked" @click="useChosen(true)">Make smaller</button>
           <button v-if="chosen.length === 1" :disabled="locked" @click="useChosen(false)">Show in folder</button>

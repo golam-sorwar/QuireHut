@@ -181,3 +181,40 @@ fn windows_capacity_and_aggregate_ticks_match_native_processor_accounting() {
     assert!(busy >= before.0 && busy <= after.0);
     assert!(total >= before.1 && total <= after.1);
 }
+
+#[cfg(windows)]
+#[test]
+fn windows_self_uses_private_resident_pages_when_extended_counters_are_missing() {
+    use windows_sys::Win32::System::{
+        ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
+        SystemInformation::{GetNativeSystemInfo, SYSTEM_INFO},
+        Threading::GetCurrentProcess,
+    };
+    let pid = std::process::id();
+    // Simulate older systems, including an API success with an untouched EX2 field.
+    let readings = [
+        memory::private_bytes(pid, false, 0, 0),
+        memory::private_bytes(pid, true, usize::MAX, 4096),
+        memory::private_bytes(pid, true, 0, 4096),
+        capture().items.into_iter().find(|row| row.pid == pid).unwrap().memory,
+    ];
+    let mut info = SYSTEM_INFO::default();
+    let mut bounds = PROCESS_MEMORY_COUNTERS::default();
+    let len = std::mem::size_of_val(&bounds) as u32;
+    // SAFETY: the current-process pseudo-handle needs no close. Both initialized
+    // output structures are writable, and the base counter size is exact.
+    unsafe {
+        GetNativeSystemInfo(&mut info);
+        assert_ne!(K32GetProcessMemoryInfo(GetCurrentProcess(), &mut bounds, len), 0);
+    }
+    for value in readings {
+        let bytes = value.expect("current process private working set");
+        assert!(bytes > 0 && bytes <= bounds.PeakWorkingSetSize as u64);
+        assert_eq!(bytes % u64::from(info.dwPageSize), 0);
+    }
+    // No additional access to other processes and no synthetic zero.
+    assert_eq!(memory::private_bytes(0, true, 0, 4096), None);
+    assert_eq!(memory::private_bytes(0, false, 4096, 4096), None);
+    assert_eq!(memory::private_bytes(0, true, 8192, 4096), None);
+    assert_eq!(memory::private_bytes(0, true, 4096, 8192), Some(4096));
+}

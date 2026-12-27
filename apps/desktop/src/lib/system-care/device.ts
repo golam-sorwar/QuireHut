@@ -9,6 +9,44 @@ import { cpuPercent } from './performance/monitor';
 
 export const unavailable = 'Unavailable';
 
+// Presence comes from the internal pack, never from a UPS or the current
+// power source alone. Older brokers supplied only a charge percentage.
+export function batteryFacts(device: CareDevice | null) {
+  function valid(n: number | undefined, low: number, high: number) {
+    return n != null && Number.isInteger(n) && n >= low && n <= high ? n : null;
+  }
+  const percent = valid(device?.batteryPercent, 0, 100);
+  if (!device || !(device.batteryPresent ?? percent !== null)) return null;
+  const reported = device.batteryCondition;
+  const condition =
+    reported &&
+    [
+      'Good',
+      'Fair',
+      'Poor',
+      'Normal',
+      'Check Battery',
+      'Permanent Battery Failure',
+      'Service Recommended',
+      'Overheating',
+      'Dead',
+      'Over voltage',
+      'Failure',
+      'Cold',
+      'Warm',
+      'Hot',
+      'Calibration required',
+    ].includes(reported)
+      ? reported
+      : null;
+  return {
+    percent,
+    condition,
+    cycles: valid(device.batteryCycles, device.platform === 'windows' ? 1 : 0, 99_999),
+    capacity: valid(device.batteryCapacityPercent, 1, 150),
+  };
+}
+
 interface Observation {
   device: CareDevice | null;
   sample: CareVitals | null;
@@ -159,9 +197,9 @@ export function useDeviceReadings(scope: () => SystemCareSnapshot | null, active
     const memoryTotal = device?.totalMemoryMiB;
     const diskTotal = current.value?.scratchMissing ? null : current.value?.scratchCapacity;
     const power = v?.onBattery;
-    const level = device?.batteryPercent;
-    const percent = level != null && Number.isInteger(level) && level >= 0 && level <= 100 ? level : null;
-    const source = power == null ? '' : power ? 'Battery' : 'External power';
+    const pack = batteryFacts(device);
+    const percent = pack?.percent ?? null;
+    const source = power == null ? '' : power ? (pack ? 'Battery' : '') : 'External power';
     const estimated = v?.platform === 'macos';
     return {
       cpu: {

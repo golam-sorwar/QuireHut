@@ -115,6 +115,11 @@ pub(super) fn launcher(scan: &mut Scan, location: &mut AppLocation, path: &Path,
         return;
     };
     if startup {
+        // The launcher may explicitly name its Flatpak owner. It remains a
+        // declaration only and confers no authority over the named package.
+        if let Some(id) = fields.flatpak.as_ref().filter(|id| id.split('.').count() >= 3) {
+            item.owner = Some(id.clone());
+        }
         item.login = if fields.hidden {
             Some("hidden")
         } else if fields.off {
@@ -173,6 +178,9 @@ pub(super) fn app_image(location: &mut AppLocation, stem: &str, m: &fs::Metadata
 pub(super) fn additional(scan: &mut Scan) {
     let home = std::env::home_dir();
     for label in ["Applications", "Downloads", "Desktop"] {
+        if label != "Applications" && !scan.personal {
+            continue;
+        }
         scan.folder(
             AppLocation::new(label, true, AppEvidence::App),
             home.as_ref().map(|p| p.join(label)),

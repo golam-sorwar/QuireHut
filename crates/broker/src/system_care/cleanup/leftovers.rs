@@ -35,6 +35,30 @@ const PRODUCTS: &[Product] = &[
         profile: "VSCodium",
     },
     Product {
+        mac: "Cursor",
+        windows: &["Cursor", "Cursor (User)"],
+        desktop: "cursor",
+        flatpak: "",
+        profile: "Cursor",
+    },
+    Product {
+        mac: "Windsurf",
+        windows: &["Windsurf", "Windsurf (User)"],
+        desktop: "windsurf",
+        flatpak: "",
+        profile: "Windsurf",
+    },
+    Product {
+        mac: "Visual Studio Code - Insiders",
+        windows: &[
+            "Microsoft Visual Studio Code Insiders",
+            "Microsoft Visual Studio Code Insiders (User)",
+        ],
+        desktop: "code-insiders",
+        flatpak: "",
+        profile: "Code - Insiders",
+    },
+    Product {
         mac: "Discord",
         windows: &["Discord"],
         desktop: "discord",
@@ -64,7 +88,7 @@ impl Product {
         self.mac.eq_ignore_ascii_case(label)
             || self.windows.iter().any(|name| name.eq_ignore_ascii_case(label))
             || self.desktop.eq_ignore_ascii_case(stem)
-            || self.flatpak.eq_ignore_ascii_case(label)
+            || (!self.flatpak.is_empty() && self.flatpak.eq_ignore_ascii_case(label))
     }
 }
 
@@ -77,9 +101,45 @@ pub(crate) fn known_label(label: &str) -> bool {
     PRODUCTS.iter().any(|product| product.alias(label))
 }
 
+// Only the package-manager-attested, user-level namespace may reach this
+// fallback. Revalidate the ID grammar on each use, including receipt review.
+// No search by fuzzy name or traversal of an unknown profile directory.
+#[cfg(target_os = "linux")]
+fn isolated_profile(home: &Path, id: &str) -> Option<std::path::PathBuf> {
+    if id.len() > 160
+        || id.split('.').count() < 3
+        || !id.split('.').all(|segment| {
+            segment.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                && segment
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+        })
+    {
+        return None;
+    }
+    let base = home.join(".var/app").join(id);
+    if !super::super::insight::local_mount(&base) || !catalog::local(&base) {
+        return None;
+    }
+    let component = id.rsplit('.').next()?;
+    let mut candidates = [
+        base.join("cache"),
+        base.join("config").join(id),
+        base.join("config").join(component),
+    ]
+    .into_iter()
+    .filter(|profile| {
+        let dir = profile.join("Cache/Cache_Data");
+        catalog::local(&dir) && indexed(&dir)
+    });
+    let profile = candidates.next()?;
+    candidates.next().is_none().then_some(profile)
+}
+
 pub(super) fn source(home: &Path, label: &str) -> Option<Source> {
-    // Paths are built exclusively from constants. A label supplied by another program
-    // must not be used to address a file, even if it looks like a normal folder name.
+    if label.is_empty() {
+        return None;
+    }
     let product = PRODUCTS.iter().find(|p| {
         if cfg!(target_os = "macos") {
             p.mac == label
@@ -88,7 +148,13 @@ pub(super) fn source(home: &Path, label: &str) -> Option<Source> {
         } else {
             p.desktop == label || p.flatpak == label
         }
-    })?;
+    });
+    let Some(product) = product else {
+        #[cfg(target_os = "linux")]
+        return Some(cache_source(home, label, &isolated_profile(home, label)?));
+        #[cfg(not(target_os = "linux"))]
+        return None;
+    };
     let base = if cfg!(target_os = "macos") {
         home.join("Library/Application Support")
     } else if cfg!(windows) {
@@ -98,7 +164,10 @@ pub(super) fn source(home: &Path, label: &str) -> Option<Source> {
     } else {
         home.join(".config")
     };
-    let root = base.join(product.profile);
+    Some(cache_source(home, label, &base.join(product.profile)))
+}
+
+fn cache_source(home: &Path, label: &str, root: &Path) -> Source {
     let dir = root.join("Cache/Cache_Data");
     let locks = [
         "SingletonLock",
@@ -111,13 +180,13 @@ pub(super) fn source(home: &Path, label: &str) -> Option<Source> {
     .map(|name| root.join(name))
     .chain([dir.join("LOCK")])
     .collect();
-    Some(Source {
+    Source {
         home: home.to_path_buf(),
         label: label.to_owned(),
         kind: Kind::Leftover,
         dir,
         locks,
-    })
+    }
 }
 
 /// Require both pieces of the split index in addition to the individual record names.
@@ -208,6 +277,62 @@ mod tests {
         }
         stop.store(true, Relaxed);
         assert!(matches!(review(&home, label(), &stop), Err(FfError::Cancelled)));
+    }
+
+    #[test]
+    fn editors_require_exact_channel_and_never_grant_a_guess() {
+        assert!(known_label("Cursor"));
+        assert!(known_label("Windsurf"));
+        assert!(known_label("code-insiders"));
+        assert!(!known_label(""));
+        assert!(!related("Windsurf", "Windsurf Beta"));
+        assert!(!related("Cursor", "Cursor Preview"));
+        assert!(!related("code", "code-insiders"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn exact_flatpak_profiles_require_one_index_and_exclude_personal_data() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let id = "org.example.Studio";
+        let base = home.join(".var/app").join(id);
+        let profile = base.join("config/Studio");
+        let dir = profile.join("Cache/Cache_Data");
+        fs::create_dir_all(dir.join("index-dir")).unwrap();
+        fs::write(dir.join("index"), b"index").unwrap();
+        fs::write(profile.join("Preferences"), b"private").unwrap();
+        assert!(source(&home, id).is_none());
+        fs::write(dir.join("index-dir/the-real-index"), b"check").unwrap();
+        let file = dir.join("0011223344556677_0");
+        fs::write(&file, b"old").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(31 * 86400))
+            .unwrap();
+        let scan = || review(&home, id, &AtomicBool::new(false)).unwrap();
+        let result = scan();
+        assert_eq!(result.picks.len(), 1);
+        assert_eq!(result.picks[0].target.path(), file);
+        for bad in [
+            "org.example.Studio/../../work",
+            "org..Studio",
+            "Studio",
+            "org.example.Studio2",
+        ] {
+            assert!(source(&home, bad).is_none());
+        }
+        fs::write(profile.join("LOCK"), b"busy").unwrap();
+        assert!(scan().picks.is_empty());
+        assert!(!catalog::eligible_at(&home, &result.picks[0]));
+        let second = base.join("cache/Cache/Cache_Data");
+        fs::create_dir_all(second.join("index-dir")).unwrap();
+        fs::write(second.join("index"), b"index").unwrap();
+        fs::write(second.join("index-dir/the-real-index"), b"check").unwrap();
+        assert!(source(&home, id).is_none());
+        assert_eq!(fs::read(profile.join("Preferences")).unwrap(), b"private");
     }
 
     #[test]

@@ -42,6 +42,20 @@ After publishing a release, refresh `docs/.vitepress/release-assets.json` with `
 
 ## macOS
 
+### Optional local signing identity
+
+Without an identity the release uses ad hoc signing. A stable identity may help the Mac recognise an update. The first launch warning remains. No one installing the app should add a certificate to their Mac or disable protection. See [Apple’s explanation of code identity](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements).
+
+Only the owner prepares the certificate. Keep all private material outside the checkout.
+
+1. In Keychain Access, choose Certificate Assistant → Create a Certificate. Use a unique name, Self Signed Root and Code Signing. Override the defaults to choose a long validity appropriate for the backup policy. Export the identity with its private key to a password-protected PKCS #12 file. Keep an encrypted backup.
+2. Export the public certificate in DER form. Use `shasum -a 256` on this file. Put only its 64 hexadecimal digits in `packaging/mac-identity.sha256`. Review the fingerprint change before the first release.
+3. In repository Actions secrets, set `QH_MAC_P12` to the base64 encoding of the PKCS #12 file and `QH_MAC_PASSWORD` to its export password. Use one signing method at a time. Never paste either value into a log or an issue.
+4. Test both Mac installers in a trial on `main`. Only hosted Mac builds on that branch use this key. Each job imports it into a temporary keychain, checks the certificate before and after signing and removes the keychain. A missing key with a configured fingerprint, a changed pin since the last version tag or a mismatch stops the build. A lost key requires a reviewed migration.
+5. State in the release notes that macOS may ask again. Test an upgrade between two signed versions with the same identity and check access on the supported Mac versions before claiming retention. macOS controls that choice.
+
+### Developer ID and notarisation
+
 Apple charges a yearly fee for the [Apple Developer Program](https://developer.apple.com/programs/). A free Apple account can't do this.
 
 1. Join the Apple Developer Program.

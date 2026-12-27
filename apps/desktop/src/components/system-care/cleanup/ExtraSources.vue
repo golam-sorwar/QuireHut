@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
+import { reviewAccess } from '@/lib/system-care/review';
+import { computed, inject, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 import type { CareExtraReview } from '@/bindings/CareExtraReview';
 import type { CareExtraSource } from '@/bindings/CareExtraSource';
 import AppIcon from '@/components/AppIcon.vue';
@@ -120,6 +121,7 @@ function explain(name: string) {
       return details.cache;
   }
 }
+const permissions = inject(reviewAccess, null);
 function coverage(row: CareExtraSource) {
   switch (row.status) {
     case 'Missing':
@@ -128,6 +130,10 @@ function coverage(row: CareExtraSource) {
       return 'No matching files';
     case 'Partial':
       return 'Only part checked';
+    case 'Permission needed':
+      return 'Protected app data is off';
+    case 'Not allowed':
+      return 'Access is blocked';
     case 'Unverified':
       return 'Unrecognised layout';
     default:
@@ -287,6 +293,14 @@ onBeforeUnmount(clear);
           </p>
           <details v-if="skipped.length || empty.length">
             <summary>What was missed?</summary>
+            <button
+              type="button"
+              class="btn quiet"
+              v-if="permissions && skipped.some((s) => s.status === 'Permission needed' || s.status === 'Not allowed')"
+              @click="permissions()"
+            >
+              Review permissions
+            </button>
             <ul class="care-list">
               <li v-for="row in [...skipped, ...empty]" :key="row.name">
                 <span class="grow">{{ row.name }}</span><span class="hint">{{ coverage(row) }}</span>

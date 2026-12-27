@@ -37,7 +37,7 @@ afterEach(() => {
   background.value = null;
 });
 
-describe('System Care background monitoring', () => {
+describe('Computer Care background monitoring', () => {
   it('ignores a stale startup response and never starts a schedule just by visiting', async () => {
     read.mockResolvedValueOnce(state());
     const startup = loadMonitor();

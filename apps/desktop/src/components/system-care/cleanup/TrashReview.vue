@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
+import { settings } from '@/lib/store';
+import { reviewAccess } from '@/lib/system-care/review';
+import { computed, inject, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 import type { CareTrash } from '@/bindings/CareTrash';
 import type { SystemCareContext } from '@/lib/system-care/contract';
 import { call } from '@/lib/bridge';
@@ -7,6 +9,8 @@ import { bytes, plural } from '@/lib/format';
 import AppIcon from '@/components/AppIcon.vue';
 
 const props = defineProps<{ context: SystemCareContext }>();
+const permissions = inject(reviewAccess, null);
+const withheld = computed(() => props.context.snapshot?.platform === 'macos' && settings.careProtectedChoice !== true);
 const windows = computed(() => props.context.snapshot?.platform === 'windows');
 const name = computed(() => (windows.value ? 'Recycle Bin' : 'Trash'));
 const result = shallowRef<CareTrash>();
@@ -23,11 +27,11 @@ function reset() {
   opening.value = false;
   result.value = undefined;
 }
-watch([() => props.context.visible, () => props.context.tabId, () => props.context.revision], reset, { flush: 'sync' });
+watch([withheld, () => props.context.visible, () => props.context.tabId, () => props.context.revision], reset, { flush: 'sync' });
 onBeforeUnmount(reset);
 
 async function measure() {
-  if (!enabled.value) return;
+  if (withheld.value || !enabled.value) return;
   reset();
   const current = epoch;
   const id = crypto.randomUUID();
@@ -66,11 +70,22 @@ async function open() {
       <span class="symbol"><AppIcon name="trash" :size="22" /></span>
       <div class="grow">
         <h3>{{ name }} on this computer</h3>
+        <p v-if="withheld" class="hint">Size checks are off. Open Trash directly or review protected app data in Privacy.</p>
         <p class="hint">
           {{ windows ? 'Local fixed drives only.' : 'Your home folder only. Other drives may have their own trash.' }}
         </p>
       </div>
-      <button v-if="measuring" type="button" class="btn" data-testid="sc-trash-cancel" @click="stop">
+      <button
+        v-if="withheld"
+        type="button"
+        class="btn"
+        :disabled="!enabled || !permissions"
+        data-testid="sc-trash-access"
+        @click="permissions?.()"
+      >
+        Review permissions
+      </button>
+      <button v-else-if="measuring" type="button" class="btn" data-testid="sc-trash-cancel" @click="stop">
         <AppIcon name="pause" :size="16" />Stop check
       </button>
       <button
@@ -124,7 +139,7 @@ async function open() {
         <AppIcon name="arrow" :size="16" />{{ opening ? 'Opening…' : 'Open ' + name }}
       </button>
     </div>
-    <p class="hint">System Care Recovery holds separate files. Emptying {{ name }} cannot release them.</p>
+    <p class="hint">Computer Care Recovery holds separate files. Emptying {{ name }} cannot release them.</p>
   </section>
 </template>
 <style scoped>

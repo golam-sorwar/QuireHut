@@ -126,6 +126,19 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
       if (shown && ['results', 'review', 'confirm'].includes(stage.value) && expired()) aged.value = true;
     },
   );
+  // A grant can expand the next check, never an existing preview. A
+  // withdrawal also invalidates replies that are still in flight.
+  watch(
+    [() => settings.careFolderChoice, () => settings.careProtectedChoice],
+    (next, previous) => {
+      if (!previous.some((value, i) => value === true && next[i] !== true)) return;
+      loginNames = undefined;
+      newLogins.value = null;
+      if (!pending.value && stage.value !== 'moving') leave(stage.value === 'welcome' ? 'welcome' : 'stopped');
+      else data.value = { ...data.value, apps: undefined };
+    },
+    { flush: 'sync' },
+  );
   // Folder observations are independent of reviewed cache identities.
   watch(
     () => context().revision,
