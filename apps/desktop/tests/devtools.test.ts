@@ -1,6 +1,6 @@
 import masking from '../../../tests/fixtures/devtools-masking.json';
 import { flushPromises, mount } from '@vue/test-utils';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { nextTick } from 'vue';
 import { unsaved } from '@/lib/store';
 import {
@@ -24,6 +24,9 @@ import {
   type DevToolId,
 } from '@/lib/devtools';
 import DevToolsView from '@/views/DevToolsView.vue';
+import { everyToolReady } from './devtools-ready';
+
+beforeAll(everyToolReady);
 
 const app = vi.hoisted(() => ({ calls: [] as [string, any][], copied: [] as string[] }));
 vi.mock('@/lib/bridge', async (real) => ({

@@ -9,6 +9,7 @@
 - Find tools with everyday phrases. See file names on tabs and reopen recent tables in Data Studio.
 - Compare a compressed PDF with the original at the same zoom. Select and reorder pages within each file when merging. Find PDF modes by name and revisit named picture edits.
 - Press Space to preview a selected file before renaming or packing it. Try one file before running a batch and retry only the failures.
+- Open Developer Tools faster. Each tool loads when you choose it. If one can’t open, QuireHut says so and you can try again without losing what you typed in the others.
 - Continue from a result without saving a temporary copy yourself. Take a PDF or JSON table into Data Studio. Create sample rows in JSON Studio and send a sample to a local Email Sandbox project.
 - Share the open PDF in memory with its renderer. Release the idle viewer when nothing is open and use faster settings for large AVIF exports.
 - Prepare a smaller Windows installer for computers with WebView2. Keep the existing full offline installer for earlier update clients and computers without the runtime.

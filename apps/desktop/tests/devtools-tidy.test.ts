@@ -1,7 +1,10 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { mount } from '@vue/test-utils';
 import { DEV_TOOLS, searchDevTools } from '@/lib/devtools';
 import DevToolsView from '@/views/DevToolsView.vue';
+import { everyToolReady } from './devtools-ready';
+
+beforeAll(everyToolReady);
 
 vi.mock('@/lib/bridge', () => ({
   call: vi.fn(async () => ({})),

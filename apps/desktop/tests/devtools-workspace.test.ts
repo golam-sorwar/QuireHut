@@ -1,5 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { nextTick } from 'vue';
 import { BASE64_MAX_INPUT_BYTES, runBase64 } from '@/lib/devtools/base64';
 import {
@@ -14,6 +14,9 @@ import { DEV_TOOLS, searchDevTools } from '@/lib/devtools';
 import { findTools } from '@/lib/tools';
 import { unsaved } from '@/lib/store';
 import DevToolsView from '@/views/DevToolsView.vue';
+import { everyToolReady } from './devtools-ready';
+
+beforeAll(everyToolReady);
 
 const mockBridge = vi.hoisted(() => ({ calls: [] as [string, any][], copied: [] as string[] }));
 vi.mock('@/lib/bridge', async (real) => ({

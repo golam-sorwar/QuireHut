@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, afterEach } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
 import { defineComponent, nextTick } from 'vue';
 import { defaults, format, indexDocument, parse, path, repair, type Options } from '@/lib/studio/document';
@@ -9,7 +9,10 @@ import { compare, csv, readCsv } from '@/lib/studio/transform';
 import { directAction } from '@/lib/navigate';
 import { searchDevTools } from '@/lib/devtools';
 import DevToolsView from '@/views/DevToolsView.vue';
+import { everyToolReady } from './devtools-ready';
 import JsonStudio from '@/components/studio/JsonStudio.vue';
+
+beforeAll(everyToolReady);
 
 const run = (source: string, mode: Mode = 'Format', options: Partial<Options> = {}, secondary = '') =>
   processDocument({ source, mode, secondary, options: { ...defaults, ...options } });

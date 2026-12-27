@@ -2,7 +2,7 @@
 import type { DataTable } from '@/bindings/DataTable';
 import type { Table } from '@/lib/studio/transform';
 import { ref } from 'vue';
-import type { DevToolId } from '@/lib/devtools';
+import type { DevToolId } from '@/lib/devtools/catalogue';
 
 export type TransferKind = 'text' | 'lines' | 'timestamp' | 'code-payload' | 'color-pair' | 'batch-rows';
 

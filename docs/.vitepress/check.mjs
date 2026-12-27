@@ -32,7 +32,7 @@ for (const [file, html] of pages) {
 console.log('Verified', checked, 'internal links and assets on', pages.size, 'pages')
 
 // Keep the guide, its shortcuts and older bookmarks aligned with the desktop picker.
-const catalogue = readFileSync('../apps/desktop/src/lib/devtools.ts', 'utf8').match(/export const DEV_TOOLS\b.*?\n\];/s)?.[0] ?? ''
+const catalogue = readFileSync('../apps/desktop/src/lib/devtools/catalogue.ts', 'utf8').match(/export const DEV_TOOLS\b.*?\n\];/s)?.[0] ?? ''
 const tools = [...catalogue.matchAll(/^\s+title: ['"]([^'"]+)['"]/gm)].map(([, title]) => title)
 const guide = pages.get('developer-tools.html')
 const cards = guide.match(/<ul [^>]*id="other-tools"[^>]*>(.*?)<\/ul>/s)?.[1] ?? ''
