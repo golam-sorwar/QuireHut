@@ -5099,6 +5099,12 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     const bar = await page.getByRole('toolbar', { name: 'PDF tools' }).boundingBox();
     assert.ok(bar.height <= 50, `the PDF tools take ${bar.height}px, a second row`);
     await shot('small-edit');
+    await mode('Fill & Sign');
+    await view().getByRole('button', { name: 'Verify signatures', exact: true }).waitFor();
+    const formCut = await view()
+      .locator('.inspector')
+      .evaluate((e) => e.scrollWidth - e.clientWidth);
+    assert.ok(formCut <= 0, `the signature tools are cut off by ${formCut}px`);
     await mode('Pages');
     const cut = await view()
       .locator('.inspector')

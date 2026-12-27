@@ -139,7 +139,7 @@ export function reviewForm(
     out.push({
       name: '',
       kind: 'signed',
-      text: 'This document is signed. Applying entries or saving a new copy removes its signature',
+      text: 'The new copy won’t include the original signature.',
     });
   return out;
 }
@@ -554,7 +554,7 @@ watch(
 );
 const issues = computed(() =>
   reviewForm(fields.value, ed.entries, {
-    signed: info.value.signed,
+    signed: info.value.signed && confirmFlatten.value,
     xfa: info.value.xfa,
   }),
 );
@@ -905,10 +905,6 @@ onUnmounted(() => {
 
     <template v-if="mode === 'view'">
       <h2 class="clip selectable" :title="info.title ?? ed.tab.title">{{ info.title || ed.tab.title }}</h2>
-      <div v-if="info.signed" class="note warn">
-        <AppIcon name="info" :size="18" />This document has been signed. Changes must be saved as a new copy, which will no longer
-        be signed.
-      </div>
       <div v-if="info.scripts" class="note">
         <AppIcon name="shield" :size="18" />{{ plural(info.scripts, 'script') }} in this document
         {{ info.scripts === 1 ? 'is' : 'are' }} never run.
@@ -1151,11 +1147,7 @@ onUnmounted(() => {
           <AppIcon name="shield" :size="18" />This file is password protected. Saving changes makes a new copy that opens without
           its password. Passwords are never saved in drafts or logs.
         </div>
-        <div v-if="info.signed" class="note warn">
-          <AppIcon name="info" :size="18" />This document is signed. Applying entries or saving a copy removes its signature. Your
-          original stays unchanged.
-        </div>
-        <div class="note" role="status" aria-label="Completion summary">
+        <div class="note form-summary" role="status" aria-label="Completion summary">
           <AppIcon name="checklist" :size="18" />
           <div>
             <strong>{{ summary.filled }} of {{ summary.total }} fields filled</strong>
@@ -1417,6 +1409,18 @@ onUnmounted(() => {
 }
 .inspector > .btn {
   width: 100%;
+}
+.row.wrap {
+  flex-wrap: wrap;
+}
+.row.wrap .btn {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.form-summary > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 dl {
   display: grid;
