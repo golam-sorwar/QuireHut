@@ -4,7 +4,7 @@ import type { ApiProject } from '@/bindings/ApiProject';
 import type { MockRoute } from '@/bindings/MockRoute';
 import type { ApiField } from '@/bindings/ApiField';
 import AppIcon from '@/components/AppIcon.vue';
-import { methods, sensitive } from './request';
+import { addressCredential, methods, sensitive, unsafeRoute } from './request';
 import { mock, refresh, reset, start } from './mock';
 
 const props = defineProps<{ project: ApiProject }>();
@@ -21,7 +21,7 @@ const errors: Record<number, string> = {
   429: 'Too many requests',
   500: 'Internal server error',
 };
-const blocked = computed(() => props.project.routes.some((r) => r.headers.some((h) => h.kind === 'secret' || sensitive(h.name))));
+const blocked = computed(() => props.project.routes.some(unsafeRoute));
 function add(method = 'GET', path = '/items', table: string | null = null) {
   const row: MockRoute = {
     method,
@@ -65,6 +65,7 @@ function example(event: Event) {
   select.value = '';
 }
 function launch() {
+  if (blocked.value) return;
   if (!Number.isInteger(port.value) || port.value < 0 || port.value > 65535) {
     mock.warning = 'Use 0 for a free port, or choose a port from 1 to 65535.';
     return;
@@ -122,7 +123,9 @@ function launch() {
             :aria-pressed="index === active"
             @click="active = index"
           >
-            <strong>{{ item.method }}</strong><span class="clip">{{ item.path }}</span
+            <strong>{{ item.method }}</strong><span class="clip">{{
+              addressCredential(item.path) ? 'Check the path' : item.path
+            }}</span
             ><span class="hint">{{ item.status }}</span>
           </button>
         </div>
@@ -199,7 +202,7 @@ function launch() {
             <AppIcon name="trash" :size="16" />
           </button>
         </div>
-        <p v-if="blocked" class="warning" role="alert">Remove secret headers from mock responses.</p>
+        <p v-if="blocked" class="warning" role="alert">Remove secrets from mock paths, headers and responses.</p>
         <button class="btn" type="button" @click="route.headers.push({ kind: 'plain', name: '', value: '' })">
           Add response header
         </button>

@@ -11,8 +11,7 @@ import FieldList from './FieldList.vue';
 import {
   blankProject,
   blankRequest,
-  inlineCredential,
-  pastedField,
+  projectProblem,
   languages,
   methods,
   prepare,
@@ -81,7 +80,12 @@ async function apply(action: 'open' | 'new') {
     if (action === 'open') {
       const [picked] = await call('pickFiles', { many: false, kinds: ['file'], any: true });
       if (!picked) return;
-      next = serializable((await call('apiStudio', { ask: { act: 'open', handle: picked.handle } })) as ApiProject);
+      const source = (await call('apiStudio', { ask: { act: 'open', handle: picked.handle } })) as ApiProject;
+      if (projectProblem(source)) {
+        failure.value = 'This project contains a secret. Remove the value from the file before opening it.';
+        return;
+      }
+      next = serializable(source);
     }
     await call('apiStudio', { ask: { act: 'stop' } });
     selected.value = 0;
@@ -104,14 +108,8 @@ async function save(copy: boolean) {
   busy.value = true;
   failure.value = '';
   try {
-    if (
-      project.value.requests.some(inlineCredential) ||
-      project.value.environments.some((env) => env.variables.some(pastedField)) ||
-      project.value.routes.some((route) => route.headers.some(pastedField))
-    ) {
-      failure.value = 'Move passwords and tokens into a secret variable before saving.';
-      return;
-    }
+    failure.value = projectProblem(project.value);
+    if (failure.value) return;
     const snapshot = file.value;
     const base =
       project.value.name
