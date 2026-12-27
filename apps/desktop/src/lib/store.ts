@@ -1,4 +1,5 @@
 /** Application state shared by the views. Documents and results stay on the native side. */
+import { isSpreadsheet } from '@/spreadsheet/open';
 import { isDocument } from '@/documents/kinds';
 import { acceptMonitor, background, loadMonitor } from '@/lib/system-care/maintenance/background';
 import type { Capabilities } from '@/bindings/Capabilities';
@@ -376,7 +377,8 @@ export function openTool(tool: string, files: OpenedFile[] = [], values: Values 
   tabs.push({
     id,
     kind: 'tool',
-    title: tool === 'markdown-studio' || tool === 'document-studio' ? (chosen[0]?.name ?? t.name) : t.name,
+    title:
+      tool === 'markdown-studio' || tool === 'document-studio' || tool === 'data-studio' ? (chosen[0]?.name ?? t.name) : t.name,
     tool,
     files: chosen,
     values,
@@ -543,7 +545,10 @@ export async function openFiles(files: OpenedFile[], mode = '', again = false, v
       // The same handle is the document already open, including unsaved edits.
       // `again` is the explicit "open the file on disk" action.
       if (!again && raw.handle) {
-        const opened = tabs.find((t) => t.kind === 'tool' && t.tool === 'document-studio' && t.files[0]?.handle === raw.handle);
+        const opened = tabs.find(
+          (t) =>
+            t.kind === 'tool' && (t.tool === 'document-studio' || t.tool === 'data-studio') && t.files[0]?.handle === raw.handle,
+        );
         if (opened) {
           activeId.value = opened.id;
           continue;
@@ -555,6 +560,11 @@ export async function openFiles(files: OpenedFile[], mode = '', again = false, v
         }
       }
       await whileOpening(raw.handle || raw.name, raw.name, async () => {
+        // The workbook reader detects its own encoding and handles sparse sheets.
+        if (raw.handle && isSpreadsheet(raw.name) && !raw.error) {
+          documents.push(raw);
+          return;
+        }
         const f = await identify(raw);
         if (f.error) {
           const x = explain(f.error);
@@ -583,7 +593,8 @@ export async function openFiles(files: OpenedFile[], mode = '', again = false, v
     office = documents.filter((f) => !markdown(f));
   for (const f of documents.filter(markdown)) openTool('markdown-studio', [f]);
   for (const f of office.filter((f) => isDocument(f.name))) openTool('document-studio', [f]);
-  const other = office.filter((f) => !isDocument(f.name));
+  for (const f of office.filter((f) => isSpreadsheet(f.name))) openTool('data-studio', [f]);
+  const other = office.filter((f) => !isDocument(f.name) && !isSpreadsheet(f.name));
   if (other.length) openTool('office-to-pdf', other);
 }
 export async function openDocument(f: OpenedFile, mode = '', visual = false): Promise<void> {
@@ -725,6 +736,7 @@ export async function refreshHistory(): Promise<void> {
 export async function reopen(h: HistoryItem): Promise<void> {
   if (!h.file) return;
   if (
+    isSpreadsheet(h.name) ||
     isDocument(h.name) ||
     /\.(pdf|jpe?g|jfif|png|webp|avif|hei[cf]|tiff?|bmp|gif|ico|svg|psd|md|markdown|mdown|mkd)$/i.test(h.name)
   )

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { isSpreadsheet } from '@/spreadsheet/open';
 import { nextTick, onBeforeUnmount, ref, shallowRef } from 'vue';
 import type { OpenedFile } from '@/bindings/OpenedFile';
 import type { DataTable } from '@/bindings/DataTable';
@@ -34,7 +35,7 @@ function title(name: string) {
   }
 }
 async function load(file: OpenedFile, requested?: string, options = defaultImportOptions()) {
-  if (!/\.(csv|tsv|xlsx)$/i.test(file.name)) {
+  if (!isSpreadsheet(file.name)) {
     comparing.value = true;
     return;
   }
@@ -86,7 +87,7 @@ async function pick() {
   try {
     const [file] = await call('pickFiles', { many: false, kinds: ['file', 'document'] });
     if (!file || current !== generation) return;
-    if (!/\.(csv|tsv|xlsx)$/i.test(file.name)) {
+    if (!isSpreadsheet(file.name)) {
       error.value = 'Choose a CSV, TSV or Excel workbook. For other tables, choose Compare two files.';
       return;
     }
