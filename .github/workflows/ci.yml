@@ -147,7 +147,7 @@ jobs:
         working-directory: apps/desktop
         run: |
           pnpm build && pnpm test && pnpm format:check
-      # The Linux browser tests need the bundle that passed preflight on this commit.
+      # The Linux and Mac tests need the bundle that passed preflight on this commit.
       # Keep its identity with the job outputs when only a dependent job is rerun.
       - name: Record the tested frontend
         if: needs.scope.outputs.route != 'mac' && needs.scope.outputs.route != 'frontend-tests'
@@ -498,22 +498,23 @@ jobs:
       # Linux also needs the installed runtime packages to check licences.
       - run: pnpm install --frozen-lockfile
         working-directory: apps/desktop
-      - if: runner.os == 'Linux' && needs.preflight.outputs.frontend != ''
+      # Compared for one commit, Linux and Mac built the same files. Windows was not compared and builds its own page.
+      - if: runner.os != 'Windows' && needs.preflight.outputs.frontend != ''
         uses: actions/download-artifact@v8
         with:
           name: ${{ needs.preflight.outputs.frontend }}
           path: ${{ runner.temp }}
-      - name: Verify the tested Linux frontend before using it
-        if: runner.os == 'Linux' && needs.preflight.outputs.frontend != ''
+      - name: Verify the tested frontend before using it
+        if: runner.os != 'Windows' && needs.preflight.outputs.frontend != ''
         env:
           EXPECTED: ${{ needs.preflight.outputs.digest }}
         run: |
           [[ "$EXPECTED" =~ ^[0-9a-f]{64}$ ]]
-          echo "$EXPECTED  $RUNNER_TEMP/frontend.tar" | sha256sum -c -
+          echo "$EXPECTED  $RUNNER_TEMP/frontend.tar" | shasum -a 256 -c -
           tar -xf "$RUNNER_TEMP/frontend.tar" -C apps/desktop
           test -s apps/desktop/dist/index.html
       - name: Build frontend bundle for Rust/UI integration tests
-        if: runner.os != 'Linux' || needs.preflight.outputs.frontend == ''
+        if: runner.os == 'Windows' || needs.preflight.outputs.frontend == ''
         working-directory: apps/desktop
         run: pnpm build
       - name: Check platform-specific desktop behaviour

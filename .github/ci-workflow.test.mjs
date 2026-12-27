@@ -466,3 +466,44 @@ printf 200
     strictEqual(existsSync(join(cwd, 'nextest', 'cargo-nextest')), pass);
   }
 });
+
+test('Linux and Mac use the page that was tested, and only after comparing its digest', (t) => {
+  const steps = stepsOf(jobsOf(workflow).test);
+  const verify = steps.find((step) => step.includes('EXPECTED: ${{ needs.preflight.outputs.digest }}'));
+  const load = steps.find((step) => step.includes('actions/download-artifact@'));
+  const build = steps.find((step) => /run: pnpm build\n/.test(step));
+  const runs = (step, os, frontend) =>
+    new Function('runner', 'needs', `return ${valueOf(step, 'if')}`)({ os }, { preflight: { outputs: { frontend } } });
+  // The files of Linux and Mac were compared and are the same. Those of Windows were not, so it builds its own.
+  for (const [os, uses] of [
+    ['Linux', true],
+    ['macOS', true],
+    ['Windows', false],
+  ])
+    for (const [frontend, there] of [
+      ['frontend-1-1', true],
+      ['', false],
+    ]) {
+      strictEqual(runs(load, os, frontend), uses && there);
+      strictEqual(runs(verify, os, frontend), uses && there);
+      strictEqual(runs(build, os, frontend), !(uses && there));
+    }
+  const dir = mkdtempSync(join(tmpdir(), 'page & '));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, 'made/dist'), { recursive: true });
+  mkdirSync(join(dir, 'apps/desktop'), { recursive: true });
+  writeFileSync(join(dir, 'made/dist/index.html'), 'page');
+  execFileSync('tar', ['-cf', join(dir, 'frontend.tar'), '-C', join(dir, 'made'), 'dist']);
+  const digest = createHash('sha256').update(readFileSync(join(dir, 'frontend.tar'))).digest('hex');
+  const script = verify.split('        run: |\n')[1];
+  const page = join(dir, 'apps/desktop/dist/index.html');
+  for (const [expected, pass] of [
+    ['', false],
+    ['0'.repeat(64), false],
+    [digest, true],
+  ]) {
+    const env = { ...process.env, RUNNER_TEMP: dir, EXPECTED: expected };
+    strictEqual(spawnSync('bash', ['-euo', 'pipefail', '-c', script], { cwd: dir, env }).status === 0, pass, expected);
+    strictEqual(existsSync(page), pass, expected);
+  }
+});
