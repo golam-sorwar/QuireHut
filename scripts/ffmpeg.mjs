@@ -8,7 +8,7 @@ import { buildLog } from './build-log.mjs';
 import { curl } from './download.mjs';
 import { createHash } from 'node:crypto';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { availableParallelism, tmpdir } from 'node:os';
+import { availableParallelism } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -302,8 +302,9 @@ if (args[0] === '--sources') {
   if (!existsSync(built) || readFileSync(built, 'utf8') !== mark) {
     if (process.platform === 'win32')
       throw new Error('The media engine for Windows is built on Linux: node scripts/ffmpeg.mjs windows-x64. Copy vendor/ffmpeg from there.');
-    // A short neutral folder, since parts of its name end up in messages of the engine.
-    const at = process.env.FF_MEDIA_WORK ?? join(process.platform === 'linux' ? '/tmp' : tmpdir(), 'ff-media');
+    // A short neutral folder, since parts of its name end up in messages of the engine. The one a Mac gives to each
+    // person would leave its name in the published programs.
+    const at = process.env.FF_MEDIA_WORK ?? join('/tmp', 'ff-media');
     if (existsSync(at)) throw new Error(`${at} exists already. Another build may be running; remove it if not.`);
     mkdirSync(at, { recursive: true });
     try {

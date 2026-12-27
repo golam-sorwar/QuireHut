@@ -80,3 +80,15 @@ test('both engine scripts keep compilers in the log, and the published sources h
   for (const [, file] of ffmpeg.matchAll(/from '\.\/(.+?)'/g)) assert.ok(sources.includes(`'${file}'`), file);
   for (const file of ['scripts/ffmpeg.mjs', 'scripts/tesseract.mjs', 'scripts/build-log.mjs']) execFileSync(process.execPath, ['--check', join(root, file)]);
 });
+
+test('the engines are built in a neutral folder, as its name stays inside the programs', () => {
+  const place = (name) => read(`scripts/${name}`).match(/const at = .*'ff-(?:media|engine)'\);/)[0];
+  // Windows has no such folder. Its media engine is built on Linux.
+  assert.equal(place('ffmpeg.mjs'), "const at = process.env.FF_MEDIA_WORK ?? join('/tmp', 'ff-media');");
+  assert.equal(place('tesseract.mjs'), "const at = join(windows ? tmpdir() : '/tmp', 'ff-engine');");
+});
+
+test('a changed engine script builds its engine again', () => {
+  for (const file of ['scripts/ffmpeg.mjs', 'scripts/tesseract.mjs'])
+    assert.match(read(file), /createHash\('sha256'\)\.update\(readFileSync\(fileURLToPath\(import\.meta\.url\)\)\)/, file);
+});

@@ -29,7 +29,7 @@ function source(name, project, at, log) {
   return `${name}-${version}`;
 }
 
-const mark = JSON.stringify([pins.tesseract, pins.leptonica]);
+const mark = createHash('sha256').update(readFileSync(fileURLToPath(import.meta.url))).update(JSON.stringify([pins.tesseract, pins.leptonica])).digest('hex');
 if (!existsSync(engine) || !existsSync(join(out, '.built')) || readFileSync(join(out, '.built'), 'utf8') !== mark) {
   // A short neutral folder, since parts of its name end up in messages of the engine.
   const at = join(windows ? tmpdir() : '/tmp', 'ff-engine');
