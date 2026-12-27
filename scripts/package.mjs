@@ -134,9 +134,7 @@ if (localMac && requested.includes('app')) {
   run('codesign', ['--verify', '--deep', '--strict', appBundle]);
   if (requested.includes('dmg')) updateImage(appBundle, identity);
 }
-if (platform === 'darwin' && !localMac && requested.includes('dmg')) {
-  repackMacDmg(process.env.APPLE_SIGNING_IDENTITY);
-}
+// Leave any image that Tauri already signed and notarised intact.
 if (platform === 'linux') {
   if (requested.includes('deb')) repackDeb();
   if (requested.includes('appimage')) repackAppImage();
@@ -188,46 +186,6 @@ function updateImage(appBundle, identity) {
   rmSync(work, { recursive: true });
 }
 
-// Re-packs a notarised/CI Mac disk image with ULMO and verifies byte-for-byte equality.
-function repackMacDmg(identity) {
-  const dir = join(root, 'target/release/bundle/dmg');
-  const files = readdirSync(dir).filter((file) => file.endsWith('.dmg'));
-  if (files.length !== 1) return;
-  const image = join(dir, files[0]);
-  const work = mkdtempSync(join(dir, '.ulmo-'));
-  const beforeMount = join(work, 'before');
-  const afterMount = join(work, 'after');
-  const result = join(work, 'repacked.dmg');
-  try {
-    run('hdiutil', ['convert', image, '-format', 'ULMO', '-o', result]);
-    mkdirSync(beforeMount);
-    mkdirSync(afterMount);
-    execFileSync('hdiutil', ['attach', image, '-nobrowse', '-mountpoint', beforeMount], {
-      input: 'Y\n',
-      env: { ...process.env, PAGER: 'cat' },
-      stdio: ['pipe', 'inherit', 'inherit'],
-    });
-    try {
-      execFileSync('hdiutil', ['attach', result, '-nobrowse', '-mountpoint', afterMount], {
-        input: 'Y\n',
-        env: { ...process.env, PAGER: 'cat' },
-        stdio: ['pipe', 'inherit', 'inherit'],
-      });
-      try {
-        run('diff', ['-qr', beforeMount, afterMount]);
-      } finally {
-        run('hdiutil', ['detach', afterMount]);
-      }
-    } finally {
-      run('hdiutil', ['detach', beforeMount]);
-    }
-    if (identity && identity !== '-') run('codesign', ['--force', '--sign', identity, result]);
-    renameSync(result, image);
-  } finally {
-    rmSync(work, { recursive: true, force: true });
-  }
-}
-
 // Re-packs Linux .deb with standard xz compression (Ubuntu 24.04 & Debian 13) and checks byte-for-byte equality.
 function repackDeb() {
   const dir = join(root, 'target/release/bundle/deb');
@@ -240,9 +198,9 @@ function repackDeb() {
   const repacked = join(work, 'repacked.deb');
   try {
     run('dpkg-deb', ['-R', deb, before]);
-    run('dpkg-deb', ['-Zxz', '-z9', '-b', before, repacked]);
+    run('dpkg-deb', ['-Zxz', '-z9', '--root-owner-group', '-b', before, repacked]);
     run('dpkg-deb', ['-R', repacked, after]);
-    run('diff', ['-qr', before, after]);
+    run('diff', ['-qr', '--no-dereference', before, after]);
     const beforeSize = statSync(deb).size;
     const afterSize = statSync(repacked).size;
     if (afterSize < beforeSize) renameSync(repacked, deb);
@@ -257,9 +215,11 @@ function repackAppImage() {
   const files = readdirSync(dir).filter((file) => file.endsWith('.AppImage'));
   if (files.length !== 1) return;
   const appImage = join(dir, files[0]);
+  // The runtime itself can contain the magic bytes of the appended filesystem.
+  const offset = Number(execFileSync(appImage, ['--appimage-offset'], { encoding: 'utf8' }).trim());
   const raw = readFileSync(appImage);
-  const offset = raw.indexOf(Buffer.from('hsqs'));
-  if (offset <= 0) return;
+  if (!Number.isSafeInteger(offset) || offset <= 0 || raw.toString('ascii', offset, offset + 4) !== 'hsqs')
+    throw new Error('Cannot locate the AppImage filesystem.');
   const work = mkdtempSync(join(dir, '.appimage-repack-'));
   const before = join(work, 'before');
   const after = join(work, 'after');
@@ -267,16 +227,14 @@ function repackAppImage() {
   const repacked = join(work, 'repacked.AppImage');
   try {
     run('unsquashfs', ['-o', String(offset), '-d', before, appImage]);
-    run('mksquashfs', [before, sqfs, '-comp', 'xz', '-b', '1048576', '-noappend', '-quiet']);
+    run('mksquashfs', [before, sqfs, '-comp', 'xz', '-b', '1048576', '-all-root', '-noappend', '-quiet']);
     const runtime = raw.subarray(0, offset);
     const body = readFileSync(sqfs);
     if (runtime.length + body.length >= raw.length) return;
     writeFileSync(repacked, Buffer.concat([runtime, body]), { mode: 0o755 });
     run('unsquashfs', ['-o', String(offset), '-d', after, repacked]);
-    run('diff', ['-qr', before, after]);
+    run('diff', ['-qr', '--no-dereference', before, after]);
     renameSync(repacked, appImage);
-  } catch {
-    // Keep the original AppImage if squashfs-tools are unavailable.
   } finally {
     rmSync(work, { recursive: true, force: true });
   }

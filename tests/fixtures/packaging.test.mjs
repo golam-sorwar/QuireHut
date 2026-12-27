@@ -92,6 +92,11 @@ test('stronger Linux and Mac repacking preserves contents byte for byte', () => 
   const pkg = readFileSync(join(root, 'scripts/package.mjs'), 'utf8');
   assert.match(pkg, /-format', 'ULMO'/);
   assert.match(pkg, /'-Zxz', '-z9'/);
+  assert.match(pkg, /'--root-owner-group'/);
+  assert.match(pkg, /'--appimage-offset'/);
+  assert.match(pkg, /'-all-root'/);
+  assert.equal(pkg.match(/'--no-dereference'/g)?.length, 2);
+  assert.doesNotMatch(pkg, /repackMacDmg\(process.env.APPLE_SIGNING_IDENTITY\)/);
   assert.match(pkg, /'-comp', 'xz'/);
   assert.match(pkg, /diff', \['-qr'/);
 
