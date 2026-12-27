@@ -249,6 +249,8 @@ pub(super) fn split_plan(plan: Plan) -> (Plan, Plan) {
     (first, second)
 }
 type Plan = Vec<(String, Vec<Operation>)>;
+/// The cells of each sheet whose formulas changed with the layout.
+type Rewritten = HashMap<String, HashSet<Coord>>;
 /// The name a sheet ends up with, when these steps give it another one.
 pub(super) fn new_name(steps: &[Operation]) -> Option<&str> {
     steps.iter().rev().find_map(|op| match op {
@@ -718,10 +720,10 @@ pub(super) fn apply(
     book: &mut Book,
     changed: &mut HashMap<String, String>,
     plan: Plan,
-) -> Result<(HashSet<String>, HashMap<String, HashSet<Coord>>)> {
+) -> Result<(HashSet<String>, Rewritten)> {
     use Operation::*;
     let mut removed = HashSet::new();
-    let mut rewritten: HashMap<String, HashSet<Coord>> = HashMap::new();
+    let mut rewritten = Rewritten::new();
     if plan.is_empty() {
         return Ok((removed, rewritten));
     }

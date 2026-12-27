@@ -306,7 +306,7 @@ pub(crate) fn draw_missing(doc: &mut Doc) -> Result<()> {
                 n.as_chunks::<2>().0.iter().map(|p| up.apply(p[0], p[1])).collect()
             };
             let marked = || -> Vec<[f64; 4]> {
-                let quads = doc.key(d, "QuadPoints").map(&points).unwrap_or_default();
+                let quads = doc.key(d, "QuadPoints").map(points).unwrap_or_default();
                 let boxes: Vec<_> = quads
                     .as_chunks::<4>()
                     .0
@@ -366,7 +366,7 @@ pub(crate) fn draw_missing(doc: &mut Doc) -> Result<()> {
                 "Line" | "Ink" => {
                     let strokes: Vec<Vec<(f64, f64)>> = match doc.key(d, "InkList").and_then(|a| a.as_array().ok()) {
                         Some(a) => a.iter().map(&points).collect(),
-                        None => doc.key(d, "L").map(&points).into_iter().collect(),
+                        None => doc.key(d, "L").map(points).into_iter().collect(),
                     };
                     if strokes.iter().all(|s| s.len() < 2) {
                         continue;

@@ -482,12 +482,12 @@ pub(super) fn evaluate(
     book: &mut Book,
     name: &str,
     src: &str,
-    edits: &BTreeMap<Coord, Edit>,
     index: &str,
     all: &BTreeMap<String, BTreeMap<Coord, Edit>>,
     changed: &HashMap<String, String>,
     rewritten: &HashSet<Coord>,
 ) -> Result<Report> {
+    let edits = all.get(name).ok_or_else(missing)?;
     let strings = import_strings(book)?;
     let mut values = read(src, &strings, book.late)?;
     let mut other = HashMap::new();

@@ -172,7 +172,7 @@ fn celsius(kind: &str, value: &str) -> Option<i32> {
         return None;
     }
     let n = value.parse::<i32>().ok()?;
-    (1000..=150000).contains(&n).then(|| (n + 500) / 1000)
+    (1000..=150000).contains(&n).then_some(n).map(|n| (n + 500) / 1000)
 }
 
 #[cfg(target_os = "linux")]

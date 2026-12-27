@@ -30,6 +30,9 @@ pub(crate) mod styles;
 #[cfg(test)]
 mod tests;
 type Coord = (usize, usize);
+type Entries = BTreeMap<Coord, Value>;
+/// A sheet with its edits and the results expected in the saved copy.
+type SavedSheet = (String, BTreeMap<Coord, Edit>, HashMap<Coord, Data>);
 const NS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const SIZE: usize = 32 << 20;
 #[derive(Deserialize, Debug, Clone, Default)]
@@ -673,7 +676,7 @@ fn prepare(bytes: &[u8], name: &str, params: &Value, out: Option<&Path>) -> Resu
     let mut styles = styles::Styles::new(style_src.as_deref())?;
     let mut reply = Value::Null;
     let mut replies = Vec::new();
-    let mut expected_saved: Vec<(String, BTreeMap<Coord, Edit>, HashMap<Coord, Data>)> = Vec::new();
+    let mut expected_saved: Vec<SavedSheet> = Vec::new();
     let empty_rewritten = HashSet::new();
     for extra in shifted.keys() {
         if !sheets.contains_key(extra) {
@@ -700,16 +703,7 @@ fn prepare(bytes: &[u8], name: &str, params: &Value, out: Option<&Path>) -> Resu
             Some(text) => text.clone(),
             None => read_text(&mut book, &target)?,
         };
-        let report = calculate::evaluate(
-            &mut book,
-            sheet,
-            &xml,
-            edits,
-            &index,
-            &sheets,
-            &changed,
-            sheet_rewritten,
-        )?;
+        let report = calculate::evaluate(&mut book, sheet, &xml, &index, &sheets, &changed, sheet_rewritten)?;
         let mut all = edits.clone();
         for (at, end) in report.spills {
             all.get_mut(&at).ok_or_else(invalid)?.spill = Some(end);
@@ -945,11 +939,7 @@ pub(crate) fn excel_formula(source: &str) -> String {
     output
 }
 
-fn verify_saved_cells(
-    path: &Path,
-    name: &str,
-    expected: &[(String, BTreeMap<Coord, Edit>, HashMap<Coord, Data>)],
-) -> Result<()> {
+fn verify_saved_cells(path: &Path, name: &str, expected: &[SavedSheet]) -> Result<()> {
     let mismatch = || FfError::verify("The saved copy did not match the visible grid. Saving stopped.");
     for (sheet, edits, results) in expected {
         if edits.is_empty() {
@@ -1035,11 +1025,7 @@ fn step_change(step: &Value) -> Result<Option<Change>> {
 
 /// Move all live cell changes and shift formula references inside them when a
 /// row/column layout step runs. Deleted rows/columns drop their cell changes.
-pub fn shift_entries(
-    entries: &BTreeMap<(usize, usize), Value>,
-    step: &Value,
-    sheet: &str,
-) -> Result<BTreeMap<(usize, usize), Value>> {
+pub fn shift_entries(entries: &Entries, step: &Value, sheet: &str) -> Result<Entries> {
     let Some(ch) = step_change(step)? else {
         return Ok(entries.clone());
     };
@@ -1066,11 +1052,7 @@ pub fn shift_entries(
 }
 
 /// Shift formula references on another sheet that point into `target_sheet`.
-pub fn shift_foreign_entries(
-    entries: &BTreeMap<(usize, usize), Value>,
-    step: &Value,
-    target_sheet: &str,
-) -> Result<(BTreeMap<(usize, usize), Value>, bool)> {
+pub fn shift_foreign_entries(entries: &Entries, step: &Value, target_sheet: &str) -> Result<(Entries, bool)> {
     let Some(ch) = step_change(step)? else {
         return Ok((entries.clone(), false));
     };
