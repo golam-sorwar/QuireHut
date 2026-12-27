@@ -2,7 +2,7 @@
 
 ## Desktop assets
 
-Using the same desktop production build on macOS, the entry script fell from 395.93 to 357.38 kB. The entire built page grew from 8,083,109 to 8,189,903 bytes against `8de35da`. The latter count includes styles, pictures and views loaded on demand. Installer sizes need separate measurements for each system.
+Using the same desktop production build on macOS, the entry script fell from 395.93 to 357.41 kB. The entire built page grew from 8,083,109 to 8,189,791 bytes against `8de35da`. The latter count includes styles, pictures and views loaded on demand. Installer sizes need separate measurements for each system.
 
 ## Picture encoding on macOS
 
@@ -15,6 +15,17 @@ With two encoder threads for each preset, the same five-pair comparison measured
 ## Mac disk image compression
 
 Five pairs of synthetic images contained the same test executable, generated JPEG and seven PDF fixtures. Median disk image size was 4,577,347 bytes with UDZO and 3,843,997 bytes with ULMO. Median mount and copy times were 5.24 and 4.48 seconds on the same Mac under load. Every copied file matched its source byte for byte. This small sample does not predict installer size or installation time for the full app.
+
+## PDF scrolling on macOS
+
+Two generated 75-page PDFs ran in Chromium with the local worker at double pixel density. Each file had five passes before and five after the change. Each pass moved ten pages in 240 animation frames, then jumped to page 75. A point 21 pixels to the right of the centre fell on a page for 230 frames. Gaps between pages were excluded.
+
+| File and window | Frames without a canvas at that point before | After |
+| --- | ---: | ---: |
+| Dense text, light, 1280 × 800 | 210 of 230 | 0 of 230 |
+| Scanned pages, dark, 900 × 600 | 206 of 230 | 0 of 230 |
+
+The counts were the same in all five passes. The reader now asks for visible tiles during scrolling and reuses pending requests in overlapping areas. This check measures canvas coverage at one point. It cannot establish when every pixel appeared in a native window.
 
 ## PDF memory on macOS
 

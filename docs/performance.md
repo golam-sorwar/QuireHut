@@ -2,6 +2,8 @@
 
 The [mixed order benchmark](benchmarks.md#mixed-order-on-macos) took 4.98 s on macOS arm64. The maximum resident set reported by `/usr/bin/time -l` was 327,254,016 bytes. This is a debug process measurement and does not establish a combined peak for all processes.
 
+In a [75-page PDF scrolling check](benchmarks.md#pdf-scrolling-on-macos), pages kept drawing while the reader moved. In each pass through dense text, the number of frames missing the sampled part of a page fell from 210 out of 230 to zero.
+
 In a [200 MB PDF rendering check](benchmarks.md#pdf-memory-on-macos), sharing the input reduced median peak memory from 397.4 to 206.6 MiB. In a separate debug run, the local engine and its workers used 16 MiB after the last viewer stopped. Both checks exclude the desktop window.
 
 In a [12 MP AVIF encoding check](benchmarks.md#picture-encoding-on-macos), the median fell from 5.01 to 2.88 seconds. The encoded file was 2.9% smaller. Check fine detail in the exported picture before sharing.

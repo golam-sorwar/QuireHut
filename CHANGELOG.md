@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Keep PDF pages in view during continuous scrolling and follow fast Page Up and Page Down presses. Read and edit signed PDFs without repeated banners. Signature controls fit in narrow windows and edits still save to a separate copy.
 - Keep private reading notes separate for PDFs with the same name. Review earlier notes before attaching them. Resume reading where you stopped or go back to page one.
 - Find tools with everyday phrases. See file names on tabs and reopen recent tables in Data Studio.
 - Compare a compressed PDF with the original at the same zoom. Select and reorder pages within each file when merging. Find PDF modes by name and revisit named picture edits.

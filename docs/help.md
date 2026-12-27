@@ -316,6 +316,10 @@ Press **Ctrl+K** (**⌘K**) and type a request, such as "compress below 2 MB" or
 
 ## Edit a PDF
 
+Pages keep loading while you scroll. Use **Page Up** and **Page Down** to move through a PDF or type a number in **Go to page** and press **Enter**.
+
+For a signed PDF, choose **Check signatures** in **Read** to inspect the signatures. You can start editing straight away. QuireHut saves your changes in a new copy. The digital signature stays with the original.
+
 Choose a mode such as **Edit**, **Comment**, **Fill & Sign** or **Pages** on the toolbar. In a narrow window, open the current mode to see the list. Look under **More** for less common actions.
 
 To combine pages from several PDFs, open **Merge PDF**. Show the pages for a file and untick any to leave out. Move pages earlier or later with the arrow buttons or Alt and the left or right arrow. Hiding the pages keeps your choices. **Reset** restores the order and selection for that file.
@@ -438,7 +442,7 @@ To correct uncertain words, use **Check recognised text**. Enter confirms a word
 2. Add one row per copy and save it as **CSV UTF-8**.
 3. Open **Fill many copies of a form**, choose the form and the CSV, and pick the column that names each file.
 
-When filling a form in the document, the panel lists required fields, values that may not fit, script fields, signing restrictions and XFA limits before you apply or save. Password fields are masked and left out of copies and data exports. Applying keeps an editable copy by default; making entries permanent shows what will be lost and asks first.
+As you fill in a form, the panel lists required fields, values that may not fit, script fields and XFA limits. Password fields are masked and left out of copies and data exports. **Apply** keeps the fields editable. **Make entries permanent** shows what the copy will lose, including any digital signature, and asks you to confirm.
 
 ## Passwords and signatures
 
