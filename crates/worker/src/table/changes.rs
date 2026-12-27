@@ -353,6 +353,37 @@ impl Book {
         }
         Ok(())
     }
+    /// Sheets with a new name that is not saved yet: the name in the file, then the new one.
+    fn names(&self) -> Vec<(String, String)> {
+        self.sheets
+            .iter()
+            .filter_map(|(source, l)| {
+                let step = l.steps.iter().rev().find(|s| s["op"] == "renameSheet")?;
+                Some((source.clone(), step["name"].as_str()?.to_owned()))
+            })
+            .collect()
+    }
+    /// Formulas are kept with the names in the file. A person sees and types the new ones.
+    pub(super) fn show_names(&self, reply: &mut Value) {
+        fn walk(v: &mut Value, names: &[(String, String)]) {
+            match v {
+                Value::Array(list) => list.iter_mut().for_each(|v| walk(v, names)),
+                Value::Object(map) => {
+                    for (key, v) in map {
+                        match v {
+                            Value::String(s) if key == "formula" => *s = edit::rename_sheets(s, names),
+                            _ => walk(v, names),
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let names = self.names();
+        if !names.is_empty() {
+            walk(reply, &names);
+        }
+    }
     fn others(&self, s: &Store) -> Vec<Value> {
         self.sheets
             .iter()
@@ -510,6 +541,23 @@ impl Book {
             }
             return Ok(self.status(a));
         }
+        let mut names = self.names();
+        let typed;
+        let p = if kind == "table.change" && !names.is_empty() && p["edits"].is_array() {
+            for (source, new) in &mut names {
+                std::mem::swap(source, new);
+            }
+            let mut next = p.clone();
+            for e in next["edits"].as_array_mut().into_iter().flatten() {
+                if let Some(value) = e["value"].as_str().filter(|_| e["kind"] == "formula") {
+                    e["value"] = json!(edit::rename_sheets(value, &names));
+                }
+            }
+            typed = next;
+            &typed
+        } else {
+            p
+        };
         let others = self.others(&a.store);
         if kind == "table.change" && a.store.summary().kind == "ods" && !others.is_empty() {
             return Err(FfError::invalid(
@@ -625,11 +673,11 @@ impl Book {
             steps.push(step.clone());
             let mut delta = layer.with_steps(steps, version)?;
             if is_move && !layer.entries.is_empty() {
-                let shifted = edit::shift_entries(&layer.entries, step, a.store.name())?;
+                let shifted = edit::shift_entries(&layer.entries, step, a.store.source_name())?;
                 delta.entries_swap = Some(shifted);
             }
             if is_move {
-                let current_name = a.store.name().to_owned();
+                let current_name = a.store.source_name().to_owned();
                 for (other_name, other_layer) in &self.sheets {
                     if other_name == a.store.source_name() || other_layer.entries.is_empty() {
                         continue;

@@ -148,6 +148,10 @@ impl Window {
         if kind == "table.open" {
             reply["state"] = self.1.status(a);
         }
+        // A draft keeps the names in the file, because it is restored before the sheets are renamed again.
+        if kind != "table.draft" {
+            self.1.show_names(&mut reply);
+        }
         reply["version"] = json!(p["version"].as_u64().unwrap_or(0));
         bounded(reply)
     }
@@ -661,6 +665,61 @@ mod tests {
         for (sheet, value) in [("Budget", "after"), ("Other", "elsewhere")] {
             let saved = Store::open(File::open(&out).unwrap(), "saved.xlsx", sheet, &Default::default()).unwrap();
             assert_eq!((saved.name(), saved.raw(1, 0)), (sheet, value));
+        }
+    }
+    #[test]
+    fn formulas_show_and_accept_the_new_name_of_a_sheet() {
+        use ff_convert::workbook::{edit, save};
+        let dir = tempfile::tempdir().unwrap();
+        let blank = dir.path().join("blank.xlsx");
+        save::blank(File::create(&blank).unwrap()).unwrap();
+        let file = Input {
+            path: dir.path().join("two.xlsx"),
+            name: "two.xlsx".into(),
+            ..Default::default()
+        };
+        let first = dir.path().join("first.xlsx");
+        let make = json!({"sheet":"Data","edits":[{"row":1,"column":1,"kind":"number","value":"4"}],
+            "steps":[{"op":"copySheet","name":"Other"}]});
+        edit::run(&blank, "two.xlsx", &make, Some(&first)).unwrap();
+        let formula = |row: usize, value: &str| json!({"sheet":"Other","edits":[{"row":row,"column":1,"kind":"formula","value":value}]});
+        edit::run(&first, "two.xlsx", &formula(1, "=Data!A1+1"), Some(&file.path)).unwrap();
+        let mut session = Window::default();
+        let mut run = |kind: &str, p: Value| {
+            session
+                .run(kind, &file, &p, None)
+                .unwrap_or_else(|e| panic!("{kind} {p}: {e:?}"))
+        };
+        let cell = |row: usize| json!({"sheet":"Other","row":row,"column":1});
+        run(
+            "table.change",
+            json!({"sheet":"Data","operation":"layout","step":{"op":"renameSheet","name":"Spring visits"}}),
+        );
+        assert_eq!(run("table.cell", cell(1))["cell"]["formula"], "'Spring visits'!A1+1");
+        run("table.change", formula(2, "='Spring visits'!A1*3"));
+        let seen = run("table.cell", cell(2))["cell"].clone();
+        assert_eq!(
+            (&seen["formula"], &seen["raw"]),
+            (&json!("'Spring visits'!A1*3"), &json!("12"))
+        );
+        run(
+            "table.change",
+            json!({"sheet":"Data","operation":"layout","step":{"op":"insertRow","at":1}}),
+        );
+        assert_eq!(run("table.cell", cell(2))["cell"]["formula"], "'Spring visits'!A2*3");
+        run("table.history", json!({"sheet":"Data","act":"undo"}));
+        run("table.history", json!({"sheet":"Data","act":"undo"}));
+        assert_eq!(run("table.cell", cell(2))["cell"]["formula"], "Data!A1*3");
+        run("table.history", json!({"sheet":"Data","act":"redo"}));
+        run("table.cell", cell(2));
+        let out = dir.path().join("saved.xlsx");
+        session
+            .run("table.save", &file, &json!({"sheet":"Other"}), Some(&out))
+            .unwrap();
+        let saved = Store::open(File::open(&out).unwrap(), "saved.xlsx", "Other", &Default::default()).unwrap();
+        for (row, formula, value) in [(0, "'Spring visits'!A1+1", "5"), (1, "'Spring visits'!A1*3", "12")] {
+            assert_eq!(saved.details(row, 0).formula.as_deref(), Some(formula));
+            assert_eq!(saved.raw(row, 0), value);
         }
     }
     #[test]

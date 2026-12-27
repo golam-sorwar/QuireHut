@@ -329,68 +329,190 @@ fn unsafe_sheet_changes_do_not_hide_drop_or_merge_populated_cells() {
         assert!(steps(&source, "Data", json!([step])).is_err(), "{step}");
     }
 }
+/// A workbook with the sheets "Data" and "Other", and any other parts.
+fn two_sheets(data: &str, other: &str, names: &str, extra: &[(&str, &str)]) -> Vec<u8> {
+    let mut parts: Vec<_> = save::parts()
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v.into_bytes()))
+        .collect();
+    for (name, data) in &mut parts {
+        let text = std::str::from_utf8(data).unwrap();
+        *data = match name.as_str() {
+            "xl/workbook.xml" => text.replace(
+                "</sheets>",
+                &format!(r#"<sheet name="Other" sheetId="2" r:id="r2"/></sheets>{names}"#),
+            ),
+            "xl/_rels/workbook.xml.rels" => text.replace("</Relationships>", r#"<Relationship Id="r2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/></Relationships>"#),
+            _ => continue,
+        }
+        .into_bytes();
+    }
+    for (i, inside) in [data, other].iter().enumerate() {
+        let text = format!(r#"<worksheet xmlns="{NS}">{inside}</worksheet>"#);
+        parts.push((format!("xl/worksheets/sheet{}.xml", i + 1), text.into_bytes()));
+    }
+    for (path, text) in extra {
+        parts.push(((*path).to_owned(), text.as_bytes().to_vec()));
+    }
+    package(&parts).unwrap()
+}
+const NUMBER: &str = r#"<sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData>"#;
 #[test]
 fn a_refused_sheet_change_names_what_stands_in_the_way() {
-    let sheet = |cells: &str| {
-        format!(r#"<worksheet xmlns="{NS}"><sheetData><row r="1">{cells}</row></sheetData></worksheet>"#).into_bytes()
-    };
-    let workbook = |cells: &str, extra: Option<&str>, names: &str| {
-        let mut parts: Vec<_> = save::parts()
-            .into_iter()
-            .map(|(k, v)| (k.to_owned(), v.into_bytes()))
-            .collect();
-        for (name, data) in &mut parts {
-            if name == "xl/workbook.xml" {
-                let text = std::str::from_utf8(data).unwrap();
-                *data = text.replace("</sheets>", &format!("</sheets>{names}")).into_bytes();
-            }
-        }
-        parts.push(("xl/worksheets/sheet1.xml".into(), sheet(cells)));
-        if let Some(path) = extra {
-            parts.push((path.into(), b"<part/>".to_vec()));
-        }
-        package(&parts).unwrap()
-    };
-    let number = r#"<c r="A1"><v>1</v></c>"#;
-    let rename = json!({"op":"renameSheet","name":"Budget"});
-    assert!(steps(&workbook(number, None, ""), "Data", json!([rename])).is_ok());
     let names = r#"<definedNames><definedName name="Costs">Data!$A$1</definedName></definedNames>"#;
+    let cell =
+        |formula: &str| format!(r#"<sheetData><row r="1"><c r="A1"><f>{formula}</f><v>1</v></c></row></sheetData>"#);
+    let hello = r#"<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Hello!</t></is></c></row></sheetData>"#;
+    let part = |path: &str| two_sheets(NUMBER, NUMBER, "", &[(path, "<part/>")]);
     for (file, reason) in [
-        (workbook(number, None, names), "a named range"),
-        (workbook(number, Some("xl/charts/chart1.xml"), ""), "a chart"),
+        (two_sheets(NUMBER, NUMBER, names, &[]), "a named range"),
+        (part("xl/charts/chart1.xml"), "a chart"),
+        (part("xl/pivotTables/pivotTable1.xml"), "a pivot table"),
+        (part("xl/tables/table1.xml"), "a table"),
+        (part("xl/calcChain.xml"), "a saved order for its calculations"),
+        (two_sheets(NUMBER, &cell("Data!B1"), "", &[]), "a formula or a link"),
         (
-            workbook(number, Some("xl/pivotTables/pivotTable1.xml"), ""),
-            "a pivot table",
-        ),
-        (workbook(number, Some("xl/tables/table1.xml"), ""), "a table"),
-        (
-            workbook(number, Some("xl/calcChain.xml"), ""),
-            "a saved order for its calculations",
-        ),
-        (
-            workbook(r#"<c r="A1"><f>Data!B1</f><v>1</v></c>"#, None, ""),
-            "a formula or a link",
-        ),
-        (
-            workbook(r#"<c r="A1"><f>INDIRECT("B1")</f><v>1</v></c>"#, None, ""),
+            two_sheets(NUMBER, &cell("INDIRECT(B1)"), "", &[]),
             "a formula with INDIRECT",
         ),
+        (two_sheets(NUMBER, hello, "", &[]), "an exclamation mark"),
+    ] {
+        for (step, change) in [
+            (json!({"op":"moveSheet","at":2}), "can't be moved"),
+            (json!({"op":"deleteSheet"}), "can't be deleted"),
+        ] {
+            let said = steps(&file, "Data", json!([step])).unwrap_err().to_string();
+            assert!(said.contains(change) && said.contains(reason), "{reason}: {said}");
+        }
+    }
+}
+#[test]
+fn a_new_sheet_name_replaces_only_the_name_in_a_formula() {
+    for (before, after) in [
         (
-            workbook(r#"<c r="A1" t="inlineStr"><is><t>Hello!</t></is></c>"#, None, ""),
-            "an exclamation mark",
+            "SUM(Data!A1:B2)+data!$C$3",
+            "SUM('Spring visits'!A1:B2)+'Spring visits'!$C$3",
+        ),
+        ("'Data'!A1&\"Data\"&\"it's\"", "'Spring visits'!A1&\"Data\"&\"it's\""),
+        ("Data!A1:Data!B2", "'Spring visits'!A1:'Spring visits'!B2"),
+        ("SUM(Data:March!A1)", "SUM('Spring visits:March'!A1)"),
+        ("SUM('Data:Late March'!A1)", "SUM('Spring visits:Late March'!A1)"),
+        ("Data!Costs*Data!A:A", "'Spring visits'!Costs*'Spring visits'!A:A"),
+        ("Data!#REF!+#REF!+#N/A", "'Spring visits'!#REF!+#REF!+#N/A"),
+        ("A1#+Data!A1#", "A1#+'Spring visits'!A1#"),
+        // Another workbook, a table, a longer name and a sheet with a similar name.
+        ("[1]Data!A1+'[Book.xlsx]Data'!A1", "[1]Data!A1+'[Book.xlsx]Data'!A1"),
+        (
+            "Data[Data]+Data[[#This Row],[Data'']]]",
+            "Data[Data]+Data[[#This Row],[Data'']]]",
+        ),
+        (
+            "MyData!A1+'Data 2'!A1+Data.2!A1+Data+\u{e9}Data!A1",
+            "MyData!A1+'Data 2'!A1+Data.2!A1+Data+\u{e9}Data!A1",
         ),
     ] {
-        let said = steps(&file, "Data", json!([rename])).unwrap_err().to_string();
+        let pair = [("Data".to_owned(), "Spring visits".to_owned())];
+        assert_eq!(rename_sheets(before, &pair), after);
+    }
+    for (name, written) in [
+        ("Budget", "Budget"),
+        ("Q1", "'Q1'"),
+        ("R1C1", "'R1C1'"),
+        ("True", "'True'"),
+        ("2026", "'2026'"),
+        ("Bob's", "'Bob''s'"),
+        ("\u{c9}t\u{e9}", "'\u{c9}t\u{e9}'"),
+    ] {
+        let there = rename_sheets("Data!A1", &[("Data".to_owned(), name.to_owned())]);
+        assert_eq!(there, format!("{written}!A1"));
+        assert_eq!(
+            rename_sheets(&there, &[(name.to_owned(), "Data".to_owned())]),
+            "Data!A1"
+        );
+    }
+    assert_eq!(
+        rename_sheets("'Data!A1", &[("Data".to_owned(), "New".to_owned())]),
+        "'Data!A1"
+    );
+}
+#[test]
+fn renaming_a_sheet_updates_formulas_names_rules_and_links_and_nothing_else() {
+    let data = r#"<sheetData><row r="1"><c r="A1"><v>4</v></c><c r="B1"><f>A1*2</f><v>8</v></c></row></sheetData>"#;
+    let other = r#"<sheetProtection sheet="1"/><sheetData><row r="1"><c r="A1"><f>Data!A1+1</f><v>5</v></c><c r="B1"><f t="shared" ref="B1:B2" si="0">Data!A1&amp;"Data"</f><v>4</v></c></row><row r="2"><c r="B2"><f t="shared" si="0"/><v>0</v></c></row></sheetData><conditionalFormatting sqref="A1"><cfRule type="expression" priority="1"><formula>Data!$A$1&gt;3</formula></cfRule></conditionalFormatting><dataValidations count="1"><dataValidation type="list" sqref="C1"><formula1>Data!$A$1:$A$3</formula1></dataValidation></dataValidations><hyperlinks><hyperlink ref="D1" location="Data!A1" display="Data"/></hyperlinks>"#;
+    let names = r#"<definedNames><definedName name="Costs">Data!$A$1</definedName><definedName name="_xlnm.Print_Area" localSheetId="1">Other!$A$1:$B$2</definedName></definedNames>"#;
+    let table = r#"<table name="Data"><tableColumn name="Data"><calculatedColumnFormula>Data!A1</calculatedColumnFormula></tableColumn></table>"#;
+    let chain = r#"<calcChain><c r="B1" i="1"/></calcChain>"#;
+    let chart = r#"<chart><title>Data</title><f>Other!$A$1</f></chart>"#;
+    let extra = [
+        ("xl/tables/table1.xml", table),
+        ("xl/calcChain.xml", chain),
+        ("xl/charts/chart1.xml", chart),
+        ("xl/printerSettings/printerSettings1.bin", "Data!"),
+    ];
+    let file = two_sheets(data, other, names, &extra);
+    let output = steps(&file, "Data", json!([{"op":"renameSheet","name":"Income & tax"}])).unwrap();
+    let mut before = Book::open(&file).unwrap();
+    let mut book = Book::open(&output).unwrap();
+    assert_eq!(book.sheets[0].0.name, "Income & tax");
+    let renamed = |s: &str| s.replace("Data!", "'Income &amp; tax'!");
+    let saved = read_text(&mut book, "xl/worksheets/sheet2.xml").unwrap();
+    assert_eq!(
+        saved,
+        renamed(&read_text(&mut before, "xl/worksheets/sheet2.xml").unwrap())
+    );
+    assert_eq!(read_text(&mut book, "xl/tables/table1.xml").unwrap(), renamed(table));
+    assert!(read_text(&mut book, "xl/workbook.xml")
+        .unwrap()
+        .contains(&renamed(names)));
+    for part in [
+        "xl/worksheets/sheet1.xml",
+        "xl/calcChain.xml",
+        "xl/charts/chart1.xml",
+        "xl/styles.xml",
+    ] {
+        assert_eq!(book.pack.bytes(part), before.pack.bytes(part), "{part}");
+    }
+    let s = super::super::store::Store::open(Cursor::new(&output), "out.xlsx", "Other", &Default::default()).unwrap();
+    assert_eq!(s.details(0, 0).formula.as_deref(), Some("'Income & tax'!A1+1"));
+    assert_eq!(s.raw(0, 0), "5");
+}
+#[test]
+fn a_sheet_keeps_its_name_when_something_else_uses_it() {
+    let formula = |f: &str| format!(r#"<sheetData><row r="1"><c r="A1"><f>{f}</f><v>1</v></c></row></sheetData>"#);
+    let with = |path: &str, text: &str| two_sheets(NUMBER, NUMBER, "", &[(path, text)]);
+    for (file, reason) in [
+        (with("xl/charts/chart1.xml", "<c><f>data!$A$1</f></c>"), "a chart"),
+        (with("xl/charts/chart1.xml", "<c><f>&#68;ata!$A$1</f></c>"), "a chart"),
+        (
+            with("xl/pivotCache/pivotCacheDefinition1.xml", r#"<s sheet="Data"/>"#),
+            "a pivot table",
+        ),
+        (
+            with("xl/drawings/drawing1.xml", r#"<sp textlink="'Data'!$A$1"/>"#),
+            "a shape",
+        ),
+        (
+            with(
+                "xl/drawings/vmlDrawing1.vml",
+                "<xml><br><x:FmlaLink>Data!$A$1</x:FmlaLink></xml>",
+            ),
+            "a shape",
+        ),
+        (with("xl/vbaProject.bin", "code"), "macros"),
+        (two_sheets(NUMBER, &formula("INDIRECT(B1)"), "", &[]), "INDIRECT"),
+        (
+            two_sheets(NUMBER, &formula(r##"HYPERLINK("#Data!A1")"##), "", &[]),
+            "in text",
+        ),
+    ] {
+        let said = steps(&file, "Data", json!([{"op":"renameSheet","name":"Budget"}]))
+            .unwrap_err()
+            .to_string();
         assert!(
             said.contains("can't be renamed") && said.contains(reason),
             "{reason}: {said}"
         );
     }
-    let chart = workbook(number, Some("xl/charts/chart1.xml"), "");
-    let said = steps(&chart, "Data", json!([{"op":"moveSheet","at":1}]))
-        .unwrap_err()
-        .to_string();
-    assert!(said.contains("can't be moved"), "{said}");
 }
 #[test]
 fn queued_layout_steps_follow_original_records_and_reject_ambiguous_ranges() {

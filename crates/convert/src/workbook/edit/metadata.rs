@@ -673,7 +673,7 @@ fn available(name: &str, tabs: &[Tab]) -> Result<()> {
     }
     Ok(())
 }
-fn part(book: &mut Book, changed: &HashMap<String, String>, path: &str) -> Result<String> {
+pub(super) fn part(book: &mut Book, changed: &HashMap<String, String>, path: &str) -> Result<String> {
     changed.get(path).cloned().map_or_else(|| read_text(book, path), Ok)
 }
 fn add_item(src: &str, element: &str) -> Result<String> {
@@ -691,6 +691,11 @@ fn remove_item(src: &str, key: &str, value: &str) -> Result<String> {
     }
     patch(src, vec![(item.range(), String::new())])
 }
+pub(super) fn refused(change: &str, has: &str) -> FfError {
+    FfError::invalid(format!(
+        "This sheet can't be {change} here, because the workbook has {has}. Nothing was changed. Use the program that made the workbook."
+    ))
+}
 /// Refuses a change to the list of sheets when something else in the workbook may depend on it, and says what.
 fn guard(
     book: &mut Book,
@@ -701,14 +706,11 @@ fn guard(
 ) -> Result<()> {
     let refuse = |has: &str| {
         let change = match action {
-            Operation::RenameSheet { .. } => "renamed",
             Operation::MoveSheet { .. } => "moved",
             Operation::DeleteSheet => "deleted",
             _ => "changed this way",
         };
-        FfError::invalid(format!(
-            "This sheet can't be {change} here, because the workbook has {has}. Nothing was changed. Use the program that made the workbook."
-        ))
+        refused(change, has)
     };
     if index
         .kid("definedNames")
@@ -798,6 +800,10 @@ pub(super) fn apply(
     });
     let mut checked = false;
     let mut reorder = false;
+    let mut names = Vec::new();
+    for node in root.kid("definedNames").into_iter().flat_map(|n| n.kids("definedName")) {
+        names.push((node, node.words()));
+    }
     let mut budget = 256usize << 20;
     for (sheet, actions) in plan {
         let path = book
@@ -849,7 +855,7 @@ pub(super) fn apply(
                         }
                     }
                 }
-            } else if !checked && (structure || matches!(action, DeleteSheet | RenameSheet { .. } | MoveSheet { .. })) {
+            } else if !checked && (structure || matches!(action, DeleteSheet | MoveSheet { .. })) {
                 guard(book, changed, &files, root, &action)?;
                 checked = true;
             }
@@ -928,6 +934,12 @@ pub(super) fn apply(
                 }
                 RenameSheet { name } => {
                     available(&name, &tabs)?;
+                    rename::carry(book, changed, &tabs[pos].name, &name)?;
+                    for (_, value) in &mut names {
+                        if let Some(next) = rename::formula(value, &tabs[pos].name, &name)? {
+                            *value = next;
+                        }
+                    }
                     let original = group.kids("sheet").nth(tabs[pos].index).ok_or_else(unsupported)?;
                     tabs[pos].xml = append_to(&index, original, "", &[("name", Some(name.clone()))])?;
                     if let Some((info, _)) = book.sheets.iter_mut().find(|(s, _)| s.name == tabs[pos].name) {
@@ -1057,6 +1069,11 @@ pub(super) fn apply(
                 if !attrs.is_empty() {
                     changes.push((view.range(), append_to(&index, view, "", &attrs)?))
                 }
+            }
+        }
+        for (node, value) in names {
+            if value != node.words() {
+                changes.push((rename::text_range(&index, node)?, rename::text(&value)));
             }
         }
         let mut listed = opening(&index, group, &[])?;

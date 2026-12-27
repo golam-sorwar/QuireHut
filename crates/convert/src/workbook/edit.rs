@@ -19,6 +19,8 @@ mod calculate;
 mod chart;
 pub use chart::chart;
 mod metadata;
+mod rename;
+pub use rename::rename_sheets;
 mod rules;
 mod structure;
 use calculate::Data;

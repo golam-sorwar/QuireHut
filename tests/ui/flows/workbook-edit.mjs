@@ -87,12 +87,16 @@ s.append(['Visits',5])
 s=b.create_sheet('February')
 s.append(['Visits',7])
 s.append(['Twice','=B1*2'])
+s.append(['Before','=January!B1*3'])
+b.defined_names['First']=openpyxl.workbook.defined_name.DefinedName('First',attr_text='January!$B$1')
 b.save(sys.argv[1])`;
 const verifyTabs = String.raw`
 import sys,openpyxl
 b=openpyxl.load_workbook(sys.argv[1])
 assert b.sheetnames==['Spring visits','February','Spring visits copy','Sheet1'],b.sheetnames
 assert b['February']['B1'].value==7 and b['February']['B2'].value=='=B1*2'
+assert b['February']['B3'].value=="='Spring visits'!B1*3",b['February']['B3'].value
+assert b.defined_names['First'].attr_text=="'Spring visits'!$B$1",b.defined_names['First'].attr_text
 assert b['Spring visits']['B1'].value==5 and b['Spring visits copy']['B1'].value==5
 assert b['Sheet1']['A1'].value is None`;
 
