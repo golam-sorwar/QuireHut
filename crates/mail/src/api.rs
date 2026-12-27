@@ -59,7 +59,7 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn parse_query(q: &str) -> HashMap<String, String> {
+pub(crate) fn parse_query(q: &str) -> HashMap<String, String> {
     let mut out = HashMap::new();
     for pair in q.split('&') {
         if pair.is_empty() {
@@ -191,7 +191,7 @@ fn reason(code: u16) -> &'static str {
     }
 }
 
-fn respond(stream: &mut TcpStream, code: u16, kind: &str, body: &[u8], extra: &str) {
+pub(crate) fn respond(stream: &mut TcpStream, code: u16, kind: &str, body: &[u8], extra: &str) {
     let head = format!(
         "HTTP/1.1 {code} {}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; sandbox\r\n{extra}\r\n",
         reason(code),
@@ -215,7 +215,7 @@ fn error_reply(stream: &mut TcpStream, code: u16, e: &FfError) {
     );
 }
 
-fn read_http_line(reader: &mut BufReader<TcpStream>, max: usize) -> std::io::Result<Option<String>> {
+pub(crate) fn read_http_line(reader: &mut BufReader<TcpStream>, max: usize) -> std::io::Result<Option<String>> {
     let mut buf = Vec::new();
     loop {
         let (count, cut) = {

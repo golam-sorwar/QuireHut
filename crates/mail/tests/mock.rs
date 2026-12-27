@@ -1,0 +1,134 @@
+use ff_core::MockRoute;
+use ff_mail::mock::{Mock, Table};
+use serde_json::json;
+use std::{
+    io::{Read, Write},
+    net::{TcpListener, TcpStream},
+    time::{Duration, Instant},
+};
+
+fn route(method: &str, path: &str) -> MockRoute {
+    MockRoute {
+        method: method.into(),
+        path: path.into(),
+        headers: vec![],
+        status: 200,
+        body: String::new(),
+        delay: 0,
+        table: Some("items".into()),
+    }
+}
+fn start() -> Mock {
+    Mock::start(
+        0,
+        vec![
+            route("GET", "/items"),
+            route("GET", "/items/:id"),
+            route("POST", "/items"),
+            route("PATCH", "/items/:id"),
+            route("DELETE", "/items/:id"),
+        ],
+        vec![Table {
+            name: "items".into(),
+            rows: vec![json!({"id":1,"name":"a"}), json!({"id":2,"name":"b"})],
+        }],
+    )
+    .unwrap()
+}
+fn raw(port: u16, request: &str) -> String {
+    let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(8))).unwrap();
+    s.write_all(request.as_bytes()).unwrap();
+    let _ = s.shutdown(std::net::Shutdown::Write);
+    let mut result = String::new();
+    let _ = s.read_to_string(&mut result);
+    result
+}
+fn ask(port: u16, method: &str, path: &str, body: &str) -> String {
+    let result=raw(port,&format!("{method} {path} HTTP/1.1\r\nHost: localhost:{port}\r\nContent-Length: {}\r\nAuthorization: Bearer synthetic-secret\r\n\r\n{body}",body.len()));
+    result.split_once("\r\n\r\n").expect("a response").1.into()
+}
+#[test]
+fn routes_page_edit_and_reset_records_without_logging_values() {
+    let server = start();
+    let p = server.port();
+    assert_eq!(ask(p, "GET", "/items?page=2&limit=1", ""), r#"[{"id":2,"name":"b"}]"#);
+    ask(p, "POST", "/items", r#"{"name":"new"}"#);
+    assert!(ask(p, "GET", "/items/3", "").contains("new"));
+    ask(p, "PATCH", "/items/3", r#"{"name":"changed"}"#);
+    assert!(ask(p, "GET", "/items/3", "").contains("changed"));
+    ask(p, "DELETE", "/items/2", "");
+    assert!(!ask(p, "GET", "/items", "").contains("\"b\""));
+    server.reset();
+    assert!(ask(p, "GET", "/items", "").contains("\"b\""));
+    assert!(!ask(p, "GET", "/items", "").contains("changed"));
+    ask(p, "GET", "/items/synthetic-secret?token=synthetic-secret", "");
+    assert!(!server.status().to_string().contains("synthetic-secret"));
+}
+#[test]
+fn browser_origins_repeated_lengths_large_bodies_and_bad_hosts_are_rejected() {
+    let m = start();
+    for (headers, status) in [
+        ("Origin: https://example.invalid", 403),
+        ("Host: elsewhere.invalid", 403),
+        ("Sec-Fetch-Site: same-origin", 403),
+        ("Content-Length: 1048577", 413),
+        ("Content-Length: 0\r\nContent-Length: 9", 400),
+        ("not a header", 400),
+    ] {
+        let r = raw(
+            m.port(),
+            &format!("POST /items HTTP/1.1\r\nHost: localhost\r\n{headers}\r\n\r\n"),
+        );
+        assert!(r.starts_with(&format!("HTTP/1.1 {status} ")), "{r}");
+    }
+    let r = raw(m.port(), "X\r\n\r\n");
+    assert!(r.starts_with("HTTP/1.1 400 "));
+}
+#[test]
+fn busy_port_is_refused_and_stop_interrupts_delay() {
+    let mut r = route("GET", "/wait");
+    r.table = None;
+    r.delay = 7000;
+    let m = Mock::start(0, vec![r.clone()], vec![]).unwrap();
+    let p = m.port();
+    assert!(Mock::start(p, vec![r], vec![]).is_err());
+    let mut s = TcpStream::connect(("127.0.0.1", p)).unwrap();
+    s.write_all(b"GET /wait HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    let t = Instant::now();
+    drop(m);
+    let _next = TcpListener::bind(("127.0.0.1", p)).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    let mut out = String::new();
+    let _ = s.read_to_string(&mut out);
+    assert!(out.is_empty() && t.elapsed() < Duration::from_secs(2));
+}
+#[test]
+fn requests_are_bounded_and_can_arrive_together() {
+    let server = start();
+    let p = server.port();
+    let all: Vec<_> = (0..100)
+        .map(|_| std::thread::spawn(move || ask(p, "GET", "/items", "")))
+        .collect();
+    for j in all {
+        assert!(j.join().unwrap().starts_with('['));
+    }
+    for _ in 0..102 {
+        ask(p, "GET", "/items", "");
+    }
+    assert_eq!(server.status()["activity"].as_array().unwrap().len(), 200);
+}
+#[test]
+fn fixed_text_substitutes_path_values_and_errors_work_without_a_table() {
+    for status in [200, 400, 401, 404, 422, 429, 500] {
+        let mut r = route("GET", "/hello/{name}");
+        r.table = None;
+        r.status = status;
+        r.body = "Hello {name}".into();
+        let server = Mock::start(0, vec![r], vec![]).unwrap();
+        let response = raw(server.port(), "GET /hello/reader HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        assert!(response.starts_with(&format!("HTTP/1.1 {status} ")));
+        assert!(response.ends_with("Hello reader"));
+    }
+}
