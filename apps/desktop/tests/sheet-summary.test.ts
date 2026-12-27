@@ -19,6 +19,11 @@ const clear: (() => void)[] = [];
 afterEach(() => {
   clear.splice(0).forEach((f) => f());
   call.mockReset();
+  try {
+    localStorage.removeItem('quirehut.summaryPanelWidth');
+  } catch {
+    /* ignore */
+  }
 });
 it('shows the summary and chart of the current million-row view, then drills into one value without copying the rows', async () => {
   call.mockImplementation(async (_, { kind, params }) => {
@@ -231,4 +236,65 @@ it('links and refreshes the same source cells with the original separator', asyn
       params: expect.objectContaining({ options: place.reading, row: 2, column: 1 }),
     }),
   );
+});
+
+it('resizes the summary panel horizontally with keyboard and drag, clamped for 900x600 and 1024x640, and keeps table values intact', async () => {
+  const { SUMMARY_DEFAULT_WIDTH, SUMMARY_MAX_WIDTH, SUMMARY_MIN_WIDTH, clampSummaryWidth } =
+    await import('@/spreadsheet/summary');
+  expect(clampSummaryWidth(100, 900)).toBe(SUMMARY_MIN_WIDTH);
+  expect(clampSummaryWidth(900, 900)).toBe(620);
+  expect(clampSummaryWidth(1000, 1024)).toBe(SUMMARY_MAX_WIDTH);
+  expect(clampSummaryWidth(Number.NaN, 1024)).toBe(SUMMARY_DEFAULT_WIDTH);
+
+  const w = mount(SummaryPanel, {
+    attachTo: document.body,
+    props: {
+      title: 'Summary',
+      headings: ['campus', 'status', 'total'],
+      run: vi.fn().mockResolvedValue({
+        ...pivot,
+        columns: ['paid', 'pending', 'overdue', 'refunded'],
+        rows: [{ label: 'Very long campus name', values: [12345678.9, 234567.89, 99999.12, 10], total: 12680255.91 }],
+        totals: [12345678.9, 234567.89, 99999.12, 10],
+        total: 12680255.91,
+      }),
+    },
+  });
+  clear.push(() => w.unmount());
+  await flushPromises();
+
+  const handle = w.get('[role=separator]');
+  expect(handle.attributes()).toMatchObject({
+    'aria-orientation': 'vertical',
+    'aria-label': 'Resize summary panel',
+    title: 'Drag or use left and right arrows to resize',
+    tabindex: '0',
+    'aria-valuemin': String(SUMMARY_MIN_WIDTH),
+  });
+
+  const before = Number(handle.attributes('aria-valuenow'));
+  await handle.trigger('keydown', { key: 'ArrowLeft' });
+  expect(Number(handle.attributes('aria-valuenow'))).toBe(before + 24);
+  await handle.trigger('keydown', { key: 'ArrowRight', shiftKey: true });
+  expect(Number(handle.attributes('aria-valuenow'))).toBe(Math.max(SUMMARY_MIN_WIDTH, before + 24 - 64));
+  await handle.trigger('keydown', { key: 'Home' });
+  expect(Number(handle.attributes('aria-valuenow'))).toBe(SUMMARY_MIN_WIDTH);
+  await handle.trigger('keydown', { key: 'End' });
+  const max = Number(handle.attributes('aria-valuemax'));
+  expect(Number(handle.attributes('aria-valuenow'))).toBe(max);
+
+  // Pointer drag moves the left border left to widen the panel.
+  await handle.trigger('keydown', { key: 'Home' });
+  await handle.trigger('pointerdown', { button: 0, clientX: 600 });
+  window.dispatchEvent(new MouseEvent('pointermove', { clientX: 480 }));
+  window.dispatchEvent(new MouseEvent('pointerup'));
+  await flushPromises();
+  expect(Number(handle.attributes('aria-valuenow'))).toBe(SUMMARY_MIN_WIDTH + 120);
+
+  // Table headers carry full titles and footer drill-down buttons expose accessible names.
+  expect(w.get('thead th:first-child').attributes('title')).toBe('campus');
+  expect(w.get('tbody th').attributes('title')).toBe('Very long campus name');
+  expect(w.get('tfoot td button').attributes('aria-label')).toContain('Show rows for Total, paid');
+  expect(w.get('.matrix').classes()).toContain('scroll');
+  expect(w.get('tfoot td:last-child').attributes('title')).toBe('12680255.91');
 });

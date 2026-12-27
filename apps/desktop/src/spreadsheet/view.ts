@@ -8,6 +8,7 @@ import type { DataTable } from '@/bindings/DataTable';
 import type WorkGrid from '@/components/grid/WorkGrid.vue';
 import { columnName, type GridRange } from '@/components/grid/grid';
 import { readAmount, formatAmount } from '@/lib/amounts';
+import { FIT_ROW_LIMIT, MIN_COLUMN_WIDTH, fit } from './presentation';
 
 export interface Position {
   selection: GridRange;
@@ -119,25 +120,63 @@ export function sheetView(
     if (view.table) return [view.heading, ...rowIndex.value.keys()];
     // A quoted field may span several physical lines. Keep their source numbers,
     // but do not count continuation lines as empty records.
-    const rows = sheet.delimiter ? sheet.rows.map((row) => row.row) : visible(info.rows, sheet.hiddenRows);
+    const rows = view.sheet.delimiter ? view.sheet.rows.map((row) => row.row) : visible(info.rows, view.sheet.hiddenRows);
     for (let i = 1; i <= view.extraRows; i++) rows.push(lastRow + i);
     return rows;
   });
   // Cleaning packs only visible columns into the table. Preserve the physical
   // numbers used by filters, sorting and selections, then append new columns.
-  const sourceColumns = visible(info.columns, sheet.hiddenColumns);
+  const sourceColumns = computed(() => visible(info.columns, view.sheet.hiddenColumns));
   const columns = computed(() => {
     if (!view.table)
       return view.extraColumns
-        ? [...sourceColumns, ...Array.from({ length: view.extraColumns }, (_, i) => info.columns + i + 1)]
-        : sourceColumns;
+        ? [...sourceColumns.value, ...Array.from({ length: view.extraColumns }, (_, i) => info.columns + i + 1)]
+        : sourceColumns.value;
     const count = view.table.headers.length;
-    const result = sourceColumns.slice(0, count);
+    const result = sourceColumns.value.slice(0, count);
     for (let column = info.columns + 1; result.length < count; column++) result.push(column);
     return result;
   });
+  const baseCell = (row: number, column: number) => {
+    if (view.table) return tableCell(view.table, rowIndex.value, view.heading, row, column, columnIndex.value.get(column));
+    const cells = original.get(row);
+    if (!cells) return;
+    if (cells[column - 1]?.column === column) return cells[column - 1];
+    let lo = 0,
+      hi = cells.length;
+    while (lo < hi) {
+      const index = Math.floor((lo + hi) / 2);
+      const item = cells[index]!;
+      if (item.column === column) return item;
+      if (item.column < column) lo = index + 1;
+      else hi = index;
+    }
+    return;
+  };
   const columnIndex = computed(() => new Map(columns.value.map((column, i) => [column, i])));
-  const widths = computed(() => columns.value.map((c) => sheet.widths[c - 1] ?? 120));
+  const widths = computed(() => {
+    const cols = columns.value;
+    const missing = cols.some((c) => {
+      const w = view.sheet.widths[c - 1];
+      return w == null || !Number.isFinite(w) || w <= 0;
+    });
+    if (!missing) return cols.map((c) => view.sheet.widths[c - 1]!);
+    const list = allRows.value;
+    const headAt = list.indexOf(view.heading);
+    const sampleIds =
+      headAt === -1
+        ? list.slice(0, FIT_ROW_LIMIT)
+        : [list[headAt]!, ...list.slice(0, headAt), ...list.slice(headAt + 1)].slice(0, FIT_ROW_LIMIT);
+    const sample = sampleIds.map((r) => cols.map((c) => baseCell(r, c)?.text ?? ''));
+    const fitted = fit(sample);
+    return cols.map((c, i) => {
+      const w = view.sheet.widths[c - 1];
+      if (w != null && Number.isFinite(w) && w > 0) return w;
+      const hasData = sample.some((row) => row[i] !== '');
+      if (!hasData) return 120;
+      return fitted[i] ?? MIN_COLUMN_WIDTH;
+    });
+  });
   const view: SheetView = shallowReactive<SheetView>({
     id,
     file,
@@ -182,20 +221,7 @@ export function sheetView(
       return widths.value;
     },
     cell(row, column) {
-      if (view.table) return tableCell(view.table, rowIndex.value, view.heading, row, column, columnIndex.value.get(column));
-      const cells = original.get(row);
-      if (!cells) return;
-      if (cells[column - 1]?.column === column) return cells[column - 1];
-      let lo = 0,
-        hi = cells.length;
-      while (lo < hi) {
-        const index = Math.floor((lo + hi) / 2);
-        const item = cells[index]!;
-        if (item.column === column) return item;
-        if (item.column < column) lo = index + 1;
-        else hi = index;
-      }
-      return;
+      return baseCell(row, column);
     },
     text(row, column) {
       return view.cell(row, column)?.text ?? '';
@@ -206,6 +232,41 @@ export function sheetView(
 
 export function address(view: SheetView, row: number, column: number) {
   return columnName(view.columns[column - 1] ?? 1) + (view.rows[row - 1] ?? 1);
+}
+
+/** Count data rows below the heading that hold at least one non-empty value. */
+export function usedRows(view: SheetView, visibleOnly = false) {
+  const rowList = visibleOnly ? view.rows : view.allRows;
+  if (view.table) {
+    const allowed = new Set(rowList.filter((r) => r > view.heading));
+    let count = 0;
+    for (const row of view.table.rows) {
+      if (!allowed.has(row.sourceRow)) continue;
+      if (row.cells.some((c) => c !== '')) count++;
+    }
+    return count;
+  }
+  const allowed = new Set(rowList.filter((r) => r > view.heading));
+  if (!allowed.size) return 0;
+  const cols = new Set(view.columns);
+  const nonEmpty = new Set<number>();
+  const overridden = new Set<string>();
+  for (const { edit, cell } of view.changedCells?.() ?? []) {
+    if (!allowed.has(edit.row) || !cols.has(edit.column)) continue;
+    overridden.add(edit.row + ',' + edit.column);
+    if (cell.text !== '') nonEmpty.add(edit.row);
+  }
+  for (const line of view.sheet.rows) {
+    if (!allowed.has(line.row) || nonEmpty.has(line.row)) continue;
+    for (const cell of line.cells) {
+      if (!cols.has(cell.column) || overridden.has(line.row + ',' + cell.column)) continue;
+      if (cell.text !== '') {
+        nonEmpty.add(line.row);
+        break;
+      }
+    }
+  }
+  return nonEmpty.size;
 }
 
 function* selectedCells(view: SheetView) {

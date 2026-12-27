@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import SendTo from '@/components/work/SendTo.vue';
-import { computed, ref, shallowRef, watch, onBeforeUnmount } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
 import SidePanel from '@/components/work/SidePanel.vue';
 import { copyText } from '@/lib/clipboard';
 import { gridText } from '@/components/grid/grid';
@@ -9,8 +9,34 @@ import { activeId, openReviewedTable } from '@/lib/store';
 import { rememberOrigin } from '@/lib/sendTo/route';
 import type { DataTable } from '@/lib/data';
 import { readFailure } from './read';
-import { suggest, type Aggregate, type Config, type Detail } from './summary';
+import {
+  SUMMARY_DEFAULT_WIDTH,
+  SUMMARY_MIN_WIDTH,
+  clampSummaryWidth,
+  suggest,
+  type Aggregate,
+  type Config,
+  type Detail,
+} from './summary';
 import SummaryChart from './SummaryChart.vue';
+
+const WIDTH_KEY = 'quirehut.summaryPanelWidth';
+function readStoredWidth() {
+  try {
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(WIDTH_KEY) : null;
+    const parsed = raw ? Number(raw) : NaN;
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : SUMMARY_DEFAULT_WIDTH;
+  } catch {
+    return SUMMARY_DEFAULT_WIDTH;
+  }
+}
+function storeWidth(width: number) {
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.setItem(WIDTH_KEY, String(width));
+  } catch {
+    /* Ignore storage errors in restricted contexts. */
+  }
+}
 
 const props = defineProps<{
   title: 'Summary' | 'Chart';
@@ -24,6 +50,70 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{ close: []; detail: [value: Detail]; change: [config: Config] }>();
 const fields = ['rows', 'columns', 'values'] as const;
+const container = ref(typeof window !== 'undefined' ? window.innerWidth : 1024);
+const rawWidth = ref(readStoredWidth());
+const maxWidth = computed(() => clampSummaryWidth(Number.MAX_SAFE_INTEGER, container.value));
+const panelWidth = computed(() => clampSummaryWidth(rawWidth.value, container.value));
+const resizing = ref(false);
+let resizeObserver: ResizeObserver | undefined;
+let dragStart: { x: number; width: number } | undefined;
+const rootPanel = ref<{ $el?: HTMLElement }>();
+function updateContainer() {
+  const parent = rootPanel.value?.$el?.parentElement;
+  if (parent && parent.clientWidth > 0) container.value = parent.clientWidth;
+  else if (typeof window !== 'undefined') container.value = window.innerWidth;
+}
+function setPanelWidth(next: number) {
+  const clamped = clampSummaryWidth(next, container.value);
+  rawWidth.value = clamped;
+  storeWidth(clamped);
+}
+function onResizeMove(event: PointerEvent) {
+  if (!dragStart) return;
+  setPanelWidth(dragStart.width + (dragStart.x - event.clientX));
+}
+function stopResize() {
+  if (!dragStart) return;
+  dragStart = undefined;
+  resizing.value = false;
+  window.removeEventListener('pointermove', onResizeMove);
+  window.removeEventListener('pointerup', stopResize);
+  window.removeEventListener('pointercancel', stopResize);
+}
+function startResize(event: PointerEvent) {
+  if (event.button !== 0) return;
+  event.preventDefault();
+  updateContainer();
+  dragStart = { x: event.clientX, width: panelWidth.value };
+  resizing.value = true;
+  window.addEventListener('pointermove', onResizeMove);
+  window.addEventListener('pointerup', stopResize);
+  window.addEventListener('pointercancel', stopResize);
+}
+function resizeKey(event: KeyboardEvent) {
+  const step = event.shiftKey ? 64 : 24;
+  if (event.key === 'ArrowLeft') setPanelWidth(panelWidth.value + step);
+  else if (event.key === 'ArrowRight') setPanelWidth(panelWidth.value - step);
+  else if (event.key === 'Home') setPanelWidth(SUMMARY_MIN_WIDTH);
+  else if (event.key === 'End') setPanelWidth(maxWidth.value);
+  else return;
+  event.preventDefault();
+  event.stopPropagation();
+}
+onMounted(() => {
+  updateContainer();
+  if (typeof window !== 'undefined') window.addEventListener('resize', updateContainer);
+  const parent = rootPanel.value?.$el?.parentElement;
+  if (parent && typeof ResizeObserver !== 'undefined') {
+    resizeObserver = new ResizeObserver(updateContainer);
+    resizeObserver.observe(parent);
+  }
+});
+onBeforeUnmount(() => {
+  stopResize();
+  resizeObserver?.disconnect();
+  if (typeof window !== 'undefined') window.removeEventListener('resize', updateContainer);
+});
 const config = ref<Config>({ ...(props.initial ?? suggest(props.headings)) });
 const result = shallowRef<Aggregate>();
 const formulaName = ref(config.value.calculated?.name ?? 'Total');
@@ -166,7 +256,21 @@ function swap(field: (typeof fields)[number]) {
 }
 </script>
 <template>
-  <SidePanel class="pivot" :title="props.title" @close="emit('close')">
+  <SidePanel ref="rootPanel" class="pivot" :style="{ width: panelWidth + 'px' }" :title="props.title" @close="emit('close')">
+    <div
+      class="resize-handle"
+      :class="{ active: resizing }"
+      role="separator"
+      aria-orientation="vertical"
+      :aria-label="'Resize ' + props.title.toLowerCase() + ' panel'"
+      title="Drag or use left and right arrows to resize"
+      tabindex="0"
+      :aria-valuemin="SUMMARY_MIN_WIDTH"
+      :aria-valuemax="maxWidth"
+      :aria-valuenow="panelWidth"
+      @pointerdown="startResize"
+      @keydown="resizeKey"
+    />
     <div class="controls">
       <label v-for="field in fields" :key="field">
         <span>{{ field[0]!.toUpperCase() + field.slice(1) }}</span>
@@ -238,16 +342,16 @@ function swap(field: (typeof fields)[number]) {
           <table>
             <thead>
               <tr>
-                <th>{{ label(config.rows) }}</th>
+                <th :title="label(config.rows)">{{ label(config.rows) }}</th>
                 <template v-if="config.columns"
-                  ><th v-for="col of result.columns" :key="col">{{ col || '(Empty)' }}</th></template
+                  ><th v-for="col of result.columns" :key="col" :title="col || '(Empty)'">{{ col || '(Empty)' }}</th></template
                 >
                 <th>Total</th>
               </tr>
             </thead>
             <tbody>
               <tr v-for="row of rows" :key="row.label">
-                <th>{{ row.label || '(Empty)' }}</th>
+                <th :title="row.label || '(Empty)'">{{ row.label || '(Empty)' }}</th>
                 <template v-if="config.columns">
                   <td v-for="(n, j) of row.values" :key="j">
                     <button
@@ -279,7 +383,12 @@ function swap(field: (typeof fields)[number]) {
                 <th>Total</th>
                 <template v-if="config.columns"
                   ><td v-for="(n, j) of result.totals" :key="j">
-                    <button v-if="n != null" :title="String(n)" @click="detail(null, result.columns[j]!)">
+                    <button
+                      v-if="n != null"
+                      :title="String(n)"
+                      :aria-label="'Show rows for Total, ' + (result.columns[j] || 'empty') + ', ' + display(n)"
+                      @click="detail(null, result.columns[j]!)"
+                    >
                       {{ display(n) }}</button><span v-else>—</span>
                   </td></template
                 >
@@ -324,9 +433,40 @@ function swap(field: (typeof fields)[number]) {
   margin: 0;
 }
 .pivot {
-  width: min(360px, 46vw);
+  position: relative;
+  min-width: 260px;
+  max-width: min(720px, calc(100% - 280px));
   flex-shrink: 0;
   font-size: 13px;
+}
+.resize-handle {
+  position: absolute;
+  left: -3px;
+  top: 0;
+  bottom: 0;
+  width: 6px;
+  cursor: col-resize;
+  z-index: 10;
+  touch-action: none;
+}
+.resize-handle::after {
+  content: '';
+  position: absolute;
+  left: 2px;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: transparent;
+  transition: background-color 0.12s ease;
+}
+.resize-handle:hover::after,
+.resize-handle:focus-visible::after,
+.resize-handle.active::after {
+  background: var(--action);
+}
+.resize-handle:focus-visible {
+  outline: 2px solid var(--action);
+  outline-offset: -2px;
 }
 .pivot :deep(header) {
   padding: 8px 10px 0 16px;
@@ -384,6 +524,8 @@ select option {
   font-size: 13px;
 }
 .matrix {
+  width: 100%;
+  min-width: 0;
   overflow: auto;
   border: 1px solid var(--line);
   border-radius: 8px;
@@ -391,54 +533,96 @@ select option {
 }
 table {
   width: 100%;
-  border-collapse: collapse;
+  min-width: max-content;
+  border-collapse: separate;
+  border-spacing: 0;
   font-size: 12px;
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
 th,
 td {
-  padding: 0 6px;
+  padding: 0 8px;
   height: 30px;
+  vertical-align: middle;
   white-space: nowrap;
+}
+td {
+  max-width: none;
+  overflow: visible;
+  text-overflow: clip;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--sunken);
+  color: var(--muted);
+  text-align: right;
+  font-weight: 600;
+}
+th:first-child {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  text-align: left;
+  background: var(--panel);
+  box-shadow: 1px 0 var(--line);
   max-width: 180px;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+thead th:first-child {
+  z-index: 3;
+  background: var(--sunken);
 }
 th:last-child,
 td:last-child {
   max-width: none;
   position: sticky;
   right: 0;
+  z-index: 1;
   background: var(--panel);
   box-shadow: -1px 0 var(--line);
 }
-th:first-child {
-  text-align: left;
-}
-thead {
-  position: sticky;
-  top: 0;
+thead th:last-child {
+  z-index: 4;
   background: var(--sunken);
-  color: var(--muted);
 }
-tfoot {
+tfoot th,
+tfoot td {
   position: sticky;
   bottom: 0;
+  z-index: 2;
   background: var(--panel);
+  font-weight: 600;
+}
+tfoot th:first-child,
+tfoot td:last-child {
+  z-index: 3;
 }
 tbody th {
   font-weight: 400;
 }
-tbody tr,
-tfoot {
+tbody tr th,
+tbody tr td,
+tfoot tr th,
+tfoot tr td {
   border-top: 1px solid var(--line);
 }
-td:last-child,
-tfoot {
+td:last-child {
   font-weight: 600;
 }
 td button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  width: 100%;
+  padding: 0;
+  text-align: right;
+  white-space: nowrap;
   color: inherit;
   font: inherit;
   min-height: 28px;

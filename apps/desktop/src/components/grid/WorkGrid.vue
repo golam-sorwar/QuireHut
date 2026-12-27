@@ -1,7 +1,21 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue';
 import { copyText } from '@/lib/clipboard';
-import { clamp, columnAt, columnName, gridText, rowWindow, type GridRange } from './grid';
+import {
+  AUTO_FIT_COLUMNS,
+  AUTO_FIT_ROWS,
+  MAX_AUTO_COLUMN_WIDTH,
+  MIN_AUTO_COLUMN_WIDTH,
+  autoFitColumn,
+  clamp,
+  columnAt,
+  columnName,
+  formatCellOverflow,
+  gridText,
+  measureTextWidth,
+  rowWindow,
+  type GridRange,
+} from './grid';
 
 const props = withDefaults(
   defineProps<{
@@ -35,10 +49,53 @@ const fontSize = computed(() => Math.max(12, Math.round(13 * scale.value)));
 const line = computed(() => Math.max(24, Math.round(28 * scale.value)));
 const vertical = computed(() => rowWindow(props.rows, line.value, height.value, top.value, props.frozenRows));
 const sizes = ref<Record<number, number>>({});
+let measureCtx: CanvasRenderingContext2D | null | undefined;
+function getMeasureCtx() {
+  if (measureCtx === undefined) {
+    measureCtx = typeof document !== 'undefined' ? document.createElement('canvas').getContext('2d') : null;
+  }
+  return measureCtx;
+}
+function measureWithFont(text: string, sizePx: number) {
+  const ctx = getMeasureCtx();
+  if (ctx) {
+    const windowEl = grid.value?.querySelector('.window');
+    const family = windowEl ? getComputedStyle(windowEl).fontFamily || 'sans-serif' : 'sans-serif';
+    ctx.font = `${sizePx}px ${family}`;
+    return ctx.measureText(text.slice(0, 512)).width;
+  }
+  return measureTextWidth(text, sizePx);
+}
+const autoWidths = computed(() => {
+  // Windowed grids stream only a small row slice; their parent supplies initial widths.
+  if (props.nextFilled || !props.rows || !props.columns) return [] as (number | undefined)[];
+  const needsFit = Array.from({ length: Math.min(props.columns, AUTO_FIT_COLUMNS) }, (_, i) => {
+    const w = props.widths?.[i];
+    return w == null || !Number.isFinite(w) || w <= 0;
+  }).some(Boolean);
+  if (!needsFit) return [] as (number | undefined)[];
+  const result: (number | undefined)[] = [];
+  const limit = Math.min(props.columns, AUTO_FIT_COLUMNS);
+  for (let c = 1; c <= limit; c++) {
+    const w = props.widths?.[c - 1];
+    if (w != null && Number.isFinite(w) && w > 0) continue;
+    result[c - 1] = autoFitColumn(props.cell, props.rows, c, props.columnLabel(c), {
+      maxRows: AUTO_FIT_ROWS,
+      min: MIN_AUTO_COLUMN_WIDTH,
+      max: MAX_AUTO_COLUMN_WIDTH,
+      empty: 120,
+      fontSize: 13,
+      measure: (text) => measureWithFont(text, 13),
+    });
+  }
+  return result;
+});
 const edges = computed(() => {
   const offsets = [Math.max(52, Math.ceil(String(props.rows).length * fontSize.value * 0.68) + 16)];
   for (let c = 1; c <= props.columns; c++) {
-    const initial = (props.widths?.[c - 1] || 120) * scale.value;
+    const fileWidth = props.widths?.[c - 1];
+    const base = fileWidth != null && Number.isFinite(fileWidth) && fileWidth > 0 ? fileWidth : (autoWidths.value[c - 1] ?? 120);
+    const initial = base * scale.value;
     offsets.push(offsets[c - 1]! + clamp(Math.round(sizes.value[c] ?? initial), 44, 1200));
   }
   return offsets;
@@ -62,6 +119,35 @@ watch(
 );
 const xOf = (c: number) => start(c) - (c <= horizontal.value.fixed ? 0 : horizontal.value.offset);
 const yOf = (r: number) => r * line.value - (r <= vertical.value.fixed ? 0 : vertical.value.top);
+const visibleCells = computed(() => {
+  const map = new Map<string, { raw: string; text: string; overflowed: boolean }>();
+  const px = fontSize.value;
+  const ctx = getMeasureCtx();
+  let hashWidth: number | undefined;
+  let measure: (text: string) => number;
+  if (ctx) {
+    const windowEl = grid.value?.querySelector('.window');
+    const style = windowEl ? getComputedStyle(windowEl) : undefined;
+    const family = style?.fontFamily || 'sans-serif';
+    const renderedPx = style?.fontSize ? parseFloat(style.fontSize) || px : px;
+    ctx.font = `${renderedPx}px ${family}`;
+    hashWidth = ctx.measureText('#').width;
+    measure = (text: string) => ctx.measureText(text.slice(0, 512)).width;
+  } else {
+    measure = (text: string) => measureTextWidth(text, px);
+  }
+  for (const r of vertical.value.rows) {
+    if (!r) continue;
+    for (const c of horizontal.value.cols) {
+      if (!c) continue;
+      const raw = props.cell(r, c);
+      const formatted = formatCellOverflow(raw, size(c), px, { measure, hashWidth });
+      map.set(r + ',' + c, { raw, text: formatted.text, overflowed: formatted.overflowed });
+    }
+  }
+  return map;
+});
+const cellState = (r: number, c: number) => visibleCells.value.get(r + ',' + c) ?? { raw: '', text: '', overflowed: false };
 function measure() {
   const el = grid.value;
   if (!el) return;
@@ -209,9 +295,8 @@ function resize(c: number, w: number) {
   sizes.value[c] = clamp(Math.round(w), 44, 1200);
 }
 function fit(c: number) {
-  const ctx = document.createElement('canvas').getContext('2d');
-  if (ctx) ctx.font = getComputedStyle(grid.value!.querySelector('.window')!).font;
-  const pixels = (t: string) => (ctx ? ctx.measureText(t.slice(0, 512)).width : t.length * fontSize.value);
+  const px = fontSize.value;
+  const pixels = (t: string) => measureWithFont(t, px);
   let widest = pixels(props.columnLabel(c));
   if (props.nextFilled) {
     for (const row of vertical.value.rows) if (row) widest = Math.max(widest, pixels(props.cell(row, c)));
@@ -416,12 +501,15 @@ function move(e: PointerEvent) {
             :role="!r ? 'columnheader' : !c ? 'rowheader' : 'gridcell'"
             :aria-colindex="c + 1"
             :aria-selected="selected(r, c)"
-            :aria-label="!r && !c ? 'Select all' : undefined"
+            :aria-label="!r && !c ? 'Select all' : r && c && cellState(r, c).overflowed ? cellState(r, c).raw : undefined"
+            :title="r && c && cellState(r, c).overflowed ? cellState(r, c).raw : undefined"
             class="cell"
             :class="{
               fixed: c <= horizontal.fixed,
               seam: c === horizontal.fixed && c !== 0,
               heading: !r || !c,
+              'row-heading': r > 0 && !c,
+              overflow: r > 0 && c > 0 && cellState(r, c).overflowed,
               current: r === active.r && c === active.c,
             }"
             :style="{ left: xOf(c) + 'px', width: size(c) + 'px' }"
@@ -429,13 +517,24 @@ function move(e: PointerEvent) {
             @contextmenu.prevent="context($event, r, c)"
           >
             <template v-if="!r && c">
-              <span class="clip">{{ columnLabel(c) }}</span>
+              <span class="clip heading-text">{{ columnLabel(c) }}</span>
               <span class="handle" aria-hidden="true" @pointerdown.stop="down($event, r, c, true)" @dblclick.stop="fit(c)"></span>
             </template>
-            <template v-else-if="r && !c">{{ rowLabel(r) }}</template>
+            <template v-else-if="r && !c"
+              ><span class="clip heading-text">{{ rowLabel(r) }}</span></template
+            >
             <template v-else-if="r && c">
-              <slot v-if="$slots.cell" name="cell" :row="r" :column="c" :text="cell(r, c)" />
-              <span v-else class="clip">{{ cell(r, c) }}</span>
+              <slot
+                v-if="$slots.cell"
+                name="cell"
+                :row="r"
+                :column="c"
+                :text="cellState(r, c).text"
+                :raw="cellState(r, c).raw"
+                :overflowed="cellState(r, c).overflowed"
+              />
+              <span v-else-if="cellState(r, c).overflowed" class="hash-overflow">{{ cellState(r, c).text }}</span>
+              <span v-else class="clip">{{ cellState(r, c).text }}</span>
               <span
                 v-if="editable && active.r === r && active.c === c && anchor.r === r && anchor.c === c"
                 class="fill-corner"
@@ -538,6 +637,7 @@ function move(e: PointerEvent) {
 .cell {
   display: flex;
   align-items: center;
+  box-sizing: border-box;
   height: 100%;
   padding: 0 8px;
   overflow: hidden;
@@ -545,6 +645,9 @@ function move(e: PointerEvent) {
   background: var(--panel);
   border-right: 1px solid var(--line);
   border-bottom: 1px solid var(--line);
+}
+.cell:has(.entry) {
+  padding: 0;
 }
 .grid-row.seam .cell {
   border-bottom-color: var(--line-strong);
@@ -554,10 +657,31 @@ function move(e: PointerEvent) {
 }
 .heading {
   justify-content: center;
+  text-align: center;
   color: var(--muted);
   background: var(--canvas);
   font-weight: 600;
   cursor: pointer;
+}
+.row-heading {
+  padding: 0 6px;
+}
+.heading-text {
+  display: block;
+  width: 100%;
+  line-height: 1.2;
+  text-align: center;
+}
+.hash-overflow {
+  display: block;
+  width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: clip;
+  text-align: right;
+}
+.cell.overflow :deep(.clip) {
+  text-overflow: clip;
 }
 .cell[aria-selected='true'] {
   background: var(--tint);

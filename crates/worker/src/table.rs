@@ -152,6 +152,17 @@ impl Window {
         bounded(reply)
     }
 }
+fn used_rows(s: &Store, order: &[u32], cols: &[usize], heading: usize) -> usize {
+    let rows = order.len();
+    if rows <= 5000 {
+        order[heading.min(rows)..]
+            .iter()
+            .filter(|&&r| cols.iter().any(|&c| !s.raw(r as usize, c).is_empty()))
+            .count()
+    } else {
+        rows.saturating_sub(heading)
+    }
+}
 impl Active {
     fn update(&mut self, q: Query) -> Result<()> {
         if q.filters.len() > 32
@@ -284,8 +295,9 @@ impl Active {
                         name[..end].to_string()
                     })
                     .collect::<Vec<_>>();
+                let used = used_rows(s, &self.order, &self.cols, heading);
                 Ok(
-                    json!({"rows":rows,"columns":columns,"heading":heading,"name":s.name(),"book":book,"headings":headings,
+                    json!({"rows":rows,"usedRows":used,"columns":columns,"heading":heading,"name":s.name(),"book":book,"headings":headings,
         "widths":self.cols.iter().map(|&c|s.widths().get(c).copied().unwrap_or_default()).collect::<Vec<_>>(),
         "sourceColumns":self.cols.iter().map(|&c|c+1).collect::<Vec<_>>(),"frozen":s.frozen_columns(),"frozenRows":s.frozen_rows(),
         "notices":s.sheet().notices,"looks":s.looks().iter().take(256).collect::<Vec<_>>() }),
@@ -365,7 +377,10 @@ impl Active {
                 }
                 Ok(json!({"choices":values}))
             }
-            "table.view" => Ok(json!({"rows":rows,"heading":heading})),
+            "table.view" => {
+                let used = used_rows(s, &self.order, &self.cols, heading);
+                Ok(json!({"rows":rows,"usedRows":used,"heading":heading}))
+            }
             "table.link" => {
                 let (top, left, height, width) = (index("row")?, index("column")?, index("height")?, index("width")?);
                 if top == 0

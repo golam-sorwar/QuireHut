@@ -2,7 +2,18 @@ import { flushPromises, mount } from '@vue/test-utils';
 import { nextTick } from 'vue';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import WorkGrid from '@/components/grid/WorkGrid.vue';
-import { columnName, gridText, type GridRange } from '@/components/grid/grid';
+import {
+  AUTO_FIT_ROWS,
+  MAX_AUTO_COLUMN_WIDTH,
+  MIN_AUTO_COLUMN_WIDTH,
+  autoFitColumn,
+  columnName,
+  formatCellOverflow,
+  gridText,
+  isNumberOrDate,
+  overflowHashes,
+  type GridRange,
+} from '@/components/grid/grid';
 
 const write = vi.hoisted(() => vi.fn(async (_text: string) => true));
 vi.mock('@/lib/clipboard', () => ({ copyText: write }));
@@ -233,5 +244,92 @@ describe('reading a grid', () => {
     expect(grid.attributes('aria-activedescendant')).toBeUndefined();
     await key('c', { ctrlKey: true });
     expect(write).not.toHaveBeenCalled();
+  });
+
+  it('uses file column widths when present and auto-fits missing widths from the first 200 rows with min/max clamps', () => {
+    let maxRowRead = 0;
+    const data = (r: number, c: number) => {
+      maxRowRead = Math.max(maxRowRead, r);
+      if (c === 1) return 'a';
+      if (c === 2) return r === 250 ? 'x'.repeat(200) : 'short';
+      if (c === 3) return 'x'.repeat(500);
+      return 'Order ' + r;
+    };
+    const { w } = setup({
+      rows: 300,
+      columns: 4,
+      widths: [0, 0, 0, 175],
+      cell: data,
+    });
+    expect(maxRowRead).toBe(AUTO_FIT_ROWS);
+    const widthOf = (colIndex: number) =>
+      parseFloat((w.get(`[role=columnheader][aria-colindex="${colIndex + 1}"]`).element as HTMLElement).style.width);
+    expect(widthOf(1)).toBeGreaterThanOrEqual(MIN_AUTO_COLUMN_WIDTH);
+    expect(widthOf(2)).toBeLessThan(MAX_AUTO_COLUMN_WIDTH);
+    expect(widthOf(3)).toBe(MAX_AUTO_COLUMN_WIDTH);
+    expect(widthOf(4)).toBe(175);
+    expect(autoFitColumn((r) => (r === 201 ? 'x'.repeat(300) : 'ok'), 300, 1, 'A')).toBe(MIN_AUTO_COLUMN_WIDTH);
+  });
+
+  it('shows hashes instead of partial digits when dates or numbers overflow and preserves full values on hover and copy', async () => {
+    expect(isNumberOrDate('1,234,567.89')).toBe(true);
+    expect(isNumberOrDate('$1,234.50')).toBe(true);
+    expect(isNumberOrDate('2026-03-01')).toBe(true);
+    expect(isNumberOrDate('12 Jan 2027')).toBe(true);
+    expect(isNumberOrDate('01/03/2026')).toBe(true);
+    expect(isNumberOrDate('000127')).toBe(false);
+    expect(isNumberOrDate('Cork')).toBe(false);
+    expect(overflowHashes(60, 13)).toMatch(/^#{4,}$/);
+    expect(formatCellOverflow('1234567890', 50, 13)).toMatchObject({ overflowed: true });
+    expect(formatCellOverflow('1234567890', 180, 13)).toEqual({ text: '1234567890', overflowed: false });
+
+    const values = [
+      ['Date', 'Amount', 'Code', 'Note'],
+      ['2026-03-01', '$1,234,567.89', '000127', 'Long plain text note here'],
+    ];
+    const { w, key } = setup({
+      rows: 2,
+      columns: 4,
+      widths: [56, 60, 52, 60],
+      cell: (r, c) => values[r - 1]?.[c - 1] ?? '',
+    });
+    const cellAt = (r: number, c: number) => w.get(`[role=row][aria-rowindex="${r + 1}"] [aria-colindex="${c + 1}"]`);
+
+    const dateCell = cellAt(2, 1);
+    expect(dateCell.text()).toMatch(/^#+$/);
+    expect(dateCell.attributes('title')).toBe('2026-03-01');
+    expect(dateCell.attributes('aria-label')).toBe('2026-03-01');
+    expect(dateCell.classes()).toContain('overflow');
+
+    const amountCell = cellAt(2, 2);
+    expect(amountCell.text()).toMatch(/^#+$/);
+    expect(amountCell.attributes('title')).toBe('$1,234,567.89');
+    expect(amountCell.attributes('aria-label')).toBe('$1,234,567.89');
+
+    // Leading-zero text identifiers and plain text keep their text clipping behavior.
+    expect(cellAt(2, 3).text()).toBe('000127');
+    expect(cellAt(2, 3).classes()).not.toContain('overflow');
+    expect(cellAt(2, 4).text()).toBe('Long plain text note here');
+    expect(cellAt(2, 4).classes()).not.toContain('overflow');
+
+    // Copying still copies the full underlying value, never hashes.
+    await key('ArrowDown');
+    await w.vm.copy();
+    expect(write).toHaveBeenCalledWith('2026-03-01');
+
+    // Widening the date column restores the full date.
+    for (let i = 0; i < 6; i++) await key('ArrowRight', { altKey: true });
+    expect(cellAt(2, 1).text()).toBe('2026-03-01');
+    expect(cellAt(2, 1).attributes('title')).toBeUndefined();
+  });
+
+  it('keeps column and row heading labels wrapped with centered alignment classes', () => {
+    const { w } = setup();
+    const colHeader = w.get('[role=columnheader][aria-colindex="2"]');
+    const rowHeader = w.get('[role=row][aria-rowindex="2"] [role=rowheader]');
+    expect(colHeader.classes()).toContain('heading');
+    expect(colHeader.find('.heading-text').text()).toBe('A');
+    expect(rowHeader.classes()).toContain('row-heading');
+    expect(rowHeader.find('.heading-text').text()).toBe('1');
   });
 });

@@ -32,7 +32,14 @@ onBeforeUnmount(() => {
   <aside ref="panel" :aria-labelledby="id" @keydown.esc="escape">
     <header class="row">
       <h2 :id="id" class="grow">{{ title }}</h2>
-      <button type="button" ref="close" class="icon-btn" :aria-label="'Close ' + title" @click="emit('close')">
+      <button
+        type="button"
+        ref="close"
+        class="icon-btn"
+        :aria-label="'Close ' + title"
+        :title="'Close ' + title"
+        @click="emit('close')"
+      >
         <AppIcon name="close" />
       </button>
     </header>

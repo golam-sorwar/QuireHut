@@ -395,6 +395,7 @@ function key(event: KeyboardEvent) {
               class="icon-btn"
               :disabled="busy"
               :aria-label="'Move step ' + (i + 1) + ' up'"
+              :title="'Move step ' + (i + 1) + ' up'"
               @click="move(i, -1)"
             >
               <AppIcon name="up" :size="16" />
@@ -404,6 +405,7 @@ function key(event: KeyboardEvent) {
               class="icon-btn"
               :disabled="busy"
               :aria-label="'Move step ' + (i + 1) + ' down'"
+              :title="'Move step ' + (i + 1) + ' down'"
               @click="move(i, 1)"
             >
               <AppIcon name="down" :size="16" />
