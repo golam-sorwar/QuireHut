@@ -13,8 +13,12 @@ test('standard Windows installer checks WebView2 offline without downloading and
   const full = readFileSync(join(root, 'apps/desktop/src-tauri/installer.nsh'), 'utf8');
   const common = readFileSync(join(root, 'apps/desktop/src-tauri/installer-common.nsh'), 'utf8');
 
-  assert.match(std, /!include "installer-common\.nsh"/);
-  assert.match(full, /!include "installer-common\.nsh"/);
+  for (const hooks of [std, full]) assert.match(hooks, /!include "\$\{TAURIDIR\}\\installer-common\.nsh"/);
+  // Tauri creates the destination before PREINSTALL. Interactive and silent
+  // checks both have to run earlier, including on an upgrade.
+  assert.match(std, /!define MUI_CUSTOMFUNCTION_GUIINIT CheckQuireHutRuntime/);
+  assert.match(std, /Section -CheckRuntime\s+Call CheckQuireHutRuntime\s+SectionEnd/);
+  assert.match(std, /Function CheckQuireHutRuntime[\s\S]+SetErrorLevel 2[\s\S]+FunctionEnd\s+!macro NSIS_HOOK_PREINSTALL/);
   assert.match(std, /F3017226-FE2A-4295-8BDF-00C3A9A7E4C5/);
   assert.match(std, /SOFTWARE\\WOW6432Node\\Microsoft\\EdgeUpdate\\Clients/);
   assert.match(std, /SOFTWARE\\Microsoft\\EdgeUpdate\\Clients/);
@@ -35,6 +39,17 @@ test('packaging and collection scripts produce both Windows installers with stab
   assert.match(pkg, /installer-standard\.nsh/);
   assert.match(collect, /nsis:\s*'-setup\.exe'/);
   assert.match(collect, /'nsis-standard':\s*'-standard-setup\.exe'/);
+});
+
+test('the Windows trial checks the standard upgrade before installing the full edition', () => {
+  const script = readFileSync(join(root, 'scripts/try-package.mjs'), 'utf8');
+  const standard = script.indexOf("run(file('-standard-setup.exe')");
+  const full = script.indexOf("run(file('-setup.exe')", standard);
+  assert.ok(standard >= 0 && full > standard);
+  const upgrade = script.slice(standard, full);
+  assert.match(upgrade, /execFileSync\(cli, \['--version'\]/);
+  assert.match(upgrade, /checkProfile\(kept, settings\(\), visits, history\(\)\)/);
+  assert.match(script.slice(full), /assert\.deepEqual\(installedPrograms\(\), standardPrograms/);
 });
 
 test('updater manifest uses the standard Windows installer and verifies signed version metadata', () => {

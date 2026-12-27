@@ -6,7 +6,7 @@ import { checkProfile, manifests, verifyInstaller } from '../tests/fixtures/upgr
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { createReadStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { createReadStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -143,16 +143,23 @@ if (platform === 'linux') {
   assert.equal(installedVersion(), expectedVersion, 'the disk image has a different version');
 } else {
   assert.ok(existsSync(file('-standard-setup.exe')), 'missing standard Windows installer');
-  const fullSize = readFileSync(file('-setup.exe')).length;
-  const standardSize = readFileSync(file('-standard-setup.exe')).length;
+  const fullSize = statSync(file('-setup.exe')).size;
+  const standardSize = statSync(file('-standard-setup.exe')).size;
   assert.ok(
     standardSize < fullSize - 100 * 1024 * 1024,
     `standard installer (${standardSize}) should be much smaller than full offline (${fullSize})`,
   );
+  const installedPrograms = () =>
+    ['QuireHut', 'quirehut-cli', 'quirehut-worker', 'quirehut-tesseract', 'quirehut-ffmpeg', 'quirehut-ffprobe'].map(
+      (name) => createHash('sha256').update(readFileSync(join(dir, name + '.exe'))).digest('hex'),
+    );
+  // The earlier installation already has a CLI, so existence alone cannot prove an upgrade.
   run(file('-standard-setup.exe'), ['/S']);
-  for (let i = 0; i < 60 && !existsSync(join(dir, 'quirehut-cli.exe')); i++) await wait(1000);
+  assert.equal(execFileSync(cli, ['--version'], { encoding: 'utf8' }).trim(), `quirehut-cli ${expectedVersion}`);
+  checkProfile(kept, settings(), visits, history());
+  const standardPrograms = installedPrograms();
   run(file('-setup.exe'), ['/S']);
-  for (let i = 0; i < 60 && !existsSync(join(dir, 'quirehut-cli.exe')); i++) await wait(1000);
+  assert.deepEqual(installedPrograms(), standardPrograms, 'the Windows editions installed different programs');
   const registered = JSON.parse(execFileSync('powershell', ['-NoProfile', '-Command', String.raw`
     $app = 'HKCU:\Software\Classes\Applications\QuireHut.exe'
     @{
