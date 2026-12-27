@@ -248,11 +248,7 @@ mod tests {
     }
     #[test]
     fn aggregate_with_keeps_empty_key_rows_in_sync_with_calculated_values() {
-        let rows = [
-            ("Cork", "", ""),
-            ("", "", ""),
-            ("Dublin", "", ""),
-        ];
+        let rows = [("Cork", "", ""), ("", "", ""), ("Dublin", "", "")];
         let vals = [10., 25., 5.];
         let p = json!({"rows":1,"columns":0,"values":1,"calc":"sum","period":"display"});
         let answer = aggregate_with(

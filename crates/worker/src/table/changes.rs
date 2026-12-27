@@ -1611,8 +1611,7 @@ mod tests {
         assert_eq!(saved_data.details(6, 1).formula.as_deref(), Some("SUM(#REF!)"));
         assert_eq!(saved_data.raw(6, 1), "#REF!");
 
-        let saved_other =
-            Store::open(File::open(&out).unwrap(), "saved.xlsx", "Other", &Default::default()).unwrap();
+        let saved_other = Store::open(File::open(&out).unwrap(), "saved.xlsx", "Other", &Default::default()).unwrap();
         assert_eq!(saved_other.details(1, 2).formula.as_deref(), Some("#REF!/0"));
         assert_eq!(saved_other.raw(1, 2), "#REF!");
     }

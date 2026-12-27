@@ -700,7 +700,16 @@ fn prepare(bytes: &[u8], name: &str, params: &Value, out: Option<&Path>) -> Resu
             Some(text) => text.clone(),
             None => read_text(&mut book, &target)?,
         };
-        let report = calculate::evaluate(&mut book, sheet, &xml, edits, &index, &sheets, &changed, sheet_rewritten)?;
+        let report = calculate::evaluate(
+            &mut book,
+            sheet,
+            &xml,
+            edits,
+            &index,
+            &sheets,
+            &changed,
+            sheet_rewritten,
+        )?;
         let mut all = edits.clone();
         for (at, end) in report.spills {
             all.get_mut(&at).ok_or_else(invalid)?.spill = Some(end);
