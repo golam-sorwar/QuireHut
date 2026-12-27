@@ -959,7 +959,10 @@ test('every list of release jobs is the one of release.yml, and no draft exists 
     const others = jobs.filter((job) => job.name !== name);
     throws(() => checkJobs(others, 1), /Missing or duplicate/);
     for (const conclusion of ['failure', 'skipped', 'cancelled']) {
-      throws(() => checkJobs([...others, { ...jobs[0], name, conclusion }], 1), new RegExp(conclusion));
+      throws(
+        () => checkJobs([...others, { ...jobs[0], name, conclusion }], 1),
+        (error) => error.actual === conclusion && error.expected === 'success' && error.message.startsWith(name),
+      );
       const f = fixture();
       f.edit = (list, id) => id === 2 && (list.find((job) => job.name === name).conclusion = conclusion);
       await rejects(f.execute(), /Missing mandatory draft job/, name);
