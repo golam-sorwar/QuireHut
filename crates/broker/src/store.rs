@@ -2148,6 +2148,13 @@ impl Broker {
                     kind.as_str(),
                     "table.xlsx" | "table.export" | "table.chart" | "table.shape"
                 );
+                // Reading a file to show it is a visit. Developer tools also read settings and secrets, so only
+                // ordinary documents are listed from there.
+                let visit = match kind.as_str() {
+                    "table.open" | "words.read" | "data.import" => Some(false),
+                    "devtools.open" => Some(true),
+                    _ => None,
+                };
                 let ask = Ask::RunTool {
                     kind,
                     inputs,
@@ -2201,7 +2208,16 @@ impl Broker {
                 if let Some(tmp) = staged {
                     let _ = fs::remove_file(tmp);
                 }
-                Ok(Reply::Json(answer?))
+                let answer = answer?;
+                if let Some(ordinary) = visit {
+                    let paths: Vec<PathBuf> = refs
+                        .iter()
+                        .filter(|f| !f.copy && (!ordinary || history::ordinary(&f.path)))
+                        .map(|f| f.path.clone())
+                        .collect();
+                    self.history.add(&paths, Visit::Opened);
+                }
+                Ok(Reply::Json(answer))
             }
             Command::PreviewRename { handles, rules } => {
                 let paths: Vec<PathBuf> = handles
@@ -2524,11 +2540,21 @@ impl Broker {
                 } else {
                     &self.thumbs
                 };
+                // A plan is made for the film or sound a person opened. Small pictures are also made for
+                // duplicates under review, which nobody opened.
+                let opened = matches!(ask, MediaAsk::Plan { .. })
+                    .then(|| self.file(&handle).ok())
+                    .flatten();
                 match self
                     .briefly(handle, |input| helper.ask(None, Ask::Media { input, look: ask }))?
                     .0
                 {
-                    Answer::Media(v) => Ok(Reply::Json(v)),
+                    Answer::Media(v) => {
+                        if let Some(f) = opened {
+                            self.history.add(&[f.path], Visit::Opened);
+                        }
+                        Ok(Reply::Json(v))
+                    }
                     _ => Err(FfError::WorkerCrashed),
                 }
             }

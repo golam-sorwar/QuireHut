@@ -14,7 +14,7 @@ import type { Session } from '@/bindings/Session';
 import type { Unsaved } from '@/bindings/Unsaved';
 import type { Settings } from '@/bindings/Settings';
 import { computed, reactive, ref, shallowReactive, shallowRef, toRaw, watch, watchEffect } from 'vue';
-import { asError, call, listen, windowDo, windowStays } from './bridge';
+import { asError, call, listen, onVisit, windowDo, windowStays } from './bridge';
 import { explain, note } from './format';
 import type { IconName } from './icons';
 import { remembered } from './languages';
@@ -734,9 +734,24 @@ export function openTransfer(id: string): void {
 
 /** Files that were opened and saved, from the newest. */
 export const history = ref<HistoryItem[]>([]);
-export async function refreshHistory(): Promise<void> {
-  history.value = settings.keepRecents ? await call('history').catch(() => []) : [];
+let reading: Promise<void> | null = null,
+  stale = false;
+/** Reads the list again. Requests that arrive meanwhile share one more reading, so an older answer never wins. */
+export function refreshHistory(): Promise<void> {
+  stale = true;
+  return (reading ??= readHistory());
 }
+async function readHistory(): Promise<void> {
+  while (stale) {
+    stale = false;
+    const list = await (settings.keepRecents ? call('history').catch(() => []) : []);
+    // The setting may have been turned off while the answer was on its way.
+    if (!stale) history.value = settings.keepRecents ? list : [];
+  }
+  reading = null;
+}
+/** Studios whose start page lists recent files. The page stays in memory while another tab is in front. */
+const startPages = ['data-studio', 'document-studio', 'markdown-studio'];
 /** Shows a file of the history: here when there is an editor for it, otherwise in the computer's own program. */
 export async function reopen(h: HistoryItem): Promise<void> {
   if (!h.file) return;
@@ -747,8 +762,14 @@ export async function reopen(h: HistoryItem): Promise<void> {
   )
     await openFiles([h.file]);
   else {
-    const handle = h.file.handle;
-    await whileOpening(handle, h.name, async () => void (await call('openFile', { handle }))).catch(report);
+    const f = h.file;
+    try {
+      await whileOpening(f.handle, h.name, async () => void (await call('openFile', { handle: f.handle })));
+    } catch (e) {
+      // Only some kinds may be handed to another program. The others open here.
+      if (asError(e).code === 'unsupportedFormat') await openFiles([f]);
+      else report(e);
+    }
   }
 }
 
@@ -849,6 +870,8 @@ export async function start(): Promise<void> {
       if (ended(state)) {
         waiting.get(job)?.forEach((f) => f());
         waiting.delete(job);
+        // Other screens read the list when they come to the front.
+        if (active.value.kind === 'history' || active.value.kind === 'home') void refreshHistory();
       }
     } else if (e.type === 'opened' || e.type === 'dropped') {
       if (e.type === 'dropped' && dropped.value) dropped.value(e.data);
@@ -892,6 +915,10 @@ export async function start(): Promise<void> {
     const r = document.documentElement;
     r.dataset.theme = settings.theme;
     r.dataset.motion = settings.motion;
+  });
+  onVisit(() => void refreshHistory());
+  watch(active, (t) => {
+    if (t.kind === 'tool' && startPages.includes(t.tool) && !t.files.length) void refreshHistory();
   });
   await listening;
   void loadMonitor();
