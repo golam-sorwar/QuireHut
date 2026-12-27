@@ -64,6 +64,7 @@ const defaults: Settings = {
   careTotals: [],
   pins: [],
   homeSet: 'kept',
+  spreadsheetNameSeen: true,
 };
 export const settings = reactive<Settings>({ ...defaults });
 export const capabilities = ref<Capabilities | null>(null);
