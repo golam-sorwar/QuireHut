@@ -1,5 +1,6 @@
 //! Document processing that runs outside the application process.
 mod api;
+mod api_project;
 mod codes;
 pub mod cutout;
 pub mod media;

@@ -1,6 +1,11 @@
-use crate::{Broker, Reply};
+use crate::{
+    store::{to_json, Allowed},
+    Broker, Command, Reply,
+};
+use ff_core::{recipe::Conflict, ApiProject};
 use ff_core::{FfError, Result};
 use serde::Deserialize;
+use std::path::Path;
 use ts_rs::TS;
 
 #[derive(Debug, Clone, Deserialize, TS)]
@@ -22,7 +27,66 @@ pub enum ApiStudioAsk {
     Stop {},
 }
 impl Broker {
-    pub(crate) fn api_studio(&self, _ask: ApiStudioAsk) -> Result<Reply> {
-        Err(FfError::invalid("Choose a supported action."))
+    pub(crate) fn api_studio(&self, ask: ApiStudioAsk) -> Result<Reply> {
+        match ask {
+            ApiStudioAsk::Open { handle } => self.run(Command::RunTool {
+                kind: "api.project.open".into(),
+                handles: vec![handle],
+                params: serde_json::Value::Null,
+                save_grant: None,
+            }),
+            ApiStudioAsk::Save { grant, project } => {
+                let Allowed::File(to) = self.allowed(&grant)? else {
+                    return Err(FfError::invalid("Choose a project file."));
+                };
+                save_project(&self.scratch, &to, project)?;
+                to_json(true)
+            }
+            ApiStudioAsk::Stop {} => to_json(true),
+        }
     }
+}
+
+/// A secret field has no value in the storage type. Never persist a resolved request.
+fn save_project(scratch: &Path, to: &Path, project: ApiProject) -> Result<()> {
+    if project.requests.is_empty() || project.environments.is_empty() {
+        return Err(FfError::invalid("Keep at least one request and one environment."));
+    }
+    let bytes = serde_json::to_vec_pretty(&project).map_err(|_| FfError::invalid("Check the project fields."))?;
+    if bytes.len() > 4 << 20 {
+        return Err(FfError::invalid("Keep this API project within 4 MiB."));
+    }
+    let dir = to.parent().ok_or_else(|| FfError::invalid("Choose a folder."))?;
+    let name = to
+        .file_name()
+        .and_then(|v| v.to_str())
+        .ok_or_else(|| FfError::invalid("Choose a file name."))?;
+    let staged = scratch.join(ff_jobs::id());
+    std::fs::write(&staged, bytes)?;
+    let result = ff_export::publish(&staged, dir, name, Conflict::Replace, &[]);
+    let _ = std::fs::remove_file(staged);
+    result.map(|_| ())
+}
+
+#[test]
+fn the_project_file_contains_only_the_names_of_secret_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let destination = dir.path().join("Orders.json");
+    let source = serde_json::json!({
+        "name":"Orders",
+        "environments":[{"name":"Local","variables":[{"kind":"secret","name":"token"}]}],
+        "requests":[{"name":"All","address":"http://localhost:9001/orders","method":"GET","format":"text","body":"",
+            "query":[],"headers":[{"kind":"secret","name":"Authorization"}]}],
+        "samples":{"seed":7,"tables":[]},"routes":[]
+    });
+    let project = serde_json::from_value(source.clone()).unwrap();
+    save_project(dir.path(), &destination, project).unwrap();
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(destination).unwrap()).unwrap();
+    assert_eq!(saved, source);
+    let mut invalid = saved;
+    invalid["requests"][0]["headers"][0]["value"] = serde_json::json!("synthetic-only");
+    assert!(
+        serde_json::from_value::<ApiStudioAsk>(serde_json::json!({"act":"save","grant":"a","project":invalid}))
+            .is_err()
+    );
 }

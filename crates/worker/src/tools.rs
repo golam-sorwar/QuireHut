@@ -42,6 +42,9 @@ pub fn run(kind: &str, inputs: &[Input], params: &Value, out: Option<&Path>) -> 
     if kind.starts_with("sheet.") {
         return crate::sheet::run(kind, inputs, params, out);
     }
+    if kind == "api.project.open" {
+        return crate::api_project::open(inputs);
+    }
     if kind.starts_with("api.") {
         return crate::api::run(kind, inputs, params, out);
     }
