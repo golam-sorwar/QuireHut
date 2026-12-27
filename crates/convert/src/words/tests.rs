@@ -503,3 +503,183 @@ fn a_repeated_large_target_is_bounded_before_cloning_each_piece() {
     let file = package(&parts).unwrap();
     assert!(read(Some(&file)).is_err());
 }
+
+#[test]
+fn rich_document_fidelity_keeps_untouched_paragraphs_header_footer_table_and_picture_exact() {
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(4, 3, image::Rgb([30, 90, 160]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let png_bytes = png.into_inner();
+
+    let heading_xml = r#"<w:p w:rsidR="00112233"><w:pPr><w:pStyle w:val="Heading1"/><w:spacing w:before="240" w:after="120"/></w:pPr><w:r><w:t>Project Summary</w:t></w:r></w:p>"#;
+    let mixed_xml = r#"<w:p w:rsidR="00223344"><w:pPr><w:jc w:val="both"/><w:spacing w:after="160" w:line="300" w:lineRule="auto"/><w:ind w:left="360" w:firstLine="180"/></w:pPr><w:r><w:rPr><w:rFonts w:ascii="Calibri"/><w:sz w:val="22"/></w:rPr><w:t xml:space="preserve">Plain </w:t></w:r><w:r><w:rPr><w:b/><w:color w:val="1F4E79"/><w:sz w:val="28"/></w:rPr><w:t>bold blue</w:t></w:r><w:r><w:rPr><w:i/><w:u w:val="single"/><w:highlight w:val="yellow"/></w:rPr><w:t xml:space="preserve"> noted</w:t></w:r></w:p>"#;
+    let list_l0 = r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Top bullet</w:t></w:r></w:p>"#;
+    let list_l1 = r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="1"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Nested bullet</w:t></w:r></w:p>"#;
+    let list_l2 = r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="2"/><w:numId w:val="2"/></w:numPr></w:pPr><w:r><w:t>Deep numbered</w:t></w:r></w:p>"#;
+    let table_xml = r#"<w:tbl><w:tblPr><w:tblBorders><w:top w:val="single" w:sz="6" w:color="4472C4"/><w:bottom w:val="single" w:sz="6" w:color="4472C4"/><w:insideH w:val="single" w:sz="4" w:color="BFCBD6"/></w:tblBorders></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="6000"/></w:tblGrid><w:tr><w:trPr><w:tblHeader/></w:trPr><w:tc><w:tcPr><w:shd w:val="clear" w:fill="E8EFFF"/></w:tcPr><w:p><w:r><w:rPr><w:b/><w:color w:val="1F4E79"/></w:rPr><w:t>Item</w:t></w:r></w:p></w:tc><w:tc><w:tcPr><w:shd w:val="clear" w:fill="E8EFFF"/></w:tcPr><w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Notes</w:t></w:r></w:p></w:tc></w:tr><w:tr><w:tc><w:tcPr><w:shd w:val="clear" w:fill="F5F7FA"/></w:tcPr><w:p><w:r><w:t>Alpha</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Beta</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#;
+    let link_xml = r#"<w:p><w:r><w:t xml:space="preserve">Visit </w:t></w:r><w:hyperlink r:id="rLink1"><w:r><w:rPr><w:color w:val="0563C1"/><w:u w:val="single"/></w:rPr><w:t>QuireHut</w:t></w:r></w:hyperlink></w:p>"#;
+    let pic_xml = r#"<w:p><w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><wp:extent cx="952500" cy="714375"/><wp:docPr id="1" name="Pic" descr="Sample figure"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="1" name="Pic"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rPic1"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr/></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#;
+    let edit_xml = r#"<w:p w:rsidR="00998877"><w:r><w:t>Change only this line</w:t></w:r></w:p>"#;
+    let untouched_xml = r#"<w:p w:rsidR="ABCD1234"><w:r><w:rPr><w:rFonts w:ascii="Georgia"/><w:color w:val="333333"/></w:rPr><w:t xml:space="preserve">Keep  exact  bytes</w:t></w:r></w:p>"#;
+    let sect_xml = r#"<w:sectPr><w:headerReference w:type="default" r:id="rHdr1"/><w:footerReference w:type="default" r:id="rFtr1"/><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1080" w:bottom="1440" w:left="1080"/></w:sectPr>"#;
+
+    let mut parts = blank();
+    set(
+        &mut parts,
+        TYPES,
+        format!(
+            r#"{HEAD}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/><Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/><Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/><Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/><Override PartName="/word/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/></Types>"#
+        ),
+    );
+    set(
+        &mut parts,
+        RELS,
+        format!(
+            r#"{HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rLink1" Type="{REL}/hyperlink" Target="https://example.org/docs" TargetMode="External"/><Relationship Id="rPic1" Type="{REL}/image" Target="media/pic1.png"/><Relationship Id="rHdr1" Type="{REL}/header" Target="header1.xml"/><Relationship Id="rFtr1" Type="{REL}/footer" Target="footer1.xml"/><Relationship Id="rNum1" Type="{REL}/numbering" Target="numbering.xml"/><Relationship Id="rSty1" Type="{REL}/styles" Target="styles.xml"/><Relationship Id="rThm1" Type="{REL}/theme" Target="theme/theme1.xml"/></Relationships>"#
+        ),
+    );
+    set(
+        &mut parts,
+        "word/theme/theme1.xml",
+        format!(
+            r#"{HEAD}<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="Office"><a:themeElements><a:clrScheme name="Custom"><a:dk1><a:srgbClr val="112233"/></a:dk1><a:lt1><a:srgbClr val="FFFFFF"/></a:lt1><a:accent1><a:srgbClr val="2E75B6"/></a:accent1></a:clrScheme><a:fontScheme name="Custom"><a:majorFont><a:latin typeface="Georgia"/></a:majorFont><a:minorFont><a:latin typeface="Calibri"/></a:minorFont></a:fontScheme></a:themeElements></a:theme>"#
+        ),
+    );
+    set(
+        &mut parts,
+        "word/styles.xml",
+        format!(
+            r#"{HEAD}<w:styles xmlns:w="{W}"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:asciiTheme="minorHAnsi"/><w:sz w:val="22"/><w:color w:themeColor="text1"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="160" w:line="276" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="paragraph" w:styleId="Heading1"><w:basedOn w:val="Normal"/><w:rPr><w:rFonts w:asciiTheme="majorHAnsi"/><w:b/><w:sz w:val="36"/><w:color w:themeColor="accent1"/></w:rPr></w:style></w:styles>"#
+        ),
+    );
+    set(
+        &mut parts,
+        "word/numbering.xml",
+        format!(
+            r#"{HEAD}<w:numbering xmlns:w="{W}"><w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/><w:lvlText w:val="•"/></w:lvl><w:lvl w:ilvl="1"><w:numFmt w:val="bullet"/><w:lvlText w:val="◦"/></w:lvl></w:abstractNum><w:abstractNum w:abstractNumId="2"><w:lvl w:ilvl="2"><w:numFmt w:val="decimal"/><w:lvlText w:val="%3."/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num><w:num w:numId="2"><w:abstractNumId w:val="2"/></w:num></w:numbering>"#
+        ),
+    );
+    let header_xml = format!(r#"{HEAD}<w:hdr xmlns:w="{W}"><w:p><w:r><w:t>Annual Report</w:t></w:r></w:p></w:hdr>"#);
+    let footer_xml = format!(
+        r#"{HEAD}<w:ftr xmlns:w="{W}"><w:p><w:r><w:t xml:space="preserve">Draft  </w:t></w:r><w:fldSimple w:instr=" PAGE "><w:r><w:t>1</w:t></w:r></w:fldSimple></w:p></w:ftr>"#
+    );
+    set(&mut parts, "word/header1.xml", header_xml.clone());
+    set(&mut parts, "word/footer1.xml", footer_xml.clone());
+    parts.push(("word/media/pic1.png".into(), png_bytes.clone()));
+    set(
+        &mut parts,
+        MAIN,
+        format!(
+            r#"{HEAD}<w:document xmlns:w="{W}" xmlns:r="{REL}"><w:body>{heading_xml}{mixed_xml}{list_l0}{list_l1}{list_l2}{table_xml}{link_xml}{pic_xml}{edit_xml}{untouched_xml}{sect_xml}</w:body></w:document>"#
+        ),
+    );
+    let original = package(&parts).unwrap();
+
+    let mut state = read(Some(&original)).unwrap();
+    // Header, footer, page number and page geometry resolved.
+    let setup = state.setup.as_ref().unwrap();
+    assert_eq!(setup.size, "Letter");
+    assert_eq!(setup.header, "Annual Report");
+    assert_eq!(setup.footer, "Draft");
+    assert!(setup.numbers);
+
+    // Visual styles resolved from theme + styles + direct properties.
+    let styles = state.styles.as_ref().unwrap();
+    let page = styles.page.as_ref().unwrap();
+    assert_eq!((page.width_pt, page.height_pt), (612.0, 792.0));
+    assert_eq!(page.margin_pt, [72.0, 54.0, 72.0, 54.0]);
+    let normal = styles.normal.as_ref().unwrap();
+    assert_eq!(normal.font.as_deref(), Some("Calibri"));
+    assert_eq!(normal.size_pt, Some(11.0));
+    assert_eq!(normal.color.as_deref(), Some("112233"));
+
+    let h1_look = styles.blocks[0].as_ref().unwrap().para.as_ref().unwrap();
+    assert_eq!(h1_look.font.as_deref(), Some("Georgia"));
+    assert_eq!(h1_look.size_pt, Some(18.0));
+    assert_eq!(h1_look.bold, Some(true));
+    assert_eq!(h1_look.color.as_deref(), Some("2E75B6"));
+    assert_eq!(h1_look.space_before_pt, Some(12.0));
+    assert_eq!(h1_look.space_after_pt, Some(6.0));
+
+    // Mixed bold/italic/underline/color/size/highlight paragraph.
+    let mixed_block = &state.blocks[1];
+    assert_eq!(mixed_block.runs.len(), 3);
+    let mixed_look = styles.blocks[1].as_ref().unwrap();
+    assert_eq!(mixed_look.para.as_ref().unwrap().align.as_deref(), Some("both"));
+    assert_eq!(mixed_look.para.as_ref().unwrap().indent_left_pt, Some(18.0));
+    assert_eq!(mixed_look.para.as_ref().unwrap().indent_first_pt, Some(9.0));
+    let bold_run = mixed_look.runs.get(&mixed_block.runs[1].origin.unwrap()).unwrap();
+    assert_eq!(bold_run.bold, Some(true));
+    assert_eq!(bold_run.color.as_deref(), Some("1F4E79"));
+    assert_eq!(bold_run.size_pt, Some(14.0));
+    let highlight_run = mixed_look.runs.get(&mixed_block.runs[2].origin.unwrap()).unwrap();
+    assert_eq!(highlight_run.italic, Some(true));
+    assert_eq!(highlight_run.underline, Some(true));
+    assert_eq!(highlight_run.highlight.as_deref(), Some("FFFF00"));
+
+    // Nested list levels preserved.
+    assert_eq!(state.blocks[2].list.as_ref().unwrap().kind, "bullet");
+    assert_eq!(state.blocks[2].list.as_ref().unwrap().level, 0);
+    assert_eq!(state.blocks[3].list.as_ref().unwrap().kind, "bullet");
+    assert_eq!(state.blocks[3].list.as_ref().unwrap().level, 1);
+    assert_eq!(state.blocks[4].list.as_ref().unwrap().kind, "number");
+    assert_eq!(state.blocks[4].list.as_ref().unwrap().level, 2);
+
+    // Table borders, shading, widths and cell text formatting resolved.
+    let tbl_look = styles.blocks[5].as_ref().unwrap().table.as_ref().unwrap();
+    assert_eq!(tbl_look.cells.len(), 2);
+    assert_eq!(tbl_look.cells[0][0].shading.as_deref(), Some("E8EFFF"));
+    assert_eq!(tbl_look.cells[0][0].border_top.as_ref().unwrap().color, "4472C4");
+    assert_eq!(tbl_look.cells[0][0].text.as_ref().unwrap().bold, Some(true));
+    assert_eq!(tbl_look.cells[1][0].shading.as_deref(), Some("F5F7FA"));
+    assert_eq!(tbl_look.widths[0], 33.3);
+
+    // Link preserved.
+    assert_eq!(
+        state.blocks[6].runs[1].link.as_deref(),
+        Some("https://example.org/docs")
+    );
+
+    // Picture block stays locked and protected.
+    assert!(state.blocks[7].locked);
+
+    // Edit ONLY paragraph 8 and save a copy.
+    state.blocks[8].text = "Updated paragraph text".into();
+    let saved = write(Some(&original), &state, true).unwrap();
+    let out_parts = unpack(&saved).unwrap();
+    let out_main = xml(&out_parts, MAIN).unwrap();
+    assert!(out_main.contains("Updated paragraph text"));
+    // Every untouched paragraph and section stays byte-for-byte identical.
+    for untouched in [
+        heading_xml,
+        mixed_xml,
+        list_l0,
+        list_l1,
+        list_l2,
+        table_xml,
+        link_xml,
+        pic_xml,
+        untouched_xml,
+        sect_xml,
+    ] {
+        assert!(out_main.contains(untouched), "missing untouched XML: {untouched}");
+    }
+    assert_eq!(xml(&out_parts, "word/header1.xml").unwrap(), header_xml.as_str());
+    assert_eq!(xml(&out_parts, "word/footer1.xml").unwrap(), footer_xml.as_str());
+    assert_eq!(
+        out_parts.iter().find(|p| p.0 == "word/media/pic1.png").unwrap().1,
+        png_bytes
+    );
+
+    // Reopen and confirm the edit persisted alongside intact rich content.
+    let reopened = read(Some(&saved)).unwrap();
+    assert_eq!(reopened.blocks[8].text, "Updated paragraph text");
+    assert_eq!(reopened.blocks[9].text, "Keep  exact  bytes");
+    assert_eq!(
+        reopened.blocks[6].runs[1].link.as_deref(),
+        Some("https://example.org/docs")
+    );
+    assert_eq!(reopened.blocks[3].list.as_ref().unwrap().level, 1);
+    assert_eq!(reopened.setup.unwrap().header, "Annual Report");
+}

@@ -276,4 +276,12 @@ describe('the notebook', () => {
     await click('Try again');
     expect(wrapper.text()).toContain(note.title);
   });
+  it('isolates the Notes start scene classes from the workspace container', async () => {
+    book.mockReturnValueOnce(null);
+    const { wrapper } = await setup();
+    expect(wrapper.classes()).toContain('notes-workspace');
+    const scene = wrapper.get('section.studio-scene');
+    expect(scene.classes()).toContain('studio-scene-notes');
+    expect(scene.classes()).not.toContain('notes-workspace');
+  });
 });

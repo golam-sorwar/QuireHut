@@ -642,7 +642,7 @@ onBeforeUnmount(() => {
 });
 </script>
 <template>
-  <section class="notes" aria-label="Notes &amp; Reminders">
+  <section class="notes notes-workspace" aria-label="Notes &amp; Reminders">
     <QuietStart v-if="startup" @close="startup = false" />
     <QuickNote
       v-if="quickOpen"
@@ -1204,7 +1204,7 @@ onBeforeUnmount(() => {
   </section>
 </template>
 <style scoped>
-.notes {
+.notes-workspace {
   container-type: inline-size;
   display: flex;
   flex: 1;
@@ -1447,7 +1447,7 @@ article:has(.linked) > :deep(.source) {
   min-height: 160px;
 }
 .regions,
-.notes > :deep(.planning) {
+.notes-workspace > :deep(.planning) {
   animation: appear 0.18s ease-out;
 }
 @keyframes appear {
@@ -1460,7 +1460,7 @@ article:has(.linked) > :deep(.source) {
 }
 @media (prefers-reduced-motion: reduce) {
   .regions,
-  .notes > :deep(.planning) {
+  .notes-workspace > :deep(.planning) {
     animation: none;
   }
 }
@@ -1477,10 +1477,10 @@ article:has(.linked) > :deep(.source) {
   }
 }
 @container (max-width:900px) {
-  .notes :deep(.commands .btn) {
+  .notes-workspace :deep(.commands .btn) {
     padding-inline: 6px;
   }
-  .notes :deep(.commands .icon-btn) {
+  .notes-workspace :deep(.commands .icon-btn) {
     width: 28px;
     min-width: 28px;
   }

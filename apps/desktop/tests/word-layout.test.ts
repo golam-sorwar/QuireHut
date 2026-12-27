@@ -119,3 +119,125 @@ it('applies new page settings as one undoable change shared by PDF preview and D
   }
   ui.unmount();
 });
+
+it('renders document fonts, sizes, colours, spacing, header, footer, nested lists, links and styled tables in edit mode', async () => {
+  call.mockReset().mockImplementation(async (_op, args) => {
+    if (args?.kind === 'words.read')
+      return {
+        revision: 'rich',
+        comments: true,
+        setup: { size: 'Letter', landscape: false, margin: 20, header: 'Annual Report', footer: 'Draft', numbers: true },
+        styles: {
+          page: { widthPt: 612, heightPt: 792, marginPt: [54, 54, 54, 54] },
+          normal: { font: 'Calibri', sizePt: 11, color: '112233', lineHeight: '1.15' },
+          blocks: [
+            {
+              para: { font: 'Georgia', sizePt: 18, bold: true, color: '2E75B6', spaceBeforePt: 12, spaceAfterPt: 6 },
+              runs: {},
+            },
+            {
+              para: { align: 'both', indentLeftPt: 18, indentFirstPt: 9, spaceAfterPt: 8 },
+              runs: {
+                10: { font: 'Calibri', sizePt: 11, color: '112233' },
+                20: { bold: true, color: '1F4E79', sizePt: 14 },
+                30: { italic: true, underline: true, highlight: 'FFFF00' },
+              },
+            },
+            { para: {}, runs: {} },
+            { para: {}, runs: {} },
+            {
+              table: {
+                widths: [35, 65],
+                cells: [
+                  [
+                    {
+                      shading: 'E8EFFF',
+                      borderTop: { widthPt: 0.75, color: '4472C4', style: 'solid' },
+                      text: { bold: true, color: '1F4E79' },
+                    },
+                    { shading: 'E8EFFF', text: { bold: true } },
+                  ],
+                  [{ shading: 'F5F7FA' }, {}],
+                ],
+              },
+            },
+            {
+              para: {},
+              runs: {
+                40: { color: '0563C1', underline: true },
+              },
+            },
+          ],
+        },
+        blocks: [
+          { source: 0, text: 'Project Summary', heading: 1, locked: false },
+          {
+            source: 1,
+            text: 'Plain bold blue noted',
+            locked: false,
+            runs: [
+              { text: 'Plain ', origin: 10 },
+              { text: 'bold blue', origin: 20 },
+              { text: ' noted', origin: 30 },
+            ],
+          },
+          { source: 2, text: 'Level one', locked: false, list: { kind: 'bullet', level: 0 } },
+          { source: 3, text: 'Level two', locked: false, list: { kind: 'bullet', level: 1 } },
+          {
+            source: 4,
+            text: 'Item\tNotes\nAlpha\tBeta',
+            locked: false,
+            table: {
+              original: true,
+              header: true,
+              rows: [
+                ['Item', 'Notes'],
+                ['Alpha', 'Beta'],
+              ],
+            },
+          },
+          {
+            source: 5,
+            text: 'QuireHut',
+            locked: false,
+            runs: [{ text: 'QuireHut', origin: 40, link: 'https://example.org/docs' }],
+          },
+        ],
+      };
+    return { warnings: [] };
+  });
+  const ui = mount(WordReview, { props: { id: 'rich-doc' } });
+  await flushPromises();
+
+  const paper = ui.get('article.paper-sheet');
+  expect(paper.attributes('style')).toMatch(/background-color:\s*(#ffffff|rgb\(255,\s*255,\s*255\))/i);
+  expect(paper.attributes('style')).toContain('Calibri');
+  expect(ui.get('.paper-header').text()).toBe('Annual Report');
+  expect(ui.get('.paper-footer').text()).toContain('Draft');
+
+  const h1 = ui.get('[data-at="0"]');
+  expect(h1.attributes('style')).toContain('Georgia');
+  expect(h1.attributes('style')).toContain('18pt');
+  expect(h1.attributes('style')).toContain('bold');
+
+  const mixed = ui.get('[data-at="1"]');
+  const spans = mixed.findAll('span');
+  expect(spans[1]!.attributes('style')).toContain('14pt');
+  expect(spans[1]!.attributes('style')).toContain('bold');
+  expect(spans[2]!.attributes('style')).toContain('italic');
+  expect(spans[2]!.attributes('style')).toMatch(/background-color:\s*(#ffff00|rgb\(255,\s*255,\s*0\))/i);
+
+  const blockEls = ui.findAll('.block');
+  expect(blockEls[1]!.attributes('style')).toContain('margin-bottom: 8pt');
+  expect(blockEls[1]!.attributes('style')).toContain('text-indent: 9pt');
+  expect(blockEls[2]!.attributes('style')).toContain('margin-inline-start: 1.6em');
+  expect(blockEls[3]!.attributes('style')).toContain('margin-inline-start: 3.2em');
+
+  const firstHeaderCell = ui.get('table th');
+  expect(firstHeaderCell.attributes('style')).toMatch(/background-color:\s*(#e8efff|rgb\(232,\s*239,\s*255\))/i);
+  expect(firstHeaderCell.attributes('style')).toContain('bold');
+
+  const linkSpan = ui.get('[data-at="5"] span.linked');
+  expect(linkSpan.attributes('title')).toBe('https://example.org/docs');
+  ui.unmount();
+});

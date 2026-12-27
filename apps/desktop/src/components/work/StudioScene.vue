@@ -12,13 +12,13 @@ const id = useId();
 const fill = (part: string) => 'url(#' + id + part + ')';
 </script>
 <template>
-  <section class="scene" :class="kind" :aria-label="scenes[kind][0]">
-    <div class="space">
-      <div class="words">
+  <section class="studio-scene scene" :class="['studio-scene-' + kind, kind]" :aria-label="scenes[kind][0]">
+    <div class="studio-scene-space">
+      <div class="studio-scene-words">
         <h1>{{ scenes[kind][0] }}</h1>
         <h2>{{ scenes[kind][1] }}</h2>
         <p>{{ scenes[kind][2] }}</p>
-        <div class="controls">
+        <div class="studio-scene-controls">
           <button
             v-for="(action, i) in actions"
             :key="action.label"
@@ -32,15 +32,15 @@ const fill = (part: string) => 'url(#' + id + part + ')';
         </div>
         <slot />
       </div>
-      <svg class="art" viewBox="0 0 540 500" aria-hidden="true" focusable="false">
+      <svg class="art studio-scene-art" viewBox="0 0 540 500" aria-hidden="true" focusable="false">
         <defs>
           <linearGradient :id="id + 'page'" x1="0" x2=".8" y1="0" y2="1">
             <stop stop-color="#fff" />
             <stop offset="1" stop-color="#dfeae9" />
           </linearGradient>
           <linearGradient :id="id + 'glass'" x2=".6" y2="1">
-            <stop stop-color="var(--lit)" />
-            <stop offset="1" stop-color="var(--shade)" />
+            <stop stop-color="var(--scene-lit)" />
+            <stop offset="1" stop-color="var(--scene-shade)" />
           </linearGradient>
           <linearGradient :id="id + 'gold'" x2=".94" y2=".6">
             <stop stop-color="#fff3ac" />
@@ -151,7 +151,7 @@ const fill = (part: string) => 'url(#' + id + part + ')';
   </section>
 </template>
 <style scoped>
-.scene {
+.studio-scene {
   flex: 1;
   min-width: 0;
   min-height: 0;
@@ -160,31 +160,32 @@ const fill = (part: string) => 'url(#' + id + part + ')';
   container-type: size;
   color: #fff;
   overflow: auto;
-  background: radial-gradient(ellipse at 82% 26%, var(--lit), var(--shade) 47%, var(--night) 96%);
+  background-color: var(--scene-night);
+  background: radial-gradient(ellipse at 82% 26%, var(--scene-lit) 0%, var(--scene-shade) 47%, var(--scene-night) 96%);
   text-align: left;
   isolation: isolate;
 }
-.sheet {
-  --lit: #1fa06b;
-  --shade: #0c6645;
-  --night: #06281d;
+.studio-scene-sheet {
+  --scene-lit: #1fa06b;
+  --scene-shade: #0c6645;
+  --scene-night: #06281d;
 }
-.document {
-  --lit: #4b82f5;
-  --shade: #2350bd;
-  --night: #101c50;
+.studio-scene-document {
+  --scene-lit: #4b82f5;
+  --scene-shade: #2350bd;
+  --scene-night: #101c50;
 }
-.notes {
-  --lit: #e98a2b;
-  --shade: #a84d10;
-  --night: #43170f;
+.studio-scene-notes {
+  --scene-lit: #e98a2b;
+  --scene-shade: #a84d10;
+  --scene-night: #43170f;
 }
-.api {
-  --lit: #9270f4;
-  --shade: #5d3bc4;
-  --night: #20114a;
+.studio-scene-api {
+  --scene-lit: #9270f4;
+  --scene-shade: #5d3bc4;
+  --scene-night: #20114a;
 }
-.space {
+.studio-scene-space {
   min-height: 100%;
   display: grid;
   grid-template-columns: 1fr 1.04fr;
@@ -195,16 +196,16 @@ const fill = (part: string) => 'url(#' + id + part + ')';
   gap: 2cqw;
   box-sizing: border-box;
 }
-.words {
+.studio-scene-words {
   min-width: 0;
 }
-.scene h1 {
+.studio-scene h1 {
   color: #fff;
   font: 580 clamp(15px, 1.4cqw, 22px)/1.3 var(--display);
   opacity: 0.94;
   letter-spacing: -0.02em;
 }
-.scene h2 {
+.studio-scene h2 {
   color: #fff;
   font: 690 clamp(35px, min(5.2cqw, 8.4cqh), 80px)/1.01 var(--display);
   margin: clamp(16px, 3cqh, 38px) 0 0;
@@ -213,7 +214,7 @@ const fill = (part: string) => 'url(#' + id + part + ')';
   max-width: 14ch;
   overflow-wrap: anywhere;
 }
-.scene p {
+.studio-scene p {
   color: #fff;
   max-width: 35ch;
   font-size: clamp(16px, 1.48cqw, 23px);
@@ -222,13 +223,13 @@ const fill = (part: string) => 'url(#' + id + part + ')';
   margin: 2.9cqh 0 4cqh;
   text-wrap: pretty;
 }
-.controls {
+.studio-scene-controls {
   display: flex;
   flex-wrap: wrap;
   gap: 3px 20px;
   align-items: center;
 }
-.controls button {
+.studio-scene-controls button {
   font-size: clamp(14px, 1.13cqw, 18px);
   font-weight: 550;
   min-height: 40px;
@@ -242,76 +243,79 @@ const fill = (part: string) => 'url(#' + id + part + ')';
     transform 150ms ease;
   text-align: left;
 }
-.controls button:not(.cta):hover {
+.studio-scene-controls button:not(.cta):hover {
   text-decoration: underline;
   text-underline-offset: 5px;
 }
-.controls .cta {
+.studio-scene-controls .cta {
   font-weight: 650;
   flex: 0 0 auto;
   background: white;
-  color: var(--night);
+  color: var(--scene-night);
   border-radius: 11px;
   padding: 13px 22px;
   box-shadow: 0 5px 14px #0002;
 }
-.cta:hover {
+.studio-scene-controls .cta:hover {
   transform: translateY(-2px);
 }
-.controls button:focus-visible {
+.studio-scene-controls button:focus-visible {
   outline: 3px solid white;
   outline-offset: 4px;
 }
-.controls button:disabled {
+.studio-scene-controls button:disabled {
   opacity: 0.6;
   cursor: default;
 }
-.art {
+.studio-scene-art {
   width: 100%;
   max-height: 85cqh;
   filter: drop-shadow(0 16px 27px #0002);
-  animation: settle 160ms ease-out;
+  animation: studio-scene-settle 160ms ease-out;
 }
-@keyframes settle {
+@keyframes studio-scene-settle {
   from {
     transform: translateY(7px);
     opacity: 0.75;
   }
 }
 @container (max-width:680px) {
-  .space {
+  .studio-scene {
+    background: radial-gradient(ellipse at 50% 14%, var(--scene-lit) 0%, var(--scene-shade) 45%, var(--scene-night) 88%);
+  }
+  .studio-scene-space {
     grid-template-columns: 1fr;
     padding: 5cqw 8cqw;
   }
-  .art {
+  .studio-scene-art {
     grid-row: 1;
     max-height: 35cqh;
     margin: auto;
   }
-  .scene h2 {
+  .studio-scene h2 {
     max-width: 100%;
   }
 }
-:global([data-theme='contrast']) .scene {
+:global([data-theme='contrast']) .studio-scene {
   background: #071019;
 }
 @media (forced-colors: active) {
-  .controls button {
+  .studio-scene-controls button {
     border: 1px solid ButtonText;
     padding-inline: 8px;
   }
-  .art {
+  .studio-scene-art {
     forced-color-adjust: none;
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .art {
+  .studio-scene-art {
     animation: none;
   }
-  .controls button {
+  .studio-scene-controls button {
     transition: none;
   }
-  .cta:hover {
+  .studio-scene-controls .cta:hover {
     transform: none;
   }
 }

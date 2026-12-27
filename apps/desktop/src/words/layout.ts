@@ -1,7 +1,7 @@
 import type { CSSProperties } from 'vue';
 import type { Place } from '@/notes/links/place';
 import type { WordInput } from './inbox';
-import type { Block } from './review';
+import type { Block, Look, BorderLook, PageLook, Paper } from './review';
 
 export interface Appearance {
   bold?: boolean;
@@ -49,22 +49,188 @@ export function heading(block: Block, level: number): Block {
   }
   return next;
 }
-export function display(b: Block): CSSProperties {
-  const f = b.format ?? {};
+const HIGHLIGHT_COLORS: Record<string, string> = {
+  yellow: '#FFFF00',
+  green: '#00FF00',
+  cyan: '#00FFFF',
+  magenta: '#FF00FF',
+  blue: '#0000FF',
+  red: '#FF0000',
+  darkBlue: '#000080',
+  darkCyan: '#008080',
+  darkGreen: '#008000',
+  darkMagenta: '#800080',
+  darkRed: '#800000',
+  darkYellow: '#808000',
+  darkGray: '#808080',
+  lightGray: '#C0C0C0',
+  black: '#000000',
+  white: '#FFFFFF',
+};
+const FONT_STACKS: Record<string, string> = {
+  calibri: '"Calibri", "Carlito", "Segoe UI", "Liberation Sans", sans-serif',
+  cambria: '"Cambria", "Caladea", "Georgia", "Liberation Serif", serif',
+  'times new roman': '"Times New Roman", "Liberation Serif", Georgia, serif',
+  georgia: '"Georgia", "Liberation Serif", serif',
+  arial: '"Arial", "Liberation Sans", Helvetica, sans-serif',
+  helvetica: '"Helvetica", "Arial", "Liberation Sans", sans-serif',
+  verdana: '"Verdana", "DejaVu Sans", sans-serif',
+  'courier new': '"Courier New", "Liberation Mono", ui-monospace, monospace',
+  consolas: '"Consolas", "Liberation Mono", ui-monospace, monospace',
+};
+export function fontStack(font: string): string {
+  const clean = font.replace(/["'\\;]/g, '').trim();
+  if (!clean) return 'var(--font)';
+  return FONT_STACKS[clean.toLowerCase()] ?? `"${clean}", var(--font)`;
+}
+function safeHex(value?: string): string | undefined {
+  if (!value) return undefined;
+  const raw = value.startsWith('#') ? value.slice(1) : value;
+  return /^[0-9a-fA-F]{6}$/.test(raw) ? '#' + raw.toUpperCase() : undefined;
+}
+function highlightColor(value?: string): string | undefined {
+  if (!value || value === 'none') return undefined;
+  return HIGHLIGHT_COLORS[value] ?? safeHex(value) ?? value;
+}
+function borderCss(edge?: BorderLook): string | undefined {
+  if (!edge) return undefined;
+  const color = safeHex(edge.color) ?? '#000000';
+  const style = ['solid', 'dotted', 'dashed', 'double'].includes(edge.style) ? edge.style : 'solid';
+  return `${edge.widthPt}pt ${style} ${color}`;
+}
+export function mergeLook(base?: Look, over?: Look): Look {
+  const out: Look = { ...(base ?? {}) };
+  if (!over) return out;
+  for (const [key, value] of Object.entries(over) as [keyof Look, unknown][]) {
+    if (value !== undefined) (out as Record<string, unknown>)[key] = value;
+  }
+  return out;
+}
+export function directToLook(f?: Appearance): Look {
+  if (!f) return {};
+  const out: Look = {};
+  if (f.bold !== undefined) out.bold = f.bold;
+  if (f.italic !== undefined) out.italic = f.italic;
+  if (f.underline !== undefined) out.underline = f.underline;
+  if (f.font) out.font = f.font;
+  if (f.size) out.sizePt = f.size;
+  if (f.color) out.color = f.color;
+  if (f.highlight !== undefined) out.highlight = f.highlight === 'none' ? undefined : highlightColor(f.highlight);
+  if (f.align) out.align = f.align;
+  if (f.spacing) out.lineHeight = String(f.spacing / 240);
+  return out;
+}
+export function lookCss(look?: Look, mode: 'block' | 'inline' = 'inline'): CSSProperties {
+  const f = look ?? {};
   const result: CSSProperties = {};
   if (f.bold !== undefined) result.fontWeight = f.bold ? 'bold' : 'normal';
-  if (f.italic) result.fontStyle = 'italic';
-  if (f.underline) result.textDecoration = 'underline';
-  if (f.font) result.fontFamily = '"' + f.font + '",var(--font)';
-  if (f.size) result.fontSize = f.size + 'pt';
-  if (f.color) result.color = '#' + f.color;
-  if (f.highlight && f.highlight !== 'none') {
-    result.backgroundColor = f.highlight;
-    if (!f.color) result.color = '#12171c';
+  if (f.italic !== undefined) result.fontStyle = f.italic ? 'italic' : 'normal';
+  const lines: string[] = [];
+  if (f.underline) lines.push('underline');
+  if (f.strike) lines.push('line-through');
+  if (lines.length) result.textDecoration = lines.join(' ');
+  else if (f.underline === false && f.strike === false) result.textDecoration = 'none';
+  if (f.caps) result.textTransform = 'uppercase';
+  if (f.smallCaps) result.fontVariant = 'small-caps';
+  if (f.vertAlign === 'super' || f.vertAlign === 'sub') {
+    result.verticalAlign = f.vertAlign;
+    result.fontSize = f.sizePt ? f.sizePt * 0.72 + 'pt' : '0.72em';
+  } else if (f.sizePt) {
+    result.fontSize = f.sizePt + 'pt';
   }
-  if (f.align) result.textAlign = f.align === 'both' ? 'justify' : f.align;
-  if (f.spacing) result.lineHeight = String(f.spacing / 240);
+  if (f.font) result.fontFamily = fontStack(f.font);
+  const ink = safeHex(f.color);
+  if (ink) result.color = ink;
+  const mark = highlightColor(f.highlight);
+  const shade = safeHex(f.shading);
+  if (mark) {
+    result.backgroundColor = mark;
+    if (!ink && !['#000000', '#000080', '#800000', '#800080', '#008000', '#008080', '#808000'].includes(mark)) {
+      result.color = '#12171c';
+    }
+  } else if (shade) {
+    result.backgroundColor = shade;
+  }
+  if (f.align) result.textAlign = f.align === 'both' ? 'justify' : (f.align as CSSProperties['textAlign']);
+  if (f.lineHeight) result.lineHeight = f.lineHeight;
+  if (mode === 'block') {
+    if (f.spaceBeforePt !== undefined) result.marginTop = f.spaceBeforePt + 'pt';
+    if (f.spaceAfterPt !== undefined) result.marginBottom = f.spaceAfterPt + 'pt';
+    if (f.indentLeftPt !== undefined) result.paddingInlineStart = Math.max(0, f.indentLeftPt) + 'pt';
+    if (f.indentRightPt !== undefined) result.paddingInlineEnd = Math.max(0, f.indentRightPt) + 'pt';
+    if (f.indentFirstPt !== undefined) result.textIndent = f.indentFirstPt + 'pt';
+    const top = borderCss(f.borderTop);
+    const right = borderCss(f.borderRight);
+    const bottom = borderCss(f.borderBottom);
+    const left = borderCss(f.borderLeft);
+    if (top) result.borderTop = top;
+    if (right) result.borderRight = right;
+    if (bottom) result.borderBottom = bottom;
+    if (left) result.borderLeft = left;
+    if ((top || right || bottom || left) && f.borderSpacePt !== undefined) {
+      result.paddingBlock = f.borderSpacePt + 'pt';
+    }
+  }
   return result;
+}
+export function display(b: Block, base?: Look): CSSProperties {
+  const merged = mergeLook(base, directToLook(b.format));
+  return lookCss(merged, 'inline');
+}
+export function blockStyle(b: Block, base?: Look): CSSProperties {
+  const merged = mergeLook(base, directToLook(b.format));
+  const css = lookCss(merged, 'block');
+  const out: CSSProperties = {};
+  for (const key of [
+    'marginTop',
+    'marginBottom',
+    'paddingInlineStart',
+    'paddingInlineEnd',
+    'textIndent',
+    'textAlign',
+    'borderTop',
+    'borderRight',
+    'borderBottom',
+    'borderLeft',
+    'paddingBlock',
+    'backgroundColor',
+  ] as const) {
+    if (css[key] !== undefined) (out as Record<string, unknown>)[key] = css[key];
+  }
+  if (b.list) {
+    delete out.paddingInlineStart;
+    out.marginInlineStart = (b.list.level + 1) * 1.6 + 'em';
+  }
+  return out;
+}
+export function pageStyle(page?: PageLook, setup?: Paper, normal?: Look): CSSProperties {
+  let widthPt = page?.widthPt ?? 595.3;
+  let heightPt = page?.heightPt ?? 841.9;
+  let marginPt: [number, number, number, number] = page?.marginPt ?? [72, 72, 72, 72];
+  if (setup) {
+    const sizes: Record<Paper['size'], [number, number]> = {
+      A4: [595.3, 841.9],
+      Letter: [612, 792],
+      Legal: [612, 1008],
+    };
+    const pair = sizes[setup.size] ?? sizes.A4;
+    widthPt = setup.landscape ? pair[1] : pair[0];
+    heightPt = setup.landscape ? pair[0] : pair[1];
+    const m = (setup.margin * 72) / 25.4;
+    marginPt = [m, m, m, m];
+  }
+  const bg = safeHex(page?.background) ?? '#ffffff';
+  const css: CSSProperties = {
+    width: `min(100%, ${Math.round(widthPt * (96 / 72))}px)`,
+    minHeight: `${Math.round(heightPt * (96 / 72) * 0.65)}px`,
+    padding: marginPt.map((v) => `${Math.round(v * 10) / 10}pt`).join(' '),
+    backgroundColor: bg,
+    color: safeHex(normal?.color) ?? '#1a1d24',
+  };
+  if (normal?.font) css.fontFamily = fontStack(normal.font);
+  if (normal?.sizePt) css.fontSize = normal.sizePt + 'pt';
+  if (normal?.lineHeight) css.lineHeight = normal.lineHeight;
+  return css;
 }
 export function fromInput(input: WordInput): Block[] {
   const result: Block[] = [];

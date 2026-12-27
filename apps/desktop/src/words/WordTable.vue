@@ -1,16 +1,45 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, ref, watch, type CSSProperties } from 'vue';
 import ModalDialog from '@/components/ModalDialog.vue';
 import LinkedTable from '@/notes/links/LinkedTable.vue';
-import { linkOf, tableBlock, type Grid } from './layout';
-import type { Block } from './review';
-const props = defineProps<{ grid: Grid; locked: boolean; disabled: boolean; name: string }>();
+import { linkOf, lookCss, mergeLook, tableBlock, type Grid } from './layout';
+import type { Block, BorderLook, Look, TableLook } from './review';
+const props = defineProps<{
+  grid: Grid;
+  locked: boolean;
+  disabled: boolean;
+  name: string;
+  tableLook?: TableLook;
+  normal?: Look;
+}>();
 const emit = defineEmits<{ change: [block: Block]; select: [] }>();
 const place = computed(() => linkOf(props.grid));
 const column = ref(0),
   row = ref(0),
   removing = ref<'row' | 'column'>();
 const columns = computed(() => props.grid.rows[0]!.length);
+function borderRule(edge?: BorderLook): string | undefined {
+  if (!edge) return undefined;
+  const color = /^[0-9a-fA-F]{6}$/.test(edge.color) ? '#' + edge.color : '#000000';
+  const style = ['solid', 'dotted', 'dashed', 'double'].includes(edge.style) ? edge.style : 'solid';
+  return `${edge.widthPt}pt ${style} ${color}`;
+}
+function cellStyle(i: number, j: number): CSSProperties {
+  const cell = props.tableLook?.cells?.[i]?.[j];
+  const css: CSSProperties = cell?.text ? lookCss(mergeLook(props.normal, cell.text), 'inline') : {};
+  if (cell?.shading && /^[0-9a-fA-F]{6}$/.test(cell.shading)) css.backgroundColor = '#' + cell.shading;
+  if (cell?.borderTop) css.borderTop = borderRule(cell.borderTop);
+  if (cell?.borderRight) css.borderRight = borderRule(cell.borderRight);
+  if (cell?.borderBottom) css.borderBottom = borderRule(cell.borderBottom);
+  if (cell?.borderLeft) css.borderLeft = borderRule(cell.borderLeft);
+  if (cell?.paddingPt) css.padding = cell.paddingPt.map((v) => v + 'pt').join(' ');
+  if (cell?.valign) css.verticalAlign = cell.valign as CSSProperties['verticalAlign'];
+  return css;
+}
+function colWidth(j: number): string | undefined {
+  const w = props.grid.widths?.[j] ?? props.tableLook?.widths?.[j];
+  return w ? w + '%' : undefined;
+}
 const merged = computed(() => props.grid.spans?.some((r) => r.some((v) => v !== 1)));
 const activeSpan = computed(() => props.grid.spans?.[row.value]?.[column.value] ?? 1);
 watch(
@@ -95,13 +124,9 @@ function width(e: Event) {
     </template>
     <template v-else>
       <div class="table-wrap scroll">
-        <table :aria-label="name" :style="{ minWidth: columns * 80 + 'px' }">
+        <table :class="{ 'styled-table': !!tableLook }" :aria-label="name" :style="{ minWidth: columns * 80 + 'px' }">
           <colgroup>
-            <col
-              v-for="(_, j) in grid.rows[0]"
-              :key="j"
-              :style="{ width: grid.widths?.[j] ? grid.widths[j] + '%' : undefined }"
-            />
+            <col v-for="(_, j) in grid.rows[0]" :key="j" :style="{ width: colWidth(j) }" />
           </colgroup>
           <tbody>
             <tr v-for="(r, i) in grid.rows" :key="i">
@@ -110,6 +135,7 @@ function width(e: Event) {
                   v-if="grid.spans?.[i]?.[j] !== 0"
                   :is="grid.header && !i ? 'th' : 'td'"
                   :colspan="grid.spans?.[i]?.[j] ?? 1"
+                  :style="cellStyle(i, j)"
                   :class="{ active: !locked && row === i && column === j }"
                 >
                   <span v-if="locked">{{ value }}</span>
@@ -195,9 +221,9 @@ function width(e: Event) {
 </template>
 <style scoped>
 .data {
-  font: 14px/1.5 var(--font);
+  font: inherit;
   max-width: 100%;
-  margin-block: 14px;
+  margin-block: 10pt;
 }
 .table-wrap {
   overflow: auto;
@@ -210,15 +236,17 @@ table {
 }
 th,
 td {
-  border: 1px solid var(--line-strong);
+  border: 0.5pt solid #bfcbd6;
   text-align: left;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
-  min-width: 80px;
-  padding: 5px;
+  min-width: 60px;
+  padding: 3pt 5.4pt;
+  vertical-align: top;
 }
-th {
-  background: color-mix(in srgb, var(--blue) 9%, var(--panel));
+table:not(.styled-table) th {
+  background: #e8efff;
+  font-weight: bold;
 }
 textarea {
   display: block;
@@ -235,15 +263,15 @@ textarea {
   border: 0;
 }
 .active:focus-within {
-  box-shadow: inset 0 0 0 2px var(--blue);
+  box-shadow: inset 0 0 0 2px #0563c1;
 }
 details {
-  font-size: 13px;
+  font-size: 12px;
   margin: 6px 0;
 }
 summary {
   cursor: pointer;
-  color: var(--blue);
+  color: #0563c1;
 }
 fieldset {
   padding: 10px 0;
@@ -258,6 +286,6 @@ input[type='number'] {
 }
 small {
   font-size: 12px;
-  color: var(--muted);
+  color: #4a5568;
 }
 </style>

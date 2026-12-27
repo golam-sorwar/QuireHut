@@ -29,12 +29,74 @@ export interface Block {
   comment?: string;
   author?: string;
 }
+export interface BorderLook {
+  widthPt: number;
+  color: string;
+  style: 'solid' | 'dotted' | 'dashed' | 'double' | string;
+}
+export interface Look {
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  strike?: boolean;
+  caps?: boolean;
+  smallCaps?: boolean;
+  vertAlign?: 'super' | 'sub' | string;
+  font?: string;
+  sizePt?: number;
+  color?: string;
+  highlight?: string;
+  shading?: string;
+  align?: 'left' | 'right' | 'center' | 'both' | string;
+  lineHeight?: string;
+  spaceBeforePt?: number;
+  spaceAfterPt?: number;
+  indentLeftPt?: number;
+  indentRightPt?: number;
+  indentFirstPt?: number;
+  borderTop?: BorderLook;
+  borderRight?: BorderLook;
+  borderBottom?: BorderLook;
+  borderLeft?: BorderLook;
+  borderSpacePt?: number;
+}
+export interface CellLook {
+  shading?: string;
+  borderTop?: BorderLook;
+  borderRight?: BorderLook;
+  borderBottom?: BorderLook;
+  borderLeft?: BorderLook;
+  paddingPt?: [number, number, number, number];
+  valign?: 'top' | 'middle' | 'bottom' | string;
+  text?: Look;
+}
+export interface TableLook {
+  widths?: number[];
+  cells?: CellLook[][];
+}
+export interface BlockLook {
+  para?: Look;
+  runs?: Record<number, Look>;
+  table?: TableLook;
+}
+export interface PageLook {
+  widthPt: number;
+  heightPt: number;
+  marginPt: [number, number, number, number];
+  background?: string;
+}
+export interface Visuals {
+  page?: PageLook;
+  normal?: Look;
+  blocks?: (BlockLook | null)[];
+}
 export interface Review {
   setup?: Paper;
   blocks: Block[];
   revision: string;
   comments: boolean;
   notes?: { author: string; index: number | null; date?: string; text: string }[];
+  styles?: Visuals;
 }
 export function edit(block: Block, text: string, suggest: boolean, author = 'Reviewer'): Block {
   if (block.locked || block.table || block.picture || block.text === text) return block;

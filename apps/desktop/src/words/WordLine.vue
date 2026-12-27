@@ -1,14 +1,22 @@
 <script setup lang="ts">
-import { onMounted, ref, watch } from 'vue';
-import type { Block } from './review';
-import { display } from './layout';
+import { computed, onMounted, ref, watch } from 'vue';
+import type { Block, BlockLook, Look } from './review';
+import { directToLook, display, lookCss, mergeLook } from './layout';
 import { pieces, type Span } from './runs';
 import { place, selection } from './selection';
 
-const props = defineProps<{ block: Block; index: number; active: boolean; disabled: boolean }>();
+const props = defineProps<{
+  block: Block;
+  index: number;
+  active: boolean;
+  disabled: boolean;
+  blockLook?: BlockLook;
+  normal?: Look;
+}>();
 const emit = defineEmits<{ type: [text: string]; range: [value: Span]; choose: [event: MouseEvent] }>();
 const line = ref<HTMLElement>();
 const composing = ref(false);
+const baseLook = computed(() => mergeLook(props.normal, props.blockLook?.para));
 function selected() {
   if (!line.value || composing.value || !props.active) return;
   const value = selection(line.value, props.index);
@@ -22,7 +30,11 @@ function draw() {
   const spans = pieces(props.block).map((piece) => {
     const span = document.createElement('span');
     span.textContent = piece.text;
-    Object.assign(span.style, display({ text: '', locked: false, format: piece.format }));
+    const runBase = piece.origin !== undefined ? props.blockLook?.runs?.[piece.origin] : undefined;
+    const style = runBase
+      ? lookCss(mergeLook(runBase, directToLook(piece.format)), 'inline')
+      : display({ text: '', locked: false, format: piece.format });
+    Object.assign(span.style, style);
     if (piece.link) {
       span.classList.add('linked');
       span.title = piece.link;
@@ -37,7 +49,7 @@ function draw() {
   if (current) place(el, current.from, current.to);
 }
 onMounted(draw);
-watch(() => [props.block, props.active] as const, draw, { flush: 'post' });
+watch(() => [props.block, props.active, props.blockLook, props.normal] as const, draw, { flush: 'post' });
 function input() {
   if (composing.value || !line.value) return;
   selected();
@@ -55,7 +67,7 @@ function input() {
     :contenteditable="active && !disabled ? 'true' : 'false'"
     :aria-disabled="disabled"
     :aria-label="(active ? 'Paragraph ' : 'Edit paragraph ') + (index + 1)"
-    :style="display(block)"
+    :style="display(block, baseLook)"
     tabindex="0"
     spellcheck="true"
     @input="input"
@@ -78,18 +90,18 @@ function input() {
 </template>
 <style scoped>
 .para :deep(.linked) {
-  color: var(--blue);
+  color: #0563c1;
   text-decoration: underline;
   text-underline-offset: 2px;
 }
 .para :deep([data-note])::after {
   content: attr(data-note);
-  color: var(--blue);
+  color: #0563c1;
   vertical-align: super;
   font-size: 0.72em;
 }
 .editing {
-  caret-color: var(--blue);
+  caret-color: #0563c1;
   cursor: text;
 }
 </style>

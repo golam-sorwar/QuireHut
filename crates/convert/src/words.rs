@@ -26,6 +26,7 @@ pub mod rich;
 pub mod table;
 #[cfg(test)]
 mod tests;
+pub mod visuals;
 
 const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const MAIN: &str = "word/document.xml";
@@ -80,6 +81,8 @@ pub struct Review {
     pub comments: bool,
     #[serde(skip_deserializing)]
     pub notes: Vec<review::Note>,
+    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub styles: Option<visuals::Visuals>,
 }
 fn bad() -> FfError {
     FfError::invalid("This document cannot be edited safely here. Open the original preview instead.")
@@ -250,12 +253,15 @@ pub fn read(source: Option<&[u8]>) -> Result<Review> {
     {
         return Err(large());
     }
+    let root_body = body(&doc)?;
+    let visuals = source.map(|_| visuals::read(&parts, root_body, doc.root_element(), &hidden));
     Ok(Review {
-        setup: page::read(&parts, body(&doc)?, &styles),
+        setup: page::read(&parts, root_body, &styles),
         revision: identify(source),
         blocks,
-        notes: review::notes(&parts, body(&doc)?, &styles)?,
+        notes: review::notes(&parts, root_body, &styles)?,
         comments: !has(&parts, COMMENTS) && !src.contains("commentReference"),
+        styles: visuals,
     })
 }
 fn run(text: &str, style: &str, deleted: bool) -> String {

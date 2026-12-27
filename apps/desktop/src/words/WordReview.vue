@@ -11,7 +11,17 @@ import ModalDialog from '@/components/ModalDialog.vue';
 import AppIcon from '@/components/AppIcon.vue';
 import Letters from './Letters.vue';
 import type { WordInput } from './inbox';
-import { display, fromInput, paragraph, tableBlock, type Appearance, type Picture } from './layout';
+import {
+  blockStyle,
+  display,
+  fromInput,
+  mergeLook,
+  pageStyle,
+  paragraph,
+  tableBlock,
+  type Appearance,
+  type Picture,
+} from './layout';
 import WordTable from './WordTable.vue';
 import WordPicture from './WordPicture.vue';
 import WordFormat from './WordFormat.vue';
@@ -35,7 +45,7 @@ import {
 import { selection, place } from './selection';
 import WordLine from './WordLine.vue';
 import { allowedLink } from './clipboard';
-import { compare, edit, replaceMatches, resolve, track, type Block, type Review } from './review';
+import { compare, edit, replaceMatches, resolve, track, type Block, type BlockLook, type Look, type Review } from './review';
 
 const props = defineProps<{ id: string; file?: OpenedFile; input?: WordInput }>();
 const emit = defineEmits<{ close: [] }>();
@@ -238,6 +248,17 @@ function append() {
 const canFormat = computed(() => ready.value && paragraph(selected.value));
 const span = shallowRef<Span>();
 const bullet = computed(() => markers(blocks.value));
+const currentSetup = computed(() => blocks.value[0]?.section ?? blocks.value[0]?.paper ?? loaded.value?.setup);
+const normalLook = computed<Look | undefined>(() => loaded.value?.styles?.normal);
+const paperStyle = computed(() => pageStyle(loaded.value?.styles?.page, currentSetup.value, normalLook.value));
+function blockLookOf(b: Block): BlockLook | undefined {
+  return b.source !== undefined ? (loaded.value?.styles?.blocks?.[b.source] ?? undefined) : undefined;
+}
+function paraLookOf(b: Block): Look {
+  const bl = blockLookOf(b);
+  const run = !b.runs?.length && b.origin !== undefined ? bl?.runs?.[b.origin] : undefined;
+  return mergeLook(mergeLook(normalLook.value, bl?.para), run);
+}
 const activeFormat = computed(() => {
   const b = selected.value;
   if (!b?.runs?.length) return b;
@@ -970,18 +991,22 @@ const menus = computed(() => ({
         <span v-if="!list.length && query" class="muted">No matches.</span>
       </aside>
       <div class="canvas scroll">
-        <article ref="page" @copy="clipboard" @cut="clipboard">
-          <p v-if="!loaded" class="muted">{{ busy ? 'Opening the copy…' : 'Return to the preview to read this document.' }}</p>
+        <article ref="page" class="paper-sheet" :style="paperStyle" @copy="clipboard" @cut="clipboard">
+          <header v-if="currentSetup?.header" class="paper-header" aria-label="Document header">{{ currentSetup.header }}</header>
+          <p v-if="!loaded" class="paper-status">
+            {{ busy ? 'Opening the copy…' : 'Return to the preview to read this document.' }}
+          </p>
           <div
             v-for="(b, i) of blocks"
             :key="i"
             class="block"
             :class="{
               heading: b.heading,
+              'heading-fallback': b.heading && !paraLookOf(b).sizePt && !b.format?.size,
               proposed: b.before !== undefined,
               multiselected: span && span.start !== span.end && i >= span.start && i <= span.end,
             }"
-            :style="b.list ? { paddingInlineStart: (b.list.level + 1) * 1.6 + 'em' } : undefined"
+            :style="b.table || b.picture ? undefined : blockStyle(b, paraLookOf(b))"
           >
             <span v-if="b.list" class="marker">{{ bullet[i] }}</span>
             <div v-if="b.format?.pageBreak" class="break"><span>Page break</span></div>
@@ -990,6 +1015,8 @@ const menus = computed(() => ({
               :name="'Table ' + (i + 1)"
               :grid="b.table"
               :locked="b.locked"
+              :table-look="blockLookOf(b)?.table"
+              :normal="normalLook"
               :data-at="i"
               :disabled="busy || !!draft.trim()"
               @select="tableFocus(i)"
@@ -1010,14 +1037,14 @@ const menus = computed(() => ({
                     ? 'Resolved · Read only'
                     : 'Kept as it is'
               }}</small>
-              <div>{{ b.text }}</div>
+              <div :style="display(b, paraLookOf(b))">{{ b.text }}</div>
             </div>
             <textarea
               v-else-if="index === i && !b.runs?.length"
               :data-at="i"
               :disabled="busy"
               :value="b.text"
-              :style="display(b)"
+              :style="display(b, paraLookOf(b))"
               dir="auto"
               spellcheck="true"
               :rows="
@@ -1042,6 +1069,8 @@ const menus = computed(() => ({
               v-else
               :index="i"
               :block="b"
+              :block-look="blockLookOf(b)"
+              :normal="normalLook"
               :active="index === i"
               :disabled="busy"
               @type="input"
@@ -1054,6 +1083,10 @@ const menus = computed(() => ({
               @paste="paste"
             />
             <small v-for="(r, j) of b.runs?.filter((r) => !!r.footnote)" :key="j" class="footnote">* {{ r.footnote }}</small>
+          </div>
+          <div v-if="currentSetup?.footer || currentSetup?.numbers" class="paper-footer" aria-label="Document footer">
+            <span>{{ currentSetup?.footer }}</span>
+            <span v-if="currentSetup?.numbers" class="paper-page-num">1</span>
           </div>
         </article>
       </div>
@@ -1327,24 +1360,66 @@ small {
   overflow: auto;
   padding: 24px;
 }
-article {
+article.paper-sheet {
+  position: relative;
+  display: flex;
+  flex-direction: column;
   min-height: 100%;
-  max-width: 660px;
+  max-width: 100%;
   margin: auto;
-  padding: clamp(22px, 6cqw, 76px);
-  background: var(--panel);
-  border: 1px solid var(--line);
+  box-sizing: border-box;
+  background: #ffffff;
+  color: #1a1d24;
+  color-scheme: light;
+  border: 1px solid #d5dce3;
   box-shadow: 0 5px 20px rgb(21 40 33 / 12%);
-  font: 15px/1.65 var(--font);
+  font:
+    11pt/1.15 'Calibri',
+    'Carlito',
+    'Segoe UI',
+    'Liberation Sans',
+    var(--font);
+}
+[data-theme='contrast'] article.paper-sheet {
+  border-color: #000000;
+}
+.paper-header,
+.paper-footer {
+  font-size: 9pt;
+  color: #5c6675;
+  overflow-wrap: anywhere;
+}
+.paper-header {
+  border-bottom: 1px solid #e4e9ee;
+  padding-bottom: 6pt;
+  margin-bottom: 12pt;
+}
+.paper-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12pt;
+  margin-top: auto;
+  padding-top: 12pt;
+  border-top: 1px solid #e4e9ee;
+}
+.paper-page-num {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+.paper-status {
+  color: #5c6675;
 }
 .block {
   position: relative;
-  margin-bottom: 12px;
+  margin-bottom: 8pt;
 }
 .marker {
   position: absolute;
+  inset-inline-start: 0;
+  top: 0;
   transform: translateX(-100%);
-  padding: 6px 5px 0 0;
+  padding: 2px 6px 0 0;
   font-variant-numeric: tabular-nums;
 }
 .list-icon {
@@ -1352,24 +1427,27 @@ article {
   letter-spacing: -0.4px;
 }
 .footnote {
-  padding: 5px;
-  border-top: 1px solid var(--line);
+  padding: 4px 2px;
+  color: #4a5568;
+  border-top: 1px solid #d4dce3;
   overflow-wrap: anywhere;
 }
 .multiselected {
-  background: color-mix(in srgb, var(--blue) 16%, transparent);
+  background: rgb(5 99 193 / 14%);
 }
 .annotation .input {
   display: block;
   width: 100%;
   margin: 12px 0;
 }
-.heading {
-  font: 600 18px/1.35 var(--font);
-  margin-top: 24px;
+.heading-fallback {
+  font-weight: 600;
+  font-size: 16pt;
+  line-height: 1.25;
+  margin-top: 14pt;
 }
-.heading:first-child {
-  font-size: 24px;
+.heading-fallback:first-child {
+  font-size: 20pt;
   margin-top: 0;
   letter-spacing: -0.3px;
 }
@@ -1384,37 +1462,40 @@ article {
   text-align: left;
   background: none;
   color: inherit;
-  padding: 5px;
+  padding: 2px 3px;
   border: 1px solid transparent;
 }
 .para:hover,
 .para:focus,
 .block textarea:focus {
-  border-color: var(--line);
-  border-radius: 4px;
+  border-color: #cbd5e1;
+  border-radius: 3px;
 }
 .block textarea {
   field-sizing: content;
   min-height: 1lh;
   max-height: 24lh;
-  caret-color: var(--blue);
+  caret-color: #0563c1;
 }
 .proposed .para,
 .proposed textarea,
 .proposed .locked div {
-  color: var(--green);
+  color: #116b48;
   text-decoration: underline;
   text-underline-offset: 0.25em;
 }
 .block textarea:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 3px;
+  outline: 2px solid #0563c1;
+  outline-offset: 2px;
 }
 
 .locked {
-  border: 1px dashed var(--line);
+  border: 1px dashed #cbd5e1;
   max-height: 230px;
   overflow: auto;
+}
+.locked small {
+  color: #4a5568;
 }
 .card {
   margin-top: 12px;
@@ -1559,10 +1640,10 @@ footer {
   }
 }
 .break {
-  border-top: 1px dashed var(--line-strong);
-  font-size: 12px;
-  color: var(--muted);
-  margin: 18px 0;
+  border-top: 1px dashed #94a3b8;
+  font-size: 11px;
+  color: #5c6675;
+  margin: 14px 0;
 }
 .writer .studio-head .quiet {
   padding-inline: 6px;
