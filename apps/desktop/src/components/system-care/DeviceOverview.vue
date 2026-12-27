@@ -177,6 +177,30 @@ const tiles = computed(() => {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+@media (min-height: 900px) {
+  @container (min-width:1500px) {
+    .vitals {
+      gap: 16px;
+    }
+    .tile {
+      min-height: 124px;
+      padding-inline: 26px;
+      gap: 18px;
+    }
+    .meter {
+      width: 66px;
+    }
+    .reading {
+      font-size: 14px;
+    }
+    .value {
+      font-size: 30px;
+    }
+    .small {
+      font-size: 18px;
+    }
+  }
+}
 @media (max-height: 740px) {
   @container (min-width:890px) {
     .tile {

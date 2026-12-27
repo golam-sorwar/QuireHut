@@ -245,6 +245,27 @@ const flows = {
     const cpuTile = care.getByTestId('sc-overview-cpu');
     await cpuTile.filter({ hasText: /%|Unavailable/ }).waitFor();
     await shot('care-cleanup');
+    // On a large screen the header and every section fill the window up to the same edges.
+    await care.getByRole('button', { name: 'Expand workspace' }).click();
+    for (const [width, height] of [
+      [1790, 1135],
+      [2560, 1400],
+    ]) {
+      await page.setViewportSize({ width, height });
+      for (const tab of await care.getByRole('tab').all()) {
+        await tab.click();
+        const tabs = await care.getByRole('tablist', { name: 'System Care sections' }).boundingBox();
+        const panel = await care.locator('.care-panel:visible').first().boundingBox();
+        for (const box of [tabs, panel]) {
+          assert.ok(box.x <= 32 && width - box.x - box.width <= 32, `${await tab.innerText()} leaves the sides empty at ${width}`);
+          assert.equal(Math.round(box.x), Math.round(tabs.x));
+        }
+      }
+    }
+    await shot('care-wide');
+    await care.getByRole('tab', { name: 'System Cleanup' }).click();
+    await care.getByRole('button', { name: 'Restore workspace' }).click();
+    await page.setViewportSize({ width: 1440, height: 900 });
     // Only the isolated test account has these invented cache contents.
     const cacheDir = join(home, '.npm', '_cacache', 'content-v2', 'sha512', 'aa', 'bb');
     const cacheFile = join(cacheDir, 'c'.repeat(124));

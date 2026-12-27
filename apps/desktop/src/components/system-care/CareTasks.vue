@@ -248,6 +248,29 @@ watch(
     min-width: 110px;
   }
 }
+@media (min-height: 900px) {
+  @container (min-width:1500px) {
+    .choices {
+      gap: 16px;
+    }
+    .choice {
+      min-height: 138px;
+      padding: 26px;
+      gap: 20px;
+    }
+    .tile {
+      width: 58px;
+      height: 58px;
+      border-radius: 18px;
+    }
+    .label-text {
+      font-size: 20px;
+    }
+    .description {
+      font-size: 14.5px;
+    }
+  }
+}
 @media (max-height: 740px) {
   @container (min-width:890px) {
     .choices {

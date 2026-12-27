@@ -664,6 +664,26 @@ summary {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+@media (min-height: 900px) {
+  @container (min-width:1500px) {
+    .welcome {
+      padding-block: 32px;
+    }
+    .welcome h2 {
+      font-size: 48px;
+    }
+    .welcome p {
+      font-size: 16px;
+    }
+    .links {
+      top: 16px;
+      right: 22px;
+    }
+    .sheets {
+      max-height: 270px;
+    }
+  }
+}
 @media (max-height: 740px) {
   @container (min-width:890px) {
     .welcome {

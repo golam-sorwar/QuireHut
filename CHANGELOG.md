@@ -3,6 +3,7 @@
 ## Desktop · Unreleased
 
 - The sidebar uses all four colours of the logo, one for each place. Pinned tools have their own heading, and **Settings** stays in reach at the bottom. The button that collapses the sidebar is beside the name.
+- System Care fills the window on large screens, with bigger banners, readings and cards.
 - Choose **Check this computer** in System Care to review six results, see which locations could not be checked and confirm one cleanup plan. Remember size totals only if you choose. Use the shared ignore list to keep a source out of cleanup.
 - Review selected package downloads, local models, projects and Trash. Move selected cache files or verified extra copies into local Recovery. Restore batches after restarting.
 - Explore Space Map, pause a large check, protect a reference folder, compare with an archive and save totals without folder names. Find exact copies and compare similar photos with a slider.

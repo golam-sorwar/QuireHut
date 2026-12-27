@@ -139,6 +139,31 @@ p {
 .metric span {
   font-size: 13px;
 }
+@media (min-height: 900px) {
+  @container (min-width:1500px) {
+    .overview {
+      min-height: 232px;
+    }
+    .art {
+      max-height: 180px;
+    }
+    h2 {
+      font-size: 38px;
+    }
+    p {
+      font-size: 16px;
+    }
+    .metric {
+      width: 270px;
+    }
+    .metric strong {
+      font-size: 46px;
+    }
+    .metric span {
+      font-size: 14px;
+    }
+  }
+}
 @container (max-width:850px) {
   .overview {
     grid-template-columns: 90px minmax(0, 1fr) auto;

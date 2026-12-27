@@ -385,6 +385,8 @@ const views = computed(() =>
 
 <style scoped>
 .system-care {
+  /* The header and the panels share both edges. Only a very wide screen reaches this. */
+  --care-width: 2800px;
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -407,7 +409,7 @@ header {
 .scope,
 .summary,
 nav {
-  max-width: 1280px;
+  max-width: var(--care-width);
   margin: 0 auto;
 }
 .scope,
@@ -547,6 +549,16 @@ nav button[aria-selected='true']::after {
   padding: clamp(14px, 2cqw, 28px);
   outline-offset: -2px;
 }
+@media (max-height: 740px) {
+  header {
+    padding-inline: 16px;
+  }
+}
+@container (min-width:1500px) {
+  nav {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+}
 @container (max-width:870px) {
   .drive {
     display: none;
@@ -599,7 +611,8 @@ nav button[aria-selected='true']::after {
   overflow-wrap: anywhere;
 }
 .system-care .care-panel {
-  max-width: 1280px;
+  width: 100%;
+  max-width: var(--care-width);
   margin: 0 auto;
   gap: 16px;
 }
