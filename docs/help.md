@@ -10,9 +10,7 @@ This guide follows the development branch. Check the [release notes](https://git
 
 On **Home**, choose **Open files…**, drop a file on the window or press **Ctrl+O** (**⌘O** on Mac). Search for a task such as “smaller” or “PDF to Word”. Press **Ctrl+K** (**⌘K** on Mac) to find a tool from another tab.
 
-**Coming in the next release.** More file types will appear under **Open with**. In 1.0.1, use **Open files…** if QuireHut is missing from the menu.
-
-Right-click a supported file in your file manager and choose **Open with → QuireHut**. On Mac, you can also Control-click in Finder. If QuireHut is already your default for that kind of file, double-click it.
+Right-click a supported file in your file manager and choose **Open with → QuireHut**. On Mac, you can also Control-click in Finder. If QuireHut is already your default for that kind of file, double-click it. If QuireHut is missing from the menu, use **Open files…**.
 
 PDFs and pictures open in separate tabs. Markdown files open in **Markdown Studio**. To put a picture in a note, drag it onto the Markdown source. Office files, web pages and plain text go to **Documents to PDF**. Video and audio files go to their conversion tools. You can review the files before starting a conversion.
 

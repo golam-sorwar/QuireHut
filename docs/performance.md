@@ -20,6 +20,10 @@ A [folder review on macOS](benchmarks.md#quirehut-computer-care-folder-review-on
 
 [Formatting 10,000 generated records](benchmarks.md#json-studio-formatting-on-macos) took a median of 28.58 ms in the local processing function. The page schedules larger previews after a pause in typing and discards superseded results. This measurement excludes the interface.
 
+## Developer Tools
+
+Opening Developer Tools with JSON Studio reads 134 kB of scripts, down from 551 kB. The other tools read between 99 and 302 kB, and Email Sandbox is the largest. These are sizes of the built files before compression. They are not a time.
+
 ## macOS engine sample
 
 Run `FF_PROFILE=debug node scripts/measure.mjs` after `cargo all`. On the same Mac, resizing a 12 MP JPEG to 1920 pixels took 0.34 s. Encoding to at most 200 KB took 2.85 s. The highest sampled combined resident memory of the harness and direct workers was 276 MiB. The first tile of a 100-page scan took 0.03 s. Cancelling AVIF took 0.01 s. Resident memory rose from 165 to 175 MiB over 30 further openings and closes. Two endpoints cannot establish whether growth continues. Repeat on release builds and measure native startup and idle CPU separately.

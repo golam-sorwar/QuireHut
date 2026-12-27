@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.2.0 · Reading and next steps
 
 - Keep PDF pages in view during continuous scrolling and follow fast Page Up and Page Down presses. Read and edit signed PDFs without repeated banners. Signature controls fit in narrow windows and edits still save to a separate copy.
 - Keep private reading notes separate for PDFs with the same name. Notes and your last page follow a PDF when you replace it in QuireHut. Review earlier notes after an outside change, including notes on missing pages. Check how many notes will be deleted before clearing them or turning off file history.
@@ -12,7 +12,7 @@
 - Open Developer Tools faster. Each tool loads when you choose it. If one can’t open, QuireHut says so and you can try again without losing what you typed in the others.
 - Continue from a result without saving a temporary copy yourself. Take a PDF or JSON table into Data Studio. Create sample rows in JSON Studio and send a sample to a local Email Sandbox project.
 - Share the open PDF in memory with its renderer. Release the idle viewer when nothing is open and use faster settings for large AVIF exports.
-- Prepare a smaller Windows installer for computers with WebView2. Keep the existing full offline installer for earlier update clients and computers without the runtime.
+- On Windows, choose between two installers for the same app. **Standard** is smaller and uses the WebView2 already on the computer. It changes nothing if that is missing. **Full offline** brings it along, and earlier versions keep updating with it.
 
 ## 1.1.0 · Computer Care
 

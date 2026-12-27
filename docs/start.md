@@ -14,7 +14,13 @@ Stop immediately if a checksum does not match, the file came from an unfamiliar 
 
 ## Install on Windows
 
-1. If both editions are listed, choose **Standard** for Windows 11 or a Windows 10 PC with Microsoft WebView2. Choose **Full offline** if you are unsure, need to install offline or see a message that WebView2 is missing. Both install the same app.
+1. Choose an installer. Both contain the same app. **Standard** is listed from version 1.2.0.
+
+   | Installer | Choose it when | Filename |
+   | --- | --- | --- |
+   | **Standard** | You have Windows 11, or a Windows 10 PC with Microsoft WebView2. Setup checks this first and changes nothing if WebView2 is missing | `QuireHut-windows-x64-standard-setup.exe` |
+   | **Full offline** | You aren’t sure, the PC has no internet connection, or Standard asked for it | `QuireHut-windows-x64-setup.exe` |
+
 2. [Check the file](#check-the-download), then double-click it. If Windows shows an unknown publisher warning, follow the [Windows safety steps](download-safety.md#open-on-windows-smartscreen).
 3. Follow the installer and open **QuireHut** from the Start menu.
 
