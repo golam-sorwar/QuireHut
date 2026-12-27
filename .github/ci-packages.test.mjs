@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { readWorkspace, selectPackages } from './ci-packages.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
-const window = 'ff-broker ff-harness quirehut-desktop';
+const window = 'ff-broker ff-cli ff-harness quirehut-desktop';
 const worker = 'ff-broker ff-cli ff-harness ff-worker quirehut-desktop';
 const convert = 'ff-broker ff-cli ff-convert ff-harness ff-worker quirehut-desktop';
 
@@ -19,6 +19,7 @@ for (const [paths, packages] of [
   [['apps/desktop/src-tauri/tauri.conf.json'], window],
   [['apps/desktop/src-tauri/tauri.windows.conf.json'], 'quirehut-desktop'],
   [['crates/broker/src/store.rs'], window],
+  [['crates/broker/src/system_care/cleanup/catalog/project.rs'], window],
   [['crates/worker/src/main.rs'], worker],
   [['crates/mail/src/store.rs'], 'ff-broker ff-cli ff-harness ff-mail quirehut-desktop'],
   [['crates/translate/src/lib.rs'], 'ff-broker ff-cli ff-convert ff-harness ff-translate ff-worker quirehut-desktop'],

@@ -9,7 +9,7 @@ use crate::{
 use std::{
     fs::{self, File},
     io::Read,
-    path::Path,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering::Relaxed},
     time::{Duration, Instant, UNIX_EPOCH},
 };
@@ -124,12 +124,16 @@ fn session_lock(name: &str) -> Option<String> {
     (generated(time, 10) && generated(key, 7) && generated(id, 25)).then(|| format!("s-{session}.lock"))
 }
 
+fn debug_dir(root: &Path) -> PathBuf {
+    root.join("target").join("debug")
+}
+
 fn cargo_root(session: &Path) -> Option<&Path> {
     let package = session.parent()?;
     let root = session.ancestors().nth(5)?;
     (crate_dir(package.file_name()?.to_str()?)
         && session_lock(session.file_name()?.to_str()?).is_some()
-        && package.parent()? == root.join("target/debug/incremental")
+        && package.parent()? == debug_dir(root).join("incremental")
         && project_root(root))
     .then_some(root)
 }
@@ -147,7 +151,7 @@ pub(in crate::system_care::cleanup) fn project_lease(item: &Pick) -> Option<Vec<
         return None;
     }
     let session = &item.target.parent.path;
-    let debug = cargo_root(session)?.join("target/debug");
+    let debug = debug_dir(cargo_root(session)?);
     let lock = session_lock(session.file_name()?.to_str()?)?;
     [
         debug.join(".cargo-lock"),
@@ -227,11 +231,15 @@ fn review(scope: &Scope, stop: &AtomicBool, available: impl Fn(&Path, &str) -> b
     let start = Instant::now();
     let mut left = 25_000;
     let mut size = 128;
-    for (name, marker, folder, level) in [
-        (PYTHON, "pyproject.toml", "__pycache__", Level::Modules),
-        (RUST, "Cargo.toml", "target/debug/incremental", Level::Incremental),
+    for (name, marker, base, level) in [
+        (PYTHON, "pyproject.toml", root.join("__pycache__"), Level::Modules),
+        (
+            RUST,
+            "Cargo.toml",
+            debug_dir(root).join("incremental"),
+            Level::Incremental,
+        ),
     ] {
-        let base = root.join(folder);
         let before = scan.picks.len();
         let skipped = scan.skipped;
         let mut status = "Checked";
@@ -428,7 +436,7 @@ mod tests {
     fn rust_requires_idle_locks_real_compiler_indexes_and_debug_layout() {
         let (_d, scope) = project();
         let root = &scope.path;
-        let debug = root.join("target/debug");
+        let debug = root.join("target").join("debug");
         let package = debug.join("incremental/demo-0en1e8nyi3klh");
         let session = package.join("s-hpgdmy91tq-0x3j5kj-6j8hfozfcs83roavx6qbreyr1");
         fs::create_dir_all(&session).unwrap();
