@@ -1,0 +1,668 @@
+//! Stream one worksheet and the shared string table. Only small metadata parts use a tree.
+use super::store::{
+    limit, Row, Span, Store, BOOLEAN, DATE, ERROR, MAX_CELL, MAX_COLUMNS, MAX_SPANS, MISSING, NUMBER, PREVIEW, TEXT,
+};
+use super::{look, missing, Book};
+use crate::{
+    builtin::{
+        ink::Ink,
+        numbers,
+        pack::{on, tree, Pack, Step},
+        sheet::{Cell, Value},
+        xlsx,
+    },
+    office, ooxml,
+};
+use ff_core::{FfError, Result};
+use std::{
+    collections::{HashMap, HashSet},
+    io::{Read, Seek},
+};
+use zip::ZipArchive;
+
+const EXCEL_ROWS: usize = 1_048_576;
+const PART: u64 = 16 << 20;
+const UNPACKED: u64 = 2 << 30;
+
+fn damaged() -> FfError {
+    FfError::damaged("The workbook is damaged or incomplete. Try another copy.")
+}
+fn number(s: &str) -> Result<usize> {
+    s.parse().map_err(|_| damaged())
+}
+fn as_text(b: &[u8]) -> Result<&str> {
+    std::str::from_utf8(b).map_err(|_| damaged())
+}
+
+pub(super) struct Style {
+    pub code: String,
+    pub text: usize,
+    pub numeric: usize,
+    pub date: bool,
+}
+struct Run<T> {
+    first: usize,
+    last: usize,
+    item: T,
+}
+fn find<T>(runs: &[Run<T>], row: usize) -> Option<&Run<T>> {
+    runs.get(runs.partition_point(|r| r.last < row))
+        .filter(|r| r.first <= row)
+}
+#[derive(Default)]
+pub(super) struct Layout {
+    pub late: bool,
+    pub zeros: bool,
+    pub comments: HashMap<(usize, usize), String>,
+    formats: Vec<Style>,
+    styles: Vec<Vec<Run<usize>>>,
+    formulas: Vec<Vec<Run<String>>>,
+}
+impl Layout {
+    pub fn style(&self, row: usize, col: usize) -> &Style {
+        let i = self
+            .styles
+            .get(col)
+            .and_then(|runs| find(runs, row))
+            .map_or(0, |r| r.item);
+        &self.formats[i]
+    }
+    pub fn formula(&self, row: usize, col: usize) -> Option<String> {
+        let run = find(self.formulas.get(col)?, row)?;
+        if row == run.first {
+            return Some(run.item.clone());
+        }
+        Some(shift(&run.item, row - run.first))
+    }
+    fn save_style(&mut self, row: usize, col: usize, style: usize) -> Result<()> {
+        if style >= self.formats.len() {
+            return Err(damaged());
+        }
+        if style == 0 {
+            return Ok(());
+        }
+        if self.styles.len() <= col {
+            self.styles.resize_with(col + 1, Vec::new)
+        }
+        let runs = &mut self.styles[col];
+        if let Some(last) = runs.last_mut().filter(|r| r.last + 1 == row && r.item == style) {
+            last.last = row;
+        } else {
+            runs.push(Run {
+                first: row,
+                last: row,
+                item: style,
+            });
+        }
+        Ok(())
+    }
+    fn save_formula(&mut self, row: usize, col: usize, text: &str) {
+        if self.formulas.len() <= col {
+            self.formulas.resize_with(col + 1, Vec::new)
+        }
+        let runs = &mut self.formulas[col];
+        // Coalesce only when the exact original spelling can be recovered.
+        if let Some(last) = runs
+            .last_mut()
+            .filter(|r| r.last + 1 == row && shift(&r.item, row - r.first) == text)
+        {
+            last.last = row;
+        } else {
+            runs.push(Run {
+                first: row,
+                last: row,
+                item: text.into(),
+            })
+        }
+    }
+}
+
+/// Adjust plain row references in a filled column. Quoted labels and absolute rows are literal.
+fn shift(text: &str, offset: usize) -> String {
+    let b = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut quoted = None;
+    let (mut start, mut i) = (0, 0);
+    while i < b.len() {
+        if let Some(q) = quoted {
+            if b[i] == q {
+                quoted = None
+            }
+        } else if matches!(b[i], b'"' | b'\'' | b'[') {
+            quoted = Some(if b[i] == b'[' { b']' } else { b[i] });
+        } else if b[i].is_ascii_digit() && i > 0 && b[i - 1].is_ascii_alphabetic() {
+            let from = i;
+            while i < b.len() && b[i].is_ascii_digit() {
+                i += 1
+            }
+            if b.get(i) != Some(&b'(') {
+                if let Ok(n) = text[from..i].parse::<usize>() {
+                    out.push_str(&text[start..from]);
+                    out.push_str(&n.saturating_add(offset).to_string());
+                    start = i;
+                }
+            }
+            continue;
+        }
+        i += 1;
+    }
+    out.push_str(&text[start..]);
+    out
+}
+
+fn relations(part: &str) -> String {
+    let (dir, file) = part.rsplit_once('/').unwrap_or(("", part));
+    format!("{dir}{}_rels/{file}.rels", if dir.is_empty() { "" } else { "/" })
+}
+fn small<R: Read + Seek>(zip: &mut ZipArchive<R>, name: &str) -> Result<Vec<u8>> {
+    let part = zip.by_name(name).map_err(|_| damaged())?;
+    if part.size() > PART {
+        return Err(limit());
+    }
+    let mut bytes = Vec::new();
+    part.take(PART + 1).read_to_end(&mut bytes).map_err(|_| damaged())?;
+    if bytes.len() as u64 > PART {
+        return Err(limit());
+    }
+    Ok(bytes)
+}
+
+pub(super) fn read(input: impl Read + Seek, name: &str, kind: &str, sheet: &str, preview: bool) -> Result<Store> {
+    let mut zip = ZipArchive::new(input).map_err(|_| damaged())?;
+    if zip.len() > 50000 {
+        return Err(limit());
+    }
+    let mut names = HashSet::new();
+    let mut total = 0u64;
+    let mut macros = false;
+    for i in 0..zip.len() {
+        let file = zip.by_index(i).map_err(|_| damaged())?;
+        let path = file.name().map_err(|_| damaged())?;
+        if path.len() > 4096
+            || path.starts_with('/')
+            || path.contains('\\')
+            || path.split('/').any(|p| p == "..")
+            || !names.insert(path.to_string())
+        {
+            return Err(damaged());
+        }
+        total = total.saturating_add(file.size());
+        if total > UNPACKED {
+            return Err(limit());
+        }
+        macros |= path.ends_with("vbaProject.bin");
+    }
+    let mut parts = vec![];
+    let main = if names.contains("_rels/.rels") {
+        parts.push(("_rels/.rels".into(), small(&mut zip, "_rels/.rels")?));
+        let package = ooxml::package(&parts)?;
+        Pack::open(&package)?
+            .rels("")
+            .into_values()
+            .find(|r| r.kind == "officeDocument" && !r.outside)
+            .map(|r| r.target)
+    } else {
+        None
+    }
+    .unwrap_or_else(|| "xl/workbook.xml".into());
+    for part in [main.clone(), relations(&main)] {
+        parts.push((part.clone(), small(&mut zip, &part)?));
+    }
+    let index = ooxml::package(&parts)?;
+    let book = Book::open(&index)?;
+    let (info, path) = if sheet.is_empty() {
+        book.sheets
+            .iter()
+            .find(|(s, _)| !s.hidden)
+            .or_else(|| book.sheets.first())
+    } else {
+        book.sheets.iter().find(|(s, _)| s.name == sheet)
+    }
+    .ok_or_else(missing)?;
+    let mut s = Store::empty(name, kind);
+    s.sheet.name = info.name.clone();
+    s.sheet.date_convention = if book.late { "1904" } else { "1900" }.into();
+    s.summary.sheets = book.sheets.iter().map(|(info, _)| info.clone()).collect();
+    s.summary.notices = book.notices;
+    if macros {
+        s.summary
+            .notices
+            .push("Macros are not run. Check the saved values.".into())
+    }
+    let mut layout = Layout {
+        late: book.late,
+        zeros: true,
+        ..Default::default()
+    };
+    let rels = relations(path);
+    let mut metadata = Vec::new();
+    if names.contains(&rels) {
+        metadata.push((rels.clone(), small(&mut zip, &rels)?))
+    }
+    for kind in ["styles", "theme"] {
+        if let Some(rel) = book.rels.values().find(|r| r.kind == kind && !r.outside) {
+            metadata.push((rel.target.clone(), small(&mut zip, &rel.target)?))
+        }
+    }
+    let package = ooxml::package(&metadata)?;
+    let mut pack = Pack::open(&package)?;
+    if let Some(rel) = pack
+        .rels(path)
+        .into_values()
+        .find(|r| r.kind == "comments" && !r.outside)
+    {
+        let bytes = small(&mut zip, &rel.target)?;
+        let doc = tree(as_text(&bytes)?)?;
+        for c in doc.descendants().filter(|e| e.is("comment")) {
+            if let Some(pos) = c.at("ref").and_then(xlsx::cell_at) {
+                layout.comments.insert(pos, c.words());
+            }
+        }
+    }
+    let mut ink = Ink::new();
+    let formats = xlsx::formats(&mut pack, &book.rels, &mut ink)?;
+    let mut looks = HashMap::new();
+    for (format, code) in formats.cell_formats() {
+        if layout.formats.len() >= 70000 {
+            return Err(limit());
+        }
+        let mut cell = Cell {
+            format: format.clone(),
+            ..Default::default()
+        };
+        let text = look(&cell, &mut looks, &mut s.sheet.looks)?;
+        cell.value = Value::Number(1., false);
+        let numeric = look(&cell, &mut looks, &mut s.sheet.looks)?;
+        layout.formats.push(Style {
+            code: code.into(),
+            text,
+            numeric,
+            date: code != "General" && numbers::show(1., code, book.late).date,
+        });
+    }
+    if layout.formats.is_empty() {
+        return Err(damaged());
+    }
+    let mut strings = Vec::new();
+    if let Some(rel) = book.rels.values().find(|r| r.kind == "sharedStrings" && !r.outside) {
+        let file = zip.by_name(&rel.target).map_err(|_| damaged())?;
+        let mut text = String::new();
+        scan(file, |tag, open, _, body| {
+            if !open && tag == "t" {
+                append(&mut text, body)?
+            }
+            if !open && tag == "si" {
+                if strings.len() >= MAX_SPANS {
+                    return Err(limit());
+                }
+                strings.push(save_text(&mut s, &text, TEXT)?);
+                text.clear();
+            }
+            Ok(true)
+        })?;
+    }
+    let file = zip.by_name(path).map_err(|_| damaged())?;
+    worksheet(file, &mut s, &mut layout, &strings, preview)?;
+    s.excel = Some(layout);
+    Ok(s)
+}
+
+fn append(text: &mut String, body: &str) -> Result<()> {
+    if text.len() + body.len() > MAX_CELL {
+        return Err(limit());
+    }
+    if body.contains('&') {
+        // Reuse the strict entity and code-point checks, without a tree for the sheet.
+        let fragment = format!("<v>{body}</v>");
+        text.push_str(&tree(&fragment)?.root_element().words());
+    } else {
+        text.push_str(body)
+    }
+    Ok(())
+}
+fn save_text(store: &mut Store, s: &str, kind: u8) -> Result<Span> {
+    let span = Span::new(store.bytes.len(), s.len(), kind)?;
+    if kind == TEXT && s.contains("_x") {
+        let value = xlsx::unescaped(s.to_owned());
+        let span = Span::new(store.bytes.len(), value.len(), kind)?;
+        store.bytes.push_str(&value);
+        return Ok(span);
+    }
+    store.bytes.push_str(s);
+    Ok(span)
+}
+
+/// Keep only the tail of a split token. The matching stack reuses its short names at each depth.
+fn scan(mut stream: impl Read, mut visit: impl FnMut(&str, bool, &str, &str) -> Result<bool>) -> Result<()> {
+    let mut buffer = Vec::<u8>::new();
+    let mut chunk = vec![0u8; 256 << 10];
+    let mut stack = Vec::<String>::new();
+    let mut depth = 0;
+    let mut seen = false;
+    let mut remaining = UNPACKED;
+    loop {
+        let n = stream.read(&mut chunk).map_err(|_| damaged())?;
+        if n == 0 {
+            break;
+        }
+        remaining = remaining.checked_sub(n as u64).ok_or_else(limit)?;
+        buffer.extend_from_slice(&chunk[..n]);
+        let mut start = 0;
+        while start < buffer.len() {
+            let Some(i) = buffer[start..].iter().position(|v| *v == b'<') else {
+                break;
+            };
+            let open = start + i;
+            let name_at = open + 1;
+            if buffer[name_at..].starts_with(b"!--") {
+                let Some(end) = buffer[name_at + 3..].windows(3).position(|w| w == b"-->") else {
+                    break;
+                };
+                start = name_at + 3 + end + 3;
+                continue;
+            }
+            let mut end = name_at;
+            let mut quote = 0;
+            while end < buffer.len() {
+                let c = buffer[end];
+                if quote != 0 {
+                    if c == quote {
+                        quote = 0
+                    }
+                } else if c == b'>' {
+                    break;
+                } else if c == b'\'' || c == b'"' {
+                    quote = c
+                } else if c == b'<' {
+                    return Err(damaged());
+                }
+                end += 1;
+            }
+            if end == buffer.len() {
+                break;
+            }
+            let tag = as_text(&buffer[name_at..end])?;
+            let body = as_text(&buffer[start..open])?;
+            start = end + 1;
+            if tag.starts_with('?') && tag.ends_with('?') {
+                continue;
+            }
+            if tag.starts_with('!') || tag.is_empty() || tag.len() > MAX_CELL {
+                return Err(damaged());
+            }
+            if let Some(close) = tag.strip_prefix('/') {
+                if depth == 0 || stack[depth - 1] != close.trim_end() {
+                    return Err(damaged());
+                }
+                depth -= 1;
+                let local = close.trim_end().rsplit(':').next().unwrap_or_default();
+                if !visit(local, false, "", body)? {
+                    return Ok(());
+                }
+                continue;
+            }
+            if depth == 0 && seen {
+                return Err(damaged());
+            }
+            seen = true;
+            let one = tag.ends_with('/');
+            let tag = tag.strip_suffix('/').unwrap_or(tag);
+            let name = &tag[..tag
+                .as_bytes()
+                .iter()
+                .position(|c| c.is_ascii_whitespace())
+                .unwrap_or(tag.len())];
+            if name.is_empty() || name.len() > 1024 || depth >= 200 {
+                return Err(damaged());
+            }
+            let local = name.rsplit(':').next().unwrap_or_default();
+            if !visit(local, true, tag, "")? {
+                return Ok(());
+            }
+            if one {
+                if !visit(local, false, "", "")? {
+                    return Ok(());
+                }
+            } else {
+                if depth == stack.len() {
+                    stack.push(String::new())
+                }
+                stack[depth].clear();
+                stack[depth].push_str(name);
+                depth += 1;
+            }
+        }
+        buffer.drain(..start);
+        if buffer.len() > MAX_CELL {
+            return Err(limit());
+        }
+    }
+    if !seen || depth != 0 || !buffer.iter().all(u8::is_ascii_whitespace) {
+        return Err(damaged());
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct Current {
+    value: String,
+    formula: String,
+    has_value: bool,
+    has_formula: bool,
+    shared_index: Option<usize>,
+    shared_text: bool,
+    kind: u8,
+}
+
+fn worksheet(input: impl Read, s: &mut Store, layout: &mut Layout, strings: &[Span], preview: bool) -> Result<()> {
+    let mut sheet = false;
+    let mut data = false;
+    let mut in_row = false;
+    let mut in_cell = false;
+    let mut row = 0;
+    let mut col = 0;
+    let mut labelled = 0;
+    let mut all_text = true;
+    let mut heading = None;
+    let mut first = None;
+    let mut widths = vec![84.; MAX_COLUMNS];
+    let mut width_work = 0usize;
+    let mut merged_rows = 0;
+    let mut no_result = 0;
+    let mut cell = Current::default();
+    let mut shared = HashMap::<usize, (usize, usize, String)>::new();
+    scan(input, |tag, open, attrs, body| {
+        let at = |key| office::attribute(attrs, key);
+        let integer = |key| at(key).map(number).transpose();
+        match (tag, open) {
+            ("worksheet", true) => sheet = true,
+            ("sheetView", true) => layout.zeros = at("showZeros").is_none_or(on),
+            ("pane", true) if matches!(at("state"), Some("frozen" | "frozenSplit")) => {
+                s.sheet.frozen_rows = integer("ySplit")?.unwrap_or_default().min(EXCEL_ROWS);
+                s.sheet.frozen_columns = integer("xSplit")?.unwrap_or_default().min(MAX_COLUMNS);
+            }
+            ("col", true) => {
+                let from = integer("min")?.ok_or_else(damaged)?;
+                let to = integer("max")?.ok_or_else(damaged)?;
+                if from == 0 || to < from || to > MAX_COLUMNS {
+                    return Err(damaged());
+                }
+                width_work += to + 1 - from;
+                if width_work > 5_000_000 {
+                    return Err(limit());
+                }
+                let width = if at("hidden").is_some_and(on) {
+                    0.
+                } else {
+                    at("width")
+                        .and_then(|v| v.parse::<f64>().ok())
+                        .filter(|w| w.is_finite())
+                        .map_or(84., |w| (w.clamp(0., 255.) * 7.).round())
+                };
+                widths[from - 1..to].fill(width);
+            }
+            ("mergeCell", true) => {
+                let range = at("ref").and_then(xlsx::area).ok_or_else(damaged)?;
+                if s.sheet.merged.len() >= 100_000 {
+                    return Err(limit());
+                }
+                s.sheet.merged.push(range.map(|n| n + 1));
+                merged_rows = merged_rows.max(range[2] + 1);
+                s.columns = s.columns.max(range[3] + 1);
+            }
+            ("sheetData", flag) => data = flag,
+            ("row", true) if data => {
+                if in_row {
+                    return Err(damaged());
+                }
+                let next = integer("r")?.unwrap_or(row + 1);
+                if next <= row || next > EXCEL_ROWS {
+                    return Err(damaged());
+                }
+                if preview && next > PREVIEW {
+                    return Ok(false);
+                }
+                row = next;
+                col = 0;
+                labelled = 0;
+                all_text = true;
+                in_row = true;
+                if at("hidden").is_some_and(on) || at("ht").and_then(|v| v.parse::<f64>().ok()) == Some(0.) {
+                    s.sheet.hidden_rows.push(row)
+                }
+                fill_rows(s, row);
+            }
+            ("row", false) if data => {
+                if !in_row || in_cell {
+                    return Err(damaged());
+                }
+                in_row = false;
+                if col > 0 {
+                    first.get_or_insert(row - 1);
+                }
+                if labelled > 1 && all_text && row <= 20 {
+                    heading.get_or_insert(row - 1);
+                }
+                s.columns = s.columns.max(col);
+            }
+            ("c", true) if data => {
+                if !in_row || in_cell {
+                    return Err(damaged());
+                }
+                in_cell = true;
+                let next = match at("r") {
+                    None => col + 1,
+                    Some(r) => xlsx::cell_at(r)
+                        .filter(|(i, _)| i + 1 == row)
+                        .map(|(_, j)| j + 1)
+                        .ok_or_else(damaged)?,
+                };
+                if next <= col || next > MAX_COLUMNS {
+                    return Err(damaged());
+                }
+                col = next;
+                cell.kind = match at("t") {
+                    Some("s" | "inlineStr" | "str") => TEXT,
+                    Some("b") => BOOLEAN,
+                    Some("e") => ERROR,
+                    Some("d") => DATE,
+                    _ => NUMBER,
+                };
+                cell.shared_text = at("t") == Some("s");
+                cell.has_value = false;
+                cell.has_formula = false;
+                cell.shared_index = None;
+                cell.value.clear();
+                cell.formula.clear();
+                layout.save_style(row - 1, col - 1, integer("s")?.unwrap_or_default())?;
+            }
+            ("f", true) if in_cell => {
+                cell.has_formula = true;
+                if at("t") == Some("shared") {
+                    cell.shared_index = integer("si")?
+                }
+            }
+            ("f", false) if in_cell => append(&mut cell.formula, body)?,
+            ("v" | "t", false) if in_cell => {
+                cell.has_value = true;
+                append(&mut cell.value, body)?;
+            }
+            ("c", false) if data => {
+                if !in_cell {
+                    return Err(damaged());
+                }
+                in_cell = false;
+                if cell.has_formula {
+                    if let Some(id) = cell.shared_index {
+                        if !cell.formula.is_empty() {
+                            if shared.len() > 100_000 {
+                                return Err(limit());
+                            }
+                            shared.insert(id, (row, col, cell.formula.clone()));
+                        } else if let Some((r, _, base)) = shared.get(&id).filter(|(r, c, _)| *c == col && *r < row) {
+                            cell.formula = shift(base, row - *r);
+                        }
+                    }
+                    layout.save_formula(row - 1, col - 1, &cell.formula);
+                    if !cell.has_value || cell.kind != TEXT && cell.value.trim().is_empty() {
+                        no_result += 1;
+                        cell.kind = MISSING;
+                        cell.shared_text = false;
+                    }
+                }
+                if !cell.value.is_empty() {
+                    labelled += 1;
+                    all_text &= cell.kind == TEXT;
+                }
+                let span = if cell.shared_text {
+                    *strings.get(number(cell.value.trim())?).ok_or_else(damaged)?
+                } else {
+                    save_text(s, &cell.value, cell.kind)?
+                };
+                let start = s.rows[row - 1].start as usize;
+                if s.spans.len() + s.sparse.len() >= MAX_SPANS {
+                    return Err(limit());
+                }
+                if start + col - 1 > s.spans.len() + 32 {
+                    if s.sparse.len() >= 5_000_000 {
+                        return Err(limit());
+                    }
+                    s.sparse.insert(((row - 1) as u32, (col - 1) as u16), span);
+                } else {
+                    s.spans.resize(start + col - 1, Span::default());
+                    s.spans.push(span);
+                }
+            }
+            _ => {}
+        }
+        Ok(true)
+    })?;
+    if !sheet {
+        return Err(damaged());
+    }
+    if !preview {
+        fill_rows(s, merged_rows)
+    }
+    s.heading = heading.or(first).unwrap_or_default();
+    s.sheet.hidden_columns = widths
+        .iter()
+        .enumerate()
+        .filter_map(|(i, w)| (*w == 0.).then_some(i + 1))
+        .collect();
+    widths.truncate(s.columns);
+    s.sheet.widths = widths;
+    if no_result > 0 {
+        s.summary.notices.push(format!(
+            "{no_result} formula results are missing. Check the original file."
+        ));
+    }
+    Ok(())
+}
+fn fill_rows(store: &mut Store, count: usize) {
+    while store.rows.len() < count {
+        store.rows.push(Row {
+            start: store.spans.len() as u32,
+            source: store.rows.len() as u32 + 1,
+        })
+    }
+}
