@@ -12,6 +12,7 @@ import {
   blankProject,
   blankRequest,
   inlineCredential,
+  pastedField,
   languages,
   methods,
   prepare,
@@ -44,7 +45,7 @@ const request = computed(() => project.value.requests[selected.value]!);
 const active = computed(() => project.value.environments[environment.value]!);
 const ready = computed(() => prepare(request.value, active.value, credentials));
 const examples = computed(() => snippets(ready.value.preview));
-const canCopy = computed(() => !inlineCredential(request.value));
+const canCopy = computed(() => !ready.value.blocked);
 const status = ref(''),
   failure = ref(''),
   busy = ref(false);
@@ -103,7 +104,11 @@ async function save(copy: boolean) {
   busy.value = true;
   failure.value = '';
   try {
-    if (project.value.requests.some(inlineCredential)) {
+    if (
+      project.value.requests.some(inlineCredential) ||
+      project.value.environments.some((env) => env.variables.some(pastedField)) ||
+      project.value.routes.some((route) => route.headers.some(pastedField))
+    ) {
       failure.value = 'Move passwords and tokens into a secret variable before saving.';
       return;
     }

@@ -162,3 +162,99 @@ it('resolves a variable in a temporary authorization value without copying it', 
   expect(state.request.headers[0]).toEqual(plain('Authorization', 'Bearer ' + value));
   expect(JSON.stringify(snippets(state.preview))).not.toContain(value);
 });
+
+describe('pasted credentials', () => {
+  it('checks each JSON key, unfinished input and plain text before offering a code example', () => {
+    const { request, local } = project();
+    for (const body of [
+      '{"password":"' + value + '"',
+      '{"password":"' + value,
+      '{"password":"' + value + '","password":""}',
+      '{"nested":[{"p\\u0061ssword":"' + value + '","password":"{{token}}"}]}',
+      '{"nested":[{"p\\u0061ssword":"' + value + '"',
+      '{"credentials":{"nested":["' + value + '"]}}',
+      'password=' + value,
+      'Authorization: Bearer ' + value,
+      'Bearer ' + value,
+    ]) {
+      for (const format of ['json', 'text']) {
+        Object.assign(request, { format, body });
+        const result = prepare(request, local, new Map());
+        expect(result.problems.join(' '), body).toContain('secret variable');
+        expect(JSON.stringify(snippets(result.preview))).not.toContain(value);
+      }
+    }
+  });
+
+  it('recognises pasted authorization in header names and values without repeating it in an error', () => {
+    const { request, local } = project();
+    for (const header of [
+      plain('Authorization', 'Bearer ' + value + ' {{token}}'),
+      plain('X-Custom', 'Bearer ' + value),
+      plain('X-Extra', 'Authorization: Bearer ' + value),
+      plain('Authorization: Bearer ' + value, ''),
+      secret('Authorization: Bearer ' + value),
+    ]) {
+      request.headers = [header];
+      const result = prepare(request, local, new Map());
+      expect(result.problems.join(' ')).toContain('secret variable');
+      expect(JSON.stringify([result.missing, result.problems, snippets(result.preview)])).not.toContain(value);
+    }
+  });
+
+  it('allows ordinary headers, structured values and credentials supplied only through variables', () => {
+    const { request, local } = project();
+    request.headers.push(plain('Content-Type', 'application/json; charset=utf-8'), plain('X-Profile', '{{profile}}'));
+    for (const [format, body] of [
+      ['json', '{"password":"{{token}}","info":[{"price":9,"enabled":false}],"size":null}'],
+      ['text', '{"credentials":{"part":["{{token}}"]},"author":"Ada"}'],
+      ['text', 'Authorization: Bearer {{token}}'],
+      ['text', 'name=Ada&password={{token}}'],
+      ['form', 'name=Ada&password=%7B%7Btoken%7D%7D'],
+      ['json', '{"password":"{{token}}","message":"change password in account settings"}'],
+    ]) {
+      Object.assign(request, { format, body });
+      const result = prepare(request, local, new Map());
+      expect(result.problems, body).toEqual([]);
+      expect(result.preview.body).toBe(body);
+    }
+  });
+
+  it('blocks both save actions and copy for unfinished bodies and misplaced authorization lines', async () => {
+    const call = vi.spyOn(bridge, 'call').mockResolvedValue(null);
+    const w = mount(ApiStudio);
+    const press = async (name: string) => {
+      await w
+        .findAll('button')
+        .find((b) => b.text().trim() === name)!
+        .trigger('click');
+      await flushPromises();
+    };
+    const blocked = async () => {
+      await press('Code');
+      expect(w.text()).not.toContain(value);
+      expect(
+        w
+          .findAll('button')
+          .find((b) => b.text().trim() === 'Copy code')!
+          .attributes('disabled'),
+      ).toBeDefined();
+      for (const action of ['Save project', 'Export project']) {
+        await press(action);
+        expect(w.get('[role="alert"]').text()).toContain('secret variable');
+      }
+      expect(call).not.toHaveBeenCalled();
+    };
+    await w.get('[aria-label="Method"]').setValue('POST');
+    await press('Body');
+    await w.get('[aria-label="Request body"]').setValue('{"password":"' + value + '"');
+    await blocked();
+    await press('Body');
+    await w.get('[aria-label="Request body"]').setValue('');
+    await press('Headers');
+    await press('Add header');
+    await w.get('[aria-label="Header 1 name"]').setValue('Authorization: Bearer ' + value);
+    await blocked();
+    w.unmount();
+  });
+});
