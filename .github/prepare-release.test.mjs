@@ -726,21 +726,45 @@ test('a missing Mac for an installer is recovered while CI is still running', as
   equal(f.ended, 50);
 });
 
-test('a real installer failure also stops the CI run of this controller but never one started by the owner', async () => {
-  for (const own of [true, false]) {
-    const f = live({ 15: (f) => brokenTest(f, 2, 'build-windows', 'Install it and try it') });
-    if (!own) f.busy(f.add(1));
+test('after a real installer failure CI goes on and a second controller uses the same run', async () => {
+  for (const [events, minutes] of [
+    [{ 40: installed, 50: green }, 50],
+    [{ 24: green, 60: installed }, 60],
+  ]) {
+    const f = live({ 15: (f) => brokenTest(f, 2, 'build-windows', 'Sign the Tauri updater package'), ...events });
     await rejects(f.execute(), /without a confirmed temporary cause/);
-    deepEqual(f.paths(), own ? [...dispatches, stopCi] : dispatches.slice(1));
-    equal(f.run(1).conclusion, own ? 'cancelled' : null);
+    equal(f.ended, 15);
+    deepEqual(f.paths(), dispatches);
+    equal(f.run(1).status, 'in_progress');
+
+    // The owner starts the release of the same commit again. The first attempt stays in the history.
+    f.run(2).id = 5;
+    delete f.edit;
+    f.env.GITHUB_RUN_ID = '100';
+    equal((await f.execute()).public, false);
+    deepEqual(f.paths(), [...dispatches, dispatches[1]]);
+    deepEqual([f.calls[2].inputs.controller, f.calls[2].inputs.ci_run], ['100', '1']);
+    equal(f.started, 15 * 60000);
+    equal(f.ended, minutes);
   }
 });
 
 test('when main moves the controller stops both runs without waiting for them to end', async () => {
-  const f = live({ 10: (f) => (f.sha = 'e'.repeat(40)) });
+  const moves = { 10: (f) => (f.sha = 'e'.repeat(40)) };
+  const f = live({ ...moves });
   await rejects(f.execute(), /Main moved/);
   deepEqual(f.paths().sort(), [...dispatches, stopCi, stopDraft].sort());
   equal(f.ended, 10);
+
+  // An earlier controller started this CI run. One that the owner started by hand is never stopped.
+  for (const byOwner of [false, true]) {
+    const f = live({ ...moves });
+    const ci = f.busy(f.add(1));
+    if (byOwner) ci.actor = ci.triggering_actor = { login: 'golam-sorwar' };
+    await rejects(f.execute(), /Main moved/);
+    deepEqual(f.paths().sort(), [dispatches[1], ...(byOwner ? [] : [stopCi]), stopDraft].sort());
+    equal(f.run(1).conclusion, byOwner ? null : 'cancelled');
+  }
 });
 
 test('a release run is left alone once CI is green because it may be writing the draft', async () => {

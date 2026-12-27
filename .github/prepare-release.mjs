@@ -92,8 +92,10 @@ export async function prepare(env, { get, post, verify, checkDraft, wait, planRe
   const tag = 'v' + version;
   const publish = env.AUTHORIZE_PUBLICATION === 'true';
   report('## QuireHut ' + tag + ' at ' + sha + '\n\nPublication authorised: ' + publish);
+  let moved = false;
   async function frozen() {
-    ok((await get('commits/main')).sha === sha, 'Main moved. The frozen release cannot continue');
+    moved = (await get('commits/main')).sha !== sha;
+    ok(!moved, 'Main moved. The frozen release cannot continue');
   }
   async function release() {
     const releases = await get('releases?per_page=100');
@@ -281,7 +283,7 @@ export async function prepare(env, { get, post, verify, checkDraft, wait, planRe
     }
   }
   // The installers are built while CI runs. Their run writes no draft before this CI run is green.
-  async function together(ciId, ownCi, draftId) {
+  async function together(ciId, draftId) {
     try {
       const both = [waitForRun('ci', ciId, 'ci').then(acceptCi), waitForRun('release', draftId, 'draft')];
       return (await Promise.all(both))[1];
@@ -292,7 +294,9 @@ export async function prepare(env, { get, post, verify, checkDraft, wait, planRe
         // After a green CI the release run may be writing its draft. Half a draft would block this version.
         const ci = await current('ci', ciId).catch(() => null);
         if (ci && ci.conclusion !== 'success') await cancel('release', draftId);
-        if (ownCi) await cancel('ci', ciId);
+        // After a failed installer CI goes on, and the next controller uses it. For a commit that main has
+        // left, it is of no use. A run that the owner started is never stopped.
+        if (moved && ci && controllerActor(ci)) await cancel('ci', ciId);
       }
       throw error;
     }
@@ -373,7 +377,7 @@ export async function prepare(env, { get, post, verify, checkDraft, wait, planRe
         'Another release operation has started',
       );
       const draftId = await start('release', { draft: 'true', publish: 'false', expected_sha: sha, ci_run: String(id) });
-      draft = early ? await together(id, !latest, draftId) : await waitForRun('release', draftId, 'draft');
+      draft = early ? await together(id, draftId) : await waitForRun('release', draftId, 'draft');
       r = await release();
       ok(r?.draft, 'Expected a private draft');
     }
