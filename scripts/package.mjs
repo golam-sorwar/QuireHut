@@ -15,24 +15,31 @@ const { platform } = process;
 // Match release.yml on a Mac without an Apple certificate. The installer verifies the complete bundle.
 if (platform === 'darwin' && !process.env.APPLE_SIGNING_IDENTITY && !process.env.APPLE_CERTIFICATE)
   process.env.APPLE_SIGNING_IDENTITY = '-';
-const run = (file, args, cwd = root) => execFileSync(file, args, { cwd, stdio: 'inherit', shell: platform === 'win32' });
+// Without a shell, which would read the spaces and signs in the name of a folder as its own.
+const run = (file, args, cwd = root) => execFileSync(file, args, { cwd, stdio: 'inherit' });
+const node = (...args) => run(process.execPath, args);
+// The program itself, as Windows can only start the shims of pnpm through a shell.
+const tauri = (...args) => run(process.execPath, [join(app, 'node_modules/@tauri-apps/cli/tauri.js'), ...args], app);
 const triple = /host: (\S+)/.exec(execFileSync('rustc', ['-vV'], { encoding: 'utf8' }))[1];
 const exe = platform === 'win32' ? '.exe' : '';
 
 // HEIC uses the system's libheif on Linux and the codec of the system itself elsewhere.
 const heif = (process.env.FF_HEIF ?? (platform === 'linux' ? '1' : '0')) === '1';
 
-run('node', ['scripts/setup.mjs']);
-run('node', ['scripts/tesseract.mjs']);
-run('node', ['scripts/models.mjs', 'bundle', join('vendor', 'models'), 'restore', 'restore-gentle']);
-run('node', ['scripts/ffmpeg.mjs']);
-run('node', ['scripts/notices.mjs']);
+node('scripts/setup.mjs');
+node('scripts/tesseract.mjs');
+node('scripts/models.mjs', 'bundle', join('vendor', 'models'), 'restore', 'restore-gentle');
+node('scripts/ffmpeg.mjs');
+node('scripts/notices.mjs');
 
 // Build paths would otherwise reveal the builder's user name through panic messages.
 const cargoHome = process.env.CARGO_HOME ?? join(homedir(), '.cargo');
-process.env.RUSTFLAGS = [process.env.RUSTFLAGS, `--remap-path-prefix=${root}=/app`, `--remap-path-prefix=${cargoHome}=/cargo`]
+// The encoded form, since the plain one is cut at every space in a path.
+const given = process.env.CARGO_ENCODED_RUSTFLAGS?.split('\x1f') ?? process.env.RUSTFLAGS?.split(/\s+/) ?? [];
+process.env.CARGO_ENCODED_RUSTFLAGS = [...given, `--remap-path-prefix=${root}=/app`, `--remap-path-prefix=${cargoHome}=/cargo`]
   .filter(Boolean)
-  .join(' ');
+  .join('\x1f');
+delete process.env.RUSTFLAGS;
 mkdirSync(join(shell, 'binaries'), { recursive: true });
 copyFileSync(join(root, 'vendor/tesseract', `quirehut-tesseract${exe}`), join(shell, 'binaries', `quirehut-tesseract-${triple}${exe}`));
 
@@ -79,7 +86,7 @@ const packages = ['ff-worker', 'ff-cli', 'quirehut-desktop'].flatMap((p) => ['-p
 // The release check drives the installed worker. The harness stays outside the bundle.
 if (process.env.CI) packages.push('-p', 'ff-harness');
 const features = heif ? ['--features', 'ff-worker/heif'] : [];
-run('pnpm', ['tauri', 'build', '--no-bundle', '--config', config('build.json', early), '--', '--locked', ...packages, ...features], app);
+tauri('build', '--no-bundle', '--config', config('build.json', early), '--', '--locked', ...packages, ...features);
 for (const name of ['quirehut-worker', 'quirehut-cli']) {
   copyFileSync(join(root, 'target/release', name + exe), join(shell, 'binaries', `${name}-${triple}${exe}`));
 }
@@ -89,7 +96,7 @@ const requested = wanted.split(',').map((s) => s.trim()).filter(Boolean);
 // A separate dmg-only Tauri call rebuilds the app, signs every helper again and then deletes the app.
 const localMac = platform === 'darwin' && !process.env.APPLE_CERTIFICATE;
 if (localMac && requested.includes('dmg') && !requested.includes('app')) requested.unshift('app');
-run('pnpm', ['tauri', 'bundle', '--config', config('bundle.json', bundle), '--bundles', requested.join(',')], app);
+tauri('bundle', '--config', config('bundle.json', bundle), '--bundles', requested.join(','));
 if (platform === 'win32' && requested.includes('nsis')) {
   // Build the smaller Standard installer without the embedded WebView2 runtime alongside the full offline one.
   const nsisDir = join(root, 'target/release/bundle/nsis');
@@ -106,7 +113,7 @@ if (platform === 'win32' && requested.includes('nsis')) {
         nsis: { installerHooks: 'installer-standard.nsh' },
       },
     };
-    run('pnpm', ['tauri', 'bundle', '--config', config('bundle-standard.json', standardBundle), '--bundles', 'nsis'], app);
+    tauri('bundle', '--config', config('bundle-standard.json', standardBundle), '--bundles', 'nsis');
     const stdFiles = readdirSync(nsisDir).filter((f) => f.endsWith('.exe'));
     if (stdFiles.length !== 1) throw new Error(`Expected one standard Windows installer, found: ${stdFiles.join(', ')}`);
     rmSync(standardDir, { recursive: true, force: true });
