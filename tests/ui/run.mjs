@@ -2538,8 +2538,11 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     await page.getByRole('button', { name: 'Choose files' }).click();
     await page.waitForTimeout(800);
     await page.getByRole('combobox', { name: 'Size' }).selectOption('longest');
+    await page.getByRole('button', { name: 'Try one file', exact: true }).click();
+    await page.getByRole('button', { name: 'Run all 6' }).waitFor();
+    assert.equal(readdirSync(out).length, 0, 'a trial must not write to the chosen folder');
     await answer(out);
-    await page.getByRole('button', { name: 'Run on 6 files' }).click();
+    await page.getByRole('button', { name: 'Run all 6' }).click();
     await page.getByText('5 done, 1 failed').waitFor({ timeout: 30000 });
     await shot('batch');
     assert.equal(readdirSync(out).length, 5);
@@ -4999,7 +5002,11 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     await page.keyboard.press('ControlOrMeta+o');
     await page.getByRole('toolbar', { name: 'PDF tools' }).getByRole('tab', { name: 'Edit', exact: true }).click();
     const pdf = await check('pdf', 1);
-    assert.deepEqual(pdf.flat(), [false, false, false, true, true]);
+    assert.deepEqual(pdf.flat(), [false, false, true, true, true]);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const modes = page.getByRole('tablist', { name: 'Mode' });
+    await modes.waitFor();
+    assert.equal(await modes.locator('.bar-word:visible').count(), 6);
     await answer('hills.jpg');
     await page.keyboard.press('ControlOrMeta+o');
     await page.getByRole('toolbar', { name: 'Image tools' }).waitFor();
@@ -5084,12 +5091,15 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     await page.getByRole('toolbar', { name: 'PDF tools' }).waitFor();
     await page.getByText('Opening survey.pdf…').waitFor({ state: 'detached' });
     await page.unroute('**/call');
-    const modes = page.getByRole('tablist', { name: 'Mode' });
-    await modes.getByRole('tab', { name: 'Edit', exact: true }).click();
+    const mode = async (name) => {
+      await view().locator('.mode-picker .mode-trigger').press('Enter');
+      await view().getByRole('menuitemradio', { name, exact: true }).press('Enter');
+    };
+    await mode('Edit');
     const bar = await page.getByRole('toolbar', { name: 'PDF tools' }).boundingBox();
     assert.ok(bar.height <= 50, `the PDF tools take ${bar.height}px, a second row`);
     await shot('small-edit');
-    await modes.getByRole('tab', { name: 'Pages', exact: true }).click();
+    await mode('Pages');
     const cut = await view()
       .locator('.inspector')
       .evaluate((e) => e.scrollWidth - e.clientWidth);
