@@ -654,7 +654,7 @@ const green = (f) => f.finish(1, 'success');
 function brokenTest(f, id, name, step) {
   f.edit = (jobs, of) => {
     if (of !== id || f.run(id).conclusion !== 'failure') return;
-    for (const job of jobs) if (id === 2 && ['wait-for-ci', 'draft'].includes(job.name)) job.conclusion = 'skipped';
+    for (const job of jobs) if (id === 2 && /^(?:wait-for-ci|draft)$/.test(job.name)) job.conclusion = 'skipped';
     if (id === 2) jobs[2].conclusion = 'success';
     const job = jobs.find((j) => j.name.startsWith(name));
     Object.assign(job, { conclusion: 'failure', runner_id: 7, steps: [{ name: step, conclusion: 'failure' }] });
@@ -826,12 +826,12 @@ const section = (name) => release.split('\n  ' + name + ':\n')[1].split(/\n  (?:
 
 test('waiting for CI holds no write access and does not block another release', () => {
   const gate = section('wait-for-ci');
-  match(gate, /needs: \[media, build, build-intel, build-windows\]/);
+  match(gate, /needs: \[media, build, build-intel, build-windows, try-linux, try-windows\]/);
   match(gate, /if: \$\{\{ inputs.draft && !inputs.publish \}\}/);
   match(gate, /scripts\/publish.sh --wait-ci/);
   match(gate, /permissions:\n      contents: read\n      actions: read\n    steps:/);
   ok(!/write|concurrency|secrets\./.test(gate));
-  match(section('draft'), /needs: \[media, build, build-intel, build-windows, wait-for-ci\]/);
+  match(section('draft'), /needs: \[media, build, build-intel, build-windows, try-linux, try-windows, wait-for-ci\]/);
   const minutes = Number(gate.match(/timeout-minutes: (\d+)/)[1]);
   const script = Number(readFileSync('scripts/publish.sh', 'utf8').match(/date \+%s\) \+ (\d+) \* 3600/)[1]) * 60;
   const controller = Number(readFileSync('.github/workflows/prepare-release.yml', 'utf8').match(/timeout-minutes: (\d+)/)[1]);
@@ -839,7 +839,9 @@ test('waiting for CI holds no write access and does not block another release', 
 });
 
 test('a release build on main keeps its Rust libraries when a later step fails, but never an unfinished build', () => {
-  const steps = section('build').split('\n    steps: &steps\n')[1].split(/\n(?=      - )/);
+  const steps = section('build')
+    .split('\n    steps: &steps\n')[1]
+    .split(/\n(?=      - )/);
   const at = (text) => steps.findIndex((step) => step.includes(text));
   const cache = steps[at('uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 ')];
   match(cache, /save-if: \$\{\{ github.ref == 'refs\/heads\/main' \}\}/);
@@ -850,6 +852,96 @@ test('a release build on main keeps its Rust libraries when a later step fails, 
   match(steps[keep], /\n        if: github.ref == 'refs\/heads\/main'\n/);
   match(steps[keep], /run: echo "CACHE_ON_FAILURE=true" >> "\$GITHUB_ENV"/);
   equal(release.split('CACHE_ON_FAILURE').length, 2);
+});
+
+test('an interrupted trial of an installer is repeated for a draft, whatever files the builds have left', async () => {
+  const f = fixture();
+  f.add(1);
+  for (const name of ['installer-linux-x64', 'installer-windows-x64', 'tools-windows-x64', 'media-windows-x64'])
+    f.artifacts.push({ name, expired: false, size_in_bytes: 10 });
+  f.afterDispatch = (run) => {
+    if (run.id !== 2) return;
+    run.conclusion = 'failure';
+    f.saved = f.release;
+    delete f.release;
+  };
+  let id;
+  f.edit = (jobs, of) => {
+    if (of !== 2 || jobs[2].conclusion !== 'cancelled') return;
+    jobs[2].conclusion = 'success';
+    const target = jobs.find((job) => job.name.startsWith('try-windows'));
+    id = target.id;
+    Object.assign(target, { conclusion: 'cancelled', runner_id: 0 });
+  };
+  equal((await f.execute()).public, true);
+  equal(f.calls[1].path, 'actions/jobs/' + id + '/rerun');
+});
+
+test('a build that left its test tools cannot be repeated for a draft', async () => {
+  const f = fixture();
+  f.add(1);
+  f.artifacts.push({ name: 'tools-linux-x64', expired: false, size_in_bytes: 10 });
+  f.afterDispatch = (run) => {
+    run.conclusion = 'failure';
+    delete f.release;
+  };
+  await rejects(f.execute(), /colliding artifact/);
+  equal(f.calls.length, 1);
+});
+
+const stepScript = (job, name) =>
+  section(job)
+    .split('      - name: ' + name + '\n')[1]
+    .split('        run: |\n')[1]
+    .split(/\n(?! {10}|$)/)[0]
+    .replaceAll(/^ {10}/gm, '');
+
+test('Linux and Windows installers are tried in a job of their own on exactly the files that were built', (t) => {
+  for (const [job, build] of [
+    ['try-linux', 'build'],
+    ['try-windows', 'build-windows'],
+  ]) {
+    match(section(job), new RegExp('\\n    needs: ' + build + '\\n'));
+    ok(section(build).includes('_x64: ${{ steps.sums.outputs.sums }}'));
+    ok(!/pnpm|cargo|rustup|secrets\\.|package\\.mjs/.test(section(job)), job);
+  }
+  // Without this condition a missing Mac would also hold up the trial on Linux.
+  match(section('try-linux'), /if: \$\{\{ !cancelled\(\) && !inputs.publish && needs.build.outputs.linux_x64 != '' \}\}/);
+  const record = stepScript('build', 'Record the checksums of the installers for their trial');
+  const check = stepScript('try-linux', 'Check the downloaded files against the checksums of the build');
+  const cwd = mkdtempSync(join(tmpdir(), 'try & check '));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const bash = (script, env) =>
+    spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script], {
+      cwd,
+      encoding: 'utf8',
+      env: { ...process.env, ...env },
+    });
+  const fresh = () => {
+    rmSync(join(cwd, 'installers'), { recursive: true, force: true });
+    mkdirSync(join(cwd, 'installers'));
+    for (const name of ['QuireHut-linux-x64.deb', 'QuireHut-linux-x64.AppImage', 'QuireHut-linux-x64-setup.tar.gz'])
+      writeFileSync(join(cwd, 'installers', name), 'bytes of ' + name);
+  };
+  fresh();
+  const recorded = bash(record, { GITHUB_OUTPUT: join(cwd, 'output') });
+  equal(recorded.status, 0, recorded.stderr);
+  const sums = readFileSync(join(cwd, 'output'), 'utf8').match(/^sums<<(\S+)\n([\s\S]*)\n\1\n$/)[2];
+  equal(sums.split('\n').length, 3);
+  const verdict = (text = sums) => bash(check, { SUMS: text }).status === 0;
+  equal(verdict(), true);
+  // Git for Windows marks the files as binary.
+  equal(verdict(sums.replaceAll('  ', ' *')), true);
+  equal(verdict(''), false);
+  equal(verdict(sums + '\nno checksum'), false);
+  writeFileSync(join(cwd, 'installers/QuireHut-linux-x64.deb'), 'other bytes');
+  equal(verdict(), false);
+  fresh();
+  writeFileSync(join(cwd, 'installers/extra.exe'), 'not recorded');
+  equal(verdict(), false);
+  fresh();
+  rmSync(join(cwd, 'installers/QuireHut-linux-x64.deb'));
+  equal(verdict(), false);
 });
 
 test('the step that writes a draft looks at CI immediately before and writes nothing when it is not green', (t) => {

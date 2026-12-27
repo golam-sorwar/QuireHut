@@ -1,4 +1,4 @@
-import { deepStrictEqual, doesNotMatch, fail, match, rejects, strictEqual } from 'node:assert';
+import { deepStrictEqual, doesNotMatch, fail, match, ok, rejects, strictEqual } from 'node:assert';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { planRetry, recover } from './ci-recover.mjs';
@@ -433,6 +433,8 @@ function trial(branch = 'work/fix-mac-release-bundle') {
     { ...passed, name: 'build-windows (windows-2022, windows-x64)', id: 15 },
     { ...job, name: 'draft', id: 16, conclusion: 'skipped' },
     { ...job, name: 'publish', id: 17, conclusion: 'skipped' },
+    { ...passed, name: 'try-linux (ubuntu-24.04, linux-x64)', id: 20 },
+    { ...passed, name: 'try-windows (windows-2022, windows-x64)', id: 21 },
   ];
   const artifacts = [
     'media-windows-x64',
@@ -440,6 +442,8 @@ function trial(branch = 'work/fix-mac-release-bundle') {
     'installer-linux-x64',
     'installer-windows-x64',
     'tried-linux-x64-attempt-1',
+    'tools-linux-x64',
+    'tools-windows-x64',
   ].map((name) => ({ name, expired: false, size_in_bytes: 100 }));
   const state = {
     trigger,
@@ -483,6 +487,8 @@ test('an owner trial can recover an unassigned installer job on the current work
   const windows = trial();
   [windows.jobs[0].name, windows.jobs[4].name] = [windows.jobs[4].name, windows.jobs[0].name];
   windows.artifacts[3].name = 'installer-macos-apple-silicon';
+  windows.artifacts.pop();
+  windows.jobs.pop();
   await recover(windows.trigger, windows);
   deepStrictEqual(windows.posts, [10]);
 });
@@ -516,10 +522,44 @@ test('media recovery requires the dependent Windows job to have produced no payl
     if (!retained) {
       s.jobs[4].conclusion = 'skipped';
       s.artifacts.splice(2, 1);
+      s.artifacts.pop();
     }
     await recover(s.trigger, s);
     deepStrictEqual(s.posts, retained ? [] : [10]);
   }
+});
+
+test('an interrupted trial of an installer is repeated without building the installer again', async () => {
+  for (const [at, target] of [
+    [7, 'linux'],
+    [8, 'windows'],
+  ]) {
+    const s = trial();
+    // The Mac was built, and the machine that should try the other installer never came.
+    [s.jobs[0].name, s.jobs[at].name] = [s.jobs[at].name, s.jobs[0].name];
+    ok(s.jobs[0].name.startsWith('try-' + target));
+    s.artifacts.push({ ...s.artifacts[0], name: 'installer-macos-apple-silicon' });
+    await recover(s.trigger, s);
+    deepStrictEqual(s.posts, [10]);
+
+    // Without the installer of the build there is nothing to try again.
+    const lost = trial();
+    [lost.jobs[0].name, lost.jobs[at].name] = [lost.jobs[at].name, lost.jobs[0].name];
+    lost.artifacts.push({ ...lost.artifacts[0], name: 'installer-macos-apple-silicon' });
+    lost.artifacts.splice(
+      lost.artifacts.findIndex((a) => a.name === 'tools-' + target + '-x64'),
+      1,
+    );
+    await recover(lost.trigger, lost);
+    deepStrictEqual(lost.posts, []);
+  }
+  // An installer that does not work is no interruption.
+  const release = { ...run, path: '.github/workflows/release.yml' };
+  const others = ['draft', 'publish'].map((name, i) => ({ ...job, id: 30 + i, name, conclusion: 'skipped' }));
+  const failed = { ...transfer('Install it and try it'), name: 'try-windows (windows-2022, windows-x64)' };
+  strictEqual(await planRetry(release, [failed, ...others], log('ETIMEDOUT')), null);
+  const download = { ...transfer('Run actions/download-artifact@v8'), name: failed.name };
+  strictEqual((await planRetry(release, [download, ...others], log('ECONNRESET')))?.jobId, job.id);
 });
 
 test('release events without an owner trial never enter the recovery loop', async () => {

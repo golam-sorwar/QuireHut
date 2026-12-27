@@ -163,6 +163,8 @@ required_draft_jobs=(
   "build (macos-15, macos-apple-silicon)"
   "build-intel (macos-15-intel, macos-intel)"
   "build-windows (windows-2022, windows-x64)"
+  "try-linux (ubuntu-24.04, linux-x64)"
+  "try-windows (windows-2022, windows-x64)"
   "wait-for-ci"
   "draft"
 )

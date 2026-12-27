@@ -66,13 +66,15 @@ ci_jobs='{"total_count":7,"jobs":[
   {"name":"test (macos-15, false, macos-apple-silicon)","conclusion":"success"},
   {"name":"test (windows-2022, false)","conclusion":"success"}
 ]}'
-draft_jobs='{"total_count":8,"jobs":[
+draft_jobs='{"total_count":10,"jobs":[
   {"name":"plan","conclusion":"success"},
   {"name":"media","conclusion":"success"},
   {"name":"build (ubuntu-24.04, linux-x64)","conclusion":"success"},
   {"name":"build (macos-15, macos-apple-silicon)","conclusion":"success"},
   {"name":"build-intel (macos-15-intel, macos-intel)","conclusion":"success"},
   {"name":"build-windows (windows-2022, windows-x64)","conclusion":"success"},
+  {"name":"try-linux (ubuntu-24.04, linux-x64)","conclusion":"success"},
+  {"name":"try-windows (windows-2022, windows-x64)","conclusion":"success"},
   {"name":"wait-for-ci","conclusion":"success"},
   {"name":"draft","conclusion":"success"}
 ]}'
@@ -357,7 +359,8 @@ reject expired_artifact --check-publish 'is expired'
 reject missing_intel_artifact --check-publish 'is missing'
 reject duplicate_artifact --check-publish 'is duplicate'
 for name in plan media 'build (ubuntu-24.04, linux-x64)' 'build (macos-15, macos-apple-silicon)' \
-  'build-intel (macos-15-intel, macos-intel)' 'build-windows (windows-2022, windows-x64)' wait-for-ci draft; do
+  'build-intel (macos-15-intel, macos-intel)' 'build-windows (windows-2022, windows-x64)' \
+  'try-linux (ubuntu-24.04, linux-x64)' 'try-windows (windows-2022, windows-x64)' wait-for-ci draft; do
   reject "drop_draft_job:$name" --check-publish "'$name' in run 101 (attempt 2) is missing"
 done
 for name in media-source linux-x64 macos-apple-silicon macos-intel windows-x64; do

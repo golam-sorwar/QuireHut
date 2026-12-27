@@ -118,17 +118,23 @@ test('each installer needs a successful launch and signing step in the accepted 
     'build (macos-15, macos-apple-silicon)',
     'build-intel (macos-15-intel, macos-intel)',
     'build-windows (windows-2022, windows-x64)',
+    'try-linux (ubuntu-24.04, linux-x64)',
+    'try-windows (windows-2022, windows-x64)',
     'wait-for-ci',
     'draft',
-  ].map((name) => ({
-    name,
-    run_attempt: 2,
-    conclusion: 'success',
-    steps: ['Install it and try it', 'Sign the Tauri updater package', 'Test the Linux setup wizard'].map((name) => ({
-      name,
-      conclusion: 'success',
-    })),
-  }));
+  ].map((name) => {
+    const sign = ['Sign the Tauri updater package'];
+    const attempt = ['Install it and try it', 'Exercise local tools with the installed worker'];
+    const steps = name.startsWith('try-')
+      ? ['Check the downloaded files against the checksums of the build', ...attempt]
+      : name.includes('macos')
+        ? [...sign, ...attempt]
+        : name.startsWith('build')
+          ? sign
+          : [];
+    if (name.startsWith('try-linux')) steps.push('Test the Linux setup wizard');
+    return { name, run_attempt: 2, conclusion: 'success', steps: steps.map((name) => ({ name, conclusion: 'success' })) };
+  });
   checkJobs(jobs, 2);
   for (const { name } of jobs)
     assert.throws(() =>
@@ -141,8 +147,14 @@ test('each installer needs a successful launch and signing step in the accepted 
   jobs[2].run_attempt = 1;
   assert.throws(() => checkJobs(jobs, 2));
   jobs[2].run_attempt = 2;
-  jobs[2].steps[2].conclusion = 'skipped';
-  assert.throws(() => checkJobs(jobs, 2));
+  checkJobs(jobs, 2);
+  // Every one of these steps counts, in the job where it belongs.
+  for (const job of jobs)
+    for (const step of job.steps) {
+      step.conclusion = 'skipped';
+      assert.throws(() => checkJobs(jobs, 2), new RegExp(step.name), job.name);
+      step.conclusion = 'success';
+    }
 });
 
 test('the draft log must record every digest exactly once in checksum order', () => {

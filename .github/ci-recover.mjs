@@ -120,7 +120,8 @@ async function trialArtifacts(run, jobs, get) {
   const targets = new Set();
   const expected = new Set();
   for (const job of jobs) {
-    if (job.conclusion === 'skipped' || job.name === 'plan' || cleanup.test(job.name)) continue;
+    // A trial of an installer leaves nothing but diagnostics.
+    if (job.conclusion === 'skipped' || /^(?:plan$|try-(?:linux|windows) \()/.test(job.name) || cleanup.test(job.name)) continue;
     if (job.name === 'media') {
       if (job.conclusion === 'success') {
         expected.add('media-windows-x64');
@@ -132,7 +133,10 @@ async function trialArtifacts(run, jobs, get) {
       )?.[1];
       if (!target || targets.has(target) || (target === 'windows-x64' && media?.conclusion !== 'success')) return false;
       targets.add(target);
-      if (job.conclusion === 'success') expected.add('installer-' + target);
+      if (job.conclusion === 'success') {
+        expected.add('installer-' + target);
+        if (!target.startsWith('macos-')) expected.add('tools-' + target);
+      }
     }
   }
   const page = await get('actions/runs/' + run.id + '/artifacts?per_page=100');
@@ -203,7 +207,7 @@ export async function planRetry(run, jobs, get) {
   // A parallel failure of unknown origin must be investigated before anything is repeated.
   if (targets.length !== 1 || !['failure', 'cancelled'].includes(targets[0].conclusion)) return null;
   const job = targets[0];
-  if (run.path !== ci && !/^(?:media|build(?:-intel|-windows)? \(.+\)|wait-for-ci|draft)$/.test(job.name)) return null;
+  if (run.path !== ci && !/^(?:media|(?:build(?:-intel|-windows)?|try-(?:linux|windows)) \(.+\)|wait-for-ci|draft)$/.test(job.name)) return null;
   const reason = await cause(job, get, cancelled);
   return reason ? { jobId: job.id, delaySeconds, reason } : null;
 }

@@ -170,6 +170,9 @@ jobs:
           - { os: macos-15, name: macos-apple-silicon }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
+    # A Mac sets nothing here, and an empty value does not replace that of Linux.
+    outputs:
+      linux_x64: ${{ steps.sums.outputs.sums }}
     defaults: &defaults
       run:
         shell: bash
@@ -186,7 +189,7 @@ jobs:
           cache: pnpm
           cache-dependency-path: apps/desktop/pnpm-lock.yaml
       - if: runner.os == 'Linux'
-        run: sudo apt-get -o Acquire::Retries=3 update && sudo apt-get -o Acquire::Retries=3 install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libheif-dev nasm meson ninja-build pkgconf squashfs-tools lsof xvfb python3-gi gir1.2-gtk-3.0
+        run: sudo apt-get -o Acquire::Retries=3 update && sudo apt-get -o Acquire::Retries=3 install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libheif-dev nasm meson ninja-build pkgconf squashfs-tools
       - if: runner.os == 'Windows'
         run: choco install -y nasm && echo "C:\Program Files\NASM" >> "$GITHUB_PATH"
       - run: rustup toolchain install 1.100.1 --profile minimal
@@ -398,15 +401,15 @@ jobs:
           }
           NODE
           done
-      - name: Test the Linux setup wizard
-        if: runner.os == 'Linux'
-        run: |
-          tar xzf installers/QuireHut-linux-x64-setup.tar.gz -C "$RUNNER_TEMP"
-          cd "$RUNNER_TEMP/QuireHut-Setup"
-          xvfb-run -a /usr/bin/python3 "$GITHUB_WORKSPACE/scripts/test-linux-setup.py"
-      - name: Install it and try it
+      # A Mac tries its own installer here. The others only build, and a job of its own tries the uploaded files,
+      # so that a trial can be repeated without a new build.
+      - &try
+        name: Install it and try it
+        if: runner.os == 'macOS' || startsWith(github.job, 'try-')
         run: node scripts/try-package.mjs ${{ matrix.name }}
-      - name: Exercise local tools with the installed worker
+      - &try-offline
+        name: Exercise local tools with the installed worker
+        if: runner.os == 'macOS' || startsWith(github.job, 'try-')
         env: { FF_PROFILE: release }
         run: |
           if [[ "$RUNNER_OS" == Linux ]]; then
@@ -416,8 +419,9 @@ jobs:
           else
             node scripts/test-offline.mjs --cli "$LOCALAPPDATA/QuireHut/quirehut-cli.exe"
           fi
-      - uses: actions/upload-artifact@v7
-        if: always()
+      - &tried
+        uses: actions/upload-artifact@v7
+        if: always() && (runner.os == 'macOS' || startsWith(github.job, 'try-'))
         with:
           name: tried-${{ matrix.name }}-attempt-${{ github.run_attempt }}
           path: tried/
@@ -431,6 +435,31 @@ jobs:
           path: installers/
           if-no-files-found: error
           retention-days: 7
+      # The trial also drives the installed worker through this program and the page. Neither is released.
+      # An archive keeps the permission to run it.
+      - name: Pack the tools of the trial
+        if: runner.os != 'macOS'
+        run: |
+          mkdir tools
+          tar -czf tools/tools.tar.gz target/release/ff-harness${{ runner.os == 'Windows' && '.exe' || '' }} apps/desktop/dist
+      - uses: actions/upload-artifact@v7
+        if: runner.os != 'macOS'
+        with:
+          name: tools-${{ matrix.name }}
+          compression-level: 0
+          path: tools/
+          if-no-files-found: error
+          retention-days: 7
+      # Last, so that a trial only starts when all of its files were uploaded.
+      - name: Record the checksums of the installers for their trial
+        if: runner.os != 'macOS'
+        id: sums
+        run: |
+          {
+            echo "sums<<END"
+            (cd installers && sha256sum -- *)
+            echo "END"
+          } >> "$GITHUB_OUTPUT"
   build-intel:
     needs: plan
     if: ${{ !inputs.publish && (inputs.intel || inputs.draft) }}
@@ -451,15 +480,74 @@ jobs:
           - { os: windows-2022, name: windows-x64 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
+    outputs:
+      windows_x64: ${{ steps.sums.outputs.sums }}
     defaults: *defaults
     steps: *steps
+  # A fresh machine without the libraries and programs of the build, as on the computer of a person.
+  try-linux:
+    # A Mac that is missing in the same matrix does not hold up this trial.
+    if: ${{ !cancelled() && !inputs.publish && needs.build.outputs.linux_x64 != '' }}
+    needs: build
+    strategy:
+      matrix:
+        include:
+          - { os: ubuntu-24.04, name: linux-x64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults: *defaults
+    steps: &try-steps
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v7
+        with: { node-version: 26, package-manager-cache: false }
+      - uses: actions/download-artifact@v8
+        with:
+          name: installer-${{ matrix.name }}
+          path: installers
+      - name: Check the downloaded files against the checksums of the build
+        run: |
+          export LC_ALL=C
+          printf '%s\n' "$SUMS" > installers.sums
+          (cd installers && sha256sum --check --strict ../installers.sums)
+          # A file without a recorded checksum was not part of the build.
+          diff <(sed -E 's/^[0-9a-f]{64} [ *]//' installers.sums | sort) <(ls -A installers | sort)
+        env:
+          SUMS: ${{ needs.build.outputs.linux_x64 || needs.build-windows.outputs.windows_x64 }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: tools-${{ matrix.name }}
+          path: tools
+      - run: tar -xzf tools/tools.tar.gz
+      - if: runner.os == 'Linux'
+        run: sudo apt-get -o Acquire::Retries=3 update && sudo apt-get -o Acquire::Retries=3 install -y lsof xvfb python3-gi gir1.2-gtk-3.0
+      - name: Test the Linux setup wizard
+        if: runner.os == 'Linux'
+        run: |
+          tar xzf installers/QuireHut-linux-x64-setup.tar.gz -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP/QuireHut-Setup"
+          xvfb-run -a /usr/bin/python3 "$GITHUB_WORKSPACE/scripts/test-linux-setup.py"
+      - *try
+      - *try-offline
+      - *tried
+  try-windows:
+    if: ${{ !inputs.publish }}
+    needs: build-windows
+    strategy:
+      matrix:
+        include:
+          - { os: windows-2022, name: windows-x64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults: *defaults
+    steps: *try-steps
 
   # The release controller builds the installers while CI still runs. This job starts after the last
   # installer, so that a missing Mac can be recovered at once. It waits outside the group release-write
   # and can only read. The wait also ends when the controller stops or main moves.
   wait-for-ci:
     if: ${{ inputs.draft && !inputs.publish }}
-    needs: [media, build, build-intel, build-windows]
+    needs: [media, build, build-intel, build-windows, try-linux, try-windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 255
     permissions:
@@ -479,7 +567,7 @@ jobs:
   # The owner looks at the draft, then promotes that exact run without rebuilding.
   draft:
     if: ${{ inputs.draft && !inputs.publish }}
-    needs: [media, build, build-intel, build-windows, wait-for-ci]
+    needs: [media, build, build-intel, build-windows, try-linux, try-windows, wait-for-ci]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     concurrency: { group: release-write, cancel-in-progress: false }

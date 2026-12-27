@@ -100,6 +100,8 @@ export function checkJobs(jobs, attempt) {
     'build (macos-15, macos-apple-silicon)',
     'build-intel (macos-15-intel, macos-intel)',
     'build-windows (windows-2022, windows-x64)',
+    'try-linux (ubuntu-24.04, linux-x64)',
+    'try-windows (windows-2022, windows-x64)',
     'wait-for-ci',
     'draft',
   ];
@@ -109,17 +111,21 @@ export function checkJobs(jobs, attempt) {
     const [job] = matches;
     assert.equal(job.conclusion, 'success', name);
     assert.equal(job.run_attempt, attempt, 'Mixed attempts for ' + name);
-    if (name.startsWith('build')) {
-      for (const step of [
-        'Install it and try it',
-        'Sign the Tauri updater package',
-        ...(name.includes('ubuntu') ? ['Test the Linux setup wizard'] : []),
-      ]) {
-        assert(
-          job.steps.some((s) => s.name === step && s.conclusion === 'success'),
-          'Unverified step ' + step,
-        );
-      }
+    const build = name.startsWith('build');
+    const trial = name.startsWith('try-');
+    // A Mac builds and tries its installer in one job.
+    for (const step of [
+      ...(build ? ['Sign the Tauri updater package'] : []),
+      ...(trial ? ['Check the downloaded files against the checksums of the build'] : []),
+      ...(name.startsWith('try-linux') ? ['Test the Linux setup wizard'] : []),
+      ...(trial || (build && name.includes('macos'))
+        ? ['Install it and try it', 'Exercise local tools with the installed worker']
+        : []),
+    ]) {
+      assert(
+        job.steps.some((s) => s.name === step && s.conclusion === 'success'),
+        'Unverified step ' + step + ' in ' + name,
+      );
     }
   }
 }

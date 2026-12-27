@@ -53,7 +53,7 @@ export function requiredJobs(kind) {
     .split('required_' + kind + '_jobs=(\n')[1]
     ?.split('\n)')[0];
   const names = list?.split('\n').map((line) => line.match(/^  "([^"]+)"$/)?.[1]);
-  ok(names?.every(Boolean) && names.length >= (kind === 'ci' ? 7 : 8), 'Cannot read the release gates');
+  ok(names?.every(Boolean) && names.length >= (kind === 'ci' ? 7 : 10), 'Cannot read the release gates');
   return names;
 }
 
@@ -70,7 +70,9 @@ function passed(jobs, name) {
 function assertNoCollision(jobs, jobId, artifacts, attempt) {
   const name = jobs.find((j) => j.id === jobId)?.name;
   const target = name?.match(/^build(?:-intel|-windows)? \([^,]+, ([a-z0-9-]+)\)$/)?.[1];
-  ok(target || ['plan', 'media', 'wait-for-ci', 'draft'].includes(name), 'Unknown retry scope');
+  // These jobs leave nothing but diagnostics, which carry the number of their attempt.
+  const harmless = /^(?:try-(?:linux|windows) \([^()]+\)|wait-for-ci|draft)$/.test(name);
+  ok(target || harmless || ['plan', 'media'].includes(name), 'Unknown retry scope');
   for (const artifact of artifacts) {
     const diagnostic = artifact.name.match(/^tried-[a-z0-9-]+-attempt-([1-9]\d*)$/);
     if (diagnostic && Number(diagnostic[1]) <= attempt) continue;
@@ -78,8 +80,8 @@ function assertNoCollision(jobs, jobId, artifacts, attempt) {
       !diagnostic &&
         artifact.expired === false &&
         artifact.size_in_bytes > 0 &&
-        (['wait-for-ci', 'draft'].includes(name) ||
-          (target && artifact.name !== 'installer-' + target) ||
+        (harmless ||
+          (target && !['installer-' + target, 'tools-' + target].includes(artifact.name)) ||
           (name === 'media' && !/(-windows-x64|-media-source)$/.test(artifact.name))),
       'An expired or colliding artifact prevents safe recovery',
     );
