@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { backToNote, selectedLocation, usePlace } from '@/notes/jump';
 import { isSpreadsheet } from '@/spreadsheet/open';
 import { nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 import type { OpenedFile } from '@/bindings/OpenedFile';
@@ -151,7 +152,28 @@ function back() {
   view.value.panel = null;
   void nextTick(() => view.value?.grid?.focus());
 }
-if (source.value && !comparing.value) void load(source.value);
+const linked = usePlace(
+  () => source.value?.handle,
+  async (place) => {
+    const file = source.value;
+    if (!file || !place.cells) return;
+    if (!view.value || (place.sheet && view.value.sheet.name !== place.sheet)) await load(file, place.sheet);
+    const v = view.value;
+    if (!v || (place.sheet && place.sheet !== v.sheet.name)) return;
+    if (v.table || v.compare || comparing.value) {
+      notify('The original sheet is needed', 'Go back to the original sheet and reopen the link.');
+      return;
+    }
+    await nextTick();
+    const loc = selectedLocation(place.cells, v.rows, v.columns);
+    if (!loc) return notify('These cells are hidden', 'Check the filter or the sheet before opening the link again.');
+    const [r, c, rr, cc] = loc;
+    v.grid?.select(r, c);
+    if (r !== rr || c !== cc) v.grid?.select(rr, cc, true);
+    v.grid?.focus();
+  },
+);
+if (source.value && !comparing.value && !linked.value) void load(source.value);
 </script>
 <template>
   <DataStudio
@@ -205,6 +227,7 @@ if (source.value && !comparing.value) void load(source.value);
         source ? { label: 'Try again', run: () => source && load(source, attempted) } : { label: 'Choose another', run: pick }
       "
     />
+    <button v-if="linked && source" class="btn quiet return-note" @click="backToNote(source.handle)">Back to note</button>
     <WorkbookScreen
       v-if="view"
       :view="view"

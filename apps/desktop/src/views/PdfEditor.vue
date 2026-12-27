@@ -16,6 +16,9 @@ import type { Area } from '@/bindings/Area';
 import AppIcon from '@/components/AppIcon.vue';
 import ModalDialog from '@/components/ModalDialog.vue';
 import TileSurface from '@/components/TileSurface.vue';
+import AddToNote from '@/notes/links/AddToNote.vue';
+import { backToNote, usePlace } from '@/notes/jump';
+import PrivateNotes from '@/documents/privateNotes/PrivateNotes.vue';
 import BookmarkPanel from '@/editor/BookmarkPanel.vue';
 import LinkedCompare from '@/editor/LinkedCompare.vue';
 import MagnifierLens from '@/editor/MagnifierLens.vue';
@@ -85,6 +88,8 @@ const openedMode = (mode: string): Mode =>
     : 'view';
 const ed = createEditor(props.tab, openedMode(props.tab.mode));
 provide(editorKey, ed);
+const privateNotes = useTemplateRef<InstanceType<typeof PrivateNotes>>('privateNotes');
+const privateOpen = ref(false);
 const prefix = useId();
 const modeTab = computed(() => (ed.mode.value === 'add' ? 'edit' : ed.mode.value));
 watch(
@@ -210,6 +215,15 @@ function goTo(i: number, y = 0) {
   });
 }
 ed.goTo = goTo;
+const linked = usePlace(
+  () => props.tab.file.handle,
+  (place) => {
+    if (!place.page) return;
+    const p = place.page - 1;
+    if (!pages.value[p]) return notify('This page is unavailable', 'Return to the note to check the link.');
+    void nextTick(() => requestAnimationFrame(() => goTo(p)));
+  },
+);
 ed.reveal = jumpTo;
 function stepTrail(by: -1 | 1) {
   const list = trail.value.list.slice();
@@ -341,6 +355,9 @@ watch(auto, (on) => {
     return;
   }
   autoFrame = requestAnimationFrame(autoTick);
+});
+watch(quiet, (on) => {
+  if (on) privateNotes.value?.close();
 });
 watch(reader, (on) => {
   if (on) panelMounted.value = true;
@@ -772,6 +789,25 @@ useShortcuts({
         </div>
       </div>
       <span class="grow" />
+      <button
+        v-if="ed.mode.value === 'view' && tab.session.info.type === 'pdf'"
+        type="button"
+        class="btn quiet private-toggle"
+        aria-label="Add note"
+        title="Add note"
+        :aria-expanded="privateOpen"
+        @click="privateNotes?.open()"
+      >
+        <AppIcon name="book" :size="16" /><span class="bar-word">Add note</span>
+      </button>
+      <button v-if="linked" type="button" class="btn quiet" @click="backToNote(tab.file.handle)">Back to note</button>
+      <AddToNote
+        v-if="!privateOpen && ed.mode.value === 'view' && tab.session.info.type === 'pdf'"
+        :file="tab.file"
+        :session="tab.session"
+        :page="(ed.selected.value?.page ?? ed.current.value) + 1"
+        :quote="ed.selected.value?.text"
+      />
       <button type="button" class="icon-btn" aria-label="Find" :title="hint('find')" @click="openSearch">
         <AppIcon name="search" />
       </button>
@@ -937,7 +973,7 @@ useShortcuts({
         role="tabpanel"
         :aria-labelledby="prefix + 'rail-outline'"
       >
-        <BookmarkPanel v-if="side === 'outline'" />
+        <BookmarkPanel v-if="side === 'outline'" :read-only="preview" />
       </div>
     </nav>
     <div class="centre" :id="prefix + 'canvas'" role="tabpanel" :aria-labelledby="prefix + modeTab">
@@ -1050,7 +1086,16 @@ useShortcuts({
         <div class="progress unknown"><i /></div>
       </div>
     </div>
-    <PdfInspector v-if="!preview" />
+    <PdfInspector v-if="!preview" :inert="privateOpen" />
+    <PrivateNotes v-if="tab.session.info.type === 'pdf'" ref="privateNotes" @visible="privateOpen = $event">
+      <template #link="{ page }"
+        ><AddToNote
+          :file="tab.file"
+          :session="tab.session"
+          :page="page + 1"
+          :quote="ed.selected.value?.page === page ? ed.selected.value.text : undefined"
+      /></template>
+    </PrivateNotes>
     <div class="status num">
       <form class="jump" @submit.prevent="leap">
         <label
@@ -1620,7 +1665,12 @@ useShortcuts({
   }
 }
 .editor.preview:not(.quiet) {
-  grid-template: auto minmax(0, 1fr) 32px / 148px minmax(0, 1fr);
+  grid-template: auto minmax(0, 1fr) 36px / 176px minmax(0, 1fr);
+}
+@media (min-width: 1100px) {
+  .editor.preview:has(> .private-notes) .centre {
+    margin-right: 296px;
+  }
 }
 .editor.preview.norail:not(.quiet) {
   grid-template-columns: minmax(0, 1fr);

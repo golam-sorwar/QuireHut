@@ -6,6 +6,7 @@ import type { FormField } from '@/bindings/FormField';
 import type { Point } from '@/bindings/Point';
 import type { TextRun } from '@/bindings/TextRun';
 import type { TextBlock } from '@/bindings/TextBlock';
+import PageMark from '@/documents/privateNotes/PageMark.vue';
 import AreaBox from '@/components/AreaBox.vue';
 import TileSurface from '@/components/TileSurface.vue';
 import ArrangeLayer from './ArrangeLayer.vue';
@@ -514,6 +515,7 @@ function remark(page: number, index: number, kind: string) {
     :data-page="page"
     :style="{ width: `${display.width * zoom}px`, height: `${display.height * zoom}px` }"
   >
+    <PageMark v-if="ed.tab.session.info.type === 'pdf' && mode === 'view'" :page="page" />
     <div class="rotor" :style="rotor">
       <TileSurface
         class="page"

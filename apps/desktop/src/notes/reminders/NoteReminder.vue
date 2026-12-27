@@ -6,6 +6,7 @@ import ModalDialog from '@/components/ModalDialog.vue';
 import { report } from '@/lib/store';
 import { localDate, scheduled } from '../dates';
 import { alerts, saveReminder, due, upcomingDates } from './schedule';
+import { decodeLink, label, type Place } from '../links/place';
 import DueList from './DueList.vue';
 const props = defineProps<{ note: NoteFile | null; save: () => Promise<boolean> }>();
 const emit = defineEmits<{ due: [ids: string[]]; done: [ids: string[]] }>();
@@ -23,6 +24,7 @@ watch(
   },
   { immediate: true },
 );
+const places = computed(() => props.note?.links.map(decodeLink).filter((p): p is Place => !!p) ?? []);
 const current = computed(() => alerts.value.find((r) => r.note === props.note?.id && r.state !== 'done'));
 const draft = ref<Reminder | null>(null),
   busy = ref(false);
@@ -39,7 +41,8 @@ async function open() {
   const n = props.note;
   if (!n?.id) return;
   if (current.value) {
-    draft.value = { ...current.value };
+    const place = places.value.find((p) => p.key === current.value?.place)?.key;
+    draft.value = { ...current.value, place };
     return;
   }
   draft.value = {
@@ -50,6 +53,7 @@ async function open() {
     repeat: 'once',
     zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     note: n.id,
+    place: places.value.length === 1 ? places.value[0]?.key : undefined,
     state: 'waiting',
     laterUntil: null,
     shown: [],
@@ -112,6 +116,12 @@ async function submit() {
           </select></label
         >
       </div>
+      <label v-if="places.length"
+        >Open when due<select v-model="draft.place" class="input">
+          <option :value="undefined">This note</option>
+          <option v-for="p in places" :key="p.key" :value="p.key">{{ label(p) }}</option>
+        </select></label
+      >
       <p class="muted">{{ draft.zone }} · Without a time, reminders are due at 09:00.</p>
       <div v-if="upcoming.length">
         Next dates

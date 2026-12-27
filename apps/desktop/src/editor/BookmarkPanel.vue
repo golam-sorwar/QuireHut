@@ -5,6 +5,7 @@ import type { OutlineItem } from '@/bindings/OutlineItem';
 import AppIcon from '@/components/AppIcon.vue';
 import { editorKey } from '@/lib/editor';
 import { flatten, indent, outdent, remove, shift, type Row } from '@/lib/outline';
+const props = defineProps<{ readOnly?: boolean }>();
 const ed = inject(editorKey)!,
   box = useTemplateRef<HTMLElement>('box'),
   naming = ref(''),
@@ -24,7 +25,7 @@ function choose(r: Row) {
 }
 /** Writes a changed tree and keeps the same bookmark chosen. */
 async function write(next: { items: OutlineItem[]; at: number } | null) {
-  if (!next || !(await ed.edit({ op: 'set-outline', items: next.items }))) return;
+  if (props.readOnly || !next || !(await ed.edit({ op: 'set-outline', items: next.items }))) return;
   chosen.value = next.at;
   await nextTick();
   box.value?.querySelector<HTMLElement>('.mark.on .go')?.focus();
@@ -70,7 +71,7 @@ async function add() {
         {{ r.item.title || 'No name' }}
       </button>
     </div>
-    <form v-if="now" class="stack" @submit.prevent="change({ title: title.trim() })">
+    <form v-if="now && !readOnly" class="stack" @submit.prevent="change({ title: title.trim() })">
       <input v-model="title" class="input" aria-label="Bookmark name" />
       <button type="submit" class="btn" :disabled="ed.busy.value || !title.trim() || title.trim() === now.item.title">
         Rename
@@ -112,7 +113,7 @@ async function add() {
         Point to page {{ ed.current.value + 1 }}
       </button>
     </form>
-    <form class="stack" @submit.prevent="add">
+    <form v-if="!readOnly" class="stack" @submit.prevent="add">
       <input
         v-model="naming"
         class="input"

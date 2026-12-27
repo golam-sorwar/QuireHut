@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, shallowRef, watchEffect, type Component } from 'vue';
+import AddToNote from '@/notes/links/AddToNote.vue';
 import WorkGrid from '@/components/grid/WorkGrid.vue';
 import { columnName } from '@/components/grid/grid';
 import AppIcon from '@/components/AppIcon.vue';
@@ -64,6 +65,14 @@ function cell(r: number, c: number) {
   const view = props.view;
   return view.text(view.rows[r - 1]!, view.columns[c - 1]!);
 }
+const sample = computed(() => {
+  const { firstRow, firstColumn, lastRow, lastColumn } = props.view.selection;
+  return Array.from({ length: Math.min(2, lastRow - firstRow + 1) }, (_, i) =>
+    Array.from({ length: Math.min(3, lastColumn - firstColumn + 1) }, (_, j) =>
+      cell(firstRow + i, firstColumn + j).slice(0, 200),
+    ),
+  );
+});
 function style(r: number, c: number) {
   const view = props.view;
   const row = view.rows[r - 1]!,
@@ -105,6 +114,13 @@ function sheetKey(e: KeyboardEvent, index: number) {
   <div class="line">
     <output class="address clip" :title="selected.address">{{ selected.address }}</output>
     <textarea aria-label="Value or formula" class="value" :rows="selected.lines" :value="selected.value" wrap="off" readonly />
+    <AddToNote
+      v-if="view.file && !view.table && view.rows.length && view.columns.length"
+      :file="view.file"
+      :sheet="view.sheet.name"
+      :cells="selected.address"
+      :sample="sample"
+    />
     <span v-if="selected.merged" class="hint">Merged {{ selected.merged }}</span>
     <button
       type="button"

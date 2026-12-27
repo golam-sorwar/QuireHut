@@ -6,6 +6,7 @@ import NoticeLine from '@/components/work/NoticeLine.vue';
 import SourceEditor from '@/markdown/SourceEditor.vue';
 import NotePreview from '@/notes/NotePreview.vue';
 import { nameOf, notebook, problem, useDraft, type NoteList } from '@/notes/notebook';
+import { useLinkTarget } from '@/notes/links/target';
 import { pastedPicture } from '@/notes/pictures';
 import { put } from '@/lib/markdown/text';
 import { useShortcuts, useVisible } from '@/lib/shortcuts';
@@ -19,6 +20,7 @@ const links = parts['../notes/links/NoteLinks.vue'];
 const reminders = parts['../notes/reminders/NoteReminder.vue'];
 const due = ref<string[]>([]);
 const done = ref<string[]>([]);
+const linkPicker = useTemplateRef<{ key: (e: KeyboardEvent) => void }>('linkPicker');
 const source = useTemplateRef<InstanceType<typeof SourceEditor>>('source');
 const mode = useTemplateRef<HTMLButtonElement>('mode');
 const search = useTemplateRef<HTMLInputElement>('search');
@@ -31,6 +33,10 @@ const preview = ref(false);
 const deleted = shallowRef<NoteFile>();
 const { note, desk, edit, close, change, save, saving, dirty, failure, copied, tags, setTags } = useDraft(props.id, saved);
 
+useLinkTarget(save, (list, added) => {
+  books.value = list;
+  saved(added);
+});
 const query = ref('');
 const matches = shallowRef<NoteList>();
 const finding = ref(false);
@@ -214,6 +220,8 @@ function restore() {
   });
 }
 function editorKey(e: KeyboardEvent) {
+  linkPicker.value?.key(e);
+  if (e.defaultPrevented) return;
   if (e.key === 'Escape' && !e.isComposing && !desk.value?.extras.value.length) {
     e.preventDefault();
     mode.value?.focus();
@@ -279,7 +287,7 @@ onBeforeUnmount(() => {
       :message="error"
       :action="{ label: 'Try again', run: () => retry(), disabled: busy }"
     />
-    <section v-if="books === null" class="welcome stack">
+    <section v-if="books === null || (!books && error)" class="welcome stack">
       <AppIcon name="book" :size="40" />
       <h1>Notes &amp; Reminders</h1>
       <p>Your notes are normal files. Choose where to keep them.</p>
@@ -440,7 +448,18 @@ onBeforeUnmount(() => {
           @done="done = $event"
           @open="open"
         />
-        <component :is="links" v-if="links && note" :note="note" :save="save" @links="change({ links: $event })" />
+        <component
+          :is="links"
+          ref="linkPicker"
+          v-if="links && note"
+          :notes="books.notes"
+          :desk="desk"
+          @open="open"
+          @focus="source?.focus()"
+          :note="note"
+          :save="save"
+          @links="change({ links: $event })"
+        />
         <template v-if="note && desk">
           <NotePreview v-if="preview" :key="desk.session" :desk="desk" />
           <SourceEditor

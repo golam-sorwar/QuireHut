@@ -99,7 +99,10 @@ export async function launch({
     );
     await page.goto(url);
     await observeNotices();
-    page.on('domcontentloaded', () => observeNotices().catch((e) => errors.push(String(e))));
+    page.on('domcontentloaded', () => {
+      // A force-restart first visits about:blank. Only the app document can produce notices.
+      if (page.url() !== 'about:blank') void observeNotices().catch((e) => errors.push(String(e)));
+    });
     await page.getByRole('heading', { level: 1 }).waitFor();
     return {
       page,

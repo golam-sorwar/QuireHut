@@ -57,6 +57,7 @@ pub fn reads_whole_files(kind: &str) -> bool {
         kind,
         "sheet.summary"
             | "sheet.content"
+            | "sheet.plain"
             | "sheet.export"
             | "api.shape"
             | "api.sample"

@@ -106,3 +106,14 @@ it('shows only the next three future occurrences of an existing repeat, in its s
   expect(upcomingDates(monthly, morning + 60000)).toEqual(['2026-04-30', '2026-05-31', '2026-06-30']);
   expect(upcomingDates({ ...monthly, date: '2026-06-30' }, morning)).toEqual(['2026-06-30', '2026-07-30', '2026-08-30']);
 });
+
+it('changes the linked place without repeating the due notification', async () => {
+  await check(now);
+  const place = 'd3c49502-5537-40ba-9fc9-1a9dd69e1538';
+  await saveReminder({ ...stored[0]!, place });
+  expect(stored[0]!.place).toBe(place);
+  expect(notifications).toBe(1);
+  await saveReminder({ ...stored[0]!, place: undefined });
+  expect(stored[0]!.place).toBeUndefined();
+  expect(notifications).toBe(1);
+});

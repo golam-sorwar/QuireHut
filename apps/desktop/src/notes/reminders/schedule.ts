@@ -39,7 +39,7 @@ export function saveReminder(r: Reminder) {
       current.zone === r.zone &&
       current.repeat === r.repeat
     )
-      return put({ ...current, title: r.title, time: r.time });
+      return put({ ...current, title: r.title, time: r.time, place: r.place });
     return put({ ...r, state: 'waiting', laterUntil: null, shown: [] });
   }).then(() => check());
 }
