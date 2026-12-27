@@ -176,3 +176,32 @@ describe('Mock server', () => {
     w.unmount();
   });
 });
+
+it('never starts a route with literal credentials or sends its private contents to the broker', async () => {
+  const w = mount(MockServer, { props: { project } });
+  await press(w, 'Add route');
+  const route = project.routes[0]!;
+  const good = { ...route };
+  const blocked = async () => {
+    await w.vm.$nextTick();
+    expect(w.get('[role="alert"]').text()).toContain('secret');
+    expect(w.text()).not.toContain('private-synthetic');
+    await press(w, 'Start server');
+    expect(calls.some((c) => c.ask?.act === 'start')).toBe(false);
+  };
+  for (const bad of [
+    { body: '{"user":[{"password":"private-synthetic"}]}' },
+    { path: '/orders?token=private-synthetic' },
+    { path: '/api/token/private-synthetic' },
+    { path: '/api/%74oken/private-synthetic' },
+    { headers: [{ kind: 'plain', name: 'X-Profile', value: 'Bearer private-synthetic' }] },
+  ]) {
+    Object.assign(route, good, bad);
+    await blocked();
+  }
+  Object.assign(route, good, { path: '/token/:id', body: '{"item":"{id}"}' });
+  await w.vm.$nextTick();
+  await press(w, 'Start server');
+  expect(calls.at(-1)?.ask?.act).toBe('start');
+  w.unmount();
+});

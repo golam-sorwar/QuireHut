@@ -1,4 +1,5 @@
 import { readJson, type JsonNode } from '@/lib/exact_json';
+import type { MockRoute } from '@/bindings/MockRoute';
 import type { ApiProject } from '@/bindings/ApiProject';
 import type { ApiEnvironment } from '@/bindings/ApiEnvironment';
 import type { ApiRequest } from '@/bindings/ApiRequest';
@@ -123,13 +124,54 @@ export function pastedField(field: ApiField) {
   return literal(field.name, field.value) || pasted(field.value);
 }
 
+export function addressCredential(address: string) {
+  const [base = '', ...values] = address.split(/[?#]/);
+  if (/\/\/[^/]*@/.test(base) || params(values.join('&'))) return true;
+  // A fixed route is also the text kept in the activity list. Distinguish an
+  // actual credential from path parameters such as /token/:id and /token/{id}.
+  let privateSegment = false;
+  for (const raw of base.split('/')) {
+    if (!raw) continue;
+    let segment = raw;
+    try {
+      segment = decodeURIComponent(raw);
+    } catch {
+      // Check the literal segment if it isn't percent encoded.
+    }
+    const parameter = /^:[\w.-]+$|^\{[^{}]+\}$/.test(segment) || template.test(segment);
+    if (!parameter && (privateSegment || pasted(segment))) return true;
+    privateSegment = /^(?:(?:access|refresh|reset)[_-]?)?token$|^(?:api[_-]?key|password|passwd|secret|bearer|jwt)$/i.test(
+      segment,
+    );
+  }
+  return false;
+}
+
+export function unsafeRoute(route: MockRoute) {
+  return (
+    addressCredential(route.path) ||
+    pasted(route.body) ||
+    route.headers.some((field) => field.kind === 'secret' || sensitive(field.name) || pastedField(field))
+  );
+}
+
 /** Keep credentials in temporary fields even when pasted directly into a request. */
 export function inlineCredential(request: ApiRequest): boolean {
-  if (request.headers.some(pastedField) || request.query.some(pastedField)) return true;
-  const [base = '', query = ''] = request.address.split('#')[0]!.split('?', 2);
-  if (/\/\/[^/]*@/.test(base) || params(query)) return true;
+  if (request.headers.some(pastedField) || request.query.some(pastedField) || addressCredential(request.address)) return true;
   if (request.format === 'form') return params(request.body);
   return pasted(request.body);
+}
+
+/** Save and open cover every environment, including ones hidden in the editor. */
+export function projectProblem(project: ApiProject): string {
+  if (project.routes.some(unsafeRoute)) return 'Remove secrets from mock paths, headers and responses.';
+  const variables = project.environments.filter((env) => env.variables.some((field) => field.kind === 'plain'));
+  const check = (request: ApiRequest) =>
+    inlineCredential(request) ||
+    (JSON.stringify(request).includes('{{') && variables.some((env) => prepare(request, env, new Map()).blocked));
+  if (project.environments.some((env) => env.variables.some(pastedField)) || project.requests.some(check))
+    return 'Move passwords and tokens into a secret variable before saving.';
+  return '';
 }
 
 export function prepare(input: ApiRequest, environment: ApiEnvironment, values: Secrets) {
@@ -183,7 +225,9 @@ export function prepare(input: ApiRequest, environment: ApiEnvironment, values: 
   }
   const request = resolve(false),
     preview = resolve(true);
-  const blocked = inlineCredential(input);
+  // The public expansion substitutes plain values but leaves marked secrets as
+  // placeholders. A harmless-looking variable can be used as a password.
+  const blocked = inlineCredential(input) || inlineCredential(preview);
   if (blocked) {
     problems.add('Move passwords and tokens into a secret variable before sending, saving or copying.');
     missing.clear();
