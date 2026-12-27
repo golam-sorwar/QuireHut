@@ -25,6 +25,9 @@ Check this page before an important task. Keep your original and look over the s
 - **Signatures.** QuireHut checks a signature without going online. It may answer “unknown” if it needs information from the internet.
 - **Copying and printing rules.** Not every PDF program respects a rule against editing or printing. Use an opening password for private files.
 
+- **Reading places.** Continue reading works with saved PDFs. A different copy, a change to the contents or a move outside QuireHut can leave the earlier places unavailable. A temporary result has no permanent reading position.
+- **Compression preview.** The suggested page is based on estimated savings. A page with smaller savings may have the detail that matters to you.
+
 ## Pictures and scans
 
 - **iPhone photos (HEIC)** can be opened but not saved in that format. On Windows and Mac this depends on your system.
@@ -63,6 +66,8 @@ Make a short test recording before an important one.
 - **Copy files safely** copies your files and their dates. Mac tags, empty folders and shortcuts are not copied.
 - After a restart, an unfinished file starts again from its beginning.
 - Folder rules only run while QuireHut is open.
+
+Quick look shows the first page, part of a table or the beginning of a text file. It cannot play sound or video. A protected or damaged file may have no preview.
 
 ## JSON Studio
 

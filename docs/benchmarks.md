@@ -1,5 +1,27 @@
 # Local engine checks
 
+## Desktop assets
+
+Using the same desktop production build on macOS, the entry script fell from 395.93 to 357.38 kB. The entire built page grew from 8,083,109 to 8,189,903 bytes against `8de35da`. The latter count includes styles, pictures and views loaded on demand. Installer sizes need separate measurements for each system.
+
+## Picture encoding on macOS
+
+Five paired runs used the 4,000 × 3,000 RGB photo from `scripts/measure.mjs`, quality 85 and the release encoder libraries on an Apple M3 Pro. The previous preset copied RGB to RGBA and used speed 6. The large-photo preset used RGB directly, 8-bit output, speed 9 and four threads. Median encoding time fell from 5.01 to 2.88 seconds. Output changed from 914,309 to 887,396 bytes. Peak resident size across the five new processes was at most 284,377,088 bytes. The mean absolute channel difference between decoded outputs was 1.21 on a 0–255 scale.
+
+This isolated test timed the encoding step after JPEG decoding. Other jobs were running. It excludes the app, final metadata and disk write. It does not establish a twofold speedup or perceptual equivalence for all pictures.
+
+With two encoder threads for each preset, the same five-pair comparison measured medians of 22.95 and 7.85 seconds. Output fell from 909,629 to 886,681 bytes. The new processes peaked at 227,639,296 bytes or less. This run overlapped other builds. Limiting encoder threads on this Mac does not reproduce a two-core computer.
+
+## Mac disk image compression
+
+Five pairs of synthetic images contained the same test executable, generated JPEG and seven PDF fixtures. Median disk image size was 4,577,347 bytes with UDZO and 3,843,997 bytes with ULMO. Median mount and copy times were 5.24 and 4.48 seconds on the same Mac under load. Every copied file matched its source byte for byte. This small sample does not predict installer size or installation time for the full app.
+
+## PDF memory on macOS
+
+Five paired runs on an Apple M3 Pro with 18 GiB used one synthetic 300 × 400 point PDF padded with whitespace before the final cross-reference pointer to exactly 200,000,000 bytes. Each debug process retained the original buffer, opened the file with PDFium and rendered at 72 DPI. The median peak resident size from `/usr/bin/time -l` was 416,677,888 bytes with a separate copy and 216,629,248 bytes with shared input. This isolates the renderer. It excludes the web view and other app processes.
+
+A separate `FF_PROFILE=debug node scripts/measure.mjs --long` run on the same Mac used a generated 100-page scan. The first page took a median 0.03 s over five runs. Combined harness and worker RSS was 158 MiB after warm-up, 165 MiB after 120 open and close cycles and 16 MiB after the viewer stopped. The highest ten-cycle sample was 170 MiB. The viewer restarted on the next open. Other tests ran concurrently.
+
 ## QuireHut Computer Care Recovery on macOS
 
 The local debug harness measured 2,050 synthetic package cache entries with 4,297,064,456 logical bytes in 0.34 seconds. Sparse files made this a test of record handling and same-volume moves. It does not measure storage bandwidth or reclaimed space. One item stayed unselected. A selected file replaced after preview stayed in place. The other 2,048 moved in 15.00 seconds. After restarting, restoring them took 14.83 seconds. An independent content check verified the results.

@@ -9,8 +9,10 @@ Page (Vue)  ──typed commands──▶  Broker (in the desktop shell)  ──
 
 - **Page** (`apps/desktop/src`): draws the interface. It holds random handles, never paths, and cannot reach files, the shell or the network.
 - **Broker** (`crates/broker`): owns opened files, document sessions, settings, recipes and folder rules. It is the only part that turns a handle into a path.
+- **Reading places** (`crates/broker/src/places.rs`) store private notes and reading positions under the file history setting. Handles resolve inside the broker. The page gets an opaque reference and a status. Clearing private notes refreshes open readers.
+- **Result handoff** uses existing output handles or a reviewed table held for a new tab. A return link refers to the source tab only for the lifetime of the destination. Quick look and batch trials reuse worker previews and disposable jobs.
 - **Queue** (`crates/jobs`): runs one worker per item, limits how many run together by processor, memory, disk and graphics card (`profile.rs`), and handles order, pause, cancel and retry. `transfer.rs` copies between folders. `notes.rs` keeps what a crash would lose; the broker offers it again.
-- **Workers** (`crates/worker`): `quirehut-worker view` keeps open documents ready; `quirehut-worker job` does one task and exits, which returns all of its memory. Untrusted files are parsed only here.
+- **Workers** (`crates/worker`): `quirehut-worker view` keeps open documents ready; `quirehut-worker job` does one task and exits, which returns all of its memory. Untrusted files are parsed only here. The PDF viewer and PDFium share immutable input bytes through an `Arc` until the last reader closes. With no open documents the idle viewer can stop after ten seconds.
 - **Export** (`crates/export`): writes beside the destination, reads back, compares and moves into place. `transfer.rs` does this for plain copies and never follows a link.
 - **Command line** (`crates/cli`): the same operations, queue and saving, without the page.
 

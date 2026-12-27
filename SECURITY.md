@@ -8,6 +8,12 @@ Include the affected version, operating system, expected behaviour, observed imp
 
 If you accidentally exposed a credential, revoke or rotate it immediately. Never include the credential in your report.
 
+## Private reading records
+
+The broker checks the opened file identity and matches its canonical path and SHA-256 digest before returning stored reading places. Equal names or equal bytes in another folder do not transfer a note. The page receives an opaque reference. Explicit renames inside the app update stored locations. Earlier name-only entries need a decision before migration.
+
+Reading records are local application data and may contain sensitive text and file paths. They are separate from PDF annotations. Clear private notes removes the stored records. Turning off file history also disables persistence. The viewer excludes working copies from this store.
+
 ## Opening files from the desktop in the next release
 
 The desktop accepts native paths and local file URLs. It rejects URLs with remote hosts and never downloads a document. Only file URLs are decoded. The broker still gives the page handles and sends documents to a worker for reading.

@@ -26,17 +26,23 @@ The sidebar is **Home**, **All tools**, **Batch** and **History**, with **Settin
 
 ![QuireHut home and tool shortcuts](screenshots/home-light.webp)
 
+Try **bank statement** in search to reach **PDF to Excel**. For **remove duplicates**, start in **Data Studio**. With history on, you can reopen recent CSV and Excel files there. A tool tab shows the file name or the number of files.
+
 ### Save and find a copy
 
 - **PDF and picture editors** offer **Save a copy**. Pick a folder and a new filename. **Undo** changes the open work. It leaves copies already saved on disk alone.
 - **Conversion tools** show a result before you save it. Read warnings and choose **Save as…** for a single result or the button showing the number of files for several. Keep the tab open until saving finishes.
 - **After saving**, use the folder icon (**Show in folder**) beside a saved result when available. Otherwise, check the folder you chose or look in **History** if enabled.
 
+When a result offers **Next steps**, choose where to take it. For example, after **PDF to Excel**, choose **Open in Data Studio** to review the table or **Compare** to pick a second table. **Back** returns to the earlier tab. Leave it open until you have saved any results you want to keep.
+
 See [keyboard shortcuts](shortcuts.md) and [what stays on disk](privacy.md#what-can-remain-on-disk).
 
 ## Compress a PDF
 
 Choose **Compress PDF** and open a file. **What makes it large** lists pictures, scans, fonts and other parts with their size. A part used on several pages counts once. Each large part says whether it gets smaller, or which setting would change that.
+
+After compression, move the divider or choose **Side by side**. Choose **200%** to inspect small print and pictures on the same page. The preview starts on the page with the largest estimated saving when that information is available. Check other pages too.
 
 For a size limit, choose **Custom target size**, pick a common size or type your own, then choose **At most** or **Under**. See [how to compress a PDF to 500 KB](tools.md#compress-a-pdf-to-500-kb). The clearest result that fits is kept. If none fits, **What you can do** offers the smallest size that was tested and other ways.
 
@@ -63,6 +69,8 @@ If the image loses too much detail, check whether you can [resize the picture](t
 ![A divider compares the original portrait and the smaller JPG in Compress image](screenshots/compress.webp)
 
 **Divider**, **Side by side** and **Difference** show both pictures at the same spot, at 100, 200 or 400 %. Difference is black where nothing changed; 8× and 32× make small changes visible. The line below says how many pixels differ and by how much, measured in the two files. In the picture editor, **Compare** does the same with your edited picture before and after it is packed into its format.
+
+In the picture editor, open **History** beside Undo. Choose a named step to return to those settings. You can move forward again until you make a new edit.
 
 ## A picture for a website that sets rules
 
@@ -308,6 +316,10 @@ Press **Ctrl+K** (**⌘K**) and type a request, such as "compress below 2 MB" or
 
 ## Edit a PDF
 
+Choose a mode such as **Edit**, **Comment**, **Fill & Sign** or **Pages** on the toolbar. In a narrow window, open the current mode to see the list. Look under **More** for less common actions.
+
+To combine pages from several PDFs, open **Merge PDF**. Show the pages for a file and untick any to leave out. Move pages earlier or later with the arrow buttons or Alt and the left or right arrow. Hiding the pages keeps your choices. **Reset** restores the order and selection for that file.
+
 Open the PDF and select a mode. For an application form, follow [Fill and sign a PDF](tools.md#fill-and-sign-a-pdf). To combine files, start with [Merge](tools.md#merge-pdfs).
 
 | Mode | Use it to |
@@ -437,9 +449,17 @@ When filling a form in the document, the panel lists required fields, values tha
 - If another program changes the file while you edit it, a warning offers **Compare**, **Save a working copy** and **Open the file again**. The changed original is never overwritten silently.
 - In **Read**, the reading tools offer read aloud with voices installed on this computer, focus mode, temporary page turns, auto-scroll, a magnifier, copy area, private reading places and search across open PDFs.
 
+### Return to a page
+
+With history on, reopening the same PDF takes you back to the last page you read. Choose **Back to page 1** when the message appears to start again. In **Read**, open **My places** to mark a page and add a private note. The PDF stays unchanged.
+
+An earlier version grouped notes by file name. If a warning appears, check the notes before choosing **Keep**. If the file is too short, open the longer file first. **Delete** removes those earlier notes. **Settings → Privacy → Clear private notes** removes saved places, notes and reading positions for all PDFs. Turning off file history also clears them.
+
 ## Many files
 
 **Batch** runs the same steps on many files. One damaged file doesn't stop the rest. Save the steps as a recipe to reuse them, or attach them to a folder so new files are handled while the application is open.
+
+Use **Try one file** to inspect a draft. The trial leaves your destination folder untouched. Choose **Run all** with the file count when you are ready. Filter the results by **Done**, **With a notice** or **Failed**. **Try failed again** leaves successful and cancelled files alone.
 
 ## Data Studio
 
@@ -472,6 +492,8 @@ GitHub sees your IP address when QuireHut checks for an update. No account is ne
 
 ## Files
 
+In the rename list or the list of files to pack, focus a file and press Space. Use the arrow keys to move through your selection and Escape to close the preview. QuireHut opens one preview at a time. Sound and video stay silent.
+
 Review the destination and the listed names before confirming a replacement. Review again after changing the folders, list or conflict policy. **Stop after this group** finishes the current group of up to 16 files. Reopen the same list and review again to continue.
 
 Every change is shown first, and nothing happens until you agree.
@@ -488,6 +510,8 @@ To copy a card or a drive, use [Copy files safely](#copy-a-card-stick-or-folder-
 In any Developer Tool, including **Email Sandbox**, choose **Expand workspace** at the top right for more room. Choose **Restore workspace** or press Escape to return.
 
 Open [JSON Studio](developer-tools.md#json-studio) to work on one set of data. Choose **Load example** to try it. Switch between views without losing the input. **Review fixes** shows proposed changes before you accept them. **Save…** writes the result to a file you choose.
+
+In JSON Studio, switch to **Table** and choose **Open in Data Studio** to work with the rows and columns you are showing. **Create sample data** makes five example rows. Choose **Show original data** to switch back. To test email, choose a running Email Sandbox project and press **Send sample email**. The sample stays on this computer.
 
 [Text & Encoding](developer-tools.md#text-encoding) shares tabs with [Dev Utilities](developer-tools.md#dev-utilities). Under **Options**, choose how to read or save older text files. Use **Save input as…** to change the encoding alone. [Logs & .env Compare](developer-tools.md#logs-env-compare) and [HAR & JWT Inspector](developer-tools.md#har-jwt-inspector) share another row. Open a large log in sections, then choose **Save all matches…** to include the whole file in the search. Check sensitive details before sharing a result.
 

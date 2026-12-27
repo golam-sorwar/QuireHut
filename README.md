@@ -30,11 +30,11 @@ QuireHut brings the file jobs of a working day into one desktop app: correct a c
 | **Work with PDFs** | Rewrite text using available fonts, reorder pages, comment, fill and sign forms, redact, compare and compress toward a target size |
 | **Prepare pictures** | Resize, crop, convert, remove a background and meet an upload limit |
 | **Use paper documents** | Straighten a photo of a page and make scanned text searchable |
-| **Check spreadsheets** | Compare two tables, find missing or changed rows, take tables out of a PDF into Excel |
+| **Check spreadsheets** | Compare two tables, find missing or changed rows, open tables from PDFs and JSON in Data Studio or export PDF tables to Excel |
 | **Edit video and sound** | Convert, cut, join, add subtitles and record your screen |
 | **Write documents** | Use Markdown with a live preview and save as PDF, Word or HTML |
 | **Care for your computer** | [QuireHut Computer Care](docs/help.md#quirehut-computer-care) checks six areas. Explore [hidden space](docs/help.md#understand-hidden-space), choose which folders to include, review apps that open at login and restore eligible moves from Safety Net |
-| **Handle many files** | Repeat the same steps on a folder, rename, sync and verify copies |
+| **Handle many files** | Preview files, try a batch on one file, repeat the steps on a folder, rename, sync and verify copies |
 
 | Compare spreadsheets | Straighten a photographed page |
 | --- | --- |
