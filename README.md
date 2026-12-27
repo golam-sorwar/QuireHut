@@ -1,117 +1,111 @@
-<div align="center">
+<h1 align="center"><img src="docs/screenshots/quirehut.svg" alt="QuireHut — Offline tools for everyday files" width="100%"></h1>
 
-<img src="apps/desktop/src-tauri/icons/128x128@2x.png" width="104" alt="QuireHut logo">
+<p align="center">
+  <strong>Edit PDFs, shrink photos, compare spreadsheets and trim videos.</strong><br>
+  Free and open source · No account · No file uploads · No usage tracking
+</p>
 
-# QuireHut
-
-**Edit PDFs, prepare images, write Markdown and compare spreadsheets on your computer.**<br>
-Free and open source for Windows, macOS and Linux. Works offline, without an account.
-
-[![Version](https://img.shields.io/github/v/release/golam-sorwar/QuireHut?color=0D5C36&label=version)](https://github.com/golam-sorwar/QuireHut/releases/latest)
-[![Tests](https://github.com/golam-sorwar/QuireHut/actions/workflows/ci.yml/badge.svg?event=pull_request)](https://github.com/golam-sorwar/QuireHut/actions/workflows/ci.yml)
-[![Licence](https://img.shields.io/badge/licence-Apache--2.0-0D5C36)](LICENSE)
-
-**[Website](https://quirehut.golamsorwar.com/)** · [What it does](#what-it-does) · [Download](#download) · [First steps](#first-steps) · [For developers and IT](#for-developers-and-it)
-
-</div>
-
-![A report open in the PDF editor: a paragraph being rewritten above a table, with the page list on the left and text settings on the right](docs/screenshots/show-pdf.webp)
-
-QuireHut brings the file jobs of a working day into one desktop app: correct a contract, shrink a scan for an upload form, match payments to orders, or cut a video. Your files are processed on your own computer.
-
-- **Private.** No upload, no account and no usage tracking. Automatic update checks are off by default.
-- **Careful.** Results are saved as a new copy unless you choose to replace a file.
-- **Honest.** If something could not be kept or done, QuireHut tells you.
-
-## What it does
-
-| You want to | QuireHut can |
-| --- | --- |
-| **Work with PDFs** | Rewrite text using available fonts, reorder pages, comment, fill and sign forms, redact, compare and compress toward a target size |
-| **Prepare pictures** | Resize, crop, convert, remove a background and meet an upload limit |
-| **Use paper documents** | Straighten a photo of a page and make scanned text searchable |
-| **Check spreadsheets** | Compare two tables, find missing or changed rows, open tables from PDFs and JSON in Data Studio or export PDF tables to Excel |
-| **Edit video and sound** | Convert, cut, join, add subtitles and record your screen |
-| **Write documents** | Use Markdown with a live preview and save as PDF, Word or HTML |
-| **Care for your computer** | [QuireHut Computer Care](docs/help.md#quirehut-computer-care) checks six areas. Explore [hidden space](docs/help.md#understand-hidden-space), choose which folders to include, review apps that open at login and restore eligible moves from Safety Net |
-| **Handle many files** | Preview files, try a batch on one file, repeat the steps on a folder, rename, sync and verify copies |
-
-| Compare spreadsheets | Straighten a photographed page |
-| --- | --- |
-| ![Orders compared with payments: totals for matched, changed and missing rows above each changed amount](docs/screenshots/data-studio.webp) | ![Four adjustable corners outline a photographed receipt before straightening](docs/screenshots/scan.webp) |
-| **Cut and convert video** | **Write with a live preview** |
-| ![A video preview above a timeline with adjustable start and end points, beside format and size settings](docs/screenshots/video.webp) | ![Markdown source for a garden plan beside a live preview of its table and flowchart](docs/screenshots/markdown.webp) |
-
-The pictures show the version in development. [Step-by-step guides](https://quirehut.golamsorwar.com/tools.html) · [Supported formats](docs/formats.md) · [What it can't do yet](docs/limitations.md)
+<p align="center">
+  <a href="#download"><strong>Download</strong></a> &nbsp; · &nbsp;
+  <a href="#what-it-does">See&nbsp;the&nbsp;app</a> &nbsp; · &nbsp;
+  <a href="#first-steps">First&nbsp;steps</a> &nbsp; · &nbsp;
+  <a href="#for-developers-and-it">Developers</a> &nbsp; · &nbsp;
+  <a href="https://quirehut.golamsorwar.com/">Website</a>
+</p>
 
 <a id="install"></a>
 
 ## Download
 
-Links download the [latest release](https://github.com/golam-sorwar/QuireHut/releases/latest). Sizes are approximate and may change between releases.
+[**Help me choose an installer →**](https://quirehut.golamsorwar.com/start.html) or pick your computer below to download the [latest release](https://github.com/golam-sorwar/QuireHut/releases/latest).
 
-| Your computer | Download | Size (v1.1.0) |
+| System | Download | Size (v1.1.0) |
 | --- | --- | ---: |
-| **Windows** 10 or 11, x64 | [Installer (.exe)](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-windows-x64-setup.exe) | 438 MB |
-| **Mac with Apple silicon**, macOS 12+ | [Disk image (.dmg)](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-macos-apple-silicon.dmg) | 170 MB |
-| **Mac with Intel**, macOS 12+ | [Disk image (.dmg)](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-macos-intel.dmg) | 180 MB |
-| **Ubuntu 24.04, Debian 13** or later, x64 | [Package (.deb)](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-linux-x64.deb) | 175 MB |
-| **Other recent Linux**, x64 | [AppImage](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-linux-x64.AppImage) | 243 MB |
-| **Linux graphical setup**, x64 (GTK 3, Python 3 with PyGObject) | [Archive (.tar.gz)](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-linux-x64-setup.tar.gz) | 243 MB |
+| **Windows** 10 or 11 · x64 | [Setup (.exe)](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-windows-x64-setup.exe) | 438 MB |
+| **Mac** · macOS 12+ | [Apple silicon](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-macos-apple-silicon.dmg) | 170 MB |
+| **Mac** · macOS 12+ | [Intel](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-macos-intel.dmg) | 180 MB |
+| **Linux** · Ubuntu 24.04+ or Debian 13+ · x64 | [Package (.deb)](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-linux-x64.deb) | 175 MB |
+| **Linux** · Other recent versions · x64 | [AppImage](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-linux-x64.AppImage) | 243 MB |
+| **Linux** · Guided install · x64 | [Setup (.tar.gz)](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-linux-x64-setup.tar.gz) | 243 MB |
 
 <a id="opening-it-on-a-mac"></a>
 
-Windows and macOS may show a publisher warning. [Check your download](docs/download-safety.md) against the [release checksums](https://github.com/golam-sorwar/QuireHut/releases/latest/download/SHA256SUMS.txt) before opening it. See the [installation guide](docs/start.md) for setup steps.
+**Which Mac do I have?** Open the Apple menu → **About This Mac**. For an Apple M‑series chip, choose **Apple silicon**. For an Intel processor, choose **Intel**.
+
+<details>
+<summary><strong>Which Linux download should I use?</strong></summary>
+
+Choose the Debian package for Ubuntu 24.04 or Debian 13 and later. On other recent distributions, start with the AppImage. The optional graphical setup needs GTK 3 and Python 3 with PyGObject. All three require a 64-bit Intel or AMD processor.
+
+</details>
+
+**Before opening the installer**, [check your download](docs/download-safety.md) against the [published checksums](https://github.com/golam-sorwar/QuireHut/releases/latest/download/SHA256SUMS.txt). The installers aren’t code-signed yet, so Windows or macOS may warn about an unknown publisher. Keep device protections on.
+
+## What it does
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <strong><a href="docs/tools.md#pdfs-and-forms">Correct a PDF</a></strong><br>
+      <img src="docs/screenshots/show-pdf.webp" alt="A report in the PDF editor with text selected above a table"><br>
+      Rewrite a paragraph, reorder pages or fill in a form. Save a copy and keep the original.
+    </td>
+    <td width="50%" valign="top">
+      <strong><a href="docs/tools.md#data-studio">Find missing payments</a></strong><br>
+      <img src="docs/screenshots/data-studio.webp" alt="A comparison of two spreadsheets showing changed and missing rows"><br>
+      Match two spreadsheets by order number and see which rows changed or went missing. Open tables from PDFs and JSON too.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <strong><a href="docs/tools.md#markdown-studio">Write with a live preview</a></strong><br>
+      <img src="docs/screenshots/markdown.webp" alt="Markdown source beside a live preview of a garden plan"><br>
+      Draft in Markdown Studio and share the result as a PDF, Word document or web page.
+    </td>
+    <td width="50%" valign="top">
+      <strong><a href="docs/help.md#quirehut-computer-care">See where your space went</a></strong><br>
+      <img src="docs/screenshots/computer-care.png" alt="Computer Care groups downloads by type and shows how much space each group uses"><br>
+      Explore hidden storage in Computer Care. Review changes first and undo eligible moves in Safety Net.
+    </td>
+  </tr>
+</table>
+
+**Working with many files?** Preview them, then [try a batch on one file](docs/tools.md#files-and-automation) before you run the rest.
+
+[Resize photos and scan pages](docs/tools.md#pictures-and-scans) · [Edit video and audio](docs/tools.md#capture-and-media) · [Process a folder](docs/tools.md#files-and-automation) · [Explore hidden space](docs/help.md#understand-hidden-space)
 
 ## First steps
 
-1. **Open** QuireHut and drop in a file.
-2. **Search** for what you want to do, such as "compress" or "merge".
-3. **Save a copy** and check the result.
+**Need a PDF under 500 KB for an upload?** Try it with a sample file.
 
-More help: [user manual](docs/help.md) · [keyboard shortcuts](docs/shortcuts.md) · [troubleshooting](docs/troubleshooting.md) · [privacy and local storage](docs/privacy.md)
+1. On **Home**, search for **Compress PDF** and add your file.
+2. Set **Compression** to **Custom target size**. Under **Size limit**, choose **500 KB** and **Under**.
+3. Choose **Compress** and check the measured size. If it fits, choose **Save as…** and check the small print in your copy.
+
+Some PDFs can’t reach that size. [See your options](docs/tools.md#compress-a-pdf-to-500-kb) or press <kbd>Ctrl</kbd> + <kbd>K</kbd> (<kbd>⌘</kbd> + <kbd>K</kbd> on Mac) to find another tool.
+
+[User guide](docs/help.md) · [Troubleshooting](docs/troubleshooting.md) · [Shortcuts](docs/shortcuts.md) · [Supported formats](docs/formats.md) · [Known limits](docs/limitations.md) · [Privacy](docs/privacy.md)
 
 ## For developers and IT
 
+**Try the built-in tools.** Open **All tools → Developer Tools**. Choose **Load example** in [JSON Studio](https://quirehut.golamsorwar.com/developer-tools.html#json-studio) to explore two orders, or [test email locally](https://quirehut.golamsorwar.com/developer-tools.html#test-emails-locally) in Email Sandbox without delivering it. [Explore all eight tools](docs/developer-tools.md).
+
 ### Command line
 
-The same engines run without the window, for scripts and scheduled jobs.
+[Find `quirehut-cli`](docs/cli.md#find-the-command) and add it to your path. Try a size limit on a sample PDF or turn Markdown notes into a PDF with a table of contents.
 
-```console
-$ quirehut-cli compress --max 200KB scan.pdf -o out
-scan.pdf -> scan-compressed.pdf (172557 bytes)
-  note: picture-quality pictures were saved at up to 96 DPI with quality 85
-
-$ quirehut-cli recognise letters.pdf -o out
-letters.pdf -> letters-searchable.pdf (183451 bytes)
-  note: recognised 64 words on 2 pages, 1 uncertain
+```sh
+quirehut-cli compress --max 200KB scan.pdf -o out
+quirehut-cli markdown notes.md --contents -o out
 ```
 
-[Command line reference](docs/cli.md)
-
-### Developer tools
-
-Open **All tools → Developer Tools**. Explore records in [JSON Studio](https://quirehut.golamsorwar.com/developer-tools.html#json-studio), [clean and encode text](docs/developer-tools.md#text-encoding), [search large logs](docs/developer-tools.md#logs-env-compare), compare settings, inspect requests or [export printable PDF labels](docs/developer-tools.md#plan-a-batch). [Test emails locally](https://quirehut.golamsorwar.com/developer-tools.html#test-emails-locally) in **Email Sandbox** without delivering them. [Browse all eight tools](docs/developer-tools.md).
-
-### How it is built
-
-```mermaid
-flowchart LR
-  Page["Page<br>Vue, no file access"] --> Broker["Broker<br>files, sessions, settings"]
-  Broker --> Queue["Queue<br>runs and limits jobs"]
-  CLI["Command line"] --> Queue
-  Queue --> Workers["Workers<br>open and process files"]
-```
-
-- **Rust and Tauri**, with a Vue interface. PDFium draws PDFs, Tesseract reads scans and FFmpeg handles video.
-- **Files are opened in separate worker processes**, so a damaged file does not take the app down.
-- **PDF edits are checked.** The page is read again, and an edit that touched anything else is refused.
-
-[Architecture](docs/architecture.md) · [Security model](docs/security.md) · [Performance](docs/performance.md) · [Limits in full](docs/limits-reference.md)
+[Command line reference](docs/cli.md) · [Include pictures in a Markdown export](docs/cli.md#export-markdown)
 
 ### Build from source
 
-Install the [prerequisites](CONTRIBUTING.md#set-up), then:
+QuireHut uses **Rust, Tauri and Vue**. Separate workers process files. PDFium draws pages, Tesseract reads scans and FFmpeg handles media.
+
+Install the [prerequisites](CONTRIBUTING.md#set-up), then run these commands. On Windows, replace the last line with `scripts\dev.cmd`.
 
 ```sh
 git clone https://github.com/golam-sorwar/QuireHut.git
@@ -121,17 +115,14 @@ pnpm --dir apps/desktop install --frozen-lockfile
 scripts/dev.sh
 ```
 
-On Windows, use `scripts\dev.cmd` for the last step.
+[Architecture](docs/architecture.md) · [Security model](docs/security.md) · [Performance](docs/performance.md) · [Technical limits](docs/limits-reference.md)
 
 ## Contribute
 
-- **Questions and tips:** [GitHub Discussions](https://github.com/golam-sorwar/QuireHut/discussions)
-- **Bugs and ideas:** [GitHub Issues](https://github.com/golam-sorwar/QuireHut/issues/new/choose)
-- **No GitHub account:** [info@golamsorwar.com](mailto:info@golamsorwar.com)
-- **Security issues (private):** [Security advisories](https://github.com/golam-sorwar/QuireHut/security/advisories/new)
+Read the [contributor guide](CONTRIBUTING.md) and [changelog](CHANGELOG.md), [ask a question](https://github.com/golam-sorwar/QuireHut/discussions) or [report a bug](https://github.com/golam-sorwar/QuireHut/issues/new/choose). Without a GitHub account, email [info@golamsorwar.com](mailto:info@golamsorwar.com).
 
-Please do not send confidential documents or credentials. [How to contribute](CONTRIBUTING.md) · [Changes in each version](CHANGELOG.md)
+[Report security issues privately](https://github.com/golam-sorwar/QuireHut/security/advisories/new). Please use made-up examples and keep private files and credentials out of reports.
 
 ## Licence
 
-[Apache-2.0](LICENSE). Free to use, change and share, also at work, as long as the licence and [NOTICE](NOTICE) stay with it. QuireHut is built on [these components](THIRD_PARTY_NOTICES.md).
+[Apache 2.0](LICENSE) · [Notices](NOTICE) · [Third-party licences](THIRD_PARTY_NOTICES.md) · [Back to downloads ↑](#download)

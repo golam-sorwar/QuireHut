@@ -139,6 +139,36 @@ test('a private installer interrupted mid-stream starts from zero without rerunn
   assert.deepEqual(readFileSync(target), bytes);
 });
 
+test('a gh that knows the raw output option downloads an asset with a single read', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'new client '));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { downloadAsset } = await import('./download-asset.mjs');
+  const target = join(dir, 'copy');
+  const { spawn } = subprocess;
+  const calls = [];
+  const mock = t.mock.method(subprocess, 'spawn', (command, args, options) => {
+    assert.equal(command, 'gh');
+    calls.push(args);
+    return spawn(process.execPath, ['-e', "process.stdout.write('new\\x1b[32m')"], options);
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  });
+  await downloadAsset('asset', 7, target);
+  assert.deepEqual(calls, [
+    [
+      'api',
+      '--allow-escape-sequences',
+      '-H',
+      'Accept: application/octet-stream',
+      'repos/golam-sorwar/QuireHut/releases/assets/7',
+    ],
+  ]);
+  assert.equal(readFileSync(target, 'utf8'), 'new\x1b[32m');
+});
+
 test('the website check receives only the page and a failed fetch cannot offer partial data', async () => {
   const { curl, curlFile } = await import('../scripts/download.mjs');
   const html = '<p>Release version 200</p>';
@@ -169,6 +199,10 @@ test('GitHub transfers reject any operation other than an exact read', async () 
   for (const [kind, id] of [
     ['publish', 123],
     ['asset', -1],
+    ['asset', 0],
+    ['asset', '7?x=1'],
+    ['asset', '../logs'],
+    ['logs', 7],
     ['artifact', '1?query'],
     ['release', '--help'],
   ]) {
