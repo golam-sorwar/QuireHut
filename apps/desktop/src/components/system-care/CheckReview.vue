@@ -137,16 +137,23 @@ function toggle() {
                 ? 'A local page resource. Pages may need to download it again.'
                 : mode === 'copies'
                   ? 'The contents matched. Keep ' + (current.item.keeper ?? 'the chosen original') + '.'
-                  : mode === 'leftovers'
-                    ? 'A removed app used this cache. Keep it if you plan to reinstall.'
-                    : current.safety === 'Rebuilds itself'
-                      ? 'The editor can compile these scripts again.'
-                      : 'The original picture may be missing. Its preview stays protected.'
+                  : mode === 'project'
+                    ? 'A build tool made this file. Your next build may take longer. Stop builds before moving it.'
+                    : mode === 'leftovers'
+                      ? 'A removed app used this cache. Keep it if you plan to reinstall.'
+                      : current.safety === 'Rebuilds itself'
+                        ? 'The editor can compile these scripts again.'
+                        : 'The original picture may be missing. Its preview stays protected.'
           }}
         </p>
-        <p v-if="current.allowed">Undo in Recovery until you delete the held copy.</p>
+        <p v-if="current.allowed">
+          Undo in Safety Net.
+          {{
+            mode === 'cleanup' || mode === 'privacy' ? 'Deleting the held copy ends undo.' : 'You can only restore these files.'
+          }}
+        </p>
         <button
-          v-if="!settings.careIgnored.includes(keyFor(current.item.source))"
+          v-if="mode !== 'leftovers' && !settings.careIgnored.includes(keyFor(current.item.source))"
           class="btn"
           type="button"
           :disabled="!!savingSettings"

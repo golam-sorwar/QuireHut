@@ -1,4 +1,5 @@
 //! A separate, explicit content review. No paths, digests or authority to act on a file leave the broker.
+mod archive;
 use super::{cleanup, key, label, ordinary, unavailable, Budget, Reviews, Scope, MAX_DEPTH};
 use crate::Broker;
 use ff_core::{
@@ -558,20 +559,32 @@ impl Reviews {
             .collect()
     }
 
+    fn chosen_groups(&self, grant: &str, groups: &[Vec<String>]) -> Result<Vec<Vec<(PathBuf, Identity)>>> {
+        let mut seen = HashSet::new();
+        if groups.is_empty()
+            || groups.len() > cleanup::MAX_COPIES / 2
+            || groups.iter().map(Vec::len).sum::<usize>() > cleanup::MAX_COPIES
+            || groups.iter().flatten().any(|token| !seen.insert(token))
+        {
+            return Err(unavailable());
+        }
+        groups.iter().map(|g| self.exact_members(grant, g)).collect()
+    }
+
     pub fn review_copies(
         &self,
         broker: &Broker,
         plans: &cleanup::Cleanup,
         id: &str,
         grant: &str,
-        members: &[String],
+        groups: &[Vec<String>],
     ) -> Result<cleanup::CarePlan> {
         self.task(id, Some(grant), |scope, stop| {
             let scope = scope.ok_or_else(unavailable)?;
             scope.root.check()?;
             // Only the members of one explicit, still-current content comparison qualify.
             // Rechecking, the final confirmation, and the move all use the same cleanup engine.
-            plans.with_keeper(broker, self.exact_members(grant, members)?, stop)
+            plans.with_keepers(broker, self.chosen_groups(grant, groups)?, stop)
         })
     }
 }
@@ -695,6 +708,13 @@ mod tests {
         assert!(!serde_json::to_string(&report).unwrap().contains("relative"));
         assert!(reviews.exact_members(&grant, &tokens[..2]).is_err());
         reviews.offer_copies(&grant, &report);
+        let pairs = [tokens[..2].to_vec(), tokens[2..].to_vec()];
+        assert_eq!(reviews.chosen_groups(&grant, &pairs).unwrap().len(), 2);
+        assert!(reviews
+            .chosen_groups(&grant, &[pairs[0].clone(), pairs[0].clone()])
+            .is_err());
+        assert!(reviews.chosen_groups(&grant, &[tokens[1..3].to_vec()]).is_err());
+        assert!(reviews.chosen_groups(&grant, &[]).is_err());
         assert!(reviews.exact_members(&grant, &tokens[..1]).is_err());
         assert!(reviews
             .exact_members(&grant, &[tokens[0].clone(), tokens[0].clone()])

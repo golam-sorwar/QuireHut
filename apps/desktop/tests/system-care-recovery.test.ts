@@ -62,6 +62,45 @@ afterEach(() => {
 });
 
 describe('cleanup review and recovery', () => {
+  it('returns to Safety Net after inspecting Recovery without showing cleanup tools', async () => {
+    call.mockResolvedValueOnce(records);
+    const panel = mount(CacheReview, { props: { safety: true, context: { ...context, guidedTask: 'recovery' } } });
+    await flushPromises();
+    expect(panel.get(field('task-back')).text()).toContain('Safety Net');
+    expect(panel.find(field('quick')).exists()).toBe(false);
+    await panel.get(field('task-back')).trigger('click');
+    expect(panel.emitted('close')).toHaveLength(1);
+  });
+  it('restores only the reviewed IDs after restart and shows failures alongside successful groups', async () => {
+    const { panel, click } = open();
+    const build = { ...cache, id: 'build', source: 'Python · compiled modules' };
+    call.mockResolvedValueOnce({
+      ...records,
+      batches: [...records.batches, { batch: 'project', cache: false, project: true, items: [build], when: 500 }],
+    });
+    await click('recovery');
+    expect(panel.text()).toContain('Project builds');
+    await click('restore-groups');
+    expect(panel.get(field('clean-confirm')).attributes('disabled')).toBeDefined();
+    expect(panel.find(field('discard-word')).exists()).toBe(false);
+    expect(call).toHaveBeenCalledTimes(1);
+    await panel.get(field('clean-closed')).setValue(true);
+    call
+      .mockResolvedValueOnce({ batch: 'secret-copies', outcomes: [{ ...copy, status: 'restored' }] })
+      .mockRejectedValueOnce(new Error('private'))
+      .mockResolvedValueOnce({ batch: 'project', outcomes: [{ ...build, status: 'conflict' }] });
+    await click('clean-confirm');
+    expect(call.mock.calls.slice(1)).toEqual([
+      ['careRestore', { batch: 'secret-copies', items: [copy.id] }],
+      ['careRestore', { batch: 'secret-caches', items: [cache.id, other.id] }],
+      ['careRestore', { batch: 'project', items: [build.id] }],
+    ]);
+    const result = panel.get(field('clean-results')).text();
+    expect(result).toContain('Restored');
+    expect(result).toContain('unverified');
+    expect(result).toContain('Name in use');
+    expect(result).not.toContain('private');
+  });
   it('allows selecting one cache source independently and requires a separate preview', async () => {
     const { panel, click } = open();
     call.mockResolvedValueOnce({ ...plan, items: [cache, other, { ...other, id: 'third', source: 'Another cache' }] });

@@ -118,6 +118,10 @@ fn source_label(label: &str) -> bool {
             | "Go module downloads"
             | "VS Code · compiled scripts"
             | "VSCodium · compiled scripts"
+            | "Python · compiled modules"
+            | "Rust · incremental builds"
+            | "Cursor · compiled scripts"
+            | "Windsurf · compiled scripts"
             | "Exact copy"
     ) || crate::system_care::cleanup::known_label(label)
     {

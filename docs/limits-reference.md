@@ -46,6 +46,13 @@ The [everyday page](limits.md) lists the limits people meet. This one names ever
 
 | Limit | Kind | Where | Why, and what to do |
 | --- | --- | --- | --- |
+| 256 Downloads choices | safety measure | `crates/broker/src/system_care/cleanup/tidy.rs` `MAX_ROWS: usize = 256` | Limit the reviewed set |
+| 4,096 Downloads entries | safety measure | `crates/broker/src/system_care/cleanup/tidy.rs` `MAX_CHECKED: usize = 4096` | Top level only, about three seconds |
+| 2,048 Downloads records | safety measure | `crates/broker/src/system_care/cleanup/tidy.rs` `MAX_RECORDS: usize = 2048` | Outstanding undo records, up to 4 MiB |
+| 25,000 project entries | safety measure | `crates/broker/src/system_care/cleanup/catalog/project.rs` `let mut left = 25_000` | Stop after about five seconds |
+| 40 archive examples | safety measure | `crates/broker/src/system_care/duplicates/archive.rs` `EXAMPLES: usize = 40` | Review partial comparisons separately |
+| Three seconds for native observations | safety measure | `crates/broker/src/system_care/insight.rs` `Duration::from_secs(3)` | An unanswered query remains unknown |
+| 64 recent actions | safety measure | `apps/desktop/src/lib/system-care/timeline.ts` `slice(0, 63)` | Window only |
 | 20,000 entries for private work or the home Trash | safety measure | `crates/broker/src/system_care/mod.rs` `MAX_ENTRIES: usize = 20_000` | Each has its own budget. Windows uses a system bin query |
 | 100,000 entries per automatic map | safety measure | `crates/broker/src/system_care/space.rs` `left: 100_000` | Read-only map of recognised local areas |
 | 25,000 entries per area | safety measure | `crates/broker/src/system_care/space.rs` `let mut local = 25_000` | Limit the time spent in one tree |

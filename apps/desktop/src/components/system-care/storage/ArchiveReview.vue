@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef, onBeforeUnmount, watch } from 'vue';
+import type { CareArchiveComparison } from '@/bindings/CareArchiveComparison';
+import type { CareArchiveStatus } from '@/bindings/CareArchiveStatus';
 import type { CareFolder } from '@/bindings/CareFolder';
 import AppIcon from '@/components/AppIcon.vue';
 import { call } from '@/lib/bridge';
@@ -14,11 +16,28 @@ const archive = shallowRef<{ name: string; data: CareFolder; at: number }>();
 const pending = ref(false),
   message = ref('');
 const filter = ref<ArchiveStatus>();
+const checked = shallowRef<{ name: string; data: CareArchiveComparison; at: number }>();
+const status = ref<CareArchiveStatus>();
+const contentLabels: Record<CareArchiveStatus, string> = {
+  same: 'Same content',
+  different: 'Different content',
+  working: 'Working list only',
+  archive: 'Archive list only',
+  linked: 'Same file via links',
+  unchecked: 'Not verified',
+};
+const examples = computed(() => checked.value?.data.rows.filter((row) => !status.value || row.status === status.value) ?? []);
+const shown = computed(() =>
+  status.value
+    ? (checked.value?.data[status.value] ?? 0)
+    : Object.keys(contentLabels).reduce((n, key) => n + (checked.value?.data[key as CareArchiveStatus] ?? 0), 0),
+);
 const work = computed(() => props.context.folder && props.context.snapshot?.folder);
 const match = computed(() => (work.value && archive.value ? compareListings(work.value, archive.value.data) : null));
 const rows = computed(() => match.value?.rows.filter((row) => !filter.value || row.status === filter.value) ?? []);
 const enabled = computed(() => props.context.visible && !props.context.busy && !pending.value);
 const sides = ['work', 'archive'] as const;
+const amounts = ['working', 'archive'] as const;
 let version = 0;
 let reading = '';
 function clear() {
@@ -27,6 +46,7 @@ function clear() {
   reading = '';
   pending.value = false;
   archive.value = filter.value = undefined;
+  checked.value = status.value = undefined;
   message.value = '';
 }
 watch(
@@ -43,8 +63,9 @@ watch(
 );
 onBeforeUnmount(clear);
 
-async function choose() {
-  if (!enabled.value || !work.value) return;
+async function choose(contents: boolean) {
+  const working = props.context.folder?.grant;
+  if (!enabled.value || !work.value || !working) return;
   clear();
   const current = version;
   pending.value = true;
@@ -59,6 +80,16 @@ async function choose() {
       return;
     }
     reading = crypto.randomUUID();
+    if (contents) {
+      const data = await call('careCompareArchive', {
+        id: reading,
+        grant: working,
+        archive: grant,
+        recursive: !!props.context.recursive,
+      });
+      if (version === current) checked.value = { name: chosen.name, data, at: Date.now() };
+      return;
+    }
     const next = await call('systemCare', { id: reading, grant, recursive: !!props.context.recursive });
     if (version !== current) return;
     if (next.folder) archive.value = { name: chosen.name, data: next.folder, at: next.observedAt };
@@ -80,7 +111,7 @@ async function choose() {
     <div class="care-actions">
       <AppIcon name="compare" :size="19" />
       <h3 class="grow">Working folder and archive</h3>
-      <button v-if="archive || pending" class="btn quiet" type="button" @click="clear">
+      <button v-if="archive || checked || pending" class="btn quiet" type="button" @click="clear">
         {{ pending ? 'Stop check' : 'Clear archive' }}
       </button>
     </div>
@@ -102,22 +133,79 @@ async function choose() {
             {{ new Date(archive.at).toLocaleTimeString() }}</span
           >
         </template>
+        <template v-else-if="checked">
+          <bdi>{{ checked.name }}</bdi>
+          <span class="hint">Contents checked at {{ new Date(checked.at).toLocaleTimeString() }}</span>
+        </template>
         <button
           class="btn"
-          :class="{ primary: !archive }"
+          :class="{ primary: !archive && !checked }"
           type="button"
           :disabled="!enabled || !work"
           data-testid="sc-archive-folder"
-          @click="choose"
+          @click="choose(false)"
         >
-          {{ pending ? 'Checking…' : archive ? 'Check another archive' : 'Choose archive folder' }}
+          {{ pending ? 'Checking…' : 'Choose for names and sizes' }}
+        </button>
+        <button class="btn" type="button" :disabled="!enabled || !work" data-testid="sc-archive-content" @click="choose(true)">
+          <AppIcon name="compare" :size="16" />Choose to compare contents
         </button>
       </div>
     </div>
     <p class="hint">
-      Compare top-level names and sizes{{ context.recursive ? ' with subfolder totals' : ' without subfolders' }}. Choose two
-      separate local folders. Nothing is copied or removed.
+      Choose a separate local folder. Content checks read eligible files in both folders{{
+        context.recursive ? ' and their subfolders' : ''
+      }}. Nothing is copied or removed.
     </p>
+    <template v-if="checked">
+      <div class="filters" role="group" aria-label="Filter by content result">
+        <button
+          v-for="(label, key) in contentLabels"
+          :key="key"
+          class="btn"
+          type="button"
+          :aria-pressed="status === key"
+          @click="status = status === key ? undefined : key"
+        >
+          <span class="num">{{ checked.data[key] }}</span>{{ label }}
+        </button>
+      </div>
+      <p v-if="checked.data.skipped || checked.data.limited" class="care-note" role="status">
+        Partial check. {{ checked.data.skipped }} entries skipped. Hidden, empty, linked or oversized files may be left out.
+      </p>
+      <p class="hint" role="status">
+        {{ examples.length }} of {{ plural(shown, 'entry', 'entries') }} shown. Different names appear separately. Matching
+        contents do not prove a complete backup.
+      </p>
+      <div v-if="examples.length" class="scroll" tabindex="0">
+        <table aria-label="Archive content comparison">
+          <thead>
+            <tr>
+              <th>File</th>
+              <th>Working</th>
+              <th>Archive</th>
+              <th>Observation</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="(row, index) in examples" :key="index">
+              <th scope="row">
+                <bdi>{{ row.name }}</bdi><small v-if="row.folder"
+                  >In <bdi>{{ row.folder }}</bdi></small
+                >
+              </th>
+              <td v-for="amount in amounts" :key="amount">{{ row[amount] === null ? 'Unlisted' : sizeLabel(row[amount]!) }}</td>
+              <td>
+                {{ contentLabels[row.status]
+                }}<small v-if="row.other"
+                  >Same content as <bdi>{{ row.other }}</bdi> in the archive</small
+                >
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </template>
     <p v-if="message" role="alert" class="care-note">{{ message }}</p>
     <p v-if="archive && !match" class="care-note" role="status">
       Partial readings, shared links or unclear names prevent a reliable comparison. Try smaller folders.
@@ -168,9 +256,7 @@ async function choose() {
       </div>
     </template>
     <div class="care-actions">
-      <p class="hint grow">
-        For content checks, choose both folders in Files and enable Compare file contents. That check includes hidden files.
-      </p>
+      <p class="hint grow">For hidden files or a larger comparison, choose both folders again in Files.</p>
       <button
         class="btn"
         type="button"

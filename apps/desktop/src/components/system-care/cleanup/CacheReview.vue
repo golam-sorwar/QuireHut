@@ -12,6 +12,8 @@ import CareGuide from '../CareGuide.vue';
 import { destinations, type Destination } from '@/lib/system-care/guide';
 import CareIcon from '../CareIcon.vue';
 import { useCarePlan } from '@/lib/system-care/sharedPlan';
+import ChangeTimeline from './ChangeTimeline.vue';
+import TidyDownloads from '../storage/TidyDownloads.vue';
 import TrashReview from './TrashReview.vue';
 import ExtraSources from './ExtraSources.vue';
 import { settings, saveSettings, savingSettings } from '@/lib/store';
@@ -22,13 +24,14 @@ import { call } from '@/lib/bridge';
 import { bytes, exact, plural } from '@/lib/format';
 import type { SystemCareContext, SystemCareRequest } from '@/lib/system-care/contract';
 
-const props = defineProps<{ context: SystemCareContext; browser?: boolean; leftoverPlan?: string }>();
-const emit = defineEmits<{ request: [request: SystemCareRequest] }>();
+const props = defineProps<{ context: SystemCareContext; browser?: boolean; safety?: boolean; leftoverPlan?: string }>();
+const emit = defineEmits<{ close: []; request: [request: SystemCareRequest] }>();
 
 type Review = 'quick' | 'copies' | 'caches' | 'recovery' | 'leftovers';
 type Batch = Omit<CareBatch, 'when'>;
 type Change =
-  ({ action: 'move'; plan: string } & Pick<Batch, 'cache' | 'leftover' | 'items'>) | ({ action: 'restore' | 'discard' } & Batch);
+  | ({ action: 'move'; plan: string } & Pick<Batch, 'cache' | 'leftover' | 'project' | 'items'>)
+  | ({ action: 'restore' | 'discard'; groups?: CareBatch[] } & Batch);
 const reading = ref<Review | null>(null);
 function countEntries(inventory: AppsInventory | null, kind: 'app' | 'startup' | 'background') {
   const sources = inventory?.sources.filter((source) => source.kind === kind) ?? [];
@@ -126,6 +129,7 @@ function canDiscard(batch: Batch) {
     !props.browser &&
     batch.cache &&
     !batch.leftover &&
+    !batch.project &&
     !batch.items.some((item) => protectedSource(item.source, settings.careIgnored))
   );
 }
@@ -133,7 +137,7 @@ const ready = computed(() => {
   const change = confirmation.value;
   if (!enabled.value || !change?.items.length) return false;
   if (change.action === 'discard') return canDiscard(change) && word.value === 'DELETE';
-  return (!change.cache && !change.leftover) || closed.value;
+  return (!change.cache && !change.leftover && !change.project) || closed.value;
 });
 const metric = computed(() => {
   if (plan.value) return { value: bytes(total(plan.value.items)), caption: 'Available to review' };
@@ -199,7 +203,8 @@ const screen = computed(() => {
 });
 function chooseTask(name: string) {
   if (changing.value || confirmation.value) return;
-  if (!name) return clear();
+  if (!name) return exitReview();
+  if (props.safety && name !== 'recovery') return;
   if (name === 'guide') guide.value = true;
   else if (name === 'quick') void review('quick');
   else if (name === 'trash') trash.value = true;
@@ -215,6 +220,8 @@ const progress = {
   caches: 'Checking caches…',
   leftovers: 'Checking app cache…',
 };
+const restoringAll = computed(() => confirmation.value?.action === 'restore' && !!confirmation.value.groups);
+const shownItems = ref(80);
 const restoringOne = computed(() => confirmation.value?.action === 'restore' && confirmation.value.items.length === 1);
 const titles = { move: 'Move to Recovery?', restore: 'Restore this batch?', discard: 'Permanently delete this cache batch?' };
 const buttons = { move: 'Move to Recovery', restore: 'Restore batch', discard: 'Delete permanently' };
@@ -223,7 +230,7 @@ const status: Record<string, string> = {
   restored: 'Restored',
   conflict: 'Name in use · Nothing replaced',
   skipped: 'Skipped · Check Recovery',
-  unverified: 'Move unverified · Inspect Recovery',
+  unverified: 'Change unverified · Inspect Recovery',
   discarded: 'Permanently deleted',
 };
 let id = '';
@@ -239,7 +246,12 @@ function dismiss(review: CarePlan | null) {
   if (review?.items.length) void call('careDismiss', { plan: review.plan }).catch(() => {});
 }
 
+function exitReview() {
+  if (props.safety) emit('close');
+  else clear();
+}
 function closeDialog() {
+  shownItems.value = 80;
   confirmation.value = null;
   closed.value = false;
   word.value = '';
@@ -380,6 +392,45 @@ function inspect(batch: Batch, action: 'restore' | 'discard') {
   confirmation.value = { ...batch, action };
 }
 
+function inspectAll() {
+  const groups = recovery.value?.batches;
+  if (!enabled.value || confirmation.value || !groups || groups.length < 2) return;
+  confirmation.value = {
+    action: 'restore',
+    batch: '',
+    groups,
+    cache: groups.some((g) => g.cache || g.leftover || g.project),
+    items: groups.flatMap((g) => g.items),
+  };
+}
+async function restoreGroups(groups: CareBatch[], current: number): Promise<CareResult> {
+  const outcomes: CareResult['outcomes'] = [];
+  for (const group of groups) {
+    if (current !== visit || !props.context.visible) break;
+    try {
+      const reply = await call('careRestore', { batch: group.batch, items: group.items.map((i) => i.id) });
+      const byId = new Map(reply.outcomes.map((o) => [o.id, o]));
+      for (const item of group.items) {
+        const outcome = byId.get(item.id);
+        const verified =
+          reply.batch === group.batch &&
+          byId.size === group.items.length &&
+          reply.outcomes.length === group.items.length &&
+          outcome?.bytes === item.bytes;
+        outcomes.push({
+          id: item.id,
+          name: item.source + ' · ' + item.name,
+          bytes: item.bytes,
+          status: verified && ['restored', 'conflict', 'skipped'].includes(outcome.status) ? outcome.status : 'unverified',
+        });
+      }
+    } catch {
+      for (const { id, source, name, bytes } of group.items)
+        outcomes.push({ id, name: source + ' · ' + name, bytes, status: 'unverified' });
+    }
+  }
+  return { batch: '', outcomes };
+}
 async function confirm() {
   const change = confirmation.value;
   if (!change || !ready.value) return;
@@ -396,7 +447,9 @@ async function confirm() {
       change.action === 'move'
         ? await call('careApply', { plan: change.plan, items: change.items.map((item) => item.id) })
         : change.action === 'restore'
-          ? await call('careRestore', { batch: change.batch, items: change.items.map((item) => item.id) })
+          ? change.groups
+            ? await restoreGroups(change.groups, current)
+            : await call('careRestore', { batch: change.batch, items: change.items.map((item) => item.id) })
           : await call('careDiscardCache', {
               batch: change.batch,
               items: change.items.map((item) => item.id),
@@ -424,15 +477,15 @@ async function confirm() {
 <template>
   <template v-if="!browser && !leftover">
     <slot v-if="!screen" />
-    <div v-if="!screen" class="care-actions">
+    <div v-if="!screen && !safety" class="care-actions">
       <button class="btn" data-testid="sc-guide" @click="guide = true">Guide me</button
       ><button class="btn" data-testid="sc-quick" @click="review('quick')">Quick scan</button>
     </div>
     <CareTasks
       :guided-task="context.guidedTask"
       :model-value="screen"
-      section="System Cleanup"
-      :items="tasks"
+      :section="safety ? 'Safety Net' : 'System Cleanup'"
+      :items="safety ? tasks.filter((t) => t.id === 'recovery' || t.id === 'result') : tasks"
       :disabled="changing || !!confirmation || (!screen && !enabled)"
       @update:model-value="chooseTask"
     >
@@ -695,8 +748,20 @@ async function confirm() {
             ? plural(recovery.batches.length, 'batch in Recovery', 'batches in Recovery')
             : 'No verified batches found.'
         }}</strong>
-        <button type="button" class="btn quiet" @click="clear">Close Recovery</button>
+        <button
+          type="button"
+          class="btn primary"
+          v-if="recovery.batches.length > 1"
+          :disabled="!enabled"
+          data-testid="sc-restore-groups"
+          @click="inspectAll"
+        >
+          Restore all verified files…
+        </button>
+        <button type="button" class="btn quiet" @click="exitReview">Close Recovery</button>
       </div>
+      <ChangeTimeline />
+      <TidyDownloads :context="context" history-only />
       <p v-if="recovery.unavailable" class="care-note">
         {{ plural(recovery.unavailable, 'entry', 'entries') }} unavailable or changed. Only verified items are shown.
         <button type="button" class="btn" :disabled="!enabled" @click="showRecovery">
@@ -704,8 +769,8 @@ async function confirm() {
         </button>
       </p>
       <p v-if="recovery.batches.length" class="hint">
-        Restore a batch to its original locations. Files with names already in use stay in Recovery. App leftovers and copies can
-        only be restored.
+        Restore a batch to its original locations. Files with names already in use stay in Recovery. Project builds, app leftovers
+        and copies can only be restored.
       </p>
       <div v-for="batch in recovery.batches" :key="batch.batch" class="batch">
         <CareIcon name="safety" style="width: 48px" />
@@ -723,7 +788,7 @@ async function confirm() {
         >
           <summary>
             <strong
-              >{{ batch.leftover ? 'App leftovers' : batch.cache ? 'Cache' : 'Copies' }} ·
+              >{{ batch.project ? 'Project builds' : batch.leftover ? 'App leftovers' : batch.cache ? 'Cache' : 'Copies' }} ·
               {{ new Date(batch.when).toLocaleString() }}</strong
             >
             <span class="hint"> · {{ plural(batch.items.length, 'item') }} · {{ bytes(total(batch.items)) }}</span>
@@ -781,7 +846,7 @@ async function confirm() {
         <button v-if="undo && canDiscard(undo)" type="button" class="btn" :disabled="!enabled" @click="inspect(undo, 'discard')">
           Review deletion · {{ bytes(total(undo.items)) }}
         </button>
-        <button type="button" class="btn quiet" @click="clear">Close results</button>
+        <button type="button" class="btn quiet" @click="exitReview">Close results</button>
       </div>
       <ul v-if="result.outcomes.length" class="care-list scroll" tabindex="0">
         <li v-for="(item, index) in result.outcomes" :key="index">
@@ -839,12 +904,12 @@ async function confirm() {
 
     <ModalDialog
       v-if="confirmation"
-      :title="restoringOne ? 'Restore this file?' : titles[confirmation.action]"
+      :title="restoringAll ? 'Restore all verified files?' : restoringOne ? 'Restore this file?' : titles[confirmation.action]"
       @close="closeDialog"
     >
       <strong class="num">{{ plural(confirmation.items.length, 'item') }} · {{ exact(total(confirmation.items)) }}</strong>
       <ul class="care-list scroll" tabindex="0" aria-label="Items in this change" data-testid="sc-clean-summary">
-        <li v-for="item in confirmation.items" :key="item.id">
+        <li v-for="(item, index) in confirmation.items.slice(0, shownItems)" :key="index">
           <span class="grow item">
             <bdi>{{ item.name }}</bdi>
             <span v-if="item.keeper && confirmation.action === 'move'" class="hint"
@@ -855,6 +920,7 @@ async function confirm() {
           <span class="num">{{ exact(item.bytes) }}</span>
         </li>
       </ul>
+      <button class="btn" v-if="confirmation.items.length > shownItems" @click="shownItems += 80">Show more files</button>
       <template v-if="confirmation.action === 'discard'">
         <p class="note warn">
           This permanently deletes the listed cache items. You cannot undo this. Apps may need to download these files again.
@@ -869,9 +935,12 @@ async function confirm() {
           Move these files out of their current folders. Recovery keeps them and a local record of their locations on the same
           drive. This does not free space.
         </p>
+        <p v-else-if="restoringAll">
+          Restore only the listed files, newest group first. Existing names stay in place. Downloads moves have their own undo.
+        </p>
         <p v-else-if="restoringOne">Restore this file to its original folder. If its name is in use, it will stay in Recovery.</p>
         <p v-else>Restore the entire batch to its original folders. If a name is in use, that file will stay in Recovery.</p>
-        <label v-if="confirmation.cache || confirmation.leftover" class="row">
+        <label v-if="confirmation.cache || confirmation.leftover || confirmation.project" class="row">
           <input type="checkbox" v-model="closed" data-testid="sc-clean-closed" />
           <span>I’ve closed the apps and background tools using these caches.</span>
         </label>
@@ -886,7 +955,7 @@ async function confirm() {
           :disabled="!ready"
           @click="confirm"
         >
-          {{ restoringOne ? 'Restore file' : buttons[confirmation.action] }}
+          {{ restoringAll ? 'Restore all verified files' : restoringOne ? 'Restore file' : buttons[confirmation.action] }}
         </button>
       </div>
     </ModalDialog>

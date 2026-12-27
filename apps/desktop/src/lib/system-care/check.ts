@@ -12,8 +12,8 @@ import { bytes, plural } from '@/lib/format';
 import { download } from './cleanup/impact';
 
 export type CacheKind = 'cleanup' | 'privacy';
-export type PlanKind = CacheKind | 'copies' | 'leftovers';
-export const kinds: PlanKind[] = ['cleanup', 'privacy', 'copies', 'leftovers'];
+export type PlanKind = CacheKind | 'copies' | 'leftovers' | 'project';
+export const kinds: PlanKind[] = ['cleanup', 'privacy', 'copies', 'leftovers', 'project'];
 export type Safety = 'Rebuilds itself' | 'Rebuilds at a cost' | 'Yours to judge' | 'Managed elsewhere' | 'Protected';
 export const groups: Record<Safety, IconName> = {
   'Rebuilds itself': 'retry',
@@ -37,6 +37,7 @@ export function classify(item: CareItem, ignored: readonly string[], browser: bo
 }
 
 export interface Observations {
+  project?: CarePlan | null;
   copies?: CarePlan | null;
   leftovers?: CarePlan | null;
   cleanup?: CarePlan | null;

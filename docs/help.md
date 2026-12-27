@@ -122,6 +122,8 @@ Open **System Care** from Home. You can start without a document. Choose an icon
 3. You can add choices from **Clean up**, **Space**, **Apps** and **Privacy**. Choose **Review plan** to see what would move and which copy stays. Close the apps using those files, then confirm the amount to move to Recovery. Files that changed during review stay in place. Removing an app always has a separate confirmation.
 4. Choose **Undo move** for one group or **Undo all moves** for several. A move frees no space. **Free this space now** opens a separate review for eligible caches. Permanent deletion requires typing **DELETE**. Compare the free space readings afterwards. Other work can affect the result.
 
+**Safety Net → Open Recovery** shows your available groups. Choose **Restore all verified files…** to review several together. Close the apps and stop any builds first. Files that cannot safely return stay in Recovery. **Changes this session** keeps recent outcomes in this window. Clearing that list leaves your files and undo records alone.
+
 **History** in the results or **Safety Net** can remember dates and totals on this computer. Saving starts only when you turn it on. Clear saved readings there. The folder readings you save under **Space** are separate.
 
 Open **Clean up** for grouped results. **Detailed** shows individual choices. For more options, open **All Clean up tools**. Choose **Guide me** for suggestions or **Quick scan** for counts of caches, apps, startup items and background entries. Some locations may be unavailable. A count of installed apps cannot tell you how many are running.
@@ -131,19 +133,33 @@ Choose **Device info** to check the macOS version, Windows build or Linux kernel
 ### Review downloads, projects and Trash
 
 - Choose **Developer & AI tools** to see selected model, editor, chat and download sizes. A model may be the only copy. Use the owning app to manage it. Conversations, sign-ins and local models stay outside the cleanup selection.
-- Choose **One project** to check a folder you select. Keep **Include subfolders** on for sizes. Build and dependency folders can contain your work. Review them in the project’s own tools.
+- Choose **One project** to check a folder you select. Keep **Include subfolders** on for sizes. In **Projects at rest**, review selected Python or Rust build files. Stop builds and close the editor first. Choose only the files you want to move. A future build can take longer. These files can only be restored from Recovery. Check other build and dependency folders in the project’s own tools.
 - **Review Trash** estimates what is already in your system bin. Use the system window to review or restore files. QuireHut never empties it.
 
 ### Find copies and see what grew
 
-**Space** opens a map of measured locations. The drive reading covers more than these blocks. Select a block to see its contents. Choose **Include Downloads, Desktop and Documents** to look in those folders too. You can exclude them again. For a space goal, choose **10 GB**, **20 GB**, **50 GB** or **Other**. **Select caches for goal** suggests eligible groups when available. Check what is selected before choosing **Review**. A goal can exceed the available selection.
+**Space** opens a map of measured locations. The drive reading covers more than these blocks. Select a block to see its contents. Choose **Include Downloads, Desktop and Documents** to look in those folders too. Open **Details** for a separate choice to include Pictures, Music, Movies, Videos and Projects. You can exclude them again. For a space goal, choose **10 GB**, **20 GB**, **50 GB** or **Other**. **Select caches for goal** suggests eligible groups when available. Check what is selected before choosing **Review**. A goal can exceed the available selection.
 
 1. For a closer look, choose **Another drive or folder**. Subfolders are included at first. Open a folder and use the trail above the map to go back. Filter by type, minimum size, old installers, downloads or projects. For a longer check, pause and resume within five minutes. **Protect as reference** keeps the chosen folder and its subfolders out of cleanup until you change or clear the folder or close the tab. Use the back button to open another task. In **Track folder size**, choose **Save comparison point** to keep the current sizes in this tab. Choose **Refresh reading** later to see what changed. **Save totals** keeps a dated reading after you quit. Readings omit folder names, so keep track of which folder you checked.
 2. Open **Find copies & similar photos**. For pictures, turn on **Also look for similar photos**. Choose **Compare file contents** to find exact matches. Small previews start blurred. Compare similar pictures side by side or with the slider. **Zoom both** shows the same part of each picture. Zooming a preview can miss fine detail, so check the originals.
-3. Choose **Compare with an archive** and pick a second folder. Review differences in top-level names and sizes. Matching sizes cannot prove a backup is complete. Use **Compare folders** to check contents before removing anything.
-4. For an eligible exact match, choose **Keep** beside the copy you need, then **Move** beside each extra copy. **Review copies** adds your choices to the shared review. Confirm within five minutes or compare again. Other apps may still need a file in its current location. Similar photos are for comparison only.
+3. Choose **Compare with an archive** and pick a second folder. Review differences in top-level names and sizes. For a closer check, choose the archive folder again to compare contents. Review any unchecked files. A match does not prove a backup is complete.
+4. For an eligible exact match, choose **Keep** beside the copy you need, then **Move** beside each extra copy. Repeat for each group you want to include. Changing the search clears selected extras. **Review copies** adds your choices to the shared review. Confirm within five minutes or compare again. Other apps may still need a file in its current location. Similar photos are for comparison only.
 
 You can also open **Check copies** under **Clean up** to pick a separate set of files. To take files to another computer, use **Copy files safely**. Check the results on the other drive before deciding what to do with the originals.
+
+### Tidy Downloads
+
+In **Space → Tidy Downloads**, choose files in Downloads. Tick the ones you want and choose **Review selection**. Check the destination beside each name. Confirm to move them into folders by kind. You can undo the move immediately or use **Safety Net → Open Recovery → Review Downloads moves** later. Choose the files to return and review the names. Empty folders can remain.
+
+**Shrink instead of delete** lets you compare the size and previews of two files. Save a smaller copy first. Check the original before deciding which to keep. To move to another drive or computer, select the files and a destination. Review the copy result. The originals stay in place.
+
+### Check a busy file or a backup
+
+In **Speed → What is using this?**, choose a file or a folder on a drive. Check the named apps before closing anything. Other apps may still be using it. On Windows the drive list shows only apps running from that drive.
+
+In **Fix it**, open the backup check. Look for a date and the name of the tool that recorded it. A snapshot can be on the same drive. Check that you can restore a file before relying on it.
+
+In **Privacy**, review private names in a folder. You can separately choose a PDF to check its text, or check a photo or PDF for hidden details before sharing. Read the file yourself too. Scans and pictures can hide text from the check.
 
 ### Move files and undo a move
 
@@ -157,7 +173,7 @@ Only standard and browser cache batches offer **Review deletion…**. Check the 
 
 ### Review an app before removing it
 
-In **Apps**, use **Watch an installation** to compare readings before and after installing something. Other changes can appear too. Try going without a login item through the system controls. Return there to put it back.
+In **Apps**, use **Watch an installation** to compare readings before and after installing something. You can watch for changes while the screen stays open. Other changes can appear too. Try going without a login item through the system controls. Recheck the item in Apps. Return to the system controls to put it back.
 
 Choose an app to explore **Overview**, **Files**, **Startup** and **Remove**. Look for its source, publisher, reported size and last use when available. Check what a startup entry might affect before opening system controls. A second installation or a helper may explain why an entry reappeared.
 

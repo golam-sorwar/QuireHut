@@ -2,9 +2,11 @@
 //! Preferences, cookies, site storage, session files and databases are outside these rules.
 mod downloads;
 mod extra;
+mod project;
 use super::{invalid, leftovers, ordinary, CareSource, Pick, Target, MAX_ITEMS};
 pub(crate) use extra::extra_sources;
 use ff_core::{FfError, Result};
+pub(super) use project::{project_lease, project_restore};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -16,6 +18,7 @@ use std::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) enum Kind {
     Copy,
+    Project,
     Leftover,
     Thumbnail,
     Script,
@@ -66,7 +69,7 @@ impl Kind {
                 .split_once("--")
                 .is_some_and(|(s, suffix)| hex(s, 64) && !suffix.is_empty() && !suffix.ends_with(".incomplete")),
             Self::Cargo | Self::Composer | Self::Go => self.archive_name(name),
-            Self::Copy => false,
+            Self::Copy | Self::Project => false,
         }
     }
 }
@@ -103,10 +106,12 @@ impl Source {
         if self.kind != Kind::Script {
             return false;
         }
-        let names: &[&str] = if self.label.starts_with("VS Code · ") {
-            &["code", "code helper", "visual studio code", "electron"]
-        } else {
-            &["codium", "codium helper", "vscodium", "electron"]
+        let names: &[&str] = match self.label.as_str() {
+            "VS Code · compiled scripts" => &["code", "code helper", "visual studio code", "electron"],
+            "VSCodium · compiled scripts" => &["codium", "codium helper", "vscodium", "electron"],
+            "Cursor · compiled scripts" => &["cursor", "cursor helper", "electron"],
+            "Windsurf · compiled scripts" => &["windsurf", "windsurf helper", "electron"],
+            _ => return true,
         };
         super::super::activity::may_be_running(names)
     }
@@ -216,7 +221,12 @@ fn sources(home: &Path, browser: bool) -> Vec<Source> {
         } else {
             ".config"
         });
-        for (app, folder) in [("VS Code", "Code"), ("VSCodium", "VSCodium")] {
+        for (app, folder) in [
+            ("VS Code", "Code"),
+            ("VSCodium", "VSCodium"),
+            ("Cursor", "Cursor"),
+            ("Windsurf", "Windsurf"),
+        ] {
             let profile = config.join(folder);
             let dir = profile.join("Code Cache/js");
             let locks = [
@@ -379,7 +389,7 @@ impl Rules {
     fn resolve(home: &Path, item: &Pick) -> Vec<Source> {
         match item.kind {
             Kind::Leftover => leftovers::source(home, &item.source).into_iter().collect(),
-            Kind::Copy => vec![],
+            Kind::Copy | Kind::Project => vec![],
             kind => sources(home, matches!(kind, Kind::Firefox | Kind::Chromium)),
         }
     }
@@ -387,6 +397,9 @@ impl Rules {
     pub(super) fn eligible(&mut self, item: &Pick) -> bool {
         if !local(&item.target.parent.path) || !old_enough(&item.target, item.kind) {
             return false;
+        }
+        if item.kind == Kind::Project {
+            return project::eligible(item);
         }
         let path = item.target.path();
         let Some(source) = self
@@ -644,7 +657,12 @@ mod tests {
             .into_iter()
             .filter(|s| s.kind == Kind::Script)
             .collect::<Vec<_>>();
-        assert_eq!(scripts.len(), 2);
+        assert_eq!(scripts.len(), 4);
+        for app in ["VS Code", "VSCodium", "Cursor", "Windsurf"] {
+            assert!(scripts
+                .iter()
+                .any(|source| source.label == format!("{app} · compiled scripts")));
+        }
         for source in scripts {
             let dir = &source.dir;
             fs::create_dir_all(dir.join("index-dir")).unwrap();

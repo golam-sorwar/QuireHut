@@ -3,6 +3,8 @@ import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 import type { CareExtraReview } from '@/bindings/CareExtraReview';
 import type { CareExtraSource } from '@/bindings/CareExtraSource';
 import AppIcon from '@/components/AppIcon.vue';
+import { useCarePlan } from '@/lib/system-care/sharedPlan';
+import ExtraProject from './ExtraProject.vue';
 import { call } from '@/lib/bridge';
 import { bytes, plural } from '@/lib/format';
 import type { SystemCareContext, SystemCareRequest } from '@/lib/system-care/contract';
@@ -11,6 +13,13 @@ const props = defineProps<{ context: SystemCareContext }>();
 const emit = defineEmits<{ request: [request: SystemCareRequest] }>();
 
 const project = ref(false);
+const plan = useCarePlan();
+const editorCaches = computed(
+  () =>
+    plan?.groups.value.filter(
+      (group) => group.kind === 'cleanup' && ['Cursor · compiled scripts', 'Windsurf · compiled scripts'].includes(group.name),
+    ) ?? [],
+);
 const result = shallowRef<CareExtraReview>();
 const message = ref('');
 const busy = ref(false);
@@ -25,6 +34,7 @@ const empty = computed(() =>
 );
 const folder = computed(() => props.context.folder && props.context.snapshot?.folder);
 const conventional = new Map([
+  ['__pycache__', 'Compiled Python modules'],
   ['node_modules', 'JavaScript packages'],
   ['vendor', 'Possible installed packages'],
   ['target', 'Possible Rust or Java builds'],
@@ -62,6 +72,11 @@ const details = {
     label: 'Package download cache',
     note: 'NuGet shares this cache between builds. Review HTTP downloads in NuGet after closing your builds.',
   },
+  aiEditor: {
+    icon: 'code',
+    label: 'Editor page cache',
+    note: 'Manage page data in your editor. Only old compiled scripts can enter a cleanup review. Chats, prompts and drafts stay.',
+  },
   cache: {
     icon: 'apps',
     label: 'Possible app cache',
@@ -70,6 +85,9 @@ const details = {
 } as const;
 function explain(name: string) {
   switch (name) {
+    case 'Cursor':
+    case 'Windsurf':
+      return details.aiEditor;
     case 'LM Studio':
       return details.studio;
     case 'Hugging Face':
@@ -158,7 +176,7 @@ onBeforeUnmount(clear);
           <AppIcon name="folder" :size="17" />{{ context.folder ? 'Change project' : 'Choose project' }}
         </button>
       </div>
-      <p class="hint">Look for build and dependency folders at the top level. A name alone cannot tell you what can go.</p>
+      <p class="hint">Folder sizes include protected files. Check separately for parts you can rebuild.</p>
       <p v-if="context.busy" role="status">Checking your project…</p>
       <template v-else-if="folder">
         <p v-if="!context.recursive" class="hint">Turn on Include subfolders above to measure their sizes.</p>
@@ -177,10 +195,11 @@ onBeforeUnmount(clear);
           </li>
         </ul>
         <p v-else role="status" class="hint">No familiar build folders in the entries shown.</p>
+        <ExtraProject v-if="plan" :context="context" />
         <div class="care-actions">
           <button
             type="button"
-            class="btn primary"
+            class="btn quiet"
             data-testid="sc-project-map"
             :disabled="!enabled"
             @click="emit('request', { type: 'navigate', section: 'storage', task: 'large' })"
@@ -190,8 +209,8 @@ onBeforeUnmount(clear);
         </div>
       </template>
       <div class="care-note">
-        <AppIcon name="shield" :size="17" /> Protected · Keep sources, releases and tracked files. Use the project’s own build
-        tool after you confirm a build can be repeated.
+        <AppIcon name="shield" :size="17" /> Keep source code, releases and unsaved work. Only choose generated files you know you
+        can rebuild.
       </div>
     </section>
     <template v-else>
@@ -261,6 +280,22 @@ onBeforeUnmount(clear);
             Recovery here.
           </p>
         </template>
+      </section>
+      <section v-if="editorCaches.length" class="care-card" data-testid="sc-ai-editors">
+        <div class="care-actions">
+          <AppIcon name="code" :size="21" />
+          <h3 class="grow">AI workspace</h3>
+          <button type="button" class="btn" :disabled="!enabled" @click="plan?.review()">Review editor caches</button>
+        </div>
+        <ul class="care-list">
+          <li v-for="group in editorCaches" :key="group.key">
+            <AppIcon name="code" :size="17" />
+            <span class="grow">{{ group.name }}</span><span class="num">{{ bytes(group.bytes) }}</span>
+          </li>
+        </ul>
+        <p class="hint">
+          Only compiled scripts at least 30 days old. Your editor rebuilds them. Chats, drafts and settings stay.
+        </p>
       </section>
       <details class="care-card">
         <summary><AppIcon name="lock" :size="17" /> What stays protected?</summary>

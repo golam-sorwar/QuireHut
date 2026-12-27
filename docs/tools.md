@@ -10,6 +10,9 @@ Open [System Care](help.md#system-care) from Home without a document.
 
 | You want to | Start here |
 | --- | --- |
+| Sort files by kind | **Space → Tidy Downloads** |
+| Find an app using a file | **Speed → What is using this?** |
+| Return files after a restart | **Safety Net → Open Recovery** |
 | Find the right room for a question | **Ask Care** |
 | Check all six areas | **Overview → Check this computer** |
 | Check memory, processor, uptime or free space | **Device info** in the [System Care header](help.md#system-care) |

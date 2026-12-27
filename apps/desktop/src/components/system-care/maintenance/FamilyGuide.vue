@@ -4,6 +4,7 @@ import type { SystemCareSnapshot } from '@/lib/system-care/contract';
 import { helpReport } from '@/lib/system-care/maintenance/guidance';
 import { openTool } from '@/lib/store';
 import { copyText } from '@/lib/clipboard';
+import BackupStatus from './BackupStatus.vue';
 import CareIcon from '../CareIcon.vue';
 
 const props = defineProps<{ snapshot: SystemCareSnapshot | null; busy: boolean }>();
@@ -49,16 +50,7 @@ async function copy() {
     <details>
       <summary>Backups and moving to a new computer</summary>
       <div class="steps">
-        <p>
-          Last successful backup unknown. Check the latest date in
-          {{
-            snapshot?.platform === 'macos'
-              ? 'Time Machine'
-              : snapshot?.platform === 'windows'
-                ? 'File History or your backup app'
-                : 'your backup app'
-          }}.
-        </p>
+        <BackupStatus :busy="busy" />
         <p>
           Save unfinished work. Choose the files to take and a separate drive. Review the list in Copy files safely and keep the
           originals.

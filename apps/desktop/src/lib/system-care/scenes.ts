@@ -29,13 +29,18 @@ export const steps: Record<Section, string> = {
 export function askCare(question: string): [Room, string?] | undefined {
   const text = question.toLowerCase();
   const routes: [RegExp, Room, string?][] = [
-    [/tidy|sort downloads/, 'storage', 'tidy'],
+    [/undo|restore|recover|bring back|safety net/, 'safety'],
+    [/tidy|sort downloads|organi[sz]e downloads/, 'storage', 'tidy'],
+    [/eject|using (this |my )?(drive|file)|file.*locked|who.*open|drive.*busy/, 'performance', 'using'],
+    [/project|build cache|cargo|python|models?|ai (workspace|tools)|cursor|windsurf/, 'cleanup', 'extra'],
+    [/recent (list|files)|clear.*recent/, 'privacy', 'recent'],
+    [/permissions?/, 'privacy', 'permissions'],
+    [/archive|external (drive|disk)/, 'storage', 'archive'],
     [/shrink|compress/, 'storage', 'shrink'],
     [/migrat|new computer|move to/, 'storage', 'move'],
     [/what.*using|file.*busy/, 'performance', 'using'],
     [/sensitive|private documents/, 'privacy', 'sensitive'],
     [/install.*watch|watch.*install/, 'apps', 'watch'],
-    [/restore|undo|recover|bring back|safety net/, 'safety'],
     [/duplicate|cop(y|ies)|similar|photo/, 'storage', 'copies'],
     [/login|log in|startup|sign in|starts? up/, 'apps', 'startup'],
     [/slow|freeze|hot|memory|lag|cpu|speed/, 'performance', 'processes'],
@@ -45,7 +50,6 @@ export function askCare(question: string): [Room, string?] | undefined {
     [/record|present|export|call|trip/, 'maintenance', 'ready'],
     [/screen|monitor|warning|broke|fix/, 'maintenance'],
     [/trash|recycle bin/, 'cleanup', 'trash'],
-    [/code project|models?|ai tools/, 'cleanup', 'extra'],
     [/cache|clean/, 'cleanup', 'review'],
     [/space|storage|drive|disk|full|room|large|download/, 'storage'],
     [/apps?|remove|install/, 'apps'],
@@ -172,11 +176,11 @@ export function hero(room: Room, data: Observations, amount: number, held: numbe
       };
     case 'safety':
       return {
-        title: held === null ? 'Check your Safety Net' : held ? bytes(held) + ' in Safety Net' : 'Nothing waiting to restore',
-        subtitle: 'Moved files stay on this drive until you decide.',
+        title: held === null ? 'Check your Safety Net' : held ? bytes(held) + ' in Recovery' : 'No files held in Recovery',
+        subtitle: 'Open Recovery to restore files or undo Downloads moves.',
         facts: [
           ['safety', 'Recovery', count(data.recovery?.batches.length, 'group', 'available'), 'recovery'],
-          ['document', 'History', 'See saved totals', 'history'],
+          ['document', 'History', 'Recent changes and saved totals', 'history'],
           ['privacy', 'Always leave', 'Manage your exceptions', 'ignore'],
         ],
         cta: 'Open Recovery',

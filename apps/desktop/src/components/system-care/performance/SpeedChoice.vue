@@ -3,6 +3,7 @@ import { ref, shallowRef, watch } from 'vue';
 import AppIcon from '@/components/AppIcon.vue';
 import type { Resource } from '@/bindings/Resource';
 import { saveSettings, savingSettings, settings } from '@/lib/store';
+import { noteChange } from '@/lib/system-care/timeline';
 import { policies, speeds } from '@/lib/system-care/performance/model';
 
 import type { SystemCareContext } from '@/lib/system-care/contract';
@@ -36,6 +37,7 @@ async function apply(undo = false, preview?: Resource) {
     message.value = 'Speed change could not be confirmed. Check the current setting.';
     return false;
   }
+  noteChange(undo ? 'speedUndo' : 'speed');
   if (!undo) previous.value = { from, to };
   message.value = speeds[to] + (undo ? ' speed restored.' : ' speed saved.');
   return true;

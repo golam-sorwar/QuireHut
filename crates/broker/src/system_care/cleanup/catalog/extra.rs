@@ -125,6 +125,8 @@ fn locations(home: &Path) -> Vec<(&'static str, PathBuf, Layout)> {
     for (name, dir) in [
         ("Visual Studio Code", "Code"),
         ("VSCodium", "VSCodium"),
+        ("Cursor", "Cursor"),
+        ("Windsurf", "Windsurf"),
         ("Slack", "Slack"),
         ("Discord", "discord"),
         ("Obsidian", "obsidian"),

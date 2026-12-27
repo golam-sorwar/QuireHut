@@ -7,6 +7,7 @@ pub(crate) mod cleanup;
 mod cpu;
 pub(crate) mod device;
 pub(crate) mod icons;
+pub(crate) mod insight;
 pub(crate) mod monitor;
 #[cfg(any(windows, target_os = "linux", test))]
 mod packages;
@@ -81,6 +82,9 @@ pub(crate) struct CareFolder {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     capacity: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    external_drive: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     omitted: Option<usize>,

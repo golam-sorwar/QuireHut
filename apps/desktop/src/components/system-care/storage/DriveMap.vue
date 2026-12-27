@@ -35,6 +35,8 @@ const actions = [
   { id: 'tidy', label: 'Tidy Downloads', icon: 'folder' },
   { id: 'move', label: 'Move to another drive or computer', icon: 'space' },
 ] as const;
+const external = computed(() => drive.value?.externalDrive && props.tasks.some((t) => t.id === 'archive'));
+const remainingTasks = computed(() => props.tasks.filter((t) => !external.value || t.id !== 'archive'));
 const downloads = computed(() => drive.value?.rows.find((row) => row.name === 'Downloads'));
 watch(
   () => props.context.guidedTask,
@@ -46,6 +48,7 @@ watch(
 const section = ref('');
 const selected = ref('');
 const personal = ref(false);
+const libraries = ref(false);
 const prior = ref<CareFolder | null>(null);
 const growth = computed(() => grew(prior.value, drive.value));
 const showList = ref(false);
@@ -55,9 +58,10 @@ const last = computed(() =>
 watch(drive, (_, previous) => {
   section.value = '';
   selected.value = '';
-  if (controls?.personal === personal.value) prior.value = previous;
+  if (controls?.personal === personal.value && !!controls?.libraries === libraries.value) prior.value = previous;
   else prior.value = null;
   personal.value = !!controls?.personal;
+  libraries.value = !!controls?.libraries;
 });
 watch(
   () => props.context.visible,
@@ -78,6 +82,7 @@ const largest = computed(() =>
     .slice(0, 12),
 );
 const title = computed(() => {
+  if (mode.value) return 'Space Map';
   if (section.value) return section.value;
   const first = drive.value?.rows.find((row) => row.logical > 0);
   if (!first) return 'Space Map';
@@ -121,7 +126,7 @@ const icons: Record<string, 'folder' | 'photo' | 'package' | 'speed' | 'space'> 
     <header>
       <div>
         <button
-          v-if="part"
+          v-if="part && !mode"
           class="link"
           @click="
             section = '';
@@ -203,27 +208,31 @@ const icons: Record<string, 'folder' | 'photo' | 'package' | 'speed' | 'space'> 
         >
           <CareIcon
             :name="
-              item.kind === 'copies'
-                ? 'folder'
-                : item.kind === 'leftovers'
-                  ? 'apps'
-                  : item.kind === 'privacy'
-                    ? 'privacy'
-                    : 'clean'
+              item.kind === 'project'
+                ? 'code'
+                : item.kind === 'copies'
+                  ? 'folder'
+                  : item.kind === 'leftovers'
+                    ? 'apps'
+                    : item.kind === 'privacy'
+                      ? 'privacy'
+                      : 'clean'
             "
           />
           <span
             ><bdi>{{ item.name }}</bdi
             ><small>{{
-              item.kind === 'copies'
-                ? 'One verified copy stays'
-                : item.kind === 'leftovers'
-                  ? 'After app removal'
-                  : item.kind === 'privacy'
-                    ? 'Page cache only'
-                    : item.safety === 'Rebuilds itself'
-                      ? 'Rebuilds itself'
-                      : 'May download again'
+              item.kind === 'project'
+                ? 'Builds may take longer'
+                : item.kind === 'copies'
+                  ? 'A keeper stays in each group'
+                  : item.kind === 'leftovers'
+                    ? 'After app removal'
+                    : item.kind === 'privacy'
+                      ? 'Page cache only'
+                      : item.safety === 'Rebuilds itself'
+                        ? 'Rebuilds itself'
+                        : 'May download again'
             }}</small></span
           >
           <strong>{{ bytes(item.bytes) }}</strong>
@@ -237,6 +246,9 @@ const icons: Record<string, 'folder' | 'photo' | 'package' | 'speed' | 'space'> 
             >What grew<small>{{ growth[0].name }} · {{ bytes(growth[0].bytes) }} more</small></span
           >
         </button>
+        <button v-if="external" class="option" data-testid="sc-task-archive" @click="pickTask('archive')">
+          <CareIcon name="space" /><span>External drive detected<small>Compare with an archive</small></span>
+        </button>
         <button
           v-for="action in actions"
           :key="action.id"
@@ -248,7 +260,7 @@ const icons: Record<string, 'folder' | 'photo' | 'package' | 'speed' | 'space'> 
           <CareIcon :name="action.icon" /><span>{{ action.label }}</span>
         </button>
         <button
-          v-for="item in tasks"
+          v-for="item in remainingTasks"
           :key="item.id"
           class="option"
           :data-testid="'sc-task-' + item.id"
@@ -285,7 +297,7 @@ const icons: Record<string, 'folder' | 'photo' | 'package' | 'speed' | 'space'> 
       <button
         v-if="controls && (tiles.length || !disk || controls.personal)"
         :disabled="controls.mapping"
-        @click="controls.mapDrive(!controls.personal)"
+        @click="controls.mapDrive(!controls.personal, controls.personal ? false : controls.libraries)"
       >
         {{ controls.personal ? 'Exclude personal folders' : 'Include Downloads, Desktop and Documents' }}
       </button>
@@ -303,6 +315,19 @@ const icons: Record<string, 'folder' | 'photo' | 'package' | 'speed' | 'space'> 
         sizes in checked locations. They can differ.
       </p>
       <p v-if="!controls?.personal">Downloads, Desktop and Documents · Not included</p>
+      <button
+        v-if="controls"
+        type="button"
+        class="link"
+        data-testid="sc-drive-libraries"
+        :disabled="controls.mapping"
+        @click="controls.mapDrive(controls.personal, !controls.libraries)"
+      >
+        {{ controls.libraries ? 'Exclude' : 'Include' }} Pictures, Music, Movies, Videos and Projects
+      </button>
+      <p v-if="controls">
+        Only local folders at home with these names. Largest file names appear here. This choice lasts for this tab.
+      </p>
       <p v-if="drive?.skipped">{{ plural(drive.skipped, 'entry', 'entries') }} unavailable or protected</p>
       <p v-if="drive?.linked">{{ plural(drive.linked, 'repeated link') }} counted once</p>
       <p v-if="drive?.truncated">Check limit reached. Other files may use space.</p>

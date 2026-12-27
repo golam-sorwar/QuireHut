@@ -1,12 +1,15 @@
 <script setup lang="ts">
-import { computed, inject, ref, watch } from 'vue';
+import { computed, inject, onBeforeUnmount, ref, watch } from 'vue';
 import type { CareRow } from '@/bindings/CareRow';
 import type { SystemCareContext } from '@/lib/system-care/contract';
 import { folderControls } from '@/lib/system-care/review';
-import { call } from '@/lib/bridge';
+import type { OpenedFile } from '@/bindings/OpenedFile';
+import { call, draw } from '@/lib/bridge';
 import { openSearched, openTool } from '@/lib/store';
-import { bytes, exact, plural } from '@/lib/format';
+import { bytes, differs, exact, plural } from '@/lib/format';
 import { blockIcon } from '@/lib/system-care/storage/drive';
+import TidyDownloads from './TidyDownloads.vue';
+import TidyTransfer from './TidyTransfer.vue';
 import CareIcon from '../CareIcon.vue';
 
 const props = defineProps<{ mode: 'tidy' | 'shrink' | 'move' | 'large'; context: SystemCareContext; downloads?: CareRow }>();
@@ -35,7 +38,43 @@ const options = [
 ];
 const pending = ref(false);
 const lock = computed(() => pending.value || !props.context.visible || props.context.busy);
-const samples = ref<{ name: string; size: number; kind: string }[]>([]);
+type Sample = { name: string; size: number; kind: 'pdf' | 'image' | 'video'; frames?: string[]; detail?: string };
+const samples = ref<Sample[]>([]);
+const comparison = ref<string[]>([]);
+const film = ref(0);
+const showingFilm = computed(() => samples.value.some((f) => f.kind === 'video' && f.frames?.length));
+function kindOf(file: OpenedFile): Sample['kind'] {
+  if (file.info?.type === 'pdf' || /\.pdf$/i.test(file.name)) return 'pdf';
+  if (file.info?.type === 'media' || /\.(mp4|mov|avi|mkv|webm|m4v|mpg|mpeg|wmv)$/i.test(file.name)) return 'video';
+  return 'image';
+}
+// Snapshot the broker-rendered pixels only. File handles are released even if the second preview fails.
+async function snapshot(file: OpenedFile, sample: Sample) {
+  const handle = file.handle;
+  sample.frames = [];
+  if (sample.kind === 'video') {
+    const frames = await call('lookAtMedia', { handle, ask: { look: 'film', count: 5, start: 0, end: 0 } });
+    if (
+      Array.isArray(frames) &&
+      frames.length === 5 &&
+      frames.some(Boolean) &&
+      frames.every((s) => typeof s === 'string' && (!s || /^data:image\/jpeg;base64,[a-z0-9+/]+=*$/i.test(s)))
+    ) {
+      sample.frames = frames;
+      sample.detail = 'Sampled frames';
+    }
+    return;
+  }
+  const pixels = await draw('thumb', { handle, max: 900 });
+  const canvas = document.createElement('canvas');
+  canvas.width = pixels.width;
+  canvas.height = pixels.height;
+  const brush = canvas.getContext('2d');
+  if (!brush) return;
+  brush.putImageData(new ImageData(pixels.data, pixels.width, pixels.height), 0, 0);
+  sample.frames = [canvas.toDataURL('image/png')];
+  sample.detail = sample.kind === 'pdf' ? 'First page' : pixels.full.join(' × ') + ' px';
+}
 const difference = computed(() => {
   const [a, b] = samples.value;
   if (!a || !b) return '';
@@ -43,21 +82,24 @@ const difference = computed(() => {
 });
 const reason = ref('');
 let serial = 0;
-watch(
-  () => [props.mode, props.context.visible],
-  () => {
-    serial++;
-    pending.value = false;
-    samples.value = [];
-    reason.value = '';
-  },
-);
-async function compare() {
+watch([() => props.mode, () => props.context.visible, () => props.context.tabId], () => {
+  serial++;
+  pending.value = false;
+  samples.value = [];
+  comparison.value = [];
+  reason.value = '';
+});
+onBeforeUnmount(() => {
+  serial++;
+});
+async function compare(visual = false) {
   if (lock.value) return;
   const current = ++serial;
   pending.value = true;
   reason.value = '';
   samples.value = [];
+  comparison.value = [];
+  film.value = 0;
   try {
     const picked = await call('pickFiles', { many: true, kinds: ['pdf', 'image', 'media'] });
     const handles = picked.map((file) => file.handle).filter(Boolean);
@@ -70,11 +112,21 @@ async function compare() {
         reason.value = 'Choose two local copies.';
         return;
       }
-      samples.value = picked.map((file) => ({
-        name: file.name,
-        size: file.bytes,
-        kind: file.name.toLowerCase().endsWith('.pdf') ? 'pdf' : '',
-      }));
+      const pair: Sample[] = picked.map((file) => ({ name: file.name, size: file.bytes, kind: kindOf(file) }));
+      if (visual) {
+        for (const [index, file] of picked.entries()) {
+          await snapshot(file, pair[index]!).catch(() => undefined);
+          if (current !== serial) return;
+        }
+        if (pair.every((f) => f.kind === 'image' && f.frames?.length)) {
+          const difference = await call('comparePictures', { left: picked[0]!.handle, right: picked[1]!.handle }).catch(
+            () => null,
+          );
+          if (current !== serial) return;
+          if (difference) comparison.value = differs(difference);
+        }
+      }
+      samples.value = pair;
     } finally {
       if (handles.length) await call('forget', { handles });
     }
@@ -91,7 +143,7 @@ const items = computed(() => (sorted.value ? props.downloads?.breakdown : props.
     <button class="return" @click="emit('close')">‹ Space Map</button>
     <template v-if="mode === 'large'">
       <h3>Largest files</h3>
-      <template v-if="!controls?.personal">
+      <template v-if="!controls?.personal && !controls?.libraries">
         <p>Include local names and sizes from Downloads, Desktop and Documents to see large files. Contents stay closed.</p>
         <button class="primary" :disabled="lock || controls?.mapping" @click="controls?.mapDrive(true)">
           Include these folders
@@ -113,31 +165,25 @@ const items = computed(() => (sorted.value ? props.downloads?.breakdown : props.
     </template>
     <template v-else-if="mode === 'tidy'">
       <h3>Tidy Downloads</h3>
-      <template v-if="downloads && downloads.files">
-        <p>Preview only. Your files stay where they are.</p>
-        <div class="buttons">
-          <button :aria-pressed="!sorted" @click="sorted = false">Before · largest files</button>
-          <button :aria-pressed="sorted" @click="sorted = true">After · by kind</button>
-        </div>
-        <p v-if="!sorted && downloads.files > (items?.length ?? 0)">Showing the {{ items?.length }} largest names checked.</p>
-        <p v-if="downloads.skipped || controls?.drive?.truncated">Some entries were not included.</p>
-        <div v-for="(row, index) in items" :key="index" class="entry">
-          <CareIcon :name="blockIcon(row.name)" /><bdi>{{ row.name }}</bdi>
-          <span v-if="sorted">{{ plural(row.files, 'file') }}</span><span>{{ bytes(row.logical) }}</span>
-        </div>
-        <div class="buttons">
-          <button class="primary" :disabled="lock" @click="openSearched('batch rename', 'files')">Review names in Files</button>
-          <button :disabled="lock" @click="openTool('copy-files')">Copy a group</button>
-        </div>
-        <p>Choose the files again in Files to rename and undo a batch, or copy them into a folder of your choice.</p>
-      </template>
-      <template v-else-if="!controls?.personal">
-        <p>Use local names and file sizes from Downloads, Desktop and Documents to preview a tidy Downloads folder.</p>
-        <button class="primary" :disabled="lock || controls?.mapping" @click="controls?.mapDrive(true)">
-          Include these folders
-        </button>
-      </template>
-      <p v-else>{{ downloads && !downloads.skipped ? 'No files found in Downloads.' : 'Downloads could not be checked.' }}</p>
+      <TidyDownloads :context="context" @changed="controls?.mapDrive()">
+        <template v-if="downloads && downloads.files">
+          <p>Space Map includes subfolders. Only files directly in Downloads can move.</p>
+          <div class="buttons">
+            <button :aria-pressed="!sorted" @click="sorted = false">Before · largest files</button>
+            <button :aria-pressed="sorted" @click="sorted = true">After · by kind</button>
+          </div>
+          <p v-if="!sorted && downloads.files > (items?.length ?? 0)">Showing the {{ items?.length }} largest names checked.</p>
+          <p v-if="downloads.skipped || controls?.drive?.truncated">Some entries were not included.</p>
+          <div v-for="(row, index) in items" :key="index" class="entry">
+            <CareIcon :name="blockIcon(row.name)" /><bdi>{{ row.name }}</bdi>
+            <span v-if="sorted">{{ plural(row.files, 'file') }}</span><span>{{ bytes(row.logical) }}</span>
+          </div>
+          <div class="buttons">
+            <button :disabled="lock" @click="openSearched('batch rename', 'files')">Review names in Files</button>
+            <button :disabled="lock" @click="openTool('copy-files')">Copy a group</button>
+          </div>
+        </template>
+      </TidyDownloads>
     </template>
     <template v-else-if="mode === 'shrink'">
       <h3>Shrink instead of delete</h3>
@@ -150,7 +196,16 @@ const items = computed(() => (sorted.value ? props.downloads?.breakdown : props.
       <div v-if="samples.length" class="comparison">
         <div v-for="(file, index) in samples" :key="index">
           <span>{{ index ? 'Second file' : 'First file' }}</span>
-          <bdi>{{ file.name }}</bdi>
+          <bdi :title="file.name">{{ file.name }}</bdi>
+          <div v-if="file.frames" class="still">
+            <img
+              v-if="file.frames[file.kind === 'video' ? film : 0]"
+              :src="file.frames[file.kind === 'video' ? film : 0]"
+              :alt="'Preview of ' + file.name"
+            />
+            <small v-else>Preview unavailable</small>
+            <small v-if="file.detail">{{ file.detail }}</small>
+          </div>
           <strong :title="exact(file.size)">{{ bytes(file.size) }}</strong>
           <meter
             min="0"
@@ -160,9 +215,16 @@ const items = computed(() => (sorted.value ? props.downloads?.breakdown : props.
           ></meter>
         </div>
       </div>
+      <label v-if="showingFilm"
+        >Frame {{ film + 1 }} of 5 <input v-model.number="film" aria-label="Video preview frame" type="range" min="0" max="4"
+      /></label>
       <p role="status">{{ reason || difference }}</p>
+      <p v-for="line in comparison" :key="line">{{ line }}</p>
       <div class="buttons">
-        <button :disabled="lock" @click="compare">{{ pending ? 'Checking…' : 'Compare two file sizes' }}</button>
+        <button class="primary" :disabled="lock" @click="compare(true)">
+          {{ pending ? 'Checking…' : 'Compare two previews' }}
+        </button>
+        <button :disabled="lock" @click="compare()">Compare two file sizes</button>
         <button
           v-if="samples.length && samples.every((file) => file.kind === 'pdf')"
           :disabled="lock"
@@ -171,20 +233,16 @@ const items = computed(() => (sorted.value ? props.downloads?.breakdown : props.
           Compare PDF pages
         </button>
       </div>
-      <p>Size alone cannot confirm quality. Check the saved copy before deciding what to keep.</p>
+      <p>
+        Choose the original first, then its smaller copy. Previews read both files locally. Check the full copy before deciding
+        what to keep.
+      </p>
     </template>
     <template v-else>
       <h3>Move to another drive or computer</h3>
-      <p>Keep the original while each copy is read back and checked.</p>
-      <div class="entry"><CareIcon name="folder" /><span>Choose your files and destination. Review the space needed.</span></div>
-      <div class="entry">
-        <CareIcon name="space" /><span>Copy first. Wait for verification and check any skipped files.</span>
-      </div>
-      <div class="entry">
-        <CareIcon name="safety" /><span>On another computer, open the copies and check them before changing the originals.</span>
-      </div>
+      <TidyTransfer :context="context" />
       <div class="buttons">
-        <button class="primary" :disabled="lock" @click="openTool('copy-files')">Copy files safely</button>
+        <button :disabled="lock" @click="openTool('copy-files')">Copy files safely</button>
         <button :disabled="lock" @click="openSearched('offline transfer', 'files')">Prepare or receive a transfer</button>
       </div>
     </template>
@@ -290,6 +348,19 @@ bdi {
   display: grid;
   gap: 4px;
   min-width: 0;
+}
+.comparison .still {
+  background: #031b32a1;
+  border-radius: 14px;
+  padding: 8px;
+  justify-items: center;
+  align-content: center;
+  min-height: clamp(110px, 22vh, 280px);
+}
+.still img {
+  width: 100%;
+  height: clamp(100px, 20vh, 260px);
+  object-fit: contain;
 }
 .comparison strong {
   font-size: 21px;

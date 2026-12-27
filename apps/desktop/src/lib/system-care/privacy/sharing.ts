@@ -4,6 +4,17 @@ import { parts } from '@/lib/sharing';
 import type { ImageInfo } from '@/bindings/ImageInfo';
 import type { HiddenItem } from '@/bindings/HiddenItem';
 
+/** A filename hint is only a guard against choosing the wrong file. The
+ * user must still select one file explicitly through a native picker/drop. */
+export interface SelectionHint {
+  name: string;
+  bytes: number;
+  kind: 'PDF' | 'Photo';
+}
+export function fitsHint(file: OpenedFile, hint?: SelectionHint) {
+  return !hint || (file.name === hint.name && file.bytes === hint.bytes);
+}
+
 interface Signal {
   title: string;
   hint: string;
@@ -41,6 +52,7 @@ export async function inspectCopy(
   current: () => boolean,
   accept?: (file: OpenedFile, review: Review) => boolean,
   received?: OpenedFile[],
+  hint?: SelectionHint,
 ) {
   const files = received ?? (await call('pickFiles', { many: false, kinds: ['pdf', 'image'] }));
   if (!files.length) return null;
@@ -49,9 +61,12 @@ export async function inspectCopy(
     if (!current()) return null;
     const picked = files[0];
     if (files.length !== 1 || !picked?.handle || picked.error) throw new Error('Unavailable input');
+    if (!fitsHint(picked, hint)) throw new Error('Different selection');
     const file = await call('inspect', { handle: picked.handle });
     if (!current()) return null;
     if (file.error || file.handle !== picked.handle || file.revision !== picked.revision) throw new Error('Unavailable input');
+    if (hint && (!fitsHint(file, hint) || file.info?.type !== (hint.kind === 'PDF' ? 'pdf' : 'image')))
+      throw new Error('Different selection');
     let review: Review;
     if (file.info?.type === 'image') review = photoReview(file.info);
     else if (file.info?.type === 'pdf') review = pdfReview(await call('hidden', { handle: picked.handle }), file.info.signed);

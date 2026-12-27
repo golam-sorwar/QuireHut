@@ -104,9 +104,14 @@ it('routes problems to the matching review and leaves browser and backup setting
   await panel.get('section button.primary').trigger('click');
   expect(panel.emitted('space')).toHaveLength(1);
   await panel.get('section .care-actions button:last-child').trigger('click');
-  await panel.get('[data-testid=sc-help-backups]').trigger('click');
-  expect(panel.text()).toContain('Test restoring');
   expect(read).not.toHaveBeenCalled();
+  read.mockResolvedValueOnce({ source: 'Timeshift', recordedAt: 1_700_000_000_000, snapshot: true });
+  await panel.get('[data-testid=sc-help-backups]').trigger('click');
+  await flushPromises();
+  expect(read.mock.calls).toEqual([['careBackup']]);
+  expect(panel.text()).toContain('Timeshift snapshot record');
+  expect(panel.text()).toContain('cannot confirm a separate backup');
+  expect(panel.text()).toContain('Test restoring');
   expect(panel.emitted('request')).toEqual([
     [{ type: 'navigate', section: 'privacy', task: 'site' }],
     [{ type: 'navigate', section: 'performance', task: 'activity' }],

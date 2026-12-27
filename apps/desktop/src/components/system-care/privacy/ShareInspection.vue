@@ -2,12 +2,12 @@
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 import CareIcon from '../CareIcon.vue';
 import AppIcon from '@/components/AppIcon.vue';
-import { compareReviews, inspectCopy, type Review } from '@/lib/system-care/privacy/sharing';
+import { compareReviews, inspectCopy, type Review, type SelectionHint } from '@/lib/system-care/privacy/sharing';
 import { plural } from '@/lib/format';
 import type { OpenedFile } from '@/bindings/OpenedFile';
 import { active, dropped, openTool } from '@/lib/store';
 import type { SystemCareContext } from '@/lib/system-care/contract';
-const props = defineProps<{ context: SystemCareContext }>();
+const props = defineProps<{ context: SystemCareContext; selection?: SelectionHint }>();
 const emit = defineEmits<{ reset: [] }>();
 const first = shallowRef<Review | null>(null);
 const latest = shallowRef<Review | null>(null);
@@ -23,7 +23,9 @@ function clear() {
   first.value = latest.value = null;
   emit('reset');
 }
-watch([() => props.context.visible, () => props.context.tabId, () => props.context.revision], clear);
+watch([() => props.context.visible, () => props.context.tabId, () => props.context.revision, () => props.selection], clear, {
+  flush: 'sync',
+});
 onBeforeUnmount(() => {
   request++;
 });
@@ -71,6 +73,7 @@ async function choose(prepare = false, files?: OpenedFile[]) {
           }
         : undefined,
       files,
+      prepare || !first.value ? props.selection : undefined,
     );
     if (prepare) return;
     if (!current() || !next) return;
@@ -84,7 +87,9 @@ async function choose(prepare = false, files?: OpenedFile[]) {
     if (current()) {
       latest.value = null;
       emit('reset');
-      error.value = 'Couldn’t check that copy. Choose an unlocked local PDF or photo.';
+      error.value = props.selection
+        ? 'Couldn’t check that file. Choose the same name, size and type or check the folder again.'
+        : 'Couldn’t check that copy. Choose an unlocked local PDF or photo.';
     }
   } finally {
     if (current()) pending.value = false;
@@ -102,7 +107,9 @@ async function choose(prepare = false, files?: OpenedFile[]) {
           {{
             first
               ? 'Checks clear when you leave this screen.'
-              : 'Drop one local PDF or photo here, or choose a file. The original stays unchanged.'
+              : selection
+                ? 'Choose or drop the file again to check hidden details. Only name, size and type can be compared.'
+                : 'Drop one local PDF or photo here, or choose a file. The original stays unchanged.'
           }}
         </p>
       </div>

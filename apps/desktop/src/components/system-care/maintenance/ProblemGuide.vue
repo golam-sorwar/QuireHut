@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import BackupStatus from './BackupStatus.vue';
 import AppIcon from '@/components/AppIcon.vue';
 import { call } from '@/lib/bridge';
 import { bytes } from '@/lib/format';
@@ -26,7 +27,7 @@ const selection = computed(() => problems.find((p) => p.id === problem.value));
 const disabled = computed(() => !props.context.visible || props.context.busy);
 const observation = computed(() => {
   const reading = current.value;
-  if (problem.value === 'backups') return 'Last successful backup unknown. Check your backup app.';
+  if (problem.value === 'backups') return '';
   if (!reading) return 'No current reading. You can still follow the checks below.';
   if (problem.value === 'search')
     return reading.unsavedCount || reading.draftCount
@@ -204,6 +205,7 @@ async function checkSaved() {
         </div>
       </template>
       <template v-else>
+        <BackupStatus v-if="context.visible" :key="context.tabId + ':' + context.revision" :busy="context.busy" automatic />
         <p>{{ backup }}</p>
         <p class="care-note">
           Keep backup sets intact. Test restoring a file before changing retention in the app that manages them.

@@ -2,7 +2,6 @@
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 import type { CareDuplicates } from '@/bindings/CareDuplicates';
 import { useCarePlan } from '@/lib/system-care/sharedPlan';
-import type { CareCopyGroup } from '@/bindings/CareCopyGroup';
 import AppIcon from '@/components/AppIcon.vue';
 import PhotoCompare from './PhotoCompare.vue';
 import { call } from '@/lib/bridge';
@@ -68,23 +67,54 @@ function mark(index: number, token: string) {
   const values = picks.value[index] ?? [];
   picks.value[index] = values.includes(token) ? values.filter((t) => t !== token) : [...values, token];
 }
-async function review(index: number, group: CareCopyGroup) {
+const choices = computed(() =>
+  exactGroups.value.flatMap(({ index, group }) => {
+    const keeper = keep.value[index];
+    const extra = picks.value[index] ?? [];
+    if (!keeper || !extra.length) return [];
+    const tokens = [keeper, ...extra];
+    return tokens.every((token) => group.members.some((item) => item.token === token)) ? [tokens] : [];
+  }),
+);
+const count = computed(() => choices.value.reduce((sum, g) => sum + g.length, 0));
+watch(
+  search,
+  () => {
+    picks.value = {};
+  },
+  { flush: 'sync' },
+);
+async function review() {
   const { folder, visible, busy } = props.context;
-  const keeper = keep.value[index];
-  const extra = picks.value[index] ?? [];
-  if (!folder || !visible || busy || !keeper || pending.value || !plan || !extra.length) return;
-  const members = [keeper, ...extra];
-  if (new Set(members).size !== members.length || members.some((token) => !group.members.some((item) => item.token === token)))
+  const [members, ...additional] = choices.value;
+  const size = count.value;
+  const extras = size - choices.value.length;
+  if (
+    !folder ||
+    !visible ||
+    busy ||
+    !members ||
+    pending.value ||
+    !plan ||
+    size > 32 ||
+    new Set(choices.value.flat()).size !== size
+  )
     return;
   const id = crypto.randomUUID();
   message.value = '';
   pending.value = id;
   try {
-    const proposal = await call('careCopyReview', { id, grant: folder.grant, members });
+    const proposal = await call('careCopyReview', {
+      id,
+      grant: folder.grant,
+      members,
+      ...(additional.length ? { additional } : {}),
+    });
     const ids = proposal.items.map((item) => item.id);
-    if (pending.value !== id || proposal.items.length !== extra.length || !plan.add('copies', proposal, ids)) {
+    if (pending.value !== id || proposal.items.length !== extras || !plan.add('copies', proposal, ids)) {
       if (proposal.plan) void call('careDismiss', { plan: proposal.plan }).catch(() => {});
-      if (pending.value === id) message.value = 'Could not add this group. Finish the current review or compare the files again.';
+      if (pending.value === id)
+        message.value = 'Could not add these copies. Finish the current review or compare the files again.';
       return;
     }
     pending.value = '';
@@ -259,21 +289,28 @@ async function compare() {
           </ul>
           <div v-if="plan && group.members.filter((m) => m.token).length > 1" class="care-actions">
             <span class="hint grow">Choose which to keep, then select copies to move.</span>
-            <button
-              type="button"
-              class="btn primary"
-              data-testid="sc-review-exact"
-              :disabled="!context.visible || context.busy || !!pending || !picks[index]?.length"
-              @click="review(index, group)"
-            >
-              Review copies
-            </button>
+            <span v-if="picks[index]?.length">{{ plural(picks[index]!.length, 'extra') }}</span>
           </div>
           <p v-else-if="plan" class="hint">Use the file picker for copies with indistinguishable labels or unsupported sizes.</p>
           <p v-if="group.count > group.members.length" class="hint">
             {{ group.count - group.members.length }} more names in this group.
           </p>
         </details>
+        <div v-if="canReview" class="care-actions">
+          <span class="hint grow" aria-live="polite"
+            >{{ plural(count - choices.length, 'extra') }} · {{ plural(choices.length, 'keeper') }}.
+            {{ count > 32 ? 'Choose up to 32 files including keepers.' : 'Filtering clears selections.' }}</span
+          >
+          <button
+            type="button"
+            class="btn primary"
+            data-testid="sc-review-exact"
+            :disabled="!context.visible || context.busy || !!pending || !count || count > 32"
+            @click="review"
+          >
+            Review copies
+          </button>
+        </div>
         <div v-if="!canReview" class="care-actions">
           <button
             type="button"

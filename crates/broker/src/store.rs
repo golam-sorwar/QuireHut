@@ -3221,9 +3221,42 @@ impl Broker {
             Command::CareIcons { tokens } => to_json(crate::system_care::icons::read(self, &tokens)),
             Command::CareApps => to_json(crate::system_care::apps::display_inventory()),
             Command::CareVitals => to_json(crate::system_care::vitals(self, self.scratch_place())),
-            Command::CareSpace { id, personal } => to_json(self.care.space(self, &id, personal)?),
-            Command::CareCopyReview { id, grant, members } => {
-                to_json(self.care.review_copies(self, &self.cleanup, &id, &grant, &members)?)
+            Command::CareVolumeUse => to_json(crate::system_care::insight::volume_use(self.shell.pick_folder())?),
+            Command::CareFileUse => to_json(crate::system_care::insight::file_use(
+                self.shell.pick_files(false, &[]),
+            )?),
+            Command::CareBackup => to_json(crate::system_care::insight::backup()),
+            Command::CareTidyPreview => to_json(self.cleanup.tidy_preview(self)?),
+            Command::CareTidyHistory => to_json(self.cleanup.tidy_history(self)?),
+            Command::CareTidyApply { plan, items } => to_json(self.cleanup.tidy_apply(self, &plan, &items)?),
+            Command::CareTidyUndo { batch, items } => to_json(self.cleanup.tidy_undo(self, &batch, &items)?),
+            Command::CareTidyDismiss { plan } => {
+                self.cleanup.tidy_dismiss(&plan);
+                done()
+            }
+            Command::CareProjectCaches { id, grant } => to_json(self.care.task(&id, Some(&grant), |scope, stop| {
+                self.cleanup.project_caches(self, scope, stop)
+            })?),
+            Command::CareSpace {
+                id,
+                personal,
+                libraries,
+            } => to_json(self.care.space(self, &id, personal, libraries.unwrap_or(false))?),
+            Command::CareCompareArchive {
+                id,
+                grant,
+                archive,
+                recursive,
+            } => to_json(self.care.compare_archive(&id, &grant, &archive, recursive)?),
+            Command::CareCopyReview {
+                id,
+                grant,
+                members,
+                additional,
+            } => {
+                let mut groups = vec![members];
+                groups.extend(additional.unwrap_or_default());
+                to_json(self.care.review_copies(self, &self.cleanup, &id, &grant, &groups)?)
             }
             Command::CareDuplicates {
                 id,

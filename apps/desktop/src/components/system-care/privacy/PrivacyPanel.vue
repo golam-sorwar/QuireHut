@@ -33,7 +33,7 @@ const tasks = [
   {
     id: 'sensitive',
     title: 'Find private documents',
-    hint: 'Check the names in one folder without opening files.',
+    hint: 'Review file names or choose a PDF to check its text.',
     icon: 'lock',
   },
   { id: 'records', title: 'Review local records', hint: 'See what QuireHut keeps on this device.', icon: 'doc' },

@@ -39,6 +39,11 @@ Picture previews accept up to 8,388,608 bytes and PDF previews up to 20,971,520 
 | Check | How much one review covers |
 | --- | --- |
 | Care Check | After five minutes, check the age of the reading. Confirm personal copies within five minutes. Optional history keeps 24 sets of totals. The ignore list holds 100 sources |
+| Tidy Downloads | Up to 4,096 entries and 256 choices in about three seconds. Confirm within five minutes. Up to 2,048 outstanding records |
+| Projects at rest | Up to 25,000 entries in about five seconds. Confirm within five minutes |
+| Review copies | Up to 32 files including the keepers. Choose one keeper in each group |
+| Watch an installation | Checks about every 30 seconds for up to five minutes while open |
+| Changes this session | Up to 64 actions in this window |
 | Space Map | The first check covers up to 100,000 entries in about four seconds, with up to 25,000 per area. Each personal folder you include can show 12 large files. The folder view keeps up to 1,024 entries ready to open |
 | Folder sizes | Up to 1,000,000 entries, 24 levels and about three minutes of active checking. Resume a pause within five minutes. The 100 largest top-level entries and five recent readings can be shown. Save up to 12 totals on this device |
 | Matching files in Space | Up to 100,000 entries in the first 30 seconds, 536,870,912 bytes per file and 4,294,967,296 bytes read in about 90 seconds. Up to 40 groups with 12 names each |

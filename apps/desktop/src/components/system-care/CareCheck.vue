@@ -195,11 +195,25 @@ function note(card: Card) {
   return card.detail;
 }
 function explain(kind: string, name: string) {
+  if (kind === 'project') return 'Close the editor and stop builds first. Your next build may take longer.';
   if (kind === 'copies') return 'Only extra copies move. The copy you chose stays.';
   if (name.endsWith(' · compiled scripts')) return 'The editor rebuilds this code as you use it.';
   return consequence(name, kind === 'privacy', kind === 'leftovers');
 }
-const labels = { cleanup: 'App caches', privacy: 'Browser caches', copies: 'Exact copies', leftovers: 'Left behind' };
+const icons: Record<PlanKind, string> = {
+  privacy: 'privacy',
+  copies: 'document',
+  leftovers: 'apps',
+  cleanup: 'package',
+  project: 'code',
+};
+const labels = {
+  project: 'Project builds',
+  cleanup: 'App caches',
+  privacy: 'Browser caches',
+  copies: 'Exact copies',
+  leftovers: 'Left behind',
+};
 const pendingAll = ref(false);
 async function undoAll() {
   pendingAll.value = true;
@@ -311,11 +325,7 @@ async function undoAll() {
             :indeterminate="!!g.picked && !g.selected"
             @change="(provided ?? localPlan).toggle(g.key)"
           />
-          <CareIcon
-            :name="
-              g.kind === 'privacy' ? 'privacy' : g.kind === 'copies' ? 'document' : g.kind === 'leftovers' ? 'apps' : 'package'
-            "
-          />
+          <CareIcon :name="icons[g.kind]" />
           <span class="grow"
             ><strong>{{ g.name }}</strong
             ><span class="hint">{{ explain(g.kind, g.name) }}</span></span
@@ -344,7 +354,7 @@ async function undoAll() {
     <template v-else>
       <div class="care-actions">
         <button
-          v-for="kind in ['cleanup', 'privacy', 'copies', 'leftovers'] as const"
+          v-for="kind in ['cleanup', 'privacy', 'copies', 'leftovers', 'project'] as const"
           v-show="data[kind]"
           :key="kind"
           class="btn"
@@ -377,17 +387,7 @@ async function undoAll() {
         :key="row.item.id"
         :class="{ completed: progress.get(row.item.id) === 'moved' }"
       >
-        <CareIcon
-          :name="
-            row.kind === 'copies'
-              ? 'document'
-              : row.kind === 'leftovers'
-                ? 'apps'
-                : row.kind === 'privacy'
-                  ? 'privacy'
-                  : 'package'
-          "
-        />
+        <CareIcon :name="icons[row.kind]" />
         <span class="grow"
           ><bdi>{{ row.item.source }} · {{ row.item.name }}</bdi>
           <span v-if="row.item.keeper" class="hint" data-testid="sc-confirm-keeper"

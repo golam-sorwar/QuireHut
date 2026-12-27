@@ -130,9 +130,61 @@ export function canTryLogin(row: Finding) {
     complete(row.source) &&
     !row.source.label.startsWith('RunOnce') &&
     !!row.entry.name &&
+    !!row.entry.token &&
+    !/(?:backup|security|password|antivirus|firewall|keychain|sync|onedrive|dropbox|defender|quirehut|foliofern)/i.test(
+      row.name,
+    ) &&
     row.matches.filter((r) => r.source.kind === 'startup').length === 1
   );
 }
+
+export interface LoginTrial {
+  name: string;
+  source: string;
+  token: string;
+  modified: number | null;
+  version: string | null;
+  baseline: number;
+  at: number;
+  reply?: 'missed' | 'fine';
+}
+
+export function startTrial(row: Finding, inventory: AppsInventory): LoginTrial | undefined {
+  if (!canTryLogin(row) || !inventory.sources.includes(row.source)) return;
+  return {
+    name: row.name,
+    source: row.source.label,
+    token: row.entry.token,
+    modified: row.entry.modified,
+    version: row.entry.version,
+    baseline: inventory.observedAt,
+    at: Date.now(),
+  };
+}
+
+// The process-local token matches a name. Neither a name nor a registration
+// establishes whether the operating system will actually launch the app.
+export function trialEvidence(trial: LoginTrial, inventory: AppsInventory) {
+  if (inventory.observedAt <= trial.baseline || inventory.observedAt < trial.at) return 'pending';
+  const startup = inventory.sources.filter((s) => s.kind === 'startup');
+  const same = startup.filter((s) => s.account && s.label === trial.source);
+  const source = same[0];
+  if (!source || same.length !== 1 || !complete(source)) return 'uncertain';
+  const matches = startup.flatMap((s) => s.entries.filter((entry) => entry.token === trial.token));
+  if (!matches.length) return 'absent';
+  const entry = matches[0]!;
+  if (matches.length !== 1 || !source.entries.includes(entry) || entry.name !== trial.name) return 'uncertain';
+  if (entry.modified !== trial.modified || entry.version !== trial.version) return 'changed';
+  return 'present';
+}
+
+export const trialNotes = {
+  pending: 'Check the entry again after changing your login settings.',
+  uncertain: 'The original entry could not be matched reliably. Check your login settings.',
+  absent: 'No matching registration in the original location. Other ways to start may remain.',
+  changed: 'The registration changed. Check whether an update affected your login settings.',
+  present: 'The registration is still listed. It can remain listed even when disabled.',
+};
 
 export function nextStep(row: Finding, platform?: string) {
   const { source, current, entry } = row;

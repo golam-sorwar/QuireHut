@@ -118,6 +118,13 @@ it('opens a measured map without a picker and enters blocks without another scan
     .find((b) => b.text().includes('Include Downloads'))!
     .trigger('click');
   expect(mocks.call).toHaveBeenLastCalledWith('careSpace', { personal: true, id: expect.any(String) });
+  await flushPromises();
+  if (!wrapper.find('[data-testid=sc-drive-libraries]').exists()) await wrapper.get('.foot [aria-expanded]').trigger('click');
+  await wrapper.get('[data-testid=sc-drive-libraries]').trigger('click');
+  await flushPromises();
+  expect(mocks.call).toHaveBeenLastCalledWith('careSpace', { personal: true, libraries: true, id: expect.any(String) });
+  await wrapper.get('[data-testid=sc-drive-libraries]').trigger('click');
+  expect(mocks.call).toHaveBeenLastCalledWith('careSpace', { personal: true, id: expect.any(String) });
   wrapper.unmount();
 });
 
@@ -150,6 +157,28 @@ it('removes a previously available capacity and map when the drive becomes unava
   expect(wrapper.text()).toContain('Could not check the drive');
   expect(wrapper.text()).not.toContain('12 GB free');
   expect(wrapper.find('.block').exists()).toBe(false);
+  wrapper.unmount();
+});
+
+it('promotes one archive option after detecting a drive without asking to open it', async () => {
+  mocks.call.mockImplementation(async (name: string) => (name === 'careSpace' ? { ...folder, externalDrive: true } : null));
+  const wrapper = mount(
+    defineComponent({
+      setup() {
+        useCareReview(
+          'test',
+          computed(() => true),
+        );
+        return () => h(DriveMap, { context, tasks: [{ id: 'archive', title: 'Compare with an archive' }], active: true });
+      },
+    }),
+  );
+  await flushPromises();
+  expect(wrapper.findAll('[data-testid=sc-task-archive]')).toHaveLength(1);
+  expect(wrapper.get('[data-testid=sc-task-archive]').text()).toContain('External drive detected');
+  expect(mocks.call).not.toHaveBeenCalledWith('pickCareFolder');
+  await wrapper.get('[data-testid=sc-space-action-tidy]').trigger('click');
+  expect(wrapper.get('h2').text()).toBe('Space Map');
   wrapper.unmount();
 });
 
@@ -198,6 +227,58 @@ it('requires an explicit keeper and a separate tick before a verified copy is ad
   expect(mocks.add).toHaveBeenCalledWith('copies', proposal, ['copy']);
   expect(mocks.review).toHaveBeenCalledOnce();
   expect(mocks.call).not.toHaveBeenCalledWith('careApply', expect.anything());
+  wrapper.unmount();
+});
+
+it('reviews several groups at once and requires fresh selections after filtering', async () => {
+  const members = (a: string, b: string) => ({
+    bytes: 6,
+    count: 2,
+    members: [
+      { name: a, token: a, folder: null },
+      { name: b, token: b, folder: null },
+    ],
+  });
+  const comparison = {
+    files: 4,
+    checked: 4,
+    groups: 2,
+    empty: 0,
+    skipped: 0,
+    linked: 0,
+    truncated: false,
+    photoSkipped: 0,
+    similar: [],
+    exact: [members('A', 'B'), members('C', 'D')],
+  };
+  const proposal = { plan: 'both', items: [{ id: 'one' }, { id: 'two' }] };
+  mocks.call.mockImplementation(async (name: string) => (name === 'careDuplicates' ? comparison : proposal));
+  mocks.add.mockReturnValue(true);
+  const wrapper = mount(DuplicateReview, { props: { context: { ...context, folder: { grant: 'issued', name: 'Selected' } } } });
+  await wrapper.get('[data-testid=sc-compare]').trigger('click');
+  await flushPromises();
+  for (const [keep, move] of [
+    ['B', 'A'],
+    ['D', 'C'],
+  ]) {
+    await wrapper.get('input[aria-label="Keep ' + keep + ' in selected folder"]').setValue();
+    await wrapper.get('input[aria-label="Move ' + move + ' to Safety Net"]').setValue(true);
+  }
+  const action = wrapper.get('[data-testid=sc-review-exact]');
+  const search = wrapper.get('input[type=search]');
+  await search.setValue('A');
+  expect(action.attributes('disabled')).toBeDefined();
+  await search.setValue('');
+  for (const name of ['A', 'C']) await wrapper.get('input[aria-label="Move ' + name + ' to Safety Net"]').setValue(true);
+  await action.trigger('click');
+  await flushPromises();
+  expect(mocks.call).toHaveBeenLastCalledWith('careCopyReview', {
+    id: expect.any(String),
+    grant: 'issued',
+    members: ['B', 'A'],
+    additional: [['D', 'C']],
+  });
+  expect(mocks.add).toHaveBeenCalledWith('copies', proposal, ['one', 'two']);
   wrapper.unmount();
 });
 

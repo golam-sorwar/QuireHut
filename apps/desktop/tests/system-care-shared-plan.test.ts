@@ -32,7 +32,8 @@ const copy = item('copy', 'Exact copy', 40, 'Original');
 const other = item('other', 'Exact copy', 50, 'Original');
 const leftover = item('left', 'Former app', 60);
 const thumbnail = item('preview', 'Thumbnail cache · normal', 70);
-const all = [script, pkg, web, copy, other, leftover, thumbnail];
+const bytecode = item('build', 'Python · compiled modules', 80);
+const all = [script, pkg, web, copy, other, leftover, thumbnail, bytecode];
 const requestFor = (name: string) => call.mock.calls.filter(([cmd]) => cmd === name).map(([, args]) => args);
 type Args = { browser?: boolean; items?: string[]; plan?: string; batch?: string };
 function receipt(args: Args, status: string): CareResult {
@@ -114,6 +115,33 @@ const moves = [
 const undo = moves.map((m) => ({ batch: 'receipt-' + m.plan, items: m.items }));
 
 describe('A shared review across rooms', () => {
+  it('keeps build outputs separate from deletable caches and honours the exact reviewed IDs', async () => {
+    const { plan, run, view, change } = await open();
+    expect(run.keys.value).not.toContain('build');
+    expect(plan.add('project', group('builds', bytecode), ['build'])).toBe(true);
+    run.review();
+    run.confirmed.value = true;
+    await run.apply();
+    expect(requestFor('careApply')).toEqual([moves[0], { plan: 'builds', items: ['build'] }]);
+    change({ busy: false });
+    await nextTick();
+    await run.finish(1, 'discard', 'DELETE');
+    expect(requestFor('careDiscardCache')).toEqual([]);
+    expect(view.findAll('[data-testid=sc-check-delete]')).toHaveLength(1);
+    await run.finish(1, 'restore', '');
+    expect(requestFor('careRestore')).toEqual([{ batch: 'receipt-builds', items: ['build'] }]);
+  });
+  it('requires a new project preview when its consent expires', async () => {
+    vi.useFakeTimers();
+    const { plan, run } = await open();
+    expect(plan.add('project', group('builds', bytecode), ['build'])).toBe(true);
+    await vi.advanceTimersByTimeAsync(freshness);
+    run.review();
+    run.confirmed.value = true;
+    await run.apply();
+    expect(requestFor('careApply')).not.toContainEqual({ plan: 'builds', items: ['build'] });
+    expect(requestFor('careDismiss')).toContainEqual({ plan: 'builds' });
+  });
   it('shows all four sources before a single confirmation and waits until all four restores finish to refresh', async () => {
     const { view, run, combine, change, refreshes } = await open();
     expect(run.keys.value).toEqual(['script']);

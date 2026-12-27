@@ -6,6 +6,7 @@ import { appView, remainingData, type AppView } from '@/lib/system-care/apps/pro
 import { differences, loginMatches, matchingProcesses, observed, type Difference } from '@/lib/system-care/apps/insights';
 import NativeAppIcon from '@/components/system-care/NativeAppIcon.vue';
 import AppComparison from './AppComparison.vue';
+import AppWatch from './AppWatch.vue';
 import AppInsight from './AppInsight.vue';
 import AppIcon from '@/components/AppIcon.vue';
 import CareHero from '@/components/system-care/CareHero.vue';
@@ -15,6 +16,10 @@ import {
   compareInventory,
   startupFirst,
   canTryLogin,
+  startTrial,
+  trialEvidence,
+  trialNotes,
+  type LoginTrial,
   coverage,
   evidence,
   matchingEntries,
@@ -189,12 +194,27 @@ const tasks = [
 ] as const;
 const installation = shallowRef<AppsInventory | null>(null);
 const changesReady = ref(false);
-const trial = ref<{ name: string; at: number; reply?: 'missed' | 'fine' }>();
+const lastInstall = shallowRef<AppsInventory | null>(null);
+const trial = ref<LoginTrial>();
+const trialState = computed(() => (trial.value && now.value ? trialEvidence(trial.value, now.value) : 'pending'));
+function showComparison(inventory: AppsInventory) {
+  if (!installation.value || task.value !== 'watch' || !props.context.visible) return;
+  if (inventory.observedAt <= installation.value.observedAt) {
+    error.value = 'This reading predates the first check. Start over.';
+    return;
+  }
+  clearActivity();
+  error.value = '';
+  lastInstall.value = now.value = inventory;
+  before.value = installation.value;
+  changesReady.value = true;
+  filter.value = 'changes';
+}
 function tryLogin() {
   const row = active.value;
   if (!row || !canTryLogin(row) || !props.context.visible || loading.value || props.context.busy || opening.value || trial.value)
     return;
-  trial.value = { name: row.name, at: Date.now() };
+  if (now.value) trial.value = startTrial(row, now.value);
 }
 const current = computed(() => findings.value.filter((row) => row.current));
 const totals = computed(() =>
@@ -223,7 +243,7 @@ function clear(dismiss = true) {
   dismissed.value = dismiss;
   stop();
   if (task.value !== 'about' || !props.context.visible) task.value = '';
-  installation.value = null;
+  installation.value = lastInstall.value = null;
   trial.value = undefined;
   changesReady.value = false;
   now.value = before.value = null;
@@ -260,16 +280,15 @@ async function check(step?: 'before' | 'after') {
   try {
     const inventory = await call('careApps');
     if (id !== request) return;
+    if (step === 'after') return showComparison(inventory);
     if (step === 'before') {
       installation.value = inventory;
+      lastInstall.value = null;
       changesReady.value = false;
       before.value = null;
-    } else {
-      before.value = step === 'after' ? installation.value : now.value;
-      if (step === 'after') changesReady.value = true;
-    }
+      filter.value = 'all';
+    } else before.value = now.value;
     now.value = inventory;
-    if (task.value === 'watch' && step) filter.value = step === 'after' ? 'changes' : 'all';
   } catch {
     if (id === request) error.value = 'Could not check apps. Try again. Any earlier reading is unchanged.';
   } finally {
@@ -338,8 +357,12 @@ watch(
     offset.value = 0;
     if (!id || id === 'about') return;
     if (id === 'watch') {
-      changesReady.value = !!installation.value && before.value === installation.value;
-      if (changesReady.value) filter.value = 'changes';
+      changesReady.value = !!installation.value && !!lastInstall.value;
+      if (changesReady.value) {
+        now.value = lastInstall.value;
+        before.value = installation.value;
+        filter.value = 'changes';
+      }
       return;
     }
     filter.value = kinds.find((kind) => kind.key === id)?.key ?? 'all';
@@ -407,9 +430,7 @@ onBeforeUnmount(stop);
     <div class="care-actions">
       <span class="hint grow" role="status">
         <template v-if="loading">Checking apps and startup entries…</template>
-        <template v-else-if="task === 'watch'"
-          >Compare the same locations across two readings. Nothing runs between checks.</template
-        >
+        <template v-else-if="task === 'watch'">Compare the same locations before and after setup.</template>
         <template v-else-if="task === 'startup'">Check which items are enabled in your login settings.</template>
         <template v-else-if="task === 'background'"
           >These helpers can run in the background. Their current activity is unknown.</template
@@ -471,6 +492,14 @@ onBeforeUnmount(stop);
         Other apps may have changed too.
       </template>
     </p>
+    <AppWatch
+      v-if="task === 'watch' && installation"
+      :before="installation"
+      :after="lastInstall"
+      :rows="changesReady ? findings : []"
+      :disabled="loading || opening || context.busy"
+      @reading="showComparison"
+    />
     <div v-if="trial && task === 'startup'" class="care-note" data-testid="sc-login-trial">
       <div class="care-actions">
         <h3 class="grow">
@@ -478,9 +507,10 @@ onBeforeUnmount(stop);
         </h3>
         <button type="button" class="btn quiet" @click="trial = undefined">Dismiss</button>
       </div>
+      <p class="hint"><AppIcon name="play" :size="16" />{{ trial.source }} · This account</p>
       <p v-if="!trial.reply">
-        Only try this for an app you recognise. Check its owner first. Leave backup, sync and security tools on. Turn off the item
-        in its own settings, then try your usual work.
+        Only try this with a familiar app. Leave backup, sync and security tools on. Turn it off in login settings and try your
+        usual work.
       </p>
       <p v-else role="status">
         {{
@@ -497,7 +527,16 @@ onBeforeUnmount(stop);
           :disabled="opening || context.busy || loading"
           @click="manage(true)"
         >
-          Review login settings
+          <AppIcon name="arrow" :size="16" />{{ trial.reply === 'missed' ? 'Reopen login settings' : 'Review login settings' }}
+        </button>
+        <button
+          type="button"
+          class="btn"
+          :disabled="opening || context.busy || loading"
+          data-testid="sc-recheck-login"
+          @click="check()"
+        >
+          <AppIcon name="retry" :size="16" />Recheck entry
         </button>
         <button type="button" class="btn" :aria-pressed="trial.reply === 'missed'" @click="trial.reply = 'missed'">
           Yes, I missed it
@@ -506,9 +545,11 @@ onBeforeUnmount(stop);
           No, it’s fine
         </button>
       </div>
+      <p role="status" data-testid="sc-login-evidence">
+        <AppIcon :name="trialState === 'uncertain' ? 'warning' : 'info'" :size="16" /> {{ trialNotes[trialState] }}
+      </p>
       <span class="hint"
-        >Since {{ new Date(trial.at).toLocaleTimeString() }} · This reminder stays in this tab. QuireHut cannot change or verify
-        this switch.</span
+        >Since {{ new Date(trial.at).toLocaleTimeString() }} · This tab only. Confirm the switch in your login settings.</span
       >
     </div>
     <div v-if="task === 'data'" class="care-actions leftover-guide">
@@ -775,7 +816,7 @@ onBeforeUnmount(stop);
             <div v-if="detailApp" class="app-areas" role="group" aria-label="App details">
               <button
                 type="button"
-                v-for="tab in pages"
+                v-for="tab in pages.filter((page) => page.id !== 'remove' || task !== 'watch')"
                 :key="tab.id"
                 :data-testid="'sc-app-page-' + tab.id"
                 :aria-pressed="areaTab === tab.id"
@@ -807,7 +848,7 @@ onBeforeUnmount(stop);
               }}
             </p>
             <RemovalReview
-              v-if="!loading && reviewable"
+              v-if="!loading && task !== 'watch' && reviewable"
               v-show="areaTab === 'overview' || areaTab === 'remove'"
               :key="active.entry.token + now.observedAt"
               :token="active.entry.token"

@@ -69,6 +69,13 @@ const PERSONAL: [(&str, &str); 3] = [
     ("Documents", "Documents"),
     ("Desktop", "Desktop"),
 ];
+const LIBRARIES: &[(&str, &str)] = &[
+    ("Pictures", "Pictures"),
+    ("Music", "Music"),
+    ("Movies", "Movies"),
+    ("Videos", "Videos"),
+    ("Projects", "Projects"),
+];
 const KNOWN: &[(&str, &str)] = &[
     (".cargo/registry/cache", "Cargo downloads"),
     (".nuget/packages", "NuGet packages"),
@@ -193,7 +200,7 @@ impl Walk<'_> {
     }
 }
 
-fn measure(home: &Path, personal: bool, stop: &AtomicBool) -> Result<CareFolder> {
+fn measure(home: &Path, personal: bool, libraries: bool, stop: &AtomicBool) -> Result<CareFolder> {
     #[cfg(windows)]
     if !super::apps::fixed_drive(home) {
         return Err(unavailable());
@@ -219,7 +226,12 @@ fn measure(home: &Path, personal: bool, stop: &AtomicBool) -> Result<CareFolder>
         left: 100_000,
         seen: HashSet::new(),
     };
-    for (relative, name) in PERSONAL.iter().filter(|_| personal).chain(KNOWN.iter()) {
+    for (relative, name) in PERSONAL
+        .iter()
+        .filter(|_| personal)
+        .chain(LIBRARIES.iter().filter(|_| libraries))
+        .chain(KNOWN.iter())
+    {
         if stop.load(Relaxed) {
             return Err(FfError::Cancelled);
         }
@@ -231,7 +243,10 @@ fn measure(home: &Path, personal: bool, stop: &AtomicBool) -> Result<CareFolder>
                 continue;
             }
         };
-        let personal = PERSONAL.iter().any(|(path, _)| path == relative);
+        let personal = PERSONAL
+            .iter()
+            .chain(LIBRARIES.iter())
+            .any(|(path, _)| path == relative);
         match walk.area(&scope, &mut total, name, personal) {
             Ok(row) if row.files > 0 || personal => total.rows.push(row),
             Ok(_) => (),
@@ -248,13 +263,15 @@ fn measure(home: &Path, personal: bool, stop: &AtomicBool) -> Result<CareFolder>
 }
 
 impl Reviews {
-    pub fn space(&self, broker: &Broker, id: &str, personal: bool) -> Result<CareFolder> {
+    pub fn space(&self, broker: &Broker, id: &str, personal: bool, libraries: bool) -> Result<CareFolder> {
         self.task(id, None, |_, stop| {
             if broker.queue.active() > 0 {
                 return Err(FfError::invalid("wait for the export to finish"));
             }
             let home = std::env::home_dir().ok_or_else(unavailable)?;
-            measure(&home, personal, stop)
+            let mut map = measure(&home, personal, libraries, stop)?;
+            map.external_drive = super::insight::external_drive();
+            Ok(map)
         })
     }
 }
@@ -274,17 +291,24 @@ mod tests {
         #[cfg(unix)]
         std::os::unix::fs::symlink(home.join("Downloads"), home.join("Desktop")).unwrap();
         let stop = AtomicBool::new(false);
-        let automatic = measure(&home, false, &stop).unwrap();
+        fs::create_dir(home.join("Projects")).unwrap();
+        fs::write(home.join("Projects/example.rs"), b"code").unwrap();
+        fs::write(home.join("Projects/.secrets"), b"private").unwrap();
+        let automatic = measure(&home, false, false, &stop).unwrap();
         assert_eq!((automatic.logical, automatic.files), (4, 1));
         assert_eq!(automatic.rows[0].breakdown.as_ref().unwrap()[0].name, "Documents");
         let shown = serde_json::to_string(&automatic).unwrap();
         assert!(!shown.contains("private") && !shown.contains("new.msi") && !shown.contains("token"));
-        let included = measure(&home, true, &stop).unwrap();
+        let libraries = measure(&home, false, true, &stop).unwrap();
+        assert_eq!((libraries.logical, libraries.files), (8, 2));
+        let shown = serde_json::to_string(&libraries).unwrap();
+        assert!(shown.contains("example.rs") && !shown.contains("new.msi") && !shown.contains(".secrets"));
+        let included = measure(&home, true, false, &stop).unwrap();
         assert_eq!((included.logical, included.files), (9, 2));
         let shown = serde_json::to_string(&included).unwrap();
         assert!(shown.contains("new.msi") && !shown.contains("private") && !shown.contains("not-local"));
         assert!(included.skipped >= 2);
         stop.store(true, Relaxed);
-        assert!(matches!(measure(&home, true, &stop), Err(FfError::Cancelled)));
+        assert!(matches!(measure(&home, true, true, &stop), Err(FfError::Cancelled)));
     }
 }

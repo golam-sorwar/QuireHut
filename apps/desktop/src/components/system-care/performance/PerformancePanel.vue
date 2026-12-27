@@ -24,6 +24,7 @@ import {
 import CareHero from '../CareHero.vue';
 import CareTasks from '../CareTasks.vue';
 import PerformanceMonitor from './PerformanceMonitor.vue';
+import FileUse from './FileUse.vue';
 import RunningApps from './RunningApps.vue';
 import SpeedChoice from './SpeedChoice.vue';
 
@@ -40,7 +41,7 @@ watch([task, () => props.context.visible], () => {
 });
 const tasks = [
   { id: 'moments', title: 'It was slow just now', hint: 'See the last readings and compare what changed.', icon: 'history' },
-  { id: 'using', title: 'What is using this?', hint: 'Look for a file or folder in active QuireHut work.', icon: 'folder' },
+  { id: 'using', title: 'What is using this?', hint: 'Check which apps have a file open.', icon: 'folder' },
   { id: 'activity', title: 'See what’s busy', hint: 'Check CPU use and find out why a job is waiting.', icon: 'desktop' },
   { id: 'processes', title: 'Running apps', hint: 'Compare CPU and memory use across apps and helpers.', icon: 'apps' },
   {
@@ -267,6 +268,13 @@ watch(
       :disabled="releasing || ((task === 'speed' || task === 'protect') && !!savingSettings)"
     />
     <section v-if="task === 'using'" class="care-card">
+      <FileUse
+        v-if="context.visible"
+        :key="context.tabId + ':' + context.revision"
+        :platform="context.snapshot?.platform"
+        :busy="context.busy"
+      />
+      <h3>Search QuireHut work by name</h3>
       <div class="care-actions">
         <CareIcon name="folder" class="object" />
         <label class="grow"
@@ -290,10 +298,7 @@ watch(
         <p v-if="matching.partial">Only part of the list could be checked.</p>
       </template>
       <p v-else-if="lookup" class="hint">Enter only the name as it appears on your computer.</p>
-      <p class="hint">
-        Names can repeat. This checks active QuireHut jobs and transfers. It cannot confirm locks or identify other apps holding a
-        file open.
-      </p>
+      <p class="hint">Names can repeat. This search checks active QuireHut jobs and transfers only.</p>
       <div v-if="matching?.labels.length" class="care-actions">
         <button type="button" class="btn" @click="task = 'activity'">Review activity</button>
       </div>

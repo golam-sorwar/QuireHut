@@ -1,4 +1,5 @@
 /** The only door to the native side. It carries typed commands and opaque handles, never paths. */
+import { recordChange } from './system-care/timeline';
 import type { RecoveredReview } from './data';
 import type { AddedModel } from '@/bindings/AddedModel';
 import type { Capabilities } from '@/bindings/Capabilities';
@@ -214,7 +215,17 @@ interface Results {
   carePrivacySettings: null;
   careVitals: CareVitals;
   careSpace: import('@/bindings/CareFolder').CareFolder;
+  careCompareArchive: import('@/bindings/CareArchiveComparison').CareArchiveComparison;
   careCopyReview: CarePlan;
+  careVolumeUse: import('@/bindings/CareFileUse').CareFileUse | null;
+  careFileUse: import('@/bindings/CareFileUse').CareFileUse | null;
+  careBackup: import('@/bindings/CareBackup').CareBackup;
+  careTidyPreview: import('@/bindings/CareTidyPreview').CareTidyPreview;
+  careTidyHistory: import('@/bindings/CareTidyHistory').CareTidyHistory;
+  careTidyApply: import('@/bindings/CareTidyResult').CareTidyResult;
+  careTidyUndo: import('@/bindings/CareTidyResult').CareTidyResult;
+  careTidyDismiss: null;
+  careProjectCaches: CarePlan;
   careDuplicates: CareDuplicates;
   careCaches: CarePlan;
   careCopies: CarePlan | null;
@@ -347,6 +358,8 @@ const chosenNothing: Partial<Record<Command['do'], unknown>> = {
   pickFolder: null,
   pickCareFolder: null,
   careCopies: null,
+  careVolumeUse: null,
+  careFileUse: null,
   pickSave: null,
   pickTransfer: null,
 };
@@ -356,7 +369,12 @@ export async function call<K extends Exclude<Command['do'], Drawn>>(
   name: K,
   ...args: object extends Args<K> ? [Args<K>?] : [Args<K>]
 ): Promise<Results[K]> {
-  if (!(name in chosenNothing)) return (await send({ do: name, ...args[0] }, false)) as Results[K];
+  if (!(name in chosenNothing)) {
+    const command = { do: name, ...args[0] } as Command;
+    const result = (await send(command, false)) as Results[K];
+    recordChange(command, result);
+    return result;
+  }
   // A second click while the window is on its way must not put another one behind it.
   if (choosing) return chosenNothing[name] as Results[K];
   choosing = true;

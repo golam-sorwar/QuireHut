@@ -101,7 +101,7 @@ pub(super) fn owned_single(f: &File, m: &fs::Metadata) -> bool {
 }
 
 #[cfg(unix)]
-fn directory(root: &ff_export::transfer::Root) -> Result<File> {
+pub(super) fn directory(root: &ff_export::transfer::Root) -> Result<File> {
     use std::{
         os::fd::{AsRawFd, FromRawFd},
         os::unix::fs::{MetadataExt, OpenOptionsExt},

@@ -10,9 +10,10 @@ export const folderControls: InjectionKey<{
   readonly drive: CareFolder | null;
   readonly mappedAt: number;
   readonly personal: boolean;
+  readonly libraries?: boolean;
   readonly mapping: boolean;
   readonly mapIssue: string;
-  mapDrive(personal?: boolean): Promise<void>;
+  mapDrive(personal?: boolean, libraries?: boolean): Promise<void>;
   stopMap(): void;
   readonly trail: readonly string[];
   readonly progress: CareScanProgress | null;
@@ -38,6 +39,7 @@ export function useCareReview(tabId: string, visible: ComputedRef<boolean>) {
   const recursive = ref(true);
   const drive = shallowRef<CareFolder | null>(null);
   const personal = ref(false);
+  const libraries = ref(false);
   const mappedAt = ref(0);
   const mapping = ref('');
   const mapIssue = ref('');
@@ -48,6 +50,7 @@ export function useCareReview(tabId: string, visible: ComputedRef<boolean>) {
   );
   let queued = false;
   let requestedPersonal = false;
+  let requestedLibraries = false;
   function stopMap() {
     queued = false;
     const id = mapping.value;
@@ -56,12 +59,14 @@ export function useCareReview(tabId: string, visible: ComputedRef<boolean>) {
     mapIssue.value = 'Check stopped. The previous map is unchanged.';
     void call('cancelSystemCare', { id }).catch(() => {});
   }
-  async function mapDrive(include = personal.value) {
+  async function mapDrive(include = personal.value, media = libraries.value) {
     if (!visible.value || mapping.value) return;
     requestedPersonal = include;
-    if (!include && personal.value) {
+    requestedLibraries = media;
+    if ((!include && personal.value) || (!media && libraries.value)) {
       drive.value = null;
-      personal.value = false;
+      personal.value = include;
+      libraries.value = media;
       mappedAt.value = 0;
     }
     if (occupied.value) {
@@ -74,11 +79,12 @@ export function useCareReview(tabId: string, visible: ComputedRef<boolean>) {
     mapping.value = id;
     mapIssue.value = '';
     try {
-      const reading = await call('careSpace', { id, personal: include });
+      const reading = await call('careSpace', { id, personal: include, ...(media ? { libraries: true } : {}) });
       if (mapping.value !== id || !visible.value) return;
       if (!reading || !Array.isArray(reading.rows)) throw new Error();
       drive.value = reading;
       personal.value = include;
+      libraries.value = media;
       mappedAt.value = Date.now();
     } catch {
       if (mapping.value === id) {
@@ -96,7 +102,7 @@ export function useCareReview(tabId: string, visible: ComputedRef<boolean>) {
       stopMap();
       queued = true;
       mapIssue.value = 'Waiting for the current job to finish.';
-    } else if (!count && queued && visible.value) void mapDrive(requestedPersonal);
+    } else if (!count && queued && visible.value) void mapDrive(requestedPersonal, requestedLibraries);
   });
   const error = ref('');
   const revision = ref(0);
@@ -269,6 +275,7 @@ export function useCareReview(tabId: string, visible: ComputedRef<boolean>) {
       drive,
       mappedAt,
       personal,
+      libraries,
       mapping: computed(() => !!mapping.value),
       mapIssue,
       mapDrive,

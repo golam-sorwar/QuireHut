@@ -18,6 +18,11 @@ import { useCareReview } from '@/lib/system-care/review';
 import { shareCarePlan } from '@/lib/system-care/sharedPlan';
 import { rooms, rail, scene, hero, askCare, type Room } from '@/lib/system-care/scenes';
 import { background } from '@/lib/system-care/maintenance/background';
+const RecoveryPanel = defineAsyncComponent(() => import('@/components/system-care/cleanup/CacheReview.vue'));
+function closeSafety() {
+  select('safety', true);
+  void receipts();
+}
 const panels: Record<Section, Component> = {
   cleanup: defineAsyncComponent(() => import('@/components/system-care/cleanup/CleanupPanel.vue')),
   storage: defineAsyncComponent(() => import('@/components/system-care/storage/StoragePanel.vue')),
@@ -422,7 +427,7 @@ const views = computed(() =>
           :loading="stage === 'checking' && room !== 'safety'"
           @open="open"
         />
-        <template v-if="room !== 'overview' && room !== 'storage' && room === active && !panelShown">
+        <template v-if="room !== 'overview' && room !== 'storage' && room !== 'safety' && room === active && !panelShown">
           <button class="more" data-testid="sc-all-tools" @click="open('tools')">
             All {{ rooms[room][0] }} tools <AppIcon name="chevron" :size="16" />
           </button>
@@ -436,12 +441,9 @@ const views = computed(() =>
             @request="send"
           />
         </template>
-        <component
-          v-if="room === 'safety' && active === room && panelShown"
-          :is="panels.cleanup"
-          :context="{ ...context, guidedTask: task }"
-          @request="request"
-        />
+        <div v-if="room === 'safety' && active === room && panelShown" class="care-panel">
+          <RecoveryPanel :context="{ ...context, guidedTask: 'recovery' }" safety @close="closeSafety" @request="request" />
+        </div>
       </div>
     </div>
     <ModalDialog v-if="asking" title="Ask Care" @close="asking = false">

@@ -82,7 +82,11 @@ Check suggested repairs before applying them. Changing formats can change the or
 
 **Space Map** measures some common places on the drive that holds your home folder. Other files and system data can take up the rest. The sizes shown can differ from the space those files take on disk. A goal can select more or less than you need. Check the groups before moving anything.
 
-**Ask Care** recognises some phrases. It can take you to a screen, but cannot change your files. Sorting Downloads is a preview. A private document check can miss things or flag an ordinary name. The size of a waiting job is only a starting point. Check your backup app before relying on a backup.
+**Ask Care** recognises some phrases. It can take you to a screen, but cannot change your files. Sorting Downloads only moves supported local files at the top of Downloads. It can leave empty folders. A changed file or a name in use can prevent undo. A private document check can miss things or flag an ordinary name. The size of a waiting job is only a starting point. Check your backup app before relying on a backup.
+
+**Project builds** may be in use or have changed since the preview. Most project files stay outside cleanup. A move to Recovery cannot free space. Rebuilding or changing the project may prevent a restore.
+
+**File and drive checks** can miss apps. On Windows a drive check looks for apps running from that drive. An empty list cannot tell you it is safe to unplug it. Some drives and backup tools do not report their status. A backup date cannot confirm that a file can be restored.
 
 **Space** can miss files in large or changing folders. Linked files can count twice on Windows. Matching contents can have different tags, permissions or uses. Similar photos can differ in small details, edits or motion. A folder comparison checks names and sizes. It cannot verify a backup. Saved totals can come from different folders. Shared space makes savings hard to predict.
 

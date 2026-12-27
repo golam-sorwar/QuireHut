@@ -5,6 +5,7 @@ pub(crate) use catalog::extra_sources;
 mod leftovers;
 mod move_file;
 mod query;
+mod tidy;
 pub use query::{care_answer, CareQuestion};
 
 pub(crate) use leftovers::{known_label, related};
@@ -37,7 +38,7 @@ const MAX_ITEMS: usize = 8192;
 const MAX_BATCHES: usize = 64;
 const MAX_HELD: usize = 32_768;
 const MAX_RECEIPT: usize = 8 << 20;
-const MAX_COPIES: usize = 32;
+pub(super) const MAX_COPIES: usize = 32;
 const MAX_COPY_BYTES: u64 = 512 << 20;
 const COPY_LIFETIME: Duration = Duration::from_secs(300);
 
@@ -102,6 +103,9 @@ struct CareBatch {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     leftover: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    project: Option<bool>,
     items: Vec<CareItem>,
 }
 
@@ -217,7 +221,7 @@ struct Pick {
 }
 impl Pick {
     fn item(&self) -> CareItem {
-        let name = if self.kind == Kind::Copy {
+        let name = if matches!(self.kind, Kind::Copy | Kind::Project) {
             self.target.title()
         } else {
             format!("Cache item {}", self.id.get(..6).unwrap_or("…"))
@@ -246,6 +250,7 @@ impl Pick {
             // A changed receipt must never turn a protected object into a discardable cache.
             leaf: match self.kind {
                 Kind::Copy => format!("copy-{}", self.id),
+                Kind::Project => format!("project-{}", self.id),
                 Kind::Leftover => format!("leftover-{}", self.id),
                 _ => self.id.clone(),
             },
@@ -268,7 +273,7 @@ impl Pending {
     }
 
     fn expired_after(&self, elapsed: Duration) -> bool {
-        elapsed >= COPY_LIFETIME && self.picks.iter().any(|p| p.kind == Kind::Copy)
+        elapsed >= COPY_LIFETIME && self.picks.iter().any(|p| matches!(p.kind, Kind::Copy | Kind::Project))
     }
 }
 
@@ -280,6 +285,7 @@ struct Receipt {
 
 #[derive(Default)]
 pub(crate) struct Cleanup {
+    tidy: tidy::Tidy,
     plans: Mutex<HashMap<String, Pending>>,
     change: Mutex<()>,
 }
@@ -416,16 +422,19 @@ impl Cleanup {
 
     /// The first file is the keeper explicitly chosen from a content comparison.
     /// Never pick another keeper, even if a member is missing or has since been replaced.
-    pub(crate) fn with_keeper(
+    pub(crate) fn with_keepers(
         &self,
         broker: &Broker,
-        paths: Vec<(PathBuf, Identity)>,
+        groups: Vec<Vec<(PathBuf, Identity)>>,
         stop: &AtomicBool,
     ) -> Result<CarePlan> {
-        if !(2..=MAX_COPIES).contains(&paths.len()) {
+        if groups.is_empty()
+            || groups.len() > MAX_COPIES / 2
+            || groups.iter().any(|g| g.len() < 2)
+            || groups.iter().map(Vec::len).sum::<usize>() > MAX_COPIES
+        {
             return Err(invalid());
         }
-        let mut paths = paths.into_iter();
         let verified = |(path, identity): (PathBuf, Identity)| -> Result<Target> {
             if stop.load(Relaxed) {
                 return Err(FfError::Cancelled);
@@ -440,26 +449,32 @@ impl Cleanup {
             }
             Ok(target)
         };
-        let keeper = verified(paths.next().ok_or_else(invalid)?)?;
-        let mut seen = HashSet::from([keeper.identity.file_key()]);
+        let mut seen = HashSet::new();
         let mut budget = MAX_COPY_BYTES;
         let mut picks = vec![];
-        for member in paths {
-            let target = verified(member)?;
-            budget = budget.checked_sub(target.identity.len * 2).ok_or_else(invalid)?;
-            if broker.care_reference(&target.path())
-                || !seen.insert(target.identity.file_key())
-                || !compare(&keeper, &target, stop)?
-            {
+        for paths in groups {
+            let mut paths = paths.into_iter();
+            let keeper = verified(paths.next().ok_or_else(invalid)?)?;
+            if !seen.insert(keeper.identity.file_key()) {
                 return Err(changed());
             }
-            picks.push(Pick {
-                id: ff_jobs::id(),
-                source: "Exact copy".into(),
-                kind: Kind::Copy,
-                target,
-                keeper: Some(keeper.clone()),
-            });
+            for member in paths {
+                let target = verified(member)?;
+                budget = budget.checked_sub(target.identity.len * 2).ok_or_else(invalid)?;
+                if broker.care_reference(&target.path())
+                    || !seen.insert(target.identity.file_key())
+                    || !compare(&keeper, &target, stop)?
+                {
+                    return Err(changed());
+                }
+                picks.push(Pick {
+                    id: ff_jobs::id(),
+                    source: "Exact copy".into(),
+                    kind: Kind::Copy,
+                    target,
+                    keeper: Some(keeper.clone()),
+                });
+            }
         }
         self.remember(picks, 0, false, vec![])
     }
@@ -520,6 +535,11 @@ impl Cleanup {
                 } else if !rules.eligible(p) {
                     return Err(changed());
                 }
+                let _lease = if p.kind == Kind::Project {
+                    Some(catalog::project_lease(p).ok_or_else(changed)?)
+                } else {
+                    None
+                };
                 move_file::move_one(&p.target, &p.held(&dir)?)
             })();
             let status = if result.is_ok() {
@@ -597,6 +617,7 @@ impl Cleanup {
                     batch,
                     when: receipt.when,
                     cache: receipt.picks.iter().all(|p| p.kind.discardable()),
+                    project: receipt.picks.iter().all(|p| p.kind == Kind::Project).then_some(true),
                     leftover: receipt.picks.iter().all(|p| p.kind == Kind::Leftover).then_some(true),
                     items,
                 });
@@ -630,6 +651,7 @@ impl Cleanup {
                 outcomes.push(outcome(p, "skipped"));
                 continue;
             }
+            let lease = (p.kind == Kind::Project).then(|| catalog::project_lease(p));
             let status = if discard {
                 if p.kind != Kind::Thumbnail
                     && !broker.care_ignored(&p.source)
@@ -644,6 +666,8 @@ impl Cleanup {
                 || !catalog::local(&p.target.parent.path)
                 || !(if p.kind == Kind::Copy {
                     move_file::user_file(&p.target)
+                } else if p.kind == Kind::Project {
+                    matches!(&lease, Some(Some(_))) && catalog::project_restore(p, &held)
                 } else {
                     rules.eligible(p)
                 })

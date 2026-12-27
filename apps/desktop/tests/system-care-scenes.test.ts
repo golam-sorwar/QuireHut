@@ -70,6 +70,7 @@ describe('The room summaries', () => {
     expect(hero('cleanup', {}, 0, null, null).title).toContain('weren’t checked');
     expect(hero('cleanup', reading(2_000_000_000), 99_999_999, 0, 0).title).toBe('Nothing worth cleaning');
     expect(hero('safety', {}, 0, null, null).title).not.toContain('Nothing waiting');
+    expect(hero('safety', {}, 0, null, null).subtitle).toContain('Downloads');
   });
   it('routes questions to a review without performing a change', () => {
     expect(askCare('My laptop is full')).toEqual(['storage', undefined]);
@@ -77,5 +78,10 @@ describe('The room summaries', () => {
     expect(askCare('Watch an installation')).toEqual(['apps', 'watch']);
     expect(askCare('What is using my file?')).toEqual(['performance', 'using']);
     expect(askCare('delete all my files')).toBeUndefined();
+    expect(askCare('I cannot eject my USB drive')).toEqual(['performance', 'using']);
+    expect(askCare('review my Python build cache')).toEqual(['cleanup', 'extra']);
+    expect(askCare('clear my recent files')).toEqual(['privacy', 'recent']);
+    expect(askCare('organize downloads')).toEqual(['storage', 'tidy']);
+    expect(askCare('compare my archive')).toEqual(['storage', 'archive']);
   });
 });

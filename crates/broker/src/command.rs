@@ -705,14 +705,46 @@ pub enum Command {
         startup: bool,
     },
     CareVitals,
+    CareFileUse,
+    CareVolumeUse,
+    CareBackup,
+    CareTidyPreview,
+    CareTidyHistory,
+    CareTidyApply {
+        plan: String,
+        items: Vec<String>,
+    },
+    CareTidyUndo {
+        batch: String,
+        items: Vec<String>,
+    },
+    CareTidyDismiss {
+        plan: String,
+    },
+    CareProjectCaches {
+        id: String,
+        grant: String,
+    },
     CareSpace {
         id: String,
         personal: bool,
+        #[serde(default)]
+        #[ts(optional)]
+        libraries: Option<bool>,
+    },
+    CareCompareArchive {
+        id: String,
+        grant: String,
+        archive: String,
+        recursive: bool,
     },
     CareCopyReview {
         id: String,
         grant: String,
         members: Vec<String>,
+        #[serde(default)]
+        #[ts(optional)]
+        additional: Option<Vec<Vec<String>>>,
     },
     CareDuplicates {
         id: String,

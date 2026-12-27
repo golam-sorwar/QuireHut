@@ -181,7 +181,8 @@ function check() {
     </p>
     <CareTasks :guided-task="context.guidedTask" v-model="task" section="Maintenance" :items="tasks" :disabled="warnings?.busy" />
     <FamilyGuide
-      v-if="task === 'family'"
+      v-if="task === 'family' && context.visible"
+      :key="context.tabId + ':' + context.revision"
       :snapshot="expired || context.error ? null : snapshot"
       :busy="context.busy"
       @refresh="emit('request', { type: 'refresh' })"

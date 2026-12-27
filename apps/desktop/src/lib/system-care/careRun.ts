@@ -68,7 +68,7 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
   const aged = ref(false);
   let activeIds: string[] = [];
   let opened = true;
-  let copyAdded = 0;
+  const added = { copies: 0, project: 0 };
   let loginNames: Set<string> | undefined;
   const newLogins = ref<number | null>(null);
   const dismiss = (plan?: CarePlan | null) => {
@@ -227,7 +227,8 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
         if (
           !opened ||
           !plan ||
-          (part.kind === 'copies' && (Date.now() < copyAdded || Date.now() - copyAdded >= freshness)) ||
+          ((part.kind === 'copies' || part.kind === 'project') &&
+            (Date.now() < added[part.kind] || Date.now() - added[part.kind] >= freshness)) ||
           !context().visible ||
           part.items.some((i) => protectedSource(i.source, settings.careIgnored))
         ) {
@@ -269,8 +270,7 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
     const items = part.moved;
     if (
       action === 'discard' &&
-      (part.kind === 'copies' ||
-        part.kind === 'leftovers' ||
+      ((part.kind !== 'cleanup' && part.kind !== 'privacy') ||
         word !== 'DELETE' ||
         items.some((i) => protectedSource(i.source, settings.careIgnored)))
     )
@@ -302,7 +302,7 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
     for (let i = 0; i < parts.value.length; i++) if (parts.value[i]?.moved.length) await finish(i, 'restore', '', false);
     request({ type: 'refresh' });
   }
-  function add(kind: 'copies' | 'leftovers', plan: CarePlan, ids: string[]) {
+  function add(kind: 'copies' | 'leftovers' | 'project', plan: CarePlan, ids: string[]) {
     if (
       !context().visible ||
       !plan.plan ||
@@ -322,7 +322,7 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
     if (requested.size !== ids.length || ids.some((id) => !allowed.has(id) || existing.has(id))) return false;
     const entries = plan.items.filter((i) => requested.has(i.id));
     if (entries.length !== ids.length) return false;
-    if (kind === 'copies') copyAdded = Date.now();
+    if (kind === 'copies' || kind === 'project') added[kind] = Date.now();
     if (!checked.value || ['welcome', 'stopped', 'finished'].includes(stage.value)) checked.value = Date.now();
     data.value = { ...data.value, [kind]: { ...plan, items: entries } };
     keys.value = [...new Set([...keys.value, ...ids])];

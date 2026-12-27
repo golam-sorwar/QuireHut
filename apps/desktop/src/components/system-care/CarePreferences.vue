@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue';
 import { saveSettings, savingSettings, settings } from '@/lib/store';
+import ChangeTimeline from './cleanup/ChangeTimeline.vue';
 import ModalDialog from '@/components/ModalDialog.vue';
 import { bytes } from '@/lib/format';
 defineProps<{ page: 'history' | 'ignore' }>();
@@ -11,6 +12,7 @@ const amount = (n: number | null) => (n === null ? 'Incomplete' : bytes(n));
 <template>
   <ModalDialog :title="page === 'history' ? 'Care Check history' : 'Ignore list'" @close="emit('close')">
     <template v-if="page === 'history'">
+      <ChangeTimeline />
       <label class="row"
         ><input
           type="checkbox"
