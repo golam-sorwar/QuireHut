@@ -1,4 +1,5 @@
 /** Application state shared by the views. Documents and results stay on the native side. */
+import { isDocument } from '@/documents/kinds';
 import { acceptMonitor, background, loadMonitor } from '@/lib/system-care/maintenance/background';
 import type { Capabilities } from '@/bindings/Capabilities';
 import type { FfError } from '@/bindings/FfError';
@@ -368,7 +369,7 @@ export function openTool(tool: string, files: OpenedFile[] = [], values: Values 
   tabs.push({
     id,
     kind: 'tool',
-    title: tool === 'markdown-studio' ? (chosen[0]?.name ?? t.name) : t.name,
+    title: tool === 'markdown-studio' || tool === 'document-studio' ? (chosen[0]?.name ?? t.name) : t.name,
     tool,
     files: chosen,
     values,
@@ -497,7 +498,7 @@ export async function whileOpening(key: string, name: string, work: () => Promis
 
 /** A system request can arrive while a different file is asking for a password or permission to close. */
 function dialogPending(): boolean {
-  return !!(locked.value || closing.value || leaving.value);
+  return !!(locked.value || closing.value || leaving.value || several.value);
 }
 function waitForDialog(): Promise<void> {
   return new Promise((resolve) => {
@@ -509,7 +510,23 @@ function waitForDialog(): Promise<void> {
   });
 }
 
+export const several = shallowRef<{ count: number; done: (choice: 'all' | 'batch' | 'cancel') => void } | null>(null);
+export const batchFiles = shallowRef<OpenedFile[]>([]);
 export async function openFiles(files: OpenedFile[], mode = '', again = false, visual = false): Promise<void> {
+  if (files.length > 5) {
+    while (dialogPending()) await waitForDialog();
+    const choice = await new Promise<'all' | 'batch' | 'cancel'>((done) => {
+      several.value = { count: files.length, done };
+    });
+    several.value = null;
+    if (choice === 'cancel') return;
+    if (choice === 'batch') {
+      batchPane.value = 'setup';
+      batchFiles.value = files;
+      show('batch');
+      return;
+    }
+  }
   const documents: OpenedFile[] = [],
     video: OpenedFile[] = [],
     audio: OpenedFile[] = [];
@@ -519,6 +536,11 @@ export async function openFiles(files: OpenedFile[], mode = '', again = false, v
       // The same handle is the document already open, including unsaved edits.
       // `again` is the explicit "open the file on disk" action.
       if (!again && raw.handle) {
+        const opened = tabs.find((t) => t.kind === 'tool' && t.tool === 'document-studio' && t.files[0]?.handle === raw.handle);
+        if (opened) {
+          activeId.value = opened.id;
+          continue;
+        }
         const existing = tabs.find((t) => t.kind === 'document' && t.file.handle === raw.handle);
         if (existing?.kind === 'document') {
           focusMode(existing, mode, visual);
@@ -546,14 +568,16 @@ export async function openFiles(files: OpenedFile[], mode = '', again = false, v
       report(e);
     }
   }
-  // Office and text files have no editor here; the useful next step is a PDF.
+  // Only direct conversion commands open a conversion form for a readable document.
   while (dialogPending()) await waitForDialog();
   if (video.length) openTool('convert-video', video);
   if (audio.length) openTool('convert-audio', audio);
   const markdown = (f: OpenedFile) => f.info?.type === 'document' && f.info.format === 'md',
     office = documents.filter((f) => !markdown(f));
   for (const f of documents.filter(markdown)) openTool('markdown-studio', [f]);
-  if (office.length) openTool('office-to-pdf', office);
+  for (const f of office.filter((f) => isDocument(f.name))) openTool('document-studio', [f]);
+  const other = office.filter((f) => !isDocument(f.name));
+  if (other.length) openTool('office-to-pdf', other);
 }
 export async function openDocument(f: OpenedFile, mode = '', visual = false): Promise<void> {
   const session = await call('open', { handle: f.handle });
@@ -693,7 +717,10 @@ export async function refreshHistory(): Promise<void> {
 /** Shows a file of the history: here when there is an editor for it, otherwise in the computer's own program. */
 export async function reopen(h: HistoryItem): Promise<void> {
   if (!h.file) return;
-  if (/\.(pdf|jpe?g|jfif|png|webp|avif|hei[cf]|tiff?|bmp|gif|ico|svg|psd|md|markdown|mdown|mkd)$/i.test(h.name))
+  if (
+    isDocument(h.name) ||
+    /\.(pdf|jpe?g|jfif|png|webp|avif|hei[cf]|tiff?|bmp|gif|ico|svg|psd|md|markdown|mdown|mkd)$/i.test(h.name)
+  )
     await openFiles([h.file]);
   else {
     const handle = h.file.handle;

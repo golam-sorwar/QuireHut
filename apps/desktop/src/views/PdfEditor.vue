@@ -47,7 +47,8 @@ import { hint, typing, useShortcuts, useVisible } from '@/lib/shortcuts';
 import { handovers, modeSetters, notify, openFiles, unsaved, type Tab } from '@/lib/store';
 import { paint } from '@/lib/tiles';
 import { toolById, type Mode } from '@/lib/tools';
-const props = defineProps<{ tab: Extract<Tab, { kind: 'document' }> }>();
+const emit = defineEmits<{ savePreview: [] }>();
+const props = defineProps<{ preview?: boolean; tab: Extract<Tab, { kind: 'document' }> }>();
 const modes: { id: Mode; label: string; icon: IconName }[] = [
   { id: 'view', label: 'Read', icon: 'book' },
   { id: 'edit', label: 'Edit', icon: 'pen' },
@@ -95,9 +96,12 @@ watch(
   },
   { immediate: true },
 );
-editors.set(props.tab.id, ed);
-unsaved.set(props.tab.id, () => ed.pending.value);
-handovers.set(props.tab.id, { unfinished: ed.unfinished, ready: ed.ready, markedOnly: ed.markedOnly });
+if (props.preview) modeSetters.delete(props.tab.id);
+else {
+  editors.set(props.tab.id, ed);
+  unsaved.set(props.tab.id, () => ed.pending.value);
+  handovers.set(props.tab.id, { unfinished: ed.unfinished, ready: ed.ready, markedOnly: ed.markedOnly });
+}
 const visible = useVisible(),
   root = useTemplateRef<HTMLElement>('root'),
   rail = useTemplateRef<HTMLElement>('rail');
@@ -610,6 +614,7 @@ function moveFocus(event: KeyboardEvent) {
 }
 async function save() {
   closeMenus();
+  if (props.preview) return emit('savePreview');
   await ed.save();
 }
 function chooseMode(id: string) {
@@ -671,9 +676,15 @@ useShortcuts({
     printing.value = true;
   },
   find: openSearch,
-  undo: () => void ed.step('undo'),
-  redo: () => void ed.step('redo'),
-  delete: remove,
+  undo: () => {
+    if (!props.preview) void ed.step('undo');
+  },
+  redo: () => {
+    if (!props.preview) void ed.step('redo');
+  },
+  delete: () => {
+    if (!props.preview) remove();
+  },
   'zoom-in': () => manual(zoom.value * 1.2),
   'zoom-out': () => manual(zoom.value / 1.2),
   'zoom-fit': () => fit('page'),
@@ -681,8 +692,8 @@ useShortcuts({
 });
 </script>
 <template>
-  <div class="editor" :class="{ norail: !railOpen || ed.mode.value === 'pages', quiet }" @keydown="keys">
-    <h1 class="sr">PDF editor · {{ props.tab.title }}</h1>
+  <div class="editor" :class="{ preview, norail: !railOpen || ed.mode.value === 'pages', quiet }" @keydown="keys">
+    <h1 class="sr">{{ preview ? 'Document Studio' : 'PDF editor' }} · {{ props.tab.title }}</h1>
     <div class="strip fit-1280" role="toolbar" aria-label="PDF tools">
       <button
         type="button"
@@ -694,7 +705,11 @@ useShortcuts({
       >
         <AppIcon name="sidebar" />
       </button>
-      <div class="seg" role="tablist" aria-label="Mode" @keydown="moveFocus">
+      <template v-if="preview"
+        ><strong class="clip preview-name">{{ tab.title }}</strong
+        ><span class="preview-label" :id="prefix + 'view'">Preview</span></template
+      >
+      <div v-else class="seg" role="tablist" aria-label="Mode" @keydown="moveFocus">
         <button
           v-for="m in modes"
           :key="m.id"
@@ -712,7 +727,7 @@ useShortcuts({
           <AppIcon :name="m.icon" :size="18" /><span class="bar-word">{{ m.label }}</span>
         </button>
       </div>
-      <button type="button" class="btn protect" aria-label="Protect" title="Protect" @click="useMore('protect')">
+      <button v-if="!preview" type="button" class="btn protect" aria-label="Protect" title="Protect" @click="useMore('protect')">
         <AppIcon name="lock" :size="18" /><span class="bar-word">Protect</span>
       </button>
       <div v-if="ed.mode.value === 'edit' || ed.mode.value === 'add'" class="seg" role="group" aria-label="Editing">
@@ -728,7 +743,7 @@ useShortcuts({
           <AppIcon :name="m.icon" :size="18" /><span class="bar-word">{{ m.label }}</span>
         </button>
       </div>
-      <div class="more" @focusout="leaveMenu">
+      <div v-if="!preview" class="more" @focusout="leaveMenu">
         <button
           type="button"
           class="btn"
@@ -771,6 +786,7 @@ useShortcuts({
         <AppIcon name="audio" />
       </button>
       <button
+        v-if="!preview"
         type="button"
         class="icon-btn"
         aria-label="Undo"
@@ -781,6 +797,7 @@ useShortcuts({
         <AppIcon name="undo" />
       </button>
       <button
+        v-if="!preview"
         type="button"
         class="icon-btn"
         aria-label="Redo"
@@ -791,6 +808,7 @@ useShortcuts({
         <AppIcon name="redo" />
       </button>
       <button
+        v-if="!preview"
         type="button"
         class="icon-btn"
         aria-label="Compare with the original"
@@ -808,7 +826,8 @@ useShortcuts({
       <button type="button" class="icon-btn" aria-label="Print" :title="hint('print')" @click="printing = true">
         <AppIcon name="print" />
       </button>
-      <div class="save" @focusout="leaveMenu">
+      <slot v-if="preview" name="previewActions" />
+      <div v-else class="save" @focusout="leaveMenu">
         <button type="button" class="btn primary" aria-label="Save a copy" :title="hint('save')" @click="save">
           <AppIcon name="save" :size="18" /><span class="bar-word">Save a copy</span></button
         ><button
@@ -1000,7 +1019,7 @@ useShortcuts({
           </section>
         </div>
       </div>
-      <div v-if="imageOnly && ed.mode.value === 'view' && !quiet && !reflow && !compareId" class="ocr-hint note">
+      <div v-if="!preview && imageOnly && ed.mode.value === 'view' && !quiet && !reflow && !compareId" class="ocr-hint note">
         <AppIcon name="scan-text" :size="18" />
         <span
           >This page has no readable text. <button type="button" class="link" @click="recognise">Recognise text</button> to
@@ -1031,7 +1050,7 @@ useShortcuts({
         <div class="progress unknown"><i /></div>
       </div>
     </div>
-    <PdfInspector />
+    <PdfInspector v-if="!preview" />
     <div class="status num">
       <form class="jump" @submit.prevent="leap">
         <label
@@ -1598,6 +1617,31 @@ useShortcuts({
   .more .menu {
     left: auto;
     right: 0;
+  }
+}
+.editor.preview:not(.quiet) {
+  grid-template: auto minmax(0, 1fr) 32px / 148px minmax(0, 1fr);
+}
+.editor.preview.norail:not(.quiet) {
+  grid-template-columns: minmax(0, 1fr);
+}
+.preview-name {
+  max-width: min(20vw, 300px);
+  font-size: 14px;
+}
+.preview-label {
+  font-size: 12px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--tint);
+  margin-left: 4px;
+}
+@media (max-width: 1000px) {
+  .preview-name {
+    max-width: 120px;
+  }
+  .preview .strip {
+    padding: 4px 8px;
   }
 }
 </style>

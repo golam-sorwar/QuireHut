@@ -20,6 +20,7 @@ import {
   closeTab,
   modeSetters,
   closing,
+  several,
   dismiss,
   hasUnsaved,
   isRunning,
@@ -371,6 +372,14 @@ function openBatch() {
         >
           Keep working in the background</button
         ><button type="button" class="btn primary" autofocus @click="leaving = null">Keep open</button>
+      </div>
+    </ModalDialog>
+    <ModalDialog v-if="several" :title="'Open ' + several.count + ' files?'" @close="several.done('cancel')">
+      <p>Open each file in its own tab, or use Batch to apply the same steps to the files.</p>
+      <div class="actions">
+        <button type="button" class="btn" @click="several.done('cancel')">Cancel</button>
+        <button type="button" class="btn" @click="several.done('batch')">Use Batch</button>
+        <button type="button" class="btn primary" autofocus @click="several.done('all')">Open all</button>
       </div>
     </ModalDialog>
     <ModalDialog

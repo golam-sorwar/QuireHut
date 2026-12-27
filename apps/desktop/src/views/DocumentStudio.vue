@@ -1,3 +1,340 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, defineAsyncComponent } from 'vue';
+import type { OpenedFile } from '@/bindings/OpenedFile';
+import type { OfficePreview } from '@/bindings/OfficePreview';
+import type { HistoryItem } from '@/bindings/HistoryItem';
+import AppIcon from '@/components/AppIcon.vue';
+import FileThumb from '@/components/FileThumb.vue';
+import PdfEditor from './PdfEditor.vue';
+import { asError, call } from '@/lib/bridge';
+import { explain, note } from '@/lib/format';
+import { forget } from '@/lib/tiles';
+import { history, notify, openFiles, openTool, refreshHistory, reopen, report, settings, type Tab } from '@/lib/store';
+import { isDocument } from '@/documents/kinds';
+import { rememberCover, covers } from '@/documents/preview';
+
+const props = defineProps<{ files: OpenedFile[]; id: string }>();
+const additions = import.meta.glob<import('vue').Component>('../documents/{organise,export,privateNotes}.vue', {
+  import: 'default',
+});
+const slot = (name: string) => {
+  const load = additions['../documents/' + name + '.vue'];
+  return load && defineAsyncComponent(load);
+};
+const Organise = slot('organise'),
+  ExportText = slot('export'),
+  PrivateNotes = slot('privateNotes');
+const source = computed(() => props.files[0]),
+  query = ref(''),
+  saving = ref(false);
+const recent = computed(() =>
+  history.value.filter((h) => h.file && isDocument(h.name) && h.name.toLowerCase().includes(query.value.toLowerCase().trim())),
+);
+const result = shallowRef<OfficePreview | null>(null);
+const reader = computed<Extract<Tab, { kind: 'document' }> | null>(() =>
+  result.value && source.value
+    ? {
+        id: props.id,
+        kind: 'document',
+        mode: 'view',
+        session: result.value.session,
+        title: source.value.name,
+        file: source.value,
+      }
+    : null,
+);
+const problem = ref<{ title: string; next: string } | null>(null),
+  loading = ref(false);
+let alive = true,
+  stopped = false;
+function release(session: string) {
+  forget(session);
+  void call('close', { session }).catch(report);
+}
+async function load() {
+  const file = source.value;
+  if (!file || loading.value) return;
+  stopped = false;
+  problem.value = null;
+  loading.value = true;
+  try {
+    const p = (await call('officePreview', { ask: { act: 'open', handle: file.handle } })) as OfficePreview;
+    if (!alive || stopped) {
+      release(p.session.session);
+      return;
+    }
+    result.value = p;
+    void rememberCover(file, p.session, () => alive).catch(() => {});
+    void refreshHistory();
+  } catch (e) {
+    if (alive && !stopped) problem.value = explain(asError(e));
+  } finally {
+    loading.value = false;
+  }
+}
+function stop() {
+  if (!loading.value || stopped || !source.value) return;
+  stopped = true;
+  problem.value = { title: 'Preview cancelled', next: 'Your file is unchanged. Open the preview again when you’re ready.' };
+  void call('officePreview', { ask: { act: 'cancel', handle: source.value.handle } }).catch(report);
+}
+onMounted(() => (source.value ? load() : refreshHistory()));
+onBeforeUnmount(() => {
+  alive = false;
+  stop();
+  if (result.value) release(result.value.session.session);
+});
+async function choose() {
+  try {
+    await openFiles(await call('pickFiles', { many: true, kinds: ['document'] }));
+  } catch (e) {
+    report(e);
+  }
+}
+async function remove(h: HistoryItem) {
+  if (h.file) covers.delete(h.file.revision);
+  await call('forgetHistory', { id: h.id }).catch(report);
+  await refreshHistory();
+}
+async function save(edit = false) {
+  const r = reader.value;
+  if (!r || saving.value) return;
+  saving.value = true;
+  try {
+    const choice = await call('pickSave', { name: r.title.replace(/\.[^.]+$/, '') + '.pdf' });
+    if (!choice || !alive) return;
+    const file = (await call('officePreview', {
+      ask: { act: 'copy', grant: choice.grant, session: r.session.session },
+    })) as OpenedFile;
+    await refreshHistory();
+    if (edit && alive) await openFiles([file], 'edit');
+    else notify('Saved ' + file.name, 'The original is unchanged.');
+  } catch (e) {
+    report(e);
+  } finally {
+    saving.value = false;
+  }
+}
+const warnings = computed(() => result.value?.warnings ?? []);
+const similar = computed(() => warnings.value.some((w) => w.code === 'fonts-missing'));
+</script>
 <template>
-  <section><h1>Document Studio</h1></section>
+  <section v-if="!source" class="library scroll">
+    <header class="page-head">
+      <div class="head-title">
+        <span class="head-ic"><AppIcon name="doc" :size="22" /></span>
+        <h1>Document Studio</h1>
+      </div>
+      <div class="row">
+        <button class="btn" type="button" @click="openTool('markdown-studio')">New document</button>
+        <button class="btn primary" type="button" @click="choose">Open document</button>
+      </div>
+    </header>
+    <div class="shelf">
+      <div class="row">
+        <h2 class="grow">Recent documents</h2>
+        <input
+          v-if="settings.keepRecents"
+          v-model="query"
+          type="search"
+          class="input"
+          aria-label="Search recent documents"
+          placeholder="Search by name"
+        />
+      </div>
+      <ul v-if="recent.length">
+        <li v-for="h of recent" :key="h.id" class="row">
+          <button type="button" class="entry grow" @click="reopen(h)">
+            <img v-if="covers.has(h.file!.revision)" :src="covers.get(h.file!.revision)" alt="" /><FileThumb
+              v-else
+              :handle="h.file!.handle"
+              :name="h.name"
+              :size="48"
+            />
+            <span class="clip">{{ h.name }}</span><span class="muted">{{ h.name.split('.').pop()?.toUpperCase() }}</span
+            ><span class="muted">{{ new Date(h.at * 1000).toLocaleDateString() }}</span>
+          </button>
+          <component :is="Organise" v-if="Organise" :item="h" />
+          <button
+            type="button"
+            class="icon-btn"
+            title="Remove from list"
+            :aria-label="'Remove ' + h.name + ' from list'"
+            @click="remove(h)"
+          >
+            <AppIcon name="close" />
+          </button>
+        </li>
+      </ul>
+      <div v-else class="blank">
+        <AppIcon name="doc" :size="36" />
+        <h2>{{ query ? 'No matching documents' : 'Read a document or presentation' }}</h2>
+        <p>
+          {{ query ? 'Try another part of the name.' : 'Open a file to read, search or print it. Save a PDF copy at any time.' }}
+        </p>
+        <p v-if="!settings.keepRecents">Recent files are turned off in Settings.</p>
+      </div>
+    </div>
+  </section>
+  <div v-else-if="!reader" class="blank" role="status">
+    <h1>{{ source.name }}</h1>
+    <template v-if="problem"
+      ><h2>{{ problem.title }}</h2>
+      <p>{{ problem.next }}</p>
+      <button class="btn primary" type="button" :disabled="loading" @click="load">Try again</button></template
+    >
+    <template v-else
+      ><p>Preparing the preview…</p>
+      <button class="btn" type="button" @click="stop">Cancel</button></template
+    >
+  </div>
+  <div v-else class="reading">
+    <div v-if="warnings.length" class="notice">
+      <details>
+        <summary>
+          {{
+            similar
+              ? 'This preview uses similar fonts. Lines may break in other places.'
+              : 'Some parts may look different in this preview.'
+          }}
+          <span>Details</span>
+        </summary>
+        <ul>
+          <li v-for="(w, i) in warnings" :key="i">{{ note(w) }}</li>
+        </ul>
+      </details>
+    </div>
+    <div class="paper">
+      <PdfEditor :tab="reader" preview @save-preview="save()">
+        <template #previewActions>
+          <component :is="PrivateNotes" v-if="PrivateNotes" :tab="reader" />
+          <component :is="ExportText" v-if="ExportText" :tab="reader" />
+          <button type="button" class="btn" :disabled="saving" @click="save(true)">Edit as PDF</button>
+          <button type="button" class="btn primary" :disabled="saving" @click="save()">Save as PDF</button>
+        </template>
+      </PdfEditor>
+    </div>
+  </div>
 </template>
+<style scoped>
+.page-head,
+.head-title {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.page-head {
+  justify-content: space-between;
+  margin: auto;
+  padding: 32px 24px 16px;
+  max-width: 980px;
+}
+.head-title h1 {
+  font-size: 27px;
+}
+.head-ic {
+  display: grid;
+  place-items: center;
+  background: var(--tint);
+  color: var(--action);
+  width: 48px;
+  height: 48px;
+  border-radius: 14px;
+}
+.shelf input {
+  width: min(270px, 42%);
+}
+.entry img {
+  box-shadow: 0 0 0 1px var(--line);
+  border-radius: 4px;
+}
+.library,
+.reading {
+  height: 100%;
+  min-width: 0;
+}
+.reading {
+  display: flex;
+  flex-direction: column;
+}
+.paper {
+  min-height: 0;
+  flex: 1;
+}
+.shelf {
+  max-width: 980px;
+  margin: auto;
+  padding: 24px;
+}
+.shelf ul {
+  list-style: none;
+  padding: 0;
+}
+.shelf li {
+  border-bottom: 1px solid var(--line);
+  padding: 8px 0;
+}
+.entry {
+  display: grid;
+  grid-template-columns: 48px minmax(0, 1fr) 64px 108px;
+  align-items: center;
+  text-align: left;
+  gap: 12px;
+  padding: 8px;
+  border-radius: 9px;
+  min-width: 0;
+}
+.entry:hover,
+.blank {
+  background: var(--sunken);
+}
+.entry img {
+  width: 48px;
+  max-height: 60px;
+  object-fit: contain;
+}
+.blank {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 280px;
+  padding: 24px;
+  overflow-wrap: anywhere;
+  border-radius: 14px;
+  margin: 16px;
+}
+.blank p {
+  color: var(--muted);
+  max-width: 420px;
+  line-height: 1.55;
+}
+.notice {
+  padding: 8px 16px;
+  font-size: 13px;
+  background: var(--tint);
+  max-height: 30%;
+  overflow: auto;
+}
+summary {
+  cursor: pointer;
+}
+summary span {
+  text-decoration: underline;
+  margin-left: 8px;
+}
+@media (max-width: 980px) {
+  .entry {
+    grid-template-columns: 48px minmax(0, 1fr) 48px 88px;
+  }
+  .shelf {
+    padding: 16px;
+  }
+  .page-head {
+    padding: 24px 16px 12px;
+    flex-wrap: wrap;
+  }
+}
+</style>
