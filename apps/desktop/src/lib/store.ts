@@ -365,10 +365,11 @@ export function openTool(tool: string, files: OpenedFile[] = [], values: Values 
     return;
   }
   const id = `tool-${++next}`;
+  const title = chosen.length === 1 ? chosen[0]!.name : chosen.length > 1 ? `${chosen.length} files` : t.name;
   tabs.push({
     id,
     kind: 'tool',
-    title: tool === 'markdown-studio' ? (chosen[0]?.name ?? t.name) : t.name,
+    title,
     tool,
     files: chosen,
     values,
@@ -554,6 +555,7 @@ export async function openFiles(files: OpenedFile[], mode = '', again = false, v
     office = documents.filter((f) => !markdown(f));
   for (const f of documents.filter(markdown)) openTool('markdown-studio', [f]);
   if (office.length) openTool('office-to-pdf', office);
+  if (video.length || audio.length || office.length) void refreshHistory();
 }
 export async function openDocument(f: OpenedFile, mode = '', visual = false): Promise<void> {
   const session = await call('open', { handle: f.handle });
@@ -693,6 +695,10 @@ export async function refreshHistory(): Promise<void> {
 /** Shows a file of the history: here when there is an editor for it, otherwise in the computer's own program. */
 export async function reopen(h: HistoryItem): Promise<void> {
   if (!h.file) return;
+  if (/\.(csv|tsv|xlsx|xls|ods)$/i.test(h.name)) {
+    openTool('data-studio', [h.file]);
+    return;
+  }
   if (/\.(pdf|jpe?g|jfif|png|webp|avif|hei[cf]|tiff?|bmp|gif|ico|svg|psd|md|markdown|mdown|mkd)$/i.test(h.name))
     await openFiles([h.file]);
   else {

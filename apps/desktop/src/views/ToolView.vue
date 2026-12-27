@@ -95,6 +95,11 @@ const clipResult = computed(() => (job.value && !stale.value ? jobs.get(job.valu
 const taken = computed(() => /\.(jpg|png|srt|vtt)$/i.test(clipResult.value?.name ?? ''));
 watch(files, () => {
   index.value = 0;
+  const tab = tabs.find((t) => t.id === props.id);
+  if (tab?.kind === 'tool' && props.tool.id !== 'command') {
+    const list = usable.value;
+    tab.title = list.length === 1 ? list[0]!.name : list.length > 1 ? `${list.length} files` : props.tool.name;
+  }
 });
 /** Compressing shows what is large, and what rebuilding pages would lose before somebody can agree to it. */
 const weighing = computed(() => props.tool.id === 'compress-pdf' && usable.value.length > 0);

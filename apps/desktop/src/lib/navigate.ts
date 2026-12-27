@@ -30,6 +30,7 @@ export const FRESH_HOME = [
   'merge',
   'scan',
   'resize-image',
+  'data-studio',
   'markdown-studio',
 ] as const;
 

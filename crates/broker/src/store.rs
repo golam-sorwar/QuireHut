@@ -1844,6 +1844,9 @@ impl Broker {
                     if let Some(x) = self.lock().files.get_mut(&handle) {
                         x.password = f.password;
                     }
+                    if !f.copy && matches!(r.info, Some(Inspection::Document { .. } | Inspection::Media { .. })) {
+                        self.history.add(&[f.path], Visit::Opened);
+                    }
                 }
                 to_json(r)
             }
@@ -1922,6 +1925,7 @@ impl Broker {
                 } else {
                     &self.thumbs
                 };
+                let is_data_import = kind == "data.import";
                 let ask = Ask::RunTool {
                     kind,
                     inputs,
@@ -1948,6 +1952,10 @@ impl Broker {
                     Ok(_) => Err(FfError::WorkerCrashed),
                     Err(e) => Err(e),
                 };
+                if answer.is_ok() && is_data_import {
+                    let paths: Vec<PathBuf> = refs.iter().filter(|f| !f.copy).map(|f| f.path.clone()).collect();
+                    self.history.add(&paths, Visit::Opened);
+                }
                 if let (Ok(val), Some(grant), Some(tmp)) = (&answer, &save_grant, &staged) {
                     let pub_res = (|| -> Result<()> {
                         let Allowed::File(to) = self.allowed(grant)? else {

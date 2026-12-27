@@ -110,6 +110,25 @@ function switchWork(id: string) {
   switched = id;
   activeId.value = id;
 }
+function focusDestination() {
+  const container = main.value;
+  if (!container) return;
+  const heading = [...container.querySelectorAll<HTMLElement>('h1, h2')].find((el) => {
+    if (el.closest('[hidden], [inert], [aria-hidden="true"]')) return false;
+    let cur: HTMLElement | null = el;
+    while (cur && cur !== container) {
+      if (cur.style.display === 'none') return false;
+      cur = cur.parentElement;
+    }
+    return true;
+  });
+  if (heading) {
+    if (!heading.hasAttribute('tabindex')) heading.tabIndex = -1;
+    heading.focus({ preventScroll: true });
+    return;
+  }
+  container.focus({ preventScroll: true });
+}
 watch(activeId, async (id) => {
   const stay = switched === id || target.value === id;
   switched = '';
@@ -119,7 +138,7 @@ watch(activeId, async (id) => {
   row.value?.querySelector('.tab.on')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
   if (stay || modals.open || !main.value) return;
   const now = document.activeElement;
-  if (now === document.body || now === before) main.value.focus({ preventScroll: true });
+  if (now === document.body || now === before) focusDestination();
 });
 function closeWork(id: string, confirmed = false) {
   const index = files.value.findIndex((t) => t.id === id);
@@ -129,7 +148,9 @@ function closeWork(id: string, confirmed = false) {
   void nextTick(() => {
     if (modals.open || activeId.value !== activeAfter) return;
     const buttons = row.value?.querySelectorAll<HTMLButtonElement>('.tab > button:first-child');
-    (buttons?.[index] ?? buttons?.[index - 1] ?? main.value)?.focus();
+    const targetButton = buttons?.[index] ?? buttons?.[index - 1];
+    if (targetButton) targetButton.focus();
+    else focusDestination();
   });
 }
 const reading = computed(() => {
@@ -640,7 +661,14 @@ main {
   flex: 1;
   min-height: 0;
 }
-main:focus-visible,
+main:focus-visible {
+  outline: none;
+}
+main :is(h1, h2):focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 4px;
+  border-radius: var(--r-s);
+}
 .tab > button:first-child:focus-visible {
   outline-offset: -2px;
 }

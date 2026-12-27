@@ -2862,3 +2862,19 @@ fn system_care_rejects_unreviewed_app_changes_and_cannot_take_a_path_or_command(
     assert!(details.get("totalMemoryMiB").is_some());
     assert!(details.get("osVersion").is_some());
 }
+
+#[test]
+fn opened_csv_and_document_files_reach_recent_history() {
+    let a = app();
+    let csv = a.file("ledger.csv", b"name,amount\nAda,42\n");
+    let inspected = a.call(json!({"do":"inspect","handle":csv["handle"]})).unwrap();
+    assert_eq!(inspected["info"]["type"], "document");
+    let history = a.call(json!({"do":"history"})).unwrap();
+    let names: Vec<&str> = history
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|item| item["name"].as_str())
+        .collect();
+    assert!(names.contains(&"ledger.csv"), "expected ledger.csv in {names:?}");
+}
