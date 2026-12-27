@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import { capturedRead, jobLog } from './ci-recover.mjs';
 
 const repo = 'golam-sorwar/QuireHut';
 const root = 'https://github.com/' + repo + '/releases/';
@@ -124,7 +125,7 @@ async function download(asset, path, url) {
   try {
     const args = url
       ? ['--proto', '=https', '--proto-redir', '=https', '--retry', '3', '--max-time', '900', '-fsSL', url]
-      : ['api', '-H', 'Accept: application/octet-stream', 'repos/' + repo + '/releases/assets/' + asset.id];
+      : capturedRead('releases/assets/' + asset.id);
     await new Promise((resolve, reject) => {
       const proc = spawn(url ? 'curl' : 'gh', args, { stdio: ['ignore', fd, 'inherit'] });
       proc.on('error', reject);
@@ -169,11 +170,7 @@ export async function inspect({ run, sha, version, public: published = false, ma
     const draft = jobs.jobs.find((job) => job.name === 'draft');
     assert.equal(draft.head_sha, sha);
     assert.equal(String(draft.run_id), run);
-    const log = execFileSync('gh', ['api', 'repos/' + repo + '/actions/jobs/' + draft.id + '/logs'], {
-      encoding: 'utf8',
-      maxBuffer: 8 << 20,
-      stdio: ['ignore', 'pipe', 'inherit'],
-    });
+    const log = jobLog('actions/jobs/' + draft.id + '/logs');
     recorded = loggedManifest(log);
     if (!published) {
       const all = api('actions/runs/' + run + '/artifacts?per_page=100');

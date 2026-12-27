@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="288" viewBox="0 0 1200 288" role="img" aria-labelledby="name">
+  <title id="name">QuireHut — Offline tools for everyday files</title>
+  <defs>
+    <linearGradient id="back" x2="1" y2=".25">
+      <stop stop-color="#132236"/>
+      <stop offset=".55" stop-color="#103837"/>
+      <stop offset="1" stop-color="#0D5C36"/>
+    </linearGradient>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#87D8ED"/>
+      <stop offset="1" stop-color="#DEFBED"/>
+    </linearGradient>
+    <linearGradient id="paper" x2="0" y2="1">
+      <stop stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#E4F0EC"/>
+    </linearGradient>
+    <clipPath id="frame"><rect width="1200" height="288" rx="26"/></clipPath>
+    <clipPath id="photo"><rect x="14" y="14" width="182" height="124" rx="10"/></clipPath>
+  </defs>
+  <g clip-path="url(#frame)">
+    <rect width="1200" height="288" fill="url(#back)"/>
+    <g fill="none" stroke="#81EEB8" stroke-opacity=".16" transform="translate(917 157) rotate(-17)">
+      <ellipse rx="441" ry="213"/>
+      <ellipse rx="394" ry="191"/>
+      <ellipse rx="347" ry="169"/>
+      <ellipse rx="300" ry="147"/>
+    </g>
+    <g transform="translate(64 62) scale(.096)">
+    <rect x="16" y="16" width="992" height="992" rx="222" fill="white"/>
+      <g transform="translate(-35 -13) scale(.82)">
+        <path fill="#0D5C36" d="M214 467 624 168V405L483 508Q427 550 427 624H214Z"/>
+        <path fill="#4ED98A" d="M656 168 1066 467V624H853Q853 550 797 508L656 405Z"/>
+        <path fill="#4ED98A" opacity=".24" d="M214 467 489 266Q427 324 427 410V467Z"/>
+        <path fill="white" opacity=".24" d="M1066 467 791 266Q853 324 853 410V467Z"/>
+        <path fill="#1B263B" d="M214 656H427V874H624V1088H379A165 165 0 0 1 214 923Z"/>
+        <path fill="white" opacity=".08" d="M214 727Q232 874 379 874H624V1088H379A165 165 0 0 1 214 923Z"/>
+        <path fill="#C77400" d="M656 874H815L878 1022Q766 1088 656 1088Z"/>
+        <path fill="#F09A00" d="M582 742H744Q808 742 853 804V656H1066Q1066 807 968 936L1120 1112H956Q899 1112 863 1068Z"/>
+      </g>
+    </g>
+    <g font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif">
+      <text x="185" y="142" fill="white" font-size="90" font-weight="700" letter-spacing="-3.6">QuireHut</text>
+      <text x="66" y="218" fill="#BAF4D6" font-size="38" letter-spacing="-.8">Offline tools for everyday files</text>
+    </g>
+    <g transform="translate(727 65) rotate(-12)">
+      <rect y="11" width="174" height="194" rx="17" fill="#082B29" opacity=".45"/>
+      <rect width="174" height="194" rx="17" fill="url(#paper)"/>
+      <rect x="20" y="23" width="52" height="13" rx="6.5" fill="#0D5C36"/>
+      <path d="M24 55H142M24 73H91M24 91H124" stroke="#C1D8D2" stroke-width="8" stroke-linecap="round"/>
+      <path d="M22 131H40V170H22ZM49 117H67V170H49ZM76 142H94V170H76Z" fill="#4ED98A"/>
+      <path d="M103 106H121V170H103Z" fill="#0D5C36"/>
+    </g>
+    <g transform="translate(883 48) rotate(9)">
+      <rect x="-7" y="10" width="210" height="165" rx="19" fill="#082B29" opacity=".28"/>
+      <rect width="210" height="165" rx="19" fill="url(#paper)"/>
+      <g clip-path="url(#photo)">
+        <rect width="210" height="146" fill="url(#sky)"/>
+        <circle cx="142" cy="50" r="20" fill="#FFB640"/>
+        <path d="M0 113 68 45 172 149H0Z" fill="#319A77"/>
+        <path d="M44 69 68 45 92 69 80 66 70 76 60 66Z" fill="white"/>
+        <path d="M50 147 139 76 167 93 205 66V147Z" fill="#0D5C4B"/>
+        <path d="M0 86Q89 97 143 149H0Z" fill="#173D48"/>
+      </g>
+    </g>
+    <g transform="translate(817 179) rotate(-5)">
+      <rect y="7" width="111" height="72" rx="18" fill="#061D2D" opacity=".35"/>
+      <rect width="111" height="72" rx="18" fill="#1B263B" stroke="#506878" stroke-width="2"/>
+      <path d="m34 24-13 12 13 12m43-24 13 12-13 12M62 17 49 55" stroke="#81F2B1" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+    </g>
+    <circle cx="1067" cy="203" r="39" fill="#0D372E" opacity=".28"/>
+    <circle cx="1067" cy="196" r="39" fill="#4ED98A"/>
+    <path d="m1050 196 11 11 23-25" stroke="#0A422C" stroke-width="8" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M685 109v26m-13-13h26m445-47v16m-8-8h16" stroke="#FFD186" stroke-width="5" stroke-linecap="round"/>
+    <circle cx="712" cy="214" r="6" fill="#4ED98A"/>
+    <circle cx="1105" cy="46" r="5" fill="#92E7BE"/>
+  </g>
+</svg>

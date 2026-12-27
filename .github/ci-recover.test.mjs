@@ -1,6 +1,29 @@
-import { deepStrictEqual, fail, rejects, strictEqual } from 'node:assert';
+import { deepStrictEqual, fail, rejects, strictEqual, throws } from 'node:assert';
 import { test } from 'node:test';
-import { planRetry, recover } from './ci-recover.mjs';
+import { capturedRead, planRetry, recover } from './ci-recover.mjs';
+
+test('only captured job logs and binary downloads request raw bytes on clients that support them', () => {
+  const modern = (command, args, options) => {
+    strictEqual(command, 'gh');
+    deepStrictEqual(args, ['api', '--allow-escape-sequences', '--help']);
+    strictEqual(options.stdio, 'ignore');
+    return { status: 0 };
+  };
+  const path = 'actions/jobs/123/logs';
+  const url = 'repos/golam-sorwar/QuireHut/';
+  deepStrictEqual(capturedRead(path, modern), ['api', '--allow-escape-sequences', url + path]);
+  deepStrictEqual(capturedRead(path, () => ({ status: 1 })), ['api', url + path]);
+  deepStrictEqual(capturedRead('releases/assets/7', modern), [
+    'api',
+    '--allow-escape-sequences',
+    '-H',
+    'Accept: application/octet-stream',
+    url + 'releases/assets/7',
+  ]);
+  for (const bad of ['actions/jobs/123/rerun', 'releases/assets/7?x=1', '../logs', 'actions/jobs/0/logs']) {
+    throws(() => capturedRead(bad, modern), /Expected a job log or release asset/);
+  }
+});
 
 const repo = { full_name: 'golam-sorwar/QuireHut' };
 const run = {
