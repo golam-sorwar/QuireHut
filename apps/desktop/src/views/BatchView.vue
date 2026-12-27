@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /** Many files, one set of steps, and the work that is already running. */
-import { computed, onMounted, reactive, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, useTemplateRef, watch } from 'vue';
 import type { Conflict } from '@/bindings/Conflict';
 import type { Exception } from '@/bindings/Exception';
 import type { Expected } from '@/bindings/Expected';
@@ -27,8 +27,18 @@ import SliderField from '@/components/SliderField.vue';
 import ToggleSwitch from '@/components/ToggleSwitch.vue';
 import ToolField from '@/components/ToolField.vue';
 import { call } from '@/lib/bridge';
+import {
+  buildTrialRequest,
+  canOpenInApp,
+  filterBatchItems,
+  itemCategory,
+  itemWarnings,
+  summarizeBatchItems,
+  trialOutputBytes,
+  type BatchFilter,
+} from '@/lib/batchTrial';
 import { describe } from '@/lib/describe';
-import { bytes, change, explain, plural } from '@/lib/format';
+import { bytes, change, doing, explain, note, plural } from '@/lib/format';
 import { useSome } from '@/lib/some';
 import {
   batchPane,
@@ -39,6 +49,7 @@ import {
   handoff,
   jobs,
   notify,
+  openFiles,
   openTool,
   rememberLanguages,
   report,
@@ -165,27 +176,38 @@ const inputOf = (s: Operation[]): Kind =>
 const target = ref<Grant | null>(null),
   conflict = ref<Conflict>(settings.conflict),
   job = ref(''),
-  filter = ref<'all' | 'failed'>('all'),
-  starting = ref(false);
+  filter = ref<BatchFilter>('all'),
+  starting = ref(false),
+  retrying = ref(false);
 const snap = computed(() => jobs.get(job.value)),
   paused = computed(() => snap.value?.state === 'paused'),
   items = computed(() => snap.value?.items ?? []),
   over = computed(() => !!snap.value && ended(snap.value.state));
-const count = (st: string) => items.value.filter((i) => i.state === st).length;
-const failed = computed(() => count('failed')),
-  completed = computed(() => count('completed')),
+const counts = computed(() => summarizeBatchItems(items.value));
+const failed = computed(() => counts.value.failed),
+  completed = computed(() => counts.value.completed),
   waiting = computed(() => items.value.length - items.value.filter((i) => ended(i.state)).length);
+const filterOptions = computed(() => [
+  { value: 'all' as const, label: `All (${counts.value.total})` },
+  { value: 'done' as const, label: `Done (${counts.value.done})` },
+  { value: 'notice' as const, label: `With a notice (${counts.value.notice})` },
+  { value: 'failed' as const, label: `Failed (${counts.value.failed})` },
+]);
 const sizes = computed(() => {
   const d = items.value.filter((i) => i.state === 'completed' && i.outputs.length);
   return {
     before: d.reduce((n, i) => n + i.inputBytes, 0),
-    after: d.reduce((n, i) => n + i.outputs.reduce((m, o) => m + o.facts.bytes, 0), 0),
+    after: d.reduce((n, i) => n + trialOutputBytes(i), 0),
   };
 });
 const rows = computed(() =>
-  items.value.map((item, index) => ({ item, index })).filter((r) => filter.value === 'all' || r.item.state === 'failed'),
+  filterBatchItems(
+    items.value.map((item, index) => ({ item, index })),
+    filter.value,
+  ),
 );
 const seenRows = useSome(rows, 'last');
+const rowWarnings = (item: (typeof items.value)[number]) => [...new Set(itemWarnings(item).map(note))];
 /** Results go to a folder, or together into one archive. */
 const pack = ref<'folder' | 'zip'>('folder'),
   archive = ref<Grant | null>(null);
@@ -264,15 +286,88 @@ const trialRows = useSome(
   computed(() => trial.value?.rows ?? []),
   'final',
 );
+const sampleJob = ref(''),
+  sampleStarting = ref(false),
+  sampleCount = ref(0),
+  samplePanel = useTemplateRef<HTMLElement>('samplePanel');
+const sampleSnap = computed(() => jobs.get(sampleJob.value)),
+  sampleItem = computed(() => sampleSnap.value?.items[0]),
+  sampleOver = computed(() => !!sampleSnap.value && ended(sampleSnap.value.state)),
+  sampleBusy = computed(() => sampleStarting.value || (!!sampleJob.value && !sampleOver.value)),
+  sampleCategory = computed(() => (sampleItem.value ? itemCategory(sampleItem.value) : 'other')),
+  sampleWarnings = computed(() => (sampleItem.value ? rowWarnings(sampleItem.value) : [])),
+  sampleOutputTotal = computed(() => (sampleItem.value ? trialOutputBytes(sampleItem.value) : 0));
+const sampleOutputs = useSome(
+  computed(() => sampleItem.value?.outputs ?? []),
+  'moreOutputs',
+);
+let generation = 0;
+function clearSample() {
+  generation++;
+  const id = sampleJob.value;
+  sampleJob.value = '';
+  sampleStarting.value = false;
+  if (id) void dropJob(id);
+}
+async function tryOne() {
+  const p = plan.value;
+  if (!p || !files.value.length || sampleBusy.value || starting.value || job.value) return;
+  const preview = trial.value;
+  trial.value = null;
+  const token = generation;
+  sampleStarting.value = true;
+  try {
+    const batch = request(p, new Set());
+    const rows = preview?.rows ?? (batch.destination ? await call('forecast', { request: batch }) : []);
+    if (token !== generation) return;
+    const trialRun = buildTrialRequest(batch, new Set(rows.flatMap((e, i) => (e.inside ? [i] : []))));
+    if (!trialRun) {
+      notify('No files to try', 'Choose a file that is included in this batch.');
+      return;
+    }
+    const id = await call('start', { request: trialRun.request });
+    // The tab or selection may have gone away while the broker started this job.
+    if (token !== generation) return void dropJob(id);
+    try {
+      await track(id);
+    } catch (e) {
+      void dropJob(id);
+      throw e;
+    }
+    if (token !== generation) return void dropJob(id);
+    if (sampleJob.value) void dropJob(sampleJob.value);
+    sampleJob.value = id;
+    sampleCount.value = trialRun.count;
+    await nextTick();
+    samplePanel.value?.focus();
+    await finished(id);
+  } catch (e) {
+    if (token === generation) {
+      clearSample();
+      report(e);
+    }
+  } finally {
+    if (token === generation) sampleStarting.value = false;
+  }
+}
+async function openDraftHere(handle: string) {
+  try {
+    await openFiles([await call('useOutput', { handle, keep: true })]);
+  } catch (e) {
+    report(e);
+  }
+}
+
 const origins = ref<number[]>([]);
 async function run() {
   const p = plan.value;
-  if (!p || !files.value.length || starting.value) return;
+  if (!p || !files.value.length || starting.value || sampleBusy.value || job.value) return;
   trial.value = null;
   starting.value = true;
   try {
     if (!place.value) await choose();
     if (!place.value) return;
+    clearSample();
     const before = await foresee(p),
       inside = new Set(before.rows.flatMap((e, i) => (e.inside ? [i] : [])));
     origins.value = before.rows.flatMap((e, i) => (e.skip ? [] : [i]));
@@ -309,13 +404,17 @@ async function pause() {
   await call('pause', { job: job.value, on: !paused.value }).catch(report);
 }
 async function retry(c?: Conflict) {
+  if (!job.value || retrying.value) return;
+  retrying.value = true;
   try {
     await call('retry', { job: job.value, conflict: c });
     filter.value = 'all';
     await finished(job.value);
-    if (pack.value === 'zip') await conclude(job.value);
+    await conclude(job.value);
   } catch (e) {
     report(e);
+  } finally {
+    retrying.value = false;
   }
 }
 function again() {
@@ -423,6 +522,8 @@ async function saveRule() {
 const toggleRule = (w: WatchRule) =>
   call('saveWatch', { rule: { ...w, enabled: !w.enabled, source: '', target: '' } }).then(reload, report);
 onMounted(() => void reload());
+onBeforeUnmount(() => clearSample());
+watch([files, plan, extras, beside, own, place, nameStyle], clearSample);
 watch(task, (t) => {
   if (t !== 'preset') extras.value = [];
   if (t !== 'images' && nameStyle.value !== 'neutral') nameStyle.value = 'own';
@@ -440,6 +541,7 @@ watch(
     task.value = 'preset';
     files.value = [...h.files];
     extras.value = h.extras ?? [];
+    clearSample();
     if (job.value) again();
     handoff.value = null;
   },
@@ -463,20 +565,146 @@ watch(
         <SegmentedControl v-model="batchPane" label="Batch" :options="panes" />
       </header>
       <JobsPanel v-if="batchPane === 'running'" />
-      <FileList v-else-if="!job" v-model="files" :kinds="kinds" many folder title="Add files or a whole folder"
-        ><template v-if="differing" #row="{ file }"
-          ><select
-            class="select own"
-            :aria-label="`Steps for ${file.name}`"
-            :value="own.get(file.handle) ?? ''"
-            @change="own.set(file.handle, ($event.target as HTMLSelectElement).value)"
-          >
-            <option value="">Same steps</option>
-            <option value="skip">Leave out</option>
-            <option v-for="r in recipes.filter((x) => !x.recipe.needs)" :key="r.name" :value="r.name">{{ r.name }}</option>
-          </select></template
-        ></FileList
-      >
+      <template v-else-if="!job">
+        <section
+          v-if="sampleSnap"
+          ref="samplePanel"
+          tabindex="-1"
+          class="sample-card scroll"
+          role="region"
+          aria-label="Trial result"
+          aria-live="polite"
+        >
+          <div class="sample-head">
+            <div class="row grow">
+              <strong>{{
+                !sampleOver
+                  ? `Trying ${sampleItem?.name ?? 'first file'}…`
+                  : sampleCategory === 'done'
+                    ? 'Trial finished'
+                    : sampleCategory === 'notice'
+                      ? 'Trial finished with a notice'
+                      : sampleCategory === 'failed'
+                        ? 'Trial failed'
+                        : 'Trial cancelled'
+              }}</strong>
+              <span
+                class="badge"
+                :class="{
+                  good: sampleOver && sampleCategory === 'done',
+                  warn: sampleOver && sampleCategory === 'notice',
+                  bad: sampleOver && sampleCategory === 'failed',
+                }"
+              >
+                {{
+                  !sampleOver
+                    ? states[sampleItem?.state ?? 'running']
+                    : sampleCategory === 'done'
+                      ? 'Done'
+                      : sampleCategory === 'notice'
+                        ? 'With a notice'
+                        : sampleCategory === 'failed'
+                          ? 'Failed'
+                          : 'Cancelled'
+                }}
+              </span>
+            </div>
+            <button v-if="!sampleOver" type="button" class="btn" @click="act(call('cancel', { job: sampleJob }))">Cancel</button>
+            <button v-else type="button" class="icon-btn" aria-label="Close trial result" title="Close" @click="clearSample">
+              <AppIcon name="close" :size="16" />
+            </button>
+          </div>
+          <template v-if="!sampleOver">
+            <p class="hint">
+              {{ sampleItem ? doing(sampleItem.phase, sampleItem.done, sampleItem.total) : 'Preparing trial' }} · Draft only,
+              nothing is saved to your target folder.
+            </p>
+            <div class="progress" :class="{ unknown: !sampleItem?.total }">
+              <i :style="sampleItem?.total ? { transform: `scaleX(${Math.min(1, sampleItem.done / sampleItem.total)})` } : {}" />
+            </div>
+          </template>
+          <template v-else-if="sampleItem">
+            <p class="hint">Draft only — nothing was saved to your target folder.</p>
+            <div v-if="sampleItem.outputs.length" class="sample-outputs">
+              <div v-for="o in sampleOutputs" :key="o.handle" class="sample-output">
+                <div class="grow">
+                  <div class="clip name" :title="o.name">{{ o.name }}</div>
+                  <div class="muted num small">
+                    {{ bytes(sampleItem.inputBytes) }} to {{ bytes(o.facts.bytes)
+                    }}<template v-if="sampleItem.outputs.length === 1"
+                      >, {{ change(sampleItem.inputBytes, sampleOutputTotal).toLowerCase() }}</template
+                    ><template v-if="o.facts.width">, {{ o.facts.width }} × {{ o.facts.height }}</template
+                    ><template v-if="o.facts.pages">, {{ plural(o.facts.pages, 'page') }}</template>
+                  </div>
+                </div>
+                <button
+                  v-if="canOpenInApp(o.name)"
+                  type="button"
+                  class="btn"
+                  :aria-label="`Inspect ${o.name}`"
+                  @click="openDraftHere(o.handle)"
+                >
+                  <AppIcon name="open" :size="16" />Inspect
+                </button>
+              </div>
+              <div v-if="sampleOutputs.length < sampleItem.outputs.length" ref="moreOutputs" class="muted" aria-hidden="true">
+                {{ plural(sampleItem.outputs.length - sampleOutputs.length, 'more file') }}
+              </div>
+              <div v-if="sampleItem.outputs.length > 1" class="muted num small">
+                Total: {{ bytes(sampleItem.inputBytes) }} to {{ bytes(sampleOutputTotal) }},
+                {{ change(sampleItem.inputBytes, sampleOutputTotal).toLowerCase() }}
+              </div>
+            </div>
+            <div v-if="sampleWarnings.length" class="note warn">
+              <AppIcon name="info" :size="16" />
+              <ul>
+                <li v-for="w in sampleWarnings" :key="w">{{ w }}</li>
+              </ul>
+            </div>
+            <div v-if="sampleItem.error" class="note bad" role="alert">
+              <AppIcon name="warning" :size="16" />
+              <div>
+                <strong>{{ explain(sampleItem.error).title }}</strong>
+                <p>{{ explain(sampleItem.error).next }}</p>
+              </div>
+            </div>
+            <div class="sample-actions">
+              <button
+                type="button"
+                class="btn"
+                :class="{ primary: sampleItem.state === 'completed' }"
+                :disabled="!files.length || !plan || starting || sampleBusy"
+                @click="run"
+              >
+                <AppIcon name="play" :size="16" />Run all {{ sampleCount }}
+              </button>
+              <button
+                type="button"
+                class="btn"
+                :class="{ primary: sampleItem.state === 'failed' }"
+                :disabled="!files.length || !plan || starting || sampleBusy"
+                @click="tryOne"
+              >
+                <AppIcon name="retry" :size="16" />Try again
+              </button>
+            </div>
+          </template>
+        </section>
+        <FileList v-model="files" :kinds="kinds" many folder title="Add files or a whole folder"
+          ><template v-if="differing" #row="{ file }"
+            ><select
+              class="select own"
+              :aria-label="`Steps for ${file.name}`"
+              :value="own.get(file.handle) ?? ''"
+              @change="own.set(file.handle, ($event.target as HTMLSelectElement).value)"
+            >
+              <option value="">Same steps</option>
+              <option value="skip">Leave out</option>
+              <option v-for="r in recipes.filter((x) => !x.recipe.needs)" :key="r.name" :value="r.name">{{ r.name }}</option>
+            </select></template
+          ></FileList
+        >
+      </template>
       <section v-else class="table" aria-label="Files">
         <div class="summary" aria-live="polite">
           <div class="grow">
@@ -486,31 +714,27 @@ watch(
                   ? `${completed} done, ${failed} failed`
                   : snap?.state === 'cancelled'
                     ? 'Cancelled'
-                    : `${plural(completed, 'file')} done`
+                    : counts.notice
+                      ? `${plural(completed, 'file')} done (${counts.notice} with a notice)`
+                      : `${plural(completed, 'file')} done`
                 : `${items.length - waiting} of ${items.length} finished`
             }}</strong><span v-if="completed" class="muted num"
               >{{ bytes(sizes.before) }} to {{ bytes(sizes.after) }}, {{ change(sizes.before, sizes.after).toLowerCase() }}</span
             >
           </div>
-          <SegmentedControl
-            v-if="failed"
-            v-model="filter"
-            label="Show"
-            :options="[
-              { value: 'all', label: 'All' },
-              { value: 'failed', label: `Failed (${failed})` },
-            ]"
-          />
           <template v-if="!over"
             ><button type="button" class="btn" @click="pause">
               <AppIcon :name="paused ? 'play' : 'pause'" :size="16" />{{ paused ? 'Resume' : 'Pause' }}</button
             ><button type="button" class="btn" @click="act(call('cancel', { job }))">Cancel</button></template
           >
           <template v-else
-            ><button v-if="failed" type="button" class="btn" @click="retry()">
+            ><button v-if="failed" type="button" class="btn" :disabled="retrying" @click="retry()">
               <AppIcon name="retry" :size="16" />Try failed again</button
-            ><button type="button" class="btn primary" @click="again">New batch</button></template
+            ><button type="button" class="btn primary" :disabled="retrying" @click="again">New batch</button></template
           >
+        </div>
+        <div v-if="over || counts.completed || counts.failed" class="filters">
+          <SegmentedControl v-model="filter" label="Filter results" :options="filterOptions" />
         </div>
         <div class="progress" :class="{ hide: over }">
           <i :style="{ transform: `scaleX(${items.length ? (items.length - waiting) / items.length : 0})` }" />
@@ -531,15 +755,26 @@ watch(
                   Keep both
                 </button>
               </div>
-              <div v-else-if="r.item.outputs[0]" class="muted clip small">
-                {{ r.item.outputs.length > 1 ? plural(r.item.outputs.length, 'file') : r.item.outputs[0].name }}
-              </div>
+              <template v-else-if="r.item.outputs[0]">
+                <div class="muted clip small">
+                  {{ r.item.outputs.length > 1 ? plural(r.item.outputs.length, 'file') : r.item.outputs[0].name }}
+                </div>
+                <div v-if="itemCategory(r.item) === 'notice'" class="warn-text small">
+                  {{ rowWarnings(r.item).join('. ') }}
+                </div>
+              </template>
             </div>
             <span v-if="r.item.outputs.length" class="muted num small"
-              >{{ bytes(r.item.inputBytes) }} to {{ bytes(r.item.outputs.reduce((n, o) => n + o.facts.bytes, 0)) }}</span
-            ><span class="badge" :class="{ good: r.item.state === 'completed', bad: r.item.state === 'failed' }">{{
-              states[r.item.state]
-            }}</span>
+              >{{ bytes(r.item.inputBytes) }} to {{ bytes(trialOutputBytes(r.item)) }}</span
+            ><span
+              class="badge"
+              :class="{
+                good: itemCategory(r.item) === 'done',
+                warn: itemCategory(r.item) === 'notice',
+                bad: r.item.state === 'failed',
+              }"
+              >{{ itemCategory(r.item) === 'notice' ? 'With a notice' : states[r.item.state] }}</span
+            >
             <button
               v-if="r.item.outputs[0]?.saved"
               type="button"
@@ -559,6 +794,7 @@ watch(
               <AppIcon name="close" :size="16" />
             </button>
           </li>
+          <li v-if="!rows.length" class="muted empty-filter">No files match this filter.</li>
           <li v-if="seenRows.length < rows.length" ref="last" class="muted" aria-hidden="true">
             {{ plural(rows.length - seenRows.length, 'more file') }}
           </li>
@@ -803,10 +1039,28 @@ watch(
         </details>
       </div>
       <footer>
-        <button type="button" class="btn primary big wide" :disabled="!files.length || !plan || !!job" @click="run">
+        <button
+          type="button"
+          class="btn primary big wide"
+          :disabled="!files.length || !plan || !!job || starting || sampleBusy"
+          @click="run"
+        >
           {{ files.length ? `Run on ${plural(files.length, 'file')}` : 'Run' }}
         </button>
-        <button type="button" class="btn quiet wide" :disabled="!files.length || !plan || !!job" @click="tryOut">
+        <button
+          type="button"
+          class="btn wide"
+          :disabled="!files.length || !plan || !!job || starting || sampleBusy"
+          @click="tryOne"
+        >
+          <AppIcon name="play" :size="16" />Try one file
+        </button>
+        <button
+          type="button"
+          class="btn quiet wide"
+          :disabled="!files.length || !plan || !!job || starting || sampleBusy"
+          @click="tryOut"
+        >
           Preview without running
         </button>
       </footer>
@@ -845,6 +1099,7 @@ watch(
       </p>
       <div class="actions">
         <button type="button" class="btn" @click="trial = null">Close</button
+        ><button type="button" class="btn" :disabled="sampleBusy" @click="tryOne">Try one file</button
         ><button type="button" class="btn primary" @click="run">Run now</button>
       </div>
     </ModalDialog>
@@ -906,6 +1161,7 @@ watch(
   flex-direction: column;
   gap: 18px;
   min-height: 0;
+  min-width: 0;
   padding: 28px clamp(16px, 3vw, 40px);
 }
 .work > * {
@@ -1050,6 +1306,54 @@ summary::-webkit-details-marker {
   flex: 1;
   min-width: 0;
 }
+.sample-card {
+  flex: none;
+  max-height: 45%;
+  overflow-wrap: anywhere;
+  grid-template-columns: minmax(0, 1fr);
+  display: grid;
+  gap: 10px;
+  padding: 14px 16px;
+  border-radius: var(--r-l);
+  background: var(--panel);
+  border: 1px solid var(--line);
+}
+.sample-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.sample-outputs {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+.sample-output {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border-radius: var(--r);
+  background: var(--sunken);
+  border: 1px solid var(--line);
+}
+.sample-output .small,
+.rows .warn-text {
+  white-space: normal;
+}
+.sample-card .note ul {
+  display: grid;
+  gap: 4px;
+}
+.sample-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
 .table {
   display: flex;
   flex-direction: column;
@@ -1064,10 +1368,28 @@ summary::-webkit-details-marker {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
   padding: 14px 16px;
 }
 .summary .grow {
   display: grid;
+}
+.filters {
+  padding: 0 16px 12px;
+}
+.filters :deep(.seg) {
+  width: fit-content;
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+.warn-text {
+  color: var(--warn);
+  line-height: 1.35;
+}
+.empty-filter {
+  justify-content: center;
+  padding: 18px 8px;
+  font-size: 13px;
 }
 .table .progress {
   height: 3px;
@@ -1104,8 +1426,17 @@ summary::-webkit-details-marker {
   .batch.split {
     grid-template-columns: minmax(0, 1fr) 288px;
   }
+  .rows li,
+  header.row,
+  :deep(.files > header) {
+    flex-wrap: wrap;
+  }
+  .rows .grow {
+    flex-basis: 50%;
+  }
   .work {
-    padding: 20px clamp(16px, 2.5vw, 24px);
+    gap: 10px;
+    padding: 12px clamp(16px, 2.5vw, 24px);
   }
 }
 </style>
