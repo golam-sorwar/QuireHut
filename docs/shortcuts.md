@@ -26,6 +26,18 @@ Search for an action such as **Compress PDF**, **Capture and record** or **Compa
 
 Undo affects the open document. To check a file on disk, [find the saved copy](help.md#save-and-find-a-copy) and reopen it.
 
+## Spreadsheets, document previews and notes
+
+| Action | macOS | Windows and Linux |
+| --- | --- | --- |
+| Find in a sheet or document preview | ⌘F | Ctrl+F |
+| Select the current spreadsheet row with the grid in focus | Shift+Space | Shift+Space |
+| Check the selection before printing | ⌘P | Ctrl+P |
+| Search your notebook | ⌘F | Ctrl+F |
+| Save the current note | ⌘S | Ctrl+S |
+
+To start writing from another tool, open search with **⌘K** or **Ctrl+K**, type **New note** and press **Enter**. Choose a notebook folder the first time.
+
 ## Developer Tools
 
 When the [tool list](developer-tools.md) has focus, use the arrow keys to switch tools or Home and End to jump to the first and last. Press Escape to close an open search or options panel, then Escape again to restore an expanded workspace.
