@@ -25,8 +25,8 @@ expected_payload=(
   "QuireHut-macos-intel.dmg"
   "QuireHut-media-source.tar"
   "QuireHut-windows-x64-setup.exe"
-  "QuireHut-windows-x64-setup.exe.sig"
   "QuireHut-windows-x64-standard-setup.exe"
+  "QuireHut-windows-x64-standard-setup.exe.sig"
   "latest.json"
 )
 for f in "${expected_payload[@]}"; do

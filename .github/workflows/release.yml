@@ -337,7 +337,7 @@ jobs:
               COPYFILE_DISABLE=1 tar -czf "$asset" -C target/release/bundle/macos QuireHut.app
               ;;
             Linux) asset="$base.AppImage" ;;
-            Windows) asset="$base-setup.exe" ;;
+            Windows) asset="$base-standard-setup.exe" ;;
             *) exit 1 ;;
           esac
           assets=("$asset")
@@ -559,7 +559,7 @@ jobs:
           assets=(
             "all/QuireHut-macos-apple-silicon.app.tar.gz"
             "all/QuireHut-macos-intel.app.tar.gz"
-            "all/QuireHut-windows-x64-setup.exe"
+            "all/QuireHut-windows-x64-standard-setup.exe"
             "all/QuireHut-linux-x64.AppImage"
             "all/QuireHut-linux-x64.deb"
           )

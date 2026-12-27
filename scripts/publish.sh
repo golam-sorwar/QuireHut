@@ -178,8 +178,8 @@ expected_files=(
   "QuireHut-macos-intel.dmg"
   "QuireHut-media-source.tar"
   "QuireHut-windows-x64-setup.exe"
-  "QuireHut-windows-x64-setup.exe.sig"
   "QuireHut-windows-x64-standard-setup.exe"
+  "QuireHut-windows-x64-standard-setup.exe.sig"
   "SHA256SUMS.txt"
   "latest.json"
 )

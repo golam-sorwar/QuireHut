@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -33,4 +35,33 @@ test('packaging and collection scripts produce both Windows installers with stab
   assert.match(pkg, /installer-standard\.nsh/);
   assert.match(collect, /nsis:\s*'-setup\.exe'/);
   assert.match(collect, /'nsis-standard':\s*'-standard-setup\.exe'/);
+});
+
+test('updater manifest uses the standard Windows installer and verifies signed version metadata', () => {
+  const { version } = JSON.parse(readFileSync(join(root, 'apps/desktop/package.json'), 'utf8'));
+  const dir = mkdtempSync(join(tmpdir(), 'qh-updates-'));
+  try {
+    const assets = [
+      'QuireHut-macos-apple-silicon.app.tar.gz',
+      'QuireHut-macos-intel.app.tar.gz',
+      'QuireHut-windows-x64-standard-setup.exe',
+      'QuireHut-linux-x64.AppImage',
+      'QuireHut-linux-x64.deb',
+    ];
+    const sig = Buffer.from(`untrusted comment\nAAAA\ntrusted comment: timestamp:1\tversion:${version}\tfile:test\nBBBB\n`).toString('base64');
+    for (const name of assets) {
+      writeFileSync(join(dir, name), 'payload');
+      writeFileSync(join(dir, `${name}.sig`), sig);
+    }
+    execFileSync('node', [join(root, 'scripts/updates.mjs'), dir], { cwd: root });
+    const feed = JSON.parse(readFileSync(join(dir, 'latest.json'), 'utf8'));
+    assert.equal(feed.version, version);
+    assert.match(feed.platforms['windows-x86_64'].url, /QuireHut-windows-x64-standard-setup\.exe$/);
+    // Reject mismatched version comment.
+    const wrong = Buffer.from('untrusted comment\nAAAA\ntrusted comment: version:0.0.0\nBBBB\n').toString('base64');
+    writeFileSync(join(dir, 'QuireHut-windows-x64-standard-setup.exe.sig'), wrong);
+    assert.throws(() => execFileSync('node', [join(root, 'scripts/updates.mjs'), dir], { cwd: root, stdio: 'pipe' }));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
