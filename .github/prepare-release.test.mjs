@@ -578,6 +578,29 @@ test('the list of required CI jobs has seven names and a shorter list stops the 
   }
 });
 
+test('a full CI run has exactly the jobs that a release requires, in the test of the gates too', () => {
+  const source = readFileSync('.github/workflows/ci.yml', 'utf8');
+  const job = (name) => source.split('\n  ' + name + ':\n')[1].split(/\n  [\w-]+:\n/)[0];
+  // GitHub puts the values of the matrix behind the name, in their order, and leaves out empty ones.
+  const names = (name, rows) => rows.map((row) => name + ' (' + row.filter((value) => value !== '').join(', ') + ')');
+  const lint = [...job('lint').matchAll(/^ +- \{ os: ([^,]+), features: (.*) \}$/gm)].map(([, os, features]) => [
+    os,
+    features.replace(/^''$/, ''),
+  ]);
+  // The last list is the one for every route but the two short ones.
+  const test = JSON.parse([...job('test').matchAll(/'(\[\{.*\}\])'/g)].at(-1)[1]).map((row) => Object.values(row).map(String));
+  const real = [job('result').match(/^    name: (.+)$/m)[1], 'preflight', ...names('lint', lint), ...names('test', test)];
+  ok(job('preflight'));
+  deepEqual(requiredJobs('ci').sort(), real.sort());
+
+  const gates = readFileSync('scripts/test-publish.sh', 'utf8');
+  const stand = JSON.parse(gates.match(/^ci_jobs='([^']+)'/m)[1]);
+  equal(stand.total_count, stand.jobs.length);
+  deepEqual(stand.jobs.map((j) => j.name).sort(), real);
+  const dropped = gates.split('\nci_names=(')[1].split("')\n")[0] + "'";
+  deepEqual([...dropped.matchAll(/'([^']+)'|(\S+)/g)].map((m) => m[1] ?? m[2]).sort(), real);
+});
+
 // Both runs take simulated minutes. The release run ends well only once CI is green, as its own gate demands.
 function live(events) {
   const f = fixture();
