@@ -42,6 +42,8 @@ The Mac release jobs use installed tools when available and build missing NASM o
 
 The workflow saves the pinned engines separately before compiling the app. A trial with Intel enabled on `main` can prepare caches for a release. The cache keys separate the platforms. A change to an engine or its build script can require another build.
 
+The output of the engine compilers goes to `vendor/logs`, so that warnings of QuireHut’s own code stay visible. If an engine fails to build, the last 200 lines appear in the job and the whole log is kept as `engine-log-…` for 7 days. The compilers start without the environment variables that are named like a key, password, token or proxy, so that none ends up in the log. `scripts/build-log.mjs` does not change what is built and is not part of a cache key.
+
 ## Tauri updater signatures
 
 Updater verification is free and independent of operating system certificates. The release workflow reads the existing Actions secrets `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. Only the public key belongs in `tauri.conf.json`.
