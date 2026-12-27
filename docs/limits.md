@@ -28,6 +28,10 @@ Use a text file up to 2,097,152 bytes with at most 100,000 values. For a larger 
 - [Check image](developer-tools.md#check-a-picture) accepts a PNG or JPEG up to 8,388,608 bytes and 4 million pixels. Each side must be between 8 and 8,192 pixels. Up to 32 results are shown. Crop around a code if the picture is too large.
 - [Batch](developer-tools.md#plan-a-batch) checks up to 500 records in at most 2 million characters. Split larger lists before export. A PDF holds up to 5,000 labels on up to 250 pages. Each record allows 1 to 100 copies and a single line of up to 128 characters for its caption. Each side of the paper can be 50 to 500 mm. Use up to 50 rows and 50 columns, with at least 10 mm on each side of a cell.
 
+## Sample records and local requests
+
+Use up to 100,000 sample rows and five million cells across all tables. A project and a response can each use up to 4,194,304 bytes. A request body can use up to 1,048,576 bytes. The mock server accepts up to 200 routes and shows the latest 200 requests.
+
 ## Email Sandbox
 
 One test message can be up to 52,428,800 bytes, including the message text and encoded attachments. The saved files can be smaller than the message that carried them. A message with a single line longer than 2,097,152 bytes is refused with an error your app can read.
@@ -93,6 +97,11 @@ A **Largest file allowed** that you set is never exceeded. If a picture can't be
 
 | What | Limit | If you need more |
 | --- | --- | --- |
+| Spreadsheet Studio | 268,435,456 bytes and up to five million cells. A large sheet may need less detail | Split it into smaller sheets |
+| Notebook | 20,000 notes and 134,217,728 bytes | Move older notes to another folder |
+| One note | 2,097,152 bytes of text | Split the note |
+| Pasted picture | 8,388,608 bytes | Reduce the picture first |
+| Reminders | 10,000 | Reuse an existing reminder |
 | Spreadsheet used to fill forms | 64 MB, about a million rows | Split the file |
 | Long numbers in Excel | 15 digits | Longer ones are kept as text, so no digit is lost |
 | Name of an Excel sheet | 31 letters | The name is shortened |

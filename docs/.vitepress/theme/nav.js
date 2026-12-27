@@ -28,7 +28,9 @@ export const sections = [
       ['image', 'Pictures', 'Resize, crop and compress', '/tools#pictures-and-scans'],
       ['scan', 'Scans', 'Find words in scanned pages', '/tools#make-a-scan-searchable'],
       ['text', 'Markdown Studio', 'Write reports and export to PDF', '/tools#markdown-studio'],
-      ['table', 'Data Studio', 'Compare spreadsheets row by row', '/tools#data-studio'],
+      ['table', 'Spreadsheet Studio', 'Find, filter and compare rows', '/tools#data-studio'],
+      ['text', 'Document Studio', 'Search pages and save a copy', '/help#document-studio'],
+      ['text', 'Notes & Reminders', 'Write notes and set reminders', '/help#notes-and-reminders'],
       ['media', 'Video and audio', 'Cut, convert and extract sound', '/tools#convert-video-or-extract-audio'],
       ['image', 'Capture and record', 'Screenshots and recordings', '/tools#capture-and-media'],
       ['layers', 'Files and automation', 'Batch jobs and saved recipes', '/tools#files-and-automation']
@@ -43,6 +45,7 @@ export const sections = [
     items: [
       ['code', 'Overview', 'Developer tools and contributions', '/developers'],
       ['layers', 'Developer Tools', 'Browse all the desktop utilities', '/developer-tools'],
+      ['code', 'API Studio', 'Test requests on this computer', '/developer-tools#api-studio'],
       ['code', 'JSON Studio', 'Validate, compare and generate code', '/developer-tools#json-studio'],
       ['mail', 'Email Sandbox', 'Catch test mail on your machine', '/developer-tools#test-emails-locally'],
       ['terminal', 'Command line', 'Script files with quirehut-cli', '/cli'],
@@ -72,12 +75,14 @@ export const href = link => link.replace(/^(\/[^#]*)/, '$1.html')
 
 // The tool picker and exact-name searches use the same destinations.
 export const developerTools = [
-  ['code', 'JSON Studio', 'Explore, compare and generate code', '#json-studio'],
+  ['code', 'API Studio', 'Test requests on this computer', '/developer-tools#api-studio'],
+      ['code', 'JSON Studio', 'Explore, compare and generate code', '#json-studio'],
   ['text', 'Text & Encoding', 'Convert text and clean up lists', '#text-encoding'],
   ['terminal', 'Dev Utilities', 'Regex, UUIDs, Unix time and cron', '#dev-utilities'],
   ['search', 'Logs & .env Compare', 'Search large logs and compare settings', '#logs-env-compare'],
   ['shield', 'HAR & JWT Inspector', 'Read requests and token claims', '#har-jwt-inspector'],
   ['pen', 'Design & Web Helpers', 'Preview HTML and check contrast', '#design-web-helpers'],
   ['mail', 'Email Sandbox', 'Capture mail and test retries', '#email-sandbox'],
-  ['scan', 'QR & Barcodes', 'Create codes and print PDF labels', '#qr-barcodes']
+  ['scan', 'QR & Barcodes', 'Create codes and print PDF labels', '#qr-barcodes'],
+  ['code', 'API Studio', 'Make sample records and test a local server', '#api-studio']
 ]

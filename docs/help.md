@@ -14,7 +14,7 @@ On **Home**, choose **Open files…**, drop a file on the window or press **Ctrl
 
 Right-click a supported file in your file manager and choose **Open with → QuireHut**. On Mac, you can also Control-click in Finder. If QuireHut is already your default for that kind of file, double-click it.
 
-PDFs and pictures open in separate tabs. Markdown files open in **Markdown Studio**. To put a picture in a note, drag it onto the Markdown source. Office files, web pages and plain text go to **Documents to PDF**. Video and audio files go to their conversion tools. You can review the files before starting a conversion.
+PDFs and pictures open in separate tabs. Markdown files open in **Markdown Studio**. To put a picture in a note, drag it onto the Markdown source. CSV, TSV and XLSX files open in [Spreadsheet Studio](#data-studio). Word files, presentations, web pages and plain text open in [Document Studio](#document-studio). Search for **Word to PDF** or **Excel to PDF** to convert directly. Video and audio files go to their conversion tools. You can review the files before starting a conversion.
 
 Check the suggested tool, file, format and size before running. If a word was missed or the results are unexpected, search by tool name or browse **All tools**. For a visible signature, search for “add my signature”. For a digital signature with a certificate, choose **Sign with a certificate**. You can fill existing fields in **Fill & Sign**.
 
@@ -439,7 +439,27 @@ When filling a form in the document, the panel lists required fields, values tha
 
 **Batch** runs the same steps on many files. One damaged file doesn't stop the rest. Save the steps as a recipe to reuse them, or attach them to a folder so new files are handled while the application is open.
 
-## Data Studio
+## Document Studio
+
+Open a Word file to see its pages. Press **Ctrl+F** (**⌘F** on Mac) to find a phrase. Check the preview for differences in fonts and page breaks. See [supported documents](formats.md#documents) if a file needs LibreOffice.
+
+Choose **Edit as PDF** to work on a PDF copy. **Export text** saves the text of every page as plain text or Markdown. Pictures are left out. Renaming changes the original’s name. Choose **Duplicate** to keep both.
+
+## Notes & Reminders {#notes-and-reminders}
+
+Choose a folder for your notebook. Use **New note** on Home or in search and start typing. A title is optional. QuireHut saves after a pause. Wait for **Saved** before quitting. If another program changed the note, check both versions before continuing. Deleted notes can be restored from **Deleted**.
+
+Use **Checklist** and tick items in **Preview**. Choose **Remind me**, pick a date and check the next dates if it repeats. A date without a time means 9 am in the chosen time zone. **Later** gives you another hour. **Done** completes this occurrence. **Open** returns to the note.
+
+QuireHut reminds you while it is running. Missed reminders appear when you open it. If you turn off desktop notifications, check Home or **Due** in Notes.
+
+## Spreadsheet Studio {#data-studio}
+
+Search for **Data Studio** to open Spreadsheet Studio. Choose **Compare two files** for a new comparison. Your saved steps and mappings still work.
+
+Open a spreadsheet, choose a sheet and check the heading row. **Ctrl+F** (**⌘F** on Mac) finds a value. Filter from a column heading. **Original order** removes the sort. Choose **Save a copy** and check **Visible rows** or **All rows**. The copy keeps displayed values from this sheet. It leaves out hidden workbook rows and columns, formulas and colours. Keep your original workbook.
+
+To change how a file is read after cleaning, undo the cleaning steps first. Choose **Compare** with a range selected. After checking the second table, use **Back to sheet** to return to the same selection and filters.
 
 In **Transform**, choose **Apply preview** before comparing. **Save steps** keeps one side’s steps as JSON, including search and filter values. It leaves out table rows. A report or a column mapping does not save these steps. Use **Load steps**, check the columns and apply the preview again.
 
@@ -447,8 +467,8 @@ With **Keep unfinished work** on, Home can offer unsaved steps after an unexpect
 
 Finds what differs between two tables, such as a bank export and your own list. A table can be CSV, TSV, Excel, JSON, XML, HTML, Markdown, or cells you paste.
 
-1. **Open** a left and a right table. HTML and Markdown use the first table. If a JSON or XML file has several levels, choose **Records are under** after it opens.
-2. **Match columns.** Mark at least one column as the key that says which rows belong together. Rows are compared exactly unless you open the rules for dates, amounts and phone numbers.
+1. Choose the first and second tables under **Open**. HTML and Markdown use the first table. If a JSON or XML file has several levels, choose **Records are under** after it opens.
+2. **Match columns.** Tick **Identifies a row** for at least one matching pair of columns. Rows are compared exactly unless you open the rules for dates, amounts and phone numbers.
 3. **Review** the rows that changed, are missing or can't be matched for sure. Nothing is decided for you.
 4. Choose **Save results**. Use **Save CSV exceptions** for exceptions only or **Save Excel workbook** for the report. Choose **Save mapping profile** to reuse the column rules.
 
@@ -482,6 +502,8 @@ Every change is shown first, and nothing happens until you agree.
 To copy a card or a drive, use [Copy files safely](#copy-a-card-stick-or-folder-safely).
 
 ## Developer Tools
+
+[The request editor](developer-tools.md#api-studio) creates sample records and sends requests only to a server on this computer.
 
 In any Developer Tool, including **Email Sandbox**, choose **Expand workspace** at the top right for more room. Choose **Restore workspace** or press Escape to return.
 

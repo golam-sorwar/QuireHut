@@ -21,7 +21,7 @@ import portrait from '../../screenshots/images-portrait.jpg'
 const tools = [
   ['pdf', 'PDF editor', 'pdf', '/help.html#edit-a-pdf', 'PDF'],
   ['images', 'Images', 'image', '/help.html#compress-a-picture', 'Images'],
-  ['data', 'Data Studio', 'table', '/help.html#data-studio', 'Data'],
+  ['data', 'Spreadsheet Studio', 'table', '/help.html#data-studio', 'Data'],
   ['video', 'Video', 'media', '/help.html#convert-video-or-extract-audio', 'Video'],
   ['email', 'Email Sandbox', 'mail', '/developer-tools.html#email-sandbox', 'Email']
 ]
@@ -165,7 +165,7 @@ const help = [
           <div id="scene-data" class="q-scene q-scene-data" :class="{ on: current === 'data' }" role="tabpanel" aria-labelledby="tab-data">
             <div class="q-panel-box">
               <div class="q-score">
-                <p><strong>24 orders against 23 payments</strong>Data Studio pairs the rows by order number, then separates what matches from what needs your attention.</p>
+                <p><strong>24 orders against 23 payments</strong>Spreadsheet Studio pairs rows by order number. Earlier versions call this Data Studio.</p>
                 <ul>
                   <li class="same"><b>19</b>match</li>
                   <li class="changed"><b>3</b>changed</li>

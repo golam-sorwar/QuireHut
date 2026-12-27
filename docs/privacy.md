@@ -26,6 +26,9 @@ File tools work offline after installation. QuireHut is free to use under the [A
 | Browser checks | The cache check uses standard profile locations, file names, ages and sizes. It leaves cookies, passwords, browsing history and saved sessions alone. Cached files can contain private material, including while held in Recovery. The site reset guide uses only your answers. |
 | History | Recent file entries can reveal names and locations. Removing an entry leaves the saved file in place. |
 | Recovery | Draft text, pasted table rows, edits, scans and recordings may remain locally. Sensitive-data detection is imperfect. Review [recovery settings](help.md#your-data). |
+| Spreadsheet and document previews | Sheet copies include the displayed values you select. A temporary PDF used for reading is removed on close. Comparison recovery can include pasted rows and filters. |
+| Notes & Reminders | Markdown files, pictures and deleted notes stay in the notebook folder. Reminder titles and dates stay in the local app data. A desktop alert says “You have a reminder”. |
+| [Sample records](developer-tools.md#api-studio) | A project includes your plain fields and sample definitions. Mark secrets before entering them. Secret values are temporary. Keep private details out of examples, route names and plain text. |
 | Developer Tools | JSON Studio and Text & Encoding remember appearance preferences. A saved [pipeline preset](developer-tools.md#text-encoding) contains its name and settings. Input text stays out of the preset. Check text before copying or saving it. Since version 1.0.0, [logs and settings](developer-tools.md#logs-env-compare) keep recognised secrets hidden in ordinary copies and saved reports, even after you reveal them on screen. Older versions can include revealed values. Review each report. A Wi-Fi picture, copied text and printed labels can contain passwords. **Save all matches…** in Log Filter includes matches outside the displayed section. |
 | Email Sandbox | Test messages and attachments stay on this computer until removed by you or your [storage settings](developer-tools.md#mail-projects). Other programs on this computer can read or change mail while the local service is running. Use made-up messages. |
 | Clipboard and exports | Copies can remain in clipboard history, backups, shared folders or other applications after you close QuireHut. |
@@ -41,6 +44,8 @@ Clearing history or deleting a file does not securely erase a disk or its backup
 ## Network access
 
 - Checking for updates or downloading a release contacts GitHub. GitHub receives normal request information such as your IP address. Both **Check automatically** and **Download in the background** start off. Review them under **Settings → Updates**. Your documents are not sent with these requests. [How updates work](help.md#updates).
+- [The request editor](developer-tools.md#api-studio) starts a server only on request. Other programs on this computer can use it until you stop it. A local service you contact may keep its own logs.
+
 - [Email Sandbox](developer-tools.md#email-sandbox) works only on this computer. Start it yourself or turn on **Start automatically with QuireHut** for a project. It never delivers a message or checks online blacklists. Choosing an outside link copies the address without opening it.
 - This documentation site uses GitHub Pages. Search runs in your browser. The [download page](start.md) uses local browser information to highlight a likely operating system. You choose the installer. The site includes no third-party analytics. GitHub serves the pages and receives normal web requests. [GitHub privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
 

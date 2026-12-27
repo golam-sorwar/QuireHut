@@ -27,6 +27,26 @@ The [everyday page](limits.md) lists the limits people meet. This one names ever
 | Six favourites | Any number |
 | 1,000% in a batch | 2,000%, as elsewhere |
 
+## Spreadsheet Studio, notes and API Studio
+
+| Limit | Kind | Source | If you need more |
+| --- | --- | --- | --- |
+| Spreadsheet input up to 256 MiB | safety measure | `crates/convert/src/workbook.rs` `MAX_BYTES: usize = 256 << 20` | Split the workbook |
+| Five million cells | safety measure | `crates/convert/src/workbook.rs` `MAX_CELLS: usize = 5_000_000` | Split the sheet |
+| 20,000 notes | safety measure | `crates/broker/src/notebook.rs` `NOTES: usize = 20_000` | Archive older notes |
+| Notebook up to 128 MiB | safety measure | `crates/broker/src/notebook.rs` `BOOK_BYTES: u64 = 128 << 20` | Archive older notes |
+| Note body up to 2 MiB | safety measure | `crates/broker/src/notebook.rs` `BODY: usize = 2 << 20` | Split the note |
+| Pasted picture up to 8 MiB | safety measure | `crates/broker/src/notebook.rs` `PICTURE: usize = 8 << 20` | Scale down first |
+| 10,000 reminders | safety measure | `crates/broker/src/reminders.rs` `reminders.len() >= 10000` | Edit a reminder |
+| 100,000 sample rows | safety measure | `crates/convert/src/devtools/sample.rs` `MAX_ROWS: usize = 100_000` | Work in batches |
+| Five million sample cells | safety measure | `crates/convert/src/devtools/sample.rs` `MAX_CELLS: usize = 5_000_000` | Use fewer fields |
+| Sample input up to 2 MiB | safety measure | `crates/convert/src/devtools/sample.rs` `SHAPE_BYTES: usize = 2 << 20` | Select a shorter example |
+| Project up to 4 MiB | safety measure | `crates/broker/src/api_studio.rs` `bytes.len() > 4 << 20` | Use smaller example bodies |
+| 200 mock routes | safety measure | `crates/mail/src/mock.rs` `routes.len() > 200` | Split the project |
+| 200 recent requests | display | `crates/mail/src/mock.rs` `activity.truncate(200)` | Check activity as you test |
+| Request body up to 1 MiB | safety measure | `crates/mail/src/local_client.rs` `r.body.len() > 1 << 20` | Send a smaller example |
+| Response body up to 4 MiB | safety measure | `crates/mail/src/local_client.rs` `MAX: usize = 4 << 20` | Request fewer rows |
+
 ## Email Sandbox
 
 | Limit | Kind | Where | Why, and what to do |

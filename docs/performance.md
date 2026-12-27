@@ -8,6 +8,10 @@ On one Mac, [a grouped cache review](benchmarks.md#quirehut-computer-care-recove
 
 A [folder review on macOS](benchmarks.md#quirehut-computer-care-folder-review-on-macos) measured all 24,000 generated files in 70 to 84 ms on a warm drive. A cancelled, paused review returned in 45 ms. These timings cover the local folder request only. They do not measure a full Care Check or predict results on other computers.
 
+## Desktop workspaces
+
+The [local desktop check](benchmarks.md#desktop-workspaces-on-macos) measured a 1,314,494 byte increase after compressing the built page and three debug executables. Installer sizes and cold launch times can differ.
+
 ## JSON Studio
 
 [Formatting 10,000 generated records](benchmarks.md#json-studio-formatting-on-macos) took a median of 28.58 ms in the local processing function. The page schedules larger previews after a pause in typing and discards superseded results. This measurement excludes the interface.

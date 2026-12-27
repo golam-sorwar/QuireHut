@@ -56,7 +56,13 @@ Device details use local OS and processor metadata. The broker omits host names 
 
 File handles travel through the broker. The worker bounds UTF-8 reads and rejects XML document types and external entities. The editor treats text as data. Schema references are refused and generated code and SQL are never run. Copy and save are explicit and can include secrets. CSV export prefixes potential spreadsheet formulas with an apostrophe. Review exported data before opening it elsewhere.
 
+## Documents and notebooks
+
+Worker processes read documents and create temporary preview PDFs. A preview is read-only. Exports check the input identity before publication. The notebook keeps Markdown and pictures under a selected folder. It checks revisions before saving edits and keeps deleted notes in that folder. Reminder notifications contain a generic message. Local recovery and reminder files may contain sensitive text.
+
 ## Developer Tools
+
+API Studio connects directly to a numeric loopback socket. It resolves localhost internally and uses no DNS, proxy or redirects. The mock server binds only to IPv4 loopback on request. It rejects foreign origins. Other local clients can access its routes. Activity stores route patterns without request bodies, query values or credentials. Responses render as text. Use synthetic records and mark secrets before entering them.
 
 The desktop masks recognised values in ordinary log and environment reports even during a local reveal. The HAR export uses the full masked recording across filters and pages. Masking can miss private fields. JWT claims are unverified, and exporting them can expose personal information. A Wi-Fi code or its exported text can disclose the password.
 

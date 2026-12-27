@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Open a CSV, TSV or XLSX in **Spreadsheet Studio**. Find and print a row, filter and sort, preview cleaning steps or compare a selection. Save a separate table of displayed values. Search for **Data Studio** to find your comparisons.
+- Read and search a document in **Document Studio**. Rename or duplicate it, save the preview as a PDF, export the text or edit a PDF copy.
+- Keep Markdown files in a folder you choose with **Notes & Reminders**. Search, pin, tick tasks and set reminders. Missed reminders appear on Home when you return.
+- In **Developer Tools → API Studio**, design a request, make linked sample records and test a server on this computer. Open a response as a spreadsheet or explore it in JSON Studio.
+
 ## 1.1.0 · Computer Care
 
 - Open **Space → Hidden space** to see where measured space goes. Compare sizes and see what each choice would change. Locations that couldn’t be measured stay separate.
