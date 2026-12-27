@@ -10,6 +10,8 @@ const ci = '.github/workflows/ci.yml';
 const release = '.github/workflows/release.yml';
 const owner = repo.split('/')[0];
 const delays = [120, 300, 600];
+// Jobs that delete old caches change neither a verdict nor an installer, and no other job may need them.
+const cleanup = /^caches(?:$|[ -])/;
 const id = (n) => Number.isSafeInteger(n) && n > 0;
 const interruptedRun = (run) => run.conclusion === 'failure' || run.conclusion === 'cancelled';
 const never = [
@@ -118,7 +120,7 @@ async function trialArtifacts(run, jobs, get) {
   const targets = new Set();
   const expected = new Set();
   for (const job of jobs) {
-    if (job.conclusion === 'skipped' || ['plan', 'caches'].includes(job.name)) continue;
+    if (job.conclusion === 'skipped' || job.name === 'plan' || cleanup.test(job.name)) continue;
     if (job.name === 'media') {
       if (job.conclusion === 'success') {
         expected.add('media-windows-x64');
@@ -175,8 +177,7 @@ export async function planRetry(run, jobs, get) {
     }
   } else if (run.path !== ci) return null;
 
-  // The clean-up of caches changes neither a verdict nor an installer. It is repeated with the jobs it follows.
-  const failed = jobs.filter((j) => j.name !== 'caches' && !['skipped', 'success'].includes(j.conclusion));
+  const failed = jobs.filter((j) => !cleanup.test(j.name) && !['skipped', 'success'].includes(j.conclusion));
   const cancelled = run.conclusion === 'cancelled';
   if (cancelled && failed.length !== 1) return null;
   const targets = failed.filter(

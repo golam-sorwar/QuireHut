@@ -1,4 +1,5 @@
-import { deepStrictEqual, fail, rejects, strictEqual } from 'node:assert';
+import { deepStrictEqual, doesNotMatch, fail, match, rejects, strictEqual } from 'node:assert';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { planRetry, recover } from './ci-recover.mjs';
 
@@ -171,20 +172,22 @@ test('a failed cache clean-up never hides a real failure and never stops the rec
   const build = { ...job, name: 'build (macos-15, macos-apple-silicon)' };
   const broken = transfer('Rust tests');
   for (const conclusion of ['failure', 'cancelled']) {
-    const caches = { ...job, id: 40, name: 'caches', conclusion, runner_id: 9, steps: [{ name: 'Delete', conclusion }] };
-    strictEqual((await planRetry(run, [job, passed, gate, caches], unavailable))?.jobId, job.id);
-    strictEqual((await planRetry({ ...run, conclusion: 'cancelled' }, [job, passed, caches], unavailable))?.jobId, job.id);
-    const other = [skipped('draft', 41), skipped('publish', 42), caches];
-    strictEqual((await planRetry(release, [build, ...other], unavailable))?.jobId, job.id);
+    for (const name of ['caches', 'caches-lint', 'caches (test)']) {
+      const caches = { ...job, id: 40, name, conclusion, runner_id: 9, steps: [{ name: 'Delete', conclusion }] };
+      strictEqual((await planRetry(run, [job, passed, gate, caches], unavailable))?.jobId, job.id);
+      strictEqual((await planRetry({ ...run, conclusion: 'cancelled' }, [job, passed, caches], unavailable))?.jobId, job.id);
+      const other = [skipped('draft', 41), skipped('publish', 42), caches];
+      strictEqual((await planRetry(release, [build, ...other], unavailable))?.jobId, job.id);
 
-    // Everything else is judged as if the clean-up did not exist. On its own it is no reason to repeat anything.
-    strictEqual(await planRetry(run, [broken, gate, caches], log('assertion failed')), null);
-    strictEqual(await planRetry(run, [job, { ...broken, id: 43, name: 'preflight' }, gate, caches], unavailable), null);
-    strictEqual(await planRetry(release, [{ ...build, ...broken, name: build.name }, ...other], log('assertion failed')), null);
-    strictEqual(await planRetry(run, [passed, caches], fail), null);
-    strictEqual(await planRetry(release, [{ ...build, conclusion: 'success' }, ...other], fail), null);
-    // Only the exact name counts.
-    strictEqual(await planRetry(run, [job, gate, { ...caches, name: 'test (caches)' }], unavailable), null);
+      // Everything else is judged as if the clean-up did not exist. On its own it is no reason to repeat anything.
+      strictEqual(await planRetry(run, [broken, gate, caches], log('assertion failed')), null);
+      strictEqual(await planRetry(run, [job, { ...broken, id: 43, name: 'preflight' }, gate, caches], unavailable), null);
+      strictEqual(await planRetry(release, [{ ...build, ...broken, name: build.name }, ...other], log('assertion failed')), null);
+      strictEqual(await planRetry(run, [passed, caches], fail), null);
+      strictEqual(await planRetry(release, [{ ...build, conclusion: 'success' }, ...other], fail), null);
+      for (const other of ['test (caches)', 'cachesx', 'lint-caches'])
+        strictEqual(await planRetry(run, [job, gate, { ...caches, name: other }], unavailable), null);
+    }
   }
 });
 
@@ -484,10 +487,21 @@ test('an owner trial can recover an unassigned installer job on the current work
   deepStrictEqual(windows.posts, [10]);
 });
 
+test('a job that recovery may ignore can neither fail a run nor hold up a check, a draft or a publication', () => {
+  for (const file of ['ci', 'release']) {
+    const jobs = readFileSync('.github/workflows/' + file + '.yml', 'utf8').split('\njobs:\n')[1].split(/\n(?=  [\w-]+:\n)/);
+    for (const text of jobs) {
+      const [, name] = text.match(/^\s*([\w-]+):/);
+      if (/^caches(?:$|-)/.test(name)) match(text, /\n    continue-on-error: true\n/, name);
+      else doesNotMatch(text.match(/\n    needs: .*/)?.[0] ?? '', /\bcaches\b/, name);
+    }
+  }
+});
+
 test('a trial on main is recovered whatever became of its cache clean-up', async () => {
   for (const conclusion of ['success', 'failure', 'skipped']) {
     const s = trial('main');
-    s.jobs.push({ ...passed, name: 'caches', id: 18, conclusion });
+    s.jobs.push({ ...passed, name: 'caches', id: 18, conclusion }, { ...passed, name: 'caches-build', id: 19, conclusion });
     await recover(s.trigger, s);
     deepStrictEqual(s.posts, [10]);
   }
