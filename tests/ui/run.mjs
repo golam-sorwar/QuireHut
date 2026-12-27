@@ -5271,12 +5271,23 @@ const apart = (name, port) =>
 // A name used twice would drop the first flow without a word.
 const written = readFileSync(fileURLToPath(import.meta.url), 'utf8').match(/^  async '?[\w-]+'?\(/gm);
 assert.equal(written.length, Object.keys(flows).length, 'two flows have the same name');
+// Each new file exports one workflow. Check before assigning so a file cannot replace an existing test.
+for (const file of readdirSync(new URL('./flows/', import.meta.url)).sort()) {
+  if (!file.endsWith('.mjs')) continue;
+  const name = file.slice(0, -4);
+  assert.match(name, /^[a-z][a-z0-9-]*$/);
+  assert.equal(Object.hasOwn(flows, name), false, 'duplicate flow: ' + name);
+  const { default: flow } = await import('./flows/' + file);
+  assert.equal(typeof flow, 'function', 'missing workflow in ' + file);
+  flows[name] = flow;
+}
 // Every flow there is. One that is lost or renamed, or added without being named here, fails the run.
 const expected = `
   images picture-studio upload wall history document unfinished capture edit onward recovery rebuild columns
   objects trust signing convert scan forms build share batch transfer jobs credit prepare ask foresee collide squeeze
   languages models review reviewing comparing printing assembling tables webpage markdown write outside grids
   studio drawings papers device profiles jam clips access tool-bars small-window json-studio system-care developer-tools text-base64 developer-files data-studio updates reviewed-ledger email-sandbox
+  feature-fixtures
 `
   .trim()
   .split(/\s+/);
