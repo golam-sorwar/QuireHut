@@ -389,6 +389,14 @@ impl Store {
     /// row labels, formulas, merges, hidden flags, freeze panes, and sheet list
     /// update immediately without saving a copy first. On error, rolls back.
     pub fn apply_layout(&mut self, steps: &[Value]) -> Result<()> {
+        self.apply_layout_inner(steps, false)
+    }
+    /// Apply layout steps where overlay ops (hide, merge, freeze, rules) are
+    /// already stored at current post-movement coordinates (matches saving).
+    pub fn apply_live_layout(&mut self, steps: &[Value]) -> Result<()> {
+        self.apply_layout_inner(steps, true)
+    }
+    fn apply_layout_inner(&mut self, steps: &[Value], live: bool) -> Result<()> {
         let snap = if let Some(existing) = self.layout.take() {
             self.restore_snapshot(&existing.snapshot);
             existing.snapshot
@@ -398,6 +406,32 @@ impl Store {
         if steps.is_empty() {
             return Ok(());
         }
+        let ordered: Vec<Value> = if live {
+            let (mv, ov): (Vec<_>, Vec<_>) = steps.iter().cloned().partition(|s| {
+                matches!(
+                    s["op"].as_str(),
+                    Some(
+                        "insertRow"
+                            | "deleteRow"
+                            | "moveRow"
+                            | "insertColumn"
+                            | "deleteColumn"
+                            | "moveColumn"
+                            | "addSheet"
+                            | "copySheet"
+                            | "renameSheet"
+                            | "deleteSheet"
+                            | "hideSheet"
+                            | "showSheet"
+                            | "moveSheet"
+                    )
+                )
+            });
+            mv.into_iter().chain(ov).collect()
+        } else {
+            steps.to_vec()
+        };
+        let steps = ordered.as_slice();
         let contiguous = self.rows.iter().enumerate().all(|(i, r)| r.source as usize == i + 1);
         let mut lv = Box::new(LayoutView {
             row_count: snap.rows,

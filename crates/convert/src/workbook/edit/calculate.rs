@@ -477,6 +477,7 @@ pub(super) fn evaluate(
     edits: &BTreeMap<Coord, Edit>,
     index: &str,
     all: &BTreeMap<String, BTreeMap<Coord, Edit>>,
+    changed: &HashMap<String, String>,
 ) -> Result<Report> {
     let strings = import_strings(book)?;
     let mut values = read(src, &strings, book.late)?;
@@ -509,7 +510,10 @@ pub(super) fn evaluate(
             if other.len() >= 32 {
                 return Err(large());
             }
-            let xml = read_text(book, &path)?;
+            let xml = match changed.get(&path) {
+                Some(text) => text.clone(),
+                None => read_text(book, &path)?,
+            };
             budget = budget.checked_sub(xml.len()).ok_or_else(large)?;
             other.insert(s.name.to_ascii_lowercase(), read(&xml, &strings, book.late)?);
         }

@@ -627,7 +627,8 @@ fn prepare(bytes: &[u8], name: &str, params: &Value, out: Option<&Path>) -> Resu
         .find(|r| r.kind == "officeDocument" && !r.outside)
         .map_or("xl/workbook.xml".to_owned(), |r| r.target);
     let index = read_text(&mut book, &main)?;
-    let plan = metadata::plan(params, sheet)?;
+    let live = params["editsAfterLayout"] == true;
+    let plan = metadata::plan(params, sheet, live)?;
     if sheets.is_empty() {
         sheets.insert(sheet.to_owned(), std::mem::take(&mut by_cell));
     }
@@ -635,7 +636,14 @@ fn prepare(bytes: &[u8], name: &str, params: &Value, out: Option<&Path>) -> Resu
     if !any_edits && plan.is_empty() && out.is_some() {
         return Err(invalid());
     }
-    let mut changed = HashMap::from([(main, recalc(&index)?)]);
+    let mut changed = HashMap::from([(main.clone(), recalc(&index)?)]);
+    let (movements, overlays) = if live {
+        metadata::split_plan(plan)
+    } else {
+        (Vec::new(), plan)
+    };
+    let mut removed = metadata::apply(&mut book, &mut changed, movements)?;
+    let index = changed.get(&main).cloned().unwrap_or(index);
     let style_path = book
         .rels
         .values()
@@ -646,13 +654,17 @@ fn prepare(bytes: &[u8], name: &str, params: &Value, out: Option<&Path>) -> Resu
         .flat_map(|m| m.values())
         .any(|e| e.style.is_some() || e.kind.as_deref() == Some("formula"))
     {
-        style_path.as_deref().map(|p| read_text(&mut book, p)).transpose()?
+        style_path
+            .as_deref()
+            .map(|p| changed.get(p).cloned().map_or_else(|| read_text(&mut book, p), Ok))
+            .transpose()?
     } else {
         None
     };
     let mut styles = styles::Styles::new(style_src.as_deref())?;
     let mut reply = Value::Null;
     let mut replies = Vec::new();
+    let mut expected_saved: Vec<(String, BTreeMap<Coord, Edit>, HashMap<Coord, Data>)> = Vec::new();
     for (sheet, edits) in &sheets {
         let target = book
             .sheets
@@ -668,8 +680,11 @@ fn prepare(bytes: &[u8], name: &str, params: &Value, out: Option<&Path>) -> Resu
             }
             continue;
         }
-        let xml = read_text(&mut book, &target)?;
-        let report = calculate::evaluate(&mut book, sheet, &xml, edits, &index, &sheets)?;
+        let xml = match changed.get(&target) {
+            Some(text) => text.clone(),
+            None => read_text(&mut book, &target)?,
+        };
+        let report = calculate::evaluate(&mut book, sheet, &xml, edits, &index, &sheets, &changed)?;
         let mut all = edits.clone();
         for (at, end) in report.spills {
             all.get_mut(&at).ok_or_else(invalid)?.spill = Some(end);
@@ -697,12 +712,11 @@ fn prepare(bytes: &[u8], name: &str, params: &Value, out: Option<&Path>) -> Resu
                 },
             );
         }
-        if changed
-            .insert(target, update_sheet(&xml, &all, &report.results, &mut styles)?)
-            .is_some()
-        {
-            return Err(unsupported());
+        let updated = update_sheet(&xml, &all, &report.results, &mut styles)?;
+        if live && out.is_some() {
+            expected_saved.push((sheet.clone(), all.clone(), report.results.clone()));
         }
+        changed.insert(target, updated);
         reply = report.reply;
         if sheets.len() > 1 {
             replies.push(json!({"sheet":sheet,"result":reply}));
@@ -714,9 +728,12 @@ fn prepare(bytes: &[u8], name: &str, params: &Value, out: Option<&Path>) -> Resu
     if !replies.is_empty() {
         reply["sheets"] = json!(replies);
     }
-    let removed = metadata::apply(&mut book, &mut changed, plan)?;
+    removed.extend(metadata::apply(&mut book, &mut changed, overlays)?);
     if let Some(path) = out {
         write_checked(bytes, path, &changed, &removed)?;
+        if live {
+            verify_saved_cells(path, name, &expected_saved)?;
+        }
         reply["bytes"] = json!(path.metadata()?.len());
     }
     Ok(reply)
@@ -900,4 +917,238 @@ pub(crate) fn excel_formula(source: &str) -> String {
     }
     output.push_str(&source[last..]);
     output
+}
+
+fn verify_saved_cells(
+    path: &Path,
+    name: &str,
+    expected: &[(String, BTreeMap<Coord, Edit>, HashMap<Coord, Data>)],
+) -> Result<()> {
+    let mismatch = || FfError::verify("The saved copy did not match the visible grid. Saving stopped.");
+    for (sheet, edits, results) in expected {
+        if edits.is_empty() {
+            continue;
+        }
+        let store = super::store::Store::open(File::open(path)?, name, sheet, &Default::default())?;
+        for (&(r, c), e) in edits {
+            let Some(kind) = e.kind.as_deref() else {
+                continue;
+            };
+            let idx = r - 1;
+            let col = c - 1;
+            let raw = store.raw(idx, col);
+            match kind {
+                "clear" => {
+                    if !raw.is_empty() {
+                        return Err(mismatch());
+                    }
+                }
+                "text" | "date" | "error" => {
+                    if raw != e.value {
+                        return Err(mismatch());
+                    }
+                }
+                "boolean" => {
+                    let want = matches!(e.value.to_ascii_uppercase().as_str(), "TRUE" | "1");
+                    let got = matches!(raw.to_ascii_uppercase().as_str(), "TRUE" | "1");
+                    if got != want {
+                        return Err(mismatch());
+                    }
+                }
+                "number" => {
+                    let want = formula::number(&e.value)?;
+                    let got: f64 = raw.parse().map_err(|_| mismatch())?;
+                    if (want - got).abs() > 1e-9 * want.abs().max(1.) {
+                        return Err(mismatch());
+                    }
+                }
+                "formula" => {
+                    if let Some(data) = results.get(&(r, c)) {
+                        let want = data.canonical(store.late())?;
+                        match data {
+                            Data::Num(n) => {
+                                let got: f64 = raw.parse().map_err(|_| mismatch())?;
+                                if (n - got).abs() > 1e-9 * n.abs().max(1.) {
+                                    return Err(mismatch());
+                                }
+                            }
+                            Data::Bool(_) => {
+                                let w = matches!(want.to_ascii_uppercase().as_str(), "TRUE" | "1");
+                                let g = matches!(raw.to_ascii_uppercase().as_str(), "TRUE" | "1");
+                                if w != g {
+                                    return Err(mismatch());
+                                }
+                            }
+                            _ => {
+                                if raw != want {
+                                    return Err(mismatch());
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(())
+}
+
+/// True when a layout step shifts row or column coordinates.
+pub fn is_movement_step(step: &Value) -> bool {
+    matches!(
+        step["op"].as_str(),
+        Some("insertRow" | "deleteRow" | "moveRow" | "insertColumn" | "deleteColumn" | "moveColumn")
+    )
+}
+
+fn step_change(step: &Value) -> Result<Option<Change>> {
+    let op: metadata::Operation = serde_json::from_value(step.clone()).map_err(|_| invalid())?;
+    metadata::movement(&op)
+}
+
+/// Move all live cell changes and shift formula references inside them when a
+/// row/column layout step runs. Deleted rows/columns drop their cell changes.
+pub fn shift_entries(
+    entries: &BTreeMap<(usize, usize), Value>,
+    step: &Value,
+    sheet: &str,
+) -> Result<BTreeMap<(usize, usize), Value>> {
+    let Some(ch) = step_change(step)? else {
+        return Ok(entries.clone());
+    };
+    let mut out = BTreeMap::new();
+    for (&(r, c), entry) in entries {
+        let nr = if ch.row { ch.remap(r)? } else { Some(r) };
+        let nc = if !ch.row { ch.remap(c)? } else { Some(c) };
+        let (Some(nr), Some(nc)) = (nr, nc) else {
+            continue;
+        };
+        let mut next = entry.clone();
+        next["row"] = json!(nr);
+        next["column"] = json!(nc);
+        if next["kind"] == "formula" {
+            if let Some(expr) = next["value"].as_str() {
+                let body = expr.trim().strip_prefix('=').unwrap_or(expr);
+                let shifted = structure::shift_formula_changes(body, &[ch], sheet)?;
+                next["value"] = json!(format!("={shifted}"));
+            }
+        }
+        out.insert((nr, nc), next);
+    }
+    Ok(out)
+}
+
+/// Shift formula references on another sheet that point into `target_sheet`.
+pub fn shift_foreign_entries(
+    entries: &BTreeMap<(usize, usize), Value>,
+    step: &Value,
+    target_sheet: &str,
+) -> Result<(BTreeMap<(usize, usize), Value>, bool)> {
+    let Some(ch) = step_change(step)? else {
+        return Ok((entries.clone(), false));
+    };
+    let mut out = BTreeMap::new();
+    let mut touched = false;
+    for (&k, entry) in entries {
+        let mut next = entry.clone();
+        if next["kind"] == "formula" {
+            if let Some(expr) = next["value"].as_str() {
+                let body = expr.trim().strip_prefix('=').unwrap_or(expr);
+                if body.contains('!') {
+                    let shifted = ch.scoped(body, target_sheet, false)?;
+                    if shifted != body {
+                        next["value"] = json!(format!("={shifted}"));
+                        touched = true;
+                    }
+                }
+            }
+        }
+        out.insert(k, next);
+    }
+    Ok((out, touched))
+}
+
+/// Keep an earlier overlay step (hide, merge, freeze, rule, list, fill) at the
+/// coordinates the user sees now after a row/column movement step.
+pub fn shift_overlay_step(overlay: &Value, step: &Value) -> Result<Option<Value>> {
+    let Some(ch) = step_change(step)? else {
+        return Ok(Some(overlay.clone()));
+    };
+    let mut next = overlay.clone();
+    match overlay["op"].as_str() {
+        Some("hideRow" | "unhideRow") if ch.row => {
+            if let Some(at) = overlay.get("at").and_then(Value::as_u64) {
+                match ch.remap(at as usize)? {
+                    Some(n) => next["at"] = json!(n),
+                    None => return Ok(None),
+                }
+            }
+        }
+        Some("hideColumn" | "unhideColumn") if !ch.row => {
+            if let Some(at) = overlay.get("at").and_then(Value::as_u64) {
+                match ch.remap(at as usize)? {
+                    Some(n) => next["at"] = json!(n),
+                    None => return Ok(None),
+                }
+            }
+        }
+        Some("merge" | "unmerge" | "choiceList" | "colourRule") => {
+            let (k1, k2) = if ch.row {
+                ("firstRow", "lastRow")
+            } else {
+                ("firstColumn", "lastColumn")
+            };
+            let lo = overlay[k1].as_u64().ok_or_else(invalid)? as usize;
+            let hi = overlay[k2].as_u64().ok_or_else(invalid)? as usize;
+            let Some((nlo, nhi)) = ch.remap_range(lo, hi)? else {
+                return Ok(None);
+            };
+            if matches!(overlay["op"].as_str(), Some("merge")) {
+                let other_lo = overlay[if ch.row { "firstColumn" } else { "firstRow" }]
+                    .as_u64()
+                    .ok_or_else(invalid)?;
+                let other_hi = overlay[if ch.row { "lastColumn" } else { "lastRow" }]
+                    .as_u64()
+                    .ok_or_else(invalid)?;
+                if nlo == nhi && other_lo == other_hi {
+                    return Ok(None);
+                }
+            }
+            next[k1] = json!(nlo);
+            next[k2] = json!(nhi);
+        }
+        Some("freeze") => {
+            let key = if ch.row { "rows" } else { "columns" };
+            let count = overlay[key].as_u64().unwrap_or(0) as usize;
+            if count > 0 {
+                let updated = if ch.to.is_some() {
+                    count
+                } else if ch.delete {
+                    if ch.at <= count {
+                        count - 1
+                    } else {
+                        count
+                    }
+                } else if ch.at <= count {
+                    count + 1
+                } else {
+                    count
+                };
+                next[key] = json!(updated);
+            }
+        }
+        Some("fill") if ch.row => {
+            if let Some(lo) = overlay["start"].as_u64().map(|n| n as usize) {
+                let hi = overlay["end"].as_u64().unwrap_or(lo as u64) as usize;
+                let Some((nlo, nhi)) = ch.remap_range(lo, hi)? else {
+                    return Ok(None);
+                };
+                next["start"] = json!(nlo);
+                next["end"] = json!(nhi);
+            }
+        }
+        _ => {}
+    }
+    Ok(Some(next))
 }

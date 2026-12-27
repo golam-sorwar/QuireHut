@@ -784,7 +784,7 @@ export function createEditor(view: SheetView) {
     return {
       sheet: origSheet.name,
       edits,
-      ...(layoutSteps.value.length ? { steps: layoutSteps.value } : {}),
+      ...(layoutSteps.value.length ? { steps: layoutSteps.value, editsAfterLayout: true } : {}),
       ...(s.delimiter
         ? {
             options: {

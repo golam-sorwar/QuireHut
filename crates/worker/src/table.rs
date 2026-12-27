@@ -152,6 +152,10 @@ impl Window {
         bounded(reply)
     }
 }
+/// Shared heading-row count used by both filtering/sorting and live layout sync.
+pub(super) fn heading_rows(order: &[u32], heading: usize) -> usize {
+    order.partition_point(|r| *r as usize <= heading)
+}
 fn used_rows(s: &Store, order: &[u32], cols: &[usize], heading: usize) -> usize {
     let rows = order.len();
     if rows <= 5000 {
@@ -179,7 +183,7 @@ impl Active {
         let mut order: Vec<u32> = (0..s.rows() as u32)
             .filter(|r| hide.is_empty() || !hide.contains(&s.source_row(*r as usize)))
             .collect();
-        let head = order.partition_point(|r| *r as usize <= s.heading());
+        let head = heading_rows(&order, s.heading());
         for f in &q.filters {
             let c = self.cols[f.col - 1];
             let val = f.value.as_str();

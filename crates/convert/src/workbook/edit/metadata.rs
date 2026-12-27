@@ -179,7 +179,7 @@ fn rebase(actions: &mut [Operation]) -> Result<()> {
     Ok(())
 }
 
-fn movement(op: &Operation) -> Result<Option<Change>> {
+pub(super) fn movement(op: &Operation) -> Result<Option<Change>> {
     use Operation::*;
     let (row, at, to, delete) = match *op {
         InsertRow { at } => (true, at, None, false),
@@ -198,8 +198,49 @@ fn movement(op: &Operation) -> Result<Option<Change>> {
     }))
 }
 
+pub(super) fn is_movement_or_sheet(op: &Operation) -> bool {
+    use Operation::*;
+    matches!(
+        op,
+        InsertRow { .. }
+            | InsertColumn { .. }
+            | DeleteRow { .. }
+            | DeleteColumn { .. }
+            | MoveRow { .. }
+            | MoveColumn { .. }
+            | AddSheet { .. }
+            | CopySheet { .. }
+            | RenameSheet { .. }
+            | DeleteSheet
+            | HideSheet
+            | ShowSheet
+            | MoveSheet { .. }
+    )
+}
+pub(super) fn split_plan(plan: Plan) -> (Plan, Plan) {
+    let mut first = Vec::new();
+    let mut second = Vec::new();
+    for (sheet, ops) in plan {
+        let mut mv = Vec::new();
+        let mut ov = Vec::new();
+        for op in ops {
+            if is_movement_or_sheet(&op) {
+                mv.push(op);
+            } else {
+                ov.push(op);
+            }
+        }
+        if !mv.is_empty() {
+            first.push((sheet.clone(), mv));
+        }
+        if !ov.is_empty() {
+            second.push((sheet, ov));
+        }
+    }
+    (first, second)
+}
 type Plan = Vec<(String, Vec<Operation>)>;
-pub(super) fn plan(params: &Value, default: &str) -> Result<Plan> {
+pub(super) fn plan(params: &Value, default: &str, live: bool) -> Result<Plan> {
     let mut list = Vec::new();
     let mut count = 0;
     for item in params["sheets"]
@@ -228,7 +269,9 @@ pub(super) fn plan(params: &Value, default: &str) -> Result<Plan> {
         } else {
             default
         };
-        rebase(&mut actions)?;
+        if !live {
+            rebase(&mut actions)?;
+        }
         list.push((name.to_owned(), actions));
     }
     Ok(list)
@@ -819,6 +862,9 @@ pub(super) fn apply(book: &mut Book, changed: &mut HashMap<String, String>, plan
                     available(&name, &tabs)?;
                     let original = group.kids("sheet").nth(tabs[pos].index).ok_or_else(unsupported)?;
                     tabs[pos].xml = append_to(&index, original, "", &[("name", Some(name.clone()))])?;
+                    if let Some((info, _)) = book.sheets.iter_mut().find(|(s, _)| s.name == tabs[pos].name) {
+                        info.name = name.clone();
+                    }
                     tabs[pos].name = name;
                 }
                 HideSheet => {
@@ -827,11 +873,17 @@ pub(super) fn apply(book: &mut Book, changed: &mut HashMap<String, String>, plan
                     }
                     let original = group.kids("sheet").nth(tabs[pos].index).ok_or_else(unsupported)?;
                     tabs[pos].xml = append_to(&index, original, "", &[("state", Some("hidden".into()))])?;
+                    if let Some((info, _)) = book.sheets.iter_mut().find(|(s, _)| s.name == tabs[pos].name) {
+                        info.hidden = true;
+                    }
                     tabs[pos].hidden = true;
                 }
                 ShowSheet => {
                     let original = group.kids("sheet").nth(tabs[pos].index).ok_or_else(unsupported)?;
                     tabs[pos].xml = append_to(&index, original, "", &[("state", None)])?;
+                    if let Some((info, _)) = book.sheets.iter_mut().find(|(s, _)| s.name == tabs[pos].name) {
+                        info.hidden = false;
+                    }
                     tabs[pos].hidden = false;
                 }
                 DeleteSheet => {
@@ -840,6 +892,7 @@ pub(super) fn apply(book: &mut Book, changed: &mut HashMap<String, String>, plan
                         return Err(unsupported());
                     }
                     let tab = tabs.remove(pos);
+                    book.sheets.retain(|(_, p)| p != &path);
                     changed.insert(RELS.into(), remove_item(&part(book, changed, RELS)?, "Id", &tab.rid)?);
                     changed.insert(
                         TYPES.into(),
@@ -884,11 +937,20 @@ pub(super) fn apply(book: &mut Book, changed: &mut HashMap<String, String>, plan
                     );
                     changed.insert(TYPES.into(), add_item(&part(book, changed, TYPES)?, &over)?);
                     files.insert(part_name.clone());
-                    changed.insert(part_name, xml);
+                    changed.insert(part_name.clone(), xml);
                     let xml = format!(
                         r#"<sheet xmlns:r="{REL}" name="{}" sheetId="{next}" r:id="{rid}"/>"#,
                         x(&name)
                     );
+                    book.sheets.push((
+                        ff_core::SheetInfo {
+                            name: name.clone(),
+                            rows: 0,
+                            columns: 0,
+                            hidden: false,
+                        },
+                        part_name,
+                    ));
                     tabs.push(Tab {
                         source: String::new(),
                         name,
