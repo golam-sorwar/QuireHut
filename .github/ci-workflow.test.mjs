@@ -80,30 +80,37 @@ const elsewhere = [
   { ...owner, event_name: 'workflow_dispatch', ref: 'refs/heads/work/other' },
 ];
 
-test('every lint and test job that builds Rust restores its libraries and saves them only on main', () => {
+/** The systems of the lint and test jobs in a full run. */
+const systems = { lint: ['ubuntu-24.04', 'windows-2022'], test: ['ubuntu-24.04', 'macos-15', 'windows-2022'] };
+const systemOf = (os) => ({ ubuntu: 'Linux', macos: 'macOS', windows: 'Windows' })[os.split('-')[0]];
+
+test('every job that builds Rust restores its libraries, only main saves them, and Linux lint has none', () => {
   const jobs = jobsOf(workflow);
   const building = Object.keys(jobs).filter((name) => /cargo (?:build|clippy|test) /.test(jobs[name]));
-  deepStrictEqual(building, ['lint', 'test']);
+  deepStrictEqual(building, Object.keys(systems));
+  const without = [];
   for (const name of building) {
+    const listed = [...jobs[name].matchAll(/\bos"?: ?"?((?:ubuntu|macos|windows)-[\w.-]+)/g)].map((m) => m[1]);
+    deepStrictEqual([...new Set(listed)].sort(), [...systems[name]].sort());
     const steps = stepsOf(jobs[name]);
     // One step restores at once and saves at the end of the job.
-    const [own, ...more] = steps.filter((step) => /uses: Swatinem\/rust-cache@[0-9a-f]{40} /.test(step));
-    ok(steps.indexOf(own) < steps.findIndex((step) => /cargo (?:build|clippy|test) /.test(step)), name);
-    // A condition would leave a system without either.
-    strictEqual(valueOf(own, 'if'), undefined, name);
+    const caches = steps.filter((step) => /uses: Swatinem\/rust-cache@[0-9a-f]{40} /.test(step));
+    strictEqual(caches.length, 1, name);
+    ok(steps.indexOf(caches[0]) < steps.findIndex((step) => /cargo (?:build|clippy|test) /.test(step)), name);
+    ok(!caches[0].includes('lookup-only'));
+    const save = valueOf(caches[0], 'save-if');
+    ok(allows(save, onMain), name);
+    for (const github of elsewhere) ok(!allows(save, github), `${name} ${github.ref}`);
+    // The key names the job, the system and the settings, so an entry never serves another job.
     match(
-      valueOf(own, 'shared-key'),
+      valueOf(caches[0], 'shared-key'),
       /^ci-\$\{\{ github\.job \}\}-\$\{\{ matrix\.os \}\}-\$\{\{ matrix\.os == 'ubuntu-24\.04' && 'heif' \|\| 'base' \}\}-\$\{\{ needs\.scope\.outputs\.profile \}\}$/,
     );
-    // Only the lints of the Mac, which run in its test job, have another one.
-    strictEqual(more.length, name === 'test' ? 1 : 0);
-    for (const step of [own, ...more]) {
-      ok(!step.includes('lookup-only'));
-      const save = valueOf(step, 'save-if');
-      ok(allows(save, onMain), name);
-      for (const github of elsewhere) ok(!allows(save, github), `${name} ${github.ref}`);
-    }
+    const runs = new Function('github', 'runner', `return ${valueOf(caches[0], 'if') ?? true}`);
+    for (const os of systems[name]) if (!runs({ job: name }, { os: systemOf(os) })) without.push(`${name} ${os}`);
   }
+  // It takes half as long as the tests beside it, so an entry would cost space and save no time.
+  deepStrictEqual(without, ['lint ubuntu-24.04']);
 });
 
 test('one Mac runs the tests and then the complete lints, also when a test failed', () => {
@@ -140,27 +147,56 @@ test('one Mac runs the tests and then the complete lints, also when a test faile
     strictEqual(runs(clippy, more), false, JSON.stringify(more));
   match(tests, /id: programs\n        run: node .* cargo build /);
 
-  // Its libraries have an entry of their own. The entry of the tests is not stored again while the locked
-  // libraries stay the same, so it would never receive them.
-  const cache = steps.find((step) => /shared-key: ci-lint-macos-15-base-\$\{\{ needs\.scope\.outputs\.profile \}\}\n/.test(step));
-  ok(steps.indexOf(cache) < at);
-  strictEqual(runs(cache), true);
-  for (const more of [{ os: 'Linux' }, { os: 'Windows' }, { route: 'mac' }]) strictEqual(runs(cache, more), false);
-  const folder = valueOf(clippy, 'CARGO_TARGET_DIR');
-  const stored = (step) =>
-    step
-      .match(/cache-directories: \|\n((?: +!?target\/.*\n)+)/)[1]
-      .trim()
-      .split(/\s+/);
-  const own = stored(steps.find((step) => step.includes('- &rust-cache')));
-  deepStrictEqual(
-    stored(cache),
-    own.map((path) => path.replace('target/debug/', `${folder}/debug/`)),
-  );
+  // Its libraries go where the entry of the tests is taken from, so that the next run finds both.
+  ok(!/CARGO_TARGET_DIR|--target-dir/.test(tests));
+  match(tests, /cache-directories: \|\n +target\/debug\/build\/\*\n/);
   match(
     tests,
     /rustup toolchain install 1\.100\.1 --profile minimal \$\{\{ runner\.os == 'macOS' && '--component clippy' \|\| '' \}\}/,
   );
+});
+
+test('the Mac stores its entry once more now that it holds the libraries of the lints', () => {
+  const steps = stepsOf(jobsOf(workflow).test);
+  const mark = steps.findIndex((step) => /mkdir -p target\/lints\/\.cargo/.test(step));
+  ok(mark > 0 && mark < steps.findIndex((step) => step.includes('Swatinem/rust-cache@')));
+  // The other systems keep the entries they have.
+  strictEqual(valueOf(steps[mark], 'if'), "runner.os == 'macOS'");
+  // The Rust action adds every file of this name below the root to the last hash of the key and to nothing else.
+  match(
+    valueOf(steps[mark], 'run'),
+    /^mkdir -p target\/lints\/\.cargo && echo '# [\w ]+' > target\/lints\/\.cargo\/config\.toml$/,
+  );
+});
+
+test('a failed lint on the Mac makes CI result fail', (t) => {
+  const jobs = jobsOf(workflow);
+  const clippy = stepsOf(jobs.test).find((step) => step.includes('cargo clippy'));
+  // The command of the step passes on what Cargo says.
+  const dir = mkdtempSync(join(tmpdir(), 'mac lints & '));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const exit = (status) => {
+    writeFileSync(join(dir, 'cargo'), `#!/bin/sh\n[ "$1" = clippy ] || exit 99\nexit ${status}\n`, { mode: 0o700 });
+    const env = { ...process.env, PATH: dir + delimiter + process.env.PATH, RUNNER_TEMP: dir };
+    return spawnSync('bash', ['-e', '-o', 'pipefail', '-c', valueOf(clippy, 'run')], { env }).status;
+  };
+  strictEqual(exit(0), 0);
+  strictEqual(exit(101), 101);
+  // Neither the step nor the job forgives a failure, so the job fails.
+  ok(!/continue-on-error/.test(jobs.test));
+  // The job "CI result" always runs, waits for that job and reads its result.
+  strictEqual(valueOf(jobs.result, 'name'), 'CI result');
+  strictEqual(valueOf(jobs.result, 'if'), 'always()');
+  match(valueOf(jobs.result, 'needs'), /\btest\b/);
+  match(jobs.result, /CHECKS: \$\{\{ toJSON\(needs\) \}\}/);
+  ok(!/continue-on-error/.test(stepsOf(jobs.result).find((step) => step.includes('jq -e --arg event'))));
+  const outputs = { app: 'true', site: 'true', route: 'full', packages: 'all' };
+  const needs = { scope: { result: 'success', outputs }, frontend: { result: 'skipped' } };
+  for (const job of ['website', 'preflight', 'lint', 'test']) needs[job] = { result: 'success' };
+  for (const event of ['pull_request', 'workflow_dispatch']) {
+    ok(passed(needs, event));
+    ok(!passed({ ...needs, test: { result: 'failure' } }, event));
+  }
 });
 
 test('nothing in a pull request can save a cache', () => {
@@ -230,28 +266,32 @@ test('the entries that only a release needs are read in every run on main, under
   }
 });
 
-test('the caches are cleaned in a last job on main that cannot fail a run', () => {
-  const { caches, ...others } = jobsOf(workflow);
-  strictEqual(valueOf(caches, 'needs'), '[scope, lint, test]');
-  strictEqual(valueOf(caches, 'continue-on-error'), 'true');
-  match(caches, /^    permissions:\n      contents: read\n      actions: write\n/m);
-  ok(allows(valueOf(caches, 'if'), onMain));
-  for (const github of elsewhere) ok(!allows(valueOf(caches, 'if'), github));
-  match(caches, /run: node \.github\/ci-caches\.mjs\n/);
-  // The key to the entries goes to that program alone, and nothing stored is unpacked beside it.
-  strictEqual(caches.match(/github\.token/g).length, 1);
-  // A release waits for the end of the whole run. So this job does nothing else and is given up soon, in a way that
-  // counts as passed: a failed step is forgiven, while a job that runs out of time would be cancelled.
-  const steps = stepsOf(caches).filter(Boolean);
-  strictEqual(steps.length, 2);
-  for (const step of steps) {
-    strictEqual(valueOf(step, 'continue-on-error'), 'true');
-    strictEqual(valueOf(step, 'timeout-minutes'), '1');
+test('lint and test entries are cleaned on main as soon as their own jobs have ended', () => {
+  const jobs = jobsOf(workflow);
+  const cleaning = { 'caches-lint': ['lint', 'ci-lint'], 'caches-tests': ['test', 'ci-test'] };
+  for (const [name, [job, entries]] of Object.entries(cleaning)) {
+    const clean = jobs[name];
+    strictEqual(valueOf(clean, 'needs'), `[scope, ${job}]`);
+    strictEqual(clean.match(/run: node \.github\/ci-caches\.mjs (.+)\n/)[1], entries);
+    ok(allows(valueOf(clean, 'if'), onMain));
+    for (const github of elsewhere) ok(!allows(valueOf(clean, 'if'), github));
+    // The key to the entries goes to that program alone, and nothing stored is unpacked beside it.
+    match(clean, /^    permissions:\n      contents: read\n      actions: write\n/m);
+    strictEqual(clean.match(/github\.token/g).length, 1);
+    // A release waits for the end of the whole run. So this job does nothing else and is given up soon, in a way
+    // that counts as passed: a failed step is forgiven, while a job that runs out of time would be cancelled.
+    strictEqual(valueOf(clean, 'continue-on-error'), 'true');
+    strictEqual(valueOf(clean, 'timeout-minutes'), '3');
+    const steps = stepsOf(clean).filter(Boolean);
+    strictEqual(steps.length, 2);
+    for (const step of steps) {
+      strictEqual(valueOf(step, 'continue-on-error'), 'true');
+      strictEqual(valueOf(step, 'timeout-minutes'), '1');
+    }
   }
-  strictEqual(valueOf(caches, 'timeout-minutes'), '3');
-  for (const [name, job] of Object.entries(others)) {
-    ok(!/^    needs: .*\bcaches\b/m.test(job), name);
-    ok(!/actions: write/.test(job), name);
+  for (const [name, job] of Object.entries(jobs)) {
+    ok(!/^    needs: .*\bcaches/m.test(job), name);
+    if (!(name in cleaning)) ok(!/actions: write|ci-caches\.mjs/.test(job), name);
   }
 });
 
@@ -277,16 +317,18 @@ test('every test target is covered by the unit, integration or documentation com
   ok(!/^  push:/m.test(workflow));
 });
 
-test('each PR route requires all its jobs and production can never use a narrow route', () => {
+/** Runs the script of the job "CI result" with the results of the other jobs. */
+function passed(needs, event = 'pull_request') {
   const gate = workflow.slice(workflow.indexOf('jq -e --arg event')).split('\n      - name:')[0];
-  const passed = (needs, event = 'pull_request') => {
-    const command = spawnSync('bash', ['-euc', gate], {
-      env: { ...process.env, CHECKS: JSON.stringify(needs), EVENT: event },
-      encoding: 'utf8',
-    });
-    strictEqual(command.stderr, '');
-    return command.status === 0;
-  };
+  const command = spawnSync('bash', ['-euc', gate], {
+    env: { ...process.env, CHECKS: JSON.stringify(needs), EVENT: event },
+    encoding: 'utf8',
+  });
+  strictEqual(command.stderr, '');
+  return command.status === 0;
+}
+
+test('each PR route requires all its jobs and production can never use a narrow route', () => {
   for (const [route, app, site, required] of [
     ['full', false, true, ['website']],
     ['full', true, true, ['website', 'preflight', 'lint', 'test']],

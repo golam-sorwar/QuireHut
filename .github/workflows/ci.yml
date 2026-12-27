@@ -171,6 +171,7 @@ jobs:
           echo "- Commit: \`${{ github.sha }}\`" >> "$GITHUB_STEP_SUMMARY"
           echo "- Event: \`${{ github.event_name }}\`" >> "$GITHUB_STEP_SUMMARY"
   # The Mac runs its lints at the end of its test job. Two Macs at once often have to be waited for.
+  # Linux keeps no libraries here: it ends well before the tests without, and space is scarce.
   lint:
     if: needs.scope.outputs.route == 'full' && needs.scope.outputs.app == 'true'
     needs: [scope, preflight]
@@ -193,6 +194,7 @@ jobs:
       # excluding workspace packages that the cache action could mistake for ff-<hash>.
       - &rust-cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: github.job == 'test' || runner.os == 'Windows'
         id: rust
         with:
           shared-key: ci-${{ github.job }}-${{ matrix.os }}-${{ matrix.os == 'ubuntu-24.04' && 'heif' || 'base' }}-${{ needs.scope.outputs.profile }}
@@ -351,24 +353,14 @@ jobs:
         with:
           python-version: "3.12"
       - run: rustup toolchain install 1.100.1 --profile minimal ${{ runner.os == 'macOS' && '--component clippy' || '' }}
+      # An entry is only stored under a new key. The Rust action adds every file of this name to the last part of
+      # the key. So the Mac still starts from its entry without the libraries of the lints, and stores one with them.
+      # Cargo never reads this file.
+      - name: Tell the entry with the libraries of the lints from the one without
+        if: runner.os == 'macOS'
+        run: mkdir -p target/lints/.cargo && echo '# This entry holds the libraries of the lints' > target/lints/.cargo/config.toml
       - *rust-cache
       - *found
-      # The lints need other parts of the libraries. The entry of the tests is not stored again while the locked
-      # libraries stay the same, so they get a folder and an entry of their own, like the lints of the other systems.
-      - name: Restore the libraries for the lints of the Mac
-        if: runner.os == 'macOS' && needs.scope.outputs.route == 'full'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: ci-lint-macos-15-base-${{ needs.scope.outputs.profile }}
-          # Tidying up stays inside this folder and leaves the libraries of the tests alone.
-          workspaces: . -> target/lint
-          cache-bin: false
-          cache-targets: false
-          cache-directories: |
-            target/lint/debug/build/*
-            !target/lint/debug/build/ff-*
-            !target/lint/debug/build/quirehut-desktop
-          save-if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
       - name: Read the nextest archive
         id: nextest
         if: needs.scope.outputs.packages != 'none'
@@ -610,8 +602,6 @@ jobs:
       # Also after a failed test, so that one run shows everything. Either failure fails the job.
       - name: Clippy
         if: runner.os == 'macOS' && needs.scope.outputs.route == 'full' && steps.programs.outcome == 'success' && !cancelled()
-        env:
-          CARGO_TARGET_DIR: target/lint
         run: node .github/ci-report.mjs run Clippy -- cargo clippy --locked --workspace --all-targets -- -D warnings
       - *times
       - name: Write summary
@@ -670,10 +660,11 @@ jobs:
                 else "| \(.name) | \($start - $created) | \($end - $start) |" end)
             ' >> "$GITHUB_STEP_SUMMARY"
 
-  # Last, because the entry of a job is stored when the job ends. No check waits for this one, but a release waits
-  # for the end of the run. So it is short, and its steps are given up before the job runs out of time.
-  caches:
-    needs: [scope, lint, test]
+  # An entry is stored when its job ends, so cleaning needs jobs of its own. No check waits for them, but a release
+  # waits for the end of the run. So they are short, and their steps are given up before a job runs out of time.
+  # The names begin with "caches", by which ci-recover.mjs knows that they decide nothing.
+  caches-lint:
+    needs: [scope, lint]
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && !cancelled()
     runs-on: ubuntu-24.04
     timeout-minutes: 3
@@ -682,25 +673,36 @@ jobs:
       contents: read
       actions: write
     steps:
-      - uses: actions/checkout@v7
+      - &cleaner
+        uses: actions/checkout@v7
         timeout-minutes: 1
         continue-on-error: true
         with:
           persist-credentials: false
-          sparse-checkout: |
-            .github
-            crates/core
-            packaging
-            scripts
-      - name: Delete replaced Rust entries and list the others
+      - name: Delete replaced Rust entries of the lints
+        timeout-minutes: 1
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/ci-caches.mjs ci-lint
+  caches-tests:
+    needs: [scope, test]
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && !cancelled()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    continue-on-error: true
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - *cleaner
+      - name: Delete replaced Rust entries of the tests and list what is stored
         timeout-minutes: 1
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
           EXPECTED_RUST: |
-            v0-rust-ci-lint-ubuntu-24.04-heif-${{ needs.scope.outputs.profile }}-
             v0-rust-ci-lint-windows-2022-base-${{ needs.scope.outputs.profile }}-
-            v0-rust-ci-lint-macos-15-base-${{ needs.scope.outputs.profile }}-
             v0-rust-ci-test-ubuntu-24.04-heif-${{ needs.scope.outputs.profile }}-
             v0-rust-ci-test-macos-15-base-${{ needs.scope.outputs.profile }}-
             v0-rust-ci-test-windows-2022-base-${{ needs.scope.outputs.profile }}-
@@ -718,4 +720,4 @@ jobs:
           EXPECTED_OCR_WINDOWS: *ocr-windows
           EXPECTED_DATA: *data
           EXPECTED_TOOLS: *tools
-        run: node .github/ci-caches.mjs
+        run: node .github/ci-caches.mjs ci-test

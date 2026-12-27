@@ -4,7 +4,7 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { test } from 'node:test';
-import { readCaches, replaced } from './ci-caches.mjs';
+import { readCaches, replaced as chosen } from './ci-caches.mjs';
 
 const now = Date.parse('2026-12-28T12:00:00Z');
 const minute = 60_000;
@@ -22,6 +22,9 @@ const entry = (key, minutes, more = {}) => ({
   last_accessed_at: ago(minutes),
   ...more,
 });
+/** What a job deletes that may clean the entries of the tests, unless it says otherwise. */
+const replaced = (entries, at, names = ['ci-test']) => chosen(entries, at, names);
+const everyJob = ['ci-lint', 'ci-test', 'linux-x64-build', 'windows-x64-build', 'macos-apple-silicon-build', 'macos-intel-build'];
 const ids = (entries) => entries.map((e) => e.id);
 
 /** Answers like GitHub: pages of at most 100 entries with the number of all of them. */
@@ -54,10 +57,10 @@ test('the only entry of a prefix stays, however old it is', () => {
     'v0-rust-macos-apple-silicon-build-Darwin-arm64-ee4b2055-65478ec9',
     'v0-rust-macos-intel-build-Darwin-x64-7b150cba-65478ec9',
   ].map((key, i) => entry(key, 9000 + i));
-  deepStrictEqual(replaced(eight, now), []);
+  deepStrictEqual(replaced(eight, now, everyJob), []);
   // A newer entry for one of them replaces that one alone.
   const fresh = entry(eight[1].key.replace('65478ec9', '0123abcd'), 5);
-  deepStrictEqual(ids(replaced([...eight, fresh], now)), [eight[1].id]);
+  deepStrictEqual(ids(replaced([...eight, fresh], now, everyJob)), [eight[1].id]);
 });
 
 test('another prefix, system, branch or layout is never touched', () => {
@@ -81,8 +84,21 @@ test('another prefix, system, branch or layout is never touched', () => {
 
 test('lint and test entries are never mixed', () => {
   const lint = prefix.replace('ci-test', 'ci-lint');
-  deepStrictEqual(replaced([entry(`${lint}-c37131eb`, 900), entry(`${prefix}-65478ec9`, 5)], now), []);
-  deepStrictEqual(replaced([entry(`${prefix}-c37131eb`, 900), entry(`${lint}-65478ec9`, 5)], now), []);
+  deepStrictEqual(replaced([entry(`${lint}-c37131eb`, 900), entry(`${prefix}-65478ec9`, 5)], now, everyJob), []);
+  deepStrictEqual(replaced([entry(`${prefix}-c37131eb`, 900), entry(`${lint}-65478ec9`, 5)], now, everyJob), []);
+});
+
+test('a job cleans only the entries it is told to, while the others are still at work', () => {
+  const pair = (start) => [entry(`${start}-c37131eb`, 900), entry(`${start}-65478ec9`, 6)];
+  const lint = pair(prefix.replace('ci-test', 'ci-lint'));
+  const tests = pair(prefix);
+  const build = pair('v0-rust-windows-x64-build-windows-Windows_NT-x64-30b89c02');
+  const all = [...lint, ...tests, ...build];
+  deepStrictEqual(ids(replaced(all, now, ['ci-lint'])), [lint[0].id]);
+  deepStrictEqual(ids(replaced(all, now, ['ci-test'])), [tests[0].id]);
+  deepStrictEqual(ids(replaced(all, now, ['windows-x64-build'])), [build[0].id]);
+  // A name is the whole beginning, so half of one means nothing. Neither does no name at all.
+  for (const names of [[], [''], ['ci'], ['windows'], ['linux-x64-build']]) deepStrictEqual(replaced(all, now, names), []);
 });
 
 test('only Rust entries are cleaned, never an engine or a package store', () => {
@@ -95,15 +111,35 @@ test('only Rust entries are cleaned, never an engine or a package store', () => 
     'nextest-',
     'v0-rust-',
   ])
-    deepStrictEqual(replaced([entry(start + hash('a'), 900), entry(start + hash('b'), 5)], now), [], start);
+    deepStrictEqual(
+      replaced([entry(start + hash('a'), 900), entry(start + hash('b'), 5)], now, [start.slice(0, -1), ...everyJob]),
+      [],
+      start,
+    );
 });
 
 test('an entry that a run has just read stays for now, and two of the same moment both stay', () => {
   const busy = entry(`${prefix}-c37131eb`, 900, { last_accessed_at: ago(3) });
   const fresh = entry(`${prefix}-65478ec9`, 5);
   deepStrictEqual(replaced([busy, fresh], now), []);
-  deepStrictEqual(ids(replaced([busy, fresh], now + 20 * minute)), [busy.id]);
+  deepStrictEqual(ids(replaced([busy, fresh], now + 3 * minute)), [busy.id]);
   deepStrictEqual(replaced([entry(`${prefix}-c37131eb`, 60), entry(`${prefix}-65478ec9`, 60)], now), []);
+});
+
+test('the entry that the same run started from is gone when its lints have ended', () => {
+  // The times of a real run: Windows read its entry from 20:35:06 to 20:35:28 and ended at 20:37. Linux, which has
+  // no entry, ended at 20:44:05. Only then can the cleaning start.
+  const at = (time) => `2026-12-27T${time}Z`;
+  const lint = prefix.replace('ci-test', 'ci-lint');
+  const before = entry(`${lint}-c37131eb`, 0, { created_at: at('09:00:00'), last_accessed_at: at('20:35:06') });
+  const fresh = entry(`${lint}-65478ec9`, 0, { created_at: at('20:37:00'), last_accessed_at: at('20:37:00') });
+  const cleaning = Date.parse(at('20:44:05'));
+  deepStrictEqual(ids(replaced([before, fresh], cleaning, ['ci-lint'])), [before.id]);
+  // The slowest read so far took 38 seconds. One that another run began a little earlier is left alone.
+  for (const time of ['20:44:00', '20:43:27', '20:39:30']) {
+    before.last_accessed_at = at(time);
+    deepStrictEqual(replaced([before, fresh], cleaning, ['ci-lint']), [], time);
+  }
 });
 
 test('more than 100 entries are read, in an order that does not change meanwhile', async () => {
@@ -140,7 +176,7 @@ test('an incomplete or damaged answer is refused', async () => {
 });
 
 /** Runs the program with a stand-in for gh that keeps what it is asked. */
-function program(t, answer, more = {}) {
+function program(t, answer, more = {}, names = ['ci-test']) {
   const dir = mkdtempSync(join(tmpdir(), 'caches & '));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   writeFileSync(join(dir, 'answer.json'), typeof answer === 'string' ? answer : JSON.stringify(answer));
@@ -166,17 +202,24 @@ esac
     GITHUB_STEP_SUMMARY: join(dir, 'summary'),
     ...more,
   };
-  const result = spawnSync(process.execPath, ['.github/ci-caches.mjs'], { env, encoding: 'utf8' });
+  const result = spawnSync(process.execPath, ['.github/ci-caches.mjs', ...names], { env, encoding: 'utf8' });
   const read = (name) => (existsSync(join(dir, name)) ? readFileSync(join(dir, name), 'utf8') : '');
   return { status: result.status, said: result.stdout + result.stderr, asked: read('asked'), summary: read('summary') };
 }
+/** GitHub shows 1024 * 1024 * 1024 bytes as 1 GB. */
+const GB = 2 ** 30;
 const old = (minutes) => new Date(Date.now() - minutes * minute).toISOString();
-const live = (key, minutes, size = 1e9) =>
+const live = (key, minutes, size = GB) =>
   entry(key, 0, { created_at: old(minutes), last_accessed_at: old(minutes), size_in_bytes: size });
 
 test('the replaced entry is deleted by its number and the summary shows what is found and missing', (t) => {
-  const before = live(`${prefix}-c37131eb`, 900, 2e9);
-  const list = [before, live(`${prefix}-65478ec9`, 5, 3e9), live('media-linux-x64-1', 50, 5e8), live('something', 50, 1e8)];
+  const before = live(`${prefix}-c37131eb`, 900, 2 * GB);
+  const list = [
+    before,
+    live(`${prefix}-65478ec9`, 5, 3 * GB),
+    live('media-linux-x64-1', 50, GB / 2),
+    live('something', 50, Math.round(GB / 10)),
+  ];
   const expected = { EXPECTED_RUST: `${prefix}-\nmedia-linux-x64-1\n\n`, EXPECTED_OCR: '  ocr-windows-2022-9  ' };
   const { status, asked, summary, said } = program(t, { total_count: 4, actions_caches: list }, expected);
   strictEqual(status, 0);
@@ -191,8 +234,8 @@ test('the replaced entry is deleted by its number and the summary shows what is 
 
 test('a notice appears above 8.5 GB and not at it', (t) => {
   const list = (size) => ({ total_count: 1, actions_caches: [live(`${prefix}-65478ec9`, 5, size)] });
-  doesNotMatch(program(t, list(8.5e9)).said, /::notice::/);
-  const { said, summary } = program(t, list(8.5e9 + 1));
+  doesNotMatch(program(t, list(8.5 * GB)).said, /::notice::/);
+  const { said, summary } = program(t, list(8.5 * GB + 1));
   match(said, /::notice::.*8\.50 GB/);
   match(summary, /limit of 10 GB/);
 });
@@ -205,6 +248,14 @@ test('nothing is deleted without a complete list, and that never fails the run',
     doesNotMatch(asked, /DELETE/);
     match(said, /::warning::/);
   }
+});
+
+test('without a name the program only reports', (t) => {
+  const list = { total_count: 2, actions_caches: [live(`${prefix}-c37131eb`, 900), live(`${prefix}-65478ec9`, 5)] };
+  const { status, asked, summary } = program(t, list, {}, []);
+  strictEqual(status, 0);
+  doesNotMatch(asked, /DELETE/);
+  match(summary, /2 entries, 2\.00 GB/);
 });
 
 test('a refused deletion is a warning without its details', (t) => {

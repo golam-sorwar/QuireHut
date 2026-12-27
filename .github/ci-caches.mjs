@@ -1,5 +1,6 @@
 // Keeps the caches of main below the limit of the repository, and says what is stored.
-//   node .github/ci-caches.mjs
+//   node .github/ci-caches.mjs [name...]
+// It cleans only the Rust entries with one of these names, such as ci-lint. Without a name it only reports.
 // Variables that begin with EXPECTED name the entries to look for, one start of a key on each line. Only a run
 // started by hand on main cleans. Whatever goes wrong here is a warning: a cache never decides about a check or a release.
 import { execFileSync } from 'node:child_process';
@@ -8,15 +9,22 @@ import { pathToFileURL } from 'node:url';
 
 const repo = 'golam-sorwar/QuireHut';
 const main = 'refs/heads/main';
-/** GitHub removes entries above 10 GB, the ones not used for longest first. */
-const NOTICE_BYTES = 8.5e9;
-/** A run that has just found an entry may still be downloading it. */
-const IN_USE_MS = 15 * 60_000;
+/** GitHub counts in units of 1024. */
+const GB = 2 ** 30;
+/** It removes entries above 10 GB, the ones not used for longest first. */
+const NOTICE_BYTES = 8.5 * GB;
+/**
+ * Another run that has just found an entry may still be downloading it. The slowest of these steps took 38 seconds.
+ * The run that cleans has read the old entry as well, but at least eight minutes before its lints or tests end.
+ */
+const IN_USE_MS = 5 * 60_000;
+/** What the Rust entries of this repository are called. Any other name cleans nothing. */
+const NAMES = ['ci-lint', 'ci-test', 'linux-x64-build', 'windows-x64-build', 'macos-apple-silicon-build', 'macos-intel-build'];
 const PER_PAGE = 100;
 /** Far more than the limit leaves room for. It only ends a list that never does. */
 const MOST_PAGES = 50;
 
-const gigabytes = (bytes) => `${(bytes / 1e9).toFixed(2)} GB`;
+const gigabytes = (bytes) => `${(bytes / GB).toFixed(2)} GB`;
 const isId = (value) => Number.isSafeInteger(value) && value > 0;
 
 function isEntry(entry) {
@@ -50,19 +58,20 @@ export async function readCaches(get) {
 }
 
 /**
- * The Rust entries of main that a newer one has replaced.
+ * The Rust entries of main with one of the names that a newer one has replaced.
  *
  * The Rust action ends a key with the system, the processor, a hash of the compiler and its settings, and a hash of
  * the locked libraries. Without an exact match it takes the newest entry that differs in the last hash alone. So
  * only that hash may differ here. The version stands for the stored paths: a job never finds an entry of another one.
  */
-export function replaced(entries, now) {
+export function replaced(entries, now, names) {
+  const starts = NAMES.filter((name) => names.includes(name)).map((name) => `v0-rust-${name}-`);
   const groups = new Map();
   for (const entry of entries) {
     const prefix = /^(v0-rust-.+-(?:Linux|Darwin|Windows_NT)-(?:x64|arm64)-[0-9a-f]{8})-[0-9a-f]{8}$/.exec(entry.key)?.[1];
-    if (!prefix || entry.ref !== main) continue;
-    const name = `${prefix} ${entry.version}`;
-    groups.set(name, [...(groups.get(name) ?? []), entry]);
+    if (!prefix || entry.ref !== main || !starts.some((start) => prefix.startsWith(start))) continue;
+    const group = `${prefix} ${entry.version}`;
+    groups.set(group, [...(groups.get(group) ?? []), entry]);
   }
   return [...groups.values()].flatMap((group) => {
     const newest = Math.max(...group.map((entry) => Date.parse(entry.created_at)));
@@ -110,7 +119,7 @@ async function clean() {
     });
   let entries = await readCaches((path) => JSON.parse(api('GET', path)));
   const gone = new Set();
-  for (const { id, key } of replaced(entries, Date.now())) {
+  for (const { id, key } of replaced(entries, Date.now(), process.argv.slice(2))) {
     try {
       // By number: a key can belong to entries of other branches as well.
       api('DELETE', `actions/caches/${id}`);
