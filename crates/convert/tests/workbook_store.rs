@@ -281,3 +281,27 @@ fn measured_reader() {
         serde_json::json!({"kind":kind,"rows":n,"bytes":bytes,"previewUs":initial_us,"openUs":open_us,"windowUs":window_us,"windowBytes":payload.len()})
     );
 }
+
+#[test]
+fn streamed_cells_and_formula_references_cross_chunk_boundaries() {
+    let mut rows = String::new();
+    for row in 2..=18_001 {
+        use std::fmt::Write as _;
+        write!(rows,r#"<row r="{row}"><c r="A{row}" t="str"><v>North Hall &amp; South Hall</v></c><c r="B{row}"><v>{row}</v></c><c r="C{row}"><f>B{row}*$D$2</f><v>{row}</v></c><c r="D{row}"><v>1</v></c><c r="E{row}" t="inlineStr"><is><t>Repeated order</t></is></c></row>"#).unwrap();
+    }
+    assert!(rows.len() > 4 << 20);
+    let s = open(&example(false, &rows), "orders.xlsx");
+    for row in 2..=18_001 {
+        assert_eq!(s.raw(row - 1, 0), "North Hall & South Hall");
+        assert_eq!(s.raw(row - 1, 1), row.to_string());
+        assert_eq!(s.details(row - 1, 2).formula, Some(format!("B{row}*$D$2")));
+    }
+    rows.push_str("<row r='18002'><c></row>");
+    assert!(Store::open(
+        Cursor::new(example(false, &rows)),
+        "orders.xlsx",
+        "",
+        &Default::default()
+    )
+    .is_err());
+}
