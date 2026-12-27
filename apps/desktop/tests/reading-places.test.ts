@@ -148,6 +148,9 @@ describe('private reading places', () => {
     byHandle.set('handle-a', [{ page: 0, note: 'Saved' }]);
     localStorage.setItem('quirehut.reader:old.pdf', JSON.stringify([{ page: 0, note: 'Legacy' }]));
 
+    const reader = mountPlaces('handle-a');
+    await flushPromises();
+    expect(reader.wrapper.text()).toContain('Saved');
     const w = mount(SettingsView);
     await flushPromises();
     const privacyTab = w.findAll('button[role="tab"]').find((b) => b.text().includes('Privacy'));
@@ -162,6 +165,8 @@ describe('private reading places', () => {
 
     expect(calls.some((c) => c.name === 'clearPlaces')).toBe(true);
     expect(byHandle.size).toBe(0);
+    expect(reader.wrapper.text()).not.toContain('Saved');
+    reader.wrapper.unmount();
     expect(localStorage.getItem('quirehut.reader:old.pdf')).toBeNull();
     w.unmount();
   });

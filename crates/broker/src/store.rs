@@ -3212,6 +3212,7 @@ impl Broker {
             }
             Command::FilePlaces { handle } => {
                 let f = self.file_or_session(&handle)?;
+                f.identity.check(&f.path)?;
                 if f.copy {
                     return to_json(crate::FilePlaces {
                         id: String::new(),
@@ -3224,6 +3225,7 @@ impl Broker {
             }
             Command::SavePlaces { handle, places } => {
                 let f = self.file_or_session(&handle)?;
+                f.identity.check(&f.path)?;
                 if f.copy {
                     return to_json(crate::FilePlaces {
                         id: String::new(),
@@ -3236,6 +3238,7 @@ impl Broker {
             }
             Command::SetLastPlace { handle, page } => {
                 let f = self.file_or_session(&handle)?;
+                f.identity.check(&f.path)?;
                 if !f.copy {
                     self.reading.set_last_page(&f.path, page)?;
                 }
@@ -3243,7 +3246,7 @@ impl Broker {
             }
             Command::PlaceStatus { id } => to_json(self.reading.status(&id)),
             Command::ClearPlaces => {
-                self.reading.clear();
+                self.reading.clear()?;
                 done()
             }
             Command::OpenFile { handle } => {

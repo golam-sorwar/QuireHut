@@ -113,7 +113,7 @@ impl ReadingStore {
             turn: Mutex::default(),
         };
         if !on {
-            store.clear();
+            let _ = store.clear();
         }
         store
     }
@@ -126,13 +126,27 @@ impl ReadingStore {
         path.starts_with(&self.scratch) || canonical(path).starts_with(canonical(&self.scratch))
     }
 
-    fn load(&self) -> Vec<Record> {
-        read(&self.file()).unwrap_or_default()
+    fn load(&self) -> Result<Vec<Record>> {
+        if !self.file().try_exists()? {
+            return Ok(Vec::new());
+        }
+        read(&self.file()).ok_or_else(|| FfError::invalid("could not read saved places"))
     }
 
     fn save(&self, records: &mut Vec<Record>) -> Result<()> {
-        records.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-        records.truncate(MAX_REFS);
+        records.sort_by_key(|r| std::cmp::Reverse(r.updated_at));
+        // Never evict a person's notes to remember another reading position.
+        while records.len() > MAX_REFS {
+            let i = records
+                .iter()
+                .rposition(|r| r.places.is_empty())
+                .ok_or_else(|| FfError::invalid("too many saved places"))?;
+            records.remove(i);
+        }
+        let bytes = serde_json::to_vec_pretty(records).map_err(|_| FfError::invalid("saved places"))?;
+        if bytes.len() > 4 << 20 {
+            return Err(FfError::invalid("saved places are full"));
+        }
         write(&self.file(), records)
     }
 
@@ -145,19 +159,16 @@ impl ReadingStore {
         Ok((canonical(path), sha256, meta.len()))
     }
 
-    /// Finds an existing record for this file: exact path first, then same content whose old path is gone.
+    // Equal bytes at another location can belong to a different person.
+    // Only a completed rename can transfer a reference to another path.
     fn find_index(records: &[Record], canon: &Path, sha256: &str) -> Option<usize> {
-        if let Some(i) = records.iter().position(|r| r.path == canon) {
-            return Some(i);
-        }
-        // A file renamed or moved retains its content digest while its old path no longer exists.
-        records.iter().position(|r| r.sha256 == sha256 && !r.path.exists())
+        records.iter().position(|r| r.path == canon && r.sha256 == sha256)
     }
 
     /// Reads the saved places and last page for a file without exposing any path.
     pub fn for_path(&self, path: &Path) -> Result<FilePlaces> {
         let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
-        let (canon, sha256, bytes) = Self::fingerprint(path)?;
+        let (canon, sha256, _) = Self::fingerprint(path)?;
         if !self.on.load(Ordering::Relaxed) || self.is_scratch(&canon) {
             return Ok(FilePlaces {
                 id: String::new(),
@@ -166,31 +177,23 @@ impl ReadingStore {
                 last_page: None,
             });
         }
-        let mut records = self.load();
+        let records = self.load()?;
         if let Some(i) = Self::find_index(&records, &canon, &sha256) {
-            let status = if records[i].sha256 == sha256 {
-                FileRefStatus::Found
-            } else {
-                FileRefStatus::Changed
-            };
-            let path_moved = records[i].path != canon;
-            if path_moved {
-                records[i].path = canon;
-                records[i].bytes = bytes;
-                records[i].updated_at = now_secs();
-                let _ = self.save(&mut records);
-            }
             let r = &records[i];
             return Ok(FilePlaces {
                 id: r.id.clone(),
-                status,
+                status: FileRefStatus::Found,
                 places: r.places.clone(),
                 last_page: r.last_page,
             });
         }
         Ok(FilePlaces {
             id: String::new(),
-            status: FileRefStatus::Found,
+            status: if records.iter().any(|r| r.path == canon) {
+                FileRefStatus::Changed
+            } else {
+                FileRefStatus::Found
+            },
             places: vec![],
             last_page: None,
         })
@@ -200,6 +203,9 @@ impl ReadingStore {
     pub fn set_places(&self, path: &Path, places: Vec<ReadingPlace>) -> Result<FilePlaces> {
         let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
         let (canon, sha256, bytes) = Self::fingerprint(path)?;
+        if places.len() > MAX_PLACES {
+            return Err(FfError::invalid("too many places for this file"));
+        }
         let cleaned = clean_places(places);
         if !self.on.load(Ordering::Relaxed) || self.is_scratch(&canon) {
             return Ok(FilePlaces {
@@ -209,7 +215,7 @@ impl ReadingStore {
                 last_page: None,
             });
         }
-        let mut records = self.load();
+        let mut records = self.load()?;
         let at = now_secs();
         let idx = if let Some(i) = Self::find_index(&records, &canon, &sha256) {
             records[i].path = canon;
@@ -253,7 +259,7 @@ impl ReadingStore {
         if self.is_scratch(&canon) {
             return Ok(());
         }
-        let mut records = self.load();
+        let mut records = self.load()?;
         let at = now_secs();
         if let Some(i) = Self::find_index(&records, &canon, &sha256) {
             records[i].path = canon;
@@ -286,7 +292,9 @@ impl ReadingStore {
         if id.is_empty() || !self.on.load(Ordering::Relaxed) {
             return FileRefStatus::Missing;
         }
-        let records = self.load();
+        let Ok(records) = self.load() else {
+            return FileRefStatus::Missing;
+        };
         let Some(rec) = records.iter().find(|r| r.id == id) else {
             return FileRefStatus::Missing;
         };
@@ -313,7 +321,7 @@ impl ReadingStore {
         if moved.is_empty() {
             return;
         }
-        let mut records = self.load();
+        let Ok(mut records) = self.load() else { return };
         let mut changed = false;
         for rec in &mut records {
             if let Some((_, to)) = moved.iter().find(|(from, _)| rec.path == *from) {
@@ -327,15 +335,19 @@ impl ReadingStore {
         }
     }
 
-    pub fn clear(&self) {
+    pub fn clear(&self) -> Result<()> {
         let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
-        let _ = fs::remove_file(self.file());
+        match fs::remove_file(self.file()) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e.into()),
+        }
     }
 
     pub fn keep(&self, on: bool) {
         self.on.store(on, Ordering::Relaxed);
         if !on {
-            self.clear();
+            let _ = self.clear();
         }
     }
 }
@@ -491,6 +503,35 @@ mod tests {
     }
 
     #[test]
+    fn replacing_a_file_does_not_transfer_private_notes_even_after_turning_a_page() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("report.pdf");
+        let store = ReadingStore::new(&dir.path().join("cfg"), &dir.path().join("scratch"), true);
+        fs::write(&file, b"one").unwrap();
+        store
+            .set_places(
+                &file,
+                vec![ReadingPlace {
+                    page: 0,
+                    note: "Private".into(),
+                }],
+            )
+            .unwrap();
+        store.set_last_page(&file, Some(4)).unwrap();
+        fs::write(&file, b"two").unwrap();
+        let changed = store.for_path(&file).unwrap();
+        assert_eq!(changed.status, FileRefStatus::Changed);
+        assert!(changed.places.is_empty());
+        assert_eq!(changed.last_page, None);
+        store.set_last_page(&file, Some(2)).unwrap();
+        assert!(store.for_path(&file).unwrap().places.is_empty());
+        fs::write(&file, b"one").unwrap();
+        assert_eq!(store.for_path(&file).unwrap().places[0].note, "Private");
+        fs::rename(&file, dir.path().join("copy.pdf")).unwrap();
+        assert!(store.for_path(&dir.path().join("copy.pdf")).unwrap().places.is_empty());
+    }
+
+    #[test]
     fn clear_removes_all_saved_places_and_last_pages() {
         let dir = tempfile::tempdir().unwrap();
         let pdf = dir.path().join("book.pdf");
@@ -511,7 +552,7 @@ mod tests {
         store.set_last_page(&pdf, Some(12)).unwrap();
         assert_eq!(store.for_path(&pdf).unwrap().last_page, Some(12));
 
-        store.clear();
+        store.clear().unwrap();
         assert!(!cfg.join("places.json").exists());
         let after = store.for_path(&pdf).unwrap();
         assert!(after.places.is_empty());

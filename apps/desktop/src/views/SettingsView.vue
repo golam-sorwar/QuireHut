@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { clearedPlaces } from '@/editor/lastPlace';
 import { computed, onMounted, ref, watch } from 'vue';
 import type { ScratchPlace } from '@/bindings/ScratchPlace';
 import type { Settings } from '@/bindings/Settings';
@@ -77,6 +78,7 @@ async function clearPrivateNotes() {
   try {
     await call('clearPlaces');
     clearLegacyPlaces();
+    clearedPlaces.value++;
     notify('Private notes cleared', 'Saved reading places and notes were removed from this computer.');
   } catch (e) {
     report(e);
