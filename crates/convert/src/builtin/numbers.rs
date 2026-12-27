@@ -71,6 +71,7 @@ struct Section {
 /// What is shown for a value.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Shown {
+    pub date: bool,
     pub text: String,
     pub colour: Option<Rgb>,
     /// A letter that fills the rest of the cell, and where it stands in the text.
@@ -394,6 +395,7 @@ pub fn show(v: f64, code: &str, late: bool) -> Shown {
         .iter()
         .any(|p| matches!(p, Part::Date(..) | Part::Total(..) | Part::Half(_)))
     {
+        out.date = true;
         if v < 0.0 {
             out.text = "########".into();
         } else {

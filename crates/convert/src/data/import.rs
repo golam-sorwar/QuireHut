@@ -31,9 +31,9 @@ const CP1252_HIGH: [char; 32] = [
 
 type Zip<'a> = zip::ZipArchive<std::io::Cursor<&'a [u8]>>;
 
-struct ParsedRow {
-    source_row: usize,
-    cells: Vec<String>,
+pub(crate) struct ParsedRow {
+    pub(crate) source_row: usize,
+    pub(crate) cells: Vec<String>,
     formulas: Vec<Option<String>>,
     doubtful: Vec<usize>,
 }
@@ -91,7 +91,11 @@ fn file_extension(name: &str) -> Option<String> {
 
 // ---- CSV / TSV decoding and RFC-4180 parsing ----
 
-fn decode_text(bytes: &[u8], requested: Option<&str>, warnings: &mut Vec<Warning>) -> Result<(String, String)> {
+pub(crate) fn decode_text(
+    bytes: &[u8],
+    requested: Option<&str>,
+    warnings: &mut Vec<Warning>,
+) -> Result<(String, String)> {
     if let Some(enc) = requested {
         let norm = enc.trim().to_ascii_lowercase();
         return match norm.as_str() {
@@ -193,7 +197,7 @@ fn decode_latin1(bytes: &[u8]) -> String {
     out
 }
 
-fn detect_delimiter(text: &str, ext: Option<&str>) -> char {
+pub(crate) fn detect_delimiter(text: &str, ext: Option<&str>) -> char {
     if matches!(ext, Some("tsv" | "tab")) {
         return '\t';
     }
@@ -230,7 +234,11 @@ fn detect_delimiter(text: &str, ext: Option<&str>) -> char {
     best_delim
 }
 
-fn parse_csv_records(text: &str, delimiter: char, max_records: Option<usize>) -> Result<(Vec<ParsedRow>, bool)> {
+pub(crate) fn parse_csv_records(
+    text: &str,
+    delimiter: char,
+    max_records: Option<usize>,
+) -> Result<(Vec<ParsedRow>, bool)> {
     let mut rows = Vec::new();
     let mut chars = text.chars().peekable();
     let mut line_no: usize = 1;
