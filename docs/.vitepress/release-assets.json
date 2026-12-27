@@ -1,40 +1,40 @@
 {
-  "tag": "v1.0.1",
-  "version": "1.0.1",
-  "publishedAt": "2026-12-26",
-  "releaseUrl": "https://github.com/golam-sorwar/QuireHut/releases/tag/v1.0.1",
+  "tag": "v1.1.0",
+  "version": "1.1.0",
+  "publishedAt": "2026-12-27",
+  "releaseUrl": "https://github.com/golam-sorwar/QuireHut/releases/tag/v1.1.0",
   "latestUrl": "https://github.com/golam-sorwar/QuireHut/releases/latest",
   "checksumsUrl": "https://github.com/golam-sorwar/QuireHut/releases/latest/download/SHA256SUMS.txt",
   "assets": {
     "QuireHut-windows-x64-setup.exe": {
       "filename": "QuireHut-windows-x64-setup.exe",
-      "bytes": 432656682,
-      "size": "433 MB"
+      "bytes": 437944453,
+      "size": "438 MB"
     },
     "QuireHut-macos-apple-silicon.dmg": {
       "filename": "QuireHut-macos-apple-silicon.dmg",
-      "bytes": 164458401,
-      "size": "164 MB"
+      "bytes": 169805774,
+      "size": "170 MB"
     },
     "QuireHut-macos-intel.dmg": {
       "filename": "QuireHut-macos-intel.dmg",
-      "bytes": 174513771,
-      "size": "175 MB"
+      "bytes": 179975407,
+      "size": "180 MB"
     },
     "QuireHut-linux-x64.deb": {
       "filename": "QuireHut-linux-x64.deb",
-      "bytes": 169813176,
-      "size": "170 MB"
+      "bytes": 175247822,
+      "size": "175 MB"
     },
     "QuireHut-linux-x64.AppImage": {
       "filename": "QuireHut-linux-x64.AppImage",
-      "bytes": 237967864,
-      "size": "238 MB"
+      "bytes": 243354104,
+      "size": "243 MB"
     },
     "QuireHut-linux-x64-setup.tar.gz": {
       "filename": "QuireHut-linux-x64-setup.tar.gz",
-      "bytes": 237348094,
-      "size": "237 MB"
+      "bytes": 242731206,
+      "size": "243 MB"
     }
   }
 }
