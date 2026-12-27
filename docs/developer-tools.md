@@ -4,7 +4,7 @@ outline: 2
 
 # Developer Tools {#developer-tools-and-email-sandbox}
 
-Open **All tools → Developer Tools**. Choose a tool from the list or type a task such as **Base64** or **cron** in **Search tools**. The eight shortcuts below follow the app’s order. The two text shortcuts share one set of tabs. Logs, settings, browser recordings and tokens share another. Switch tabs to return to a draft.
+Open **All tools → Developer Tools**. Choose a tool from the list or type a task such as **Base64** or **cron** in **Search tools**. The shortcuts below follow the app’s order. The two text shortcuts share one set of tabs. Logs, settings, browser recordings and tokens share another. Switch tabs to return to a draft.
 
 If your copy has **Structured Data** and **Code from JSON** as separate tools, those tasks now share [JSON Studio](#json-studio). Check the [release notes](https://github.com/golam-sorwar/QuireHut/releases) for your version.
 
@@ -232,3 +232,16 @@ payload,label,copies
 ![Eight valid labels on two sheets with two exclusions confirmed and a numbered layout of the first page](screenshots/developer-labels.png)
 
 [All Developer Tools](#other-tools) · [Command line](cli.md) · [Technical limitations](limitations-reference.md)
+
+## API Studio
+
+Choose **API Studio** to design a request. Pick the method and fill in the address, query, headers and body. For a variable named host, write <code v-pre>{{host}}</code> and enter its value under **Variables**. Mark credentials as secret before typing them. Use placeholders in the body. **Save project** and **Export project** need a new file name. Secret fields reopen empty. The examples under **Code** leave out secret values.
+
+### Test two linked tables
+
+1. Open **Sample data → Create linked tables**. Choose **Generate rows** to make 50 customers and 80 orders. Check that the orders refer to customer numbers. Reuse the same starting number to repeat a sample.
+2. In **Mock server**, choose **Add table routes** for customers. Choose **Start server**. A port of zero lets QuireHut find a free one.
+3. In **Requests**, choose **GET → Use server address → Send request**. Check the status, time, size and response headers. For a field check, enter `0.id` and the first customer’s number.
+4. Choose **Open as table** for an array of records or **Open in JSON Studio** to explore the result. Return to **Mock server** to **Reset data** or **Stop server**.
+
+Use HTTP with localhost or a loopback address. QuireHut does not follow redirects. An outside request can be copied as cURL. Running copied code in another program can send a real request. Use made-up data. Other programs on this computer can contact a running mock server. Changes to records last until you reset or stop it.

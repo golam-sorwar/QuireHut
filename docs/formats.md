@@ -36,6 +36,10 @@ You can open JFIF pictures as JPEGs. Icons can contain several sizes. QuireHut o
 
 ## Documents
 
+[Spreadsheet Studio](help.md#data-studio) reads CSV, TSV and XLSX. It saves a table of displayed values as CSV or XLSX. [Document Studio](help.md#document-studio) previews DOCX, PPTX, ODT, ODS, RTF, plain text and local HTML. Older Word, PowerPoint and Excel files and ODP presentations need LibreOffice. Save a PDF copy or export plain text or Markdown.
+
+[Notes & Reminders](help.md#notes-and-reminders) uses Markdown files and a separate folder for pictures. [The request editor](developer-tools.md#api-studio) uses JSON project files. Sample rows can be saved as JSON, JSON Lines, CSV, Excel or SQL text.
+
 | From | To | How |
 | --- | --- | --- |
 | Word (.docx), Excel (.xlsx), PowerPoint (.pptx), CSV, RTF, OpenDocument text and spreadsheets | PDF | Built in. If LibreOffice is on the computer, it is used instead because it keeps more of the layout |

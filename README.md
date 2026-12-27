@@ -46,6 +46,10 @@ The pictures show the version in development. [Step-by-step guides](https://quir
 
 <a id="install"></a>
 
+### On the development branch
+
+Open CSV, TSV and XLSX files in [Spreadsheet Studio](docs/help.md#data-studio). Compare a range or save filtered rows to a new file. [Document Studio](docs/help.md#document-studio) lets you search a Word file and edit a PDF copy. [Notes & Reminders](docs/help.md#notes-and-reminders) keeps Markdown notes in your folder. [API Studio](docs/developer-tools.md#api-studio) tests requests on this computer.
+
 ## Download
 
 Links download the [latest release](https://github.com/golam-sorwar/QuireHut/releases/latest). Sizes are approximate and may change between releases.

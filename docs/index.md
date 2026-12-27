@@ -17,6 +17,10 @@ titleTemplate: false
 Yes. The [Apache 2.0 licence](https://github.com/golam-sorwar/QuireHut/blob/main/LICENSE) allows commercial use. There is no subscription, account or usage quota. Some operations have [file size limits](limits.md).
 :::
 
+::: details What’s new on the development branch?
+[Find a row and save a filtered spreadsheet](tools.md#data-studio), [read a document](help.md#document-studio) or [set a reminder for a note](help.md#notes-and-reminders). Developers can [test a local server](developer-tools.md#api-studio). Check the [release notes](https://github.com/golam-sorwar/QuireHut/releases) for your version.
+:::
+
 ::: details Will my original change?
 Save a copy and check it before you share it. Some tools offer to replace a file if you confirm. Read the warnings, especially when [converting formats](formats.md) or working with [signed PDFs](help.md#passwords-and-signatures).
 :::

@@ -129,20 +129,30 @@ To share a report, gather the Markdown file and any pictures or data files it us
 
 Remote images are not fetched. If a drawing appears as source text, check [supported diagram syntax](diagrams.md) and [export settings](help.md#markdown-to-pdf).
 
-## Data Studio
+## Spreadsheet Studio {#data-studio}
+
+### Find an order and save one campus
+
+1. Open a CSV, TSV or XLSX file. Press **Ctrl+F** (**⌘F** on Mac) and type the full order number, including any leading zeros.
+2. Press **Escape**. With the grid in focus, press **Shift+Space** to select the row. Press **Ctrl+P** (**⌘P** on Mac) and check the number of rows before printing.
+3. Filter the campus column to one value. Choose **Save a copy → Visible rows** and check the count. Pick Excel or CSV and a new file name.
+
+### Read a letter and set a reminder
+
+Search the [document preview](help.md#document-studio) for a date. Choose **New note**, write down the date and choose **Remind me**. Use **Pick a date** and **Save reminder**. The reminder opens your [note](help.md#notes-and-reminders).
 
 ### Compare spreadsheets offline
 
 To find changed or missing orders, use two Excel or CSV files with a shared order number column.
 
-1. Open **Data Studio**. Use **Choose left file** for the earlier list and **Choose right file** for the newer one.
-2. Choose **Match columns**. Pair the order number columns and tick **Key** for that row. Check the other column pairs.
+1. Open **Spreadsheet Studio → Compare two files**. Use **Choose first file** for the earlier list and **Choose second file** for the newer one.
+2. Choose **Match columns**. Pair the order number columns and tick **Identifies a row** for that row. Check the other column pairs.
 3. Select **Compare tables**. Review changed rows and orders found on only one side. Resolve duplicate keys against the originals.
 4. Choose **Save results → Save Excel workbook** to keep a report with your review decisions.
 
 A repeated key can make a match uncertain. Check date order and currency units in both sources before relying on [the comparison](help.md#data-studio).
 
-![Data Studio showing totals and each changed payment](screenshots/data-studio.webp)
+[Try a request with linked sample orders in Developer Tools](developer-tools.md#api-studio).
 
 ## Capture and media
 

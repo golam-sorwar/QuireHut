@@ -34,6 +34,13 @@ Check this page before an important task. Keep your original and look over the s
 - **Photoshop files** open as one finished picture, without layers.
 - **Icons** open at one size. Version 1.0.1 may refuse icons containing a PNG without transparency. The next release can open these when only one picture matches the selected size.
 
+## Spreadsheets, document previews and notes
+
+- **Spreadsheet Studio** shows saved formula results. It cannot calculate missing results. A saved table leaves out formulas, colours, hidden rows and hidden columns. Review long numbers and dates before sharing.
+- **Document Studio** shows a preview. The page breaks can differ from the original. Text export leaves out pictures.
+- **Notes & Reminders** can open a note from a reminder. It cannot jump to a place in a document. Alerts need QuireHut to be running. Missed reminders appear when you reopen it. A sudden stop can lose the last few letters if they are still being saved. Wait for **Saved** before quitting.
+- [The request editor](developer-tools.md#api-studio) sends only to this computer. The mock server stops when QuireHut quits. It cannot test a remote service.
+
 ## Office files and Markdown
 
 - **Office to PDF.** Lines and pages can break in other places. Shadows, some drawings and the newest chart types may be missing. The result names what it lost.
