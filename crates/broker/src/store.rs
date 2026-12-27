@@ -72,6 +72,8 @@ pub(crate) struct State {
     replacement: Option<(String, TransferRequest, transfer::Prepared)>,
     pub(crate) files: HashMap<String, FileRef>,
     sessions: HashMap<String, Sess>,
+    pub(crate) office_jobs: HashMap<String, String>,
+    pub(crate) preview_sources: HashMap<String, FileRef>,
     grants: HashMap<String, Allowed>,
     settings: Settings,
 }
@@ -661,7 +663,7 @@ impl Broker {
     pub(crate) fn file(&self, h: &str) -> Result<FileRef> {
         self.lock().files.get(h).cloned().ok_or_else(|| missing("file"))
     }
-    fn input(f: &FileRef) -> Input {
+    pub(crate) fn input(f: &FileRef) -> Input {
         Input {
             path: f.path.clone(),
             name: f.name.clone(),
@@ -834,12 +836,15 @@ impl Broker {
         })
     }
     fn show(&self, s: &str, a: Answer) -> Result<Reply> {
+        to_json(self.session_info(s, a)?)
+    }
+    pub(crate) fn session_info(&self, s: &str, a: Answer) -> Result<Session> {
         let Answer::Info { info, warnings } = a else {
             return Err(FfError::WorkerCrashed);
         };
         let st = self.lock();
         let x = st.sessions.get(s).ok_or_else(|| missing("document"))?;
-        to_json(Session {
+        Ok(Session {
             session: s.into(),
             name: x.file.name.clone(),
             bytes: x.file.identity.len,
@@ -859,7 +864,13 @@ impl Broker {
         self.history.add(&[path], Visit::Opened);
         Ok(opened)
     }
-    fn open_file(&self, f: FileRef, edits: Vec<Edit>, at: usize, saved_at: usize) -> Result<(String, Answer)> {
+    pub(crate) fn open_file(
+        &self,
+        f: FileRef,
+        edits: Vec<Edit>,
+        at: usize,
+        saved_at: usize,
+    ) -> Result<(String, Answer)> {
         f.identity.check(&f.path)?;
         let s = id();
         let input = Self::input(&f);
@@ -893,6 +904,9 @@ impl Broker {
     }
     /// Opens a file, or a second view of a document as it is now. Tools get the latter from an open document.
     fn open_again(&self, handle: &str) -> Result<(String, Answer)> {
+        if self.lock().preview_sources.contains_key(handle) {
+            return Err(FfError::invalid("Save the preview as a PDF before editing."));
+        }
         let now = self
             .lock()
             .sessions
@@ -908,6 +922,9 @@ impl Broker {
     }
     /// The present state, unless it is being saved and so must not change.
     fn editable(&self, s: &str) -> Result<Doc> {
+        if self.lock().preview_sources.contains_key(s) {
+            return Err(FfError::invalid("Save the preview as a PDF before editing."));
+        }
         if self.lock().sessions.get(s).is_some_and(|x| x.saving) {
             return Err(busy());
         }
@@ -1640,12 +1657,24 @@ impl Broker {
             return Err(FfError::invalid("choose a file name"));
         };
         let d = self.doc(s)?;
-        let own = self
-            .lock()
-            .sessions
-            .get(s)
-            .map(|x| x.file.clone())
-            .ok_or_else(|| missing("document"))?;
+        let (own, original) = {
+            let state = self.lock();
+            let own = state
+                .sessions
+                .get(s)
+                .map(|x| x.file.clone())
+                .ok_or_else(|| missing("document"))?;
+            (own, state.preview_sources.get(s).cloned())
+        };
+        if let Some(f) = &original {
+            keep_original(
+                &to,
+                &[
+                    (f.path.clone(), f.identity.clone()),
+                    (own.path.clone(), own.identity.clone()),
+                ],
+            )?;
+        }
         let same = Identity::of(&to).is_ok_and(|i| i.same_file(&own.identity)) || to == own.path;
         let (a, _) = self.viewer.ask(Some(&d), Ask::Goto { id: s.into(), at: d.at })?;
         if same {
@@ -1679,11 +1708,14 @@ impl Broker {
             to.parent().unwrap_or(Path::new(".")).to_path_buf(),
             to.file_name().unwrap_or_default().to_string_lossy().into_owned(),
         );
-        let guards: Vec<_> = if same || !changed {
+        let mut guards: Vec<_> = if same || !changed {
             vec![(own.path.clone(), own.identity.clone())]
         } else {
             vec![]
         };
+        if let Some(f) = original {
+            guards.push((f.path, f.identity));
+        }
         let r = publish(&f.path, &dir, &name, Conflict::Replace, &guards);
         let _ = fs::remove_file(&f.path);
         r?;
@@ -2032,8 +2064,17 @@ impl Broker {
             }
             Command::Close { session } => {
                 self.recovery.drop(&session);
-                if self.lock().sessions.remove(&session).is_some() && self.viewer.running() {
-                    let _ = self.viewer.ask(None, Ask::Close { id: session });
+                let (closed, preview) = {
+                    let mut state = self.lock();
+                    (state.sessions.remove(&session), state.preview_sources.remove(&session))
+                };
+                if let Some(closed) = closed {
+                    if self.viewer.running() {
+                        let _ = self.viewer.ask(None, Ask::Close { id: session });
+                    }
+                    if preview.is_some() {
+                        fs::remove_file(closed.file.path)?;
+                    }
                 }
                 done()
             }
