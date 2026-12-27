@@ -649,7 +649,8 @@ fn worksheet(input: impl Read, s: &mut Store, layout: &mut Layout, strings: &[Sp
     let mut all_text = true;
     let mut heading = None;
     let mut first = None;
-    let mut widths = vec![84.; MAX_COLUMNS];
+    // -1 marks "no width stored in file" so the UI auto-fits it without conflating with an explicit 84px width.
+    let mut widths = vec![-1.; MAX_COLUMNS];
     let mut width_work = 0usize;
     let mut merged_rows = 0;
     let mut no_result = 0;
@@ -681,7 +682,7 @@ fn worksheet(input: impl Read, s: &mut Store, layout: &mut Layout, strings: &[Sp
                     at("width")
                         .and_then(|v| v.parse::<f64>().ok())
                         .filter(|w| w.is_finite())
-                        .map_or(84., |w| (w.clamp(0., 255.) * 7.).round())
+                        .map_or(-1., |w| (w.clamp(0., 255.) * 7.).round())
                 };
                 widths[from - 1..to].fill(width);
             }

@@ -583,7 +583,7 @@ impl Store {
                         } else {
                             lv.col_count += 1;
                             if at - 1 <= self.sheet.widths.len() {
-                                self.sheet.widths.insert(at - 1, 0.0);
+                                self.sheet.widths.insert(at - 1, -1.0);
                             }
                             if at <= self.sheet.frozen_columns {
                                 self.sheet.frozen_columns += 1;

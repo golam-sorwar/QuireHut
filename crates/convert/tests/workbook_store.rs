@@ -305,3 +305,60 @@ fn streamed_cells_and_formula_references_cross_chunk_boundaries() {
     )
     .is_err());
 }
+
+#[test]
+fn xlsx_missing_widths_stay_distinct_and_are_not_written_on_save() {
+    use std::io::Write;
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().join("base.xlsx");
+    ff_convert::workbook::save::blank(std::fs::File::create(&base).unwrap()).unwrap();
+    let path = dir.path().join("widths.xlsx");
+    {
+        let mut z = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        let mut src = zip::ZipArchive::new(std::fs::File::open(&base).unwrap()).unwrap();
+        for i in 0..src.len() {
+            let mut f = src.by_index(i).unwrap();
+            let name = f.name().unwrap().into_owned();
+            let opts = zip::write::SimpleFileOptions::default();
+            if name == "xl/worksheets/sheet1.xml" {
+                let xml = r#"<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cols><col min="2" max="2" width="20" customWidth="1"/><col min="3" max="3" hidden="1"/></cols><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Date</t></is></c><c r="B1" t="inlineStr"><is><t>Name</t></is></c><c r="C1" t="inlineStr"><is><t>Secret</t></is></c></row><row r="2"><c r="A2" t="d"><v>2024-03-15</v></c><c r="B2" t="inlineStr"><is><t>Alice</t></is></c><c r="C2" t="inlineStr"><is><t>x</t></is></c></row></sheetData></worksheet>"#;
+                z.start_file(&name, opts).unwrap();
+                z.write_all(xml.as_bytes()).unwrap();
+            } else {
+                z.start_file(&name, opts).unwrap();
+                std::io::copy(&mut f, &mut z).unwrap();
+            }
+        }
+        z.finish().unwrap();
+    }
+    let store = Store::open(
+        std::fs::File::open(&path).unwrap(),
+        "widths.xlsx",
+        "",
+        &Default::default(),
+    )
+    .unwrap();
+    assert_eq!(store.widths()[0], -1.0, "missing width must be -1, not 84");
+    assert_eq!(store.widths()[1], 140.0, "explicit width=20 must stay 140px");
+    assert_eq!(store.widths()[2], 0.0, "hidden col must stay 0");
+    assert_eq!(store.hidden_columns(), &[3]);
+
+    let out = dir.path().join("widths-saved.xlsx");
+    ff_convert::workbook::edit::run(
+        &path,
+        "widths.xlsx",
+        &serde_json::json!({"sheet":"Data","edits":[{"row":2,"column":2,"kind":"text","value":"Bob"}]}),
+        Some(&out),
+    )
+    .unwrap();
+    let reopened = Store::open(
+        std::fs::File::open(&out).unwrap(),
+        "widths-saved.xlsx",
+        "",
+        &Default::default(),
+    )
+    .unwrap();
+    assert_eq!(reopened.widths()[0], -1.0, "save must not invent a width for col A");
+    assert_eq!(reopened.widths()[1], 140.0);
+    assert_eq!(reopened.hidden_columns(), &[3]);
+}
