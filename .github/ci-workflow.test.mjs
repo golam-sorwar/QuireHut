@@ -22,8 +22,8 @@ test('the cache includes the ff dependency and excludes every workspace package'
   for (const { name } of readWorkspace(process.cwd())) ok(excluded(name), name);
 });
 
-test('the earlier main cache can supply dependencies without restoring workspace outputs into a build', (t) => {
-  const cwd = mkdtempSync(join(tmpdir(), 'earlier-cache-'));
+test('restored dependencies never bring outputs of the workspace into a build', (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), 'restored-cache-'));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const env = { ...process.env, RUNNER_TEMP: cwd, GITHUB_OUTPUT: join(cwd, 'output') };
   const step = workflow.split('        id: found\n        run: |\n')[1].split('\n      - ')[0];
@@ -36,17 +36,146 @@ test('the earlier main cache can supply dependencies without restoring workspace
   strictEqual(readFileSync(env.GITHUB_OUTPUT, 'utf8'), 'libraries=false\nlibraries=true\n');
   for (const name of packages) ok(!existsSync(join(root, name)), name);
   for (const name of ['ff', 'image']) ok(existsSync(join(root, name)), name);
-  const earlier = workflow.split('      - &earlier')[1].split('      - &found')[0];
-  match(earlier, /steps.primary.outputs.found != 'true'/);
-  match(earlier, /shared-key: \*previous-key\s+cache-bin: false\s+cache-targets: true\s+save-if: false/);
-  const key = workflow.match(/shared-key: &previous-key (.+)/)[1];
-  strictEqual(key, "ci-${{ github.job }}-${{ matrix.os }}-${{ matrix.os == 'ubuntu-24.04' && 'heif' || 'base' }}");
-  const policy = workflow.split('      - &local-cache')[1].split('      - &primary')[0];
-  match(policy, /head.repo.full_name == github.repository/);
-  match(policy, /user.login == github.repository_owner && github.actor == github.repository_owner/);
-  match(policy, /github.ref == format\('refs\/pull\/\{0\}\/merge'/);
-  match(policy, /lookup-only: true\s+save-if: false/);
-  match(policy, /github.job == 'test' && steps.pr-cache.outputs.allowed == 'true' &&\s+steps.previous.outputs.cache-hit == 'false'/);
+});
+
+/** The jobs of a workflow by name, with the steps that an alias repeats written out. */
+function jobsOf(source) {
+  const anchors = new Map(
+    [...source.matchAll(/^      - &([\w-]+)\n((?: {8}.*\n|\n)+)/gm)].map(([, name, step]) => [name, `      - &${name}\n${step}`]),
+  );
+  const parts = source.split('\njobs:\n')[1].split(/^  ([\w-]+):\n/m);
+  const jobs = {};
+  for (let i = 1; i < parts.length; i += 2)
+    jobs[parts[i]] = parts[i + 1].replace(/^      - \*([\w-]+)\n/gm, (_, name) => anchors.get(name));
+  return jobs;
+}
+const stepsOf = (job) => (job.split(/^    steps:\n/m)[1] ?? '').split(/^(?=      - )/m);
+/** The value of a key, also when it is folded over several lines. */
+const valueOf = (step, key) =>
+  step
+    .match(new RegExp(`^( +(?:- )?)${key}: (?:>-\\n((?:\\1 +.*\\n)+)|(.*)\\n)`, 'm'))
+    ?.slice(2)
+    .find(Boolean)
+    ?.trim();
+
+/** The expression as GitHub reads it. Everything a step could have found counts as missing, which is when it saves. */
+function allows(expression, github) {
+  const text = expression.replace(/^\$\{\{|\}\}$/g, '').replace(/steps\.[\w.-]+/g, "''");
+  return Boolean(
+    new Function('github', 'runner', 'matrix', 'needs', 'inputs', 'cancelled', `return (${text})`)(
+      github,
+      { os: 'Linux' },
+      { media: 'linux-x64' },
+      { scope: { outputs: { packages: 'all', route: 'full' } } },
+      {},
+      () => false,
+    ),
+  );
+}
+const owner = { repository: 'golam-sorwar/QuireHut', repository_owner: 'golam-sorwar', actor: 'golam-sorwar' };
+const onMain = { ...owner, event_name: 'workflow_dispatch', ref: 'refs/heads/main' };
+const elsewhere = [
+  { ...owner, event_name: 'pull_request', ref: 'refs/pull/7/merge', event: { pull_request: { number: 7 } } },
+  { ...owner, event_name: 'pull_request', ref: 'refs/pull/7/merge', actor: 'someone', event: { pull_request: { number: 7 } } },
+  { ...owner, event_name: 'workflow_dispatch', ref: 'refs/heads/work/other' },
+];
+
+test('every lint and test job that builds Rust restores its libraries and saves them only on main', () => {
+  const jobs = jobsOf(workflow);
+  const building = Object.keys(jobs).filter((name) => /cargo (?:build|clippy|test) /.test(jobs[name]));
+  deepStrictEqual(building, ['lint', 'test']);
+  for (const name of building) {
+    const steps = stepsOf(jobs[name]);
+    const at = steps.findIndex((step) => /uses: Swatinem\/rust-cache@[0-9a-f]{40} /.test(step));
+    ok(at > 0 && at < steps.findIndex((step) => /cargo (?:build|clippy|test) /.test(step)), name);
+    // One step restores at once and saves at the end of the job. A condition would leave a system without either.
+    strictEqual(steps.filter((step) => step.includes('Swatinem/rust-cache@')).length, 1, name);
+    strictEqual(valueOf(steps[at], 'if'), undefined, name);
+    ok(!steps[at].includes('lookup-only'));
+    const save = valueOf(steps[at], 'save-if');
+    ok(allows(save, onMain), name);
+    for (const github of elsewhere) ok(!allows(save, github), `${name} ${github.ref}`);
+    match(
+      valueOf(steps[at], 'shared-key'),
+      /^ci-\$\{\{ github\.job \}\}-\$\{\{ matrix\.os \}\}-\$\{\{ matrix\.os == 'ubuntu-24\.04' && 'heif' \|\| 'base' \}\}-\$\{\{ needs\.scope\.outputs\.profile \}\}$/,
+    );
+  }
+});
+
+test('nothing in a pull request can save a cache', () => {
+  for (const file of ['ci', 'site']) {
+    const source = readFileSync(`.github/workflows/${file}.yml`, 'utf8');
+    let saving = 0;
+    for (const step of Object.values(jobsOf(source)).flatMap(stepsOf)) {
+      const action = step.match(/uses: ([\w./-]+)@/)?.[1] ?? '';
+      // The plain action restores and saves. Only its two halves let a run do one without the other.
+      ok(action !== 'actions/cache', step);
+      let save;
+      if (action === 'actions/cache/save') save = valueOf(step, 'if');
+      else if (action === 'Swatinem/rust-cache') save = valueOf(step, 'save-if');
+      else if (action === 'actions/setup-node') {
+        save = valueOf(step, 'cache');
+        // Without this the action could choose a cache of its own.
+        strictEqual(valueOf(step, 'package-manager-cache'), 'false', step);
+      } else {
+        if (/^(?:actions|pnpm)\/(?:action-)?setup/.test(action)) ok(!/\bcache:/.test(step), step);
+        continue;
+      }
+      saving += 1;
+      ok(save && allows(save, onMain), step);
+      for (const github of elsewhere) ok(!allows(save, github), step);
+    }
+    ok(saving > 0, file);
+  }
+});
+
+test('the entries that only a release needs are read in every run on main, under the keys of the release', () => {
+  const release = readFileSync('.github/workflows/release.yml', 'utf8');
+  const jobs = jobsOf(workflow);
+  const plain = (text) => text.replace(/^ +/gm, '').trim();
+  // The same program gives both workflows the parts of the keys.
+  const pins = (source) => plain(source.split('node <<\'NODE\' >> "$GITHUB_OUTPUT"\n')[1].split(/^ +NODE$/m)[0]);
+  strictEqual(pins(workflow), pins(release));
+  const hashes = (text) => [...text.matchAll(/hashFiles\([^)]*\)/g)].map(([call]) => call);
+  const known = new Set(hashes(release));
+  const read = [...stepsOf(jobs.caches), ...stepsOf(jobs.test)].filter((step) => step.includes('actions/cache/restore@'));
+  const named = new Map([...workflow.matchAll(/: &([\w-]+) (.+)$/gm)].map(([, name, key]) => [name, key]));
+  const keys = read
+    .map((step) => step.match(/\bkey: (?:&[\w-]+ )?(?:\*([\w-]+)|(.+))/))
+    .map(([, name, key]) => named.get(name) ?? key);
+  for (const [start, names] of [
+    ['media-', ['windows-x64', 'macos-intel']],
+    ['ocr-', ['ubuntu-24.04', 'macos-15', 'macos-15-intel', 'windows-2022']],
+    ['mac-tools-', ['macos-15-intel']],
+    ['model-data-', ['']],
+  ])
+    for (const name of names) {
+      const key = keys.find((k) => k.startsWith(start + name + (name ? '-${{' : '${{')));
+      ok(key, start + name);
+      for (const call of hashes(key)) ok(known.has(call), call);
+    }
+  // The systems that run the tests read their own media engine there.
+  ok(keys.some((k) => k.startsWith('media-${{ matrix.media }}-')));
+  // A Windows entry has another version, so only a Windows machine finds it, and only after its tests.
+  const steps = stepsOf(jobs.test);
+  ok(steps.findIndex((s) => /key: &ocr-windows /.test(s)) > steps.findIndex((s) => /name: Interrupted batch/.test(s)));
+});
+
+test('the caches are cleaned in a last job on main that cannot fail a run', () => {
+  const { caches, ...others } = jobsOf(workflow);
+  strictEqual(valueOf(caches, 'needs'), '[scope, lint, test]');
+  strictEqual(valueOf(caches, 'continue-on-error'), 'true');
+  match(caches, /^    permissions:\n      contents: read\n      actions: write\n/m);
+  ok(allows(valueOf(caches, 'if'), onMain));
+  for (const github of elsewhere) ok(!allows(valueOf(caches, 'if'), github));
+  match(caches, /run: node \.github\/ci-caches\.mjs\n/);
+  // The key to the entries goes to that program alone, before anything stored is unpacked.
+  strictEqual(caches.match(/github\.token/g).length, 1);
+  ok(caches.indexOf('ci-caches.mjs') < caches.indexOf('actions/cache/restore@'));
+  for (const [name, job] of Object.entries(others)) {
+    ok(!/^    needs: .*\bcaches\b/m.test(job), name);
+    ok(!/actions: write/.test(job), name);
+  }
 });
 
 test('every test target is covered by the unit, integration or documentation command', () => {
@@ -69,7 +198,6 @@ test('every test target is covered by the unit, integration or documentation com
   match(workflow, /cargo test .* --doc --no-fail-fast/);
   ok(!workflow.includes('schedule:'));
   ok(!/^  push:/m.test(workflow));
-  match(workflow, /save-if: >-\s+.*workflow_dispatch.*refs\/heads\/main/);
 });
 
 test('each PR route requires all its jobs and production can never use a narrow route', () => {
@@ -152,7 +280,11 @@ test('Windows uses the existing OpenSSL only when it supports the test commands'
 });
 
 test('the scope job runs installer download and upgrade checks together', () => {
-  const tests = workflow.split('  scope:\n')[1].split('  website:\n')[0].match(/node --test (.+)/)[1].split(/\s+/);
+  const tests = workflow
+    .split('  scope:\n')[1]
+    .split('  website:\n')[0]
+    .match(/node --test (.+)/)[1]
+    .split(/\s+/);
   for (const suite of ['download', 'upgrade'])
     ok(tests.includes('tests/fixtures/' + suite + '.test.mjs') || tests.includes('tests/fixtures/*.test.mjs'), suite);
 });
