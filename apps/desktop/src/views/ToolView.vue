@@ -6,6 +6,7 @@ import AppIcon from '@/components/AppIcon.vue';
 import BesideFiles from '@/components/BesideFiles.vue';
 import ClipPreview from '@/components/ClipPreview.vue';
 import FileList from '@/components/FileList.vue';
+import PdfBeforeAfter from '@/components/PdfBeforeAfter.vue';
 import ResultPreview from '@/components/ResultPreview.vue';
 import SavedSettings from '@/components/SavedSettings.vue';
 import SizeReport from '@/components/SizeReport.vue';
@@ -42,7 +43,7 @@ import {
   unsaved,
 } from '@/lib/store';
 import { signAllowed } from '@/lib/navigate';
-import { asked as sizeAsk, ways, type Way } from '@/lib/size';
+import { asked as sizeAsk, largestChangePage, ways, type Way } from '@/lib/size';
 import { problems, type Tool, type Values } from '@/lib/tools';
 const props = defineProps<{ id: string; tool: Extract<Tool, { view: 'form' }>; files: OpenedFile[]; values: Values }>();
 const files = ref<OpenedFile[]>([...props.files]),
@@ -105,6 +106,16 @@ watch(files, () => {
 const weighing = computed(() => props.tool.id === 'compress-pdf' && usable.value.length > 0);
 const rebuilding = computed(() => weighing.value && values.value.preset === 'reconstruct');
 const seen = ref(true);
+const changedPage = ref(0);
+const comparedIndex = ref(0);
+const comparedPair = computed(() => {
+  if (!weighing.value || stale.value || !outputs.value.length) return null;
+  const i = Math.min(comparedIndex.value, Math.min(usable.value.length, outputs.value.length) - 1);
+  if (i < 0) return null;
+  const before = usable.value[i];
+  const after = outputs.value[i];
+  return before && after && /\.pdf$/i.test(after.name) ? { before, after } : null;
+});
 const missed = computed(() => {
   const s = weighing.value && usable.value.length === 1 && job.value ? jobs.get(job.value) : undefined;
   const error = s && ended(s.state) ? s.items[0]?.error : undefined;
@@ -404,6 +415,7 @@ onUnmounted(() => {
         :ask="sizeAsk(values)"
         :rebuild="rebuilding"
         title="What makes it large"
+        @report="changedPage = largestChangePage($event)"
       />
       <ResultPreview v-if="media && taken && !/\.(srt|vtt)$/.test(outputs[0]?.name ?? '')" :key="job" :outputs="outputs" />
       <template v-else-if="media && current">
@@ -424,6 +436,20 @@ onUnmounted(() => {
           :range="has('start')"
           :cuts="has('cuts')"
           :request="sampled"
+        />
+      </template>
+      <template v-else-if="comparedPair">
+        <label v-if="outputs.length > 1" class="row">
+          Compare file
+          <select v-model="comparedIndex" class="select grow">
+            <option v-for="(item, i) in outputs" :key="item.handle" :value="i">{{ item.name }}</option>
+          </select>
+        </label>
+        <PdfBeforeAfter
+          :key="`${job}-${comparedPair.after.handle}`"
+          :before="comparedPair.before"
+          :after="comparedPair.after"
+          :initial-page="comparedIndex === 0 ? changedPage : 0"
         />
       </template>
       <ResultPreview v-else-if="outputs.length" :key="job" :outputs="outputs" />

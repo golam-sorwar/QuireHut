@@ -15,6 +15,7 @@ const props = defineProps<{
   rebuild?: boolean;
   title: string;
 }>();
+const emit = defineEmits<{ report: [report: SizeReport] }>();
 /** Whether everything that has to be seen before agreeing is on the screen. */
 const ready = defineModel<boolean>('ready', { default: true });
 const index = ref(0);
@@ -67,7 +68,10 @@ const last = ref<{ handle: string; report: SizeReport }>();
 watch(
   now,
   (n) => {
-    if (n?.report && file.value) last.value = { handle: file.value.handle, report: n.report };
+    if (n?.report && file.value) {
+      last.value = { handle: file.value.handle, report: n.report };
+      emit('report', n.report);
+    }
   },
   { immediate: true },
 );

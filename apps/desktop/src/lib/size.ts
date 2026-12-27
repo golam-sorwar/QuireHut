@@ -6,8 +6,30 @@ import type { SizeAsk } from '@/bindings/SizeAsk';
 import type { SizeItem } from '@/bindings/SizeItem';
 import type { SizeKind } from '@/bindings/SizeKind';
 import type { SizeReason } from '@/bindings/SizeReason';
+import type { SizeReport } from '@/bindings/SizeReport';
 import { bytes, plural } from './format';
 import type { Values } from './tools';
+
+/** Picks the 0-indexed page with the largest expected size reduction so before/after opens there first. */
+export function largestChangePage(report: SizeReport | undefined, pageCount = report?.pages ?? 0): number {
+  if (!report || pageCount <= 1) return 0;
+  const byPage = new Map<number, number>();
+  for (const item of report.items) {
+    const saved = item.after !== null ? Math.max(0, item.bytes - item.after) : item.bytes;
+    for (const p of item.pages) {
+      if (p >= 0 && p < pageCount) byPage.set(p, (byPage.get(p) ?? 0) + saved);
+    }
+  }
+  let bestPage = 0;
+  let bestDelta = -1;
+  for (const [page, delta] of byPage) {
+    if (delta > bestDelta) {
+      bestDelta = delta;
+      bestPage = page;
+    }
+  }
+  return bestPage;
+}
 
 export const kinds: Record<SizeKind, string> = {
   photo: 'Photographs',
