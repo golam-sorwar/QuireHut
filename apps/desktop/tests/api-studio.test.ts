@@ -258,3 +258,79 @@ describe('pasted credentials', () => {
     w.unmount();
   });
 });
+
+describe('credentials in templates and mock routes', () => {
+  it('checks the public expansion of variables before sending or copying any example', () => {
+    const { request, local } = project();
+    for (const [body, input] of [
+      ['{"password":"{{profile}}"}', value],
+      ['{{profile}}', JSON.stringify({ user: { password: value } })],
+    ] as const) {
+      local.variables = [plain('profile', input)];
+      Object.assign(request, { body, query: [], headers: [] });
+      const result = prepare(request, local, new Map());
+      expect(result.blocked).toBe(true);
+      expect(JSON.stringify(snippets(result.preview))).not.toContain(value);
+      expect(result.problems.join(' ')).toContain('secret variable');
+    }
+    const field = secret('profile');
+    local.variables = [field];
+    request.body = '{"password":"{{profile}}"}';
+    const result = prepare(request, local, new Map([[field, value]]));
+    expect(result.blocked).toBe(false);
+    expect(result.request.body).toContain(value);
+    expect(JSON.stringify(snippets(result.preview))).not.toContain(value);
+  });
+
+  it('does not export a password provided by a plain variable in a different environment', async () => {
+    const call = vi.spyOn(bridge, 'call').mockResolvedValue(null);
+    const w = mount(ApiStudio);
+    const press = async (label: string) => {
+      await w
+        .findAll('button')
+        .find((b) => b.text().trim() === label)!
+        .trigger('click');
+      await flushPromises();
+    };
+    await w.get('[aria-label="Method"]').setValue('POST');
+    await press('Body');
+    await w.get('[aria-label="Request body"]').setValue('{"password":"{{profile}}"}');
+    await press('Variables');
+    await press('Add variable');
+    await w.get('[aria-label="Variable 1 name"]').setValue('profile');
+    await w.get('[aria-label="Variable 1 value"]').setValue(value);
+    await press('Add environment');
+    for (const action of ['Export project', 'Save project']) {
+      await press(action);
+      expect(call).not.toHaveBeenCalled();
+      expect(w.get('[role="alert"]').text()).toContain('secret variable');
+    }
+    w.unmount();
+  });
+
+  it('refuses to open a project with a literal credential in a fixed response', async () => {
+    const source = blankProject();
+    source.routes.push({
+      path: '/items',
+      method: 'GET',
+      status: 200,
+      delay: 0,
+      body: JSON.stringify({ password: value }),
+      headers: [],
+      table: null,
+    });
+    vi.spyOn(bridge, 'call').mockImplementation((async (name: string, args: any) => {
+      if (name === 'pickFiles') return [{ name: 'Project.json', handle: 'file' }];
+      if (args.ask.act === 'open') return source;
+    }) as typeof bridge.call);
+    const w = mount(ApiStudio);
+    await w
+      .findAll('button')
+      .find((b) => b.text().trim() === 'Open project')!
+      .trigger('click');
+    await flushPromises();
+    expect(w.get('[role="alert"]').text()).toMatch(/secret/i);
+    expect(w.text()).not.toContain(value);
+    w.unmount();
+  });
+});
