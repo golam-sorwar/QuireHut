@@ -55,7 +55,7 @@ if (linux) {
 }
 const data=readFileSync(linux ? 'update.bin' : 'update.tar.gz');
 const signature=signed(linux ? 'update.bin' : 'update.tar.gz');
-for(const suffix of ['macos-apple-silicon.app.tar.gz','macos-intel.app.tar.gz','linux-x64.deb','linux-x64.AppImage','windows-x64-setup.exe']){
+for(const suffix of ['macos-apple-silicon.app.tar.gz','macos-intel.app.tar.gz','linux-x64.deb','linux-x64.AppImage','windows-x64-setup.exe','windows-x64-standard-setup.exe']){
   writeFileSync('QuireHut-'+suffix,data);
   writeFileSync('QuireHut-'+suffix+'.sig',signature);
 }

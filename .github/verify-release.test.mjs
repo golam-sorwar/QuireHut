@@ -96,7 +96,7 @@ test('draft inventory must contain exactly the expected files and release notes'
     body: 'notes',
     assets,
   };
-  assert.equal(files.length, 16);
+  assert.equal(files.length, 18);
   checkAssets(draft, version, sha, false, 'notes');
   for (const invalid of [
     { assets: assets.slice(1) },

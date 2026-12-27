@@ -44,6 +44,7 @@ test('updater manifest uses the standard Windows installer and verifies signed v
     const assets = [
       'QuireHut-macos-apple-silicon.app.tar.gz',
       'QuireHut-macos-intel.app.tar.gz',
+      'QuireHut-windows-x64-setup.exe',
       'QuireHut-windows-x64-standard-setup.exe',
       'QuireHut-linux-x64.AppImage',
       'QuireHut-linux-x64.deb',
@@ -56,7 +57,13 @@ test('updater manifest uses the standard Windows installer and verifies signed v
     execFileSync('node', [join(root, 'scripts/updates.mjs'), dir], { cwd: root });
     const feed = JSON.parse(readFileSync(join(dir, 'latest.json'), 'utf8'));
     assert.equal(feed.version, version);
-    assert.match(feed.platforms['windows-x86_64'].url, /QuireHut-windows-x64-standard-setup\.exe$/);
+    assert.match(feed.platforms['windows-x86_64'].url, /QuireHut-windows-x64-setup\.exe$/);
+    assert.match(feed.platforms['windows-x86_64-standard'].url, /QuireHut-windows-x64-standard-setup\.exe$/);
+    const meta = join(dir, 'assets.json');
+    for (const name of ['macos-intel.dmg', 'macos-apple-silicon.dmg', 'linux-x64-setup.tar.gz'])
+      writeFileSync(join(dir, 'QuireHut-' + name), 'fixture');
+    execFileSync('node', [join(root, 'scripts/release-meta.mjs'), '--dir', dir, '--version', version, '--out', meta]);
+    assert.equal(JSON.parse(readFileSync(meta)).assets['QuireHut-windows-x64-standard-setup.exe'].bytes, 7);
     // Reject mismatched version comment.
     const wrong = Buffer.from('untrusted comment\nAAAA\ntrusted comment: version:0.0.0\nBBBB\n').toString('base64');
     writeFileSync(join(dir, 'QuireHut-windows-x64-standard-setup.exe.sig'), wrong);

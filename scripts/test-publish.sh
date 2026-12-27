@@ -25,6 +25,7 @@ expected_payload=(
   "QuireHut-macos-intel.dmg"
   "QuireHut-media-source.tar"
   "QuireHut-windows-x64-setup.exe"
+  "QuireHut-windows-x64-setup.exe.sig"
   "QuireHut-windows-x64-standard-setup.exe"
   "QuireHut-windows-x64-standard-setup.exe.sig"
   "latest.json"
@@ -318,7 +319,7 @@ reject failed_result all 'is failure'
 cp -r all no_intel && rm no_intel/QuireHut-macos-intel.dmg
 reject missing_intel_local no_intel 'QuireHut-macos-intel.dmg'
 cp -r all extra_local && echo extra > extra_local/extra.bin
-reject extra_local extra_local '17-file set'
+reject extra_local extra_local '18-file set'
 cp -r all bad_payload && echo altered > bad_payload/latest.json
 reject altered_payload bad_payload 'does not match SHA256SUMS.txt'
 PROMOTE_MANIFEST_SHA256=$(printf '0%.0s' {1..64}) reject altered_manifest_digest all 'does not match PROMOTE_MANIFEST_SHA256'
@@ -348,7 +349,7 @@ reject changed all 'another commit'
 reject draft_extra_file all 'other files'
 reject draft_missing_intel all 'other files'
 reject altered_draft_manifest all 'checksums are not those'
-reject draft_download_extra all '17-file set'
+reject draft_download_extra all '18-file set'
 reject damaged all 'damaged'
 
 # Changes while the promotion was waiting or downloading

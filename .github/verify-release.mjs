@@ -18,6 +18,7 @@ const targets = {
   'darwin-aarch64': 'macos-apple-silicon.app.tar.gz',
   'darwin-x86_64': 'macos-intel.app.tar.gz',
   'windows-x86_64': 'windows-x64-setup.exe',
+  'windows-x86_64-standard': 'windows-x64-standard-setup.exe',
   'linux-x86_64': 'linux-x64.AppImage',
   'linux-x86_64-deb': 'linux-x64.deb',
 };

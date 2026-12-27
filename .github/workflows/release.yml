@@ -354,6 +354,7 @@ jobs:
             *) exit 1 ;;
           esac
           assets=("$asset")
+          if [[ "$RUNNER_OS" == Windows ]]; then assets+=("$base-setup.exe"); fi
           if [[ "$RUNNER_OS" == Linux ]]; then assets+=("$base.deb"); fi
           version=$(node -p "require('./apps/desktop/package.json').version")
           for asset in "${assets[@]}"; do
@@ -581,6 +582,7 @@ jobs:
           assets=(
             "all/QuireHut-macos-apple-silicon.app.tar.gz"
             "all/QuireHut-macos-intel.app.tar.gz"
+            "all/QuireHut-windows-x64-setup.exe"
             "all/QuireHut-windows-x64-standard-setup.exe"
             "all/QuireHut-linux-x64.AppImage"
             "all/QuireHut-linux-x64.deb"
