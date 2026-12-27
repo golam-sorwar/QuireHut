@@ -64,6 +64,7 @@ const editModes: { id: 'edit' | 'add'; label: string; icon: IconName }[] = [
 const moreTools = (
   [
     ['compress-pdf', 'Compress PDF'],
+    ['protect', 'Protect PDF'],
     ['ocr', 'Recognise text'],
     ['pdf-details', 'Inspect'],
     ['sign', 'Sign with a certificate'],
@@ -87,6 +88,7 @@ const ed = createEditor(props.tab, openedMode(props.tab.mode));
 provide(editorKey, ed);
 const prefix = useId();
 const modeTab = computed(() => (ed.mode.value === 'add' ? 'edit' : ed.mode.value));
+const activeMode = computed(() => modes.find((m) => m.id === modeTab.value) ?? modes[0]!);
 watch(
   () => props.tab.visualSignature,
   (requested) => {
@@ -585,26 +587,41 @@ function pair() {
 }
 const menu = ref(false),
   more = ref(false),
+  modeMenu = ref(false),
   replacing = ref(false),
   gate = ed.pending;
-const moreButton = useTemplateRef<HTMLButtonElement>('moreButton'),
+const modeMenuButton = useTemplateRef<HTMLButtonElement>('modeMenuButton'),
+  moreButton = useTemplateRef<HTMLButtonElement>('moreButton'),
   saveButton = useTemplateRef<HTMLButtonElement>('saveButton');
 function closeMenus() {
-  const button = more.value ? moreButton.value : menu.value ? saveButton.value : null;
-  more.value = menu.value = false;
+  const button = modeMenu.value ? modeMenuButton.value : more.value ? moreButton.value : menu.value ? saveButton.value : null;
+  modeMenu.value = more.value = menu.value = false;
   button?.focus();
 }
-async function toggleMenu(which: 'more' | 'save') {
-  const show = which === 'more' ? more : menu;
-  show.value = !show.value;
-  if (!show.value) return;
+async function toggleMenu(which: 'mode' | 'more' | 'save') {
+  const show = which === 'mode' ? modeMenu : which === 'more' ? more : menu;
+  const opening = !show.value;
+  modeMenu.value = more.value = menu.value = false;
+  show.value = opening;
+  if (!opening) return;
   await nextTick();
-  const button = which === 'more' ? moreButton.value : saveButton.value;
-  button?.parentElement?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')?.focus();
+  const button = which === 'mode' ? modeMenuButton.value : which === 'more' ? moreButton.value : saveButton.value;
+  const host = button?.parentElement;
+  const selected =
+    which === 'mode' ? host?.querySelector<HTMLButtonElement>('[role="menuitemradio"][aria-checked="true"]') : null;
+  (
+    selected ?? host?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled), [role="menuitemradio"]:not(:disabled)')
+  )?.focus();
+}
+async function openMenu(which: 'mode' | 'more' | 'save') {
+  const show = which === 'mode' ? modeMenu : which === 'more' ? more : menu;
+  if (!show.value) await toggleMenu(which);
 }
 function leaveMenu(event: FocusEvent) {
-  if (!(event.currentTarget as HTMLElement).contains(event.relatedTarget as Node | null)) {
-    if ((event.currentTarget as HTMLElement).contains(moreButton.value)) more.value = false;
+  const host = event.currentTarget as HTMLElement;
+  if (!host.contains(event.relatedTarget as Node | null)) {
+    if (host.contains(modeMenuButton.value)) modeMenu.value = false;
+    else if (host.contains(moreButton.value)) more.value = false;
     else menu.value = false;
   }
 }
@@ -637,13 +654,17 @@ async function save() {
 function chooseMode(id: string) {
   modeSetters.get(props.tab.id)?.(id);
 }
+function pickMode(id: Mode) {
+  closeMenus();
+  chooseMode(id);
+}
 function useMore(id: string) {
   closeMenus();
   void openPdfTool(ed, id);
 }
 function keys(e: KeyboardEvent) {
   if (e.key === 'Escape') {
-    if (more.value || menu.value) return closeMenus();
+    if (modeMenu.value || more.value || menu.value) return closeMenus();
     if (panel.value?.playing()) panel.value.stop();
     if (auto.value) stopAuto();
     if (reflow.value) toggleReflow();
@@ -705,7 +726,7 @@ useShortcuts({
 <template>
   <div class="editor" :class="{ norail: !railOpen || ed.mode.value === 'pages', quiet }" @keydown="keys">
     <h1 class="sr">PDF editor · {{ props.tab.title }}</h1>
-    <div class="strip fit-1280" role="toolbar" aria-label="PDF tools">
+    <div class="strip fit-900" role="toolbar" aria-label="PDF tools">
       <button
         type="button"
         class="icon-btn"
@@ -716,7 +737,7 @@ useShortcuts({
       >
         <AppIcon name="sidebar" />
       </button>
-      <div class="seg" role="tablist" aria-label="Mode" @keydown="moveFocus">
+      <div class="seg mode-tabs" role="tablist" aria-label="Mode" @keydown="moveFocus">
         <button
           v-for="m in modes"
           :key="m.id"
@@ -734,10 +755,48 @@ useShortcuts({
           <AppIcon :name="m.icon" :size="18" /><span class="bar-word">{{ m.label }}</span>
         </button>
       </div>
-      <button type="button" class="btn protect" aria-label="Protect" title="Protect" @click="useMore('protect')">
-        <AppIcon name="lock" :size="18" /><span class="bar-word">Protect</span>
-      </button>
-      <div v-if="ed.mode.value === 'edit' || ed.mode.value === 'add'" class="seg" role="group" aria-label="Editing">
+      <div class="mode-picker" @focusout="leaveMenu">
+        <button
+          type="button"
+          class="btn mode-trigger"
+          :class="{ redact: modeTab === 'redact' }"
+          ref="modeMenuButton"
+          :aria-label="`Mode: ${activeMode.label}`"
+          :title="`Mode: ${activeMode.label}`"
+          aria-haspopup="menu"
+          :aria-expanded="modeMenu"
+          @click="toggleMenu('mode')"
+          @keydown.down.prevent="openMenu('mode')"
+          @keydown.up.prevent="openMenu('mode')"
+        >
+          <AppIcon :name="activeMode.icon" :size="18" /><span class="mode-word">{{ activeMode.label }}</span
+          ><AppIcon name="chevron-down" :size="16" />
+        </button>
+        <div
+          v-if="modeMenu"
+          class="menu mode-menu"
+          role="menu"
+          @mousedown.prevent
+          aria-label="Mode"
+          @keydown="moveFocus"
+          @keydown.esc.stop="closeMenus"
+        >
+          <button
+            v-for="m in modes"
+            :key="m.id"
+            type="button"
+            role="menuitemradio"
+            :aria-checked="modeTab === m.id"
+            :class="{ on: modeTab === m.id }"
+            tabindex="-1"
+            @click="pickMode(m.id)"
+          >
+            <AppIcon :name="m.icon" :size="17" /><span class="grow">{{ m.label }}</span
+            ><AppIcon v-if="modeTab === m.id" name="check" :size="15" />
+          </button>
+        </div>
+      </div>
+      <div v-if="ed.mode.value === 'edit' || ed.mode.value === 'add'" class="seg edit-modes" role="group" aria-label="Editing">
         <button
           v-for="m in editModes"
           :key="m.id"
@@ -747,7 +806,7 @@ useShortcuts({
           :title="m.label"
           @click="chooseMode(m.id)"
         >
-          <AppIcon :name="m.icon" :size="18" /><span class="bar-word">{{ m.label }}</span>
+          <AppIcon :name="m.icon" :size="18" /><span class="sub-word">{{ m.label }}</span>
         </button>
       </div>
       <div class="more" @focusout="leaveMenu">
@@ -760,6 +819,7 @@ useShortcuts({
           aria-haspopup="menu"
           :aria-expanded="more"
           @click="toggleMenu('more')"
+          @keydown.down.prevent="openMenu('more')"
         >
           <AppIcon class="dots" name="more" :size="18" /><span class="bar-word">More</span
           ><AppIcon class="bar-word" name="chevron-down" :size="16" />
@@ -790,7 +850,7 @@ useShortcuts({
         title="Read aloud and reading tools"
         @click="reader = !reader"
       >
-        <AppIcon name="audio" />
+        <AppIcon name="speaker" />
       </button>
       <button
         type="button"
@@ -1227,7 +1287,7 @@ useShortcuts({
   flex-wrap: wrap;
   gap: 4px;
   min-height: 48px;
-  padding: 0 12px 0 8px;
+  padding: 0 10px 0 8px;
   background: var(--panel);
   border-bottom: 1px solid var(--line);
   position: relative;
@@ -1237,8 +1297,8 @@ useShortcuts({
   flex: none;
   display: flex;
   align-items: center;
-  gap: 7px;
-  padding: 0 8px;
+  gap: 5px;
+  padding: 0 7px;
 }
 .strip .btn:not(.arrow) {
   padding: 0 9px;
@@ -1246,19 +1306,88 @@ useShortcuts({
 .strip .dots {
   stroke-width: 2.6;
 }
-@container fit-1280 (min-width: 1280px) {
-  .strip .dots {
-    display: none;
-  }
-  .strip .seg button {
-    gap: 5px;
-    padding: 0 6px;
-  }
+.mode-picker {
+  position: relative;
+  display: none;
+}
+.mode-trigger {
+  gap: 6px;
+}
+.mode-trigger.redact {
+  background: var(--redact);
+  border-color: var(--line-strong);
+  color: #fff;
+}
+.mode-menu {
+  left: 0;
+  right: auto;
+  width: max-content;
+  min-width: 180px;
+}
+.mode-menu button {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.mode-menu button.on {
+  background: var(--tint);
+  color: var(--tint-ink);
+  font-weight: 550;
+}
+[data-theme='contrast'] .mode-menu button.on,
+[data-theme='contrast'] .mode-trigger.redact {
+  background: #000;
+  border-color: #000;
+  color: #fff;
+}
+@container fit-900 (min-width: 900px) {
   .strip .btn:not(.arrow) {
     gap: 5px;
     padding: 0 10px;
   }
 }
+@container fit-900 (min-width: 1020px) {
+  .strip .dots {
+    display: none;
+  }
+}
+/* Leave room for mode names beside the sidebar before switching to a menu. */
+@container fit-900 (min-width: 1020px) and (max-width: 1179px) {
+  .strip .mode-tabs button {
+    gap: 4px;
+    padding: 0 5px;
+    font-size: 13px;
+  }
+  .strip .mode-tabs svg {
+    width: 16px;
+    height: 16px;
+  }
+  .strip .btn:not(.arrow) {
+    gap: 4px;
+    padding: 0 8px;
+    font-size: 13px;
+  }
+  .strip .icon-btn {
+    width: 30px;
+  }
+  .strip .save {
+    margin-left: 4px;
+  }
+  .strip .edit-modes .sub-word {
+    display: none;
+  }
+}
+@container fit-900 not (min-width: 1020px) {
+  .strip .mode-tabs,
+  .strip .bar-word,
+  .strip .sub-word {
+    display: none;
+  }
+  .strip .mode-picker {
+    display: block;
+  }
+}
+
 .strip .seg button[aria-pressed='true'] {
   background: var(--raised);
   color: var(--ink);
