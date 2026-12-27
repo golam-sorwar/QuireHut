@@ -53,6 +53,15 @@ fn typed(name: String, kind: SampleKind) -> SampleField {
 
 /// Keep top-level names and types, never literals, example rows, observed bounds or choices.
 pub fn shape(text: &str, format: &str) -> Result<SampleDefinition> {
+    read_shape(text, format, true)
+}
+
+/// Treat every row as data. A text-only first row can look exactly like headings.
+pub fn unheaded_csv_shape(text: &str) -> Result<SampleDefinition> {
+    read_shape(text, "csv", false)
+}
+
+fn read_shape(text: &str, format: &str, headings: bool) -> Result<SampleDefinition> {
     if text.len() > SHAPE_BYTES {
         return Err(FfError::invalid("Choose a sample up to 2 MB."));
     }
@@ -104,13 +113,27 @@ pub fn shape(text: &str, format: &str) -> Result<SampleDefinition> {
                 return Err(FfError::invalid("Choose a CSV sample with up to 2,500 lines."));
             }
             let options = DataImportOptions {
-                header_row: Some(0),
+                has_header: headings,
+                header_row: headings.then_some(0),
                 ..Default::default()
             };
             let table = data::import_bytes(text.as_bytes(), "sample.csv", &options)
                 .map_err(|_| FfError::invalid("Choose a CSV sample with column headings."))?;
             if !table.warnings.is_empty() || table.rows.is_empty() {
                 return Err(FfError::invalid("Use distinct CSV headings and complete rows."));
+            }
+            // Catch common cases where the first record was mistaken for a header.
+            // Never quote the row in a warning or send its values back to the page.
+            if headings
+                && table.headers.iter().any(|name| {
+                    name.contains('@')
+                        || name.contains("://")
+                        || (name.chars().any(|c| c.is_ascii_digit()) && !name.chars().any(char::is_alphabetic))
+                })
+            {
+                return Err(FfError::invalid(
+                    "The first row looks like data. Try again without using CSV headings.",
+                ));
             }
             table
                 .columns
@@ -806,6 +829,17 @@ mod tests {
         assert!(shape(r#"{"x":1,"x":"SECRET"}"#, "json").is_err());
         assert!(shape("first,first\na,b", "csv").is_err());
         assert!(shape(&json!([1, 2, 3]).to_string(), "json").is_err());
+    }
+
+    #[test]
+    fn shape_does_not_turn_obvious_records_into_headings() {
+        for csv in [
+            "000127,SampleOnly42\n000139,SampleOnly50\n",
+            "alex@example.test,West\ntaylor@example.test,East\n",
+            "2024-12-01,West\n2024-12-02,East\n",
+        ] {
+            assert!(shape(csv, "csv").is_err());
+        }
     }
 
     #[test]
