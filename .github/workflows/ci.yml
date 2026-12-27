@@ -88,7 +88,7 @@ jobs:
         run: |
           node scripts/rules.mjs
           node scripts/check-agent-docs.mjs
-          node --test .github/*.test.mjs tests/fixtures/upgrade.test.mjs tests/fixtures/download.test.mjs
+          node --test .github/*.test.mjs tests/fixtures/*.test.mjs
   website:
     needs: scope
     if: needs.scope.outputs.site == 'true'
@@ -470,6 +470,14 @@ jobs:
           key: media-${{ matrix.media }}-${{ hashFiles('scripts/ffmpeg.mjs', 'packaging/engines.json') }}
       - if: matrix.media
         run: node scripts/ffmpeg.mjs && echo "FF_NEEDS_MEDIA=1" >> "$GITHUB_ENV"
+      - name: Keep the engine build log after a failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: engine-log-${{ matrix.os }}-${{ github.run_attempt }}
+          path: vendor/logs/
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Save the media engine
         if: matrix.media && github.ref == 'refs/heads/main' && steps.media.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
@@ -501,7 +509,9 @@ jobs:
       - name: Check platform-specific desktop behaviour
         if: runner.os != 'Linux'
         working-directory: apps/desktop
-        run: pnpm test
+        run: |
+          pnpm test
+          cd ../.. && node --test tests/fixtures/packaging.test.mjs
       - name: Prepare the two local models exercised by integration tests
         if: runner.os == 'Linux'
         run: |

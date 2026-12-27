@@ -238,6 +238,28 @@ test('Mac and Windows install the checkers while Cargo builds, and no test start
   ok(wait < at('nextest run'));
 });
 
+test('a failed engine build leaves its log with the run', () => {
+  const steps = stepsOf(jobsOf(workflow).test);
+  const keep = steps[steps.findIndex((step) => step.includes('run: node scripts/ffmpeg.mjs ')) + 1];
+  strictEqual(valueOf(keep, 'if'), 'failure()');
+  match(keep, /uses: actions\/upload-artifact@v7\n/);
+  match(keep, /path: vendor\/logs\/\n/);
+  // An earlier step can fail as well, and then there is no log.
+  match(keep, /if-no-files-found: ignore\n/);
+  match(keep, /retention-days: 7\n/);
+  // A second attempt must not fail because the first one left a file of the same name.
+  match(keep, /name: engine-log-\$\{\{ matrix\.os \}\}-\$\{\{ github\.run_attempt \}\}\n/);
+});
+
+test('every test of the packages runs in CI, and packaging also on Windows and Mac', () => {
+  match(jobsOf(workflow).scope, /^          node --test \.github\/\*\.test\.mjs tests\/fixtures\/\*\.test\.mjs$/m);
+  const desktop = stepsOf(jobsOf(workflow).test).find((step) => step.includes('- name: Check platform-specific desktop'));
+  strictEqual(valueOf(desktop, 'if'), "runner.os != 'Linux'");
+  // The shell stops at the first failure, because the job names bash.
+  match(desktop, /run: \|\n          pnpm test\n          cd \.\.\/\.\. && node --test tests\/fixtures\/packaging\.test\.mjs\n/);
+  match(jobsOf(workflow).test, /^    defaults:\n      run:\n        shell: bash\n/m);
+});
+
 test('nothing in a pull request can save a cache', () => {
   for (const file of ['ci', 'site']) {
     const source = readFileSync(`.github/workflows/${file}.yml`, 'utf8');
