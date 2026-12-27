@@ -125,3 +125,88 @@ fn stopping_a_long_preview_releases_the_file_for_another_attempt() {
     let _next = start(Arc::new(Fake::default()), dir.path());
     assert!(!files[0].exists());
 }
+
+fn destination(a: &App, name: &str) -> Value {
+    *a.shell.save.lock().unwrap() = Some(a.path(name));
+    a.call(json!({"do":"pickSave","name":name})).unwrap()["grant"].clone()
+}
+
+#[test]
+fn renaming_a_recent_document_updates_all_its_handles_without_returning_paths() {
+    let a = app();
+    let file = make(&a, 2);
+    let original = std::fs::read(a.path("Welcome.docx")).unwrap();
+    let p = open(&a, &file).unwrap();
+    let recent = a.call(json!({"do":"history"})).unwrap()[0].clone();
+    let handle = &recent["file"]["handle"];
+    let rename = |name: &str| a.call(json!({"do":"officePreview","ask":{"act":"rename","handle":handle,"name":name}}));
+    std::fs::write(a.path("Taken.docx"), b"occupied").unwrap();
+    for name in ["Taken.docx", "../Other.docx", "Other.pdf", "Welcome.docx"] {
+        assert!(rename(name).is_err());
+    }
+    assert_eq!(std::fs::read(a.path("Taken.docx")).unwrap(), b"occupied");
+    let out = rename("Welcome again.docx").unwrap();
+    assert_eq!(out["name"], "Welcome again.docx");
+    assert!(!out.to_string().contains(a.dir.path().to_str().unwrap()));
+    assert!(!a.path("Welcome.docx").exists());
+    let history = a.call(json!({"do":"history"})).unwrap();
+    assert_eq!(history[0]["id"], recent["id"]);
+    assert_eq!(history[0]["name"], out["name"]);
+    assert!(!history[0]["file"].is_null());
+    let grant = destination(&a, "Welcome again.docx");
+    assert!(a
+        .call(json!({"do":"officePreview","ask":{"act":"copy","session":p["session"]["session"],"grant":grant}}))
+        .is_err());
+    let copied=a.call(json!({"do":"officePreview","ask":{"act":"duplicate","handle":file["handle"],"grant":destination(&a,"Another.docx")}})).unwrap();
+    assert_eq!(copied["name"], "Another.docx");
+    assert_eq!(std::fs::read(a.path("Another.docx")).unwrap(), original);
+    assert_eq!(std::fs::read(a.path("Welcome again.docx")).unwrap(), original);
+}
+
+#[test]
+fn copies_cannot_replace_the_source_or_its_alias_and_changed_inputs_are_refused() {
+    let a = app();
+    let file = a.file("Original.txt", b"Example");
+    std::fs::hard_link(a.path("Original.txt"), a.path("Alias.txt")).unwrap();
+    let duplicate = |name: &str| {
+        a.call(json!({"do":"officePreview","ask":{"act":"duplicate","handle":file["handle"],"grant":destination(&a,name)}}))
+    };
+    for name in ["Original.txt", "Alias.txt", "Other.docx"] {
+        assert!(duplicate(name).is_err());
+    }
+    std::fs::write(a.path("Original.txt"), b"Edited example").unwrap();
+    assert!(matches!(duplicate("Another.txt"), Err(FfError::InputChanged)));
+    assert!(matches!(
+        a.call(json!({"do":"officePreview","ask":{"act":"rename","handle":file["handle"],"name":"New.txt"}})),
+        Err(FfError::InputChanged)
+    ));
+    assert!(!a.path("Another.txt").exists());
+    assert_eq!(std::fs::read(a.path("Original.txt")).unwrap(), b"Edited example");
+}
+
+#[test]
+fn text_and_markdown_use_the_open_preview_and_keep_the_document_protected() {
+    let a = app();
+    let file = make(&a, 2);
+    let original = std::fs::read(a.path("Welcome.docx")).unwrap();
+    let p = open(&a, &file).unwrap();
+    let export = |session: &Value, name: &str, markdown: bool| {
+        a.call(json!({"do":"officePreview","ask":{
+            "act":"text","session":session,"grant":destination(&a,name),"markdown":markdown
+        }}))
+    };
+    let session = &p["session"]["session"];
+    assert!(export(session, "Welcome.docx", false).is_err());
+    let plain = export(session, "Page.txt", false).unwrap();
+    let markdown = export(session, "Page.md", true).unwrap();
+    a.call(json!({"do":"close","session":session})).unwrap();
+    for (name, id) in [("Page.txt", plain), ("Page.md", markdown)] {
+        let job = a.wait(id.as_str().unwrap());
+        assert_eq!(job.state, JobState::Completed, "{job:?}");
+        let text = std::fs::read_to_string(a.path(name)).unwrap();
+        assert!(text.contains("Lantern"), "{text}");
+        a.call(json!({"do":"forgetJob","job":id})).unwrap();
+    }
+    assert!(drafts(&a).is_empty());
+    assert_eq!(std::fs::read(a.path("Welcome.docx")).unwrap(), original);
+}

@@ -160,7 +160,7 @@ fn save_mail_bytes(shell: &Arc<dyn Shell>, scratch: &Path, name: &str, bytes: &[
 }
 
 /// A result never takes the place of a file it was made from through a plain save.
-fn keep_original(to: &Path, guards: &[(PathBuf, Identity)]) -> Result<()> {
+pub(crate) fn keep_original(to: &Path, guards: &[(PathBuf, Identity)]) -> Result<()> {
     if is_one_of(to, guards) {
         Err(FfError::invalid("choose another name so the original file is kept"))
     } else {
@@ -394,7 +394,7 @@ impl Broker {
         Ok(b)
     }
     /// Runs a rename with its folders noted for as long as their records last.
-    fn noting_rename<T>(&self, paths: &[PathBuf], rename: impl FnOnce() -> Result<T>) -> Result<T> {
+    pub(crate) fn noting_rename<T>(&self, paths: &[PathBuf], rename: impl FnOnce() -> Result<T>) -> Result<T> {
         let note = self.config().join(RENAMING);
         let mut folders: Vec<PathBuf> = read(&note).unwrap_or_default();
         folders.extend(paths.iter().filter_map(|p| p.parent()).map(Path::to_path_buf));
@@ -1332,7 +1332,7 @@ impl Broker {
         to_json(json!({ "changed": changed, "missing": missing }))
     }
     /// A job input is either an opened file or the present state of an open document.
-    fn source(&self, i: &JobInput) -> Result<FileRef> {
+    pub(crate) fn source(&self, i: &JobInput) -> Result<FileRef> {
         let edited = self.lock().sessions.get(&i.handle).map(|s| (s.at > 0, s.file.clone()));
         match edited {
             Some((edited, f)) => {
