@@ -318,6 +318,10 @@ jobs:
           unset CERTIFICATE CERTIFICATE_PASSWORD ACCOUNT ACCOUNT_PASSWORD TEAM
           node scripts/package.mjs
       - run: node scripts/collect.mjs ${{ matrix.name }}
+      - name: Check package and asset sizes
+        run: |
+          node scripts/size-guard.mjs --dir apps/desktop/dist --target desktop-dist --summary
+          node scripts/size-guard.mjs --package installers --target ${{ matrix.name }} --allow-missing-baseline --summary
       # Sign the final updater payload only. No signing secrets reach the build or the installer tests.
       - name: Sign the Tauri updater package
         env:
