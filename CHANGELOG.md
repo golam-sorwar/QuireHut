@@ -2,6 +2,7 @@
 
 ## 1.1.0 · Computer Care
 
+- Keep the Space Map and its size labels in view when you open details or resize the window.
 - Open **Space → Hidden space** to see where measured space goes. Compare sizes and see what each choice would change. Locations that couldn’t be measured stay separate.
 - Open **Privacy → Permissions** to choose which folders to include. Protected app data on Mac has a separate choice. You can turn access off and recheck.
 - In **Apps → Behind the scenes**, review helpers and login items. Where the computer can’t verify a detail, follow the steps to check it yourself.

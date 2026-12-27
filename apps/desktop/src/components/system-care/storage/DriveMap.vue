@@ -349,21 +349,21 @@ const icons: Record<string, 'folder' | 'photo' | 'package' | 'speed' | 'space'> 
             :key="index"
             class="block"
             :data-testid="!part && tile.row?.name === unknownLabel ? 'sc-unidentified' : undefined"
-            :class="{ small: tile.width < 21 || tile.height < 25, single: tiles.length === 1 }"
-            :style="{ left: tile.x + '%', top: tile.y + '%', width: tile.width + '%', height: tile.height + '%' }"
+            :class="{ single: tiles.length === 1 }"
+            :style="{
+              left: tile.x + '%',
+              top: tile.y + '%',
+              right: 100 - tile.x - tile.width + '%',
+              bottom: 100 - tile.y - tile.height + '%',
+            }"
             :aria-label="(tile.row?.name ?? 'Other measured items') + ', ' + bytes(tile.size)"
             :title="(tile.row?.name ?? 'Other measured items') + ' · ' + exact(tile.size)"
             :aria-pressed="!!selected && tile.row?.name === selected"
             @click="open(tile.row)"
           >
             <span>
-              <NativeAppIcon
-                v-if="tile.row && artwork(tile.row) && tile.height >= 20 && tile.width >= 14"
-                :token="artwork(tile.row)"
-                :name="tile.row.name"
-                :size="48"
-              />
-              <CareIcon v-else-if="tile.height >= 20 && tile.width >= 14" :name="blockIcon(tile.row?.name ?? 'Other')" />
+              <NativeAppIcon v-if="tile.row && artwork(tile.row)" :token="artwork(tile.row)" :name="tile.row.name" :size="48" />
+              <CareIcon v-else :name="blockIcon(tile.row?.name ?? 'Other')" />
               <bdi>{{ tile.row?.name ?? 'Other' }}</bdi><small
                 >{{ tile.row?.skipped ? 'At least ' : '' }}{{ bytes(tile.size) }}</small
               >
@@ -766,18 +766,27 @@ button.primary-action {
   display: grid;
   grid-template-columns: minmax(0, 1.83fr) minmax(245px, 1fr);
   gap: clamp(8px, 1.3cqw, 18px);
-  flex: 1 0 230px;
-  min-height: 230px;
+  flex: 1 0 0;
+  min-height: 310px;
+  min-height: clamp(310px, 42cqh, 440px);
   max-height: 830px;
   grid-template-rows: minmax(0, 1fr);
 }
 .map {
+  /* The map can shrink as soon as details open. Keep both vertical edges
+     tied to its current height, even while the drive is still being measured. */
+  contain: layout paint;
+  overflow: hidden;
   position: relative;
+  min-height: 0;
   min-width: 0;
   margin: -4px;
 }
 .block {
+  container: tile / size;
   position: absolute;
+  box-sizing: border-box;
+  min-height: 0;
   padding: 4px;
   border: 0;
   display: block;
@@ -799,7 +808,8 @@ button.primary-action {
   overflow: hidden;
   background: linear-gradient(135deg, #83cfe535, #0050716b), #ffffff14;
   box-shadow: inset 0 0 0 1px #ffffff47;
-  border-radius: clamp(16px, 2cqw, 27px);
+  border-radius: 16px;
+  border-radius: clamp(13px, 14cqmin, 27px);
   text-shadow: 0 1px 5px #00344a;
   transition:
     box-shadow 0.16s,
@@ -811,13 +821,28 @@ button.primary-action {
   background-color: #ffffff30;
   box-shadow: inset 0 0 0 3px #7dffc0;
 }
-.block :deep(img) {
+.block .care-object {
   flex: 0 1 auto;
   min-height: 0;
-  width: min(78%, 156px);
-  max-height: calc(100% - 44px);
+  width: min(74%, 156px);
+  max-height: calc(100% - 56px);
+  width: min(74cqmin, 156px);
+  height: min(74cqmin, 156px);
+  max-height: max(0px, 100cqh - 68px);
   object-fit: contain;
   filter: drop-shadow(0 8px 8px #00233526);
+}
+.block.single .care-object {
+  width: min(68cqmin, 275px);
+  height: min(68cqmin, 275px);
+}
+.block .native-icon {
+  max-width: 100%;
+}
+@container tile (max-height: 132px) {
+  .block .native-icon {
+    display: none;
+  }
 }
 bdi {
   display: block;
@@ -828,11 +853,50 @@ bdi {
 }
 .block bdi {
   flex: none;
-  font-size: clamp(13px, 1.55cqw, 22px);
+  font-size: clamp(13px, 7cqmin, 22px);
   font-weight: 600;
+  line-height: 1.28;
 }
-.block.small bdi {
-  font-size: 13px;
+.block small {
+  flex: none;
+  max-width: 100%;
+  font-size: clamp(13px, 5cqmin, 16px);
+  line-height: 1.25;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+}
+@container tile (min-height: 78px) {
+  .block bdi {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
+}
+@container tile (min-height: 100px) {
+  .block bdi {
+    -webkit-line-clamp: 3;
+  }
+}
+@container tile (max-height: 91px) {
+  .block .care-object {
+    display: none;
+  }
+  .block > span {
+    padding: 2px 6px;
+  }
+}
+@container tile (max-height: 58px) and (min-width: 148px) {
+  .block > span {
+    flex-direction: row;
+    gap: 7px;
+  }
+  .block bdi {
+    flex: 0 1 auto;
+    min-width: 0;
+  }
 }
 .waiting {
   position: absolute;
@@ -951,6 +1015,8 @@ aside h3 {
 }
 .item bdi {
   flex: 1;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .item.chosen {
   color: #7dffc0;
@@ -961,7 +1027,6 @@ aside h3 {
   }
   .workbench {
     grid-template-columns: minmax(0, 1.55fr) minmax(230px, 1fr);
-    min-height: 230px;
   }
   .goal {
     padding: 3px 6px 3px 9px;
@@ -987,21 +1052,11 @@ aside h3 {
 }
 @container care (max-height:680px) {
   .workbench.short {
-    flex-basis: 210px;
-    min-height: 210px;
+    min-height: 280px;
   }
   .waiting :deep(img) {
     max-height: 20cqh;
   }
-}
-.block small {
-  max-width: 100%;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  overflow: hidden;
-}
-.block.single :deep(img) {
-  width: min(68%, 275px);
 }
 .waiting strong {
   font-size: clamp(21px, 2.1cqw, 35px);
@@ -1077,10 +1132,5 @@ aside h3 {
 }
 .block[data-testid='sc-unidentified'] > span {
   background: linear-gradient(140deg, #384e7277, #162d45bb);
-}
-.block bdi {
-  white-space: normal;
-  overflow-wrap: anywhere;
-  line-height: 1.04;
 }
 </style>

@@ -164,6 +164,8 @@ Choose a place to see what it holds, the effect of removing it and whether it co
 
 In **Space → Details** on Windows, open Storage settings to review system files. Leave installer, memory and sleep files to Windows. Removing a previous Windows installation takes away the option to go back. On Linux, you may see Flatpak runtimes, Snap packages, logs and package downloads. Expand **Check with your system** to copy read-only checks for the areas found. QuireHut never runs them. On a Mac, check sound libraries, phone backups and app data in their owning apps.
 
+Choose a block in the Space Map to see what’s inside. Open **Details** below the map for full names and exact sizes. Choose **This computer** to go back from a folder.
+
 Open **All tools** beside the Space Map for more choices. For a one-folder check, start with the folder picker below the map.
 
 1. For a closer look, choose **Another drive or folder**. Subfolders are included at first. Open a folder and use the trail above the map to go back. Filter by type, minimum size, old installers, downloads or projects. For a longer check, pause and resume within five minutes. **Protect as reference** keeps the chosen folder and its subfolders out of cleanup until you change or clear the folder or close the tab. Use the back button to open another task. In **Track folder size**, choose **Save comparison point** to keep the current sizes in this tab. Choose **Refresh reading** later to see what changed. **Save totals** keeps a dated reading after you quit. Readings omit folder names, so keep track of which folder you checked.
