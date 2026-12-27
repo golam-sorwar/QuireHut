@@ -190,16 +190,16 @@ describe('Base64 pure helper', () => {
 });
 
 describe('merged navigation mapping', () => {
-  it('keeps JSON Studio at row 1 and Email Sandbox at row 7 with all 8 shortcuts intact', () => {
+  it('keeps JSON Studio first and all 8 developer tool shortcuts intact in workflow order', () => {
     expect(DEV_TOOLS.map((t) => t.id)).toEqual([
       'structured',
       'text',
-      'utilities',
       'logs-env',
       'http-jwt',
-      'design',
       'email',
       'codes',
+      'design',
+      'utilities',
     ]);
     expect(workspaceGroupForTool('structured')).toBe('json');
     expect(workspaceGroupForTool('codegen')).toBe('json');

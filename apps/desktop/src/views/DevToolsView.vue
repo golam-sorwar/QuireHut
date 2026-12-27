@@ -325,7 +325,6 @@ defineExpose({
               <span class="tool-title">{{ tool.title }}</span>
               <span class="tool-cat">{{ tool.category }}</span>
             </span>
-            <span class="tool-code">{{ tool.code }}</span>
           </button>
         </nav>
 
@@ -349,7 +348,6 @@ defineExpose({
             <div class="stack topbar-info">
               <div class="row wrap">
                 <h2 id="devtool-title">{{ activeTool.title }}</h2>
-                <span class="chip subtle">{{ activeTool.code }}</span>
                 <span class="privacy-badge warn" data-testid="email-privacy-badge">Local only — never delivers</span>
               </div>
               <p class="hint">{{ activeTool.summary }}</p>
@@ -578,13 +576,6 @@ defineExpose({
 .tool-cat {
   font-size: 11px;
   color: var(--muted);
-}
-
-.tool-code {
-  flex: none;
-  font-size: 12px;
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
 }
 
 .empty-search {
