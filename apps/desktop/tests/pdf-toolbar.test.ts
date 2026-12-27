@@ -75,6 +75,37 @@ beforeEach(() => {
 });
 
 describe('PDF editor toolbar (ED-2)', () => {
+  it('turns each page even when another key arrives before the scroll event', async () => {
+    const { w, tab, close } = mountEditor();
+    try {
+      if (tab.session.info.type !== 'pdf') throw Error();
+      tab.session.info.pages.push({ ...tab.session.info.pages[0]!, label: '3' });
+      await flushPromises();
+      const pane = w.get<HTMLElement>('.pages.scroll');
+      let top = 0;
+      // The window moves immediately, but the browser can coalesce scroll events.
+      Object.defineProperties(pane.element, {
+        clientHeight: { value: 500 },
+        scrollTop: { get: () => top },
+        scrollTo: { value: (options: ScrollToOptions) => (top = options.top ?? top) },
+      });
+      const turn = async (key: string) => {
+        await pane.trigger('keydown', { key });
+        await flushPromises();
+      };
+      await turn('PageDown');
+      await turn('PageDown');
+      await pane.trigger('scroll');
+      expect(editors.get(tab.id)!.current.value).toBe(2);
+      await turn('PageUp');
+      await turn('PageUp');
+      await pane.trigger('scroll');
+      expect(editors.get(tab.id)!.current.value).toBe(0);
+    } finally {
+      close();
+    }
+  });
+
   it('shows visible words beside every main mode button at a 1280 px window', async () => {
     const { w, tab, close } = mountEditor();
     try {

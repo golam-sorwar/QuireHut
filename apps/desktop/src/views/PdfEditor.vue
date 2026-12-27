@@ -147,6 +147,8 @@ const total = computed(
 const head = (i: number) => (i > 0 && tops.value[i] === tops.value[i - 1] ? i - 1 : i);
 /** The first page of the row before or after. */
 function row(by: 1 | -1) {
+  // A repeated key can arrive before the browser reports the previous scroll.
+  scrolled();
   let i = head(ed.current.value) + by;
   while (by > 0 && i < pages.value.length && head(i) !== i) i++;
   return Math.min(pages.value.length - 1, Math.max(0, head(Math.max(0, i))));
