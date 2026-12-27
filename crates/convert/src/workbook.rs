@@ -20,6 +20,7 @@ use std::rc::Rc;
 mod csv;
 #[path = "workbook/xlsx.rs"]
 mod excel;
+mod others;
 pub mod store;
 
 pub const MAX_BYTES: usize = 256 << 20;
