@@ -691,26 +691,60 @@ fn remove_item(src: &str, key: &str, value: &str) -> Result<String> {
     }
     patch(src, vec![(item.range(), String::new())])
 }
-fn guard(book: &mut Book, changed: &HashMap<String, String>, files: &HashSet<String>, index: El) -> Result<()> {
+/// Refuses a change to the list of sheets when something else in the workbook may depend on it, and says what.
+fn guard(
+    book: &mut Book,
+    changed: &HashMap<String, String>,
+    files: &HashSet<String>,
+    index: El,
+    action: &Operation,
+) -> Result<()> {
+    let refuse = |has: &str| {
+        let change = match action {
+            Operation::RenameSheet { .. } => "renamed",
+            Operation::MoveSheet { .. } => "moved",
+            Operation::DeleteSheet => "deleted",
+            _ => "changed this way",
+        };
+        FfError::invalid(format!(
+            "This sheet can't be {change} here, because the workbook has {has}. Nothing was changed. Use the program that made the workbook."
+        ))
+    };
     if index
         .kid("definedNames")
         .is_some_and(|node| node.kid("definedName").is_some())
-        || files.iter().any(|s| {
-            s.starts_with("xl/charts/")
-                || s.starts_with("xl/pivot")
-                || s.starts_with("xl/tables/")
-                || s.ends_with(".bin")
-                || s == "xl/calcchain.xml"
-        })
     {
-        return Err(unsupported());
+        return Err(refuse("a named range or a print area"));
+    }
+    for (start, has) in [
+        ("xl/charts/", "a chart"),
+        ("xl/pivot", "a pivot table"),
+        ("xl/tables/", "a table"),
+        ("xl/calcchain.xml", "a saved order for its calculations"),
+    ] {
+        if files.iter().any(|s| s.starts_with(start)) {
+            return Err(refuse(has));
+        }
+    }
+    if files.iter().any(|s| s.ends_with(".bin")) {
+        return Err(refuse("macros, printer settings or another part that can't be checked"));
     }
     let mut bytes = SIZE;
     for (_, path) in book.sheets.clone() {
         let text = part(book, changed, &path)?;
         bytes = bytes.checked_sub(text.len()).ok_or_else(large)?;
-        if text.contains('!') || text.to_ascii_uppercase().contains("INDIRECT(") {
-            return Err(unsupported());
+        if text.to_ascii_uppercase().contains("INDIRECT(") {
+            return Err(refuse("a formula with INDIRECT"));
+        }
+        if text.contains('!') {
+            let linked = tree(&text)?
+                .descendants()
+                .any(|n| n.is("f") && n.words().contains('!') || n.at("location").is_some_and(|s| s.contains('!')));
+            return Err(refuse(if linked {
+                "a formula or a link that may point to another sheet"
+            } else {
+                "an exclamation mark in a sheet, which may be a link to another sheet"
+            }));
         }
     }
     Ok(())
@@ -816,7 +850,7 @@ pub(super) fn apply(
                     }
                 }
             } else if !checked && (structure || matches!(action, DeleteSheet | RenameSheet { .. } | MoveSheet { .. })) {
-                guard(book, changed, &files, root)?;
+                guard(book, changed, &files, root, &action)?;
                 checked = true;
             }
             if related && (structure || matches!(action, DeleteSheet | CopySheet { .. } | Merge { .. })) {

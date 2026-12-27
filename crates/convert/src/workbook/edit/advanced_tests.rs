@@ -330,6 +330,69 @@ fn unsafe_sheet_changes_do_not_hide_drop_or_merge_populated_cells() {
     }
 }
 #[test]
+fn a_refused_sheet_change_names_what_stands_in_the_way() {
+    let sheet = |cells: &str| {
+        format!(r#"<worksheet xmlns="{NS}"><sheetData><row r="1">{cells}</row></sheetData></worksheet>"#).into_bytes()
+    };
+    let workbook = |cells: &str, extra: Option<&str>, names: &str| {
+        let mut parts: Vec<_> = save::parts()
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v.into_bytes()))
+            .collect();
+        for (name, data) in &mut parts {
+            if name == "xl/workbook.xml" {
+                let text = std::str::from_utf8(data).unwrap();
+                *data = text.replace("</sheets>", &format!("</sheets>{names}")).into_bytes();
+            }
+        }
+        parts.push(("xl/worksheets/sheet1.xml".into(), sheet(cells)));
+        if let Some(path) = extra {
+            parts.push((path.into(), b"<part/>".to_vec()));
+        }
+        package(&parts).unwrap()
+    };
+    let number = r#"<c r="A1"><v>1</v></c>"#;
+    let rename = json!({"op":"renameSheet","name":"Budget"});
+    assert!(steps(&workbook(number, None, ""), "Data", json!([rename])).is_ok());
+    let names = r#"<definedNames><definedName name="Costs">Data!$A$1</definedName></definedNames>"#;
+    for (file, reason) in [
+        (workbook(number, None, names), "a named range"),
+        (workbook(number, Some("xl/charts/chart1.xml"), ""), "a chart"),
+        (
+            workbook(number, Some("xl/pivotTables/pivotTable1.xml"), ""),
+            "a pivot table",
+        ),
+        (workbook(number, Some("xl/tables/table1.xml"), ""), "a table"),
+        (
+            workbook(number, Some("xl/calcChain.xml"), ""),
+            "a saved order for its calculations",
+        ),
+        (
+            workbook(r#"<c r="A1"><f>Data!B1</f><v>1</v></c>"#, None, ""),
+            "a formula or a link",
+        ),
+        (
+            workbook(r#"<c r="A1"><f>INDIRECT("B1")</f><v>1</v></c>"#, None, ""),
+            "a formula with INDIRECT",
+        ),
+        (
+            workbook(r#"<c r="A1" t="inlineStr"><is><t>Hello!</t></is></c>"#, None, ""),
+            "an exclamation mark",
+        ),
+    ] {
+        let said = steps(&file, "Data", json!([rename])).unwrap_err().to_string();
+        assert!(
+            said.contains("can't be renamed") && said.contains(reason),
+            "{reason}: {said}"
+        );
+    }
+    let chart = workbook(number, Some("xl/charts/chart1.xml"), "");
+    let said = steps(&chart, "Data", json!([{"op":"moveSheet","at":1}]))
+        .unwrap_err()
+        .to_string();
+    assert!(said.contains("can't be moved"), "{said}");
+}
+#[test]
 fn queued_layout_steps_follow_original_records_and_reject_ambiguous_ranges() {
     let source = from_text(
         b"a,b,c,d,e\n11,12,13,14,15\n21,22,23,24,25\n31,32,33,34,35\n41,42,43,44,45",
