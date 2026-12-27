@@ -38,11 +38,24 @@ impl Change {
         if lo > hi {
             return Err(unsupported());
         }
-        if self.to.is_some() {
+        if let Some(to) = self.to {
             if lo == hi {
                 return Ok(self.remap(lo)?.map(|n| (n, n)));
             }
-            return Err(unsupported());
+            if (self.at < lo && to < lo) || (self.at > hi && to > hi) {
+                return Ok(Some((lo, hi)));
+            }
+            if self.at < lo && to >= hi {
+                return Ok(Some((lo - 1, hi - 1)));
+            }
+            if self.at > hi && to <= lo {
+                return Ok(Some((lo + 1, hi + 1)));
+            }
+            let axis = if self.row { "row" } else { "column" };
+            return Err(FfError::invalid(format!(
+                "Cannot move {axis} {} because it changes a formula range.",
+                self.at
+            )));
         }
         if self.delete {
             if self.at < lo {
@@ -109,8 +122,13 @@ impl Change {
                 }
                 let name = sheet.as_str().trim_matches('\'').replace("''", "'");
                 if name.to_lowercase() == target.to_lowercase() {
-                    out.push_str(&src[hit.start()..area.start()]);
-                    out.push_str(&self.formula(area.as_str())?);
+                    let mapped = self.formula(area.as_str())?;
+                    if mapped == "#REF!" {
+                        out.push_str("#REF!");
+                    } else {
+                        out.push_str(&src[hit.start()..area.start()]);
+                        out.push_str(&mapped);
+                    }
                 } else {
                     out.push_str(hit.as_str());
                 }
@@ -165,6 +183,26 @@ impl Change {
         s.push_str(&r.to_string());
         s
     }
+    fn parse_row_ref(src: &str, start: usize) -> Option<(usize, bool, usize)> {
+        let bytes = src.as_bytes();
+        let mut i = start;
+        let locked = bytes.get(i) == Some(&b'$');
+        if locked {
+            i += 1;
+        }
+        let num = i;
+        while bytes.get(i).is_some_and(u8::is_ascii_digit) {
+            i += 1;
+        }
+        if i == num || bytes.get(num) == Some(&b'0') {
+            return None;
+        }
+        let row: usize = src[num..i].parse().ok()?;
+        if row == 0 || row > 1_048_576 {
+            return None;
+        }
+        Some((i, locked, row))
+    }
     fn formula(self, src: &str) -> Result<String> {
         if src.contains(['[', ']', '!', '\'']) {
             return Err(unsupported());
@@ -180,13 +218,56 @@ impl Change {
                 continue;
             }
             if quote
-                || !(c.is_ascii_alphabetic() || c == b'$')
+                || !(c.is_ascii_alphabetic() || c == b'$' || (self.row && c.is_ascii_digit()))
                 || (i > 0 && (bytes[i - 1].is_ascii_alphanumeric() || matches!(bytes[i - 1], b'.' | b'_')))
             {
                 i += 1;
                 continue;
             }
             let start = i;
+            if self.row {
+                if let Some((end1, rl1, r1)) = Self::parse_row_ref(src, start) {
+                    if bytes.get(end1) == Some(&b':') {
+                        if let Some((end2, rl2, r2)) = Self::parse_row_ref(src, end1 + 1) {
+                            if bytes
+                                .get(end2)
+                                .is_none_or(|b| !(b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.')))
+                            {
+                                let (lo, hi) = (r1.min(r2), r1.max(r2));
+                                let mapped = self.remap_range(lo, hi).map_err(|_| {
+                                    FfError::invalid(format!(
+                                        "Cannot move row {} because formula {src} uses a whole-row range.",
+                                        self.at
+                                    ))
+                                })?;
+                                let Some((nlo, nhi)) = mapped else {
+                                    out.push_str(&src[last..start]);
+                                    out.push_str("#REF!");
+                                    last = end2;
+                                    i = end2;
+                                    continue;
+                                };
+                                let (nr1, nr2) = if r1 <= r2 { (nlo, nhi) } else { (nhi, nlo) };
+                                if (nr1, nr2) != (r1, r2) {
+                                    out.push_str(&src[last..start]);
+                                    if rl1 {
+                                        out.push('$');
+                                    }
+                                    out.push_str(&nr1.to_string());
+                                    out.push(':');
+                                    if rl2 {
+                                        out.push('$');
+                                    }
+                                    out.push_str(&nr2.to_string());
+                                    last = end2;
+                                }
+                                i = end2;
+                                continue;
+                            }
+                        }
+                    }
+                }
+            }
             let Some((end1, cl1, c1, rl1, r1)) = Self::parse_cell(src, start) else {
                 // Handle whole-column/whole-row range when deleting/moving
                 let mut j = start;
@@ -197,29 +278,45 @@ impl Change {
                     j += 1;
                 }
                 if j > start && bytes.get(j) == Some(&b':') && !self.row {
-                    return Err(unsupported());
+                    return Err(FfError::invalid(format!(
+                        "Cannot change column {} because formula {src} uses a whole-column range.",
+                        self.at
+                    )));
                 }
                 i += 1;
                 continue;
             };
             if bytes.get(end1) == Some(&b':') {
                 if let Some((end2, cl2, c2, rl2, r2)) = Self::parse_cell(src, end1 + 1) {
+                    let (lo, hi) = if self.row {
+                        (r1.min(r2), r1.max(r2))
+                    } else {
+                        (c1.min(c2), c1.max(c2))
+                    };
+                    let mapped = self.remap_range(lo, hi).map_err(|_| {
+                        let axis = if self.row { "row" } else { "column" };
+                        FfError::invalid(format!(
+                            "Cannot move {axis} {} because formula {src} references part of a range.",
+                            self.at
+                        ))
+                    })?;
+                    let Some((nlo, nhi)) = mapped else {
+                        out.push_str(&src[last..start]);
+                        out.push_str("#REF!");
+                        last = end2;
+                        i = end2;
+                        continue;
+                    };
                     let (nc1, nr1, nc2, nr2) = if self.row {
-                        let (lo, hi) = (r1.min(r2), r1.max(r2));
-                        let (nlo, nhi) = self.remap_range(lo, hi)?.ok_or_else(unsupported)?;
                         if r1 <= r2 {
                             (c1, nlo, c2, nhi)
                         } else {
                             (c1, nhi, c2, nlo)
                         }
+                    } else if c1 <= c2 {
+                        (nlo, r1, nhi, r2)
                     } else {
-                        let (lo, hi) = (c1.min(c2), c1.max(c2));
-                        let (nlo, nhi) = self.remap_range(lo, hi)?.ok_or_else(unsupported)?;
-                        if c1 <= c2 {
-                            (nlo, r1, nhi, r2)
-                        } else {
-                            (nhi, r1, nlo, r2)
-                        }
+                        (nhi, r1, nlo, r2)
                     };
                     if (nc1, nr1, nc2, nr2) != (c1, r1, c2, r2) {
                         out.push_str(&src[last..start]);
@@ -231,11 +328,21 @@ impl Change {
                     i = end2;
                     continue;
                 } else if self.to.is_some() || self.delete {
-                    return Err(unsupported());
+                    let axis = if self.row { "row" } else { "column" };
+                    return Err(FfError::invalid(format!(
+                        "Cannot change {axis} {} because formula {src} uses a whole-row or whole-column range.",
+                        self.at
+                    )));
                 }
             }
             let original = if self.row { r1 } else { c1 };
-            let shifted = self.remap(original)?.ok_or_else(unsupported)?;
+            let Some(shifted) = self.remap(original)? else {
+                out.push_str(&src[last..start]);
+                out.push_str("#REF!");
+                last = end1;
+                i = end1;
+                continue;
+            };
             if shifted != original {
                 out.push_str(&src[last..start]);
                 out.push_str(&Self::format_cell(
@@ -478,10 +585,11 @@ fn shift_cf(src: &str, cf: El, change: Change, sheet: &str) -> Result<String> {
     ))
 }
 
-pub(super) fn shift(src: &str, change: Change, sheet: &str) -> Result<String> {
+pub(super) fn shift(src: &str, change: Change, sheet: &str) -> Result<(String, HashSet<Coord>)> {
     let d = tree(src)?;
     let root = d.root_element();
     let mut changes = Vec::new();
+    let mut rewritten = HashSet::new();
     for child in root.children().filter(|n| n.is_element()) {
         match child.tag_name().name() {
             "sheetData" | "sheetPr" | "sheetFormatPr" | "dimension" | "pageMargins" | "printOptions" | "pageSetup" => {}
@@ -527,9 +635,6 @@ pub(super) fn shift(src: &str, change: Change, sheet: &str) -> Result<String> {
         }
         r = row_number(row, r)?;
         let Some(n) = (if change.row { change.remap(r)? } else { Some(r) }) else {
-            if row.at("hidden").is_some_and(crate::builtin::pack::on) {
-                return Err(unsupported());
-            }
             continue;
         };
         let mut cells = BTreeMap::new();
@@ -549,7 +654,7 @@ pub(super) fn shift(src: &str, change: Change, sheet: &str) -> Result<String> {
                 }
                 let formula = f.words();
                 let upper = formula.to_ascii_uppercase();
-                if [
+                if let Some(func) = [
                     "INDIRECT(",
                     "OFFSET(",
                     "ROW(",
@@ -559,13 +664,17 @@ pub(super) fn shift(src: &str, change: Change, sheet: &str) -> Result<String> {
                     "COUNTBLANK(",
                 ]
                 .iter()
-                .any(|s| upper.contains(s))
+                .find(|s| upper.contains(*s))
                 {
-                    return Err(unsupported());
+                    return Err(FfError::invalid(format!(
+                        "Cannot shift formula in {} because it uses {func}...).",
+                        address((r, c))
+                    )));
                 }
                 let new = change.scoped(&formula, sheet, true)?;
                 if new != formula {
                     inside = inside.replacen(&src[f.range()], &format!("<f>{}</f>", x(&new)), 1);
+                    rewritten.insert((n, m));
                 }
             }
             max_col = max_col.max(m);
@@ -594,18 +703,24 @@ pub(super) fn shift(src: &str, change: Change, sheet: &str) -> Result<String> {
             rows.into_values().collect::<String>()
         ),
     ));
-    patch(src, changes)
+    Ok((patch(src, changes)?, rewritten))
 }
 
 /// Formula-only changes to another sheet retain its formatting and every
 /// byte outside the formula element. Unsupported indirect links stop the save.
-pub(super) fn linked(src: &str, change: Change, target: &str, hidden: bool) -> Result<Option<String>> {
+pub(super) fn linked(
+    src: &str,
+    change: Change,
+    target: &str,
+    hidden: bool,
+) -> Result<Option<(String, HashSet<Coord>)>> {
     if !src.contains('!') && !src.to_ascii_uppercase().contains("INDIRECT(") {
         return Ok(None);
     }
     let d = tree(src)?;
     let root = d.root_element();
     let mut changes = Vec::new();
+    let mut rewritten = HashSet::new();
     for n in root.descendants().filter(|n| n.is_element()) {
         if n.at("location").is_some_and(|s| s.contains('!')) {
             return Err(unsupported());
@@ -641,12 +756,19 @@ pub(super) fn linked(src: &str, change: Change, target: &str, hidden: bool) -> R
                 return Err(unsupported());
             }
             let new = format!("{}{}</{}>", opening(src, n, &[])?, x(&next), n.tag_name().name());
+            if n.is("f") {
+                if let Some(addr) = n.parent().filter(|p| p.is("c")).and_then(|p| p.at("r")) {
+                    if let Some((r, c)) = crate::builtin::xlsx::cell_at(addr) {
+                        rewritten.insert((r + 1, c + 1));
+                    }
+                }
+            }
             changes.push((n.range(), new));
         }
     }
     if changes.is_empty() {
         Ok(None)
     } else {
-        patch(src, changes).map(Some)
+        Ok(Some((patch(src, changes)?, rewritten)))
     }
 }

@@ -198,7 +198,7 @@ pub(super) fn movement(op: &Operation) -> Result<Option<Change>> {
     }))
 }
 
-pub(super) fn is_movement_or_sheet(op: &Operation) -> bool {
+fn is_movement(op: &Operation) -> bool {
     use Operation::*;
     matches!(
         op,
@@ -208,7 +208,13 @@ pub(super) fn is_movement_or_sheet(op: &Operation) -> bool {
             | DeleteColumn { .. }
             | MoveRow { .. }
             | MoveColumn { .. }
-            | AddSheet { .. }
+    )
+}
+fn is_sheet(op: &Operation) -> bool {
+    use Operation::*;
+    matches!(
+        op,
+        AddSheet { .. }
             | CopySheet { .. }
             | RenameSheet { .. }
             | DeleteSheet
@@ -217,6 +223,8 @@ pub(super) fn is_movement_or_sheet(op: &Operation) -> bool {
             | MoveSheet { .. }
     )
 }
+/// Steps before the edits, which move cells, and steps after them. Changes to whole sheets come last, because edits
+/// are listed under the name a sheet has in the file, and a copy of a sheet includes its edits.
 pub(super) fn split_plan(plan: Plan) -> (Plan, Plan) {
     let mut first = Vec::new();
     let mut second = Vec::new();
@@ -224,7 +232,7 @@ pub(super) fn split_plan(plan: Plan) -> (Plan, Plan) {
         let mut mv = Vec::new();
         let mut ov = Vec::new();
         for op in ops {
-            if is_movement_or_sheet(&op) {
+            if is_movement(&op) {
                 mv.push(op);
             } else {
                 ov.push(op);
@@ -233,6 +241,7 @@ pub(super) fn split_plan(plan: Plan) -> (Plan, Plan) {
         if !mv.is_empty() {
             first.push((sheet.clone(), mv));
         }
+        ov.sort_by_key(is_sheet);
         if !ov.is_empty() {
             second.push((sheet, ov));
         }
@@ -240,6 +249,13 @@ pub(super) fn split_plan(plan: Plan) -> (Plan, Plan) {
     (first, second)
 }
 type Plan = Vec<(String, Vec<Operation>)>;
+/// The name a sheet ends up with, when these steps give it another one.
+pub(super) fn new_name(steps: &[Operation]) -> Option<&str> {
+    steps.iter().rev().find_map(|op| match op {
+        Operation::RenameSheet { name } => Some(name.as_str()),
+        _ => None,
+    })
+}
 pub(super) fn plan(params: &Value, default: &str, live: bool) -> Result<Plan> {
     let mut list = Vec::new();
     let mut count = 0;
@@ -589,7 +605,7 @@ fn unmerge(src: &str, root: El, start: Coord, end: Coord) -> Result<String> {
         patch(src, vec![(merges.range(), out)])
     }
 }
-fn layout(src: &str, op: &Operation, sheet: &str) -> Result<Option<String>> {
+fn layout(src: &str, op: &Operation, sheet: &str) -> Result<Option<(String, HashSet<Coord>)>> {
     use Operation::*;
     let d = tree(src)?;
     let root = d.root_element();
@@ -597,24 +613,30 @@ fn layout(src: &str, op: &Operation, sheet: &str) -> Result<Option<String>> {
         return Err(unsupported());
     }
     let result = match *op {
-        Freeze { rows, columns } => freeze(src, root, rows, columns)?,
-        Unfreeze => freeze(src, root, 0, 0)?,
-        HideRow { at } => hide_row(src, root, at)?,
-        UnhideRow { at } => unhide_row(src, root, at)?,
-        HideColumn { at } => hide_col(src, root, at)?,
-        UnhideColumn { at } => unhide_col(src, root, at)?,
+        Freeze { rows, columns } => (freeze(src, root, rows, columns)?, HashSet::new()),
+        Unfreeze => (freeze(src, root, 0, 0)?, HashSet::new()),
+        HideRow { at } => (hide_row(src, root, at)?, HashSet::new()),
+        UnhideRow { at } => (unhide_row(src, root, at)?, HashSet::new()),
+        HideColumn { at } => (hide_col(src, root, at)?, HashSet::new()),
+        UnhideColumn { at } => (unhide_col(src, root, at)?, HashSet::new()),
         Merge {
             first_row,
             last_row,
             first_column,
             last_column,
-        } => merge(src, root, (first_row, first_column), (last_row, last_column))?,
+        } => (
+            merge(src, root, (first_row, first_column), (last_row, last_column))?,
+            HashSet::new(),
+        ),
         Unmerge {
             first_row,
             last_row,
             first_column,
             last_column,
-        } => unmerge(src, root, (first_row, first_column), (last_row, last_column))?,
+        } => (
+            unmerge(src, root, (first_row, first_column), (last_row, last_column))?,
+            HashSet::new(),
+        ),
         _ => match movement(op)? {
             Some(change) => structure::shift(src, change, sheet)?,
             None => return Ok(None),
@@ -692,11 +714,16 @@ fn guard(book: &mut Book, changed: &HashMap<String, String>, files: &HashSet<Str
     Ok(())
 }
 
-pub(super) fn apply(book: &mut Book, changed: &mut HashMap<String, String>, plan: Plan) -> Result<HashSet<String>> {
+pub(super) fn apply(
+    book: &mut Book,
+    changed: &mut HashMap<String, String>,
+    plan: Plan,
+) -> Result<(HashSet<String>, HashMap<String, HashSet<Coord>>)> {
     use Operation::*;
     let mut removed = HashSet::new();
+    let mut rewritten: HashMap<String, HashSet<Coord>> = HashMap::new();
     if plan.is_empty() {
-        return Ok(removed);
+        return Ok((removed, rewritten));
     }
     let mut files: HashSet<_> = book.pack.names().into_iter().map(|s| s.to_lowercase()).collect();
     let index = changed.get(INDEX).cloned().ok_or_else(unsupported)?;
@@ -730,15 +757,7 @@ pub(super) fn apply(book: &mut Book, changed: &mut HashMap<String, String>, plan
     let expand_links = plan.iter().flat_map(|(_, ops)| ops).all(|op| {
         !matches!(
             op,
-            DeleteSheet
-                | RenameSheet { .. }
-                | MoveSheet { .. }
-                | AddSheet { .. }
-                | CopySheet { .. }
-                | MoveRow { .. }
-                | MoveColumn { .. }
-                | DeleteRow { .. }
-                | DeleteColumn { .. }
+            DeleteSheet | RenameSheet { .. } | MoveSheet { .. } | AddSheet { .. } | CopySheet { .. }
         )
     });
     let mut checked = false;
@@ -776,19 +795,9 @@ pub(super) fn apply(book: &mut Book, changed: &mut HashMap<String, String>, plan
                 }) {
                     return Err(unsupported());
                 }
-                let row = matches!(action, InsertRow { .. });
-                let at = match action {
-                    InsertRow { at } | InsertColumn { at } => check(at, row)?,
-                    _ => return Err(unsupported()),
-                };
-                let change = Change {
-                    row,
-                    at,
-                    delete: false,
-                    to: None,
-                };
+                let change = movement(&action)?.ok_or_else(unsupported)?;
                 let index = changed.get(INDEX).ok_or_else(unsupported)?;
-                if let Some(new) = structure::linked(index, change, &sheet, false)? {
+                if let Some((new, _)) = structure::linked(index, change, &sheet, false)? {
                     changed.insert(INDEX.into(), new);
                 }
                 for (other, target) in book.sheets.clone() {
@@ -797,8 +806,11 @@ pub(super) fn apply(book: &mut Book, changed: &mut HashMap<String, String>, plan
                     }
                     let xml = part(book, changed, &target)?;
                     budget = budget.checked_sub(xml.len()).ok_or_else(large)?;
-                    if let Some(new) = structure::linked(&xml, change, &sheet, other.hidden)? {
+                    if let Some((new, coords)) = structure::linked(&xml, change, &sheet, other.hidden)? {
                         changed.insert(target, new);
+                        if !coords.is_empty() {
+                            rewritten.entry(other.name).or_default().extend(coords);
+                        }
                     }
                 }
             } else if !checked && (structure || matches!(action, DeleteSheet | RenameSheet { .. } | MoveSheet { .. })) {
@@ -808,8 +820,28 @@ pub(super) fn apply(book: &mut Book, changed: &mut HashMap<String, String>, plan
             if related && (structure || matches!(action, DeleteSheet | CopySheet { .. } | Merge { .. })) {
                 return Err(unsupported());
             }
-            if let Some(result) = layout(&src, &action, &sheet)? {
+            if let Some((result, coords)) = layout(&src, &action, &sheet)? {
                 changed.insert(path.clone(), result);
+                if let Some(ch) = movement(&action)? {
+                    if let Some(existing) = rewritten.remove(&sheet) {
+                        let mut remapped = HashSet::new();
+                        for (r, c) in existing {
+                            if ch.row {
+                                if let Some(nr) = ch.remap(r)? {
+                                    remapped.insert((nr, c));
+                                }
+                            } else if let Some(nc) = ch.remap(c)? {
+                                remapped.insert((r, nc));
+                            }
+                        }
+                        if !remapped.is_empty() {
+                            rewritten.insert(sheet.clone(), remapped);
+                        }
+                    }
+                }
+                if !coords.is_empty() {
+                    rewritten.entry(sheet.clone()).or_default().extend(coords);
+                }
                 continue;
             }
             match &action {
@@ -999,5 +1031,5 @@ pub(super) fn apply(book: &mut Book, changed: &mut HashMap<String, String>, plan
         changes.push((group.range(), listed));
         changed.insert(INDEX.into(), patch(&index, changes)?);
     }
-    Ok(removed)
+    Ok((removed, rewritten))
 }

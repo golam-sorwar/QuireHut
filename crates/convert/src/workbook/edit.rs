@@ -385,11 +385,15 @@ fn update_sheet(
             if c.kid("f").is_none() || edits.contains_key(&(*n, col)) {
                 continue;
             }
-            if let (Some(value), Some(old)) = (results.get(&(*n, col)), c.kid("v")) {
-                let serialized = value.cache()?;
-                if old.text().unwrap_or("") != serialized
-                    || c.at("t").unwrap_or("n") != value.xlsx_type().as_deref().unwrap_or("n")
-                {
+            if let Some(value) = results.get(&(*n, col)) {
+                let stale = match c.kid("v") {
+                    Some(old) => {
+                        old.text().unwrap_or("") != value.cache()?
+                            || c.at("t").unwrap_or("n") != value.xlsx_type().as_deref().unwrap_or("n")
+                    }
+                    None => true,
+                };
+                if stale {
                     let edit = Edit {
                         row: *n,
                         column: col,
@@ -642,7 +646,12 @@ fn prepare(bytes: &[u8], name: &str, params: &Value, out: Option<&Path>) -> Resu
     } else {
         (Vec::new(), plan)
     };
-    let mut removed = metadata::apply(&mut book, &mut changed, movements)?;
+    // Changes are listed under the names in the file. A copy is checked under the names it was saved with.
+    let renamed: HashMap<String, String> = overlays
+        .iter()
+        .filter_map(|(sheet, ops)| Some((sheet.clone(), metadata::new_name(ops)?.to_owned())))
+        .collect();
+    let (mut removed, shifted) = metadata::apply(&mut book, &mut changed, movements)?;
     let index = changed.get(&main).cloned().unwrap_or(index);
     let style_path = book
         .rels
@@ -665,6 +674,12 @@ fn prepare(bytes: &[u8], name: &str, params: &Value, out: Option<&Path>) -> Resu
     let mut reply = Value::Null;
     let mut replies = Vec::new();
     let mut expected_saved: Vec<(String, BTreeMap<Coord, Edit>, HashMap<Coord, Data>)> = Vec::new();
+    let empty_rewritten = HashSet::new();
+    for extra in shifted.keys() {
+        if !sheets.contains_key(extra) {
+            sheets.entry(extra.clone()).or_default();
+        }
+    }
     for (sheet, edits) in &sheets {
         let target = book
             .sheets
@@ -673,7 +688,8 @@ fn prepare(bytes: &[u8], name: &str, params: &Value, out: Option<&Path>) -> Resu
             .ok_or_else(missing)?
             .1
             .clone();
-        if edits.is_empty() && !any_edits && out.is_some() {
+        let sheet_rewritten = shifted.get(sheet).unwrap_or(&empty_rewritten);
+        if edits.is_empty() && !any_edits && sheet_rewritten.is_empty() && out.is_some() {
             reply = json!({"results":[],"pending":0,"updated":[],"marked":[],"recalculated":0});
             if sheets.len() > 1 {
                 replies.push(json!({"sheet":sheet,"result":reply}));
@@ -684,7 +700,7 @@ fn prepare(bytes: &[u8], name: &str, params: &Value, out: Option<&Path>) -> Resu
             Some(text) => text.clone(),
             None => read_text(&mut book, &target)?,
         };
-        let report = calculate::evaluate(&mut book, sheet, &xml, edits, &index, &sheets, &changed)?;
+        let report = calculate::evaluate(&mut book, sheet, &xml, edits, &index, &sheets, &changed, sheet_rewritten)?;
         let mut all = edits.clone();
         for (at, end) in report.spills {
             all.get_mut(&at).ok_or_else(invalid)?.spill = Some(end);
@@ -714,7 +730,8 @@ fn prepare(bytes: &[u8], name: &str, params: &Value, out: Option<&Path>) -> Resu
         }
         let updated = update_sheet(&xml, &all, &report.results, &mut styles)?;
         if live && out.is_some() {
-            expected_saved.push((sheet.clone(), all.clone(), report.results.clone()));
+            let saved = renamed.get(sheet).unwrap_or(sheet).clone();
+            expected_saved.push((saved, all.clone(), report.results.clone()));
         }
         changed.insert(target, updated);
         reply = report.reply;
@@ -728,7 +745,7 @@ fn prepare(bytes: &[u8], name: &str, params: &Value, out: Option<&Path>) -> Resu
     if !replies.is_empty() {
         reply["sheets"] = json!(replies);
     }
-    removed.extend(metadata::apply(&mut book, &mut changed, overlays)?);
+    removed.extend(metadata::apply(&mut book, &mut changed, overlays)?.0);
     if let Some(path) = out {
         write_checked(bytes, path, &changed, &removed)?;
         if live {

@@ -113,6 +113,7 @@ struct Page<'a> {
     at: Coord,
     spills: BTreeMap<Coord, Coord>,
     children: HashMap<Coord, Data>,
+    rewritten: Option<&'a HashSet<Coord>>,
 }
 impl<'a> Page<'a> {
     fn new(
@@ -138,6 +139,7 @@ impl<'a> Page<'a> {
             at: (1, 1),
             spills: BTreeMap::new(),
             children: HashMap::new(),
+            rewritten: None,
         }
     }
     fn last_row(&self) -> usize {
@@ -429,9 +431,15 @@ fn run_page(mut page: Page<'_>) -> Result<Report> {
             results.push(cell)
         } else if updated.len() < 10000
             && page.values.formulas.contains_key(&at)
-            && page.values.cells.get(&at) != Some(v)
+            && (page.values.cells.get(&at) != Some(v) || page.rewritten.is_some_and(|s| s.contains(&at)))
         {
-            updated.push(v.json(at, page.late)?)
+            let mut cell = v.json(at, page.late)?;
+            if page.rewritten.is_some_and(|s| s.contains(&at)) {
+                if let Some(expr) = page.values.formulas.get(&at) {
+                    cell["formula"] = json!(expr);
+                }
+            }
+            updated.push(cell)
         }
     }
     for (&at, v) in &page.children {
@@ -478,6 +486,7 @@ pub(super) fn evaluate(
     index: &str,
     all: &BTreeMap<String, BTreeMap<Coord, Edit>>,
     changed: &HashMap<String, String>,
+    rewritten: &HashSet<Coord>,
 ) -> Result<Report> {
     let strings = import_strings(book)?;
     let mut values = read(src, &strings, book.late)?;
@@ -519,7 +528,10 @@ pub(super) fn evaluate(
         }
     }
     let none = BTreeMap::new();
-    let rejected = verify(Page::new(&values, &none, &other, name, &names, book.late));
+    let mut rejected = verify(Page::new(&values, &none, &other, name, &names, book.late));
+    if !rewritten.is_empty() {
+        rejected.retain(|at| !rewritten.contains(at));
+    }
     block(&mut values, rejected);
     for (sheet, changes) in all {
         if let Some(target) = other.get_mut(&sheet.to_ascii_lowercase()) {
@@ -534,7 +546,9 @@ pub(super) fn evaluate(
             }
         }
     }
-    run_page(Page::new(&values, edits, &other, name, &names, book.late))
+    let mut page = Page::new(&values, edits, &other, name, &names, book.late);
+    page.rewritten = Some(rewritten);
+    run_page(page)
 }
 pub(super) fn store(s: &Store, edits: &BTreeMap<Coord, Edit>) -> Result<Value> {
     let mut values = Values::default();
@@ -577,7 +591,11 @@ pub(super) fn store(s: &Store, edits: &BTreeMap<Coord, Edit>) -> Result<Value> {
     } else {
         Vec::new()
     };
-    for (row, col) in positions {
+    for (orig_row, orig_col) in positions {
+        let Some((vr, vc)) = s.map_orig_to_view(orig_row + 1, orig_col + 1) else {
+            continue;
+        };
+        let (row, col) = (vr - 1, vc - 1);
         let c = s.details(row, col);
         if let Some(expr) = c.formula {
             let at = (s.source_row(row), col + 1);

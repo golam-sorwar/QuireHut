@@ -658,53 +658,54 @@ mod tests {
         if check_save {
             let out = out_dir.join(format!("save-{seq_seed}-{step}.xlsx"));
             match session.run("table.save", input, &json!({}), Some(&out)) {
-                Ok(_) => {
-                    let saved = Store::open(File::open(&out).unwrap(), "save.xlsx", sheet, &Default::default())
-                        .unwrap_or_else(|e| panic!("seed={seq_seed} step={step} {label} reopen fail: {e}"));
-                    for (mr, row) in model.rows.iter().enumerate() {
-                        for (mc, want) in row.iter().enumerate() {
-                            let got = saved.raw(mr, mc);
-                            assert_eq!(
-                                got,
-                                want,
-                                "seed={seq_seed} step={step} {label} SAVED mismatch at sheet={sheet} cell=({},{})",
-                                mr + 1,
-                                mc + 1
-                            );
-                        }
-                    }
-                    let mut want_hr: Vec<usize> = model
-                        .hidden_rows
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(i, &h)| h.then_some(i + 1))
-                        .collect();
-                    let mut got_hr = saved.hidden_rows().to_vec();
-                    want_hr.sort_unstable();
-                    got_hr.sort_unstable();
-                    assert_eq!(
-                        got_hr, want_hr,
-                        "seed={seq_seed} step={step} {label} hidden_rows mismatch"
-                    );
-                    let mut want_hc: Vec<usize> = model
-                        .hidden_cols
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(i, &h)| h.then_some(i + 1))
-                        .collect();
-                    let mut got_hc = saved.hidden_columns().to_vec();
-                    want_hc.sort_unstable();
-                    got_hc.sort_unstable();
-                    assert_eq!(
-                        got_hc, want_hc,
-                        "seed={seq_seed} step={step} {label} hidden_cols mismatch"
-                    );
-                    let _ = std::fs::remove_file(&out);
+                Ok(_) => {}
+                Err(e) if e.to_string().contains("Make an edit before saving a workbook.") => {
+                    // All earlier steps were undone, leaving no unsaved edits or layout steps.
+                    return;
                 }
-                Err(_) => {
-                    // Refusal is acceptable only when the save layer guards an unsupported combination.
+                Err(e) => panic!("seed={seq_seed} step={step} {label} save unexpectedly refused: {e}"),
+            }
+            let saved = Store::open(File::open(&out).unwrap(), "save.xlsx", sheet, &Default::default())
+                .unwrap_or_else(|e| panic!("seed={seq_seed} step={step} {label} reopen fail: {e}"));
+            for (mr, row) in model.rows.iter().enumerate() {
+                for (mc, want) in row.iter().enumerate() {
+                    let got = saved.raw(mr, mc);
+                    assert_eq!(
+                        got,
+                        want,
+                        "seed={seq_seed} step={step} {label} SAVED mismatch at sheet={sheet} cell=({},{})",
+                        mr + 1,
+                        mc + 1
+                    );
                 }
             }
+            let mut want_hr: Vec<usize> = model
+                .hidden_rows
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &h)| h.then_some(i + 1))
+                .collect();
+            let mut got_hr = saved.hidden_rows().to_vec();
+            want_hr.sort_unstable();
+            got_hr.sort_unstable();
+            assert_eq!(
+                got_hr, want_hr,
+                "seed={seq_seed} step={step} {label} hidden_rows mismatch"
+            );
+            let mut want_hc: Vec<usize> = model
+                .hidden_cols
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &h)| h.then_some(i + 1))
+                .collect();
+            let mut got_hc = saved.hidden_columns().to_vec();
+            want_hc.sort_unstable();
+            got_hc.sort_unstable();
+            assert_eq!(
+                got_hc, want_hc,
+                "seed={seq_seed} step={step} {label} hidden_cols mismatch"
+            );
+            let _ = std::fs::remove_file(&out);
         }
     }
 
@@ -734,12 +735,24 @@ mod tests {
         let blank_path = dir.path().join("Untitled.xlsx");
         save::blank(File::create(&blank_path).unwrap()).unwrap();
 
-        let master_seed = 0x5EED_0001_u64;
+        let master_seed: u64 = std::env::var("P1_SEED")
+            .ok()
+            .and_then(|s| {
+                let t = s.trim();
+                t.strip_prefix("0x")
+                    .map_or_else(|| t.parse().ok(), |hex| u64::from_str_radix(hex, 16).ok())
+            })
+            .unwrap_or(0x5EED_0001_u64);
+        let total_seqs: usize = std::env::var("P1_SEQS")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(500);
         let mut master = Rng(master_seed);
         let mut ok_sequences = 0usize;
         let mut saved_checks = 0usize;
+        let mut refused_expected = 0usize;
 
-        for seq in 0..500usize {
+        for seq in 0..total_seqs {
             let seq_seed = master.next();
             let mut rng = Rng(seq_seed);
             let mode = seq % 3;
@@ -800,19 +813,50 @@ mod tests {
                 if active_h == 0 || active_w == 0 {
                     continue;
                 }
-                let op = rng.pick(10);
+                let op = rng.pick(13);
                 match op {
                     0 | 1 => {
-                        // Type a value at a visible cell.
+                        // Type text, number, date, or formatted value at a visible cell.
                         let vr_i = rng.pick(active_h);
                         let vc_j = rng.pick(active_w);
-                        let val = format!("v{seq}_{step}");
-                        let req = json!({"sheet":sname,"view":true,"edits":[{"row":vr_i+1,"column":vc_j+1,"kind":"text","value":val}]});
-                        if session.run("table.change", &input, &req, None).is_ok() {
-                            history.get_mut(&sname).unwrap().push(model.clone());
-                            future.get_mut(&sname).unwrap().clear();
-                            model.set(vr[vr_i] + 1, vc[vc_j] + 1, val);
-                            changed = true;
+                        let (kind, val, want, style) = match rng.pick(4) {
+                            0 => {
+                                let v = format!("v{seq}_{step}");
+                                ("text", v.clone(), v, json!(null))
+                            }
+                            1 => {
+                                let v = format!("{}", 10 + (rng.next() % 900));
+                                ("number", v.clone(), v, json!({"bold":true}))
+                            }
+                            2 => {
+                                let v = format!("2024-0{}-{:02}", 1 + (rng.next() % 9), 1 + (rng.next() % 28));
+                                ("date", v.clone(), v, json!(null))
+                            }
+                            _ => {
+                                let v = format!("fmt{seq}_{step}");
+                                ("text", v.clone(), v, json!({"fill":"#ffeebb","italic":true}))
+                            }
+                        };
+                        let mut edit = json!({"row":vr_i+1,"column":vc_j+1,"kind":kind,"value":val});
+                        if !style.is_null() {
+                            edit["style"] = style;
+                        }
+                        let req = json!({"sheet":sname,"view":true,"edits":[edit]});
+                        match session.run("table.change", &input, &req, None) {
+                            Ok(_) => {
+                                history.get_mut(&sname).unwrap().push(model.clone());
+                                future.get_mut(&sname).unwrap().clear();
+                                model.set(vr[vr_i] + 1, vc[vc_j] + 1, want);
+                                changed = true;
+                            }
+                            Err(e) => {
+                                let msg = e.to_string();
+                                if msg.contains("list") || msg.contains("merged") || msg.contains("protected") {
+                                    refused_expected += 1;
+                                } else {
+                                    panic!("seed={seq_seed} step={step} {label} type unexpectedly refused: {msg}");
+                                }
+                            }
                         }
                     }
                     2 => {
@@ -963,7 +1007,7 @@ mod tests {
                             *model = prev;
                         }
                     }
-                    _ => {
+                    9 => {
                         // Redo.
                         if let Some(next) = future.get_mut(&sname).unwrap().pop() {
                             session
@@ -971,6 +1015,93 @@ mod tests {
                                 .unwrap_or_else(|e| panic!("seed={seq_seed} step={step} {label} redo fail: {e}"));
                             history.get_mut(&sname).unwrap().push(model.clone());
                             *model = next;
+                        }
+                    }
+                    10 => {
+                        // Colour rule on a visible 2-row range (must always succeed and not alter cell text).
+                        if active_h >= 2 {
+                            let r0 = rng.pick(active_h - 1);
+                            let c0 = rng.pick(active_w);
+                            let sr1 = vr[r0] + 1;
+                            let sr2 = vr[r0 + 1] + 1;
+                            let sc = vc[c0] + 1;
+                            if sr2 >= sr1 {
+                                let req = json!({
+                                    "sheet": sname,
+                                    "operation": "layout",
+                                    "step": {
+                                        "op": "colourRule",
+                                        "firstRow": sr1,
+                                        "lastRow": sr2,
+                                        "firstColumn": sc,
+                                        "lastColumn": sc,
+                                        "kind": "greater",
+                                        "value": "5",
+                                        "fill": "#ffeebb"
+                                    }
+                                });
+                                match session.run("table.change", &input, &req, None) {
+                                    Ok(_) => {
+                                        history.get_mut(&sname).unwrap().push(model.clone());
+                                        future.get_mut(&sname).unwrap().clear();
+                                        changed = true;
+                                    }
+                                    Err(e) => {
+                                        panic!("seed={seq_seed} step={step} {label} colourRule refused: {e}");
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    11 => {
+                        // Dropdown list on a single visible cell (does not alter existing cell text).
+                        let r0 = rng.pick(active_h);
+                        let c0 = rng.pick(active_w);
+                        let sr = vr[r0] + 1;
+                        let sc = vc[c0] + 1;
+                        let req = json!({
+                            "sheet": sname,
+                            "operation": "layout",
+                            "step": {
+                                "op": "choiceList",
+                                "firstRow": sr,
+                                "lastRow": sr,
+                                "firstColumn": sc,
+                                "lastColumn": sc,
+                                "values": ["Yes", "No"]
+                            }
+                        });
+                        match session.run("table.change", &input, &req, None) {
+                            Ok(_) => {
+                                history.get_mut(&sname).unwrap().push(model.clone());
+                                future.get_mut(&sname).unwrap().clear();
+                                changed = true;
+                            }
+                            Err(e) => {
+                                let msg = e.to_string();
+                                if msg.contains("already has a validation rule") {
+                                    refused_expected += 1;
+                                } else {
+                                    panic!("seed={seq_seed} step={step} {label} choiceList refused: {msg}");
+                                }
+                            }
+                        }
+                    }
+                    _ => {
+                        // Freeze pane at a safe row/column (does not alter cell text).
+                        let fr = rng.pick(2);
+                        let fc = rng.pick(2);
+                        let req =
+                            json!({"sheet":sname,"operation":"layout","step":{"op":"freeze","rows":fr,"columns":fc}});
+                        match session.run("table.change", &input, &req, None) {
+                            Ok(_) => {
+                                history.get_mut(&sname).unwrap().push(model.clone());
+                                future.get_mut(&sname).unwrap().clear();
+                                changed = true;
+                            }
+                            Err(e) => {
+                                panic!("seed={seq_seed} step={step} {label} freeze refused: {e}");
+                            }
                         }
                     }
                 }
@@ -1016,7 +1147,506 @@ mod tests {
             }
             ok_sequences += 1;
         }
-        println!("P1 random sequences passed: {ok_sequences}/500 (master_seed={master_seed:#x}, saved_checks={saved_checks})");
+        println!(
+            "P1 random sequences passed: {ok_sequences}/{total_seqs} (master_seed={master_seed:#x}, saved_checks={saved_checks}, expected_refusals={refused_expected})"
+        );
+    }
+
+    #[test]
+    fn p1b_large_streaming_workbook_edits_layout_undo_redo_save_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("huge.csv");
+        let mut csv = String::from("Id,Name,Amount\n");
+        for i in 1..=50_005 {
+            csv.push_str(&format!("{i},User{i},{}\n", i % 100));
+        }
+        std::fs::write(&src, csv).unwrap();
+        let base_xlsx = dir.path().join("huge.xlsx");
+        let mut converter = Window::default();
+        let src_in = Input {
+            path: src,
+            name: "huge.csv".into(),
+            ..Default::default()
+        };
+        converter
+            .run(
+                "table.change",
+                &src_in,
+                &json!({"edits":[{"row":2,"column":3,"kind":"number","value":"1"}]}),
+                None,
+            )
+            .unwrap();
+        converter
+            .run("table.save", &src_in, &json!({}), Some(&base_xlsx))
+            .unwrap();
+
+        let huge_in = Input {
+            path: base_xlsx,
+            name: "huge.xlsx".into(),
+            ..Default::default()
+        };
+        let mut s = Window::default();
+        // Edit row 5 before inserting row 3 -> must shift to row 6 on screen and in saved file.
+        s.run(
+            "table.change",
+            &huge_in,
+            &json!({"edits":[{"row":5,"column":2,"kind":"text","value":"SHIFTED"}]}),
+            None,
+        )
+        .unwrap();
+        // Insert row above row 3.
+        s.run(
+            "table.change",
+            &huge_in,
+            &json!({"operation":"layout","step":{"op":"insertRow","at":3}}),
+            None,
+        )
+        .unwrap();
+        // Type NEWROW into the newly inserted row 3.
+        s.run(
+            "table.change",
+            &huge_in,
+            &json!({"edits":[{"row":3,"column":2,"kind":"text","value":"NEWROW"}]}),
+            None,
+        )
+        .unwrap();
+        let cell = |s: &mut Window, r, c| {
+            s.run("table.cell", &huge_in, &json!({"row":r,"column":c}), None)
+                .unwrap()["cell"]["raw"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        assert_eq!(cell(&mut s, 2, 2), "User1");
+        assert_eq!(cell(&mut s, 3, 2), "NEWROW");
+        assert_eq!(cell(&mut s, 4, 2), "User2");
+        assert_eq!(cell(&mut s, 6, 2), "SHIFTED");
+
+        let out = dir.path().join("huge-saved.xlsx");
+        s.run("table.save", &huge_in, &json!({}), Some(&out)).unwrap();
+        let saved = Store::open(File::open(&out).unwrap(), "huge-saved.xlsx", "", &Default::default()).unwrap();
+        assert_eq!(saved.rows(), 50_007);
+        assert_eq!(saved.raw(1, 1), "User1");
+        assert_eq!(saved.raw(2, 1), "NEWROW");
+        assert_eq!(saved.raw(3, 1), "User2");
+        assert_eq!(saved.raw(5, 1), "SHIFTED");
+
+        // Undo typing NEWROW and undo insertRow -> SHIFTED returns to row 5.
+        s.run("table.history", &huge_in, &json!({"act":"undo"}), None).unwrap();
+        s.run("table.history", &huge_in, &json!({"act":"undo"}), None).unwrap();
+        assert_eq!(cell(&mut s, 5, 2), "SHIFTED");
+        assert_eq!(cell(&mut s, 4, 2), "User3");
+    }
+
+    #[test]
+    fn p2_heading_row_survives_insert_above_below_delete_undo_and_summary_filter_sort() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("orders.xlsx");
+        let rows = vec![
+            vec!["Campus".into(), "Status".into(), "Amount".into()],
+            vec!["Cork".into(), "paid".into(), "10".into()],
+            vec!["Dublin".into(), "open".into(), "20".into()],
+            vec!["Cork".into(), "open".into(), "30".into()],
+        ];
+        seed_xlsx(&path, &[("Data", &rows)]);
+        let input = Input {
+            path,
+            name: "orders.xlsx".into(),
+            ..Default::default()
+        };
+        let mut s = Window::default();
+        // Insert an empty row inside data (below heading, at row 3).
+        let st = s
+            .run(
+                "table.change",
+                &input,
+                &json!({"operation":"layout","step":{"op":"insertRow","at":3}}),
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            st["heading"], 1,
+            "heading row count must remain 1 after inserting below heading"
+        );
+        // Summary must NOT count heading or empty inserted row as orders.
+        let sum = s
+            .run(
+                "table.summary",
+                &input,
+                &json!({"config":{"rows":1,"columns":2,"values":3,"calc":"count","period":"display"}}),
+                None,
+            )
+            .unwrap();
+        assert_eq!(sum["count"], 3, "empty row and heading must not be counted: {sum}");
+        assert_eq!(sum["total"], 3.0);
+        // Undo empty row, then insert ABOVE heading (at row 1) -> heading shifts to row 2 (count 2).
+        s.run("table.history", &input, &json!({"act":"undo"}), None).unwrap();
+        let st2 = s
+            .run(
+                "table.change",
+                &input,
+                &json!({"operation":"layout","step":{"op":"insertRow","at":1}}),
+                None,
+            )
+            .unwrap();
+        assert_eq!(st2["heading"], 2, "heading row count must follow insert above heading");
+        // Filter + sort with shifted heading must keep heading row out of data.
+        let view = s
+            .run(
+                "table.view",
+                &input,
+                &json!({"query":{"filters":[{"col":1,"op":"equals","value":"Cork"}],"sort":[{"col":3,"number":true,"desc":true}]}}),
+                None,
+            )
+            .unwrap();
+        assert_eq!(view["heading"], 2);
+        assert_eq!(view["rows"], 4); // blank row 1 + heading row 2 + 2 Cork rows
+        let sum2 = s
+            .run(
+                "table.summary",
+                &input,
+                &json!({"query":{"filters":[{"col":1,"op":"equals","value":"Cork"}]},"config":{"rows":1,"columns":0,"values":3,"calc":"sum","period":"display"}}),
+                None,
+            )
+            .unwrap();
+        assert_eq!(sum2["total"], 40.0);
+        // Restore order, delete blank row 1, heading returns to 1.
+        let st3 = s
+            .run(
+                "table.change",
+                &input,
+                &json!({"operation":"layout","step":{"op":"deleteRow","at":1}}),
+                None,
+            )
+            .unwrap();
+        assert_eq!(st3["heading"], 1);
+    }
+
+    #[test]
+    fn p1b_deleting_or_moving_referenced_rows_columns_and_cross_sheet_refs_matches_excel() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = Input {
+            path: dir.path().join("Untitled.xlsx"),
+            name: "Untitled.xlsx".into(),
+            ..Default::default()
+        };
+        save::blank(File::create(&file.path).unwrap()).unwrap();
+        let mut s = Window::default();
+        s.run(
+            "table.change",
+            &file,
+            &json!({"edits":[
+                {"row":2,"column":2,"kind":"number","value":"10"},
+                {"row":8,"column":2,"kind":"formula","value":"=B2/0"},
+                {"row":8,"column":3,"kind":"formula","value":"=B2/0"}
+            ]}),
+            None,
+        )
+        .unwrap();
+        let cell = |s: &mut Window, sheet: &str, r, c| {
+            s.run("table.cell", &file, &json!({"sheet":sheet,"row":r,"column":c}), None)
+                .unwrap()["cell"]
+                .clone()
+        };
+        assert_eq!(cell(&mut s, "Data", 8, 2)["raw"], "#DIV/0!");
+
+        // Delete row 2: =B2/0 moves to B7 and becomes =#REF!/0 showing #REF!.
+        s.run(
+            "table.change",
+            &file,
+            &json!({"operation":"layout","step":{"op":"deleteRow","at":2}}),
+            None,
+        )
+        .unwrap();
+        assert_eq!(cell(&mut s, "Data", 7, 2)["raw"], "#REF!");
+        assert_eq!(cell(&mut s, "Data", 7, 2)["formula"], "#REF!/0");
+
+        let out = dir.path().join("ref-row.xlsx");
+        s.run("table.save", &file, &json!({}), Some(&out)).unwrap();
+        let saved = Store::open(File::open(&out).unwrap(), "ref-row.xlsx", "Data", &Default::default()).unwrap();
+        assert_eq!(saved.raw(6, 1), "#REF!");
+        assert_eq!(saved.details(6, 1).formula.as_deref(), Some("#REF!/0"));
+
+        // Undo restores row 2 and =B2/0 in B8.
+        s.run("table.history", &file, &json!({"act":"undo"}), None).unwrap();
+        assert_eq!(cell(&mut s, "Data", 2, 2)["raw"], "10");
+        assert_eq!(cell(&mut s, "Data", 8, 2)["raw"], "#DIV/0!");
+        assert_eq!(cell(&mut s, "Data", 8, 2)["formula"], "B2/0");
+
+        // Delete column B: B8 itself is deleted, while C8 (=B2/0) shifts to B8 and becomes =#REF!/0.
+        s.run(
+            "table.change",
+            &file,
+            &json!({"operation":"layout","step":{"op":"deleteColumn","at":2}}),
+            None,
+        )
+        .unwrap();
+        assert_eq!(cell(&mut s, "Data", 8, 2)["raw"], "#REF!");
+        assert_eq!(cell(&mut s, "Data", 8, 2)["formula"], "#REF!/0");
+        s.run("table.history", &file, &json!({"act":"undo"}), None).unwrap();
+        assert_eq!(cell(&mut s, "Data", 8, 2)["raw"], "#DIV/0!");
+        assert_eq!(cell(&mut s, "Data", 8, 3)["raw"], "#DIV/0!");
+
+        // Move row 2 to row 5: formula follows B2 -> B5.
+        s.run(
+            "table.change",
+            &file,
+            &json!({"operation":"layout","step":{"op":"moveRow","at":2,"to":5}}),
+            None,
+        )
+        .unwrap();
+        assert_eq!(cell(&mut s, "Data", 5, 2)["raw"], "10");
+        assert_eq!(cell(&mut s, "Data", 8, 2)["formula"], "B5/0");
+        s.run("table.history", &file, &json!({"act":"undo"}), None).unwrap();
+
+        // Cross-sheet formula =Data!B2/0 on Other becomes =#REF!/0 when row 2 deleted on Data.
+        let two = dir.path().join("two-ref.xlsx");
+        let base = dir.path().join("two-base.xlsx");
+        save::blank(File::create(&base).unwrap()).unwrap();
+        edit::run(
+            &base,
+            "two-ref.xlsx",
+            &json!({"sheet":"Data","edits":[{"row":2,"column":2,"kind":"number","value":"10"}],"steps":[{"op":"copySheet","name":"Other"}]}),
+            Some(&two),
+        )
+        .unwrap();
+        let two_in = Input {
+            path: two,
+            name: "two-ref.xlsx".into(),
+            ..Default::default()
+        };
+        let mut s2 = Window::default();
+        s2.run(
+            "table.change",
+            &two_in,
+            &json!({"sheet":"Other","edits":[{"row":2,"column":1,"kind":"formula","value":"=Data!B2/0"}]}),
+            None,
+        )
+        .unwrap();
+        s2.run(
+            "table.change",
+            &two_in,
+            &json!({"sheet":"Data","operation":"layout","step":{"op":"deleteRow","at":2}}),
+            None,
+        )
+        .unwrap();
+        let got_other = s2
+            .run(
+                "table.cell",
+                &two_in,
+                &json!({"sheet":"Other","row":2,"column":1}),
+                None,
+            )
+            .unwrap()["cell"]
+            .clone();
+        assert_eq!(got_other["formula"], "#REF!/0");
+        assert_eq!(got_other["raw"], "#REF!");
+        let out2 = dir.path().join("two-ref-saved.xlsx");
+        s2.run("table.save", &two_in, &json!({}), Some(&out2)).unwrap();
+        let saved2 = Store::open(
+            File::open(&out2).unwrap(),
+            "two-ref-saved.xlsx",
+            "Other",
+            &Default::default(),
+        )
+        .unwrap();
+        assert_eq!(saved2.raw(1, 0), "#REF!");
+        assert_eq!(saved2.details(1, 0).formula.as_deref(), Some("#REF!/0"));
+        s2.run("table.history", &two_in, &json!({"sheet":"Data","act":"undo"}), None)
+            .unwrap();
+        let restored_other = s2
+            .run(
+                "table.cell",
+                &two_in,
+                &json!({"sheet":"Other","row":2,"column":1}),
+                None,
+            )
+            .unwrap()["cell"]
+            .clone();
+        assert_eq!(restored_other["formula"], "Data!B2/0");
+    }
+
+    #[test]
+    fn reviewer_regressions_saved_xml_formulas_whole_rows_moves_and_heading() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("base.xlsx");
+        save::blank(File::create(&base).unwrap()).unwrap();
+
+        // Seed a workbook with saved XML formulas, a whole-row sum, a multi-row range, and 2 sheets.
+        let seeded = dir.path().join("seeded.xlsx");
+        edit::run(
+            &base,
+            "base.xlsx",
+            &json!({"sheet":"Data","edits":[
+                {"row":1,"column":1,"kind":"text","value":"Item"},
+                {"row":1,"column":2,"kind":"text","value":"Val"},
+                {"row":2,"column":1,"kind":"text","value":"Alpha"},
+                {"row":2,"column":2,"kind":"number","value":"10"},
+                {"row":3,"column":1,"kind":"text","value":"Beta"},
+                {"row":3,"column":2,"kind":"number","value":"20"},
+                {"row":4,"column":1,"kind":"text","value":"Gamma"},
+                {"row":4,"column":2,"kind":"number","value":"30"},
+                {"row":5,"column":1,"kind":"text","value":"Delta"},
+                {"row":5,"column":2,"kind":"number","value":"40"},
+                {"row":6,"column":1,"kind":"text","value":"ErrSaved"},
+                {"row":6,"column":2,"kind":"formula","value":"=B2/0"},
+                {"row":7,"column":1,"kind":"text","value":"RangeSum"},
+                {"row":7,"column":2,"kind":"formula","value":"=SUM(B2:B4)"},
+                {"row":8,"column":1,"kind":"text","value":"WholeRow"},
+                {"row":8,"column":2,"kind":"formula","value":"=SUM(2:2)"},
+                {"row":10,"column":1,"kind":"text","value":"TailA"},
+                {"row":11,"column":1,"kind":"text","value":"TailB"},
+                {"row":12,"column":1,"kind":"text","value":"TailC"}
+            ],"steps":[{"op":"copySheet","name":"Other"}]}),
+            Some(&seeded),
+        )
+        .unwrap();
+        let src_path = dir.path().join("src.xlsx");
+        edit::run(
+            &seeded,
+            "seeded.xlsx",
+            &json!({"sheet":"Other","edits":[
+                {"row":2,"column":3,"kind":"formula","value":"=Data!B2/0"}
+            ]}),
+            Some(&src_path),
+        )
+        .unwrap();
+        let input = Input {
+            path: src_path,
+            name: "src.xlsx".into(),
+            ..Default::default()
+        };
+
+        // (a) Moving rows outside SUM(B2:B4) succeeds; splitting SUM(B2:B4) is refused cleanly.
+        let mut s = Window::default();
+        s.run(
+            "table.change",
+            &input,
+            &json!({"sheet":"Data","operation":"layout","step":{"op":"moveRow","at":10,"to":12}}),
+            None,
+        )
+        .unwrap();
+        let err = s
+            .run(
+                "table.change",
+                &input,
+                &json!({"sheet":"Data","operation":"layout","step":{"op":"moveRow","at":3,"to":9}}),
+                None,
+            )
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("row 3") || err.to_string().contains("range"),
+            "unexpected error: {err}"
+        );
+
+        // (b) Moving the heading row on a clean table keeps heading at row 1 so earlier data stays data.
+        let h_path = dir.path().join("heading-move.xlsx");
+        edit::run(
+            &base,
+            "base.xlsx",
+            &json!({"sheet":"Data","edits":[
+                {"row":1,"column":1,"kind":"text","value":"Name"},
+                {"row":2,"column":1,"kind":"text","value":"Alice"},
+                {"row":3,"column":1,"kind":"text","value":"Bob"},
+                {"row":4,"column":1,"kind":"text","value":"Carol"}
+            ]}),
+            Some(&h_path),
+        )
+        .unwrap();
+        let h_in = Input {
+            path: h_path,
+            name: "heading-move.xlsx".into(),
+            ..Default::default()
+        };
+        let mut hs = Window::default();
+        let st = hs
+            .run(
+                "table.change",
+                &h_in,
+                &json!({"sheet":"Data","operation":"layout","step":{"op":"moveRow","at":1,"to":3}}),
+                None,
+            )
+            .unwrap();
+        assert_eq!(st["heading"], 1);
+        hs.run("table.history", &h_in, &json!({"sheet":"Data","act":"undo"}), None)
+            .unwrap();
+        s.run("table.history", &input, &json!({"sheet":"Data","act":"undo"}), None)
+            .unwrap();
+
+        // (c) Pre-existing saved XML formula =B2/0 and cross-sheet =Data!B2/0 and whole-row =SUM(2:2)
+        //     all turn into #REF! after deleteRow(2) with zero typed edits in this session.
+        s.run(
+            "table.change",
+            &input,
+            &json!({"sheet":"Data","operation":"layout","step":{"op":"deleteRow","at":2}}),
+            None,
+        )
+        .unwrap();
+        let err_cell = s
+            .run("table.cell", &input, &json!({"sheet":"Data","row":5,"column":2}), None)
+            .unwrap()["cell"]
+            .clone();
+        assert_eq!(err_cell["formula"], "#REF!/0");
+        assert_eq!(err_cell["raw"], "#REF!");
+        let whole_row_cell = s
+            .run("table.cell", &input, &json!({"sheet":"Data","row":7,"column":2}), None)
+            .unwrap()["cell"]
+            .clone();
+        assert_eq!(whole_row_cell["formula"], "SUM(#REF!)");
+        assert_eq!(whole_row_cell["raw"], "#REF!");
+        let range_sum = s
+            .run("table.cell", &input, &json!({"sheet":"Data","row":6,"column":2}), None)
+            .unwrap()["cell"]
+            .clone();
+        assert_eq!(range_sum["formula"], "SUM(B2:B3)");
+        assert_eq!(range_sum["raw"], "50");
+
+        let out = dir.path().join("saved-after-delete.xlsx");
+        s.run("table.save", &input, &json!({}), Some(&out)).unwrap();
+        let saved_data = Store::open(File::open(&out).unwrap(), "saved.xlsx", "Data", &Default::default()).unwrap();
+        assert_eq!(saved_data.details(4, 1).formula.as_deref(), Some("#REF!/0"));
+        assert_eq!(saved_data.raw(4, 1), "#REF!");
+        assert_eq!(saved_data.details(5, 1).formula.as_deref(), Some("SUM(B2:B3)"));
+        assert_eq!(saved_data.raw(5, 1), "50");
+        assert_eq!(saved_data.details(6, 1).formula.as_deref(), Some("SUM(#REF!)"));
+        assert_eq!(saved_data.raw(6, 1), "#REF!");
+
+        let saved_other =
+            Store::open(File::open(&out).unwrap(), "saved.xlsx", "Other", &Default::default()).unwrap();
+        assert_eq!(saved_other.details(1, 2).formula.as_deref(), Some("#REF!/0"));
+        assert_eq!(saved_other.raw(1, 2), "#REF!");
+    }
+
+    #[test]
+    fn rename_sheet_saves_and_reloads_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("months.xlsx");
+        save::blank(File::create(&src).unwrap()).unwrap();
+        let input = Input {
+            path: src,
+            name: "months.xlsx".into(),
+            ..Default::default()
+        };
+        let mut s = Window::default();
+        let st = s
+            .run(
+                "table.change",
+                &input,
+                &json!({"sheet":"","operation":"layout","step":{"op":"renameSheet","name":"Spring visits"}}),
+                None,
+            )
+            .unwrap();
+        assert_eq!(st["name"], "Spring visits");
+        let out = dir.path().join("seasons.xlsx");
+        s.run("table.save", &input, &json!({}), Some(&out)).unwrap();
+        let saved = Store::open(
+            File::open(&out).unwrap(),
+            "seasons.xlsx",
+            "Spring visits",
+            &Default::default(),
+        )
+        .unwrap();
+        assert_eq!(saved.name(), "Spring visits");
     }
 }
 
@@ -1122,7 +1752,9 @@ impl Layer {
         spill_ends: &mut HashMap<Key, Key>,
     ) -> Result<HashMap<Key, SheetCell>> {
         let mut next = HashMap::new();
-        if self.entries.is_empty() && others.is_empty() {
+        let has_movement = self.steps.iter().any(edit::is_movement_step);
+        let needs_recalc = has_movement && (s.has_formulas() || !others.is_empty());
+        if self.entries.is_empty() && others.is_empty() && !needs_recalc {
             return Ok(next);
         }
         if self.entries.len() > 10000 {
@@ -1134,13 +1766,23 @@ impl Layer {
             .entries
             .values()
             .any(|e| e["kind"] == "formula" && e["value"].as_str().is_some_and(|v| v.contains('!')));
-        let calc = if (external || !others.is_empty()) && s.summary().kind.starts_with("xls") && !s.needs_stream_save()
+        let calc = if (external || !others.is_empty() || needs_recalc)
+            && s.summary().kind.starts_with("xls")
+            && !s.needs_stream_save()
         {
-            let here = json!({"sheet":s.name(),"edits":edits,"steps":self.steps});
+            let here = json!({"sheet":s.source_name(),"edits":edits,"steps":self.steps});
             if others.is_empty() {
                 let mut req = here;
                 req["editsAfterLayout"] = json!(true);
-                edit::run(&input.path, &input.name, &req, None)?
+                let mut response = edit::run(&input.path, &input.name, &req, None)?;
+                if let Some(item) = response["sheets"]
+                    .as_array_mut()
+                    .and_then(|list| list.iter_mut().find(|r| r["sheet"] == s.source_name()))
+                {
+                    item["result"].take()
+                } else {
+                    response
+                }
             } else {
                 let mut all = others.to_vec();
                 all.push(here);
@@ -1152,7 +1794,7 @@ impl Layer {
                 )?;
                 let item = response["sheets"]
                     .as_array_mut()
-                    .and_then(|list| list.iter_mut().find(|r| r["sheet"] == s.name()))
+                    .and_then(|list| list.iter_mut().find(|r| r["sheet"] == s.source_name()))
                     .ok_or_else(bad)?;
                 item["result"].take()
             }
@@ -1187,6 +1829,9 @@ impl Layer {
                     spill_ends.insert(root, end);
                 }
                 let cell = next.entry(at).or_insert_with(|| s.details(at.0, at.1));
+                if let Some(formula) = e["formula"].as_str() {
+                    cell.formula = Some(formula.to_owned());
+                }
                 if field == "updated" && cell.formula.is_none() && e["spill"] != true {
                     continue;
                 }
@@ -1306,7 +1951,11 @@ impl Layer {
                 entry["value"] = change.get("value").cloned().unwrap_or(json!(""));
             }
             if let Some(style) = change.get("style") {
-                for (prop, v) in style.as_object().ok_or_else(bad)? {
+                let style = style.as_object().ok_or_else(bad)?;
+                if style.get("reset") == Some(&json!(true)) {
+                    entry["style"] = json!({});
+                }
+                for (prop, v) in style {
                     entry["style"][prop] = v.clone();
                 }
             }
@@ -1349,14 +1998,14 @@ impl Book {
     fn others(&self, s: &Store) -> Vec<Value> {
         self.sheets
             .iter()
-            .filter(|(name, l)| name.as_str() != s.name() && (!l.entries.is_empty() || !l.steps.is_empty()))
+            .filter(|(name, l)| name.as_str() != s.source_name() && (!l.entries.is_empty() || !l.steps.is_empty()))
             .map(|(name, l)| json!({"sheet":name,"edits":l.edits(),"steps":l.steps}))
             .collect()
     }
     pub(super) fn load(&self, a: &mut Active, input: &Input) -> Result<()> {
         if !a.preview {
             let others = self.others(&a.store);
-            if let Some(layer) = self.sheets.get(a.store.name()) {
+            if let Some(layer) = self.sheets.get(a.store.source_name()) {
                 if layer.steps.iter().any(|s| s["op"] != "fill") {
                     sync_active_layout(a, &layer.steps)?;
                 }
@@ -1375,14 +2024,14 @@ impl Book {
     }
     pub(super) fn style(&self, s: &Store, row: usize, col: usize) -> Option<&Value> {
         self.sheets
-            .get(s.name())?
+            .get(s.source_name())?
             .entries
             .get(&(s.source_row(row), col + 1))?
             .get("style")
     }
     pub(super) fn status(&self, a: &Active) -> Value {
         let s = &a.store;
-        let layer = self.sheets.get(s.name());
+        let layer = self.sheets.get(s.source_name());
         let rows = a.order.len();
         let used_rows = if rows <= 5000 {
             a.order[a.heading.min(rows)..]
@@ -1481,7 +2130,7 @@ impl Book {
                 );
             }
             if matches!(a.store.summary().kind.as_str(), "csv" | "tsv" | "ods") {
-                if sheets.len() != 1 || sheets[0]["sheet"] != a.store.name() {
+                if sheets.len() != 1 || sheets[0]["sheet"] != a.store.source_name() {
                     return Err(FfError::invalid("Return to the edited sheet before saving this copy."));
                 }
                 let edits = &sheets[0]["edits"];
@@ -1509,7 +2158,7 @@ impl Book {
                 "Each Excel copy contains one OpenDocument sheet. Open this sheet separately to edit it.",
             ));
         }
-        let layer = self.sheets.entry(a.store.name().to_owned()).or_default();
+        let layer = self.sheets.entry(a.store.source_name().to_owned()).or_default();
         if kind == "table.draft" {
             return Ok(json!({"edits":layer.edits(),"steps":layer.steps,"editsAfterLayout":true}));
         }
@@ -1624,7 +2273,7 @@ impl Book {
             if is_move {
                 let current_name = a.store.name().to_owned();
                 for (other_name, other_layer) in &self.sheets {
-                    if other_name == &current_name || other_layer.entries.is_empty() {
+                    if other_name == a.store.source_name() || other_layer.entries.is_empty() {
                         continue;
                     }
                     let (shifted, touched) = edit::shift_foreign_entries(&other_layer.entries, step, &current_name)?;
@@ -1646,11 +2295,11 @@ impl Book {
         } else {
             return Err(bad());
         };
-        let layer = self.sheets.entry(a.store.name().to_owned()).or_default();
+        let layer = self.sheets.entry(a.store.source_name().to_owned()).or_default();
         step.swap(layer);
         step.swap_others(&mut self.sheets);
         let others = self.others(&a.store);
-        let layer = self.sheets.entry(a.store.name().to_owned()).or_default();
+        let layer = self.sheets.entry(a.store.source_name().to_owned()).or_default();
         let layout_touched = step.steps.is_some();
         let has_layout = layer.steps.iter().any(|s| s["op"] != "fill");
         let apply = (|| -> Result<()> {
@@ -1664,7 +2313,7 @@ impl Book {
                     edit::run(
                         &input.path,
                         &input.name,
-                        &json!({"sheet":a.store.name(),"steps":layer.steps,"edits":layer.edits(),"editsAfterLayout":true}),
+                        &json!({"sheet":a.store.source_name(),"steps":layer.steps,"edits":layer.edits(),"editsAfterLayout":true}),
                         None,
                     )?;
                 }
@@ -1675,10 +2324,10 @@ impl Book {
             layer.rebuild(&mut a.store, candidate, input, &others)
         })();
         if let Err(e) = apply {
-            let layer = self.sheets.entry(a.store.name().to_owned()).or_default();
+            let layer = self.sheets.entry(a.store.source_name().to_owned()).or_default();
             step.swap(layer);
             step.swap_others(&mut self.sheets);
-            let layer = self.sheets.entry(a.store.name().to_owned()).or_default();
+            let layer = self.sheets.entry(a.store.source_name().to_owned()).or_default();
             if layout_touched {
                 let _ = sync_active_layout(a, &layer.steps);
             }

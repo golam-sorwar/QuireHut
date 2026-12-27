@@ -775,6 +775,13 @@ impl Store {
     pub fn name(&self) -> &str {
         &self.sheet.name
     }
+    /// The name this sheet has in the file, which stays the same while a new name is not saved yet.
+    pub fn source_name(&self) -> &str {
+        self.layout.as_ref().map_or(&self.sheet.name, |l| &l.snapshot.name)
+    }
+    pub fn has_formulas(&self) -> bool {
+        self.excel.as_ref().is_some_and(excel::Layout::has_formulas)
+    }
     pub fn sheet(&self) -> &SheetContent {
         &self.sheet
     }
