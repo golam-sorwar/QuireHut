@@ -2,9 +2,9 @@
 
 ## Desktop workspaces on macOS
 
-On an Apple silicon Mac, the page files and the debug desktop, worker and command line executables totalled 271,598,756 bytes before the workspace changes and 278,051,931 bytes afterwards. Compressing each file separately with Node’s default gzip settings gave 72,032,854 and 73,347,348 bytes. The first build used the original Computer Care base. The second includes subsequent changes from that branch. Neither measurement includes installer packaging or signing.
+On an Apple silicon Mac, the page files and the debug desktop, worker and command line executables totalled 271,598,756 bytes before the workspace changes and 278,052,770 bytes afterwards. Compressing each file separately with Node’s default gzip settings gave 72,032,854 and 73,347,545 bytes. The first build used the original Computer Care base. The second includes subsequent changes from that branch. Neither measurement includes installer packaging or signing.
 
-The local Chromium harness reloaded Home five times per build. The median time from navigation to the first visible main heading was 375.8 ms before and 68.6 ms afterwards. These warm reloads depend on cache state and other work on the computer. They do not measure a cold desktop launch.
+The local Chromium harness reloaded Home five times per build. The median time from navigation to the first visible main heading was 375.8 ms before and 52.6 ms afterwards. These warm reloads depend on cache state and other work on the computer. They do not measure a cold desktop launch.
 
 ## QuireHut Computer Care Recovery on macOS
 

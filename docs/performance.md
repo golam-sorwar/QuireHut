@@ -10,7 +10,7 @@ A [folder review on macOS](benchmarks.md#quirehut-computer-care-folder-review-on
 
 ## Desktop workspaces
 
-The [local desktop check](benchmarks.md#desktop-workspaces-on-macos) measured a 1,314,494 byte increase after compressing the built page and three debug executables. Installer sizes and cold launch times can differ.
+The [local desktop check](benchmarks.md#desktop-workspaces-on-macos) measured a 1,314,691 byte increase after compressing the built page and three debug executables. Installer sizes and cold launch times can differ.
 
 ## JSON Studio
 
