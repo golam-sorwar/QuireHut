@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import DueList from '@/notes/reminders/DueList.vue';
 import { computed, onMounted, ref } from 'vue';
 import type { HistoryItem } from '@/bindings/HistoryItem';
 import AppIcon from '@/components/AppIcon.vue';
@@ -166,6 +167,7 @@ onMounted(refreshHistory);
         <BrandMark :size="156" class="mark" />
       </div>
     </section>
+    <DueList />
     <section v-if="currentOffer" class="row wrap">
       <p class="grow clip">Use current file {{ currentOffer.name }}</p>
       <button v-for="tool in suggestions" :key="tool.id" type="button" class="btn quiet" @click="openTool(tool.id)">

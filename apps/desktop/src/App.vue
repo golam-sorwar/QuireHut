@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ReminderClock from '@/notes/reminders/ReminderClock.vue';
 import { computed, nextTick, onMounted, onUnmounted, ref, useTemplateRef, watch } from 'vue';
 import { batchPane, openTool, showRunning, working as busy } from '@/lib/store';
 import AmbientBackdrop from '@/components/AmbientBackdrop.vue';
@@ -213,6 +214,7 @@ function openBatch() {
 </script>
 <template>
   <div class="app" :class="{ collapsed }">
+    <ReminderClock />
     <a class="skip" href="#main">Skip to content</a>
     <nav class="side" aria-label="Main">
       <div class="brand">
