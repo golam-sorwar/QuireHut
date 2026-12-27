@@ -4,8 +4,8 @@ import type { NoteFile } from '@/bindings/NoteFile';
 import type { Reminder } from '@/bindings/Reminder';
 import ModalDialog from '@/components/ModalDialog.vue';
 import { report } from '@/lib/store';
-import { localDate, nextDates, scheduled } from '../dates';
-import { alerts, saveReminder, due } from './schedule';
+import { localDate, scheduled } from '../dates';
+import { alerts, saveReminder, due, upcomingDates } from './schedule';
 import DueList from './DueList.vue';
 const props = defineProps<{ note: NoteFile | null; save: () => Promise<boolean> }>();
 const emit = defineEmits<{ due: [ids: string[]]; done: [ids: string[]] }>();
@@ -60,9 +60,9 @@ const upcoming = computed(() => {
   const r = draft.value;
   if (!r?.date || r.repeat === 'once') return [];
   try {
-    const dates = nextDates(r, new Date(Date.parse(r.date) - 86400000).toISOString().slice(0, 10));
-    return dates.map((d) =>
-      new Date(scheduled(r, d)).toLocaleString(undefined, { timeZone: r.zone, dateStyle: 'medium', timeStyle: 'short' }),
+    const rule = { ...r, time: r.time || null };
+    return upcomingDates(rule).map((d) =>
+      new Date(scheduled(rule, d)).toLocaleString(undefined, { timeZone: r.zone, dateStyle: 'medium', timeStyle: 'short' }),
     );
   } catch {
     return [];
@@ -75,7 +75,7 @@ async function submit() {
   try {
     r.time = r.time || null;
     scheduled(r);
-    await saveReminder({ ...r, title: r.title.trim(), state: 'waiting', laterUntil: null, shown: [] });
+    await saveReminder({ ...r, title: r.title.trim() });
     draft.value = null;
   } catch (e) {
     report(e);
