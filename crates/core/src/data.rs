@@ -671,6 +671,9 @@ pub struct Reminder {
     pub zone: String,
     pub repeat: RepeatRule,
     pub note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub place: Option<String>,
     pub state: ReminderState,
     pub later_until: Option<u64>,
     pub shown: Vec<String>,

@@ -84,7 +84,7 @@ pub struct Broker {
     places: Places,
     pub(crate) scratch: PathBuf,
     pub(crate) history: Arc<History>,
-    reading: ReadingStore,
+    pub(crate) reading: ReadingStore,
     pub(crate) recovery: Recovery,
     _lock: fs::File,
     state: Mutex<State>,
@@ -3306,6 +3306,7 @@ impl Broker {
                         last_page: None,
                     });
                 }
+                f.identity.check(&f.path)?;
                 to_json(self.reading.set_places(&f.path, places)?)
             }
             Command::SetLastPlace { handle, page } => {
@@ -3314,6 +3315,30 @@ impl Broker {
                     self.reading.set_last_page(&f.path, page)?;
                 }
                 done()
+            }
+            Command::LinkFile { handle } => {
+                let f = self.file(&handle)?;
+                if f.copy {
+                    return Err(FfError::invalid("Save the file before linking it."));
+                }
+                f.identity.check(&f.path)?;
+                to_json(self.reading.link(&f.path)?)
+            }
+            Command::OpenPlace { id } => {
+                let path = self.reading.resolve(&id)?;
+                let file = self.add(vec![path.clone()]).pop().ok_or(FfError::InputChanged)?;
+                let f = self.file(&file.handle)?;
+                if f.path != path || self.reading.resolve(&id)? != path {
+                    return Err(FfError::InputChanged);
+                }
+                f.identity.check(&path)?;
+                to_json(file)
+            }
+            Command::FindPlace { id } => {
+                let Some(path) = self.shell.pick_files(false, &[]).into_iter().next() else {
+                    return to_json(self.reading.status(&id));
+                };
+                to_json(self.reading.locate(&id, &path)?)
             }
             Command::PlaceStatus { id } => to_json(self.reading.status(&id)),
             Command::ClearPlaces => {

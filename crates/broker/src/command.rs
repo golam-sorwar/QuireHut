@@ -656,6 +656,15 @@ pub enum Command {
         handle: String,
         page: Option<u32>,
     },
+    LinkFile {
+        handle: String,
+    },
+    OpenPlace {
+        id: String,
+    },
+    FindPlace {
+        id: String,
+    },
     PlaceStatus {
         id: String,
     },

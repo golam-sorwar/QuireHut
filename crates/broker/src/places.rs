@@ -59,6 +59,8 @@ struct Record {
     last_page: Option<u32>,
     #[serde(default)]
     updated_at: u64,
+    #[serde(default)]
+    linked: bool,
 }
 
 fn canonical(path: &Path) -> PathBuf {
@@ -131,8 +133,10 @@ impl ReadingStore {
     }
 
     fn save(&self, records: &mut Vec<Record>) -> Result<()> {
+        if records.len() > MAX_REFS {
+            return Err(FfError::invalid("The reading list is full. Clear unused places first."));
+        }
         records.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-        records.truncate(MAX_REFS);
         write(&self.file(), records)
     }
 
@@ -147,11 +151,87 @@ impl ReadingStore {
 
     /// Finds an existing record for this file: exact path first, then same content whose old path is gone.
     fn find_index(records: &[Record], canon: &Path, sha256: &str) -> Option<usize> {
-        if let Some(i) = records.iter().position(|r| r.path == canon) {
+        if let Some(i) = records.iter().position(|r| r.path == canon && r.sha256 == sha256) {
             return Some(i);
         }
         // A file renamed or moved retains its content digest while its old path no longer exists.
-        records.iter().position(|r| r.sha256 == sha256 && !r.path.exists())
+        let mut moved = records
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.sha256 == sha256 && !r.path.exists());
+        let index = moved.next()?.0;
+        moved.next().is_none().then_some(index)
+    }
+
+    /// Assign an opaque reference without inventing a page mark. A replacement at
+    /// the same path must never inherit the old file's links.
+    pub fn link(&self, path: &Path) -> Result<String> {
+        let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
+        if !self.on.load(Ordering::Relaxed) || self.is_scratch(path) {
+            return Err(FfError::invalid(
+                "Turn on recent files to remember a place in a saved file.",
+            ));
+        }
+        let (path, sha256, bytes) = Self::fingerprint(path)?;
+        let mut records = self.load();
+        let id = if let Some(i) = Self::find_index(&records, &path, &sha256) {
+            let r = &mut records[i];
+            r.linked = true;
+            r.path = path;
+            r.updated_at = now_secs();
+            r.id.clone()
+        } else {
+            let id = ff_jobs::id();
+            records.push(Record {
+                id: id.clone(),
+                sha256,
+                bytes,
+                path,
+                places: vec![],
+                last_page: None,
+                updated_at: now_secs(),
+                linked: true,
+            });
+            id
+        };
+        self.save(&mut records)?;
+        Ok(id)
+    }
+
+    pub fn resolve(&self, id: &str) -> Result<PathBuf> {
+        let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
+        let missing = || FfError::invalid("The linked file was moved or deleted.");
+        if !self.on.load(Ordering::Relaxed) {
+            return Err(missing());
+        }
+        let r = self.load().into_iter().find(|r| r.id == id).ok_or_else(missing)?;
+        if !r.path.is_file() || self.is_scratch(&r.path) {
+            return Err(missing());
+        }
+        let (path, hash, size) = Self::fingerprint(&r.path)?;
+        if path != r.path || hash != r.sha256 || size != r.bytes {
+            return Err(FfError::InputChanged);
+        }
+        Ok(path)
+    }
+
+    pub fn locate(&self, id: &str, selected: &Path) -> Result<FileRefStatus> {
+        let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
+        let mut records = self.load();
+        let Some(record) = records.iter_mut().find(|r| r.id == id) else {
+            return Ok(FileRefStatus::Missing);
+        };
+        if !self.on.load(Ordering::Relaxed) || self.is_scratch(selected) {
+            return Ok(FileRefStatus::Missing);
+        }
+        let (path, hash, size) = Self::fingerprint(selected)?;
+        if hash != record.sha256 || size != record.bytes {
+            return Ok(FileRefStatus::Changed);
+        }
+        record.path = path;
+        record.updated_at = now_secs();
+        self.save(&mut records)?;
+        Ok(FileRefStatus::Found)
     }
 
     /// Reads the saved places and last page for a file without exposing any path.
@@ -178,9 +258,11 @@ impl ReadingStore {
                 records[i].path = canon;
                 records[i].bytes = bytes;
                 records[i].updated_at = now_secs();
-                let _ = self.save(&mut records);
             }
-            let r = &records[i];
+            let r = records[i].clone();
+            if path_moved {
+                self.save(&mut records)?;
+            }
             return Ok(FilePlaces {
                 id: r.id.clone(),
                 status,
@@ -227,6 +309,7 @@ impl ReadingStore {
                 places: cleaned.clone(),
                 last_page: None,
                 updated_at: at,
+                linked: false,
             });
             records.len() - 1
         };
@@ -236,7 +319,7 @@ impl ReadingStore {
             places: records[idx].places.clone(),
             last_page: records[idx].last_page,
         };
-        if records[idx].places.is_empty() && records[idx].last_page.is_none() {
+        if !records[idx].linked && records[idx].places.is_empty() && records[idx].last_page.is_none() {
             records.remove(idx);
         }
         self.save(&mut records)?;
@@ -261,7 +344,7 @@ impl ReadingStore {
             records[i].bytes = bytes;
             records[i].last_page = page;
             records[i].updated_at = at;
-            if records[i].places.is_empty() && records[i].last_page.is_none() {
+            if !records[i].linked && records[i].places.is_empty() && records[i].last_page.is_none() {
                 records.remove(i);
             }
         } else if let Some(p) = page {
@@ -272,6 +355,7 @@ impl ReadingStore {
                 path: canon,
                 places: vec![],
                 last_page: Some(p),
+                linked: false,
                 updated_at: at,
             });
         } else {
@@ -343,6 +427,37 @@ impl ReadingStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn links_survive_removing_the_last_mark_and_reject_a_namesake() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("report.pdf");
+        let other = dir.path().join("moved.pdf");
+        let config = dir.path().join("config");
+        let scratch = dir.path().join("scratch");
+        fs::write(&original, b"one").unwrap();
+        let store = ReadingStore::new(&config, &scratch, true);
+        let id = store.link(&original).unwrap();
+        assert_eq!(id, store.link(&original).unwrap());
+        store.set_places(&original, vec![]).unwrap();
+        store.set_last_page(&original, None).unwrap();
+        let store = ReadingStore::new(&config, &scratch, true);
+        assert_eq!(store.resolve(&id).unwrap(), canonical(&original));
+        fs::rename(&original, &other).unwrap();
+        assert!(store.resolve(&id).is_err());
+        fs::write(&original, b"two").unwrap();
+        assert!(store.resolve(&id).is_err());
+        assert_eq!(store.locate(&id, &original).unwrap(), FileRefStatus::Changed);
+        assert!(store.resolve(&id).is_err());
+        let next = store.link(&original).unwrap();
+        assert_ne!(id, next);
+        assert_eq!(store.locate(&id, &other).unwrap(), FileRefStatus::Found);
+        assert_eq!(store.resolve(&id).unwrap(), canonical(&other));
+        assert_eq!(store.resolve(&next).unwrap(), canonical(&original));
+        store.keep(false);
+        assert!(store.link(&original).is_err());
+        assert!(store.resolve(&id).is_err());
+    }
 
     #[test]
     fn two_files_with_the_same_name_keep_separate_notes() {

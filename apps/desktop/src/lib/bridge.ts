@@ -194,6 +194,9 @@ interface Results {
   filePlaces: FilePlaces;
   savePlaces: FilePlaces;
   setLastPlace: null;
+  linkFile: string;
+  openPlace: OpenedFile;
+  findPlace: FileRefStatus;
   placeStatus: FileRefStatus;
   clearPlaces: null;
   openFile: null;

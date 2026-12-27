@@ -35,6 +35,9 @@ fn save(path: &Path, r: &Reminder, alert: bool) -> Result<bool> {
         || r.date.len() != 10
         || r.time.as_ref().is_some_and(|s| s.len() != 5)
         || r.note.as_ref().is_some_and(|s| s.len() > 128)
+        || r.place.as_ref().is_some_and(|s| {
+            r.note.is_none() || s.len() != 36 || !s.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-')
+        })
         || r.shown.len() > 400
         || r.shown.iter().any(|d| d.len() != 10)
     {
@@ -51,6 +54,7 @@ fn save(path: &Path, r: &Reminder, alert: bool) -> Result<bool> {
                 || old.zone != r.zone
                 || old.repeat != r.repeat
                 || old.note != r.note
+                || old.place != r.place
                 || r.state != ReminderState::Due
                 || r.shown.is_empty())
         {
@@ -101,6 +105,7 @@ mod tests {
             zone: "Europe/Dublin".into(),
             repeat: RepeatRule::Once,
             note: Some("note".into()),
+            place: None,
             state: ReminderState::Waiting,
             later_until: None,
             shown: vec![],
@@ -116,6 +121,23 @@ mod tests {
         assert!(save(&path, &r, false).is_err());
         assert_eq!(list(&path).unwrap()[0].zone, "Europe/Dublin");
     }
+    #[test]
+    fn old_reminders_reopen_and_a_place_requires_its_note() {
+        let path = tempfile::tempdir().unwrap();
+        let file = path.path().join("list.json");
+        let mut r: Reminder = serde_json::from_value(serde_json::json!({
+            "id":"a", "note":null, "title":"Read", "date":"2026-04-04",
+            "zone":"UTC", "repeat":"once", "state":"waiting", "shown":[]
+        }))
+        .unwrap();
+        assert!(r.place.is_none());
+        r.place = Some("d3c49502-5537-40ba-9fc9-1a9dd69e1538".into());
+        assert!(save(&file, &r, false).is_err());
+        r.note = Some("note".into());
+        save(&file, &r, false).unwrap();
+        assert_eq!(list(&file).unwrap(), vec![r]);
+    }
+
     #[test]
     fn an_unreadable_list_is_not_overwritten() {
         let dir = tempfile::tempdir().unwrap();

@@ -2,4 +2,4 @@
 import type { ReminderState } from "./ReminderState";
 import type { RepeatRule } from "./RepeatRule";
 
-export type Reminder = { id: string, title: string, date: string, time: string | null, zone: string, repeat: RepeatRule, note: string | null, state: ReminderState, laterUntil: number | null, shown: Array<string>, };
+export type Reminder = { id: string, title: string, date: string, time: string | null, zone: string, repeat: RepeatRule, note: string | null, place?: string, state: ReminderState, laterUntil: number | null, shown: Array<string>, };
