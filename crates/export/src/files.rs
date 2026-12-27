@@ -9,9 +9,9 @@ use std::{
 pub const IMAGES: [&str; 15] = [
     "jpg", "jpeg", "png", "webp", "heic", "heif", "avif", "tif", "tiff", "bmp", "gif", "ico", "svg", "jfif", "psd",
 ];
-pub const DOCUMENTS: [&str; 17] = [
-    "docx", "doc", "odt", "rtf", "xlsx", "xls", "ods", "csv", "pptx", "ppt", "odp", "html", "htm", "md", "markdown",
-    "mdown", "txt",
+pub const DOCUMENTS: [&str; 18] = [
+    "docx", "doc", "odt", "rtf", "xlsx", "xls", "ods", "csv", "tsv", "pptx", "ppt", "odp", "html", "htm", "md",
+    "markdown", "mdown", "txt",
 ];
 
 /// Orders `page2` before `page10`.
