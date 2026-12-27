@@ -852,6 +852,7 @@ export async function start(): Promise<void> {
     else if (e.type === 'markdown') outside.set(e.data.session, e.data.change);
     else if (e.type === 'transfer') transfers.set(e.data.id, e.data);
     else if (e.type === 'careProgress') careProgress.value = e.data;
+    else if (e.type === 'openReminders') openTool('notes');
     else if (e.type === 'careOpen') {
       if (['cleanup', 'maintenance', 'storage', 'performance'].includes(e.data))
         openTool('system-care', [], { section: e.data, routeSerial: ++routeSerial });

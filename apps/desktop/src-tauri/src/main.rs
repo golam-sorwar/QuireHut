@@ -198,6 +198,7 @@ fn main() {
         .on_menu_event(updates::menu_event)
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(
             // The window shows this application and nothing else, whatever link or script asks for it.

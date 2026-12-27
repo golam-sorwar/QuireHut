@@ -33,13 +33,30 @@ const PREFIX: &str = ".note-saving-";
 pub enum NotebookAsk {
     Choose {},
     List {},
-    Search { query: String },
-    Asset { data: String },
-    Image { reference: String },
-    Read { id: String },
-    Save { note: ff_core::NoteFile },
-    Delete { id: String, revision: String },
-    Restore { id: String },
+    Search {
+        query: String,
+    },
+    Asset {
+        data: String,
+    },
+    Image {
+        reference: String,
+    },
+    Read {
+        id: String,
+    },
+    Save {
+        note: ff_core::NoteFile,
+        #[ts(optional)]
+        session: Option<String>,
+    },
+    Delete {
+        id: String,
+        revision: String,
+    },
+    Restore {
+        id: String,
+    },
 }
 
 /// Serialize writes against scans and remember only the names needed for direct lookups.
@@ -532,7 +549,14 @@ impl Broker {
             NotebookAsk::List {} => to_json(book.list("")?),
             NotebookAsk::Search { query } => to_json(book.list(&query)?),
             NotebookAsk::Read { id } => to_json(book.current(&id)?.2),
-            NotebookAsk::Save { note } => to_json(book.save(note)?),
+            NotebookAsk::Save { note, session } => {
+                let saved = book.save(note)?;
+                drop(active);
+                if let Some(session) = session {
+                    self.saved_note(&session, &saved.text)
+                }
+                to_json(saved)
+            }
             NotebookAsk::Delete { id, revision } => to_json(book.move_note(&id, Some(&revision))?),
             NotebookAsk::Restore { id } => to_json(book.move_note(&id, None)?),
             NotebookAsk::Asset { data } => to_json(asset(&book.folder, &data)?),

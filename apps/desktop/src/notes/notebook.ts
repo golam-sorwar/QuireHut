@@ -83,10 +83,12 @@ export function useDraft(tab: string, saved: (note: NoteFile) => void) {
     try {
       while (dirty.value && note.value && desk.value) {
         clearTimeout(timer);
+        await desk.value.flush();
+        if (!desk.value || !note.value || stopped) return false;
         const snapshot: NoteFile = { ...note.value, text: desk.value.lines.all() };
         if (copy) Object.assign(snapshot, { id: '', revision: '', modified: 0 });
         dirty.value = false;
-        const result = await notebook<NoteFile>({ act: 'save', note: snapshot });
+        const result = await notebook<NoteFile>({ act: 'save', note: snapshot, session: desk.value.session });
         if (stopped) return true;
         copy = false;
         const { id, revision, modified } = result;

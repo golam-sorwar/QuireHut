@@ -1007,6 +1007,7 @@ pub enum Reply {
 #[serde(tag = "type", content = "data", rename_all = "camelCase")]
 #[ts(export)]
 pub enum Event {
+    OpenReminders,
     CareOpen(String),
     CareProgress {
         item: String,

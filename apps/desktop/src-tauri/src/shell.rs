@@ -165,6 +165,16 @@ impl Shell for Desktop {
     fn copy_file(&self, path: &Path) -> std::io::Result<()> {
         copy(|c| c.set().file_list(&[path]))
     }
+    fn remind(&self) {
+        use tauri_plugin_notification::NotificationExt;
+        let _ = self
+            .0
+            .notification()
+            .builder()
+            .title("QuireHut")
+            .body("You have a reminder")
+            .show();
+    }
     fn emit(&self, event: Event) {
         let _ = self.0.emit("app", event);
     }

@@ -70,6 +70,7 @@ pub trait Shell: Send + Sync {
     fn copy_file(&self, _path: &Path) -> std::io::Result<()> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
+    fn remind(&self) {}
     fn emit(&self, event: Event);
 }
 
