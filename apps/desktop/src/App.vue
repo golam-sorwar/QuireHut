@@ -43,7 +43,9 @@ import TabHost from '@/views/TabHost.vue';
 import SettingsView from '@/views/SettingsView.vue';
 import ToolsView from '@/views/ToolsView.vue';
 
-const nav: { id: 'home' | 'tools' | 'batch' | 'history' | 'settings'; label: string; icon: IconName }[] = [
+/** The pieces of the logo: both sides of the roof, the wall and the foot. Places and pinned tools take them in turn. */
+const pieces = ['roof', 'eave', 'wall', 'foot'] as const;
+const nav: { id: 'home' | 'tools' | 'batch' | 'history'; label: string; icon: IconName }[] = [
   { id: 'home', label: 'Home', icon: 'home' },
   { id: 'tools', label: 'All tools', icon: 'apps' },
   { id: 'batch', label: 'Batch', icon: 'batch' },
@@ -211,21 +213,52 @@ function openBatch() {
   <div class="app" :class="{ collapsed }">
     <a class="skip" href="#main">Skip to content</a>
     <nav class="side" aria-label="Main">
-      <div class="brand"><BrandMark :size="28" /><span v-if="!collapsed">QuireHut</span></div>
-      <ul class="places scroll">
-        <li v-for="n in nav" :key="n.id">
-          <button
-            type="button"
-            :class="{ on: activeId === n.id }"
-            :aria-current="activeId === n.id ? 'page' : undefined"
-            :title="collapsed ? (n.id === 'batch' && busy ? `Batch ${busy} running` : n.label) : undefined"
-            :aria-label="n.id === 'batch' && busy ? `Batch ${busy} running` : n.label"
-            @click="n.id === 'batch' ? openBatch() : show(n.id)"
-          >
-            <AppIcon :name="n.icon" /><span v-if="!collapsed">{{ n.label }}</span
-            ><strong v-if="n.id === 'batch' && busy" class="count">{{ ` ${busy}` }}</strong>
-          </button>
-        </li>
+      <div class="brand">
+        <BrandMark :size="28" /><span v-if="!collapsed">Quire<b>Hut</b></span>
+        <button
+          v-if="!narrow"
+          type="button"
+          class="toggle"
+          :aria-label="collapsed ? 'Expand the sidebar' : 'Collapse the sidebar'"
+          :title="collapsed ? 'Expand the sidebar' : 'Collapse the sidebar'"
+          @click="saveSettings({ sidebarCollapsed: !settings.sidebarCollapsed })"
+        >
+          <AppIcon name="sidebar" :size="18" />
+        </button>
+      </div>
+      <div class="places scroll">
+        <ul>
+          <li v-for="(n, i) in nav" :key="n.id">
+            <button
+              type="button"
+              :class="[pieces[i], { on: activeId === n.id }]"
+              :aria-current="activeId === n.id ? 'page' : undefined"
+              :title="collapsed ? (n.id === 'batch' && busy ? `Batch ${busy} running` : n.label) : undefined"
+              :aria-label="n.id === 'batch' && busy ? `Batch ${busy} running` : n.label"
+              @click="n.id === 'batch' ? openBatch() : show(n.id)"
+            >
+              <i class="tile"><AppIcon :name="n.icon" :size="17" /></i><span v-if="!collapsed">{{ n.label }}</span
+              ><strong v-if="n.id === 'batch' && busy" class="count">{{ ` ${busy}` }}</strong>
+            </button>
+          </li>
+        </ul>
+        <p v-if="pins.length" id="pinned" class="group" :class="{ sr: collapsed }">Pinned</p>
+        <ul v-if="pins.length" aria-labelledby="pinned" :class="{ ruled: collapsed }">
+          <li v-for="(tool, i) in pins" :key="tool.id">
+            <button
+              type="button"
+              :class="[pieces[i % pieces.length], { on: active.kind === 'tool' && active.tool === tool.id }]"
+              :aria-current="active.kind === 'tool' && active.tool === tool.id ? 'page' : undefined"
+              :aria-label="tool.name"
+              :title="collapsed ? tool.name : undefined"
+              @click="openTool(tool.id)"
+            >
+              <i class="tile"><AppIcon :name="tool.icon" :size="17" /></i><span v-if="!collapsed">{{ tool.name }}</span>
+            </button>
+          </li>
+        </ul>
+      </div>
+      <ul class="low">
         <li>
           <button
             type="button"
@@ -235,31 +268,8 @@ function openBatch() {
             :title="updates.offer ? 'Update available' : hint('settings')"
             @click="updates.offer ? openUpdates() : show('settings')"
           >
-            <AppIcon name="settings" /><span v-if="!collapsed">Settings</span
+            <i class="tile"><AppIcon name="settings" :size="17" /></i><span v-if="!collapsed">Settings</span
             ><strong v-if="updates.offer" class="count" aria-hidden="true">1</strong>
-          </button>
-        </li>
-        <li v-for="tool in pins" :key="tool.id">
-          <button
-            type="button"
-            :class="{ on: active.kind === 'tool' && active.tool === tool.id }"
-            :aria-label="tool.name"
-            :title="collapsed ? tool.name : undefined"
-            @click="openTool(tool.id)"
-          >
-            <AppIcon :name="tool.icon" /><span v-if="!collapsed">{{ tool.name }}</span>
-          </button>
-        </li>
-      </ul>
-      <ul v-if="!narrow" class="low">
-        <li>
-          <button
-            type="button"
-            :aria-label="collapsed ? 'Expand the sidebar' : 'Collapse the sidebar'"
-            :title="collapsed ? 'Expand' : undefined"
-            @click="saveSettings({ sidebarCollapsed: !settings.sidebarCollapsed })"
-          >
-            <AppIcon name="sidebar" /><span v-if="!collapsed">Collapse</span>
           </button>
         </li>
       </ul>
@@ -441,7 +451,7 @@ function openBatch() {
   min-width: 0;
   min-height: 0;
 }
-/* Only the places scroll, so Collapse and the credit stay reachable in a low window. */
+/* Only the places scroll, so Settings and the credit stay reachable in a low window. */
 .side > :not(.places) {
   flex: none;
 }
@@ -459,7 +469,8 @@ function openBatch() {
   border-top: 1px solid var(--line);
 }
 @media (max-height: 420px) {
-  .side .brand {
+  .side .brand > :not(.toggle),
+  .side .brand:not(:has(.toggle)) {
     display: none;
   }
 }
@@ -474,13 +485,34 @@ function openBatch() {
   letter-spacing: -0.01em;
   white-space: nowrap;
 }
+.brand b {
+  color: var(--action);
+  font-weight: inherit;
+}
+.collapsed .brand {
+  flex-direction: column;
+  height: auto;
+  padding: 3px 0 0;
+}
+.group {
+  padding: 14px 10px 6px;
+  color: var(--faint);
+  font-size: 12px;
+  font-weight: 600;
+}
+.ruled {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
 .side button {
   display: flex;
   align-items: center;
-  gap: 11px;
+  position: relative;
+  gap: 10px;
   width: 100%;
   height: 36px;
-  padding: 0 10px;
+  padding: 0 7px;
   border-radius: var(--r);
   color: var(--muted);
   white-space: nowrap;
@@ -492,9 +524,63 @@ function openBatch() {
   background: var(--sunken);
   color: var(--ink);
 }
+/* Mixed with the ink, a colour of the logo stays readable in light and in dark. */
+.side button {
+  --piece: var(--action);
+  --on-piece: var(--on-action);
+  --tone: color-mix(in srgb, var(--piece) 50%, var(--ink));
+  --wash: color-mix(in srgb, color-mix(in srgb, var(--piece) 82%, var(--ink)) 16%, transparent);
+}
+.side .roof {
+  --piece: var(--qh-forest);
+  --on-piece: #ffffff;
+  --corner: 11px 4px 4px 4px;
+}
+.side .eave {
+  --piece: var(--qh-mint);
+  --on-piece: var(--qh-slate);
+  --corner: 4px 11px 4px 4px;
+}
+.side .wall {
+  --piece: var(--qh-slate);
+  --on-piece: #ffffff;
+  --corner: 4px 4px 4px 11px;
+}
+.side .foot {
+  --piece: var(--qh-amber);
+  --on-piece: var(--qh-slate);
+  --corner: 4px 4px 11px 4px;
+}
+.tile {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: var(--corner, var(--r-s));
+  transition:
+    background var(--fast),
+    color var(--fast);
+}
+:is(.roof, .eave, .wall, .foot) .tile {
+  background: var(--wash);
+  color: var(--tone);
+}
 .side button.on {
-  background: var(--tint);
-  color: var(--tint-ink);
+  background: var(--wash);
+  color: var(--ink);
+  font-weight: 600;
+}
+.side button.on .tile {
+  background: var(--piece);
+  color: var(--on-piece);
+  /* Keeps the dark piece visible on a dark panel. */
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tone) 45%, transparent);
+}
+:global(:root[data-theme='contrast'] .side button) {
+  --piece: var(--action);
+  --on-piece: var(--on-action);
+  --tone: var(--ink);
 }
 .side button .count {
   margin-left: auto;
@@ -508,8 +594,30 @@ function openBatch() {
   line-height: 18px;
   text-align: center;
 }
+/* The filled pane shows that the sidebar is open. */
+.side .toggle {
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  margin-left: auto;
+  padding: 0;
+  --pane: color-mix(in srgb, var(--piece) 50%, transparent);
+  background: linear-gradient(var(--pane), var(--pane)) 8.4px 9.1px / 3.7px 9.8px no-repeat;
+}
+.side .toggle:hover {
+  background-color: var(--sunken);
+}
+.collapsed .side .toggle {
+  margin: 0;
+  background-image: none;
+}
 .app.collapsed .side button .count {
-  margin-left: 0;
+  position: absolute;
+  top: 0;
+  right: 0;
+  padding: 0 4px;
+  font-size: 11px;
+  line-height: 15px;
 }
 .side ul {
   display: grid;

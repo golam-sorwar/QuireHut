@@ -22,7 +22,7 @@ When you leave an open document for Home, check its name or choose **Choose anot
 
 Check the list of files left out before you start. A result can have both saved files and unfinished work. Resolve the file problems before retrying. On Home, choose **Keep** to cancel discarding changes or forgetting an interrupted job.
 
-The sidebar is **Home**, **All tools**, **Batch**, **History** and **Settings**. Shortcuts you pin sit under those. Unpinning only removes the shortcut. **All tools** still lists every operation. An open PDF or picture stays in its tab when the next action fits it.
+The sidebar is **Home**, **All tools**, **Batch** and **History**, with **Settings** at the bottom. Shortcuts you pin sit under **Pinned**. The button beside the name collapses the sidebar to icons. Unpinning only removes the shortcut. **All tools** still lists every operation. An open PDF or picture stays in its tab when the next action fits it.
 
 ![QuireHut home and tool shortcuts](screenshots/home-light.webp)
 

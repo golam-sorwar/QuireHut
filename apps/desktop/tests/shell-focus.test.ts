@@ -1,8 +1,8 @@
 import { flushPromises, mount, shallowMount } from '@vue/test-utils';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import App from '@/App.vue';
 import ModalDialog from '@/components/ModalDialog.vue';
-import { activeId, closing, jobs, show, tabs, unsaved } from '@/lib/store';
+import { activeId, closing, jobs, settings, show, tabs, unsaved } from '@/lib/store';
 
 afterEach(() => {
   activeId.value = 'home';
@@ -21,6 +21,44 @@ it('includes the visible Batch label and job count in its accessible name', () =
   } finally {
     w.unmount();
     jobs.delete('working');
+  }
+});
+
+it('names the pinned tools as a group and marks the open one', () => {
+  const before = settings.pins;
+  settings.pins = ['merge', 'data-studio'];
+  tabs.push({ id: 'merge', kind: 'tool', title: 'Merge', tool: 'merge', files: [] });
+  activeId.value = 'merge';
+  const w = shallowMount(App);
+  try {
+    const group = w.get('nav.side ul[aria-labelledby="pinned"]');
+    expect(w.get('#pinned').text()).toBe('Pinned');
+    expect(group.findAll('button')).toHaveLength(2);
+    expect(group.findAll('[aria-current="page"]').map((b) => b.attributes('aria-label'))).toEqual(['Merge']);
+    expect(w.get('nav.side .low').find('button[aria-label="Settings"]').exists()).toBe(true);
+  } finally {
+    w.unmount();
+    settings.pins = before;
+  }
+});
+
+it('keeps the sidebar button beside the name, apart from the places', async () => {
+  const before = settings.sidebarCollapsed;
+  settings.sidebarCollapsed = false;
+  const wide = vi
+    .spyOn(window, 'matchMedia')
+    .mockImplementation(() => Object.assign(new EventTarget(), { matches: false }) as MediaQueryList);
+  const w = shallowMount(App);
+  try {
+    expect(w.get('nav.side .brand button').attributes('aria-label')).toBe('Collapse the sidebar');
+    expect(w.find('nav.side ul button[aria-label$="the sidebar"]').exists()).toBe(false);
+    settings.sidebarCollapsed = true;
+    await w.vm.$nextTick();
+    expect(w.get('nav.side .brand button').attributes('aria-label')).toBe('Expand the sidebar');
+  } finally {
+    w.unmount();
+    wide.mockRestore();
+    settings.sidebarCollapsed = before;
   }
 });
 

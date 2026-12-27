@@ -2522,7 +2522,7 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
       const lowest = await page.locator('nav.side ul').last().boundingBox();
       return (await link.boundingBox()).y >= lowest.y + lowest.height;
     };
-    assert.ok(await below(), 'below Settings and Collapse');
+    assert.ok(await below(), 'below Settings');
     await link.hover();
     await shot('credit-light');
     await tool('Merge');
