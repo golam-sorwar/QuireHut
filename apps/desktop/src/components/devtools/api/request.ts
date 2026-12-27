@@ -1,3 +1,4 @@
+import { readJson, type JsonNode } from '@/lib/exact_json';
 import type { ApiProject } from '@/bindings/ApiProject';
 import type { ApiEnvironment } from '@/bindings/ApiEnvironment';
 import type { ApiRequest } from '@/bindings/ApiRequest';
@@ -40,7 +41,7 @@ export function sensitive(name: string): boolean {
 
 function persisted(field: ApiField): ApiField {
   const { name } = field;
-  if (field.kind === 'secret' || (sensitive(name) && !field.value.match(variable))) return { kind: 'secret', name };
+  if (field.kind === 'secret' || (sensitive(name) && !template.test(field.value))) return { kind: 'secret', name };
   return { kind: 'plain', name, value: field.value };
 }
 
@@ -55,33 +56,80 @@ export function serializable(project: ApiProject): ApiProject {
   };
 }
 
-/** Keep credentials in temporary fields even when pasted directly into a URL or request body. */
-export function inlineCredential(request: ApiRequest): boolean {
-  const unsafe = (name: string, text: unknown) =>
-    sensitive(name) &&
-    text != null &&
-    text !== '' &&
-    !(typeof text === 'string' && /^\s*(?:(?:Bearer|Basic)\s+)?\{\{[^{}\r\n]+\}\}\s*$/i.test(text));
-  function params(raw: string) {
-    for (const [name, value] of new URLSearchParams(raw)) {
-      if (unsafe(name, value)) return true;
-    }
-    return false;
+const template = /^\s*(?:(?:Bearer|Basic|Token|Api-?Key)\s+)?\{\{[^{}\r\n]+\}\}\s*$/i;
+const auth = /^(?:bearer|basic|token|api-?key|digest|negotiate|hmac|oauth)\s+\S/i;
+
+function literal(name: string, value: string) {
+  return !!value && !template.test(value) && (sensitive(name) || auth.test(value.trim()));
+}
+
+// Keep every occurrence of a key. JSON.parse alone discards earlier duplicates.
+function jsonCredential(node: JsonNode, hidden = false): boolean {
+  switch (node.kind) {
+    case 'object':
+      return node.entries.some(([name, child]) => jsonCredential(child, hidden || sensitive(name)));
+    case 'array':
+      return node.items.some((child) => jsonCredential(child, hidden));
+    case 'string':
+      return !!node.value && !template.test(node.value) && (hidden || auth.test(node.value.trim()));
+    case 'null':
+      return false;
+    default:
+      return hidden;
   }
+}
+
+// A text body can be a pasted form, header or unfinished JSON. Inspect assignments
+// even while the document is incomplete, without requiring the user to finish it.
+function pasted(text: string): boolean {
+  const raw = text.trim();
+  if (!raw || template.test(raw)) return false;
+  if (auth.test(raw)) return true;
+  if (raw.startsWith('{') || raw.startsWith('[')) {
+    const doc = readJson(raw);
+    if (doc.ok) return jsonCredential(doc.root);
+  }
+  const assignment = /(?:^|[\s{[,;&?])("(?:[^"\\]|\\.)*"|'[^'\r\n]*'|[\w.-]+)\s*[:=]\s*/g;
+  for (const match of raw.matchAll(assignment)) {
+    let name = match[1]!;
+    if (name.startsWith('"')) {
+      try {
+        name = JSON.parse(name) as string;
+      } catch {
+        name = name.slice(1, -1);
+      }
+    } else if (name.startsWith("'")) name = name.slice(1, -1);
+    if (!sensitive(name)) continue;
+    const rest = raw.slice(match.index! + match[0].length);
+    if (
+      rest &&
+      !/^(?:null|""|''|["']?(?:(?:Bearer|Basic|Token|Api-?Key)\s+)?\{\{[^{}\r\n]+\}\}["']?)(?=\s*(?:$|[\r\n,}&;\]]))/i.test(rest)
+    )
+      return true;
+  }
+  return false;
+}
+
+function params(raw: string) {
+  for (const [name, value] of new URLSearchParams(raw)) {
+    if (literal(name, value)) return true;
+  }
+  return false;
+}
+
+export function pastedField(field: ApiField) {
+  if (pasted(field.name)) return true;
+  if (field.kind === 'secret' || template.test(field.value)) return false;
+  return literal(field.name, field.value) || pasted(field.value);
+}
+
+/** Keep credentials in temporary fields even when pasted directly into a request. */
+export function inlineCredential(request: ApiRequest): boolean {
+  if (request.headers.some(pastedField) || request.query.some(pastedField)) return true;
   const [base = '', query = ''] = request.address.split('#')[0]!.split('?', 2);
   if (/\/\/[^/]*@/.test(base) || params(query)) return true;
   if (request.format === 'form') return params(request.body);
-  if (request.format !== 'json' || !request.body.trim()) return false;
-  let found = false;
-  try {
-    JSON.parse(request.body, (name, text: unknown) => {
-      if (unsafe(name, text)) found = true;
-      return text;
-    });
-  } catch {
-    // Incomplete JSON is checked separately while the user is typing.
-  }
-  return found;
+  return pasted(request.body);
 }
 
 export function prepare(input: ApiRequest, environment: ApiEnvironment, values: Secrets) {
@@ -135,8 +183,12 @@ export function prepare(input: ApiRequest, environment: ApiEnvironment, values: 
   }
   const request = resolve(false),
     preview = resolve(true);
-  if (inlineCredential(input)) {
+  const blocked = inlineCredential(input);
+  if (blocked) {
     problems.add('Move passwords and tokens into a secret variable before sending, saving or copying.');
+    missing.clear();
+    preview.headers = [];
+    preview.query = [];
     preview.address = '';
     preview.body = '';
   }
@@ -153,7 +205,7 @@ export function prepare(input: ApiRequest, environment: ApiEnvironment, values: 
       problems.add('Check the JSON body.');
     }
   }
-  return { request, preview, missing: [...missing], problems: [...problems], secrets: [...secrets] };
+  return { request, preview, blocked, missing: [...missing], problems: [...problems], secrets: [...secrets] };
 }
 
 const shell = (v: string) => "'" + v.replaceAll("'", "'\\''") + "'";
