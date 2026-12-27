@@ -157,6 +157,9 @@ onMounted(refreshHistory);
               @keydown.esc.prevent="query = ''"
             />
           </div>
+          <button type="button" class="btn open" @click="openSearched('new note', 'notes')">
+            <AppIcon name="plus" :size="16" />New note
+          </button>
           <button type="button" class="btn open" @click="pickAndOpen">
             Open files… <span class="muted">{{ label(combo('open')) }}</span>
           </button>

@@ -361,7 +361,12 @@ export function openTool(tool: string, files: OpenedFile[] = [], values: Values 
   const open = tabs.find((x) => x.kind === 'tool' && x.tool === tool && !chosen.length);
   if (
     open?.kind === 'tool' &&
-    (tool === 'files' || tool === 'developer-tools' || tool === 'data-studio' || tool === 'capture' || tool === 'system-care')
+    (tool === 'notes' ||
+      tool === 'files' ||
+      tool === 'developer-tools' ||
+      tool === 'data-studio' ||
+      tool === 'capture' ||
+      tool === 'system-care')
   ) {
     if (Object.keys(values).length) open.values = { ...open.values, ...values };
     activeId.value = open.id;

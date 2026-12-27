@@ -149,6 +149,7 @@ export const careAliases = 'system care ' + sections.flatMap((section) => carePh
 
 const DIRECT: { phrase: string; tool: string; values: RouteValues }[] = [
   ...sections.flatMap((section) => carePhrases[section].map((phrase) => ({ phrase, tool: 'system-care', values: { section } }))),
+  { phrase: 'new note', tool: 'notes', values: { action: 'new' } },
   { phrase: 'api studio', tool: 'developer-tools', values: { utility: 'api' } },
   { phrase: 'email sandbox', tool: 'developer-tools', values: { utility: 'email' } },
   { phrase: 'make a zip', tool: 'files', values: { section: 'archives' } },

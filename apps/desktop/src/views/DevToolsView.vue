@@ -69,6 +69,7 @@ const emailActive = computed(() => activeToolId.value === 'email');
 const codesActive = computed(() => activeToolId.value === 'codes');
 
 const dirtyMap = reactive({
+  api: false,
   json: false,
   text: false,
   util: false,
@@ -349,7 +350,7 @@ defineExpose({
           <h2 id="devtool-title">API Studio</h2>
           <WorkspaceSize v-model="expanded" />
         </div>
-        <KeepAlive><ApiStudio v-if="activeToolId === 'api'" /></KeepAlive>
+        <KeepAlive><ApiStudio v-if="activeToolId === 'api'" @dirty="dirtyMap.api = $event" /></KeepAlive>
         <!-- Protected Email Sandbox topbar & view (unchanged) -->
         <template v-if="emailActive">
           <div class="tool-topbar fit-760">

@@ -38,3 +38,13 @@ describe('workspace shortcuts', () => {
     expect(searchTools('API Studio')[0]?.id).toBe('developer-tools');
   });
 });
+
+it('opens New note from search with a fresh request in the same notebook', () => {
+  expect(searchTools('new note')[0]?.id).toBe('notes');
+  expect(directAction('new note')).toEqual({ tool: 'notes', values: { action: 'new' } });
+  openTool('notes');
+  const id = activeId.value;
+  openTool('notes', [], { action: 'new', routeSerial: 2 });
+  expect(activeId.value).toBe(id);
+  expect(tabs.find((t) => t.id === id)).toMatchObject({ values: { action: 'new', routeSerial: 2 } });
+});

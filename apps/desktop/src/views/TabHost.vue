@@ -81,7 +81,12 @@ const form = computed(() => {
         v-else-if="tab.tool === 'markdown-studio'"
         :id="tab.id"
         :files="tab.files" /><DocumentStudio v-else-if="tab.tool === 'document-studio'" :id="tab.id" :files="tab.files" />
-      <NotesView v-else-if="tab.tool === 'notes'" :id="tab.id" />
+      <NotesView
+        v-else-if="tab.tool === 'notes'"
+        :id="tab.id"
+        :new-note="tab.values?.action === 'new'"
+        :note-id="String(tab.values?.noteId ?? '')"
+        :route-serial="Number(tab.values?.routeSerial ?? 0)" />
       <SpreadsheetStudio
         v-else-if="tab.tool === 'data-studio'"
         :id="tab.id"
