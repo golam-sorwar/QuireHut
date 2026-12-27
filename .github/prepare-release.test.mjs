@@ -1,9 +1,9 @@
 import { test } from 'node:test';
-import { deepEqual, equal, fail, match, ok, rejects } from 'node:assert/strict';
+import { deepEqual, equal, fail, match, notEqual, ok, rejects } from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { github, prepare, requiredJobs } from './prepare-release.mjs';
 import { planRetry } from './ci-recover.mjs';
 
@@ -941,7 +941,7 @@ test('Linux and Windows installers are tried in a job of their own on exactly th
     ok(section(build).includes('_x64: ${{ steps.sums.outputs.sums }}'));
     ok(!/pnpm|cargo|rustup|secrets\\.|package\\.mjs/.test(section(job)), job);
   }
-  // Without this condition a missing Mac would also hold up the trial on Linux.
+  // Without this condition a Mac that failed or was never assigned would prevent the trial on Linux.
   match(section('try-linux'), /if: \$\{\{ !cancelled\(\) && !inputs.publish && needs.build.outputs.linux_x64 != '' \}\}/);
   const record = stepScript('build', 'Record the checksums of the installers for their trial');
   const check = stepScript('try-linux', 'Check the downloaded files against the checksums of the build');
@@ -1029,6 +1029,90 @@ test('the step that writes a draft looks at CI immediately before and writes not
   const manual = steps('', '--check-ci');
   equal(manual.status, 0, manual.stderr);
   ok(!manual.log.includes('check --check-ci'));
+});
+
+test('a downloaded installer runs again although the upload took its permission, and keeps its bytes', (t) => {
+  const top = mkdtempSync(join(tmpdir(), 'permission & run '));
+  t.after(() => rmSync(top, { recursive: true, force: true }));
+  const names = ['QuireHut-linux-x64.deb', 'QuireHut-linux-x64.AppImage', 'QuireHut-linux-x64-setup.tar.gz'];
+  const bash = (cwd, script, env = {}) =>
+    spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script], {
+      cwd,
+      encoding: 'utf8',
+      env: { ...process.env, ...env },
+    });
+  const good = (r) => equal(r.status, 0, r.stderr) ?? r.stdout;
+  const mode = (file) => statSync(file).mode & 0o777;
+  const program = (file, says) => {
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, '#!/bin/sh\necho ' + says + '\n', { mode: 0o755 });
+  };
+
+  // The machine that builds. The archives hold programs too.
+  const built = join(top, 'built');
+  program(join(built, 'installers', names[1]), 'AppImage');
+  program(join(built, 'QuireHut-Setup/QuireHut.AppImage'), 'archived');
+  program(join(built, 'target/release/ff-harness'), 'harness');
+  mkdirSync(join(built, 'apps/desktop/dist'), { recursive: true });
+  writeFileSync(join(built, 'apps/desktop/dist/index.html'), 'page');
+  writeFileSync(join(built, 'installers', names[0]), 'package');
+  good(bash(built, 'tar -czf installers/' + names[2] + ' QuireHut-Setup'));
+  const pack = stepScript('build', 'Pack the tools of the trial').replace(/\$\{\{ runner\.os == 'Windows'.*?\}\}/, '');
+  good(bash(built, pack));
+  good(
+    bash(built, stepScript('build', 'Record the checksums of the installers for their trial'), {
+      GITHUB_OUTPUT: join(top, 'output'),
+    }),
+  );
+  const sums = readFileSync(join(top, 'output'), 'utf8').match(/^sums<<(\S+)\n([\s\S]*)\n\1\n$/)[2];
+
+  // An artifact keeps names and bytes, but no permissions.
+  const download = () => {
+    const tried = mkdtempSync(join(top, 'tried '));
+    for (const dir of ['installers', 'tools']) {
+      mkdirSync(join(tried, dir));
+      for (const name of readdirSync(join(built, dir)))
+        writeFileSync(join(tried, dir, name), readFileSync(join(built, dir, name)), { mode: 0o644 });
+    }
+    good(bash(tried, stepScript('try-linux', 'Check the downloaded files against the checksums of the build'), { SUMS: sums }));
+    return tried;
+  };
+  const tried = download();
+  const image = join(tried, 'installers', names[1]);
+  equal(spawnSync(image).error?.code, 'EACCES');
+
+  const allow = stepScript('try-linux', 'Allow the downloaded AppImage to run');
+  ok(!/chmod[^\n]*(?:-R|\*)/.test(allow));
+  good(bash(tried, allow));
+  equal(good(spawnSync(image, { encoding: 'utf8' })), 'AppImage\n');
+  for (const name of names) {
+    const file = join(tried, 'installers', name);
+    deepEqual(readFileSync(file), readFileSync(join(built, 'installers', name)), name);
+    equal(mode(file), name === names[1] ? 0o755 : 0o644, name);
+  }
+
+  // The programs inside the two archives never lost their permission.
+  const [unpack] = stepScript('try-linux', 'Test the Linux setup wizard').split('\n');
+  match(unpack, /^tar /);
+  good(bash(tried, unpack, { RUNNER_TEMP: tried }));
+  equal(good(spawnSync(join(tried, 'QuireHut-Setup/QuireHut.AppImage'), { encoding: 'utf8' })), 'archived\n');
+  good(bash(tried, section('try-linux').match(/- run: (tar -xzf tools\/.*)/)[1]));
+  equal(good(spawnSync(join(tried, 'target/release/ff-harness'), { encoding: 'utf8' })), 'harness\n');
+  equal(readFileSync(join(tried, 'apps/desktop/dist/index.html'), 'utf8'), 'page');
+
+  // A change of the content while the permission is set stops the trial, and so does a missing file.
+  const other = download();
+  program(join(top, 'bin/chmod'), 'changed >> "$2"');
+  notEqual(bash(other, allow, { PATH: join(top, 'bin') + ':' + process.env.PATH }).status, 0);
+  rmSync(join(other, 'installers', names[1]));
+  notEqual(bash(other, allow).status, 0);
+
+  // Nothing goes back from the trial to the files that are released.
+  deepEqual(
+    [...section('try-linux').matchAll(/uses: actions\/upload-artifact[\s\S]*?\n          name: (\S+)/g)].map((m) => m[1]),
+    [],
+  );
+  match(section('build'), /- &tried\n        uses: actions\/upload-artifact@v7[\s\S]*?\n          name: tried-/);
 });
 
 // Each reply is a text, or the error that the command gives. Time passes only in pauses and in a hanging request.

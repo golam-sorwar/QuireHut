@@ -502,7 +502,8 @@ jobs:
     steps: *steps
   # A fresh machine without the libraries and programs of the build, as on the computer of a person.
   try-linux:
-    # A Mac that is missing in the same matrix does not hold up this trial.
+    # This starts when the Mac of the same matrix has ended too, but a Mac that failed or was never assigned
+    # does not prevent it.
     if: ${{ !cancelled() && !inputs.publish && needs.build.outputs.linux_x64 != '' }}
     needs: build
     strategy:
@@ -530,6 +531,13 @@ jobs:
           diff <(sed -E 's/^[0-9a-f]{64} [ *]//' installers.sums | sort) <(ls -A installers | sort)
         env:
           SUMS: ${{ needs.build.outputs.linux_x64 || needs.build-windows.outputs.windows_x64 }}
+      # An upload takes the permission to run. Only this file needs it back: apt reads the package, and both
+      # archives keep the permissions of the programs in them. What is released is the upload, not this copy.
+      - name: Allow the downloaded AppImage to run
+        if: runner.os == 'Linux'
+        run: |
+          chmod +x installers/QuireHut-linux-x64.AppImage
+          (cd installers && sha256sum --check --strict ../installers.sums)
       - uses: actions/download-artifact@v8
         with:
           name: tools-${{ matrix.name }}
