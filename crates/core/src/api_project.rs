@@ -119,7 +119,12 @@ impl ApiProject {
                 address(&r.path)
                     || contains_credentials(&r.body)
                     || r.headers.iter().any(unsafe_field)
-                    || r.when.iter().flatten().any(|rule| literal(&rule.field, &rule.equals))
+                    || r.when.iter().flatten().any(|rule| {
+                        rule.field.split('.').any(sensitive)
+                            || contains_credentials(&rule.field)
+                            || contains_credentials(&rule.equals)
+                            || literal(&rule.field, &rule.equals)
+                    })
             })
             || self.checks.iter().flatten().flatten().any(|c| {
                 c.kind != "capture"

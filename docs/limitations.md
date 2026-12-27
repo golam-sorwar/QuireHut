@@ -39,7 +39,7 @@ Check this page before an important task. Keep your original and look over the s
 - **Spreadsheet Studio** shows saved formula results. It cannot calculate missing results. A saved table leaves out formulas, colours, hidden rows and hidden columns. Review long numbers and dates before sharing.
 - **Document Studio** shows a preview. The page breaks can differ from the original. Text export leaves out pictures.
 - **Notes & Reminders** can open a note from a reminder. It cannot jump to a place in a document. Alerts need QuireHut to be running. Missed reminders appear when you reopen it. A sudden stop can lose the last few letters if they are still being saved. Wait for **Saved** before quitting.
-- [The request editor](developer-tools.md#api-studio) sends only to this computer. The mock server stops when QuireHut quits. It cannot test a remote service.
+- [API Studio](developer-tools.md#api-studio) needs your permission to contact another server. The test server and webhook inbox only accept requests on this computer. Imported scripts never run. Check skipped steps and fill in secret fields again.
 
 ## Office files and Markdown
 

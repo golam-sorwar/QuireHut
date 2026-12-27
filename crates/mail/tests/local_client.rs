@@ -103,3 +103,104 @@ fn reads_chunked_json_and_rejects_an_oversized_reply() {
     assert!(send(request(&url), &[], None).is_err());
     server.join().unwrap();
 }
+
+#[test]
+fn streamed_uploads_read_the_promised_size_and_binary_chunked_replies_stop_at_the_trailer() {
+    use ff_mail::local_client::send_stream;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut r = request(&format!("http://{}/upload", listener.local_addr().unwrap()));
+    r.method = "POST".into();
+    r.timeout = Some(1);
+    let len = 5 * 1024 * 1024 + 1;
+    let server = thread::spawn(move || {
+        use std::io::BufRead;
+        let (mut socket, _) = listener.accept().unwrap();
+        let mut reader = std::io::BufReader::new(&mut socket);
+        let mut head = String::new();
+        while !head.ends_with("\r\n\r\n") {
+            assert!(reader.read_line(&mut head).unwrap() > 0)
+        }
+        assert!(head.contains(&format!("Content-Length: {len}\r\n")));
+        assert_eq!(std::io::copy(&mut reader.take(len), &mut std::io::sink()).unwrap(), len);
+        socket.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n\xff\0\r\n3;name=foo\r\nabc\r\n0\r\nDone: yes\r\n\r\n").unwrap();
+    });
+    let (body, status, _) = send_stream(&r, std::io::repeat(7).take(len), len, || false, |_| Ok(Vec::new())).unwrap();
+    assert_eq!(status, 200);
+    assert_eq!(body, b"\xff\0abc");
+    server.join().unwrap();
+}
+
+#[test]
+fn cancellation_interrupts_a_wait_for_headers_and_conflicting_framing_is_rejected() {
+    use ff_mail::local_client::send_stream;
+    use std::time::{Duration, Instant};
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let r = request(&format!("http://{}/wait", listener.local_addr().unwrap()));
+    let server = thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        socket.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut data = Vec::new();
+        socket.read_to_end(&mut data).unwrap();
+    });
+    let start = Instant::now();
+    let result = send_stream(
+        &r,
+        std::io::empty(),
+        0,
+        || start.elapsed() > Duration::from_millis(100),
+        |_| Ok(Vec::new()),
+    );
+    assert!(matches!(result, Err(ff_core::FfError::Cancelled)));
+    assert!(start.elapsed() < Duration::from_secs(1));
+    server.join().unwrap();
+    for raw in [
+        "HTTP/1.1 200 OK\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\nhi",
+        "HTTP/1.1 200 OK\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nhi",
+    ] {
+        let (url, server) = reply(raw);
+        assert!(send_stream(&request(&url), std::io::empty(), 0, || false, |_| Ok(Vec::new())).is_err());
+        server.join().unwrap();
+    }
+}
+
+#[test]
+fn streaming_redaction_protects_escaped_values_across_every_split() {
+    use ff_mail::local_client::Redactor;
+    let hide = Redactor::new(&["AB cd".into(), "xy\"z".into()]).unwrap();
+    let body = br#"one AB cd two AB%20cd three xy\"z four"#;
+    for split in 0..body.len() {
+        let mut pending = Vec::new();
+        let mut out = Vec::new();
+        for chunk in [&body[..split], &body[split..]] {
+            pending.extend_from_slice(chunk);
+            hide.write_ready(&mut pending, false, &mut out).unwrap();
+        }
+        hide.write_ready(&mut pending, true, &mut out).unwrap();
+        assert_eq!(out, b"one * two * three * four");
+    }
+}
+
+#[test]
+fn the_configured_wait_limit_applies_before_response_headers() {
+    use ff_mail::local_client::send_stream;
+    use std::time::{Duration, Instant};
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut r = request(&format!("http://{}/wait", listener.local_addr().unwrap()));
+    for limit in [0, 301] {
+        r.timeout = Some(limit);
+        assert!(send_stream(&r, std::io::empty(), 0, || false, |_| Ok(Vec::new())).is_err());
+    }
+    let server = thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let mut data = Vec::new();
+        socket.read_to_end(&mut data).unwrap();
+    });
+    let start = Instant::now();
+    r.timeout = Some(1);
+    let result = send_stream(&r, std::io::empty(), 0, || false, |_| Ok(Vec::new()));
+    assert!(result.unwrap_err().to_string().contains("timed out"));
+    assert!(start.elapsed() >= Duration::from_secs(1));
+    server.join().unwrap();
+}

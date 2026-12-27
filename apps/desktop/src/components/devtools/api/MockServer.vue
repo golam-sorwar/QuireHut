@@ -1,15 +1,32 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import type { ApiProject } from '@/bindings/ApiProject';
 import type { MockRoute } from '@/bindings/MockRoute';
 import type { ApiField } from '@/bindings/ApiField';
 import AppIcon from '@/components/AppIcon.vue';
-import { addressCredential, methods, sensitive, unsafeRoute } from './request';
-import { mock, refresh, reset, start } from './mock';
+import { addressCredential, methods, pastedField, sensitive, unsafeRoute } from './request';
+import { mock, refresh, reset, routesFromRequests, start } from './mock';
 
 const props = defineProps<{ project: ApiProject }>();
 const port = ref(0);
-const active = ref(0);
+const active = ref(Math.max(0, props.project.routes.length - 1));
+const note = ref('');
+watch(
+  () => props.project,
+  () => {
+    active.value = 0;
+    note.value = '';
+  },
+);
+// A route may be added from the answer pane while this editor is hidden.
+watch(
+  () => props.project.routes.length,
+  (length, before) => {
+    note.value = '';
+    if (length === before + 1) active.value = length - 1;
+  },
+  { flush: 'sync' },
+);
 const selectedTable = ref(0);
 const source = computed(() => props.project.samples.tables[selectedTable.value] ?? props.project.samples.tables[0]);
 const route = computed(() => props.project.routes[active.value]);
@@ -21,8 +38,72 @@ const errors: Record<number, string> = {
   429: 'Too many requests',
   500: 'Internal server error',
 };
-const blocked = computed(() => props.project.routes.some(unsafeRoute));
+function secretField(field: string) {
+  return field.split('.').some(sensitive);
+}
+const blocked = computed(() =>
+  props.project.routes.some(
+    (r) =>
+      unsafeRoute(r) ||
+      r.when?.some((c) => secretField(c.field) || pastedField({ kind: 'plain', name: c.field, value: c.equals })),
+  ),
+);
+const placeholders: Record<string, string> = {
+  path: 'Parameter, or blank for path',
+  header: 'Header name',
+  query: 'Query parameter',
+  body: 'JSON path or form key',
+};
+function importRoutes() {
+  const routes = props.project.routes;
+  const before = routes.length;
+  const templates = routesFromRequests(props.project.requests);
+  for (const entry of templates) {
+    if (routes.length >= 200) break;
+    if (routes.some((r) => r.path === entry.path && r.method === entry.method)) continue;
+    routes.push(entry);
+  }
+  const count = routes.length - before;
+  if (count) active.value = before;
+  note.value = count
+    ? 'Created ' + count + (count === 1 ? ' route.' : ' routes.') + ' Review the replies before starting the server.'
+    : 'No new routes. Check the request paths and remove duplicates.';
+  if (count < props.project.requests.length)
+    note.value += ' Duplicate or unsafe paths and routes over the 200 limit were skipped.';
+}
+function move(by: number) {
+  const index = active.value;
+  const next = index + by;
+  const list = props.project.routes;
+  if (next < 0 || next >= list.length) return;
+  const [current] = list.splice(index, 1);
+  list.splice(next, 0, current!);
+  active.value = next;
+}
+function duplicate() {
+  const current = route.value;
+  if (!current) return;
+  props.project.routes.splice(active.value + 1, 0, {
+    ...current,
+    headers: current.headers.map((f) => ({ ...f })),
+    when: current.when?.map((c) => ({ ...c })),
+  });
+  active.value = props.project.routes.indexOf(current) + 1;
+}
+function condition() {
+  if (route.value) (route.value.when ??= []).push({ source: 'query', field: '', equals: '' });
+}
+function changeField(index: number, event: Event) {
+  const rule = route.value?.when?.[index];
+  if (!rule) return;
+  rule.field = (event.target as HTMLInputElement).value;
+  if (secretField(rule.field)) rule.equals = '';
+}
 function add(method = 'GET', path = '/items', table: string | null = null) {
+  if (props.project.routes.length >= 200) {
+    note.value = 'The server can have 200 routes. Remove unused routes to add more.';
+    return;
+  }
   const row: MockRoute = {
     method,
     path,
@@ -70,14 +151,14 @@ function launch() {
     mock.warning = 'Use 0 for a free port, or choose a port from 1 to 65535.';
     return;
   }
-  const seen = new Set<string>();
+  const fallback = new Set<string>();
   for (const entry of props.project.routes) {
     const key = entry.method + ' ' + entry.path;
-    if (seen.has(key)) {
-      mock.warning = 'Choose a different method or path for duplicate routes.';
+    if (fallback.has(key)) {
+      mock.warning = 'Keep one route without conditions at the bottom. Move it below the others or add a condition.';
       return;
     }
-    seen.add(key);
+    if (!entry.when?.length) fallback.add(key);
   }
   void start(props.project, Number(port.value));
 }
@@ -94,7 +175,7 @@ function launch() {
         >Port
         <input class="input num" aria-label="Port" type="number" min="0" max="65535" step="1" v-model.number="port" required
       /></label>
-      <button class="btn primary" type="button" @click="launch" :disabled="mock.busy || !project.routes.length || blocked">
+      <button class="btn" type="button" @click="launch" :disabled="mock.busy || !project.routes.length || blocked">
         {{ mock.busy ? 'Starting…' : 'Start server' }}
       </button>
       <span class="hint">Use 0 for a free port. Only local clients can connect.</span>
@@ -103,10 +184,21 @@ function launch() {
       <section class="pane" aria-label="Routes">
         <div class="line">
           <h3>Routes</h3>
-          <button class="btn" type="button" :disabled="!!mock.port || mock.busy" @click="add()">
+          <button class="btn" type="button" :disabled="!!mock.port || mock.busy || project.routes.length >= 200" @click="add()">
             <AppIcon name="plus" :size="16" />Add route
           </button>
         </div>
+        <button
+          type="button"
+          class="btn"
+          aria-label="Create routes from requests"
+          :disabled="!!mock.port || mock.busy || !project.requests.length || project.routes.length >= 200"
+          @click="importRoutes"
+        >
+          Create routes from requests
+        </button>
+        <p class="hint">Use the paths from imported OpenAPI requests or your own requests. The first matching route wins.</p>
+        <p role="status" v-if="note">{{ note }}</p>
         <div v-if="source" class="line">
           <select class="select grow" v-model="selectedTable" aria-label="Route table">
             <option v-for="(table, i) in project.samples.tables" :key="i" :value="i">{{ table.name }}</option>
@@ -123,17 +215,19 @@ function launch() {
             :aria-pressed="index === active"
             @click="active = index"
           >
-            <strong>{{ item.method }}</strong><span class="clip">{{
-              addressCredential(item.path) ? 'Check the path' : item.path
-            }}</span
-            ><span class="hint">{{ item.status }}</span>
+            <span>{{ index + 1 }}</span><strong :data-method="item.method">{{ item.method }}</strong
+            ><span class="clip">{{ addressCredential(item.path) ? 'Check the path' : item.path }}</span
+            ><span class="hint"
+              >{{ item.when?.length ? item.when.length + (item.when.length === 1 ? ' rule · ' : ' rules · ') : ''
+              }}{{ item.status }}</span
+            >
           </button>
         </div>
         <p v-if="source" class="hint">Table routes use the id field to find a row. GET accepts page and limit.</p>
       </section>
       <fieldset v-if="route" class="pane" :disabled="!!mock.port || mock.busy">
         <div class="line">
-          <select class="select method" aria-label="Route method" v-model="route.method">
+          <select class="select method" :data-method="route.method" aria-label="Route method" v-model="route.method">
             <option v-for="method in methods" :key="method">{{ method }}</option>
           </select>
           <input class="input grow" aria-label="Path" v-model="route.path" placeholder="/items/:id" spellcheck="false" />
@@ -141,6 +235,77 @@ function launch() {
             <AppIcon name="trash" :size="16" />
           </button>
         </div>
+        <div class="line">
+          <button
+            type="button"
+            class="btn"
+            aria-label="Duplicate route"
+            :disabled="project.routes.length >= 200"
+            @click="duplicate"
+          >
+            Duplicate route
+          </button>
+          <button type="button" class="btn quiet" aria-label="Move route up" :disabled="active === 0" @click="move(-1)">
+            Move up
+          </button>
+          <button
+            type="button"
+            class="btn quiet"
+            aria-label="Move route down"
+            :disabled="active >= project.routes.length - 1"
+            @click="move(1)"
+          >
+            Move down
+          </button>
+        </div>
+        <div class="line">
+          <strong>Match all conditions</strong>
+          <button
+            class="btn"
+            type="button"
+            aria-label="Add condition"
+            :disabled="(route.when?.length ?? 0) >= 32"
+            @click="condition"
+          >
+            Add condition
+          </button>
+        </div>
+        <div class="line" v-for="(rule, i) in route.when" :key="i">
+          <select class="select" :aria-label="'Condition ' + (i + 1) + ' source'" v-model="rule.source">
+            <option value="path">Path</option>
+            <option value="query">Query</option>
+            <option value="header">Header</option>
+            <option value="body">Body</option>
+          </select>
+          <input
+            class="input grow"
+            :value="rule.field"
+            @input="changeField(i, $event)"
+            :aria-label="'Condition ' + (i + 1) + ' field'"
+            :placeholder="placeholders[rule.source]"
+            autocomplete="off"
+            spellcheck="false"
+          />
+          <span>is</span>
+          <input
+            class="input grow"
+            :aria-label="'Condition ' + (i + 1) + ' equals'"
+            v-model="rule.equals"
+            :disabled="secretField(rule.field)"
+            placeholder="Exact value"
+            autocomplete="off"
+            spellcheck="false"
+          />
+          <button type="button" class="btn quiet" :aria-label="'Remove condition ' + (i + 1)" @click="route.when?.splice(i, 1)">
+            <AppIcon name="trash" :size="16" />
+          </button>
+        </div>
+        <p v-if="route.when?.some((r) => r.source === 'body')" class="hint">
+          Use a JSON field like items.0.id, a form key, or a blank field to match the entire body.
+        </p>
+        <p v-if="route.when?.some((r) => r.source === 'path')" class="hint">
+          For /items/:id, use id to match its value. Leave the field blank for the entire path.
+        </p>
         <div class="line">
           <label class="inline"
             >Status
@@ -168,7 +333,7 @@ function launch() {
           </select>
         </div>
         <template v-if="!route.table || route.status >= 400">
-          <textarea class="input" v-model="route.body" rows="4" aria-label="Response body" spellcheck="false"></textarea>
+          <textarea class="input" v-model="route.body" rows="4" aria-label="Mock response body" spellcheck="false"></textarea>
           <p class="hint">Use :id in the path and {id} in the response to include a path value.</p>
         </template>
         <div v-for="(h, i) of route.headers" :key="i" class="line">
@@ -202,7 +367,7 @@ function launch() {
             <AppIcon name="trash" :size="16" />
           </button>
         </div>
-        <p v-if="blocked" class="warning" role="alert">Remove secrets from mock paths, headers and responses.</p>
+        <p v-if="blocked" class="warning" role="alert">Remove secrets from mock paths, conditions, headers and responses.</p>
         <button class="btn" type="button" @click="route.headers.push({ kind: 'plain', name: '', value: '' })">
           Add response header
         </button>
@@ -214,12 +379,13 @@ function launch() {
     <section v-if="mock.port" class="pane">
       <div class="line">
         <h3>Recent requests</h3>
+        <span class="hint">Last 200. Only route templates and status are kept.</span>
         <button class="btn quiet" type="button" @click="refresh">Refresh</button>
       </div>
       <p v-if="!mock.activity.length" class="hint">No requests yet. Send one from Requests.</p>
       <ol v-else class="activity scroll">
         <li v-for="(entry, i) in mock.activity" :key="i" class="line">
-          <strong>{{ entry.method }}</strong><span>{{ entry.route }}</span
+          <strong :data-method="entry.method">{{ entry.method }}</strong><span>{{ entry.route }}</span
           ><span class="num">{{ entry.status }}</span>
         </li>
       </ol>
@@ -241,10 +407,9 @@ function launch() {
   align-items: start;
 }
 .pane {
-  padding: 12px;
-  border: 1px solid var(--line);
-  border-radius: var(--r-l);
-  background: var(--panel);
+  padding: 8px 0;
+  border: 0;
+  border-top: 1px solid var(--line);
   margin: 0;
 }
 .line,
@@ -283,8 +448,9 @@ function launch() {
   font-size: 13px;
 }
 .item[aria-pressed='true'] {
-  color: var(--tint-ink);
-  background: var(--tint);
+  color: var(--api-ink);
+  background: var(--api-soft);
+  box-shadow: inset 3px 0 var(--api-accent);
 }
 .item .hint {
   margin-left: auto;
@@ -302,5 +468,18 @@ textarea {
   .columns {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+[data-method='GET'] {
+  color: var(--tint-ink);
+}
+[data-method='POST'] {
+  color: var(--warn);
+}
+[data-method='PUT'],
+[data-method='PATCH'] {
+  color: var(--api-blue);
+}
+[data-method='DELETE'] {
+  color: var(--danger);
 }
 </style>

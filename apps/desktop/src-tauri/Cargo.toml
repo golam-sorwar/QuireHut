@@ -21,8 +21,14 @@ tauri = { version = "2", features = ["tray-icon"] }
 tempfile = "3"
 tauri-plugin-updater = "2.14.1"
 # Already in the desktop dependency graph. Stage signed downloads without a package-sized heap allocation.
-reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "stream", "system-proxy"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 memmap2 = "0.9"
+sha2.workspace = true
+sha1 = "0.11"
+getrandom = "0.3"
+base64 = "0.22"
 tokio = { version = "1", features = ["sync", "time", "macros"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"

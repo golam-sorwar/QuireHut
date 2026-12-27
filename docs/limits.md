@@ -28,9 +28,9 @@ Use a text file up to 2,097,152 bytes with at most 100,000 values. For a larger 
 - [Check image](developer-tools.md#check-a-picture) accepts a PNG or JPEG up to 8,388,608 bytes and 4 million pixels. Each side must be between 8 and 8,192 pixels. Up to 32 results are shown. Crop around a code if the picture is too large.
 - [Batch](developer-tools.md#plan-a-batch) checks up to 500 records in at most 2 million characters. Split larger lists before export. A PDF holds up to 5,000 labels on up to 250 pages. Each record allows 1 to 100 copies and a single line of up to 128 characters for its caption. Each side of the paper can be 50 to 500 mm. Use up to 50 rows and 50 columns, with at least 10 mm on each side of a cell.
 
-## Sample records and local requests
+## Sample records and API Studio
 
-Use up to 100,000 sample rows and five million cells across all tables. A project and a response can each use up to 4,194,304 bytes. A request body can use up to 1,048,576 bytes. The mock server accepts up to 200 routes and shows the latest 200 requests.
+Use up to 100,000 sample rows and five million cells across all tables. A project can use up to 4 MiB and a collection import up to 2 MiB. Keep typed bodies within 1 MiB. Files and answers can each use up to 100 MiB. You can run up to 10,000 requests with up to 50 rows at once. Set the wait between 1 and 300 seconds. Live keeps up to 10,000 messages or 32 MiB, whichever fills first. The mock server accepts up to 200 routes and shows the latest 200 requests.
 
 ## Email Sandbox
 

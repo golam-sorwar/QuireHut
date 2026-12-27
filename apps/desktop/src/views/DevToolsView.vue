@@ -1,6 +1,7 @@
 <script setup lang="ts">
 /** Developer workspaces share a sidebar and keep their drafts when switching tools. */
 import { defineAsyncComponent, computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue';
+import { apiFrame } from '@/components/devtools/api/frame';
 import AppIcon from '@/components/AppIcon.vue';
 import WorkspaceSize from '@/components/WorkspaceSize.vue';
 import EmailSandboxView from '@/views/EmailSandboxView.vue';
@@ -68,6 +69,17 @@ const diagWorkspace = ref<InstanceType<typeof DiagnosticsWorkspace>>();
 const designWorkspace = ref<InstanceType<typeof DesignWorkspace>>();
 const codesWorkspace = ref<InstanceType<typeof CodesWorkspace>>();
 
+watch(
+  [visible, activeToolId],
+  ([shown, tool]) => {
+    if (shown && tool === 'api') apiFrame.value = props.id;
+    else if (apiFrame.value === props.id) apiFrame.value = '';
+  },
+  { immediate: true },
+);
+onBeforeUnmount(() => {
+  if (apiFrame.value === props.id) apiFrame.value = '';
+});
 const jsonActive = computed(() => activeToolId.value === 'structured');
 const textActive = computed(() => activeToolId.value === 'text');
 const utilActive = computed(() => activeToolId.value === 'utilities');
@@ -291,7 +303,7 @@ defineExpose({
 </script>
 
 <template>
-  <section class="devtools-shell" aria-label="Developer Tools Workspace">
+  <section class="devtools-shell" :class="{ 'api-focus': activeToolId === 'api' }" aria-label="Developer Tools Workspace">
     <header :inert="expanded" class="devtools-header">
       <div class="row wrap">
         <h1>Developer Tools</h1>
@@ -354,12 +366,10 @@ defineExpose({
         aria-labelledby="devtool-title"
         @keydown.esc="restore"
       >
-        <div v-if="activeToolId === 'api'" class="tool-topbar">
-          <h2 id="devtool-title">API Studio</h2>
-          <WorkspaceSize v-model="expanded" />
-        </div>
+        <h2 v-if="activeToolId === 'api'" id="devtool-title" class="sr">API Studio</h2>
+        <WorkspaceSize v-if="activeToolId === 'api'" v-model="expanded" class="api-size" />
         <KeepAlive
-          ><ApiStudio v-if="activeToolId === 'api'" recoverable @dirty="dirtyMap.api = $event">
+          ><ApiStudio v-if="activeToolId === 'api'" recoverable @exit="selectTool('structured')" @dirty="dirtyMap.api = $event">
             <template #samples="{ project }"><SampleData :project="project" /></template>
             <template #server="{ project }"><MockServer :project="project" /></template>
             <template #serverStatus="{ project }"><ServerStatus :project="project" /></template>
@@ -732,5 +742,31 @@ defineExpose({
   .tool-title {
     font-size: 12px;
   }
+}
+.devtools-shell.api-focus {
+  display: block;
+  padding: 0;
+}
+.api-focus .devtools-body,
+.api-focus .devtools-main {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+}
+.api-focus .devtools-main:not(.expanded) {
+  position: relative;
+}
+.api-size {
+  position: absolute;
+  right: 6px;
+  bottom: 2px;
+  z-index: 2;
+}
+.api-focus .devtools-header,
+.api-focus .devtools-sidebar {
+  display: none;
 }
 </style>

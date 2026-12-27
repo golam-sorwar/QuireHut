@@ -1,0 +1,523 @@
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, onDeactivated, ref, shallowRef, watch } from 'vue';
+import type { ApiField } from '@/bindings/ApiField';
+import type { ApiEnvironment } from '@/bindings/ApiEnvironment';
+import type { ApiRequest } from '@/bindings/ApiRequest';
+import AppIcon from '@/components/AppIcon.vue';
+import { call, native } from '@/lib/bridge';
+import { bytes } from '@/lib/format';
+import { copyToClipboard } from '@/lib/devtools';
+import FieldList from './FieldList.vue';
+import { blankRequest, prepare, type Secrets } from './request';
+import { displayTarget, enabled } from './dispatch';
+import { live, safeMessage, privateMessage, replay, type Snapshot, type LiveMessage } from './live';
+
+const props = defineProps<{ environment: ApiEnvironment; environmentId: string; credentials: Secrets; initialInbox?: boolean }>();
+const emit = defineEmits<{ replay: [request: ApiRequest]; target: [label: string] }>();
+const modes = { ws: 'WebSocket', sse: 'Event stream', inbox: 'Webhook inbox' } as const;
+type Mode = keyof typeof modes;
+const mode = ref<Mode>(props.initialInbox ? 'inbox' : 'ws');
+const addresses = ref({ ws: 'ws://127.0.0.1:8080/', sse: 'http://127.0.0.1:8080/events', inbox: '' });
+const headers = ref<ApiField[]>([]);
+const port = ref(0),
+  status = ref(200),
+  body = ref('{"ok":true}');
+const query = ref(''),
+  draft = ref(''),
+  message = ref(''),
+  problem = ref('');
+const operation = ref(''),
+  activePort = ref(0),
+  busy = ref(false),
+  saving = ref(false);
+const box = ref<HTMLElement>(),
+  scroll = ref(0),
+  selected = ref<number>();
+const messages = shallowRef<LiveMessage[]>([]);
+const ready = computed(() =>
+  prepare(
+    { ...blankRequest(), address: addresses.value[mode.value], headers: headers.value },
+    props.environment,
+    props.credentials,
+  ),
+);
+const target = computed(() =>
+  mode.value === 'inbox' ? 'Sends to this computer' : displayTarget(ready.value.preview.address.replace(/^ws/i, 'http')),
+);
+const filtered = computed(() => {
+  const q = query.value.trim().toLowerCase();
+  return q
+    ? messages.value.filter((m) => [m.text, m.path, m.method, m.kind].join(' ').toLowerCase().includes(q))
+    : messages.value;
+});
+const rowHeight = 40;
+const first = computed(() => Math.max(0, Math.floor(scroll.value / rowHeight) - 6));
+const visible = computed(() => filtered.value.slice(first.value, first.value + 60));
+const current = computed(() => (selected.value === undefined ? undefined : messages.value.find((m) => m.id === selected.value)));
+const nextRequest = computed(() => (current.value && mode.value === 'inbox' ? replay(current.value) : null));
+const address = computed(() => 'http://127.0.0.1:' + activePort.value);
+const clock = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+const sizeOf = (text: string) => bytes(new TextEncoder().encode(text).length);
+let timer: ReturnType<typeof setTimeout> | undefined,
+  after = 0,
+  used = 0;
+function reset() {
+  messages.value = [];
+  selected.value = undefined;
+  scroll.value = 0;
+  message.value = '';
+  problem.value = '';
+  used = 0;
+}
+function choose(next: Mode) {
+  if (operation.value || busy.value) return;
+  mode.value = next;
+  reset();
+  draft.value = '';
+  query.value = '';
+}
+function disconnect() {
+  clearTimeout(timer);
+  const id = operation.value;
+  operation.value = '';
+  activePort.value = 0;
+  busy.value = false;
+  if (id)
+    void live({ act: 'stop', operation: id }).catch(() => {
+      problem.value = 'Couldn’t stop the connection. Close API Studio to end this session.';
+    });
+}
+function receive(id: string, snapshot: Snapshot) {
+  if (id !== operation.value) return false;
+  const before = after;
+  const follow = !box.value || box.value.scrollHeight - box.value.scrollTop - box.value.clientHeight < rowHeight * 2;
+  const incoming: LiveMessage[] = [];
+  for (const raw of snapshot.messages) {
+    if (raw.id <= after) continue;
+    after = raw.id;
+    const safe = safeMessage(raw, ready.value.secrets);
+    incoming.push(safe);
+    used += safe.text.length + (safe.path?.length ?? 0);
+  }
+  if (incoming.length) {
+    // One array update per batch. Bound both the number of rows and total text.
+    const all = messages.value.concat(incoming);
+    let start = 0;
+    while (start < all.length && (all.length - start > 10000 || used > 8 * 1024 * 1024)) {
+      const drop = all[start++]!;
+      used -= drop.text.length + (drop.path?.length ?? 0);
+    }
+    messages.value = start ? all.slice(start) : all;
+    if (follow && !query.value)
+      void nextTick(() => {
+        if (box.value) box.value.scrollTop = box.value.scrollHeight;
+      });
+  }
+  if (snapshot.port) activePort.value = snapshot.port;
+  if (snapshot.error)
+    problem.value = 'The connection reported an error. Check the address, headers and server before reconnecting.';
+  // A socket can close while later pages are still queued in the desktop log.
+  const more = after > before && after < (snapshot.latest ?? after);
+  if (!snapshot.connected && !more) disconnect();
+  return more;
+}
+function schedule(id: string, backlog = false) {
+  if (operation.value !== id) return;
+  timer = setTimeout(
+    async () => {
+      if (operation.value !== id) return;
+      try {
+        const more = receive(id, await live({ act: 'read', operation: id, after }));
+        schedule(id, more);
+      } catch {
+        if (operation.value === id) {
+          disconnect();
+          problem.value = 'Connection ended. Check your server and connect again.';
+        }
+      }
+    },
+    backlog ? 4 : document.hidden ? 1500 : 400,
+  );
+}
+async function connect() {
+  if (!native || operation.value || busy.value) return;
+  const input = ready.value;
+  problem.value = '';
+  if (mode.value === 'inbox') {
+    if (
+      !Number.isInteger(port.value) ||
+      port.value < 0 ||
+      port.value > 65535 ||
+      !Number.isInteger(status.value) ||
+      status.value < 200 ||
+      status.value > 599
+    ) {
+      problem.value = 'Use port 0 to 65535 and an answer status from 200 to 599.';
+      return;
+    }
+    if (privateMessage(body.value, input.secrets)) {
+      problem.value = 'Remove credentials from the inbox answer.';
+      return;
+    }
+  } else {
+    if (input.problems.length || input.missing.length || input.request.address !== input.preview.address) {
+      problem.value =
+        input.problems[0] ??
+        (input.missing.length
+          ? 'Enter ' + input.missing.join(', ') + ' in Variables or Headers.'
+          : 'Use secret values only in headers.');
+      return;
+    }
+    if (!(mode.value === 'ws' ? /^wss?:\/\//i : /^https?:\/\//i).test(input.request.address)) {
+      problem.value =
+        mode.value === 'ws'
+          ? 'Enter an address starting with ws:// or wss://.'
+          : 'Enter an address starting with http:// or https://.';
+      return;
+    }
+    if (!enabled.value && target.value !== 'Sends to this computer') {
+      problem.value = 'Check the local address or allow requests to other servers in Variables.';
+      return;
+    }
+  }
+  reset();
+  after = 0;
+  query.value = '';
+  const id = crypto.randomUUID();
+  operation.value = id;
+  busy.value = true;
+  try {
+    const result =
+      mode.value === 'inbox'
+        ? await live({ act: 'inbox', operation: id, port: port.value, status: status.value, body: body.value })
+        : await live({
+            act: 'connect',
+            operation: id,
+            url: input.request.address,
+            protocol: mode.value,
+            headers: input.request.headers,
+            secrets: input.secrets,
+            environment: props.environmentId,
+            protected: !!props.environment.protected,
+          });
+    if (operation.value !== id) {
+      if (result.connected) void live({ act: 'stop', operation: id }).catch(() => {});
+      return;
+    }
+    schedule(id, receive(id, result));
+  } catch {
+    if (operation.value === id) {
+      disconnect();
+      problem.value =
+        mode.value === 'inbox'
+          ? 'Couldn’t start the inbox. Use port 0 for a free port.'
+          : 'Couldn’t connect. Check the address, permissions and server.';
+    }
+  } finally {
+    if (operation.value === id) busy.value = false;
+  }
+}
+async function send() {
+  const id = operation.value,
+    text = draft.value;
+  if (!id || busy.value || mode.value !== 'ws' || !text) return;
+  if (privateMessage(text, ready.value.secrets)) {
+    problem.value = 'Remove credentials from the message. Use a secret header to sign in.';
+    return;
+  }
+  busy.value = true;
+  try {
+    receive(id, await live({ act: 'send', operation: id, text }));
+    if (operation.value === id) {
+      draft.value = '';
+      problem.value = '';
+    }
+  } catch {
+    if (operation.value === id) problem.value = 'Couldn’t send the message. Check the connection and try again.';
+  } finally {
+    if (operation.value === id) busy.value = false;
+  }
+}
+async function save() {
+  if (saving.value || !filtered.value.length) return;
+  saving.value = true;
+  try {
+    const content = filtered.value.map((m) => JSON.stringify(m)).join('\n') + '\n';
+    if (new TextEncoder().encode(content).length > 8 * 1024 * 1024) {
+      problem.value = 'Choose a narrower filter to save up to 8 MiB.';
+      return;
+    }
+    const grant = await call('pickSave', { name: 'Messages.jsonl' });
+    if (grant) {
+      await call('runTool', { kind: 'devtools.save', handles: [], saveGrant: grant.grant, params: { tool: 'text', content } });
+      message.value = 'Saved the matching messages.';
+    }
+  } catch {
+    problem.value = 'Couldn’t save messages. Choose a new file name and try again.';
+  } finally {
+    saving.value = false;
+  }
+}
+async function copy() {
+  message.value = (await copyToClipboard(address.value, true)).ok
+    ? 'Copied inbox address.'
+    : 'Select the inbox address to copy it.';
+}
+watch(query, () => {
+  scroll.value = 0;
+  if (box.value) box.value.scrollTop = 0;
+});
+watch(target, (label) => emit('target', label), { immediate: true });
+watch(
+  () => props.environmentId,
+  () => {
+    disconnect();
+    reset();
+  },
+);
+watch(enabled, (allowed) => {
+  if (!allowed && target.value !== 'Sends to this computer') disconnect();
+});
+onDeactivated(disconnect);
+onBeforeUnmount(() => {
+  disconnect();
+  for (const header of headers.value) props.credentials.delete(header);
+});
+</script>
+<template>
+  <section class="live" aria-label="Live connections">
+    <div class="line" role="group" aria-label="Connection type">
+      <button
+        class="btn quiet"
+        type="button"
+        v-for="(label, id) in modes"
+        :key="id"
+        :aria-pressed="mode === id"
+        :disabled="!!operation"
+        @click="choose(id)"
+      >
+        {{ label }}
+      </button>
+      <span class="hint" role="status">{{ operation ? (busy ? 'Working…' : 'Connected') : 'Disconnected' }}</span>
+    </div>
+    <div class="line">
+      <template v-if="mode === 'inbox'">
+        <template v-if="activePort"
+          ><strong class="selectable">{{ address }}</strong
+          ><button class="btn" type="button" @click="copy">Copy address</button></template
+        >
+        <template v-else>
+          <label
+            >Port<input
+              type="number"
+              class="input num"
+              aria-label="Inbox port"
+              min="0"
+              max="65535"
+              v-model.number="port"
+              :disabled="!!operation"
+          /></label>
+          <label
+            >Status<input
+              type="number"
+              class="input num"
+              aria-label="Inbox status"
+              min="200"
+              max="599"
+              v-model.number="status"
+              :disabled="!!operation"
+          /></label>
+          <input
+            class="input grow"
+            aria-label="Inbox answer"
+            v-model="body"
+            placeholder="Answer text"
+            autocomplete="off"
+            :disabled="!!operation"
+          />
+        </template>
+      </template>
+      <input
+        v-else
+        class="input grow url"
+        aria-label="Live address"
+        v-model="addresses[mode]"
+        :disabled="!!operation"
+        autocomplete="off"
+        spellcheck="false"
+      />
+      <button v-if="operation" type="button" class="btn" @click="disconnect">
+        {{ mode === 'inbox' ? 'Stop inbox' : 'Disconnect' }}
+      </button>
+      <button v-else type="button" class="btn primary" @click="connect">
+        {{ mode === 'inbox' ? 'Start inbox' : 'Connect' }}
+      </button>
+    </div>
+    <details v-if="mode !== 'inbox' && !operation">
+      <summary>Headers · {{ headers.length }}</summary>
+      <FieldList :fields="headers" :secrets="credentials" label="Live header" />
+    </details>
+    <p v-else-if="mode === 'inbox' && !activePort" class="hint">Use port 0 to choose a free port on this computer.</p>
+    <p v-if="problem" role="alert" class="problem">{{ problem }}</p>
+    <p v-else-if="message" role="status" class="hint">{{ message }}</p>
+    <div class="line">
+      <strong>{{ filtered.length.toLocaleString('en-US') }} messages</strong>
+      <input class="input grow" type="search" aria-label="Filter messages" placeholder="Filter messages" v-model="query" />
+      <button type="button" class="btn" :disabled="!filtered.length || saving" @click="save">Save messages</button>
+      <button type="button" class="btn quiet" :disabled="!messages.length" @click="reset">Clear</button>
+    </div>
+    <div class="main">
+      <div
+        ref="box"
+        class="messages scroll"
+        tabindex="0"
+        aria-label="Live messages"
+        @scroll="scroll = ($event.target as HTMLElement).scrollTop"
+      >
+        <div v-if="!filtered.length" class="empty">
+          {{ query ? 'No matching messages.' : 'Messages will appear here. Leaving Live closes this connection.' }}
+        </div>
+        <div :style="{ height: filtered.length * rowHeight + 'px' }">
+          <div :style="{ transform: 'translateY(' + first * rowHeight + 'px)' }">
+            <button
+              v-for="m in visible"
+              :key="m.id"
+              type="button"
+              class="entry"
+              :data-message="m.id"
+              :aria-pressed="m.id === selected"
+              @click="selected = m.id"
+            >
+              <AppIcon name="arrow" :size="16" :class="{ received: m.kind !== 'sent' }" />
+              <span class="sr">{{ m.kind === 'sent' ? 'Sent' : 'Received' }}</span>
+              <span class="clip">{{ m.method }} {{ m.path }} {{ m.text }}</span>
+              <time>{{ clock.format(m.at) }}</time>
+              <span class="hint">{{ sizeOf(m.text) }}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+      <aside v-if="current" class="inspect scroll">
+        <div class="line">
+          <strong class="grow">{{ current.method || current.kind }} {{ current.path }}</strong
+          ><button type="button" class="btn quiet" aria-label="Close message" @click="selected = undefined">
+            <AppIcon name="close" :size="16" />
+          </button>
+        </div>
+        <pre class="selectable">{{ current.text }}</pre>
+        <button v-if="nextRequest" type="button" class="btn" @click="emit('replay', nextRequest)">Send again</button>
+        <p v-if="nextRequest" class="hint">
+          Review the local address and press Send in the request editor. Original headers stay here.
+        </p>
+      </aside>
+    </div>
+    <div v-if="mode === 'ws'" class="line">
+      <textarea
+        class="input grow"
+        aria-label="Message text"
+        v-model="draft"
+        placeholder="Write a message"
+        rows="2"
+        autocomplete="off"
+        @keydown.ctrl.enter.prevent="send"
+        @keydown.meta.enter.prevent="send"
+      ></textarea>
+      <button class="btn" type="button" @click="send" :disabled="!operation || busy || !draft">Send message</button>
+    </div>
+  </section>
+</template>
+<style scoped>
+.live {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  gap: 12px;
+  padding: 14px;
+  overflow: auto;
+}
+.line,
+label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.line .btn[aria-pressed='true'],
+.entry[aria-pressed='true'] {
+  background: var(--api-soft);
+  color: var(--api-ink);
+}
+.grow {
+  flex: 1;
+  min-width: 0;
+}
+.num {
+  width: 88px;
+}
+summary {
+  cursor: pointer;
+  color: var(--muted);
+}
+details[open] {
+  display: grid;
+  gap: 10px;
+}
+.main {
+  min-height: 150px;
+  flex: 1;
+  display: flex;
+  border-block: 1px solid var(--line);
+}
+.messages {
+  flex: 1;
+  min-width: 0;
+}
+.entry {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) auto 70px;
+  gap: 10px;
+  align-items: center;
+  width: 100%;
+  height: 40px;
+  padding: 0 10px;
+  text-align: left;
+  background: none;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+}
+.entry:hover {
+  background: var(--sunken);
+}
+.entry:focus-visible {
+  outline-offset: -2px;
+}
+.received {
+  transform: rotate(180deg);
+  color: var(--tint-ink);
+}
+time {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.inspect {
+  width: min(360px, 45%);
+  padding: 10px;
+  border-left: 1px solid var(--line);
+}
+pre,
+.url,
+textarea,
+.entry .clip {
+  font: 13px/1.6 var(--mono);
+}
+pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.empty {
+  padding: 30px;
+  text-align: center;
+  color: var(--muted);
+}
+</style>

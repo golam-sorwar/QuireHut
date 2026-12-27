@@ -127,6 +127,8 @@ pub struct Broker {
     pub(crate) watch_state: Mutex<watch::Tracker>,
     pub(crate) api_files: Mutex<HashMap<String, (PathBuf, Identity)>>,
     pub(crate) api_draft: Mutex<()>,
+    pub(crate) api_history: crate::api_history::ApiHistory,
+    pub(crate) api_transfer: crate::api_transfer::Transfers,
     pub(crate) mock: Mutex<Option<ff_mail::mock::Mock>>,
     /// The mailbox of the Email Sandbox, once it could be opened. See [`Self::mail`].
     mail: Mutex<Option<Arc<ff_mail::MailService>>>,
@@ -342,6 +344,8 @@ impl Broker {
             watch_state: Mutex::default(),
             api_files: Mutex::default(),
             api_draft: Mutex::default(),
+            api_history: crate::api_history::ApiHistory::new(&places.config, settings.keep_recents),
+            api_transfer: Default::default(),
             mock: Mutex::default(),
             mail: Mutex::default(),
             care: Default::default(),
@@ -3182,6 +3186,7 @@ impl Broker {
                         .keep_notes(settings.keep_unsaved.then(|| self.copies.clone()));
                 }
                 if previous.keep_recents != settings.keep_recents {
+                    self.api_history.keep(settings.keep_recents)?;
                     self.history.keep(settings.keep_recents);
                 }
                 {
@@ -3270,6 +3275,7 @@ impl Broker {
                 done()
             }
             Command::ClearHistory => {
+                self.api_history.clear()?;
                 self.history.clear();
                 done()
             }

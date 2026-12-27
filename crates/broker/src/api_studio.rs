@@ -49,6 +49,45 @@ pub enum ApiStudioAsk {
     Send {
         request: Box<ff_core::ApiRequest>,
         secrets: Vec<String>,
+        #[serde(default)]
+        #[ts(optional)]
+        uploads: Option<Vec<crate::ApiUpload>>,
+        #[serde(default)]
+        #[ts(optional)]
+        environment: Option<String>,
+        #[serde(default)]
+        #[ts(optional)]
+        operation: Option<String>,
+    },
+    Cancel {
+        operation: String,
+    },
+    Preview {
+        id: String,
+        page: usize,
+    },
+    History {},
+    ClearHistory {},
+    Answer {
+        id: String,
+        offset: usize,
+        limit: usize,
+    },
+    Forget {
+        id: String,
+    },
+    Download {
+        id: String,
+        grant: String,
+    },
+    Cookies {
+        environment: String,
+    },
+    DeleteCookie {
+        environment: String,
+        origin: String,
+        path: String,
+        name: String,
     },
 }
 impl Broker {
@@ -116,14 +155,46 @@ impl Broker {
                 put_draft(&self.config().join(DRAFT), if keep { project } else { None })?;
                 to_json(keep)
             }
-            ApiStudioAsk::Send { request, secrets } => {
-                let port = self
-                    .mock
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .as_ref()
-                    .map(ff_mail::mock::Mock::port);
-                Ok(Reply::Json(ff_mail::local_client::send(*request, &secrets, port)?))
+            ApiStudioAsk::Send {
+                request,
+                secrets,
+                uploads,
+                environment,
+                operation,
+            } => Ok(Reply::Json(self.send_local(
+                *request,
+                secrets,
+                uploads.as_deref().unwrap_or_default(),
+                environment.as_deref().unwrap_or_default(),
+                operation.as_deref().unwrap_or_default(),
+            )?)),
+            ApiStudioAsk::Preview { id, page } => Ok(Reply::Json(self.api_preview(&id, page)?)),
+            ApiStudioAsk::Cancel { operation } => to_json(self.api_transfer.cancel(&operation)),
+            ApiStudioAsk::History {} => to_json(self.api_history.list()),
+            ApiStudioAsk::ClearHistory {} => {
+                self.api_history.clear()?;
+                to_json(true)
+            }
+            ApiStudioAsk::Answer { id, offset, limit } => {
+                Ok(Reply::Json(self.api_transfer.window(&id, offset, limit)?))
+            }
+            ApiStudioAsk::Download { id, grant } => {
+                self.api_download(&id, &grant)?;
+                to_json(true)
+            }
+            ApiStudioAsk::Forget { id } => {
+                self.api_transfer.forget(&id);
+                to_json(true)
+            }
+            ApiStudioAsk::Cookies { environment } => Ok(Reply::Json(self.api_transfer.cookies(&environment))),
+            ApiStudioAsk::DeleteCookie {
+                environment,
+                origin,
+                path,
+                name,
+            } => {
+                self.api_transfer.delete(&environment, &origin, &path, &name);
+                to_json(true)
             }
             ApiStudioAsk::Start { port, routes, samples } => {
                 let mut server = self.mock.lock().unwrap_or_else(|e| e.into_inner());

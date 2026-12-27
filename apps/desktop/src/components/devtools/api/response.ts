@@ -2,13 +2,18 @@ import type { DataTable } from '@/bindings/DataTable';
 import { compactJson, type JsonNode, type JsonRead } from '@/lib/exact_json';
 
 const field = (v: JsonNode) => (v.kind === 'string' ? v.value : compactJson(v));
-export function checkField(root: JsonNode, path: string, expected: string) {
+export function atPath(root: JsonNode, path: string) {
+  if (!path.trim()) return root;
   let at: JsonNode | undefined = root;
   for (const part of path.trim().split('.')) {
     if (at?.kind === 'object') at = at.entries.find(([name]) => name === part)?.[1];
     else if (at?.kind === 'array' && /^\d+$/.test(part)) at = at.items[Number(part)];
-    else return false;
+    else return undefined;
   }
+  return at;
+}
+export function checkField(root: JsonNode, path: string, expected: string) {
+  const at = atPath(root, path);
   return !!at && field(at) === expected;
 }
 export function asTable(doc: JsonRead | null): DataTable | null {

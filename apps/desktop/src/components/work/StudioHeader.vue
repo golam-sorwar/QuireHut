@@ -56,7 +56,9 @@ function leave(e: FocusEvent) {
       <div class="tile"><AppIcon :name="tiles[kind]" /></div>
       <div class="caption">
         <div class="name">
-          <h1 class="clip" :title="name">{{ name }}</h1>
+          <slot name="name"
+            ><h1 class="clip" :title="name">{{ name }}</h1></slot
+          >
           <span class="clip muted" role="status">{{ state }}</span>
         </div>
         <div

@@ -316,7 +316,7 @@ export const DEV_TOOLS: readonly DevToolSpec[] = [
     code: 'U10',
     title: 'API Studio',
     category: 'API',
-    summary: 'Design requests and test them on this computer.',
+    summary: 'Test requests locally or allow connections to other servers.',
     keywords: ['mock server', 'sample data', 'local requests'],
     example: { label: 'Orders', input: '' },
   },

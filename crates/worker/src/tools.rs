@@ -42,6 +42,15 @@ pub fn run(kind: &str, inputs: &[Input], params: &Value, out: Option<&Path>) -> 
     if kind.starts_with("sheet.") {
         return crate::sheet::run(kind, inputs, params, out);
     }
+    if kind == "api.import" && out.is_none() {
+        return crate::api_import::import(inputs, params);
+    }
+    if kind == "api.guide" && inputs.is_empty() {
+        return crate::api_import::guide(
+            params,
+            out.ok_or_else(|| FfError::invalid("Choose a PDF destination."))?,
+        );
+    }
     if kind == "api.project.open" {
         return crate::api_project::open(inputs);
     }

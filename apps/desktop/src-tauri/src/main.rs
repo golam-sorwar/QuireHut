@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 //! The desktop window. Everything it can do goes through the broker's typed commands.
+mod api_send;
 mod capture;
 mod preview;
 mod shell;
@@ -171,6 +172,7 @@ fn initial_state<R: tauri::Runtime>(builder: tauri::Builder<R>, files: Vec<PathB
     builder
         .manage(Waiting(Mutex::new(Some(files))))
         .manage(Leaving(Mutex::new(None)))
+        .manage(api_send::Session::default())
         .manage(updates::Updates::default())
         .manage(capture::CaptureSession::default())
 }
@@ -248,6 +250,11 @@ fn main() {
             _ => {}
         })
         .invoke_handler(tauri::generate_handler![
+            api_send::oauth::api_sign_in,
+            api_send::live::api_live,
+            api_send::api_settings,
+            api_send::api_send,
+            api_send::api_confirm_local,
             call,
             pixels,
             take,

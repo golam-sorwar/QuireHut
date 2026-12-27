@@ -46,6 +46,14 @@ Before a folder sync that deletes files, review the preview. Then supply `--max-
 
 When comparing spreadsheets with `--date`, use `--left-dates` and `--right-dates` to specify `dmy`, `mdy` or `ymd`.
 
+## Run a local API project
+
+```sh
+quirehut-cli api project.json --environment Local
+```
+
+Start the local server first. Set secret values through the environment of the process. A slot called `access-token` uses `QUIREHUT_SECRET_ACCESS_TOKEN`. Use a local API key, Basic or Bearer. Review protected writes before adding `--allow-writes`. A failed request or check returns a nonzero exit status. OAuth, desktop file selections and other servers are outside this command.
+
 ## Inspect local test email
 
 [Start Email Sandbox](developer-tools.md#test-emails-locally) in QuireHut and keep it open, or run it in the foreground without the desktop window:

@@ -505,7 +505,7 @@ To copy a card or a drive, use [Copy files safely](#copy-a-card-stick-or-folder-
 
 ## Developer Tools
 
-[The request editor](developer-tools.md#api-studio) creates sample records and sends requests only to a server on this computer.
+[API Studio](developer-tools.md#api-studio) creates sample records and tests requests on this computer. To contact another server, choose **Variables → Allow requests to other servers**. Check the destination before sending.
 
 In any Developer Tool, including **Email Sandbox**, choose **Expand workspace** at the top right for more room. Choose **Restore workspace** or press Escape to return.
 
