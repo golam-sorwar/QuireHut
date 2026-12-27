@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { directAction, familyOf } from '@/lib/navigate';
 import { searchTools } from '@/lib/search';
 import { DEV_TOOLS } from '@/lib/devtools';
-import { activeId, openTool, settings, tabs } from '@/lib/store';
+import { activeId, openReminder, openSearched, openTool, settings, tabs } from '@/lib/store';
 import { toolById } from '@/lib/tools';
 
 describe('workspace shortcuts', () => {
@@ -47,4 +47,15 @@ it('opens New note from search with a fresh request in the same notebook', () =>
   openTool('notes', [], { action: 'new', routeSerial: 2 });
   expect(activeId.value).toBe(id);
   expect(tabs.find((t) => t.id === id)).toMatchObject({ values: { action: 'new', routeSerial: 2 } });
+});
+
+it('opens a due note after search even when the reminder list was remounted', () => {
+  openSearched('new note');
+  const current = () => tabs.find((t) => t.id === activeId.value);
+  const old = current();
+  const serial = old?.kind === 'tool' ? old.values?.routeSerial : undefined;
+  openReminder('classroom');
+  const note = current();
+  expect(note).toMatchObject({ id: old?.id, values: { action: 'read', noteId: 'classroom' } });
+  expect(note?.kind === 'tool' && note.values?.routeSerial).not.toBe(serial);
 });
