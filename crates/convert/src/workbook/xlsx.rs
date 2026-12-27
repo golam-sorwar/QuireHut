@@ -301,10 +301,48 @@ pub(super) fn read(input: impl Read + Seek, name: &str, kind: &str, sheet: &str,
             Ok(true)
         })?;
     }
-    let file = zip.by_name(path).map_err(|_| damaged())?;
-    worksheet(file, &mut s, &mut layout, &strings, preview)?;
+    let mut file = zip.by_name(path).map_err(|_| damaged())?;
+    if preview || file.size() < 4 << 20 {
+        worksheet(file, &mut s, &mut layout, &strings, preview)?;
+    } else {
+        // Overlap decompression and parsing without holding the inflated sheet. Back pressure
+        // limits the queue to two blocks. An invalid token drops the receiver and stops the read.
+        std::thread::scope(|scope| -> Result<()> {
+            let (send, receive) = std::sync::mpsc::sync_channel(2);
+            let parse = std::thread::Builder::new().spawn_scoped(scope, || {
+                worksheet(Blocks(receive), &mut s, &mut layout, &strings, false)
+            })?;
+            loop {
+                let mut block = Vec::with_capacity(BLOCK);
+                let n = file
+                    .by_ref()
+                    .take(BLOCK as u64)
+                    .read_to_end(&mut block)
+                    .map_err(|_| damaged())?;
+                if n == 0 || send.send(block).is_err() {
+                    break;
+                }
+            }
+            drop(send);
+            parse.join().map_err(|_| damaged())?
+        })?;
+    }
     s.excel = Some(layout);
     Ok(s)
+}
+
+const BLOCK: usize = 256 << 10;
+struct Blocks(std::sync::mpsc::Receiver<Vec<u8>>);
+impl Read for Blocks {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let Ok(block) = self.0.recv() else { return Ok(0) };
+        let mut part = block.as_slice();
+        let n = part.read(buf)?;
+        if !part.is_empty() {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        Ok(n)
+    }
 }
 
 fn append(text: &mut String, body: &str) -> Result<()> {
@@ -335,7 +373,7 @@ fn save_text(store: &mut Store, s: &str, kind: u8) -> Result<Span> {
 /// Keep only the tail of a split token. The matching stack reuses its short names at each depth.
 fn scan(mut stream: impl Read, mut visit: impl FnMut(&str, bool, &str, &str) -> Result<bool>) -> Result<()> {
     let mut buffer = Vec::<u8>::new();
-    let mut chunk = vec![0u8; 256 << 10];
+    let mut chunk = vec![0u8; BLOCK];
     let mut stack = Vec::<String>::new();
     let mut depth = 0;
     let mut seen = false;
@@ -415,6 +453,21 @@ fn scan(mut stream: impl Read, mut visit: impl FnMut(&str, bool, &str, &str) -> 
             if name.is_empty() || name.len() > 1024 || depth >= 200 {
                 return Err(damaged());
             }
+            // The common cell has a single saved value and no nested styling or formula.
+            // Handle a complete token in place. Split, empty and rich values use the same
+            // streaming visitor a tag at a time.
+            if name == "c" && !one && buffer[start..].starts_with(b"<v>") {
+                let value = &buffer[start + 3..];
+                if let Some(len) = value.iter().take(256).position(|v| *v == b'<') {
+                    if len > 0 && value[len..].starts_with(b"</v></c>") {
+                        if !visit(name, true, tag, as_text(&value[..len])?)? || !visit(name, false, "", "")? {
+                            return Ok(());
+                        }
+                        start += 3 + len + 8;
+                        continue;
+                    }
+                }
+            }
             let local = name.rsplit(':').next().unwrap_or_default();
             if !visit(local, true, tag, "")? {
                 return Ok(());
@@ -452,6 +505,57 @@ struct Current {
     shared_index: Option<usize>,
     shared_text: bool,
     kind: u8,
+}
+
+// A cell has up to three attributes of interest. Scan the tag once even for long addresses.
+fn fields(tag: &str) -> Result<(Option<&str>, Option<&str>, usize)> {
+    let (mut reference, mut kind, mut style) = (None, None, 0);
+    let bytes = tag.as_bytes();
+    let mut pos = bytes.iter().position(u8::is_ascii_whitespace).unwrap_or(bytes.len());
+    while pos < bytes.len() {
+        while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
+            pos += 1;
+        }
+        if pos == bytes.len() {
+            break;
+        }
+        let start = pos;
+        while pos < bytes.len() && bytes[pos] != b'=' && !bytes[pos].is_ascii_whitespace() {
+            pos += 1;
+        }
+        let key = &bytes[start..pos];
+        while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
+            pos += 1;
+        }
+        if bytes.get(pos) != Some(&b'=') {
+            return Err(damaged());
+        }
+        pos += 1;
+        while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
+            pos += 1;
+        }
+        let quote = *bytes
+            .get(pos)
+            .filter(|c| matches!(c, b'\'' | b'"'))
+            .ok_or_else(damaged)?;
+        pos += 1;
+        let start = pos;
+        while pos < bytes.len() && bytes[pos] != quote {
+            pos += 1;
+        }
+        if pos == bytes.len() {
+            return Err(damaged());
+        }
+        let value = &tag[start..pos];
+        pos += 1;
+        match key {
+            b"r" => reference = Some(value),
+            b"t" => kind = Some(value),
+            b"s" => style = number(value)?,
+            _ => {}
+        }
+    }
+    Ok((reference, kind, style))
 }
 
 fn worksheet(input: impl Read, s: &mut Store, layout: &mut Layout, strings: &[Span], preview: bool) -> Result<()> {
@@ -550,7 +654,8 @@ fn worksheet(input: impl Read, s: &mut Store, layout: &mut Layout, strings: &[Sp
                     return Err(damaged());
                 }
                 in_cell = true;
-                let next = match at("r") {
+                let (reference, kind, style) = fields(attrs)?;
+                let next = match reference {
                     None => col + 1,
                     Some(r) => xlsx::cell_at(r)
                         .filter(|(i, _)| i + 1 == row)
@@ -561,20 +666,26 @@ fn worksheet(input: impl Read, s: &mut Store, layout: &mut Layout, strings: &[Sp
                     return Err(damaged());
                 }
                 col = next;
-                cell.kind = match at("t") {
+                cell.kind = match kind {
                     Some("s" | "inlineStr" | "str") => TEXT,
                     Some("b") => BOOLEAN,
                     Some("e") => ERROR,
                     Some("d") => DATE,
                     _ => NUMBER,
                 };
-                cell.shared_text = at("t") == Some("s");
+                cell.shared_text = kind == Some("s");
                 cell.has_value = false;
                 cell.has_formula = false;
                 cell.shared_index = None;
                 cell.value.clear();
                 cell.formula.clear();
-                layout.save_style(row - 1, col - 1, integer("s")?.unwrap_or_default())?;
+                if style != 0 {
+                    layout.save_style(row - 1, col - 1, style)?;
+                }
+                if !body.is_empty() {
+                    cell.has_value = true;
+                    append(&mut cell.value, body)?;
+                }
             }
             ("f", true) if in_cell => {
                 cell.has_formula = true;

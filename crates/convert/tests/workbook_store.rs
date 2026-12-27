@@ -184,3 +184,124 @@ fn an_early_window_and_a_parallel_scan_agree_across_multiline_records() {
         assert_eq!(s.raw(r, 2), "9.99");
     }
 }
+
+/// Optional large fixtures are generated outside the measured interval.
+#[test]
+fn measured_reader() {
+    use std::{io::BufWriter, time::Instant};
+    use zip::{write::SimpleFileOptions, ZipWriter};
+    let spec = std::env::var("QH_SHEET_MEASURE").unwrap_or_else(|_| "csv:1000".into());
+    let (kind, n) = spec.split_once(':').unwrap();
+    let n: usize = n.parse().unwrap();
+    assert!(matches!(kind, "csv" | "xlsx") && n >= 128 && n <= if kind == "csv" { 5_000_000 } else { 1_048_575 });
+    let name = format!("orders.{kind}");
+    let mut file = tempfile::tempfile().unwrap();
+    if kind == "csv" {
+        let mut out = BufWriter::with_capacity(1 << 20, &mut file);
+        writeln!(out, "Order,Campus,Date,Reference,Place,Price,Rate,Units,State,Product").unwrap();
+        for row in 1..=n {
+            writeln!(
+                out,
+                "{row:08},North Hall,2026-04-04,9012345678901234567,Cork,200.35,27.50,12,Confirmed,Product 41"
+            )
+            .unwrap();
+        }
+        out.flush().unwrap();
+    } else {
+        let mut zip = ZipWriter::new(&mut file);
+        let options = SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated)
+            .compression_level(Some(1));
+        zip.start_file("xl/workbook.xml", options).unwrap();
+        write!(
+            zip,
+            r#"<workbook xmlns:r="{}"><sheets><sheet name="Orders" r:id="main"/></sheets></workbook>"#,
+            ooxml::REL
+        )
+        .unwrap();
+        zip.start_file("xl/_rels/workbook.xml.rels", options).unwrap();
+        write!(zip, "{}", ooxml::rels(&[("main", "worksheet", "worksheets/one.xml")])).unwrap();
+        zip.start_file("xl/worksheets/one.xml", options).unwrap();
+        let mut out = BufWriter::with_capacity(1 << 20, &mut zip);
+        write!(out, r#"<worksheet><sheetData><row r="1">"#).unwrap();
+        for header in [
+            "Order",
+            "Campus",
+            "Date",
+            "Reference",
+            "Place",
+            "Price",
+            "Rate",
+            "Units",
+            "Total",
+            "Product",
+        ] {
+            write!(out, r#"<c t="str"><v>{header}</v></c>"#).unwrap();
+        }
+        write!(out, "</row>").unwrap();
+        for i in 1..=n {
+            let r = i + 1;
+            write!(out,r#"<row r="{r}"><c r="A{r}" t="str"><v>{i:08}</v></c><c r="B{r}" t="str"><v>North Hall</v></c><c r="C{r}"><v>46116</v></c><c r="D{r}"><v>9012345678901234567</v></c><c r="E{r}" t="str"><v>Cork</v></c><c r="F{r}"><v>200</v></c><c r="G{r}"><v>27.5</v></c><c r="H{r}"><v>12</v></c><c r="I{r}"><f>F{r}*H{r}</f><v>2400</v></c><c r="J{r}" t="str"><v>Product 41</v></c></row>"#).unwrap();
+        }
+        write!(out, "</sheetData></worksheet>").unwrap();
+        out.flush().unwrap();
+        drop(out);
+        zip.finish().unwrap();
+    }
+    let bytes = file.metadata().unwrap().len();
+    let start = Instant::now();
+    let initial = Store::preview(&mut file, &name, "", &Default::default()).unwrap();
+    let initial_us = start.elapsed().as_micros();
+    assert_eq!(initial.rows(), 128);
+    assert_eq!(initial.raw(1, 0), "00000001");
+    drop(initial);
+    let start = Instant::now();
+    let s = Store::open(&mut file, &name, "", &Default::default()).unwrap();
+    let open_us = start.elapsed().as_micros();
+    assert_eq!(s.rows(), n + 1);
+    assert_eq!(s.columns(), 10);
+    assert_eq!(s.raw(n, 0), format!("{n:08}"));
+    let start = Instant::now();
+    let mut window = Vec::new();
+    for row in n / 2..n / 2 + 36 {
+        for col in 0..10 {
+            window.push(s.details(row, col))
+        }
+    }
+    let payload = serde_json::to_vec(&window).unwrap();
+    let window_us = start.elapsed().as_micros();
+    assert!(payload.len() < 1 << 20);
+    assert_eq!(window[3].raw, "9012345678901234567");
+    if kind == "xlsx" {
+        assert_eq!(s.details(n, 8).formula, Some(format!("F{}*H{}", n + 1, n + 1)));
+        assert_eq!(s.raw(n, 8), "2400");
+    }
+    println!(
+        "{}",
+        serde_json::json!({"kind":kind,"rows":n,"bytes":bytes,"previewUs":initial_us,"openUs":open_us,"windowUs":window_us,"windowBytes":payload.len()})
+    );
+}
+
+#[test]
+fn streamed_cells_and_formula_references_cross_chunk_boundaries() {
+    let mut rows = String::new();
+    for row in 2..=18_001 {
+        use std::fmt::Write as _;
+        write!(rows,r#"<row r="{row}"><c r="A{row}" t="str"><v>North Hall &amp; South Hall</v></c><c r="B{row}"><v>{row}</v></c><c r="C{row}"><f>B{row}*$D$2</f><v>{row}</v></c><c r="D{row}"><v>1</v></c><c r="E{row}" t="inlineStr"><is><t>Repeated order</t></is></c></row>"#).unwrap();
+    }
+    assert!(rows.len() > 4 << 20);
+    let s = open(&example(false, &rows), "orders.xlsx");
+    for row in 2..=18_001 {
+        assert_eq!(s.raw(row - 1, 0), "North Hall & South Hall");
+        assert_eq!(s.raw(row - 1, 1), row.to_string());
+        assert_eq!(s.details(row - 1, 2).formula, Some(format!("B{row}*$D$2")));
+    }
+    rows.push_str("<row r='18002'><c></row>");
+    assert!(Store::open(
+        Cursor::new(example(false, &rows)),
+        "orders.xlsx",
+        "",
+        &Default::default()
+    )
+    .is_err());
+}
