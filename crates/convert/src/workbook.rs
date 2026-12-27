@@ -17,6 +17,11 @@ use ff_core::{
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+mod csv;
+#[path = "workbook/xlsx.rs"]
+mod excel;
+pub mod store;
+
 pub const MAX_BYTES: usize = 256 << 20;
 const MAX_CELLS: usize = 5_000_000;
 // Fixed JSON keys alone take at least this much space. Refuse impossible replies before

@@ -396,7 +396,7 @@ pub fn mix(a: Rgb, b: Rgb, share: f64) -> Rgb {
     [0, 1, 2].map(|i| (a[i] as f64 * (1.0 - share) + b[i] as f64 * share).round() as u8)
 }
 /// Codes such as `_x000D_` that stand for letters XML can't hold.
-fn unescaped(t: String) -> String {
+pub(crate) fn unescaped(t: String) -> String {
     if !t.contains("_x") {
         return t;
     }
@@ -442,7 +442,7 @@ fn rich(e: El, s: &Styles) -> Rich {
     v
 }
 /// Days since the start of the calendar for a date such as 2024-03-15T10:30:00.
-fn iso(t: &str, late: bool) -> Option<f64> {
+pub(crate) fn iso(t: &str, late: bool) -> Option<f64> {
     let (d, h) = t.trim().trim_end_matches('Z').split_once('T').unwrap_or((t.trim(), ""));
     let mut p = d.split('-').map(|p| p.parse::<i64>().ok());
     let (y, m, d) = (p.next()??, p.next()??, p.next()??);
@@ -587,6 +587,10 @@ pub fn read(b: &[u8], ink: &mut Ink) -> Result<Vec<Sheet>> {
 }
 
 impl Formats {
+    pub(crate) fn cell_formats(&self) -> impl Iterator<Item = (&Rc<Format>, &str)> {
+        self.styles.formats.iter().map(|(format, code)| (format, code.as_ref()))
+    }
+
     pub(crate) fn reader<'a, 'b>(&'a self, late: bool, pack: &'a mut Pack<'b>, ink: &'a mut Ink) -> Reader<'a, 'b> {
         Reader {
             styles: &self.styles,
