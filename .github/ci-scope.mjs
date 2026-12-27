@@ -26,7 +26,7 @@ function select() {
   if (packages === 'all') return full;
   const code = files.filter((file) => !website(file));
   // The site checker compares the documentation to the tool catalogue in the desktop app.
-  const site = files.some(website) || files.includes('apps/desktop/src/lib/devtools.ts');
+  const site = files.some(website) || files.includes('apps/desktop/src/lib/devtools/catalogue.ts');
   // Documents and page fixtures can be inputs to Rust tests as well.
   const app = code.length > 0 || packages !== 'none';
   let route = 'full';
