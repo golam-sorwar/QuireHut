@@ -14,7 +14,7 @@ use std::{
         atomic::{AtomicBool, AtomicU32, Ordering},
         Arc, Mutex, MutexGuard,
     },
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use ts_rs::TS;
 
@@ -22,6 +22,8 @@ const MAX_REFS: usize = 2_000;
 const MAX_PLACES: usize = 500;
 const MAX_NOTE_CHARS: usize = 300;
 const MAX_BYTES: usize = 4 << 20;
+/// The coarsest step in which a drive notes the time of a change.
+const TIME_STEP: Duration = Duration::from_secs(2);
 
 /// One marked page and optional note kept privately for a document.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -244,10 +246,17 @@ impl ReadingStore {
         }
         #[cfg(test)]
         self.reads.fetch_add(1, Ordering::Relaxed);
+        let started = SystemTime::now();
         let hash = ff_export::sha256_file(&canon)?;
         identity.check(path)?;
         let len = identity.len;
-        *cached = Some((identity, hash.clone()));
+        // Another change right after this one can carry the same time and length. So remember only a file
+        // that was at rest, or the notes of one content would appear beside another.
+        let at_rest = identity
+            .modified()
+            .and_then(|changed| started.duration_since(changed).ok())
+            .is_some_and(|rest| rest > TIME_STEP);
+        *cached = at_rest.then(|| (identity, hash.clone()));
         Ok((canon, hash, len))
     }
 
@@ -581,6 +590,12 @@ mod tests {
         let file = dir.path().join("long.pdf");
         let store = ReadingStore::new(&dir.path().join("cfg"), &dir.path().join("scratch"), true);
         fs::write(&file, b"%PDF-1.4 long").unwrap();
+        // A file that changed just now is read each time. This one has been at rest for a while.
+        let written = fs::File::options().write(true).open(&file).unwrap();
+        written
+            .set_modified(SystemTime::now() - Duration::from_secs(60))
+            .unwrap();
+        drop(written);
         store.for_path(&file).unwrap();
         store.for_path(&file).unwrap();
         for n in 1..=50 {
@@ -600,7 +615,7 @@ mod tests {
         assert_eq!(store.reads.load(Ordering::Relaxed), 3);
         let output = fs::File::options().write(true).open(&file).unwrap();
         output
-            .set_modified(UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000))
+            .set_modified(UNIX_EPOCH + Duration::from_secs(1_600_000_000))
             .unwrap();
         store.for_path(&file).unwrap();
         assert_eq!(store.reads.load(Ordering::Relaxed), 4);
@@ -779,6 +794,36 @@ mod tests {
         assert_eq!(store.for_path(&file).unwrap().places[0].note, "Private");
         fs::rename(&file, dir.path().join("copy.pdf")).unwrap();
         assert!(store.for_path(&dir.path().join("copy.pdf")).unwrap().places.is_empty());
+    }
+
+    // Some systems give two quick saves the same time. With the same length nothing but the content differs.
+    #[test]
+    fn a_file_replaced_within_the_same_moment_is_read_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("report.pdf");
+        let store = ReadingStore::new(&dir.path().join("cfg"), &dir.path().join("scratch"), true);
+        let moment = SystemTime::now();
+        let save = |content: &[u8]| {
+            fs::write(&file, content).unwrap();
+            fs::File::options()
+                .write(true)
+                .open(&file)
+                .unwrap()
+                .set_modified(moment)
+                .unwrap();
+        };
+        save(b"one");
+        let place = ReadingPlace {
+            page: 0,
+            note: "Private".into(),
+        };
+        store.set_places(&file, vec![place]).unwrap();
+        save(b"two");
+        let changed = store.for_path(&file).unwrap();
+        assert_eq!(changed.status, FileRefStatus::Changed);
+        assert!(changed.places.is_empty());
+        save(b"one");
+        assert_eq!(store.for_path(&file).unwrap().places[0].note, "Private");
     }
 
     #[test]
