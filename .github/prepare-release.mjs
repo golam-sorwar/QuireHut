@@ -4,8 +4,13 @@ import { execFileSync } from 'node:child_process';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
+import { readJobLog } from './job-log.mjs';
 
 const repository = 'golam-sorwar/QuireHut';
+// Before GitHub expands run-name, a new run may only have the workflow's name.
+const pendingTitle = (title) => title == null || title === '' || title === 'release';
+const titleTimeout = 'Timed out waiting for the release operation';
+const controllerActor = (run) => run.actor?.login === 'github-actions[bot]' && run.triggering_actor?.login === run.actor.login;
 const positive = (n) => Number.isSafeInteger(n) && n > 0;
 const read = (file) => readFileSync(file, 'utf8');
 const number = '(0|[1-9][0-9]*)';
@@ -121,7 +126,7 @@ export async function prepare(env, { get, post, verify, checkDraft, wait, planRe
   async function noPriorPromotion(id) {
     const history = await runs('release');
     ok(
-      history.every((r) => r.status === 'completed' && r.display_title),
+      history.every((r) => r.status === 'completed' && typeof r.display_title === 'string' && !pendingTitle(r.display_title)),
       'Incomplete release history or active release',
     );
     // Even a failed or cancelled promotion may have made a public write.
@@ -153,9 +158,11 @@ export async function prepare(env, { get, post, verify, checkDraft, wait, planRe
     ok(positive(response?.workflow_run_id), 'Ambiguous dispatch. Inspect Actions before continuing');
     return response.workflow_run_id;
   }
-  async function current(workflow, id) {
+  async function current(workflow, id, deadline) {
     ok(positive(id), 'Missing run ID');
-    const r = await get('actions/runs/' + id);
+    const timeout = deadline === undefined ? 60000 : Math.min(60000, deadline - Date.now());
+    ok(timeout > 0, titleTimeout);
+    const r = await get('actions/runs/' + id, timeout);
     ok(
       r.id === id &&
         r.repository.full_name === repository &&
@@ -185,18 +192,25 @@ export async function prepare(env, { get, post, verify, checkDraft, wait, planRe
   }
   async function waitForRun(workflow, id, mode, rDraftId) {
     report('- [' + mode + ' run ' + id + '](https://github.com/' + repository + '/actions/runs/' + id + ')');
+    const title = mode === 'draft' ? 'Prepare private draft' : mode === 'publish' ? 'Promote draft ' + rDraftId : null;
+    let titleDeadline = title ? Date.now() + 120000 : undefined;
+    let titlePolls = 0;
     let expected = 1;
     for (;;) {
-      const r = await current(workflow, id);
-      if (mode === 'draft' || mode === 'publish') {
-        ok(
-          r.run_attempt === expected && r.actor?.login === 'github-actions[bot]' && r.triggering_actor?.login === r.actor.login,
-          'Unexpected release actor or attempt',
-        );
-        ok(
-          r.display_title === (mode === 'draft' ? 'Prepare private draft' : 'Promote draft ' + rDraftId),
-          'Unexpected release operation',
-        );
+      const r = await current(workflow, id, titleDeadline);
+      if (title) {
+        ok(r.run_attempt === expected && controllerActor(r), 'Unexpected release actor or attempt');
+        if (r.display_title !== title) {
+          ok(titleDeadline !== undefined && pendingTitle(r.display_title), 'Unexpected release operation');
+          // Poll only the exact dispatched ID. Never dispatch again to obtain a title.
+          const left = titleDeadline - Date.now();
+          ok(left > 0 && titlePolls < 24, titleTimeout);
+          titlePolls++;
+          await wait(Math.min(5000, left));
+          continue;
+        }
+        ok(titleDeadline === undefined || Date.now() <= titleDeadline, titleTimeout);
+        titleDeadline = undefined;
       }
       if (r.status !== 'completed') {
         await wait(30000);
@@ -212,7 +226,9 @@ export async function prepare(env, { get, post, verify, checkDraft, wait, planRe
         await wait(delaySeconds * 1000);
         const fresh = await current(workflow, id);
         ok(
-          fresh.run_attempt === r.run_attempt &&
+          fresh.display_title === title &&
+            controllerActor(fresh) &&
+            fresh.run_attempt === r.run_attempt &&
             fresh.status === 'completed' &&
             fresh.conclusion === r.conclusion &&
             (await retry(fresh, await jobs(fresh))).jobId === jobId,
@@ -231,6 +247,7 @@ export async function prepare(env, { get, post, verify, checkDraft, wait, planRe
         ok(n < 50, 'Timed out waiting for recovery');
         await wait(30000);
         const next = await current(workflow, id);
+        if (title) ok(next.display_title === title && controllerActor(next), 'Unexpected release recovery');
         if (next.run_attempt === expected) break;
         ok(next.run_attempt === r.run_attempt, 'Unexpected recovery attempt');
       }
@@ -359,7 +376,7 @@ export async function prepare(env, { get, post, verify, checkDraft, wait, planRe
   };
 }
 
-function api(path, body) {
+function api(path, body, timeout = 60000) {
   const args = ['api', '-H', 'X-GitHub-Api-Version: 2026-03-10', 'repos/' + repository + '/' + path];
   if (body) args.push('--method', 'POST', '--input', '-');
   const text = execFileSync('gh', args, {
@@ -367,9 +384,9 @@ function api(path, body) {
     encoding: 'utf8',
     stdio: ['pipe', 'pipe', 'inherit'],
     maxBuffer: 8 * 1024 * 1024,
-    timeout: 60000,
+    timeout,
   });
-  return path.endsWith('/logs') ? text : text && JSON.parse(text);
+  return text && JSON.parse(text);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -381,7 +398,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   try {
     ok(execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim() === process.env.GITHUB_SHA);
     const outputs = await prepare(process.env, {
-      get: api,
+      get: (path, timeout) =>
+        path.endsWith('/logs') ? readJobLog(repository, path.split('/')[2]) : api(path, undefined, timeout),
       post: api,
       report,
       planRetry,

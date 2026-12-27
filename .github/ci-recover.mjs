@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { readJobLog } from './job-log.mjs';
 
 const repo = 'golam-sorwar/QuireHut';
 const ci = '.github/workflows/ci.yml';
@@ -343,7 +344,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const { workflow_run: trigger } = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
   try {
     await recover(trigger, {
-      get: (path) => (path.endsWith('/logs') ? api(path) : JSON.parse(api(path))),
+      get: (path) => (path.endsWith('/logs') ? readJobLog(repo, path.split('/')[2]) : JSON.parse(api(path))),
       retry: (job) => api(`actions/jobs/${job}/rerun`, 'POST'),
       retryFailed: (run) => api(`actions/runs/${run}/rerun-failed-jobs`, 'POST'),
     });

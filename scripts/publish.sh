@@ -223,9 +223,10 @@ check_release() {
 }
 check_release true
 
-got=$(mktemp -d)
-trap 'rm -rf "$got"' EXIT
-gh release download "$tag" --dir "$got"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+got="$tmp/files"
+node .github/download-asset.mjs release "$tag" "$got"
 downloaded_files=$(cd "$got" && ls -A | LC_ALL=C sort)
 diff <(printf '%s\n' "$expected_sorted") <(printf '%s\n' "$downloaded_files") || stop "Downloaded draft files do not match the expected 18-file set."
 cmp "$files/SHA256SUMS.txt" "$got/SHA256SUMS.txt" || stop "The checksums are not those of this build."

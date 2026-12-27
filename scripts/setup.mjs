@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Downloads the pinned PDF engine and background model, and checks each against its recorded digest.
 // Also turns on the check of commit messages.
+import { curl } from './download.mjs';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -16,7 +17,7 @@ function download(url, to, digest) {
   const part = `${to}.part`;
   mkdirSync(dirname(to), { recursive: true });
   console.log(`Downloading ${url}`);
-  execFileSync('curl', ['-fsSL', '--retry', '3', '-o', part, url], { stdio: 'inherit' });
+  curl(['-o', part, url]);
   const got = digestOf(part);
   if (got !== digest) {
     rmSync(part);

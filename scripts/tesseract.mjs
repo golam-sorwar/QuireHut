@@ -2,6 +2,7 @@
 // Builds the recognition engine for the installers from its pinned source: `node scripts/tesseract.mjs`.
 // The application hands it plain pixels, so no picture, archive or network library is compiled in.
 // Needs CMake and a C++ compiler. The result is vendor/tesseract, with the languages listed in engines.json.
+import { curl } from './download.mjs';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -20,7 +21,7 @@ const run = (f, a, o = {}) => execFileSync(f, a, { stdio: 'inherit', ...o });
 function source(name, project, at) {
   const { version, sha256 } = pins[name];
   const file = join(at, `${name}.tgz`);
-  run('curl', ['-fsSL', '--retry', '3', '-o', file, `https://github.com/${project}/archive/refs/tags/${version}.tar.gz`]);
+  curl(['-o', file, `https://github.com/${project}/archive/refs/tags/${version}.tar.gz`]);
   const got = createHash('sha256').update(readFileSync(file)).digest('hex');
   if (got !== sha256) throw new Error(`${name} ${version} does not match its recorded digest (got ${got}).`);
   run('tar', ['-xzf', `${name}.tgz`], { cwd: at });

@@ -6,6 +6,9 @@ export TEST_DIR
 TEST_DIR=$(mktemp -d)
 trap 'rm -rf "$TEST_DIR"' EXIT
 cp scripts/publish.sh "$TEST_DIR/"
+mkdir -p "$TEST_DIR/.github" "$TEST_DIR/scripts"
+cp .github/download-asset.mjs "$TEST_DIR/.github/"
+cp scripts/download.mjs "$TEST_DIR/scripts/"
 cd "$TEST_DIR"
 mkdir -p apps/desktop docs all bin
 echo '{"version":"1.2.3"}' > apps/desktop/package.json
@@ -219,12 +222,20 @@ case "$1 $2" in
       else . end' ;;
   'api -X')
     [[ "$*" == 'api -X PATCH repos/golam-sorwar/QuireHut/releases/9001 -F draft=false -f make_latest=true' ]]
-    echo "$CASE" >> edits ;;
+    echo "$CASE" >> edits
+    if [[ $CASE == reset_patch ]]; then echo 'connection reset by peer' >&2; exit 1; fi ;;
   'api '*)
     echo "Unexpected API query: $2" >&2
     exit 2 ;;
   'release download')
-    touch download_reads
+    [[ "$3" == v1.2.3 && "$4" == --dir && "$6" == --repo && "$7" == "$GITHUB_REPOSITORY" ]]
+    echo "$5" >> download_reads
+    if [[ $CASE == reset_download && $(wc -l < download_reads) -eq 1 ]]; then
+      echo partial > "$5/partial.bin"
+      echo 'read tcp: connection reset by peer' >&2
+      exit 1
+    fi
+    if [[ $CASE == missing_download ]]; then echo 'HTTP 404: Not Found' >&2; exit 1; fi
     cp all/* "$5/"
     case "$CASE" in
       damaged) echo damaged > "$5/QuireHut-macos-intel.dmg" ;;
@@ -247,6 +258,18 @@ reject() {
   grep -Fq "$3" log || { echo "Case $1 did not contain '$3':"; cat log; exit 1; }
   [[ ! -e edits ]]
 }
+
+# Only interrupted downloads restart. A failed publication must never be repeated.
+CASE=reset_download bash publish.sh all >log 2>&1 || { cat log; exit 1; }
+[[ $(wc -l < download_reads) -eq 2 && $(sort -u download_reads | wc -l) -eq 2 ]]
+[[ $(cat edits) == reset_download ]]
+rm edits
+reject missing_download all 'GitHub download failed'
+[[ $(wc -l < download_reads) -eq 1 ]]
+rm -f ./*_reads
+if CASE=reset_patch bash publish.sh all >log 2>&1; then echo 'Unexpected success after failed PATCH'; exit 1; fi
+[[ $(cat edits) == reset_patch && $(wc -l < download_reads) -eq 1 ]]
+rm edits
 
 # Precondition and repository/ref/input checks
 reject public --check-draft 'already public'
@@ -351,6 +374,7 @@ reject draft_missing_intel all 'other files'
 reject altered_draft_manifest all 'checksums are not those'
 reject draft_download_extra all '18-file set'
 reject damaged all 'damaged'
+[[ $(wc -l < download_reads) -eq 1 ]]
 
 # Changes while the promotion was waiting or downloading
 reject main_moves_late all 'Branch main has moved'

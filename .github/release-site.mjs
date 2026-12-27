@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
+import { curl } from '../scripts/download.mjs';
 import { checkAssets, files } from './verify-release.mjs';
 import { api, gh, merge, owner, repo } from './owner-merge.mjs';
 
@@ -176,22 +177,7 @@ async function publishSite(env) {
   for (let i = 0; i < 30; i++) {
     const [run] = api('actions/workflows/pages.yml/runs?head_sha=' + merged + '&branch=main&per_page=1').workflow_runs;
     if (run?.conclusion === 'success' && run.head_sha === merged) {
-      const html = execFileSync(
-        'curl',
-        [
-          '--proto',
-          '=https',
-          '--proto-redir',
-          '=https',
-          '-fsSL',
-          '--retry',
-          '3',
-          '--max-time',
-          '60',
-          'https://quirehut.golamsorwar.com/start.html',
-        ],
-        { encoding: 'utf8', maxBuffer: 4 << 20 },
-      );
+      const html = curl(['--max-time', '60', 'https://quirehut.golamsorwar.com/start.html']).toString('utf8');
       if (onSite(html, JSON.parse(data[index]))) {
         verifiedRelease();
         assert.equal(api('commits/main').sha, merged);

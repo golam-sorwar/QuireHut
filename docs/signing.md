@@ -28,6 +28,16 @@ To publish, never turn on the draft option and the promotion option in the same 
 
 Use a new version with matching release notes. Before promoting, open **Actions → ci → Run workflow**, select `main` and start the full suite. Publication requires a successful manual run on the exact release commit, including every platform job. If `main` changes, review the stale private draft and resolve it before creating a new draft on a freshly verified commit. Existing releases are never overwritten. The workflow rejects an already published version before building or promoting. If CI is still running, promotion waits up to 30 minutes and checks that `main` has not moved before making the draft public. If the wait expires, re-run the failed publish job once CI passes. The draft stays private until all checks pass.
 
+### Continue after a Mac runner was unavailable
+
+1. Open the failed job in **Actions**. Confirm that GitHub could not assign a Mac and that no test, signing or checksum check failed. Keep `main` on the same commit. Let any active recovery finish before acting.
+2. If **ci** was interrupted, choose **Re-run failed jobs** on the full manual run for that commit. Wait for all required jobs and **CI result** to pass. If there is no such run, start **ci** manually on `main` first.
+3. For an owner-started **release** draft that never reached the draft write, choose **Re-run failed jobs** on that draft run. A draft started by **Prepare and Publish Release** needs its original controller to stay active. If the controller has stopped, inspect the release and tag first. Only if neither exists and no release run is active, start a manual draft on the unchanged commit. If a private draft already exists, locate its successful run and review it before proceeding.
+4. Open **Draft ready for review** in the successful draft summary. Copy all five promotion values together. Use that summary’s `promote_run_attempt` even if it is now `2` or higher. The CI and controller attempts are separate. Stop if a value is missing, the artifacts expired or the commit changed.
+5. After accepting the draft, follow the manual promotion procedure above with only **Promote an accepted draft run without rebuilding** selected. If a promotion was already attempted, check its outcome, the tag and the release before any further action. Never retry a promotion automatically.
+
+## Installer build tools
+
 The Mac release jobs use installed tools when available and build missing NASM or pkgconf from checksum-verified sources in the runner’s temporary directory. They require no Homebrew installation.
 
 The workflow saves the pinned engines separately before compiling the app. A trial with Intel enabled on `main` can prepare caches for a release. The cache keys separate the platforms. A change to an engine or its build script can require another build.

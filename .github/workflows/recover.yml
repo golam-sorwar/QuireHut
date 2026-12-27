@@ -36,7 +36,9 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-          sparse-checkout: .github/ci-recover.mjs
+          sparse-checkout: |
+            .github/ci-recover.mjs
+            .github/job-log.mjs
           sparse-checkout-cone-mode: false
       - name: Retry a confirmed infrastructure interruption
         env:

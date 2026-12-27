@@ -63,7 +63,8 @@ function fixture() {
     return run;
   }
   state.add = add;
-  function get(path) {
+  function get(path, timeout) {
+    state.observe?.(path, timeout);
     if (path === 'commits/main') return { sha: state.sha };
     if (path.startsWith('releases?')) return state.release ? [state.release] : [];
     if (path.startsWith('actions/workflows/')) {
@@ -135,7 +136,7 @@ function fixture() {
     prepare(env, {
       get,
       post,
-      wait: () => state.wait?.(),
+      wait: (ms) => state.wait?.(ms),
       report: () => {},
       checkDraft: () => {},
       planRetry,
@@ -169,6 +170,117 @@ test('one dispatch builds once and promotes only the exact independently verifie
   equal((await f.execute()).public, true);
   equal(f.calls.length, 3);
   equal(f.checks.length, 3);
+});
+
+for (const [id, label] of [
+  [2, 'draft'],
+  [3, 'promotion'],
+]) {
+  function dispatched() {
+    const f = fixture();
+    f.add(1);
+    if (id === 3) f.add(2);
+    else f.env.AUTHORIZE_PUBLICATION = 'false';
+    return f;
+  }
+
+  test('a late ' + label + ' title is checked on the same dispatch before accepting the result', async () => {
+    const f = dispatched();
+    const replies = [undefined, null, '', 'release'];
+    f.afterDispatch = (run) => {
+      const expected = run.display_title;
+      run.display_title = replies.shift();
+      f.wait = () => {
+        run.display_title = replies.length ? replies.shift() : expected;
+      };
+    };
+    equal((await f.execute()).public, id === 3);
+    equal(replies.length, 0);
+    equal(f.calls.length, 1);
+  });
+
+  test('a missing ' + label + ' title times out after two minutes without replaying the dispatch', async () => {
+    const f = dispatched();
+    let elapsed = 0;
+    f.afterDispatch = (run) => {
+      run.display_title = 'release';
+    };
+    f.wait = (ms) => {
+      elapsed += ms;
+      if (ms <= 0 || elapsed > 120000) fail('Waited beyond the two-minute bound');
+    };
+    await rejects(f.execute(), /Timed out waiting for the release operation/);
+    equal(elapsed, 120000);
+    equal(f.calls.length, 1);
+  });
+
+  test('a different ' + label + ' operation or identity fails immediately even while the title is pending', async () => {
+    for (const [change, problem] of [
+      [{ display_title: 'Try installers' }, /Unexpected release operation/],
+      [{ display_title: 'Promote draft 40', name: 'Promote draft 40' }, /Unexpected release operation/],
+      [{ actor: { login: 'other' } }, /actor or attempt/],
+      [{ triggering_actor: { login: 'other' } }, /actor or attempt/],
+      [{ run_attempt: 2 }, /actor or attempt/],
+      [{ head_branch: 'work/other' }, /Unexpected workflow run/],
+      [{ head_sha: 'f'.repeat(40) }, /Unexpected workflow run/],
+      [{ path: '.github/workflows/ci.yml' }, /Unexpected workflow run/],
+    ]) {
+      const f = dispatched();
+      f.afterDispatch = (run) => Object.assign(run, { display_title: '' }, change);
+      f.wait = () => fail('An unexpected operation or identity must stop immediately');
+      await rejects(f.execute(), problem);
+      equal(f.calls.length, 1);
+    }
+  });
+}
+
+test('a missing operation title in completed release history cannot allow a second promotion', async () => {
+  const f = fixture();
+  f.add(1);
+  f.add(2);
+  const previous = f.add(3);
+  previous.id = 8;
+  previous.conclusion = 'failure';
+  previous.display_title = 'release';
+  f.release.draft = true;
+  await rejects(f.execute(), /Incomplete release history/);
+  equal(f.calls.length, 0);
+});
+
+test('the two minutes for a title include time spent waiting for the server', async (t) => {
+  const f = fixture();
+  f.add(1);
+  f.add(2);
+  let now = 0;
+  t.mock.method(Date, 'now', () => now);
+  f.afterDispatch = (run) => {
+    run.display_title = '';
+  };
+  f.wait = () => {
+    if (now) fail('Polled beyond the deadline');
+    now = 120001;
+  };
+  await rejects(f.execute(), /Timed out waiting for the release operation/);
+  equal(f.calls.length, 1);
+});
+
+test('a delayed title lookup cannot spend another full request timeout after 119 seconds', async (t) => {
+  const f = fixture();
+  f.add(1);
+  f.add(2);
+  let now = 0;
+  t.mock.method(Date, 'now', () => now);
+  f.afterDispatch = (run) => {
+    run.display_title = '';
+  };
+  f.observe = (path, timeout) => {
+    if (path === 'actions/runs/3' && now) equal(timeout, 1000);
+  };
+  f.wait = () => {
+    now = now ? 120001 : 119000;
+  };
+  await rejects(f.execute(), /Timed out waiting for the release operation/);
+  equal(f.calls.length, 1);
 });
 
 test('a later owner dispatch can publish a verified private draft without building again', async () => {
@@ -328,6 +440,20 @@ test('a changed conclusion during backoff cannot start a retry', async () => {
   };
   await rejects(f.execute(), /Recovery eligibility changed/);
   equal(f.calls.length, 1);
+});
+
+test('draft recovery cannot rerun a job after the release operation or actor changes', async () => {
+  for (const change of [{ display_title: 'Promote draft 4' }, { triggering_actor: { login: 'other' } }]) {
+    const f = fixture();
+    f.add(1);
+    f.afterDispatch = (run) => {
+      run.conclusion = 'failure';
+      delete f.release;
+      f.wait = () => Object.assign(run, change);
+    };
+    await rejects(f.execute(), /Unexpected release|Recovery eligibility changed/);
+    equal(f.calls.length, 1);
+  }
 });
 
 test('a Windows retry reuses its upstream media but cannot replace an installer', async () => {

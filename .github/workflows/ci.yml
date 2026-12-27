@@ -76,7 +76,7 @@ jobs:
         run: |
           node scripts/rules.mjs
           node scripts/check-agent-docs.mjs
-          node --test .github/*.test.mjs tests/fixtures/upgrade.test.mjs
+          node --test .github/*.test.mjs tests/fixtures/upgrade.test.mjs tests/fixtures/download.test.mjs
   website:
     needs: scope
     if: needs.scope.outputs.site == 'true'
@@ -342,7 +342,7 @@ jobs:
           if command -v sha256sum >/dev/null; then check=(sha256sum); else check=(shasum -a 256); fi
           valid() { echo "$sum  nextest.tar.gz" | "${check[@]}" -c -; }
           if [[ ! -s nextest.tar.gz ]] || ! valid; then
-            curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 -o nextest.tar.gz \
+            node "$GITHUB_WORKSPACE/scripts/download.mjs" -o nextest.tar.gz \
               "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$version/cargo-nextest-$version-$target.tar.gz"
             valid
           fi

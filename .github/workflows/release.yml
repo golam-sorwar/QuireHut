@@ -547,7 +547,7 @@ jobs:
             zip="$tmp/$name.zip"
             dest="$tmp/$name"
             mkdir -p "$dest"
-            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$zip"
+            node .github/download-asset.mjs artifact "$id" "$zip"
             python3 - "$zip" "$dest" <<'PY'
           import os, stat, sys, zipfile
           zip_path, dest = sys.argv[1], sys.argv[2]

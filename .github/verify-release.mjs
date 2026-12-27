@@ -1,12 +1,15 @@
 // Read-only acceptance check. Verify the bytes that users will receive independently of signing.
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { createHash, verify } from 'node:crypto';
 import { createReadStream, mkdtempSync, openSync, closeSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import { curlFile } from '../scripts/download.mjs';
+import { downloadAsset } from './download-asset.mjs';
+import { readJobLog } from './job-log.mjs';
 
 const repo = 'golam-sorwar/QuireHut';
 const root = 'https://github.com/' + repo + '/releases/';
@@ -120,19 +123,13 @@ export function checkJobs(jobs, attempt) {
   }
 }
 
-async function download(asset, path, url) {
-  const fd = openSync(path, 'wx', 0o600);
-  try {
-    const args = url
-      ? ['--proto', '=https', '--proto-redir', '=https', '--retry', '3', '--max-time', '900', '-fsSL', url]
-      : ['api', '-H', 'Accept: application/octet-stream', 'repos/' + repo + '/releases/assets/' + asset.id];
-    await new Promise((resolve, reject) => {
-      const proc = spawn(url ? 'curl' : 'gh', args, { stdio: ['ignore', fd, 'inherit'] });
-      proc.on('error', reject);
-      proc.on('close', (code) => (code === 0 ? resolve() : reject(new Error('Download failed for ' + asset.name))));
-    });
-  } finally {
-    closeSync(fd);
+export async function download(asset, path, url, options) {
+  if (url) {
+    closeSync(openSync(path, 'wx', 0o600));
+    // Each attempt replaces the partial file before verifying its contents.
+    await curlFile(['--max-time', '900', '--max-filesize', String(asset.size), '-o', path, url], options);
+  } else {
+    await downloadAsset('asset', asset.id, path, options);
   }
   assert.equal(statSync(path).size, asset.size, asset.name);
   const sha = createHash('sha256');
@@ -170,12 +167,7 @@ export async function inspect({ run, sha, version, public: published = false, ma
     const draft = jobs.jobs.find((job) => job.name === 'draft');
     assert.equal(draft.head_sha, sha);
     assert.equal(String(draft.run_id), run);
-    const log = execFileSync('gh', ['api', 'repos/' + repo + '/actions/jobs/' + draft.id + '/logs'], {
-      encoding: 'utf8',
-      maxBuffer: 8 << 20,
-      stdio: ['ignore', 'pipe', 'inherit'],
-    });
-    recorded = loggedManifest(log);
+    recorded = loggedManifest(readJobLog(repo, draft.id));
     if (!published) {
       const all = api('actions/runs/' + run + '/artifacts?per_page=100');
       assert(all.total_count <= 100);

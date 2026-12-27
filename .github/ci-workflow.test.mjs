@@ -3,7 +3,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { test } from 'node:test';
 import { readWorkspace } from './ci-packages.mjs';
 
@@ -151,30 +151,67 @@ test('Windows uses the existing OpenSSL only when it supports the test commands'
   }
 });
 
+test('the scope job runs installer download and upgrade checks together', () => {
+  const tests = workflow.split('  scope:\n')[1].split('  website:\n')[0].match(/node --test (.+)/)[1].split(/\s+/);
+  for (const suite of ['download', 'upgrade'])
+    ok(tests.includes('tests/fixtures/' + suite + '.test.mjs') || tests.includes('tests/fixtures/*.test.mjs'), suite);
+});
+
 test('a missing or damaged runner archive is fetched again and a bad replacement is never extracted', (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'runner-test-'));
+  const dir = mkdtempSync(join(tmpdir(), 'runner test & '));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   writeFileSync(join(dir, 'cargo-nextest'), 'synthetic runner');
   const archive = execFileSync('tar', ['-czf', '-', 'cargo-nextest'], { cwd: dir });
   const hash = createHash('sha256').update(archive).digest('hex');
   const block = workflow.split('          version="$NEXTEST_VERSION"')[1].split('      - name:')[0];
-  const script = 'curl() { cp response nextest.tar.gz; touch fetched; }\nversion=fixture\n' +
-    block.replace(/(Linux\) target=\S+ sum=)[0-9a-f]{64}/, (_, prefix) => prefix + hash);
-  for (const [cache, replacement, pass] of [
+  const script = 'version=fixture\n' + block.replace(/(Linux\) target=\S+ sum=)[0-9a-f]{64}/, (_, prefix) => prefix + hash);
+  // A real executable lets the shared downloader encounter the same curl exits as the workflow.
+  writeFileSync(
+    join(dir, 'curl'),
+    `#!/bin/sh
+set -eu
+printf x >> fetched
+if [ "$REPLY_KIND" = "reset" ] && [ "$(cat fetched)" = x ]; then
+  printf partial > nextest.tar.gz
+  echo 'curl: (56) Connection reset by peer' >&2
+  printf 000
+  exit 56
+fi
+if [ "$REPLY_KIND" = "missing" ]; then
+  printf 404
+  exit 22
+fi
+cp response nextest.tar.gz
+printf 200
+`,
+    { mode: 0o700 },
+  );
+  for (const [cache, replacement, pass, reply = 'normal', attempts = cache === archive ? 0 : 1] of [
     [undefined, archive, true],
     ['broken', archive, true],
     [archive, 'unused', true],
     ['broken', 'broken', false],
+    [undefined, archive, true, 'reset', 2],
+    [undefined, archive, false, 'missing', 1],
   ]) {
     const cwd = mkdtempSync(join(dir, 'run-'));
     if (cache) writeFileSync(join(cwd, 'nextest.tar.gz'), cache);
     writeFileSync(join(cwd, 'response'), replacement);
     const result = spawnSync('bash', ['-euc', script], {
       cwd,
-      env: { ...process.env, RUNNER_TEMP: cwd, RUNNER_OS: 'Linux', GITHUB_ENV: join(cwd, 'env') },
+      env: {
+        ...process.env,
+        PATH: dir + delimiter + process.env.PATH,
+        GITHUB_WORKSPACE: process.cwd(),
+        RUNNER_TEMP: cwd,
+        RUNNER_OS: 'Linux',
+        GITHUB_ENV: join(cwd, 'env'),
+        REPLY_KIND: reply,
+      },
     });
     strictEqual(result.status === 0, pass, result.stderr.toString());
     strictEqual(existsSync(join(cwd, 'fetched')), cache !== archive);
+    if (attempts) strictEqual(readFileSync(join(cwd, 'fetched'), 'utf8'), 'x'.repeat(attempts), reply);
     strictEqual(existsSync(join(cwd, 'nextest', 'cargo-nextest')), pass);
   }
 });
