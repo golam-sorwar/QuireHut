@@ -3,6 +3,7 @@ use crate::{
     command::{Command, Compared, ComparedSide, Event, Grant, RecipeList, Reply, Saved, ScratchPlace},
     history::{self, History, Visit},
     markdown::{self, Papers},
+    places::ReadingStore,
     recovery::{self, Recovery, Review, Side},
     settings::{self, read, write, Settings},
     unfinished, watch, Places, Shell,
@@ -81,6 +82,7 @@ pub struct Broker {
     places: Places,
     pub(crate) scratch: PathBuf,
     pub(crate) history: Arc<History>,
+    reading: ReadingStore,
     pub(crate) recovery: Recovery,
     _lock: fs::File,
     state: Mutex<State>,
@@ -301,6 +303,7 @@ impl Broker {
             Box::new(move |s| out.emit(Event::Transfer(s))),
         );
         let history = Arc::new(History::new(&places.config, &scratch, settings.keep_recents));
+        let reading = ReadingStore::new(&places.config, &scratch, settings.keep_recents);
         let saved = history.clone();
         queue.on_saved(move |p| saved.add(p, Visit::Saved));
         let viewer = |s: &Path| Viewer::new(program.clone(), s.to_path_buf());
@@ -310,6 +313,7 @@ impl Broker {
         }
         let b = Arc::new(Self {
             history,
+            reading,
             recovery,
             viewer: viewer(&scratch),
             thumbs: viewer(&scratch),
@@ -660,6 +664,15 @@ impl Broker {
 
     pub(crate) fn file(&self, h: &str) -> Result<FileRef> {
         self.lock().files.get(h).cloned().ok_or_else(|| missing("file"))
+    }
+    fn file_or_session(&self, h: &str) -> Result<FileRef> {
+        let state = self.lock();
+        state
+            .files
+            .get(h)
+            .cloned()
+            .or_else(|| state.sessions.get(h).map(|s| s.file.clone()))
+            .ok_or_else(|| missing("file"))
     }
     fn input(f: &FileRef) -> Input {
         Input {
@@ -1968,11 +1981,17 @@ impl Broker {
                     .iter()
                     .map(|h| self.file(h).map(|f| f.path))
                     .collect::<Result<_>>()?;
-                to_json(self.noting_rename(&paths, || ff_export::rename::apply(&paths, &rules))?)
+                let manifest = self.noting_rename(&paths, || ff_export::rename::apply(&paths, &rules))?;
+                self.reading
+                    .apply_renames(manifest.entries.iter().map(|e| (Path::new(&e.from), Path::new(&e.to))));
+                to_json(manifest)
             }
             Command::UndoRename { manifest } => {
                 let paths: Vec<PathBuf> = manifest.entries.iter().map(|e| PathBuf::from(&e.to)).collect();
-                to_json(self.noting_rename(&paths, || ff_export::rename::undo(&manifest))?)
+                let count = self.noting_rename(&paths, || ff_export::rename::undo(&manifest))?;
+                self.reading
+                    .apply_renames(manifest.entries.iter().map(|e| (Path::new(&e.to), Path::new(&e.from))));
+                to_json(count)
             }
             Command::RestoredNames => {
                 let told = std::mem::take(&mut *self.restored.lock().unwrap_or_else(|e| e.into_inner()));
@@ -3079,6 +3098,7 @@ impl Broker {
                 }
                 if previous.keep_recents != settings.keep_recents {
                     self.history.keep(settings.keep_recents);
+                    self.reading.keep(settings.keep_recents);
                 }
                 self.lock().settings = settings.clone();
                 self.shell.emit(Event::SettingsChanged(Box::new(settings)));
@@ -3144,6 +3164,42 @@ impl Broker {
             }
             Command::ClearHistory => {
                 self.history.clear();
+                done()
+            }
+            Command::FilePlaces { handle } => {
+                let f = self.file_or_session(&handle)?;
+                if f.copy {
+                    return to_json(crate::FilePlaces {
+                        id: String::new(),
+                        status: crate::FileRefStatus::Found,
+                        places: vec![],
+                        last_page: None,
+                    });
+                }
+                to_json(self.reading.for_path(&f.path)?)
+            }
+            Command::SavePlaces { handle, places } => {
+                let f = self.file_or_session(&handle)?;
+                if f.copy {
+                    return to_json(crate::FilePlaces {
+                        id: String::new(),
+                        status: crate::FileRefStatus::Found,
+                        places,
+                        last_page: None,
+                    });
+                }
+                to_json(self.reading.set_places(&f.path, places)?)
+            }
+            Command::SetLastPlace { handle, page } => {
+                let f = self.file_or_session(&handle)?;
+                if !f.copy {
+                    self.reading.set_last_page(&f.path, page)?;
+                }
+                done()
+            }
+            Command::PlaceStatus { id } => to_json(self.reading.status(&id)),
+            Command::ClearPlaces => {
+                self.reading.clear();
                 done()
             }
             Command::OpenFile { handle } => {

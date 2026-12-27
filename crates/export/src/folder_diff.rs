@@ -889,9 +889,22 @@ pub(crate) fn open_regular_nofollow(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
-/// Streams a regular file and returns its lowercase hex SHA-256 digest.
+/// Streams a regular file without following a final symlink and returns its lowercase hex SHA-256 digest.
 pub(crate) fn sha256_regular_file(path: &Path) -> io::Result<String> {
     let mut file = open_regular_nofollow(path)?;
+    hash_stream(&mut file)
+}
+
+/// Streams a regular file (following symlinks) and returns its lowercase hex SHA-256 digest.
+pub fn sha256_file(path: &Path) -> io::Result<String> {
+    let mut file = fs::File::open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a regular file"));
+    }
+    hash_stream(&mut file)
+}
+
+fn hash_stream(file: &mut fs::File) -> io::Result<String> {
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; HASH_BUF_SIZE];
     loop {

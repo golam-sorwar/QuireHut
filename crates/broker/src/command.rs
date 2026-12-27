@@ -644,6 +644,22 @@ pub enum Command {
         id: String,
     },
     ClearHistory,
+    /// Private reading places and last position for a file, keyed by the file itself.
+    FilePlaces {
+        handle: String,
+    },
+    SavePlaces {
+        handle: String,
+        places: Vec<crate::ReadingPlace>,
+    },
+    SetLastPlace {
+        handle: String,
+        page: Option<u32>,
+    },
+    PlaceStatus {
+        id: String,
+    },
+    ClearPlaces,
     /// Opens a file of the history with the program the computer uses for it.
     OpenFile {
         handle: String,
