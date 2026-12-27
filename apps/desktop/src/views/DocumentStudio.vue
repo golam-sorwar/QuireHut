@@ -12,7 +12,7 @@ import { asError, call } from '@/lib/bridge';
 import { explain, note } from '@/lib/format';
 import { forget } from '@/lib/tiles';
 import { history, notify, openFiles, refreshHistory, reopen, report, settings, type Tab } from '@/lib/store';
-import { isDocument } from '@/documents/kinds';
+import { documents, isDocument } from '@/documents/kinds';
 import { incoming } from '@/words/inbox';
 import { rememberCover, covers } from '@/documents/preview';
 
@@ -104,7 +104,7 @@ function finishOpen() {
 }
 async function choose() {
   try {
-    await openFiles(await call('pickFiles', { many: true, kinds: ['document'] }));
+    await openFiles(await call('pickFiles', { many: true, kinds: ['document'], only: documents }));
     finishOpen();
   } catch (e) {
     report(e);

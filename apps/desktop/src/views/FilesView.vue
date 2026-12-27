@@ -458,7 +458,7 @@ async function applySync() {
 
 async function chooseArchive() {
   try {
-    const picked = await call('pickFiles', { many: false, kinds: ['file'] });
+    const picked = await call('pickFiles', { many: false, kinds: ['file'], only: ['zip', 'tar', 'gz', 'tgz', 'taz', '7z'] });
     const file = picked.find((item) => item.handle);
     if (!file) return;
     archiveFile.value = file;
@@ -595,7 +595,7 @@ async function openManifest() {
   if (busy.value) return;
   busy.value = true;
   try {
-    const picked = await call('pickFiles', { many: false, kinds: ['file'] });
+    const picked = await call('pickFiles', { many: false, kinds: ['file'], only: ['json'] });
     const file = picked.find((item) => item.handle);
     if (!file) return;
     const list = await call('openTransferManifest', { handle: file.handle });

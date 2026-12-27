@@ -85,6 +85,21 @@ fn open_files(b: &Broker, shell: &Fake, paths: &[PathBuf]) -> Vec<String> {
 }
 
 #[test]
+fn a_file_window_offers_only_the_endings_a_screen_can_open() {
+    let (b, shell, _dir) = setup();
+    let pick = |only: Value| {
+        let ask = json!({"do": "pickFiles", "many": false, "kinds": ["document"], "only": only});
+        call(&b, ask)
+    };
+    pick(json!(["xlsx", "csv"])).unwrap();
+    assert_eq!(*shell.types.lock().unwrap(), ["xlsx", "csv"]);
+    for bad in [json!([]), json!([""]), json!(["../x"])] {
+        assert!(pick(bad).is_err(), "an unusable list must not turn into every file");
+    }
+    assert_eq!(*shell.types.lock().unwrap(), ["xlsx", "csv"]);
+}
+
+#[test]
 fn rename_and_pack_can_choose_any_file() {
     let (b, shell, _dir) = setup();
     call(&b, json!({"do": "pickFiles", "many": true, "kinds": ["file"]})).unwrap();

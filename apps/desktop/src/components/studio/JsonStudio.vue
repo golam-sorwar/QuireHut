@@ -240,7 +240,7 @@ async function load(files: OpenedFile[]) {
 }
 async function open() {
   try {
-    await load(await call('pickFiles', { many: false, kinds: ['file'] }));
+    await load(await call('pickFiles', { many: false, kinds: ['file'], only: ['json', 'geojson', 'topojson', 'txt'] }));
   } catch (e) {
     status.value = explain(asError(e)).title;
   }

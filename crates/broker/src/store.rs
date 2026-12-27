@@ -1875,7 +1875,7 @@ impl Broker {
                 c.platform = std::env::consts::OS.into();
                 to_json(c)
             }
-            Command::PickFiles { many, kinds, any } => {
+            Command::PickFiles { many, kinds, any, only } => {
                 let mut e: Vec<&str> = vec![];
                 if kinds.is_empty() || kinds.contains(&Kind::Pdf) {
                     e.push("pdf");
@@ -1896,6 +1896,15 @@ impl Broker {
                 }
                 if any == Some(true) {
                     e.clear();
+                }
+                if let Some(only) = &only {
+                    let plain =
+                        |x: &String| (1..=12).contains(&x.len()) && x.bytes().all(|b| b.is_ascii_alphanumeric());
+                    // No endings would mean every file.
+                    if only.is_empty() || only.len() > 40 || !only.iter().all(plain) {
+                        return Err(FfError::invalid("choose the kinds of files to offer"));
+                    }
+                    e = only.iter().map(String::as_str).collect();
                 }
                 to_json(self.add(self.shell.pick_files(many, &e)))
             }

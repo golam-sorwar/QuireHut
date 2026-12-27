@@ -3,7 +3,7 @@ import { ref, watch } from 'vue';
 import type { OpenedFile } from '@/bindings/OpenedFile';
 import { call } from '@/lib/bridge';
 import { readFailure } from './read';
-import { isSpreadsheet } from './open';
+import { isSpreadsheet, spreadsheets } from './open';
 import { sequence, remember, type Step } from './sequence';
 const props = defineProps<{
   file: OpenedFile;
@@ -42,7 +42,7 @@ async function pick(step: Step) {
   const files =
     step.op === 'append'
       ? await call('pickInputFolder', { recursive: false })
-      : await call('pickFiles', { many: false, kinds: ['file', 'document'], any: true });
+      : await call('pickFiles', { many: false, kinds: ['document'], only: spreadsheets });
   step.files = files.filter((f) => f.handle !== props.file.handle && isSpreadsheet(f.name) && !f.error && f.handle);
   if (!step.files.length) throw Error('Choose a spreadsheet, or a folder with other spreadsheets.');
 }

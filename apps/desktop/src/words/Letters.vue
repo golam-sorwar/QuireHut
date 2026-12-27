@@ -3,7 +3,8 @@ import { computed, onMounted, nextTick, onBeforeUnmount, ref, shallowRef, watch 
 import type { OpenedFile } from '@/bindings/OpenedFile';
 import type { Warning } from '@/bindings/Warning';
 import { asError, call } from '@/lib/bridge';
-import { explain, note } from '@/lib/format';
+import { endsIn, explain, note } from '@/lib/format';
+import { lists } from '@/spreadsheet/open';
 import ModalDialog from '@/components/ModalDialog.vue';
 import { paragraph as writable } from './layout';
 import type { Block } from './review';
@@ -66,12 +67,12 @@ async function load(file?: OpenedFile, name?: string) {
   if (busy.value) return;
   busy.value = 'Reading the list…';
   try {
-    const source = file ?? (await call('pickFiles', { many: false, kinds: ['file'], any: true }))[0];
+    const source = file ?? (await call('pickFiles', { many: false, kinds: ['document'], only: lists }))[0];
     if (!source) return;
     reset();
     list.value = undefined;
     sheet.value = undefined;
-    if (!/\.(xlsx|csv|tsv)$/i.test(source.name)) {
+    if (!endsIn(source.name, lists)) {
       message.value = 'Choose a CSV, TSV or XLSX file with column headings.';
       return;
     }

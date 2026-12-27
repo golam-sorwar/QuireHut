@@ -10,6 +10,7 @@ import ModalDialog from '@/components/ModalDialog.vue';
 import SidePanel from '@/components/work/SidePanel.vue';
 import { printRows } from './find/selection';
 import { readFailure } from './read';
+import { tables } from './open';
 import type { windowEditor } from './windowEditor';
 const props = defineProps<{
   panel: string;
@@ -185,7 +186,7 @@ function saveSteps() {
 }
 function repeat() {
   void perform(async () => {
-    const [file] = await call('pickFiles', { many: false, kinds: ['file', 'document'] });
+    const [file] = await call('pickFiles', { many: false, kinds: ['document'], only: tables });
     if (!file?.handle) return;
     // Compare owns the two imported copies. Never re-read the displayed grid
     // or infer a saved profile from the visible row order.

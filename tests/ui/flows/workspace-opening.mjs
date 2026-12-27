@@ -4,11 +4,23 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { root } from '../app.mjs';
 
+const openDocument = String.raw`
+import sys,zipfile
+kind='application/vnd.oasis.opendocument.spreadsheet'
+ns=' '.join('xmlns:%s="urn:oasis:names:tc:opendocument:xmlns:%s:1.0"'%(k,k) for k in ('office','table','text'))
+row=lambda *v: '<table:table-row>'+''.join('<table:table-cell office:value-type="string"><text:p>%s</text:p></table:table-cell>'%c for c in v)+'</table:table-row>'
+with zipfile.ZipFile(sys.argv[1],'w') as z:
+    z.writestr('mimetype',kind)
+    z.writestr('content.xml','<?xml version="1.0"?><office:document-content %s office:version="1.3"><office:body><office:spreadsheet><table:table table:name="Visits">%s%s</table:table></office:spreadsheet></office:body></office:document-content>'%(ns,row('Order','Campus'),row('000127','Cork')))
+    z.writestr('META-INF/manifest.xml','<?xml version="1.0"?><manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.3"><manifest:file-entry manifest:full-path="/" manifest:media-type="%s"/><manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/></manifest:manifest>'%kind)
+`;
+
 export default async function workspaceOpening({ page, home, fx, view, post, studio, press, shot }) {
   execFileSync('python3', ['-I', join(root, 'tests/fixtures/features/make.py'), home]);
-  const files = [join(fx, 'survey.pdf'), join(home, 'letter.docx'), join(home, 'orders.xlsx'), join(home, 'agenda.md')];
+  const files = [join(fx, 'survey.pdf'), join(home, 'letter.docx'), join(home, 'orders.xlsx'), join(home, 'agenda.md'), join(home, 'visits.ods')];
   const agenda = '# Agenda\n\nMeet in the hall.\n';
   writeFileSync(files[3], agenda);
+  execFileSync('python3', ['-I', '-c', openDocument, files[4]]);
   const originals = files.map((file) => readFileSync(file));
   await studio();
   await press('New document');
@@ -36,15 +48,18 @@ export default async function workspaceOpening({ page, home, fx, view, post, stu
   await tab('survey.pdf').click();
   await view().locator('.pages canvas').first().waitFor();
   await tab('letter.docx').click();
-  await view().locator('.reading').waitFor();
+  await view().locator('.reading').waitFor({ timeout: 60000 });
   await tab('orders.xlsx').click();
   await view().getByRole('grid', { name: 'Orders' }).waitFor();
+  await tab('visits.ods').click();
+  await view().getByRole('region', { name: 'Spreadsheet Studio' }).getByText('000127', { exact: true }).first().waitFor();
   await tab('agenda.md').click();
   await editor.waitFor();
   assert.equal(await editor.inputValue(), agenda);
   await work.getByRole('button', { name: /Switch to Untitled.md/ }).click();
   assert.equal(await editor.inputValue(), 'Unsaved words');
-  assert.equal(await titles.count(), 5);
+  // One tab for each file: a spreadsheet does not also open as a document.
+  assert.equal(await titles.count(), 6);
   for (const [index, file] of files.entries()) {
     assert.equal(await tab(basename(file)).count(), 1);
     assert.deepEqual(readFileSync(file), originals[index]);

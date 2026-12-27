@@ -48,6 +48,8 @@ export function timeLeft(seconds: number): string {
   return `about ${plural(Math.round(m / 60), 'hour')} left`;
 }
 export const stem = (n: string) => n.replace(/(.)\.[^.]{1,8}$/, '$1');
+/** Whether a name ends in one of these, such as `csv`. */
+export const endsIn = (n: string, kinds: string[]) => kinds.includes(/\.([^.]+)$/.exec(n)?.[1]?.toLowerCase() ?? '');
 export const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
 export const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 

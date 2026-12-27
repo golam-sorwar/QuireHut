@@ -5,6 +5,8 @@ import AppIcon from '@/components/AppIcon.vue';
 import SidePanel from '@/components/work/SidePanel.vue';
 import { AppError, call } from '@/lib/bridge';
 import { defaultImportOptions, invokeDataCommand, phoneCountryCode, type TransformStep } from '@/lib/data';
+import { endsIn } from '@/lib/format';
+import { lists } from './open';
 import { readFailure, summary, content } from './read';
 import { headings, origins, sheetTable } from './save';
 import { actions, actionSteps, changes, editFields, history, label, type Draft } from './clean';
@@ -123,7 +125,7 @@ function prepare(load = false) {
   return run(async (current) => {
     let recipe: TransformStep[];
     if (load) {
-      const [file] = await call('pickFiles', { many: false, kinds: ['file'] });
+      const [file] = await call('pickFiles', { many: false, kinds: ['file'], only: ['json'] });
       if (!file || !current()) return;
       const profile = await invokeDataCommand<{ steps?: TransformStep[] }>('dataLoadProfile', { handle: file.handle });
       if (!current()) return;
@@ -239,10 +241,10 @@ function repeat(choice = another.value) {
     if (!left || !enabled.value.length) return;
     let next = choice;
     if (!next) {
-      const [file] = await call('pickFiles', { many: false, kinds: ['file', 'document'] });
+      const [file] = await call('pickFiles', { many: false, kinds: ['document'], only: lists });
       if (!current() || !file) return;
       if (file.error) throw file.error;
-      if (!file.handle || !/(?:\.xlsx|\.csv|\.tsv)$/i.test(file.name)) throw Error('Choose a CSV, TSV or XLSX file.');
+      if (!file.handle || !endsIn(file.name, lists)) throw Error('Choose a CSV, TSV or XLSX file.');
       const book = await summary(file);
       if (!current()) return;
       next = { file, book };

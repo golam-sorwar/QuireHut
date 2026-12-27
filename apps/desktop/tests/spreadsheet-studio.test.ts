@@ -79,7 +79,10 @@ describe('Spreadsheet Studio', () => {
       });
       const { press } = screen([]);
       await press('Open spreadsheet');
-      expect(call).toHaveBeenCalledWith('pickFiles', expect.objectContaining({ many: false, any: true }));
+      expect(call).toHaveBeenCalledWith(
+        'pickFiles',
+        expect.objectContaining({ many: false, only: ['xlsx', 'xlsm', 'ods', 'csv', 'tsv'] }),
+      );
       expect(calls('table.preview')[0]?.[1]).toMatchObject({ handles: ['picked'] });
       expect(calls('sheet.summary')).toHaveLength(0);
     },

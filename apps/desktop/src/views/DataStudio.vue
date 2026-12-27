@@ -7,6 +7,7 @@ import { computed, nextTick, onBeforeUnmount, reactive, ref, shallowRef, watch }
 import type { OpenedFile } from '@/bindings/OpenedFile';
 import ModalDialog from '@/components/ModalDialog.vue';
 import { call } from '@/lib/bridge';
+import { tables } from '@/spreadsheet/open';
 import {
   addStep,
   canRedoDecision,
@@ -623,7 +624,7 @@ async function pickSideFile(side: Side) {
   if (busy.value) return;
   busy.value = 'Choosing a file';
   try {
-    const picked = await call('pickFiles', { many: false, kinds: ['file'] });
+    const picked = await call('pickFiles', { many: false, kinds: ['file'], only: tables });
     const file = picked[0];
     if (!file) return;
     const options = side === 'left' ? leftOptions : rightOptions;
@@ -1111,7 +1112,7 @@ async function loadSteps() {
   const side = inspectSide.value;
   busy.value = 'Opening transform steps';
   try {
-    const [file] = await call('pickFiles', { many: false, kinds: ['file'] });
+    const [file] = await call('pickFiles', { many: false, kinds: ['file'], only: ['json'] });
     if (!file) return;
     const profile = await invokeDataCommand<{ steps?: TransformStep[] }>('dataLoadProfile', { handle: file.handle });
     if (!Array.isArray(profile?.steps) || !profile.steps.length) {
@@ -1136,7 +1137,7 @@ async function loadProfile() {
   if (busy.value) return;
   busy.value = 'Loading profile';
   try {
-    const picked = await call('pickFiles', { many: false, kinds: ['file'] });
+    const picked = await call('pickFiles', { many: false, kinds: ['file'], only: ['json'] });
     const file = picked[0];
     if (!file) return;
     const loaded = await invokeDataCommand<ReconcileProfile>('dataLoadProfile', { handle: file.handle });

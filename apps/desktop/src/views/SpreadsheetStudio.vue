@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { backToNote, selectedLocation, usePlace } from '@/notes/jump';
-import { isSpreadsheet } from '@/spreadsheet/open';
+import { isSpreadsheet, spreadsheets } from '@/spreadsheet/open';
 import LargeWorkbook from '@/spreadsheet/LargeWorkbook.vue';
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 import type { OpenedFile } from '@/bindings/OpenedFile';
@@ -161,8 +161,7 @@ async function pick() {
   if (loading.value) return;
   const current = ++generation;
   try {
-    // The global Document picker omits XLSM. Restrict this selection to supported workbooks below.
-    const [file] = await call('pickFiles', { many: false, kinds: ['file', 'document'], any: true });
+    const [file] = await call('pickFiles', { many: false, kinds: ['document'], only: spreadsheets });
     if (!file || current !== generation) return;
     if (!isSpreadsheet(file.name)) {
       error.value = 'Choose a CSV, TSV, XLSX, XLSM or ODS file. For other tables, choose Compare two files.';

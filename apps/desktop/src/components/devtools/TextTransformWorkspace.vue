@@ -210,7 +210,7 @@ async function savePreset() {
 
 async function loadPreset() {
   try {
-    const files = await call('pickFiles', { many: false, kinds: ['file'] });
+    const files = await call('pickFiles', { many: false, kinds: ['file'], only: ['json'] });
     const f = files[0];
     if (!f) return;
     const data = await invokeDevTool<{ text: string }>('devtools.open', {}, [f.handle]);
