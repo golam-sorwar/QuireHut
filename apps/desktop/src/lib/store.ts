@@ -894,7 +894,7 @@ export async function tellRestoredNames(): Promise<void> {
 }
 export const careProgress = ref<{ item: string; status: string }>();
 export const savingSettings = ref(0);
-export async function saveSettings(patch: Partial<Settings>, review?: PlaceReview): Promise<void> {
+export async function saveSettings(patch: Partial<Settings>, review?: PlaceReview, failed = report): Promise<void> {
   savingSettings.value++;
   const old = { ...settings };
   Object.assign(settings, patch);
@@ -903,7 +903,7 @@ export async function saveSettings(patch: Partial<Settings>, review?: PlaceRevie
     if (patch.keepUnsaved === false) leftovers.value = [];
   } catch (e) {
     Object.assign(settings, old);
-    report(e);
+    failed(e);
   } finally {
     savingSettings.value--;
   }

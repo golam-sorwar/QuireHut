@@ -3,4 +3,8 @@
 /**
  * Counts only. A preview never needs to reveal which files have notes.
  */
-export type PlaceReview = { notes: number, files: number, revision: number, };
+export type PlaceReview = { notes: number, files: number, revision: number, 
+/**
+ * The saved notes are there but cannot be understood, so nothing could be counted.
+ */
+damaged: boolean, };

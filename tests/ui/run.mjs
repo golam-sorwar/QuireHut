@@ -1535,6 +1535,69 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     assert.ok(existsSync(join(out, 'ledger.xlsx')), 'files stay when the list is cleared');
   },
 
+  async 'damaged-notes'({ page, home, notices, shot, crash }) {
+    const file = join(home, 'state/config/places.json');
+    const damaged = '[{"id":"a","path":"/private/secret.pdf","places":[{"page":1,"note":"Dismissal';
+    const kept = () => assert.equal(readFileSync(file, 'utf8'), damaged);
+    const box = (name) => page.getByRole('dialog', { name });
+    const button = (name) => page.getByRole('dialog').getByRole('button', { name, exact: true });
+    const cancelled = async () => {
+      assert(await button('Cancel').evaluate((b) => b === document.activeElement), 'the question starts on Cancel');
+      await page.keyboard.press('Enter');
+      await until(async () => !(await page.getByRole('dialog').count()), 'the question is closed');
+      kept();
+    };
+    const privacy = async () => {
+      await page.getByRole('button', { name: 'Settings', exact: true }).click();
+      await page.getByRole('tab', { name: 'Privacy' }).click();
+    };
+    const clear = page.getByRole('button', { name: 'Clear private notes' });
+    const history = page.getByRole('switch', { name: /Keep a list of files/ });
+    writeFileSync(file, damaged);
+    await privacy();
+    for (const [action, title] of [
+      [clear, 'Delete the damaged notes?'],
+      [history, 'Delete the damaged notes and turn off file history?'],
+    ]) {
+      await action.click();
+      await box('Saved notes couldn’t be read').waitFor();
+      await shot('damaged-notes-first');
+      const text = await page.locator('body').innerText();
+      assert(!/Dismissal|secret|places\.json/.test(text), 'neither the content nor the place is shown');
+      await cancelled();
+      await action.click();
+      await button('Delete saved notes…').click();
+      await box(title).waitFor();
+      await shot('damaged-notes-second');
+      await cancelled();
+      assert.equal(await history.getAttribute('aria-checked'), 'true');
+    }
+    // A backup that puts the notes back while the question is open is not deleted with the old answer.
+    await clear.click();
+    await button('Delete saved notes…').click();
+    writeFileSync(file, '[]');
+    await button('Delete damaged notes').click();
+    await until(() => notices.some((n) => n.includes('Saved notes changed')), 'the change is noticed');
+    assert.equal(readFileSync(file, 'utf8'), '[]');
+    writeFileSync(file, damaged);
+    await clear.click();
+    await button('Delete saved notes…').click();
+    await button('Delete damaged notes').click();
+    await until(() => !existsSync(file), 'the damaged notes are gone');
+    // From here on both actions work as usual. The other one also deletes by itself.
+    await clear.click();
+    await until(() => notices.filter((n) => n.includes('Private notes cleared')).length === 2, 'clearing works again');
+    writeFileSync(file, damaged);
+    await history.click();
+    await button('Delete saved notes…').click();
+    await button('Turn off history').click();
+    // The switch moves before the answer arrives, so the file tells when it is done.
+    await until(() => !existsSync(file), 'the damaged notes are gone with the history');
+    assert.equal(await history.getAttribute('aria-checked'), 'false');
+    await crash();
+    await privacy();
+    assert.equal(await history.getAttribute('aria-checked'), 'false');
+  },
   async document({ page, answer, shot, out }) {
     const mode = (name) => page.locator('.strip').getByRole('tab', { name, exact: true }).click();
     await answer('survey.pdf');
@@ -5421,7 +5484,7 @@ const written = readFileSync(fileURLToPath(import.meta.url), 'utf8').match(/^  a
 assert.equal(written.length, Object.keys(flows).length, 'two flows have the same name');
 // Every flow there is. One that is lost or renamed, or added without being named here, fails the run.
 const expected = `
-  images picture-studio upload wall history document unfinished capture edit onward recovery rebuild columns
+  images picture-studio upload wall history damaged-notes document unfinished capture edit onward recovery rebuild columns
   objects trust signing convert scan forms build share batch transfer jobs credit prepare ask foresee collide squeeze
   languages models review reviewing comparing printing assembling tables webpage markdown write outside grids
   studio drawings papers device profiles jam clips access tool-bars small-window json-studio system-care developer-tools text-base64 developer-files data-studio updates reviewed-ledger email-sandbox

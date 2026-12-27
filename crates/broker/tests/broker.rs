@@ -483,6 +483,190 @@ fn clearing_reading_notes_requires_a_current_count_for_both_actions() {
     assert!(!a.path("config/places.json").exists());
 }
 
+// Text a person wrote, so that a reply or an error that repeats it is noticed.
+const DAMAGED_NOTES: &str = r#"[{"id":"a","path":"/private/secret.pdf","places":[{"page":1,"note":"Dismissal"#;
+
+fn history_off(a: &App) -> Value {
+    let mut settings = a.call(json!({"do":"settings"})).unwrap();
+    settings["keepRecents"] = json!(false);
+    settings
+}
+
+/// Whatever the page is told about these notes, it never learns their text or place.
+fn says_nothing_private(reply: &str) {
+    for private in ["Dismissal", "secret", "places.json", "config"] {
+        assert!(!reply.contains(private), "{reply}");
+    }
+}
+
+#[test]
+fn damaged_notes_are_cleared_only_after_a_review_that_says_so() {
+    let too_large = vec![b' '; (4 << 20) + 1];
+    let kinds: [&[u8]; 5] = [
+        DAMAGED_NOTES.as_bytes(),
+        b"",
+        b"\0\0\0\0",
+        br#"[{"id":"wrong shape"}]"#,
+        &too_large,
+    ];
+    for damaged in kinds {
+        let a = app();
+        let f = a.file("a.pdf", &document(2));
+        let notes = a.path("config/places.json");
+        std::fs::write(&notes, damaged).unwrap();
+        let mark = json!({"do":"savePlaces","handle":f["handle"],"places":[{"page":1,"note":"New"}]});
+        let refused = a.call(mark.clone()).unwrap_err();
+        says_nothing_private(&serde_json::to_string(&refused).unwrap());
+        assert!(a
+            .call(json!({"do":"setLastPlace","handle":f["handle"],"page":1}))
+            .is_err());
+        assert!(a.call(json!({"do":"clearPlaces"})).is_err());
+        let counted = json!({"notes":0,"files":0,"revision":0});
+        assert!(a.call(json!({"do":"clearPlaces","review":counted})).is_err());
+        assert_eq!(std::fs::read(&notes).unwrap(), damaged);
+
+        let review = a.call(json!({"do":"reviewPlaces"})).unwrap();
+        assert_eq!(review["damaged"], true);
+        assert_eq!((&review["notes"], &review["files"]), (&json!(0), &json!(0)));
+        says_nothing_private(&review.to_string());
+        a.call(json!({"do":"clearPlaces","review":review})).unwrap();
+        assert!(!notes.exists());
+        assert_eq!(a.call(json!({"do":"reviewPlaces"})).unwrap()["damaged"], false);
+        assert_eq!(a.call(mark).unwrap()["places"][0]["note"], "New");
+    }
+}
+
+#[test]
+fn history_turns_off_with_damaged_notes_only_after_a_review_that_says_so() {
+    let a = app();
+    let notes = a.path("config/places.json");
+    std::fs::write(&notes, DAMAGED_NOTES).unwrap();
+    let off = history_off(&a);
+    assert!(a.call(json!({"do":"setSettings","settings":off})).is_err());
+    assert_eq!(a.call(json!({"do":"settings"})).unwrap()["keepRecents"], true);
+    assert_eq!(std::fs::read_to_string(&notes).unwrap(), DAMAGED_NOTES);
+    let review = a.call(json!({"do":"reviewPlaces"})).unwrap();
+    a.call(json!({"do":"setSettings","settings":off,"review":review}))
+        .unwrap();
+    assert_eq!(a.call(json!({"do":"settings"})).unwrap()["keepRecents"], false);
+    assert!(!notes.exists());
+}
+
+#[test]
+fn damaged_notes_stay_as_they_are_when_the_review_is_cancelled() {
+    let a = app();
+    let f = a.file("a.pdf", &document(2));
+    let notes = a.path("config/places.json");
+    std::fs::write(&notes, DAMAGED_NOTES).unwrap();
+    // A cancelled question sends nothing more. The program goes on being used.
+    let review = a.call(json!({"do":"reviewPlaces"})).unwrap();
+    assert_eq!(a.call(json!({"do":"reviewPlaces"})).unwrap(), review);
+    let h = &f["handle"];
+    let mark = json!({"do":"savePlaces","handle":h,"places":[{"page":0,"note":"New"}]});
+    assert!(a.call(mark.clone()).is_err());
+    assert!(a.call(json!({"do":"filePlaces","handle":h})).is_err());
+    let mut other = a.call(json!({"do":"settings"})).unwrap();
+    other["author"] = json!("Someone");
+    a.call(json!({"do":"setSettings","settings":other})).unwrap();
+    let a = a.reopen();
+    assert_eq!(a.call(json!({"do":"settings"})).unwrap()["keepRecents"], true);
+    assert_eq!(std::fs::read_to_string(&notes).unwrap(), DAMAGED_NOTES);
+}
+
+#[test]
+fn a_confirmation_for_damaged_notes_never_deletes_other_content() {
+    let a = app();
+    let f = a.file("a.pdf", &document(2));
+    let notes = a.path("config/places.json");
+    let h = &f["handle"];
+    a.call(json!({"do":"setLastPlace","handle":h,"page":1})).unwrap();
+    let only_position = std::fs::read(&notes).unwrap();
+    a.call(json!({"do":"savePlaces","handle":h,"places":[{"page":1,"note":"Kept"}]}))
+        .unwrap();
+    let readable = std::fs::read(&notes).unwrap();
+    let off = history_off(&a);
+    for later in [&readable[..], &only_position, b"[{ damaged in another way"] {
+        std::fs::write(&notes, DAMAGED_NOTES).unwrap();
+        let review = a.call(json!({"do":"reviewPlaces"})).unwrap();
+        assert_eq!(review["damaged"], true);
+        std::fs::write(&notes, later).unwrap();
+        for request in [
+            json!({"do":"clearPlaces","review":review}),
+            json!({"do":"setSettings","settings":off,"review":review}),
+        ] {
+            assert_eq!(a.call(request).unwrap_err(), FfError::InputChanged);
+            assert_eq!(std::fs::read(&notes).unwrap(), later);
+        }
+        assert_eq!(a.call(json!({"do":"settings"})).unwrap()["keepRecents"], true);
+    }
+    // The other way round, a count of readable notes does not cover damaged ones.
+    std::fs::write(&notes, &readable).unwrap();
+    let review = a.call(json!({"do":"reviewPlaces"})).unwrap();
+    assert_eq!((&review["notes"], &review["damaged"]), (&json!(1), &json!(false)));
+    std::fs::write(&notes, DAMAGED_NOTES).unwrap();
+    assert!(a.call(json!({"do":"clearPlaces","review":review})).is_err());
+    assert_eq!(std::fs::read_to_string(&notes).unwrap(), DAMAGED_NOTES);
+}
+
+/// Holds a file so that nobody else can read it, the way each system does that.
+#[cfg(windows)]
+fn locked(path: &Path, during: impl FnOnce()) {
+    use std::os::windows::fs::OpenOptionsExt;
+    let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(path).unwrap();
+    during();
+    drop(held);
+}
+#[cfg(unix)]
+fn locked(path: &Path, during: impl FnOnce()) {
+    use std::os::unix::fs::PermissionsExt;
+    let allow = |mode| std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    allow(0o000);
+    // The administrator account can read everything, so there is nothing to test with it.
+    if std::fs::read(path).is_err() {
+        during();
+    }
+    allow(0o600);
+}
+
+#[test]
+fn locked_notes_are_never_called_damaged_or_deleted() {
+    let a = app();
+    let f = a.file("a.pdf", &document(2));
+    let notes = a.path("config/places.json");
+    a.call(json!({"do":"savePlaces","handle":f["handle"],"places":[{"page":1,"note":"Kept"}]}))
+        .unwrap();
+    let readable = std::fs::read(&notes).unwrap();
+    std::fs::write(&notes, DAMAGED_NOTES).unwrap();
+    let damaged = a.call(json!({"do":"reviewPlaces"})).unwrap();
+    let off = history_off(&a);
+    for content in [&readable[..], DAMAGED_NOTES.as_bytes()] {
+        std::fs::write(&notes, content).unwrap();
+        locked(&notes, || {
+            for request in [
+                json!({"do":"reviewPlaces"}),
+                json!({"do":"clearPlaces"}),
+                json!({"do":"clearPlaces","review":damaged}),
+                json!({"do":"setSettings","settings":off,"review":damaged}),
+                json!({"do":"savePlaces","handle":f["handle"],"places":[]}),
+            ] {
+                let refused = a.call(request).unwrap_err();
+                assert_eq!(refused.code(), "io");
+                let text = serde_json::to_string(&refused).unwrap();
+                assert!(text.contains("saved notes are not available"), "{text}");
+                says_nothing_private(&text);
+            }
+        });
+        assert_eq!(a.call(json!({"do":"settings"})).unwrap()["keepRecents"], true);
+        assert_eq!(std::fs::read(&notes).unwrap(), content);
+    }
+    // Trying again works as soon as the file is free.
+    std::fs::write(&notes, &readable).unwrap();
+    let review = a.call(json!({"do":"reviewPlaces"})).unwrap();
+    assert_eq!(review["notes"], 1);
+    a.call(json!({"do":"clearPlaces","review":review})).unwrap();
+    assert!(!notes.exists());
+}
+
 /// Sessions: edits, undo, redo, saving and surviving a lost worker.
 #[test]
 fn document_sessions() {

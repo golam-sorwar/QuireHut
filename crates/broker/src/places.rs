@@ -1,12 +1,14 @@
 //! Private per-file reading places and file references stored in the app's private config folder.
 //! Each file is identified by its content digest and private path; the interface only ever sees an opaque ID.
-use crate::settings::{read, write};
+use crate::settings::write;
 use ff_core::{FfError, Result};
 use ff_export::Identity;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{hash_map::DefaultHasher, HashMap, HashSet},
     fs,
+    hash::{Hash, Hasher},
+    io::{ErrorKind, Read},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU32, Ordering},
@@ -19,6 +21,7 @@ use ts_rs::TS;
 const MAX_REFS: usize = 2_000;
 const MAX_PLACES: usize = 500;
 const MAX_NOTE_CHARS: usize = 300;
+const MAX_BYTES: usize = 4 << 20;
 
 /// One marked page and optional note kept privately for a document.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -60,6 +63,9 @@ pub struct PlaceReview {
     pub notes: usize,
     pub files: usize,
     pub revision: u32,
+    /// The saved notes are there but cannot be understood, so nothing could be counted.
+    #[serde(default)]
+    pub damaged: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -74,6 +80,19 @@ struct Record {
     last_page: Option<u32>,
     #[serde(default)]
     updated_at: u64,
+}
+
+enum Saved {
+    Records(Vec<Record>),
+    /// Stands for the content, so that a confirmation for it cannot delete anything else.
+    Damaged(u64),
+}
+
+/// A lock or a missing permission says nothing about the content. It must never lead to deleting it.
+fn unavailable<E>(_: E) -> FfError {
+    FfError::Io {
+        detail: "saved notes are not available".into(),
+    }
 }
 
 fn canonical(path: &Path) -> PathBuf {
@@ -122,6 +141,7 @@ pub struct ReadingStore {
     scratch: PathBuf,
     on: AtomicBool,
     revision: AtomicU32,
+    damage: Mutex<Option<u64>>,
     turn: Mutex<()>,
     #[cfg(test)]
     reads: std::sync::atomic::AtomicUsize,
@@ -134,6 +154,7 @@ impl ReadingStore {
             scratch: scratch.into(),
             on: AtomicBool::new(on),
             revision: AtomicU32::new(0),
+            damage: Mutex::default(),
             turn: Mutex::default(),
             digests: Mutex::default(),
             #[cfg(test)]
@@ -154,10 +175,31 @@ impl ReadingStore {
     }
 
     fn load(&self) -> Result<Vec<Record>> {
-        if !self.file().try_exists()? {
-            return Ok(Vec::new());
+        match self.saved()? {
+            Saved::Records(records) => Ok(records),
+            Saved::Damaged(_) => Err(FfError::invalid("could not read saved places")),
         }
-        read(&self.file()).ok_or_else(|| FfError::invalid("could not read saved places"))
+    }
+
+    fn saved(&self) -> Result<Saved> {
+        let file = match fs::File::open(self.file()) {
+            Ok(file) => file,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Saved::Records(Vec::new())),
+            Err(e) => return Err(unavailable(e)),
+        };
+        let len = file.metadata().map_err(unavailable)?.len();
+        let mut bytes = Vec::new();
+        file.take(MAX_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(unavailable)?;
+        if bytes.len() <= MAX_BYTES {
+            if let Ok(records) = serde_json::from_slice(&bytes) {
+                return Ok(Saved::Records(records));
+            }
+        }
+        let mut content = DefaultHasher::new();
+        (len, bytes).hash(&mut content);
+        Ok(Saved::Damaged(content.finish()))
     }
 
     fn save(&self, records: &mut Vec<Record>) -> Result<()> {
@@ -171,7 +213,7 @@ impl ReadingStore {
             records.remove(i);
         }
         let bytes = serde_json::to_vec_pretty(records).map_err(|_| FfError::invalid("saved places"))?;
-        if bytes.len() > 4 << 20 {
+        if bytes.len() > MAX_BYTES {
             return Err(FfError::invalid("saved places are full"));
         }
         write(&self.file(), records)
@@ -465,12 +507,28 @@ impl ReadingStore {
     }
 
     fn counts(&self) -> Result<PlaceReview> {
-        let records = self.load()?;
+        let records = match self.saved()? {
+            Saved::Records(records) => records,
+            Saved::Damaged(content) => {
+                // Other damage needs another review, although there is nothing to count in either.
+                let mut seen = self.damage.lock().unwrap_or_else(|e| e.into_inner());
+                if seen.replace(content) != Some(content) {
+                    self.revision.fetch_add(1, Ordering::Relaxed);
+                }
+                return Ok(PlaceReview {
+                    notes: 0,
+                    files: 0,
+                    revision: self.revision.load(Ordering::Relaxed),
+                    damaged: true,
+                });
+            }
+        };
         let marked = records.iter().filter(|r| !r.places.is_empty());
         Ok(PlaceReview {
             notes: marked.clone().map(|r| r.places.len()).sum(),
             files: marked.map(|r| &r.path).collect::<HashSet<_>>().len(),
             revision: self.revision.load(Ordering::Relaxed),
+            damaged: false,
         })
     }
 
@@ -484,7 +542,9 @@ impl ReadingStore {
     pub fn approve(&self, review: Option<&PlaceReview>) -> Result<MutexGuard<'_, ()>> {
         let turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
         let current = self.counts()?;
-        if current.notes > 0 && review != Some(&current) {
+        // Notes that can be read again were not part of a confirmation for damaged ones.
+        let asks = current.notes > 0 || current.damaged || review.is_some_and(|r| r.damaged);
+        if asks && review != Some(&current) {
             return Err(FfError::InputChanged);
         }
         Ok(turn)
@@ -497,8 +557,8 @@ impl ReadingStore {
                 self.revision.fetch_add(1, Ordering::Relaxed);
                 Ok(())
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(e.into()),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(unavailable(e)),
         }
     }
 

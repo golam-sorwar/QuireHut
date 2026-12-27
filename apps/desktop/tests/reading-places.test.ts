@@ -11,6 +11,9 @@ import { notices, settings } from '@/lib/store';
 
 const byHandle = new Map<string, ReadingPlace[]>();
 const calls: { name: string; args?: Record<string, unknown> }[] = [];
+// What the notes file is like. Locked and damaged ones refuse every other request.
+let file: 'readable' | 'damaged' | 'locked' = 'readable';
+const unavailable = { code: 'io', detail: 'saved notes are not available' };
 
 vi.mock('@/lib/bridge', () => ({
   native: false,
@@ -37,13 +40,18 @@ vi.mock('@/lib/bridge', () => ({
       } satisfies FilePlaces;
     }
     if (name === 'reviewPlaces') {
+      if (file === 'locked') throw unavailable;
+      if (file === 'damaged') return { notes: 0, files: 0, revision: 8, damaged: true };
       const sets = [...byHandle.values()].filter((places) => places.length);
-      return { notes: sets.reduce((n, places) => n + places.length, 0), files: sets.length, revision: 7 };
+      return { notes: sets.reduce((n, places) => n + places.length, 0), files: sets.length, revision: 7, damaged: false };
     }
     if (
       name === 'clearPlaces' ||
       (name === 'setSettings' && (args?.settings as { keepRecents: boolean }).keepRecents === false)
     ) {
+      if (file === 'locked') throw unavailable;
+      if ((args?.review as { damaged: boolean }).damaged !== (file === 'damaged')) throw { code: 'inputChanged' };
+      file = 'readable';
       byHandle.clear();
       return null;
     }
@@ -60,7 +68,7 @@ vi.mock('@/lib/bridge', () => ({
   listen: vi.fn(),
   windowDo: vi.fn(),
   windowStays: vi.fn(async () => false),
-  asError: (e: unknown) => ({ code: 'invalidRequest', detail: String(e) }),
+  asError: (e: unknown) => (typeof e === 'object' && e && 'code' in e ? e : { code: 'invalidRequest', detail: String(e) }),
 }));
 
 function mountPlaces(handle: string, name = 'contract.pdf', pageCount = 6) {
@@ -96,6 +104,7 @@ async function privacy() {
 describe('private reading places', () => {
   beforeEach(() => {
     byHandle.clear();
+    file = 'readable';
     calls.length = 0;
     notices.length = 0;
     localStorage.clear();
@@ -215,7 +224,9 @@ describe('private reading places', () => {
     expect(localStorage.getItem('quirehut.reader:old.pdf')).not.toBeNull();
     await dialog.get('.danger').trigger('click');
     await flushPromises();
-    expect(calls.find((c) => c.name === 'clearPlaces')?.args).toEqual({ review: { notes: 1, files: 1, revision: 7 } });
+    expect(calls.find((c) => c.name === 'clearPlaces')?.args).toEqual({
+      review: { notes: 1, files: 1, revision: 7, damaged: false },
+    });
     expect(calls.some((c) => c.name === 'clearPlaces')).toBe(true);
     expect(byHandle.size).toBe(0);
     expect(reader.wrapper.text()).not.toContain('Saved');
@@ -351,6 +362,150 @@ describe('private reading places', () => {
     await flushPromises();
     expect(localStorage.getItem(key)).toBe(changed);
     expect(notices.at(-1)?.tone).toBe('error');
+    w.unmount();
+  });
+
+  const changing = () => calls.filter((c) => c.name === 'setSettings' || c.name === 'clearPlaces');
+
+  it.each(['clear', 'history'] as const)('deletes damaged notes only after a second question: %s', async (action) => {
+    file = 'damaged';
+    const view = await privacy();
+    const { w } = view;
+    view[action].element.focus();
+    await view[action].trigger('click');
+    await flushPromises();
+    const first = w.get('[role="dialog"]');
+    expect(first.text()).toContain('Saved notes couldn’t be read');
+    expect(first.text()).toContain('Nothing has been deleted');
+    expect(document.activeElement?.textContent).toBe('Cancel');
+    await first.get('.danger').trigger('click');
+    await flushPromises();
+    // The second question starts on Cancel again, so pressing Enter twice deletes nothing.
+    const second = w.get('[role="dialog"]');
+    expect(w.findAll('[role="dialog"]')).toHaveLength(1);
+    expect(second.text()).toContain('Delete the damaged notes');
+    expect(second.text()).toContain('can’t undo this');
+    expect(document.activeElement?.textContent).toBe('Cancel');
+    expect(changing()).toHaveLength(0);
+    await second.get('.danger').trigger('click');
+    await flushPromises();
+    expect(changing()).toHaveLength(1);
+    expect(changing()[0]?.args).toMatchObject({ review: { revision: 8, damaged: true } });
+    expect(file).toBe('readable');
+    expect(settings.keepRecents).toBe(action === 'clear');
+    expect(w.find('[role="dialog"]').exists()).toBe(false);
+    expect(document.activeElement).toBe(view[action].element);
+    w.unmount();
+  });
+
+  it('clears and turns history off as usual once damaged notes are deleted', async () => {
+    file = 'damaged';
+    const { w, clear, history } = await privacy();
+    await clear.trigger('click');
+    await flushPromises();
+    for (let i = 0; i < 2; i++) {
+      await w.get('[role="dialog"] .danger').trigger('click');
+      await flushPromises();
+    }
+    for (const button of [clear, history]) {
+      await button.trigger('click');
+      await flushPromises();
+      expect(w.find('[role="dialog"]').exists()).toBe(false);
+    }
+    expect(changing().map((c) => c.name)).toEqual(['clearPlaces', 'clearPlaces', 'setSettings']);
+    expect(settings.keepRecents).toBe(false);
+    w.unmount();
+  });
+
+  it('leaves damaged notes alone when either question is cancelled', async () => {
+    file = 'damaged';
+    const key = 'quirehut.reader:legacy.pdf';
+    localStorage.setItem(key, JSON.stringify([{ page: 0, note: 'Earlier' }]));
+    const { w, clear, history } = await privacy();
+    for (const button of [clear, history])
+      for (const step of [0, 1])
+        for (const cancel of ['Escape', 'Cancel']) {
+          button.element.focus();
+          await button.trigger('click');
+          await flushPromises();
+          if (step) {
+            await w.get('[role="dialog"] .danger').trigger('click');
+            await flushPromises();
+            expect(w.get('[role="dialog"]').text()).toContain('1 earlier note saved under 1 file name');
+          }
+          if (cancel === 'Escape') await w.get('[role="dialog"]').trigger('keydown', { key: 'Escape' });
+          else await w.get('[role="dialog"] [autofocus]').trigger('click');
+          await flushPromises();
+          expect(w.find('[role="dialog"]').exists()).toBe(false);
+          expect(document.activeElement).toBe(button.element);
+        }
+    expect(changing()).toHaveLength(0);
+    expect(file).toBe('damaged');
+    expect(settings.keepRecents).toBe(true);
+    expect(localStorage.getItem(key)).not.toBeNull();
+    w.unmount();
+  });
+
+  it.each(['clear', 'history'] as const)('keeps notes that became readable before the answer: %s', async (action) => {
+    file = 'damaged';
+    const key = 'quirehut.reader:legacy.pdf';
+    localStorage.setItem(key, JSON.stringify([{ page: 0, note: 'Earlier' }]));
+    const view = await privacy();
+    const { w } = view;
+    await view[action].trigger('click');
+    await flushPromises();
+    await w.get('[role="dialog"] .danger').trigger('click');
+    await flushPromises();
+    file = 'readable';
+    byHandle.set('handle-a', [{ page: 1, note: 'Back again' }]);
+    await w.get('[role="dialog"] .danger').trigger('click');
+    await flushPromises();
+    expect(byHandle.size).toBe(1);
+    expect(settings.keepRecents).toBe(true);
+    expect(localStorage.getItem(key)).not.toBeNull();
+    expect(notices.at(-1)).toMatchObject({ title: 'Saved notes changed', tone: 'error' });
+    await view[action].trigger('click');
+    await flushPromises();
+    expect(w.get('[role="dialog"]').text()).toContain('1 note in 1 file');
+    w.unmount();
+  });
+
+  it.each(['clear', 'history'] as const)('offers to try again, never to delete, while notes are locked: %s', async (action) => {
+    file = 'locked';
+    byHandle.set('handle-a', [{ page: 1, note: 'Saved' }]);
+    const view = await privacy();
+    const { w } = view;
+    const again = () => w.findAll('[role="dialog"] button').find((b) => b.text() === 'Try again');
+    await view[action].trigger('click');
+    await flushPromises();
+    for (let i = 0; i < 2; i++) {
+      const dialog = w.get('[role="dialog"]');
+      expect(dialog.text()).toContain('Saved notes can’t be opened right now');
+      expect(dialog.text()).not.toMatch(/delete/i);
+      expect(dialog.find('.danger').exists()).toBe(false);
+      await again()!.trigger('click');
+      await flushPromises();
+    }
+    expect(calls.filter((c) => c.name === 'reviewPlaces')).toHaveLength(3);
+    file = 'readable';
+    await again()!.trigger('click');
+    await flushPromises();
+    expect(w.get('[role="dialog"]').text()).toContain('1 note in 1 file');
+    // Another program takes the file after the question. The answer is not used a second time.
+    file = 'locked';
+    await w.get('[role="dialog"] .danger').trigger('click');
+    await flushPromises();
+    expect(w.get('[role="dialog"]').text()).toContain('Saved notes can’t be opened right now');
+    expect(byHandle.size).toBe(1);
+    expect(settings.keepRecents).toBe(true);
+    file = 'readable';
+    await again()!.trigger('click');
+    await flushPromises();
+    expect(w.get('[role="dialog"]').text()).toContain('1 note in 1 file');
+    expect(byHandle.size).toBe(1);
+    await w.get('[role="dialog"] [autofocus]').trigger('click');
+    await flushPromises();
+    expect(byHandle.size).toBe(1);
     w.unmount();
   });
 });

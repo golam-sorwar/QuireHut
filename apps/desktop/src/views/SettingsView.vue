@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { clearedPlaces } from '@/editor/lastPlace';
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
 import type { PlaceReview } from '@/bindings/PlaceReview';
 import type { ScratchPlace } from '@/bindings/ScratchPlace';
 import type { Settings } from '@/bindings/Settings';
@@ -15,9 +15,9 @@ import LanguageManager from '@/components/LanguageManager.vue';
 import ModalDialog from '@/components/ModalDialog.vue';
 import SegmentedControl from '@/components/SegmentedControl.vue';
 import ToggleSwitch from '@/components/ToggleSwitch.vue';
-import { call } from '@/lib/bridge';
+import { asError, call } from '@/lib/bridge';
 import { settingsAt } from '@/lib/components';
-import { bytes, plural } from '@/lib/format';
+import { bytes, notesLocked, plural } from '@/lib/format';
 import type { IconName } from '@/lib/icons';
 import { languages, refreshLanguages } from '@/lib/languages';
 import { combo, commands, label, pressed, type CommandName } from '@/lib/shortcuts';
@@ -94,7 +94,11 @@ const pending = shallowRef<{
   earlier: Pick<PlaceReview, 'notes' | 'files'>;
   answer: (approved: boolean) => void;
 }>();
-onBeforeUnmount(() => pending.value?.answer(false));
+const trouble = shallowRef<{ damaged: boolean; answer: (go: boolean) => void }>();
+onBeforeUnmount(() => {
+  pending.value?.answer(false);
+  trouble.value?.answer(false);
+});
 let busy = false;
 
 function changeHistory(on: boolean) {
@@ -103,30 +107,65 @@ function changeHistory(on: boolean) {
   else void reviewNotes(true);
 }
 
+async function explainTrouble(damaged: boolean) {
+  const go = await new Promise<boolean>((answer) => {
+    trouble.value = { damaged, answer };
+  });
+  trouble.value = undefined;
+  // The next question opens as a new window, so it starts on Cancel and gives the focus back.
+  await nextTick();
+  return go;
+}
+
+/** Nothing when the person stopped. Damaged notes come back only after the offer to delete them was taken. */
+async function savedNotes(): Promise<PlaceReview | undefined> {
+  for (;;) {
+    try {
+      const review = await call('reviewPlaces');
+      return !review.damaged || (await explainTrouble(true)) ? review : undefined;
+    } catch (e) {
+      if (!notesLocked(asError(e))) throw e;
+      if (!(await explainTrouble(false))) return undefined;
+    }
+  }
+}
+
 async function reviewNotes(turnOff: boolean) {
   if (busy) return;
   busy = true;
   try {
-    const review = await call('reviewPlaces');
+    // Trying again starts with a new count and a new question. An old answer is never used twice.
+    while (await deleteNotes(turnOff));
+  } finally {
+    busy = false;
+  }
+}
+
+/** Tells whether to start again, after another program held the notes. */
+async function deleteNotes(turnOff: boolean): Promise<boolean> {
+  try {
+    const review = await savedNotes();
+    if (!review) return false;
     const earlier = earlierNotes();
     if (!earlier) {
       notify('Couldn’t check earlier notes', 'Nothing was changed. Try again.', 'error');
-      return;
+      return false;
     }
-    if (review.notes || earlier.notes) {
+    if (review.notes || review.damaged || earlier.notes) {
       const approved = await new Promise<boolean>((answer) => {
         pending.value = { turnOff, review, earlier, answer };
       });
       pending.value = undefined;
-      if (!approved) return;
+      if (!approved) return false;
       if (!earlierNotesUnchanged(earlier.entries)) {
         notify('Earlier notes changed', 'Nothing was changed. Review the notes again.', 'error');
-        return;
+        return false;
       }
     }
     if (turnOff) {
-      await saveSettings({ keepRecents: false }, review);
-      if (settings.keepRecents) return;
+      let failure: unknown;
+      await saveSettings({ keepRecents: false }, review, (e) => (failure = e));
+      if (failure) throw failure;
       await refreshHistory();
     } else {
       await call('clearPlaces', { review });
@@ -135,21 +174,27 @@ async function reviewNotes(turnOff: boolean) {
     try {
       if (!earlierNotesUnchanged(earlier.entries)) {
         notify('Earlier notes changed', 'Those notes were kept. Review them again.', 'error');
-        return;
+        return false;
       }
       for (const key of earlier.entries.keys()) localStorage.removeItem(key);
     } catch {
       notify('Couldn’t clear all earlier notes', 'Check your private notes and try again.', 'error');
-      return;
+      return false;
     } finally {
       if (!turnOff && settings.keepRecents) clearedPlaces.value++;
     }
     if (!turnOff) notify('Private notes cleared', 'Saved reading places and notes were removed from this computer.');
   } catch (e) {
-    report(e);
-  } finally {
-    busy = false;
+    const why = asError(e);
+    if (notesLocked(why)) {
+      await nextTick();
+      return explainTrouble(false);
+    }
+    if (why.code === 'inputChanged')
+      notify('Saved notes changed', 'Nothing was deleted. Choose the action again to see what is saved now.', 'error');
+    else report(e);
   }
+  return false;
 }
 const speeds: Record<Settings['resource'], string> = {
   auto: 'Follows this computer. Slower on battery, or when memory is low.',
@@ -576,10 +621,36 @@ const parts = computed(() => {
       </div>
     </div>
     <ModalDialog
+      v-if="trouble"
+      :title="trouble.damaged ? 'Saved notes couldn’t be read' : 'Saved notes can’t be opened right now'"
+      @close="trouble.answer(false)"
+    >
+      <template v-if="trouble.damaged">
+        <p>The private notes and reading positions saved on this computer are damaged, so they can’t be shown or counted.</p>
+        <p>Nothing has been deleted. You can keep them as they are, or delete them to start again.</p>
+      </template>
+      <p v-else>Another program may be using them, or access is denied. Nothing was changed.</p>
+      <div class="actions">
+        <button type="button" class="btn" autofocus @click="trouble.answer(false)">Cancel</button>
+        <button type="button" class="btn" :class="trouble.damaged ? 'danger' : 'primary'" @click="trouble.answer(true)">
+          {{ trouble.damaged ? 'Delete saved notes…' : 'Try again' }}
+        </button>
+      </div>
+    </ModalDialog>
+    <ModalDialog
       v-if="pending"
-      :title="pending.turnOff ? 'Turn off file history?' : 'Clear private notes?'"
+      :title="
+        pending.review.damaged
+          ? pending.turnOff
+            ? 'Delete the damaged notes and turn off file history?'
+            : 'Delete the damaged notes?'
+          : pending.turnOff
+            ? 'Turn off file history?'
+            : 'Clear private notes?'
+      "
       @close="pending.answer(false)"
     >
+      <p v-if="pending.review.damaged">All private notes saved in QuireHut will be deleted. They can’t be counted first.</p>
       <p v-if="pending.review.notes">
         {{ plural(pending.review.notes, 'note') }} in {{ plural(pending.review.files, 'file') }} will be deleted.
       </p>
@@ -593,7 +664,7 @@ const parts = computed(() => {
       <div class="actions">
         <button type="button" class="btn" autofocus @click="pending.answer(false)">Cancel</button>
         <button type="button" class="btn danger" @click="pending.answer(true)">
-          {{ pending.turnOff ? 'Turn off history' : 'Clear private notes' }}
+          {{ pending.turnOff ? 'Turn off history' : pending.review.damaged ? 'Delete damaged notes' : 'Clear private notes' }}
         </button>
       </div>
     </ModalDialog>

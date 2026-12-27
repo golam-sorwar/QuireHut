@@ -463,6 +463,8 @@ If another app changes the PDF, **My places** shows how many earlier notes it fo
 
 **Settings → Privacy → Clear private notes** removes saved places, notes and reading positions for all PDFs. Turning off file history also clears them. If you have notes, check the counts before confirming. **Cancel** is selected first.
 
+If you see **Saved notes couldn’t be read**, the saved notes are damaged. Nothing is deleted unless you choose **Delete saved notes…** and confirm once more. After that you can add notes, clear them and turn off file history again. If you see **Saved notes can’t be opened right now**, another program may be using them, or access is denied. Choose **Try again**.
+
 ## Many files
 
 **Batch** runs the same steps on many files. One damaged file doesn't stop the rest. Save the steps as a recipe to reuse them, or attach them to a folder so new files are handled while the application is open.
