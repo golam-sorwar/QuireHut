@@ -88,6 +88,34 @@ const requested = wanted.split(',').map((s) => s.trim()).filter(Boolean);
 const localMac = platform === 'darwin' && !process.env.APPLE_CERTIFICATE;
 if (localMac && requested.includes('dmg') && !requested.includes('app')) requested.unshift('app');
 run('pnpm', ['tauri', 'bundle', '--config', config('bundle.json', bundle), '--bundles', requested.join(',')], app);
+if (platform === 'win32' && requested.includes('nsis')) {
+  // Build the smaller Standard installer without the embedded WebView2 runtime alongside the full offline one.
+  const nsisDir = join(root, 'target/release/bundle/nsis');
+  const fullStage = mkdtempSync(join(root, 'target/release/bundle/.nsis-full-'));
+  const standardDir = join(root, 'target/release/bundle/nsis-standard');
+  const fullFiles = readdirSync(nsisDir).filter((f) => f.endsWith('.exe'));
+  if (fullFiles.length !== 1) throw new Error(`Expected one full offline Windows installer, found: ${fullFiles.join(', ')}`);
+  copyFileSync(join(nsisDir, fullFiles[0]), join(fullStage, fullFiles[0]));
+  try {
+    const standardBundle = {
+      ...bundle,
+      windows: {
+        webviewInstallMode: { type: 'skip' },
+        nsis: { installerHooks: 'installer-standard.nsh' },
+      },
+    };
+    run('pnpm', ['tauri', 'bundle', '--config', config('bundle-standard.json', standardBundle), '--bundles', 'nsis'], app);
+    const stdFiles = readdirSync(nsisDir).filter((f) => f.endsWith('.exe'));
+    if (stdFiles.length !== 1) throw new Error(`Expected one standard Windows installer, found: ${stdFiles.join(', ')}`);
+    rmSync(standardDir, { recursive: true, force: true });
+    mkdirSync(standardDir, { recursive: true });
+    const stdName = stdFiles[0].replace(/-setup\.exe$/i, '-standard-setup.exe');
+    renameSync(join(nsisDir, stdFiles[0]), join(standardDir, stdName));
+    copyFileSync(join(fullStage, fullFiles[0]), join(nsisDir, fullFiles[0]));
+  } finally {
+    rmSync(fullStage, { recursive: true, force: true });
+  }
+}
 if (localMac && requested.includes('app')) {
   const identity = process.env.APPLE_SIGNING_IDENTITY || '-';
   const appBundle = join(root, 'target/release/bundle/macos/QuireHut.app');

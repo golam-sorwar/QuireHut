@@ -26,6 +26,7 @@ expected_payload=(
   "QuireHut-media-source.tar"
   "QuireHut-windows-x64-setup.exe"
   "QuireHut-windows-x64-setup.exe.sig"
+  "QuireHut-windows-x64-standard-setup.exe"
   "latest.json"
 )
 for f in "${expected_payload[@]}"; do
@@ -317,7 +318,7 @@ reject failed_result all 'is failure'
 cp -r all no_intel && rm no_intel/QuireHut-macos-intel.dmg
 reject missing_intel_local no_intel 'QuireHut-macos-intel.dmg'
 cp -r all extra_local && echo extra > extra_local/extra.bin
-reject extra_local extra_local '16-file set'
+reject extra_local extra_local '17-file set'
 cp -r all bad_payload && echo altered > bad_payload/latest.json
 reject altered_payload bad_payload 'does not match SHA256SUMS.txt'
 PROMOTE_MANIFEST_SHA256=$(printf '0%.0s' {1..64}) reject altered_manifest_digest all 'does not match PROMOTE_MANIFEST_SHA256'
@@ -326,7 +327,7 @@ reject empty_local empty_local 'empty, or not a regular file'
 cp -r all linked_local && ln -sf "$TEST_DIR/all/latest.json" linked_local/latest.json
 reject linked_local linked_local 'empty, or not a regular file'
 cp -r all short_list && sed -i.bak '$d' short_list/SHA256SUMS.txt && rm short_list/SHA256SUMS.txt.bak
-PROMOTE_MANIFEST_SHA256=$(sha256sum short_list/SHA256SUMS.txt | awk '{print $1}') reject short_list short_list 'exact expected 15 payload'
+PROMOTE_MANIFEST_SHA256=$(sha256sum short_list/SHA256SUMS.txt | awk '{print $1}') reject short_list short_list 'exact expected 16 payload'
 cp -r all bad_line && echo 'one two three' >> bad_line/SHA256SUMS.txt
 PROMOTE_MANIFEST_SHA256=$(sha256sum bad_line/SHA256SUMS.txt | awk '{print $1}') reject bad_line bad_line 'malformed line'
 
@@ -347,7 +348,7 @@ reject changed all 'another commit'
 reject draft_extra_file all 'other files'
 reject draft_missing_intel all 'other files'
 reject altered_draft_manifest all 'checksums are not those'
-reject draft_download_extra all '16-file set'
+reject draft_download_extra all '17-file set'
 reject damaged all 'damaged'
 
 # Changes while the promotion was waiting or downloading

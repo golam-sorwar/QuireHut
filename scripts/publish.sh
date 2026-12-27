@@ -3,9 +3,9 @@
 # invoked on the exact current main commit for golam-sorwar/QuireHut, the referenced draft workflow
 # run and all its artifacts/jobs match and succeeded, a manual full CI run passed on the exact same
 # commit, the reconstructed SHA256SUMS.txt digest matches PROMOTE_MANIFEST_SHA256, and the draft
-# holds the exact verified 16-file release set. The version tag must not exist yet: GitHub would keep
+# holds the exact verified 17-file release set. The version tag must not exist yet: GitHub would keep
 # it where it is and publish the draft on that commit.
-# publish.sh --check-draft | --check-publish | <folder with the 16 release files>
+# publish.sh --check-draft | --check-publish | <folder with the 17 release files>
 set -euo pipefail
 stop() { echo "::error::$*"; exit 1; }
 export LC_ALL=C
@@ -179,6 +179,7 @@ expected_files=(
   "QuireHut-media-source.tar"
   "QuireHut-windows-x64-setup.exe"
   "QuireHut-windows-x64-setup.exe.sig"
+  "QuireHut-windows-x64-standard-setup.exe"
   "SHA256SUMS.txt"
   "latest.json"
 )
@@ -187,7 +188,7 @@ expected_payload_sorted=$(printf '%s\n' "${expected_files[@]}" | grep -vxF 'SHA2
 
 [ -s "$files/QuireHut-macos-intel.dmg" ] || stop "Missing Intel Mac installer QuireHut-macos-intel.dmg."
 actual_files=$(cd "$files" && ls -A | LC_ALL=C sort)
-diff <(printf '%s\n' "$expected_sorted") <(printf '%s\n' "$actual_files") || stop "Release folder does not match the exact expected 16-file set."
+diff <(printf '%s\n' "$expected_sorted") <(printf '%s\n' "$actual_files") || stop "Release folder does not match the exact expected 17-file set."
 for name in "${expected_files[@]}"; do
   [ -f "$files/$name" ] && [ ! -L "$files/$name" ] && [ -s "$files/$name" ] || stop "Release file $name is missing, empty, or not a regular file."
 done
@@ -195,7 +196,7 @@ done
 manifest_sha=$(sha256sum "$files/SHA256SUMS.txt" | awk '{print $1}')
 [ "$manifest_sha" = "$PROMOTE_MANIFEST_SHA256" ] || stop "SHA256SUMS.txt digest ($manifest_sha) does not match PROMOTE_MANIFEST_SHA256 ($PROMOTE_MANIFEST_SHA256)."
 manifest_entries=$(awk '{if (NF != 2) exit 1; sub(/^\*/, "", $2); print $2}' "$files/SHA256SUMS.txt" | LC_ALL=C sort) || stop "SHA256SUMS.txt has a malformed line."
-diff <(printf '%s\n' "$expected_payload_sorted") <(printf '%s\n' "$manifest_entries") || stop "SHA256SUMS.txt does not list the exact expected 15 payload files."
+diff <(printf '%s\n' "$expected_payload_sorted") <(printf '%s\n' "$manifest_entries") || stop "SHA256SUMS.txt does not list the exact expected 16 payload files."
 (cd "$files" && sha256sum --check --quiet SHA256SUMS.txt) || stop "A local file does not match SHA256SUMS.txt."
 
 # Everything is looked up by the accepted ID, never by the tag, which another draft could share.
@@ -225,7 +226,7 @@ got=$(mktemp -d)
 trap 'rm -rf "$got"' EXIT
 gh release download "$tag" --dir "$got"
 downloaded_files=$(cd "$got" && ls -A | LC_ALL=C sort)
-diff <(printf '%s\n' "$expected_sorted") <(printf '%s\n' "$downloaded_files") || stop "Downloaded draft files do not match the expected 16-file set."
+diff <(printf '%s\n' "$expected_sorted") <(printf '%s\n' "$downloaded_files") || stop "Downloaded draft files do not match the expected 17-file set."
 cmp "$files/SHA256SUMS.txt" "$got/SHA256SUMS.txt" || stop "The checksums are not those of this build."
 (cd "$got" && sha256sum --check --quiet SHA256SUMS.txt) || stop "A file of the draft is damaged."
 

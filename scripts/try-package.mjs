@@ -142,6 +142,15 @@ if (platform === 'linux') {
   }
   assert.equal(installedVersion(), expectedVersion, 'the disk image has a different version');
 } else {
+  assert.ok(existsSync(file('-standard-setup.exe')), 'missing standard Windows installer');
+  const fullSize = readFileSync(file('-setup.exe')).length;
+  const standardSize = readFileSync(file('-standard-setup.exe')).length;
+  assert.ok(
+    standardSize < fullSize - 100 * 1024 * 1024,
+    `standard installer (${standardSize}) should be much smaller than full offline (${fullSize})`,
+  );
+  run(file('-standard-setup.exe'), ['/S']);
+  for (let i = 0; i < 60 && !existsSync(join(dir, 'quirehut-cli.exe')); i++) await wait(1000);
   run(file('-setup.exe'), ['/S']);
   for (let i = 0; i < 60 && !existsSync(join(dir, 'quirehut-cli.exe')); i++) await wait(1000);
   const registered = JSON.parse(execFileSync('powershell', ['-NoProfile', '-Command', String.raw`
