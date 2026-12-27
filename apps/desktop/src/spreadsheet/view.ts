@@ -30,6 +30,8 @@ export interface SheetView extends Position {
   readonly allRows: number[];
   readonly columns: number[];
   readonly widths: number[];
+  filter: { label: string; clear: () => void } | null;
+  sort: { label: string; clear: () => void } | null;
   order: number[] | null;
   table: DataTable | null;
   compare: DataTable | null;
@@ -104,7 +106,7 @@ export function sheetView(
   const original = new Map(sheet.rows.map((r) => [r.row, r.cells]));
   const rowIndex = computed(() => new Map(view.table?.rows.map((r, i) => [r.sourceRow, i])));
   const allRows = computed(() => {
-    if (view.table) return [sheet.heading, ...rowIndex.value.keys()];
+    if (view.table) return [view.heading, ...rowIndex.value.keys()];
     // A quoted field may span several physical lines. Keep their source numbers,
     // but do not count continuation lines as empty records.
     if (sheet.delimiter) return sheet.rows.map((row) => row.row);
@@ -122,6 +124,8 @@ export function sheetView(
     grid: null,
     table,
     compare: null,
+    filter: null,
+    sort: null,
     order: null,
     menu: [],
     copy: null,
@@ -145,7 +149,7 @@ export function sheetView(
       return widths.value;
     },
     cell(row, column) {
-      if (view.table) return tableCell(view.table, rowIndex.value, sheet.heading, row, column);
+      if (view.table) return tableCell(view.table, rowIndex.value, view.heading, row, column);
       const cells = original.get(row);
       if (!cells) return;
       if (cells[column - 1]?.column === column) return cells[column - 1];

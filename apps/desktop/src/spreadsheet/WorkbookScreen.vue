@@ -114,6 +114,16 @@ function sheetKey(e: KeyboardEvent, index: number) {
     </button>
   </div>
   <div class="messages scroll">
+    <div v-if="view.filter || view.sort" class="row wrap applied">
+      <template v-if="view.filter"
+        ><span class="clip grow">{{ view.filter.label }}</span
+        ><button type="button" class="btn quiet" @click="view.filter.clear">Clear</button></template
+      >
+      <template v-if="view.sort"
+        ><span class="clip grow">{{ view.sort.label }}</span
+        ><button type="button" class="btn quiet" @click="view.sort.clear">Original order</button></template
+      >
+    </div>
     <div v-if="!view.confirmed" class="row wrap check">
       <p>Row {{ view.heading }} looks like the heading.</p>
       <button class="btn" type="button" @click="view.confirmed = true">Use row {{ view.heading }}</button>
@@ -160,7 +170,23 @@ function sheetKey(e: KeyboardEvent, index: number) {
         "
       >
         <template #cell="{ row, column, text }"
-          ><span class="entry clip" :style="style(row, column)">{{ text }}</span></template
+          ><span class="entry clip" :style="style(row, column)"
+            ><button
+              v-if="panels['./filter.vue'] && view.rows[row - 1] === view.heading"
+              type="button"
+              class="filter-heading"
+              @pointerdown.stop.prevent
+              :aria-label="'Filter ' + (text || columnName(view.columns[column - 1]!))"
+              tabindex="-1"
+              @click.stop="
+                grid?.focus();
+                grid?.select(row, column);
+                view.panel = 'filter';
+              "
+            >
+              <AppIcon name="chevron-down" :size="14" /></button
+            >{{ text }}</span
+          ></template
         >
       </WorkGrid>
       <p v-else class="hint">This sheet is empty.</p>
@@ -325,5 +351,13 @@ function sheetKey(e: KeyboardEvent, index: number) {
 }
 .status .row {
   margin-left: auto;
+}
+.applied {
+  padding: 4px 16px;
+}
+.filter-heading {
+  float: right;
+  color: inherit;
+  height: 100%;
 }
 </style>
