@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
-import { prepare, requiredJobs } from './prepare-release.mjs';
+import { github, prepare, requiredJobs } from './prepare-release.mjs';
 import { planRetry } from './ci-recover.mjs';
 
 const version = JSON.parse(readFileSync('apps/desktop/package.json')).version;
@@ -877,4 +877,118 @@ test('the step that writes a draft looks at CI immediately before and writes not
   const manual = steps('', '--check-ci');
   equal(manual.status, 0, manual.stderr);
   ok(!manual.log.includes('check --check-ci'));
+});
+
+// Each reply is a text, or the error that the command gives. Time passes only in pauses and in a hanging request.
+function client(...replies) {
+  const calls = [];
+  const pauses = [];
+  let now = 0;
+  const api = github({
+    now: () => now,
+    pause: (ms) => {
+      pauses.push(ms);
+      now += ms;
+    },
+    run: (_, args, { timeout }) => {
+      calls.push({ args, timeout });
+      const reply = replies.shift();
+      ok(reply, 'An unexpected request');
+      if (typeof reply === 'string') return reply;
+      if (reply.code === 'ETIMEDOUT') now += timeout;
+      throw Object.assign(new Error('Command failed'), reply);
+    },
+  });
+  return { ...api, calls, pauses, elapsed: () => now };
+}
+const http = (status) => ({ status: 1, stderr: 'gh: Reply of the server (HTTP ' + status + ')\n' });
+const broken = { status: 1, stderr: 'read tcp 10.1.0.4:443: read: connection reset by peer\n' };
+const hanging = { code: 'ETIMEDOUT', stderr: '' };
+
+test('two interrupted reads are followed by a third one that counts', async () => {
+  for (const errors of [
+    [http(502), broken],
+    [http(429), http(500)],
+    [http(503), http(504)],
+    [hanging, { status: 1, stderr: 'error connecting to api.github.com\n' }],
+    [
+      { status: 1, stderr: 'Get "https://api.github.com/x": dial tcp: i/o timeout\n' },
+      { status: 1, stderr: 'Get "https://api.github.com/x": unexpected EOF\n' },
+    ],
+  ]) {
+    const c = client(...errors, '{"sha":"a"}');
+    deepEqual(await c.get('commits/main'), { sha: 'a' });
+    equal(c.calls.length, 3);
+    deepEqual(c.pauses, [2000, 4000]);
+    ok(c.calls.every(({ args }) => args.at(-1).endsWith('/commits/main') && !args.includes('--method')));
+  }
+});
+
+test('a third interrupted read ends the controller', async () => {
+  for (const error of [http(502), broken, hanging]) {
+    const c = client(error, error, error);
+    await rejects(async () => c.get('commits/main'), /Command failed/);
+    equal(c.calls.length, 3);
+    ok(c.elapsed() <= 60000, 'All tries together stay within the limit of one read');
+  }
+});
+
+test('a refusal, a missing object and a wrong answer are never asked for again', async () => {
+  for (const reply of [
+    http(401),
+    http(403),
+    http(404),
+    http(422),
+    http(501),
+    { status: 1, stderr: 'gh: connection reset by peer is the name of nothing (HTTP 404)\n' },
+    { status: 1, stderr: 'tls: failed to verify certificate: x509: certificate has expired\n' },
+    { status: 4, stderr: 'To use GitHub CLI in a GitHub Actions workflow, set the GH_TOKEN environment variable.\n' },
+    { code: 'ENOBUFS', stderr: '' },
+    '{"sha":',
+    '<html>',
+  ]) {
+    const c = client(reply);
+    await rejects(async () => c.get('commits/main'));
+    equal(c.calls.length, 1);
+    deepEqual(c.pauses, []);
+  }
+});
+
+test('a write that fails once is never sent again', async () => {
+  for (const path of ['actions/workflows/release.yml/dispatches', 'actions/runs/2/cancel']) {
+    for (const error of [http(502), http(429), broken, hanging]) {
+      const c = client(error);
+      await rejects(async () => c.post(path, {}), /Command failed/);
+      equal(c.calls.length, 1);
+      ok(c.calls[0].args.includes('POST'));
+      deepEqual(c.pauses, []);
+    }
+  }
+});
+
+test('repeated reads never pass the deadline that a title or a read already has', async () => {
+  const late = client(hanging);
+  await rejects(async () => late.get('actions/runs/2', 1000));
+  deepEqual([late.calls.length, late.calls[0].timeout, late.elapsed()], [1, 1000, 1000]);
+  const some = client(http(502), http(502));
+  await rejects(async () => some.get('actions/runs/2', 5000), /Command failed/);
+  equal(some.calls.length, 2);
+  ok(some.elapsed() <= 5000);
+  for (const limit of [60000, 30000, 7000]) {
+    const c = client(hanging, hanging, hanging);
+    await rejects(async () => c.get('actions/runs/2', limit), /Command failed/);
+    ok(c.elapsed() <= limit);
+  }
+});
+
+test('repeated reads cannot use up the requests that the token has in an hour', async () => {
+  const c = client(
+    ...Array(100)
+      .fill([http(502), '{}'])
+      .flat(),
+    http(502),
+  );
+  for (let n = 0; n < 100; n++) await c.get('commits/main');
+  await rejects(async () => c.get('commits/main'), /Command failed/);
+  equal(c.calls.length, 201);
 });

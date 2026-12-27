@@ -416,21 +416,62 @@ export async function prepare(env, { get, post, verify, checkDraft, wait, planRe
   };
 }
 
-function api(path, body, timeout = 60000) {
-  const args = ['api', '-H', 'X-GitHub-Api-Version: 2026-03-10', 'repos/' + repository + '/' + path];
-  if (body) args.push('--method', 'POST', '--input', '-');
-  const text = execFileSync('gh', args, {
-    input: JSON.stringify(body),
-    encoding: 'utf8',
-    stdio: ['pipe', 'pipe', 'inherit'],
-    maxBuffer: 8 * 1024 * 1024,
-    timeout,
-  });
-  return text && JSON.parse(text);
+const temporary = new Set([429, 500, 502, 503, 504]);
+const interrupted =
+  /connection (?:reset|refused|timed out)|error connecting to|network is unreachable|no such host|i\/o timeout|TLS handshake timeout|deadline exceeded|\bEOF\b/i;
+
+// The server's verdict comes first. Without one, only a broken connection or a time limit may be tried again.
+function mayPass(error) {
+  const message = String(error.stderr ?? '');
+  const status = message.match(/\bHTTP (\d{3})\b/)?.[1];
+  return status ? temporary.has(Number(status)) : error.code === 'ETIMEDOUT' || interrupted.test(message);
+}
+
+// Reads are repeated twice within the time that one read may take. A write is never repeated, since an
+// interrupted one may have arrived.
+export function github({ run = execFileSync, pause = sleep, now = Date.now } = {}) {
+  // All runs of the repository share 1,000 requests in an hour. Waiting for both runs takes about 600.
+  let spare = 100;
+  function send(path, timeout, body) {
+    const args = ['api', '-H', 'X-GitHub-Api-Version: 2026-03-10', 'repos/' + repository + '/' + path];
+    if (body) args.push('--method', 'POST', '--input', '-');
+    let text;
+    try {
+      text = run('gh', args, {
+        input: JSON.stringify(body),
+        encoding: 'utf8',
+        stdio: 'pipe',
+        maxBuffer: 8 * 1024 * 1024,
+        timeout,
+      });
+    } catch (error) {
+      console.error(String(error.stderr ?? '').trim() || error.code || 'The request failed');
+      throw error;
+    }
+    return text && JSON.parse(text);
+  }
+  return {
+    async get(path, timeout = 60000) {
+      const deadline = now() + timeout;
+      for (const delay of [2000, 4000, null]) {
+        try {
+          // Three hanging tries and both pauses together take one minute.
+          return send(path, Math.min(18000, deadline - now()));
+        } catch (error) {
+          if (delay === null || !mayPass(error) || now() + delay >= deadline || spare === 0) throw error;
+          spare--;
+          console.error('Reading again in ' + delay / 1000 + ' seconds');
+          await pause(delay);
+        }
+      }
+    },
+    post: async (path, body) => send(path, 60000, body),
+  };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const { planRetry } = await import('./ci-recover.mjs');
+  const { get, post } = github();
   const report = (line) => {
     appendFileSync(process.env.GITHUB_STEP_SUMMARY, line + '\n');
     console.log(line);
@@ -438,9 +479,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   try {
     ok(execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim() === process.env.GITHUB_SHA);
     const outputs = await prepare(process.env, {
-      get: (path, timeout) =>
-        path.endsWith('/logs') ? readJobLog(repository, path.split('/')[2]) : api(path, undefined, timeout),
-      post: api,
+      get: (path, timeout) => (path.endsWith('/logs') ? readJobLog(repository, path.split('/')[2]) : get(path, timeout)),
+      post,
       report,
       planRetry,
       wait: sleep,
