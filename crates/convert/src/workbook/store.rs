@@ -1,12 +1,17 @@
 //! Positions in a sheet are zero-based. Only source_row and the wire metadata use file addresses.
 mod fill;
-use super::{csv, excel, missing, others};
+use super::{
+    csv,
+    edit::{shift_formula_changes, shift_rect, Change},
+    excel, missing, others,
+};
 use crate::{builtin::numbers, data::transform};
 use ff_core::{
     DataCellType, DataImportOptions, DataRow, FfError, Result, SheetCell, SheetContent, SheetInfo, SheetKind,
     SheetLook, WorkbookSummary,
 };
-pub use fill::Fill;
+pub use fill::{BulkStep, Fill};
+use serde_json::Value;
 use std::{
     borrow::Cow,
     collections::HashMap,
@@ -66,6 +71,89 @@ pub(super) struct Row {
     pub source: u32,
 }
 
+struct LayoutSnapshot {
+    hidden_rows: Vec<usize>,
+    hidden_columns: Vec<usize>,
+    merged: Vec<[usize; 4]>,
+    widths: Vec<f64>,
+    frozen_rows: usize,
+    frozen_columns: usize,
+    heading: usize,
+    sheet_heading: usize,
+    name: String,
+    sheets: Vec<SheetInfo>,
+    rows: usize,
+    columns: usize,
+}
+
+struct LayoutView {
+    snapshot: LayoutSnapshot,
+    row_shifts: Vec<Change>,
+    col_shifts: Vec<Change>,
+    all_shifts: Vec<Change>,
+    row_count: usize,
+    col_count: usize,
+    contiguous_rows: bool,
+    steps: Vec<Value>,
+}
+
+impl LayoutView {
+    fn orig_row_index(&self, view_row: usize) -> Option<usize> {
+        let mut r = view_row + 1;
+        for shift in self.row_shifts.iter().rev() {
+            r = shift.reverse_remap(r)?;
+        }
+        r.checked_sub(1).filter(|&i| i < self.snapshot.rows)
+    }
+    fn orig_col_index(&self, view_col: usize) -> Option<usize> {
+        let mut c = view_col + 1;
+        for shift in self.col_shifts.iter().rev() {
+            c = shift.reverse_remap(c)?;
+        }
+        c.checked_sub(1).filter(|&i| i < self.snapshot.columns)
+    }
+    fn orig_cell(&self, view_row: usize, view_col: usize) -> Option<(usize, usize)> {
+        Some((self.orig_row_index(view_row)?, self.orig_col_index(view_col)?))
+    }
+    fn orig_to_view(&self, orig_row_1: usize, orig_col_1: usize) -> Option<(usize, usize)> {
+        let mut r = orig_row_1;
+        let mut c = orig_col_1;
+        for shift in &self.all_shifts {
+            if shift.row {
+                r = shift.remap(r).ok()??;
+            } else {
+                c = shift.remap(c).ok()??;
+            }
+        }
+        Some((r, c))
+    }
+}
+
+fn valid_sheet_name(name: &str, sheets: &[SheetInfo]) -> Result<()> {
+    if name.trim().is_empty()
+        || name.trim() != name
+        || name.encode_utf16().count() > 31
+        || name.contains(['*', '?', ':', '/', '\\', '[', ']'])
+        || name.chars().any(char::is_control)
+        || name.starts_with('\'')
+        || name.ends_with('\'')
+        || name.eq_ignore_ascii_case("history")
+        || sheets.iter().any(|s| s.name.eq_ignore_ascii_case(name))
+    {
+        return Err(FfError::invalid(
+            "Choose a different sheet name of up to 31 characters.",
+        ));
+    }
+    Ok(())
+}
+
+fn step_usize(step: &Value, key: &str) -> Result<usize> {
+    step[key]
+        .as_u64()
+        .and_then(|v| usize::try_from(v).ok())
+        .ok_or_else(|| FfError::invalid("Check the selected layout position."))
+}
+
 pub struct Store {
     pub(super) summary: WorkbookSummary,
     pub(super) sheet: SheetContent,
@@ -79,6 +167,8 @@ pub struct Store {
     pub(super) imported: others::Imported,
     // A far-right value on a mostly empty sheet must never allocate all cells to its left.
     pub fill: Option<Fill>,
+    pub bulk: Vec<BulkStep>,
+    layout: Option<Box<LayoutView>>,
     /// Array anchors and their last cells, both in one-based file coordinates.
     pub spill_ends: HashMap<(usize, usize), (usize, usize)>,
     changes: HashMap<(usize, usize), SheetCell>,
@@ -183,6 +273,8 @@ impl Store {
             imported: Default::default(),
             inferred: vec![],
             fill: None,
+            bulk: Vec::new(),
+            layout: None,
             spill_ends: HashMap::new(),
             changes: HashMap::new(),
             sparse: HashMap::new(),
@@ -228,10 +320,420 @@ impl Store {
                 .collect();
     }
     pub fn rows(&self) -> usize {
-        self.rows.len()
+        self.layout.as_ref().map_or(self.rows.len(), |lv| lv.row_count)
     }
     pub fn columns(&self) -> usize {
-        self.columns
+        self.layout.as_ref().map_or(self.columns, |lv| lv.col_count)
+    }
+    pub fn layout_steps(&self) -> &[Value] {
+        self.layout.as_deref().map_or(&[], |lv| &lv.steps)
+    }
+    pub fn all_shifts_count(&self) -> usize {
+        self.layout.as_deref().map_or(0, |lv| lv.all_shifts.len())
+    }
+    pub fn set_bulk(&mut self, next: Vec<BulkStep>) -> Vec<BulkStep> {
+        std::mem::replace(&mut self.bulk, next)
+    }
+    pub fn bulk(&self) -> &[BulkStep] {
+        &self.bulk
+    }
+    pub fn map_orig_to_view(&self, orig_row_1: usize, orig_col_1: usize) -> Option<(usize, usize)> {
+        match &self.layout {
+            Some(lv) => lv.orig_to_view(orig_row_1, orig_col_1),
+            None => Some((orig_row_1, orig_col_1)),
+        }
+    }
+    pub fn view_to_orig(&self, view_row_1: usize, view_col_1: usize) -> Option<(usize, usize)> {
+        match &self.layout {
+            Some(lv) => lv
+                .orig_cell(view_row_1.checked_sub(1)?, view_col_1.checked_sub(1)?)
+                .map(|(r, c)| (r + 1, c + 1)),
+            None => Some((view_row_1, view_col_1)),
+        }
+    }
+    fn snapshot(&self) -> LayoutSnapshot {
+        LayoutSnapshot {
+            hidden_rows: self.sheet.hidden_rows.clone(),
+            hidden_columns: self.sheet.hidden_columns.clone(),
+            merged: self.sheet.merged.clone(),
+            widths: self.sheet.widths.clone(),
+            frozen_rows: self.sheet.frozen_rows,
+            frozen_columns: self.sheet.frozen_columns,
+            heading: self.heading,
+            sheet_heading: self.sheet.heading,
+            name: self.sheet.name.clone(),
+            sheets: self.summary.sheets.clone(),
+            rows: self.rows.len(),
+            columns: self.columns,
+        }
+    }
+    fn restore_snapshot(&mut self, snap: &LayoutSnapshot) {
+        self.sheet.hidden_rows = snap.hidden_rows.clone();
+        self.sheet.hidden_columns = snap.hidden_columns.clone();
+        self.sheet.merged = snap.merged.clone();
+        self.sheet.widths = snap.widths.clone();
+        self.sheet.frozen_rows = snap.frozen_rows;
+        self.sheet.frozen_columns = snap.frozen_columns;
+        self.heading = snap.heading;
+        self.sheet.heading = snap.sheet_heading;
+        self.sheet.name = snap.name.clone();
+        self.summary.sheets = snap.sheets.clone();
+    }
+    /// Restore the sheet to its original layout metadata (before any layout steps).
+    pub fn clear_layout(&mut self) {
+        if let Some(lv) = self.layout.take() {
+            self.restore_snapshot(&lv.snapshot);
+        }
+    }
+    /// Apply a sequence of layout steps directly in memory so the live grid,
+    /// row labels, formulas, merges, hidden flags, freeze panes, and sheet list
+    /// update immediately without saving a copy first. On error, rolls back.
+    pub fn apply_layout(&mut self, steps: &[Value]) -> Result<()> {
+        let snap = if let Some(existing) = self.layout.take() {
+            self.restore_snapshot(&existing.snapshot);
+            existing.snapshot
+        } else {
+            self.snapshot()
+        };
+        if steps.is_empty() {
+            return Ok(());
+        }
+        let contiguous = self.rows.iter().enumerate().all(|(i, r)| r.source as usize == i + 1);
+        let mut lv = Box::new(LayoutView {
+            row_count: snap.rows,
+            col_count: snap.columns,
+            contiguous_rows: contiguous,
+            snapshot: snap,
+            row_shifts: Vec::new(),
+            col_shifts: Vec::new(),
+            all_shifts: Vec::new(),
+            steps: steps.to_vec(),
+        });
+        let result = (|| -> Result<()> {
+            for step in steps {
+                let op = step["op"]
+                    .as_str()
+                    .ok_or_else(|| FfError::invalid("Missing layout operation."))?;
+                match op {
+                    "insertRow" | "deleteRow" | "moveRow" => {
+                        let at = step_usize(step, "at")?;
+                        let (to, delete) = match op {
+                            "insertRow" => {
+                                if at == 0 || at > lv.row_count + 1 || lv.row_count >= 1_048_576 {
+                                    return Err(FfError::invalid("Choose a valid row position."));
+                                }
+                                (None, false)
+                            }
+                            "deleteRow" => {
+                                if at == 0 || at > lv.row_count || lv.row_count <= 1 {
+                                    return Err(FfError::invalid("Choose a valid row to delete."));
+                                }
+                                (None, true)
+                            }
+                            _ => {
+                                let dest = step_usize(step, "to")?;
+                                if at == 0 || at > lv.row_count || dest == 0 || dest > lv.row_count {
+                                    return Err(FfError::invalid("Choose valid source and destination rows."));
+                                }
+                                (Some(dest), false)
+                            }
+                        };
+                        let ch = Change {
+                            row: true,
+                            at,
+                            to,
+                            delete,
+                        };
+                        let mut next_hidden = Vec::new();
+                        for &hr in &self.sheet.hidden_rows {
+                            if let Some(nr) = ch.remap(hr)? {
+                                next_hidden.push(nr);
+                            }
+                        }
+                        next_hidden.sort_unstable();
+                        next_hidden.dedup();
+                        self.sheet.hidden_rows = next_hidden;
+                        let mut next_merged = Vec::new();
+                        for &rect in &self.sheet.merged {
+                            if let Some(nr) = shift_rect(rect, ch)? {
+                                if nr[0] != nr[2] || nr[1] != nr[3] {
+                                    next_merged.push(nr);
+                                }
+                            }
+                        }
+                        self.sheet.merged = next_merged;
+                        if ch.to.is_none() {
+                            if delete {
+                                lv.row_count -= 1;
+                                if at <= self.sheet.frozen_rows {
+                                    self.sheet.frozen_rows -= 1;
+                                }
+                                if at < self.sheet.heading {
+                                    self.sheet.heading = self.sheet.heading.saturating_sub(1).max(1);
+                                    self.heading = self.sheet.heading.saturating_sub(1);
+                                }
+                            } else {
+                                lv.row_count += 1;
+                                if at <= self.sheet.frozen_rows {
+                                    self.sheet.frozen_rows += 1;
+                                }
+                                if at <= self.sheet.heading {
+                                    self.sheet.heading += 1;
+                                    self.heading += 1;
+                                }
+                            }
+                        }
+                        lv.row_shifts.push(ch);
+                        lv.all_shifts.push(ch);
+                    }
+                    "insertColumn" | "deleteColumn" | "moveColumn" => {
+                        let at = step_usize(step, "at")?;
+                        let (to, delete) = match op {
+                            "insertColumn" => {
+                                if at == 0 || at > lv.col_count + 1 || lv.col_count >= MAX_COLUMNS {
+                                    return Err(FfError::invalid("Choose a valid column position."));
+                                }
+                                (None, false)
+                            }
+                            "deleteColumn" => {
+                                if at == 0 || at > lv.col_count || lv.col_count <= 1 {
+                                    return Err(FfError::invalid("Choose a valid column to delete."));
+                                }
+                                (None, true)
+                            }
+                            _ => {
+                                let dest = step_usize(step, "to")?;
+                                if at == 0 || at > lv.col_count || dest == 0 || dest > lv.col_count {
+                                    return Err(FfError::invalid("Choose valid source and destination columns."));
+                                }
+                                (Some(dest), false)
+                            }
+                        };
+                        let ch = Change {
+                            row: false,
+                            at,
+                            to,
+                            delete,
+                        };
+                        let mut next_hidden = Vec::new();
+                        for &hc in &self.sheet.hidden_columns {
+                            if let Some(nc) = ch.remap(hc)? {
+                                next_hidden.push(nc);
+                            }
+                        }
+                        next_hidden.sort_unstable();
+                        next_hidden.dedup();
+                        self.sheet.hidden_columns = next_hidden;
+                        let mut next_merged = Vec::new();
+                        for &rect in &self.sheet.merged {
+                            if let Some(nr) = shift_rect(rect, ch)? {
+                                if nr[0] != nr[2] || nr[1] != nr[3] {
+                                    next_merged.push(nr);
+                                }
+                            }
+                        }
+                        self.sheet.merged = next_merged;
+                        if let Some(dest) = to {
+                            if at <= self.sheet.widths.len() && dest <= self.sheet.widths.len() {
+                                let w = self.sheet.widths.remove(at - 1);
+                                self.sheet.widths.insert(dest - 1, w);
+                            }
+                        } else if delete {
+                            lv.col_count -= 1;
+                            if at <= self.sheet.widths.len() {
+                                self.sheet.widths.remove(at - 1);
+                            }
+                            if at <= self.sheet.frozen_columns {
+                                self.sheet.frozen_columns -= 1;
+                            }
+                        } else {
+                            lv.col_count += 1;
+                            if at - 1 <= self.sheet.widths.len() {
+                                self.sheet.widths.insert(at - 1, 0.0);
+                            }
+                            if at <= self.sheet.frozen_columns {
+                                self.sheet.frozen_columns += 1;
+                            }
+                        }
+                        lv.col_shifts.push(ch);
+                        lv.all_shifts.push(ch);
+                    }
+                    "hideRow" => {
+                        let at = step_usize(step, "at")?;
+                        if at == 0 || at > lv.row_count {
+                            return Err(FfError::invalid("Choose a valid row to hide."));
+                        }
+                        if !self.sheet.hidden_rows.contains(&at) {
+                            self.sheet.hidden_rows.push(at);
+                            self.sheet.hidden_rows.sort_unstable();
+                        }
+                    }
+                    "unhideRow" => {
+                        if step.get("at").is_some_and(|v| !v.is_null()) {
+                            let at = step_usize(step, "at")?;
+                            self.sheet.hidden_rows.retain(|&r| r != at);
+                        } else {
+                            self.sheet.hidden_rows.clear();
+                        }
+                    }
+                    "hideColumn" => {
+                        let at = step_usize(step, "at")?;
+                        if at == 0 || at > lv.col_count {
+                            return Err(FfError::invalid("Choose a valid column to hide."));
+                        }
+                        if !self.sheet.hidden_columns.contains(&at) {
+                            self.sheet.hidden_columns.push(at);
+                            self.sheet.hidden_columns.sort_unstable();
+                        }
+                    }
+                    "unhideColumn" => {
+                        if step.get("at").is_some_and(|v| !v.is_null()) {
+                            let at = step_usize(step, "at")?;
+                            self.sheet.hidden_columns.retain(|&c| c != at);
+                        } else {
+                            self.sheet.hidden_columns.clear();
+                        }
+                    }
+                    "merge" => {
+                        let a = step_usize(step, "firstRow")?;
+                        let b = step_usize(step, "firstColumn")?;
+                        let c = step_usize(step, "lastRow")?;
+                        let d = step_usize(step, "lastColumn")?;
+                        if a == 0
+                            || b == 0
+                            || c < a
+                            || d < b
+                            || c > lv.row_count
+                            || d > lv.col_count
+                            || (a == c && b == d)
+                        {
+                            return Err(FfError::invalid("Select at least two cells to merge."));
+                        }
+                        if self
+                            .sheet
+                            .merged
+                            .iter()
+                            .any(|&[r0, c0, r1, c1]| r0 <= c && r1 >= a && c0 <= d && c1 >= b)
+                        {
+                            return Err(FfError::invalid("That selection overlaps an existing merged range."));
+                        }
+                        self.sheet.merged.push([a, b, c, d]);
+                    }
+                    "unmerge" => {
+                        let a = step_usize(step, "firstRow")?;
+                        let b = step_usize(step, "firstColumn")?;
+                        let c = step_usize(step, "lastRow")?;
+                        let d = step_usize(step, "lastColumn")?;
+                        self.sheet
+                            .merged
+                            .retain(|&[r0, c0, r1, c1]| !(r0 <= c && r1 >= a && c0 <= d && c1 >= b));
+                    }
+                    "freeze" => {
+                        let rows = step_usize(step, "rows")?;
+                        let cols = step_usize(step, "columns")?;
+                        if rows >= lv.row_count.max(1) && rows > 0 || cols >= lv.col_count.max(1) && cols > 0 {
+                            return Err(FfError::invalid(
+                                "Choose fewer frozen rows or columns than the sheet size.",
+                            ));
+                        }
+                        self.sheet.frozen_rows = rows;
+                        self.sheet.frozen_columns = cols;
+                    }
+                    "unfreeze" => {
+                        self.sheet.frozen_rows = 0;
+                        self.sheet.frozen_columns = 0;
+                    }
+                    "addSheet" => {
+                        let name = step["name"]
+                            .as_str()
+                            .ok_or_else(|| FfError::invalid("Enter a sheet name."))?;
+                        valid_sheet_name(name, &self.summary.sheets)?;
+                        self.summary.sheets.push(SheetInfo {
+                            name: name.to_owned(),
+                            hidden: false,
+                            rows: 0,
+                            columns: 0,
+                        });
+                    }
+                    "copySheet" => {
+                        let name = step["name"]
+                            .as_str()
+                            .ok_or_else(|| FfError::invalid("Enter a sheet name."))?;
+                        valid_sheet_name(name, &self.summary.sheets)?;
+                        self.summary.sheets.push(SheetInfo {
+                            name: name.to_owned(),
+                            hidden: false,
+                            rows: lv.row_count,
+                            columns: lv.col_count,
+                        });
+                    }
+                    "renameSheet" => {
+                        let name = step["name"]
+                            .as_str()
+                            .ok_or_else(|| FfError::invalid("Enter a sheet name."))?;
+                        let current = self.sheet.name.clone();
+                        let others: Vec<_> = self
+                            .summary
+                            .sheets
+                            .iter()
+                            .filter(|s| s.name != current)
+                            .cloned()
+                            .collect();
+                        valid_sheet_name(name, &others)?;
+                        if let Some(info) = self.summary.sheets.iter_mut().find(|s| s.name == current) {
+                            info.name = name.to_owned();
+                        }
+                        self.sheet.name = name.to_owned();
+                    }
+                    "deleteSheet" => {
+                        if self.summary.sheets.iter().filter(|s| !s.hidden).count() < 2 {
+                            return Err(FfError::invalid("A workbook needs at least one visible sheet."));
+                        }
+                        let current = self.sheet.name.clone();
+                        self.summary.sheets.retain(|s| s.name != current);
+                    }
+                    "moveSheet" => {
+                        let at = step_usize(step, "at")?;
+                        if at == 0 || at > self.summary.sheets.len() {
+                            return Err(FfError::invalid("Choose a valid sheet position."));
+                        }
+                        let current = self.sheet.name.clone();
+                        if let Some(pos) = self.summary.sheets.iter().position(|s| s.name == current) {
+                            let item = self.summary.sheets.remove(pos);
+                            self.summary.sheets.insert(at - 1, item);
+                        }
+                    }
+                    "hideSheet" => {
+                        if self.summary.sheets.iter().filter(|s| !s.hidden).count() < 2 {
+                            return Err(FfError::invalid("Keep at least one visible sheet."));
+                        }
+                        let target = step["name"].as_str().unwrap_or(&self.sheet.name).to_owned();
+                        if let Some(info) = self.summary.sheets.iter_mut().find(|s| s.name == target) {
+                            info.hidden = true;
+                        }
+                    }
+                    "showSheet" => {
+                        let target = step["name"].as_str().unwrap_or(&self.sheet.name).to_owned();
+                        if let Some(info) = self.summary.sheets.iter_mut().find(|s| s.name == target) {
+                            info.hidden = false;
+                        }
+                    }
+                    "choiceList" | "colourRule" | "fill" | "bulkPaste" | "bulkFill" | "bulkReplace" => {}
+                    _ => return Err(FfError::invalid("Unsupported layout action.")),
+                }
+            }
+            if let Some(info) = self.summary.sheets.iter_mut().find(|s| s.name == self.sheet.name) {
+                info.rows = lv.row_count;
+                info.columns = lv.col_count;
+            }
+            Ok(())
+        })();
+        if let Err(err) = result {
+            self.restore_snapshot(&lv.snapshot);
+            return Err(err);
+        }
+        self.layout = Some(lv);
+        Ok(())
     }
     pub fn heading(&self) -> usize {
         self.heading
@@ -267,10 +769,28 @@ impl Store {
         &self.sheet.merged
     }
     pub fn source_row(&self, row: usize) -> usize {
+        if let Some(lv) = &self.layout {
+            if row >= lv.row_count {
+                return 0;
+            }
+            if lv.contiguous_rows {
+                return row + 1;
+            }
+            return lv
+                .orig_row_index(row)
+                .and_then(|i| self.rows.get(i))
+                .map_or(row + 1, |r| r.source as usize);
+        }
         self.rows.get(row).map_or(0, |r| r.source as usize)
     }
     /// Store positions are zero-based. CSV source rows may skip a physical line after quoted text.
     pub fn source_index(&self, source_row: usize) -> Option<usize> {
+        if let Some(lv) = &self.layout {
+            if lv.contiguous_rows {
+                return (1..=lv.row_count).contains(&source_row).then_some(source_row - 1);
+            }
+            return (0..lv.row_count).find(|&r| self.source_row(r) == source_row);
+        }
         self.rows.binary_search_by_key(&source_row, |r| r.source as usize).ok()
     }
     pub fn needs_stream_save(&self) -> bool {
@@ -317,7 +837,28 @@ impl Store {
         })
     }
     pub fn comment(&self, row: usize, col: usize) -> Option<&str> {
-        self.excel.as_ref()?.comments.get(&(row, col)).map(String::as_str)
+        let (r, c) = match &self.layout {
+            Some(lv) => lv.orig_cell(row, col)?,
+            None => (row, col),
+        };
+        self.excel.as_ref()?.comments.get(&(r, c)).map(String::as_str)
+    }
+    #[inline]
+    fn bulk_raw(&self, row: usize, col: usize) -> Option<&str> {
+        for step in self.bulk.iter().rev() {
+            if let Some(val) = step.raw(row, col) {
+                return Some(val);
+            }
+        }
+        None
+    }
+    fn bulk_cell(&self, row: usize, col: usize) -> Option<SheetCell> {
+        for step in self.bulk.iter().rev() {
+            if let Some(cell) = step.cell(row, col) {
+                return Some(cell);
+            }
+        }
+        None
     }
     #[inline]
     fn span(&self, row: usize, col: usize) -> Span {
@@ -340,24 +881,44 @@ impl Store {
         if let Some(cell) = self.changed(row, col) {
             return &cell.raw;
         }
+        if let Some(raw) = self.bulk_raw(row, col) {
+            return raw;
+        }
         if let Some(raw) = self.fill.as_ref().and_then(|f| f.raw(row, col)) {
             return raw;
         }
-        self.span(row, col).text(&self.bytes)
+        let (r, c) = match &self.layout {
+            Some(lv) => match lv.orig_cell(row, col) {
+                Some(pair) => pair,
+                None => return "",
+            },
+            None => (row, col),
+        };
+        self.span(r, c).text(&self.bytes)
     }
     pub fn value(&self, row: usize, col: usize) -> Cow<'_, str> {
         if let Some(cell) = self.changed(row, col) {
             return Cow::Borrowed(&cell.text);
         }
+        if let Some(raw) = self.bulk_raw(row, col) {
+            return Cow::Borrowed(raw);
+        }
         if let Some(raw) = self.fill.as_ref().and_then(|f| f.raw(row, col)) {
             return Cow::Borrowed(raw);
         }
-        let span = self.span(row, col);
+        let (r, c) = match &self.layout {
+            Some(lv) => match lv.orig_cell(row, col) {
+                Some(pair) => pair,
+                None => return Cow::Borrowed(""),
+            },
+            None => (row, col),
+        };
+        let span = self.span(r, c);
         let raw = span.text(&self.bytes);
         let Some(excel) = &self.excel else {
             return Cow::Borrowed(raw);
         };
-        let style = excel.style(row, col);
+        let style = excel.style(r, c);
         match span.kind() {
             BOOLEAN => Cow::Borrowed(if raw == "1" || raw == "true" { "TRUE" } else { "FALSE" }),
             NUMBER | DATE => {
@@ -397,13 +958,34 @@ impl Store {
         if let Some(cell) = self.changed(row, col) {
             return cell.clone();
         }
+        if let Some(cell) = self.bulk_cell(row, col) {
+            return cell;
+        }
         if let Some(cell) = self.fill.as_ref().and_then(|f| f.cell(row, col)) {
             return cell;
         }
-        let span = self.span(row, col);
+        let (r, c) = match &self.layout {
+            Some(lv) => match lv.orig_cell(row, col) {
+                Some(pair) => pair,
+                None => {
+                    return SheetCell {
+                        column: col.saturating_add(1),
+                        kind: SheetKind::Text,
+                        raw: String::new(),
+                        text: String::new(),
+                        look: 0,
+                        formula: None,
+                        doubtful: false,
+                    };
+                }
+            },
+            None => (row, col),
+        };
+        let span = self.span(r, c);
         let raw = span.text(&self.bytes);
+        let mut doubtful = span.kind() == MISSING || span.kind() & REVIEW != 0;
         let (kind, look, formula) = if let Some(excel) = &self.excel {
-            let style = excel.style(row, col);
+            let style = excel.style(r, c);
             let kind = match span.kind() {
                 DATE => SheetKind::Date,
                 NUMBER if style.date => SheetKind::Date,
@@ -417,12 +999,29 @@ impl Store {
             } else {
                 style.text
             };
-            (kind, look, excel.formula(row, col))
+            let formula = excel.formula(r, c).map(|expr| {
+                if let Some(lv) = &self.layout {
+                    if !lv.all_shifts.is_empty() {
+                        match shift_formula_changes(&expr, &lv.all_shifts, &lv.snapshot.name) {
+                            Ok(shifted) => shifted,
+                            Err(_) => {
+                                doubtful = true;
+                                expr
+                            }
+                        }
+                    } else {
+                        expr
+                    }
+                } else {
+                    expr
+                }
+            });
+            (kind, look, formula)
         } else {
-            let kind = if row <= self.heading {
+            let kind = if r <= self.heading {
                 SheetKind::Text
             } else {
-                self.inferred.get(col).cloned().unwrap_or(SheetKind::Text)
+                self.inferred.get(c).cloned().unwrap_or(SheetKind::Text)
             };
             let kind = match span.kind() & !REVIEW {
                 NUMBER => SheetKind::Number,
@@ -430,7 +1029,24 @@ impl Store {
                 DATE => SheetKind::Date,
                 _ => kind,
             };
-            (kind, self.imported.look(row, col), self.imported.formula(row, col))
+            let formula = self.imported.formula(r, c).map(|expr| {
+                if let Some(lv) = &self.layout {
+                    if !lv.all_shifts.is_empty() {
+                        match shift_formula_changes(&expr, &lv.all_shifts, &lv.snapshot.name) {
+                            Ok(shifted) => shifted,
+                            Err(_) => {
+                                doubtful = true;
+                                expr
+                            }
+                        }
+                    } else {
+                        expr
+                    }
+                } else {
+                    expr
+                }
+            });
+            (kind, self.imported.look(r, c), formula)
         };
         SheetCell {
             column: col.saturating_add(1),
@@ -439,7 +1055,7 @@ impl Store {
             text: self.value(row, col).into_owned(),
             look,
             formula,
-            doubtful: span.kind() == MISSING || span.kind() & REVIEW != 0,
+            doubtful,
         }
     }
 }

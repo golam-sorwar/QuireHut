@@ -2,6 +2,8 @@
 //! byte-identical. Bound every row before parsing it and fail closed on
 //! protection, ambiguous XML or a non-standard worksheet namespace.
 use super::{edit, store::Store};
+use crate::builtin::pack::{tree, El, Step};
+use crate::ooxml::{column, x};
 use ff_core::{FfError, Result};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -44,20 +46,454 @@ impl<W: Write> Write for Digest<W> {
     }
 }
 const MAX_ROW: usize = 16 << 20;
+
+fn remap_row(orig: usize, shifts: &[edit::Change]) -> Result<Option<usize>> {
+    let mut cur = orig;
+    for &ch in shifts {
+        match ch.remap(cur)? {
+            Some(next) => cur = next,
+            None => return Ok(None),
+        }
+    }
+    Ok(Some(cur))
+}
+
+fn patch_str(src: &str, mut changes: Vec<(std::ops::Range<usize>, String)>) -> Result<String> {
+    changes.sort_by_key(|(r, _)| (r.start, r.end));
+    let (mut result, mut at) = (String::new(), 0);
+    for (r, value) in changes {
+        result.push_str(src.get(at..r.start).ok_or_else(unsupported)?);
+        result.push_str(&value);
+        at = r.end;
+    }
+    result.push_str(src.get(at..).ok_or_else(unsupported)?);
+    Ok(result)
+}
+
+fn set_attrs(src: &str, node: El, attrs: &[(&str, Option<String>)]) -> Result<String> {
+    let raw = &src[node.range()];
+    let tag = raw.split_once('>').ok_or_else(unsupported)?.0;
+    let mut changes = Vec::new();
+    let mut insert = String::new();
+    let at = node.range().start;
+    for (name, value) in attrs {
+        if let Some(a) = node.attribute_node(*name) {
+            changes.push((a.range().start - at..a.range().end - at, String::new()));
+        }
+        if let Some(v) = value {
+            insert.push_str(&format!(r#" {name}="{}""#, x(v)));
+        }
+    }
+    let retained = patch_str(tag.trim_end_matches('/'), changes)?;
+    Ok(format!("{}{}>", retained.trim_end(), insert))
+}
+
+struct RowShift<'a> {
+    orig_r: usize,
+    new_r: usize,
+    shifts: &'a [edit::Change],
+    sheet_name: &'a str,
+    hidden_override: Option<bool>,
+}
+fn rewrite_row(header: &str, raw: &str, footer: &str, shift: RowShift<'_>) -> Result<String> {
+    let RowShift {
+        orig_r,
+        new_r,
+        shifts,
+        sheet_name,
+        hidden_override,
+    } = shift;
+    let full = format!("{header}{raw}{footer}");
+    let doc = tree(&full)?;
+    let row_el = doc
+        .root_element()
+        .kid("sheetData")
+        .and_then(|d| d.kid("row"))
+        .ok_or_else(unsupported)?;
+    let mut changes = Vec::new();
+    let shifted = new_r != orig_r;
+    if shifted || hidden_override.is_some() {
+        let mut attrs: Vec<(&str, Option<String>)> = vec![("r", Some(new_r.to_string()))];
+        if shifted {
+            attrs.push(("spans", None));
+        }
+        if let Some(h) = hidden_override {
+            attrs.push(("hidden", h.then(|| "1".to_owned())));
+        }
+        let open = set_attrs(&full, row_el, &attrs)?;
+        let node_raw = &full[row_el.range()];
+        let open_end = row_el.range().start + node_raw.find('>').ok_or_else(unsupported)? + 1;
+        if node_raw.ends_with("/>") {
+            return Ok(format!("{}/>", open.trim_end_matches('>')));
+        }
+        changes.push((row_el.range().start..open_end, open));
+    }
+    if shifted || !shifts.is_empty() {
+        let mut col = 0usize;
+        for c in row_el.kids("c") {
+            col = if let Some(r_attr) = c.at("r") {
+                crate::builtin::xlsx::cell_at(r_attr)
+                    .map(|(_, ci)| ci + 1)
+                    .ok_or_else(unsupported)?
+            } else {
+                col + 1
+            };
+            if shifted {
+                let new_ref = format!("{}{new_r}", column(col - 1));
+                let open = set_attrs(&full, c, &[("r", Some(new_ref))])?;
+                let c_raw = &full[c.range()];
+                let open_end = c.range().start + c_raw.find('>').ok_or_else(unsupported)? + 1;
+                if c_raw.ends_with("/>") {
+                    changes.push((c.range(), format!("{}/>", open.trim_end_matches('>'))));
+                } else {
+                    changes.push((c.range().start..open_end, open));
+                }
+            }
+            if !shifts.is_empty() {
+                if let Some(f) = c.kid("f") {
+                    if let Some(expr) = f.text() {
+                        if !expr.is_empty() {
+                            let updated = edit::shift_formula_changes(expr, shifts, sheet_name)?;
+                            if updated != expr {
+                                changes.push((f.range(), format!("<f>{}</f>", x(&updated))));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let patched = patch_str(&full, changes)?;
+    patched
+        .strip_prefix(header)
+        .and_then(|v| v.strip_suffix(footer))
+        .map(str::to_owned)
+        .ok_or_else(unsupported)
+}
+
+fn freeze_xml(rows: usize, cols: usize) -> String {
+    if rows == 0 && cols == 0 {
+        return String::new();
+    }
+    let first = format!("{}{}", column(cols), rows + 1);
+    let active = if rows == 0 {
+        "topRight"
+    } else if cols == 0 {
+        "bottomLeft"
+    } else {
+        "bottomRight"
+    };
+    format!(
+        r#"<pane xSplit="{cols}" ySplit="{rows}" topLeftCell="{first}" activePane="{active}" state="frozen"/><selection pane="{active}" activeCell="{first}" sqref="{first}"/>"#
+    )
+}
+
+fn rewrite_sheet_views(raw: &str, rows: usize, cols: usize) -> Result<String> {
+    let doc = tree(raw)?;
+    let root = doc.root_element();
+    if root.kids("sheetView").count() != 1 {
+        return Err(unsupported());
+    }
+    let view = root.kid("sheetView").ok_or_else(unsupported)?;
+    let pane = freeze_xml(rows, cols);
+    let mut inner = set_attrs(raw, view, &[("topLeftCell", None)])? + &pane;
+    for child in view.children().filter(|n| !n.is("pane") && !n.is("selection")) {
+        inner.push_str(&raw[child.range()]);
+    }
+    inner.push_str("</sheetView>");
+    patch_str(raw, vec![(view.range(), inner)])
+}
+
+fn rewrite_merges(merges: &[[usize; 4]]) -> String {
+    if merges.is_empty() {
+        return String::new();
+    }
+    let items: String = merges
+        .iter()
+        .map(|&[a, b, c, d]| format!(r#"<mergeCell ref="{}{a}:{}{c}"/>"#, column(b - 1), column(d - 1)))
+        .collect();
+    format!(r#"<mergeCells count="{}">{items}</mergeCells>"#, merges.len())
+}
+
+fn rewrite_sqref_block(raw: &str, tag: &str, shifts: &[edit::Change], sheet_name: &str) -> Result<String> {
+    let doc = tree(raw)?;
+    let root = doc.root_element();
+    if tag == "dataValidations" {
+        let mut items = Vec::new();
+        for rule in root.kids("dataValidation") {
+            let Some(sqref) = rule.at("sqref") else { continue };
+            let mut next = sqref.to_owned();
+            let mut keep = true;
+            for &ch in shifts {
+                match edit::shift_sqref(&next, ch)? {
+                    Some(v) => next = v,
+                    None => {
+                        keep = false;
+                        break;
+                    }
+                }
+            }
+            if !keep {
+                continue;
+            }
+            let open = set_attrs(raw, rule, &[("sqref", Some(next))])?;
+            let node_raw = &raw[rule.range()];
+            let inner = node_raw
+                .split_once('>')
+                .and_then(|(_, s)| s.rsplit_once("</"))
+                .map(|(s, _)| s)
+                .unwrap_or("");
+            items.push(format!("{open}{inner}</dataValidation>"));
+        }
+        return Ok(if items.is_empty() {
+            String::new()
+        } else {
+            format!(
+                r#"<dataValidations count="{}">{}</dataValidations>"#,
+                items.len(),
+                items.concat()
+            )
+        });
+    }
+    // conditionalFormatting
+    let Some(sqref) = root.at("sqref") else {
+        return Ok(raw.to_owned());
+    };
+    let mut next = sqref.to_owned();
+    for &ch in shifts {
+        match edit::shift_sqref(&next, ch)? {
+            Some(v) => next = v,
+            None => return Ok(String::new()),
+        }
+    }
+    let mut changes = Vec::new();
+    for f in root.descendants().filter(|n| n.is("formula")) {
+        if let Some(expr) = f.text() {
+            if !expr.is_empty() {
+                let updated = edit::shift_formula_changes(expr, shifts, sheet_name)?;
+                if updated != expr {
+                    changes.push((f.range(), format!("<formula>{}</formula>", x(&updated))));
+                }
+            }
+        }
+    }
+    let updated = if changes.is_empty() {
+        raw.to_owned()
+    } else {
+        patch_str(raw, changes)?
+    };
+    let d = tree(&updated)?;
+    let node = d.root_element();
+    let open = set_attrs(&updated, node, &[("sqref", Some(next))])?;
+    let node_raw = &updated[node.range()];
+    let inner = node_raw
+        .split_once('>')
+        .and_then(|(_, s)| s.rsplit_once("</"))
+        .map(|(s, _)| s)
+        .unwrap_or("");
+    Ok(format!("{open}{inner}</conditionalFormatting>"))
+}
+
+struct RowLayout {
+    row_shifts: Vec<edit::Change>,
+    hidden_changes: HashMap<usize, bool>,
+    freeze: Option<(usize, usize)>,
+    merges: Option<Vec<[usize; 4]>>,
+}
+
+impl RowLayout {
+    fn from_steps(steps: &[Value], store: &Store) -> Result<Self> {
+        let mut row_shifts = Vec::new();
+        let mut hidden_changes = HashMap::new();
+        let mut freeze = None;
+        let mut merges_changed = false;
+        let mut row_count = if store.layout_steps().is_empty() {
+            store.rows()
+        } else {
+            1_048_575
+        };
+        for step in steps {
+            let op = step["op"].as_str().ok_or_else(unsupported)?;
+            match op {
+                "insertRow" => {
+                    let at = step["at"].as_u64().ok_or_else(unsupported)? as usize;
+                    if at == 0 || at > row_count + 1 || row_count >= 1_048_576 {
+                        return Err(unsupported());
+                    }
+                    row_shifts.push(edit::Change {
+                        row: true,
+                        at,
+                        to: None,
+                        delete: false,
+                    });
+                    row_count += 1;
+                }
+                "deleteRow" => {
+                    let at = step["at"].as_u64().ok_or_else(unsupported)? as usize;
+                    if at == 0 || at > row_count || row_count <= 1 {
+                        return Err(unsupported());
+                    }
+                    row_shifts.push(edit::Change {
+                        row: true,
+                        at,
+                        to: None,
+                        delete: true,
+                    });
+                    row_count -= 1;
+                }
+                "hideRow" => {
+                    let at = step["at"].as_u64().ok_or_else(unsupported)? as usize;
+                    hidden_changes.insert(at, true);
+                }
+                "unhideRow" => {
+                    if let Some(at) = step.get("at").and_then(Value::as_u64) {
+                        hidden_changes.insert(at as usize, false);
+                    } else {
+                        for &hr in store.hidden_rows() {
+                            hidden_changes.insert(hr, false);
+                        }
+                    }
+                }
+                "freeze" => {
+                    let r = step["rows"].as_u64().ok_or_else(unsupported)? as usize;
+                    let c = step["columns"].as_u64().ok_or_else(unsupported)? as usize;
+                    freeze = Some((r, c));
+                }
+                "unfreeze" => {
+                    freeze = Some((0, 0));
+                }
+                "merge" | "unmerge" => {
+                    merges_changed = true;
+                }
+                "choiceList" | "colourRule" | "bulkPaste" | "bulkFill" | "bulkReplace" => {}
+                _ => return Err(unsupported()),
+            }
+        }
+        let merges = if merges_changed || !row_shifts.is_empty() {
+            if !store.layout_steps().is_empty() {
+                Some(store.merged().to_vec())
+            } else {
+                let mut list = store.merged().to_vec();
+                for &ch in &row_shifts {
+                    let mut next = Vec::new();
+                    for rect in list {
+                        if let Some(nr) = edit::shift_rect(rect, ch)? {
+                            if nr[0] != nr[2] || nr[1] != nr[3] {
+                                next.push(nr);
+                            }
+                        }
+                    }
+                    list = next;
+                }
+                Some(list)
+            }
+        } else {
+            None
+        };
+        Ok(Self {
+            row_shifts,
+            hidden_changes,
+            freeze,
+            merges,
+        })
+    }
+    fn has_any(&self) -> bool {
+        !self.row_shifts.is_empty() || !self.hidden_changes.is_empty() || self.freeze.is_some() || self.merges.is_some()
+    }
+}
+
 struct Rows<'a> {
     edits: BTreeMap<usize, Vec<Value>>,
     store: &'a Store,
+    layout: RowLayout,
 }
 impl Rows<'_> {
+    fn has_layout(&self) -> bool {
+        self.layout.has_any()
+    }
+    fn emit_row_edits(
+        &mut self,
+        row_num: usize,
+        header: &str,
+        out: &mut impl Write,
+        styles: &mut edit::styles::Styles,
+    ) -> Result<()> {
+        let footer = "</sheetData></worksheet>";
+        let Some(items) = self.edits.remove(&row_num) else {
+            let hidden = self.layout.hidden_changes.get(&row_num).copied();
+            if hidden == Some(true) {
+                write!(out, r#"<row r="{row_num}" hidden="1"/>"#)?;
+            } else {
+                write!(out, r#"<row r="{row_num}"/>"#)?;
+            }
+            return Ok(());
+        };
+        let hidden = self.layout.hidden_changes.get(&row_num).copied();
+        let row_open = if hidden == Some(true) {
+            format!(r#"<row r="{row_num}" hidden="1"></row>"#)
+        } else {
+            format!(r#"<row r="{row_num}"></row>"#)
+        };
+        let xml = format!("{header}{row_open}{footer}");
+        let patched = edit::update_rows(&xml, &Value::Array(items), self.store, styles)?;
+        let inner = patched
+            .strip_prefix(header)
+            .and_then(|v| v.strip_suffix(footer))
+            .ok_or_else(unsupported)?;
+        out.write_all(inner.as_bytes())?;
+        Ok(())
+    }
     fn out(&mut self, source: impl Read, mut out: impl Write, styles: &mut edit::styles::Styles) -> Result<()> {
         let mut input = BufReader::with_capacity(128 << 10, source);
         let mut token = Vec::new();
         let mut header = String::new();
         let mut row_xml = Vec::new();
-        let mut target = 0;
+        let mut block_xml = Vec::new();
+        let mut block_tag: &'static str = "";
+        let mut target_orig = 0usize;
+        let mut target_new = 0usize;
+        let mut skip_deleted = false;
         let mut inside = false;
         let mut closed = false;
-        let mut previous = 0;
+        let mut previous = 0usize;
+        let mut last_emitted = 0usize;
+        let mut saw_sheet_views = false;
+        let mut saw_merges = false;
+        let inserted_rows: Vec<usize> = self
+            .layout
+            .row_shifts
+            .iter()
+            .filter(|ch| !ch.delete && ch.to.is_none())
+            .map(|ch| ch.at)
+            .collect();
+        let mut inserted_set = HashSet::new();
+        if !inserted_rows.is_empty() {
+            if !self.store.layout_steps().is_empty() {
+                // Compute exact post-layout row numbers of blank inserted rows.
+                for idx in 0..self.store.rows() {
+                    if self.store.view_to_orig(idx + 1, 1).is_none() {
+                        inserted_set.insert(idx + 1);
+                    }
+                }
+            } else {
+                // Track inserted positions directly by replaying row shifts forward.
+                let mut tracked: Vec<usize> = Vec::new();
+                for &ch in &self.layout.row_shifts {
+                    let mut next = Vec::with_capacity(tracked.len() + 1);
+                    for r in tracked {
+                        if let Some(nr) = ch.remap(r)? {
+                            next.push(nr);
+                        }
+                    }
+                    if !ch.delete && ch.to.is_none() {
+                        next.push(ch.at);
+                    }
+                    tracked = next;
+                }
+                inserted_set.extend(tracked);
+            }
+        }
+        let has_row_shifts = !self.layout.row_shifts.is_empty();
         loop {
             token.clear();
             let size = (&mut input).take((MAX_ROW + 1) as u64).read_until(b'>', &mut token)?;
@@ -86,6 +522,42 @@ impl Rows<'_> {
             if name.ends_with(b":sheetProtection") || name.starts_with(b"sheetProtection") {
                 return Err(unsupported());
             }
+            if !block_tag.is_empty() {
+                block_xml.extend_from_slice(&token);
+                if block_xml.len() > MAX_ROW {
+                    return Err(unsupported());
+                }
+                let closing = match block_tag {
+                    "sheetViews" => name == b"/sheetViews" || (name == b"sheetViews" && tag.ends_with(b"/>")),
+                    "mergeCells" => name == b"/mergeCells" || (name == b"mergeCells" && tag.ends_with(b"/>")),
+                    "dataValidations" => {
+                        name == b"/dataValidations" || (name == b"dataValidations" && tag.ends_with(b"/>"))
+                    }
+                    "conditionalFormatting" => {
+                        name == b"/conditionalFormatting" || (name == b"conditionalFormatting" && tag.ends_with(b"/>"))
+                    }
+                    _ => false,
+                };
+                if closing {
+                    let raw = std::str::from_utf8(&block_xml).map_err(|_| unsupported())?;
+                    let replaced = match block_tag {
+                        "sheetViews" => {
+                            saw_sheet_views = true;
+                            let (r, c) = self.layout.freeze.ok_or_else(unsupported)?;
+                            rewrite_sheet_views(raw, r, c)?
+                        }
+                        "mergeCells" => {
+                            saw_merges = true;
+                            rewrite_merges(self.layout.merges.as_deref().unwrap_or(&[]))
+                        }
+                        _ => rewrite_sqref_block(raw, block_tag, &self.layout.row_shifts, self.store.name())?,
+                    };
+                    out.write_all(replaced.as_bytes())?;
+                    block_xml.clear();
+                    block_tag = "";
+                }
+                continue;
+            }
             if name == b"worksheet" {
                 if !header.is_empty() {
                     return Err(unsupported());
@@ -94,19 +566,114 @@ impl Rows<'_> {
                     .map_err(|_| unsupported())?
                     .to_owned();
                 header.push_str("<sheetData>");
+            } else if name == b"dimension" && (has_row_shifts || !self.edits.is_empty()) {
+                let max_r = self
+                    .store
+                    .rows()
+                    .max(self.edits.keys().next_back().copied().unwrap_or(1));
+                let max_c = self.store.columns().max(1);
+                out.write_all(&token[..start])?;
+                write!(out, r#"<dimension ref="A1:{}{max_r}"/>"#, column(max_c - 1))?;
+                continue;
+            } else if name == b"sheetViews" && self.layout.freeze.is_some() && !inside {
+                out.write_all(&token[..start])?;
+                block_xml.extend_from_slice(&token[start..]);
+                if tag.ends_with(b"/>") {
+                    saw_sheet_views = true;
+                    let (r, c) = self.layout.freeze.ok_or_else(unsupported)?;
+                    let pane = freeze_xml(r, c);
+                    write!(
+                        out,
+                        r#"<sheetViews><sheetView workbookViewId="0">{pane}</sheetView></sheetViews>"#
+                    )?;
+                    block_xml.clear();
+                } else {
+                    block_tag = "sheetViews";
+                }
+                continue;
+            } else if name == b"mergeCells" && self.layout.merges.is_some() && closed {
+                out.write_all(&token[..start])?;
+                if tag.ends_with(b"/>") {
+                    saw_merges = true;
+                    out.write_all(rewrite_merges(self.layout.merges.as_deref().unwrap_or(&[])).as_bytes())?;
+                } else {
+                    block_xml.extend_from_slice(&token[start..]);
+                    block_tag = "mergeCells";
+                }
+                continue;
+            } else if name == b"dataValidations" && has_row_shifts && closed {
+                out.write_all(&token[..start])?;
+                if !tag.ends_with(b"/>") {
+                    block_xml.extend_from_slice(&token[start..]);
+                    block_tag = "dataValidations";
+                }
+                continue;
+            } else if name == b"conditionalFormatting" && has_row_shifts && closed {
+                out.write_all(&token[..start])?;
+                if !tag.ends_with(b"/>") {
+                    block_xml.extend_from_slice(&token[start..]);
+                    block_tag = "conditionalFormatting";
+                }
+                continue;
             } else if name == b"sheetData" {
                 if header.is_empty() || inside || closed {
                     return Err(unsupported());
                 }
+                if !saw_sheet_views {
+                    if let Some((r, c)) = self.layout.freeze {
+                        if r > 0 || c > 0 {
+                            out.write_all(&token[..start])?;
+                            let pane = freeze_xml(r, c);
+                            write!(
+                                out,
+                                r#"<sheetViews><sheetView workbookViewId="0">{pane}</sheetView></sheetViews>"#
+                            )?;
+                            out.write_all(&token[start..])?;
+                            saw_sheet_views = true;
+                            inside = true;
+                            continue;
+                        }
+                    }
+                }
                 inside = true;
             } else if name == b"/sheetData" {
-                if !inside || target != 0 {
+                if !inside || target_orig != 0 || skip_deleted {
                     return Err(unsupported());
+                }
+                // Flush any remaining edits or blank inserted rows past the last original row.
+                let trailing: Vec<usize> = self
+                    .edits
+                    .keys()
+                    .copied()
+                    .chain(inserted_set.iter().copied())
+                    .filter(|&r| r > last_emitted)
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .into_iter()
+                    .collect();
+                if !trailing.is_empty() {
+                    out.write_all(&token[..start])?;
+                    for r in trailing {
+                        self.emit_row_edits(r, &header, &mut out, styles)?;
+                    }
+                    out.write_all(&token[start..])?;
+                    inside = false;
+                    closed = true;
+                    continue;
                 }
                 inside = false;
                 closed = true;
+            } else if name == b"/worksheet" && !saw_merges {
+                if let Some(merges) = &self.layout.merges {
+                    if !merges.is_empty() {
+                        out.write_all(&token[..start])?;
+                        out.write_all(rewrite_merges(merges).as_bytes())?;
+                        out.write_all(&token[start..])?;
+                        saw_merges = true;
+                        continue;
+                    }
+                }
             } else if inside && name == b"row" {
-                if target != 0 {
+                if target_orig != 0 || skip_deleted {
                     return Err(unsupported());
                 }
                 let raw = std::str::from_utf8(tag).map_err(|_| unsupported())?;
@@ -121,45 +688,117 @@ impl Rows<'_> {
                     return Err(unsupported());
                 }
                 previous = number;
-                if self.edits.contains_key(&number) {
-                    target = number;
+                let mapped = if has_row_shifts {
+                    remap_row(number, &self.layout.row_shifts)?
+                } else {
+                    Some(number)
+                };
+                let Some(new_r) = mapped else {
+                    // Deleted row: skip its entire XML element.
+                    if !tag.ends_with(b"/>") {
+                        skip_deleted = true;
+                    }
+                    continue;
+                };
+                // Flush any inserted or newly edited rows strictly before new_r.
+                let pending_before: Vec<usize> = self
+                    .edits
+                    .keys()
+                    .copied()
+                    .chain(inserted_set.iter().copied())
+                    .filter(|&r| r > last_emitted && r < new_r)
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .into_iter()
+                    .collect();
+                if !pending_before.is_empty() {
                     out.write_all(&token[..start])?;
-                    row_xml.extend_from_slice(&token[start..]);
+                    for &r in &pending_before {
+                        self.emit_row_edits(r, &header, &mut out, styles)?;
+                    }
                 }
-            } else if target != 0 {
+                let needs_patch = new_r != number
+                    || self.edits.contains_key(&new_r)
+                    || self.layout.hidden_changes.contains_key(&new_r)
+                    || has_row_shifts;
+                if needs_patch {
+                    target_orig = number;
+                    target_new = new_r;
+                    if pending_before.is_empty() {
+                        out.write_all(&token[..start])?;
+                    }
+                    row_xml.extend_from_slice(&token[start..]);
+                } else {
+                    if !pending_before.is_empty() {
+                        out.write_all(&token[start..])?;
+                    } else {
+                        out.write_all(&token)?;
+                    }
+                    last_emitted = new_r;
+                    continue;
+                }
+            } else if skip_deleted {
+                if name == b"/row" {
+                    skip_deleted = false;
+                }
+                continue;
+            } else if target_orig != 0 {
                 row_xml.extend_from_slice(&token);
                 if row_xml.len() > MAX_ROW {
                     return Err(unsupported());
                 }
             }
-            if target == 0 {
+            if target_orig == 0 {
                 out.write_all(&token)?;
             } else if name == b"/row" || name == b"row" && tag.ends_with(b"/>") {
                 let footer = "</sheetData></worksheet>";
                 let raw = std::str::from_utf8(&row_xml).map_err(|_| unsupported())?;
-                let xml = format!("{header}{raw}{footer}");
-                let changes = Value::Array(self.edits.remove(&target).ok_or_else(unsupported)?);
-                let patched = edit::update_rows(&xml, &changes, self.store, styles)?;
-                let inner = patched
-                    .strip_prefix(&header)
-                    .and_then(|v| v.strip_suffix(footer))
-                    .ok_or_else(unsupported)?;
-                out.write_all(inner.as_bytes())?;
+                let hidden_override = self.layout.hidden_changes.get(&target_new).copied();
+                let shifted_inner = if target_new != target_orig || has_row_shifts || hidden_override.is_some() {
+                    rewrite_row(
+                        &header,
+                        raw,
+                        footer,
+                        RowShift {
+                            orig_r: target_orig,
+                            new_r: target_new,
+                            shifts: &self.layout.row_shifts,
+                            sheet_name: self.store.name(),
+                            hidden_override,
+                        },
+                    )?
+                } else {
+                    raw.to_owned()
+                };
+                if let Some(items) = self.edits.remove(&target_new) {
+                    let xml = format!("{header}{shifted_inner}{footer}");
+                    let patched = edit::update_rows(&xml, &Value::Array(items), self.store, styles)?;
+                    let inner = patched
+                        .strip_prefix(&header)
+                        .and_then(|v| v.strip_suffix(footer))
+                        .ok_or_else(unsupported)?;
+                    out.write_all(inner.as_bytes())?;
+                } else {
+                    out.write_all(shifted_inner.as_bytes())?;
+                }
+                last_emitted = target_new;
                 row_xml.clear();
-                target = 0;
+                target_orig = 0;
+                target_new = 0;
             }
         }
-        if !closed || !self.edits.is_empty() {
+        if !closed || !self.edits.is_empty() || !block_tag.is_empty() || skip_deleted {
             return Err(unsupported());
         }
         Ok(())
     }
 }
-fn rows_for<'a>(store: &'a Store, changes: &Value) -> Result<Rows<'a>> {
+fn rows_for<'a>(store: &'a Store, changes: &Value, steps: &[Value]) -> Result<Rows<'a>> {
     let layout = store.excel.as_ref().ok_or_else(unsupported)?;
+    let row_layout = RowLayout::from_steps(steps, store)?;
     let mut rows = Rows {
         store,
         edits: BTreeMap::new(),
+        layout: row_layout,
     };
     if store
         .summary()
@@ -192,7 +831,7 @@ fn rows_for<'a>(store: &'a Store, changes: &Value) -> Result<Rows<'a>> {
         rows.edits.entry(r).or_default().push(e.clone());
     }
     layout.check_writes(values)?;
-    if rows.edits.is_empty() {
+    if rows.edits.is_empty() && !rows.has_layout() {
         return Err(unsupported());
     }
     Ok(rows)
@@ -258,9 +897,7 @@ pub fn export_sheets(
     let mut pending = 0usize;
     for patch in sheets {
         let name = patch["sheet"].as_str().ok_or_else(unsupported)?;
-        if patch["steps"].as_array().is_none_or(|steps| !steps.is_empty()) {
-            return Err(unsupported());
-        }
+        let steps = patch["steps"].as_array().map(Vec::as_slice).unwrap_or(&[]);
         let loaded;
         let store = if name == active.name() {
             active
@@ -277,7 +914,7 @@ pub fn export_sheets(
             return Err(unsupported());
         }
         pending += usize::from(sheet.has_formulas());
-        let mut rows = rows_for(store, &patch["edits"])?;
+        let mut rows = rows_for(store, &patch["edits"], steps)?;
         writer
             .start_file(sheet.path.as_str(), options)
             .map_err(|_| unsupported())?;
@@ -407,5 +1044,71 @@ mod tests {
         let copy = Store::open(Cursor::new(bytes), "copy.xlsx", "", &Default::default()).unwrap();
         assert_eq!(copy.raw(1, 0), "00012");
         assert!(copy.looks()[copy.details(1, 0).look].bold);
+    }
+    #[test]
+    fn streams_row_insert_and_delete_shifting_sum_formulas_and_reopens_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("input.xlsx");
+        let inserted = dir.path().join("inserted.xlsx");
+        let deleted = dir.path().join("deleted.xlsx");
+        let mut writer = ZipWriter::new(File::create(&source).unwrap());
+        for (name, bytes) in super::super::save::parts() {
+            writer.start_file(name, SimpleFileOptions::default()).unwrap();
+            writer.write_all(bytes.as_bytes()).unwrap();
+        }
+        writer
+            .start_file("xl/worksheets/sheet1.xml", SimpleFileOptions::default())
+            .unwrap();
+        write!(
+            writer,
+            r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><dimension ref="A1:A4"/><sheetData><row r="1"><c r="A1"><v>10</v></c></row><row r="2"><c r="A2"><v>20</v></c></row><row r="3"><c r="A3"><v>30</v></c></row><row r="4"><c r="A4"><f>SUM(A1:A3)</f><v>60</v></c></row></sheetData><mergeCells count="1"><mergeCell ref="B2:C2"/></mergeCells></worksheet>"#
+        )
+        .unwrap();
+        writer.finish().unwrap();
+
+        let mut store = Store::open(File::open(&source).unwrap(), "input.xlsx", "", &Default::default()).unwrap();
+        let insert_steps = vec![json!({"op":"insertRow","at":1})];
+        store.apply_layout(&insert_steps).unwrap();
+        assert_eq!(store.rows(), 5);
+        assert_eq!(store.raw(0, 0), "");
+        assert_eq!(store.raw(1, 0), "10");
+        assert_eq!(store.details(4, 0).formula.as_deref(), Some("SUM(A2:A4)"));
+        assert_eq!(store.merged(), &[[3, 2, 3, 3]]);
+
+        export_sheets(
+            &source,
+            &inserted,
+            &store,
+            &[json!({"sheet":store.name(),"edits":[],"steps":insert_steps})],
+            |_| Err(unsupported()),
+        )
+        .unwrap();
+        let reopened = Store::open(File::open(&inserted).unwrap(), "inserted.xlsx", "", &Default::default()).unwrap();
+        assert_eq!(reopened.raw(1, 0), "10");
+        assert_eq!(reopened.raw(2, 0), "20");
+        assert_eq!(reopened.raw(3, 0), "30");
+        assert_eq!(reopened.details(4, 0).formula.as_deref(), Some("SUM(A2:A4)"));
+        assert_eq!(reopened.merged(), &[[3, 2, 3, 3]]);
+
+        // Now delete row 2 from the original file (inside SUM(A1:A3)).
+        let mut store2 = Store::open(File::open(&source).unwrap(), "input.xlsx", "", &Default::default()).unwrap();
+        let delete_steps = vec![json!({"op":"deleteRow","at":2})];
+        store2.apply_layout(&delete_steps).unwrap();
+        assert_eq!(store2.rows(), 3);
+        assert_eq!(store2.raw(0, 0), "10");
+        assert_eq!(store2.raw(1, 0), "30");
+        assert_eq!(store2.details(2, 0).formula.as_deref(), Some("SUM(A1:A2)"));
+        export_sheets(
+            &source,
+            &deleted,
+            &store2,
+            &[json!({"sheet":store2.name(),"edits":[],"steps":delete_steps})],
+            |_| Err(unsupported()),
+        )
+        .unwrap();
+        let reopened2 = Store::open(File::open(&deleted).unwrap(), "deleted.xlsx", "", &Default::default()).unwrap();
+        assert_eq!(reopened2.raw(0, 0), "10");
+        assert_eq!(reopened2.raw(1, 0), "30");
+        assert_eq!(reopened2.details(2, 0).formula.as_deref(), Some("SUM(A1:A2)"));
     }
 }

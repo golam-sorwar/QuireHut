@@ -597,3 +597,141 @@ fn the_last_row_of_a_long_formula_run_updates_without_a_full_recalculation() {
     assert_eq!(v["updated"][0]["row"], 10010);
     assert_eq!(v["updated"][0]["value"], 12.);
 }
+
+#[test]
+fn inserting_and_deleting_rows_shifts_sum_ranges_merges_rules_and_freeze_panes() {
+    let (_, source) = save(
+        b"Item,Amount\nApples,10\nOranges,20\nPears,30",
+        "sum.csv",
+        "Data",
+        json!([{"row":5,"column":2,"kind":"formula","value":"=SUM(B2:B4)"}]),
+    )
+    .unwrap();
+    let laid_out = steps(
+        &source,
+        "Data",
+        json!([
+            {"op":"freeze","rows":1,"columns":0},
+            {"op":"merge","firstRow":6,"lastRow":6,"firstColumn":1,"lastColumn":2},
+            {"op":"choiceList","firstRow":2,"lastRow":4,"firstColumn":1,"lastColumn":1,"values":["Apples","Oranges","Pears"]},
+            {"op":"colourRule","firstRow":2,"lastRow":4,"firstColumn":2,"lastColumn":2,"kind":"greater","value":"15","fill":"#ffeebb"}
+        ]),
+    )
+    .unwrap();
+    // Insert a row at row 2 (above the SUM data and below the frozen header).
+    let after_insert = steps(&laid_out, "Data", json!([{"op":"insertRow","at":2}])).unwrap();
+    let mut book = Book::open(&after_insert).unwrap();
+    let xml = read_text(&mut book, "xl/worksheets/sheet1.xml").unwrap();
+    assert!(xml.contains("SUM(B3:B5)"), "xml was: {xml}");
+    assert!(xml.contains(r#"ref="A7:B7""#), "xml was: {xml}");
+    assert!(xml.contains(r#"sqref="A3:A5""#), "xml was: {xml}");
+    assert!(xml.contains(r#"sqref="B3:B5""#), "xml was: {xml}");
+    assert!(xml.contains(r#"ySplit="1""#), "xml was: {xml}");
+
+    // Delete row 3 (inside SUM(B3:B5)) -> shrinks to SUM(B3:B4).
+    let after_delete = steps(&after_insert, "Data", json!([{"op":"deleteRow","at":3}])).unwrap();
+    let mut book2 = Book::open(&after_delete).unwrap();
+    let xml2 = read_text(&mut book2, "xl/worksheets/sheet1.xml").unwrap();
+    assert!(xml2.contains("SUM(B3:B4)"), "xml2 was: {xml2}");
+    assert!(xml2.contains(r#"ref="A6:B6""#), "xml2 was: {xml2}");
+    assert!(xml2.contains(r#"sqref="A3:A4""#), "xml2 was: {xml2}");
+}
+
+#[test]
+fn store_live_layout_updates_grid_formulas_and_undoes_cleanly() {
+    let mut parts: Vec<_> = save::parts()
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v.into_bytes()))
+        .collect();
+    parts.push((
+        "xl/worksheets/sheet1.xml".into(),
+        format!(
+            r#"<worksheet xmlns="{NS}"><sheetData>
+    <row r="1"><c r="A1"><v>10</v></c></row>
+    <row r="2"><c r="A2"><v>20</v></c></row>
+    <row r="3"><c r="A3"><v>30</v></c></row>
+    <row r="4"><c r="A4"><f>SUM(A1:A3)</f><v>60</v></c></row>
+    </sheetData><mergeCells count="1"><mergeCell ref="B1:C1"/></mergeCells></worksheet>"#
+        )
+        .into_bytes(),
+    ));
+    let file = package(&parts).unwrap();
+    let mut s = super::super::store::Store::open(Cursor::new(&file), "a.xlsx", "Data", &Default::default()).unwrap();
+    assert_eq!(s.rows(), 4);
+    assert_eq!(s.details(3, 0).formula.as_deref(), Some("SUM(A1:A3)"));
+
+    let insert = vec![json!({"op":"insertRow","at":1})];
+    s.apply_layout(&insert).unwrap();
+    assert_eq!(s.rows(), 5);
+    assert_eq!(s.raw(0, 0), "");
+    assert_eq!(s.raw(1, 0), "10");
+    assert_eq!(s.details(4, 0).formula.as_deref(), Some("SUM(A2:A4)"));
+    assert_eq!(s.raw(4, 0), "60");
+    assert_eq!(s.merged(), &[[2, 2, 2, 3]]);
+
+    // Undo restores original layout immediately.
+    s.clear_layout();
+    assert_eq!(s.rows(), 4);
+    assert_eq!(s.raw(0, 0), "10");
+    assert_eq!(s.details(3, 0).formula.as_deref(), Some("SUM(A1:A3)"));
+    assert_eq!(s.merged(), &[[1, 2, 1, 3]]);
+
+    // Redo re-applies cleanly.
+    s.apply_layout(&insert).unwrap();
+    assert_eq!(s.rows(), 5);
+    assert_eq!(s.details(4, 0).formula.as_deref(), Some("SUM(A2:A4)"));
+
+    // Hide/unhide/freeze/unfreeze/rename sheet all apply live.
+    let layout = vec![
+        json!({"op":"insertRow","at":1}),
+        json!({"op":"hideRow","at":2}),
+        json!({"op":"freeze","rows":1,"columns":1}),
+        json!({"op":"renameSheet","name":"Totals"}),
+    ];
+    s.apply_layout(&layout).unwrap();
+    assert_eq!(s.hidden_rows(), &[2]);
+    assert_eq!((s.frozen_rows(), s.frozen_columns()), (1, 1));
+    assert_eq!(s.name(), "Totals");
+    assert_eq!(s.summary().sheets[0].name, "Totals");
+}
+
+#[test]
+fn bulk_paste_fill_and_replace_over_ten_thousand_cells_store_as_one_step() {
+    use super::super::store::{BulkStep, Store};
+    let mut csv = String::from("Item,Count\n");
+    for i in 0..12_000 {
+        csv.push_str(&format!("old,{i}\n"));
+    }
+    let mut s = Store::open(Cursor::new(csv.as_bytes()), "big.csv", "", &Default::default()).unwrap();
+
+    // 1. Bulk paste 12,000 cells in one step.
+    let paste_text = "new\n".repeat(12_000);
+    let paste_step = BulkStep::paste(&s, 1, 0, paste_text.trim_end(), false).unwrap();
+    assert_eq!(paste_step.cell_count(), 12_000);
+    let prev = s.set_bulk(vec![paste_step]);
+    assert_eq!(s.raw(1, 0), "new");
+    assert_eq!(s.raw(12_000, 0), "new");
+    // Single undo restores all 12,000 cells immediately.
+    let undone = s.set_bulk(prev);
+    assert_eq!(s.raw(1, 0), "old");
+    assert_eq!(s.raw(12_000, 0), "old");
+    // Redo restores all 12,000 cells.
+    s.set_bulk(undone);
+    assert_eq!(s.raw(1, 0), "new");
+
+    // 2. Bulk replace 12,000 cells in one step.
+    let rows: Vec<usize> = (1..=12_000).collect();
+    let replace_step = BulkStep::replace(&s, "new", "updated", Some(0), &rows).unwrap();
+    assert_eq!(replace_step.cell_count(), 12_000);
+    let saved = s.set_bulk(vec![replace_step]);
+    assert_eq!(s.raw(1, 0), "updated");
+    assert_eq!(s.raw(12_000, 0), "updated");
+    s.set_bulk(saved);
+    assert_eq!(s.raw(1, 0), "new");
+
+    // 3. Bulk fill series over 12,000 rows in one step.
+    let fill_step = BulkStep::fill(&s, 1, 12_000, 1, 1, true).unwrap();
+    assert_eq!(fill_step.cell_count(), 11_999);
+    s.set_bulk(vec![fill_step]);
+    assert_eq!(s.raw(12_000, 1), "11999");
+}

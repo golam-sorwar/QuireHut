@@ -7,7 +7,7 @@ import type { Highlight } from './highlight';
 import { readFailure } from './read';
 import { address, type SheetView } from './view';
 import { useWorkbookDraft } from './draft';
-import { createEditor, type Style } from './edit';
+import { createEditor, type LayoutStep, type Style } from './edit';
 
 export function useEditing(getView: () => SheetView, replaced: (file: OpenedFile) => void) {
   const active = ref(false),
@@ -196,6 +196,11 @@ export function useEditing(getView: () => SheetView, replaced: (file: OpenedFile
   }
   const fill = (series = false) => act(() => editor.value.fill(series));
   const format = (style: Style) => act(() => editor.value.style(style));
+  const layout = (step: LayoutStep) =>
+    act(() => {
+      editor.value.layout(step);
+      void nextTick(() => getView().grid?.focus());
+    });
   const highlight = (rule: Highlight) =>
     act(async () => {
       const count = await editor.value.highlight(rule);
@@ -347,6 +352,7 @@ export function useEditing(getView: () => SheetView, replaced: (file: OpenedFile
     finish,
     fill,
     format,
+    layout,
     highlight,
     clear,
   };

@@ -38,8 +38,16 @@ pub(super) enum Operation {
     HideRow {
         at: usize,
     },
+    UnhideRow {
+        #[serde(default)]
+        at: Option<usize>,
+    },
     HideColumn {
         at: usize,
+    },
+    UnhideColumn {
+        #[serde(default)]
+        at: Option<usize>,
     },
     Merge {
         first_row: usize,
@@ -47,6 +55,13 @@ pub(super) enum Operation {
         first_column: usize,
         last_column: usize,
     },
+    Unmerge {
+        first_row: usize,
+        last_row: usize,
+        first_column: usize,
+        last_column: usize,
+    },
+    Unfreeze,
     AddSheet {
         name: String,
     },
@@ -57,6 +72,8 @@ pub(super) enum Operation {
         name: String,
     },
     DeleteSheet,
+    HideSheet,
+    ShowSheet,
     MoveSheet {
         at: usize,
     },
@@ -101,10 +118,18 @@ fn rebase(actions: &mut [Operation]) -> Result<()> {
             };
             match action {
                 InsertRow { at } | DeleteRow { at } | MoveRow { at, .. } | HideRow { at } if shift.row => follow(at)?,
+                UnhideRow { at: Some(at) } if shift.row => follow(at)?,
                 InsertColumn { at } | DeleteColumn { at } | MoveColumn { at, .. } | HideColumn { at } if !shift.row => {
                     follow(at)?
                 }
+                UnhideColumn { at: Some(at) } if !shift.row => follow(at)?,
                 Merge {
+                    first_row,
+                    last_row,
+                    first_column,
+                    last_column,
+                }
+                | Unmerge {
                     first_row,
                     last_row,
                     first_column,
@@ -400,6 +425,127 @@ fn merge(src: &str, root: El, start: Coord, end: Coord) -> Result<String> {
         vec![(at..at, format!(r#"<mergeCells count="1">{new}</mergeCells>"#))],
     )
 }
+fn unhide_row(src: &str, root: El, at: Option<usize>) -> Result<String> {
+    if let Some(n) = at {
+        check(n, true)?;
+    }
+    let data = root.kid("sheetData").ok_or_else(unsupported)?;
+    let mut changes = Vec::new();
+    let mut n = 0;
+    for row in data.kids("row") {
+        n = row_number(row, n)?;
+        if at.is_some_and(|target| target != n) {
+            continue;
+        }
+        if row.at("hidden").is_some() {
+            changes.push((row.range(), append_to(src, row, "", &[("hidden", None)])?));
+        }
+    }
+    if changes.is_empty() {
+        Ok(src.to_owned())
+    } else {
+        patch(src, changes)
+    }
+}
+fn unhide_col(src: &str, root: El, at: Option<usize>) -> Result<String> {
+    if let Some(n) = at {
+        check(n, false)?;
+    }
+    let Some(cols) = root.kid("cols") else {
+        return Ok(src.to_owned());
+    };
+    if root.kids("cols").count() != 1 {
+        return Err(unsupported());
+    }
+    let mut previous = 0;
+    let mut updated = opening(src, cols, &[])?;
+    for col in cols.children().filter(|c| c.is_element()) {
+        if !col.is("col") {
+            return Err(unsupported());
+        }
+        let get = |key: &str| {
+            col.at(key)
+                .and_then(|s| s.parse::<usize>().ok())
+                .ok_or_else(unsupported)
+        };
+        let (min, max) = (get("min")?, get("max")?);
+        if min <= previous || max < min || max > 16384 {
+            return Err(unsupported());
+        }
+        previous = max;
+        if col.at("hidden").is_some() {
+            if let Some(target) = at {
+                if (min..=max).contains(&target) {
+                    if min < target {
+                        updated.push_str(&append_to(
+                            src,
+                            col,
+                            "",
+                            &[("min", Some(min.to_string())), ("max", Some((target - 1).to_string()))],
+                        )?);
+                    }
+                    updated.push_str(&append_to(
+                        src,
+                        col,
+                        "",
+                        &[
+                            ("min", Some(target.to_string())),
+                            ("max", Some(target.to_string())),
+                            ("hidden", None),
+                        ],
+                    )?);
+                    if max > target {
+                        updated.push_str(&append_to(
+                            src,
+                            col,
+                            "",
+                            &[("min", Some((target + 1).to_string())), ("max", Some(max.to_string()))],
+                        )?);
+                    }
+                } else {
+                    updated.push_str(&src[col.range()]);
+                }
+            } else {
+                updated.push_str(&append_to(src, col, "", &[("hidden", None)])?);
+            }
+        } else {
+            updated.push_str(&src[col.range()]);
+        }
+    }
+    updated.push_str("</cols>");
+    patch(src, vec![(cols.range(), updated)])
+}
+fn unmerge(src: &str, root: El, start: Coord, end: Coord) -> Result<String> {
+    let (a, b) = (check(start.0, true)?, check(start.1, false)?);
+    let (c, d) = (check(end.0, true)?, check(end.1, false)?);
+    if c < a || d < b {
+        return Err(invalid());
+    }
+    let Some(merges) = root.kid("mergeCells") else {
+        return Ok(src.to_owned());
+    };
+    let mut kept = Vec::new();
+    for existing in merges.kids("mergeCell") {
+        let [r, k, s, l] = existing
+            .at("ref")
+            .and_then(crate::builtin::xlsx::area)
+            .ok_or_else(unsupported)?;
+        if !(r < c && s + 1 >= a && k < d && l + 1 >= b) {
+            kept.push(&src[existing.range()]);
+        }
+    }
+    if kept.is_empty() {
+        patch(src, vec![(merges.range(), String::new())])
+    } else {
+        let count = kept.len();
+        let body = kept.concat();
+        let out = format!(
+            r#"{}{body}</mergeCells>"#,
+            opening(src, merges, &[("count", Some(count.to_string()))])?
+        );
+        patch(src, vec![(merges.range(), out)])
+    }
+}
 fn layout(src: &str, op: &Operation, sheet: &str) -> Result<Option<String>> {
     use Operation::*;
     let d = tree(src)?;
@@ -409,14 +555,23 @@ fn layout(src: &str, op: &Operation, sheet: &str) -> Result<Option<String>> {
     }
     let result = match *op {
         Freeze { rows, columns } => freeze(src, root, rows, columns)?,
+        Unfreeze => freeze(src, root, 0, 0)?,
         HideRow { at } => hide_row(src, root, at)?,
+        UnhideRow { at } => unhide_row(src, root, at)?,
         HideColumn { at } => hide_col(src, root, at)?,
+        UnhideColumn { at } => unhide_col(src, root, at)?,
         Merge {
             first_row,
             last_row,
             first_column,
             last_column,
         } => merge(src, root, (first_row, first_column), (last_row, last_column))?,
+        Unmerge {
+            first_row,
+            last_row,
+            first_column,
+            last_column,
+        } => unmerge(src, root, (first_row, first_column), (last_row, last_column))?,
         _ => match movement(op)? {
             Some(change) => structure::shift(src, change, sheet)?,
             None => return Ok(None),
@@ -665,6 +820,19 @@ pub(super) fn apply(book: &mut Book, changed: &mut HashMap<String, String>, plan
                     let original = group.kids("sheet").nth(tabs[pos].index).ok_or_else(unsupported)?;
                     tabs[pos].xml = append_to(&index, original, "", &[("name", Some(name.clone()))])?;
                     tabs[pos].name = name;
+                }
+                HideSheet => {
+                    if tabs.iter().filter(|t| !t.hidden).count() < 2 {
+                        return Err(FfError::invalid("Keep at least one visible sheet."));
+                    }
+                    let original = group.kids("sheet").nth(tabs[pos].index).ok_or_else(unsupported)?;
+                    tabs[pos].xml = append_to(&index, original, "", &[("state", Some("hidden".into()))])?;
+                    tabs[pos].hidden = true;
+                }
+                ShowSheet => {
+                    let original = group.kids("sheet").nth(tabs[pos].index).ok_or_else(unsupported)?;
+                    tabs[pos].xml = append_to(&index, original, "", &[("state", None)])?;
+                    tabs[pos].hidden = false;
                 }
                 DeleteSheet => {
                     if tabs.iter().filter(|t| !t.hidden).count() < 2 || src.contains("t=\"s\"") || src.contains("t='s'")

@@ -598,11 +598,38 @@ impl Book {
             .get("style")
     }
     pub(super) fn status(&self, a: &Active) -> Value {
-        let layer = self.sheets.get(a.store.name());
+        let s = &a.store;
+        let layer = self.sheets.get(s.name());
+        let rows = a.order.len();
+        let used_rows = if rows <= 5000 {
+            a.order[a.heading.min(rows)..]
+                .iter()
+                .filter(|&&r| a.cols.iter().any(|&c| !s.raw(r as usize, c).is_empty()))
+                .count()
+        } else {
+            rows.saturating_sub(a.heading)
+        };
+        let mut remaining = 64 * 1024usize;
+        let headings = a
+            .cols
+            .iter()
+            .take(512)
+            .map(|&c| {
+                let name = s.value(s.heading(), c);
+                let end = name.floor_char_boundary(remaining.min(128).min(name.len()));
+                remaining -= end;
+                name[..end].to_string()
+            })
+            .collect::<Vec<_>>();
         json!({"revision":self.revision,"canUndo":layer.is_some_and(|s|!s.undo.is_empty()),"canRedo":layer.is_some_and(|s|!s.redo.is_empty()),
         "dirty":self.sheets.values().any(|s|s.current!=s.saved),"changes":self.sheets.values().map(|s|s.entries.len()+s.steps.len()).sum::<usize>(),
         "editedSheets":self.sheets.iter().filter(|(_,l)|l.current!=l.saved).map(|(n,_)|n).collect::<Vec<_>>(),
-        "rows":a.order.len(),"heading":a.heading,"steps":layer.map(|l|&l.steps)})
+        "rows":rows,"usedRows":used_rows,"heading":a.heading,"columns":a.cols.len(),
+        "sourceColumns":a.cols.iter().map(|&c|c+1).collect::<Vec<_>>(),
+        "widths":a.cols.iter().map(|&c|s.widths().get(c).copied().unwrap_or_default()).collect::<Vec<_>>(),
+        "headings":headings,"frozen":s.frozen_columns(),"frozenRows":s.frozen_rows(),
+        "name":s.name(),"book":s.summary(),"merged":s.merged(),
+        "steps":layer.map(|l|&l.steps)})
     }
     pub(super) fn handle(
         &mut self,
@@ -629,7 +656,28 @@ impl Book {
             if sheets.is_empty() {
                 return Err(FfError::invalid("Make an edit before saving a workbook."));
             }
-            if a.store.needs_stream_save() && sheets.iter().all(|s| s["steps"] == json!([])) {
+            let stream_ok = |steps: &Value| {
+                steps.as_array().is_some_and(|list| {
+                    list.iter().all(|st| {
+                        matches!(
+                            st["op"].as_str(),
+                            Some(
+                                "insertRow"
+                                    | "deleteRow"
+                                    | "hideRow"
+                                    | "unhideRow"
+                                    | "freeze"
+                                    | "unfreeze"
+                                    | "merge"
+                                    | "unmerge"
+                                    | "choiceList"
+                                    | "colourRule"
+                            )
+                        )
+                    })
+                })
+            };
+            if a.store.needs_stream_save() && sheets.iter().all(|s| stream_ok(&s["steps"])) {
                 if sheets.len() > 32 {
                     return Err(size());
                 }
@@ -768,13 +816,15 @@ impl Book {
             return Err(bad());
         };
         step.swap(layer);
+        let layout_touched = step.steps.is_some();
+        let has_layout = layer.steps.iter().any(|s| s["op"] != "fill");
         let apply = (|| -> Result<()> {
             if !layer.steps.is_empty() {
                 if matches!(a.store.summary().kind.as_str(), "csv" | "tsv") {
-                    if layer.steps.iter().any(|s| s["op"] != "fill") {
+                    if has_layout {
                         return Err(FfError::invalid("Use an Excel workbook to change the sheet layout."));
                     }
-                } else if step.steps.is_some() {
+                } else if layout_touched && has_layout && !a.store.needs_stream_save() {
                     // Validate against the same protected parts and relationships as Save.
                     edit::run(
                         &input.path,
@@ -784,10 +834,39 @@ impl Book {
                     )?;
                 }
             }
+            if layout_touched {
+                if !has_layout {
+                    a.store.clear_layout();
+                } else {
+                    a.store.apply_layout(&layer.steps)?;
+                }
+                a.cols = (0..a.store.columns())
+                    .filter(|c| !a.store.hidden_columns().contains(&(c + 1)))
+                    .collect();
+                a.order = (0..a.store.rows() as u32)
+                    .filter(|&r| !a.store.hidden_rows().contains(&(r as usize + 1)))
+                    .collect();
+                a.heading = a.store.heading().min(a.order.len());
+            }
             layer.rebuild(&mut a.store, candidate, input, &others)
         })();
         if let Err(e) = apply {
             step.swap(layer);
+            if layout_touched {
+                let prev_layout = layer.steps.iter().any(|s| s["op"] != "fill");
+                if !prev_layout {
+                    a.store.clear_layout();
+                } else {
+                    let _ = a.store.apply_layout(&layer.steps);
+                }
+                a.cols = (0..a.store.columns())
+                    .filter(|c| !a.store.hidden_columns().contains(&(c + 1)))
+                    .collect();
+                a.order = (0..a.store.rows() as u32)
+                    .filter(|&r| !a.store.hidden_rows().contains(&(r as usize + 1)))
+                    .collect();
+                a.heading = a.store.heading().min(a.order.len());
+            }
             if undo {
                 layer.undo.push_back(step)
             } else if redo {

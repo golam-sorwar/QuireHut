@@ -417,3 +417,14 @@ it('uses the windowed reader when following a saved link into a named worksheet'
   expect(calls('table.preview')[0]?.[1].params.sheet).toBe('Archive');
   expect(calls('sheet.content')).toHaveLength(0);
 });
+
+it('inserts a row immediately from the Insert menu inside Spreadsheet Studio', async () => {
+  const { w, press } = screen();
+  await flushPromises();
+  const initialRows = Number(w.get('[role=grid]').attributes('aria-rowcount'));
+  await press('Insert');
+  await press('Insert row above');
+  expect(Number(w.get('[role=grid]').attributes('aria-rowcount'))).toBe(initialRows + 1);
+  await press('Undo');
+  expect(Number(w.get('[role=grid]').attributes('aria-rowcount'))).toBe(initialRows);
+});

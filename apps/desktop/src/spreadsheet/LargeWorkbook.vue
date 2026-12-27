@@ -37,6 +37,7 @@ interface Meta {
   state?: State;
   name: string;
   rows: number;
+  usedRows?: number;
   columns: number;
   heading: number;
   widths: number[];
@@ -145,14 +146,57 @@ const editor = windowEditor({
     ++readId;
     pendingView = pendingSelection = false;
     clearTimeout(timer);
-    meta.value = { ...meta.value, rows: data.rows, heading: data.heading };
+    meta.value = {
+      ...meta.value,
+      rows: data.rows,
+      usedRows: data.usedRows,
+      heading: data.heading,
+      ...(data.columns !== undefined ? { columns: data.columns } : {}),
+      ...(data.sourceColumns !== undefined ? { sourceColumns: data.sourceColumns } : {}),
+      ...(data.widths !== undefined ? { widths: data.widths } : {}),
+      ...(data.headings !== undefined ? { headings: data.headings } : {}),
+      ...(data.frozen !== undefined ? { frozen: data.frozen } : {}),
+      ...(data.frozenRows !== undefined ? { frozenRows: data.frozenRows } : {}),
+      ...(data.name !== undefined ? { name: data.name } : {}),
+      ...(data.book !== undefined ? { book: data.book } : {}),
+    };
     await nextTick();
     await Promise.all([paint(), showSelection()]);
   },
 });
 const { state, editable, locked, line, draft, changing, recovered, replace: replaceOriginal, copyLook, recoveryError } = editor;
-const pinned = computed(() => state.value?.steps?.find((s) => s.op === 'freeze'));
+const resolvedWidths = computed(() => {
+  const widths = meta.value?.widths ?? [];
+  const count = Math.max(widths.length, fitted.value.length);
+  return Array.from({ length: count }, (_, i) => {
+    const w = widths[i];
+    return w != null && w > 0 && Number.isFinite(w) ? w : (fitted.value[i] ?? 0);
+  });
+});
+const pinned = computed(() => {
+  if (state.value?.frozenRows !== undefined || state.value?.frozen !== undefined) {
+    return {
+      rows: state.value.frozenRows ?? meta.value?.frozenRows ?? 0,
+      columns: state.value.frozen ?? meta.value?.frozen ?? 0,
+    };
+  }
+  const step = state.value?.steps?.find((s) => s.op === 'freeze');
+  if (step) return { rows: step.rows, columns: step.columns };
+  return undefined;
+});
 const excelFile = computed(() => /\.xls[xm]$/i.test(props.file.name));
+const isStreaming = computed(() => (meta.value?.rows ?? 0) > 50000 || props.file.bytes > 32 * 1024 * 1024);
+const hasFilterOrSort = computed(() => !!(filters.value.length || sort.value.length));
+const canQuickLayout = computed(
+  () => excelFile.value && editable.value && !locked.value && !draft.value && !hasFilterOrSort.value,
+);
+function currentLayoutCoords() {
+  const r = Number(rowLabel(range.value.firstRow)) || detail.value?.source || 0;
+  const c = meta.value?.sourceColumns[range.value.firstColumn - 1] ?? 0;
+  const lastR = Number(rowLabel(range.value.lastRow)) || r;
+  const lastC = meta.value?.sourceColumns[range.value.lastColumn - 1] ?? c;
+  return { r, c, lastR, lastC };
+}
 const currentStyle = computed<Style>(() => {
   const design = meta.value?.looks[detail.value?.cell?.look ?? -1];
   const style: Style = {};
@@ -335,7 +379,7 @@ function look(r: number, c: number) {
         : style?.[0] === 'number' || (r !== meta.value?.heading && looksNumeric(cell(r, c)))
           ? 'right'
           : 'left',
-    fontSize: design.size && !fresh ? design.size + 'pt' : undefined,
+    fontSize: design.size && !fresh ? Math.max(10, Math.min(96, Math.round((design.size * zoom.value) / 100))) + 'px' : undefined,
     fontFamily: !fresh && design.font ? '"' + design.font.replace(/["\\]/g, '') + '", sans-serif' : undefined,
     whiteSpace: design.wrap ? 'pre-wrap' : undefined,
     boxShadow: design.border ? 'inset 0 0 0 1px currentColor' : undefined,
@@ -574,11 +618,13 @@ async function action(label: string, f: () => Promise<void>) {
 function apply(next: Filter[], ordering: Sort[], done?: () => void) {
   void action('Applying view…', async () => {
     ++version;
-    const data = await ask<{ rows: number; heading: number }>('view', { query: { filters: next, sort: ordering } });
+    const data = await ask<{ rows: number; usedRows?: number; heading: number }>('view', {
+      query: { filters: next, sort: ordering },
+    });
     if (!data || !meta.value) return;
     filters.value = next;
     sort.value = ordering;
-    meta.value = { ...meta.value, rows: data.rows, heading: data.heading };
+    meta.value = { ...meta.value, rows: data.rows, usedRows: data.usedRows, heading: data.heading };
     screen.value = undefined;
     await nextTick();
     grid.value?.select(1, selected.value);
@@ -704,43 +750,139 @@ function openPrint() {
   if (!draft.value && !locked.value) panel.value = 'Print';
 }
 useShortcuts({ find: openFind, print: openPrint });
-const menus = computed(() => ({
-  File: [
-    { label: 'Save a copy', run: showSave, disabled: locked.value || partial.value },
-    { label: 'Print selection', run: openPrint, disabled: locked.value },
-    {
-      label: 'Replace this file…',
-      run: () => {
-        replaceOriginal.value = true;
+const contextMenu = computed(() => {
+  const items: { label: string; run: () => void }[] = [];
+  if (canQuickLayout.value) {
+    const { r, c } = currentLayoutCoords();
+    if (r) {
+      items.push(
+        { label: 'Insert row above', run: () => void editor.layout({ op: 'insertRow', at: r }) },
+        { label: 'Delete row', run: () => void editor.layout({ op: 'deleteRow', at: r }) },
+        { label: 'Hide row', run: () => void editor.layout({ op: 'hideRow', at: r }) },
+        { label: 'Unhide rows', run: () => void editor.layout({ op: 'unhideRow' }) },
+      );
+    }
+    if (c && !isStreaming.value) {
+      items.push(
+        { label: 'Insert column left', run: () => void editor.layout({ op: 'insertColumn', at: c }) },
+        { label: 'Delete column', run: () => void editor.layout({ op: 'deleteColumn', at: c }) },
+        { label: 'Hide column', run: () => void editor.layout({ op: 'hideColumn', at: c }) },
+        { label: 'Unhide columns', run: () => void editor.layout({ op: 'unhideColumn' }) },
+      );
+    }
+    items.push(
+      {
+        label: 'Freeze panes here',
+        run: () =>
+          void editor.layout({
+            op: 'freeze',
+            rows: Math.max(0, range.value.firstRow - 1),
+            columns: Math.max(0, range.value.firstColumn - 1),
+          }),
       },
-      disabled:
-        locked.value || !state.value?.changes || !/\.xls[xm]$/i.test(props.file.name) || props.file.name === 'Untitled.xlsx',
-    },
-    { label: 'Save visible rows as CSV', run: save, disabled: locked.value || partial.value },
-  ],
-  Edit: [
-    { label: 'Undo', run: () => void editor.undo(), disabled: locked.value || !state.value?.canUndo },
-    { label: 'Redo', run: () => void editor.undo(true), disabled: locked.value || !state.value?.canRedo },
-    { label: 'Paste formulas…', run: () => show('Paste formulas'), disabled: locked.value || !editable.value || !!draft.value },
-    { label: 'Fill down', run: () => void editor.fill(), disabled: locked.value || !editable.value },
-    { label: 'Fill series', run: () => void editor.fill(true), disabled: locked.value || !editable.value },
-    { label: 'Clear selected cells', run: () => void editor.clear(), disabled: locked.value || !editable.value },
-  ],
-  Insert: excelFile.value ? [{ label: 'Workbook layout', run: () => show('Layout'), disabled: !editable.value }] : [],
-  Format: [{ label: 'Format cells', run: () => show('Format'), disabled: !editable.value }],
-  View: [
-    { label: 'Find', run: () => show('Find') },
-    { label: 'Fit sheet to 100%', run: () => (zoom.value = 100) },
-  ],
-  Data: [
-    { label: 'Compare two files', run: () => show('Compare'), disabled: locked.value },
-    { label: 'Clean', run: () => show('Clean'), disabled: locked.value || !editable.value },
-    { label: 'Filter and sort', run: () => show('Filter') },
-    { label: 'Summary', run: () => show('Summary'), disabled: partial.value || !meta.value?.columns },
-    { label: 'Chart', run: () => show('Chart'), disabled: partial.value || !meta.value?.columns },
-    { label: 'Original order', run: () => apply([], []) },
-  ],
-}));
+      { label: 'Unfreeze panes', run: () => void editor.layout({ op: 'unfreeze' }) },
+    );
+  }
+  items.push({ label: 'Print selection', run: openPrint }, { label: 'Filter this column', run: () => show('Filter') });
+  return items;
+});
+const menus = computed(() => {
+  const { r, c, lastR, lastC } = currentLayoutCoords();
+  return {
+    File: [
+      { label: 'Save a copy', run: showSave, disabled: locked.value || partial.value },
+      { label: 'Print selection', run: openPrint, disabled: locked.value },
+      {
+        label: 'Replace this file…',
+        run: () => {
+          replaceOriginal.value = true;
+        },
+        disabled:
+          locked.value || !state.value?.changes || !/\.xls[xm]$/i.test(props.file.name) || props.file.name === 'Untitled.xlsx',
+      },
+      { label: 'Save visible rows as CSV', run: save, disabled: locked.value || partial.value },
+    ],
+    Edit: [
+      { label: 'Undo', run: () => void editor.undo(), disabled: locked.value || !state.value?.canUndo },
+      { label: 'Redo', run: () => void editor.undo(true), disabled: locked.value || !state.value?.canRedo },
+      { label: 'Paste formulas…', run: () => show('Paste formulas'), disabled: locked.value || !editable.value || !!draft.value },
+      { label: 'Fill down', run: () => void editor.fill(), disabled: locked.value || !editable.value },
+      { label: 'Fill series', run: () => void editor.fill(true), disabled: locked.value || !editable.value },
+      { label: 'Clear selected cells', run: () => void editor.clear(), disabled: locked.value || !editable.value },
+    ],
+    Insert: excelFile.value
+      ? [
+          {
+            label: 'Insert row above',
+            run: () => void editor.layout({ op: 'insertRow', at: r }),
+            disabled: !canQuickLayout.value || !r,
+          },
+          {
+            label: 'Delete row',
+            run: () => void editor.layout({ op: 'deleteRow', at: r }),
+            disabled: !canQuickLayout.value || !r,
+          },
+          {
+            label: isStreaming.value ? 'Insert column left (smaller files only)' : 'Insert column left',
+            run: () => void editor.layout({ op: 'insertColumn', at: c }),
+            disabled: !canQuickLayout.value || !c || isStreaming.value,
+          },
+          {
+            label: isStreaming.value ? 'Delete column (smaller files only)' : 'Delete column',
+            run: () => void editor.layout({ op: 'deleteColumn', at: c }),
+            disabled: !canQuickLayout.value || !c || isStreaming.value,
+          },
+          { label: 'Hide row', run: () => void editor.layout({ op: 'hideRow', at: r }), disabled: !canQuickLayout.value || !r },
+          { label: 'Unhide rows', run: () => void editor.layout({ op: 'unhideRow' }), disabled: !canQuickLayout.value },
+          {
+            label: isStreaming.value ? 'Hide column (smaller files only)' : 'Hide column',
+            run: () => void editor.layout({ op: 'hideColumn', at: c }),
+            disabled: !canQuickLayout.value || !c || isStreaming.value,
+          },
+          {
+            label: isStreaming.value ? 'Unhide columns (smaller files only)' : 'Unhide columns',
+            run: () => void editor.layout({ op: 'unhideColumn' }),
+            disabled: !canQuickLayout.value || isStreaming.value,
+          },
+          {
+            label: 'Freeze panes here',
+            run: () =>
+              void editor.layout({
+                op: 'freeze',
+                rows: Math.max(0, range.value.firstRow - 1),
+                columns: Math.max(0, range.value.firstColumn - 1),
+              }),
+            disabled: !canQuickLayout.value,
+          },
+          { label: 'Unfreeze panes', run: () => void editor.layout({ op: 'unfreeze' }), disabled: !canQuickLayout.value },
+          {
+            label: 'Merge selected cells',
+            run: () => void editor.layout({ op: 'merge', firstRow: r, lastRow: lastR, firstColumn: c, lastColumn: lastC }),
+            disabled: !canQuickLayout.value || !r || !c || (r === lastR && c === lastC),
+          },
+          {
+            label: 'Unmerge cells',
+            run: () => void editor.layout({ op: 'unmerge', firstRow: r, lastRow: lastR, firstColumn: c, lastColumn: lastC }),
+            disabled: !canQuickLayout.value || !r || !c,
+          },
+          { label: 'Workbook layout', run: () => show('Layout'), disabled: !editable.value },
+        ]
+      : [],
+    Format: [{ label: 'Format cells', run: () => show('Format'), disabled: !editable.value }],
+    View: [
+      { label: 'Find', run: () => show('Find') },
+      { label: 'Fit sheet to 100%', run: () => (zoom.value = 100) },
+    ],
+    Data: [
+      { label: 'Compare two files', run: () => show('Compare'), disabled: locked.value },
+      { label: 'Clean', run: () => show('Clean'), disabled: locked.value || !editable.value },
+      { label: 'Filter and sort', run: () => show('Filter') },
+      { label: 'Summary', run: () => show('Summary'), disabled: partial.value || !meta.value?.columns },
+      { label: 'Chart', run: () => show('Chart'), disabled: partial.value || !meta.value?.columns },
+      { label: 'Original order', run: () => apply([], []) },
+    ],
+  };
+});
 function shortcut(e: KeyboardEvent) {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
     e.stopPropagation();
@@ -1022,16 +1164,13 @@ void open(pending?.sheet);
           :label="meta.name"
           :cell="cell"
           :next-filled="nextFilled"
-          :widths="fitted.length ? fitted : meta.widths"
+          :widths="resolvedWidths"
           :zoom="zoom"
           :frozen-rows="pinned?.rows ?? (meta.frozenRows || meta.heading)"
           :frozen-columns="pinned?.columns ?? meta.frozen"
           v-model:selection="range"
           :editable="editable"
-          :menu="[
-            { label: 'Print selection', run: openPrint },
-            { label: 'Filter this column', run: () => show('Filter') },
-          ]"
+          :menu="contextMenu"
           :inert="!!draft || changing"
           @keydown="editor.key"
           @dblclick="($event.target as HTMLElement).closest('[role=gridcell]') && editor.begin()"
@@ -1040,10 +1179,10 @@ void open(pending?.sheet);
           @viewport="viewport"
           @copy="copy"
         >
-          <template #cell="{ row, column, text }"
+          <template #cell="{ row, column, text, raw }"
             ><span
               class="entry clip"
-              :title="unverified(row, column) ? 'Check this formula in Excel. ' + text : text"
+              :title="unverified(row, column) ? 'Check this formula in Excel. ' + raw : raw"
               :class="{ waiting: !screen?.rows.has(row), unverified: unverified(row, column) }"
               :style="look(row, column)"
             >
@@ -1052,6 +1191,7 @@ void open(pending?.sheet);
                 class="filter-heading"
                 tabindex="-1"
                 :aria-label="'Filter ' + (text || labels[column - 1])"
+                :title="'Filter ' + (text || labels[column - 1])"
                 @pointerdown.stop.prevent
                 @click.stop="
                   grid?.select(row, column);
@@ -1102,6 +1242,7 @@ void open(pending?.sheet);
           :column-last="meta.sourceColumns[range.lastColumn - 1] ?? 0"
           :filtered="!!(sort.length || filters.length)"
           :locked="locked || !!draft"
+          :streaming="isStreaming"
           @close="closeTools"
         />
         <WindowActions
@@ -1199,7 +1340,7 @@ void open(pending?.sheet);
         </button>
         <div class="grow" />
         <span
-          >{{ Math.max(meta.rows - meta.heading, 0).toLocaleString()
+          >{{ (meta.usedRows ?? Math.max(meta.rows - meta.heading, 0)).toLocaleString()
           }}{{ filters.length ? ' of ' + totalRows.toLocaleString() : '' }} rows</span
         ><template v-if="stats"
           ><span v-if="stats.sum != null"

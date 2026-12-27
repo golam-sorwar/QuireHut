@@ -291,3 +291,180 @@ describe('One-time appearance changes', () => {
     expect(v.text(4, 1)).toBe('00012');
   });
 });
+
+describe('Live workbook layout changes and undo/redo', () => {
+  afterEach(() => {
+    call.mockReset();
+  });
+
+  it('inserts a row above a SUM formula immediately, shifts formula and value, undoes, redoes, and saves steps', async () => {
+    const sumSheet = {
+      ...sheet,
+      merged: [] as [number, number, number, number][],
+      rows: [
+        {
+          row: 1,
+          cells: [{ column: 1, look: 0, kind: 'number' as const, formula: null, raw: '10', text: '10', doubtful: false }],
+        },
+        {
+          row: 2,
+          cells: [{ column: 1, look: 0, kind: 'number' as const, formula: null, raw: '20', text: '20', doubtful: false }],
+        },
+        {
+          row: 3,
+          cells: [{ column: 1, look: 0, kind: 'number' as const, formula: null, raw: '30', text: '30', doubtful: false }],
+        },
+        {
+          row: 4,
+          cells: [{ column: 1, look: 0, kind: 'number' as const, formula: 'SUM(A1:A3)', raw: '60', text: '60', doubtful: false }],
+        },
+      ],
+    };
+    const v = sheetView('layout-sum', file, book, book.sheets[0]!, sumSheet);
+    const w = mount(WorkbookScreen, { props: { view: v }, attachTo: document.body });
+    try {
+      expect(v.rows).toHaveLength(4);
+      expect(v.cell(4, 1)?.formula).toBe('SUM(A1:A3)');
+      expect(v.text(4, 1)).toBe('60');
+
+      const click = async (label: string) => {
+        await w
+          .findAll('button')
+          .find((b) => b.text().trim() === label)!
+          .trigger('click');
+        await flushPromises();
+      };
+
+      await click('Insert');
+      await click('Insert row above');
+      expect(v.rows).toHaveLength(5);
+      expect(v.text(1, 1)).toBe('');
+      expect(v.text(2, 1)).toBe('10');
+      expect(v.cell(5, 1)?.formula).toBe('SUM(A2:A4)');
+      expect(v.text(5, 1)).toBe('60');
+      expect(unsaved.get(v.id)?.()).toBe(true);
+
+      await click('Undo');
+      expect(v.rows).toHaveLength(4);
+      expect(v.text(1, 1)).toBe('10');
+      expect(v.cell(4, 1)?.formula).toBe('SUM(A1:A3)');
+
+      await click('Redo');
+      expect(v.rows).toHaveLength(5);
+      expect(v.cell(5, 1)?.formula).toBe('SUM(A2:A4)');
+
+      call.mockResolvedValueOnce({ grant: 'chosen' }).mockResolvedValueOnce({ bytes: 96 });
+      await click('Save a copy');
+      expect(call).toHaveBeenLastCalledWith(
+        'runTool',
+        expect.objectContaining({
+          kind: 'sheet.edit',
+          handles: ['file'],
+          saveGrant: 'chosen',
+          params: expect.objectContaining({
+            sheet: 'Orders',
+            edits: [],
+            steps: [{ op: 'insertRow', at: 1 }],
+          }),
+        }),
+      );
+    } finally {
+      w.unmount();
+    }
+  });
+
+  it('applies delete, hide/unhide, merge/unmerge, freeze/unfreeze, rules, dropdowns, and sheet changes with undo/redo', () => {
+    const plainSheet = {
+      ...sheet,
+      merged: [] as [number, number, number, number][],
+      rows: [
+        {
+          row: 1,
+          cells: [{ column: 1, look: 0, kind: 'text' as const, formula: null, raw: 'Item', text: 'Item', doubtful: false }],
+        },
+        {
+          row: 2,
+          cells: [{ column: 1, look: 0, kind: 'number' as const, formula: null, raw: '10', text: '10', doubtful: false }],
+        },
+        {
+          row: 3,
+          cells: [{ column: 1, look: 0, kind: 'number' as const, formula: null, raw: '20', text: '20', doubtful: false }],
+        },
+        {
+          row: 4,
+          cells: [{ column: 1, look: 0, kind: 'number' as const, formula: 'SUM(A2:A3)', raw: '30', text: '30', doubtful: false }],
+        },
+      ],
+    };
+    const v = sheetView('layout-all', file, book, book.sheets[0]!, plainSheet);
+    const e = createEditor(v);
+
+    e.layout({ op: 'deleteRow', at: 2 });
+    expect(v.rows).toHaveLength(3);
+    expect(v.cell(3, 1)?.formula).toBe('SUM(A2:A2)');
+    e.undo();
+    expect(v.rows).toHaveLength(4);
+    expect(v.cell(4, 1)?.formula).toBe('SUM(A2:A3)');
+
+    e.layout({ op: 'hideRow', at: 2 });
+    expect(v.sheet.hiddenRows).toContain(2);
+    e.layout({ op: 'unhideRow' });
+    expect(v.sheet.hiddenRows).toEqual([]);
+
+    e.layout({ op: 'merge', firstRow: 1, lastRow: 1, firstColumn: 1, lastColumn: 2 });
+    expect(v.sheet.merged).toEqual([[1, 1, 1, 2]]);
+    e.layout({ op: 'unmerge', firstRow: 1, lastRow: 1, firstColumn: 1, lastColumn: 2 });
+    expect(v.sheet.merged).toEqual([]);
+
+    e.layout({ op: 'freeze', rows: 1, columns: 1 });
+    expect([v.sheet.frozenRows, v.sheet.frozenColumns]).toEqual([1, 1]);
+    e.layout({ op: 'unfreeze' });
+    expect([v.sheet.frozenRows, v.sheet.frozenColumns]).toEqual([0, 0]);
+
+    e.layout({
+      op: 'colourRule',
+      firstRow: 2,
+      lastRow: 3,
+      firstColumn: 1,
+      lastColumn: 1,
+      kind: 'greater',
+      value: '15',
+      fill: '#ffeebb',
+    });
+    expect(e.colourStyle(3, 1)?.fill).toBe('#ffeebb');
+    expect(e.colourStyle(2, 1)).toBeUndefined();
+
+    e.layout({ op: 'choiceList', firstRow: 1, lastRow: 1, firstColumn: 2, lastColumn: 2, values: ['Open', 'Closed'] });
+    expect(e.dropdownAt(1, 2)).toEqual(['Open', 'Closed']);
+    expect(() => e.set(1, 2, 'Invalid', false)).toThrow(/list/i);
+
+    e.layout({ op: 'addSheet', name: 'Summary' });
+    expect(v.book.sheets.some((s) => s.name === 'Summary')).toBe(true);
+    e.layout({ op: 'renameSheet', name: 'Sales' });
+    expect(v.sheet.name).toBe('Sales');
+    e.layout({ op: 'moveSheet', at: 1 });
+    expect(v.book.sheets[0]?.name).toBe('Sales');
+    e.layout({ op: 'hideSheet', name: 'Summary' });
+    expect(v.book.sheets.find((s) => s.name === 'Summary')?.hidden).toBe(true);
+    e.layout({ op: 'showSheet', name: 'Summary' });
+    expect(v.book.sheets.find((s) => s.name === 'Summary')?.hidden).toBe(false);
+    e.layout({ op: 'deleteSheet' });
+    expect(v.book.sheets.some((s) => s.name === 'Sales')).toBe(false);
+  });
+
+  it('exposes layout actions in the grid right-click menu', async () => {
+    const v = view();
+    const w = mount(WorkbookScreen, { props: { view: v }, attachTo: document.body });
+    try {
+      await w.get('[role=gridcell]').trigger('contextmenu', { clientX: 20, clientY: 20 });
+      await flushPromises();
+      const labels = w.findAll('[role=menuitem]').map((el) => el.text().trim());
+      expect(labels).toContain('Insert row above');
+      expect(labels).toContain('Delete row');
+      expect(labels).toContain('Hide row');
+      expect(labels).toContain('Freeze panes here');
+    } finally {
+      w.unmount();
+    }
+  });
+});

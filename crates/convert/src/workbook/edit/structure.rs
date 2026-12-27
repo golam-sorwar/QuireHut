@@ -2,15 +2,15 @@
 //! Do not make a best guess at references in a chart, a macro or another part.
 use super::*;
 
-#[derive(Clone, Copy)]
-pub(super) struct Change {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Change {
     pub row: bool,
     pub at: usize,
     pub to: Option<usize>,
     pub delete: bool,
 }
 impl Change {
-    pub(super) fn remap(self, old: usize) -> Result<Option<usize>> {
+    pub(crate) fn remap(self, old: usize) -> Result<Option<usize>> {
         let n = if let Some(to) = self.to {
             if old == self.at {
                 to
@@ -34,9 +34,54 @@ impl Change {
         }
         Ok(Some(n))
     }
+    pub(crate) fn remap_range(self, lo: usize, hi: usize) -> Result<Option<(usize, usize)>> {
+        if lo > hi {
+            return Err(unsupported());
+        }
+        if self.to.is_some() {
+            if lo == hi {
+                return Ok(self.remap(lo)?.map(|n| (n, n)));
+            }
+            return Err(unsupported());
+        }
+        if self.delete {
+            if self.at < lo {
+                return Ok(Some((lo - 1, hi - 1)));
+            }
+            if self.at > hi {
+                return Ok(Some((lo, hi)));
+            }
+            if lo == hi {
+                return Ok(None);
+            }
+            return Ok(Some((lo, hi - 1)));
+        }
+        let a = self.remap(lo)?.ok_or_else(unsupported)?;
+        let b = self.remap(hi)?.ok_or_else(unsupported)?;
+        Ok(Some((a, b)))
+    }
+    pub(crate) fn reverse_remap(self, view: usize) -> Option<usize> {
+        if let Some(to) = self.to {
+            Some(if view == to {
+                self.at
+            } else if self.at < to && view >= self.at && view < to {
+                view + 1
+            } else if to < self.at && view > to && view <= self.at {
+                view - 1
+            } else {
+                view
+            })
+        } else if self.delete {
+            Some(view + usize::from(view >= self.at))
+        } else if view == self.at {
+            None
+        } else {
+            Some(view - usize::from(view > self.at))
+        }
+    }
     /// Rebase only A1 tokens whose sheet is being edited. A quoted label
     /// that happens to look like a reference stays a literal.
-    fn scoped(self, src: &str, target: &str, local: bool) -> Result<String> {
+    pub(crate) fn scoped(self, src: &str, target: &str, local: bool) -> Result<String> {
         if !src.contains('!') {
             return if local { self.formula(src) } else { Ok(src.to_owned()) };
         }
@@ -77,8 +122,51 @@ impl Change {
         out.push_str(&fragment(&src[last..])?);
         Ok(out)
     }
+    fn parse_cell(src: &str, start: usize) -> Option<(usize, bool, usize, bool, usize)> {
+        let bytes = src.as_bytes();
+        let mut i = start;
+        let col_lock = bytes.get(i) == Some(&b'$');
+        if col_lock {
+            i += 1;
+        }
+        let col_start = i;
+        while bytes.get(i).is_some_and(u8::is_ascii_alphabetic) {
+            i += 1;
+        }
+        let row_lock = bytes.get(i) == Some(&b'$');
+        if row_lock {
+            i += 1;
+        }
+        let row_start = i;
+        while bytes.get(i).is_some_and(u8::is_ascii_digit) {
+            i += 1;
+        }
+        if col_start == row_start || row_start == i {
+            return None;
+        }
+        if bytes
+            .get(i)
+            .is_some_and(|b| matches!(b, b'(' | b'.' | b'_') || b.is_ascii_alphabetic())
+        {
+            return None;
+        }
+        let (r, c) = crate::builtin::xlsx::cell_at(&src[start..i])?;
+        Some((i, col_lock, c + 1, row_lock, r + 1))
+    }
+    fn format_cell(col_lock: bool, c: usize, row_lock: bool, r: usize) -> String {
+        let mut s = String::new();
+        if col_lock {
+            s.push('$');
+        }
+        s.push_str(&column(c - 1));
+        if row_lock {
+            s.push('$');
+        }
+        s.push_str(&r.to_string());
+        s
+    }
     fn formula(self, src: &str) -> Result<String> {
-        if src.contains(['[', ']', '!', '\'']) || (self.to.is_some() || self.delete) && src.contains(':') {
+        if src.contains(['[', ']', '!', '\'']) {
             return Err(unsupported());
         }
         let bytes = src.as_bytes();
@@ -99,54 +187,66 @@ impl Change {
                 continue;
             }
             let start = i;
-            let col_lock = c == b'$';
-            if col_lock {
-                i += 1;
-            }
-            let col = i;
-            while bytes.get(i).is_some_and(u8::is_ascii_alphabetic) {
-                i += 1;
-            }
-            let row_lock = bytes.get(i) == Some(&b'$');
-            if row_lock {
-                i += 1;
-            }
-            let row = i;
-            while bytes.get(i).is_some_and(u8::is_ascii_digit) {
-                i += 1;
-            }
-            if i == start {
-                i += 1;
-                continue;
-            }
-            if row == i
-                || col == row
-                || bytes
-                    .get(i)
-                    .is_some_and(|b| matches!(b, b'(' | b'.' | b'_') || b.is_ascii_alphabetic())
-            {
-                if !self.row && bytes.get(i) == Some(&b':') {
+            let Some((end1, cl1, c1, rl1, r1)) = Self::parse_cell(src, start) else {
+                // Handle whole-column/whole-row range when deleting/moving
+                let mut j = start;
+                if bytes.get(j) == Some(&b'$') {
+                    j += 1;
+                }
+                while bytes.get(j).is_some_and(u8::is_ascii_alphabetic) {
+                    j += 1;
+                }
+                if j > start && bytes.get(j) == Some(&b':') && !self.row {
                     return Err(unsupported());
                 }
-                continue;
-            }
-            let Some((r, c)) = crate::builtin::xlsx::cell_at(&src[start..i]) else {
+                i += 1;
                 continue;
             };
-            let original = if self.row { r + 1 } else { c + 1 };
+            if bytes.get(end1) == Some(&b':') {
+                if let Some((end2, cl2, c2, rl2, r2)) = Self::parse_cell(src, end1 + 1) {
+                    let (nc1, nr1, nc2, nr2) = if self.row {
+                        let (lo, hi) = (r1.min(r2), r1.max(r2));
+                        let (nlo, nhi) = self.remap_range(lo, hi)?.ok_or_else(unsupported)?;
+                        if r1 <= r2 {
+                            (c1, nlo, c2, nhi)
+                        } else {
+                            (c1, nhi, c2, nlo)
+                        }
+                    } else {
+                        let (lo, hi) = (c1.min(c2), c1.max(c2));
+                        let (nlo, nhi) = self.remap_range(lo, hi)?.ok_or_else(unsupported)?;
+                        if c1 <= c2 {
+                            (nlo, r1, nhi, r2)
+                        } else {
+                            (nhi, r1, nlo, r2)
+                        }
+                    };
+                    if (nc1, nr1, nc2, nr2) != (c1, r1, c2, r2) {
+                        out.push_str(&src[last..start]);
+                        out.push_str(&Self::format_cell(cl1, nc1, rl1, nr1));
+                        out.push(':');
+                        out.push_str(&Self::format_cell(cl2, nc2, rl2, nr2));
+                        last = end2;
+                    }
+                    i = end2;
+                    continue;
+                } else if self.to.is_some() || self.delete {
+                    return Err(unsupported());
+                }
+            }
+            let original = if self.row { r1 } else { c1 };
             let shifted = self.remap(original)?.ok_or_else(unsupported)?;
             if shifted != original {
                 out.push_str(&src[last..start]);
-                if col_lock {
-                    out.push('$')
-                }
-                out.push_str(&column(if self.row { c } else { shifted - 1 }));
-                if row_lock {
-                    out.push('$')
-                }
-                out.push_str(&(if self.row { shifted } else { r + 1 }).to_string());
-                last = i;
+                out.push_str(&Self::format_cell(
+                    cl1,
+                    if self.row { c1 } else { shifted },
+                    rl1,
+                    if self.row { shifted } else { r1 },
+                ));
+                last = end1;
             }
+            i = end1;
         }
         if quote {
             return Err(unsupported());
@@ -156,25 +256,265 @@ impl Change {
     }
 }
 
+pub(crate) fn shift_formula_changes(src: &str, changes: &[Change], sheet: &str) -> Result<String> {
+    let mut out = src.to_owned();
+    for &ch in changes {
+        out = ch.scoped(&out, sheet, true)?;
+    }
+    Ok(out)
+}
+
+pub(crate) fn shift_area(area_ref: &str, change: Change) -> Result<Option<String>> {
+    let Some([r0, c0, r1, c1]) = crate::builtin::xlsx::area(area_ref) else {
+        return Err(unsupported());
+    };
+    let (a, b, c, d) = (r0 + 1, c0 + 1, r1 + 1, c1 + 1);
+    let Some([na, nb, nc, nd]) = shift_rect([a, b, c, d], change)? else {
+        return Ok(None);
+    };
+    if na == nc && nb == nd && !area_ref.contains(':') {
+        Ok(Some(address((na, nb))))
+    } else {
+        Ok(Some(format!("{}:{}", address((na, nb)), address((nc, nd)))))
+    }
+}
+
+pub(crate) fn shift_rect([a, b, c, d]: [usize; 4], change: Change) -> Result<Option<[usize; 4]>> {
+    if change.row {
+        Ok(change.remap_range(a, c)?.map(|(na, nc)| [na, b, nc, d]))
+    } else {
+        Ok(change.remap_range(b, d)?.map(|(nb, nd)| [a, nb, c, nd]))
+    }
+}
+
+pub(crate) fn shift_sqref(sqref: &str, change: Change) -> Result<Option<String>> {
+    let mut parts = Vec::new();
+    for part in sqref.split_ascii_whitespace() {
+        if let Some(next) = shift_area(part, change)? {
+            parts.push(next);
+        }
+    }
+    if parts.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(parts.join(" ")))
+    }
+}
+
+fn shift_cols(src: &str, cols: El, change: Change) -> Result<String> {
+    if change.row {
+        return Ok(src[cols.range()].to_owned());
+    }
+    let mut out = opening(src, cols, &[])?;
+    for col in cols.kids("col") {
+        let min = col
+            .at("min")
+            .and_then(|s| s.parse::<usize>().ok())
+            .ok_or_else(unsupported)?;
+        let max = col
+            .at("max")
+            .and_then(|s| s.parse::<usize>().ok())
+            .ok_or_else(unsupported)?;
+        if let Some((nmin, nmax)) = change.remap_range(min, max)? {
+            out.push_str(&append_to(
+                src,
+                col,
+                "",
+                &[("min", Some(nmin.to_string())), ("max", Some(nmax.to_string()))],
+            )?);
+        }
+    }
+    out.push_str("</cols>");
+    Ok(out)
+}
+
+fn shift_sheet_views(src: &str, views: El, change: Change) -> Result<String> {
+    let mut changes = Vec::new();
+    for pane in views.descendants().filter(|n| n.is("pane")) {
+        let x_split = pane.at("xSplit").and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
+        let y_split = pane.at("ySplit").and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
+        let (mut nx, mut ny) = (x_split, y_split);
+        if change.row && ny > 0 {
+            if change.to.is_some() {
+                continue;
+            } else if change.delete && change.at <= ny {
+                ny -= 1;
+            } else if !change.delete && change.at <= ny {
+                ny = ny.checked_add(1).filter(|&v| v < 1_048_576).ok_or_else(large)?;
+            }
+        } else if !change.row && nx > 0 {
+            if change.to.is_some() {
+                continue;
+            } else if change.delete && change.at <= nx {
+                nx -= 1;
+            } else if !change.delete && change.at <= nx {
+                nx = nx.checked_add(1).filter(|&v| v < 16_384).ok_or_else(large)?;
+            }
+        }
+        if (nx, ny) != (x_split, y_split) {
+            if nx == 0 && ny == 0 {
+                changes.push((pane.range(), String::new()));
+            } else {
+                let first = address((ny + 1, nx + 1));
+                let active = if ny == 0 {
+                    "topRight"
+                } else if nx == 0 {
+                    "bottomLeft"
+                } else {
+                    "bottomRight"
+                };
+                changes.push((
+                    pane.range(),
+                    append_to(
+                        src,
+                        pane,
+                        "",
+                        &[
+                            ("xSplit", Some(nx.to_string())),
+                            ("ySplit", Some(ny.to_string())),
+                            ("topLeftCell", Some(first)),
+                            ("activePane", Some(active.into())),
+                        ],
+                    )?,
+                ));
+            }
+        }
+    }
+    if changes.is_empty() {
+        return Ok(src[views.range()].to_owned());
+    }
+    let start = views.range().start;
+    let rel: Vec<_> = changes
+        .into_iter()
+        .map(|(r, v)| (r.start - start..r.end - start, v))
+        .collect();
+    patch(&src[views.range()], rel)
+}
+
+fn shift_merges(_src: &str, merges: El, change: Change) -> Result<String> {
+    let mut items = Vec::new();
+    for m in merges.kids("mergeCell") {
+        let r = m.at("ref").ok_or_else(unsupported)?;
+        let Some([a, b, c, d]) = crate::builtin::xlsx::area(r).map(|v| v.map(|n| n + 1)) else {
+            return Err(unsupported());
+        };
+        let Some([na, nb, nc, nd]) = shift_rect([a, b, c, d], change)? else {
+            continue;
+        };
+        if na == nc && nb == nd {
+            continue;
+        }
+        items.push(format!(
+            r#"<mergeCell ref="{}:{}"/>"#,
+            address((na, nb)),
+            address((nc, nd))
+        ));
+    }
+    if items.is_empty() {
+        Ok(String::new())
+    } else {
+        Ok(format!(
+            r#"<mergeCells count="{}">{}</mergeCells>"#,
+            items.len(),
+            items.concat()
+        ))
+    }
+}
+
+fn shift_validations(src: &str, list: El, change: Change) -> Result<String> {
+    let mut items = Vec::new();
+    for rule in list.kids("dataValidation") {
+        let sqref = rule.at("sqref").ok_or_else(unsupported)?;
+        let Some(next) = shift_sqref(sqref, change)? else {
+            continue;
+        };
+        let inner = inside(src, rule)?;
+        items.push(format!(
+            "{}{inner}</dataValidation>",
+            opening(src, rule, &[("sqref", Some(next))])?
+        ));
+    }
+    if items.is_empty() {
+        Ok(String::new())
+    } else {
+        Ok(format!(
+            r#"<dataValidations count="{}">{}</dataValidations>"#,
+            items.len(),
+            items.concat()
+        ))
+    }
+}
+
+fn shift_cf(src: &str, cf: El, change: Change, sheet: &str) -> Result<String> {
+    let sqref = cf.at("sqref").ok_or_else(unsupported)?;
+    let Some(next) = shift_sqref(sqref, change)? else {
+        return Ok(String::new());
+    };
+    let mut inner_changes = Vec::new();
+    let inner_start = cf.range().start;
+    for f in cf.descendants().filter(|n| n.is("formula")) {
+        let expr = f.words();
+        if !expr.is_empty() {
+            let shifted = change.scoped(&expr, sheet, true)?;
+            if shifted != expr {
+                inner_changes.push((
+                    f.range().start - inner_start..f.range().end - inner_start,
+                    format!("<formula>{}</formula>", x(&shifted)),
+                ));
+            }
+        }
+    }
+    let updated = if inner_changes.is_empty() {
+        src[cf.range()].to_owned()
+    } else {
+        patch(&src[cf.range()], inner_changes)?
+    };
+    let d = tree(&updated)?;
+    let node = d.root_element();
+    Ok(format!(
+        "{}{}</conditionalFormatting>",
+        opening(&updated, node, &[("sqref", Some(next))])?,
+        inside(&updated, node)?
+    ))
+}
+
 pub(super) fn shift(src: &str, change: Change, sheet: &str) -> Result<String> {
     let d = tree(src)?;
     let root = d.root_element();
+    let mut changes = Vec::new();
     for child in root.children().filter(|n| n.is_element()) {
-        if !matches!(
-            child.tag_name().name(),
-            "sheetData"
-                | "sheetPr"
-                | "sheetFormatPr"
-                | "sheetViews"
-                | "dimension"
-                | "pageMargins"
-                | "printOptions"
-                | "pageSetup"
-        ) {
-            return Err(unsupported());
-        }
-        if child.is("sheetViews") && child.descendants().any(|n| n.is("pane")) {
-            return Err(unsupported());
+        match child.tag_name().name() {
+            "sheetData" | "sheetPr" | "sheetFormatPr" | "dimension" | "pageMargins" | "printOptions" | "pageSetup" => {}
+            "cols" => {
+                if !change.row {
+                    changes.push((child.range(), shift_cols(src, child, change)?));
+                }
+            }
+            "sheetViews" => {
+                let updated = shift_sheet_views(src, child, change)?;
+                if updated != src[child.range()] {
+                    changes.push((child.range(), updated));
+                }
+            }
+            "mergeCells" => {
+                changes.push((child.range(), shift_merges(src, child, change)?));
+            }
+            "dataValidations" => {
+                changes.push((child.range(), shift_validations(src, child, change)?));
+            }
+            "conditionalFormatting" => {
+                changes.push((child.range(), shift_cf(src, child, change, sheet)?));
+            }
+            "autoFilter" => {
+                if let Some(area) = child.at("ref") {
+                    if let Some(next) = shift_area(area, change)? {
+                        changes.push((child.range(), append_to(src, child, "", &[("ref", Some(next))])?));
+                    } else {
+                        changes.push((child.range(), String::new()));
+                    }
+                }
+            }
+            _ => return Err(unsupported()),
         }
     }
     let data = root.kid("sheetData").ok_or_else(unsupported)?;
@@ -242,7 +582,6 @@ pub(super) fn shift(src: &str, change: Change, sheet: &str) -> Result<String> {
             return Err(unsupported());
         }
     }
-    let mut changes = Vec::new();
     if let Some(dim) = root.kid("dimension") {
         let end = address((rows.keys().next_back().copied().unwrap_or(1), max_col));
         changes.push((dim.range(), format!(r#"<dimension ref="A1:{end}"/>"#)));

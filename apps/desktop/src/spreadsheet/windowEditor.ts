@@ -1,6 +1,7 @@
 import { computed, ref, shallowRef, nextTick, onBeforeUnmount, watch, type Ref } from 'vue';
 import type { OpenedFile } from '@/bindings/OpenedFile';
 import type { SheetCell } from '@/bindings/SheetCell';
+import type { WorkbookSummary } from '@/bindings/WorkbookSummary';
 import type { GridRange } from '@/components/grid/grid';
 import type WorkGrid from '@/components/grid/WorkGrid.vue';
 import { AppError, call } from '@/lib/bridge';
@@ -33,6 +34,16 @@ export interface State {
   }[];
   editedSheets: string[];
   rows: number;
+  usedRows?: number;
+  columns?: number;
+  sourceColumns?: number[];
+  widths?: number[];
+  headings?: string[];
+  frozen?: number;
+  frozenRows?: number;
+  name?: string;
+  book?: WorkbookSummary;
+  merged?: [number, number, number, number][];
   heading: number;
 }
 type Draft = { edits: Edit[]; steps?: unknown[] };
@@ -279,8 +290,21 @@ export function windowEditor(o: Options) {
     e.stopPropagation();
     void pasteBlock(text, false);
   }
+  function estimatedCells(text: string): number {
+    let count = 0;
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i];
+      if (ch === '\t' || ch === '\n') count++;
+      if (count > 10000) return count;
+    }
+    return count + 1;
+  }
   function pasteBlock(text: string, formulas: boolean) {
     const { firstRow, firstColumn } = o.range.value;
+    if (text.length > 64 * 1024 * 1024) throw Error('Choose a smaller block. Bulk paste supports up to 64 MB.');
+    if (text.length > 900000 || estimatedCells(text) > 10000) {
+      return run(() => update('change', { operation: 'paste', row: firstRow, column: firstColumn, text, formulas }));
+    }
     return run(() =>
       change(
         pasted(text).flatMap((fields, i) =>
@@ -293,6 +317,7 @@ export function windowEditor(o: Options) {
       ),
     );
   }
+  const layout = (step: Record<string, unknown>) => run(() => update('change', { operation: 'layout', step }));
   function block(firstRow: number, fn: (row: number, column: number) => Partial<Edit>) {
     const { firstColumn, lastColumn, lastRow } = o.range.value;
     if (firstRow > lastRow) throw Error('Select a starting cell and at least one row below it.');
@@ -307,17 +332,18 @@ export function windowEditor(o: Options) {
   async function fill(series = false) {
     await run(async () => {
       const { firstRow, firstColumn, lastColumn, lastRow } = o.range.value;
+      if (firstRow >= lastRow) throw Error('Select the starting cell and at least one row below it.');
       if (lastColumn - firstColumn >= 256) throw Error('Choose fewer columns.');
+      const cellCount = (lastColumn - firstColumn + 1) * (lastRow - firstRow);
+      if (cellCount > 10000) {
+        await update('change', { operation: 'fill', range: o.range.value, series });
+        return;
+      }
       const seeds = new Map<number, Field>();
       for (let column = firstColumn; column <= lastColumn; column++) {
         const field = await o.ask<Field>('cell', { row: firstRow, column });
         if (!field) throw Error('Select a starting cell.');
         seeds.set(column, field);
-      }
-      const first = seeds.get(firstColumn)!;
-      if (!series && lastRow - firstRow >= 10000 && firstColumn === lastColumn && first.cell.formula) {
-        await update('change', { operation: 'fill', range: o.range.value });
-        return;
       }
       await block(firstRow + 1, (row, col) => {
         const { cell, style } = seeds.get(col)!;
@@ -442,6 +468,7 @@ export function windowEditor(o: Options) {
     clear,
     format,
     fill,
+    layout,
     undo,
     save,
     key,

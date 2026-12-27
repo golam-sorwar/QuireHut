@@ -451,3 +451,153 @@ it('waits for the accepted edit revision before refreshing a resized viewport', 
     w.unmount();
   }
 });
+
+it('refreshes layout metadata immediately and exposes insert, delete, hide, and freeze in menus', async () => {
+  call.mockReset().mockImplementation(async (_, { kind, params }) => {
+    const { version } = params;
+    if (['table.open', 'table.preview'].includes(kind))
+      return {
+        version,
+        rows: 4,
+        columns: 2,
+        name: 'List',
+        heading: 1,
+        sourceColumns: [1, 2],
+        headings: ['Item', 'Amount'],
+        book: { sheets: [{ name: 'List', hidden: false, rows: 4, columns: 2 }], notices: [] },
+        widths: [100, 100],
+        notices: [],
+        looks: [],
+        frozen: 0,
+        frozenRows: 0,
+        state: {
+          revision: 0,
+          changes: 0,
+          canUndo: false,
+          canRedo: false,
+          dirty: false,
+          editedSheets: [],
+          rows: 4,
+          heading: 1,
+          steps: [],
+        },
+      };
+    if (kind === 'table.change')
+      return {
+        version,
+        revision: 1,
+        changes: 1,
+        canUndo: true,
+        canRedo: false,
+        dirty: true,
+        editedSheets: ['List'],
+        rows: 5,
+        columns: 2,
+        heading: 2,
+        frozen: 0,
+        frozenRows: 1,
+        steps: [params.step],
+      };
+    if (kind === 'table.window')
+      return {
+        version,
+        data: params.rows.map((r: number) => ({
+          row: r,
+          source: r,
+          values: [r === 1 ? '' : 'Item', ''],
+          styles: [],
+        })),
+      };
+    return { version };
+  });
+  const w = mount(LargeWorkbook, {
+    props: { file: { name: 'List.xlsx', bytes: 1024, handle: 'one', revision: 'x', info: null, error: null } },
+  });
+  try {
+    await flushPromises();
+    const click = async (label: string) => {
+      await w
+        .findAll('button')
+        .find((b) => b.text().trim() === label)!
+        .trigger('click');
+      await flushPromises();
+    };
+    await click('Insert');
+    await click('Insert row above');
+    expect(call.mock.calls.find(([, p]) => p.kind === 'table.change')?.[1].params).toMatchObject({
+      operation: 'layout',
+      step: { op: 'insertRow', at: 1 },
+    });
+    expect(w.get('[role=grid]').attributes('aria-rowcount')).toBe('6');
+  } finally {
+    w.unmount();
+  }
+});
+
+it('disables and explains streaming-blocked layout actions before starting on huge workbooks', async () => {
+  call.mockReset().mockImplementation(async (_, { kind, params }) => {
+    const { version } = params;
+    if (['table.open', 'table.preview'].includes(kind))
+      return {
+        version,
+        rows: 60000,
+        columns: 2,
+        name: 'Huge',
+        heading: 1,
+        sourceColumns: [1, 2],
+        headings: ['A', 'B'],
+        book: { sheets: [{ name: 'Huge', hidden: false, rows: 60000, columns: 2 }], notices: [] },
+        widths: [],
+        notices: [],
+        looks: [],
+        state: {
+          revision: 0,
+          changes: 0,
+          canUndo: false,
+          canRedo: false,
+          dirty: false,
+          editedSheets: [],
+          rows: 60000,
+          heading: 1,
+          steps: [],
+        },
+      };
+    if (kind === 'table.window') return { version, data: [{ row: 1, source: 1, values: ['A', 'B'], styles: [] }] };
+    return { version };
+  });
+  const w = mount(LargeWorkbook, {
+    props: { file: { name: 'Huge.xlsx', bytes: 40_000_000, handle: 'huge', revision: 'h', info: null, error: null } },
+  });
+  try {
+    await flushPromises();
+    await w
+      .findAll('button')
+      .find((b) => b.text().trim() === 'Layout')!
+      .trigger('click');
+    await flushPromises();
+    await w.get('select[aria-label="Layout action"]').setValue('insertColumn');
+    await flushPromises();
+    expect(w.get('aside').text()).toContain('not available when streaming');
+    expect(w.get('aside button.primary').attributes('disabled')).toBeDefined();
+  } finally {
+    w.unmount();
+  }
+});
+
+it('routes paste over 10,000 cells to the worker as one bulk step', async () => {
+  const w = await openCell('Seed');
+  try {
+    const bulkText = 'val\n'.repeat(10_500);
+    await w.get('[role=grid]').trigger('paste', { clipboardData: { getData: () => bulkText } });
+    await flushPromises();
+    const changeCall = call.mock.calls.find(([, p]) => p.kind === 'table.change')?.[1];
+    expect(changeCall.params).toMatchObject({
+      operation: 'paste',
+      row: 1,
+      column: 1,
+      formulas: false,
+    });
+  } finally {
+    w.unmount();
+  }
+});

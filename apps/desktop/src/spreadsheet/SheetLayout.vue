@@ -14,17 +14,22 @@ const props = defineProps<{
   locked: boolean;
   filtered: boolean;
   sheet: string;
+  streaming?: boolean;
 }>();
 const emit = defineEmits<{ close: [] }>();
 const actions = {
   choiceList: 'Dropdown list',
   colourRule: 'Colour rule',
   freeze: 'Freeze rows and columns',
+  unfreeze: 'Unfreeze panes',
   merge: 'Merge selected cells',
+  unmerge: 'Unmerge selected cells',
   insertRow: 'Insert row',
   insertColumn: 'Insert column',
   hideRow: 'Hide row',
+  unhideRow: 'Unhide rows',
   hideColumn: 'Hide column',
+  unhideColumn: 'Unhide columns',
   moveRow: 'Move row',
   moveColumn: 'Move column',
   deleteRow: 'Delete row',
@@ -34,8 +39,25 @@ const actions = {
   copySheet: 'Copy sheet',
   moveSheet: 'Move sheet',
   deleteSheet: 'Delete sheet',
+  hideSheet: 'Hide sheet',
+  showSheet: 'Show hidden sheet',
 };
 type Op = keyof typeof actions;
+const streamingBlocked = new Set<Op>([
+  'insertColumn',
+  'deleteColumn',
+  'moveRow',
+  'moveColumn',
+  'hideColumn',
+  'unhideColumn',
+  'addSheet',
+  'renameSheet',
+  'copySheet',
+  'moveSheet',
+  'deleteSheet',
+  'hideSheet',
+  'showSheet',
+]);
 const action = ref<Op>('freeze'),
   name = ref(''),
   position = ref(1);
@@ -46,11 +68,28 @@ const list = ref(''),
 const rows = ref(Math.max(0, props.selection.firstRow - 1)),
   columns = ref(Math.max(0, props.selection.firstColumn - 1));
 const steps = computed(() => props.editor.state.value?.steps ?? []);
+const unavailableReason = computed(() =>
+  props.streaming && streamingBlocked.has(action.value)
+    ? 'This change is not available when streaming a very large Excel workbook. Save a smaller copy first.'
+    : '',
+);
+const canApply = computed(
+  () =>
+    !props.filtered &&
+    !props.locked &&
+    !unavailableReason.value &&
+    !!props.source &&
+    !!props.column &&
+    (!['merge', 'unmerge'].includes(action.value) || (!!props.sourceLast && !!props.columnLast)),
+);
 function add() {
+  if (unavailableReason.value) return;
   const op = action.value;
   const step: Record<string, unknown> = { op };
   if (op === 'freeze') Object.assign(step, { rows: rows.value, columns: columns.value });
-  else if (['merge', 'choiceList', 'colourRule'].includes(op)) {
+  else if (op === 'unfreeze' || op === 'unhideRow' || op === 'unhideColumn') {
+    // Applies to the whole sheet / clears hidden flags.
+  } else if (['merge', 'unmerge', 'choiceList', 'colourRule'].includes(op)) {
     Object.assign(step, {
       firstRow: props.source,
       lastRow: props.sourceLast,
@@ -63,8 +102,10 @@ function add() {
         .map((s) => s.trim())
         .filter(Boolean);
     if (op === 'colourRule') Object.assign(step, { kind: kind.value, value: threshold.value, fill: fill.value });
-  } else if (['addSheet', 'copySheet', 'renameSheet'].includes(op)) step.name = name.value.trim();
-  else if (op === 'moveSheet') step.at = position.value;
+  } else if (['addSheet', 'copySheet', 'renameSheet', 'showSheet'].includes(op)) step.name = name.value.trim();
+  else if (op === 'hideSheet') {
+    if (name.value.trim()) step.name = name.value.trim();
+  } else if (op === 'moveSheet') step.at = position.value;
   else if (op !== 'deleteSheet') {
     step.at = op.endsWith('Column') ? props.column : props.source;
     if (op.startsWith('move')) step.to = position.value;
@@ -78,9 +119,12 @@ function add() {
       <strong class="clip">{{ sheet }} · {{ address }}</strong>
       <label
         >Change<select aria-label="Layout action" class="input" v-model="action">
-          <option v-for="(label, id) in actions" :key="id" :value="id">{{ label }}</option>
+          <option v-for="(label, id) in actions" :key="id" :value="id">
+            {{ label }}{{ streaming && streamingBlocked.has(id as Op) ? ' (smaller files only)' : '' }}
+          </option>
         </select></label
       >
+      <p v-if="unavailableReason" role="status">{{ unavailableReason }}</p>
       <template v-if="action === 'freeze'">
         <label>Rows from the top<input type="number" class="input" min="0" max="1048575" required v-model.number="rows" /></label>
         <label
@@ -107,8 +151,11 @@ function add() {
         <label class="row"><input type="color" v-model="fill" /> Fill colour</label>
         <p class="hint">The colour follows each value as you edit.</p>
       </template>
-      <label v-else-if="['addSheet', 'copySheet', 'renameSheet'].includes(action)"
+      <label v-else-if="['addSheet', 'copySheet', 'renameSheet', 'showSheet'].includes(action)"
         >Sheet name<input class="input" maxlength="31" v-model="name" required
+      /></label>
+      <label v-else-if="action === 'hideSheet'"
+        >Sheet name (optional)<input class="input" maxlength="31" v-model="name" :placeholder="sheet"
       /></label>
       <label v-else-if="action.startsWith('move')"
         >Destination position<input class="input" type="number" min="1" max="1048576" required v-model.number="position"
@@ -117,13 +164,8 @@ function add() {
         This removes the selected {{ action.slice(6).toLowerCase() }} and its contents from the saved copy.
       </p>
       <p v-if="filtered" role="status">Clear filters and restore the original order to edit the layout.</p>
-      <p class="hint">Changes are applied in order when you save. Cell addresses in this view stay tied to the original sheet.</p>
-      <button
-        class="btn primary"
-        :disabled="filtered || locked || !source || !column || (action === 'merge' && (!sourceLast || !columnLast))"
-      >
-        Apply to workbook
-      </button>
+      <p class="hint">Changes appear immediately in the grid, support Undo and Redo, and are written when you save a copy.</p>
+      <button class="btn primary" :disabled="!canApply">Apply to workbook</button>
       <template v-if="steps.length"
         ><strong>Workbook changes</strong>
         <ol>
