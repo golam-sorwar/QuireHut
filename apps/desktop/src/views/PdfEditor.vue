@@ -26,6 +26,7 @@ import PdfInspector from '@/editor/PdfInspector.vue';
 import PresentView from '@/editor/PresentView.vue';
 import PrintDialog from '@/editor/PrintDialog.vue';
 import ReaderPanel from '@/editor/ReaderPanel.vue';
+import { createLastPlaceTracker } from '@/editor/lastPlace';
 import { draw } from '@/lib/bridge';
 import { editors } from '@/lib/carry';
 import { copyText } from '@/lib/clipboard';
@@ -44,7 +45,7 @@ import {
 import { plural } from '@/lib/format';
 import type { IconName } from '@/lib/icons';
 import { hint, typing, useShortcuts, useVisible } from '@/lib/shortcuts';
-import { handovers, modeSetters, notify, openFiles, unsaved, type Tab } from '@/lib/store';
+import { handovers, modeSetters, notify, openFiles, settings, unsaved, type Tab } from '@/lib/store';
 import { paint } from '@/lib/tiles';
 import { toolById, type Mode } from '@/lib/tools';
 const props = defineProps<{ tab: Extract<Tab, { kind: 'document' }> }>();
@@ -467,8 +468,29 @@ onMounted(() => {
   window.addEventListener('focus', checkSource);
   sourceTimer = window.setInterval(checkSource, 4000);
   checkSource();
+  void nextTick(() => lastPlace.restore());
 });
+const lastPlace = createLastPlaceTracker({
+  handle: () => props.tab.file.handle,
+  pageCount: () => pages.value.length,
+  currentPage: () => ed.current.value,
+  keepRecents: () => settings.keepRecents,
+  jumpTo: (page) => {
+    void jumpTo(page, 0);
+  },
+});
+watch(ed.current, (page) => {
+  lastPlace.record(page);
+});
+watch(
+  () => settings.keepRecents,
+  (on) => {
+    if (!on) lastPlace.dismiss();
+  },
+);
 onBeforeUnmount(() => {
+  void lastPlace.flush();
+  lastPlace.dispose();
   ed.open.value = false;
   editors.delete(props.tab.id);
 });
@@ -1027,6 +1049,13 @@ useShortcuts({
         <button type="button" class="btn" @click="save()">Save a working copy</button>
         <button type="button" class="btn primary" @click="reopenSource">Open the file again</button>
       </div>
+      <div v-if="lastPlace.resumed.value !== null && !quiet && !reflow && !compareId" class="resume-pill" role="status">
+        <span>Continued at page {{ label(lastPlace.resumed.value) }}</span>
+        <button type="button" class="link" @click="lastPlace.backToFirst()">Back to page 1</button>
+        <button type="button" class="icon-btn" aria-label="Dismiss" @click="lastPlace.dismiss()">
+          <AppIcon name="close" :size="14" />
+        </button>
+      </div>
       <div v-if="ed.busy.value" class="busy">
         <div class="progress unknown"><i /></div>
       </div>
@@ -1484,6 +1513,28 @@ useShortcuts({
   align-items: start;
   gap: 8px;
   font-size: 13px;
+}
+.resume-pill {
+  position: absolute;
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%);
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px 6px 14px;
+  border-radius: 999px;
+  background: var(--raised);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-2);
+  font-size: 13px;
+  white-space: nowrap;
+}
+.resume-pill .icon-btn {
+  width: 24px;
+  height: 24px;
 }
 .busy {
   position: absolute;
