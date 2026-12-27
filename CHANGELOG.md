@@ -12,6 +12,10 @@
 - Open Developer Tools faster. Each tool loads when you choose it. If one can’t open, QuireHut says so and you can try again without losing what you typed in the others.
 - Continue from a result without saving a temporary copy yourself. Take a PDF or JSON table into Data Studio. Create sample rows in JSON Studio and send a sample to a local Email Sandbox project.
 - Share the open PDF in memory with its renderer. Release the idle viewer when nothing is open and use faster settings for large AVIF exports.
+- On Mac, **Speed → What is using this?** now finds an app that is opening or closing other files at the same moment. If it can’t look at every program, it says that it checked only a part.
+- On Mac, the processor use of the whole computer no longer disappears when other programs read it often. An app you opened in the list stays open while a new value is being measured.
+- Safety Net no longer sometimes asks you to review a selection again when you restore or list files right after another step.
+- On Mac and Linux, Email Sandbox no longer sometimes says that another window uses a mailbox when none does.
 - On Windows, choose between two installers for the same app. **Standard** is smaller and uses the WebView2 already on the computer. It changes nothing if that is missing. **Full offline** brings it along, and earlier versions keep updating with it.
 
 ## 1.1.0 · Computer Care
