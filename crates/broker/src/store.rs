@@ -366,11 +366,13 @@ impl Broker {
                         let state = b.lock();
                         (profile::idle(state.settings.resource), state.sessions.is_empty())
                     };
-                    // Keep the viewer warm between quick opens, but give its rendering
-                    // caches back to the system once the last document has been closed.
-                    b.viewer.tend(if empty { Duration::from_secs(10) } else { idle });
-                    for v in [&b.thumbs, &b.writer, &b.checks, &b.compares, &b.sheets, &b.reader] {
-                        v.tend(idle);
+                    let no_papers = b.papers.lock().is_ok_and(|p| p.is_empty());
+                    let rest = Duration::from_secs(10);
+                    // Keep workers warm between quick opens, but release idle memory once nothing is open.
+                    b.viewer.tend(if empty { rest } else { idle });
+                    b.writer.tend(if no_papers { rest } else { idle });
+                    for v in [&b.thumbs, &b.checks, &b.compares, &b.sheets, &b.reader] {
+                        v.tend(if empty { rest } else { idle });
                     }
                 }
                 None => return,

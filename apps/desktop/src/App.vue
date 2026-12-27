@@ -1,11 +1,10 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, useTemplateRef, watch } from 'vue';
-import { batchPane, openTool, showRunning, working as busy } from '@/lib/store';
+import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, useTemplateRef, watch } from 'vue';
+import { batchPane, history, openTool, showRunning, working as busy } from '@/lib/store';
 import AmbientBackdrop from '@/components/AmbientBackdrop.vue';
 import AppIcon from '@/components/AppIcon.vue';
 import AuthorCredit from '@/components/AuthorCredit.vue';
 import BrandMark from '@/components/BrandMark.vue';
-import CommandPalette from '@/components/CommandPalette.vue';
 import ModalDialog from '@/components/ModalDialog.vue';
 import PasswordDialog from '@/components/PasswordDialog.vue';
 import type { IconName } from '@/lib/icons';
@@ -37,11 +36,14 @@ import {
   type Tab,
 } from '@/lib/store';
 import { toolById } from '@/lib/tools';
-import HistoryView from '@/views/HistoryView.vue';
 import HomeView from '@/views/HomeView.vue';
 import TabHost from '@/views/TabHost.vue';
-import SettingsView from '@/views/SettingsView.vue';
-import ToolsView from '@/views/ToolsView.vue';
+
+// Load secondary screens and the command palette only when opened so Home stays light.
+const CommandPalette = defineAsyncComponent(() => import('@/components/CommandPalette.vue'));
+const HistoryView = defineAsyncComponent(() => import('@/views/HistoryView.vue'));
+const SettingsView = defineAsyncComponent(() => import('@/views/SettingsView.vue'));
+const ToolsView = defineAsyncComponent(() => import('@/views/ToolsView.vue'));
 
 /** The pieces of the logo: both sides of the roof, the wall and the foot. Places and pinned tools take them in turn. */
 const pieces = ['roof', 'eave', 'wall', 'foot'] as const;
@@ -59,7 +61,17 @@ const pins = computed(() =>
 );
 const narrow = ref(false),
   inCare = computed(() => active.value.kind === 'tool' && active.value.tool === 'system-care'),
-  collapsed = computed(() => inCare.value || settings.sidebarCollapsed || narrow.value);
+  collapsed = computed(() => inCare.value || settings.sidebarCollapsed || narrow.value),
+  showAmbient = computed(() => {
+    const cur = active.value;
+    if (cur.kind === 'home') return true;
+    if (cur.kind === 'history') return history.value.length === 0;
+    if (cur.kind === 'tool') {
+      const dense = ['developer-tools', 'data-studio', 'system-care', 'files', 'capture', 'markdown-studio'];
+      return !cur.files.length && !dense.includes(cur.tool);
+    }
+    return false;
+  });
 const query = matchMedia('(max-width: 1100px)'),
   measure = () => {
     narrow.value = query.matches;
@@ -128,6 +140,9 @@ function focusDestination() {
     return;
   }
   container.focus({ preventScroll: true });
+}
+function focusIfMain() {
+  if (document.activeElement === main.value) focusDestination();
 }
 watch(activeId, async (id) => {
   const stay = switched === id || target.value === id;
@@ -298,7 +313,7 @@ function openBatch() {
       <footer><AuthorCredit :compact="collapsed" /></footer>
     </nav>
     <div class="main">
-      <AmbientBackdrop />
+      <AmbientBackdrop v-if="showAmbient" />
       <nav v-if="files.length" ref="row" class="tabs scroll" aria-label="Open work">
         <div
           v-for="t in files"
@@ -339,9 +354,9 @@ function openBatch() {
       </div>
       <main ref="main" id="main" tabindex="-1">
         <HomeView v-if="active.kind === 'home'" />
-        <ToolsView v-else-if="active.kind === 'tools'" />
-        <HistoryView v-else-if="active.kind === 'history'" />
-        <SettingsView v-else-if="active.kind === 'settings'" />
+        <ToolsView v-else-if="active.kind === 'tools'" @vue:mounted="focusIfMain" />
+        <HistoryView v-else-if="active.kind === 'history'" @vue:mounted="focusIfMain" />
+        <SettingsView v-else-if="active.kind === 'settings'" @vue:mounted="focusIfMain" />
         <TabHost v-for="t in kept" v-show="t.id === activeId" :key="t.id" :tab="t" />
       </main>
     </div>

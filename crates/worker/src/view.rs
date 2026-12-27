@@ -624,26 +624,29 @@ impl Viewer {
                     &options,
                 )))
             }
-            Ask::Capabilities => just(Answer::Capabilities(Capabilities {
-                pdf: Pdfium::available(),
-                office: ff_convert::engines::office().is_some(),
-                ocr_languages: models::ready(models::root().as_deref()),
-                heic: ff_imaging::heic::ready(),
-                background: components::ready(components::root().as_deref()).contains(&"background".into()),
-                components: components::ready(components::root().as_deref()),
-                archive_check: ff_convert::engines::verapdf().is_some(),
-                encoders: vec![
-                    ImageFormat::Jpeg,
-                    ImageFormat::Png,
-                    ImageFormat::Webp,
-                    ImageFormat::Avif,
-                    ImageFormat::Tiff,
-                    ImageFormat::Bmp,
-                    ImageFormat::Gif,
-                    ImageFormat::Ico,
-                ],
-                ..Default::default()
-            })),
+            Ask::Capabilities => {
+                let installed = components::ready(components::root().as_deref());
+                just(Answer::Capabilities(Capabilities {
+                    pdf: Pdfium::available(),
+                    office: ff_convert::engines::office().is_some(),
+                    ocr_languages: models::ready(models::root().as_deref()),
+                    heic: ff_imaging::heic::ready(),
+                    background: installed.iter().any(|c| c == "background"),
+                    components: installed,
+                    archive_check: ff_convert::engines::verapdf().is_some(),
+                    encoders: vec![
+                        ImageFormat::Jpeg,
+                        ImageFormat::Png,
+                        ImageFormat::Webp,
+                        ImageFormat::Avif,
+                        ImageFormat::Tiff,
+                        ImageFormat::Bmp,
+                        ImageFormat::Gif,
+                        ImageFormat::Ico,
+                    ],
+                    ..Default::default()
+                }))
+            }
             Ask::Inspect { input } => just(Answer::Info {
                 info: inspect(&input)?,
                 warnings: vec![],
