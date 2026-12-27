@@ -28,12 +28,15 @@ export function useDraft(tab: string, saved: (note: NoteFile) => void) {
   unsaved.set(tab, hasChanges);
   let pending: Promise<boolean> | undefined;
   let timer: ReturnType<typeof setTimeout>;
-  function change(fields: Partial<NoteFile>) {
+  function change(fields?: Partial<NoteFile>) {
     if (!note.value) return;
-    note.value = { ...note.value, ...fields };
+    if (fields) note.value = { ...note.value, ...fields };
     dirty.value = true;
     clearTimeout(timer);
-    timer = setTimeout(() => void save(), 400);
+    // Only the body has Markdown draft recovery while the user is typing.
+    // Send titles, tags, pins and links through the same serial writer right away.
+    if (fields) void save();
+    else timer = setTimeout(() => void save(), 400);
   }
   function setTags(value: string) {
     tags.value = value;
@@ -72,7 +75,7 @@ export function useDraft(tab: string, saved: (note: NoteFile) => void) {
     desk.value = editor;
     note.value = next;
     tags.value = next.tags.join(', ');
-    editor.heard.add(() => change({}));
+    editor.heard.add(() => change());
   }
 
   // At most one write uses the current revision. Edits made while it is running

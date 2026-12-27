@@ -137,6 +137,43 @@ describe('the notebook', () => {
     expect(wrapper.text()).toContain('Meeting 993');
     expect(wrapper.findAll('time')).toHaveLength(1);
   });
+  it('queues a title or tag change without waiting for the body autosave timer', async () => {
+    const { wrapper } = await setup({ noteId: note.id });
+    await wrapper.get('input[aria-label="Title"]').setValue('Classroom');
+    await flushPromises();
+    expect(saves).toHaveLength(1);
+    expect(saves[0]).toMatchObject({ title: 'Classroom', text: note.text, revision: note.revision });
+    await wrapper.get('input[aria-label="Tags"]').setValue('course, work');
+    await flushPromises();
+    expect(saves[1]).toMatchObject({ title: 'Classroom', text: note.text, revision: 'v1', tags: ['course', 'work'] });
+    expect(unsaved.get('notes')?.()).toBe(false);
+  });
+  it('waits for the first note id before writing newer metadata and typing together', async () => {
+    const { wrapper } = await setup({ newNote: true });
+    let finish!: (value: NoteFile) => void;
+    book.mockReturnValueOnce(new Promise((done) => (finish = done)));
+    const title = wrapper.get('input[aria-label="Title"]');
+    await title.setValue('Cl');
+    await flushPromises();
+    expect(book).toHaveBeenCalledWith(
+      expect.objectContaining({ act: 'save', note: expect.objectContaining({ id: '', title: 'Cl', text: '' }) }),
+    );
+    await title.setValue('Classroom');
+    await wrapper.get('input[aria-label="Tags"]').setValue('work');
+    await wrapper.get('textarea').setValue('Add the chairs.');
+    expect(saves).toHaveLength(0);
+    expect(unsaved.get('notes')?.()).toBe(true);
+    finish({ ...note, id: 'created', revision: 'first', title: 'Cl', text: '' });
+    await vi.waitFor(() => expect(saves).toHaveLength(1));
+    expect(saves[0]).toMatchObject({
+      id: 'created',
+      revision: 'first',
+      text: 'Add the chairs.',
+      title: 'Classroom',
+      tags: ['work'],
+    });
+    expect(unsaved.get('notes')?.()).toBe(false);
+  });
   it('keeps new typing and the saved revision if a save overlaps another change', async () => {
     const { wrapper, click } = await setup({ noteId: note.id });
     let resolve!: (value: NoteFile) => void;
