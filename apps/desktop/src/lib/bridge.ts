@@ -168,6 +168,7 @@ interface Results {
   scratch: ScratchPlace;
   chooseScratch: ScratchPlace;
   pause: null;
+  retryFailed: number;
   retry: number;
   forgetJob: null;
   saveDrafts: Saved[];

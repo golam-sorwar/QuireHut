@@ -426,7 +426,7 @@ describe('Try one file first in Batch', () => {
       }));
     recorded.reply.start = () => 'batch-500';
     recorded.reply.snapshot = () => currentSnap;
-    recorded.reply.retry = (args) => {
+    recorded.reply.retryFailed = (args) => {
       expect(args?.job).toBe('batch-500');
       const retried = currentSnap.items.map((item, i) => (item.state === 'failed' ? makeItem(i, 'done', true) : item));
       currentSnap = { job: 'batch-500', state: 'completed', items: retried };
@@ -486,8 +486,8 @@ describe('Try one file first in Batch', () => {
     await retryBtn!.trigger('click');
     await flushPromises();
 
-    expect(recorded.calls.filter((c) => c.name === 'retry')).toEqual([
-      { name: 'retry', args: { job: 'batch-500', conflict: undefined } },
+    expect(recorded.calls.filter((c) => c.name === 'retryFailed')).toEqual([
+      { name: 'retryFailed', args: { job: 'batch-500', conflict: undefined } },
     ]);
     expect(recorded.calls.filter((c) => c.name === 'start')).toHaveLength(startsBeforeRetry);
     expect(w.text()).toContain('500 files done');

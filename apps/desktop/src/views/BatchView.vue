@@ -407,7 +407,7 @@ async function retry(c?: Conflict) {
   if (!job.value || retrying.value) return;
   retrying.value = true;
   try {
-    await call('retry', { job: job.value, conflict: c });
+    await call('retryFailed', { job: job.value, conflict: c });
     filter.value = 'all';
     await finished(job.value);
     await conclude(job.value);

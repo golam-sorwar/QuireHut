@@ -434,6 +434,10 @@ pub enum Command {
         job: String,
         on: bool,
     },
+    RetryFailed {
+        job: String,
+        conflict: Option<Conflict>,
+    },
     Retry {
         job: String,
         conflict: Option<Conflict>,

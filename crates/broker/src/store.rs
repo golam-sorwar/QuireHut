@@ -2700,6 +2700,7 @@ impl Broker {
                 self.queue.pause(&job, on)?;
                 done()
             }
+            Command::RetryFailed { job, conflict } => to_json(self.queue.retry_failed(&job, conflict)?),
             Command::Retry { job, conflict } => to_json(self.queue.retry(&job, conflict)?),
             Command::ForgetJob { job } => {
                 self.queue.forget(&job);
