@@ -197,7 +197,7 @@ done
 manifest_sha=$(sha256sum "$files/SHA256SUMS.txt" | awk '{print $1}')
 [ "$manifest_sha" = "$PROMOTE_MANIFEST_SHA256" ] || stop "SHA256SUMS.txt digest ($manifest_sha) does not match PROMOTE_MANIFEST_SHA256 ($PROMOTE_MANIFEST_SHA256)."
 manifest_entries=$(awk '{if (NF != 2) exit 1; sub(/^\*/, "", $2); print $2}' "$files/SHA256SUMS.txt" | LC_ALL=C sort) || stop "SHA256SUMS.txt has a malformed line."
-diff <(printf '%s\n' "$expected_payload_sorted") <(printf '%s\n' "$manifest_entries") || stop "SHA256SUMS.txt does not list the exact expected 16 payload files."
+diff <(printf '%s\n' "$expected_payload_sorted") <(printf '%s\n' "$manifest_entries") || stop "SHA256SUMS.txt does not list the exact expected 17 payload files."
 (cd "$files" && sha256sum --check --quiet SHA256SUMS.txt) || stop "A local file does not match SHA256SUMS.txt."
 
 # Everything is looked up by the accepted ID, never by the tag, which another draft could share.
