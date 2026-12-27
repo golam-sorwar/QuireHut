@@ -1603,6 +1603,13 @@ useShortcuts({
             label="Lossless"
             hint="Identical pixels, larger file"
           />
+          <p v-if="s.format === 'avif'" class="hint">
+            {{
+              dims.o[0] * dims.o[1] >= 4_000_000
+                ? 'Large AVIF photos can take a few seconds to encode.'
+                : 'AVIF encoding takes a moment longer than JPG or WebP.'
+            }}
+          </p>
           <p v-if="s.limit" class="hint">Changing format clears the size limit.</p>
           <SliderField v-if="lossy && !s.lossless && !s.limit" v-model="s.quality" label="Quality" :min="1" :rest="90" unit="%" />
           <div v-if="limitable && !s.lossless" class="field">
