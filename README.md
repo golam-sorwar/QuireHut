@@ -48,7 +48,7 @@ The pictures show the version in development. [Step-by-step guides](https://quir
 
 ### On the development branch
 
-Open CSV, TSV, XLSX, XLSM and ODS files in [Spreadsheet Studio](docs/help.md#data-studio). Compare a range, group filtered rows, chart totals or repeat a cleanup on another file. [Document Studio](docs/help.md#document-studio) lets you review a Word copy, create letters from a list or edit a PDF copy. [Notes & Reminders](docs/help.md#notes-and-reminders) keeps Markdown notes, versions and linked tables in your folder. [API Studio](docs/developer-tools.md#api-studio) tests requests on this computer and can contact other servers with your permission.
+Open CSV, TSV, XLSX, XLSM and ODS files in [Spreadsheet Studio](docs/help.md#data-studio). Edit and format cells in small workbooks, group filtered rows, chart totals or repeat a cleanup on another file. Send a selection to a note or a Word document. [Document Studio](docs/help.md#document-studio) lets you format a Word copy, insert pictures and tables, create letters from a list or edit a PDF copy. [Notes & Reminders](docs/help.md#notes-and-reminders) keeps Markdown notes, versions and linked tables in your folder. [API Studio](docs/developer-tools.md#api-studio) tests requests on this computer and can contact other servers with your permission.
 
 ## Download
 

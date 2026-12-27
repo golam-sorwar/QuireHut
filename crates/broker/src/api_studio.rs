@@ -76,6 +76,9 @@ pub enum ApiStudioAsk {
     Forget {
         id: String,
     },
+    Sheet {
+        id: String,
+    },
     Download {
         id: String,
         grant: String,
@@ -178,6 +181,7 @@ impl Broker {
             ApiStudioAsk::Answer { id, offset, limit } => {
                 Ok(Reply::Json(self.api_transfer.window(&id, offset, limit)?))
             }
+            ApiStudioAsk::Sheet { id } => to_json(self.api_sheet(&id)?),
             ApiStudioAsk::Download { id, grant } => {
                 self.api_download(&id, &grant)?;
                 to_json(true)

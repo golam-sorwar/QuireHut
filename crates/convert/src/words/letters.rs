@@ -108,7 +108,11 @@ pub fn prepare(bytes: &[u8], name: &str, options: &Options, doc: &Review) -> Res
     let mut fields = 0usize;
     let mut template = Vec::new();
     // Split once. Never interpret braces, tags, formulas or markup in the row values.
-    for b in doc.blocks.iter().filter(|b| !b.locked) {
+    for b in doc
+        .blocks
+        .iter()
+        .filter(|b| !b.locked && b.picture.is_none() && b.table.is_none())
+    {
         if template.len() >= 256 || b.text.len() > 65536 {
             return Err(large());
         }

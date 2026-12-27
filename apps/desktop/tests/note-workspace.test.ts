@@ -61,6 +61,27 @@ it('inserts a table, adds a checklist row, then links a file without dropping th
   expect(notes[0]!.text.match(/- \[ \]/g)).toHaveLength(2);
   expect(wrapper.get('[aria-label="Linked places"]').text()).toContain('Campus.pdf');
 });
+it('loads the last live note and explicitly saved searches without keeping search history', async () => {
+  const original = call.getMockImplementation()!;
+  call.mockImplementation(async (name, args) => {
+    const ask = args?.ask;
+    if (name === 'notebook' && ask.act === 'preferences') return { book: 'chosen', searches: ['deadline'], lastNote: 'b' };
+    return original(name, args);
+  });
+  await setup();
+  expect(wrapper.get<HTMLInputElement>('[aria-label="Title"]').element.value).toBe(today());
+  await press('Search for deadline');
+  const search = wrapper.get<HTMLInputElement>('[aria-label="Search notes"]');
+  await search.setValue('temporary');
+  expect(JSON.stringify(call.mock.calls.filter((c) => c[1]?.ask?.act === 'remember'))).not.toContain('temporary');
+  await press('Save search');
+  expect(call).toHaveBeenCalledWith('notebook', {
+    ask: { act: 'remember', book: 'chosen', searches: ['deadline', 'temporary'] },
+  });
+  await press('Remove saved search for deadline');
+  expect(call).toHaveBeenCalledWith('notebook', { ask: { act: 'remember', book: 'chosen', searches: ['temporary'] } });
+});
+
 it('reopens the daily page instead of creating duplicates and supports explicit saved searches', async () => {
   await setup();
   await press('Insert');

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import SendTo from '@/components/work/SendTo.vue';
 import { computed, nextTick, onBeforeUnmount, reactive, ref, shallowRef, useSlots, watch } from 'vue';
 import type { ApiProject } from '@/bindings/ApiProject';
 import AppIcon from '@/components/AppIcon.vue';
@@ -28,6 +29,8 @@ import { assignFolder, treeRows, relocate, duplicateRequest, type TreeRow } from
 import { asTable } from './response';
 import { readReply } from './checks';
 import { openReviewedTable } from '@/lib/store';
+import { apiLink, apiInput, chooseServer, type RunInput } from '@/lib/sendTo/route';
+import type { OpenedFile } from '@/bindings/OpenedFile';
 import FieldList from './FieldList.vue';
 import {
   blankProject,
@@ -136,7 +139,7 @@ const { changed, recovery, recover, save, selectFile } = projectFile(
   status,
   !!props.recoverable,
 );
-type Change = 'open' | 'new' | 'import';
+type Change = 'open' | 'new' | 'import' | 'linked';
 const exchange = ref<'import' | 'guide'>();
 let incoming: Collection | undefined;
 function load(data: Collection) {
@@ -155,6 +158,11 @@ async function replace(action: Change) {
   await apply(action);
 }
 async function apply(action: Change) {
+  const target = action === 'linked' ? apiLink.value : undefined;
+  if (action === 'linked') {
+    apiLink.value = undefined;
+    if (!target) return;
+  }
   discard.value = undefined;
   await nextTick();
   busy.value = true;
@@ -162,11 +170,17 @@ async function apply(action: Change) {
   try {
     let next = blankProject(),
       nextHandle = '';
-    if (action === 'open') {
-      const [picked] = await call('pickFiles', { many: false, kinds: ['file'], any: true });
+    if (action === 'open' || target) {
+      const picked = target?.file ?? (await call('pickFiles', { many: false, kinds: ['file'], any: true }))[0];
       if (!picked) return;
       const source = (await call('apiStudio', { ask: { act: 'open', handle: picked.handle } })) as ApiProject;
+      if (target && !source.requests[target.request - 1]) {
+        await call('apiStudio', { ask: { act: 'closeProject', handle: picked.handle } });
+        failure.value = 'This request is not in the saved project.';
+        return;
+      }
       if (projectProblem(source)) {
+        await call('apiStudio', { ask: { act: 'closeProject', handle: picked.handle } });
         failure.value = 'This project contains a secret. Remove the value from the file before opening it.';
         return;
       }
@@ -176,12 +190,12 @@ async function apply(action: Change) {
     if (action === 'import' && incoming) next = incoming.project;
     await call('apiStudio', { ask: { act: 'stop' } });
     await configure({ act: 'clear' });
-    selected.value = 0;
+    selected.value = target ? target.request - 1 : 0;
     environment.value = 0;
     tab.value = 'Query';
     area.value = 'requests';
     credentials.clear();
-    opened.value = [0];
+    opened.value = [selected.value];
     hidden.value.clear();
     captures.value.clear();
 
@@ -191,7 +205,7 @@ async function apply(action: Change) {
     baseline.value = action === 'import' ? '' : file.value;
     generation.value++;
     status.value =
-      action === 'open'
+      action === 'open' || target
         ? 'Project opened.'
         : action === 'import'
           ? 'Imported ' +
@@ -322,7 +336,37 @@ const query = ref(''),
   editing = ref(false),
   rename = ref<TreeRow>(),
   renamed = ref('');
-const table = computed(() => (response.value ? asTable(readReply(response.value)) : null));
+const table = computed(() =>
+  response.value && !response.value.more && !response.value.binary ? asTable(readReply(response.value)) : null,
+);
+const canOpenAnswer = computed(
+  () => !!(response.value?.id && !response.value.binary && /(?:^|\b)(?:csv|json)(?:$|\b)/i.test(response.value.mime ?? '')),
+);
+async function sheetAnswer() {
+  const id = response.value?.id;
+  if (!id) throw Error();
+  return (await call('apiStudio', { ask: { act: 'sheet', id } })) as OpenedFile;
+}
+const runInput = shallowRef<RunInput>();
+watch(
+  [apiInput, running],
+  ([input, working]) => {
+    if (!input || working) return;
+    runInput.value = input;
+    apiInput.value = undefined;
+    area.value = 'run';
+  },
+  { immediate: true },
+);
+watch(chooseServer, (show) => {
+  if (show) {
+    area.value = 'server';
+    chooseServer.value = false;
+  }
+});
+watch(project, () => {
+  runInput.value = undefined;
+});
 const groups = computed(() => treeRows(project.value, hidden.value, query.value));
 const capture = computed(() => checks.value.find((c) => c.kind === 'capture'));
 const dragging = shallowRef<TreeRow>();
@@ -468,6 +512,7 @@ const blockedSend = computed(
     !!ready.value.problems.length ||
     !!exchange.value ||
     !!discard.value ||
+    !!apiLink.value ||
     !!rename.value ||
     !!pendingFormat.value ||
     !!changed.value ||
@@ -743,6 +788,12 @@ onBeforeUnmount(() => {
         <button title="API guide" aria-label="API guide" class="btn quiet" type="button" @click="exchange = 'guide'">
           <AppIcon name="book" :size="16" /><span class="long">API guide</span>
         </button>
+        <SendTo
+          v-if="table || canOpenAnswer"
+          title="API response"
+          :records="table ? () => table! : undefined"
+          :open-sheet="!table && canOpenAnswer ? sheetAnswer : undefined"
+        />
         <button
           title="Open as table"
           aria-label="Open as table"
@@ -1168,6 +1219,7 @@ onBeforeUnmount(() => {
       </section>
       <FolderRun
         v-if="area === 'run'"
+        :input="runInput"
         :project="project"
         :selected="selected"
         :environment="environment"
@@ -1237,6 +1289,18 @@ onBeforeUnmount(() => {
       @close="exchange = undefined"
       @import="load"
     />
+    <ModalDialog
+      v-if="apiLink && !recovery && !discard && !busy && !sending && !running"
+      title="Open linked request?"
+      @close="apiLink = undefined"
+    >
+      <p>{{ apiLink.file.name }} · Request {{ apiLink.request }}</p>
+      <p>Opening this project closes the current one and stops its mock server. No request will be sent.</p>
+      <div class="actions">
+        <button type="button" class="btn" @click="apiLink = undefined">Cancel</button>
+        <button type="button" class="btn primary" @click="replace('linked')">Open linked request</button>
+      </div>
+    </ModalDialog>
     <ModalDialog v-if="recovery" title="Recover unsaved work?" @close="recover">
       <p>{{ recovery.name }} was left unsaved. Secret values were left out.</p>
       <div class="actions">

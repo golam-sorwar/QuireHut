@@ -1,9 +1,13 @@
 <script setup lang="ts">
+import SendTo from '@/components/work/SendTo.vue';
 import { computed, ref, shallowRef, watch, onBeforeUnmount } from 'vue';
 import SidePanel from '@/components/work/SidePanel.vue';
 import { copyText } from '@/lib/clipboard';
 import { gridText } from '@/components/grid/grid';
 import { call } from '@/lib/bridge';
+import { activeId, openReviewedTable } from '@/lib/store';
+import { rememberOrigin } from '@/lib/sendTo/route';
+import type { DataTable } from '@/lib/data';
 import { readFailure } from './read';
 import { suggest, type Aggregate, type Config, type Detail } from './summary';
 import SummaryChart from './SummaryChart.vue';
@@ -96,15 +100,57 @@ function detail(row: string | null, column: string | null) {
   if (!config.value.rows) row = null;
   emit('detail', { config: { ...config.value }, row, column });
 }
-async function copy() {
+function summaryRows() {
   const p = result.value;
   if (!p) return;
   const cross = !!config.value.columns;
-  const matrix = [
+  return [
     [label(config.value.rows), ...(cross ? p.columns : []), 'Total'],
     ...p.rows.map((r) => [r.label, ...(cross ? r.values.map(display) : []), display(r.total)]),
     ['Total', ...(cross ? p.totals.map(display) : []), display(p.total)],
   ];
+}
+function asSheet(event: MouseEvent) {
+  const p = result.value;
+  if (!p) return;
+  const cross = !!config.value.columns;
+  const headers = [label(config.value.rows), ...(cross ? p.columns : []), 'Total'];
+  // Keep the underlying numbers instead of parsing rounded, localised labels.
+  const text = (value: number | null) => (value == null ? '' : String(value) + (config.value.calc === 'share' ? '%' : ''));
+  const rows = [...p.rows, { label: 'Total', values: p.totals, total: p.total }].map((r, i) => ({
+    sourceRow: i + 2,
+    cells: [r.label, ...(cross ? r.values.map(text) : []), text(r.total)],
+  }));
+  const table: DataTable = {
+    sourceKind: 'clipboard',
+    sourceName: title.value,
+    sheetName: 'Summary',
+    availableSheets: [],
+    dateConvention: 'auto',
+    encoding: 'utf-8',
+    delimiter: null,
+    warnings: [],
+    headers,
+    rows,
+    columns: headers.map((name, index) => {
+      const values = rows.map((r) => r.cells[index]!);
+      return {
+        name,
+        index,
+        inferred: index && config.value.calc !== 'share' ? 'decimal' : 'text',
+        emptyCount: values.filter((v) => !v).length,
+        hasLeadingZeros: values.some((v) => /^0\d/.test(v)),
+        hasLongDigits: values.some((v) => /^\d{16,}$/.test(v)),
+      };
+    }),
+  };
+  const id = activeId.value;
+  openReviewedTable(table, undefined, true);
+  rememberOrigin({ id, focus: event.currentTarget instanceof HTMLElement ? event.currentTarget : undefined });
+}
+async function copy() {
+  const matrix = summaryRows();
+  if (!matrix) return;
   const text = gridText(
     { firstRow: 1, firstColumn: 1, lastRow: matrix.length, lastColumn: matrix[0]!.length },
     (i, j) => matrix[i - 1]![j - 1]!,
@@ -187,6 +233,7 @@ function swap(field: (typeof fields)[number]) {
     <template v-else>
       <p role="status" v-if="result.skipped">{{ result.skipped.toLocaleString() }} blank or non-numeric values left out.</p>
       <template v-if="props.title === 'Summary'">
+        <SendTo v-if="result.rows.length <= 98 && result.columns.length <= 14" :title="title" :table="summaryRows" />
         <div class="matrix scroll">
           <table>
             <thead>
@@ -258,6 +305,7 @@ function swap(field: (typeof fields)[number]) {
         :name="name"
       />
       <div class="row wrap">
+        <button class="btn" title="Open a separate sheet of these values" @click="asSheet">Open as sheet</button>
         <button class="btn" @click="copy">Copy summary</button><span role="status">{{ copied }}</span>
       </div>
     </template>

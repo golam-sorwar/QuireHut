@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import SendTo from '@/components/work/SendTo.vue';
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 import type { ApiProject } from '@/bindings/ApiProject';
 import { call } from '@/lib/bridge';
@@ -16,6 +17,7 @@ const props = defineProps<{
   selected: number;
   environment: number;
   environmentId?: string;
+  input?: import('@/lib/sendTo/route').RunInput;
   secrets: Secrets;
 }>();
 const emit = defineEmits<{ open: [index: number, reply: Reply | null]; running: [active: boolean] }>();
@@ -24,15 +26,17 @@ const folders = computed(() => [
   ...new Set(['', ...(props.project.folders ?? []).flatMap((path) => path.map((_, i) => path.slice(0, i + 1).join('/')))]),
 ]);
 const order = computed(() =>
-  props.project.requests
-    .map((_, i) => i)
-    .filter((i) => {
-      const path = props.project.folders?.[i]?.join('/') ?? '';
-      return !folder.value || path === folder.value || path.startsWith(folder.value + '/');
-    }),
+  data.value === 'sheet'
+    ? [props.selected]
+    : props.project.requests
+        .map((_, i) => i)
+        .filter((i) => {
+          const path = props.project.folders?.[i]?.join('/') ?? '';
+          return !folder.value || path === folder.value || path.startsWith(folder.value + '/');
+        }),
 );
 const environment = computed(() => props.project.environments[props.environment]!);
-const data = ref(''),
+const data = ref(props.input ? 'sheet' : ''),
   parallel = ref(1),
   repeat = ref(1),
   stopFirst = ref(false);
@@ -72,21 +76,41 @@ function reset() {
   discardAnswers();
   page.value = 0;
 }
+watch(
+  () => props.input,
+  (value) => {
+    data.value = value ? 'sheet' : '';
+    if (value) {
+      repeat.value = 1;
+      reset();
+    }
+  },
+);
 watch([folder, data, parallel, repeat, stopFirst, () => props.environment, () => props.project], reset, { deep: true });
 
 async function load(): Promise<Records | undefined> {
   if (!data.value) return [{}];
-  if (data.value === 'csv') {
-    const [file] = await call('pickFiles', { many: false, kinds: ['file'], any: true });
+  if (data.value === 'csv' || data.value === 'sheet') {
+    const input = data.value === 'sheet' ? props.input : undefined;
+    if (data.value === 'sheet' && !input) throw Error();
+    const file = input?.file ?? (await call('pickFiles', { many: false, kinds: ['file'], any: true }))[0];
     if (!file || closed) return;
-    if (file.error || !file.name.toLowerCase().endsWith('.csv')) throw Error();
+    if (file.error || !(input ? /\.(?:csv|tsv|xlsx)$/i : /\.csv$/i).test(file.name)) throw Error();
     const table = (await call('runTool', {
       kind: 'data.import',
       handles: [file.handle],
-      params: { options: { ...defaultImportOptions(), headerRow: 0 } },
+      params: {
+        options: {
+          ...defaultImportOptions(),
+          headerRow: 0,
+          ...input?.reading,
+          ...(input && /\.xlsx$/i.test(file.name) ? { sheet: input.sheet ?? null } : {}),
+        },
+      },
     })) as DataTable;
     const names = table.headers.map((name) => name.trim());
-    if (!names.length || new Set(names).size !== names.length || table.rows.length > runLimit) throw Error();
+    if (!names.length || names.some((n) => !n) || new Set(names).size !== names.length || table.rows.length > runLimit)
+      throw Error();
     return table.rows.map((row) => Object.fromEntries(names.map((name, i) => [name, row.cells[i] ?? ''])));
   }
   const sample = props.project.samples.tables[Number(data.value.slice('sample:'.length))];
@@ -134,9 +158,11 @@ async function prepare() {
     }
   } catch {
     status.value =
-      data.value === 'csv'
-        ? 'Could not read the CSV. Choose up to 10,000 rows with unique column names.'
-        : 'Could not prepare the sample rows. Check the sample fields and reduce the table to 10,000 rows.';
+      data.value === 'sheet'
+        ? 'Could not read the saved sheet. Use up to 10,000 rows with unique headings.'
+        : data.value === 'csv'
+          ? 'Could not read the CSV. Choose up to 10,000 rows with unique column names.'
+          : 'Could not prepare the sample rows. Check the sample fields and reduce the table to 10,000 rows.';
   } finally {
     reviewing.value = false;
     emit('running', false);
@@ -254,8 +280,11 @@ onBeforeUnmount(() => {
   <section class="runner scroll" aria-label="Run folder">
     <div class="stack setup">
       <strong>Run in this order</strong>
-      <label
-        >Folder<select class="select" v-model="folder" :disabled="locked" aria-label="Run folder">
+      <p v-if="data === 'sheet'" class="hint">
+        Only the selected request runs, once per saved row. Check the names and addresses before sending.
+      </p>
+      <label v-else
+        >Folder<select v-show="data !== 'sheet'" class="select" v-model="folder" :disabled="locked" aria-label="Run folder">
           <option v-for="name in folders" :key="name" :value="name">{{ name || 'All requests' }}</option>
         </select></label
       >
@@ -269,6 +298,7 @@ onBeforeUnmount(() => {
         >Run once per row<select class="select" aria-label="Run once per row" v-model="data" :disabled="locked">
           <option value="">No table</option>
           <option value="csv">CSV file</option>
+          <option v-if="input" value="sheet">{{ input.file.name }} · Saved rows</option>
           <option v-for="(table, i) in project.samples.tables" :key="i" :value="'sample:' + i">
             {{ table.name }} · {{ table.rows }} rows
           </option>
@@ -328,6 +358,7 @@ onBeforeUnmount(() => {
       <template v-if="rows.length">
         <strong>{{ description }}</strong>
         <div class="reports">
+          <SendTo v-if="answers" title="API answers" :records="() => answers!" />
           <button v-if="answers" type="button" class="btn" @click="openReviewedTable(answers, undefined, true)">
             Open answers as table
           </button>

@@ -10,11 +10,19 @@ import StudioHeader from '@/components/work/StudioHeader.vue';
 import ModalDialog from '@/components/ModalDialog.vue';
 import AppIcon from '@/components/AppIcon.vue';
 import Letters from './Letters.vue';
+import type { WordInput } from './inbox';
+import { display, fromInput, paragraph, tableBlock, type Appearance, type Picture } from './layout';
+import WordTable from './WordTable.vue';
+import WordPicture from './WordPicture.vue';
+import WordFormat from './WordFormat.vue';
+import WordPages from './WordPages.vue';
+import WordPaper from './WordPaper.vue';
 import { compare, edit, resolve, type Block, type Review } from './review';
 
-const props = defineProps<{ id: string; file?: OpenedFile }>();
+const props = defineProps<{ id: string; file?: OpenedFile; input?: WordInput }>();
 const emit = defineEmits<{ close: [] }>();
-const letters = ref(false);
+const letters = ref(false),
+  settingPaper = ref(false);
 function initials(name?: string) {
   return (name?.trim() || 'Reviewer')
     .split(/\s+/u)
@@ -27,7 +35,14 @@ function moment(value: string) {
   const date = new Date(value);
   return Number.isNaN(date.valueOf()) ? '' : date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
 }
-const title = computed(() => props.file?.name ?? 'Untitled.docx');
+const title = computed(
+  () => props.file?.name ?? (props.input?.name ? props.input.name.replace(/\.docx$/i, '') + '.docx' : 'Untitled.docx'),
+);
+const pages = ref(false),
+  replacement = ref(''),
+  confirmation = ref(false);
+const formatter = ref<InstanceType<typeof WordFormat>>();
+const copied = shallowRef<Appearance>();
 const mode = ref('edit'),
   index = ref(0),
   rail = ref(true),
@@ -82,13 +97,12 @@ onMounted(async () => {
     const doc = await read(props.file);
     if (!alive) return;
     loaded.value = doc;
-    saved.value = blocks.value = doc.blocks;
-    index.value = Math.max(
-      0,
-      doc.blocks.findIndex((b) => !b.locked),
-    );
+    saved.value = doc.blocks;
+    blocks.value = props.input ? fromInput(props.input) : doc.blocks;
+    if (props.input?.lettersFrom) letters.value = true;
+    index.value = Math.max(0, blocks.value.findIndex(paragraph));
     busy.value = false;
-    if (!doc.blocks.length) append();
+    if (!blocks.value.length) append();
     if (!props.file) focus(index.value);
   } catch (e) {
     error(e);
@@ -113,7 +127,7 @@ function input(event: Event) {
   if (!block || busy.value) return;
   const next = edit(block, (event.target as HTMLTextAreaElement).value, mode.value === 'suggest', settings.author);
   if (next !== block) replace(index.value, next);
-  if (next.before !== undefined) panel.value = true;
+  if (next.before !== undefined && !pages.value) panel.value = true;
 }
 function undo(redo = false) {
   const from = redo ? forward : back,
@@ -148,6 +162,61 @@ function append() {
   }
   change([...blocks.value, { text: '', locked: false }]);
   focus(blocks.value.length - 1);
+}
+const canFormat = computed(() => ready.value && paragraph(selected.value));
+function object(block: Block) {
+  if (!ready.value || draft.value.trim()) return;
+  change([...blocks.value, block]);
+  focus(blocks.value.length - 1);
+}
+function insertTable() {
+  object(tableBlock({ header: true, rows: Array.from({ length: 3 }, () => ['', '', '']) }));
+}
+async function insertPicture() {
+  if (!ready.value || draft.value.trim()) return;
+  busy.value = true;
+  try {
+    const [file] = await call('pickFiles', { many: false, kinds: ['file'], any: true });
+    if (!file || !alive) return;
+    const picture = (await call('runTool', { kind: 'words.picture', handles: [file.handle], params: {} })) as Picture;
+    if (!alive) return;
+    busy.value = false;
+    object({ text: '', locked: false, picture });
+    message.value = 'Added a reduced PNG without camera metadata. The original picture is unchanged.';
+  } catch (e) {
+    error(e);
+  } finally {
+    busy.value = false;
+  }
+}
+function toggle(key: 'bold' | 'italic' | 'underline') {
+  const b = selected.value;
+  if (!paragraph(b)) return;
+  replace(index.value, { ...b, format: { ...b.format, [key]: !b.format?.[key] } });
+}
+function showPages(on: boolean) {
+  pages.value = on;
+  if (on) panel.value = false;
+}
+function find() {
+  rail.value = true;
+  void nextTick(() => shell.value?.querySelector<HTMLInputElement>('input[type=search]')?.focus());
+}
+const replaceCount = computed(() =>
+  query.value ? blocks.value.reduce((sum, b) => sum + (paragraph(b) ? b.text.split(query.value).length - 1 : 0), 0) : 0,
+);
+function replaceAll() {
+  if (!query.value || !replaceCount.value) return;
+  const q = query.value;
+  change(
+    blocks.value.map((b) =>
+      paragraph(b) ? edit(b, b.text.split(q).join(replacement.value), mode.value === 'suggest', settings.author) : b,
+    ),
+  );
+  confirmation.value = false;
+}
+function tableFocus(i: number) {
+  if (!draft.value.trim()) index.value = i;
 }
 function resolveSome(accept: boolean, i?: number) {
   change(blocks.value.map((b, n) => (b.before !== undefined && (i === undefined || i === n) ? resolve(b, accept) : b)));
@@ -278,10 +347,7 @@ useShortcuts({
   'save-as': saveCopy,
   undo: () => undo(),
   redo: () => undo(true),
-  find: () => {
-    rail.value = true;
-    void nextTick(() => shell.value?.querySelector<HTMLInputElement>('input[type=search]')?.focus());
-  },
+  find,
   print: () => {
     message.value = 'Save as PDF to check the print layout before printing.';
   },
@@ -289,6 +355,12 @@ useShortcuts({
 function keys(e: KeyboardEvent) {
   if (!(e.ctrlKey || e.metaKey) || e.isComposing) return;
   const key = e.key.toLowerCase();
+  if (e.target instanceof HTMLTextAreaElement && e.target.hasAttribute('data-at') && ['b', 'i', 'u'].includes(key)) {
+    e.preventDefault();
+    e.stopPropagation();
+    toggle(key === 'b' ? 'bold' : key === 'i' ? 'italic' : 'underline');
+    return;
+  }
   if ((key === 'z' || key === 'y') && e.target instanceof HTMLElement && e.target.hasAttribute('data-at')) {
     e.preventDefault();
     e.stopPropagation();
@@ -297,6 +369,17 @@ function keys(e: KeyboardEvent) {
 }
 const menus = computed(() => ({
   File: [
+    ...(!props.file
+      ? [
+          {
+            label: 'Page setup',
+            run: () => {
+              settingPaper.value = true;
+            },
+            disabled: !ready.value,
+          },
+        ]
+      : []),
     { label: 'Save a Word copy', run: saveCopy, disabled: !ready.value },
     ...['pdf', 'html', 'md', 'txt'].map((f) => ({
       label: 'Export ' + (f === 'md' ? 'Markdown' : f.toUpperCase()),
@@ -310,11 +393,30 @@ const menus = computed(() => ({
     { label: 'Redo', run: () => undo(true), disabled: !forward.value.length },
     { label: 'Add paragraph', run: append, disabled: !ready.value },
   ],
+  View: [
+    { label: 'Find and replace', run: find },
+    { label: pages.value ? 'Hide pages' : 'Show pages', run: () => showPages(!pages.value), disabled: !ready.value },
+    { label: rail.value ? 'Hide outline' : 'Show outline', run: () => (rail.value = !rail.value) },
+  ],
+  Insert: [
+    { label: 'Append table', run: insertTable, disabled: !ready.value || !!draft.value.trim() },
+    { label: 'Append picture', run: insertPicture, disabled: !ready.value || !!draft.value.trim() },
+    { label: 'Add paragraph', run: append, disabled: !ready.value },
+  ],
+  Format: [
+    { label: 'Colour, alignment and line spacing', run: () => formatter.value?.open(), disabled: !canFormat.value },
+    { label: 'Copy formatting', run: () => (copied.value = { ...selected.value?.format }), disabled: !canFormat.value },
+    {
+      label: 'Apply copied formatting',
+      run: () => replace(index.value, { ...selected.value!, format: { ...copied.value } }),
+      disabled: !copied.value || !canFormat.value,
+    },
+  ],
   Letters: [
     {
       label: 'Letters from a list',
       run: () => (letters.value = true),
-      disabled: !ready.value || !blocks.value.some((b) => !b.locked) || !!draft.value.trim(),
+      disabled: !ready.value || !blocks.value.some(paragraph) || !!draft.value.trim(),
     },
   ],
   Review: [
@@ -332,8 +434,8 @@ const menus = computed(() => ({
         <button class="btn primary" :disabled="!ready" @click="save()"><AppIcon name="save" :size="17" />Save copy</button>
       </template>
       <template #toolbar>
-        <button class="btn quiet" :disabled="busy" @click="close">
-          <AppIcon name="book" :size="18" />{{ file ? 'Preview' : 'Documents' }}
+        <button class="btn quiet" :disabled="busy" @click="close" :title="file ? 'Preview' : 'Documents'">
+          <AppIcon name="book" :size="18" /><span class="sr">{{ file ? 'Preview' : 'Documents' }}</span>
         </button>
         <button class="btn quiet" :aria-pressed="rail" @click="rail = !rail" title="Outline">
           <AppIcon name="sidebar" :size="18" /><span class="sr">Outline</span>
@@ -345,16 +447,75 @@ const menus = computed(() => ({
           <AppIcon name="redo" :size="18" /><span class="sr">Redo</span>
         </button>
         <span class="separator" />
+        <WordFormat ref="formatter" v-if="selected" :block="selected" :disabled="!canFormat" @change="(b) => replace(index, b)" />
+        <span class="separator" />
+        <button
+          v-if="!file"
+          class="btn quiet"
+          aria-label="Page setup"
+          title="Paper, margins, header and footer"
+          :disabled="!ready"
+          @click="settingPaper = true"
+        >
+          <AppIcon name="settings" :size="18" />
+        </button>
+        <button
+          class="btn quiet"
+          title="Append table"
+          aria-label="Insert table"
+          :disabled="!ready || !!draft.trim()"
+          @click="insertTable"
+        >
+          <AppIcon name="table" :size="18" />
+        </button>
+        <button
+          class="btn quiet"
+          title="Append a reduced PNG or JPEG copy without camera metadata"
+          aria-label="Insert picture"
+          :disabled="!ready || !!draft.trim()"
+          @click="insertPicture"
+        >
+          <AppIcon name="image" :size="18" />
+        </button>
         <select v-model="mode" class="input" aria-label="Writing mode">
           <option value="edit">Editing</option>
           <option value="suggest">Suggesting</option>
         </select>
-        <button class="btn quiet" :disabled="!ready" @click="append"><AppIcon name="plus" :size="16" />Add paragraph</button>
-        <button class="btn quiet" :disabled="!ready" @click="older"><AppIcon name="compare" :size="17" />Compare</button>
-        <button class="btn quiet" :disabled="!ready || !blocks.some((b) => !b.locked) || !!draft.trim()" @click="letters = true">
-          <AppIcon name="table" :size="17" />Letters from a list
+        <button class="btn quiet" title="Add paragraph" :disabled="!ready" @click="append">
+          <AppIcon name="plus" :size="16" /><span class="sr">Add paragraph</span>
         </button>
-        <button class="btn quiet review-toggle" :aria-pressed="panel" @click="panel = !panel">
+        <button class="btn quiet" title="Compare" :disabled="!ready" @click="older">
+          <AppIcon name="compare" :size="17" /><span class="sr">Compare</span>
+        </button>
+        <button
+          class="btn quiet"
+          title="Letters from a list"
+          :disabled="!ready || !blocks.some(paragraph) || !!draft.trim()"
+          @click="letters = true"
+        >
+          <AppIcon name="table" :size="17" /><span class="sr">Letters from a list</span>
+        </button>
+        <button
+          class="btn quiet"
+          aria-label="Show pages"
+          title="Preview the current PDF layout"
+          :aria-pressed="pages"
+          :disabled="!ready"
+          @click="showPages(!pages)"
+        >
+          <AppIcon name="book" :size="18" /><span class="wide-name">Show pages</span>
+        </button>
+        <button class="btn quiet" aria-label="Find and replace" title="Find and replace" @click="find">
+          <AppIcon name="search" :size="18" />
+        </button>
+        <button
+          class="btn quiet review-toggle"
+          :aria-pressed="panel"
+          @click="
+            pages = false;
+            panel = !panel;
+          "
+        >
           <AppIcon name="note" :size="17" />Review ({{ changes.length + (loaded?.notes?.length ?? 0) }})
         </button>
       </template>
@@ -367,6 +528,15 @@ const menus = computed(() => ({
       <aside v-if="rail" class="outline scroll">
         <h2>Outline</h2>
         <input v-model.trim="query" type="search" class="input" placeholder="Find text" aria-label="Find text" />
+        <template v-if="query"
+          ><input v-model="replacement" type="text" aria-label="Replace with" class="input" placeholder="Replace with" /><button
+            class="btn"
+            :disabled="!replaceCount || !ready"
+            @click="confirmation = true"
+          >
+            Replace all ({{ replaceCount }})</button
+          ><small>Exact case · Editable text</small></template
+        >
         <button v-for="{ block, i } of list" :key="i" class="entry clip" :aria-current="index === i" @click="focus(i)">
           {{ block.text.slice(0, 80) || 'Paragraph ' + (i + 1) }}
         </button>
@@ -376,7 +546,25 @@ const menus = computed(() => ({
         <article ref="page">
           <p v-if="!loaded" class="muted">{{ busy ? 'Opening the copy…' : 'Return to the preview to read this document.' }}</p>
           <div v-for="(b, i) of blocks" :key="i" class="block" :class="{ heading: b.heading, proposed: b.before !== undefined }">
-            <div v-if="b.locked" tabindex="0" :data-at="i" class="locked">
+            <div v-if="b.format?.pageBreak" class="break"><span>Page break</span></div>
+            <WordTable
+              v-if="b.table"
+              :name="'Table ' + (i + 1)"
+              :grid="b.table"
+              :locked="b.locked"
+              :data-at="i"
+              :disabled="busy || !!draft.trim()"
+              @select="tableFocus(i)"
+              @change="(next) => replace(i, next)"
+            />
+            <WordPicture
+              v-else-if="b.picture"
+              :picture="b.picture"
+              :data-at="i"
+              :disabled="busy"
+              @change="(picture) => replace(i, { ...b, picture })"
+            />
+            <div v-else-if="b.locked" tabindex="0" :data-at="i" class="locked">
               <small>{{
                 b.before !== undefined
                   ? 'Tracked paragraph · Accept or refuse in Review'
@@ -391,6 +579,9 @@ const menus = computed(() => ({
               :data-at="i"
               :disabled="busy"
               :value="b.text"
+              :style="display(b)"
+              dir="auto"
+              spellcheck="true"
               :rows="
                 Math.min(
                   22,
@@ -401,13 +592,30 @@ const menus = computed(() => ({
               placeholder="Write here…"
               @input="input"
             />
-            <button v-else class="para" :data-at="i" :aria-label="'Edit paragraph ' + (i + 1)" :disabled="busy" @click="focus(i)">
+            <button
+              v-else
+              class="para"
+              dir="auto"
+              :style="display(b)"
+              :data-at="i"
+              :aria-label="'Edit paragraph ' + (i + 1)"
+              :disabled="busy"
+              @click="focus(i)"
+            >
               {{ b.text || ' ' }}
             </button>
           </div>
         </article>
       </div>
-      <aside v-if="panel" class="review scroll">
+      <WordPages
+        v-if="pages && loaded"
+        :blocks="blocks"
+        :file="file"
+        :comments="loaded.comments"
+        :revision="loaded.revision"
+        @close="showPages(false)"
+      />
+      <aside v-if="panel && !pages" class="review scroll">
         <h2>
           Review <small>{{ pending }} pending</small>
         </h2>
@@ -417,7 +625,7 @@ const menus = computed(() => ({
         <p v-if="loaded?.blocks.some((b) => b.before !== undefined)" class="muted">
           Accept or refuse imported text changes by paragraph. More complex changes stay in the original parts.
         </p>
-        <template v-if="loaded?.comments && selected && !selected.locked">
+        <template v-if="loaded?.comments && paragraph(selected)">
           <label class="sr" for="word-comment">Paragraph {{ index + 1 }}</label>
           <textarea
             id="word-comment"
@@ -479,9 +687,33 @@ const menus = computed(() => ({
       </aside>
     </div>
     <footer>
-      {{ words.toLocaleString() }} words · {{ blocks.length }} paragraphs and objects · Text view · Save as PDF for print layout
+      {{ words.toLocaleString() }} words · {{ blocks.length }} paragraphs and objects · Paragraph formatting · Show pages for PDF
+      layout
     </footer>
+    <ModalDialog v-if="confirmation" title="Replace matching text?" @close="confirmation = false"
+      ><p>
+        Change {{ replaceCount }} occurrences of “{{ query }}” in editable paragraphs.
+        {{ replacement ? 'Use “' + replacement + '” instead.' : 'Remove the matching text.' }}
+      </p>
+      <div class="row">
+        <button class="btn" @click="confirmation = false">Cancel</button
+        ><button class="btn primary" @click="replaceAll">Replace</button>
+      </div></ModalDialog
+    >
+    <WordPaper
+      v-if="settingPaper && !file && blocks[0]"
+      :paper="blocks[0].paper"
+      @close="settingPaper = false"
+      @apply="
+        (paper) => {
+          replace(0, { ...blocks[0]!, paper });
+          settingPaper = false;
+          message = 'Page setup applied. Check the layout with Show pages.';
+        }
+      "
+    />
     <Letters
+      :initial="props.input?.lettersFrom"
       v-if="letters && loaded"
       :blocks="blocks"
       :index="index"
@@ -514,7 +746,7 @@ const menus = computed(() => ({
 }
 .writer select[aria-label='Writing mode'] {
   width: auto;
-  min-width: 122px;
+  min-width: 102px;
   color: var(--blue);
   background: var(--panel);
   border-color: transparent;
@@ -776,7 +1008,7 @@ footer {
     padding-inline: 5px;
     gap: 2px;
   }
-  .writer .studio-head .quiet:not([title]) svg {
+  .wide-name {
     display: none;
   }
   article {
@@ -814,6 +1046,27 @@ footer {
   }
   .canvas:only-child {
     height: 100%;
+  }
+}
+.break {
+  border-top: 1px dashed var(--line-strong);
+  font-size: 12px;
+  color: var(--muted);
+  margin: 18px 0;
+}
+.writer .studio-head .quiet {
+  padding-inline: 6px;
+}
+.writer .studio-head :deep(.commands) {
+  position: relative;
+  gap: 2px;
+}
+@container (max-width:1140px) {
+  .wide-name {
+    display: none;
+  }
+  .writer .studio-head .quiet {
+    padding-inline: 4px;
   }
 }
 </style>

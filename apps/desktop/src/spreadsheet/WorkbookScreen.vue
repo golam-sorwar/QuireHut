@@ -1,6 +1,11 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef, watchEffect, watch, type Component } from 'vue';
+import SendTo from '@/components/work/SendTo.vue';
 import AddToNote from '@/notes/links/AddToNote.vue';
+import ModalDialog from '@/components/ModalDialog.vue';
+import type { OpenedFile } from '@/bindings/OpenedFile';
+import FormatCells from './FormatCells.vue';
+import { useEditing } from './useEditing';
 import WorkGrid from '@/components/grid/WorkGrid.vue';
 import { columnName } from '@/components/grid/grid';
 import AppIcon from '@/components/AppIcon.vue';
@@ -15,17 +20,131 @@ import { address, totals, type SheetView, type Panel } from './view';
 import { defaultImportOptions, type DataImportOptions } from '@/lib/data';
 
 const props = defineProps<{ view: SheetView }>();
-const emit = defineEmits<{ sheet: [name: string]; read: [options: DataImportOptions]; compare: [] }>();
+const emit = defineEmits<{
+  sheet: [name: string];
+  read: [options: DataImportOptions];
+  compare: [];
+  replaced: [file: OpenedFile];
+}>();
+const {
+  extend,
+  recovered,
+  recoveryError,
+  restore: restoreDraft,
+  clearDraft,
+  editor,
+  draft,
+  active,
+  busy,
+  notice,
+  warning,
+  dialog,
+  excel,
+  enabled,
+  modified,
+  state,
+  imported,
+  editingAddress,
+  enter,
+  begin,
+  cancel,
+  commit,
+  lineKey,
+  pasteInLine,
+  paste,
+  key,
+  undo,
+  save,
+  discard,
+  finish,
+  fill,
+  format,
+  highlight,
+  clear,
+} = useEditing(
+  () => props.view,
+  (file) => emit('replaced', file),
+);
+const canReplace = computed(() => excel.value && editor.value.count > 0 && !draft.value && !busy.value);
+function openSave() {
+  if (modified.value) void save();
+  else toggle('save');
+}
+function formatCells() {
+  if (!active.value) enter();
+  toggle('format');
+}
+function pickSheet(name: string) {
+  if (name === props.view.sheet.name) return;
+  if (props.view.protectedEdits?.()) {
+    warning.value = 'Save a copy or finish editing before switching sheets.';
+    return;
+  }
+  emit('sheet', name);
+}
+const look = computed(() => editor.value.appearance());
+const copiedLook = shallowRef<ReturnType<typeof editor.value.appearance>>();
+watch(
+  () => props.view,
+  () => {
+    copiedLook.value = undefined;
+  },
+);
+function copyLook() {
+  copiedLook.value = { ...look.value };
+  notice.value = 'Appearance copied. Select the destination cells, then choose Paste appearance.';
+  warning.value = '';
+}
 const grid = shallowRef<InstanceType<typeof WorkGrid>>();
 watchEffect(() => {
   props.view.grid = grid.value ?? null;
 });
 const panels = import.meta.glob<Component>('./{find,filter,clean,range,save}.vue', { eager: true, import: 'default' });
 function toggle(panel: Panel) {
+  if (busy.value || draft.value) {
+    warning.value = 'Finish the current cell first.';
+    return;
+  }
+  if (modified.value && panel !== 'format') {
+    warning.value = 'Save a workbook copy and finish editing to use this tool.';
+    return;
+  }
+  if (panel !== 'format') active.value = false;
+
   props.view.panel = props.view.panel === panel ? null : panel;
 }
-const menus = {
-  File: [{ label: 'Save a copy', run: () => toggle('save') }],
+const menus = computed(() => ({
+  File: [
+    { label: 'Save a copy', run: openSave },
+    ...(canReplace.value
+      ? [
+          {
+            label: 'Replace this file…',
+            run: () => {
+              dialog.value = 'replace';
+            },
+          },
+        ]
+      : []),
+  ],
+  Edit: enabled.value
+    ? [
+        { label: 'Edit cell (F2)', run: () => begin() },
+        { label: 'Undo', disabled: !editor.value.canUndo, run: () => undo() },
+        { label: 'Redo', disabled: !editor.value.canRedo, run: () => undo(true) },
+        { label: 'Fill down', run: () => void fill() },
+        { label: 'Fill series', run: () => void fill(true) },
+        { label: 'Clear selected cells', run: () => void clear() },
+      ]
+    : [],
+  Insert:
+    enabled.value && !props.view.order
+      ? [
+          { label: 'Add row at bottom', disabled: busy.value || !!draft.value, run: () => void extend(true) },
+          { label: 'Add column at right', disabled: busy.value || !!draft.value, run: () => void extend(false) },
+        ]
+      : [],
+  Format: enabled.value ? [{ label: 'Format cells', run: formatCells }] : [],
   View: [
     { label: 'Find', run: () => toggle('find') },
     { label: 'Fit sheet to 100%', run: () => (props.view.zoom = 100) },
@@ -38,7 +157,7 @@ const menus = {
     { label: 'Clean', run: () => toggle('clean') },
     { label: 'Compare', run: () => toggle('range') },
   ],
-};
+}));
 const config = shallowRef<Config>();
 const summaryLabels = computed(() => headings(props.view));
 const before = shallowRef<{ order: number[] | null; current: number[] }>();
@@ -143,6 +262,13 @@ function cell(r: number, c: number) {
   const view = props.view;
   return view.text(view.rows[r - 1]!, view.columns[c - 1]!);
 }
+function selectionRows() {
+  const { firstRow, firstColumn, lastRow, lastColumn } = props.view.selection;
+  const width = lastColumn - firstColumn + 1,
+    height = lastRow - firstRow + 1;
+  if (width > 16 || height > 100 || width * height > 1000) return;
+  return Array.from({ length: height }, (_, i) => Array.from({ length: width }, (_, j) => cell(firstRow + i, firstColumn + j)));
+}
 const sample = computed(() => {
   const { firstRow, firstColumn, lastRow, lastColumn } = props.view.selection;
   return Array.from({ length: Math.min(2, lastRow - firstRow + 1) }, (_, i) =>
@@ -156,13 +282,16 @@ function style(r: number, c: number) {
   const row = view.rows[r - 1]!,
     col = view.columns[c - 1]!;
   const data = view.cell(row, col);
-  const look = view.sheet.looks[data?.look ?? -1];
+  const look = { ...view.sheet.looks[data?.look ?? -1], ...editor.value.lookup(row, col)?.style };
   const colour = (s?: string | null) => (s && /^#[a-f0-9]{6}$/i.test(s) ? s : undefined);
   return {
-    fontWeight: look?.bold || row === view.heading ? 600 : undefined,
+    fontWeight: (editor.value.lookup(row, col)?.style?.bold ?? (look?.bold || row === view.heading)) ? 600 : 400,
+    whiteSpace: look.wrap ? 'pre-wrap' : undefined,
+    overflowWrap: look.wrap ? 'anywhere' : undefined,
+    boxShadow: look.border ? 'inset 0 0 0 1px currentColor' : undefined,
     fontStyle: look?.italic ? 'italic' : undefined,
     fontFamily: look?.font && /^[\p{L}\p{N} -]{1,80}$/u.test(look.font) ? look.font : undefined,
-    fontSize: look ? Math.max(12, Math.min(20, Math.round((look.size * view.zoom) / 100))) + 'px' : undefined,
+    fontSize: look?.size ? Math.max(10, Math.min(96, Math.round((look.size * view.zoom) / 100))) + 'px' : undefined,
     color: colour(look?.colour) ?? (look?.fill ? '#1b263b' : undefined),
     backgroundColor: colour(look?.fill) ?? (look?.colour ? '#ffffff' : undefined),
     textAlign: look?.align === 'center' ? 'center' : look?.align === 'right' || data?.kind === 'number' ? 'right' : 'left',
@@ -184,47 +313,82 @@ function sheetKey(e: KeyboardEvent, index: number) {
   if (next === null) return;
   e.preventDefault();
   (e.currentTarget as HTMLElement).parentElement?.querySelectorAll('button')[next]?.focus();
-  emit('sheet', tabs[next]!.name);
+  pickSheet(tabs[next]!.name);
 }
 </script>
 <template>
-  <StudioHeader kind="sheet" :name="view.book.name" state="Read only" :menus="menus">
+  <StudioHeader kind="sheet" :name="view.book.name" :state="state" :menus="menus">
     <template #actions>
-      <button class="btn" @click="toggle('range')"><AppIcon name="compare" :size="16" />Compare</button>
-      <button class="btn primary" @click="toggle('save')"><AppIcon name="save" :size="16" />Save a copy</button>
+      <button v-if="enabled" class="btn" :disabled="busy" @click="active ? finish() : enter()">
+        {{ active ? 'Finish editing' : 'Edit cells' }}
+      </button>
+      <button v-if="!active" class="btn" @click="toggle('range')"><AppIcon name="compare" :size="16" />Compare</button>
+      <button class="btn primary" :disabled="busy" @click="openSave"><AppIcon name="save" :size="16" />Save a copy</button>
     </template>
     <template #toolbar>
-      <button class="icon-btn" title="Zoom out" aria-label="Zoom out" :disabled="view.zoom <= 70" @click="view.zoom -= 10">
-        <AppIcon name="minus" :size="16" />
-      </button>
-      <button class="btn quiet" title="Reset zoom" @click="view.zoom = 100">{{ view.zoom }}%</button>
-      <button class="icon-btn" title="Zoom in" aria-label="Zoom in" :disabled="view.zoom >= 200" @click="view.zoom += 10">
-        <AppIcon name="plus" :size="16" />
-      </button>
-      <span class="separator" />
-      <button class="btn quiet" :aria-pressed="view.panel === 'filter'" @click="toggle('filter')">Filter</button>
-      <button v-if="view.columns.length" class="btn quiet" :aria-pressed="view.panel === 'summary'" @click="toggle('summary')">
-        <AppIcon name="table" :size="16" />Summary
-      </button>
-      <button v-if="view.columns.length" class="btn quiet" :aria-pressed="view.panel === 'chart'" @click="toggle('chart')">
-        <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
-          <path d="M1 14h14M4 12V6m4 6V2m4 10V4" stroke="currentColor" fill="none" /></svg
-        >Chart
-      </button>
-      <button class="btn quiet" :aria-pressed="view.panel === 'clean'" @click="toggle('clean')">Clean</button>
-      <button v-if="before" class="btn" @click="restore">Back to summary</button>
-      <div class="grow" />
-      <button class="btn quiet" :aria-pressed="view.panel === 'find'" @click="toggle('find')">
-        <AppIcon name="search" :size="16" />Find
-      </button>
+      <template v-if="active">
+        <button class="btn quiet" :disabled="busy || !!draft || !editor.canUndo" @click="undo()">Undo</button>
+        <button class="btn quiet" :disabled="busy || !!draft || !editor.canRedo" @click="undo(true)">Redo</button>
+        <span class="separator" />
+        <button class="btn quiet" :disabled="busy || !!draft" @click="begin()">Edit cell</button>
+        <button class="btn quiet" :disabled="busy || !!draft" @click="fill()">Fill down</button>
+        <button class="btn quiet" :disabled="busy || !!draft" @click="fill(true)">Fill series</button>
+        <button class="btn quiet" :disabled="busy || !!draft" @click="clear()">Clear cells</button>
+        <button class="btn quiet" :disabled="busy || !!draft" :aria-pressed="view.panel === 'format'" @click="formatCells">
+          Format
+        </button>
+        <span class="separator" />
+      </template>
+      <template v-else>
+        <button class="icon-btn" title="Zoom out" aria-label="Zoom out" :disabled="view.zoom <= 70" @click="view.zoom -= 10">
+          <AppIcon name="minus" :size="16" />
+        </button>
+        <button class="btn quiet" title="Reset zoom" @click="view.zoom = 100">{{ view.zoom }}%</button>
+        <button class="icon-btn" title="Zoom in" aria-label="Zoom in" :disabled="view.zoom >= 200" @click="view.zoom += 10">
+          <AppIcon name="plus" :size="16" />
+        </button>
+        <span class="separator" />
+        <button class="btn quiet" :aria-pressed="view.panel === 'filter'" @click="toggle('filter')">Filter</button>
+        <button v-if="view.columns.length" class="btn quiet" :aria-pressed="view.panel === 'summary'" @click="toggle('summary')">
+          <AppIcon name="table" :size="16" />Summary
+        </button>
+        <button v-if="view.columns.length" class="btn quiet" :aria-pressed="view.panel === 'chart'" @click="toggle('chart')">
+          <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M1 14h14M4 12V6m4 6V2m4 10V4" stroke="currentColor" fill="none" /></svg
+          >Chart
+        </button>
+        <button class="btn quiet" :aria-pressed="view.panel === 'clean'" @click="toggle('clean')">Clean</button>
+        <button v-if="before" class="btn" @click="restore">Back to summary</button>
+        <div class="grow" />
+        <button class="btn quiet" :aria-pressed="view.panel === 'find'" @click="toggle('find')">
+          <AppIcon name="search" :size="16" />Find
+        </button>
+      </template>
     </template>
   </StudioHeader>
   <div class="line">
-    <output class="address clip" :title="selected.address">{{ selected.address }}</output>
+    <output class="address clip" :title="selected.address">{{ editingAddress || selected.address }}</output>
     <i aria-hidden="true" class="muted">ƒx</i>
-    <textarea aria-label="Value or formula" class="value" :rows="selected.lines" :value="selected.value" wrap="off" readonly />
+    <textarea
+      ref="line"
+      aria-label="Value or formula"
+      class="value"
+      :rows="draft ? Math.min(3, draft.text.split('\n').length) : selected.lines"
+      :value="draft?.text ?? selected.value"
+      wrap="off"
+      :readonly="!draft || busy"
+      @click="active && !draft && begin()"
+      @dblclick="enabled && !draft && begin()"
+      @input="draft && (draft.text = ($event.target as HTMLTextAreaElement).value)"
+      @paste="pasteInLine"
+      @keydown="draft && lineKey($event)"
+    />
+    <template v-if="draft"
+      ><button type="button" class="btn primary" :disabled="busy" @click="commit()">Apply</button
+      ><button type="button" class="btn" :disabled="busy" @click="cancel">Cancel</button></template
+    >
     <AddToNote
-      v-if="view.file && !view.table && view.rows.length && view.columns.length"
+      v-if="view.file && !view.table && !active && view.rows.length && view.columns.length"
       :file="view.file"
       :sheet="view.sheet.name"
       :cells="selected.address"
@@ -234,10 +398,27 @@ function sheetKey(e: KeyboardEvent, index: number) {
       "
       :can-link-table="!view.sort && !view.filter && !view.order"
     />
+    <SendTo
+      v-if="view.file && !view.table && !active && view.rows.length && view.columns.length"
+      :file="view.file"
+      :sheet="view.sheet.name"
+      :cells="selected.address"
+      :rows="selectionRows"
+      :reading="
+        view.sheet.delimiter ? { delimiter: view.sheet.delimiter, encoding: view.sheet.encoding.toLowerCase() } : undefined
+      "
+      :can-link-table="!view.sort && !view.filter && !view.order"
+    />
+    <SendTo
+      v-else-if="view.table && view.rows.length && view.columns.length"
+      :title="view.sheet.name + ' ' + selected.address"
+      :table="selectionRows"
+    />
     <span v-if="selected.merged" class="hint">Merged {{ selected.merged }}</span>
     <button
       type="button"
       class="btn quiet"
+      v-if="!active"
       aria-label="How was this read?"
       :aria-expanded="view.panel === 'read'"
       @click="toggle('read')"
@@ -246,8 +427,29 @@ function sheetKey(e: KeyboardEvent, index: number) {
     </button>
   </div>
   <div class="messages scroll">
+    <p v-if="active && recoveryError" class="edit-hint" role="status">{{ recoveryError }}</p>
+    <p class="edit-hint" v-if="warning" role="alert">{{ warning }}</p>
+    <p class="edit-hint" v-if="notice" role="status">{{ notice }}</p>
+    <p class="edit-hint" v-if="active && !warning && !notice">
+      <template v-if="draft?.text.startsWith('=')"
+        >Try =SUM(A2:A8), =ROUND(B2*C2, 2) or =AVERAGE(A2:A8). Press Enter to calculate.</template
+      >
+      <template v-else-if="draft"
+        >Enter applies. Tab moves across. Escape cancels. Start with = for a formula or ' for literal text.</template
+      >
+      <template v-else-if="editor.count && imported"
+        >Imported formulas are protected. Their saved results can be out of date until Excel recalculates the copy.</template
+      >
+      <template v-else-if="editor.count"
+        >{{ editor.count.toLocaleString() }} changed {{ editor.count === 1 ? 'cell' : 'cells' }}. Save a copy keeps all rows in
+        their original order.</template
+      >
+      <template v-else
+        >Type to replace or press F2 to edit. Paste a block or drag the corner down to fill. Pasted formulas stay text.</template
+      >
+    </p>
     <p v-if="summaryError" role="alert">{{ summaryError }}</p>
-    <div v-if="view.filter || view.sort" class="row wrap applied">
+    <div v-if="!active && (view.filter || view.sort)" class="row wrap applied">
       <template v-if="view.filter"
         ><span class="clip grow">{{ view.filter.label }}</span
         ><button type="button" class="btn quiet" @click="view.filter.clear">Clear</button></template
@@ -257,19 +459,19 @@ function sheetKey(e: KeyboardEvent, index: number) {
         ><button type="button" class="btn quiet" @click="view.sort.clear">Original order</button></template
       >
     </div>
-    <div v-if="!view.confirmed && !view.table" class="row wrap check">
+    <div v-if="!active && !view.confirmed && !view.table" class="row wrap check">
       <p>Row {{ view.heading }} looks like the heading.</p>
       <button class="btn" type="button" @click="view.confirmed = true">Use row {{ view.heading }}</button>
       <button class="btn quiet" type="button" @click="view.panel = 'read'">Choose another</button>
     </div>
     <NoticeLine
-      v-if="selected.noResult"
+      v-if="!active && selected.noResult"
       tone="check"
       message="This formula has no saved result."
       :action="{ label: 'Details', run: () => (view.panel = 'read') }"
     />
     <NoticeLine
-      v-else-if="notices.length && view.panel !== 'read'"
+      v-else-if="!active && notices.length && view.panel !== 'read'"
       tone="check"
       :message="notices[0]!"
       :action="{ label: 'Details', run: () => (view.panel = 'read') }"
@@ -291,7 +493,13 @@ function sheetKey(e: KeyboardEvent, index: number) {
         :zoom="view.zoom"
         :frozen-rows="view.sheet.frozenRows"
         :frozen-columns="view.sheet.frozenColumns"
-        :menu="view.menu"
+        :menu="active ? [] : view.menu"
+        :inert="!!draft || busy"
+        :editable="active"
+        @keydown="key"
+        @dblclick="enabled && ($event.target as HTMLElement).closest('[role=gridcell]') && begin()"
+        @paste="paste"
+        @fill="fill()"
         v-model:selection="view.selection"
         @copy="
           (event) => {
@@ -303,9 +511,12 @@ function sheetKey(e: KeyboardEvent, index: number) {
         "
       >
         <template #cell="{ row, column, text }"
-          ><span class="entry clip" :style="style(row, column)"
+          ><span
+            class="entry clip"
+            :class="{ painted: active && !!editor.lookup(view.rows[row - 1]!, view.columns[column - 1]!)?.style?.fill }"
+            :style="style(row, column)"
             ><button
-              v-if="panels['./filter.vue'] && view.rows[row - 1] === view.heading"
+              v-if="!active && panels['./filter.vue'] && view.rows[row - 1] === view.heading"
               type="button"
               class="filter-heading"
               @pointerdown.stop.prevent
@@ -327,6 +538,18 @@ function sheetKey(e: KeyboardEvent, index: number) {
       </WorkGrid>
       <p v-else class="hint">This sheet is empty.</p>
     </div>
+    <FormatCells
+      v-if="view.panel === 'format'"
+      :look="look"
+      :address="selected.address"
+      :busy="busy || !!draft"
+      :has-copy="!!copiedLook"
+      @copy-look="copyLook"
+      @paste-look="copiedLook && format(copiedLook)"
+      @highlight="highlight"
+      @apply="format"
+      @close="view.panel = null"
+    />
     <SummaryPanel
       v-if="view.panel === 'summary' || view.panel === 'chart'"
       :key="view.sheet.name"
@@ -373,7 +596,7 @@ function sheetKey(e: KeyboardEvent, index: number) {
         :tabindex="sheet.name === view.sheet.name ? 0 : -1"
         :aria-label="sheet.name + (sheet.hidden ? ', Hidden' : '')"
         @keydown="sheetKey($event, i)"
-        @click="sheet.name !== view.sheet.name && emit('sheet', sheet.name)"
+        @click="pickSheet(sheet.name)"
       >
         {{ sheet.name }}<span v-if="sheet.hidden">Hidden</span>
       </button>
@@ -385,8 +608,50 @@ function sheetKey(e: KeyboardEvent, index: number) {
       <span>Count {{ stats.count.toLocaleString() }}</span>
     </footer>
   </div>
+  <ModalDialog v-if="recovered" title="Restore workbook edits?" @close="() => {}">
+    <p>
+      QuireHut kept a local copy of {{ recovered.length.toLocaleString() }} changed cells on {{ view.sheet.name }}. Your file has
+      not changed.
+    </p>
+    <p v-if="recoveryError" role="alert">{{ recoveryError }}</p>
+    <div class="row">
+      <button class="btn primary" :disabled="busy" @click="restoreDraft">Restore edits</button
+      ><button class="btn" :disabled="busy" @click="clearDraft">Discard recovery copy</button>
+    </div>
+  </ModalDialog>
+  <ModalDialog v-if="dialog === 'discard'" title="Discard workbook changes?" @close="dialog = undefined">
+    <p>These edits have not been saved. Your original file is unchanged.</p>
+    <div class="row wrap">
+      <button class="btn" @click="dialog = undefined">Keep editing</button
+      ><button class="btn" @click="discard">Discard changes</button
+      ><button class="btn primary" @click="save()">Save a copy</button>
+    </div>
+  </ModalDialog>
+  <ModalDialog v-if="dialog === 'replace'" title="Replace this file?" @close="dialog = undefined">
+    <p>
+      This changes <strong>{{ view.file?.name }}</strong> on disk. QuireHut will first check the new workbook and keep a backup
+      beside the original. The backup will appear in History.
+    </p>
+    <p>Choose the original file in the next window. Signed workbooks cannot be replaced.</p>
+    <div class="row wrap">
+      <button class="btn" @click="dialog = undefined">Cancel</button><button class="btn" @click="save()">Save a copy</button
+      ><button class="btn danger" @click="save(true)">Replace this file</button>
+    </div>
+  </ModalDialog>
 </template>
 <style scoped>
+.edit-hint {
+  padding: 5px 16px;
+  color: var(--muted);
+}
+.edit-hint[role='alert'] {
+  color: var(--danger);
+}
+.line .value:not([readonly]) {
+  outline: 2px solid var(--action);
+  border-radius: var(--r-s);
+  background: var(--canvas);
+}
 .line,
 .status,
 .sheet-tabs {
@@ -461,7 +726,11 @@ function sheetKey(e: KeyboardEvent, index: number) {
   outline-offset: -4px;
   line-height: 1.55;
 }
-.surface :deep(.cell[aria-selected='true'] .entry),
+.surface :deep(.cell[aria-selected='true'] .entry.painted) {
+  outline: 1px dashed currentColor;
+  outline-offset: -3px;
+}
+.surface :deep(.cell[aria-selected='true'] .entry:not(.painted)),
 :global([data-theme='contrast'] .spreadsheet .entry) {
   color: inherit !important;
   background-color: transparent !important;

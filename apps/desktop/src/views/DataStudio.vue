@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import SendTo from '@/components/work/SendTo.vue';
 import AppIcon from '@/components/AppIcon.vue';
 import type { IconName } from '@/lib/icons';
 /** Offline table preparation, column mapping, comparison review, and export. */
@@ -295,6 +296,23 @@ const mappingErrors = computed(() => {
 const rules = computed(() => JSON.stringify(reconcileOptions));
 const inputs = () => ({ left: leftTable.value, right: rightTable.value, rules: rules.value });
 const compared = shallowRef<ReturnType<typeof inputs> | null>(null);
+function comparisonText() {
+  const r = currentReport.value;
+  if (!r) return '';
+  const s = r.summary;
+  return [
+    '## Comparison results',
+    '',
+    r.leftSource + ' and ' + r.rightSource,
+    '',
+    '- Matched ' + s.matched,
+    '- Changed ' + s.changed,
+    '- Only in the first table ' + s.leftOnly,
+    '- Only in the second table ' + s.rightOnly,
+    '- Groups to review ' + s.ambiguousGroups,
+    '- Invalid rows ' + (s.invalidLeftRows + s.invalidRightRows),
+  ].join('\n');
+}
 const currentReport = computed<ReconcileReport | null>(() => {
   if (pendingSides.value.length) return null;
   const from = compared.value;
@@ -1970,6 +1988,7 @@ const statusLabels = computed<Record<MatchStatus | 'all', string>>(() => ({
       aria-label="Review differences"
       @keydown="reviewKey"
     >
+      <SendTo title="Comparison results" :text="comparisonText" />
       <div class="summary-strip" aria-label="Comparison summary">
         <div class="stat">
           <span class="hint">Matched</span>

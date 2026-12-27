@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import SendTo from '@/components/work/SendTo.vue';
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 import type { OpenedFile } from '@/bindings/OpenedFile';
 import type { WorkbookSummary } from '@/bindings/WorkbookSummary';
@@ -417,6 +418,19 @@ function find() {
     }
   });
 }
+async function selectionRows() {
+  const a = range.value;
+  const h = a.lastRow - a.firstRow + 1,
+    w = a.lastColumn - a.firstColumn + 1;
+  if (h > 100 || w > 16 || h * w > 1000) return;
+  const data = await ask<Data>('window', {
+    copy: true,
+    rows: first(h).map((i) => a.firstRow + i - 1),
+    columns: first(w).map((i) => a.firstColumn + i - 1),
+  });
+  if (!data || data.data.length !== h) return;
+  return data.data.map((r) => r.values);
+}
 async function copy(event: Event) {
   event.preventDefault();
   const a = range.value;
@@ -511,6 +525,14 @@ void open(pending?.sheet);
           Back to summary
         </button>
         <button v-if="filters.length || sort.length" class="btn quiet" @click="apply([], [])">Original order</button>
+        <SendTo
+          v-if="meta && address && !partial"
+          :file="file"
+          :sheet="meta.name"
+          :cells="address"
+          :rows="selectionRows"
+          :can-link-table="!sort.length && !filters.length"
+        />
         <AddToNote
           v-if="meta && address && !partial"
           :file="file"

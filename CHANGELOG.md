@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Edit small spreadsheets, fill a range, calculate formulas, copy formatting and highlight values. Save a checked Excel copy or confirm replacement of an eligible workbook with a backup.
+- Format paragraphs, add pictures and tables, and preview pages in a Word copy. Set paper size, margins, headers, footers and page numbers for a new document.
+- Use **Send to** to move work between tools. Refresh a linked table in an open document after reviewing changes. Open a large answer as a spreadsheet.
+- Save searches in Notes and link a note to a request in a saved project. Opening the link leaves the request ready for review.
+
 - Group filtered rows by two fields, inspect the rows behind a total and export a chart. Apply the same cleaning steps to another file and compare the results.
 - Edit a Word copy, review suggestions and comments, compare corresponding paragraphs and make letters or labels from a list.
 - Preview note imports, undo the last import, restore an earlier version and review changes to a linked table before accepting them.

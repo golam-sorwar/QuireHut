@@ -16,7 +16,7 @@ export interface Position {
   confirmed: boolean;
 }
 
-export type Panel = 'read' | 'find' | 'filter' | 'clean' | 'save' | 'range' | 'summary' | 'chart';
+export type Panel = 'read' | 'find' | 'filter' | 'clean' | 'save' | 'range' | 'summary' | 'chart' | 'format';
 
 /** Only the grid uses view positions. All row and column lists contain one-based source indices. */
 export interface SheetView extends Position {
@@ -40,6 +40,12 @@ export interface SheetView extends Position {
   preview: ((row: number, column: number) => string | undefined) | null;
   menu: { label: string; run: () => void }[];
   copy: (() => void) | null;
+  extraRows: number;
+  extraColumns: number;
+  extend: (row: number, column: number) => void;
+  changedCells?: () => Iterable<{ edit: { row: number; column: number }; cell: SheetCell }>;
+  protectedEdits?: () => boolean;
+  customReading?: boolean;
   cell: (row: number, column: number) => SheetCell | undefined;
   text: (row: number, column: number) => string;
 }
@@ -108,18 +114,23 @@ export function sheetView(
   // Index the sparse rows once. Expanding every blank in a large sheet can require more memory than the source.
   const original = new Map(sheet.rows.map((r) => [r.row, r.cells]));
   const rowIndex = computed(() => new Map(view.table?.rows.map((r, i) => [r.sourceRow, i])));
+  const lastRow = sheet.delimiter ? (sheet.rows.at(-1)?.row ?? 0) : info.rows;
   const allRows = computed(() => {
     if (view.table) return [view.heading, ...rowIndex.value.keys()];
     // A quoted field may span several physical lines. Keep their source numbers,
     // but do not count continuation lines as empty records.
-    if (sheet.delimiter) return sheet.rows.map((row) => row.row);
-    return visible(info.rows, sheet.hiddenRows);
+    const rows = sheet.delimiter ? sheet.rows.map((row) => row.row) : visible(info.rows, sheet.hiddenRows);
+    for (let i = 1; i <= view.extraRows; i++) rows.push(lastRow + i);
+    return rows;
   });
   // Cleaning packs only visible columns into the table. Preserve the physical
   // numbers used by filters, sorting and selections, then append new columns.
   const sourceColumns = visible(info.columns, sheet.hiddenColumns);
   const columns = computed(() => {
-    if (!view.table) return sourceColumns;
+    if (!view.table)
+      return view.extraColumns
+        ? [...sourceColumns, ...Array.from({ length: view.extraColumns }, (_, i) => info.columns + i + 1)]
+        : sourceColumns;
     const count = view.table.headers.length;
     const result = sourceColumns.slice(0, count);
     for (let column = info.columns + 1; result.length < count; column++) result.push(column);
@@ -133,6 +144,15 @@ export function sheetView(
     book,
     sheet,
     grid: null,
+    extraRows: 0,
+    extraColumns: 0,
+    extend(row, column) {
+      const rows = Math.max(view.extraRows, row - lastRow),
+        columns = Math.max(view.extraColumns, column - info.columns);
+      if (rows > 10000 || columns > 1024 || row > 1048576 || column > 16384) throw Error('Choose a smaller area to extend.');
+      view.extraRows = rows;
+      view.extraColumns = columns;
+    },
     table,
     compare: null,
     partner: null,
@@ -195,9 +215,16 @@ function* selectedCells(view: SheetView) {
   if (!view.table && (lastRow - firstRow + 1) * (lastColumn - firstColumn + 1) > 1024) {
     const rows = new Set(view.rows.slice(firstRow - 1, lastRow));
     const columns = new Set(view.columns.slice(firstColumn - 1, lastColumn));
+    const changed = new Set<string>();
+    for (const { edit, cell } of view.changedCells?.() ?? []) {
+      if (rows.has(edit.row) && columns.has(edit.column)) {
+        changed.add(edit.row + ',' + edit.column);
+        yield cell;
+      }
+    }
     for (const line of view.sheet.rows) {
       if (!rows.has(line.row)) continue;
-      for (const value of line.cells) if (columns.has(value.column)) yield value;
+      for (const value of line.cells) if (columns.has(value.column) && !changed.has(line.row + ',' + value.column)) yield value;
     }
     return;
   }

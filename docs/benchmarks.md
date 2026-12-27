@@ -12,7 +12,9 @@ On 27 December 2026, an 11-core M3 Pro with 18 GiB of memory ran `FF_PROFILE=deb
 
 In a separate browser run, `FF_MILLION_ROWS=1 node tests/ui/run.mjs spreadsheet-calculate` opened a seven-column CSV with a million orders in 1.884 s. After filtering the list to 500,000 rows, calculation and summary took 2.562 s. Writing and checking the new Excel copy took 9.976 s. An independent reader checked cell types and leading zeros. A second pass checked every formula address and cached amount in the output column. The original CSV hash was unchanged.
 
-The built page and three debug executables totalled 288,466,486 bytes or 75,516,029 bytes after compressing each file separately. That is 580,682 compressed bytes above the earlier combined API build. Five warm Home reloads had a median of 44.8 ms. These measurements exclude the installer.
+The `answer-sheet` workflow with `FF_MILLION_ROWS=1` served a JSON array with a padded identifier and quantity over loopback. The timed interval started after the initial answer arrived and ended when the last rows became visible in the grid. The transfer took 3,432 ms. The largest page response measured for API and table commands was 78,748 bytes.
+
+With workbook editing, Word formatting and the response transfer included, the built page and three debug executables totalled 291,304,682 bytes or 76,061,930 bytes after compressing each file separately. The preceding build measured 288,466,486 bytes and 75,516,029 compressed bytes. The median of five warm Home reloads was 36 ms, compared with 44.8 ms in the preceding run. These measurements exclude the installer. Load on the machine varied.
 
 ## API Studio on macOS
 

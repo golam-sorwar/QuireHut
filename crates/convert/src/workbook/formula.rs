@@ -24,7 +24,7 @@ enum Step {
 }
 
 #[derive(Clone, Copy, Debug)]
-enum Action {
+pub(super) enum Action {
     Negate,
     Add,
     Subtract,
@@ -50,7 +50,7 @@ enum Action {
     Max,
 }
 
-fn function(name: &str, count: usize) -> Result<Action> {
+pub(super) fn function(name: &str, count: usize) -> Result<Action> {
     use Action::*;
     let (action, least, most) = match name {
         "ABS" => (Abs, 1, 1),
@@ -138,7 +138,7 @@ fn rounded(action: Action, n: f64, digits: f64) -> std::result::Result<f64, &'st
 }
 
 impl Action {
-    fn apply(self, args: &[f64]) -> std::result::Result<f64, &'static str> {
+    pub(super) fn apply(self, args: &[f64]) -> std::result::Result<f64, &'static str> {
         use Action::*;
         let a = args[0];
         let b = args.get(1).copied().unwrap_or(10.);

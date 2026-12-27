@@ -5,6 +5,7 @@ import { clamp, columnAt, columnName, gridText, rowWindow, type GridRange } from
 
 const props = withDefaults(
   defineProps<{
+    editable?: boolean;
     rows: number;
     columns: number;
     cell: (row: number, column: number) => string;
@@ -21,7 +22,7 @@ const props = withDefaults(
   }>(),
   { label: 'Table', rowLabel: String, columnLabel: columnName, zoom: 100, frozenRows: 0, frozenColumns: 0 },
 );
-const emit = defineEmits<{ copy: [event: Event]; viewport: [rows: number[], columns: number[]] }>();
+const emit = defineEmits<{ fill: []; copy: [event: Event]; viewport: [rows: number[], columns: number[]] }>();
 const selection = defineModel<GridRange>('selection');
 const id = useId();
 const grid = ref<HTMLElement>();
@@ -320,6 +321,19 @@ function menuKey(event: KeyboardEvent) {
 }
 
 let drag: { column: number; start: number; width: number } | undefined;
+let filling = false;
+function startFill(e: PointerEvent) {
+  if (e.button !== 0) return;
+  focus();
+  filling = true;
+  drag = { column: 0, start: e.clientX, width: 0 };
+  grid.value?.setPointerCapture?.(e.pointerId);
+}
+function up() {
+  drag = undefined;
+  if (filling && region.value.lastRow > anchor.value.r) emit('fill');
+  filling = false;
+}
 function down(e: PointerEvent, r: number, c: number, resizeColumn = false) {
   if (e.button !== 0 || !populated.value || e.pointerType === 'touch') return;
   e.preventDefault();
@@ -343,7 +357,8 @@ function move(e: PointerEvent) {
   const row = Math.floor((y + (y >= (vertical.value.fixed + 1) * line.value ? vertical.value.top : 0)) / line.value);
   const r = mode.value === 'columns' || mode.value === 'all' ? 0 : Math.max(1, row);
   const c = mode.value === 'rows' || mode.value === 'all' ? 0 : Math.max(1, col);
-  select(r, c, true);
+  if (filling) select(Math.max(anchor.value.r, r), anchor.value.c, true);
+  else select(r, c, true);
 }
 </script>
 
@@ -353,7 +368,7 @@ function move(e: PointerEvent) {
     role="grid"
     class="work-grid scroll"
     tabindex="0"
-    aria-readonly="true"
+    :aria-readonly="!editable"
     aria-multiselectable="true"
     :aria-label="label"
     :aria-rowcount="rows + 1"
@@ -363,8 +378,11 @@ function move(e: PointerEvent) {
     @scroll="measure"
     @keydown="key"
     @pointermove="move"
-    @lostpointercapture="drag = undefined"
-    @pointerup="drag = undefined"
+    @lostpointercapture="
+      drag = undefined;
+      filling = false;
+    "
+    @pointerup="up"
     @focusout="!grid?.contains($event.relatedTarget as Node | null) && (menuAt = undefined)"
   >
     <div role="presentation" :style="{ width: fullWidth + 'px', height: vertical.track + 'px' }">
@@ -405,6 +423,13 @@ function move(e: PointerEvent) {
             <template v-else-if="r && c">
               <slot v-if="$slots.cell" name="cell" :row="r" :column="c" :text="cell(r, c)" />
               <span v-else class="clip">{{ cell(r, c) }}</span>
+              <span
+                v-if="editable && active.r === r && active.c === c && anchor.r === r && anchor.c === c"
+                class="fill-corner"
+                aria-hidden="true"
+                title="Drag down to fill"
+                @pointerdown.stop.prevent="startFill"
+              ></span>
             </template>
             <span v-else class="corner"></span>
           </div>
@@ -443,6 +468,18 @@ function move(e: PointerEvent) {
 </template>
 
 <style scoped>
+.fill-corner {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 10px;
+  height: 10px;
+  cursor: crosshair;
+  background: var(--action);
+  border: 1px solid var(--panel);
+  z-index: 3;
+  touch-action: none;
+}
 .work-grid {
   height: 100%;
   min-height: 0;

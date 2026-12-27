@@ -36,6 +36,13 @@ export default async function spreadsheetSummary({ page, home, out, post, press,
   assert.equal(await digits(value), 1000);
   await panel.getByRole('img').waitFor();
   await shot('spreadsheet-summary');
+  await panel.getByRole('button', { name: 'Open as sheet' }).press('Enter');
+  const summary = view().getByRole('grid').first();
+  await summary.getByText('Cork', {exact:true}).waitFor();
+  await summary.getByText('4000', {exact:true}).waitFor();
+  await page.getByRole('button', {name:'Back to Sales.csv',exact:true}).press('Enter');
+  await total.waitFor();
+  assert.equal(await digits(total), 4000);
   await value.press('Enter');
   await pane.locator('[role="grid"][aria-rowcount="1002"]').waitFor();
   await grid.getByText('000009', { exact: true }).waitFor();

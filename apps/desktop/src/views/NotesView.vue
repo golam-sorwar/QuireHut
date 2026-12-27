@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { reminderInput } from '@/lib/sendTo/route';
+import SendTo from '@/components/work/SendTo.vue';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch, type Component } from 'vue';
 import type { NoteFile } from '@/bindings/NoteFile';
 import type { MdCommand } from '@/bindings/MdCommand';
@@ -214,19 +216,78 @@ const linkOpen = ref(false),
   drawing = ref(false),
   organize = ref(false),
   folderName = ref('');
-const reminder = useTemplateRef<{ open: () => Promise<void> }>('reminder');
+const reminder = useTemplateRef<{ open: (key?: string) => Promise<void> }>('reminder');
+watch(
+  [reminderInput, () => note.value?.id, reminder, busy],
+  () => {
+    const input = reminderInput.value;
+    if (!input || busy.value || input.id !== note.value?.id || !reminder.value) return;
+    reminderInput.value = undefined;
+    void reminder.value.open(input.key);
+  },
+  { flush: 'post' },
+);
 const pictureInput = useTemplateRef<HTMLInputElement>('pictureInput');
 const taskTag = ref(''),
   taskFolder = ref(''),
   folder = ref('');
 const searches = ref<string[]>([]);
+const searchMessage = ref('');
+let notebookKey = '';
+async function preferences(list: NoteList) {
+  notebookKey = '';
+  searches.value = [];
+  searchMessage.value = '';
+  try {
+    const result = await notebook<{ book: string; searches: string[]; lastNote: string | null }>({ act: 'preferences' });
+    if (result?.book) {
+      notebookKey = result.book;
+      searches.value = result.searches;
+      return list.notes.find((n) => n.id === result.lastNote)?.id ?? list.notes[0]?.id;
+    }
+  } catch {
+    searchMessage.value = 'Saved searches are unavailable. Reopen this folder to try again.';
+  }
+  return list.notes[0]?.id;
+}
+watch(
+  () => note.value?.id,
+  (id) => {
+    if (id && notebookKey) void notebook({ act: 'remember', book: notebookKey, lastNote: id }).catch(() => {});
+  },
+);
+const writingSearch = ref(false);
+async function updateSearches(next: string[]) {
+  if (writingSearch.value) return;
+  const key = notebookKey;
+  if (next.length > 64) {
+    searchMessage.value = 'Remove a saved search before adding another.';
+    return;
+  }
+  if (!key) {
+    searches.value = next;
+    return;
+  }
+  writingSearch.value = true;
+  try {
+    await notebook({ act: 'remember', book: key, searches: next });
+    if (key === notebookKey) {
+      searches.value = next;
+      searchMessage.value = '';
+    }
+  } catch {
+    if (key === notebookKey) searchMessage.value = 'Couldn’t save these searches. Check access to your settings.';
+  } finally {
+    writingSearch.value = false;
+  }
+}
 const groups = computed(() => groupsOf(books.value?.notes ?? []));
 const times = computed(
   () => new Map(alerts.value.filter((r) => r.note && r.state !== 'done').map((r) => [r.note, reminderLabel(r)])),
 );
 function saveSearch() {
   const value = query.value.trim();
-  if (value && !searches.value.includes(value)) searches.value.push(value);
+  if (value && !searches.value.includes(value)) void updateSearches([...searches.value, value]);
 }
 function chooseFolder(name: string) {
   choose('All');
@@ -283,11 +344,11 @@ function switchFolder() {
     deleted.value = undefined;
     books.value = listing;
     notebookGeneration.value++;
-    searches.value = [];
+    const last = await preferences(listing);
     taskTag.value = taskFolder.value = '';
     resetList();
     region.value = 'menu';
-    if (listing.notes[0]) await show(listing.notes[0].id);
+    if (last) await show(last);
   });
 }
 function countFor(label: string) {
@@ -464,9 +525,11 @@ function route() {
 function start(pick = false) {
   void run(async () => {
     books.value = await notebook<NoteList | null>({ act: pick ? 'choose' : 'list' });
-    if (!books.value || quickOpen.value) return;
+    if (!books.value) return;
+    const last = await preferences(books.value);
+    if (quickOpen.value) return;
     if (props.newNote || props.noteId) reroute = true;
-    else if (books.value.notes[0]) await show(books.value.notes[0].id);
+    else if (last) await show(last);
   });
 }
 function remove() {
@@ -794,6 +857,7 @@ onBeforeUnmount(() => {
                   <AppIcon name="link" :size="16" /><span class="long">Link a place</span>
                 </button>
               </template>
+              <SendTo v-if="desk" :title="nameOf(note)" :markdown="() => desk?.lines.all() ?? ''" />
               <button ref="mode" class="btn" :aria-pressed="preview" @click="switchMode">
                 <AppIcon :name="preview ? 'pen' : 'page'" :size="17" />{{ preview ? 'Edit' : 'Preview' }}
               </button>
@@ -951,7 +1015,7 @@ onBeforeUnmount(() => {
             <AppIcon name="tag" :size="17" /><span class="clip grow">{{ item }}</span
             ><span>{{ total }}</span>
           </button>
-          <h3 v-if="searches.length" class="muted">Saved searches · this session</h3>
+          <h3 v-if="searches.length" class="muted">Saved searches{{ notebookKey ? '' : ' · this session' }}</h3>
           <div class="row saved" v-for="(q, i) in searches" :key="q">
             <button
               class="clip grow"
@@ -965,7 +1029,8 @@ onBeforeUnmount(() => {
               {{ q }}</button><button
               class="icon-btn"
               :aria-label="'Remove saved search for ' + q"
-              @click="searches.splice(i, 1)"
+              :disabled="writingSearch"
+              @click="updateSearches(searches.filter((_, index) => index !== i))"
             >
               <AppIcon name="close" :size="14" />
             </button>
@@ -977,7 +1042,7 @@ onBeforeUnmount(() => {
               type="button"
               class="btn quiet"
               v-if="query.trim()"
-              :disabled="searches.includes(query.trim())"
+              :disabled="writingSearch || searches.includes(query.trim())"
               @click="saveSearch"
             >
               Save search
@@ -986,6 +1051,7 @@ onBeforeUnmount(() => {
               finding ? 'Searching…' : shown.length
             }}</span>
           </h2>
+          <p v-if="searchMessage" class="hint" role="status">{{ searchMessage }}</p>
           <NoticeLine v-if="searchError" tone="failed" :message="searchError" :action="{ label: 'Search again', run: find }" />
           <div ref="list" class="scroll" aria-label="Notes">
             <button

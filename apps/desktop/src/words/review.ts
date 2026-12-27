@@ -1,8 +1,22 @@
+import type { Appearance, Grid, Picture } from './layout';
+export interface Paper {
+  size: 'A4' | 'Letter' | 'Legal';
+  landscape: boolean;
+  margin: number;
+  header: string;
+  footer: string;
+  numbers: boolean;
+}
 export interface Block {
+  /** New-document settings live on block zero to share undo and preview snapshots. */
+  paper?: Paper;
   text: string;
   locked: boolean;
   hidden?: boolean;
   heading?: number;
+  format?: Appearance;
+  table?: Grid;
+  picture?: Picture;
   before?: string;
   date?: string;
   comment?: string;
@@ -16,7 +30,7 @@ export interface Review {
 }
 export function edit(block: Block, text: string, suggest: boolean, author = 'Reviewer'): Block {
   const out = { ...block, text };
-  if (block.locked || block.text === text) return block;
+  if (block.locked || block.table || block.picture || block.text === text) return block;
   if (suggest && out.before === undefined) {
     out.before = block.text;
     out.author = author;
@@ -44,6 +58,7 @@ export function compare(current: Block[], older: Block[], author = 'Reviewer'): 
       (b, i) =>
         (b.before !== undefined && b.before !== older[i]!.text && b.text !== older[i]!.text) ||
         b.locked !== older[i]!.locked ||
+        ((b.table || b.picture || older[i]!.table || older[i]!.picture) && b.text !== older[i]!.text) ||
         b.heading !== older[i]!.heading ||
         (b.locked && b.text !== older[i]!.text),
     )

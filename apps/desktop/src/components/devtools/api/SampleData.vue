@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import SendTo from '@/components/work/SendTo.vue';
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 import type { ApiProject } from '@/bindings/ApiProject';
 import type { SampleDefinition } from '@/bindings/SampleDefinition';
@@ -9,6 +10,9 @@ import AppIcon from '@/components/AppIcon.vue';
 import { asError, call } from '@/lib/bridge';
 import { explain } from '@/lib/format';
 import { mock } from './mock';
+import { chooseServer } from '@/lib/sendTo/route';
+import { asTable } from './response';
+import { readJson } from '@/lib/exact_json';
 
 const props = defineProps<{ project: ApiProject }>();
 const definition = computed(() => props.project.samples);
@@ -192,6 +196,32 @@ async function generate(exporting = false) {
     loading.value = false;
   }
 }
+async function sheet() {
+  const item = table.value;
+  if (!item || !result.value || item.rows * item.fields.length > 1000000) throw new RangeError();
+  const source = definition.value;
+  const reply = (await call('runTool', {
+    kind: 'api.sample',
+    handles: [],
+    params: { definition: source, format: 'json', job: crypto.randomUUID() },
+  })) as Preview;
+  const rows = reply.tables.find((t) => t.name === item.name)?.rows;
+  if (!result.value || item !== table.value || !rows || rows.length !== item.rows) throw Error();
+  const data = asTable(readJson(JSON.stringify(rows)));
+  if (!data) throw Error();
+  return { ...data, sourceName: 'Sample data', sheetName: item.name };
+}
+function toServer() {
+  if (!table.value || mock.port || mock.busy) throw Error();
+  const tableName = table.value.name;
+  const path = '/' + encodeURIComponent(tableName);
+  const routes = props.project.routes;
+  if (!routes.some((r) => r.path === path && r.method === 'GET' && r.table === tableName)) {
+    if (routes.length >= 200 || routes.some((r) => r.path === path && r.method === 'GET')) throw Error();
+    routes.push({ method: 'GET', path, table: tableName, status: 200, delay: 0, body: '', headers: [] });
+  }
+  chooseServer.value = true;
+}
 async function cancel() {
   const id = job.value;
   if (!id) return;
@@ -357,6 +387,11 @@ onBeforeUnmount(() => void cancel());
     <span v-if="busy || notice" role="status" class="hint">{{ busy ? 'Working…' : notice }}</span>
     <p v-if="warning" role="alert" class="warning">{{ warning }}</p>
     <section v-if="table && result" class="panel">
+      <SendTo
+        :title="table.name"
+        :records="table.rows * table.fields.length <= 1000000 ? sheet : undefined"
+        :mock="!mock.port && !mock.busy ? toServer : undefined"
+      />
       <strong>{{ table.name }} · {{ result.count.toLocaleString() }} {{ result.count === 1 ? 'row' : 'rows' }}</strong>
       <p v-if="result.count > 40" class="hint">Showing the first 40 rows. Export data for the full table.</p>
       <div class="preview scroll selectable" role="region" aria-label="Generated rows" tabindex="0">

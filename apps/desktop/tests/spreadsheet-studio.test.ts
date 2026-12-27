@@ -63,7 +63,7 @@ describe('Spreadsheet Studio', () => {
     'allows %s through the Studio picker and opens it with the table reader',
     async (name) => {
       call.mockImplementation(async (command, p) => {
-        if (command === 'pickFiles') return [{ ...opened, name }];
+        if (command === 'pickFiles') return [{ ...opened, name, bytes: 900000 }];
         if (p.kind === 'table.preview') return new Promise(() => {});
       });
       const { press } = screen([]);
@@ -73,6 +73,13 @@ describe('Spreadsheet Studio', () => {
       expect(calls('sheet.summary')).toHaveLength(0);
     },
   );
+  it('lets the small workbook reader open a macro-enabled workbook without running macros', async () => {
+    const { press } = screen([]);
+    call.mockResolvedValueOnce([{ ...opened, name: 'Reports.xlsm', bytes: 1024 }]);
+    await press('Open spreadsheet');
+    expect(calls('sheet.summary')).toHaveLength(1);
+    expect(calls('table.preview')).toHaveLength(0);
+  });
   it.each([
     { ...opened, name: 'Reports.xlsm.exe' },
     { ...opened, name: 'Reports.ods', handle: '' },
@@ -279,6 +286,7 @@ describe('Spreadsheet Studio', () => {
     call
       .mockResolvedValueOnce({ ...book, sheets: [...book.sheets, { ...book.sheets[0], name: 'Latest', hidden: true }] })
       .mockResolvedValueOnce(plain)
+      .mockResolvedValueOnce(null) // No recovery draft for the first sheet.
       .mockReturnValueOnce(new Promise((resolve) => (release = resolve)))
       .mockResolvedValueOnce({ ...plain, name: 'Latest' });
     const { w } = screen();

@@ -2,6 +2,7 @@
 mod api;
 mod api_import;
 mod api_project;
+mod api_table;
 mod calendar;
 mod codes;
 pub mod cutout;

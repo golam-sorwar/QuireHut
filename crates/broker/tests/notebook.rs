@@ -365,3 +365,30 @@ fn search_tracks_edits_moves_and_explicit_rescans() {
     app.ask(json!({"act":"list"})).unwrap();
     assert_eq!(search("outside")["notes"][0]["title"], "Elsewhere");
 }
+
+#[test]
+fn explicit_searches_survive_history_clear_but_last_note_does_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = Book::new(dir.path());
+    app.choose();
+    let n = app.save(&draft("Journey")).unwrap();
+    let key = app.ask(json!({"act":"preferences"})).unwrap()["book"].clone();
+    let remember = |book: &Value, queries: Value| app.ask(json!({"act":"remember","book":book,"searches":queries}));
+    assert!(remember(&json!("wrong"), json!(["test"])).is_err());
+    assert!(remember(&key, json!(["a", "a"])).is_err());
+    assert!(remember(&key, json!(["a".repeat(513)])).is_err());
+    assert!(remember(&key, json!(["bad\nname"])).is_err());
+    assert!(app
+        .ask(json!({"act":"remember","book":key,"lastNote":"../../bad"}))
+        .is_err());
+    remember(&key, json!(["follow up"])).unwrap();
+    app.ask(json!({"act":"remember","book":key,"lastNote":n["id"]}))
+        .unwrap();
+    drop(app);
+    let app = Book::new(dir.path());
+    let read = || app.ask(json!({"act":"preferences"})).unwrap();
+    assert_eq!(read()["lastNote"], n["id"]);
+    app.broker.run(Command::ClearHistory).unwrap();
+    assert_eq!(read()["lastNote"], Value::Null);
+    assert_eq!(read()["searches"], json!(["follow up"]));
+}

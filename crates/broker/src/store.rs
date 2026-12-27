@@ -324,6 +324,7 @@ impl Broker {
             recovery.clear_inactive(&work)?;
             crate::api_studio::clear_draft(&places.config)?;
         }
+        crate::sheet::draft::prune(&places.config, !settings.keep_unsaved)?;
         let b = Arc::new(Self {
             history,
             reading,
@@ -491,6 +492,9 @@ impl Broker {
     }
     pub(crate) fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    pub(crate) fn keep_note_recents(&self) -> bool {
+        self.lock().settings.keep_recents
     }
     pub(crate) fn keeps_unsaved(&self) -> bool {
         self.lock().settings.keep_unsaved
@@ -1989,13 +1993,13 @@ impl Broker {
                 }
                 // The import answer contains whole notes and pictures. Only the
                 // notebook preview may receive this message from the worker.
-                if kind == "notes.preview" {
+                if matches!(kind.as_str(), "notes.preview" | "api.table") {
                     return Err(FfError::PermissionDenied);
                 }
                 let words = kind.starts_with("words.");
                 if words {
                     match (kind.as_str(), save_grant.as_ref()) {
-                        ("words.read" | "words.list" | "words.preview", None) => {}
+                        ("words.read" | "words.list" | "words.preview" | "words.pages" | "words.picture", None) => {}
                         ("words.letters", Some(g)) => {
                             let format = params["format"].as_str().unwrap_or_default();
                             let ext = if params["layout"] == "separate" { "zip" } else { format };
@@ -2032,6 +2036,15 @@ impl Broker {
                     if !to.extension().is_some_and(|s| s.eq_ignore_ascii_case("ics")) {
                         return Err(FfError::invalid("Use .ics for the calendar file."));
                     }
+                }
+                if kind == "sheet.draft" {
+                    if save_grant.is_some() {
+                        return Err(FfError::PermissionDenied);
+                    }
+                    return self.sheet_draft(&handles, &params);
+                }
+                if matches!(kind.as_str(), "sheet.edit" | "sheet.check") {
+                    return self.sheet_edit(&kind, &handles, params, save_grant.as_deref());
                 }
                 let table = if kind.starts_with("table.") {
                     let [handle] = handles.as_slice() else {
@@ -3313,9 +3326,13 @@ impl Broker {
                     }
                     state.settings = settings.clone();
                 }
+                if previous.keep_recents && !settings.keep_recents {
+                    self.clear_note_recents()?;
+                }
                 if !settings.keep_unsaved {
                     let _guard = self.api_draft.lock().unwrap_or_else(|e| e.into_inner());
                     crate::api_studio::clear_draft(self.config())?;
+                    crate::sheet::draft::prune(self.config(), true)?;
                 }
                 self.shell.emit(Event::SettingsChanged(Box::new(settings)));
                 done()
@@ -3379,6 +3396,7 @@ impl Broker {
                 done()
             }
             Command::ClearHistory => {
+                self.clear_note_recents()?;
                 self.api_history.clear()?;
                 self.history.clear();
                 done()

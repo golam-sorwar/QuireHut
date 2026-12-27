@@ -74,6 +74,12 @@ pub(crate) fn run(kind: &str, inputs: &[Input], params: &Value, out: Option<&Pat
     let [input] = inputs else {
         return Err(FfError::invalid("Choose one spreadsheet."));
     };
+    if matches!(kind, "sheet.edit" | "sheet.check") {
+        if (kind == "sheet.edit") != out.is_some() {
+            return Err(FfError::PermissionDenied);
+        }
+        return workbook::edit::run(&input.path, &input.name, params, out);
+    }
     if out.is_some() || !matches!(kind, "sheet.summary" | "sheet.content" | "sheet.plain") {
         return Err(FfError::invalid("This spreadsheet is read only."));
     }

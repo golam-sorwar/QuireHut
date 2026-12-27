@@ -27,7 +27,7 @@ const large = computed(
     !!source.value?.handle &&
     !source.value.error &&
     isSpreadsheet(source.value.name) &&
-    (source.value.bytes >= 512 * 1024 || /\.(?:xlsm|ods)$/i.test(source.value.name)),
+    (source.value.bytes >= 512 * 1024 || /\.ods$/i.test(source.value.name)),
 );
 const available = shallowRef<WorkbookSummary>();
 const attempted = ref<string>();
@@ -59,6 +59,10 @@ function title(name: string) {
   }
 }
 async function load(file: OpenedFile, requested?: string, options = defaultImportOptions()) {
+  if (view.value?.protectedEdits?.()) {
+    notify('Save a copy or finish editing before opening a different sheet.');
+    return;
+  }
   if (!file.handle || file.error) {
     source.value = null;
     error.value = file.error ? readFailure(file.error) : 'Could not open this spreadsheet. Choose a readable file.';
@@ -107,6 +111,7 @@ async function load(file: OpenedFile, requested?: string, options = defaultImpor
       });
     const saved = positions.get(sheet.name);
     const screen = sheetView(props.id, file, book, info, sheet, saved, table);
+    screen.customReading = !!(options.delimiter || options.encoding);
     if (options.headerRow !== null) {
       if (!table) screen.heading = options.headerRow + 1;
       screen.confirmed = true;
@@ -262,6 +267,13 @@ if (source.value && !comparing.value && !linked.value) void load(source.value);
       @sheet="(name) => source && load(source, name)"
       @read="(options) => source && load(source, view?.sheet.name, options)"
       @compare="comparing = true"
+      @replaced="
+        (file) => {
+          const sheet = view?.sheet.name;
+          view = undefined;
+          void load(file, sheet);
+        }
+      "
     />
     <ModalDialog v-if="pasting" title="Paste cells" @close="!loading && (pasting = false)">
       <label class="stack"

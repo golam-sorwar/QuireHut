@@ -13,11 +13,15 @@ use std::{
     io::{Cursor, Read},
 };
 
+pub mod format;
 #[cfg(test)]
 mod letter_tests;
 pub mod letters;
+pub mod page;
+pub mod picture;
 mod privacy;
 mod review;
+pub mod table;
 #[cfg(test)]
 mod tests;
 
@@ -37,6 +41,14 @@ pub struct Block {
     pub hidden: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heading: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<format::Appearance>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table: Option<table::Grid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<picture::Picture>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paper: Option<page::Paper>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub before: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -200,6 +212,13 @@ fn scan(n: Node<'_, '_>, src: &str, hidden: &privacy::Hidden) -> Block {
         b.locked = true
     }
     if !b.hidden {
+        if let Some((table, editable)) = table::read(n, src) {
+            b.text = table::plain(&table.rows);
+            b.locked = !editable;
+            b.table = Some(table);
+        } else if !b.locked {
+            b.format = format::read(n);
+        }
         review::recognize(n, src, &mut b);
     }
     b
@@ -264,23 +283,25 @@ fn render(
     comments: &mut String,
 ) -> Result<String> {
     let mut out = String::from("<w:p>");
-    let mut style = "";
+    if let Some(grid) = &b.table {
+        if b.text != table::plain(&grid.rows)
+            || b.heading.is_some()
+            || b.before.is_some()
+            || b.comment.is_some()
+            || b.picture.is_some()
+        {
+            return Err(bad());
+        }
+        return grid.write();
+    }
     if let Some(n) = original {
         let raw = &src[n.range()];
         let open = &raw[..raw.find('>').ok_or_else(bad)?];
         out = format!("{}>", open.trim_end_matches('/'));
-        if let Some(props) = n.children().find(|c| c.has_tag_name((W, "pPr"))) {
-            out.push_str(&src[props.range()]);
-        }
-        if let Some(props) = n
-            .children()
-            .filter(|c| c.has_tag_name((W, "r")))
-            .flat_map(|r| r.children())
-            .find(|c| c.has_tag_name((W, "rPr")))
-        {
-            style = &src[props.range()];
-        }
     }
+    let (paragraph, style) = format::properties(b, original, src)?;
+    out.push_str(&paragraph);
+    let style = style.as_str();
     let mut who = format!("w:author=\"{}\"", x(b.author.as_deref().unwrap_or("Reviewer")));
     if let Some(date) = &b.date {
         if date.len() > 32 || !date.bytes().all(|c| c.is_ascii_digit() || b"T-:.Z".contains(&c)) {
@@ -367,7 +388,8 @@ pub fn write(source: Option<&[u8]>, review: &Review, track: bool) -> Result<Vec<
         return Err(bad());
     }
     let mut parts = source.map(unpack).transpose()?.unwrap_or_else(blank);
-    let src = xml(&parts, MAIN)?;
+    let original_xml = xml(&parts, MAIN)?.to_owned();
+    let src = original_xml.as_str();
     if src.len() > 12 << 20 {
         return Err(large());
     }
@@ -377,7 +399,12 @@ pub fn write(source: Option<&[u8]>, review: &Review, track: bool) -> Result<Vec<
     let hidden = styles.hidden(doc.root_element());
     let mut id = doc
         .descendants()
-        .filter_map(|n| n.attribute((W, "id"))?.parse::<u64>().ok())
+        .filter_map(|n| {
+            n.attribute((W, "id"))
+                .or_else(|| n.attribute("id"))?
+                .parse::<u64>()
+                .ok()
+        })
         .max()
         .unwrap_or(0);
     if id > 2_000_000_000 {
@@ -405,7 +432,12 @@ pub fn write(source: Option<&[u8]>, review: &Review, track: bool) -> Result<Vec<
         if &current == requested {
             continue;
         }
-        if current.locked || requested.locked || requested.heading != current.heading {
+        if current.locked
+            || requested.locked
+            || requested.hidden
+            || requested.picture.is_some()
+            || current.table.is_some() != requested.table.is_some()
+        {
             return Err(bad());
         }
         id += 2;
@@ -420,12 +452,31 @@ pub fn write(source: Option<&[u8]>, review: &Review, track: bool) -> Result<Vec<
         .or_else(|| src[body.range()].rfind("</").map(|offset| body.range().start + offset))
         .ok_or_else(bad)?;
     output.push_str(src.get(at..pos).ok_or_else(bad)?);
+    let mut picture_count = 0;
     for b in next {
-        if b.locked || b.heading.is_some() {
+        if b.locked || b.hidden {
             return Err(bad());
         }
         id += 2;
-        output.push_str(&render(b, None, src, track, id, &mut comments)?);
+        if let Some(picture) = &b.picture {
+            picture_count += 1;
+            if picture_count > 8 || !b.text.is_empty() || b.table.is_some() || b.comment.is_some() || b.before.is_some()
+            {
+                return Err(bad());
+            }
+            output.push_str(&picture::add(&mut parts, picture, id)?);
+        } else {
+            output.push_str(&render(b, None, src, track, id, &mut comments)?);
+        }
+    }
+    if review.blocks.iter().skip(1).any(|b| b.paper.is_some()) {
+        return Err(bad());
+    }
+    if let Some(paper) = review.blocks.first().and_then(|b| b.paper.as_ref()) {
+        if source.is_some() {
+            return Err(bad());
+        }
+        output.push_str(&page::render(&mut parts, paper)?);
     }
     output.push_str(&src[pos..]);
     if let Some(original) = source.filter(|_| track && output == src) {
@@ -459,6 +510,38 @@ pub fn text(review: &Review, format: &str) -> Result<String> {
         out.push_str("<!doctype html><meta charset=\"utf-8\"><title>Document</title><article>")
     }
     for b in &review.blocks {
+        if let Some(grid) = &b.table {
+            if format == "html" {
+                out.push_str("<table>");
+                for (i, row) in grid.rows.iter().enumerate() {
+                    let tag = if grid.header && i == 0 { "th" } else { "td" };
+                    out.push_str("<tr>");
+                    for cell in row {
+                        out.push_str(&format!("<{tag}>{}</{tag}>", x(cell).replace('\n', "<br>")))
+                    }
+                    out.push_str("</tr>");
+                }
+                out.push_str("</table>");
+                continue;
+            }
+            if format == "md" {
+                for (i, row) in grid.rows.iter().enumerate() {
+                    out.push_str("| ");
+                    out.push_str(
+                        &row.iter()
+                            .map(|v| crate::text::md(&v.replace('\n', " ")))
+                            .collect::<Vec<_>>()
+                            .join(" | "),
+                    );
+                    out.push_str(" |\n");
+                    if i == 0 {
+                        out.push_str(&format!("|{}\n", " --- |".repeat(row.len())))
+                    }
+                }
+                out.push('\n');
+                continue;
+            }
+        }
         match format {
             "html" => {
                 let tag = b.heading.map_or_else(|| "p".to_owned(), |h| format!("h{}", h.min(6)));
@@ -486,4 +569,33 @@ pub fn text(review: &Review, format: &str) -> Result<String> {
         out.push_str("</article>")
     }
     Ok(out)
+}
+
+/// Render exactly one page of the PDF that Save as PDF would produce.
+/// No private files, page text or encoded Word data leave the worker.
+pub fn preview(source: Option<&[u8]>, review: &Review, page: usize) -> Result<serde_json::Value> {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    let docx = write(source, review, false)?;
+    let (pdf, warnings) = crate::office::built_in(&docx, "docx", &Default::default())?;
+    if pdf.len() > 128 << 20 {
+        return Err(large());
+    }
+    let view = ff_pdf::Pdfium::get()?.open(pdf, None)?;
+    if view.pages == 0 {
+        return Err(bad());
+    }
+    let selected = page.clamp(1, view.pages);
+    let (w, h) = view.size(selected - 1)?;
+    if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
+        return Err(bad());
+    }
+    let image = view.render(selected - 1, 72.0 * 1216.0 / w.max(h))?;
+    let mut file = Cursor::new(Vec::new());
+    image.write_to(&mut file, image::ImageFormat::Png).map_err(|_| bad())?;
+    if file.position() > 8 << 20 {
+        return Err(large());
+    }
+    Ok(
+        serde_json::json!({"page":selected,"count":view.pages,"image":STANDARD.encode(file.into_inner()),"warnings":warnings}),
+    )
 }

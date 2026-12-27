@@ -104,6 +104,9 @@ A **Largest file allowed** that you set is never exceeded. If a picture can't be
 
 | What | Limit | If you need more |
 | --- | --- | --- |
+| Editing cells | Files under 524,288 bytes, up to 10,000 changed cells and 900,000 bytes of changes | Save and reopen a copy before making more changes |
+| Tables in a Word copy | Up to 100 rows, 16 columns and 1,000 cells | Divide a long table |
+| Saved searches | 64 per notebook | Remove a search to make room |
 | Smaller spreadsheet previews | 268,435,456 bytes and up to five million cells | Split the workbook if it needs too much memory |
 | Large CSV and TSV files | Up to 1,073,741,824 bytes and five million rows, depending on available memory | Open fewer rows |
 | Private page notes | 300 characters each | Put longer text in a linked note |

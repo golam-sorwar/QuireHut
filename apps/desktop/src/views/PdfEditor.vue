@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import SendTo from '@/components/work/SendTo.vue';
 import {
   computed,
   nextTick,
@@ -801,6 +802,13 @@ useShortcuts({
         <AppIcon name="book" :size="16" /><span class="bar-word">Add note</span>
       </button>
       <button v-if="linked" type="button" class="btn quiet" @click="backToNote(tab.file.handle)">Back to note</button>
+      <SendTo
+        v-if="!privateOpen && ed.mode.value === 'view' && tab.session.info.type === 'pdf'"
+        :file="tab.file"
+        :session="tab.session"
+        :page="(ed.selected.value?.page ?? ed.current.value) + 1"
+        :quote="ed.selected.value?.text"
+      />
       <AddToNote
         v-if="!privateOpen && ed.mode.value === 'view' && tab.session.info.type === 'pdf'"
         :file="tab.file"

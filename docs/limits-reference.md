@@ -31,6 +31,12 @@ The [everyday page](limits.md) lists the limits people meet. This one names ever
 
 | Limit | Kind | Source | If you need more |
 | --- | --- | --- | --- |
+| Cell editor for files below 512 KiB | display | `apps/desktop/src/views/SpreadsheetStudio.vue` `source.value.bytes >= 512 * 1024` | Larger files open in the windowed reader |
+| Up to 10,000 cell edits and 900,000 request bytes | safety measure | `crates/convert/src/workbook/edit.rs` `edits.len() > 10_000` and `len() > 900_000` | Save and reopen the new file |
+| Up to 64 sheet drafts for seven days | safety measure | `crates/broker/src/sheet/draft.rs` `count >= 64` and `7 * 86400` | Save or discard a draft |
+| Tables up to 100 rows, 16 columns and 1,000 cells in a Word copy | safety measure | `crates/convert/src/words/table.rs` `cols * self.rows.len() > 1000` | Split the table |
+| Up to 64 saved searches per notebook | safety measure | `crates/broker/src/notebook/preferences.rs` `searches.len() <= 64` | Remove a saved search |
+| Response to sheet up to 100 MiB, 512 record fields and 50 million cells | safety measure | `crates/worker/src/api_table.rs` `LIMIT: usize = 100 << 20` and `columns.len().saturating_mul(count) > 50_000_000` | Choose fewer records |
 | Indexed CSV and TSV input up to 1 GiB | safety measure | `crates/convert/src/workbook/store.rs` `MAX_BYTES: usize = 1 << 30` | Split the file |
 | Indexed tables up to five million rows | safety measure | `crates/convert/src/workbook/store.rs` `MAX_ROWS: usize = 5_000_000` | Split the input |
 | Private page notes up to 300 characters | safety measure | `crates/broker/src/places.rs` `MAX_NOTE_CHARS: usize = 300` | Link a notebook entry |

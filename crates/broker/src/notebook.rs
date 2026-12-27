@@ -1,5 +1,6 @@
 //! Markdown in one user-chosen folder. Only IDs and relative references to pasted pictures leave the broker.
 mod import;
+mod preferences;
 mod versions;
 use crate::{settings, store::to_json, Broker, Reply};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
@@ -34,6 +35,14 @@ const PREFIX: &str = ".note-saving-";
 #[ts(export)]
 pub enum NotebookAsk {
     Choose {},
+    Preferences {},
+    Remember {
+        book: String,
+        #[ts(optional)]
+        searches: Option<Vec<String>>,
+        #[ts(optional)]
+        last_note: Option<String>,
+    },
     List {},
     Versions {
         id: String,
@@ -635,6 +644,12 @@ impl Broker {
         check_folder(&book.folder)?;
         match ask {
             NotebookAsk::Choose {} => unreachable!(),
+            NotebookAsk::Preferences {} => self.note_preferences(book),
+            NotebookAsk::Remember {
+                book: key,
+                searches,
+                last_note,
+            } => self.remember_note(book, key, searches, last_note),
             NotebookAsk::PreviewImport { handles } => self.preview_notes(book, handles),
             NotebookAsk::Import { token } => book.import(&token),
             NotebookAsk::UndoImport { token } => book.undo_import(&token),

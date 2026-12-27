@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { apiFrame } from '@/components/devtools/api/frame';
+import BackToSource from '@/components/work/BackToSource.vue';
 import ReminderClock from '@/notes/reminders/ReminderClock.vue';
 import { computed, nextTick, onMounted, onUnmounted, ref, useTemplateRef, watch } from 'vue';
 import { batchPane, openTool, showRunning, working as busy } from '@/lib/store';
@@ -288,6 +289,7 @@ function openBatch() {
     <div class="main">
       <AmbientBackdrop />
       <nav v-if="files.length" ref="row" class="tabs scroll" aria-label="Open work">
+        <BackToSource />
         <div
           v-for="t in files"
           :key="t.id"

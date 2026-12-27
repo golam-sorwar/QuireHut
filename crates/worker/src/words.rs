@@ -6,6 +6,14 @@ use std::{io::Read, path::Path};
 
 pub fn run(kind: &str, inputs: &[Input], params: &Value, out: Option<&Path>) -> Result<Value> {
     let invalid = || FfError::invalid("Choose a Word document and save to a different file.");
+    if kind == "words.picture" && out.is_none() {
+        let [file] = inputs else { return Err(invalid()) };
+        let mut bytes = vec![];
+        std::fs::File::open(&file.path)?
+            .take((24 << 20) + 1)
+            .read_to_end(&mut bytes)?;
+        return serde_json::to_value(words::picture::prepare(&bytes)?).map_err(|_| invalid());
+    }
     let (inputs, list) = if matches!(kind, "words.list" | "words.preview" | "words.letters") {
         let (sheet, docs) = inputs.split_last().ok_or_else(invalid)?;
         if out == Some(sheet.path.as_path()) || docs.len() > 1 {
@@ -54,6 +62,15 @@ pub fn run(kind: &str, inputs: &[Input], params: &Value, out: Option<&Path>) -> 
         let (result, warnings) = words::letters::produce(&options, &drafts)?;
         checked_write(path, &result)?;
         return Ok(json!({"count":drafts.len(),"warnings":warnings}));
+    }
+    if kind == "words.pages" && out.is_none() {
+        let review: words::Review = serde_json::from_value(params.clone()).map_err(|_| invalid())?;
+        let page = params["page"]
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .filter(|n| *n > 0)
+            .ok_or_else(invalid)?;
+        return words::preview(source, &review, page);
     }
     if kind != "words.save" {
         return Err(invalid());

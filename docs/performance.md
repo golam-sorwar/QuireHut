@@ -37,6 +37,8 @@ The filter, numeric sort, grouping, calculation and full workbook operations exc
 
 ## API Studio
 
+A local test transferred one million records to Spreadsheet Studio in 3.43 seconds, including the jump to the last row. The largest measured response to the page was 78,748 bytes.
+
 A 100 MiB local binary answer reached the private file and returned its first 64 KiB in a median of 130 ms during parallel builds. Five runs on the combined build gave a median of 54 ms on the same Apple silicon Mac. This measures a debug build against a loopback server without secret matches. It does not predict internet transfer time.
 
 ## JSON Studio

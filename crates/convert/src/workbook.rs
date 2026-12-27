@@ -1,4 +1,4 @@
-//! Read-only sheets. Coordinates are one-based and empty rows and cells take no space.
+//! Spreadsheet readers and checked exports. Coordinates are one-based and empty rows and cells take no space.
 use crate::{
     builtin::{
         ink::{Fill, Ink, Rgb},
@@ -18,6 +18,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 mod csv;
+pub mod edit;
 #[path = "workbook/xlsx.rs"]
 mod excel;
 pub mod formula;
@@ -44,6 +45,9 @@ fn kind(bytes: &[u8], name: &str) -> Result<String> {
         .rsplit_once('.')
         .map(|(_, s)| s.to_ascii_lowercase())
         .unwrap_or_default();
+    if kind == "xlsm" {
+        return Ok("xlsx".into());
+    }
     if !matches!(kind.as_str(), "xlsx" | "csv" | "tsv") {
         return Err(FfError::unsupported("Choose a CSV, TSV or XLSX file."));
     }

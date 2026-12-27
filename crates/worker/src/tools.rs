@@ -39,6 +39,13 @@ fn checked_profile(profile: Value) -> Result<Value> {
 }
 
 pub fn run(kind: &str, inputs: &[Input], params: &Value, out: Option<&Path>) -> Result<Value> {
+    if kind == "api.table" {
+        let [input] = inputs else {
+            return Err(FfError::PermissionDenied);
+        };
+        crate::api_table::write(&input.path, out.ok_or(FfError::PermissionDenied)?)?;
+        return Ok(json!(true));
+    }
     if kind == "notes.preview" && out.is_none() {
         let mut batch = ff_convert::notes_import::Batch::default();
         let mut left = 32 << 20;

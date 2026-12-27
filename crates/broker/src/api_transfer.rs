@@ -713,6 +713,45 @@ impl Broker {
         }
         ApiBody::build(request, files)
     }
+    pub(crate) fn api_sheet(&self, id: &str) -> Result<ff_core::OpenedFile> {
+        use ff_core::protocol::{Ask, Input};
+        let answer = self.api_transfer.answer(id)?;
+        if answer.binary {
+            return Err(invalid("Choose an answer with records or CSV text."));
+        }
+        let folder = self.scratch.join(ff_jobs::id());
+        fs::create_dir(&folder)?;
+        let dest = folder.join("Response.csv");
+        let run = || {
+            let input = Input {
+                path: answer.path.0.clone(),
+                name: "Answer".into(),
+                ..Default::default()
+            };
+            let (ff_core::protocol::Answer::Tool(Value::Bool(true)), _) = self.compares.ask(
+                None,
+                Ask::RunTool {
+                    kind: "api.table".into(),
+                    inputs: vec![input],
+                    params: json!({}),
+                    out: Some(dest.clone()),
+                },
+            )?
+            else {
+                return Err(FfError::WorkerCrashed);
+            };
+            self.add(vec![dest.clone()])
+                .pop()
+                .filter(|f| f.error.is_none())
+                .ok_or_else(missing)
+        };
+        let result = run();
+        if result.is_err() {
+            let _ = fs::remove_file(dest);
+            let _ = fs::remove_dir(folder);
+        }
+        result
+    }
     pub(crate) fn api_download(&self, id: &str, grant: &str) -> Result<()> {
         let answer = self.api_transfer.answer(id)?;
         let Allowed::File(to) = self.allowed(grant)? else {

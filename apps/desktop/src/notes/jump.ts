@@ -1,13 +1,22 @@
 import { computed, shallowReactive, watch } from 'vue';
 import type { Place } from './links/place';
 import { call } from '@/lib/bridge';
-import { openFiles, openReminder, tabs } from '@/lib/store';
+import { apiLink, rememberOrigin } from '@/lib/sendTo/route';
+import { activeId, openTool, openFiles, openReminder, tabs } from '@/lib/store';
 
 type Arrival = { place: Place; note: string };
 const requests = shallowReactive(new Map<string, Arrival>());
 
 export async function openLinked(place: Place, note: string) {
   const found = await call('openPlace', { id: place.id });
+  if (place.request) {
+    const id = activeId.value;
+    openTool('developer-tools', [], { utility: 'api', routeSerial: Date.now() });
+    if (id === activeId.value) throw Error();
+    apiLink.value = { file: found, request: place.request };
+    rememberOrigin({ id });
+    return;
+  }
   // Match a broker-verified file identity, never just a displayed name.
   const source =
     tabs

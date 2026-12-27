@@ -1,5 +1,6 @@
 //! Keep one worker per open workbook. A new request includes the full view
 //! description so the usual viewer retry can reopen a stopped worker.
+pub(crate) mod draft;
 use crate::{
     store::{Allowed, FileRef},
     Broker,
@@ -97,5 +98,124 @@ mod tests {
         for name in ["Book.xls", "Book.xlsm.exe", "Book.ods.bak", "List.json", "csv"] {
             assert_eq!(workbook_factor(Path::new(name)), None);
         }
+    }
+}
+
+// Keep the replacement path separate from ordinary exports. A file-picker
+// grant and an explicit choice are both needed to touch the original.
+impl Broker {
+    pub(crate) fn sheet_edit(
+        &self,
+        kind: &str,
+        handles: &[String],
+        params: serde_json::Value,
+        grant: Option<&str>,
+    ) -> Result<crate::Reply> {
+        use crate::{Reply, Visit};
+        use ff_core::{
+            protocol::{Answer, Ask},
+            recipe::Conflict,
+        };
+        use ff_export::{publish, Outcome};
+        let [handle] = handles else {
+            return Err(FfError::PermissionDenied);
+        };
+        let file = self.file(handle)?;
+        if file.copy || (kind == "sheet.edit") != grant.is_some() {
+            return Err(FfError::PermissionDenied);
+        }
+        file.identity.check(&file.path)?;
+        let replace = params["replace"] == true;
+        let target = grant.map(|g| self.allowed(g)).transpose()?;
+        let dest = match &target {
+            Some(Allowed::File(to)) => {
+                validate_edit(&file.path, to, replace)?;
+                if !replace {
+                    crate::store::keep_original(to, &[(file.path.clone(), file.identity.clone())])?;
+                }
+                Some(to)
+            }
+            None if !replace => None,
+            _ => return Err(FfError::PermissionDenied),
+        };
+        let staged = dest.map(|_| self.scratch.join(ff_jobs::id()));
+        let perform = || -> Result<Reply> {
+            let request = Ask::RunTool {
+                kind: kind.into(),
+                inputs: vec![Self::input(&file)],
+                params,
+                out: staged.clone(),
+            };
+            let (Answer::Tool(mut val), _) = self.compares.ask(None, request)? else {
+                return Err(FfError::WorkerCrashed);
+            };
+            file.identity.check(&file.path)?;
+            let (Some(to), Some(tmp)) = (dest, &staged) else {
+                return Ok(Reply::Json(val));
+            };
+            let dir = to.parent().ok_or(FfError::PermissionDenied)?;
+            let name = to
+                .file_name()
+                .and_then(|n| n.to_str())
+                .ok_or(FfError::PermissionDenied)?;
+            let guards = [(file.path.clone(), file.identity.clone())];
+            let conflict = if replace {
+                let (stem, ext) = name.rsplit_once('.').ok_or(FfError::PermissionDenied)?;
+                let backup = format!("{stem} (backup).{ext}");
+                let Outcome::Saved(path) = publish(&file.path, dir, &backup, Conflict::Number, &guards)? else {
+                    return Err(FfError::InputChanged);
+                };
+                val["backup"] = serde_json::json!(path.file_name().unwrap_or_default().to_string_lossy());
+                self.history.add(&[path], Visit::Saved);
+                Conflict::Replace
+            } else {
+                Conflict::Ask
+            };
+            publish(tmp, dir, name, conflict, &guards)?;
+            self.history.add(std::slice::from_ref(to), Visit::Saved);
+            if replace {
+                val["file"] = serde_json::json!(self.add(vec![to.clone()]).pop());
+            }
+            Ok(Reply::Json(val))
+        };
+        let result = perform();
+        if let Some(tmp) = staged {
+            let _ = std::fs::remove_file(tmp);
+        }
+        result
+    }
+}
+fn validate_edit(source: &Path, to: &Path, replace: bool) -> Result<()> {
+    let ext = source
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let expected = match ext.as_str() {
+        "xlsx" | "xlsm" => ext.as_str(),
+        "csv" | "tsv" if !replace => "xlsx",
+        _ => return Err(FfError::PermissionDenied),
+    };
+    if !to.extension().is_some_and(|s| s.eq_ignore_ascii_case(expected)) {
+        return Err(FfError::invalid(format!("Save the spreadsheet as a .{expected} file.")));
+    }
+    if replace && (source != to || !source.symlink_metadata()?.is_file()) {
+        return Err(FfError::invalid("Choose the original workbook or use Save a copy."));
+    }
+    Ok(())
+}
+#[cfg(test)]
+mod edit_checks {
+    use super::*;
+    #[test]
+    fn workbook_destinations_preserve_the_file_type_and_require_the_exact_original() {
+        let x = Path::new("book.xlsm");
+        let y = Path::new("copy.xlsx");
+        let csv = Path::new("table.csv");
+        assert!(validate_edit(x, y, false).is_err());
+        assert!(validate_edit(csv, y, false).is_ok());
+        assert!(validate_edit(csv, csv, true).is_err());
+        assert!(validate_edit(y, Path::new("other.xlsx"), true).is_err());
+        assert!(validate_edit(x, Path::new("other.XLSM"), false).is_ok());
     }
 }

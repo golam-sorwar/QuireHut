@@ -10,10 +10,12 @@ import { nameOf, notebook, problem, type NoteList } from '../notebook';
 import { label, excerpt, decodeLink, type Location } from './place';
 import { attached, ready } from './target';
 import { bounds, readTable } from '@/lib/sendTo/linkedTable';
-import { remember } from './previews';
 
 const props = defineProps<{
-  file: OpenedFile;
+  file?: OpenedFile;
+  title?: string;
+  hidden?: boolean;
+  body?: () => Promise<string>;
   page?: number;
   sheet?: string;
   cells?: string;
@@ -23,6 +25,8 @@ const props = defineProps<{
   canLinkTable?: boolean;
   reading?: import('./place').Place['reading'];
 }>();
+const emit = defineEmits<{ added: [note: NoteFile, key?: string] }>();
+defineExpose({ start });
 const includeTable = ref(false);
 const target = shallowRef<Location>();
 const book = shallowRef<NoteList | null>();
@@ -71,9 +75,9 @@ async function load(choose = false) {
 }
 function start() {
   includeTable.value = false;
-  source = props.file.handle;
+  source = props.file?.handle ?? '';
   target.value = {
-    name: props.file.name,
+    name: props.file?.name ?? props.title ?? 'New note',
     page: props.page,
     sheet: props.sheet || undefined,
     cells: props.cells,
@@ -103,34 +107,46 @@ async function submit() {
     const note: NoteFile = chosen
       ? await notebook({ act: 'read', id: chosen })
       : { id: '', title: name, text: '', modified: 0, revision: '', tags: [], pinned: false, links: [] };
-    if (note.links.length >= 100) {
+    if (source && note.links.length >= 100) {
       error.value = 'This note already has 100 links. Choose another note.';
       return;
     }
-    if (source !== props.file.handle) throw new Error('The active file changed.');
+    const file = props.file;
+    if (source !== (file?.handle ?? '')) throw new Error('The active file changed.');
     const reading = includeTable.value ? props.reading : undefined;
-    const table = includeTable.value ? await readTable(props.file, where.sheet, where.cells, false, reading) : undefined;
-    const id = await call('linkFile', { handle: source });
-    const raw = JSON.stringify({
-      version: 1,
-      key: crypto.randomUUID(),
-      id,
-      ...where,
-      table,
-      reading,
-      quote: include.value ? where.quote : undefined,
-    });
+    const table = includeTable.value && file ? await readTable(file, where.sheet, where.cells, false, reading) : undefined;
+    const extra = !table && props.body ? await props.body() : '';
+    const raw = file
+      ? JSON.stringify({
+          version: 1,
+          key: crypto.randomUUID(),
+          id: await call('linkFile', { handle: source }),
+          ...where,
+          table,
+          reading,
+          quote: include.value ? where.quote : undefined,
+        })
+      : '';
     const link = decodeLink(raw);
-    if (!link) {
-      error.value = 'This place could not be linked. Check the file and try again.';
+    if ((file && !link) || (!file && !extra)) {
+      error.value = 'Couldn’t add this selection. Check the source and try again.';
       return;
     }
-    const saved = await notebook<NoteFile>({ act: 'save', note: { ...note, links: [...note.links, raw] } });
-    void remember(link, session, rows).catch(() => {});
+    const text = extra ? [note.text, extra].filter(Boolean).join('\n\n') : note.text;
+    const saved = await notebook<NoteFile>({
+      act: 'save',
+      note: { ...note, text, links: raw ? [...note.links, raw] : note.links },
+    });
+    if (link) {
+      const sourceSession = session,
+        previewRows = rows;
+      void import('./previews').then(({ remember }) => remember(link, sourceSession, previewRows)).catch(() => {});
+    }
     attached(list, saved);
     saving.value = false;
     close();
     await nextTick();
+    emit('added', saved, link?.key);
     openReminder(saved.id);
   } catch (e) {
     error.value = problem(e);
@@ -140,7 +156,7 @@ async function submit() {
 }
 </script>
 <template>
-  <button type="button" class="btn" aria-haspopup="dialog" @click="start">Add to note</button>
+  <button v-if="!hidden" type="button" class="btn" aria-haspopup="dialog" @click="start">Add to note</button>
   <Teleport to="body">
     <ModalDialog v-if="target" title="Add to note" @close="close">
       <form class="attach stack" @submit.prevent="submit">
@@ -179,7 +195,7 @@ async function submit() {
         <div class="actions">
           <button type="button" class="btn" :disabled="saving" @click="close">Cancel</button>
           <button v-if="book" type="submit" class="btn primary" :disabled="saving || loading">
-            {{ saving ? 'Saving…' : 'Add link' }}
+            {{ saving ? 'Saving…' : body ? 'Add to note' : 'Add link' }}
           </button>
           <button v-else-if="!loading" type="button" class="btn primary" @click="load(book === null)">
             {{ book === null ? 'Choose a folder' : 'Try again' }}

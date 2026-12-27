@@ -36,13 +36,13 @@ function choice(day: number) {
   r.date = new Date(Date.parse(today + 'T00:00:00Z') + day * 86400000).toISOString().slice(0, 10);
   r.time = day === 0 ? '15:00' : null;
 }
-async function open() {
+async function open(key?: string) {
   if (!props.note || !(await props.save())) return;
   await nextTick();
   const n = props.note;
   if (!n?.id) return;
   if (current.value) {
-    const place = places.value.find((p) => p.key === current.value?.place)?.key;
+    const place = places.value.find((p) => p.key === (key ?? current.value?.place))?.key;
     draft.value = { ...current.value, place };
     return;
   }
@@ -54,7 +54,7 @@ async function open() {
     repeat: 'once',
     zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     note: n.id,
-    place: places.value.length === 1 ? places.value[0]?.key : undefined,
+    place: places.value.find((p) => p.key === key)?.key ?? (places.value.length === 1 ? places.value[0]?.key : undefined),
     state: 'waiting',
     laterUntil: null,
     shown: [],
@@ -92,7 +92,7 @@ defineExpose({ open });
 </script>
 <template>
   <div v-if="note && current" class="remind">
-    <button type="button" class="btn quiet" :disabled="!note.id && !note.title && !note.text" @click="open">
+    <button type="button" class="btn quiet" :disabled="!note.id && !note.title && !note.text" @click="open()">
       {{ reminderLabel(current) }} · {{ current.repeat.charAt(0).toUpperCase() + current.repeat.slice(1) }}
     </button>
     <DueList v-if="note.id" :note="note.id" />

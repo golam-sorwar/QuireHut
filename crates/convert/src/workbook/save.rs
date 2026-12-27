@@ -14,7 +14,7 @@ const SHEET: &str = "xl/worksheets/sheet1.xml";
 const BLOCK: usize = 64 * 1024;
 const MAX_XML: usize = (2 << 30) - BLOCK;
 
-fn parts() -> [(&'static str, String); 5] {
+pub(super) fn parts() -> [(&'static str, String); 5] {
     [
         (
             "[Content_Types].xml",
@@ -87,7 +87,7 @@ fn check(store: &Store, order: &[u32], heading: usize, calculated: Option<(&str,
     Ok(numeric)
 }
 
-fn escape(buf: &mut Vec<u8>, text: &str) -> Result<()> {
+pub(super) fn escape(buf: &mut Vec<u8>, text: &str) -> Result<()> {
     if text.len() > 32_767 && text.encode_utf16().count() > 32_767 {
         return Err(FfError::invalid(
             "One value is too long for Excel. Save a CSV copy instead.",

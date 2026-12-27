@@ -5394,7 +5394,7 @@ const expected = `
   objects trust signing convert scan forms build share batch transfer jobs credit prepare ask foresee collide squeeze
   languages models review reviewing comparing printing assembling tables webpage markdown write outside grids
   studio drawings papers device profiles jam clips access tool-bars small-window json-studio system-care developer-tools text-base64 developer-files data-studio updates reviewed-ledger email-sandbox
-  feature-fixtures sheet-window old-profile spreadsheet-print spreadsheet-visible spreadsheet-compare workspace-opening document-search document-review document-letters linked-places linked-table reminder-restart notes-import quick-note spreadsheet-repeat spreadsheet-summary spreadsheet-calculate api-project api-run api-workflow workspace-keys
+  feature-fixtures answer-sheet document-formatting send-to workbook-edit sheet-window old-profile spreadsheet-print spreadsheet-visible spreadsheet-compare workspace-opening document-search document-review document-letters linked-places linked-table reminder-restart notes-import quick-note spreadsheet-repeat spreadsheet-summary spreadsheet-calculate api-project api-run api-workflow workspace-keys
 `
   .trim()
   .split(/\s+/);

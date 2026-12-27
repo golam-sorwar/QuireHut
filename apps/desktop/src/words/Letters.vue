@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
+import { computed, onMounted, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 import type { OpenedFile } from '@/bindings/OpenedFile';
 import type { Warning } from '@/bindings/Warning';
 import { asError, call } from '@/lib/bridge';
 import { explain, note } from '@/lib/format';
 import ModalDialog from '@/components/ModalDialog.vue';
+import { paragraph as writable } from './layout';
 import type { Block } from './review';
 
 interface List {
@@ -21,7 +22,7 @@ interface Draft {
   missing: string[];
   name: string;
 }
-const props = defineProps<{ file?: OpenedFile; revision: string; blocks: Block[]; index: number }>();
+const props = defineProps<{ file?: OpenedFile; revision: string; blocks: Block[]; index: number; initial?: OpenedFile }>();
 const emit = defineEmits<{ close: []; change: [index: number, text: string] }>();
 const sheet = shallowRef<OpenedFile>(),
   list = shallowRef<List>(),
@@ -32,7 +33,7 @@ const format = ref('docx'),
   omit = ref(true),
   allowMissing = ref(false),
   current = ref(0);
-const paragraph = ref(props.blocks[props.index]?.locked ? props.blocks.findIndex((b) => !b.locked) : props.index);
+const paragraph = ref(writable(props.blocks[props.index]) ? props.index : props.blocks.findIndex(writable));
 const editor = ref<HTMLTextAreaElement>();
 const message = ref(''),
   busy = ref(''),
@@ -42,6 +43,9 @@ const draft = computed(() => drafts.value[current.value]);
 const missing = computed(() => drafts.value.filter((d) => d.missing.length));
 const blank = computed(() => drafts.value.filter((d) => d.lines.every((line) => !line.trim())));
 const printable = computed(() => drafts.value.length && !blank.value.length && (!missing.value.length || allowMissing.value));
+onMounted(() => {
+  if (props.initial) void load(props.initial);
+});
 function reset() {
   drafts.value = [];
   current.value = 0;
@@ -104,7 +108,7 @@ function request() {
       sheet: list.value!.sheet,
       listRevision: list.value!.listRevision,
       revision: props.revision,
-      blocks: props.blocks,
+      blocks: props.blocks.filter(writable),
       comments: false,
       layout: layout.value,
       format: format.value,
@@ -186,7 +190,7 @@ onBeforeUnmount(() => void cancel());
             <legend>Place fields</legend>
             <label
               >Paragraph<select v-model="paragraph" class="input" aria-label="Paragraph">
-                <option v-for="(b, i) in blocks" :key="i" :disabled="b.locked" :value="i">
+                <option v-for="(b, i) in blocks" :key="i" :disabled="!writable(b)" :value="i">
                   {{ i + 1 }} · {{ b.text.slice(0, 40) || 'Blank' }}
                 </option>
               </select></label
@@ -228,8 +232,8 @@ onBeforeUnmount(() => void cancel());
       <section class="sample scroll">
         <h3>Letter preview</h3>
         <p>
-          Letters use the current text and paragraph breaks. Formatting, protected objects, comments and review marks are left
-          out.
+          Letters use the current text and paragraph breaks. Formatting, tables, pictures, protected objects and review marks are
+          left out.
         </p>
         <template v-if="draft">
           <div class="pager">
@@ -260,7 +264,7 @@ onBeforeUnmount(() => void cancel());
         <template v-else
           ><p class="muted">Insert a column name at the cursor. Preview every row and check missing values before saving.</p>
           <article>
-            <p v-for="(block, i) of blocks.filter((b) => !b.locked)" :key="i">{{ block.text }}</p>
+            <p v-for="(block, i) of blocks.filter(writable)" :key="i">{{ block.text }}</p>
           </article></template
         >
       </section>

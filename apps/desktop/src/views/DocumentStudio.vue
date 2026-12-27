@@ -11,11 +11,15 @@ import { explain, note } from '@/lib/format';
 import { forget } from '@/lib/tiles';
 import { history, notify, openFiles, refreshHistory, reopen, report, settings, type Tab } from '@/lib/store';
 import { isDocument } from '@/documents/kinds';
+import { incoming } from '@/words/inbox';
 import { rememberCover, covers } from '@/documents/preview';
 
 const props = defineProps<{ files: OpenedFile[]; id: string }>();
 const WordReview = defineAsyncComponent(() => import('@/words/WordReview.vue'));
-const editing = ref(false);
+const sent = incoming.get(props.id);
+incoming.delete(props.id);
+const editing = ref(!!sent);
+const useSent = ref(!!sent);
 const additions = import.meta.glob<import('vue').Component>('../documents/{organise,export,privateNotes}.vue', {
   import: 'default',
 });
@@ -121,7 +125,16 @@ const warnings = computed(() => result.value?.warnings ?? []);
 const similar = computed(() => warnings.value.some((w) => w.code === 'fonts-missing'));
 </script>
 <template>
-  <WordReview v-if="editing" :id="id" :file="source" @close="editing = false" />
+  <WordReview
+    v-if="editing"
+    :id="id"
+    :file="source"
+    :input="useSent ? sent : undefined"
+    @close="
+      editing = false;
+      useSent = false;
+    "
+  />
   <section v-if="!source && !editing" class="library scroll">
     <header class="page-head">
       <div class="head-title">

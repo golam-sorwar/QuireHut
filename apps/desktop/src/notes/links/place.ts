@@ -6,20 +6,23 @@ export interface Place {
   id: string;
   name: string;
   page?: number;
+  request?: number;
   sheet?: string;
   cells?: string;
   quote?: string;
 }
 
-export type Location = Pick<Place, 'name' | 'page' | 'sheet' | 'cells' | 'quote'>;
+export type Location = Pick<Place, 'name' | 'page' | 'sheet' | 'cells' | 'quote' | 'request'>;
 
 export function label(place: Location) {
-  const part = place.page
-    ? 'page ' + place.page
-    : place.cells && !place.cells.includes(':')
-      ? 'cell ' + place.cells
-      : place.cells;
-  return [place.name, place.sheet, part].filter(Boolean).join(', ');
+  const part = place.request
+    ? 'request ' + place.request
+    : place.page
+      ? 'page ' + place.page
+      : place.cells && !place.cells.includes(':')
+        ? 'cell ' + place.cells
+        : place.cells;
+  return [place.name, place.sheet === place.name ? undefined : place.sheet, part].filter(Boolean).join(', ');
 }
 
 function cell(value: string) {
@@ -28,7 +31,7 @@ function cell(value: string) {
   const col = [...match[1]!].reduce((n, c) => n * 26 + c.charCodeAt(0) - 64, 0);
   return col <= 16384 && Number(match[2]) <= 5000000;
 }
-const fields = new Set(['version', 'key', 'id', 'name', 'page', 'sheet', 'cells', 'quote', 'table', 'reading']);
+const fields = new Set(['version', 'key', 'id', 'name', 'page', 'sheet', 'cells', 'quote', 'table', 'reading', 'request']);
 const printable = (value: unknown): value is string => typeof value === 'string' && !/[\p{Cc}\p{Cs}]/u.test(value);
 
 // Markdown headers can also have been written by another app. Never treat a link as a path or a command.
@@ -45,6 +48,18 @@ export function decodeLink(text: string): Place | undefined {
     if (
       page !== undefined &&
       (!Number.isSafeInteger(page) || page < 1 || page > 0xffffffff || sheet !== undefined || cells !== undefined)
+    )
+      return;
+    if (
+      place.request !== undefined &&
+      (!Number.isSafeInteger(place.request) ||
+        place.request < 1 ||
+        place.request > 10000 ||
+        !/[.]api[.]json$/i.test(name) ||
+        page !== undefined ||
+        sheet !== undefined ||
+        cells !== undefined ||
+        quote !== undefined)
     )
       return;
     if (sheet !== undefined && (!printable(sheet) || sheet.length > 255)) return;
