@@ -13,11 +13,22 @@ const index = 'docs/.vitepress/release-assets.json';
 const read = (file) => readFileSync(file, 'utf8');
 const prefix = 'https://github.com/' + repo + '/releases/latest/download/';
 
+const standard = 'QuireHut-windows-x64-standard-setup.exe';
+
 export function sizes(readme, metadata) {
   const title = /Size \(v\d+\.\d+\.\d+\)/g;
   assert.equal(readme.match(title)?.length, 1);
   const seen = new Set();
-  const result = readme
+  const lines = readme.split('\n');
+  const row = (name) => lines.findIndex((line) => line.startsWith('|') && line.includes(prefix + name + ')'));
+  // A link to this installer leads nowhere until a release has it, so its row comes with the first one.
+  if (metadata.assets[standard] && row(standard) < 0) {
+    const full = row('QuireHut-windows-x64-setup.exe');
+    assert(full >= 0, 'The README has no row for the full Windows installer');
+    lines.splice(full, 0, '| **Windows** · PC with WebView2 | [Standard setup (.exe)](' + prefix + standard + ') | 0 MB |');
+  }
+  const result = lines
+    .join('\n')
     .replace(title, 'Size (' + metadata.tag + ')')
     .split('\n')
     .map((line) => {
@@ -28,7 +39,7 @@ export function sizes(readme, metadata) {
       seen.add(name);
       return line.replace(/ \d+ MB \|$/, ' ' + asset.size + ' |');
     });
-  assert.equal(seen.size, 6);
+  assert.deepEqual([...seen].sort(), Object.keys(metadata.assets).sort(), 'The README and the release show other installers');
   return result.join('\n');
 }
 
@@ -181,7 +192,8 @@ async function publishSite(env) {
       if (onSite(html, JSON.parse(data[index]))) {
         verifiedRelease();
         assert.equal(api('commits/main').sha, merged);
-        report('Verified Pages deployment ' + run.id + ' and six download links for ' + release.tag_name);
+        const links = Object.keys(JSON.parse(data[index]).assets).length;
+        report('Verified Pages deployment ' + run.id + ' and ' + links + ' download links for ' + release.tag_name);
         return;
       }
     }
