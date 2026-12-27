@@ -100,6 +100,17 @@ describe('Sample data', () => {
     expect(field.choices).toEqual([]);
     w.unmount();
   });
+  it('only uses CSV headings when chosen for that sample', async () => {
+    const w = mount(SampleData, { props: { project } });
+    await press(w, 'Use file structure');
+    expect(calls.at(-1)?.params.csvHeadings).toBe(false);
+    await w.get('[aria-label="Use first row as CSV headings"]').setValue(true);
+    await press(w, 'Use file structure');
+    expect(calls.at(-1)?.params.csvHeadings).toBe(true);
+    await press(w, 'Use file structure');
+    expect(calls.at(-1)?.params.csvHeadings).toBe(false);
+    w.unmount();
+  });
   it('previews at most forty rows and retains the full count', async () => {
     generate = () => ({
       tables: [{ name: 'customers', rows: Array.from({ length: 51 }, (_, id) => ({ id, name: 'Row ' + id })) }],
