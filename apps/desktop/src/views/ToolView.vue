@@ -6,6 +6,7 @@ import AppIcon from '@/components/AppIcon.vue';
 import BesideFiles from '@/components/BesideFiles.vue';
 import ClipPreview from '@/components/ClipPreview.vue';
 import FileList from '@/components/FileList.vue';
+import MergePages from '@/components/MergePages.vue';
 import PdfBeforeAfter from '@/components/PdfBeforeAfter.vue';
 import ResultPreview from '@/components/ResultPreview.vue';
 import SavedSettings from '@/components/SavedSettings.vue';
@@ -43,6 +44,14 @@ import {
   unsaved,
 } from '@/lib/store';
 import { signAllowed } from '@/lib/navigate';
+import {
+  buildMergePlan,
+  expectedMergePages,
+  hasCustomSelections,
+  isExpandablePdf,
+  pageSelectionSummary,
+  type MergePageSlot,
+} from '@/lib/mergePages';
 import { asked as sizeAsk, largestChangePage, ways, type Way } from '@/lib/size';
 import { problems, type Tool, type Values } from '@/lib/tools';
 const props = defineProps<{ id: string; tool: Extract<Tool, { view: 'form' }>; files: OpenedFile[]; values: Values }>();
@@ -88,6 +97,43 @@ function compress(handle: string) {
   void compressResult(handle, () => activeId.value === props.id && nextPdf.value?.handle === handle);
 }
 const media = computed(() => props.tool.group === 'Video Tools' || props.tool.group === 'Audio Tools');
+const merging = computed(() => props.tool.id === 'merge');
+const mergeSelections = ref<Record<string, MergePageSlot[]>>({});
+const expandedMerge = ref<string[]>([]);
+const expandedMergeFiles = computed(() =>
+  merging.value ? usable.value.filter((f) => isExpandablePdf(f) && expandedMerge.value.includes(f.handle)) : [],
+);
+const mergeCustom = computed(() => merging.value && hasCustomSelections(usable.value, mergeSelections.value));
+const mergePageCount = computed(() =>
+  merging.value ? expectedMergePages(usable.value, mergeSelections.value, values.value.even === true) : 0,
+);
+function toggleMergePages(handle: string) {
+  expandedMerge.value = expandedMerge.value.includes(handle)
+    ? expandedMerge.value.filter((h) => h !== handle)
+    : [...expandedMerge.value, handle];
+}
+function collapseMergePages(handle: string) {
+  expandedMerge.value = expandedMerge.value.filter((h) => h !== handle);
+}
+function resetMergePages() {
+  mergeSelections.value = {};
+}
+function mergeFileSummary(file: OpenedFile) {
+  return pageSelectionSummary(file, mergeSelections.value[file.handle]);
+}
+watch(usable, (list) => {
+  if (!merging.value) return;
+  const keep = new Set(list.map((f) => f.handle));
+  if (expandedMerge.value.some((h) => !keep.has(h))) {
+    expandedMerge.value = expandedMerge.value.filter((h) => keep.has(h));
+  }
+  const staleHandles = Object.keys(mergeSelections.value).filter((h) => !keep.has(h));
+  if (staleHandles.length) {
+    const next = { ...mergeSelections.value };
+    for (const h of staleHandles) delete next[h];
+    mergeSelections.value = next;
+  }
+});
 const has = (key: string) => props.tool.fields.some((f) => f.key === key);
 const index = ref(0);
 const current = computed(() => usable.value[index.value]);
@@ -155,9 +201,11 @@ const need = computed(() =>
         : 'Add a file to begin'
       : second.value && !extra.value
         ? `Choose the ${second.value.label.toLowerCase()}`
-        : rebuilding.value && !seen.value
-          ? 'Looking at what would be lost…'
-          : '',
+        : merging.value && mergePageCount.value === 0
+          ? 'Keep at least one page to merge'
+          : rebuilding.value && !seen.value
+            ? 'Looking at what would be lost…'
+            : '',
 );
 /** Requests typed in words show what they were taken to mean. */
 const steps = computed(() =>
@@ -319,11 +367,12 @@ async function run() {
   followRun = !!root.value?.contains(document.activeElement);
   document.addEventListener('focusin', userMoved);
   try {
-    const p = props.tool.build(
+    const rawPlan = props.tool.build(
         values.value,
         second.value && extra.value ? [...usable.value, extra.value] : usable.value,
         beside.value,
       ),
+      p = merging.value ? buildMergePlan(rawPlan, usable.value, mergeSelections.value) : rawPlan,
       // Files that are worked on one by one all get the extra file as their second.
       own = second.value ? extra.value : null,
       shared = own && !p.combine ? [own] : [],
@@ -379,7 +428,7 @@ const stale = ref(false);
 const drafts = computed(() => outputs.value.some((o) => !o.saved));
 unsaved.set(props.id, () => drafts.value);
 running.set(props.id, () => starting.value || underWay(job.value));
-watch(files, () => {
+watch([files, mergeSelections], () => {
   // A finished result that nobody saved is worth more than an up-to-date form.
   if (drafts.value) stale.value = true;
   else if (job.value) again();
@@ -391,7 +440,13 @@ onUnmounted(() => {
 </script>
 <template>
   <div ref="root" class="tool split">
-    <div class="work" :class="{ 'scroll with-media': (media && current) || weighing, tall: weighing }">
+    <div
+      class="work"
+      :class="{
+        'scroll with-media': (media && current) || weighing || expandedMergeFiles.length > 0,
+        tall: weighing,
+      }"
+    >
       <header>
         <h1>{{ tool.name }}</h1>
         <p class="muted">{{ tool.summary }}</p>
@@ -403,10 +458,35 @@ onUnmounted(() => {
         :kinds="tool.kinds"
         :many="tool.many"
         :ordered="tool.ordered"
-      />
+      >
+        <template #row="{ file }">
+          <button
+            v-if="merging && !job && isExpandablePdf(file)"
+            :disabled="starting"
+            type="button"
+            class="btn quiet merge-pages-btn"
+            :class="{ custom: mergeFileSummary(file).custom }"
+            :aria-expanded="expandedMerge.includes(file.handle)"
+            :aria-label="`Choose pages in ${file.name}`"
+            @click="toggleMergePages(file.handle)"
+          >
+            <span>{{ mergeFileSummary(file).buttonLabel }}</span>
+            <AppIcon :name="expandedMerge.includes(file.handle) ? 'chevron-down' : 'chevron'" :size="15" />
+          </button>
+        </template>
+      </FileList>
       <div v-else-if="!outputs.length" class="sheetart" aria-hidden="true">
         <i :class="{ grid: values.grid === true, wide: values.landscape === 'landscape' }" />
       </div>
+      <template v-if="!job">
+        <MergePages
+          v-for="file in expandedMergeFiles"
+          :key="file.handle"
+          v-model:selections="mergeSelections"
+          :file="file"
+          @collapse="collapseMergePages(file.handle)"
+        />
+      </template>
       <SplitPreview v-if="splitting && !job" v-model="kept" :file="usable[0]!" :rule="splitting" :single="usable.length === 1" />
       <SizeReport
         v-if="weighing && !outputs.length"
@@ -549,6 +629,10 @@ onUnmounted(() => {
         </label>
         <p v-if="tool.id === 'sign' && signNote" class="note warn" role="status">{{ signNote }}</p>
         <div v-if="caution" class="note"><AppIcon name="info" :size="18" />{{ caution }}</div>
+        <div v-if="mergeCustom && !job" class="row merge-summary">
+          <span class="hint grow num">Merged PDF: {{ plural(mergePageCount, 'page') }}</span>
+          <button type="button" class="link" @click="resetMergePages">Reset page choices</button>
+        </div>
         <div v-if="missing" class="note warn"><AppIcon name="warning" :size="18" />{{ missing }}</div>
         <button v-if="missing" type="button" class="link start" @click="addModels">Add models from this computer</button>
         <button
@@ -626,6 +710,35 @@ header {
 }
 .centre {
   text-align: center;
+}
+.tool:has(.merge-pages-btn) :deep(.files li) {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.tool:has(.merge-pages-btn) :deep(.files li .grow) {
+  min-width: 90px;
+}
+.tool:has(.merge-pages-btn) :deep(.files .facts) {
+  flex-wrap: wrap;
+}
+.merge-pages-btn {
+  min-height: 28px;
+  padding: 0 9px;
+  font-size: 12.5px;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+.merge-pages-btn.custom {
+  background: var(--tint);
+  color: var(--tint-ink);
+  border-color: var(--line);
+}
+:global([data-theme='contrast']) .merge-pages-btn.custom {
+  border-color: var(--line-strong);
+  font-weight: 600;
+}
+.merge-summary {
+  flex-wrap: wrap;
 }
 .sheetart {
   flex: 1;
