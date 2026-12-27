@@ -31,6 +31,7 @@ describe('request design', () => {
     const secrets: Secrets = new Map();
     const missing = prepare(request, local, secrets);
     expect(missing.missing.sort()).toEqual(['guest', 'session', 'token']);
+    secrets.set(secret('unused'), 'other-request');
     secrets.set(local.variables[1]!, value);
     secrets.set(request.query[1]!, 'synthetic-session');
     local.variables.push(plain('guest', 'Eve'));
@@ -41,6 +42,7 @@ describe('request design', () => {
     expect(ready.request.headers).toContainEqual(plain('Authorization', 'Bearer ' + value));
     expect(ready.request.headers).toContainEqual(plain('Content-Type', 'application/json'));
     expect(ready.secrets).toContain(value);
+    expect(ready.secrets).toContain('other-request');
     const examples = snippets(ready.preview);
     expect(Object.keys(examples)).toEqual(['cURL', 'JavaScript', 'PHP', 'Laravel', 'Python', 'Dart']);
     for (const text of Object.values(examples)) {

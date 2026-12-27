@@ -422,7 +422,7 @@ export const hasUnsaved = (t: Tab): boolean => (t.kind === 'document' && t.sessi
 /** Reviewed tables waiting for the Data Studio tab that was opened for them. */
 export const reviewedTables = new Map<string, DataTable>();
 /** Opens Data Studio on reviewed cells. An existing studio keeps its own work. */
-export function openReviewedTable(table: DataTable, file?: OpenedFile): void {
+export function openReviewedTable(table: DataTable, file?: OpenedFile, asSheet = false): void {
   const id = `tool-${++next}`;
   reviewedTables.set(id, table);
   tabs.push({
@@ -431,6 +431,7 @@ export function openReviewedTable(table: DataTable, file?: OpenedFile): void {
     title: table.sheetName || 'Spreadsheet Studio',
     tool: 'data-studio',
     files: file ? [file] : [],
+    ...(asSheet ? { values: { asSheet: true } } : {}),
   });
   activeId.value = id;
 }

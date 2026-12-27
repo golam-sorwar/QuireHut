@@ -119,7 +119,7 @@ async function save(copy: boolean) {
     if (!copy) baseline.value = snapshot;
     status.value = copy ? 'Exported a copy without secret values.' : 'Project saved without secret values.';
   } catch {
-    failure.value = 'Could not save this project. Choose a writable file and keep the project under 4 MiB.';
+    failure.value = 'Could not save this project. Choose a new file name and keep the project under 4 MiB.';
   } finally {
     busy.value = false;
   }
@@ -150,6 +150,9 @@ function removeEnvironment() {
   const old = environment.value;
   environment.value = Math.max(0, old - 1);
   project.value.environments.splice(old, 1);
+}
+function useServer(address: string) {
+  request.value.address = address;
 }
 async function copyCode() {
   const result = await copyToClipboard(examples.value[language.value], true);
@@ -313,6 +316,8 @@ onBeforeUnmount(() => {
         <slot
           name="send"
           :request="ready.request"
+          :use-server="useServer"
+          :path="project.routes.find((r) => r.method === 'GET')?.path ?? '/'"
           :missing="ready.missing"
           :problems="ready.problems"
           :secrets="ready.secrets"

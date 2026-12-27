@@ -38,6 +38,14 @@ const props = withDefaults(
   },
 );
 
+const SampleData = defineAsyncComponent(() => import('@/components/devtools/api/SampleData.vue'));
+const MockServer = defineAsyncComponent(() => import('@/components/devtools/api/MockServer.vue'));
+const ServerStatus = defineAsyncComponent(() => import('@/components/devtools/api/ServerStatus.vue'));
+const SendRequest = defineAsyncComponent(() => import('@/components/devtools/api/SendRequest.vue'));
+function viewResponse(body: string) {
+  selectTool('structured');
+  void nextTick(() => jsonStudio.value?.inspectResponse(body));
+}
 const ApiStudio = defineAsyncComponent(() => import('@/components/devtools/api/ApiStudio.vue'));
 const expanded = ref(false);
 const visible = useVisible();
@@ -350,7 +358,13 @@ defineExpose({
           <h2 id="devtool-title">API Studio</h2>
           <WorkspaceSize v-model="expanded" />
         </div>
-        <KeepAlive><ApiStudio v-if="activeToolId === 'api'" @dirty="dirtyMap.api = $event" /></KeepAlive>
+        <KeepAlive
+          ><ApiStudio v-if="activeToolId === 'api'" @dirty="dirtyMap.api = $event">
+            <template #samples="{ project }"><SampleData :project="project" /></template>
+            <template #server="{ project }"><MockServer :project="project" /></template>
+            <template #serverStatus="{ project }"><ServerStatus :project="project" /></template>
+            <template #send="props"><SendRequest v-bind="props" @json="viewResponse" /></template> </ApiStudio
+        ></KeepAlive>
         <!-- Protected Email Sandbox topbar & view (unchanged) -->
         <template v-if="emailActive">
           <div class="tool-topbar fit-760">

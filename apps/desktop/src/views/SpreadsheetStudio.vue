@@ -16,11 +16,11 @@ import WorkbookScreen from '@/spreadsheet/WorkbookScreen.vue';
 import { summary, content, readFailure } from '@/spreadsheet/read';
 import { sheetView, plainSheet, type SheetView, type Position } from '@/spreadsheet/view';
 
-const props = defineProps<{ id: string; files: OpenedFile[]; initialLeft: DataTable | null }>();
+const props = defineProps<{ id: string; files: OpenedFile[]; initialLeft: DataTable | null; asSheet?: boolean }>();
 const source = shallowRef(props.files[0] ?? null);
 const view = shallowRef<SheetView>();
 const positions = new Map<string, Position>();
-const comparing = ref(!!props.initialLeft || props.files.length > 1 || recoveredReviews.has(props.id));
+const comparing = ref((!!props.initialLeft && !props.asSheet) || props.files.length > 1 || recoveredReviews.has(props.id));
 const loading = ref(''),
   error = ref(''),
   pasting = ref(false),
@@ -96,6 +96,14 @@ async function pick() {
     if (current === generation) error.value = readFailure(e);
   }
 }
+function showTable(table: DataTable, name: string) {
+  const info = { name, hidden: false, rows: table.rows.length + 1, columns: table.headers.length };
+  const book: WorkbookSummary = { name, kind: 'clipboard', sheets: [info], notices: [] };
+  source.value = null;
+  view.value = sheetView(props.id, null, book, info, plainSheet(table, name), undefined, table);
+  title(name);
+}
+if (props.asSheet && props.initialLeft) showTable(props.initialLeft, props.initialLeft.sourceName);
 async function paste() {
   if (loading.value || !text.value.trim()) return;
   const current = ++generation;
@@ -104,11 +112,7 @@ async function paste() {
   try {
     const table = await invokeDataCommand<DataTable>('dataPaste', { text: text.value });
     if (current !== generation) return;
-    const info = { name: 'Pasted cells', hidden: false, rows: table.rows.length + 1, columns: table.headers.length };
-    const book: WorkbookSummary = { name: info.name, kind: 'clipboard', sheets: [info], notices: [] };
-    source.value = null;
-    view.value = sheetView(props.id, null, book, info, plainSheet(table, info.name), undefined, table);
-    title(book.name);
+    showTable(table, 'Pasted cells');
     pasting.value = false;
     text.value = '';
   } catch (e) {

@@ -125,6 +125,7 @@ pub struct Broker {
     /// What a rename cut off by a crash got back at this start, until the window has been told.
     restored: Mutex<ff_export::rename::Restored>,
     pub(crate) watch_state: Mutex<watch::Tracker>,
+    pub(crate) mock: Mutex<Option<ff_mail::mock::Mock>>,
     /// The mailbox of the Email Sandbox, once it could be opened. See [`Self::mail`].
     mail: Mutex<Option<Arc<ff_mail::MailService>>>,
     program: Program,
@@ -336,6 +337,7 @@ impl Broker {
             scanned: AtomicU32::new(0),
             restored: Mutex::new(restored),
             watch_state: Mutex::default(),
+            mock: Mutex::default(),
             mail: Mutex::default(),
             care: Default::default(),
             cleanup: Default::default(),
@@ -2030,7 +2032,8 @@ impl Broker {
                         keep_original(&to, &guards)?;
                         let dir = to.parent().unwrap_or(Path::new("."));
                         let name = to.file_name().unwrap_or_default().to_string_lossy();
-                        publish(tmp, dir, &name, Conflict::Replace, &guards)?;
+                        let conflict = if sample { Conflict::Ask } else { Conflict::Replace };
+                        publish(tmp, dir, &name, conflict, &guards)?;
                         self.history.add(&[to], Visit::Saved);
                         Ok(())
                     })();
