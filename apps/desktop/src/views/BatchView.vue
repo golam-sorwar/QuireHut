@@ -31,6 +31,7 @@ import { describe } from '@/lib/describe';
 import { bytes, change, explain, plural } from '@/lib/format';
 import { useSome } from '@/lib/some';
 import {
+  batchFiles,
   batchPane,
   dropJob,
   ended,
@@ -427,6 +428,20 @@ watch(task, (t) => {
   if (t !== 'preset') extras.value = [];
   if (t !== 'images' && nameStyle.value !== 'neutral') nameStyle.value = 'own';
 });
+watch(
+  batchFiles,
+  (incoming) => {
+    if (!incoming.length) return;
+    if (snap.value && !ended(snap.value.state))
+      notify('A batch is still running', 'Wait for the current batch, then open the files again.');
+    else {
+      if (job.value) again();
+      files.value = [...files.value, ...incoming];
+    }
+    batchFiles.value = [];
+  },
+  { immediate: true },
+);
 watch(
   handoff,
   (h) => {
