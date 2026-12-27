@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { behindCount } from '@/lib/system-care/apps/behind';
+import { hiddenHeadline } from '@/lib/system-care/storage/hidden';
 import { computed, ref, watch, nextTick } from 'vue';
 import type { SystemCareContext, SystemCareRequest } from '@/lib/system-care/contract';
 import { useCareRun } from '@/lib/system-care/careRun';
@@ -91,7 +93,7 @@ function gap(id: Card['id']) {
     case 'maintenance':
       return 'A workspace or warning reading is missing.';
     case 'performance':
-      return d.performance ? 'Some running apps could not be measured.' : 'CPU readings were unavailable.';
+      return d.performance?.totalCpuPercent != null ? 'Some app readings were unavailable.' : 'CPU readings were unavailable.';
     case 'cleanup':
       if (held.value === null) return 'Recovery could not be fully read.';
   }
@@ -101,6 +103,7 @@ function gap(id: Card['id']) {
   const first = plan.sources.find((s) => !['Missing', 'Checked'].includes(s.status));
   return first ? first.name + ' · ' + first.status : 'Recent list setting unavailable.';
 }
+const toReview = computed(() => behindCount(data.value.apps));
 function open(card: Card) {
   if (working.value) return;
   if (card.id === 'cleanup' || card.id === 'privacy') {
@@ -108,6 +111,12 @@ function open(card: Card) {
     stage.value = 'review';
     return;
   }
+  if (card.id === 'storage') {
+    emit('request', { type: 'navigate', section: 'storage', task: hiddenHeadline(props.context.drive) ? 'hidden' : undefined });
+    return;
+  }
+  if (card.id === 'apps' && !run.newLogins.value && toReview.value)
+    return emit('request', { type: 'navigate', section: 'apps', task: 'behind' });
   if (card.id === 'apps') emit('request', { type: 'inventory', kind: 'startup' });
   else
     emit('request', {
@@ -239,9 +248,12 @@ function note(card: Card) {
   if (card.id === 'privacy') return 'Page caches and QuireHut’s recent list.';
   if (card.id === 'storage' && props.context.drive?.free != null) {
     if (lowHome.value) return homeLevel.value === 'low' ? 'Low space on your home drive.' : 'Under 5 GB left on your home drive.';
+    const hidden = hiddenHeadline(props.context.drive);
+    if (hidden) return bytes(hidden) + ' in hidden places';
     return card.state === 'attention' ? card.detail : 'On your home drive.';
   }
   if (card.id === 'apps' && run.newLogins.value) return 'Added to your login items.';
+  if (card.id === 'apps' && toReview.value) return toReview.value + ' to review behind the scenes.';
   if (card.id === 'apps') return card.partial ? 'Some locations weren’t checked.' : card.value;
   if (card.id === 'performance') return card.detail.replace(/\b[\w.-]*virtualization[\w.-]*/i, 'A virtual machine');
   return card.detail;
@@ -312,7 +324,7 @@ async function undoAll() {
       <div class="grow">
         <h2 tabindex="-1" ref="title">{{ primary }}</h2>
         <details v-if="summary.partial" class="partial">
-          <summary>Not fully checked · {{ when }}</summary>
+          <summary>{{ summary.importantGap ? 'Not fully checked' : 'Detailed' }} · {{ when }}</summary>
           <p v-for="card in cards.filter((c) => c.partial)" :key="card.id">{{ rooms[card.id][0] }} · {{ gap(card.id) }}</p>
         </details>
         <p v-else>Checked {{ when }} · Your own files stay.</p>

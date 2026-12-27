@@ -92,7 +92,10 @@ fn included(scan: &mut Scan, item: &AppObservation, helpers: &Path, extension: &
 
 pub(super) fn additional(scan: &mut Scan) {
     let home = std::env::home_dir();
-    for label in ["Downloads", "Desktop"] {
+    for label in ["Downloads", "Desktop"]
+        .into_iter()
+        .take(if scan.personal { 2 } else { 0 })
+    {
         scan.folder(
             AppLocation::new(label, true, AppEvidence::App),
             home.as_ref().map(|d| d.join(label)),
@@ -120,7 +123,9 @@ pub(super) fn additional(scan: &mut Scan) {
                     if let Some(entry) = safari.shown("Safari", "Safari", None, true) {
                         entry.category = Some("system".into());
                         entry.identity = Some(key);
-                        if discovery::local_dir(&path) {
+                        if (path.starts_with("/Applications") || path.starts_with("/System"))
+                            && discovery::local_dir(&path)
+                        {
                             scan.observations
                                 .record(entry, path.to_str().map(str::to_owned), Some(&path));
                         }

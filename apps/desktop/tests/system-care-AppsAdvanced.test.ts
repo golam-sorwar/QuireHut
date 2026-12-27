@@ -116,6 +116,7 @@ describe('Related entries and activity', () => {
     expect(panel.text()).toContain('Memory unknown');
     expect(panel.text()).toContain('Same name only');
     expect(panel.text()).toContain('Partial sample');
+    expect(panel.get('[data-testid=sc-process-filter]').element.closest('details')?.open).toBe(false);
     expect(panel.text()).not.toContain('Unrelated');
     await panel.get('[data-testid=sc-process-filter]').trigger('click');
     expect(panel.get('[data-testid=sc-process-filter]').attributes('aria-pressed')).toBe('true');

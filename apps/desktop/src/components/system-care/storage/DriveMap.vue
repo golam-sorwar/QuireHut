@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import { call } from '@/lib/bridge';
+import { settings, savingSettings, saveSettings } from '@/lib/store';
+import { hiddenAmount, places, towardHiddenGoal } from '@/lib/system-care/storage/hidden';
+import HiddenSpace from './HiddenSpace.vue';
 import { computed, inject, ref, watch } from 'vue';
 import type { CareRow } from '@/bindings/CareRow';
 import type { CareFolder } from '@/bindings/CareFolder';
@@ -25,7 +28,12 @@ import SpaceActions from './SpaceActions.vue';
 import ManagedStorage from './ManagedStorage.vue';
 
 const props = defineProps<{ active: boolean; context: SystemCareContext; tasks: ReadonlyArray<{ id: string; title: string }> }>();
-const emit = defineEmits<{ task: [id: string]; choose: []; cleanup: [] }>();
+const emit = defineEmits<{
+  task: [id: string];
+  choose: [];
+  cleanup: [];
+  navigate: [section: 'apps' | 'cleanup' | 'privacy', task: string];
+}>();
 const controls = inject(folderControls, null);
 const plan = useCarePlan();
 const drive = computed(() => controls?.drive ?? null);
@@ -34,16 +42,28 @@ const facts = computed(() => drive.value?.space);
 const chart = computed(() => coverage(drive.value));
 const groups = computed(() => plan?.groups.value.filter((g) => Number.isSafeInteger(g.bytes) && g.bytes > 0) ?? []);
 const showUnknown = ref(false);
+const toolsOpen = ref(false);
+const selectedArea = ref('');
+const showChoice = computed(
+  () => settings.careFolderChoice == null && props.active && props.context.visible && !props.context.folder,
+);
+const hidden = computed(() => hiddenAmount(drive.value));
+function reveal(area = '') {
+  selectedArea.value = area;
+  showUnknown.value = true;
+}
+function large() {
+  showUnknown.value = false;
+  mode.value = 'large';
+}
+function navigateSection(section: 'apps' | 'cleanup' | 'privacy', task: string) {
+  emit('navigate', section, task);
+}
 const fileSelection = ref(0);
 const warning = computed(() => {
   const d = disk.value;
   return !d ? '' : d.free < 5e9 ? 'Very low space' : d.free < Math.min(d.capacity * 0.1, 15e9) ? 'Low space' : '';
 });
-function include(personal: boolean, libraries: boolean) {
-  if (!controls) return;
-  if (controls.mapping) controls.stopMap();
-  void controls.mapDrive(personal, libraries);
-}
 const trashIssue = ref('');
 async function openTrash() {
   if (!props.context.visible || props.context.busy) return;
@@ -63,6 +83,11 @@ const target = computed(() => {
 });
 const potential = computed(() => amount.value + fileSelection.value);
 const remaining = computed(() => Math.max(0, target.value - potential.value));
+const suggestion = computed(() =>
+  towardHiddenGoal(places(drive.value, groups.value, props.context.snapshot?.platform ?? ''), remaining.value).find(
+    (r) => r.answer !== 'safe',
+  ),
+);
 const fill = computed(() => towardsGoal(groups.value, target.value, amount.value));
 type Action = 'tidy' | 'shrink' | 'move' | 'large';
 const mode = ref<Action>();
@@ -81,6 +106,10 @@ const downloads = computed(() => drive.value?.rows.find((row) => row.name === 'D
 watch(
   () => props.context.guidedTask,
   (id) => {
+    if (id === 'hidden') {
+      mode.value = undefined;
+      reveal();
+    } else if (!id) showUnknown.value = false;
     if (id === 'tidy' || id === 'shrink' || id === 'move') mode.value = id;
   },
   { immediate: true },
@@ -103,18 +132,31 @@ const last = computed(() =>
 watch(drive, (_, previous) => {
   fileSelection.value = 0;
   if (previous?.space?.continuing && facts.value && !facts.value.continuing) return;
-  showUnknown.value = false;
+  if (!props.context.visible) showUnknown.value = false;
   section.value = '';
   selected.value = '';
-  if (controls?.personal === personal.value && !!controls?.libraries === libraries.value) prior.value = previous;
+  if (drive.value && controls?.personal === personal.value && !!controls?.libraries === libraries.value) prior.value = previous;
   else prior.value = null;
   personal.value = !!controls?.personal;
   libraries.value = !!controls?.libraries;
 });
 watch(
-  () => props.context.visible,
-  (shown) => {
-    if (shown && controls && !controls.mapping && (!controls.mappedAt || Date.now() - controls.mappedAt > 60_000))
+  [
+    () => props.context.visible,
+    () => props.active,
+    () => settings.careFolderChoice,
+    () => settings.careProtectedChoice,
+    savingSettings,
+  ],
+  ([shown, active]) => {
+    if (
+      shown &&
+      active &&
+      !savingSettings.value &&
+      controls &&
+      !controls.mapping &&
+      (!controls.mappedAt || Date.now() - controls.mappedAt > 60_000)
+    )
       void controls.mapDrive();
   },
   { immediate: true },
@@ -149,12 +191,16 @@ const title = computed(() => {
 });
 function open(row: CareRow | null) {
   if (chart.value && !part.value && row?.name === unknownLabel) {
-    showUnknown.value = true;
+    reveal('unknown');
     return;
   }
   if (row?.name === smallerLabel) {
     showList.value = true;
     selected.value = '';
+    return;
+  }
+  if (row && facts.value?.hidden && (part.value || !row.breakdown?.length)) {
+    reveal(part.value?.name ?? row.name);
     return;
   }
   if (row?.directory && row.breakdown?.length) {
@@ -191,335 +237,412 @@ const icons: Record<string, 'folder' | 'photo' | 'package' | 'speed' | 'space'> 
 </script>
 <template>
   <div class="drive-view" data-testid="sc-drive-map">
-    <header>
+    <section v-if="showChoice" class="scope-prompt" data-testid="sc-folder-prompt">
+      <CareIcon name="space" />
       <div>
-        <button
-          v-if="part && !mode"
-          class="link"
-          @click="
-            section = '';
-            selected = '';
-            showList = false;
-          "
-        >
-          ‹ This computer
-        </button>
-        <h2>{{ title }}</h2>
-        <p v-if="disk">
-          {{ bytes(disk.free) }} free of {{ bytes(disk.capacity) }} · {{ last }} <span v-if="warning">· {{ warning }}</span>
-        </p>
-        <p v-else-if="!controls?.mapping">Drive capacity unavailable</p>
-        <p v-if="facts?.additional != null">macOS may make {{ bytes(facts.additional) }} more available</p>
-        <div v-if="disk" class="gauge" aria-hidden="true"><i :style="{ width: disk.percent + '%' }"></i></div>
-      </div>
-      <div class="goal" role="group" aria-label="Space goal">
-        <span>I need</span>
-        <button v-for="size in [10, 20, 50]" :key="size" :aria-pressed="!custom && goal === size" @click="selectGoal(size)">
-          {{ size }} GB
-        </button>
-        <button :aria-pressed="custom" @click="custom = !custom">Other</button>
-        <input
-          v-if="custom"
-          v-model="requested"
-          type="number"
-          aria-label="Custom goal in GB"
-          placeholder="GB"
-          min="0.01"
-          max="1000000"
-          step="0.01"
-        />
-      </div>
-    </header>
-    <div class="workbench" :class="{ short: target || potential }">
-      <SpaceActions
-        v-if="mode"
-        :mode="mode"
-        :context="context"
-        :downloads="downloads"
-        @selected="fileSelection = $event"
-        @close="mode = undefined"
-      />
-      <section v-else-if="showUnknown && chart" class="coverage" aria-label="Not identified">
-        <button class="link" @click="showUnknown = false">‹ Space Map</button>
-        <CareIcon name="gear" />
-        <h3>{{ bytes(chart.unknown) }} not identified</h3>
-        <p>{{ bytes(chart.identified) }} measured · {{ bytes(chart.used) }} in use</p>
-        <p v-if="!chart.reliable">File allocations overlap or the drive changed. A fresh check may help.</p>
+        <h2>See your whole drive</h2>
         <p>
-          {{
-            context.snapshot?.platform === 'macos'
-              ? 'Snapshots, shared APFS storage, system files and protected app data'
-              : context.snapshot?.platform === 'windows'
-                ? 'Restore points, Windows updates, system files and other accounts'
-                : 'Reserved blocks, system files, mounted folders and other accounts'
-          }}
-          can use this space.
+          To explain hidden space, Computer Care checks names and sizes in your home folder and looks for apps on connected
+          drives.
         </p>
-        <p v-if="facts?.reasons.length">Unavailable · {{ facts.reasons.join(', ') }}</p>
-        <p v-if="facts?.cloud">{{ plural(facts.cloud, 'cloud entry', 'cloud entries') }} skipped</p>
-        <p v-if="!controls?.personal || !controls.libraries">
-          With your permission, check local Downloads, Documents, Desktop, pictures, music, movies, projects, backups and app
-          data. Names stay in this tab.
-        </p>
-        <button
-          v-if="controls && (!controls.personal || !controls.libraries)"
-          class="primary-action"
-          @click="include(true, true)"
-        >
-          Include local folders
-        </button>
-        <button v-else-if="controls" @click="include(true, true)">Recheck local folders</button>
-      </section>
-      <div
-        v-else
-        class="map"
-        data-testid="sc-auto-blocks"
-        role="group"
-        :aria-label="facts ? 'Space used on disk' : 'Measured file sizes'"
-      >
-        <button
-          v-for="(tile, index) in tiles"
-          :key="index"
-          class="block"
-          :data-testid="!part && tile.row?.name === unknownLabel ? 'sc-unidentified' : undefined"
-          :class="{ small: tile.width < 21 || tile.height < 25, single: tiles.length === 1 }"
-          :style="{ left: tile.x + '%', top: tile.y + '%', width: tile.width + '%', height: tile.height + '%' }"
-          :aria-label="(tile.row?.name ?? 'Other measured items') + ', ' + bytes(tile.size)"
-          :title="(tile.row?.name ?? 'Other measured items') + ' · ' + exact(tile.size)"
-          :aria-pressed="!!selected && tile.row?.name === selected"
-          @click="open(tile.row)"
-        >
-          <span>
-            <NativeAppIcon
-              v-if="tile.row && artwork(tile.row) && tile.height >= 20 && tile.width >= 14"
-              :token="artwork(tile.row)"
-              :name="tile.row.name"
-              :size="48"
-            />
-            <CareIcon v-else-if="tile.height >= 20 && tile.width >= 14" :name="blockIcon(tile.row?.name ?? 'Other')" />
-            <bdi>{{ tile.row?.name ?? 'Other' }}</bdi><small
-              >{{ tile.row?.skipped ? 'At least ' : '' }}{{ bytes(tile.size) }}</small
-            >
-          </span>
-        </button>
-        <div v-if="!tiles.length && disk && !controls?.mapping" class="waiting">
-          <CareIcon name="space" />
-          <strong>{{ bytes(disk.used) }} in use</strong>
-          <span>{{ controls?.personal ? 'No file sizes available for this map.' : 'Personal folders are not included.' }}</span>
-          <button v-if="controls && !controls.personal" class="primary-action" @click="controls.mapDrive(true)">
-            Include Downloads, Desktop and Documents
+        <p>It does not read file contents. Nothing leaves this computer or changes without you.</p>
+        <div class="scope-buttons">
+          <button
+            type="button"
+            class="primary-action"
+            data-testid="sc-allow-folders"
+            :disabled="!!savingSettings"
+            @click="saveSettings({ careFolderChoice: true })"
+          >
+            Look at my folders
+          </button>
+          <button
+            type="button"
+            data-testid="sc-decline-folders"
+            :disabled="!!savingSettings"
+            @click="saveSettings({ careFolderChoice: false })"
+          >
+            Not now
           </button>
         </div>
-        <div v-else-if="!tiles.length" class="waiting" role="status">
-          <CareIcon name="space" />
-          <span>{{
-            controls?.mapping
-              ? 'Measuring local files…'
-              : drive
-                ? 'No files measured in these locations.'
-                : 'Drive map unavailable.'
-          }}</span>
-        </div>
       </div>
-      <aside>
-        <h3 v-if="groups.length || growth.length">Good places to start</h3>
-        <button
-          v-for="item in groups"
-          :key="item.key"
-          class="option"
-          :aria-pressed="item.selected ? 'true' : item.picked ? 'mixed' : 'false'"
-          @click="plan?.toggle(item.key)"
-        >
-          <CareIcon
-            :name="
-              item.kind === 'project'
-                ? 'code'
-                : item.kind === 'copies'
-                  ? 'folder'
-                  : item.kind === 'leftovers'
-                    ? 'apps'
-                    : item.kind === 'privacy'
-                      ? 'privacy'
-                      : 'clean'
+    </section>
+    <HiddenSpace
+      v-else-if="showUnknown"
+      :drive="drive"
+      :context="context"
+      :loading="!!controls?.mapping"
+      :initial="selectedArea"
+      :remaining="remaining"
+      @navigate="navigateSection"
+      @back="showUnknown = false"
+      @large="large"
+    />
+    <template v-else>
+      <header>
+        <div>
+          <button
+            v-if="part && !mode"
+            class="link"
+            @click="
+              section = '';
+              selected = '';
+              showList = false;
             "
+          >
+            ‹ This computer
+          </button>
+          <h2>{{ title }}</h2>
+          <button
+            v-if="!mode && (hidden || chart?.unknown || part)"
+            type="button"
+            class="link hidden-link"
+            data-testid="sc-hidden-open"
+            @click="reveal(section)"
+          >
+            {{ part ? 'Help me decide' : hidden ? bytes(hidden) + ' in hidden places · See what it is' : 'Explain hidden space' }}
+            ›
+          </button>
+          <p v-if="disk">
+            {{ bytes(disk.free) }} free of {{ bytes(disk.capacity) }} · {{ last }} <span v-if="warning">· {{ warning }}</span>
+          </p>
+          <p v-else-if="!controls?.mapping">Drive capacity unavailable</p>
+          <p v-if="facts?.additional != null">macOS may make {{ bytes(facts.additional) }} more available</p>
+          <div v-if="disk" class="gauge" aria-hidden="true"><i :style="{ width: disk.percent + '%' }"></i></div>
+        </div>
+        <div class="goal" role="group" aria-label="Space goal">
+          <span>I need</span>
+          <button v-for="size in [10, 20, 50]" :key="size" :aria-pressed="!custom && goal === size" @click="selectGoal(size)">
+            {{ size }} GB
+          </button>
+          <button :aria-pressed="custom" @click="custom = !custom">Other</button>
+          <input
+            v-if="custom"
+            v-model="requested"
+            type="number"
+            aria-label="Custom goal in GB"
+            placeholder="GB"
+            min="0.01"
+            max="1000000"
+            step="0.01"
           />
-          <span
-            ><bdi>{{ item.name }}</bdi
-            ><small>{{
-              item.kind === 'project'
-                ? 'Builds may take longer'
-                : item.kind === 'copies'
-                  ? 'A keeper stays in each group'
-                  : item.kind === 'leftovers'
-                    ? 'After app removal'
-                    : item.kind === 'privacy'
-                      ? 'Page cache only'
-                      : item.safety === 'Rebuilds itself'
-                        ? 'Rebuilds itself'
-                        : 'May download again'
-            }}</small></span
+        </div>
+      </header>
+      <div class="workbench" :class="{ short: target || potential }">
+        <SpaceActions
+          v-if="mode"
+          :mode="mode"
+          :context="context"
+          :downloads="downloads"
+          @selected="fileSelection = $event"
+          @close="mode = undefined"
+        />
+        <div
+          v-else
+          class="map"
+          data-testid="sc-auto-blocks"
+          role="group"
+          :aria-label="facts ? 'Space used on disk' : 'Measured file sizes'"
+        >
+          <button
+            v-for="(tile, index) in tiles"
+            :key="index"
+            class="block"
+            :data-testid="!part && tile.row?.name === unknownLabel ? 'sc-unidentified' : undefined"
+            :class="{ small: tile.width < 21 || tile.height < 25, single: tiles.length === 1 }"
+            :style="{ left: tile.x + '%', top: tile.y + '%', width: tile.width + '%', height: tile.height + '%' }"
+            :aria-label="(tile.row?.name ?? 'Other measured items') + ', ' + bytes(tile.size)"
+            :title="(tile.row?.name ?? 'Other measured items') + ' · ' + exact(tile.size)"
+            :aria-pressed="!!selected && tile.row?.name === selected"
+            @click="open(tile.row)"
           >
-          <strong>{{ bytes(item.bytes) }}</strong>
-          <i aria-hidden="true">{{ item.selected ? '✓' : item.picked ? '−' : '' }}</i>
-        </button>
-        <button v-if="growth[0]" class="option" @click="showList = true">
-          <CareIcon name="speed" /><span
-            >What grew<small>{{ growth[0].name }} · {{ bytes(growth[0].bytes) }} more</small></span
+            <span>
+              <NativeAppIcon
+                v-if="tile.row && artwork(tile.row) && tile.height >= 20 && tile.width >= 14"
+                :token="artwork(tile.row)"
+                :name="tile.row.name"
+                :size="48"
+              />
+              <CareIcon v-else-if="tile.height >= 20 && tile.width >= 14" :name="blockIcon(tile.row?.name ?? 'Other')" />
+              <bdi>{{ tile.row?.name ?? 'Other' }}</bdi><small
+                >{{ tile.row?.skipped ? 'At least ' : '' }}{{ bytes(tile.size) }}</small
+              >
+            </span>
+          </button>
+          <div v-if="!tiles.length && disk && !controls?.mapping" class="waiting">
+            <CareIcon name="space" />
+            <strong>{{ bytes(disk.used) }} in use</strong>
+            <span>{{ controls?.personal ? 'No file sizes available for this map.' : 'Personal folders are not included.' }}</span>
+            <button v-if="controls && settings.careFolderChoice === false" @click="reveal('unknown')">
+              Check what is missing
+            </button>
+          </div>
+          <div v-else-if="!tiles.length" class="waiting" role="status">
+            <CareIcon name="space" />
+            <span>{{
+              controls?.mapping
+                ? 'Measuring local files…'
+                : drive
+                  ? 'No files measured in these locations.'
+                  : 'Drive map unavailable.'
+            }}</span>
+          </div>
+        </div>
+        <aside>
+          <h3 v-if="groups.length || growth.length">Good places to start</h3>
+          <button
+            v-for="item in groups"
+            :key="item.key"
+            class="option"
+            :aria-pressed="item.selected ? 'true' : item.picked ? 'mixed' : 'false'"
+            @click="plan?.toggle(item.key)"
           >
-        </button>
-        <template v-if="facts?.volumes?.length">
-          <h3>Other drives</h3>
-          <button v-for="(v, i) in facts.volumes" :key="i" class="option" @click="emit('choose')">
-            <CareIcon name="space" /><span
-              ><bdi>{{ v.name }}</bdi
-              ><small>{{ bytes(v.free) }} free of {{ bytes(v.capacity) }} · Choose a folder</small></span
+            <CareIcon
+              :name="
+                item.kind === 'project'
+                  ? 'code'
+                  : item.kind === 'copies'
+                    ? 'folder'
+                    : item.kind === 'leftovers'
+                      ? 'apps'
+                      : item.kind === 'privacy'
+                        ? 'privacy'
+                        : 'clean'
+              "
+            />
+            <span
+              ><bdi>{{ item.name }}</bdi
+              ><small>{{
+                item.kind === 'project'
+                  ? 'Builds may take longer'
+                  : item.kind === 'copies'
+                    ? 'A keeper stays in each group'
+                    : item.kind === 'leftovers'
+                      ? 'After app removal'
+                      : item.kind === 'privacy'
+                        ? 'Page cache only'
+                        : item.safety === 'Rebuilds itself'
+                          ? 'Rebuilds itself'
+                          : 'May download again'
+              }}</small></span
             >
+            <strong>{{ bytes(item.bytes) }}</strong>
+            <i aria-hidden="true">{{ item.selected ? '✓' : item.picked ? '−' : '' }}</i>
+          </button>
+          <button v-if="growth[0]" class="option" @click="showList = true">
+            <CareIcon name="speed" /><span
+              >What grew<small>{{ growth[0].name }} · {{ bytes(growth[0].bytes) }} more</small></span
+            >
+          </button>
+          <template v-if="facts?.volumes?.length">
+            <h3>Other drives</h3>
+            <button v-for="(v, i) in facts.volumes" :key="i" class="option" @click="emit('choose')">
+              <CareIcon name="space" /><span
+                ><bdi>{{ v.name }}</bdi
+                ><small>{{ bytes(v.free) }} free of {{ bytes(v.capacity) }} · Choose a folder</small></span
+              >
+            </button>
+          </template>
+          <button v-if="remaining && suggestion" class="option" @click="reveal('goal')">
+            <CareIcon :name="suggestion.icon" /><span>{{ suggestion.name }}<small>Consider for your goal</small></span
+            ><strong>{{ bytes(suggestion.allocated) }}</strong>
+          </button>
+          <button
+            type="button"
+            class="tool-trigger"
+            data-testid="sc-space-tools"
+            :aria-expanded="toolsOpen"
+            @click="toolsOpen = !toolsOpen"
+          >
+            <CareIcon name="apps" />All tools <span>{{ toolsOpen ? '−' : '+' }}</span>
+          </button>
+          <div v-if="toolsOpen" class="tools">
+            <button v-if="!groups.length" class="option" @click="emit('cleanup')">
+              <CareIcon name="clean" /><span>Clean up</span>
+            </button>
+            <button v-if="external" class="option" data-testid="sc-task-archive" @click="pickTask('archive')">
+              <CareIcon name="space" /><span>External drive detected<small>Compare with an archive</small></span>
+            </button>
+            <button
+              v-for="action in actions"
+              :key="action.id"
+              class="option"
+              :data-testid="'sc-space-action-' + action.id"
+              :aria-pressed="mode === action.id"
+              @click="mode = mode === action.id ? undefined : action.id"
+            >
+              <CareIcon :name="action.icon" /><span>{{ action.label }}</span>
+            </button>
+            <button
+              v-for="item in remainingTasks"
+              :key="item.id"
+              class="option"
+              :data-testid="'sc-task-' + item.id"
+              :aria-label="item.title"
+              @click="pickTask(item.id)"
+            >
+              <CareIcon :name="icons[item.id] ?? 'folder'" /><span>{{ item.title }}</span>
+            </button>
+          </div>
+        </aside>
+      </div>
+      <div v-if="target || potential" class="summary">
+        <div role="status">
+          <div class="sentence">
+            <strong v-if="amount">{{ bytes(amount) }} selected.</strong>
+            <small v-if="fileSelection">{{ bytes(fileSelection) }} in your file shortlist. No space freed yet.</small>
+            <span v-if="target">{{
+              remaining ? bytes(remaining) + ' to reach your goal.' : 'Selected sizes reach your goal.'
+            }}</span>
+            <small v-if="amount">Moving to Safety Net keeps the space in use.</small>
+          </div>
+          <progress
+            v-if="target"
+            aria-label="Selected size toward goal"
+            :value="Math.min(target, potential)"
+            :max="target"
+          ></progress>
+        </div>
+        <button v-if="fill.length" @click="suggest">Select caches for goal</button>
+        <button v-if="amount" class="primary-action" data-testid="sc-space-review" @click="plan?.review()">Review</button>
+      </div>
+      <div class="foot">
+        <span role="status">{{
+          controls?.mapIssue ||
+          (controls?.mapping
+            ? 'Still measuring…'
+            : drive?.truncated || drive?.skipped
+              ? 'Partial map · some areas skipped'
+              : 'Measured locations only')
+        }}</span>
+        <button v-if="section === 'Trash'" @click="openTrash">Open Trash</button>
+        <span v-if="trashIssue">{{ trashIssue }}</span>
+        <button v-if="controls?.mapping" @click="controls.stopMap()">Stop</button>
+        <button v-else-if="controls" @click="controls.mapDrive()">Recheck</button>
+        <button v-if="active" data-testid="sc-choose-folder" :disabled="!context.visible || context.busy" @click="emit('choose')">
+          {{ context.folder ? 'Change folder' : 'Another drive or folder' }}
+        </button>
+        <button @click="showList = !showList" :aria-expanded="showList">
+          {{ showList ? 'Hide details' : outside ? outside + ' more in details' : 'Details' }}
+        </button>
+      </div>
+      <div v-if="showList" class="detail">
+        <h3>Where did my space go?</h3>
+        <ManagedStorage
+          :platform="context.snapshot?.platform"
+          :rows="drive?.rows ?? []"
+          :enabled="context.visible && !context.busy"
+        />
+        <p v-if="context.snapshot?.platform === 'macos' && facts?.additional == null">
+          macOS did not report how much extra space could become available.
+        </p>
+        <p>
+          Drive usage includes reserved space and snapshots. Files are measured by their on-disk allocation. Hard links count
+          once. Shared blocks may overlap.
+        </p>
+        <p v-if="settings.careFolderChoice === false">Personal folders are off. Change this in Always leave.</p>
+        <p v-if="chart">
+          Measured files use {{ exact(chart.identified) }} of {{ exact(chart.used) }}. Small blocks are enlarged for readability.
+        </p>
+        <p v-if="facts?.reasons.length">Not checked · {{ facts.reasons.join(', ') }}</p>
+        <p v-if="facts?.cloud">{{ plural(facts.cloud, 'cloud entry', 'cloud entries') }} skipped</p>
+        <p v-if="facts?.volumes.length">To eject, finish transfers and use your system’s Eject control.</p>
+
+        <p v-if="drive?.skipped">{{ plural(drive.skipped, 'entry', 'entries') }} unavailable or protected</p>
+        <p v-if="drive?.linked">{{ plural(drive.linked, 'repeated link') }} counted once</p>
+        <p v-if="drive?.truncated">Check limit reached. Other files may use space.</p>
+        <button v-for="row in rows" :key="row.name" class="item" :class="{ chosen: row.name === selected }" @click="open(row)">
+          <NativeAppIcon v-if="artwork(row)" :token="artwork(row)" :name="row.name" :size="48" />
+          <CareIcon v-else :name="blockIcon(row.name)" />
+          <bdi>{{ row.name }}</bdi>
+          <span v-if="row.modified">Latest file · {{ new Date(row.modified).toLocaleDateString() }}</span>
+          <span v-else-if="(part || row.name !== unknownLabel) && (!row.skipped || row.files)"
+            >{{ row.skipped ? 'At least ' : '' }}{{ plural(row.files, 'file') }}</span
+          >
+          <span>{{ row.skipped && !row.files ? 'Unknown' : (row.skipped ? 'At least ' : '') + exact(row.logical) }}</span>
+        </button>
+        <template v-if="largest.length">
+          <h3>Largest files in included folders</h3>
+          <button
+            v-for="(item, index) in largest"
+            :key="index"
+            class="item"
+            @click="
+              mode = 'large';
+              showList = false;
+            "
+          >
+            <CareIcon :name="blockIcon(item.name)" /><bdi>{{ item.name }}</bdi
+            ><span>{{ bytes(item.allocated ?? item.logical) }}</span>
           </button>
         </template>
-        <h3>All tools</h3>
-        <div class="tools">
-          <button v-if="!groups.length" class="option" @click="emit('cleanup')">
-            <CareIcon name="clean" /><span>Clean up</span>
-          </button>
-          <button v-if="external" class="option" data-testid="sc-task-archive" @click="pickTask('archive')">
-            <CareIcon name="space" /><span>External drive detected<small>Compare with an archive</small></span>
-          </button>
-          <button
-            v-for="action in actions"
-            :key="action.id"
-            class="option"
-            :data-testid="'sc-space-action-' + action.id"
-            :aria-pressed="mode === action.id"
-            @click="mode = mode === action.id ? undefined : action.id"
-          >
-            <CareIcon :name="action.icon" /><span>{{ action.label }}</span>
-          </button>
-          <button
-            v-for="item in remainingTasks"
-            :key="item.id"
-            class="option"
-            :data-testid="'sc-task-' + item.id"
-            :aria-label="item.title"
-            @click="pickTask(item.id)"
-          >
-            <CareIcon :name="icons[item.id] ?? 'folder'" /><span>{{ item.title }}</span>
-          </button>
-        </div>
-      </aside>
-    </div>
-    <div v-if="target || potential" class="summary">
-      <div role="status">
-        <div class="sentence">
-          <strong v-if="amount">{{ bytes(amount) }} selected.</strong>
-          <small v-if="fileSelection">{{ bytes(fileSelection) }} in your file shortlist. No space freed yet.</small>
-          <span v-if="target">{{
-            remaining ? bytes(remaining) + ' to reach your goal.' : 'Selected sizes reach your goal.'
-          }}</span>
-          <small v-if="amount">Moving to Safety Net keeps the space in use.</small>
-        </div>
-        <progress
-          v-if="target"
-          aria-label="Selected size toward goal"
-          :value="Math.min(target, potential)"
-          :max="target"
-        ></progress>
       </div>
-      <button v-if="fill.length" @click="suggest">Select caches for goal</button>
-      <button v-if="amount" class="primary-action" data-testid="sc-space-review" @click="plan?.review()">Review</button>
-    </div>
-    <div class="foot">
-      <span role="status">{{
-        controls?.mapIssue ||
-        (controls?.mapping
-          ? 'Still measuring…'
-          : drive?.truncated || drive?.skipped
-            ? 'Partial map · some areas skipped'
-            : 'Measured locations only')
-      }}</span>
-      <button v-if="section === 'Trash'" @click="openTrash">Open Trash</button>
-      <span v-if="trashIssue">{{ trashIssue }}</span>
-      <button v-if="controls?.mapping" @click="controls.stopMap()">Stop</button>
-      <button v-else-if="controls" @click="controls.mapDrive()">Recheck</button>
-      <button
-        v-if="controls && (tiles.length || !disk || controls.personal)"
-        @click="include(!controls.personal, controls.personal ? false : !!controls.libraries)"
-      >
-        {{ controls.personal ? 'Exclude personal folders' : 'Include Downloads, Desktop and Documents' }}
-      </button>
-      <button v-if="active" data-testid="sc-choose-folder" :disabled="!context.visible || context.busy" @click="emit('choose')">
-        {{ context.folder ? 'Change folder' : 'Another drive or folder' }}
-      </button>
-      <button @click="showList = !showList" :aria-expanded="showList">
-        {{ showList ? 'Hide details' : outside ? outside + ' more in details' : 'Details' }}
-      </button>
-    </div>
-    <div v-if="showList" class="detail">
-      <h3>Where did my space go?</h3>
-      <ManagedStorage
-        :platform="context.snapshot?.platform"
-        :rows="drive?.rows ?? []"
-        :enabled="context.visible && !context.busy"
-      />
-      <p v-if="context.snapshot?.platform === 'macos' && facts?.additional == null">
-        macOS did not report how much extra space could become available.
-      </p>
-      <p>
-        Drive usage includes reserved space and snapshots. Files are measured by their on-disk allocation. Hard links count once.
-        Shared blocks may overlap.
-      </p>
-      <p v-if="!controls?.personal">Downloads, Desktop and Documents · Not included</p>
-      <button
-        v-if="controls"
-        type="button"
-        class="link"
-        data-testid="sc-drive-libraries"
-        @click="include(controls.personal, !controls.libraries)"
-      >
-        {{ controls.libraries ? 'Exclude' : 'Include' }} Pictures, Music, Movies, Videos, Projects, app data, phone backups,
-        virtual machines and Trash
-      </button>
-      <p v-if="controls">
-        Only local folders at home with these names. Largest file names appear here. This choice lasts for this tab.
-      </p>
-      <p v-if="chart">
-        Measured files use {{ exact(chart.identified) }} of {{ exact(chart.used) }}. Small blocks are enlarged for readability.
-      </p>
-      <p v-if="facts?.reasons.length">Not checked · {{ facts.reasons.join(', ') }}</p>
-      <p v-if="facts?.cloud">{{ plural(facts.cloud, 'cloud entry', 'cloud entries') }} skipped</p>
-      <p v-if="facts?.volumes.length">To eject, finish transfers and use your system’s Eject control.</p>
-
-      <p v-if="drive?.skipped">{{ plural(drive.skipped, 'entry', 'entries') }} unavailable or protected</p>
-      <p v-if="drive?.linked">{{ plural(drive.linked, 'repeated link') }} counted once</p>
-      <p v-if="drive?.truncated">Check limit reached. Other files may use space.</p>
-      <button v-for="row in rows" :key="row.name" class="item" :class="{ chosen: row.name === selected }" @click="open(row)">
-        <NativeAppIcon v-if="artwork(row)" :token="artwork(row)" :name="row.name" :size="48" />
-        <CareIcon v-else :name="blockIcon(row.name)" />
-        <bdi>{{ row.name }}</bdi>
-        <span v-if="row.modified">Latest file · {{ new Date(row.modified).toLocaleDateString() }}</span>
-        <span v-else-if="(part || row.name !== unknownLabel) && (!row.skipped || row.files)"
-          >{{ row.skipped ? 'At least ' : '' }}{{ plural(row.files, 'file') }}</span
-        >
-        <span>{{ row.skipped && !row.files ? 'Unknown' : (row.skipped ? 'At least ' : '') + exact(row.logical) }}</span>
-      </button>
-      <template v-if="largest.length">
-        <h3>Largest files in included folders</h3>
-        <button
-          v-for="(item, index) in largest"
-          :key="index"
-          class="item"
-          @click="
-            mode = 'large';
-            showList = false;
-          "
-        >
-          <CareIcon :name="blockIcon(item.name)" /><bdi>{{ item.name }}</bdi
-          ><span>{{ bytes(item.allocated ?? item.logical) }}</span>
-        </button>
-      </template>
-    </div>
+    </template>
   </div>
 </template>
 <style scoped>
+.scope-prompt {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4cqw;
+  flex: 1;
+  padding: 3cqw;
+}
+.scope-prompt > img {
+  width: min(27cqw, 310px);
+}
+.scope-prompt > div {
+  max-width: 510px;
+  font-size: clamp(15px, 1.6cqw, 21px);
+  line-height: 1.45;
+}
+.scope-prompt h2 {
+  font: 550 clamp(26px, 3.8cqw, 52px)/1.04 var(--display);
+  letter-spacing: -0.04em;
+}
+.scope-buttons,
+.tool-trigger {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.scope-buttons button,
+.tool-trigger {
+  border-radius: 14px;
+  padding: 12px 16px;
+  background: #ffffff1a;
+  color: white;
+  font-weight: 500;
+}
+.scope-buttons .primary-action {
+  background: white;
+  color: #004059;
+}
+.tool-trigger {
+  width: 100%;
+  margin-top: 8px;
+  cursor: pointer;
+  border: none;
+}
+.tool-trigger img {
+  width: 36px;
+}
+.tool-trigger span {
+  margin-left: auto;
+}
+.hidden-link {
+  display: block;
+  color: #a6ffda;
+  margin: 4px 0;
+}
+@container (max-width:600px) {
+  .scope-prompt {
+    flex-direction: column;
+  }
+}
+
 .drive-view {
   display: flex;
   flex-direction: column;

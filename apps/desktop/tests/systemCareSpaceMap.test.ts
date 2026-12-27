@@ -1,3 +1,5 @@
+import { settings as accessSettings } from '@/lib/store';
+import { beforeEach as prepareMap } from 'vitest';
 import { computed, defineComponent, h, nextTick } from 'vue';
 import { flushPromises, mount } from '@vue/test-utils';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -113,6 +115,7 @@ it('keeps unavailable file totals and unreadable Recovery separate from empty re
       },
     },
   });
+  await panel.get('[data-testid=sc-space-tools]').trigger('click');
   await panel.get('[data-testid=sc-task-large]').trigger('click');
   expect(panel.text()).toContain('Size not known');
   expect(panel.text()).not.toContain('0 B in this list');
@@ -212,4 +215,8 @@ it('switches between previews without losing linked zoom and explains the larger
   expect(panel.get('.stage > div').attributes('style')).toContain('display: none');
   expect(panel.get('img[alt^=Right]').attributes('style')).toContain('scale(2)');
   panel.unmount();
+});
+
+prepareMap(() => {
+  accessSettings.careFolderChoice = false;
 });

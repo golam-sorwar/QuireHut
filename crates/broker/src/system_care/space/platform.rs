@@ -133,7 +133,7 @@ fn describe(path: &Path, name: String) -> Option<CareDriveVolume> {
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn volumes(home: &Path) -> Vec<CareDriveVolume> {
+pub(super) fn roots(home: &Path) -> Vec<std::path::PathBuf> {
     use std::{
         ffi::{CStr, OsStr},
         mem::size_of_val,
@@ -164,14 +164,14 @@ pub(super) fn volumes(home: &Path) -> Vec<CareDriveVolume> {
             if path.parent()? != Path::new("/Volumes") || home.starts_with(path) {
                 return None;
             }
-            describe(path, super::label(path.file_name()?))
+            Some(path.to_path_buf())
         })
         .take(16)
         .collect()
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn volumes(home: &Path) -> Vec<CareDriveVolume> {
+pub(super) fn roots(home: &Path) -> Vec<std::path::PathBuf> {
     use std::io::Read;
     let mut text = String::new();
     if fs::File::open("/proc/self/mountinfo")
@@ -195,30 +195,124 @@ pub(super) fn volumes(home: &Path) -> Vec<CareDriveVolume> {
             {
                 return None;
             }
-            describe(path, super::label(path.file_name()?))
+            Some(path.to_path_buf())
         })
         .take(16)
         .collect()
 }
 
 #[cfg(windows)]
-pub(super) fn volumes(home: &Path) -> Vec<CareDriveVolume> {
+pub(super) fn roots(home: &Path) -> Vec<std::path::PathBuf> {
     use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
     // SAFETY: GetLogicalDrives takes no arguments.
     let mask = unsafe { GetLogicalDrives() };
     (b'A'..=b'Z')
         .filter_map(|letter| {
             let root = [letter as u16, 58, 92, 0];
+            let path = format!("{}:\\", letter as char);
+            if !super::super::insight::local_mount(Path::new(&path)) {
+                return None;
+            }
             // SAFETY: root is a NUL-terminated drive designator. Ignore remote and optical drives.
             if mask & (1u32 << (letter - b'A')) == 0 || !matches!(unsafe { GetDriveTypeW(root.as_ptr()) }, 2 | 3) {
                 return None;
             }
-            let path = format!("{}:\\", letter as char);
             if home.starts_with(&path) || home.starts_with(format!("\\\\?\\{path}")) {
                 return None;
             }
-            describe(Path::new(&path), format!("Drive {}", letter as char))
+            Some(std::path::PathBuf::from(path))
         })
         .take(16)
+        .collect()
+}
+
+pub(super) fn volumes(home: &Path) -> Vec<CareDriveVolume> {
+    super::connected_roots(home)
+        .into_iter()
+        .filter_map(|path| {
+            #[cfg(windows)]
+            let name = format!("Drive {}", path.to_str()?.chars().next()?);
+            #[cfg(unix)]
+            let name = super::label(path.file_name()?);
+            describe(&path, name)
+        })
+        .collect()
+}
+
+// The sealed macOS System snapshot, VM and Data are separate devices.
+// Only include the system roots if both are local APFS mounts of the
+// *same* boot container with a common capacity. Never broaden a file scope.
+#[cfg(target_os = "macos")]
+pub(super) fn shared_system(home: &Path, area: &Path) -> bool {
+    use std::{
+        ffi::{CStr, CString},
+        os::unix::ffi::OsStrExt,
+    };
+    fn member(path: &Path, expected: &str) -> Option<u32> {
+        let c = CString::new(path.as_os_str().as_bytes()).ok()?;
+        // SAFETY: statfs writes one plain C record, and c is NUL terminated.
+        let mut info: libc::statfs = unsafe { std::mem::zeroed() };
+        if unsafe { libc::statfs(c.as_ptr(), &mut info) } != 0 || info.f_flags & libc::MNT_LOCAL as u32 == 0 {
+            return None;
+        }
+        let kind = info.f_fstypename.map(|b| b as u8);
+        let point = info.f_mntonname.map(|b| b as u8);
+        if CStr::from_bytes_until_nul(&kind).ok()?.to_bytes() != b"apfs"
+            || CStr::from_bytes_until_nul(&point).ok()?.to_bytes() != expected.as_bytes()
+        {
+            return None;
+        }
+        let source = info.f_mntfromname.map(|b| b as u8);
+        let name = CStr::from_bytes_until_nul(&source)
+            .ok()?
+            .to_str()
+            .ok()?
+            .strip_prefix("/dev/disk")?;
+        let (container, volume) = name.split_once('s')?;
+        if !volume.split('s').all(|n| n.parse::<u32>().is_ok()) {
+            return None;
+        }
+        container.parse().ok()
+    }
+    let mount = if area == Path::new("/private/var/vm") {
+        "/System/Volumes/VM"
+    } else if area == Path::new("/System/Applications") || area == Path::new("/System/Library") {
+        "/"
+    } else {
+        return false;
+    };
+    member(home, "/System/Volumes/Data")
+        .zip(member(area, mount))
+        .is_some_and(|(a, b)| a == b)
+        && ff_export::disk::space(home)
+            .zip(ff_export::disk::space(area))
+            .is_some_and(|((_, a), (_, b))| a == b && a > 0)
+}
+
+// Scope::accepts rejects changes of device. Linux bind mounts can have
+// the same device, so skip their roots before looking up child metadata.
+#[cfg(target_os = "linux")]
+pub(super) fn boundaries() -> Option<std::collections::HashSet<std::path::PathBuf>> {
+    use std::io::Read;
+    let mut text = String::new();
+    fs::File::open("/proc/self/mountinfo")
+        .ok()?
+        .take((1 << 20) + 1)
+        .read_to_string(&mut text)
+        .ok()?;
+    if text.len() > 1 << 20 {
+        return None;
+    }
+    text.lines()
+        .map(|line| {
+            let root = line
+                .split_ascii_whitespace()
+                .nth(4)?
+                .replace("\\040", " ")
+                .replace("\\011", "\t")
+                .replace("\\012", "\n")
+                .replace("\\134", "\\");
+            Some(std::path::PathBuf::from(root))
+        })
         .collect()
 }

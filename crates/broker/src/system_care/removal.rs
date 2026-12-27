@@ -100,7 +100,14 @@ impl Entry {
                 .as_ref()
                 .map_or_else(|| self.app.source.into(), Package::detail),
             state,
-            leftovers: state == "absent" && super::cleanup::known_label(&self.app.name),
+            // An exact user Flatpak ID is a namespace attested by the local
+            // package manager. A desktop file with the same name is not.
+            leftovers: state == "absent"
+                && (super::cleanup::known_label(&self.app.name)
+                    || (cfg!(target_os = "linux")
+                        && self.app.source == "Flatpak"
+                        && self.app.account
+                        && self.package.is_some())),
         }
     }
 
@@ -108,6 +115,9 @@ impl Entry {
         if self.package.is_none() {
             return Err(expired());
         }
+        // A reversible Finder Trash request confirms the displayed name by
+        // button. Irreversible uninstallers require exact text entry in the UI.
+        // Both pass through the same broker check and single-use guard.
         confirm_once(&mut self.used, self.start.elapsed(), &self.app.name, confirmation)
     }
 

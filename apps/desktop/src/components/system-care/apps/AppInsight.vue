@@ -86,77 +86,83 @@ const shown = ref(5);
     </template>
     <p v-for="reason in reasons" :key="reason" class="hint">{{ reason }}</p>
   </section>
-  <section v-if="area === 'overview' && row.current && row.source.kind !== 'data'" class="detail">
-    <div class="care-actions">
-      <span class="grow">Activity</span>
-      <button
-        type="button"
-        class="btn quiet"
-        :disabled="disabled || pending"
-        data-testid="sc-app-activity"
-        @click="emit('measure')"
-      >
-        <AppIcon :name="sample ? 'retry' : 'scan'" :size="16" />{{
-          pending ? 'Checking…' : sample ? 'Check again' : 'Check processes'
-        }}
-      </button>
-    </div>
-    <div role="status" data-testid="sc-app-activity-status">
-      <p v-if="failed" class="hint">Couldn’t read activity. Try again.</p>
-      <template v-else-if="sample">
-        <p class="hint">
-          {{ new Date(sample.observedAt).toLocaleTimeString() }} · {{ sample.partial ? 'Partial sample' : 'Process sample' }}
-        </p>
-        <template v-if="matches.length">
-          <div v-for="(match, index) in matches" :key="index" class="sample">
-            <span class="grow"
-              ><bdi>{{ match.name }}</bdi> · {{ plural(match.instances, 'process', 'processes') }}</span
-            >
-            <span>{{
-              match.cpuPercent == null
-                ? 'CPU unknown'
-                : match.cpuPercent.toLocaleString(undefined, { maximumFractionDigits: 1 }) + '% CPU'
-            }}</span>
-            <span>{{ match.memoryBytes == null ? 'Memory unknown' : bytes(match.memoryBytes) + ' memory' }}</span>
-            <span v-if="match.cpuPercent !== null" class="rail" aria-hidden="true"
-              ><span :style="{ width: Math.min(100, Math.max(0, match.cpuPercent)) + '%' }"
-            /></span>
-          </div>
-          <p class="hint">Same name only. The owner and reason for starting are unknown.</p>
-        </template>
-        <p v-else class="hint">No matching name in this sample. The app could still be running.</p>
-      </template>
-      <p class="hint" v-else-if="!pending">Compare process names on this computer.</p>
-    </div>
-  </section>
-  <section v-if="related.length" class="detail" data-testid="sc-app-connections">
-    <div class="care-actions">
-      <AppIcon name="nodes" :size="17" />
-      <span>{{ plural(related.length, 'possible connection') }}</span>
-    </div>
-    <p class="hint">Similar names don’t establish ownership.</p>
-    <button
-      v-for="{ other, reason } in related.slice(0, shown)"
-      :key="other.id"
-      type="button"
-      class="relation"
-      :disabled="disabled"
-      @click="emit('inspect', other.id)"
-    >
-      <AppIcon
-        :name="({ app: 'apps', startup: 'play', data: 'folder', background: 'layers' } as const)[other.source.kind]"
-        :size="18"
-      />
-      <span>
-        <bdi>{{ other.name }}</bdi>{{ other.entry.version ? ' · ' + other.entry.version : '' }}
-        <span class="hint"
-          >{{ evidence[other.source.kind] }} · {{ other.source.label }} · {{ scope(other.source) }} · {{ reason }}</span
+  <details v-if="area === 'overview' && row.current && row.source.kind !== 'data'">
+    <summary><AppIcon name="scan" :size="16" /> Activity details</summary>
+    <section class="detail">
+      <div class="care-actions">
+        <span class="grow">Activity</span>
+        <button
+          type="button"
+          class="btn quiet"
+          :disabled="disabled || pending"
+          data-testid="sc-app-activity"
+          @click="emit('measure')"
         >
-      </span>
-      <AppIcon name="chevron" :size="15" />
-    </button>
-    <button v-if="related.length > shown" type="button" class="btn quiet" @click="shown += 5">Show more matches</button>
-  </section>
+          <AppIcon :name="sample ? 'retry' : 'scan'" :size="16" />{{
+            pending ? 'Checking…' : sample ? 'Check again' : 'Check processes'
+          }}
+        </button>
+      </div>
+      <div role="status" data-testid="sc-app-activity-status">
+        <p v-if="failed" class="hint">Couldn’t read activity. Try again.</p>
+        <template v-else-if="sample">
+          <p class="hint">
+            {{ new Date(sample.observedAt).toLocaleTimeString() }} · {{ sample.partial ? 'Partial sample' : 'Process sample' }}
+          </p>
+          <template v-if="matches.length">
+            <div v-for="(match, index) in matches" :key="index" class="sample">
+              <span class="grow"
+                ><bdi>{{ match.name }}</bdi> · {{ plural(match.instances, 'process', 'processes') }}</span
+              >
+              <span>{{
+                match.cpuPercent == null
+                  ? 'CPU unknown'
+                  : match.cpuPercent.toLocaleString(undefined, { maximumFractionDigits: 1 }) + '% CPU'
+              }}</span>
+              <span>{{ match.memoryBytes == null ? 'Memory unknown' : bytes(match.memoryBytes) + ' memory' }}</span>
+              <span v-if="match.cpuPercent !== null" class="rail" aria-hidden="true"
+                ><span :style="{ width: Math.min(100, Math.max(0, match.cpuPercent)) + '%' }"
+              /></span>
+            </div>
+            <p class="hint">Same name only. The owner and reason for starting are unknown.</p>
+          </template>
+          <p v-else class="hint">No matching name in this sample. The app could still be running.</p>
+        </template>
+        <p class="hint" v-else-if="!pending">Compare process names on this computer.</p>
+      </div>
+    </section>
+  </details>
+  <details v-if="related.length">
+    <summary><AppIcon name="nodes" :size="16" /> Related entries</summary>
+    <section class="detail" data-testid="sc-app-connections">
+      <div class="care-actions">
+        <AppIcon name="nodes" :size="17" />
+        <span>{{ plural(related.length, 'possible connection') }}</span>
+      </div>
+      <p class="hint">Similar names don’t establish ownership.</p>
+      <button
+        v-for="{ other, reason } in related.slice(0, shown)"
+        :key="other.id"
+        type="button"
+        class="relation"
+        :disabled="disabled"
+        @click="emit('inspect', other.id)"
+      >
+        <AppIcon
+          :name="({ app: 'apps', startup: 'play', data: 'folder', background: 'layers' } as const)[other.source.kind]"
+          :size="18"
+        />
+        <span>
+          <bdi>{{ other.name }}</bdi>{{ other.entry.version ? ' · ' + other.entry.version : '' }}
+          <span class="hint"
+            >{{ evidence[other.source.kind] }} · {{ other.source.label }} · {{ scope(other.source) }} · {{ reason }}</span
+          >
+        </span>
+        <AppIcon name="chevron" :size="15" />
+      </button>
+      <button v-if="related.length > shown" type="button" class="btn quiet" @click="shown += 5">Show more matches</button>
+    </section>
+  </details>
   <details v-if="(area === 'startup' || registration) && row.current" class="detail">
     <summary><AppIcon name="play" :size="16" />Why did it open?</summary>
     <select v-model="trigger" class="select" aria-label="When did this app appear?">

@@ -33,6 +33,11 @@ export function askCare(question: string): [Room, string?] | undefined {
   const text = question.toLowerCase();
   const routes: [RegExp, Room, string?][] = [
     [/undo|restore|recover|bring back|safety net/, 'safety'],
+    [
+      /hidden (files|folders|space|places)|system data|where did (my |the )?space go|why is my (mac|computer|pc|drive) full/,
+      'storage',
+      'hidden',
+    ],
     [/tidy|sort downloads|organi[sz]e downloads/, 'storage', 'tidy'],
     [/eject|using (this |my )?(drive|file)|file.*locked|who.*open|drive.*busy/, 'performance', 'using'],
     [/project|build cache|cargo|python|models?|ai (workspace|tools)|cursor|windsurf/, 'cleanup', 'extra'],
@@ -43,6 +48,7 @@ export function askCare(question: string): [Room, string?] | undefined {
     [/migrat|new computer|move to/, 'storage', 'move'],
     [/what.*using|file.*busy/, 'performance', 'using'],
     [/sensitive|private documents/, 'privacy', 'sensitive'],
+    [/behind the scenes|hidden apps|background helpers/, 'apps', 'behind'],
     [/install.*watch|watch.*install/, 'apps', 'watch'],
     [/duplicate|cop(y|ies)|similar|photo/, 'storage', 'copies'],
     [/login|log in|startup|sign in|starts? up/, 'apps', 'startup'],

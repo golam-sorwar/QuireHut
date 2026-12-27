@@ -321,7 +321,7 @@ describe('Private comparisons and manual checks', () => {
     panel.unmount();
   });
 
-  it('resets sharing checks for another output and leaves permission checks manual', async () => {
+  it('resets sharing checks for another output and keeps permission checks behind a choice', async () => {
     const panel = mount(PrivacyPanel, { props: { context: local() } });
     expect(panel.find('.check input').exists()).toBe(false);
     expect(panel.find('[aria-label="Permission to review"]').exists()).toBe(false);
@@ -333,8 +333,9 @@ describe('Private comparisons and manual checks', () => {
     expect(panel.text()).toContain('0 of 3 reviewed');
     await panel.get('[data-testid=sc-task-back]').trigger('click');
     await panel.get('[data-testid=sc-task-permissions]').trigger('click');
-    await panel.get('[aria-label="Permission to review"]').setValue('clipboard');
-    expect(panel.text()).toContain('pinned items');
+    await panel.get('[data-testid=sc-permission-picker]').trigger('click');
+    expect(panel.emitted('request')).toEqual([[{ type: 'choose-folder' }]]);
+    expect(panel.text()).toContain('Not needed here');
     expect(read).not.toHaveBeenCalled();
     panel.unmount();
   });

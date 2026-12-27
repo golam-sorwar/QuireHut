@@ -1,11 +1,12 @@
 import { computed, onBeforeUnmount, provide, reactive, ref, shallowRef, watch, type ComputedRef, type InjectionKey } from 'vue';
 import { call } from '@/lib/bridge';
 import type { CareFolder } from '@/bindings/CareFolder';
-import { working, tabs, isRunning, hasUnsaved } from '@/lib/store';
+import { working, tabs, isRunning, hasUnsaved, settings, savingSettings } from '@/lib/store';
 import type { CareScanProgress } from '@/bindings/CareScanProgress';
 import type { SystemCareContext, SystemCareSnapshot } from './contract';
 
 type Location = NonNullable<SystemCareContext['folder']>;
+export const reviewAccess: InjectionKey<() => void> = Symbol('reviewAccess');
 export const folderControls: InjectionKey<{
   readonly drive: CareFolder | null;
   readonly mappedAt: number;
@@ -73,7 +74,19 @@ export function useCareReview(tabId: string, visible: ComputedRef<boolean>) {
     }
   }
 
-  async function mapDrive(include = personal.value, media = libraries.value) {
+  const approved = computed(() => settings.careFolderChoice === true && !savingSettings.value);
+  // Switching off invalidates both readings, including pending replies in another tab.
+  watch(
+    [() => settings.careFolderChoice, () => settings.careProtectedChoice],
+    () => {
+      stopMap();
+      drive.value = null;
+      mappedAt.value = 0;
+      personal.value = libraries.value = false;
+    },
+    { flush: 'sync' },
+  );
+  async function mapDrive(include = approved.value, media = approved.value) {
     if (!visible.value || mapping.value) return;
     requestedPersonal = include;
     requestedLibraries = media;

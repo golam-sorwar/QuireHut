@@ -29,7 +29,7 @@ const tasks = [
     icon: 'shield',
     testId: 'sc-privacy-site',
   },
-  { id: 'permissions', title: 'Review permissions', hint: 'Compare allowed access and recent use.', icon: 'lock' },
+  { id: 'permissions', title: 'Permissions', hint: 'See what Computer Care can check and change access.', icon: 'lock' },
   {
     id: 'sensitive',
     title: 'Find private documents',
@@ -135,7 +135,12 @@ function setting(value?: boolean) {
         </button>
       </div>
     </section>
-    <AccessReview v-if="task === 'permissions'" :platform="context.snapshot?.platform" />
+    <AccessReview
+      v-if="task === 'permissions'"
+      :platform="context.snapshot?.platform"
+      :busy="context.busy"
+      @choose="emit('request', { type: 'choose-folder' })"
+    />
     <template v-if="task === 'records'">
       <p v-if="!summary" class="muted">
         {{ context.busy ? 'Checking local settings…' : 'Refresh to check local settings and counts.' }}

@@ -270,7 +270,7 @@ describe('Live performance checks', () => {
   });
 });
 
-describe('System Care performance', () => {
+describe('Computer Care performance', () => {
   it('separates five elapsed seconds from two overlapping workers reporting ten seconds', () => {
     set('J1', item('running'));
     set('J2', item('running'));

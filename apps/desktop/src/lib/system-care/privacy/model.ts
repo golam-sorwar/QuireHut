@@ -192,31 +192,3 @@ export const sharingChecks = [
   'I checked visible names, notifications, previews, hidden details and the clipboard.',
   'I confirmed the recipient and whether the destination syncs or shares copies.',
 ];
-
-export const accessChecks = {
-  camera: {
-    title: 'Camera and microphone',
-    advice:
-      'Check the site permission, the browser’s system access and the recording indicator separately. Save ongoing work before ending a meeting or capture.',
-  },
-  screen: {
-    title: 'Screen sharing',
-    advice:
-      'Check the selected window, display and sound source in your sharing control. Close personal tabs and pause notification previews before presenting.',
-  },
-  files: {
-    title: 'Files and folders',
-    advice:
-      'Compare access to a single file with access to a folder. Removing permission cannot recover copies an app already made.',
-  },
-  extensions: {
-    title: 'Browser extensions',
-    advice:
-      'Review the publisher, site access and permission to run in private windows. Check with the owner before changing a managed or accessibility extension.',
-  },
-  clipboard: {
-    title: 'Clipboard',
-    advice:
-      'Check the current clipboard, pinned items, clipboard history and sync separately. A replacement may leave earlier copies on this or another device.',
-  },
-} as const;

@@ -295,9 +295,45 @@ struct Receipt {
 
 #[derive(Default)]
 pub(crate) struct Cleanup {
+    generation: Mutex<usize>,
     tidy: tidy::Tidy,
     plans: Mutex<HashMap<String, Pending>>,
     change: Mutex<()>,
+}
+
+// Permission is sampled after the generation. A rapid opt-out and opt-in
+// cannot revive an earlier scan, preview, or already-consumed selection.
+#[derive(Clone, Copy)]
+struct Permit<'a> {
+    cleanup: &'a Cleanup,
+    generation: usize,
+}
+
+impl Permit<'_> {
+    fn check(&self) -> Result<()> {
+        self.run(|| Ok(()))
+    }
+
+    // Only hold this lock while publishing a plan or performing one final
+    // file operation. Never acquire the broker settings lock inside it.
+    fn run<T>(&self, operation: impl FnOnce() -> Result<T>) -> Result<T> {
+        let generation = self.cleanup.generation.lock().unwrap_or_else(|e| e.into_inner());
+        if *generation != self.generation {
+            return Err(FfError::Cancelled);
+        }
+        operation()
+    }
+
+    fn publish(&self, scan: catalog::Scan) -> Result<CarePlan> {
+        self.run(|| {
+            self.cleanup
+                .remember(scan.picks, scan.skipped, scan.limited, scan.sources)
+        })
+    }
+}
+
+fn protected_source(kind: Kind) -> bool {
+    matches!(kind, Kind::Chromium | Kind::Firefox | Kind::Script | Kind::Leftover)
 }
 
 fn compare(a: &Target, b: &Target, stop: &AtomicBool) -> Result<bool> {
@@ -360,15 +396,45 @@ impl Cleanup {
         })
     }
 
-    pub(crate) fn caches(&self, browser: bool, stop: &AtomicBool) -> Result<CarePlan> {
-        let scan = discover(browser, stop)?;
-        self.remember(scan.picks, scan.skipped, scan.limited, scan.sources)
+    fn permit(&self) -> Permit<'_> {
+        Permit {
+            cleanup: self,
+            generation: *self.generation.lock().unwrap_or_else(|e| e.into_inner()),
+        }
+    }
+
+    pub(crate) fn checked<T>(&self, read: impl FnOnce() -> Result<T>) -> Result<T> {
+        let grant = self.permit();
+        let data = read()?;
+        grant.check()?;
+        Ok(data)
+    }
+
+    pub(crate) fn revoke(&self) {
+        let mut generation = self.generation.lock().unwrap_or_else(|e| e.into_inner());
+        *generation = generation.wrapping_add(1);
+        self.plans.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.tidy.revoke();
+    }
+
+    pub(crate) fn caches(&self, broker: &Broker, browser: bool, stop: &AtomicBool) -> Result<CarePlan> {
+        let grant = self.permit();
+        let scan = if broker.care_protected() {
+            discover(browser, stop)?
+        } else {
+            catalog::restricted(browser, stop)?
+        };
+        grant.publish(scan)
     }
 
     /// Only the broker can supply the label from a verified removal review.
-    pub(crate) fn leftovers(&self, label: &str, stop: &AtomicBool) -> Result<CarePlan> {
+    pub(crate) fn leftovers(&self, broker: &Broker, label: &str, stop: &AtomicBool) -> Result<CarePlan> {
+        let grant = self.permit();
+        if !broker.care_protected() {
+            return Err(invalid());
+        }
         let scan = leftovers::review(&catalog::home()?, label, stop)?;
-        self.remember(scan.picks, scan.skipped, scan.limited, scan.sources)
+        grant.publish(scan)
     }
 
     pub(crate) fn copies(&self, broker: &Broker, paths: Vec<PathBuf>, stop: &AtomicBool) -> Result<CarePlan> {
@@ -491,6 +557,7 @@ impl Cleanup {
 
     pub(crate) fn apply(&self, broker: &Broker, plan: &str, items: Vec<String>) -> Result<CareResult> {
         let _guard = self.change.try_lock().map_err(|_| invalid())?;
+        let grant = self.permit();
         if items.is_empty() || items.len() > MAX_ITEMS || !valid_id(plan) {
             return Err(invalid());
         }
@@ -509,6 +576,10 @@ impl Cleanup {
             .into_iter()
             .filter(|p| selected.contains(p.id.as_str()))
             .collect::<Vec<_>>();
+        if picks.iter().any(|p| protected_source(p.kind)) && !broker.care_protected() {
+            return Err(invalid());
+        }
+        grant.check()?;
         let root = vault(broker.config(), true)?;
         let _lock = lock_vault(&root)?;
         capacity(&root, picks.len())?;
@@ -519,6 +590,7 @@ impl Cleanup {
         {
             return Err(changed());
         }
+        grant.check()?;
         let batch = ff_jobs::id();
         let receipt = Receipt { when: now(), picks };
         let dir = journal(&root, &batch, &receipt)?;
@@ -526,7 +598,9 @@ impl Cleanup {
         let mut outcomes = Vec::with_capacity(receipt.picks.len());
         for p in &receipt.picks {
             let result = (|| -> Result<()> {
+                grant.check()?;
                 if p.kind == Kind::Thumbnail
+                    || protected_source(p.kind) && !broker.care_protected()
                     || !broker.care_available(&p.target.path())
                     || broker.care_reference(&p.target.path())
                     || broker.care_ignored(&p.source)
@@ -550,7 +624,7 @@ impl Cleanup {
                 } else {
                     None
                 };
-                move_file::move_one(&p.target, &p.held(&dir)?)
+                grant.run(|| move_file::move_one(&p.target, &p.held(&dir)?))
             })();
             let status = if result.is_ok() {
                 "moved"
@@ -899,6 +973,32 @@ fn tidy(dir: &Root) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn revocation_blocks_late_scan_publication_and_private_probe_results() {
+        let cleanup = Cleanup::default();
+        let before = cleanup.permit();
+        assert!(matches!(
+            cleanup.checked(|| {
+                cleanup.revoke();
+                Ok(123)
+            }),
+            Err(FfError::Cancelled)
+        ));
+        let scan = || catalog::Scan {
+            picks: vec![],
+            sources: vec![],
+            skipped: 0,
+            limited: false,
+        };
+        assert!(matches!(before.publish(scan()), Err(FfError::Cancelled)));
+        assert!(cleanup.permit().publish(scan()).is_ok());
+        assert!(before.run(|| -> Result<()> { panic!("revoked move") }).is_err());
+        for kind in [Kind::Firefox, Kind::Chromium, Kind::Script, Kind::Leftover] {
+            assert!(protected_source(kind));
+        }
+        assert!(!protected_source(Kind::Npm));
+    }
+
     #[test]
     fn thousands_of_selected_objects_share_one_restartable_record() {
         let home = tempfile::tempdir().unwrap();

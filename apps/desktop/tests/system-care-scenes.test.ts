@@ -11,6 +11,7 @@ function reading(scratchFree: number | null): Observations {
     apps: {
       observedAt: 1,
       sources: [
+        { kind: 'app', label: 'Applications', account: false, state: 'checked', skipped: 0, entries: [] },
         {
           kind: 'startup',
           label: 'Login',
@@ -67,6 +68,21 @@ describe('The room summaries', () => {
     expect(title(0)).toBe('Needs attention');
     expect(title(1)).toBe('Needs attention');
   });
+  it('keeps small gaps in details and reserves the overview warning for missing core checks', () => {
+    const data = reading(10_000_000_000);
+    data.performance!.memoryMissing = 1;
+    data.apps!.sources[0]!.skipped = 1;
+    data.privacy!.sources = [{ name: 'Browser', status: 'In use or locked', count: 0 }];
+    const summary = () => verdict(findings(data, [], undefined));
+    expect(summary()).toMatchObject({ title: 'All good', partial: true, importantGap: false });
+    data.apps!.sources[0]!.state = 'unavailable';
+    expect(summary().title).toBe('Not fully checked');
+    data.apps!.sources[0]!.state = 'checked';
+    data.privacy!.limited = true;
+    expect(summary().title).toBe('Not fully checked');
+    data.storage!.scratchFree = 0;
+    expect(summary().title).toBe('Needs attention');
+  });
   it('keeps unavailable facts out of the zero and comfortable states', () => {
     expect(speed({})).toBe('Unknown');
     expect(hero('cleanup', {}, 0, null, null).title).toContain('weren’t checked');
@@ -76,6 +92,8 @@ describe('The room summaries', () => {
     expect(hero('safety', {}, 0, null, null).subtitle).toContain('Downloads');
   });
   it('routes questions to a review without performing a change', () => {
+    expect(askCare('Look behind the scenes')).toEqual(['apps', 'behind']);
+    expect(askCare('Show permissions')).toEqual(['privacy', 'permissions']);
     expect(askCare('My laptop is full')).toEqual(['storage', undefined]);
     expect(askCare('UNDO my last move')).toEqual(['safety', undefined]);
     expect(askCare('Watch an installation')).toEqual(['apps', 'watch']);

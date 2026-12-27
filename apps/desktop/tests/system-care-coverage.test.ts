@@ -4,7 +4,7 @@ import { appCount, appLabel, hero } from '@/lib/system-care/scenes';
 import type { CarePlan } from '@/bindings/CarePlan';
 import type { AppLocation } from '@/bindings/AppLocation';
 
-describe('System Care coverage', () => {
+describe('Computer Care coverage', () => {
   it('warns below a tenth up to 15 GB and treats less than 5 GB as urgent', () => {
     const gb = 1e9;
     expect(spaceLevel(null, 64 * gb)).toBe('unknown');

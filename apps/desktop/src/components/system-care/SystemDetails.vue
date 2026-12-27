@@ -3,7 +3,7 @@ import { computed, ref } from 'vue';
 import AppIcon from '@/components/AppIcon.vue';
 import ModalDialog from '@/components/ModalDialog.vue';
 import type { SystemCareSnapshot } from '@/lib/system-care/contract';
-import { memory, unavailable, uptime, useDeviceReadings } from '@/lib/system-care/device';
+import { batteryFacts, memory, unavailable, uptime, useDeviceReadings } from '@/lib/system-care/device';
 
 const props = defineProps<{ snapshot: SystemCareSnapshot | null }>();
 const open = ref(false);
@@ -13,6 +13,7 @@ const { details, loading, sample, meters, refresh } = useDeviceReadings(
   'dialog',
 );
 
+const pack = computed(() => batteryFacts(details.value));
 const os = computed(() => {
   const platform = details.value?.platform ?? props.snapshot?.platform;
   const version = details.value?.osVersion;
@@ -57,6 +58,16 @@ const os = computed(() => {
       </div>
     </div>
     <div class="facts">
+      <template v-if="pack">
+        <span><AppIcon name="sliders" :size="16" />Battery condition</span>
+        <span data-testid="sc-battery-health">{{ pack.condition ?? 'Not reported' }}</span>
+        <span><AppIcon name="history" :size="16" />Charge cycles</span>
+        <span data-testid="sc-battery-cycles">{{ pack.cycles?.toLocaleString() ?? 'Not reported' }}</span>
+        <template v-if="pack.capacity !== null">
+          <span><AppIcon name="layers" :size="16" />Full charge capacity</span>
+          <span>{{ pack.capacity }}% of design</span>
+        </template>
+      </template>
       <template v-if="details?.thermalPressure">
         <span><AppIcon name="sliders" :size="16" />Thermal pressure</span><span>{{ details.thermalPressure }}</span>
       </template>

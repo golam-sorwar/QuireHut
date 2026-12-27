@@ -139,7 +139,7 @@
     },
     {
       "id": "system-care",
-      "name": "System Care",
+      "name": "Computer Care",
       "group": "Automate",
       "view": "page",
       "aliases": "system cleanup",

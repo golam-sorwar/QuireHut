@@ -70,13 +70,20 @@ afterEach(() => {
   activeId.value = 'home';
 });
 
-describe('System Care workspace', () => {
+describe('Computer Care workspace', () => {
   it('uses one file-independent tool and reuses its open tab for all six sections', () => {
     const matches = tools.filter((t) => t.id === 'system-care');
-    expect(matches).toEqual([expect.objectContaining({ name: 'System Care', view: 'page', kinds: [] })]);
+    expect(matches).toEqual([expect.objectContaining({ name: 'Computer Care', view: 'page', kinds: [] })]);
     expect(familyOf('system-care', 'Automate')).toBe('System');
     openTool('system-care');
     const id = activeId.value;
+    for (const title of ['system care', 'Computer Care']) {
+      expect(searchTools(title)[0]?.id).toBe('system-care');
+      expect(findAnything(title).rows[0]?.key).toBe('system-care');
+      expect(directAction(title + ' privacy')).toEqual({ tool: 'system-care', values: { section: 'privacy' } });
+      openSearched(title, 'system-care');
+      expect(activeId.value).toBe(id);
+    }
     for (const [phrase, section] of [
       ['System Cleanup', 'cleanup'],
       ['disk space', 'storage'],

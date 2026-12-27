@@ -1,8 +1,17 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- Merged into the application's own. The system shows this text when it asks about the microphone,
-     which is only used while a screen recording with sound runs. -->
+<!-- Shared by Computer Care and other tools in the same QuireHut bundle. -->
 <plist version="1.0"><dict>
   <key>NSMicrophoneUsageDescription</key>
   <string>The microphone is recorded with the screen only when you turn that on and start a recording.</string>
+  <key>NSDesktopFolderUsageDescription</key>
+  <string>Computer Care looks here for large files, copies and used installers. Nothing changes without you. QuireHut can also open and save files you choose.</string>
+  <key>NSDocumentsFolderUsageDescription</key>
+  <string>Computer Care looks here for large files, copies and used installers. Nothing changes without you. QuireHut can also open and save files you choose.</string>
+  <key>NSDownloadsFolderUsageDescription</key>
+  <string>Computer Care looks here for large files, copies and used installers. Nothing changes without you. QuireHut can also open and save files you choose.</string>
+  <key>NSRemovableVolumesUsageDescription</key>
+  <string>Computer Care measures what fills this drive. Nothing changes without you. QuireHut can also open and save files you choose.</string>
+  <key>NSNetworkVolumesUsageDescription</key>
+  <string>Computer Care measures what fills this drive. Nothing changes without you. QuireHut can also open and save files you choose.</string>
 </dict></plist>
