@@ -134,6 +134,52 @@ test('temporary transfer failures only count in a matching step with no other sa
   strictEqual(await planRetry(run, [download], log('ETIMEDOUT'.padEnd(8 * 1024 * 1024))), null);
 });
 
+test('an installation in the background may be repeated although the step that waits for it failed as well', async () => {
+  const failed = (name, start, end) => ({
+    name,
+    conclusion: 'failure',
+    started_at: '2026-01-01T12:00:' + start + 'Z',
+    completed_at: '2026-01-01T12:00:' + end + 'Z',
+  });
+  const waiting = failed('Wait for the checkers', '05', '06');
+  const plan = (steps, message = 'curl: (56) Connection reset by peer') =>
+    planRetry(run, [{ ...transfer('unused'), steps }, passed, result], log(message));
+  strictEqual((await plan([failed('Compiler tools', '00', '02')]))?.jobId, job.id);
+  strictEqual(await plan([failed('Compiler tools', '00', '02')], 'No package found'), null);
+
+  for (const name of ['macOS libraries and checkers', 'Windows checkers']) {
+    const install = failed(name, '00', '02');
+    strictEqual((await plan([install, waiting]))?.jobId, job.id);
+    strictEqual((await plan([install]))?.jobId, job.id);
+    for (const text of ['No package found', 'ECONNRESET checksum mismatch', 'ETIMEDOUT error: could not compile'])
+      strictEqual(await plan([install, waiting], text), null);
+    // The reason must be in the installation. The time of the waiting step does not count.
+    const later = (path) => (path.endsWith('/logs') ? '2026-01-01T12:00:05.5Z ECONNRESET' : []);
+    strictEqual(await planRetry(run, [{ ...transfer('unused'), steps: [install, waiting] }, result], later), null);
+    // Any other failure beside them is a real one until somebody has looked at it.
+    for (const other of ['Rust tests', 'Build the tests', 'Clippy', 'Compiler tools', 'Check fixtures before the tests']) {
+      for (const conclusion of ['failure', 'cancelled'])
+        strictEqual(await plan([install, { ...failed(other, '02', '04'), conclusion }, waiting]), null);
+      strictEqual(await plan([failed(other, '00', '02'), waiting]), null, other);
+    }
+    for (const conclusion of ['cancelled', 'timed_out']) {
+      strictEqual(await plan([{ ...install, conclusion }, waiting]), null);
+      if (conclusion === 'cancelled') strictEqual(await plan([install, { ...waiting, conclusion }]), null);
+    }
+  }
+  strictEqual(await plan([failed('macOS libraries and checkers', '00', '02'), failed('Windows checkers', '00', '02'), waiting]), null);
+  // Alone it says nothing about the cause, whatever stands in its log.
+  strictEqual(await plan([{ ...waiting, started_at: '2026-01-01T12:00:00Z' }]), null);
+  strictEqual(await plan([waiting, waiting]), null);
+
+  // The names are those of the workflow.
+  const steps = readFileSync('.github/workflows/ci.yml', 'utf8').split(/\n(?=      - )/);
+  const names = (key) => steps.filter((step) => step.includes('\n        ' + key)).map((step) => step.match(/name: (.+)/)[1]);
+  deepStrictEqual(names('background: true'), ['macOS libraries and checkers', 'Windows checkers']);
+  deepStrictEqual(names('wait-all:'), ['Wait for the checkers']);
+  strictEqual(steps.filter((step) => step.includes('- name: Compiler tools\n')).length, 1);
+});
+
 test('a release plan must prove that publication and draft writes never ran', async () => {
   const release = { ...run, path: '.github/workflows/release.yml' };
   const draft = { ...job, id: 70, name: 'draft', conclusion: 'skipped' };

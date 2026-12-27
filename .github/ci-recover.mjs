@@ -24,6 +24,7 @@ const runnerFailure = /^The (?:hosted )?runner .* lost communication with the se
 const transfer = new Set([
   'Set up job',
   'Test runner',
+  'Compiler tools',
   'Windows checkers',
   'Linux libraries and checkers',
   'macOS libraries and checkers',
@@ -35,6 +36,8 @@ const transfer = new Set([
   'Run pnpm install --frozen-lockfile',
   'Install Mac tools for compiling FFmpeg',
 ]);
+// These are installed in the background. When one fails, the step that waits for it fails as well.
+const background = new Set(['Windows checkers', 'macOS libraries and checkers']);
 const install = /^Run (?:rustup toolchain install|sudo apt-get|choco install) /;
 const action = /^Run (?:actions\/(?:checkout|setup-node|setup-python|upload-artifact|download-artifact)|pnpm\/action-setup)@/;
 const interrupted =
@@ -45,7 +48,10 @@ async function cause(job, get, cancelled) {
   if (!Array.isArray(annotations) || annotations.length >= 100 || annotations.some((a) => unsafe(a.message) || unsafe(a.title)))
     return null;
   const failures = annotations.filter((a) => a.annotation_level === 'failure' && a.path === '.github');
-  const steps = job.steps.filter((step) => ['failure', 'cancelled'].includes(step.conclusion));
+  let steps = job.steps.filter((step) => ['failure', 'cancelled'].includes(step.conclusion));
+  // Only these two count as one failure. Any other failed step still prevents a repetition.
+  if (steps.some((step) => background.has(step.name) && step.conclusion === 'failure'))
+    steps = steps.filter((step) => step.name !== 'Wait for the checkers' || step.conclusion !== 'failure');
   // A capacity notice on its own can also accompany a manual cancellation.
   const unassigned = !job.steps.length && job.runner_id === 0 && !job.runner_name;
   const capacity = failures.find(
