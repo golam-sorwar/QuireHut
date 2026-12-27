@@ -4,6 +4,7 @@ import { computed } from 'vue';
 import type { SheetCell } from '@/bindings/SheetCell';
 import WorkbookScreen from '@/spreadsheet/WorkbookScreen.vue';
 import { sheetView } from '@/spreadsheet/view';
+import { sheetTable, rowNumbers } from '@/spreadsheet/save';
 import { dayKey, keep } from '@/spreadsheet/filter';
 import { sortRows } from '@/spreadsheet/sort';
 import { findCells } from '@/spreadsheet/find';
@@ -23,7 +24,7 @@ const cell = (column: number, text: string, kind: SheetCell['kind'] = 'text'): S
   look: 0,
   doubtful: false,
 });
-function data() {
+function data(hiddenColumns: number[] = []) {
   const rows = [
     { row: 1, cells: [cell(1, 'Campus orders')] },
     { row: 3, cells: ['Order', 'Campus', 'Units', 'Date'].map((v, i) => cell(i + 1, v)) },
@@ -40,13 +41,19 @@ function data() {
       ],
     });
   }
-  const view = sheetView('s', null, { ...book }, { name: 'Orders', rows: 89, columns: 4, hidden: false }, { ...sheet, rows });
+  const view = sheetView(
+    's',
+    null,
+    { ...book },
+    { name: 'Orders', rows: 89, columns: 4, hidden: false },
+    { ...sheet, rows, hiddenColumns },
+  );
   view.confirmed = true;
   return view;
 }
 const cleanup: (() => void)[] = [];
-function screen(visible = true) {
-  const view = data();
+function screen(visible = true, hiddenColumns: number[] = []) {
+  const view = data(hiddenColumns);
   const wrapper = mount(WorkbookScreen, {
     props: { view },
     attachTo: document.body,
@@ -82,6 +89,31 @@ it('filters from a heading, keeps the title and restores 86 rows in source order
   await click('Clear');
   expect(view.rows).toEqual(original);
   expect(view.order).toBeNull();
+});
+it('keeps filters and sort on their physical columns after cleaning past a hidden column', async () => {
+  const { view, wrapper, click } = screen(true, [1]);
+  await click('Filter Campus');
+  await wrapper.get('select[aria-label="Value"]').setValue('Cork');
+  await click('Apply filter');
+  await click('Filter Units');
+  await click('Descending');
+  const ids = rowNumbers(view, true);
+  expect(ids).toHaveLength(24);
+  const table = sheetTable(view);
+  view.table = {
+    ...table,
+    headers: [...table.headers, 'Joined'],
+    rows: table.rows.map((row) => ({ ...row, cells: [...row.cells, 'new'] })),
+  };
+  await flushPromises();
+  expect(rowNumbers(view, true)).toEqual(ids);
+  expect(view.columns).toEqual([2, 3, 4, 5]);
+  expect(view.text(4, 1)).toBe('');
+  expect(view.text(4, 5)).toBe('new');
+  expect(sheetTable(view, ids).rows.every((r) => r.cells[0] === 'Cork')).toBe(true);
+  view.table = null;
+  await flushPromises();
+  expect(rowNumbers(view, true)).toEqual(ids);
 });
 it('sorts only visible data and offers Original order even when the panel is closed', async () => {
   const { view, wrapper, click } = screen();

@@ -4,9 +4,12 @@ import { nextTick } from 'vue';
 import type { DataTable, TransformStep } from '@/lib/data';
 import Clean from '@/spreadsheet/clean.vue';
 import Save from '@/spreadsheet/save.vue';
+import ReadingOptions from '@/spreadsheet/ReadingOptions.vue';
+import { asTable } from '@/components/devtools/api/response';
+import { readJson } from '@/lib/exact_json';
 import { changes, actionSteps } from '@/spreadsheet/clean';
 import { sheetTable } from '@/spreadsheet/save';
-import { sheetView } from '@/spreadsheet/view';
+import { plainSheet, sheetView } from '@/spreadsheet/view';
 import { book, sheet } from './workspace-examples';
 
 const call = vi.hoisted(() => vi.fn());
@@ -166,6 +169,26 @@ describe('Spreadsheet cleaning', () => {
     await press('Undo');
     expect(again.text(5, 1)).toBe('000127');
     expect(again.table).toBeNull();
+  });
+  it.each(['cleaned', 'pasted', 'API'])('keeps all %s rows when inspecting the heading', async (kind) => {
+    const table = asTable(readJson('[{"ID":"000127"},{"ID":"000128"}]'))!;
+    if (kind === 'pasted') table.sourceKind = 'clipboard';
+    const view =
+      kind === 'cleaned' ? example() : sheetView('tab', null, book, book.sheets[0]!, plainSheet(table, kind), undefined, table);
+    if (kind === 'cleaned') {
+      view.sheet.delimiter = ',';
+      view.table = sheetTable(view);
+    }
+    const before = sheetTable(view);
+    const w = mount(ReadingOptions, { props: { view, notices: [] } });
+    opened.push(() => w.unmount());
+    const heading = w.find('[aria-label="Heading row"]');
+    if (heading.exists()) await heading.setValue(view.heading + 1);
+    await w.get('form').trigger('submit');
+    expect(sheetTable(view)).toEqual(before);
+    expect(view.allRows).toEqual([view.heading, ...before.rows.map((r) => r.sourceRow)]);
+    expect(w.find('input,select').exists()).toBe(false);
+    expect(w.emitted('read')).toBeUndefined();
   });
   it('marks source columns when proposed columns are still outside the grid', () => {
     const view = example();
