@@ -896,6 +896,27 @@ const stepScript = (job, name) =>
     .split(/\n(?! {10}|$)/)[0]
     .replaceAll(/^ {10}/gm, '');
 
+test('old Rust caches are deleted after each group of builds, only on main and never by a job that builds', () => {
+  const jobs = Object.fromEntries(
+    release
+      .split('\njobs:\n')[1]
+      .split(/\n(?=  [\w-]+:\n)/)
+      .map((text) => [text.match(/^\s*([\w-]+):/)[1], text]),
+  );
+  const cleaning = Object.keys(jobs).filter((name) => /\bactions: write\b/.test(jobs[name]));
+  deepEqual(cleaning, ['caches-build', 'caches-windows', 'caches-intel']);
+  for (const [name, needs, entries] of [
+    ['caches-build', 'build', 'linux-x64-build macos-apple-silicon-build'],
+    ['caches-windows', 'build-windows', 'windows-x64-build'],
+    ['caches-intel', 'build-intel', 'macos-intel-build'],
+  ]) {
+    ok(jobs[name].includes('\n    needs: ' + needs + '\n'), name);
+    match(jobs[name], /\n    if: github.ref == 'refs\/heads\/main' && !inputs.publish && !cancelled\(\)/);
+    match(jobs[name], /\n    permissions:\n      contents: read\n      actions: write\n    steps:/);
+    ok((jobs[name] + '\n').includes('run: node .github/ci-caches.mjs ' + entries + '\n'), name);
+  }
+});
+
 test('Linux and Windows installers are tried in a job of their own on exactly the files that were built', (t) => {
   for (const [job, build] of [
     ['try-linux', 'build'],

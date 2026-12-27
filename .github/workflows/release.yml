@@ -542,6 +542,63 @@ jobs:
     defaults: *defaults
     steps: *try-steps
 
+  # A cache entry is stored when its job ends, so deleting the one it replaces needs jobs of its own. No
+  # installer and no draft waits for them.
+  caches-build:
+    needs: build
+    if: github.ref == 'refs/heads/main' && !inputs.publish && !cancelled()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    continue-on-error: true
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - &cleaner
+        uses: actions/checkout@v7
+        timeout-minutes: 1
+        continue-on-error: true
+        with: { persist-credentials: false }
+      - name: Delete replaced Rust entries
+        timeout-minutes: 1
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/ci-caches.mjs linux-x64-build macos-apple-silicon-build
+  caches-windows:
+    needs: build-windows
+    if: github.ref == 'refs/heads/main' && !inputs.publish && !cancelled()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    continue-on-error: true
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - *cleaner
+      - name: Delete replaced Rust entries
+        timeout-minutes: 1
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/ci-caches.mjs windows-x64-build
+  caches-intel:
+    needs: build-intel
+    if: github.ref == 'refs/heads/main' && !inputs.publish && !cancelled() && needs.build-intel.result != 'skipped'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    continue-on-error: true
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - *cleaner
+      - name: Delete replaced Rust entries
+        timeout-minutes: 1
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/ci-caches.mjs macos-intel-build
   # The release controller builds the installers while CI still runs. This job starts after the last
   # installer, so that a missing Mac can be recovered at once. It waits outside the group release-write
   # and can only read. The wait also ends when the controller stops or main moves.
