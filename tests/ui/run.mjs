@@ -1510,6 +1510,12 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     execFileSync('python3', [join(root, 'tests/fixtures/ledger.py'), pdf]);
     await choose(pdf);
     await press('Convert');
+    const steps = page.locator('.host:visible details.steps');
+    await steps.locator('summary').press('Enter');
+    await steps.getByRole('button', { name: 'Open in Data Studio' }).press('Enter');
+    await page.locator('.host:visible').getByText(/^Loaded [\d,]+ rows from/).waitFor();
+    assert.deepEqual(readdirSync(out), [], 'the table reaches Data Studio before saving');
+    await page.getByRole('button', { name: /^Back to / }).first().press('Enter');
     await saveAs('ledger.xlsx');
     await visit();
     await past.getByRole('region', { name: 'Today' }).waitFor();

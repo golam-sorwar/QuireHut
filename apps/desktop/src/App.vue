@@ -35,12 +35,13 @@ import {
   tabs,
   type Tab,
 } from '@/lib/store';
+import { returnTo } from '@/lib/nextSteps';
 import { toolById } from '@/lib/tools';
 import HomeView from '@/views/HomeView.vue';
 import TabHost from '@/views/TabHost.vue';
+// The search field must be ready for the first keystroke after the shortcut.
+import CommandPalette from '@/components/CommandPalette.vue';
 
-// Load secondary screens and the command palette only when opened so Home stays light.
-const CommandPalette = defineAsyncComponent(() => import('@/components/CommandPalette.vue'));
 const HistoryView = defineAsyncComponent(() => import('@/views/HistoryView.vue'));
 const SettingsView = defineAsyncComponent(() => import('@/views/SettingsView.vue'));
 const ToolsView = defineAsyncComponent(() => import('@/views/ToolsView.vue'));
@@ -76,6 +77,7 @@ const query = matchMedia('(max-width: 1100px)'),
   measure = () => {
     narrow.value = query.matches;
   };
+const previousTab = computed(() => tabs.find((t) => t.id === returnTo.get(active.value)));
 const files = computed(() => tabs.filter((t) => t.kind === 'document' || t.kind === 'tool'));
 const ordinals = computed(() => {
   const groups = new Map<string, string[]>();
@@ -315,6 +317,15 @@ function openBatch() {
     <div class="main">
       <AmbientBackdrop v-if="showAmbient" />
       <nav v-if="files.length" ref="row" class="tabs scroll" aria-label="Open work">
+        <button
+          v-if="previousTab"
+          class="btn quiet back-link"
+          type="button"
+          :aria-label="`Back to ${previousTab.title}`"
+          @click="switchWork(previousTab.id)"
+        >
+          <AppIcon name="left" :size="16" /> Back
+        </button>
         <div
           v-for="t in files"
           :key="t.id"
@@ -717,6 +728,13 @@ main :is(h1, h2):focus-visible {
   background: var(--sunken);
   border-bottom: 1px solid var(--line);
   overflow-y: hidden;
+}
+.back-link {
+  flex: none;
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: var(--sunken);
 }
 .tab {
   display: flex;

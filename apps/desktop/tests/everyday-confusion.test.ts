@@ -201,6 +201,18 @@ describe('FX-2 everyday confusion fixes', () => {
     expect(titles).toEqual(['Proposal.docx', 'Invoice.docx', '3 files']);
   });
 
+  it('accepts the first keystroke as soon as quick search opens', async () => {
+    const w = mount(App, { attachTo: document.body });
+    try {
+      store.palette.value = true;
+      await w.vm.$nextTick();
+      expect(document.querySelector('[aria-modal=true] input[aria-label="Search tools"]')).not.toBeNull();
+    } finally {
+      store.palette.value = false;
+      w.unmount();
+    }
+  });
+
   it('moves keyboard focus to the visible heading instead of the whole main container', async () => {
     const w = mount(App, { attachTo: document.body });
     try {

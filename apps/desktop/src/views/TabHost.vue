@@ -79,6 +79,7 @@ const form = computed(() => {
         v-else-if="tab.tool === 'data-studio'"
         :id="tab.id"
         :files="tab.files"
+        :compare="tab.values?.compare === true"
         :initial-left="reviewedTables.get(tab.id) ?? null" /><CaptureView
         v-else-if="tab.tool === 'capture'"
         :id="tab.id"

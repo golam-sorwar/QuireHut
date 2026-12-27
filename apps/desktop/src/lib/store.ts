@@ -18,6 +18,7 @@ import type { IconName } from './icons';
 import { remembered } from './languages';
 import { forget } from './tiles';
 import { moving, refreshTransfers, transfers } from './transfers';
+import { returnTo } from './nextSteps';
 import { runningRequest, visualRequest } from './search';
 import { carriedFile, decideOpen, directAction, type DocRef } from './navigate';
 import type { DataTable, RecoveredReview } from './data';
@@ -417,6 +418,7 @@ export const reviewedTables = new Map<string, DataTable>();
 /** Opens Data Studio on reviewed cells. An existing studio keeps its own work. */
 export function openReviewedTable(table: DataTable, file?: OpenedFile): void {
   const id = `tool-${++next}`;
+  const origin = activeId.value;
   reviewedTables.set(id, table);
   tabs.push({
     id,
@@ -426,6 +428,7 @@ export function openReviewedTable(table: DataTable, file?: OpenedFile): void {
     files: file ? [file] : [],
   });
   activeId.value = id;
+  returnTo.set(active.value, origin);
 }
 /** Comparisons that came back from a crash and wait for their tab. */
 export const recoveredReviews = new Map<string, RecoveredReview>();
