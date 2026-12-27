@@ -199,6 +199,45 @@ test('a failed lint on the Mac makes CI result fail', (t) => {
   }
 });
 
+test('Mac and Windows install the checkers while Cargo builds, and no test starts without them', () => {
+  const steps = stepsOf(jobsOf(workflow).test);
+  const at = (text) => {
+    const found = steps.flatMap((step, i) => (step.includes(text) ? [i] : []));
+    strictEqual(found.length, 1, text);
+    return found[0];
+  };
+  const build = at('cargo build ');
+  const behind = steps.filter((step) => /^        background:/m.test(step));
+  deepStrictEqual(
+    behind.map((step) => [valueOf(step, 'if'), valueOf(step, 'background')]),
+    [
+      ["runner.os == 'macOS'", 'true'],
+      ["runner.os == 'Windows'", 'true'],
+    ],
+  );
+  for (const step of behind) {
+    ok(steps.indexOf(step) < build);
+    // A failure is reported where the job waits. Changes to the search path would only arrive there, in another order.
+    ok(!/continue-on-error|GITHUB_PATH|GITHUB_ENV/.test(step));
+    ok(!/\bnasm\b|pkgconf/.test(step));
+  }
+  const first = at('- name: Compiler tools\n');
+  ok(first < steps.indexOf(behind[0]));
+  match(steps[first], /brew install nasm pkgconf\n/);
+  match(steps[first], /choco install -y nasm\n/);
+  // Everything after this line may use the checkers. Nothing between them and this line does.
+  const wait = at('        wait-all:\n');
+  ok(at('cargo test --config .github/ci-profile.toml --locked --workspace --no-run') < wait);
+  ok(!/continue-on-error|^        if:/m.test(steps[wait]));
+  const checks = steps.flatMap((step, i) => (/fixtures\n|run: &fixtures/.test(step) ? [i] : []));
+  deepStrictEqual(
+    checks.map((i) => valueOf(steps[i], 'if')),
+    ["runner.os == 'Linux'", "runner.os != 'Linux'"],
+  );
+  ok(checks[0] < build && checks[1] === wait + 1);
+  ok(wait < at('nextest run'));
+});
+
 test('nothing in a pull request can save a cache', () => {
   for (const file of ['ci', 'site']) {
     const source = readFileSync(`.github/workflows/${file}.yml`, 'utf8');
@@ -393,7 +432,7 @@ test('Windows uses the existing OpenSSL only when it supports the test commands'
   ]) {
     const script = 'openssl() { ' + command + '; }\nretry() { printf "%s " "$@"; }\n' + block;
     const result = execFileSync('bash', ['-euc', script], { encoding: 'utf8' });
-    match(result, /nasm qpdf poppler tesseract/);
+    match(result, /install -y qpdf poppler tesseract /);
     strictEqual(result.includes(' openssl '), install);
   }
 });

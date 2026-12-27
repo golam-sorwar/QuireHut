@@ -405,8 +405,9 @@ jobs:
             meson ninja-build ffmpeg sane-utils tesseract-ocr tesseract-ocr-por tesseract-ocr-spa tesseract-ocr-ben tesseract-ocr-eng tesseract-ocr-osd \
             libreoffice-writer libreoffice-calc libreoffice-impress libreoffice-draw fonts-liberation \
             fonts-dejavu-core fonts-noto-core fonts-noto-color-emoji fonts-ipafont-gothic fonts-wqy-zenhei
-      - name: macOS libraries and checkers
-        if: runner.os == 'macOS'
+      # Cargo and the media engine need these. The checkers that only tests use are installed while Cargo builds.
+      - name: Compiler tools
+        if: runner.os != 'Linux'
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
         run: |
@@ -417,39 +418,18 @@ jobs:
               sleep 10
             done
           }
-          retry brew install nasm pkgconf qpdf poppler openssl@3 tesseract tesseract-lang ffmpeg sane-backends
-          retry brew install --cask libreoffice
-          echo "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
-      - name: Windows checkers
-        if: runner.os == 'Windows'
-        run: |
-          retry() {
-            for i in 1 2 3; do
-              if "$@"; then return 0; fi
-              if [ "$i" -eq 3 ]; then return 1; fi
-              sleep 10
-            done
-          }
-          # Git for Windows can already supply the OpenSSL command used by the PDF tests.
-          checkers=(nasm qpdf poppler tesseract)
-          usable_openssl() {
-            local commands tool
-            openssl version 2>/dev/null | grep -Eq '^OpenSSL [34][.]' || return 1
-            commands=$(openssl list -commands) || return 1
-            for tool in ca crl ocsp pkcs12 req ts x509; do
-              grep -qw "$tool" <<< "$commands" || return 1
-            done
-          }
-          usable_openssl || checkers+=(openssl)
-          retry choco install -y "${checkers[@]}"
-          # Git brings an old reader of the same name, which comes first here and turns Arabic around.
-          rm -f /mingw64/bin/pdftotext.exe /ucrt64/bin/pdftotext.exe
-          # Other tools of the machine bring one as well, so the folder of these packages goes first.
-          echo "C:\ProgramData\chocolatey\bin" >> "$GITHUB_PATH"
-          # Each of these packages stops working for a while when its download is replaced.
-          retry choco install -y libreoffice-still || retry choco install -y libreoffice-fresh
-          echo "C:\Program Files\Tesseract-OCR" >> "$GITHUB_PATH"
-          echo "C:\Program Files\NASM" >> "$GITHUB_PATH"
+          # The folders of the checkers are named here already: a step in the background would add them too late and in
+          # another order.
+          if [ "$RUNNER_OS" = macOS ]; then
+            retry brew install nasm pkgconf
+            echo "$(brew --prefix)/opt/openssl@3/bin" >> "$GITHUB_PATH"
+          else
+            retry choco install -y nasm
+            # Other tools of the machine bring a pdftotext as well, so the folder of these packages goes first.
+            echo "C:\ProgramData\chocolatey\bin" >> "$GITHUB_PATH"
+            echo "C:\Program Files\Tesseract-OCR" >> "$GITHUB_PATH"
+            echo "C:\Program Files\NASM" >> "$GITHUB_PATH"
+          fi
       - name: Python packages the tests use
         # The tests ignore packages of the user, so these go into an environment of their own.
         run: |
@@ -468,7 +448,8 @@ jobs:
           fi
           echo "$bin" >> "$GITHUB_PATH"
       - name: Check fixtures before compiling Rust
-        run: |
+        if: runner.os == 'Linux'
+        run: &fixtures |
           type -a pdftotext
           said=$(pdftotext -v 2>&1 || true)
           echo "$said"
@@ -526,6 +507,49 @@ jobs:
         run: |
           node scripts/models.mjs bundle "$RUNNER_TEMP/test-models" en-de restore
           echo "FF_COMPONENT_TESTS=$RUNNER_TEMP/test-models" >> "$GITHUB_ENV"
+      # Nothing before the step that waits for these two may use what they install.
+      - name: macOS libraries and checkers
+        if: runner.os == 'macOS'
+        background: true
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: |
+          retry() {
+            for i in 1 2 3; do
+              if "$@"; then return 0; fi
+              if [ "$i" -eq 3 ]; then return 1; fi
+              sleep 10
+            done
+          }
+          retry brew install qpdf poppler openssl@3 tesseract tesseract-lang ffmpeg sane-backends
+          retry brew install --cask libreoffice
+      - name: Windows checkers
+        if: runner.os == 'Windows'
+        background: true
+        run: |
+          retry() {
+            for i in 1 2 3; do
+              if "$@"; then return 0; fi
+              if [ "$i" -eq 3 ]; then return 1; fi
+              sleep 10
+            done
+          }
+          # Git for Windows can already supply the OpenSSL command used by the PDF tests.
+          checkers=(qpdf poppler tesseract)
+          usable_openssl() {
+            local commands tool
+            openssl version 2>/dev/null | grep -Eq '^OpenSSL [34][.]' || return 1
+            commands=$(openssl list -commands) || return 1
+            for tool in ca crl ocsp pkcs12 req ts x509; do
+              grep -qw "$tool" <<< "$commands" || return 1
+            done
+          }
+          usable_openssl || checkers+=(openssl)
+          retry choco install -y "${checkers[@]}"
+          # Git brings an old reader of the same name, which comes first here and turns Arabic around.
+          rm -f /mingw64/bin/pdftotext.exe /ucrt64/bin/pdftotext.exe
+          # Each of these packages stops working for a while when its download is replaced.
+          retry choco install -y libreoffice-still || retry choco install -y libreoffice-fresh
       # Built on its own first, as it is released: the tests turn on features that would hide a mistake here.
       - name: Build the programs
         id: programs
@@ -534,6 +558,12 @@ jobs:
       - name: Build the tests
         if: needs.scope.outputs.packages != 'none'
         run: node .github/ci-report.mjs run "Build the tests" -- cargo test --config .github/ci-profile.toml --locked --workspace --no-run $FEATURES
+      # Fails if an installation failed. It always runs, and has nothing to wait for on Linux.
+      - name: Wait for the checkers
+        wait-all:
+      - name: Check fixtures before the tests
+        if: runner.os != 'Linux'
+        run: *fixtures
       - name: Rust tests
         timeout-minutes: 45
         env:
