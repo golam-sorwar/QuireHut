@@ -100,7 +100,10 @@ pub fn aggregate<'a>(
     records: impl IntoIterator<Item = (Cow<'a, str>, Cow<'a, str>, &'a str)>,
     convention: &str,
 ) -> Result<Value> {
-    aggregate_with(config, records, convention, |_, text| {
+    let filtered = records
+        .into_iter()
+        .filter(|(name, col, text)| !name.trim().is_empty() || !col.trim().is_empty() || !text.trim().is_empty());
+    aggregate_with(config, filtered, convention, |_, text| {
         Ok(text.trim().parse::<f64>().ok().filter(|n| n.is_finite()))
     })
 }
@@ -222,5 +225,44 @@ mod tests {
             "ymd"
         )
         .is_err());
+    }
+    #[test]
+    fn empty_inserted_rows_are_not_counted_as_orders() {
+        let rows = [
+            ("Cork", "paid", "10"),
+            ("", "", ""),
+            ("Dublin", "open", "20"),
+            ("  ", "", " "),
+        ];
+        for (calc, want) in [("count", 2.), ("sum", 30.), ("average", 15.)] {
+            let p = json!({"rows":1,"columns":2,"values":3,"calc":calc,"period":"display"});
+            let answer = aggregate(
+                &p,
+                rows.iter().map(|&(a, b, c)| (Cow::Borrowed(a), Cow::Borrowed(b), c)),
+                "ymd",
+            )
+            .unwrap();
+            assert_eq!(answer["count"], 2);
+            assert_eq!(answer["total"], want);
+        }
+    }
+    #[test]
+    fn aggregate_with_keeps_empty_key_rows_in_sync_with_calculated_values() {
+        let rows = [
+            ("Cork", "", ""),
+            ("", "", ""),
+            ("Dublin", "", ""),
+        ];
+        let vals = [10., 25., 5.];
+        let p = json!({"rows":1,"columns":0,"values":1,"calc":"sum","period":"display"});
+        let answer = aggregate_with(
+            &p,
+            rows.iter().map(|&(a, b, c)| (Cow::Borrowed(a), Cow::Borrowed(b), c)),
+            "ymd",
+            |i, _| Ok(Some(vals[i])),
+        )
+        .unwrap();
+        assert_eq!(answer["count"], 3);
+        assert_eq!(answer["total"], 40.);
     }
 }

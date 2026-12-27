@@ -355,13 +355,13 @@ impl Active {
                     return Ok(result);
                 }
                 let values = col(field("values")?)?;
-                let records = self.order[heading..].iter().map(|&r| {
+                let records = self.order[heading..].iter().filter_map(|&r| {
                     let i = r as usize;
-                    (
-                        keys.map_or(Cow::Borrowed("All rows"), |c| s.value(i, c)),
-                        cross.map_or(Cow::Borrowed(""), |c| s.value(i, c)),
-                        s.raw(i, values),
-                    )
+                    let key_val = keys.map_or(Cow::Borrowed("All rows"), |c| s.value(i, c));
+                    let cross_val = cross.map_or(Cow::Borrowed(""), |c| s.value(i, c));
+                    let metric = s.raw(i, values);
+                    let row_empty = !self.cols.iter().any(|&c| !s.raw(i, c).trim().is_empty());
+                    (!row_empty).then_some((key_val, cross_val, metric))
                 });
                 summary::aggregate(config, records, &s.sheet().date_convention)
             }
