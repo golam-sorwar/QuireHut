@@ -11,18 +11,12 @@ const saved = computed(() => settings.careReadings);
 const pending = ref(false),
   message = ref('');
 const disabled = computed(() => !props.enabled || !!savingSettings.value || pending.value);
-const alreadySaved = computed(
-  () =>
-    props.current &&
-    saved.value.some(
-      (r) =>
-        r.at === props.current?.at &&
-        r.logical === props.current?.logical &&
-        r.recursive === props.current?.recursive &&
-        r.free === props.current?.free &&
-        r.files === props.current?.files,
-    ),
-);
+function sameReading(a: SavedSpaceReading, b: SavedSpaceReading | null | undefined) {
+  return (
+    !!b && a.at === b.at && a.logical === b.logical && a.recursive === b.recursive && a.free === b.free && a.files === b.files
+  );
+}
+const alreadySaved = computed(() => saved.value.some((row) => sameReading(row, props.current)));
 async function update(remove?: number) {
   if (disabled.value) return;
   const current = props.current;
@@ -36,7 +30,7 @@ async function update(remove?: number) {
   try {
     await saveSettings({ careReadings: keep });
     message.value =
-      JSON.stringify(saved.value) !== JSON.stringify(keep)
+      saved.value.length !== keep.length || keep.some((row, i) => !sameReading(row, saved.value[i]))
         ? 'Could not confirm the change. Check saved readings.'
         : remove === undefined
           ? 'Reading saved on this device.'

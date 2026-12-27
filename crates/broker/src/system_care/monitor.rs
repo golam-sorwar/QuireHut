@@ -302,7 +302,7 @@ fn hour() -> Option<u8> {
     u8::try_from(local.wHour).ok()
 }
 
-fn load(previous: (u64, u64), current: (u64, u64)) -> Option<u8> {
+pub(super) fn load(previous: (u64, u64), current: (u64, u64)) -> Option<u8> {
     let busy = current.0.checked_sub(previous.0)?;
     let total = current.1.checked_sub(previous.1)?;
     if total == 0 || busy > total {

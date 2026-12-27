@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
+import CareIcon from '../CareIcon.vue';
 import AppIcon from '@/components/AppIcon.vue';
 import { compareReviews, inspectCopy, type Review } from '@/lib/system-care/privacy/sharing';
 import { plural } from '@/lib/format';
-import { active, openTool } from '@/lib/store';
+import type { OpenedFile } from '@/bindings/OpenedFile';
+import { active, dropped, openTool } from '@/lib/store';
 import type { SystemCareContext } from '@/lib/system-care/contract';
 const props = defineProps<{ context: SystemCareContext }>();
 const emit = defineEmits<{ reset: [] }>();
@@ -26,7 +28,29 @@ onBeforeUnmount(() => {
   request++;
 });
 
-async function choose(prepare = false) {
+// Drops follow the same inspect-and-release path as the picker. A drop can never open the copy tool.
+function receive(files: OpenedFile[]) {
+  if (pending.value || props.context.busy || !props.context.visible) {
+    void inspectCopy(() => false, undefined, files).catch(() => {
+      error.value = 'Couldn’t release that selection.';
+    });
+    return;
+  }
+  void choose(false, files);
+}
+watch(
+  () => props.context.visible,
+  (visible) => {
+    if (visible) dropped.value = receive;
+    else if (dropped.value === receive) dropped.value = null;
+  },
+  { immediate: true, flush: 'sync' },
+);
+onBeforeUnmount(() => {
+  if (dropped.value === receive) dropped.value = null;
+});
+
+async function choose(prepare = false, files?: OpenedFile[]) {
   if (pending.value || props.context.busy || !props.context.visible) return;
   error.value = '';
   pending.value = true;
@@ -46,6 +70,7 @@ async function choose(prepare = false) {
             return handed;
           }
         : undefined,
+      files,
     );
     if (prepare) return;
     if (!current() || !next) return;
@@ -70,11 +95,15 @@ async function choose(prepare = false) {
 <template>
   <section class="care-card" data-testid="sc-share-inspect">
     <div class="care-actions">
-      <div class="symbol"><AppIcon :name="report?.kind === 'Photo' ? 'image' : 'shield'" :size="24" /></div>
+      <CareIcon class="object" :name="report?.kind === 'Photo' ? 'photo' : 'privacy'" />
       <div class="grow">
         <h3>{{ latest ? 'Compare two copies' : first ? first.kind + ' check' : 'Find hidden details' }}</h3>
         <p class="hint">
-          {{ first ? 'Checks clear when you leave this screen.' : 'Choose one local PDF or photo. The file stays unchanged.' }}
+          {{
+            first
+              ? 'Checks clear when you leave this screen.'
+              : 'Drop one local PDF or photo here, or choose a file. The original stays unchanged.'
+          }}
         </p>
       </div>
       <button
@@ -155,14 +184,9 @@ async function choose(prepare = false) {
 </template>
 
 <style scoped>
-.symbol {
-  display: grid;
-  place-items: center;
-  width: 46px;
-  height: 46px;
-  border-radius: var(--r-l);
-  background: var(--tint);
-  color: var(--action);
+.object {
+  width: 58px;
+  height: 58px;
 }
 .summary {
   font: 500 17px/1.35 var(--display);

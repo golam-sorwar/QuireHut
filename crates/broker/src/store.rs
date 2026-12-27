@@ -3221,6 +3221,10 @@ impl Broker {
             Command::CareIcons { tokens } => to_json(crate::system_care::icons::read(self, &tokens)),
             Command::CareApps => to_json(crate::system_care::apps::display_inventory()),
             Command::CareVitals => to_json(crate::system_care::vitals(self, self.scratch_place())),
+            Command::CareSpace { id, personal } => to_json(self.care.space(self, &id, personal)?),
+            Command::CareCopyReview { id, grant, members } => {
+                to_json(self.care.review_copies(self, &self.cleanup, &id, &grant, &members)?)
+            }
             Command::CareDuplicates {
                 id,
                 grant,
@@ -3231,6 +3235,7 @@ impl Broker {
                     let root = scope.ok_or_else(|| FfError::invalid("choose a folder"))?;
                     crate::system_care::duplicates::find(self, &root, recursive, photos, stop)
                 })?;
+                self.care.offer_copies(&grant, &report);
                 to_json(report)
             }
             Command::CareHistory { action, token } => to_json(self.history.review(&action, token.as_deref())?),

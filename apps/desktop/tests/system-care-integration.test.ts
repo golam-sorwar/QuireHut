@@ -1,3 +1,4 @@
+import { rail } from '@/lib/system-care/scenes';
 import { reviewSelection, type TemporaryItem } from '@/lib/system-care/cleanup/model';
 import { reviewInstallations, type Installation } from '@/lib/system-care/apps/model';
 import { retentionSummary } from '@/lib/system-care/privacy/model';
@@ -12,7 +13,7 @@ import { directAction, familyOf } from '@/lib/navigate';
 import { findAnything, searchTools } from '@/lib/search';
 import { tabVisible } from '@/lib/shortcuts';
 import { activeId, openSearched, openTool, tabs } from '@/lib/store';
-import { sections, type SystemCareSnapshot } from '@/lib/system-care/contract';
+import { type SystemCareSnapshot } from '@/lib/system-care/contract';
 import { tools } from '@/lib/tools';
 import SystemCareView from '@/views/SystemCareView.vue';
 
@@ -98,20 +99,20 @@ describe('System Care workspace', () => {
 
   it('connects each real panel, supports keyboard navigation and shares one snapshot', async () => {
     const w = open();
-    expect(w.get('[role="tab"][aria-selected="true"]').text()).toBe('System Cleanup');
-    for (const section of sections) {
+    expect(w.get('[role="tab"][aria-selected="true"]').text()).toBe('Overview');
+    for (const section of rail) {
       const current = w.get('[role="tab"][aria-selected="true"]');
       expect(current.attributes('aria-controls')).toBe('review-panel-' + section);
-      await vi.waitFor(() => expect(w.find('#review-panel-' + section + ' .care-panel').exists()).toBe(true), { timeout: 4000 });
+      await vi.waitFor(() => expect(w.get('#review-panel-' + section).isVisible()).toBe(true), { timeout: 4000 });
       await current.trigger('keydown', { key: 'ArrowRight' });
     }
-    expect(w.get('[role="tab"][aria-selected="true"]').text()).toBe('System Cleanup');
+    expect(w.get('[role="tab"][aria-selected="true"]').text()).toBe('Overview');
     await w.setProps({ section: 'storage', routeSerial: 1 });
-    expect(w.get('[role="tab"][aria-selected="true"]').text()).toBe('Storage');
+    expect(w.get('[role="tab"][aria-selected="true"]').text()).toBe('Space');
     await w.get('[role="tab"][aria-selected="true"]').trigger('keydown', { key: 'End' });
-    expect(w.get('[role="tab"][aria-selected="true"]').text()).toBe('Maintenance');
+    expect(w.get('[role="tab"][aria-selected="true"]').text()).toBe('Safety Net');
     await w.setProps({ section: 'storage', routeSerial: 2 });
-    expect(w.get('[role="tab"][aria-selected="true"]').text()).toBe('Storage');
+    expect(w.get('[role="tab"][aria-selected="true"]').text()).toBe('Space');
     expect(bridge.systemCare).toHaveBeenCalledTimes(1);
     expect(bridge.systemCare).toHaveBeenCalledWith({ id: 'review-1', grant: undefined, recursive: false });
     w.unmount();
@@ -146,6 +147,7 @@ describe('System Care workspace', () => {
   it('releases folder access on replacement, clear and disposal, keeping identifiers private', async () => {
     const w = open();
     await flushPromises();
+    await w.get('[data-testid="sc-detailed"]').trigger('click');
     for (const grant of ['first-secret', 'second-secret', 'third-secret']) {
       bridge.pickCareFolder.mockResolvedValueOnce({ grant, name: 'Test folder', folder: true });
       await w.get('[data-testid="sc-choose-folder"]').trigger('click');
@@ -176,6 +178,7 @@ describe('System Care workspace', () => {
     );
     const w = open();
     await flushPromises();
+    await w.get('[data-testid="sc-detailed"]').trigger('click');
     await w.get('[data-testid="sc-choose-folder"]').trigger('click');
     w.unmount();
     finish({ grant: 'late', name: 'Test folder', folder: true });

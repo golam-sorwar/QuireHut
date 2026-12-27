@@ -10,16 +10,18 @@ Open [System Care](help.md#system-care) from Home without a document.
 
 | You want to | Start here |
 | --- | --- |
+| Find the right room for a question | **Ask Care** |
+| Check all six areas | **Overview → Check this computer** |
 | Check memory, processor, uptime or free space | **Device info** in the [System Care header](help.md#system-care) |
-| Find matching files or similar photos | **Storage → Choose a folder**, then **Compare file contents** |
-| Review older caches or move an extra copy | **System Cleanup → Check caches** or **Check copies** |
-| Undo a move after restarting | **System Cleanup → Open Recovery** |
-| Investigate an app that opens at sign-in | **Apps & Startup → Review local apps** |
-| Review an uninstall and check for leftover caches | [Remove an app](help.md#review-an-app-before-removing-it) in **Apps & Startup** |
+| Find matching files or similar photos | **Space → Another drive or folder**, then **Compare file contents** |
+| Review older caches or move an extra copy | **Clean up → Check caches** or **Check copies** |
+| Undo a move after restarting | **Safety Net → Open Recovery** |
+| Investigate an app that opens at sign-in | **Apps → Review local apps** |
+| Review an uninstall and check for leftover caches | [Remove an app](help.md#review-an-app-before-removing-it) in **Apps** |
 | Check browser caches or clear the recent list | **Privacy** |
-| Compare queue activity during a slowdown | **Performance → Start sampling** |
-| Estimate space for a job | **Maintenance → Check space** |
-| Watch free space or CPU while using other tools | [Maintenance → Background checks](help.md#get-warnings-while-quirehut-is-open) |
+| Compare queue activity during a slowdown | **Speed → Start sampling** |
+| Estimate space for a job | **Fix it → Check space** |
+| Watch free space or CPU while using other tools | [Fix it → Background checks](help.md#get-warnings-while-quirehut-is-open) |
 
 A move keeps the files on the same drive. [How to restore them](help.md#move-files-and-undo-a-move)
 

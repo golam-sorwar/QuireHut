@@ -4,6 +4,8 @@ import type { SystemCareSnapshot } from '@/lib/system-care/contract';
 import { storageMap } from '@/lib/system-care/storage/analytics';
 import { tileLabel, type Colour } from '@/lib/system-care/storage/model';
 import { bytes, exact, plural } from '@/lib/format';
+import CareIcon from '../CareIcon.vue';
+import { blockIcon } from '@/lib/system-care/storage/drive';
 import AppIcon from '@/components/AppIcon.vue';
 
 type Entry = NonNullable<SystemCareSnapshot['folder']>['rows'][number];
@@ -62,7 +64,7 @@ const percentage = (size: number) =>
           ></i>
         </span>
         <span v-if="tile.width > 12 && tile.height > 15" class="tile-label">
-          <AppIcon v-if="tile.height > 28" :name="tile.row ? (tile.row.directory ? 'folder' : 'page') : 'layers'" :size="17" />
+          <CareIcon v-if="tile.height > 28" :name="tile.row?.project ? 'code' : blockIcon(tile.row?.name ?? 'Other')" />
           <bdi>{{ tile.row ? position + 1 + ' · ' + tile.row.name : 'Other' }}</bdi>
           <small v-if="tile.height > 28">{{ bytes(tile.size) }}</small>
           <small v-if="tile.row && tile.width > 24 && tile.height > 54">{{ tag(tile.row).text }}</small>
@@ -99,6 +101,12 @@ const percentage = (size: number) =>
 </template>
 
 <style scoped>
+.tile-label :deep(img) {
+  width: clamp(34px, 6cqw, 76px);
+  max-width: 100%;
+  max-height: 46%;
+  object-fit: contain;
+}
 .explorer {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(150px, 27%);

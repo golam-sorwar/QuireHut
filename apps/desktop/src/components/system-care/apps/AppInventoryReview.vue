@@ -13,6 +13,8 @@ import { call } from '@/lib/bridge';
 import { bytes, plural } from '@/lib/format';
 import {
   compareInventory,
+  startupFirst,
+  canTryLogin,
   coverage,
   evidence,
   matchingEntries,
@@ -55,7 +57,9 @@ const selected = ref<number>();
 const pageSize = 12;
 const findings = computed(() => (now.value ? compareInventory(now.value, before.value) : []));
 const focused = computed(() =>
-  task.value === 'all' ? findings.value : findings.value.filter((row) => row.source.kind === task.value),
+  task.value === 'all' || task.value === 'watch'
+    ? findings.value
+    : findings.value.filter((row) => row.source.kind === task.value),
 );
 const pages = [
   { id: 'overview', label: 'Overview', icon: 'info' },
@@ -78,6 +82,7 @@ const filtered = computed(() => {
   if (filter.value !== 'changes') {
     const rows = matchingEntries(focused.value, query.value, filter.value, area.value);
     if (filter.value === 'app') return appView(rows, grouping.value, now.value?.observedAt ?? 0, login.value);
+    if (filter.value === 'startup') return startupFirst(rows);
     if (filter.value === 'data' && leftBehind.value) return rows.filter((r) => remaining.value.has(r.id));
     return rows;
   }
@@ -173,9 +178,24 @@ const kinds = [
 const tasks = [
   { id: 'all', title: 'Local apps', hint: 'Review apps and startup entries.', icon: 'apps', hidden: true },
   ...kinds.map(({ key: id, title, hint, icon }) => ({ id, title, hint, icon })),
+  {
+    id: 'watch',
+    title: 'Watch an installation',
+    hint: 'Compare apps, login items and helpers before and after setup.',
+    icon: 'history',
+  },
   { id: 'compare', title: 'Compare apps', hint: 'Spot shared helpers and data before uninstalling.', icon: 'compare' },
   { id: 'about', title: 'About QuireHut', hint: 'Check startup settings and saved work.', icon: 'desktop' },
 ] as const;
+const installation = shallowRef<AppsInventory | null>(null);
+const changesReady = ref(false);
+const trial = ref<{ name: string; at: number; reply?: 'missed' | 'fine' }>();
+function tryLogin() {
+  const row = active.value;
+  if (!row || !canTryLogin(row) || !props.context.visible || loading.value || props.context.busy || opening.value || trial.value)
+    return;
+  trial.value = { name: row.name, at: Date.now() };
+}
 const current = computed(() => findings.value.filter((row) => row.current));
 const totals = computed(() =>
   kinds.map((kind) => ({
@@ -203,6 +223,9 @@ function clear(dismiss = true) {
   dismissed.value = dismiss;
   stop();
   if (task.value !== 'about' || !props.context.visible) task.value = '';
+  installation.value = null;
+  trial.value = undefined;
+  changesReady.value = false;
   now.value = before.value = null;
   query.value = error.value = '';
   area.value = filter.value = 'all';
@@ -228,7 +251,7 @@ async function manage(startup: boolean) {
   }
 }
 
-async function check() {
+async function check(step?: 'before' | 'after') {
   if (loading.value || opening.value || props.context.busy || !props.context.visible) return;
   const id = ++request;
   clearActivity();
@@ -237,8 +260,16 @@ async function check() {
   try {
     const inventory = await call('careApps');
     if (id !== request) return;
-    before.value = now.value;
+    if (step === 'before') {
+      installation.value = inventory;
+      changesReady.value = false;
+      before.value = null;
+    } else {
+      before.value = step === 'after' ? installation.value : now.value;
+      if (step === 'after') changesReady.value = true;
+    }
     now.value = inventory;
+    if (task.value === 'watch' && step) filter.value = step === 'after' ? 'changes' : 'all';
   } catch {
     if (id === request) error.value = 'Could not check apps. Try again. Any earlier reading is unchanged.';
   } finally {
@@ -261,7 +292,34 @@ watch(
   },
   { flush: 'sync' },
 );
-watch([() => props.context.revision, () => props.context.visible, () => props.context.tabId], () => clear(false));
+watch(
+  () => props.context.tabId,
+  () => clear(false),
+);
+watch(() => props.context.revision, stop, { flush: 'sync' });
+watch(
+  () => props.context.visible,
+  () => {
+    // Cancel pending system requests. Completed inventory belongs to this tab, independently of a folder grant.
+    if (!props.context.visible) stop();
+    else if (task.value && task.value !== 'about' && task.value !== 'watch' && !now.value && !dismissed.value) void check();
+  },
+);
+watch(
+  () => props.context.busy,
+  (busy) => {
+    if (
+      !busy &&
+      props.context.visible &&
+      task.value &&
+      task.value !== 'about' &&
+      task.value !== 'watch' &&
+      !now.value &&
+      !dismissed.value
+    )
+      void check();
+  },
+);
 watch(
   [filter, now],
   () => {
@@ -279,6 +337,11 @@ watch(
     selected.value = undefined;
     offset.value = 0;
     if (!id || id === 'about') return;
+    if (id === 'watch') {
+      changesReady.value = !!installation.value && before.value === installation.value;
+      if (changesReady.value) filter.value = 'changes';
+      return;
+    }
     filter.value = kinds.find((kind) => kind.key === id)?.key ?? 'all';
     if (props.context.visible && !now.value && !dismissed.value && props.context.checkedApps) {
       now.value = props.context.checkedApps;
@@ -290,13 +353,23 @@ watch(
 );
 watch(
   () => props.context.checkedApps,
-  () => (dismissed.value = false),
+  (apps) => {
+    dismissed.value = false;
+    if (apps && !loading.value && task.value !== 'watch' && (!now.value || apps.observedAt > now.value.observedAt)) {
+      before.value = now.value;
+      now.value = apps;
+    }
+  },
   { flush: 'sync' },
 );
 watch(
   () => props.context.inventory,
   (kind) => {
-    if (kind && props.context.visible) task.value = kind;
+    if (kind && props.context.visible) {
+      task.value = kind;
+      // Quick scan only keeps totals. Refresh this list before offering actions from that handoff.
+      if (props.context.refreshInventory && now.value && !loading.value) void check();
+    }
   },
   { immediate: true },
 );
@@ -330,10 +403,13 @@ onBeforeUnmount(stop);
     :disabled="!task && (context.busy || !context.visible)"
   />
   <slot v-if="task === 'about'" name="about" />
-  <template v-else-if="task">
+  <template v-else-if="task && (context.visible || task === 'compare')">
     <div class="care-actions">
       <span class="hint grow" role="status">
         <template v-if="loading">Checking apps and startup entries…</template>
+        <template v-else-if="task === 'watch'"
+          >Compare the same locations across two readings. Nothing runs between checks.</template
+        >
         <template v-else-if="task === 'startup'">Check which items are enabled in your login settings.</template>
         <template v-else-if="task === 'background'"
           >These helpers can run in the background. Their current activity is unknown.</template
@@ -344,19 +420,97 @@ onBeforeUnmount(stop);
         <template v-else>Choose a category or search by name.</template>
       </span>
       <button v-if="loading" type="button" class="btn" @click="stop"><AppIcon name="pause" :size="16" />Stop review</button>
+      <template v-else-if="task === 'watch'">
+        <button
+          type="button"
+          class="btn"
+          :class="{ primary: !installation }"
+          data-testid="sc-install-before"
+          :disabled="opening || context.busy"
+          @click="check('before')"
+        >
+          {{ installation ? 'Start over' : 'Check before installing' }}
+        </button>
+        <button
+          v-if="installation"
+          type="button"
+          class="btn primary"
+          data-testid="sc-install-after"
+          :disabled="opening || context.busy"
+          @click="check('after')"
+        >
+          Compare after installing
+        </button>
+      </template>
       <button
         v-else
         type="button"
         class="btn"
         data-testid="sc-apps-scan"
         :disabled="opening || context.busy || !context.visible"
-        @click="check"
+        @click="check()"
       >
         <AppIcon :name="now ? 'compare' : 'search'" :size="16" />{{ now ? 'Check for changes' : 'Review local apps' }}
       </button>
       <button v-if="now" type="button" class="btn quiet" @click="clear()"><AppIcon name="close" :size="16" />Clear review</button>
     </div>
     <p v-if="error" role="alert" class="care-note">{{ error }}</p>
+    <p v-if="task === 'watch'" class="care-note" role="status">
+      <template v-if="!installation">Take a reading first. Then run the installer yourself and come back here.</template>
+      <template v-else-if="!changesReady"
+        >First reading at {{ new Date(installation.observedAt).toLocaleTimeString() }}. Compare once setup finishes.</template
+      >
+      <template v-else>
+        {{ changes ? plural(changes, 'entry to review', 'entries to review') : 'No confirmed changes' }} since
+        {{ new Date(installation.observedAt).toLocaleTimeString() }}.
+        {{
+          gaps || installation.sources.some((s) => s.state !== 'checked' || s.skipped)
+            ? 'Coverage was incomplete.'
+            : 'Only the listed locations were checked.'
+        }}
+        Other apps may have changed too.
+      </template>
+    </p>
+    <div v-if="trial && task === 'startup'" class="care-note" data-testid="sc-login-trial">
+      <div class="care-actions">
+        <h3 class="grow">
+          Did you miss <bdi>{{ trial.name }}</bdi>?
+        </h3>
+        <button type="button" class="btn quiet" @click="trial = undefined">Dismiss</button>
+      </div>
+      <p v-if="!trial.reply">
+        Only try this for an app you recognise. Check its owner first. Leave backup, sync and security tools on. Turn off the item
+        in its own settings, then try your usual work.
+      </p>
+      <p v-else role="status">
+        {{
+          trial.reply === 'missed'
+            ? 'Turn it back on in the same settings. Open the app now if you need it.'
+            : 'Check again after signing in next time. You can turn it back on there anytime.'
+        }}
+      </p>
+      <div class="care-actions">
+        <button
+          v-if="destinations"
+          type="button"
+          class="btn"
+          :disabled="opening || context.busy || loading"
+          @click="manage(true)"
+        >
+          Review login settings
+        </button>
+        <button type="button" class="btn" :aria-pressed="trial.reply === 'missed'" @click="trial.reply = 'missed'">
+          Yes, I missed it
+        </button>
+        <button type="button" class="btn" :aria-pressed="trial.reply === 'fine'" @click="trial.reply = 'fine'">
+          No, it’s fine
+        </button>
+      </div>
+      <span class="hint"
+        >Since {{ new Date(trial.at).toLocaleTimeString() }} · This reminder stays in this tab. QuireHut cannot change or verify
+        this switch.</span
+      >
+    </div>
     <div v-if="task === 'data'" class="care-actions leftover-guide">
       <AppIcon name="history" :size="20" />
       <p class="grow">To review old cache files, select an app and verify its removal first.</p>
@@ -368,13 +522,14 @@ onBeforeUnmount(stop);
     <template v-if="task === 'compare'">
       <AppComparison
         v-if="now && !loading"
+        v-show="context.visible"
         :rows="findings"
         :disabled="opening || context.busy || !context.visible"
         :gaps="gaps"
         @inspect="inspect"
       />
     </template>
-    <template v-else-if="now">
+    <template v-else-if="now && (task !== 'watch' || changesReady)">
       <div v-if="task === 'all'" class="inventory-kinds" role="group" aria-label="Filter inventory by entry type">
         <button
           v-for="kind in totals"
@@ -415,9 +570,9 @@ onBeforeUnmount(stop);
             {{ gaps ? plural(gaps, 'source') + ' with gaps' : 'Review coverage' }}
           </summary>
           <p class="hint">
-            The last two readings stay here until you refresh, leave or clear this review. Only top-level entries in standard
-            locations are checked. Other locations, shortcuts to other apps and managed settings can be missed. Links, unavailable
-            items and unreadable labels are skipped. Data folder counts include hidden names.
+            These readings stay here until you replace them, clear this review or close the tab. Only top-level entries in
+            standard locations are checked. Other locations, shortcuts to other apps and managed settings can be missed. Links,
+            unavailable items and unreadable labels are skipped. Data folder counts include hidden names.
           </p>
           <ul class="care-list">
             <li v-for="(source, index) in now.sources" :key="index">
@@ -440,7 +595,7 @@ onBeforeUnmount(stop);
             autocomplete="off"
           />
           <select v-model="filter" class="select" aria-label="App evidence">
-            <option v-if="task === 'all'" value="all">All current entries</option>
+            <option v-if="task === 'all' || task === 'watch'" value="all">All current entries</option>
             <option v-if="task === 'all' || task === 'app'" value="app">Apps and launchers</option>
             <option v-if="task === 'all' || task === 'startup'" value="startup">Startup</option>
             <option v-if="task === 'all' || task === 'background'" value="background">Background</option>
@@ -682,6 +837,16 @@ onBeforeUnmount(stop);
               @click="manage(true)"
             >
               <AppIcon name="arrow" :size="16" />Open {{ destinations.startup }}
+            </button>
+            <button
+              type="button"
+              class="btn"
+              v-if="task === 'startup' && canTryLogin(active) && !trial"
+              :disabled="opening || context.busy || loading"
+              data-testid="sc-try-login"
+              @click="tryLogin"
+            >
+              Try without it
             </button>
             <AppInsight
               :key="'insight-' + active.id"

@@ -1,9 +1,11 @@
-//! Separate, one-use plans for cache objects and verified, explicitly selected copies.
+//! One-use plans for cache groups and verified, explicitly selected copies.
 //! A storage grant is never a cleanup capability.
 mod catalog;
 pub(crate) use catalog::extra_sources;
 mod leftovers;
 mod move_file;
+mod query;
+pub use query::{care_answer, CareQuestion};
 
 pub(crate) use leftovers::{known_label, related};
 
@@ -29,11 +31,15 @@ use std::{
 };
 use ts_rs::TS;
 
-const MAX_ITEMS: usize = 128;
-const MAX_BATCHES: usize = 32;
+// Keep discovery, the review payload, the intent record and the vault bounded separately.
+// A full cache group shares one record. Per-file identity checks still happen at the move.
+const MAX_ITEMS: usize = 8192;
+const MAX_BATCHES: usize = 64;
+const MAX_HELD: usize = 32_768;
+const MAX_RECEIPT: usize = 8 << 20;
 const MAX_COPIES: usize = 32;
 const MAX_COPY_BYTES: u64 = 512 << 20;
-const LIFETIME: Duration = Duration::from_secs(300);
+const COPY_LIFETIME: Duration = Duration::from_secs(300);
 
 fn changed() -> FfError {
     FfError::InputChanged
@@ -253,6 +259,19 @@ struct Pending {
     picks: Vec<Pick>,
 }
 
+impl Pending {
+    // A personal file choice is deliberately short-lived. Cache and leftover
+    // selections keep their identities until dismissed or used. The broker
+    // reconstructs their rules and checks current exclusions before each move.
+    fn expired(&self) -> bool {
+        self.expired_after(self.when.elapsed())
+    }
+
+    fn expired_after(&self, elapsed: Duration) -> bool {
+        elapsed >= COPY_LIFETIME && self.picks.iter().any(|p| p.kind == Kind::Copy)
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 struct Receipt {
     when: u64,
@@ -304,7 +323,7 @@ impl Cleanup {
         let items = picks.iter().map(Pick::item).collect();
         if !picks.is_empty() {
             let mut plans = self.plans.lock().unwrap_or_else(|e| e.into_inner());
-            plans.retain(|_, p| p.when.elapsed() < LIFETIME);
+            plans.retain(|_, p| !p.expired());
             if plans.len() >= 8 {
                 return Err(FfError::invalid("close a previous review first"));
             }
@@ -354,7 +373,7 @@ impl Cleanup {
                 skipped += 1;
                 continue;
             };
-            if !seen.insert(t.identity.file_key()) || !broker.care_available(&t.path()) || !move_file::user_file(&t) {
+            if !seen.insert(t.identity.file_key()) || !broker.care_available(&t.path()) || !move_file::selectable(&t) {
                 skipped += 1;
                 continue;
             }
@@ -395,6 +414,56 @@ impl Cleanup {
         self.remember(picks, skipped + all.len(), limited, vec![])
     }
 
+    /// The first file is the keeper explicitly chosen from a content comparison.
+    /// Never pick another keeper, even if a member is missing or has since been replaced.
+    pub(crate) fn with_keeper(
+        &self,
+        broker: &Broker,
+        paths: Vec<(PathBuf, Identity)>,
+        stop: &AtomicBool,
+    ) -> Result<CarePlan> {
+        if !(2..=MAX_COPIES).contains(&paths.len()) {
+            return Err(invalid());
+        }
+        let mut paths = paths.into_iter();
+        let verified = |(path, identity): (PathBuf, Identity)| -> Result<Target> {
+            if stop.load(Relaxed) {
+                return Err(FfError::Cancelled);
+            }
+            let target = Target::new(&path)?;
+            if target.identity != identity
+                || target.identity.len > 128 << 20
+                || !broker.care_available(&target.path())
+                || !move_file::selectable(&target)
+            {
+                return Err(changed());
+            }
+            Ok(target)
+        };
+        let keeper = verified(paths.next().ok_or_else(invalid)?)?;
+        let mut seen = HashSet::from([keeper.identity.file_key()]);
+        let mut budget = MAX_COPY_BYTES;
+        let mut picks = vec![];
+        for member in paths {
+            let target = verified(member)?;
+            budget = budget.checked_sub(target.identity.len * 2).ok_or_else(invalid)?;
+            if broker.care_reference(&target.path())
+                || !seen.insert(target.identity.file_key())
+                || !compare(&keeper, &target, stop)?
+            {
+                return Err(changed());
+            }
+            picks.push(Pick {
+                id: ff_jobs::id(),
+                source: "Exact copy".into(),
+                kind: Kind::Copy,
+                target,
+                keeper: Some(keeper.clone()),
+            });
+        }
+        self.remember(picks, 0, false, vec![])
+    }
+
     pub(crate) fn apply(&self, broker: &Broker, plan: &str, items: Vec<String>) -> Result<CareResult> {
         let _guard = self.change.try_lock().map_err(|_| invalid())?;
         if items.is_empty() || items.len() > MAX_ITEMS || !valid_id(plan) {
@@ -406,40 +475,30 @@ impl Cleanup {
             .unwrap_or_else(|e| e.into_inner())
             .remove(plan)
             .ok_or_else(invalid)?;
+        if p.expired() {
+            return Err(invalid());
+        }
+        let selected = checked_selection(&items, &p.picks)?;
         let picks = p
             .picks
             .into_iter()
-            .filter(|p| items.contains(&p.id))
+            .filter(|p| selected.contains(p.id.as_str()))
             .collect::<Vec<_>>();
-        if p.when.elapsed() >= LIFETIME || picks.len() != items.len() {
-            return Err(invalid());
-        }
         let root = vault(broker.config(), true)?;
         let _lock = lock_vault(&root)?;
-        if fs::read_dir(&root.path)?.take(MAX_BATCHES + 1).count() > MAX_BATCHES {
-            reconcile_empty(&root)?;
-        }
-        if fs::read_dir(&root.path)?.take(MAX_BATCHES + 1).count() > MAX_BATCHES {
-            return Err(FfError::invalid("restore an earlier batch before moving more files"));
-        }
-        // The app or another installation sharing its cache may have returned since preview.
-        if let Some(app) = picks.iter().find(|p| p.kind == Kind::Leftover) {
-            if !super::absent(&app.source) || p.when.elapsed() >= LIFETIME {
-                return Err(changed());
-            }
+        capacity(&root, picks.len())?;
+        // Another installation sharing its cache may have returned since preview.
+        if picks
+            .first()
+            .is_some_and(|p| p.kind == Kind::Leftover && !super::absent(&p.source))
+        {
+            return Err(changed());
         }
         let batch = ff_jobs::id();
         let receipt = Receipt { when: now(), picks };
-        if serde_json::to_vec_pretty(&receipt).map_err(|_| invalid())?.len() > 4 << 20 {
-            return Err(invalid());
-        }
-        let dir = new_directory(&root.path.join(&batch))?;
-        // Persist intent before the first move. Recovery checks actual objects, never retries a move.
-        settings::write(&dir.path.join("receipt.json"), &receipt)?;
-        read_receipt(&root, &batch)?;
-        move_file::sync(&dir.path)?;
-        move_file::sync(&root.path)?;
-        let mut outcomes = Vec::new();
+        let dir = journal(&root, &batch, &receipt)?;
+        let mut rules = catalog::Rules::for_picks(&receipt.picks);
+        let mut outcomes = Vec::with_capacity(receipt.picks.len());
         for p in &receipt.picks {
             let result = (|| -> Result<()> {
                 if p.kind == Kind::Thumbnail
@@ -450,10 +509,15 @@ impl Cleanup {
                     return Err(changed());
                 }
                 if let Some(k) = &p.keeper {
-                    if !broker.care_available(&k.path()) || !compare(k, &p.target, &AtomicBool::new(false))? {
+                    if !broker.care_available(&k.path())
+                        || !move_file::selectable(k)
+                        || !move_file::selectable(&p.target)
+                        || !compare(k, &p.target, &AtomicBool::new(false))?
+                        || k.open().is_err()
+                    {
                         return Err(changed());
                     }
-                } else if !catalog::eligible(p) {
+                } else if !rules.eligible(p) {
                     return Err(changed());
                 }
                 move_file::move_one(&p.target, &p.held(&dir)?)
@@ -492,6 +556,7 @@ impl Cleanup {
         let _guard = self.change.try_lock().map_err(|_| invalid())?;
         let mut batches = vec![];
         let mut unavailable = 0;
+        let mut available = MAX_HELD;
         if matches!(config.join("system-care").try_exists(), Ok(false)) {
             return Ok(CareRecovery { batches, unavailable });
         }
@@ -518,8 +583,11 @@ impl Cleanup {
                     unavailable += 1;
                     continue;
                 }
-                if held.open().is_ok() {
+                if available == 0 {
+                    unavailable += 1;
+                } else if held.open().is_ok() {
                     items.push(p.item());
+                    available -= 1;
                 } else if !matches!(held.path().try_exists(), Ok(false)) {
                     unavailable += 1;
                 }
@@ -553,14 +621,10 @@ impl Cleanup {
             return Err(invalid());
         }
         // Treat the last displayed set as an upper bound even when a missing file reappears.
-        if ids.is_empty()
-            || ids.len() > MAX_ITEMS
-            || receipt.picks.iter().filter(|p| ids.contains(&p.id)).count() != ids.len()
-        {
-            return Err(invalid());
-        }
-        let mut outcomes = vec![];
-        for p in receipt.picks.iter().filter(|p| ids.contains(&p.id)) {
+        let selected = checked_selection(ids, &receipt.picks)?;
+        let mut outcomes = Vec::with_capacity(ids.len());
+        let mut rules = catalog::Rules::for_picks(&receipt.picks);
+        for p in receipt.picks.iter().filter(|p| selected.contains(p.id.as_str())) {
             let held = p.held(&dir)?;
             if matches!(held.path().try_exists(), Ok(false)) {
                 outcomes.push(outcome(p, "skipped"));
@@ -581,7 +645,7 @@ impl Cleanup {
                 || !(if p.kind == Kind::Copy {
                     move_file::user_file(&p.target)
                 } else {
-                    catalog::eligible(p)
+                    rules.eligible(p)
                 })
             {
                 "skipped"
@@ -606,6 +670,75 @@ impl Cleanup {
             outcomes,
         })
     }
+}
+
+// Membership must be exact, even if a client supplied the same ID twice.
+fn checked_selection<'a>(ids: &'a [String], picks: &[Pick]) -> Result<HashSet<&'a str>> {
+    if ids.is_empty() || ids.len() > MAX_ITEMS || ids.iter().any(|id| !valid_id(id)) {
+        return Err(invalid());
+    }
+    let selected = ids.iter().map(String::as_str).collect::<HashSet<_>>();
+    if selected.len() != ids.len() || picks.iter().filter(|p| selected.contains(p.id.as_str())).count() != ids.len() {
+        return Err(invalid());
+    }
+    Ok(selected)
+}
+
+fn capacity(root: &Root, requested: usize) -> Result<()> {
+    root.check()?;
+    if fs::read_dir(&root.path)?.take(MAX_BATCHES + 1).count() > MAX_BATCHES {
+        reconcile_empty(root)?;
+    }
+    // Count actual held objects, not old receipt entries already restored.
+    // Unknown files consume the budget, but can never be silently discarded.
+    let mut held = requested;
+    let mut batches = 0;
+    for entry in fs::read_dir(&root.path)?.take(MAX_BATCHES + 2) {
+        let entry = entry?;
+        if entry.file_name() == "lock" {
+            continue;
+        }
+        batches += 1;
+        if batches >= MAX_BATCHES {
+            return Err(FfError::invalid("restore an earlier batch before moving more files"));
+        }
+        if !entry.file_type()?.is_dir()
+            || !valid_id(&entry.file_name().to_string_lossy())
+            || !catalog::local(&entry.path())
+        {
+            continue;
+        }
+        for file in fs::read_dir(entry.path())? {
+            if file?.file_name() != "receipt.json" {
+                held += 1;
+            }
+            if held > MAX_HELD {
+                return Err(FfError::invalid("restore an earlier batch before moving more files"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn journal(root: &Root, batch: &str, receipt: &Receipt) -> Result<Root> {
+    use std::io::Write;
+    let data = serde_json::to_vec(receipt).map_err(|_| invalid())?;
+    if data.len() > MAX_RECEIPT {
+        return Err(FfError::invalid("review fewer files together"));
+    }
+    let dir = new_directory(&root.path.join(batch))?;
+    // A full disk, truncated write or replacement must fail before the first move.
+    settings::write_with(&dir.path.join("receipt.json"), |file| {
+        file.write_all(&data)?;
+        Ok(())
+    })?;
+    let (observed, saved) = read_receipt(root, batch)?;
+    if observed != dir || serde_json::to_vec(&saved).map_err(|_| invalid())? != data {
+        return Err(changed());
+    }
+    move_file::sync(&dir.path)?;
+    move_file::sync(&root.path)?;
+    Ok(dir)
 }
 
 fn outcome(p: &Pick, status: &str) -> CareOutcome {
@@ -676,11 +809,19 @@ fn read_receipt(root: &Root, batch: &str) -> Result<(Root, Receipt)> {
         return Err(invalid());
     }
     let mut data = vec![];
-    let (_, f) = open_inside(&path, Path::new("receipt.json"))?;
-    if !f.metadata()?.is_file() {
+    let note = fs::symlink_metadata(path.join("receipt.json"))?;
+    if !ordinary(&note) || !note.is_file() || note.len() > MAX_RECEIPT as u64 {
         return Err(invalid());
     }
-    f.take(4 << 20).read_to_end(&mut data)?;
+    let (_, f) = open_inside(&path, Path::new("receipt.json"))?;
+    let meta = f.metadata()?;
+    if !ordinary(&meta) || !meta.is_file() || !move_file::owned_single(&f, &meta) || meta.len() > MAX_RECEIPT as u64 {
+        return Err(invalid());
+    }
+    f.take(MAX_RECEIPT as u64 + 1).read_to_end(&mut data)?;
+    if data.len() > MAX_RECEIPT || data.len() as u64 != meta.len() {
+        return Err(invalid());
+    }
     let receipt: Receipt = serde_json::from_slice(&data).map_err(|_| invalid())?;
     if receipt.picks.is_empty()
         || receipt.picks.iter().map(|p| &p.id).collect::<HashSet<_>>().len() != receipt.picks.len()
@@ -724,6 +865,133 @@ fn tidy(dir: &Root) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn thousands_of_selected_objects_share_one_restartable_record() {
+        let home = tempfile::tempdir().unwrap();
+        let base = home.path().canonicalize().unwrap();
+        let cache = base.join("cache");
+        fs::create_dir(&cache).unwrap();
+        for n in 0_u32..2048 {
+            let mut item = File::create_new(cache.join(format!("{n:016x}_0"))).unwrap();
+            std::io::Write::write_all(&mut item, &n.to_le_bytes()).unwrap();
+            item.set_modified(UNIX_EPOCH + Duration::from_secs(100_000)).unwrap();
+        }
+        let scan = catalog::scan(
+            vec![catalog::Source {
+                home: base.clone(),
+                dir: cache,
+                kind: Kind::Chromium,
+                label: "Example".into(),
+                locks: vec![],
+            }],
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert!(!scan.limited);
+        assert_eq!(scan.sources[0].count, 2048);
+        let receipt = Receipt {
+            when: now(),
+            picks: scan.picks,
+        };
+        let ids = receipt.picks.iter().map(|p| p.id.clone()).collect::<Vec<_>>();
+        assert_eq!(checked_selection(&ids, &receipt.picks).unwrap().len(), 2048);
+        assert!(checked_selection(&[ids[0].clone(), ids[0].clone()], &receipt.picks).is_err());
+        assert!(checked_selection(&[ids[0].clone(), ff_jobs::id()], &receipt.picks).is_err());
+
+        let root = vault(&base, true).unwrap();
+        let batch = ff_jobs::id();
+        let dir = journal(&root, &batch, &receipt).unwrap();
+        let (original, changed, last) = (&receipt.picks[0], &receipt.picks[1], &receipt.picks[2047]);
+        let before = fs::read(original.target.path()).unwrap();
+        fs::write(changed.target.path(), b"replacement").unwrap();
+        assert!(move_file::move_one(&changed.target, &changed.held(&dir).unwrap()).is_err());
+        for p in [original, last] {
+            move_file::move_one(&p.target, &p.held(&dir).unwrap()).unwrap();
+        }
+        assert!(capacity(&root, MAX_HELD - 1).is_err());
+        let report = Cleanup::default().recovery(&base).unwrap();
+        assert_eq!(report.unavailable, 0);
+        assert_eq!(report.batches.len(), 1);
+        assert_eq!(report.batches[0].items.len(), 2);
+        let (saved_dir, saved) = read_receipt(&root, &batch).unwrap();
+        let first = &saved.picks[0];
+        move_file::move_one(&first.held(&saved_dir).unwrap(), &first.target).unwrap();
+        assert_eq!(fs::read(first.target.path()).unwrap(), before);
+        assert_eq!(fs::read(changed.target.path()).unwrap(), b"replacement");
+        assert!(capacity(&root, MAX_HELD - 1).is_ok());
+        let report = Cleanup::default().recovery(&base).unwrap();
+        assert_eq!(report.batches[0].items.len(), 1);
+        assert_eq!(report.batches[0].items[0].id, last.id);
+    }
+
+    #[test]
+    fn an_old_cache_snapshot_still_requires_an_unchanged_file_and_copy_consent_expires() {
+        let home = tempfile::tempdir().unwrap();
+        let base = home.path().canonicalize().unwrap();
+        let path = base.join("example.txt");
+        fs::write(&path, b"sample").unwrap();
+        let target = Target::new(&path).unwrap();
+        let mut pending = Pending {
+            when: Instant::now(),
+            picks: vec![Pick {
+                target,
+                id: ff_jobs::id(),
+                keeper: None,
+                kind: Kind::Npm,
+                source: "npm downloads".into(),
+            }],
+        };
+        assert!(!pending.expired_after(COPY_LIFETIME));
+        fs::write(&path, b"something different").unwrap();
+        assert!(pending.picks[0].target.open().is_err());
+        pending.picks[0].kind = Kind::Copy;
+        assert!(pending.expired_after(COPY_LIFETIME));
+    }
+
+    #[test]
+    fn project_sources_and_backups_cannot_be_chosen_as_redundant_personal_files() {
+        let home = tempfile::Builder::new().prefix("sample-").tempdir().unwrap();
+        let base = home.path().canonicalize().unwrap();
+        let file = base.join("guide.md");
+        fs::write(&file, b"example").unwrap();
+        let target = Target::new(&file).unwrap();
+        assert!(move_file::selectable(&target));
+        for name in ["Backups", "OneDrive - Work", "Nextcloud"] {
+            let dir = base.join(name);
+            fs::create_dir(&dir).unwrap();
+            let copy = dir.join("other.md");
+            fs::write(&copy, b"example").unwrap();
+            assert!(!move_file::selectable(&Target::new(&copy).unwrap()));
+        }
+        let source = base.join("main.ts");
+        fs::write(&source, b"example").unwrap();
+        assert!(!move_file::selectable(&Target::new(&source).unwrap()));
+        fs::write(base.join("package.json"), b"{}").unwrap();
+        assert!(!move_file::selectable(&target));
+    }
+
+    #[test]
+    fn recovery_refuses_a_truncated_or_oversized_record_without_touching_a_held_item() {
+        let home = tempfile::tempdir().unwrap();
+        let root = vault(home.path(), true).unwrap();
+        let batch = ff_jobs::id();
+        let dir = new_directory(&root.path.join(&batch)).unwrap();
+        let held = dir.path.join(ff_jobs::id());
+        fs::write(&held, b"keep").unwrap();
+        let note = dir.path.join("receipt.json");
+        fs::write(&note, br#"{"when":42,"picks":["#).unwrap();
+        assert!(read_receipt(&root, &batch).is_err());
+        File::options()
+            .write(true)
+            .open(note)
+            .unwrap()
+            .set_len(MAX_RECEIPT as u64 + 1)
+            .unwrap();
+        let report = Cleanup::default().recovery(home.path()).unwrap();
+        assert_eq!(report.unavailable, 1);
+        assert_eq!(fs::read(held).unwrap(), b"keep");
+    }
+
     #[test]
     fn recovery_lists_only_completed_moves_after_an_interruption() {
         let d = tempfile::tempdir().unwrap();

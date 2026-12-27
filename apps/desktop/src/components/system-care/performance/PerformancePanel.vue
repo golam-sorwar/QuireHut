@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, shallowRef, watch } from 'vue';
 import AppIcon from '@/components/AppIcon.vue';
+import { transfers } from '@/lib/transfers';
+import { busyMatches } from '@/lib/system-care/performance/moments';
+import CareIcon from '../CareIcon.vue';
 import { call } from '@/lib/bridge';
 import { plural } from '@/lib/format';
 import { hasUnsaved, isRunning, jobs, savingSettings, tabs, working } from '@/lib/store';
@@ -28,7 +31,16 @@ const props = defineProps<{ context: SystemCareContext }>();
 const emit = defineEmits<{ request: [request: SystemCareRequest] }>();
 
 const task = ref('');
+const lookup = ref('');
+const matching = computed(() =>
+  props.context.visible && task.value === 'using' ? busyMatches(lookup.value, jobs, transfers) : null,
+);
+watch([task, () => props.context.visible], () => {
+  lookup.value = '';
+});
 const tasks = [
+  { id: 'moments', title: 'It was slow just now', hint: 'See the last readings and compare what changed.', icon: 'history' },
+  { id: 'using', title: 'What is using this?', hint: 'Look for a file or folder in active QuireHut work.', icon: 'folder' },
   { id: 'activity', title: 'See what’s busy', hint: 'Check CPU use and find out why a job is waiting.', icon: 'desktop' },
   { id: 'processes', title: 'Running apps', hint: 'Compare CPU and memory use across apps and helpers.', icon: 'apps' },
   {
@@ -172,7 +184,6 @@ async function release() {
 watch(
   [() => props.context.visible, () => props.context.revision, () => props.context.tabId],
   () => {
-    if (!props.context.visible && task.value === 'processes') task.value = '';
     chosen.value = undefined;
     timeline.value = null;
     result.value = '';
@@ -255,15 +266,48 @@ watch(
       :items="tasks"
       :disabled="releasing || ((task === 'speed' || task === 'protect') && !!savingSettings)"
     />
+    <section v-if="task === 'using'" class="care-card">
+      <div class="care-actions">
+        <CareIcon name="folder" class="object" />
+        <label class="grow"
+          >File or folder name
+          <input
+            v-model="lookup"
+            class="input"
+            type="search"
+            autocomplete="off"
+            placeholder="Exact name only"
+            maxlength="255"
+            data-testid="sc-busy-name"
+          />
+        </label>
+      </div>
+      <template v-if="matching">
+        <h3 role="status">
+          {{ matching.labels.length ? 'QuireHut is working with a matching name' : 'No matching names in the work checked' }}
+        </h3>
+        <p v-for="item in matching.labels" :key="item">{{ item }}</p>
+        <p v-if="matching.partial">Only part of the list could be checked.</p>
+      </template>
+      <p v-else-if="lookup" class="hint">Enter only the name as it appears on your computer.</p>
+      <p class="hint">
+        Names can repeat. This checks active QuireHut jobs and transfers. It cannot confirm locks or identify other apps holding a
+        file open.
+      </p>
+      <div v-if="matching?.labels.length" class="care-actions">
+        <button type="button" class="btn" @click="task = 'activity'">Review activity</button>
+      </div>
+    </section>
     <RunningApps
       v-if="task === 'processes'"
       :context="context"
       @startup="emit('request', { type: 'inventory', kind: 'startup' })"
     />
-    <div v-show="task === 'activity'" class="activity">
+    <div v-show="task === 'activity' || task === 'moments'" class="activity">
       <PerformanceMonitor
         ref="monitor"
-        :context="{ ...context, visible: context.visible && task === 'activity' }"
+        :moments="task === 'moments'"
+        :context="{ ...context, visible: context.visible && (task === 'activity' || task === 'moments') }"
         :waiting="queue.partial ? null : queue.queued"
         @review="
           (target) => (target === 'maintenance' ? emit('request', { type: 'navigate', section: 'maintenance' }) : (task = target))
@@ -458,6 +502,15 @@ watch(
 </template>
 
 <style scoped>
+.object {
+  width: 58px;
+  height: 58px;
+}
+label.grow input {
+  display: block;
+  width: 100%;
+  margin-top: 8px;
+}
 .activity {
   display: grid;
   gap: 14px;

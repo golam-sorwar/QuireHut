@@ -15,12 +15,14 @@ export function isSection(value: unknown): value is Section {
 export interface SystemCareContext {
   readonly tabId: string;
   readonly inventory?: InventoryKind;
+  readonly refreshInventory?: boolean;
   readonly checkedApps?: AppsInventory;
   readonly checkedActivity?: CareActivity;
   readonly guidedTask?: string;
   readonly visible: boolean;
   readonly revision: number;
   readonly recursive?: boolean;
+  readonly drive?: import('@/bindings/CareFolder').CareFolder | null;
   readonly busy: boolean;
   readonly error: string;
   readonly snapshot: SystemCareSnapshot | null;
@@ -32,4 +34,4 @@ export type SystemCareRequest =
   | { type: 'refresh' | 'cancel' | 'choose-folder' | 'clear-folder' }
   | { type: 'navigate'; section: Section; task?: string }
   | { type: 'checked'; apps?: AppsInventory; activity?: CareActivity }
-  | { type: 'inventory'; kind: InventoryKind };
+  | { type: 'inventory'; kind: InventoryKind; refresh?: boolean };

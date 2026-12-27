@@ -58,6 +58,13 @@ async function act(action: 'preview' | 'clear' | 'undo' | 'release') {
 }
 
 watch([enabled, () => props.context.tabId, () => props.context.revision], reset);
+watch(
+  () => enabled.value && props.context.guidedTask === 'recent',
+  (auto) => {
+    if (auto) void act('preview');
+  },
+  { immediate: true },
+);
 onBeforeUnmount(reset);
 </script>
 

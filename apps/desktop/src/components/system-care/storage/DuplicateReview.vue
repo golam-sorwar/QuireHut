@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 import type { CareDuplicates } from '@/bindings/CareDuplicates';
+import { useCarePlan } from '@/lib/system-care/sharedPlan';
+import type { CareCopyGroup } from '@/bindings/CareCopyGroup';
 import AppIcon from '@/components/AppIcon.vue';
 import PhotoCompare from './PhotoCompare.vue';
 import { call } from '@/lib/bridge';
@@ -9,6 +11,12 @@ import type { SystemCareContext, SystemCareRequest } from '@/lib/system-care/con
 
 const props = defineProps<{ context: SystemCareContext }>();
 const emit = defineEmits<{ request: [request: SystemCareRequest] }>();
+const plan = useCarePlan();
+const keep = ref<Record<number, string>>({});
+const picks = ref<Record<number, string[]>>({});
+const canReview = computed(
+  () => !!plan && report.value?.exact.some((group) => group.members.filter((member) => member.token).length >= 2),
+);
 const photos = ref(false);
 const pending = ref('');
 const message = ref('');
@@ -42,6 +50,8 @@ function clear() {
   const id = pending.value;
   pending.value = '';
   report.value = null;
+  keep.value = {};
+  picks.value = {};
   message.value = '';
   difference.value = 14;
   blurred.value = true;
@@ -50,20 +60,60 @@ function clear() {
   if (id) void call('cancelSystemCare', { id }).catch(() => {});
 }
 
+function chooseKeeper(index: number, token: string) {
+  keep.value[index] = token;
+  picks.value[index] = [];
+}
+function mark(index: number, token: string) {
+  const values = picks.value[index] ?? [];
+  picks.value[index] = values.includes(token) ? values.filter((t) => t !== token) : [...values, token];
+}
+async function review(index: number, group: CareCopyGroup) {
+  const { folder, visible, busy } = props.context;
+  const keeper = keep.value[index];
+  const extra = picks.value[index] ?? [];
+  if (!folder || !visible || busy || !keeper || pending.value || !plan || !extra.length) return;
+  const members = [keeper, ...extra];
+  if (new Set(members).size !== members.length || members.some((token) => !group.members.some((item) => item.token === token)))
+    return;
+  const id = crypto.randomUUID();
+  message.value = '';
+  pending.value = id;
+  try {
+    const proposal = await call('careCopyReview', { id, grant: folder.grant, members });
+    const ids = proposal.items.map((item) => item.id);
+    if (pending.value !== id || proposal.items.length !== extra.length || !plan.add('copies', proposal, ids)) {
+      if (proposal.plan) void call('careDismiss', { plan: proposal.plan }).catch(() => {});
+      if (pending.value === id) message.value = 'Could not add this group. Finish the current review or compare the files again.';
+      return;
+    }
+    pending.value = '';
+    plan.review();
+  } catch {
+    if (pending.value === id) message.value = 'Could not verify every copy. Keep the originals and check again.';
+  } finally {
+    if (pending.value === id) pending.value = '';
+  }
+}
 function cancel() {
   clear();
   message.value = 'Comparison stopped. Your files are unchanged.';
 }
 
+watch([() => props.context.revision, () => props.context.folder?.grant, () => props.context.recursive, photos], clear, {
+  flush: 'sync',
+});
 watch(
-  [
-    () => props.context.revision,
-    () => props.context.folder?.grant,
-    () => props.context.recursive,
-    () => props.context.visible,
-    photos,
-  ],
-  clear,
+  () => props.context.visible,
+  (shown) => {
+    if (shown) return;
+    if (pending.value) clear();
+    else if (report.value?.similar.length) {
+      report.value = { ...report.value, similar: [], compared: 0 };
+      blurred.value = true;
+      message.value = 'Photo previews cleared. Compare again to see them.';
+    }
+  },
   { flush: 'sync' },
 );
 onBeforeUnmount(clear);
@@ -104,7 +154,7 @@ async function compare() {
     </div>
     <p class="hint">
       Reads matching-size files in this folder{{ context.recursive ? ' and its subfolders' : ' only' }}. Nothing is moved or
-      removed. Use a local folder. A storage provider may download files when read.
+      removed. Use a local folder with downloaded files.
     </p>
     <label class="row"
       ><input type="checkbox" v-model="photos" :disabled="!!pending" data-testid="sc-photos" /> Also look for similar
@@ -123,7 +173,7 @@ async function compare() {
       </p>
     </details>
     <p v-if="pending || message" role="status" class="hint">{{ pending ? 'Comparing files locally…' : message }}</p>
-    <template v-if="report">
+    <template v-if="report && context.visible">
       <div class="care-actions">
         <strong class="grow" role="status">{{
           report.groups
@@ -178,19 +228,53 @@ async function compare() {
           <p v-if="group.bytes > 128 * 1024 ** 2" class="hint">
             These files exceed the 128 MiB move limit. Keep them here or review in your file manager.
           </p>
-          <p class="hint">Keep one verified copy. Moving the others to Recovery will free 0 B.</p>
+          <p class="hint">One verified copy stays. Safety Net keeps the space in use.</p>
           <ul class="care-list">
             <li v-for="(item, position) in group.members" :key="position">
               <bdi class="grow">{{ item.name }}</bdi><span class="hint"
                 >In <bdi>{{ item.folder ?? 'selected folder' }}</bdi></span
               >
+              <template v-if="plan && item.token">
+                <label class="row"
+                  ><input
+                    type="radio"
+                    :name="'keeper-' + context.tabId + '-' + index"
+                    :aria-label="'Keep ' + item.name + ' in ' + (item.folder ?? 'selected folder')"
+                    :checked="keep[index] === item.token"
+                    :disabled="!!pending"
+                    @change="chooseKeeper(index, item.token)"
+                  />Keep</label
+                >
+                <label class="row"
+                  ><input
+                    type="checkbox"
+                    :aria-label="'Move ' + item.name + ' to Safety Net'"
+                    :checked="picks[index]?.includes(item.token) ?? false"
+                    :disabled="!!pending || !keep[index] || keep[index] === item.token"
+                    @change="mark(index, item.token)"
+                  />Move</label
+                >
+              </template>
             </li>
           </ul>
+          <div v-if="plan && group.members.filter((m) => m.token).length > 1" class="care-actions">
+            <span class="hint grow">Choose which to keep, then select copies to move.</span>
+            <button
+              type="button"
+              class="btn primary"
+              data-testid="sc-review-exact"
+              :disabled="!context.visible || context.busy || !!pending || !picks[index]?.length"
+              @click="review(index, group)"
+            >
+              Review copies
+            </button>
+          </div>
+          <p v-else-if="plan" class="hint">Use the file picker for copies with indistinguishable labels or unsupported sizes.</p>
           <p v-if="group.count > group.members.length" class="hint">
             {{ group.count - group.members.length }} more names in this group.
           </p>
         </details>
-        <div class="care-actions">
+        <div v-if="!canReview" class="care-actions">
           <button
             type="button"
             class="btn"

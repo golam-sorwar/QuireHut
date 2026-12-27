@@ -170,6 +170,17 @@ describe('App pages and reported metadata', () => {
     expect(panel.text()).not.toContain('Atlas');
     panel.unmount();
   });
+  it('refreshes a counts-only handoff instead of showing an older app list or activity sample', async () => {
+    read.mockResolvedValueOnce({ observedAt: 1100, sources: [source('app', ['Plum'])] });
+    const panel = mount(AppInventoryReview, {
+      props: { context: { ...context, checkedApps: current, checkedActivity: sample, inventory: 'app', refreshInventory: true } },
+    });
+    await flushPromises();
+    expect(read.mock.calls).toEqual([['careApps']]);
+    expect(panel.get('.preview h3').text()).toBe('Plum');
+    expect(panel.text()).not.toContain('25% CPU');
+    panel.unmount();
+  });
   it('does not use a modification date as evidence of launch or an unknown size as zero', () => {
     const apps = source('app', ['Atlas', 'Beta', 'Gamma']);
     const at = 100 * 86_400_000;

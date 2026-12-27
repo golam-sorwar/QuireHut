@@ -4,6 +4,8 @@ The [mixed order benchmark](benchmarks.md#mixed-order-on-macos) took 4.98 s on m
 
 ## System Care
 
+On one Mac, [a grouped cache review](benchmarks.md#system-care-recovery-on-macos) measured 2,050 generated files in 0.34 seconds. Moving 2,048 of them took 15.00 seconds. Restoring them took 14.83 seconds. The files used little real space. These times measure a local move and restore, without a permanent deletion.
+
 A [folder review on macOS](benchmarks.md#system-care-folder-review-on-macos) measured all 24,000 generated files in 70 to 84 ms on a warm drive. A cancelled, paused review returned in 45 ms. These timings cover the local folder request only. They do not measure a full Care Check or predict results on other computers.
 
 ## JSON Studio

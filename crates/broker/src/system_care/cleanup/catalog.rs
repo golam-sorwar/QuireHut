@@ -18,6 +18,7 @@ pub(super) enum Kind {
     Copy,
     Leftover,
     Thumbnail,
+    Script,
     Chromium,
     Firefox,
     Npm,
@@ -33,6 +34,7 @@ impl Kind {
         matches!(
             self,
             Self::Thumbnail
+                | Self::Script
                 | Self::Chromium
                 | Self::Firefox
                 | Self::Npm
@@ -53,6 +55,7 @@ impl Kind {
         let hex = |s: &str, n: usize| s.len() == n && s.bytes().all(|b| b.is_ascii_hexdigit());
         match self {
             Self::Thumbnail => name.strip_suffix(".png").is_some_and(|s| hex(s, 32)),
+            Self::Script => name.strip_suffix("_0").is_some_and(|s| hex(s, 16)),
             Self::Chromium | Self::Leftover => name
                 .split_once('_')
                 .is_some_and(|(s, part)| hex(s, 16) && matches!(part, "0" | "1" | "s")),
@@ -68,6 +71,7 @@ impl Kind {
     }
 }
 pub(super) struct Source {
+    pub home: PathBuf,
     pub label: String,
     pub dir: PathBuf,
     pub kind: Kind,
@@ -79,6 +83,34 @@ impl Source {
             .iter()
             .any(|p| !matches!(fs::symlink_metadata(p),Err(e) if e.kind()==std::io::ErrorKind::NotFound))
     }
+    // Supporting evidence can disappear after review. Recheck the index, user
+    // profile and lock files on every operation, not just during discovery.
+    fn verified(&self) -> bool {
+        if self.kind == Kind::Script {
+            self.dir
+                .parent()
+                .and_then(Path::parent)
+                .is_some_and(|profile| local(&profile.join("User")))
+                && leftovers::indexed(&self.dir)
+        } else if self.kind == Kind::Leftover || self.label.starts_with("Vivaldi · ") {
+            leftovers::indexed(&self.dir)
+        } else {
+            true
+        }
+    }
+
+    fn editor_busy(&self) -> bool {
+        if self.kind != Kind::Script {
+            return false;
+        }
+        let names: &[&str] = if self.label.starts_with("VS Code · ") {
+            &["code", "code helper", "visual studio code", "electron"]
+        } else {
+            &["codium", "codium helper", "vscodium", "electron"]
+        };
+        super::super::activity::may_be_running(names)
+    }
+
     fn accepts(&self, p: &Path) -> bool {
         p.strip_prefix(&self.dir).ok().is_some_and(|rel| {
             let parts = rel.components().count();
@@ -92,7 +124,7 @@ impl Source {
                 && p.file_name()
                     .and_then(|s| s.to_str())
                     .is_some_and(|s| self.kind.matches(s))
-                && self.kind.companions(&self.dir, rel)
+                && self.kind.companions(&self.home, &self.dir, rel)
         })
     }
 }
@@ -136,6 +168,7 @@ fn sources(home: &Path, browser: bool) -> Vec<Source> {
     if !browser {
         let mut add = |name: &str, dir: PathBuf, kind: Kind| {
             list.push(Source {
+                home: home.to_path_buf(),
                 label: name.into(),
                 dir,
                 kind,
@@ -174,6 +207,37 @@ fn sources(home: &Path, browser: bool) -> Vec<Source> {
         };
         add("Composer downloads", cache.join(composer), Kind::Composer);
         add("Go module downloads", home.join("go/pkg/mod/cache/download"), Kind::Go);
+        // Compiled JavaScript has its own Chromium store, separate from remote
+        // page content, settings, source, extensions, chat and editor backups.
+        let config = home.join(if cfg!(target_os = "macos") {
+            "Library/Application Support"
+        } else if cfg!(windows) {
+            "AppData/Roaming"
+        } else {
+            ".config"
+        });
+        for (app, folder) in [("VS Code", "Code"), ("VSCodium", "VSCodium")] {
+            let profile = config.join(folder);
+            let dir = profile.join("Code Cache/js");
+            let locks = [
+                "SingletonLock",
+                "SingletonSocket",
+                "SingletonCookie",
+                "lockfile",
+                "LOCK",
+            ]
+            .into_iter()
+            .map(|name| profile.join(name))
+            .chain([dir.join("LOCK")])
+            .collect();
+            list.push(Source {
+                home: home.to_path_buf(),
+                label: format!("{app} · compiled scripts"),
+                kind: Kind::Script,
+                dir,
+                locks,
+            });
+        }
         return list;
     }
     #[cfg(target_os = "macos")]
@@ -225,6 +289,7 @@ fn sources(home: &Path, browser: bool) -> Vec<Source> {
                 continue;
             }
             list.push(Source {
+                home: home.to_path_buf(),
                 label: format!("{product} · {profile}"),
                 dir: dir.clone(),
                 kind: Kind::Chromium,
@@ -254,6 +319,7 @@ fn sources(home: &Path, browser: bool) -> Vec<Source> {
         for (index, e) in fs::read_dir(&base).into_iter().flatten().take(12).flatten().enumerate() {
             let profile = config.join(e.file_name());
             list.push(Source {
+                home: home.to_path_buf(),
                 label: format!("Firefox · profile {}", index + 1),
                 dir: e.path().join("cache2/entries"),
                 kind: Kind::Firefox,
@@ -291,26 +357,71 @@ pub(super) fn home() -> Result<PathBuf> {
     h.canonicalize().map_err(|_| invalid())
 }
 
-pub(super) fn eligible(item: &Pick) -> bool {
-    let Ok(h) = home() else {
-        return false;
-    };
-    eligible_at(&h, item)
+// Resolve the catalogue once per operation rather than enumerating every
+// other browser profile for each of thousands of selected entries.
+pub(super) struct Rules {
+    sources: Vec<Source>,
+    editor_sample: Option<(String, Instant, bool)>,
+}
+impl Rules {
+    pub(super) fn for_picks(items: &[Pick]) -> Self {
+        let sources = items
+            .first()
+            .zip(home().ok())
+            .map(|(item, home)| Self::resolve(&home, item))
+            .unwrap_or_default();
+        Self {
+            sources,
+            editor_sample: None,
+        }
+    }
+
+    fn resolve(home: &Path, item: &Pick) -> Vec<Source> {
+        match item.kind {
+            Kind::Leftover => leftovers::source(home, &item.source).into_iter().collect(),
+            Kind::Copy => vec![],
+            kind => sources(home, matches!(kind, Kind::Firefox | Kind::Chromium)),
+        }
+    }
+
+    pub(super) fn eligible(&mut self, item: &Pick) -> bool {
+        if !local(&item.target.parent.path) || !old_enough(&item.target, item.kind) {
+            return false;
+        }
+        let path = item.target.path();
+        let Some(source) = self
+            .sources
+            .iter()
+            .find(|s| s.kind == item.kind && s.label == item.source && s.accepts(&path))
+        else {
+            return false;
+        };
+        if source.locked() || !source.verified() {
+            return false;
+        }
+        if source.kind == Kind::Script {
+            // Profile lock markers are checked for every entry. Also look for
+            // running editors without repeatedly taking a full process snapshot.
+            if let Some((name, at, blocked)) = &self.editor_sample {
+                if name == &source.label && (*blocked || at.elapsed() < Duration::from_millis(250)) {
+                    return !blocked;
+                }
+            }
+            let blocked = source.editor_busy();
+            self.editor_sample = Some((source.label.clone(), Instant::now(), blocked));
+            return !blocked;
+        }
+        true
+    }
 }
 
+#[cfg(test)]
 pub(super) fn eligible_at(home: &Path, item: &Pick) -> bool {
-    let browser = matches!(item.kind, Kind::Firefox | Kind::Chromium);
-    let path = item.target.path();
-    local(&item.target.parent.path)
-        && old_enough(&item.target, item.kind)
-        && if item.kind == Kind::Leftover {
-            leftovers::source(home, &item.source)
-                .is_some_and(|s| s.accepts(&path) && !s.locked() && leftovers::indexed(&s.dir))
-        } else {
-            sources(home, browser)
-                .into_iter()
-                .any(|s| s.kind == item.kind && s.accepts(&path) && !s.locked())
-        }
+    Rules {
+        sources: Rules::resolve(home, item),
+        editor_sample: None,
+    }
+    .eligible(item)
 }
 
 pub(super) fn discover(browser: bool, stop: &AtomicBool) -> Result<Scan> {
@@ -332,9 +443,9 @@ impl Walk {
         let mut pending = vec![];
         let status = if let Err(status) = directory(&source.dir) {
             status
-        } else if source.locked() {
+        } else if source.locked() || source.editor_busy() {
             "In use or locked"
-        } else if source.kind == Kind::Leftover && !leftovers::indexed(&source.dir) {
+        } else if !source.verified() {
             "Unverified cache layout"
         } else {
             pending.push((source.dir.clone(), 0));
@@ -424,6 +535,10 @@ impl Walk {
 }
 
 pub(super) fn scan(sources: Vec<Source>, stop: &AtomicBool) -> Result<Scan> {
+    scan_up_to(sources, stop, MAX_ITEMS)
+}
+
+fn scan_up_to(sources: Vec<Source>, stop: &AtomicBool, item_limit: usize) -> Result<Scan> {
     let mut scan = Scan {
         picks: vec![],
         sources: vec![],
@@ -432,13 +547,14 @@ pub(super) fn scan(sources: Vec<Source>, stop: &AtomicBool) -> Result<Scan> {
     };
     let mut count = 0;
     let mut found = 0;
+    let mut receipt_size = 128;
     let start = Instant::now();
     let mut walks = Vec::new();
     for source in sources {
         if stop.load(Relaxed) {
             return Err(FfError::Cancelled);
         }
-        if start.elapsed() > Duration::from_secs(5) {
+        if start.elapsed() > Duration::from_secs(15) {
             scan.limited = true;
             break;
         }
@@ -449,13 +565,23 @@ pub(super) fn scan(sources: Vec<Source>, stop: &AtomicBool) -> Result<Scan> {
             if stop.load(Relaxed) {
                 return Err(FfError::Cancelled);
             }
-            if count >= 20_000 || start.elapsed() > Duration::from_secs(5) || found >= MAX_ITEMS {
+            if count >= 100_000 || start.elapsed() > Duration::from_secs(15) || found >= item_limit {
                 scan.limited = true;
                 break 'review;
             }
             let before = walk.picks.len();
             walk.step(&mut count, &mut scan.skipped);
-            found += walk.picks.len() - before;
+            if walk.picks.len() > before {
+                // A very long account path may fill the record before the item
+                // count does. Never offer a group that cannot be journalled.
+                receipt_size += serde_json::to_vec(&walk.picks[before]).map_err(|_| invalid())?.len() + 1;
+                if receipt_size > super::MAX_RECEIPT {
+                    walk.picks.pop();
+                    scan.limited = true;
+                    break 'review;
+                }
+                found += 1;
+            }
         }
     }
     for walk in walks {
@@ -491,21 +617,63 @@ mod tests {
                     .unwrap();
             }
             Source {
+                home: home.clone(),
                 dir,
                 kind: Kind::Chromium,
                 label: name.into(),
                 locks: vec![],
             }
         };
-        let sources = vec![profile("Large", MAX_ITEMS + 1), profile("Small", 1)];
-        let result = scan(sources, &AtomicBool::new(false)).unwrap();
+        let limit = 128;
+        let sources = vec![profile("Large", limit + 1), profile("Small", 1)];
+        let result = scan_up_to(sources, &AtomicBool::new(false), limit).unwrap();
         assert!(result.limited);
-        assert_eq!(result.picks.len(), MAX_ITEMS);
+        assert_eq!(result.picks.len(), limit);
         assert_eq!(result.sources[0].status, "Partial");
-        assert_eq!(result.sources[0].count, MAX_ITEMS - 1);
+        assert_eq!(result.sources[0].count, limit - 1);
         assert_eq!(result.sources[1].status, "Checked");
         assert_eq!(result.sources[1].count, 1);
         assert_eq!(result.picks.last().unwrap().source, "Small");
+    }
+
+    #[test]
+    fn editor_bytecode_requires_a_real_profile_both_indexes_and_no_locks() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().canonicalize().unwrap();
+        let scripts = sources(&home, false)
+            .into_iter()
+            .filter(|s| s.kind == Kind::Script)
+            .collect::<Vec<_>>();
+        assert_eq!(scripts.len(), 2);
+        for source in scripts {
+            let dir = &source.dir;
+            fs::create_dir_all(dir.join("index-dir")).unwrap();
+            let js = dir.join("0123456789abcdef_0");
+            fs::write(&js, b"compiled").unwrap();
+            assert!(source.accepts(&js));
+            for name in [
+                "storage.json",
+                "Cookies",
+                "workspace.json",
+                "0123456789abcdef_1",
+                "0123456789abcdef_0.txt",
+            ] {
+                assert!(!source.accepts(&dir.join(name)));
+            }
+            assert!(!source.verified());
+            fs::write(dir.join("index"), b"metadata").unwrap();
+            fs::write(dir.join("index-dir/the-real-index"), b"metadata").unwrap();
+            assert!(!source.verified());
+            let profile = dir.parent().unwrap().parent().unwrap();
+            fs::create_dir(profile.join("User")).unwrap();
+            assert!(source.verified());
+            assert!(!source.locked());
+            fs::write(profile.join("SingletonLock"), b"editor").unwrap();
+            assert!(source.locked());
+            assert!(!source.accepts(&profile.join("User/0123456789abcdef_0")));
+            fs::remove_file(dir.join("index")).unwrap();
+            assert!(!source.verified());
+        }
     }
 
     #[test]
@@ -565,6 +733,7 @@ mod tests {
         let check = || {
             scan(
                 vec![Source {
+                    home: dir.clone(),
                     dir: dir.clone(),
                     kind: Kind::Chromium,
                     label: "Browser".into(),

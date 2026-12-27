@@ -1,14 +1,15 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import type { CarePlan } from '@/bindings/CarePlan';
-import { groups, keyFor, total, type eligibleRows, type CacheKind } from '@/lib/system-care/check';
+import { groups, keyFor, total, type eligibleRows, type PlanKind } from '@/lib/system-care/check';
 import { download } from '@/lib/system-care/cleanup/impact';
 import { savingSettings, settings } from '@/lib/store';
 import { bytes, exact, plural } from '@/lib/format';
 import AppIcon from '@/components/AppIcon.vue';
-const props = defineProps<{ mode: CacheKind; plan: CarePlan | null; rows: ReturnType<typeof eligibleRows> }>();
+const props = defineProps<{ mode: PlanKind; plan: CarePlan | null; rows: ReturnType<typeof eligibleRows> }>();
 const keys = defineModel<string[]>({ required: true });
 defineEmits<{ ignore: [source: string] }>();
+const page = ref(0);
 const query = ref('');
 const sort = ref('size');
 const group = ref('');
@@ -31,12 +32,18 @@ const items = computed(() =>
     )
     .sort(({ item: a }, { item: b }) => (sort.value === 'size' ? b.bytes - a.bytes : a.modified - b.modified)),
 );
+watch(items, () => {
+  page.value = 0;
+  focus.value = '';
+});
 const current = computed(() => items.value.find((r) => r.item.id === focus.value) ?? items.value[0]);
 const covered = computed(() => props.plan?.sources.filter((s) => !['Missing', 'Checked'].includes(s.status)) ?? []);
 const visible = computed(() => items.value.filter((r) => r.allowed).map((r) => r.item.id));
-const all = computed(() => !!visible.value.length && visible.value.every((id) => keys.value.includes(id)));
+const selected = computed(() => new Set(keys.value));
+const all = computed(() => !!visible.value.length && visible.value.every((id) => selected.value.has(id)));
 function toggle() {
-  const others = keys.value.filter((id) => !visible.value.includes(id));
+  const shown = new Set(visible.value);
+  const others = keys.value.filter((id) => !shown.has(id));
   keys.value = all.value ? others : [...others, ...visible.value];
 }
 </script>
@@ -91,8 +98,13 @@ function toggle() {
             {{ all ? 'Clear shown' : 'Select shown' }}
           </button>
         </div>
+        <div v-if="items.length > 80" class="care-actions">
+          <button class="btn" :disabled="page === 0" @click="page--">Previous</button> Page {{ page + 1 }} of
+          {{ Math.ceil(items.length / 80) }}
+          <button class="btn" :disabled="(page + 1) * 80 >= items.length" @click="page++">Next</button>
+        </div>
         <ul class="care-list scroll" aria-label="Reviewed cache files">
-          <li v-for="row in items" :key="row.item.id" :class="{ pointed: row === current }">
+          <li v-for="row in items.slice(page * 80, page * 80 + 80)" :key="row.item.id" :class="{ pointed: row === current }">
             <input
               type="checkbox"
               v-model="keys"
@@ -123,7 +135,13 @@ function toggle() {
               ? 'A package download. Keep it if you work offline. It may be unavailable later.'
               : mode === 'privacy'
                 ? 'A local page resource. Pages may need to download it again.'
-                : 'The original picture may be missing. Its preview stays protected.'
+                : mode === 'copies'
+                  ? 'The contents matched. Keep ' + (current.item.keeper ?? 'the chosen original') + '.'
+                  : mode === 'leftovers'
+                    ? 'A removed app used this cache. Keep it if you plan to reinstall.'
+                    : current.safety === 'Rebuilds itself'
+                      ? 'The editor can compile these scripts again.'
+                      : 'The original picture may be missing. Its preview stays protected.'
           }}
         </p>
         <p v-if="current.allowed">Undo in Recovery until you delete the held copy.</p>

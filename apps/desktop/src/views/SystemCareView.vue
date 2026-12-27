@@ -1,605 +1,603 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, ref, watch, type Component } from 'vue';
 import AppIcon from '@/components/AppIcon.vue';
+import CareIcon from '@/components/system-care/CareIcon.vue';
+import CareCheck from '@/components/system-care/CareCheck.vue';
+import RoomScene from '@/components/system-care/RoomScene.vue';
+import CarePreferences from '@/components/system-care/CarePreferences.vue';
 import SystemDetails from '@/components/system-care/SystemDetails.vue';
 import WorkspaceSize from '@/components/WorkspaceSize.vue';
+import ModalDialog from '@/components/ModalDialog.vue';
+import { settings, working, tabs, isRunning, hasUnsaved } from '@/lib/store';
+import { call } from '@/lib/bridge';
 import { bytes } from '@/lib/format';
-import type { IconName } from '@/lib/icons';
 import { useVisible } from '@/lib/shortcuts';
-import {
-  isSection,
-  sections,
-  type InventoryKind,
-  type Section,
-  type SystemCareContext,
-  type SystemCareRequest,
-} from '@/lib/system-care/contract';
-import { freshness, stale } from '@/lib/system-care/maintenance/model';
-import { background } from '@/lib/system-care/maintenance/background';
+import { isSection, sections, type Section, type SystemCareContext, type SystemCareRequest } from '@/lib/system-care/contract';
+import { useCareRun } from '@/lib/system-care/careRun';
 import { useCareReview } from '@/lib/system-care/review';
-
-const panels: Record<Section, { label: string; icon: IconName; view: Component }> = {
-  cleanup: {
-    label: 'System Cleanup',
-    icon: 'layers',
-    view: defineAsyncComponent(() => import('@/components/system-care/cleanup/CleanupPanel.vue')),
-  },
-  storage: {
-    label: 'Storage',
-    icon: 'folder',
-    view: defineAsyncComponent(() => import('@/components/system-care/storage/StoragePanel.vue')),
-  },
-  apps: {
-    label: 'Apps & Startup',
-    icon: 'apps',
-    view: defineAsyncComponent(() => import('@/components/system-care/apps/AppsPanel.vue')),
-  },
-  privacy: {
-    label: 'Privacy',
-    icon: 'shield',
-    view: defineAsyncComponent(() => import('@/components/system-care/privacy/PrivacyPanel.vue')),
-  },
-  performance: {
-    label: 'Performance',
-    icon: 'sliders',
-    view: defineAsyncComponent(() => import('@/components/system-care/performance/PerformancePanel.vue')),
-  },
-  maintenance: {
-    label: 'Maintenance',
-    icon: 'repair',
-    view: defineAsyncComponent(() => import('@/components/system-care/maintenance/MaintenancePanel.vue')),
-  },
+import { shareCarePlan } from '@/lib/system-care/sharedPlan';
+import { rooms, rail, scene, hero, askCare, type Room } from '@/lib/system-care/scenes';
+import { background } from '@/lib/system-care/maintenance/background';
+const panels: Record<Section, Component> = {
+  cleanup: defineAsyncComponent(() => import('@/components/system-care/cleanup/CleanupPanel.vue')),
+  storage: defineAsyncComponent(() => import('@/components/system-care/storage/StoragePanel.vue')),
+  apps: defineAsyncComponent(() => import('@/components/system-care/apps/AppsPanel.vue')),
+  performance: defineAsyncComponent(() => import('@/components/system-care/performance/PerformancePanel.vue')),
+  privacy: defineAsyncComponent(() => import('@/components/system-care/privacy/PrivacyPanel.vue')),
+  maintenance: defineAsyncComponent(() => import('@/components/system-care/maintenance/MaintenancePanel.vue')),
 };
-
 const props = defineProps<{ id: string; section?: string; routeSerial?: number }>();
 const visible = useVisible();
-const { recursive, busy, pending, revision, folder, snapshot, error, refresh, chooseFolder, cancel } = useCareReview(
-  props.id,
-  visible,
+const occupied = computed(
+  () => !!working.value || tabs.some((t) => t.kind === 'tool' && t.tool === 'capture' && (isRunning(t) || hasUnsaved(t))),
 );
+const previous = ref(settings.keepCareTotals ? settings.careTotals[0] : undefined);
+const deferred = ref(false);
+const loadedOnce = ref(false);
+const { recursive, busy, pending, revision, folder, snapshot, error, refresh, chooseFolder, cancel, drive, mapDrive, stopMap } =
+  useCareReview(props.id, visible);
 const expanded = ref(false);
 const shell = ref<HTMLElement>();
-const active = ref<Section>(isSection(props.section) ? props.section : 'cleanup');
-const visited = ref(new Set([active.value]));
-const platform = computed(() => {
-  switch (snapshot.value?.platform) {
-    case 'macos':
-      return 'macOS';
-    case 'windows':
-      return 'Windows';
-    case 'linux':
-      return 'Linux';
-    default:
-      return 'This computer';
+const active = ref<Room>(isSection(props.section) ? props.section : 'overview');
+const visited = ref(new Set<Section>());
+const detail = ref(false);
+const task = ref<string>();
+type InventoryRequest = Extract<SystemCareRequest, { type: 'inventory' }>;
+const inventory = ref<InventoryRequest>();
+const prefs = ref<'history' | 'ignore'>();
+const asking = ref(false);
+const query = ref('');
+const answer = computed(() => askCare(query.value));
+const recents = ref<number | null>(null);
+const platform = computed(
+  () =>
+    (({ macos: 'macOS', windows: 'Windows', linux: 'Linux' }) as Record<string, string>)[snapshot.value?.platform ?? ''] ??
+    'This computer',
+);
+const section = computed<Section>(() => (isSection(active.value) ? active.value : 'cleanup'));
+const panelShown = computed(() => active.value === 'storage' || (active.value !== 'overview' && detail.value));
+const context = computed<SystemCareContext>(() => ({
+  tabId: props.id,
+  visible: visible.value,
+  revision: revision.value,
+  busy: busy.value,
+  folder: folder.value,
+  recursive: recursive.value,
+  snapshot: snapshot.value,
+  error: error.value,
+  drive: drive.value,
+}));
+const run = useCareRun(
+  () => context.value,
+  (e) => {
+    if (e.type === 'refresh') void refresh();
+  },
+);
+const { stage, data, held, amount, checked, pending: changing } = run;
+const plan = shareCarePlan(run, showReview);
+const { detailed } = plan;
+const cacheBytes = computed(() =>
+  plan.groups.value.filter((g) => g.kind === 'cleanup' || g.kind === 'privacy').reduce((n, g) => n + g.bytes, 0),
+);
+const info = computed(() => {
+  const value = hero(active.value, data.value, cacheBytes.value, held.value, recents.value);
+  if (active.value === 'apps' && run.newLogins.value) {
+    const count = run.newLogins.value;
+    value.title = count === 1 ? 'One new login item' : count + ' new login items';
+    value.subtitle = 'Added since the previous check in this tab.';
+    value.cta = 'Review login items';
+    value.task = 'startup';
   }
+  return value;
 });
-
-// Age the display in place. A timer must never refresh a folder grant or start another scan.
-const expired = ref(false);
+const locked = computed(() => changing.value || stage.value === 'moving');
+const stamp = computed(() => {
+  const t = checked.value || snapshot.value?.observedAt;
+  return t ? new Date(t).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }) : '';
+});
+function reviewDrive() {
+  if (!snapshot.value?.activeCount && !folder.value && !drive.value) void mapDrive();
+}
+function recheck() {
+  if (locked.value || occupied.value || busy.value) return;
+  if (!folder.value) void mapDrive();
+  const again = !run.keys.value.length && stage.value === 'results';
+  void refresh().then(() => {
+    if (again && visible.value && !busy.value && stage.value === 'results' && !run.keys.value.length && !occupied.value)
+      void run.start(section.value);
+  });
+}
+watch(stage, (next) => {
+  if (next === 'checking') reviewDrive();
+  if (next !== 'checking') previous.value = undefined;
+  if (next === 'stopped') stopMap();
+  if (next === 'finished') void receipts();
+});
+async function receipts() {
+  try {
+    const r = await call('careRecovery');
+    if (stage.value !== 'checking') data.value = { ...data.value, recovery: r };
+  } catch {
+    data.value = { ...data.value, recovery: null };
+  }
+}
 watch(
-  [visible, snapshot],
-  ([shown, reading], _, cleanup) => {
-    if (!shown || !reading) return;
-    const now = Date.now();
-    expired.value = stale(reading, now);
-    if (!expired.value) {
-      const timer = setTimeout(
-        () => {
-          expired.value = true;
-        },
-        reading.observedAt + freshness - now,
-      );
-      cleanup(() => clearTimeout(timer));
+  [visible, busy, active, occupied],
+  ([shown, working, room, occupiedNow]) => {
+    if (!shown || working || locked.value) return;
+    if (occupiedNow) {
+      if (stage.value === 'checking') {
+        run.leave('stopped');
+        stopMap();
+        deferred.value = true;
+      }
+      return;
     }
+    if (!loadedOnce.value) {
+      loadedOnce.value = true;
+      if (previous.value && room === 'overview' && stage.value === 'welcome') void run.start();
+    }
+    if (deferred.value && stage.value === 'stopped') {
+      deferred.value = false;
+      void run.start(section.value);
+    }
+
+    if (room === 'privacy')
+      void call('careHistory', { action: 'preview' }).then(
+        (r) => (recents.value = r?.count ?? null),
+        () => (recents.value = null),
+      );
+    if (room === 'safety') {
+      void receipts();
+      return;
+    }
+    if (room === 'storage') reviewDrive();
+    if (room !== 'overview' && stage.value === 'welcome') void run.start(section.value);
   },
   { immediate: true },
 );
-const checked = computed(() => {
-  if (!snapshot.value) return '';
-  const observed = new Date(snapshot.value.observedAt);
-  return Number.isFinite(observed.getTime())
-    ? observed.toLocaleString(undefined, {
-        day: 'numeric',
-        month: 'short',
-        hour: 'numeric',
-        minute: '2-digit',
-      })
-    : '';
+watch(visible, (shown) => {
+  if (!shown || occupied.value || locked.value || busy.value || !run.aged.value) return;
+  if (stage.value === 'results' && !run.keys.value.length) recheck();
 });
-const drive = computed(() => {
-  const reading = snapshot.value;
-  if (!reading || expired.value || reading.scratchMissing) return null;
-  const { scratchFree: free, scratchCapacity: total } = reading;
-  if (free == null || !Number.isFinite(free) || free < 0) return null;
-  const capacity = total != null && Number.isFinite(total) && total > 0 && total >= free ? total : null;
-  return { free: bytes(free), total: capacity ? bytes(capacity) : null, percent: capacity ? (free / capacity) * 100 : null };
-});
-const monitoring = computed(() =>
-  background.value?.running
-    ? background.value.lowSpace || background.value.highCpu
-      ? 'Monitoring alert'
-      : 'Background monitoring on'
-    : undefined,
-);
-
-const inventory = ref<InventoryKind>();
-const guidedTask = ref<string>();
-const evidence = ref<Extract<SystemCareRequest, { type: 'checked' }>>();
-watch([revision, visible], () => {
-  evidence.value = undefined;
-});
-function select(section: string, focus = false, kind?: InventoryKind) {
-  if (!isSection(section)) return;
-  inventory.value = kind;
-  guidedTask.value = undefined;
-  visited.value.add(section);
-  active.value = section;
-  if (focus)
-    void nextTick(() => {
-      if (!visible.value) return;
-      shell.value?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus();
-    });
+function select(room: Room, focus = false, action?: string, handoff?: InventoryRequest) {
+  if (locked.value) return;
+  if (stage.value === 'confirm') {
+    run.confirmed.value = false;
+    stage.value = 'review';
+  }
+  active.value = room;
+  detail.value = !!action;
+  task.value = action;
+  inventory.value = handoff;
+  if (panelShown.value) visited.value.add(section.value);
+  void nextTick(() => {
+    const el = shell.value?.querySelector<HTMLElement>('[role=tabpanel]:not([style*="display: none"])');
+    if (el) el.scrollTop = 0;
+    if (focus) shell.value?.querySelector<HTMLElement>('[role=tab][aria-selected=true]')?.focus();
+  });
 }
-
+function showReview() {
+  if (!['results', 'review'].includes(stage.value)) return;
+  select('overview');
+  stage.value = 'review';
+}
+function open(action: string) {
+  if (action === 'start') {
+    void run.start();
+    return;
+  }
+  if (action === 'ignore' || action === 'history') {
+    prefs.value = action;
+    return;
+  }
+  if (action === 'review') {
+    if (stage.value === 'results' || stage.value === 'review') showReview();
+    else select('cleanup', false, 'caches');
+    return;
+  }
+  select(active.value, false, action);
+}
+function ask() {
+  const route = answer.value;
+  if (!route) return;
+  asking.value = false;
+  query.value = '';
+  select(route[0], true);
+  if (route[1]) open(route[1]);
+}
 watch(
   () => [props.section, props.routeSerial],
-  () => select(props.section ?? '', true),
+  () => {
+    if (isSection(props.section)) select(props.section, true);
+  },
 );
-
 function move(event: KeyboardEvent) {
   if (event.altKey || event.ctrlKey || event.metaKey || event.isComposing) return;
+  const i = rail.indexOf(active.value);
   const keys: Record<string, number> = {
-    ArrowLeft: sections.indexOf(active.value) - 1,
-    ArrowRight: sections.indexOf(active.value) + 1,
+    ArrowLeft: i - 1,
+    ArrowRight: i + 1,
+    ArrowUp: i - 1,
+    ArrowDown: i + 1,
     Home: 0,
-    End: sections.length - 1,
+    End: rail.length - 1,
   };
   const index = keys[event.key];
   if (index === undefined) return;
   event.preventDefault();
-  select(sections.at(index % sections.length)!, true);
+  select(rail[(index + rail.length) % rail.length]!, true);
 }
-
 function restore(event: KeyboardEvent) {
-  if (!expanded.value || event.defaultPrevented || event.isComposing) return;
+  if (event.defaultPrevented || event.isComposing || !expanded.value) return;
   event.preventDefault();
   expanded.value = false;
   void nextTick(() => shell.value?.querySelector<HTMLButtonElement>('.workspace-size')?.focus());
 }
-
-// Bind requests to their origin here. Only the current, visible panel can ask for another observation.
+function request(action: SystemCareRequest) {
+  switch (action.type) {
+    case 'navigate':
+      select(action.section, true, action.task);
+      break;
+    case 'inventory':
+      if (!busy.value) select('apps', true, action.kind, action);
+      break;
+    case 'refresh':
+      void refresh();
+      break;
+    case 'cancel':
+      cancel();
+      break;
+    case 'choose-folder':
+      void chooseFolder();
+      break;
+    case 'clear-folder':
+      if (folder.value) void refresh(null);
+      break;
+  }
+}
 const views = computed(() =>
-  sections.map((section) => {
-    const context: SystemCareContext = {
-      tabId: props.id,
-      ...(active.value === section && section === 'apps' && evidence.value?.apps ? { checkedApps: evidence.value.apps } : {}),
-      ...(active.value === section && (section === 'performance' || section === 'apps') && evidence.value?.activity
-        ? { checkedActivity: evidence.value.activity }
+  sections.map((s) => {
+    const shown = visible.value && panelShown.value && section.value === s;
+    const ctx: SystemCareContext = {
+      ...context.value,
+      visible: shown,
+      ...(shown && task.value ? { guidedTask: task.value } : {}),
+      ...(s === 'apps' && inventory.value
+        ? { inventory: inventory.value.kind, refreshInventory: !!inventory.value.refresh }
         : {}),
-      ...(active.value === section && guidedTask.value ? { guidedTask: guidedTask.value } : {}),
-      ...(section === 'apps' && inventory.value ? { inventory: inventory.value } : {}),
-      visible: visible.value && active.value === section,
-      revision: revision.value,
-      busy: busy.value,
-      folder: folder.value,
-      recursive: recursive.value,
-      snapshot: snapshot.value,
-      error: error.value,
+      ...(s === 'apps' && data.value.apps ? { checkedApps: data.value.apps } : {}),
+      ...((s === 'apps' || s === 'performance') && data.value.performance?.entries.length
+        ? { checkedActivity: data.value.performance }
+        : {}),
     };
-    function request(action: SystemCareRequest) {
-      if (!context.visible || !visible.value || section !== active.value || context.revision !== revision.value) return;
-      switch (action?.type) {
-        case 'checked':
-          if (section === 'cleanup') evidence.value = action.apps || action.activity ? action : undefined;
-          break;
-        case 'navigate':
-          select(action.section, true);
-          if (action.task) guidedTask.value = action.task;
-          break;
-        case 'inventory':
-          if ((section === 'cleanup' || (section === 'performance' && action.kind === 'startup')) && !busy.value)
-            select('apps', true, action.kind);
-          break;
-        case 'refresh':
-          void refresh();
-          break;
-        case 'cancel':
-          cancel();
-          break;
-        case 'choose-folder':
-          void chooseFolder();
-          break;
-        case 'clear-folder':
-          if (folder.value) void refresh(null);
-          break;
-      }
-    }
-    return { section, context, request };
+    return {
+      s,
+      ctx,
+      send: (action: SystemCareRequest) => {
+        if (shown && visible.value && s === section.value && panelShown.value && ctx.revision === revision.value) request(action);
+      },
+    };
   }),
 );
 </script>
-
 <template>
   <section
     ref="shell"
     class="system-care"
     :class="{ expanded: expanded && visible }"
+    :style="scene(active)"
     aria-label="System Care"
     @keydown.esc="restore"
   >
-    <header>
-      <div class="scope">
-        <div class="row heading">
-          <h1>System Care</h1>
-          <span class="local" title="On this device"><AppIcon name="desktop" :size="17" />{{ platform }}</span>
-        </div>
-        <span v-if="drive" class="row drive" data-testid="sc-drive">
-          <svg v-if="drive.percent !== null" viewBox="0 0 32 32" width="30" height="30" aria-hidden="true">
-            <circle cx="16" cy="16" r="13" fill="none" stroke="var(--line)" stroke-width="4" />
-            <circle
-              cx="16"
-              cy="16"
-              r="13"
-              fill="none"
-              stroke="var(--action)"
-              stroke-width="4"
-              transform="rotate(-90 16 16)"
-              pathLength="100"
-              :stroke-dasharray="drive.percent + ' 100'"
-            />
-          </svg>
-          <span
-            >Temporary drive<span class="num"
-              >{{ drive.free }} free<template v-if="drive.total"> of {{ drive.total }}</template></span
-            ></span
-          >
-        </span>
-        <span class="status num" role="status" :class="{ expired: snapshot && expired && !pending }">
-          <template v-if="pending === 'review'">Checking…</template>
-          <template v-else-if="pending === 'choose'">Choosing a folder…</template>
-          <template v-else-if="snapshot && expired"><AppIcon name="history" :size="16" />Refresh needed</template>
-          <template v-else-if="checked">Checked {{ checked }}</template>
-        </span>
-        <div class="row controls">
-          <button
-            v-if="evidence && active !== 'cleanup'"
-            type="button"
-            class="btn"
-            @click="select('cleanup', true)"
-            data-testid="sc-return"
-          >
-            <AppIcon name="scan" :size="16" />Care Check
-          </button>
-          <SystemDetails :snapshot="snapshot" />
-          <button
-            v-if="active !== 'storage' && active !== 'maintenance'"
-            type="button"
-            class="icon-btn"
-            :title="folder ? 'Change folder' : 'Choose folder'"
-            :aria-label="folder ? 'Change folder' : 'Choose folder'"
-            :disabled="busy"
-            data-testid="sc-choose-folder"
-            @click="chooseFolder()"
-          >
-            <AppIcon name="folder" :size="18" />
-          </button>
-          <button v-if="pending === 'review'" type="button" class="btn" data-testid="sc-cancel" @click="cancel()">Cancel</button>
-          <button
-            v-else
-            type="button"
-            class="icon-btn"
-            aria-label="Refresh"
-            title="Refresh"
-            :disabled="busy"
-            data-testid="sc-refresh"
-            @click="refresh()"
-          >
-            <AppIcon name="retry" :size="18" />
-          </button>
-          <WorkspaceSize v-model="expanded" />
-        </div>
-      </div>
-      <div v-if="folder" class="summary">
-        <span class="row selected">
-          <AppIcon name="folder" :size="15" /><bdi class="clip">{{ active === 'storage' ? folder.name : 'Folder selected' }}</bdi>
-          <button
-            type="button"
-            class="icon-btn"
-            :disabled="busy"
-            aria-label="Remove folder from review"
-            title="Remove folder from review"
-            data-testid="sc-clear-folder"
-            @click="refresh(null)"
-          >
-            <AppIcon name="close" :size="14" />
-          </button>
-        </span>
-
-        <label class="row"
-          ><input type="checkbox" v-model="recursive" :disabled="busy" @change="refresh()" /> Include subfolders</label
-        >
-      </div>
-      <nav role="tablist" aria-label="System Care sections" @keydown="move">
+    <h1 class="sr">System Care</h1>
+    <nav role="tablist" aria-orientation="vertical" aria-label="System Care sections" @keydown="move">
+      <button
+        v-for="room in rail"
+        :id="id + '-tab-' + room"
+        :key="room"
+        type="button"
+        role="tab"
+        :aria-label="rooms[room][0]"
+        :aria-description="room === 'maintenance' && background?.running ? 'Monitoring on' : undefined"
+        :aria-controls="id + '-panel-' + room"
+        :aria-selected="active === room"
+        :tabindex="active === room ? 0 : -1"
+        :disabled="locked"
+        @click="select(room)"
+      >
+        <CareIcon :name="rooms[room][1]" /><span>{{ rooms[room][0] }}</span>
+        <i v-if="room === 'maintenance' && background?.running" aria-hidden="true" />
+      </button>
+    </nav>
+    <div class="inside">
+      <header>
         <button
-          v-for="section in sections"
-          :id="`${id}-tab-${section}`"
-          :key="section"
-          type="button"
-          role="tab"
-          :aria-controls="`${id}-panel-${section}`"
-          :aria-selected="active === section"
-          :aria-description="section === 'maintenance' ? monitoring : undefined"
-          :tabindex="active === section ? 0 : -1"
-          @click="select(section)"
+          v-if="panelShown && active !== 'storage'"
+          class="utility"
+          @click="select(active, true)"
+          data-testid="sc-room-back"
         >
-          <span class="symbol" :title="section === 'maintenance' ? monitoring : undefined">
-            <svg
-              v-if="section === 'cleanup' || section === 'performance'"
-              width="22"
-              height="22"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.6"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              aria-hidden="true"
-            >
-              <path
-                v-if="section === 'cleanup'"
-                d="M10 5Q11 12 18 13Q11 14 10 21Q9 14 2 13Q9 12 10 5ZM18 3Q18.6 6.4 22 7Q18.6 7.6 18 11Q17.4 7.6 14 7Q17.4 6.4 18 3Z"
-              />
-              <path
-                v-else
-                d="M4.6 18a9 9 0 1 1 14.8 0M12 14l5-5M10.5 14a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0M6 13h.8M12 7v.8M18 13h-.8"
-              />
-            </svg>
-            <AppIcon v-else :name="panels[section].icon" :size="23" />
-            <i
-              v-if="section === 'maintenance' && monitoring"
-              class="monitor"
-              :class="{ warning: background?.lowSpace || background?.highCpu }"
-              aria-hidden="true"
-            />
-          </span>
-          {{ panels[section].label }}
+          <AppIcon name="left" :size="17" />{{ rooms[active][0] }}
         </button>
-      </nav>
-    </header>
-    <p v-if="error" class="problem" role="alert">{{ error }}</p>
-    <div
-      v-for="{ section, context, request } in views"
-      v-show="active === section"
-      :id="`${id}-panel-${section}`"
-      :key="section"
-      class="scroll content"
-      role="tabpanel"
-      :aria-labelledby="`${id}-tab-${section}`"
-      :aria-busy="busy"
-      tabindex="0"
-    >
-      <component :is="panels[section].view" v-if="visited.has(section)" :context="context" @request="request" />
+        <button
+          v-if="active !== 'overview' && ['results', 'review', 'finished'].includes(stage)"
+          class="utility"
+          data-testid="sc-return"
+          @click="select('overview', true)"
+        >
+          {{ stage === 'finished' ? 'Receipt' : 'Results' }}
+        </button>
+        <button
+          v-if="amount && !locked && stage !== 'confirm' && stage !== 'review'"
+          class="utility selected"
+          @click="showReview"
+        >
+          Review {{ bytes(amount) }}
+        </button>
+        <span class="grow"></span>
+        <span class="sr"
+          >{{ platform }} · <template v-if="stamp">Checked {{ stamp }}</template></span
+        >
+        <button class="utility" @click="asking = true" data-testid="sc-ask">Ask Care</button>
+        <button type="button" class="utility" :aria-pressed="detailed" data-testid="sc-detailed" @click="detailed = !detailed">
+          {{ detailed ? 'Simple' : 'Detailed' }}
+        </button>
+        <SystemDetails :snapshot="snapshot" />
+        <button
+          class="icon-btn"
+          type="button"
+          aria-label="Refresh"
+          title="Refresh"
+          data-testid="sc-refresh"
+          :disabled="busy || locked || occupied"
+          @click="recheck"
+        >
+          <AppIcon name="retry" :size="16" />
+        </button>
+        <WorkspaceSize v-model="expanded" />
+      </header>
+      <div
+        v-if="detailed || (folder && active === 'storage') || (pending === 'review' && active === 'storage')"
+        class="scope care-actions"
+      >
+        <span>{{ platform }} · {{ stamp ? 'Checked ' + stamp : 'Checking…' }}</span>
+        <button
+          v-if="active !== 'storage'"
+          class="btn quiet"
+          type="button"
+          data-testid="sc-choose-folder"
+          :disabled="busy"
+          @click="chooseFolder()"
+        >
+          Choose folder
+        </button>
+        <template v-if="folder"
+          ><bdi class="clip">{{ folder.name }}</bdi
+          ><button class="btn quiet" data-testid="sc-clear-folder" :disabled="busy" @click="refresh(null)">
+            Remove folder from review
+          </button>
+          <label class="row"
+            ><input type="checkbox" v-model="recursive" :disabled="busy" @change="refresh()" /> Include subfolders</label
+          ></template
+        >
+        <button v-if="pending === 'review'" class="btn quiet" data-testid="sc-cancel" @click="cancel()">Cancel</button>
+      </div>
+      <p v-if="occupied && active === 'overview'" role="status" class="care-note">
+        Checks wait for your export or recording to finish.
+      </p>
+      <p v-if="previous && stage === 'checking'" class="care-note">
+        Last checked {{ new Date(previous.at).toLocaleString() }}
+        <template v-if="previous.caches != null && previous.browser != null">
+          · {{ bytes(previous.caches + previous.browser) }} of cache files then</template
+        >
+      </p>
+      <p v-if="error" class="care-note" role="alert">{{ error }}</p>
+      <div
+        v-for="room in rail"
+        v-show="active === room"
+        :key="room"
+        :id="id + '-panel-' + room"
+        class="scroll content"
+        role="tabpanel"
+        :aria-labelledby="id + '-tab-' + room"
+        :aria-busy="busy"
+        tabindex="0"
+      >
+        <CareCheck
+          v-if="room === 'overview'"
+          :context="{ ...context, visible: active === 'overview' && visible }"
+          :enabled="!busy && !occupied"
+          @request="request"
+          @recovery="select('safety', true, 'recovery')"
+          @guide="select('cleanup', true, 'guide')"
+          @quick="select('cleanup', true, 'quick')"
+        />
+        <RoomScene
+          v-else-if="room === active && !panelShown"
+          :key="room"
+          :room="room"
+          :info="info"
+          :disabled="busy || locked"
+          :loading="stage === 'checking' && room !== 'safety'"
+          @open="open"
+        />
+        <template v-if="room !== 'overview' && room !== 'storage' && room === active && !panelShown">
+          <button class="more" data-testid="sc-all-tools" @click="open('tools')">
+            All {{ rooms[room][0] }} tools <AppIcon name="chevron" :size="16" />
+          </button>
+        </template>
+        <template v-for="{ s, ctx, send } in views" :key="s">
+          <component
+            :is="panels[s]"
+            v-if="room === s && visited.has(s)"
+            v-show="ctx.visible && active !== 'safety'"
+            :context="active === 'safety' ? { ...ctx, visible: false } : ctx"
+            @request="send"
+          />
+        </template>
+        <component
+          v-if="room === 'safety' && active === room && panelShown"
+          :is="panels.cleanup"
+          :context="{ ...context, guidedTask: task }"
+          @request="request"
+        />
+      </div>
     </div>
+    <ModalDialog v-if="asking" title="Ask Care" @close="asking = false">
+      <form class="care-panel" @submit.prevent="ask">
+        <label
+          >What can we help with?<input
+            class="input"
+            type="search"
+            v-model="query"
+            placeholder="My laptop is full"
+            autofocus
+            maxlength="180"
+        /></label>
+        <p class="hint">Only opens a tool. Your question stays on this computer.</p>
+        <button class="btn primary" :disabled="!answer">
+          {{ answer ? 'Open ' + rooms[answer[0]][0] : 'Try space, speed or privacy' }}
+        </button>
+      </form>
+    </ModalDialog>
+    <CarePreferences v-if="prefs" :page="prefs" @close="prefs = undefined" />
   </section>
 </template>
-
 <style scoped>
 .system-care {
-  /* The header and the panels share both edges. Only a very wide screen reaches this. */
-  --care-width: 2800px;
-  display: flex;
-  flex-direction: column;
   height: 100%;
+  display: flex;
+  position: relative;
   min-width: 0;
-  overflow: auto;
-  container-type: inline-size;
-  background: var(--canvas);
+  container: care/size;
+  overflow: hidden;
 }
-.expanded {
+.system-care.expanded {
   position: fixed;
   inset: 0;
   z-index: 45;
 }
-
-header {
-  background: var(--panel);
-  border-bottom: 1px solid var(--line);
-  padding: 10px clamp(14px, 2cqw, 28px) 0;
-}
-.scope,
-.summary,
 nav {
-  max-width: var(--care-width);
-  margin: 0 auto;
-}
-.scope,
-.summary {
   display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px clamp(12px, 2cqw, 24px);
-}
-.heading {
-  gap: 12px;
-}
-h1 {
-  font-size: 21px;
-  font-weight: 500;
-  letter-spacing: -0.03em;
-}
-.local,
-.status {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  color: var(--muted);
-  font-size: 12px;
-}
-.local {
-  padding: 4px 8px;
-  color: var(--tint-ink);
-  background: var(--tint);
-  border-radius: var(--r-s);
-}
-.drive {
-  line-height: 1.35;
-  font-size: 12px;
-  color: var(--muted);
-}
-.drive .num {
-  display: block;
-  color: var(--ink);
-  font-weight: 500;
-}
-.status {
-  margin-left: auto;
-}
-.expired {
-  color: var(--warn);
-}
-.controls {
-  gap: 4px;
-  flex-wrap: wrap;
-}
-.summary {
-  padding-top: 6px;
-  font-size: 13px;
-}
-.selected {
-  gap: 6px;
-  max-width: min(60cqw, 320px);
-  color: var(--tint-ink);
-}
-.selected svg {
+  flex-direction: column;
+  justify-content: space-between;
+  align-self: stretch;
+  width: clamp(82px, 8cqw, 114px);
+  margin: clamp(8px, 2cqh, 20px) 0 clamp(8px, 2cqh, 20px) clamp(8px, 1.3cqw, 20px);
+  padding: clamp(4px, 0.75cqh, 10px);
+  background: #ffffff18;
+  border: 1px solid #ffffff3d;
+  border-radius: clamp(19px, 2.4cqw, 32px);
+  overflow-y: auto;
+  gap: 2px;
+  box-shadow: inset 0 1px 5px #fff1;
   flex: none;
 }
-.selected .icon-btn {
-  height: 26px;
-  width: 26px;
-}
-nav {
-  display: grid;
-  grid-template-columns: repeat(6, auto);
-  margin-top: 6px;
-  gap: 4px;
-}
 nav button {
-  position: relative;
   display: flex;
+  position: relative;
+  flex-direction: column;
+  flex: 1;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  min-height: 46px;
-  padding: 6px;
-  color: var(--muted);
-  border-radius: var(--r) var(--r) 0 0;
-  font-size: clamp(13px, 1.35cqw, 14px);
-  font-weight: 450;
+  min-height: 54px;
+  gap: 2px;
+  line-height: 1.15;
+  font-size: clamp(13px, 1cqw, 15px);
+  font-weight: 550;
+  letter-spacing: -0.03em;
+  color: white;
+  border: 1px solid transparent;
+  border-radius: clamp(13px, 1.6cqw, 22px);
   white-space: nowrap;
-  transition:
-    background var(--fast),
-    color var(--fast);
+  transition: background 0.18s;
 }
-.symbol {
-  position: relative;
-  display: grid;
-  place-items: center;
-  width: 24px;
-  height: 24px;
+nav img {
+  width: clamp(30px, min(4.4cqw, 6.1cqh), 56px);
+  transition: transform 0.2s;
 }
-.monitor {
+nav [aria-selected='true'] {
+  background: #ffffff30;
+  border-color: #fff5;
+}
+nav [aria-selected='true'] img {
+  transform: scale(1.13) translateY(-4%);
+}
+nav button:hover,
+.utility:hover,
+.more:hover {
+  background: #ffffff20;
+}
+nav i {
   position: absolute;
-  right: -2px;
-  top: -1px;
-  width: 9px;
-  height: 9px;
+  background: var(--mint);
+  right: 6px;
+  top: 15%;
   border-radius: 50%;
-  border: 1px solid var(--panel);
-  background: var(--action);
+  width: 7px;
+  height: 7px;
 }
-.monitor.warning {
-  background: var(--qh-amber);
+.inside {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  position: relative;
 }
-nav button:hover {
-  background: var(--canvas);
-  color: var(--ink);
+header {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 5px;
+  padding: clamp(5px, 1cqh, 12px) 2cqw 0;
 }
-nav button[aria-selected='true'] {
-  color: var(--action);
-  background: linear-gradient(to top, var(--tint), transparent);
+.utility,
+.more {
+  border-radius: 16px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
   font-weight: 500;
+  min-height: 32px;
+  padding: 5px 11px;
+  color: #fffe;
 }
-nav button[aria-selected='true']::after {
-  content: '';
+.utility.selected,
+.more {
+  background: #0002;
+  border: 1px solid var(--line);
+}
+.more {
   position: absolute;
-  bottom: -1px;
-  inset-inline: 0;
-  height: 3px;
-  background: currentColor;
-  border-radius: 3px 3px 0 0;
+  right: 2cqw;
+  bottom: 2cqh;
+  padding: 7px 14px;
 }
-.problem {
-  background: var(--warn-tint);
-  color: var(--warn);
-  padding: 10px 20px;
+.scope {
+  padding: 5px 2cqw;
 }
 .content {
+  min-height: 0;
   flex: 1;
-  min-height: 220px;
-  padding: clamp(14px, 2cqw, 28px);
-  outline-offset: -2px;
+  padding: clamp(6px, 1.3cqh, 20px) clamp(14px, 2.6cqw, 54px) clamp(12px, 2.6cqh, 44px);
+  outline-offset: -3px;
 }
-@media (max-height: 740px) {
-  header {
-    padding-inline: 16px;
-  }
-}
-@container (min-width:1500px) {
+@container care (max-height:680px) {
   nav {
-    grid-template-columns: repeat(6, minmax(0, 1fr));
-  }
-}
-@container (max-width:870px) {
-  .drive {
-    display: none;
+    padding: 4px;
+    margin-block: 7px;
   }
   nav button {
-    flex-direction: column;
-    gap: 2px;
-    padding: 6px 2px;
-    font-size: 12px;
+    min-height: 49px;
+    gap: 1px;
   }
-}
-@container (max-width:695px) {
-  .controls {
-    margin-left: auto;
-  }
-  .status {
-    order: 1;
-    flex-basis: 100%;
-  }
-  nav {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 2px;
-  }
-  nav button {
-    flex-direction: row;
-    gap: 4px;
-    white-space: normal;
-    min-height: 36px;
-  }
-}
-@container (max-width:440px) {
-  .controls {
-    margin-left: 0;
-  }
-  nav button {
-    flex-direction: column;
-    overflow-wrap: anywhere;
+  nav img {
+    width: clamp(27px, 6cqh, 40px);
   }
 }
 </style>
-
 <style>
 /* Shared panel layout is scoped to the System Care workspace. */
 .system-care .care-panel,
@@ -686,5 +684,128 @@ nav button[aria-selected='true']::after {
   background: var(--tint);
   color: var(--tint-ink);
   border-radius: var(--r);
+}
+
+.system-care {
+  --care-width: 2800px;
+  --mint: #7dffc0;
+  --ink: #fff;
+  --muted: #eef8fc;
+  --faint: #e0eaf0;
+  --line: #ffffff42;
+  --line-strong: #ffffff9a;
+  --action: var(--mint);
+  --action-hover: #b7ffda;
+  --on-action: #092c24;
+  --focus: #c6ffdd;
+  --tint: #ffffff1a;
+  --tint-ink: #fff;
+  --warn: #ffebae;
+  --warn-tint: #442705a6;
+  --danger: #ffb6b6;
+  --danger-tint: #541522;
+  --r-l: 22px;
+  --r: 15px;
+  --panel: color-mix(in srgb, var(--edge) 55%, transparent);
+  --canvas: #031b313d;
+  --raised: var(--edge);
+  --stage: var(--edge);
+  --sunken: #03162a55;
+  color-scheme: dark;
+  color: white;
+  background-color: var(--base);
+  background-image:
+    radial-gradient(ellipse at 75% 45%, var(--light), transparent 58%),
+    linear-gradient(112deg, var(--edge), transparent 78%, #0002);
+  transition: background-color 0.32s;
+}
+.system-care header :is(.icon-btn, .workspace-size) {
+  color: #fff;
+  min-height: 31px;
+  height: 31px;
+  width: 32px;
+  padding: 0;
+  opacity: 0.9;
+}
+.system-care .btn:not(.danger, .primary) {
+  color: white;
+}
+.system-care .scene-cta,
+.system-care .btn.primary {
+  background: #fff;
+  color: var(--edge);
+  border: 1px solid #fff;
+  box-shadow: 0 10px 24px #0002;
+}
+.system-care .scene-cta {
+  padding: clamp(13px, 2cqh, 21px) clamp(20px, 2.4cqw, 36px);
+  font: 600 clamp(16px, 1.5cqw, 21px)/1.2 var(--display);
+  letter-spacing: -0.02em;
+  border-radius: clamp(15px, 1.5cqw, 21px);
+  transition:
+    background 0.18s,
+    transform 0.18s;
+}
+.system-care :is(.scene-cta, .btn.primary):enabled:hover {
+  background: #dcffe9;
+  transform: translateY(-1px);
+}
+.system-care .care-panel :is(.hint, .description, small, .badge) {
+  font-size: max(13px, 0.92em);
+}
+.system-care :is(input, select, textarea) {
+  color: white;
+  background-color: var(--edge);
+}
+.system-care input[type='checkbox'] {
+  accent-color: var(--mint);
+}
+.system-care .care-panel .overview:not(.welcome) {
+  display: none;
+}
+.system-care select option {
+  background: var(--edge);
+  color: white;
+}
+.system-care :focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+@keyframes care-rise {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+:root[data-theme='contrast'] .system-care {
+  --panel: #050505;
+  --canvas: #000;
+  --raised: #111;
+  --action: #fff;
+  --line: white;
+  --line-strong: white;
+  --mint: #89ffbe;
+  background: black;
+}
+:root[data-theme='contrast']
+  .system-care
+  :is(nav, .result, .care-card, .room-scene button, .utility, .source, .choice, .fact, .scene-cta) {
+  border: 1px solid white;
+  background: #000;
+  color: white;
+}
+:root[data-theme='contrast'] .system-care :is(.scene-cta, .btn.primary, nav button[aria-selected='true']) {
+  background: white;
+  color: black;
+}
+@media (prefers-reduced-motion: reduce) {
+  .system-care * {
+    animation: none !important;
+    transition: none !important;
+  }
 }
 </style>

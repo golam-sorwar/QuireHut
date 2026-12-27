@@ -213,6 +213,8 @@ interface Results {
   careOpenTrash: null;
   carePrivacySettings: null;
   careVitals: CareVitals;
+  careSpace: import('@/bindings/CareFolder').CareFolder;
+  careCopyReview: CarePlan;
   careDuplicates: CareDuplicates;
   careCaches: CarePlan;
   careCopies: CarePlan | null;

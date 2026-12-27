@@ -2,7 +2,18 @@ import type { SystemCareSnapshot } from '../contract';
 import { gib, assessCapacity, type PeakDemand } from './model';
 import { bytes } from '@/lib/format';
 
-export type Goal = 'export' | 'capture' | 'leave';
+export type Goal = 'export' | 'capture' | 'leave' | 'call' | 'presentation' | 'trip';
+export const prepare = {
+  call: ['Check the sound and picture with a test call.', 'Close unused camera apps. Set a quieter job speed if needed.'],
+  presentation: [
+    'Share one window. Close personal tabs and preview your slides.',
+    'Turn on Do Not Disturb in your system settings.',
+  ],
+  trip: [
+    'Download the files you need yourself and try opening them offline.',
+    'Confirm a separate backup and charge the device.',
+  ],
+} as const;
 
 export function readiness(
   snapshot: SystemCareSnapshot,
@@ -14,7 +25,14 @@ export function readiness(
   const missing = snapshot.scratchMissing || snapshot.scratchFree === null;
   const full = !missing && snapshot.scratchFree === 0;
   const power = snapshot.onBattery === true;
-  const task = goal === 'capture' ? 'recording' : 'export';
+  const task = {
+    capture: 'recording',
+    export: 'export',
+    leave: 'session',
+    trip: 'trip',
+    call: 'call',
+    presentation: 'presentation',
+  }[goal];
   const action = files
     ? 'Save unfinished work'
     : active
@@ -24,10 +42,12 @@ export function readiness(
         : missing
           ? 'Check your temporary folder'
           : full
-            ? 'Temporary drive is full'
+            ? 'This computer’s drive is full'
             : power
               ? 'Consider external power'
-              : 'Estimate the space you’ll need';
+              : goal === 'call' || goal === 'presentation' || goal === 'trip'
+                ? 'Review your ' + task + ' checklist'
+                : 'Estimate the space you’ll need';
   const conditions = [
     {
       label: 'Unsaved work',
@@ -80,8 +100,10 @@ export function readiness(
             detail: missing
               ? 'Review the temporary folder in Settings, then refresh.'
               : full
-                ? 'Choose another temporary drive in Settings, then refresh.'
-                : 'Check your ' + task + ' size and any space needed while working.',
+                ? 'Choose another place for temporary work in Settings, then refresh.'
+                : goal === 'export' || goal === 'capture'
+                  ? 'Check your ' + task + ' size and any space needed while working.'
+                  : 'Leave room for temporary files.',
           },
           {
             label: 'Power',

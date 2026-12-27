@@ -24,6 +24,21 @@ const current = computed(() => (props.expired || props.context.error ? null : pr
 const platform = computed(() => props.context.snapshot?.platform);
 const selection = computed(() => problems.find((p) => p.id === problem.value));
 const disabled = computed(() => !props.context.visible || props.context.busy);
+const observation = computed(() => {
+  const reading = current.value;
+  if (problem.value === 'backups') return 'Last successful backup unknown. Check your backup app.';
+  if (!reading) return 'No current reading. You can still follow the checks below.';
+  if (problem.value === 'search')
+    return reading.unsavedCount || reading.draftCount
+      ? 'There’s unfinished work. Check it before looking for a saved copy.'
+      : 'No unfinished work was reported in this window. Other apps may still have unsaved files.';
+  if (problem.value === 'website') return 'Browser history and site contents stay private.';
+  if (problem.value === 'slow')
+    return reading.activeCount
+      ? 'There’s work in progress. This alone cannot explain a slowdown.'
+      : 'No unfinished jobs were reported. The cause is still unknown.';
+  return '';
+});
 const search = computed(() => {
   if (platform.value === 'macos') return 'Review Spotlight search categories and excluded folders in System Settings.';
   if (platform.value === 'windows') return 'Review search indexing and excluded folders in Windows settings.';
@@ -79,6 +94,7 @@ async function checkSaved() {
     </div>
     <section class="care-card">
       <h3>{{ selection?.label }}</h3>
+      <p v-if="observation" class="care-note" role="status">{{ observation }}</p>
       <template v-if="problem === 'search'">
         <p>Open the folder where you saved it. If the file is there, choose it to confirm that QuireHut can see a saved copy.</p>
         <div class="care-actions">

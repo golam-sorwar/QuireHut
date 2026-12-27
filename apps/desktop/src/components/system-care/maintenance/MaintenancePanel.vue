@@ -7,6 +7,8 @@ import CareHero from '@/components/system-care/CareHero.vue';
 import { hasUnsaved, isRunning, jobs, tabs, working } from '@/lib/store';
 import type { SystemCareContext, SystemCareRequest } from '@/lib/system-care/contract';
 import { assessCapacity, estimate, freshness, gib, plan, previewReview, stale } from '@/lib/system-care/maintenance/model';
+import { waitingWork } from '@/lib/system-care/maintenance/guidance';
+import FamilyGuide from './FamilyGuide.vue';
 import MaintenanceMonitor from './MaintenanceMonitor.vue';
 import ProblemGuide from './ProblemGuide.vue';
 import ScreenCleaning from './ScreenCleaning.vue';
@@ -20,6 +22,7 @@ const emit = defineEmits<{ request: [request: SystemCareRequest] }>();
 const task = ref('');
 const warnings = ref<InstanceType<typeof BackgroundMonitor>>();
 const tasks = [
+  { id: 'family', title: 'Help someone', hint: 'Check one thing at a time. Copy a report without names.', icon: 'doc' },
   { id: 'help', title: 'Solve a problem', hint: 'Find a file, check a save folder or review a slowdown.', icon: 'repair' },
   { id: 'monitor', title: 'Get warnings', hint: 'Watch for low space or high CPU use while QuireHut is open.', icon: 'desktop' },
   {
@@ -87,6 +90,17 @@ watch(
   },
 );
 
+const queued = computed(() => waitingWork(jobs));
+const waitingReading = computed(() => {
+  const q = queued.value;
+  if (!q.files) return q.limited ? 'Partial queue. See Batch for the remaining work.' : 'No waiting files in this window.';
+  if (q.bytes === null) return 'Waiting files found. Their complete size is unknown.';
+  const capacity = expired.value || props.context.error || !props.context.folder ? null : snapshot.value?.folder?.free;
+  if (capacity == null) return 'Choose the planned output folder to compare its available space.';
+  return capacity >= q.bytes
+    ? 'There is room for a same-size copy in this folder.'
+    : bytes(q.bytes - capacity) + ' more would be needed for a same-size copy here.';
+});
 const allocations = computed(() => {
   const out = estimate(output.value === '' ? null : output.value);
   const temp = estimate(temporary.value === '' ? null : temporary.value);
@@ -166,6 +180,12 @@ function check() {
       }}
     </p>
     <CareTasks :guided-task="context.guidedTask" v-model="task" section="Maintenance" :items="tasks" :disabled="warnings?.busy" />
+    <FamilyGuide
+      v-if="task === 'family'"
+      :snapshot="expired || context.error ? null : snapshot"
+      :busy="context.busy"
+      @refresh="emit('request', { type: 'refresh' })"
+    />
     <ProblemGuide
       v-if="task === 'help'"
       :context="context"
@@ -183,6 +203,18 @@ function check() {
       @review="review"
       @refresh="emit('request', { type: 'refresh' })"
     />
+    <section v-if="task === 'space'" class="care-card" data-testid="sc-waiting-export">
+      <h3>Will it fit?</h3>
+      <p v-if="queued.files">
+        {{ queued.limited ? 'At least ' : '' }}{{ queued.files }} waiting{{
+          queued.bytes === null ? '' : ' · ' + bytes(queued.bytes) + ' of source files'
+        }}
+      </p>
+      <p role="status">{{ waitingReading }}</p>
+      <p v-if="queued.files" class="hint">
+        Export size and extra workspace depend on the result. The estimate below lets you try different sizes.
+      </p>
+    </section>
     <div v-show="task === 'space'" class="care-actions">
       <button
         type="button"

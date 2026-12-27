@@ -71,8 +71,26 @@ struct Common {
     #[arg(long)]
     retry_failed: Option<PathBuf>,
 }
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum Question {
+    /// Available bytes and capacity of the home drive
+    Space,
+    /// Processor use and available memory during a short sample
+    Speed,
+    /// Sizes found in supported caches, before desktop exclusions
+    Caches,
+}
+
 #[derive(Subcommand)]
 enum Cmd {
+    /// Read System Care totals without opening a workspace or changing files
+    Care {
+        #[arg(value_enum)]
+        question: Question,
+        /// Print a single JSON document with missing readings as null
+        #[arg(long)]
+        json: bool,
+    },
     /// Inspect a local HAR file as JSON with secrets and bodies masked
     Har { file: PathBuf },
     /// Show facts about files
@@ -781,6 +799,23 @@ fn run(mut cmd: Cmd) -> Result<bool> {
     };
     let mut beside = vec![];
     let (c, steps, combine, pattern): (Common, Vec<Vec<Operation>>, bool, String) = match cmd {
+        Cmd::Care { question, json } => {
+            use ff_broker::CareQuestion;
+            let answer = ff_broker::care_answer(match question {
+                Question::Space => CareQuestion::Space,
+                Question::Speed => CareQuestion::Speed,
+                Question::Caches => CareQuestion::Caches,
+            });
+            let mut out = std::io::stdout().lock();
+            if json {
+                serde_json::to_writer(&mut out, &answer)
+                    .map_err(|_| FfError::invalid("could not write the reading"))?;
+                writeln!(out)?;
+            } else {
+                writeln!(out, "{answer}")?;
+            }
+            return Ok(true);
+        }
         Cmd::Har { file } => {
             let s = scratch()?;
             let viewer = Viewer::new(worker()?, s.0.clone());

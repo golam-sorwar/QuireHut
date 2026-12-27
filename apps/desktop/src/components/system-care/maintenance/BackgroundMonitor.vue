@@ -5,6 +5,7 @@ import type { CareMonitorReading } from '@/bindings/CareMonitorReading';
 import AppIcon from '@/components/AppIcon.vue';
 import { call } from '@/lib/bridge';
 import { acceptMonitor, background as status, loadMonitor } from '@/lib/system-care/maintenance/background';
+import { fallingSpace } from '@/lib/system-care/performance/moments';
 import { bytes } from '@/lib/format';
 import { gib } from '@/lib/system-care/maintenance/model';
 
@@ -25,6 +26,7 @@ const maximum = ref<number | ''>(90);
 const quiet = ref(false);
 const mains = ref(false);
 const running = computed(() => status.value?.running === true);
+const decline = computed(() => (props.visible ? fallingSpace(status.value, Date.now()) : null));
 const latest = computed(() => status.value?.history[0]);
 const options = computed<CareMonitorSettings | null>(() => {
   if (!space.value && !cpu.value) return null;
@@ -63,6 +65,16 @@ watch(
   },
 );
 
+function useDefaults() {
+  if (busy.value || !props.visible || !status.value || running.value || status.value.error || status.value.settings.enabled)
+    return;
+  space.value = cpu.value = true;
+  minimum.value = 2;
+  maximum.value = 90;
+  interval.value = 5;
+  quiet.value = mains.value = false;
+  void apply(true);
+}
 async function apply(enable: boolean) {
   if (!props.visible || busy.value || !status.value) return;
   const settings = enable ? options.value : { ...status.value.settings, enabled: false };
@@ -109,12 +121,12 @@ function summary(reading: CareMonitorReading) {
           v-if="!editing"
           type="button"
           class="btn"
-          :class="{ primary: !running }"
+          :class="{ quiet: !running }"
           data-testid="sc-background-edit"
           :disabled="!visible || busy"
           @click="edit"
         >
-          <AppIcon name="sliders" :size="16" />{{ running ? 'Adjust' : 'Choose warnings' }}
+          <AppIcon name="sliders" :size="16" />Adjust
         </button>
         <button
           v-if="running || status.settings.enabled || status.error"
@@ -127,6 +139,21 @@ function summary(reading: CareMonitorReading) {
           <AppIcon name="pause" :size="16" />{{ running ? 'Turn off' : 'Save as off' }}
         </button>
       </template>
+    </div>
+    <div v-if="status && !editing && !running && !status.settings.enabled && !status.error" class="care-actions">
+      <span class="hint grow">Every 5 minutes while open · Warn below 2 GiB free or at 90% processor use.</span>
+      <button type="button" class="btn primary" data-testid="sc-warnings-on" :disabled="busy || !visible" @click="useDefaults">
+        Turn on warnings
+      </button>
+    </div>
+    <div v-if="decline" role="status" class="care-note" data-testid="sc-filling-fast">
+      <h3>Space fell quickly</h3>
+      <p>
+        {{ bytes(decline.lost) }} less free for temporary work in about {{ decline.minutes }} min, up to
+        {{ new Date(decline.at).toLocaleTimeString() }}.
+      </p>
+      <p class="hint">A change of drive can affect these readings. The monitor cannot tell which files grew.</p>
+      <button type="button" class="btn" @click="emit('review', 'space')">Review available space</button>
     </div>
     <p v-if="status?.error" role="alert" class="note warn">
       Monitoring stopped. Check write access and save again before quitting. Earlier settings may return.

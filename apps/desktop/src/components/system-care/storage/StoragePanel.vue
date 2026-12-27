@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, ref, watch } from 'vue';
 import type { CareRow } from '@/bindings/CareRow';
-import CareHero from '@/components/system-care/CareHero.vue';
+import DriveMap from './DriveMap.vue';
 import CareTasks from '../CareTasks.vue';
 import FolderMap from './FolderMap.vue';
 import ScanStatus from './ScanStatus.vue';
@@ -37,6 +37,13 @@ import {
 const props = defineProps<{ context: SystemCareContext }>();
 const emit = defineEmits<{ request: [request: SystemCareRequest] }>();
 const task = ref('');
+watch(
+  () => props.context.guidedTask,
+  (id) => {
+    if (id && ['large', 'copies', 'archive', 'growth', 'drive'].includes(id)) task.value = id;
+  },
+  { immediate: true },
+);
 const controls = inject(folderControls, null);
 const colour = ref<Colour>('type');
 const measuredAt = computed(() => props.context.snapshot?.observedAt ?? 0);
@@ -232,48 +239,32 @@ function order(key: SortKey) {
 </script>
 
 <template>
-  <div class="care-panel" data-testid="sc-storage-panel">
-    <CareHero
-      v-if="!task"
-      kind="storage"
-      :title="folder ? 'Folder usage' : 'Explore a folder'"
-      :subtitle="
-        unknown
-          ? 'This folder could not be fully measured.'
-          : folder
-            ? plural(folder.files, 'file') +
-              ' · ' +
-              plural(folder.directories, 'folder') +
-              (context.recursive ? ' · Including subfolders' : ' · Top level only')
-            : 'Choose a local folder or drive. Turn on Include subfolders for the full map.'
-      "
-      :value="
-        unknown
-          ? '—'
-          : folder
-            ? sizeLabel(folder.logical)
-            : context.folder || context.snapshot?.scratchMissing
-              ? '—'
-              : sizeLabel(context.snapshot?.scratchFree ?? null)
-      "
-      :caption="context.folder ? 'Measured file size' : 'Free for temporary work'"
-    >
-      <button
-        type="button"
-        class="btn primary"
-        :disabled="!context.visible || context.busy"
-        data-testid="sc-choose-folder"
-        @click="emit('request', { type: 'choose-folder' })"
-      >
-        <AppIcon name="folder" :size="18" />{{ context.folder ? 'Choose another folder' : 'Choose a folder' }}
-      </button>
-    </CareHero>
-    <CareTasks :guided-task="context.guidedTask" v-model="task" section="Storage" :items="tasks" />
+  <div class="care-panel" :class="{ 'mapped-area': !task }" data-testid="sc-storage-panel">
+    <DriveMap
+      v-show="!task"
+      :active="!task"
+      :context="context"
+      :tasks="tasks"
+      @task="task = $event"
+      @choose="emit('request', { type: 'choose-folder' })"
+      @cleanup="emit('request', { type: 'navigate', section: 'cleanup' })"
+    />
+    <CareTasks v-if="task" :guided-task="context.guidedTask" v-model="task" section="Storage" :items="tasks" />
     <div v-if="task" class="care-actions">
       <div class="grow row">
         <AppIcon name="folder" :size="18" />
         <bdi v-if="context.folder" class="clip">{{ context.folder.name }}</bdi>
-        <span v-else class="hint">{{ task === 'drive' ? 'Optional folder check' : 'Choose a folder to get started.' }}</span>
+        <span v-else class="hint">{{
+          task === 'drive'
+            ? 'Optional folder check'
+            : task === 'copies'
+              ? 'Select a local folder to compare its files.'
+              : task === 'archive'
+                ? 'Select the working folder to compare.'
+                : task === 'growth'
+                  ? 'Follow the same folder over time.'
+                  : 'Check a local folder including its subfolders.'
+        }}</span>
         <span v-if="unknown" class="hint">Size not known</span>
         <span v-else-if="folder" class="hint">{{ sizeLabel(folder.logical) }} · {{ plural(folder.files, 'file') }}</span>
       </div>
@@ -682,6 +673,10 @@ function order(key: SortKey) {
 </template>
 
 <style scoped>
+.mapped-area {
+  height: 100%;
+  grid-template-rows: minmax(0, 1fr);
+}
 .drive {
   display: grid;
   grid-template-columns: auto 1fr auto;

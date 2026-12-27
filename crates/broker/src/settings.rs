@@ -116,6 +116,8 @@ fn source_label(label: &str) -> bool {
             | "Cargo downloads"
             | "Composer downloads"
             | "Go module downloads"
+            | "VS Code · compiled scripts"
+            | "VSCodium · compiled scripts"
             | "Exact copy"
     ) || crate::system_care::cleanup::known_label(label)
     {

@@ -705,6 +705,15 @@ pub enum Command {
         startup: bool,
     },
     CareVitals,
+    CareSpace {
+        id: String,
+        personal: bool,
+    },
+    CareCopyReview {
+        id: String,
+        grant: String,
+        members: Vec<String>,
+    },
     CareDuplicates {
         id: String,
         grant: String,

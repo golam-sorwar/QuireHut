@@ -83,10 +83,11 @@ describe('Care Check', () => {
     const w = open();
     await w.get('[data-testid=sc-start-check]').trigger('click');
     await flushPromises();
-    expect(w.findAll('article.result')).toHaveLength(6);
+    expect(w.findAll('article.result')).toHaveLength(5);
+    expect(w.text()).toContain('Fix it');
     expect(w.text()).toContain('Not fully checked');
-    expect(w.get('[data-testid=sc-review-plan]').attributes('disabled')).toBeDefined();
     await w.get('[data-testid=sc-check-cleanup]').trigger('click');
+    expect(w.get('[data-testid=sc-review-plan]').attributes('disabled')).toBeDefined();
     await w.get('[data-testid=sc-check-item]').setValue(true);
     await w
       .findAll('button')
@@ -146,7 +147,7 @@ describe('Care Check', () => {
     await w.get('[data-testid=sc-always-leave]').trigger('click');
     await flushPromises();
     expect(settings.careIgnored).toEqual(['npm downloads']);
-    expect(w.get('[data-testid=sc-check-item]').attributes('disabled')).toBeDefined();
+    expect(w.find('[aria-label="Select npm downloads"]').exists()).toBe(false);
     expect(w.get('[data-testid=sc-review-plan]').attributes('disabled')).toBeDefined();
     await w
       .findAll('button')

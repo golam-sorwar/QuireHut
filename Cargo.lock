@@ -1860,6 +1860,7 @@ name = "ff-cli"
 version = "1.0.1"
 dependencies = [
  "clap",
+ "ff-broker",
  "ff-core",
  "ff-export",
  "ff-jobs",

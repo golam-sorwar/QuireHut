@@ -117,6 +117,23 @@ export function matchingEntries(rows: Finding[], query: string, filter: Inventor
   });
 }
 
+/** A new entry is meaningful only if both readings covered the same location. */
+export function startupFirst(rows: readonly Finding[]) {
+  return [...rows].sort((a, b) => Number(b.change === 'Newly seen') - Number(a.change === 'Newly seen'));
+}
+
+export function canTryLogin(row: Finding) {
+  return (
+    row.current &&
+    row.source.kind === 'startup' &&
+    row.source.account &&
+    complete(row.source) &&
+    !row.source.label.startsWith('RunOnce') &&
+    !!row.entry.name &&
+    row.matches.filter((r) => r.source.kind === 'startup').length === 1
+  );
+}
+
 export function nextStep(row: Finding, platform?: string) {
   const { source, current, entry } = row;
   if (!current)

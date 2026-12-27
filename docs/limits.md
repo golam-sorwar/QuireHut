@@ -38,16 +38,17 @@ Picture previews accept up to 8,388,608 bytes and PDF previews up to 20,971,520 
 
 | Check | How much one review covers |
 | --- | --- |
-| Care Check | Confirm a cleanup review within five minutes. Optional history keeps 24 sets of totals. The ignore list holds 100 sources |
+| Care Check | After five minutes, check the age of the reading. Confirm personal copies within five minutes. Optional history keeps 24 sets of totals. The ignore list holds 100 sources |
+| Space Map | The first check covers up to 100,000 entries in about four seconds, with up to 25,000 per area. Each personal folder you include can show 12 large files. The folder view keeps up to 1,024 entries ready to open |
 | Folder sizes | Up to 1,000,000 entries, 24 levels and about three minutes of active checking. Resume a pause within five minutes. The 100 largest top-level entries and five recent readings can be shown. Save up to 12 totals on this device |
-| Matching files in Storage | Up to 100,000 entries in the first 30 seconds, 536,870,912 bytes per file and 4,294,967,296 bytes read in about 90 seconds. Up to 40 groups with 12 names each |
+| Matching files in Space | Up to 100,000 entries in the first 30 seconds, 536,870,912 bytes per file and 4,294,967,296 bytes read in about 90 seconds. Up to 40 groups with 12 names each |
 | Similar pictures | Up to 64 previews of JPEG, PNG or WebP files, each up to 16,777,216 bytes |
-| Check copies in System Cleanup | Choose 2 to 32 files, each up to 134,217,728 bytes. Comparisons can read 536,870,912 bytes in total, including repeated reads |
+| Check copies in Clean up | Choose 2 to 32 files, each up to 134,217,728 bytes. Comparisons can read 536,870,912 bytes in total, including repeated reads |
 | Developer & AI tools | Up to 4,096 entries and 32 model rows per source. About three seconds for all sources |
 | Trash on Mac and Linux | Up to 20,000 entries and 24 levels in about five seconds |
-| Cache review | Up to 20,000 entries in about five seconds. Browser files must be at least 7 days old. Other cache files must be at least 30 days old |
-| Moves and Recovery | Up to 128 items per batch and 32 batches in Recovery. Confirm a preview within five minutes or check again |
-| Apps & Startup | Up to 512 entries per location and 6,000 in total in about 1.5 seconds. Compare the last two readings or up to eight apps at once |
+| Cache review | Up to 100,000 entries in about 15 seconds. Browser files must be at least 7 days old. Other cache files must be at least 30 days old |
+| Moves and Recovery | Up to 8,192 items per batch, 64 batches and 32,768 held items in Recovery. Each record can use up to 8,388,608 bytes. Confirm separate previews within five minutes or check again |
+| Apps | Up to 512 entries per location and 6,000 in total in about 1.5 seconds. Compare the last two readings or up to eight apps at once |
 | App removal | Up to 16 open reviews. Confirm one app within five minutes. Check its status in the same review within one hour |
 | App leftovers | Supported cache entries must be at least 30 days old. Each move follows the same preview and Recovery limits. Permanent deletion is unavailable |
 | Recent list | Up to 200 entries including newer ones when undoing a clear. One cleared list can be restored during this session |

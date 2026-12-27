@@ -1,10 +1,19 @@
 import { computed, onBeforeUnmount, provide, reactive, ref, shallowRef, watch, type ComputedRef, type InjectionKey } from 'vue';
 import { call } from '@/lib/bridge';
+import type { CareFolder } from '@/bindings/CareFolder';
+import { working, tabs, isRunning, hasUnsaved } from '@/lib/store';
 import type { CareScanProgress } from '@/bindings/CareScanProgress';
 import type { SystemCareContext, SystemCareSnapshot } from './contract';
 
 type Location = NonNullable<SystemCareContext['folder']>;
 export const folderControls: InjectionKey<{
+  readonly drive: CareFolder | null;
+  readonly mappedAt: number;
+  readonly personal: boolean;
+  readonly mapping: boolean;
+  readonly mapIssue: string;
+  mapDrive(personal?: boolean): Promise<void>;
+  stopMap(): void;
   readonly trail: readonly string[];
   readonly progress: CareScanProgress | null;
   readonly protected: boolean;
@@ -25,7 +34,70 @@ export function useCareReview(tabId: string, visible: ComputedRef<boolean>) {
   const protecting = ref(false);
   const root = computed(() => parents.value[0] ?? folder.value);
   const progress = shallowRef<CareScanProgress | null>(null);
-  const recursive = ref(false);
+  const saved = new Map<string, SystemCareSnapshot>();
+  const recursive = ref(true);
+  const drive = shallowRef<CareFolder | null>(null);
+  const personal = ref(false);
+  const mappedAt = ref(0);
+  const mapping = ref('');
+  const mapIssue = ref('');
+  const occupied = computed(
+    () =>
+      working.value > 0 ||
+      tabs.some((tab) => tab.kind === 'tool' && tab.tool === 'capture' && (isRunning(tab) || hasUnsaved(tab))),
+  );
+  let queued = false;
+  let requestedPersonal = false;
+  function stopMap() {
+    queued = false;
+    const id = mapping.value;
+    if (!id) return;
+    mapping.value = '';
+    mapIssue.value = 'Check stopped. The previous map is unchanged.';
+    void call('cancelSystemCare', { id }).catch(() => {});
+  }
+  async function mapDrive(include = personal.value) {
+    if (!visible.value || mapping.value) return;
+    requestedPersonal = include;
+    if (!include && personal.value) {
+      drive.value = null;
+      personal.value = false;
+      mappedAt.value = 0;
+    }
+    if (occupied.value) {
+      mapIssue.value = 'Waiting for the current job to finish.';
+      queued = true;
+      return;
+    }
+    queued = false;
+    const id = crypto.randomUUID();
+    mapping.value = id;
+    mapIssue.value = '';
+    try {
+      const reading = await call('careSpace', { id, personal: include });
+      if (mapping.value !== id || !visible.value) return;
+      if (!reading || !Array.isArray(reading.rows)) throw new Error();
+      drive.value = reading;
+      personal.value = include;
+      mappedAt.value = Date.now();
+    } catch {
+      if (mapping.value === id) {
+        // A failed refresh must not make an old free-space figure look current in Overview.
+        drive.value = null;
+        mappedAt.value = 0;
+        mapIssue.value = 'Could not check the drive. Try again when it is available.';
+      }
+    } finally {
+      if (mapping.value === id) mapping.value = '';
+    }
+  }
+  watch(occupied, (count) => {
+    if (count && mapping.value) {
+      stopMap();
+      queued = true;
+      mapIssue.value = 'Waiting for the current job to finish.';
+    } else if (!count && queued && visible.value) void mapDrive(requestedPersonal);
+  });
   const error = ref('');
   const revision = ref(0);
   const pending = ref<'choose' | 'review' | null>(null);
@@ -80,7 +152,8 @@ export function useCareReview(tabId: string, visible: ComputedRef<boolean>) {
     const current = ++revision.value;
     pending.value = 'review';
     if (!navigating && folder.value?.grant !== scope?.grant) {
-      recursive.value = false;
+      recursive.value = true;
+      saved.clear();
       forget(root.value);
       parents.value = [];
       protectedRoot.value = false;
@@ -92,10 +165,15 @@ export function useCareReview(tabId: string, visible: ComputedRef<boolean>) {
       const result = await call('systemCare', {
         id: `${tabId}-${current}`,
         grant: scope?.grant,
-        recursive: recursive.value,
+        recursive: !!scope && recursive.value,
       });
       if (current !== revision.value) return;
-      snapshot.value = result;
+      // A child can reuse the parent walk. Do not present an older observation as fresh.
+      const parent = parents.value.at(-1);
+      const when = navigating && parent ? saved.get(parent.grant)?.observedAt : undefined;
+      const reading = when && when < result.observedAt ? { ...result, observedAt: when } : result;
+      snapshot.value = reading;
+      if (scope && result.folder) saved.set(scope.grant, reading);
       if (scope && !result.folder)
         error.value = 'Folder details are unavailable. Reconnect the drive or choose another local folder.';
     } catch {
@@ -159,8 +237,16 @@ export function useCareReview(tabId: string, visible: ComputedRef<boolean>) {
     const chosen = parents.value[index];
     if (!visible.value || busy.value || !chosen) return;
     forget(parents.value[index + 1] ?? folder.value);
+    if (folder.value) saved.delete(folder.value.grant);
+    for (const parent of parents.value.slice(index + 1)) saved.delete(parent.grant);
     parents.value = parents.value.slice(0, index);
-    void refresh(chosen, true);
+    const cached = saved.get(chosen.grant);
+    if (cached && recursive.value) {
+      revision.value++;
+      folder.value = chosen;
+      snapshot.value = cached;
+      error.value = '';
+    } else void refresh(chosen, true);
   }
 
   async function protect() {
@@ -180,6 +266,13 @@ export function useCareReview(tabId: string, visible: ComputedRef<boolean>) {
   provide(
     folderControls,
     reactive({
+      drive,
+      mappedAt,
+      personal,
+      mapping: computed(() => !!mapping.value),
+      mapIssue,
+      mapDrive,
+      stopMap,
       trail: computed(() => parents.value.map((p) => p.name)),
       root: computed(() => root.value?.name ?? ''),
       protected: protectedRoot,
@@ -197,15 +290,18 @@ export function useCareReview(tabId: string, visible: ComputedRef<boolean>) {
   watch(
     visible,
     (shown) => {
-      if (!shown) cancel();
-      else if (!revision.value) void refresh();
+      if (!shown) {
+        cancel();
+        stopMap();
+      } else if (!revision.value) void refresh();
     },
     { immediate: true, flush: 'sync' },
   );
   onBeforeUnmount(() => {
     cancel();
+    stopMap();
     forget(root.value);
   });
 
-  return { recursive, busy, pending, revision, folder, snapshot, error, refresh, chooseFolder, cancel };
+  return { drive, mapDrive, stopMap, recursive, busy, pending, revision, folder, snapshot, error, refresh, chooseFolder, cancel };
 }

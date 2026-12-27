@@ -2,17 +2,31 @@
 import { computed, ref, watch, nextTick } from 'vue';
 import type { SystemCareContext, SystemCareRequest } from '@/lib/system-care/contract';
 import { useCareRun } from '@/lib/system-care/careRun';
-import { groups, keyFor, protectedSource, total, type Card, type CacheKind } from '@/lib/system-care/check';
+import { keyFor, protectedSource, total, type Card, type PlanKind } from '@/lib/system-care/check';
 import { saveSettings, savingSettings, settings } from '@/lib/store';
 import { bytes, exact, plural } from '@/lib/format';
 import AppIcon from '@/components/AppIcon.vue';
 import ModalDialog from '@/components/ModalDialog.vue';
-import QuireSheets from './QuireSheets.vue';
+import RoomScene from './RoomScene.vue';
+import CareIcon from './CareIcon.vue';
+import { rooms, scene, steps, speed, hero, appCount } from '@/lib/system-care/scenes';
+import { useCarePlan, shareCarePlan } from '@/lib/system-care/sharedPlan';
+import { consequence } from '@/lib/system-care/cleanup/impact';
 import CheckReview from './CheckReview.vue';
 import CarePreferences from './CarePreferences.vue';
 const props = defineProps<{ context: SystemCareContext; enabled: boolean }>();
 const emit = defineEmits<{ request: [event: SystemCareRequest]; active: [show: boolean]; recovery: []; guide: []; quick: [] }>();
+const provided = useCarePlan();
+const run =
+  provided?.run ??
+  useCareRun(
+    () => props.context,
+    (e) => emit('request', e),
+  );
+const localPlan = provided ?? shareCarePlan(run, () => (run.stage.value = 'review'));
+const { groups, detailed } = localPlan;
 const {
+  aged,
   stage,
   progress,
   checked,
@@ -34,19 +48,16 @@ const {
   start,
   apply,
   finish,
-} = useCareRun(
-  () => props.context,
-  (e) => emit('request', e),
-);
+} = run;
 const title = ref<HTMLElement>();
-const mode = ref<CacheKind>('cleanup');
+const mode = ref<PlanKind>('cleanup');
 const prefs = ref<'history' | 'ignore'>();
 const word = ref('');
 const discard = ref<number>();
 const batch = computed(() => (discard.value === undefined ? undefined : parts.value[discard.value]));
 const changing = computed(() => props.context.busy || !props.context.visible || !!savingSettings.value || pending.value);
 const result = computed(() => parts.value.flatMap((p) => p.moved));
-const count = (n: number | null) => (n === null ? 'Size unknown' : bytes(n));
+
 const when = computed(() => new Date(checked.value).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }));
 const working = computed(() => stage.value === 'checking');
 watch(stage, async (next) => {
@@ -117,150 +128,281 @@ async function ignore(source: string) {
   if (!settings.careIgnored.includes(key)) message.value = 'Could not save this exception.';
 }
 function openRecovery() {
-  leave();
   emit('recovery');
+}
+const welcome = computed(() => hero('overview', data.value, 0, held.value, null));
+const available = computed(() =>
+  groups.value.filter((g) => g.kind === 'cleanup' || g.kind === 'privacy').reduce((n, g) => n + g.bytes, 0),
+);
+const current = computed(() => cards.value.find((c) => !finished.value.includes(c.id)) ?? cards.value[0]!);
+const fact = computed(() => {
+  const n = appCount(data.value, 'app');
+  if (n !== null) return plural(n, 'app') + ' found';
+  const free = props.context.drive?.free ?? data.value.storage?.scratchFree;
+  return free == null ? finished.value.length + ' of 6 checks finished' : bytes(free) + ' free';
+});
+const lowHome = computed(() => (props.context.drive?.free ?? Infinity) < 1_000_000_000);
+const primary = computed(() =>
+  lowHome.value || cards.value.some((c) => c.id === 'storage' && c.state === 'attention')
+    ? 'Low on space'
+    : available.value >= 100_000_000
+      ? bytes(available.value) + ' to review'
+      : run.newLogins.value
+        ? 'New login items'
+        : summary.value.title,
+);
+const tiles = computed(() => cards.value.filter((c) => c.id !== 'maintenance'));
+const pickedGroups = computed(() => groups.value.filter((g) => g.picked));
+const page = ref(0);
+watch(stage, () => (page.value = 0));
+const detailsOpen = ref(new Set<number>());
+function toggleDetails(i: number) {
+  if (detailsOpen.value.has(i)) detailsOpen.value.delete(i);
+  else detailsOpen.value.add(i);
+}
+function tile(card: Card) {
+  switch (card.id) {
+    case 'cleanup':
+      return available.value >= 100_000_000
+        ? bytes(available.value)
+        : card.partial && !available.value
+          ? 'Partial'
+          : 'Nothing worth cleaning';
+    case 'apps': {
+      if (run.newLogins.value) return run.newLogins.value + ' new';
+      const count = appCount(data.value, 'app');
+      return count === null ? 'Unknown' : plural(count, 'app');
+    }
+    case 'privacy':
+      return card.partial ? 'Partial' : card.state === 'review' ? 'Review' : 'All good';
+    case 'performance':
+      return speed(data.value);
+    case 'storage':
+      return props.context.drive?.free != null ? bytes(props.context.drive.free) + ' free' : card.value;
+    default:
+      return card.value;
+  }
+}
+function note(card: Card) {
+  if (card.id === 'cleanup' && available.value >= 100_000_000) return 'Check before moving to Safety Net.';
+  if (card.id === 'storage' && props.context.drive?.free != null) {
+    if (lowHome.value) return 'Less than 1 GB left on your home drive.';
+    return card.state === 'attention' ? card.detail : 'On your home drive.';
+  }
+  if (card.id === 'apps' && run.newLogins.value) return 'Added to your login items.';
+  if (card.id === 'apps') return card.partial ? 'Some locations weren’t checked.' : card.value;
+  if (card.id === 'performance' && /virtualization/i.test(card.detail)) return 'A virtual machine was busy.';
+  return card.detail;
+}
+function explain(kind: string, name: string) {
+  if (kind === 'copies') return 'Only extra copies move. The copy you chose stays.';
+  if (name.endsWith(' · compiled scripts')) return 'The editor rebuilds this code as you use it.';
+  return consequence(name, kind === 'privacy', kind === 'leftovers');
+}
+const labels = { cleanup: 'App caches', privacy: 'Browser caches', copies: 'Exact copies', leftovers: 'Left behind' };
+const pendingAll = ref(false);
+async function undoAll() {
+  pendingAll.value = true;
+  try {
+    await run.restoreAll();
+  } finally {
+    pendingAll.value = false;
+  }
 }
 </script>
 
 <template>
-  <div v-if="stage === 'welcome' || working" class="welcome overview" data-testid="sc-care-welcome">
-    <div class="intro">
-      <div class="eyebrow"><AppIcon name="scan" :size="19" /> Care Check</div>
-      <h2 tabindex="-1" ref="title">{{ working ? 'Checking your computer' : 'How’s your computer?' }}</h2>
-      <p role="status">{{ working ? finished.length + ' of 6 checks finished' : 'Six checks. You choose what changes.' }}</p>
-      <div class="care-actions">
-        <button v-if="working" type="button" class="btn" data-testid="sc-stop-check" @click="leave('stopped')">
-          Cancel check
-        </button>
-        <template v-else>
-          <button type="button" class="btn primary" data-testid="sc-start-check" :disabled="!enabled" @click="start">
-            <AppIcon name="scan" :size="19" />Check this computer
-          </button>
-          <button type="button" class="btn" data-testid="sc-guide" :disabled="!enabled" @click="emit('guide')">
-            <AppIcon name="checklist" :size="17" />Guide me
-          </button>
-        </template>
+  <RoomScene v-if="stage === 'welcome'" room="overview" :info="welcome" :disabled="!enabled" @open="start()" />
+  <div v-else-if="working" class="checking">
+    <div class="ring">
+      <svg viewBox="0 0 100 100" aria-hidden="true">
+        <circle cx="50" cy="50" r="48" stroke="#fff3" fill="none" stroke-width="2.6" />
+        <circle
+          cx="50"
+          cy="50"
+          r="48"
+          fill="none"
+          stroke="var(--mint)"
+          stroke-width="2.6"
+          stroke-linecap="round"
+          pathLength="6"
+          :stroke-dasharray="finished.length + ' 6'"
+        />
+      </svg>
+      <CareIcon :key="current.id" :name="rooms[current.id][1]" />
+    </div>
+    <h2 role="status">{{ steps[current.id] }}</h2>
+    <p>{{ fact }}</p>
+    <ol>
+      <li v-for="card in cards" :key="card.id" :class="{ now: card.id === current.id, done: finished.includes(card.id) }">
+        <CareIcon :name="rooms[card.id][1]" /><span class="sr">{{ rooms[card.id][0] }}</span
+        >{{ finished.includes(card.id) ? 'Done' : card.id === current.id ? 'Now' : 'Next' }}
+      </li>
+    </ol>
+    <button type="button" class="btn" data-testid="sc-stop-check" @click="leave('stopped')">Stop</button>
+  </div>
+  <div v-else-if="stage === 'results'" class="report" data-testid="sc-results">
+    <div class="care-actions">
+      <div class="grow">
+        <h2 tabindex="-1" ref="title">{{ primary }}</h2>
+        <details v-if="summary.partial" class="partial">
+          <summary>Not fully checked · {{ when }}</summary>
+          <p v-for="card in cards.filter((c) => c.partial)" :key="card.id">{{ rooms[card.id][0] }} · {{ gap(card.id) }}</p>
+        </details>
+        <p v-else>Checked {{ when }} · Your own files stay.</p>
       </div>
-    </div>
-    <QuireSheets :working="working" :completed="finished" />
-    <div class="links" v-if="!working">
-      <button type="button" @click="prefs = 'history'" data-testid="sc-check-history">
-        <AppIcon name="history" :size="16" />History
-      </button>
-      <button type="button" @click="prefs = 'ignore'" data-testid="sc-check-ignored">
-        <AppIcon name="shield" :size="16" />Ignore list
-      </button>
-      <button type="button" data-testid="sc-quick" :disabled="!enabled" @click="emit('quick')">
-        <AppIcon name="layers" :size="16" />Quick scan
+      <button class="scene-cta" data-testid="sc-review-groups" @click="stage = 'review'">
+        {{ amount ? 'Review ' + bytes(amount) : available ? 'Review files' : 'See details' }}
       </button>
     </div>
-  </div>
-  <div v-if="stage === 'results'" class="care-actions report" data-testid="sc-results">
-    <div class="grow">
-      <h2 ref="title" tabindex="-1">{{ summary.title }}</h2>
-      <span class="hint"
-        >{{ when }} ·
-        {{
-          summary.count
-            ? plural(summary.count, 'area') + ' worth reviewing'
-            : summary.partial
-              ? 'Some readings were unavailable.'
-              : 'Nothing needs attention.'
-        }}</span
+    <div class="tiles">
+      <article
+        v-for="(card, i) in tiles"
+        :key="card.id"
+        :class="['result', card.id]"
+        :style="{ ...scene(card.id), '--order': i }"
       >
-    </div>
-    <details v-if="summary.partial" class="partial">
-      <summary>{{ summary.title === 'Not fully checked' ? 'See coverage' : 'Not fully checked' }}</summary>
-      <p v-for="card in cards.filter((c) => c.partial)" :key="card.id">
-        {{ card.title }} ·
-        {{ gap(card.id) }}
-      </p>
-    </details>
-    <button type="button" class="btn" @click="start"><AppIcon name="retry" :size="16" />Check again</button>
-    <button type="button" class="btn" @click="leave()">Done</button>
-  </div>
-  <div v-if="stage === 'results' || working" class="cards">
-    <article
-      v-for="card in cards"
-      :key="card.id"
-      :data-section="card.id"
-      class="care-card result"
-      :class="{ keyed: card.state !== 'quiet', waiting: !finished.includes(card.id) }"
-    >
-      <h3>
-        <span class="symbol"><AppIcon :name="card.icon" :size="21" /></span>{{ card.title }}
-      </h3>
-      <template v-if="finished.includes(card.id)">
-        <strong class="metric">{{ card.value }}</strong>
-        <p class="hint">{{ card.detail }}</p>
-        <div class="safe"><AppIcon :name="groups[card.safety]" :size="16" />{{ card.safety }}</div>
-        <button type="button" class="btn" :disabled="working" :data-testid="'sc-check-' + card.id" @click="open(card)">
-          {{ card.button }}<AppIcon name="chevron" :size="15" />
+        <button :data-testid="'sc-check-' + card.id" @click="open(card)">
+          <span>{{ rooms[card.id][0] }}</span>
+          <strong>{{ tile(card) }}</strong>
+          <span class="tile-note">{{ note(card) }}</span>
+          <CareIcon :name="rooms[card.id][1]" />
         </button>
-      </template>
-      <span v-else>Checking…</span>
-    </article>
+      </article>
+    </div>
+    <div class="links">
+      <button @click="emit('request', { type: 'navigate', section: 'maintenance' })">Fix it</button>
+      <button @click="prefs = 'history'" data-testid="sc-check-history">History</button>
+      <button @click="prefs = 'ignore'" data-testid="sc-check-ignored">Ignore list</button>
+      <button @click="start()" :disabled="!!selection.length" title="Clear selected files before checking again">
+        Check again
+      </button>
+      <button @click="leave()">Done</button>
+    </div>
   </div>
-  <div v-if="stage === 'results'" class="care-actions links-row">
-    <button class="btn" type="button" @click="openRecovery">
-      <AppIcon name="history" :size="16" />Recovery · {{ count(held) }}
-    </button>
-    <span class="hint" v-if="held">Review held files first if you need space.</span>
-    <span class="grow"></span>
-    <button class="btn quiet" type="button" @click="prefs = 'ignore'">Ignore list</button>
-    <button class="btn quiet" type="button" @click="prefs = 'history'">History</button>
-  </div>
-  <template v-if="stage === 'review'">
+  <p class="care-note" v-if="aged && ['results', 'review', 'confirm'].includes(stage)">
+    This reading is out of date. Selected files are checked again before moving.
+  </p>
+  <div v-if="stage === 'review'" class="care-panel">
     <div class="care-actions">
       <button type="button" class="btn" @click="stage = 'results'">‹ Results</button>
-      <h2 ref="title" tabindex="-1" class="grow">{{ mode === 'privacy' ? 'Browser caches' : 'Cache review' }}</h2>
-      <button type="button" class="btn" @click="mode = mode === 'privacy' ? 'cleanup' : 'privacy'">
-        {{ mode === 'privacy' ? 'Other caches' : 'Browser caches' }}
-      </button>
+      <h2 class="grow" tabindex="-1" ref="title">Review files</h2>
+      <button class="btn" @click="detailed = !detailed">{{ detailed ? 'Show groups' : 'Individual files' }}</button>
       <button
-        v-if="mode === 'privacy'"
         type="button"
         class="btn"
-        @click="emit('request', { type: 'navigate', section: 'privacy' })"
+        @click="
+          mode = mode === 'privacy' ? 'cleanup' : 'privacy';
+          detailed = true;
+        "
       >
-        More privacy tools
+        {{ mode === 'privacy' ? 'Other caches' : 'Browser caches' }}
       </button>
     </div>
-    <CheckReview :key="mode" :mode="mode" :rows="rows" :plan="data[mode] ?? null" v-model="keys" @ignore="ignore" />
-  </template>
-  <div v-if="stage === 'review' || stage === 'results'" class="bar care-actions">
-    <div class="grow">
-      <h3>{{ selection.length }} selected · {{ bytes(amount) }}</h3>
-      <p class="hint">
-        Moving frees 0 B.
-        {{
-          amount
-            ? 'Deletion later may free less than ' + bytes(amount) + ' if data is shared.'
-            : 'Review files to choose what moves.'
-        }}
-      </p>
+    <template v-if="!detailed">
+      <div v-if="!groups.length" class="care-note">No eligible files in the locations checked.</div>
+      <div v-for="g in groups" :key="g.key" class="group" :class="{ marked: g.picked }">
+        <label>
+          <input
+            type="checkbox"
+            data-testid="sc-check-item"
+            :aria-label="'Select ' + g.name"
+            :checked="g.selected"
+            :indeterminate="!!g.picked && !g.selected"
+            @change="(provided ?? localPlan).toggle(g.key)"
+          />
+          <CareIcon
+            :name="
+              g.kind === 'privacy' ? 'privacy' : g.kind === 'copies' ? 'document' : g.kind === 'leftovers' ? 'apps' : 'package'
+            "
+          />
+          <span class="grow"
+            ><strong>{{ g.name }}</strong
+            ><span class="hint">{{ explain(g.kind, g.name) }}</span></span
+          >
+          <strong>{{ bytes(g.bytes) }}</strong>
+        </label>
+        <details>
+          <summary>Why is this here?</summary>
+          {{ labels[g.kind] }} · {{ plural(g.count, 'file') }} · {{ g.safety }}. Check the individual files before choosing.
+        </details>
+        <button
+          v-if="g.kind !== 'leftovers'"
+          class="btn quiet"
+          data-testid="sc-always-leave"
+          :disabled="!!savingSettings"
+          @click="ignore(g.name)"
+        >
+          Always leave this
+        </button>
+      </div>
+      <details v-if="summary.partial">
+        <summary>What could not be checked?</summary>
+        <p v-for="card in cards.filter((c) => c.partial)" :key="card.id">{{ card.title }} · {{ gap(card.id) }}</p>
+      </details>
+    </template>
+    <template v-else>
+      <div class="care-actions">
+        <button
+          v-for="kind in ['cleanup', 'privacy', 'copies', 'leftovers'] as const"
+          v-show="data[kind]"
+          :key="kind"
+          class="btn"
+          :aria-pressed="mode === kind"
+          @click="mode = kind"
+        >
+          {{ labels[kind] }}
+        </button>
+      </div>
+      <CheckReview :key="mode" :mode="mode" :rows="rows" :plan="data[mode] ?? null" v-model="keys" @ignore="ignore" />
+    </template>
+    <div class="bar care-actions">
+      <div class="grow">
+        <h3 v-if="selection.length">{{ selection.length }} selected · {{ bytes(amount) }}</h3>
+        <span>Moving to Safety Net won’t free space yet.</span>
+      </div>
+      <button class="btn quiet" :disabled="!selection.length" @click="keys = []">Clear</button>
+      <button class="btn primary" :disabled="!selection.length || changing" data-testid="sc-review-plan" @click="review">
+        Review plan
+      </button>
     </div>
-    <button type="button" class="btn quiet" :disabled="!selection.length" @click="keys = []">Clear</button>
-    <button
-      type="button"
-      class="btn primary"
-      :disabled="!selection.length || changing"
-      data-testid="sc-review-plan"
-      @click="review"
-    >
-      Review plan
-    </button>
   </div>
   <div v-if="stage === 'confirm' || stage === 'moving'" class="care-card">
     <h2 ref="title" tabindex="-1">{{ stage === 'moving' ? 'Moving to Recovery…' : 'Review plan' }}</h2>
     <h3>{{ plural(selection.length, 'item') }} · {{ bytes(amount) }}</h3>
     <p>These files will stay on this drive. You can restore them from Recovery. Other files and sign-ins stay in place.</p>
     <ul class="care-list scroll chosen" aria-label="Files in this plan" tabindex="0">
-      <li v-for="row in selection" :key="row.item.id" :class="{ completed: progress.get(row.item.id) === 'moved' }">
-        <AppIcon name="layers" :size="18" /><bdi class="grow">{{ row.item.source }} · {{ row.item.name }}</bdi
-        >{{ stage === 'moving' ? (progress.get(row.item.id) ?? 'Waiting') : exact(row.item.bytes) }}
+      <li
+        v-for="row in selection.slice(page * 80, page * 80 + 80)"
+        :key="row.item.id"
+        :class="{ completed: progress.get(row.item.id) === 'moved' }"
+      >
+        <CareIcon
+          :name="
+            row.kind === 'copies'
+              ? 'document'
+              : row.kind === 'leftovers'
+                ? 'apps'
+                : row.kind === 'privacy'
+                  ? 'privacy'
+                  : 'package'
+          "
+        />
+        <span class="grow"
+          ><bdi>{{ row.item.source }} · {{ row.item.name }}</bdi>
+          <span v-if="row.item.keeper" class="hint" data-testid="sc-confirm-keeper"
+            >Keep <bdi>{{ row.item.keeper }}</bdi></span
+          ></span
+        >
+        {{ stage === 'moving' ? (progress.get(row.item.id) ?? 'Waiting') : exact(row.item.bytes) }}
       </li>
     </ul>
+    <div v-if="selection.length > 80" class="care-actions">
+      <button class="btn" :disabled="!page" @click="page--">Previous</button> Page {{ page + 1 }} of
+      {{ Math.ceil(selection.length / 80) }}
+      <button class="btn" :disabled="(page + 1) * 80 >= selection.length" @click="page++">Next</button>
+    </div>
+    <p v-for="g in pickedGroups" :key="g.key">{{ g.name }} · {{ g.picked }} selected · {{ explain(g.kind, g.name) }}</p>
     <p class="hint">Apps may need to download these again. Nothing is permanently deleted.</p>
     <template v-if="stage === 'confirm'">
       <label class="row"
@@ -270,7 +412,7 @@ function openRecovery() {
       <div class="care-actions">
         <button type="button" class="btn" @click="stage = 'results'">Back to results</button>
         <button type="button" class="btn primary" :disabled="changing || !confirmed" data-testid="sc-check-apply" @click="apply">
-          Move to Recovery
+          Move {{ bytes(amount) }} to Recovery
         </button>
       </div>
     </template>
@@ -281,22 +423,13 @@ function openRecovery() {
     <h2 ref="title" tabindex="-1">{{ stage === 'expired' ? 'Check again before making changes' : 'Check cancelled' }}</h2>
     <p>{{ stage === 'expired' ? 'The review is out of date.' : 'No files changed.' }}</p>
     <div class="care-actions">
-      <button class="btn primary" type="button" @click="start">Check again</button
+      <button class="btn primary" type="button" @click="start()">Check again</button
       ><button type="button" class="btn" @click="leave()">Done</button>
     </div>
   </div>
   <template v-if="stage === 'finished'">
     <div class="care-card receipt">
-      <svg viewBox="0 0 52 50" width="48" height="48" aria-hidden="true">
-        <path
-          d="M3 24 26 3 49 24V46H33V28H19V46H3Z"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="3"
-          stroke-linejoin="round"
-          pathLength="1"
-        />
-      </svg>
+      <CareIcon name="overview" class="settle" />
       <div class="grow">
         <h2 tabindex="-1" ref="title" data-testid="sc-check-finished">
           {{ result.length ? bytes(total(result)) + ' in Recovery' : 'Check complete' }}
@@ -306,8 +439,16 @@ function openRecovery() {
       <button class="btn" type="button" :disabled="changing" @click="openRecovery">Open Recovery</button>
       <button class="btn" type="button" :disabled="changing" @click="leave()">Done</button>
     </div>
+    <button
+      v-if="parts.filter((p) => p.moved.length).length > 1"
+      :disabled="changing || pendingAll"
+      @click="undoAll"
+      class="btn primary"
+    >
+      Undo all moves
+    </button>
     <article v-for="(part, i) in parts" :key="part.kind" class="care-card" data-testid="sc-check-outcome">
-      <h3>{{ part.kind === 'privacy' ? 'Browser caches' : 'System Cleanup' }}</h3>
+      <h3>{{ labels[part.kind] }}</h3>
       <p role="status">
         {{ part.moved.length }} held · {{ part.restored.length }} restored · {{ part.discarded.length }} deleted ·
         {{ part.skipped.length }} skipped · {{ part.failed.length }} unverified
@@ -333,9 +474,9 @@ function openRecovery() {
             : 'Change in free space unavailable.'
         }}
       </p>
-      <details>
+      <details @toggle="toggleDetails(i)">
         <summary>See details</summary>
-        <ul class="care-list">
+        <ul v-if="detailsOpen.has(i)" class="care-list">
           <li v-for="item in part.items" :key="item.id">
             <span class="grow">{{ item.source }} · {{ item.name }}</span
             >{{ bytes(item.bytes) }} ·
@@ -367,10 +508,11 @@ function openRecovery() {
           type="button"
           class="btn"
           :disabled="changing || part.moved.some((item) => protectedSource(item.source, settings.careIgnored))"
+          v-if="part.kind === 'cleanup' || part.kind === 'privacy'"
           data-testid="sc-check-delete"
           @click="discard = i"
         >
-          Review deletion · {{ bytes(total(part.moved)) }}
+          Free this space now · {{ bytes(total(part.moved)) }}
         </button>
       </div>
     </article>
@@ -395,374 +537,274 @@ function openRecovery() {
   <CarePreferences v-if="prefs" :page="prefs" @close="prefs = undefined" />
 </template>
 <style scoped>
-.welcome {
-  position: relative;
-  display: grid;
-  grid-template-columns: 1fr minmax(210px, 32%);
-  gap: 10px;
+.checking {
+  display: flex;
+  flex-direction: column;
   align-items: center;
-  color: white;
-  background: radial-gradient(ellipse at 74% 128%, #21825b, transparent 58%), linear-gradient(115deg, #0d5c36, #083a28);
-  border-radius: var(--r-l);
-  padding: 16px clamp(22px, 3cqw, 42px);
-  box-shadow: var(--shadow-1);
-  overflow: hidden;
+  justify-content: center;
+  min-height: 100%;
+  gap: 1.55cqh;
+  text-align: center;
 }
-.welcome::before {
-  content: '';
+.ring {
+  position: relative;
+  width: min(38cqw, 44cqh, 490px);
+  aspect-ratio: 1;
+  display: grid;
+  place-items: center;
+}
+.ring svg {
   position: absolute;
   inset: 0;
-  pointer-events: none;
-  background: repeating-radial-gradient(
-    ellipse 290px 210px at 89% 102%,
-    transparent 0 16px,
-    rgb(185 255 214 / 0.1) 17px,
-    transparent 18px
-  );
-  mask-image: linear-gradient(to right, transparent 35%, black 100%);
+  transform: rotate(-90deg);
 }
-.intro,
-.links,
-.sheets {
-  position: relative;
+.ring circle {
+  transition: stroke-dasharray 0.22s;
 }
-.intro {
-  padding-block: 8px;
+.ring img {
+  width: 80%;
+  animation: care-rise 0.24s both;
 }
-.eyebrow,
-.links,
-.links button,
-.safe,
-.result h3 {
+h2 {
+  font: 650 clamp(29px, min(3.55cqw, 5.4cqh), 56px)/1.07 var(--display);
+  letter-spacing: -0.045em;
+}
+.checking ol {
   display: flex;
-  align-items: center;
-  gap: 7px;
+  gap: 1cqw;
+  margin: 1cqh 0;
 }
-.eyebrow {
+.checking li {
+  display: grid;
+  place-items: center;
+  gap: 4px;
+  width: min(8.5cqw, 11cqh);
+  min-width: 56px;
+  padding: 1.2cqh 0;
+  background: #ffffff1a;
+  border-radius: 20px;
+  border: 1px solid var(--line);
   font-size: 13px;
-  color: #b1f5ce;
+  font-weight: 550;
 }
-.welcome h2,
-.report h2,
-.receipt h2 {
-  font: 500 clamp(25px, 3.2cqw, 40px)/1.16 var(--display);
-  letter-spacing: -0.04em;
+.checking li img {
+  width: 60%;
+  opacity: 0.48;
 }
-.welcome h2 {
-  margin: 8px 0;
+.checking li:is(.now, .done) img {
+  opacity: 1;
 }
-.welcome p,
-.links {
-  font-size: 14px;
-  color: #e3f7ec;
+.checking li.now {
+  border-color: var(--mint);
+  background: #ffffff33;
 }
-.welcome .care-actions {
-  margin-top: 19px;
+.report {
+  display: grid;
+  grid-template-rows: auto minmax(325px, 1fr) auto;
+  gap: 1.5cqh;
+  height: 100%;
 }
-.welcome .btn {
-  min-height: 39px;
-  background: #ffffff0b;
-  border-color: #ffffff73;
+.report summary,
+.report p {
+  margin-top: 5px;
+  font-size: clamp(13px, 1.3cqw, 17px);
+}
+.partial[open] {
+  max-height: 22cqh;
+  overflow: auto;
+}
+.tiles {
+  display: grid;
+  grid-template-columns: 1.18fr 1fr 1fr;
+  grid-template-rows: repeat(2, minmax(0, 1fr));
+  gap: clamp(9px, 1.4cqw, 22px);
+}
+.result {
+  position: relative;
+  overflow: hidden;
+  border-radius: clamp(19px, 2.4cqw, 32px);
+  border: 1px solid var(--line);
+  background:
+    radial-gradient(ellipse at 70% 58%, var(--light), transparent 72%), linear-gradient(135deg, var(--edge), var(--base));
+  animation: care-rise 0.28s var(--ease) both;
+  animation-delay: calc(44ms * var(--order));
+}
+.result:focus-within,
+.result:hover {
+  border-color: var(--mint);
+  box-shadow: 0 0 0 2px var(--mint);
+}
+.result button {
+  display: flex;
+  flex-direction: column;
+  text-align: left;
+  width: 100%;
+  height: 100%;
   color: white;
-  padding-inline: 16px;
+  padding: clamp(13px, min(2cqw, 2.7cqh), 32px);
+  font-size: clamp(14px, 1.4cqw, 18px);
+  font-weight: 550;
 }
-.welcome .btn.primary {
-  background: #4ed98a;
-  color: #083a28;
-  border-color: transparent;
+.result strong {
+  font: 660 clamp(25px, min(2.85cqw, 4.2cqh), 48px)/1.06 var(--display);
+  letter-spacing: -0.04em;
+  margin: 5px 0;
 }
-.welcome .btn:hover {
-  border-color: white;
+.result .tile-note {
+  font-size: clamp(13px, 1.12cqw, 17px);
+  font-weight: 400;
+  line-height: 1.32;
+  width: 78%;
 }
-.welcome .btn.primary:hover {
-  background: #78ecac;
+.result img {
+  position: absolute;
+  width: min(57%, 24cqh, 280px);
+  right: -5%;
+  bottom: -10%;
+  z-index: -1;
+  transition: transform 0.24s;
 }
-.welcome button:focus-visible {
-  outline-color: white;
+.result button:hover img {
+  transform: translate(-3%, -4%) rotate(-3deg);
+}
+.cleanup {
+  grid-row: span 2;
+}
+.cleanup strong {
+  font-size: clamp(32px, min(4.3cqw, 6cqh), 70px);
+}
+.cleanup img {
+  width: min(108%, 51cqh, 520px);
+  right: -4%;
+  bottom: -6%;
 }
 .links {
-  position: absolute;
-  top: 10px;
-  right: 15px;
-  flex-wrap: wrap;
-  font-size: 13px;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: flex-end;
 }
 .links button {
+  padding: 5px 11px;
+  font-size: 14px;
   color: inherit;
-  border-radius: var(--r);
-  padding: 6px;
-  cursor: pointer;
+  border-radius: 12px;
 }
 .links button:hover {
   background: #ffffff20;
 }
-.sheets {
-  margin-top: 14px;
-  max-height: clamp(170px, 18cqw, 206px);
-}
-.cards {
-  display: grid;
-  gap: 12px;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-}
-.result {
-  display: flex;
-  flex-direction: column;
-  align-items: start;
-  gap: 7px;
-  animation: open-card 0.22s ease-out;
-  --signal: #4ed98a;
-}
-.result[data-section='apps'] {
-  --signal: #8cc4ff;
-}
-.result[data-section='performance'] {
-  --signal: #ffc45c;
-}
-.result[data-section='storage'] {
-  --signal: #6fe0e6;
-}
-.result[data-section='privacy'] {
-  --signal: #c9b6ff;
-}
-.result[data-section='maintenance'] {
-  --signal: #cfe07a;
-}
-.result.keyed {
-  background: linear-gradient(120deg, color-mix(in srgb, var(--signal) 12%, var(--panel)), var(--panel) 95%);
-  border-color: color-mix(in srgb, var(--signal) 45%, var(--line));
-}
-.result h3,
-.bar h3 {
-  font-size: 15px;
-}
-.result .metric {
-  font: 500 17px/1.26 var(--display);
-  font-variant-numeric: tabular-nums;
-}
-.keyed .metric {
-  font-size: 21px;
-}
-.result .btn {
-  min-height: 29px;
-  font-size: 13px;
-}
-.result p {
-  flex: 1;
-}
-.result.waiting {
-  opacity: 0.82;
-}
-.symbol {
-  display: grid;
-  place-items: center;
-  min-width: 30px;
-  height: 30px;
-  border-radius: 9px;
-  color: #10271e;
-  background: var(--signal);
-}
-.safe {
-  font-size: 12px;
-  color: var(--muted);
-}
-.care-card.receipt {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-}
-.receipt svg {
-  color: var(--action);
-  stroke-dasharray: 1;
-  animation: draw 0.55s ease-out;
-}
-@keyframes open-card {
-  from {
-    opacity: 0.4;
-    transform: translateY(7px);
-  }
-}
-@keyframes draw {
-  from {
-    stroke-dashoffset: 1;
-  }
+.links button:first-child {
+  margin-right: auto;
 }
 .bar {
   position: sticky;
   bottom: 0;
-  background: var(--panel);
-  box-shadow: var(--shadow-1);
-  padding: 12px 16px;
+  padding: 14px;
   border: 1px solid var(--line);
-  border-radius: var(--r-l);
-  z-index: 1;
+  background: var(--edge);
+  border-radius: 20px;
 }
-.chosen .completed {
-  opacity: 0.6;
-  transition: opacity 0.15s ease;
+.group {
+  display: grid;
+  grid-template-columns: minmax(210px, 1fr) minmax(150px, 26%) auto;
+  align-items: center;
+  gap: 2cqw;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  padding: 16px;
+  border-radius: 22px;
 }
-h2[tabindex='-1']:focus-visible {
-  outline-offset: 3px;
-  width: fit-content;
-  border-radius: 4px;
-  outline: 2px solid currentColor;
+.group.marked {
+  border-color: var(--mint);
+  box-shadow: inset 0 0 0 1px var(--mint);
+}
+.group label {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  cursor: pointer;
+}
+.group label img {
+  width: clamp(40px, 4cqw, 58px);
+}
+.group label strong {
+  font-size: 17px;
+}
+.group label span {
+  display: block;
+}
+.group summary {
+  cursor: pointer;
+}
+.group input {
+  width: 20px;
+  height: 20px;
+  flex: none;
+}
+.receipt {
+  display: flex !important;
+  align-items: center;
+  gap: 20px;
+  flex-wrap: wrap;
+}
+.settle {
+  width: min(24cqw, 240px);
+  animation: care-rise 0.46s both;
 }
 .chosen {
-  max-height: 33vh;
-  overflow: auto;
+  max-height: 36cqh;
+}
+.chosen img {
+  width: 40px;
+}
+.chosen .grow {
+  overflow-wrap: anywhere;
+}
+.chosen .hint {
+  display: block;
 }
 .state {
+  text-align: center;
   justify-items: center;
-  padding: 35px;
+  align-content: center;
+  min-height: 80%;
 }
-.partial {
-  max-width: min(360px, 100%);
-  font-size: 13px;
-}
-summary {
-  cursor: pointer;
-  color: var(--action);
-}
-:global([data-theme='contrast'] .system-care .welcome) {
-  color: var(--ink);
-  background: var(--panel);
-  border: 1px solid var(--line);
-}
-:global([data-theme='contrast'] .system-care .welcome :is(p, .eyebrow, .links, .btn:not(.primary))) {
-  color: var(--ink);
-  border-color: var(--line);
-}
-@media (forced-colors: active) {
-  .symbol,
-  .welcome,
-  .bar {
-    border: 1px solid ButtonText;
+@container care (max-height:700px) {
+  .result:not(.cleanup) img {
+    width: min(43%, 17cqh);
+  }
+  .result button {
+    padding: 13px;
+  }
+  .result .tile-note {
+    max-width: 70%;
+  }
+  .report {
+    gap: 7px;
+  }
+  .checking li {
+    border-radius: 15px;
+  }
+  .cleanup img {
+    width: min(95%, 43cqh);
   }
 }
-@container (max-width:890px) {
-  .cards {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+@container care (max-width:780px) {
+  .group {
+    grid-template-columns: 1fr auto;
   }
-  .links {
-    position: relative;
-    inset: auto;
-    grid-column: 1/-1;
+  .group label {
+    grid-column: span 2;
   }
-  .sheets {
-    margin: 0;
+  .result strong {
+    font-size: 21px;
   }
-}
-@container (max-width:650px) {
-  .welcome {
-    grid-template-columns: minmax(0, 1fr);
+  .result .tile-note {
+    width: 100%;
+    font-size: 13px;
   }
-  .sheets {
-    max-height: 116px;
-    grid-row: 1;
-  }
-  .cards {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-@media (min-height: 900px) {
-  @container (min-width:1500px) {
-    .welcome {
-      padding-block: 32px;
-    }
-    .welcome h2 {
-      font-size: 48px;
-    }
-    .welcome p {
-      font-size: 16px;
-    }
-    .links {
-      top: 16px;
-      right: 22px;
-    }
-    .sheets {
-      max-height: 270px;
-    }
-  }
-}
-@media (max-height: 740px) {
-  @container (min-width:890px) {
-    .welcome {
-      padding: 10px 24px;
-    }
-    .welcome .intro {
-      padding-block: 3px;
-    }
-    .welcome h2 {
-      margin-block: 5px;
-      font-size: 28px;
-    }
-    .welcome .care-actions {
-      margin-top: 12px;
-    }
-    .welcome .sheets {
-      max-height: 133px;
-      margin-top: 12px;
-    }
-    .welcome .links {
-      right: 12px;
-      top: 2px;
-    }
-    .welcome .links button {
-      font-size: 12px;
-      padding: 4px;
-    }
-    .report h2 {
-      font-size: 23px;
-    }
-    .cards {
-      gap: 9px;
-    }
-    .care-card.result {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr) auto;
-      align-content: space-between;
-      align-items: center;
-      padding: 11px 13px;
-      gap: 4px 6px;
-    }
-    .result h3,
-    .result p,
-    .result .metric {
-      grid-column: span 2;
-    }
-    .result h3 {
-      font-size: 14px;
-    }
-    .result .metric {
-      font-size: 18px;
-    }
-    .result .hint {
-      font-size: 12px;
-    }
-    .result .btn {
-      grid-column: 2;
-      padding-inline: 7px;
-      min-height: 28px;
-      font-size: 12px;
-    }
-    .safe {
-      font-size: 11.5px;
-      gap: 3px;
-    }
-    .symbol {
-      height: 25px;
-      min-width: 25px;
-    }
-    .bar {
-      padding: 6px 12px;
-    }
-    .links-row .btn {
-      min-height: 28px;
-      font-size: 13px;
-    }
-  }
-  .bar {
-    position: static;
+  .result:not(.cleanup) img {
+    width: 32%;
   }
 }
 </style>

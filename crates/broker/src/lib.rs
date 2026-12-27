@@ -22,6 +22,7 @@ pub use publish::{MarkdownFormat, MarkdownStage, MarkdownStaged, Publishing};
 pub use recovery::Unsaved;
 pub use settings::{SavedRecipe, Settings, WatchRule};
 pub use store::{Broker, Work};
+pub use system_care::cleanup::{care_answer, CareQuestion};
 pub use system_care::monitor::{CareMonitorSettings, CareMonitorStatus};
 pub use unfinished::Unfinished;
 

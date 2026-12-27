@@ -77,16 +77,19 @@ impl Kind {
 
     // Repeat these checks at confirmation. A familiar suffix alone cannot establish
     // that the selected object belongs to a recognised cache.
-    pub(super) fn companions(self, root: &Path, relative: &Path) -> bool {
+    pub(super) fn companions(self, home: &Path, root: &Path, relative: &Path) -> bool {
         if !matches!(self, Self::Cargo | Self::Composer | Self::Go) {
             return true;
         }
         let Some(base) = root.parent() else { return false };
         let file = root.join(relative);
         let Some(parent) = file.parent() else { return false };
-        if !local(parent)
+        // The entire account, including its root, is inside the check. Never probe another account above it.
+        if !parent.starts_with(home)
+            || !local(parent)
             || parent
                 .ancestors()
+                .take_while(|dir| dir.starts_with(home))
                 .any(|dir| [".git", ".hg", ".svn"].iter().any(|marker| !absent(&dir.join(marker))))
         {
             return false;
@@ -210,6 +213,9 @@ mod tests {
             assert!(!eligible_at(&home, item));
             fs::remove_file(folder.join(".git")).unwrap();
         }
+        fs::write(home.join(".git"), b"worktree").unwrap();
+        assert!(found.picks.iter().all(|p| !eligible_at(&home, p)));
+        fs::remove_file(home.join(".git")).unwrap();
         fs::remove_file(home.join(".cargo/registry").join(proof[0])).unwrap();
         fs::remove_file(manifest).unwrap();
         let composer = sources(&home, false)

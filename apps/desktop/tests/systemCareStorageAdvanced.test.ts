@@ -61,6 +61,22 @@ it('saves only manually selected totals and allows removal after reopening', asy
   again.unmount();
 });
 
+it('confirms a saved reading across field order changes but reports a changed total', async () => {
+  const current = { at: 100, free: 23, logical: 120, recursive: true, files: 3 };
+  for (const files of [3, 4]) {
+    settings.careReadings = [];
+    read.mockImplementationOnce(async () => {
+      settings.careReadings = [{ at: 100, logical: 120, free: 23, files, recursive: true }];
+    });
+    const panel = mount(SavedReadings, { props: { current, enabled: true } });
+    await panel.get('[data-testid=sc-save-totals]').trigger('click');
+    await flushPromises();
+    expect(panel.text()).toContain(files === 3 ? 'Reading saved on this device.' : 'Could not confirm the change.');
+    panel.unmount();
+  }
+  settings.careReadings = [];
+});
+
 it('magnifies the same preview region on both sides and changes only the chosen comparison', async () => {
   const group = [0, 5, 8].map((difference) => ({
     file: { folder: null, name: 'Photo ' + difference },

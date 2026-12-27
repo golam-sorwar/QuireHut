@@ -182,6 +182,27 @@ describe('cleanup review and recovery', () => {
     expect(call).toHaveBeenLastCalledWith('careRestore', { batch: 'secret-copies', items: [copy.id] });
   });
 
+  it('names just the chosen file and restores only that item from a larger group', async () => {
+    const { panel, click } = open();
+    call.mockResolvedValueOnce(records);
+    await click('recovery');
+    const group = panel.findAll('.batch details')[1]!;
+    (group.element as HTMLDetailsElement).open = true;
+    await group.trigger('toggle');
+    await group.findAll(field('restore-one'))[1]!.trigger('click');
+    const dialog = panel.get('[role="dialog"]');
+    expect(dialog.text()).toContain('Restore this file?');
+    expect(dialog.text()).toContain(other.name);
+    expect(dialog.text()).not.toContain(cache.name);
+    expect(dialog.text()).not.toContain('entire batch');
+    expect(panel.get(field('clean-confirm')).text()).toBe('Restore file');
+    expect(panel.get(field('clean-confirm')).attributes('disabled')).toBeDefined();
+    await panel.get(field('clean-closed')).setValue(true);
+    call.mockResolvedValueOnce({ batch: 'secret-caches', outcomes: [{ ...other, status: 'restored' }] });
+    await click('clean-confirm');
+    expect(call).toHaveBeenLastCalledWith('careRestore', { batch: 'secret-caches', items: [other.id] });
+  });
+
   it('requires an exact typed warning for the whole cache batch each time', async () => {
     const { panel, click } = open();
     call.mockResolvedValueOnce(records);

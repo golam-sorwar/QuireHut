@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import type { SystemCareSnapshot } from '@/lib/system-care/contract';
-import { readiness, type Goal } from '@/lib/system-care/maintenance/readiness';
+import { readiness, prepare, type Goal } from '@/lib/system-care/maintenance/readiness';
 import AppIcon from '@/components/AppIcon.vue';
 
 const props = defineProps<{
@@ -12,7 +12,13 @@ const props = defineProps<{
 const emit = defineEmits<{ review: [task: 'space' | 'performance']; refresh: [] }>();
 const goal = ref<Goal>('export');
 const checks = computed(() => props.snapshot && readiness(props.snapshot, goal.value, props.work));
+const steps = computed(() =>
+  goal.value === 'call' || goal.value === 'presentation' || goal.value === 'trip' ? prepare[goal.value] : null,
+);
 const goals = [
+  { id: 'call', label: 'Call', icon: 'video' },
+  { id: 'presentation', label: 'Presentation', icon: 'desktop' },
+  { id: 'trip', label: 'Trip', icon: 'folder' },
   { id: 'export', label: 'Export files', icon: 'save' },
   { id: 'capture', label: 'Record a video', icon: 'video' },
   { id: 'leave', label: 'Close QuireHut', icon: 'close' },
@@ -48,10 +54,14 @@ const goals = [
         <button type="button" class="btn" v-if="checks.active" @click="emit('review', 'performance')">
           <AppIcon name="desktop" :size="16" />Review jobs
         </button>
-        <button type="button" class="btn primary" v-if="goal !== 'leave'" @click="emit('review', 'space')">
+        <button type="button" class="btn primary" v-if="goal === 'capture' || goal === 'export'" @click="emit('review', 'space')">
           <AppIcon name="layers" :size="16" />Estimate space
         </button>
       </div>
+      <section v-if="steps" class="care-note">
+        <h3>Check these yourself</h3>
+        <label v-for="step in steps" :key="step" class="care-actions"><input type="checkbox" />{{ step }}</label>
+      </section>
       <div class="checks">
         <div v-for="c in checks.conditions" :key="c.label" class="check-item">
           <div class="care-actions">

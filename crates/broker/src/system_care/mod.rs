@@ -12,6 +12,7 @@ pub(crate) mod monitor;
 mod packages;
 pub(crate) mod removal;
 mod scan;
+mod space;
 pub(crate) mod trash;
 pub(super) fn absent(label: &str) -> bool {
     apps::inventory().absent(label)
@@ -75,7 +76,7 @@ pub(crate) struct SystemCareSnapshot {
 #[derive(Debug, Default, Serialize, TS)]
 #[ts(export)]
 #[serde(rename_all = "camelCase")]
-struct CareFolder {
+pub(crate) struct CareFolder {
     free: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -103,6 +104,15 @@ struct CareRow {
     #[serde(skip)]
     #[ts(skip)]
     child: Option<Scope>,
+    #[serde(skip)]
+    #[ts(skip)]
+    preview: Option<Box<CareFolder>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    breakdown: Option<Vec<space::CareSlice>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    largest: Option<Vec<space::CareSlice>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     token: Option<String>,
@@ -147,8 +157,10 @@ struct Task {
 #[derive(Default)]
 struct State {
     scopes: HashMap<String, Scope>,
+    matches: HashMap<String, HashMap<String, duplicates::Offered>>,
     children: HashMap<String, HashMap<String, Scope>>,
     parents: HashMap<String, String>,
+    previews: HashMap<String, Box<CareFolder>>,
     references: HashSet<String>,
     running: HashMap<String, Task>,
 }
@@ -190,7 +202,13 @@ impl Reviews {
             );
             state.parents.remove(&id);
             state.scopes.remove(&id);
-            state.children.remove(&id);
+            state.matches.remove(&id);
+            if let Some(children) = state.children.remove(&id) {
+                for token in children.keys() {
+                    state.previews.remove(token);
+                }
+            }
+            state.previews.remove(&id);
             state.references.remove(&id);
             for task in state.running.values().filter(|t| t.scope.as_ref() == Some(&id)) {
                 task.stop.store(true, Relaxed);
@@ -233,8 +251,19 @@ impl Reviews {
     ) -> Result<SystemCareSnapshot> {
         self.task(id, grant, |scope, stop| {
             let scan = self.state().running.get(id).ok_or_else(unavailable)?.scan.clone();
-            let mut result = snapshot(broker, scope, stop, prefs, &scan);
+            let cached = grant
+                .and_then(|key| self.state().previews.remove(key))
+                .filter(|_| prefs.recursive);
+            let mut result = if let (Some(child), Some(report)) = (scope.as_ref(), cached) {
+                child.root.check()?;
+                let mut result = snapshot(broker, None, stop, prefs, &scan);
+                result.folder = Some(*report);
+                result
+            } else {
+                snapshot(broker, scope, stop, prefs, &scan)
+            };
             if let (Some(key), Some(report)) = (grant, &mut result.folder) {
+                self.state().matches.remove(key);
                 self.offer_children(key, report);
             }
             Ok(result)
@@ -596,6 +625,7 @@ fn measure(scope: &Scope, scratch: &Path, budget: &mut Budget<'_>, show: bool, r
     };
     let mut seen = HashSet::new();
     let mut exhausted = false;
+    let mut preview_slots = 1024;
     let mut limited = false;
     for entry in entries {
         if !budget.take() {
@@ -611,6 +641,13 @@ fn measure(scope: &Scope, scratch: &Path, budget: &mut Budget<'_>, show: bool, r
             allocated: cfg!(unix).then_some(0),
             ..Default::default()
         };
+        let mut preview = (show && recursive && preview_slots > 0).then(|| CareFolder {
+            free: total.free,
+            capacity: total.capacity,
+            same_pool: total.same_pool,
+            ..Default::default()
+        });
+        let mut boundary = None;
         let mut stack = Vec::<fs::ReadDir>::new();
         let mut next = Some(Ok(top));
         let mut section_start = None;
@@ -622,6 +659,7 @@ fn measure(scope: &Scope, scratch: &Path, budget: &mut Budget<'_>, show: bool, r
                 }
             }
             if stack.len() == 1 && show {
+                scan::finish_part(&mut preview, &mut boundary, &row);
                 if let Some(start) = section_start.replace(row.logical) {
                     scan::add_part(&mut parts, row.logical - start);
                 }
@@ -631,6 +669,22 @@ fn measure(scope: &Scope, scratch: &Path, budget: &mut Budget<'_>, show: bool, r
                 .and_then(|e| e.metadata().ok().map(|m| (e, m)))
                 .filter(|(e, m)| scope.accepts(&e.path(), m) && (!show || !duplicates::managed(&e.file_name())))
             {
+                if stack.len() == 1 && preview.is_some() {
+                    if preview_slots == 0 || e.path().as_os_str().len() > 4096 {
+                        preview = None;
+                    } else {
+                        preview_slots -= 1;
+                        let child = m
+                            .is_dir()
+                            .then(|| {
+                                Scope::new(&e.path())
+                                    .ok()
+                                    .filter(|s| s.path == e.path() && s.key == key(&m))
+                            })
+                            .flatten();
+                        boundary = Some(scan::Part::new(&row, &e, &m, child));
+                    }
+                }
                 if show && stack.is_empty() {
                     row.modified = m
                         .modified()
@@ -668,6 +722,11 @@ fn measure(scope: &Scope, scratch: &Path, budget: &mut Budget<'_>, show: bool, r
                         }
                     }
                     total.directories += 1;
+                    if !stack.is_empty() {
+                        if let Some(report) = &mut preview {
+                            report.directories += 1;
+                        }
+                    }
                     if !recursive {
                         continue;
                     } else if stack.len() >= MAX_DEPTH {
@@ -712,6 +771,16 @@ fn measure(scope: &Scope, scratch: &Path, budget: &mut Budget<'_>, show: bool, r
             scan::add_part(&mut parts, row.logical - start);
             if parts.len() >= 2 {
                 row.parts = Some(parts);
+            }
+        }
+        if row.directory && !exhausted && row.skipped == 0 && total.linked == 0 && !limited {
+            scan::finish_part(&mut preview, &mut boundary, &row);
+            if let Some(mut report) = preview {
+                report.files = row.files;
+                report.logical = row.logical;
+                report.allocated = row.allocated;
+                scan::trim(&mut report);
+                row.preview = Some(Box::new(report));
             }
         }
         total.skipped += row.skipped;

@@ -2,7 +2,7 @@ import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 import type { CarePlan } from '@/bindings/CarePlan';
 import type { CareItem } from '@/bindings/CareItem';
 import type { CareResult } from '@/bindings/CareResult';
-import type { SystemCareContext, SystemCareRequest } from './contract';
+import type { Section, SystemCareContext, SystemCareRequest } from './contract';
 import { call } from '@/lib/bridge';
 import { careProgress, saveSettings, savingSettings, settings } from '@/lib/store';
 import {
@@ -15,14 +15,14 @@ import {
   summarise,
   total,
   verdict,
-  type CacheKind,
+  type PlanKind,
   type Observations,
 } from './check';
 import { freshness } from './maintenance/model';
 
 type Stage = 'welcome' | 'checking' | 'stopped' | 'results' | 'review' | 'confirm' | 'moving' | 'finished' | 'expired';
 interface Part {
-  kind: CacheKind;
+  kind: PlanKind;
   batch: string;
   items: CareItem[];
   report?: CareResult;
@@ -43,7 +43,8 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
   const cards = computed(() => findings(data.value, settings.careIgnored, checkedRecents.value));
   const summary = computed(() => verdict(cards.value));
   const rows = computed(() => eligibleRows(data.value, settings.careIgnored));
-  const selection = computed(() => rows.value.filter((row) => row.allowed && keys.value.includes(row.item.id)));
+  const chosen = computed(() => new Set(keys.value));
+  const selection = computed(() => rows.value.filter((row) => row.allowed && chosen.value.has(row.item.id)));
   const amount = computed(() => total(selection.value.map((r) => r.item)));
   const finished = computed(() =>
     cards.value
@@ -55,8 +56,7 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
   watch(
     () => careProgress.value,
     (value) => {
-      if (value && stage.value === 'moving' && selection.value.some((row) => row.item.id === value.item))
-        progress.value.set(value.item, value.status);
+      if (value && stage.value === 'moving' && chosen.value.has(value.item)) progress.value.set(value.item, value.status);
     },
     { flush: 'sync' },
   );
@@ -65,8 +65,12 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
   const message = ref('');
   let version = 0;
   let timeout: ReturnType<typeof setTimeout>;
+  const aged = ref(false);
   let activeIds: string[] = [];
   let opened = true;
+  let copyAdded = 0;
+  let loginNames: Set<string> | undefined;
+  const newLogins = ref<number | null>(null);
   const dismiss = (plan?: CarePlan | null) => {
     if (plan?.plan && plan.items.length) void call('careDismiss', { plan: plan.plan }).catch(() => {});
   };
@@ -76,6 +80,7 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
     for (const id of activeIds) void call('cancelSystemCare', { id }).catch(() => {});
     activeIds = [];
     for (const kind of kinds) dismiss(data.value[kind]);
+    aged.value = false;
     data.value = {};
     keys.value = [];
     confirmed.value = false;
@@ -92,10 +97,7 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
     return Date.now() < checked.value || Date.now() - checked.value >= freshness;
   }
   function valid() {
-    if (expired()) {
-      leave('expired');
-      return false;
-    }
+    if (expired()) aged.value = true;
     return context().visible && !context().busy && !savingSettings.value;
   }
   function review() {
@@ -121,20 +123,24 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
         confirmed.value = false;
         stage.value = 'results';
       }
-      if (shown && ['results', 'review', 'confirm'].includes(stage.value) && expired()) leave('expired');
+      if (shown && ['results', 'review', 'confirm'].includes(stage.value) && expired()) aged.value = true;
     },
   );
+  // Folder observations are independent of reviewed cache identities.
   watch(
     () => context().revision,
     () => {
-      if (!['moving', 'finished', 'welcome'].includes(stage.value)) leave('expired');
+      if (stage.value === 'confirm') {
+        confirmed.value = false;
+        stage.value = 'review';
+      }
     },
   );
   onBeforeUnmount(() => {
     opened = false;
     if (!pending.value) release();
   });
-  async function start() {
+  async function start(priority?: Section) {
     if (!context().visible || context().busy || pending.value || stage.value === 'checking' || stage.value === 'moving') return;
     leave();
     stage.value = 'checking';
@@ -146,7 +152,13 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
     };
     checked.value = Date.now();
     checkedRecents.value = context().snapshot?.keepRecents;
-    timeout = setTimeout(() => leave('expired'), freshness);
+    timeout = setTimeout(() => {
+      aged.value = true;
+      if (stage.value === 'confirm') {
+        confirmed.value = false;
+        stage.value = 'review';
+      }
+    }, freshness);
     async function observe<K extends keyof Observations>(key: K, task: Promise<Observations[K]>) {
       const value = await task.catch(() => null);
       if (epoch !== version) {
@@ -155,20 +167,33 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
       }
       data.value = { ...data.value, [key]: value ?? null };
     }
-    await Promise.all([
-      observe('cleanup', call('careCaches', { id: id(), browser: false })),
-      observe('privacy', call('careCaches', { id: id(), browser: true })),
-      observe('apps', call('careApps')),
-      observe('performance', call('careActivity')),
-      observe('storage', call('careVitals')),
-      observe('maintenance', call('careMonitor')),
-      observe('recovery', call('careRecovery')),
-    ]);
+    const operations = {
+      cleanup: () => observe('cleanup', call('careCaches', { id: id(), browser: false })),
+      privacy: () => observe('privacy', call('careCaches', { id: id(), browser: true })),
+      apps: () => observe('apps', call('careApps')),
+      performance: () => observe('performance', call('careActivity')),
+      storage: () => observe('storage', call('careVitals')),
+      maintenance: () => observe('maintenance', call('careMonitor')),
+      recovery: () => observe('recovery', call('careRecovery')),
+    };
+    const sequence = Object.keys(operations) as (keyof typeof operations)[];
+    await Promise.all(sequence.sort((a, b) => Number(b === priority) - Number(a === priority)).map((k) => operations[k]()));
     if (epoch !== version) return;
     activeIds = [];
     if (expired()) return leave('expired');
     stage.value = 'results';
     const result = data.value;
+    const startup = result.apps?.sources.filter((s) => s.kind === 'startup') ?? [];
+    newLogins.value = null;
+    if (
+      startup.some((s) => s.state === 'checked') &&
+      startup.every((s) => !s.skipped && s.state !== 'unavailable' && s.state !== 'limited')
+    ) {
+      const now = new Set(startup.flatMap((s) => s.entries.map((e) => e.token)));
+      if (loginNames) newLogins.value = [...now].filter((t) => !loginNames!.has(t)).length;
+      loginNames = now;
+    }
+    keys.value = rows.value.filter((r) => r.kind === 'cleanup' && r.safety === 'Rebuilds itself').map((r) => r.item.id);
     request({
       type: 'checked',
       ...(result.apps ? { apps: result.apps } : {}),
@@ -202,7 +227,7 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
         if (
           !opened ||
           !plan ||
-          expired() ||
+          (part.kind === 'copies' && (Date.now() < copyAdded || Date.now() - copyAdded >= freshness)) ||
           !context().visible ||
           part.items.some((i) => protectedSource(i.source, settings.careIgnored))
         ) {
@@ -229,7 +254,7 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
     request({ type: 'checked' });
     request({ type: 'refresh' });
   }
-  async function finish(index: number, action: 'restore' | 'discard', word: string) {
+  async function finish(index: number, action: 'restore' | 'discard', word: string, refreshAfter = true) {
     const part = parts.value[index];
     if (
       !part?.moved.length ||
@@ -242,7 +267,14 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
     )
       return;
     const items = part.moved;
-    if (action === 'discard' && (word !== 'DELETE' || items.some((i) => protectedSource(i.source, settings.careIgnored)))) return;
+    if (
+      action === 'discard' &&
+      (part.kind === 'copies' ||
+        part.kind === 'leftovers' ||
+        word !== 'DELETE' ||
+        items.some((i) => protectedSource(i.source, settings.careIgnored)))
+    )
+      return;
     const args = { batch: part.batch, items: items.map((item) => item.id) };
     part.pending = action;
     message.value = '';
@@ -262,10 +294,46 @@ export function useCareRun(context: () => SystemCareContext, request: (event: Sy
       part.pending = null;
       if (part.failed.length || part.skipped.length)
         message.value = 'Some changes could not be verified. Open Recovery to check what remains.';
-      request({ type: 'refresh' });
+      if (refreshAfter) request({ type: 'refresh' });
     }
   }
+  async function restoreAll() {
+    if (pending.value || stage.value !== 'finished' || !context().visible || context().busy || savingSettings.value) return;
+    for (let i = 0; i < parts.value.length; i++) if (parts.value[i]?.moved.length) await finish(i, 'restore', '', false);
+    request({ type: 'refresh' });
+  }
+  function add(kind: 'copies' | 'leftovers', plan: CarePlan, ids: string[]) {
+    if (
+      !context().visible ||
+      !plan.plan ||
+      pending.value ||
+      !['results', 'welcome', 'review', 'stopped', 'finished'].includes(stage.value) ||
+      data.value[kind] ||
+      !ids.length
+    )
+      return false;
+    const allowed = new Set(
+      eligibleRows({ [kind]: plan }, settings.careIgnored)
+        .filter((r) => r.allowed)
+        .map((r) => r.item.id),
+    );
+    const existing = new Set(rows.value.map((r) => r.item.id));
+    const requested = new Set(ids);
+    if (requested.size !== ids.length || ids.some((id) => !allowed.has(id) || existing.has(id))) return false;
+    const entries = plan.items.filter((i) => requested.has(i.id));
+    if (entries.length !== ids.length) return false;
+    if (kind === 'copies') copyAdded = Date.now();
+    if (!checked.value || ['welcome', 'stopped', 'finished'].includes(stage.value)) checked.value = Date.now();
+    data.value = { ...data.value, [kind]: { ...plan, items: entries } };
+    keys.value = [...new Set([...keys.value, ...ids])];
+    stage.value = 'review';
+    return true;
+  }
   return {
+    add,
+    aged,
+    restoreAll,
+    newLogins,
     stage,
     progress,
     checked,

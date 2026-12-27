@@ -5,6 +5,7 @@ import { call } from '@/lib/bridge';
 import { bytes, plural } from '@/lib/format';
 import { activitySummary, family, rankActivity, type Metric } from '@/lib/system-care/performance/insights';
 import type { SystemCareContext } from '@/lib/system-care/contract';
+import CareIcon from '../CareIcon.vue';
 import AppIcon from '@/components/AppIcon.vue';
 
 const props = defineProps<{ context: SystemCareContext }>();
@@ -55,9 +56,30 @@ async function inspect() {
     if (request === version) busy.value = false;
   }
 }
-watch([() => props.context.visible, () => props.context.revision, () => props.context.tabId], clear, { flush: 'sync' });
+watch(() => props.context.tabId, clear, { flush: 'sync' });
+function cancel() {
+  version++;
+  busy.value = failed.value = false;
+}
+const hidden = ref(document.hidden);
+watch([() => props.context.visible, () => props.context.revision, hidden], cancel, { flush: 'sync' });
+watch(
+  () => props.context.checkedActivity,
+  (next) => {
+    if (
+      next &&
+      props.context.visible &&
+      !hidden.value &&
+      !busy.value &&
+      (!current.value || next.observedAt > current.value.observedAt)
+    ) {
+      prior.value = current.value;
+      current.value = next;
+    }
+  },
+);
 function hide() {
-  if (document.hidden) clear();
+  hidden.value = document.hidden;
 }
 onMounted(() => {
   document.addEventListener('visibilitychange', hide);
@@ -71,9 +93,9 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="care-card" data-testid="sc-processes">
+  <section v-if="context.visible && !hidden" class="care-card" data-testid="sc-processes">
     <div class="care-actions">
-      <AppIcon name="apps" :size="19" class="accent" />
+      <CareIcon name="apps" class="object" />
       <h3 class="grow">{{ current ? plural(current.entries.length, 'process group') : 'Activity on this device' }}</h3>
       <span class="badge warn" v-if="current?.partial">Partial list</span>
       <button
@@ -234,6 +256,10 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.object {
+  width: 58px;
+  height: 58px;
+}
 .family {
   max-height: 230px;
   overflow: auto;

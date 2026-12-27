@@ -11,6 +11,7 @@ import type { SystemCareContext, SystemCareRequest } from '@/lib/system-care/con
 import AccessReview from './AccessReview.vue';
 import ShareInspection from './ShareInspection.vue';
 import { protection, retentionSummary, sharingChecks, sharingRisks } from '@/lib/system-care/privacy/model';
+import SensitiveNames from './SensitiveNames.vue';
 import SiteReview from './SiteReview.vue';
 
 const props = defineProps<{ context: SystemCareContext }>();
@@ -29,6 +30,12 @@ const tasks = [
     testId: 'sc-privacy-site',
   },
   { id: 'permissions', title: 'Review permissions', hint: 'Compare allowed access and recent use.', icon: 'lock' },
+  {
+    id: 'sensitive',
+    title: 'Find private documents',
+    hint: 'Check the names in one folder without opening files.',
+    icon: 'lock',
+  },
   { id: 'records', title: 'Review local records', hint: 'See what QuireHut keeps on this device.', icon: 'doc' },
 ] as const;
 const showCounts = ref(false);
@@ -82,6 +89,7 @@ function setting(value?: boolean) {
       </button>
     </CareHero>
     <CareTasks :guided-task="context.guidedTask" v-model="task" section="Privacy" :items="tasks" />
+    <SensitiveNames v-if="task === 'sensitive'" :context="context" />
     <SiteReview v-if="task === 'site'" :key="context.revision" />
     <details v-if="task === 'records'" class="care-card">
       <summary>Mail attachments · Managed by your mail app</summary>

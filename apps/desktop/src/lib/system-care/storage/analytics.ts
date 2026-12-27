@@ -15,7 +15,7 @@ interface Tile extends Area {
 
 // Bisect the longer edge at the weight nearest half. Include bytes omitted from the table
 // so a partial listing cannot make a handful of files look like the entire folder.
-export function storageMap(rows: readonly Entry[], total: number): Tile[] {
+export function storageMap(rows: readonly Entry[], total: number, aspect = 3): Tile[] {
   if (!known(total) || total === 0) return [];
   const ranked = rows.filter((row) => known(row.logical) && row.logical > 0).sort((a, b) => b.logical - a.logical);
   if (!ranked.length || ranked.reduce((sum, row) => sum + row.logical, 0) > total) return [];
@@ -37,7 +37,7 @@ export function storageMap(rows: readonly Entry[], total: number): Tile[] {
       before += group[split]!.size;
       split++;
     }
-    const horizontal = width * 3 >= height;
+    const horizontal = width * aspect >= height;
     const dx = horizontal ? (width * before) / size : 0;
     const dy = horizontal ? 0 : (height * before) / size;
     divide(group.slice(0, split), before, x, y, horizontal ? dx : width, horizontal ? height : dy);
@@ -45,6 +45,22 @@ export function storageMap(rows: readonly Entry[], total: number): Tile[] {
   }
   divide(areas, total, 0, 0, 100, 100);
   return tiles;
+}
+
+// A very small slice is a better list item than an unreadable strip.
+// Keep exact proportions among the displayed blocks and account for the rest beside them.
+export function driveTiles(rows: readonly Entry[]): Tile[] {
+  const ranked = rows
+    .filter((row) => known(row.logical) && row.logical > 0)
+    .sort((a, b) => b.logical - a.logical)
+    .slice(0, 8);
+  while (ranked.length) {
+    const total = ranked.reduce((n, row) => n + row.logical, 0);
+    const tiles = storageMap(ranked, total, 1.42);
+    if (tiles.length && tiles.every((t) => t.row && t.width >= 19 && t.height >= 20)) return tiles;
+    ranked.pop();
+  }
+  return [];
 }
 
 export type Metric = 'logical' | 'free';

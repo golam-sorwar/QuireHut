@@ -47,6 +47,11 @@ The [everyday page](limits.md) lists the limits people meet. This one names ever
 | Limit | Kind | Where | Why, and what to do |
 | --- | --- | --- | --- |
 | 20,000 entries for private work or the home Trash | safety measure | `crates/broker/src/system_care/mod.rs` `MAX_ENTRIES: usize = 20_000` | Each has its own budget. Windows uses a system bin query |
+| 100,000 entries per automatic map | safety measure | `crates/broker/src/system_care/space.rs` `left: 100_000` | Read-only map of recognised local areas |
+| 25,000 entries per area | safety measure | `crates/broker/src/system_care/space.rs` `let mut local = 25_000` | Limit the time spent in one tree |
+| Four seconds per automatic map | safety measure | `crates/broker/src/system_care/space.rs` `Duration::from_secs(4)` | Checked between entries |
+| 12 large file names per included personal area | display | `crates/broker/src/system_care/space.rs` `largest.truncate(12)` | Requires explicit inclusion |
+| 1,024 precomputed child entries | display | `crates/broker/src/system_care/mod.rs` `let mut preview_slots = 1024` | Other folders need a fresh walk |
 | 1,000,000 entries and 180 active seconds per selected folder | safety measure | `crates/broker/src/system_care/mod.rs` `left: 1_000_000` and `Duration::from_secs(180)` | An explicit review can run longer than an automatic reading |
 | Five minutes per pause | safety measure | `crates/broker/src/system_care/scan.rs` `Duration::from_secs(300)` | Resume in time or review the partial result |
 | 24 dated Care Check totals and 100 ignored sources | user setting | `crates/broker/src/settings.rs` `care_totals.len() <= 24` and `care_ignored.len() <= 100` | History is opt-in. Only recognised source labels can be ignored |
@@ -71,14 +76,15 @@ The [everyday page](limits.md) lists the limits people meet. This one names ever
 | 2 to 32 selected copies | safety measure | `crates/broker/src/system_care/cleanup/mod.rs` `MAX_COPIES: usize = 32` | Choose files together in the native picker |
 | 128 MiB per selected copy | safety measure | `crates/broker/src/system_care/cleanup/mod.rs` `t.identity.len > 128 << 20` | Larger files are excluded from moves |
 | 512 MiB for copy comparisons | safety measure | `crates/broker/src/system_care/cleanup/mod.rs` `MAX_COPY_BYTES: u64 = 512 << 20` | Counts both sides of each preview comparison |
-| 20,000 cache entries in about five seconds | safety measure | `crates/broker/src/system_care/cleanup/catalog.rs` `count >= 20_000` | The scanner takes turns across recognised sources within one budget |
+| 100,000 cache entries in about 15 seconds | safety measure | `crates/broker/src/system_care/cleanup/catalog.rs` `count >= 100_000` | The scanner takes turns across recognised sources within one budget |
 | 12 profiles per browser | safety measure | `crates/broker/src/system_care/cleanup/catalog.rs` `profiles.len() < 12` | Chromium includes Default and numbered profiles from the first 128 entries. Firefox examines up to 12 entries |
 | 7 days for browser caches, 30 days for other caches | safety measure | `crates/broker/src/system_care/cleanup/catalog.rs` `kind.days() * 86400` | Minimum age by modification time |
-| 128 cache items per plan | safety measure | `crates/broker/src/system_care/cleanup/mod.rs` `MAX_ITEMS: usize = 128` | Review another batch separately |
+| 8,192 cache items per plan | safety measure | `crates/broker/src/system_care/cleanup/mod.rs` `MAX_ITEMS: usize = 8192` | Review another batch separately |
 | Eight active nonempty plans | concurrency | `crates/broker/src/system_care/cleanup/mod.rs` `plans.len() >= 8` | Close or finish an earlier review |
-| Five minutes per cleanup plan | safety measure | `crates/broker/src/system_care/cleanup/mod.rs` `LIFETIME: Duration = Duration::from_secs(300)` | Recheck before moving files |
-| 32 Recovery batches | safety measure | `crates/broker/src/system_care/cleanup/mod.rs` `MAX_BATCHES: usize = 32` | Restore earlier batches before adding more |
-| 4 MiB per local receipt | safety measure | `crates/broker/src/system_care/cleanup/mod.rs` `f.take(4 << 20)` | A missing or invalid receipt prevents normal recovery |
+| Five minutes per personal copy plan | safety measure | `crates/broker/src/system_care/cleanup/mod.rs` `COPY_LIFETIME: Duration = Duration::from_secs(300)` | A new copy comparison is required after expiry. Cache entries are checked individually again at use |
+| 64 Recovery batches | safety measure | `crates/broker/src/system_care/cleanup/mod.rs` `MAX_BATCHES: usize = 64` | Restore earlier batches before adding more |
+| 32,768 held items in total | safety measure | `crates/broker/src/system_care/cleanup/mod.rs` `MAX_HELD: usize = 32_768` | Restore earlier items before moving more |
+| 8 MiB per local receipt | safety measure | `crates/broker/src/system_care/cleanup/mod.rs` `MAX_RECEIPT: usize = 8 << 20` | A missing or invalid receipt prevents normal recovery |
 | 512 app entries per source | safety measure | `crates/broker/src/system_care/apps.rs` `PER_SOURCE: usize = 512` | Only standard locations are examined |
 | 6,000 entries per app review | safety measure | `crates/broker/src/system_care/apps.rs` `TOTAL: usize = 6_000` | Includes skipped names and data candidates |
 | 1.5 seconds per app review | safety measure | `crates/broker/src/system_care/apps.rs` `Duration::from_millis(1500)` | Checked between entries |

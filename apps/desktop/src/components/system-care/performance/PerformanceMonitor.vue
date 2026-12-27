@@ -7,9 +7,12 @@ import type { SystemCareContext } from '@/lib/system-care/contract';
 import { memoryLabel, speeds } from '@/lib/system-care/performance/model';
 import { comparison, finding, sampleInterval, sampleLimit, type Sample } from '@/lib/system-care/performance/monitor';
 import { compareChecks, explainComparison, slowdown, suggestion, timelineValues } from '@/lib/system-care/performance/insights';
+import { recentMoments } from '@/lib/system-care/performance/moments';
+import { background } from '@/lib/system-care/maintenance/background';
+import CareIcon from '../CareIcon.vue';
 import { useVitals } from '@/lib/system-care/performance/sampling';
 
-const props = defineProps<{ context: SystemCareContext; waiting: number | null }>();
+const props = defineProps<{ context: SystemCareContext; waiting: number | null; moments?: boolean }>();
 const emit = defineEmits<{ review: [task: NonNullable<ReturnType<typeof suggestion>>['task']] }>();
 const samples = shallowRef<Sample[]>([]);
 const marked = ref<number>();
@@ -136,10 +139,58 @@ function begin() {
   reset();
   start();
 }
+const monitorHistory = computed(() =>
+  props.moments && props.context.visible ? recentMoments(background.value, Date.now()) : [],
+);
+const recentComparison = computed(() => {
+  const size = samples.value.length;
+  return size >= 3 ? slowdown(samples.value, size - 1 - Math.min(5, Math.floor((size - 1) / 2))) : null;
+});
+// A stopped check remains stopped even when the panel renders again.
+watch(
+  [() => props.moments, () => props.context.visible, () => props.context.busy],
+  ([moments, visible, busy]) => {
+    if (moments && visible && !busy && canStart.value && !samples.value.length) begin();
+  },
+  { immediate: true, flush: 'post' },
+);
 defineExpose({ begin, canStart });
 </script>
 
 <template>
+  <section v-if="moments" class="care-card" data-testid="sc-last-moments">
+    <div class="care-actions">
+      <CareIcon class="object" name="speed" />
+      <div class="grow">
+        <h3>
+          {{
+            recentComparison
+              ? explainComparison(recentComparison)
+              : monitorHistory.length
+                ? 'Recent background readings'
+                : 'No earlier readings to explain the slowdown'
+          }}
+        </h3>
+        <p class="hint">
+          {{
+            recentComparison
+              ? 'Compared the latest two equal periods in this check. Changes alone cannot prove a cause.'
+              : 'Leave this check open while working to see what changes.'
+          }}
+        </p>
+      </div>
+    </div>
+    <details v-if="monitorHistory.length">
+      <summary>Recent readings from the warning monitor</summary>
+      <ul class="care-list">
+        <li v-for="h in monitorHistory" :key="h.at">
+          <span class="grow">{{ new Date(h.at).toLocaleTimeString() }}</span>
+          <span>{{ h.cpu == null ? 'Processor unknown' : h.cpu + '% processor' }}</span>
+          <span>{{ h.freeMemoryMiB == null ? 'Memory unknown' : h.freeMemoryMiB + ' MiB available' }}</span>
+        </li>
+      </ul>
+    </details>
+  </section>
   <div class="care-card">
     <div class="care-actions">
       <AppIcon name="desktop" class="accent" :size="19" />
@@ -378,6 +429,10 @@ defineExpose({ begin, canStart });
   </section>
 </template>
 <style scoped>
+.object {
+  width: 58px;
+  height: 58px;
+}
 .accent {
   color: var(--action);
 }

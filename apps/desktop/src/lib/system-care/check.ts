@@ -12,7 +12,8 @@ import { bytes, plural } from '@/lib/format';
 import { download } from './cleanup/impact';
 
 export type CacheKind = 'cleanup' | 'privacy';
-export const kinds: CacheKind[] = ['cleanup', 'privacy'];
+export type PlanKind = CacheKind | 'copies' | 'leftovers';
+export const kinds: PlanKind[] = ['cleanup', 'privacy', 'copies', 'leftovers'];
 export type Safety = 'Rebuilds itself' | 'Rebuilds at a cost' | 'Yours to judge' | 'Managed elsewhere' | 'Protected';
 export const groups: Record<Safety, IconName> = {
   'Rebuilds itself': 'retry',
@@ -30,11 +31,14 @@ export function protectedSource(source: string, ignored: readonly string[]) {
 export function classify(item: CareItem, ignored: readonly string[], browser: boolean): Safety {
   if (protectedSource(item.source, ignored)) return 'Protected';
   if (item.keeper) return 'Yours to judge';
+  if (!browser && ['VS Code · compiled scripts', 'VSCodium · compiled scripts'].includes(item.source)) return 'Rebuilds itself';
   if (browser || download(item.source)) return 'Rebuilds at a cost';
   return 'Yours to judge';
 }
 
 export interface Observations {
+  copies?: CarePlan | null;
+  leftovers?: CarePlan | null;
   cleanup?: CarePlan | null;
   privacy?: CarePlan | null;
   storage?: CareVitals | null;
@@ -112,7 +116,7 @@ export function findings(data: Observations, ignored: readonly string[], recents
             : 'Not fully checked',
       detail: plan === null ? 'Could not check these caches.' : reason,
       button: items.length ? 'Review files' : browser ? 'Review privacy' : 'See details',
-      state: items.length || locked || (!browser && held) ? 'review' : 'quiet',
+      state: total(items) >= 100_000_000 || (!browser && held) ? 'review' : 'quiet',
       partial: partial || (!browser && held === null) || (browser && recents === undefined),
       safety: items.length ? 'Rebuilds at a cost' : 'Protected',
     };
@@ -125,6 +129,7 @@ export function findings(data: Observations, ignored: readonly string[], recents
     .sort((a, b) => (b.cpuPercent ?? 0) - (a.cpuPercent ?? 0))[0];
   const cpu = busy?.cpuPercent;
   const free = storage && !storage.scratchMissing ? storage.scratchFree : null;
+  const low = free !== null && free < 1_000_000_000;
   const alert = maintenance?.lowSpace || maintenance?.highCpu;
   const work = storage ? Math.max(storage.draftCount, storage.unsavedCount) : null;
   return [
@@ -134,9 +139,14 @@ export function findings(data: Observations, ignored: readonly string[], recents
       title: 'Storage',
       icon: 'folder',
       value: free == null ? 'Space unknown' : bytes(free) + ' free',
-      detail: free === 0 ? 'The temporary drive is full.' : 'On the drive used for temporary work.',
+      detail:
+        free === 0
+          ? 'The workspace drive is full.'
+          : low
+            ? 'Less than 1 GB left on the workspace drive.'
+            : 'On the drive used for this workspace.',
       button: 'Open Space Map',
-      state: free === 0 ? 'attention' : 'quiet',
+      state: low ? 'attention' : 'quiet',
       partial: free == null,
       safety: 'Yours to judge',
     },
@@ -147,7 +157,7 @@ export function findings(data: Observations, ignored: readonly string[], recents
       value: seen ? plural(count, 'login entry', 'login entries') : 'Not fully checked',
       detail: seen ? 'These items may start when you sign in.' : 'Could not read the startup list.',
       button: 'Review startup',
-      state: count ? 'review' : 'quiet',
+      state: 'quiet',
       partial:
         !seen ||
         !!apps?.sources.some(

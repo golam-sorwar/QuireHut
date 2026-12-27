@@ -240,32 +240,31 @@ const flows = {
     const active = care.getByRole('tabpanel');
     const back = () => active.getByTestId('sc-task-back').click();
     const chooseTask = (id) => active.getByTestId('sc-task-' + id).click();
-    await care.locator('header').getByText(/^Checked /).waitFor();
-    await care.getByTestId('sc-cleanup-panel').waitFor();
-    const cpuTile = care.getByTestId('sc-overview-cpu');
-    await cpuTile.filter({ hasText: /%|Unavailable/ }).waitFor();
+    const room = (label) => care.getByRole('tab', { name:label, exact:true }).click();
+    const tools = async label => {
+      await room(label);
+      await active.getByTestId('sc-all-tools').click();
+    };
+    await active.getByTestId('sc-start-check').waitFor();
+    assert.equal(await care.getByRole('tab').count(),8);
+    await page.waitForTimeout(460);
     await shot('care-cleanup');
-    // On a large screen the header and every section fill the window up to the same edges.
     await care.getByRole('button', { name: 'Expand workspace' }).click();
-    for (const [width, height] of [
-      [1790, 1135],
-      [2560, 1400],
-    ]) {
+    for (const [width, height] of [[1790, 1135],[2560, 1400]]) {
       await page.setViewportSize({ width, height });
-      for (const tab of await care.getByRole('tab').all()) {
-        await tab.click();
-        const tabs = await care.getByRole('tablist', { name: 'System Care sections' }).boundingBox();
-        const panel = await care.locator('.care-panel:visible').first().boundingBox();
-        for (const box of [tabs, panel]) {
-          assert.ok(box.x <= 32 && width - box.x - box.width <= 32, `${await tab.innerText()} leaves the sides empty at ${width}`);
-          assert.equal(Math.round(box.x), Math.round(tabs.x));
-        }
-      }
+      const tabs=await care.getByRole('tablist').boundingBox();
+      const panel=await active.boundingBox();
+      assert.ok(tabs.x<=32&&panel.x>=tabs.x+tabs.width-1&&width-panel.x-panel.width<=32,'navigation and content fill the workspace');
+      assert.ok(await care.getByRole('tablist').evaluate(el=>el.clientHeight>=el.scrollHeight-1));
     }
     await shot('care-wide');
-    await care.getByRole('tab', { name: 'System Cleanup' }).click();
     await care.getByRole('button', { name: 'Restore workspace' }).click();
     await page.setViewportSize({ width: 1440, height: 900 });
+    for(const [name,size] of [['.cache',1010],['.gradle/caches',2052],['.cargo/registry/cache',1350],['Downloads',4120]]){
+      const target=join(home,name);
+      mkdirSync(target,{recursive:true});
+      writeFileSync(join(target,'Measure.pdf'),Buffer.alloc(size));
+    }
     // Only the isolated test account has these invented cache contents.
     const cacheDir = join(home, '.npm', '_cacache', 'content-v2', 'sha512', 'aa', 'bb');
     const cacheFile = join(cacheDir, 'c'.repeat(124));
@@ -277,14 +276,16 @@ const flows = {
     await start.focus();
     await page.keyboard.press('Enter');
     await active.getByTestId('sc-results').waitFor();
-    assert.equal(await active.locator('article.result').count(), 6);
-    assert(await active.getByTestId('sc-review-plan').isDisabled());
+    assert.equal(await active.locator('article.result').count(), 5);
+    assert(await active.getByRole('button',{name:'Fix it'}).isVisible());
+    assert.equal(await active.getByTestId('sc-check-apply').count(),0);
+    await page.waitForTimeout(500);
     await shot('care-check');
     await page.setViewportSize({ width: 1024, height: 640 });
     assert(await active.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
     await shot('care-results-small');
     assert(await active.evaluate((el) => {
-      const row = el.querySelector('.bar');
+      const row = el.querySelector('.links');
       return [...el.querySelectorAll('article.result button')].every((b) => b.getBoundingClientRect().bottom <= row.getBoundingClientRect().top + 1);
     }), 'every result action must be clear of the plan bar');
     await active.getByTestId('sc-check-performance').click();
@@ -298,8 +299,15 @@ const flows = {
       const entry = active.getByTestId('sc-check-item');
       await entry.waitFor();
       assert.equal(await entry.count(), 1);
+      assert(await active.getByTestId('sc-review-plan').isDisabled());
       assert(!(await entry.isChecked()));
       await entry.check();
+      await room('Space');
+      await active.getByTestId('sc-drive-map').waitFor();
+      await page.waitForTimeout(410);
+      await shot('care-drive');
+      await room('Overview');
+      assert(await entry.isChecked(),'room changes preserve the shared selection');
       await shot('care-review');
       await active.getByTestId('sc-review-plan').click();
       const move = active.getByTestId('sc-check-apply');
@@ -342,6 +350,7 @@ const flows = {
     await active.getByText('Check cancelled').waitFor();
     await active.getByRole('button', { name: 'Done', exact: true }).click();
     assert.equal(digest(cacheFile), original);
+    await tools('Clean up');
     if (process.platform !== 'win32') {
       await chooseTask('extra');
       await active.getByTestId('sc-extra-check').click();
@@ -361,14 +370,14 @@ const flows = {
     await active.getByTestId('sc-suggested').click();
     await active.getByTestId('sc-readiness-advice').waitFor();
     await back();
-    await care.getByRole('tab', { name: 'System Cleanup' }).click();
+    await tools('Clean up');
     await care.getByTestId('sc-guide').click();
     await active.getByTestId('sc-goal-launch').click();
     await active.getByTestId('sc-suggested').click();
     await active.getByLabel('App evidence').waitFor();
     assert.equal(await active.getByLabel('App evidence').inputValue(), 'startup');
     await back();
-    await care.getByRole('tab', { name: 'System Cleanup' }).click();
+    await tools('Clean up');
     const copy = join(out, 'Extra.txt');
     writeFileSync(copy, 'saved');
     await answer(join(dir, 'Example.txt'), copy);
@@ -396,12 +405,15 @@ const flows = {
     await page.getByTestId('sc-clean-confirm').click();
     await care.getByTestId('sc-clean-results').getByText(/Restored/).first().waitFor();
     assert.equal(digest(copy), before);
-    await care.getByRole('tab', { name: 'System Cleanup' }).press('ArrowRight');
+    await care.getByRole('tab', { name: 'Clean up' }).press('ArrowDown');
     await care.getByTestId('sc-storage-panel').waitFor();
     await answer(dir);
     await care.getByTestId('sc-choose-folder').click();
     await care.getByText('Example.txt', { exact: true }).waitFor();
-    assert.equal(await care.getByText('Subfolder', { exact: true }).count(), 0);
+    assert(await care.getByLabel('Include subfolders').isChecked());
+    await care.getByText('Subfolder',{exact:true}).waitFor();
+    await care.getByLabel('Include subfolders').uncheck();
+    await care.getByText('Subfolder',{exact:true}).waitFor({state:'hidden'});
     await care.getByLabel('Include subfolders').check();
     await care.getByText('Subfolder', { exact: true }).waitFor();
     assert(!((await care.innerText()).includes('Nested.txt')));
@@ -439,8 +451,35 @@ const flows = {
     await chooseTask('copies');
     await care.getByTestId('sc-compare').click();
     await care.getByTestId('sc-duplicates').getByText(/No exact matches found/).waitFor();
-    await care.getByRole('tab', { name: 'Performance' }).click();
-    await care.getByTestId('sc-performance-start').click();
+    if (process.platform !== 'win32') {
+      const another = join(dir,'Subfolder','Other.txt');
+      writeFileSync(another,'saved');
+      await active.getByTestId('sc-compare').click();
+      const matches=active.getByTestId('sc-duplicates');
+      await matches.locator('details.match summary').first().click();
+      const extra=matches.getByRole('checkbox',{name:/Move Other.txt/});
+      assert(await extra.isDisabled());
+      await matches.getByRole('radio',{name:/Keep Example.txt/}).check();
+      assert(!(await extra.isChecked()));
+      await extra.check();
+      await matches.getByTestId('sc-review-exact').click();
+      await active.getByTestId('sc-review-plan').click();
+      assert.match(await active.getByTestId('sc-confirm-keeper').innerText(),/Keep .*Example[.]txt/);
+      assert.equal(digest(another),before);
+      await active.getByTestId('sc-check-closed').check();
+      await active.getByTestId('sc-check-apply').click();
+      await active.getByTestId('sc-check-finished').waitFor();
+      assert(!existsSync(another));
+      assert.equal(digest(join(dir,'Example.txt')),before);
+      await active.getByTestId('sc-check-undo').click();
+      await active.getByTestId('sc-check-outcome').getByText(/1 restored/).waitFor();
+      assert.equal(digest(another),before);
+      await shot('care-verified-copy');
+      await active.getByRole('button',{name:'Done',exact:true}).click();
+    }
+    await tools('Speed');
+    await chooseTask('activity');
+    await active.getByTestId('sc-performance-again').click();
     const load = care.getByTestId('sc-performance-cpu');
     await load.filter({ hasText: /%|Unavailable/ }).waitFor();
     assert.match(await load.innerText(), /^(100|[0-9]{1,2})%$|^Unavailable$/);
@@ -451,11 +490,19 @@ const flows = {
     const orderByMemory = active.getByTestId('sc-process-memoryBytes');
     await orderByMemory.click();
     assert.equal(await orderByMemory.getAttribute('aria-pressed'), 'true');
-    await active.getByTestId('sc-process-check').click();
+    // The busiest app may have started between readings. Compare the same named group.
+    const processNames = active.getByRole('group',{name:'Process groups'}).locator('.name');
+    const beforeSample = await processNames.allTextContents();
+    const resample = active.getByTestId('sc-process-check');
+    await resample.click();
+    await until(async () => await resample.isEnabled(), 'the second sample finishes');
+    const common = (await processNames.allTextContents()).findIndex(name => beforeSample.includes(name));
+    assert(common >= 0, 'at least one running app persisted across both samples');
+    await processNames.nth(common).click();
     await active.getByTestId('sc-process-change').waitFor();
     await shot('care-processes');
     await back();
-    await care.getByRole('tab', { name: 'Maintenance' }).click();
+    await tools('Fix it');
     await chooseTask('screen');
     await active.getByTestId('sc-screen-start').click();
     await page.getByTestId('sc-screen-exit').waitFor();
@@ -473,7 +520,7 @@ const flows = {
     await care.getByTestId('sc-maintenance-due').waitFor();
     await care.getByTestId('sc-maintenance-stop').click();
     await back();
-    await care.getByRole('tab', { name: 'Privacy' }).click();
+    await tools('Privacy');
     await chooseTask('sharing');
     await answer(join(fx, 'survey.pdf'));
     await active.getByTestId('sc-share-pick').click();
@@ -486,13 +533,13 @@ const flows = {
     assert(!(await care.innerText()).includes('Review sample'));
     assert(!(await care.innerText()).includes('Example.txt'));
     await back();
-    await care.getByRole('tab', { name: 'Storage' }).click();
+    await room('Space');
     if (await active.getByTestId('sc-task-back').isVisible()) await back();
     await chooseTask('large');
     await care.getByLabel('Filter by name').fill('Example');
     assert.equal(await care.getByText('Subfolder', { exact: true }).count(), 0);
     await care.getByTestId('sc-clear-folder').click();
-    await care.locator('header').getByText(/^Checked /).waitFor();
+    await care.getByTestId('sc-clear-folder').waitFor({state:'hidden'});
     assert(!(await care.innerText()).includes('Example.txt'));
     await care.getByRole('button', { name: 'Expand workspace' }).click();
     await page.keyboard.press('Escape');
@@ -500,32 +547,34 @@ const flows = {
     assert(await care.locator('.workspace-size').evaluate((b) => b === document.activeElement));
     for (const [width, height] of [[1440, 900], [1024, 640]]) {
       await page.setViewportSize({ width, height });
-      const sections = ['System Cleanup', 'Storage', 'Apps & Startup', 'Privacy', 'Performance', 'Maintenance'];
-      for (const label of sections) {
-        const picker = care.getByLabel('System Care section', { exact: true });
-        if (await picker.isVisible()) await picker.selectOption({ label });
-        else await care.getByRole('tab', { name: label, exact: true }).click();
-        const panel = care.getByRole('tabpanel');
-        await panel.locator('.care-panel').waitFor();
-        await panel.evaluate((el) => { el.scrollTop = 0; });
-        assert(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth + 1), label + ' needs horizontal scrolling');
+      for (const label of ['Overview','Clean up','Space','Apps','Speed','Privacy','Fix it','Safety Net']) {
+        await room(label);
+        await active.evaluate((el) => { el.scrollTop = 0; });
+        await page.waitForTimeout(460);
+        assert(await active.evaluate((el) => el.scrollWidth <= el.clientWidth + 1), label + ' needs horizontal scrolling');
         assert(await care.evaluate((el) => el.scrollWidth <= el.clientWidth + 1), 'System Care header overflows');
-        if (label === 'System Cleanup') await cpuTile.filter({ hasText: /%|Unavailable/ }).waitFor();
-        await shot('care-' + width + '-' + label.split(' ')[0].toLowerCase());
+        assert(await care.getByRole('tablist').evaluate(el=>el.clientHeight>=el.scrollHeight-1));
+        assert(await active.locator('img.care-object').evaluateAll(imgs=>imgs.some(img=>img.complete&&img.naturalWidth&&img.clientWidth>32)),label+' needs an icon');
+        await shot('care-' + width + '-' + label.toLowerCase().replaceAll(' ',''));
       }
     }
+    await care.getByTestId('sc-ask').click();
+    await page.getByRole('dialog').getByRole('searchbox').fill('My laptop is full');
+    await page.getByRole('dialog').getByRole('button',{name:'Open Space'}).click();
+    await active.getByTestId('sc-drive-map').waitFor();
     await care.getByTestId('sc-device').click();
     const device = page.getByRole('dialog', { name: 'Device info' });
     await device.getByText(/^Checked /).waitFor();
     assert.match(await device.getByTestId('sc-device-summary').innerText(), /macOS|Windows|Linux/);
     await shot('care-device');
     await device.getByRole('button', { name: 'Done' }).click();
+    await tools('Fix it');
     await chooseTask('monitor');
     await care.getByTestId('sc-background-edit').click();
     await care.getByTestId('sc-background-enable').click();
     await care.getByTestId('sc-background-state').filter({ hasText: /^On$/ }).waitFor();
-    await care.getByRole('tab', { name: 'System Cleanup' }).click();
-    await care.getByRole('tab', { name: /Maintenance/ }).click();
+    await tools('Clean up');
+    await tools('Fix it');
     if (await active.getByTestId('sc-task-monitor').isVisible()) await chooseTask('monitor');
     await care.getByTestId('sc-background-latest').waitFor();
     await care.getByTestId('sc-background-latest').scrollIntoViewIfNeeded();
@@ -551,7 +600,7 @@ const flows = {
       }
       return route.continue();
     });
-    await care.getByRole('tab', { name: 'System Cleanup' }).click();
+    await tools('Clean up');
     await care.getByTestId('sc-quick').click();
     const counts = care.getByTestId('sc-quick-results');
     await counts.getByText('Apps & launchers', { exact: true }).waitFor();

@@ -70,16 +70,25 @@ impl Reviews {
 
     pub(super) fn offer_children(&self, grant: &str, report: &mut CareFolder) {
         let mut children = HashMap::new();
+        let mut previews = Vec::new();
         for row in &mut report.rows {
             if let Some(scope) = row.child.take() {
                 let token = ff_jobs::id();
                 children.insert(token.clone(), scope);
+                if let Some(preview) = row.preview.take() {
+                    previews.push((token.clone(), preview));
+                }
                 row.token = Some(token);
             }
         }
         let mut state = self.state();
         if state.scopes.contains_key(grant) {
-            state.children.insert(grant.to_owned(), children);
+            if let Some(old) = state.children.insert(grant.to_owned(), children) {
+                for token in old.keys() {
+                    state.previews.remove(token);
+                }
+            }
+            state.previews.extend(previews);
         }
     }
 
@@ -108,6 +117,9 @@ impl Reviews {
         }
         let name = label(current.path.file_name().ok_or_else(unavailable)?);
         let id = ff_jobs::id();
+        if let Some(report) = state.previews.remove(token) {
+            state.previews.insert(id.clone(), report);
+        }
         state.parents.insert(id.clone(), grant.to_owned());
         state.scopes.insert(id.clone(), current);
         Ok(Grant {
@@ -156,6 +168,52 @@ impl Reviews {
 }
 
 // The entry limit protects the walk, while the display limit keeps path and label memory bounded.
+// Keep just the next level of a complete walk. A child name still requires
+// revalidating its folder grant before any part of that reading is returned.
+pub(super) struct Part {
+    logical: u64,
+    files: usize,
+    allocated: Option<u64>,
+    row: CareRow,
+}
+impl Part {
+    pub(super) fn new(
+        parent: &CareRow,
+        entry: &std::fs::DirEntry,
+        meta: &std::fs::Metadata,
+        child: Option<Scope>,
+    ) -> Self {
+        Self {
+            logical: parent.logical,
+            files: parent.files,
+            allocated: parent.allocated,
+            row: CareRow {
+                name: label(&entry.file_name()),
+                directory: meta.is_dir(),
+                child,
+                modified: meta
+                    .modified()
+                    .ok()
+                    .and_then(|d| d.duration_since(std::time::UNIX_EPOCH).ok())
+                    .and_then(|d| (d.as_millis() <= super::MAX_BYTES as u128).then_some(d.as_millis() as u64)),
+                ..Default::default()
+            },
+        }
+    }
+}
+
+pub(super) fn finish_part(preview: &mut Option<CareFolder>, part: &mut Option<Part>, parent: &CareRow) {
+    if let (Some(preview), Some(mut part)) = (preview, part.take()) {
+        part.row.files = parent.files - part.files;
+        part.row.logical = parent.logical - part.logical;
+        part.row.allocated = parent.allocated.zip(part.allocated).map(|(a, b)| a - b);
+        preview.rows.push(part.row);
+        if preview.rows.len() >= 2 * MAX_ROWS {
+            trim(preview);
+        }
+    }
+}
+
 pub(super) fn trim(total: &mut CareFolder) {
     total
         .rows
@@ -259,6 +317,10 @@ mod tests {
         assert!(!serde_json::to_string(&report).unwrap().contains("Cargo.toml"));
         let nested = reviews.enter(&parent.grant, token).unwrap();
         assert_eq!(nested.name, "Projects");
+        let preview = reviews.state().previews.remove(&nested.grant).unwrap();
+        assert_eq!(preview.logical, 10);
+        assert_eq!(preview.rows[0].name, "second");
+        assert_eq!(preview.rows[1].logical, 3);
         assert!(reviews.reference(&parent.grant, true).unwrap());
         assert!(reviews.is_reference(&child.canonicalize().unwrap().join("second")));
         assert!(!reviews.is_reference(&other.path().canonicalize().unwrap().join("independent")));

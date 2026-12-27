@@ -112,6 +112,7 @@ pub(super) fn source(home: &Path, label: &str) -> Option<Source> {
     .chain([dir.join("LOCK")])
     .collect();
     Some(Source {
+        home: home.to_path_buf(),
         label: label.to_owned(),
         kind: Kind::Leftover,
         dir,

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue';
+import CareIcon from './CareIcon.vue';
 import AppIcon from '@/components/AppIcon.vue';
 import type { IconName } from '@/lib/icons';
 
@@ -25,13 +26,59 @@ const active = computed(() => props.items.find((item) => item.id === props.model
 const choices = computed(() => props.items.filter((item) => !item.hidden));
 const root = ref<HTMLElement>();
 const title = ref<HTMLElement>();
+let received: string | undefined;
 watch(
-  () => props.guidedTask,
-  (id) => {
-    if (id && !props.disabled && choices.value.some((item) => item.id === id && !item.disabled)) emit('update:modelValue', id);
+  [() => props.guidedTask, () => props.disabled],
+  ([id, disabled]) => {
+    if (!id) {
+      received = undefined;
+      return;
+    }
+    if (disabled || received === id) return;
+    received = id;
+    if (id === 'tools') {
+      if (props.modelValue) emit('update:modelValue', '');
+      return;
+    }
+    if (props.items.some((item) => item.id === id && !item.disabled)) emit('update:modelValue', id);
   },
   { immediate: true },
 );
+const pictures: Record<string, string> = {
+  caches: 'clean',
+  copies: 'document',
+  recovery: 'safety',
+  protected: 'privacy',
+  extra: 'code',
+  trash: 'package',
+  app: 'apps',
+  startup: 'speed',
+  background: 'gear',
+  data: 'folder',
+  compare: 'space',
+  about: 'document',
+  watch: 'package',
+  processes: 'apps',
+  activity: 'speed',
+  speed: 'overview',
+  protect: 'privacy',
+  previews: 'photo',
+  moments: 'speed',
+  using: 'gear',
+  sharing: 'photo',
+  recent: 'document',
+  site: 'privacy',
+  permissions: 'gear',
+  records: 'folder',
+  sensitive: 'privacy',
+  help: 'fix',
+  monitor: 'speed',
+  ready: 'video',
+  space: 'space',
+  reminders: 'document',
+  screen: 'clean',
+  family: 'safety',
+};
 
 watch(
   () => props.modelValue,
@@ -92,7 +139,7 @@ watch(
         :disabled="disabled || item.disabled"
         @click="emit('update:modelValue', item.id)"
       >
-        <span class="tile"><AppIcon :name="item.icon" :size="25" /></span>
+        <CareIcon class="tile" :name="pictures[item.id] ?? 'folder'" />
         <span class="words"
           ><span class="label-text">{{ item.title }}</span
           ><span class="description">{{ item.hint }}</span></span
@@ -148,22 +195,7 @@ watch(
   color: var(--action);
 }
 .tile {
-  width: 48px;
-  height: 48px;
-  border-radius: 15px;
-  display: grid;
-  place-items: center;
-  background: linear-gradient(145deg, color-mix(in srgb, var(--qh-mint) 16%, var(--panel)), var(--tint));
-  color: var(--action);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--action) 6%, transparent);
-}
-.choice:nth-child(3n + 2) .tile {
-  color: var(--warn);
-  background: var(--warn-tint);
-}
-.choice:nth-child(3n) .tile {
-  background: var(--sunken);
-  color: var(--ink);
+  width: clamp(38px, 4.2cqw, 58px);
 }
 .next,
 .divider,

@@ -71,6 +71,19 @@ impl Snapshot {
     }
 }
 
+/// Process names can veto a cache move, never authorise one. A missing
+/// reading leaves editor-generated caches alone.
+pub(super) fn may_be_running(names: &[&str]) -> bool {
+    let running = capture();
+    running.partial
+        || running.items.is_empty()
+        || running.items.iter().any(|r| {
+            let name = r.name.to_ascii_lowercase();
+            let name = name.strip_suffix(".exe").unwrap_or(&name);
+            names.contains(&name)
+        })
+}
+
 fn combine(first: Snapshot, last: Snapshot, elapsed: Duration, capacity: Option<f64>) -> CareActivity {
     let mut partial = first.partial || last.partial || last.items.is_empty();
     let capacity = capacity.filter(|n| n.is_finite() && *n > 0. && elapsed < Duration::from_secs(3));

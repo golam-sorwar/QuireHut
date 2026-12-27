@@ -58,7 +58,8 @@ const pins = computed(() =>
   }),
 );
 const narrow = ref(false),
-  collapsed = computed(() => settings.sidebarCollapsed || narrow.value);
+  inCare = computed(() => active.value.kind === 'tool' && active.value.tool === 'system-care'),
+  collapsed = computed(() => inCare.value || settings.sidebarCollapsed || narrow.value);
 const query = matchMedia('(max-width: 1100px)'),
   measure = () => {
     narrow.value = query.matches;
@@ -216,7 +217,7 @@ function openBatch() {
       <div class="brand">
         <BrandMark :size="28" /><span v-if="!collapsed">Quire<b>Hut</b></span>
         <button
-          v-if="!narrow"
+          v-if="!narrow && !inCare"
           type="button"
           class="toggle"
           :aria-label="collapsed ? 'Expand the sidebar' : 'Collapse the sidebar'"

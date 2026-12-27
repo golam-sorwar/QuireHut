@@ -1,5 +1,5 @@
 //! A separate, explicit content review. No paths, digests or authority to act on a file leave the broker.
-use super::{key, label, ordinary, unavailable, Budget, Scope, MAX_DEPTH};
+use super::{cleanup, key, label, ordinary, unavailable, Budget, Reviews, Scope, MAX_DEPTH};
 use crate::Broker;
 use ff_core::{
     protocol::{Answer, Ask, Input},
@@ -9,7 +9,7 @@ use ff_export::{transfer, Identity};
 use ff_jobs::Viewer;
 use serde::Serialize;
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     ffi::OsStr,
     fs::{self, File},
     io::{Read, Write},
@@ -45,6 +45,9 @@ pub(crate) struct CareDuplicates {
     compared: usize,
     photo_skipped: usize,
     similar: Vec<Vec<CarePhoto>>,
+    #[serde(skip)]
+    #[ts(skip)]
+    offered: HashMap<String, Offered>,
 }
 
 #[derive(Debug, Serialize, TS)]
@@ -58,6 +61,9 @@ struct CareCopyGroup {
 #[derive(Debug, Serialize, TS)]
 #[ts(export)]
 struct CareMatch {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    token: Option<String>,
     name: String,
     folder: Option<String>,
 }
@@ -84,6 +90,7 @@ struct Candidate {
 impl Candidate {
     fn shown(&self) -> CareMatch {
         CareMatch {
+            token: None,
             name: label(self.rel.file_name().unwrap_or_default()),
             folder: self.rel.parent().and_then(Path::file_name).map(label),
         }
@@ -408,7 +415,7 @@ fn scan(
             }
             continue;
         }
-        let mut matches = BTreeMap::<[u8; 32], Vec<&Candidate>>::new();
+        let mut matches = BTreeMap::<[u8; 32], Vec<(&Candidate, Identity)>>::new();
         for item in items {
             if !limit.reserve(size) {
                 report.truncated = true;
@@ -428,7 +435,7 @@ fn scan(
             match result {
                 Ok((digest, bytes)) if bytes == size && item.open(scope).is_ok_and(|(_, current)| current == id) => {
                     report.checked += 1;
-                    matches.entry(digest).or_default().push(item);
+                    matches.entry(digest).or_default().push((item, id));
                 }
                 _ => {
                     report.skipped += 1;
@@ -439,7 +446,7 @@ fn scan(
         for group in matches.values() {
             // At most one preview per distinct file content.
             if photos {
-                if let Some(item) = group.iter().find(|item| item.photo()) {
+                if let Some((item, _)) = group.iter().find(|(item, _)| item.photo()) {
                     candidates.push(*item);
                 }
             }
@@ -449,7 +456,36 @@ fn scan(
                     report.exact.push(CareCopyGroup {
                         bytes: size,
                         count: group.len(),
-                        members: group.iter().take(LABELS).map(|item| item.shown()).collect(),
+                        members: group
+                            .iter()
+                            .take(LABELS)
+                            .map(|(item, identity)| {
+                                let mut entry = item.shown();
+                                // A short label must distinguish this copy from every other one in its group.
+                                let ambiguous = group
+                                    .iter()
+                                    .filter(|(candidate, _)| {
+                                        let other = candidate.shown();
+                                        entry.name == other.name && entry.folder == other.folder
+                                    })
+                                    .take(2)
+                                    .count()
+                                    > 1;
+                                if !ambiguous && size <= 128 << 20 && item.rel.as_os_str().len() <= 4096 {
+                                    let token = ff_jobs::id();
+                                    report.offered.insert(
+                                        token.clone(),
+                                        Offered {
+                                            group: report.groups,
+                                            relative: item.rel.clone(),
+                                            identity: identity.clone(),
+                                        },
+                                    );
+                                    entry.token = Some(token);
+                                }
+                                entry
+                            })
+                            .collect(),
                     });
                 }
             }
@@ -484,6 +520,60 @@ fn scan(
         return Err(FfError::Cancelled);
     }
     Ok(report)
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct Offered {
+    group: usize,
+    relative: PathBuf,
+    identity: Identity,
+}
+
+impl Reviews {
+    pub fn offer_copies(&self, grant: &str, report: &CareDuplicates) {
+        let mut state = self.state();
+        if state.scopes.contains_key(grant) {
+            state.matches.insert(grant.to_owned(), report.offered.clone());
+        }
+    }
+
+    fn exact_members(&self, grant: &str, members: &[String]) -> Result<Vec<(PathBuf, Identity)>> {
+        if !(2..=LABELS).contains(&members.len()) {
+            return Err(unavailable());
+        }
+        let state = self.state();
+        let scope = state.scopes.get(grant).ok_or_else(unavailable)?;
+        let offered = state.matches.get(grant).ok_or_else(unavailable)?;
+        let keeper = offered.get(&members[0]).ok_or_else(unavailable)?;
+        let mut seen = HashSet::new();
+        members
+            .iter()
+            .map(|token| {
+                let item = offered.get(token).ok_or_else(unavailable)?;
+                if item.group != keeper.group || !seen.insert(token) {
+                    return Err(unavailable());
+                }
+                Ok((scope.path.join(&item.relative), item.identity.clone()))
+            })
+            .collect()
+    }
+
+    pub fn review_copies(
+        &self,
+        broker: &Broker,
+        plans: &cleanup::Cleanup,
+        id: &str,
+        grant: &str,
+        members: &[String],
+    ) -> Result<cleanup::CarePlan> {
+        self.task(id, Some(grant), |scope, stop| {
+            let scope = scope.ok_or_else(unavailable)?;
+            scope.root.check()?;
+            // Only the members of one explicit, still-current content comparison qualify.
+            // Rechecking, the final confirmation, and the move all use the same cleanup engine.
+            plans.with_keeper(broker, self.exact_members(grant, members)?, stop)
+        })
+    }
 }
 
 pub(crate) fn find(
@@ -584,6 +674,39 @@ mod tests {
             assert!(!reply.contains(excluded));
         }
         assert_eq!(fs::read(root.join("first")).unwrap(), b"abcdefghij");
+    }
+
+    #[test]
+    fn only_a_current_explicit_group_can_be_sent_to_review() {
+        let source = tempdir().unwrap();
+        for (name, value) in [("a.txt", "a"), ("b.txt", "a"), ("c.txt", "b"), ("d.txt", "b")] {
+            fs::write(source.path().join(name), value).unwrap();
+        }
+        let reviews = Reviews::default();
+        let grant = reviews.grant(source.path().into()).unwrap().grant;
+        let scope = Scope::new(source.path()).unwrap();
+        let report = exact(&scope, true, budget(&AtomicBool::new(false))).unwrap();
+        assert_eq!(report.exact.len(), 2);
+        let tokens: Vec<_> = report
+            .exact
+            .iter()
+            .flat_map(|g| g.members.iter().map(|m| m.token.clone().unwrap()))
+            .collect();
+        assert!(!serde_json::to_string(&report).unwrap().contains("relative"));
+        assert!(reviews.exact_members(&grant, &tokens[..2]).is_err());
+        reviews.offer_copies(&grant, &report);
+        assert!(reviews.exact_members(&grant, &tokens[..1]).is_err());
+        assert!(reviews
+            .exact_members(&grant, &[tokens[0].clone(), tokens[0].clone()])
+            .is_err());
+        assert!(reviews.exact_members(&grant, &tokens[1..3]).is_err());
+        let keeper = report.exact[0].members[1].name.clone();
+        let ordered = reviews
+            .exact_members(&grant, &[tokens[1].clone(), tokens[0].clone()])
+            .unwrap();
+        assert_eq!(ordered[0].0, scope.path.join(keeper));
+        reviews.forget(&grant);
+        assert!(reviews.exact_members(&grant, &tokens[..2]).is_err());
     }
 
     #[test]

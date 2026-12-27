@@ -10,7 +10,8 @@ import AppIcon from '@/components/AppIcon.vue';
 import CareTasks from '../CareTasks.vue';
 import CareGuide from '../CareGuide.vue';
 import { destinations, type Destination } from '@/lib/system-care/guide';
-import CareCheck from '../CareCheck.vue';
+import CareIcon from '../CareIcon.vue';
+import { useCarePlan } from '@/lib/system-care/sharedPlan';
 import TrashReview from './TrashReview.vue';
 import ExtraSources from './ExtraSources.vue';
 import { settings, saveSettings, savingSettings } from '@/lib/store';
@@ -61,7 +62,26 @@ const impact = computed(() => {
   if (copies.value && settings.careIgnored.includes('Exact copy')) plan.value?.items.forEach((_, i) => impact.blocked.add(i));
   return impact;
 });
-const checkActive = ref(false);
+const shared = useCarePlan();
+const itemLimit = ref(80);
+const shownBatch = ref('');
+const heldLimit = ref(80);
+function combine() {
+  if (!shared || !plan.value || !selected.value.length || !enabled.value) return;
+  if (
+    !shared.add(
+      leftover.value ? 'leftovers' : 'copies',
+      plan.value,
+      selected.value.map((i) => i.id),
+    )
+  ) {
+    message.value = 'Finish the existing review before adding another group.';
+    return;
+  }
+  plan.value = null;
+  clearReview();
+  shared.review();
+}
 const trash = ref(false);
 const extra = ref(false);
 function alwaysLeave(source: string) {
@@ -71,8 +91,9 @@ function alwaysLeave(source: string) {
 }
 const categories = computed(() => impact.value.groups);
 const hasPackages = computed(() => categories.value.some((group) => download(group.name)));
+const selectedSet = computed(() => new Set(selection.value));
 const selected = computed(
-  () => plan.value?.items.filter((_, index) => selection.value.includes(index) && !impact.value.blocked.has(index)) ?? [],
+  () => plan.value?.items.filter((_, index) => selectedSet.value.has(index) && !impact.value.blocked.has(index)) ?? [],
 );
 function protect(name: string) {
   if (!enabled.value || confirmation.value) return;
@@ -179,7 +200,9 @@ const screen = computed(() => {
 function chooseTask(name: string) {
   if (changing.value || confirmation.value) return;
   if (!name) return clear();
-  if (name === 'trash') trash.value = true;
+  if (name === 'guide') guide.value = true;
+  else if (name === 'quick') void review('quick');
+  else if (name === 'trash') trash.value = true;
   else if (name === 'extra') extra.value = true;
   else if (name === 'protected') protectedWork.value = true;
   else if (name === 'caches' || name === 'copies' || name === 'recovery') void review(name);
@@ -192,6 +215,7 @@ const progress = {
   caches: 'Checking caches…',
   leftovers: 'Checking app cache…',
 };
+const restoringOne = computed(() => confirmation.value?.action === 'restore' && confirmation.value.items.length === 1);
 const titles = { move: 'Move to Recovery?', restore: 'Restore this batch?', discard: 'Permanently delete this cache batch?' };
 const buttons = { move: 'Move to Recovery', restore: 'Restore batch', discard: 'Delete permanently' };
 const status: Record<string, string> = {
@@ -304,6 +328,7 @@ async function review(kind: Review) {
     started.value = Date.now();
     plan.value = next;
     if (next.items.length) {
+      itemLimit.value = 80;
       expires = Date.now() + 300_000;
       timer = setTimeout(expire, 300_000);
     }
@@ -323,11 +348,12 @@ async function review(kind: Review) {
 }
 
 function chosen(indices: number[]) {
-  return indices.length > 0 && indices.every((i) => selection.value.includes(i));
+  return indices.length > 0 && indices.every((i) => selectedSet.value.has(i));
 }
 function toggle(indices: number[]) {
   if (!enabled.value || confirmation.value || !indices.length) return;
-  const keep = selection.value.filter((n) => !indices.includes(n));
+  const skip = new Set(indices);
+  const keep = selection.value.filter((n) => !skip.has(n));
   selection.value = chosen(indices) ? keep : [...keep, ...indices];
 }
 async function showRecovery() {
@@ -388,7 +414,7 @@ async function confirm() {
   } catch {
     if (current !== visit) return;
     if (change.action === 'move') void call('careDismiss', { plan: change.plan }).catch(() => {});
-    message.value = 'Could not verify the change. Check Recovery in System Cleanup before trying again.';
+    message.value = 'Could not verify the change. Open Recovery in Safety Net before trying again.';
   } finally {
     changing.value = false;
   }
@@ -397,22 +423,12 @@ async function confirm() {
 
 <template>
   <template v-if="!browser && !leftover">
-    <CareCheck
-      v-if="!screen"
-      :context="context"
-      :enabled="enabled"
-      @request="emit('request', $event)"
-      @active="checkActive = $event"
-      @guide="guide = true"
-      @quick="review('quick')"
-      @recovery="
-        checkActive = false;
-        review('recovery');
-      "
-    />
-    <slot v-if="!screen && !checkActive" />
+    <slot v-if="!screen" />
+    <div v-if="!screen" class="care-actions">
+      <button class="btn" data-testid="sc-guide" @click="guide = true">Guide me</button
+      ><button class="btn" data-testid="sc-quick" @click="review('quick')">Quick scan</button>
+    </div>
     <CareTasks
-      v-if="!checkActive"
       :guided-task="context.guidedTask"
       :model-value="screen"
       section="System Cleanup"
@@ -437,7 +453,7 @@ async function confirm() {
       :key="row.label"
       type="button"
       :disabled="!enabled"
-      @click="emit('request', { type: 'inventory', kind: row.kind })"
+      @click="emit('request', { type: 'inventory', kind: row.kind, refresh: true })"
     >
       <span class="symbol"><AppIcon :name="row.icon" :size="20" /></span>
       <span
@@ -610,7 +626,7 @@ async function confirm() {
           </button>
         </div>
         <ul class="care-list scroll" aria-label="Items available to move">
-          <li v-for="(item, index) in plan.items" :key="item.id">
+          <li v-for="(item, index) in plan.items.slice(0, itemLimit)" :key="item.id">
             <label class="row grow">
               <input
                 v-model="selection"
@@ -636,6 +652,7 @@ async function confirm() {
             </label>
           </li>
         </ul>
+        <button v-if="plan.items.length > itemLimit" class="btn" @click="itemLimit += 80">Show more files</button>
         <div class="care-actions selection-bar">
           <div class="grow">
             <strong class="num" role="status"
@@ -646,6 +663,15 @@ async function confirm() {
             </div>
             <p class="hint">Review expires after 5 minutes</p>
           </div>
+          <button
+            v-if="shared && (copies || leftover) && selected.length"
+            class="btn"
+            :disabled="!enabled"
+            data-testid="sc-add-plan"
+            @click="combine"
+          >
+            Add to shared review
+          </button>
           <button v-if="selected.length" type="button" class="btn quiet" :disabled="!enabled" @click="selection = []">
             Clear selection
           </button>
@@ -682,7 +708,19 @@ async function confirm() {
         only be restored.
       </p>
       <div v-for="batch in recovery.batches" :key="batch.batch" class="batch">
-        <details class="grow">
+        <CareIcon name="safety" style="width: 48px" />
+        <details
+          class="grow"
+          :open="shownBatch === batch.batch"
+          @toggle="
+            (e) => {
+              if ((e.target as HTMLDetailsElement).open) {
+                shownBatch = batch.batch;
+                heldLimit = 80;
+              } else if (shownBatch === batch.batch) shownBatch = '';
+            }
+          "
+        >
           <summary>
             <strong
               >{{ batch.leftover ? 'App leftovers' : batch.cache ? 'Cache' : 'Copies' }} ·
@@ -691,14 +729,23 @@ async function confirm() {
             <span class="hint"> · {{ plural(batch.items.length, 'item') }} · {{ bytes(total(batch.items)) }}</span>
           </summary>
           <ul class="care-list scroll" tabindex="0">
-            <li v-for="item in batch.items" :key="item.id">
+            <li v-for="item in shownBatch === batch.batch ? batch.items.slice(0, heldLimit) : []" :key="item.id">
               <span class="grow item"
                 ><bdi>{{ item.name }}</bdi
                 ><bdi class="hint">{{ item.source }}</bdi></span
               >
               <span class="num" :title="exact(item.bytes)">{{ bytes(item.bytes) }}</span>
+              <button
+                class="btn quiet"
+                :disabled="!enabled"
+                data-testid="sc-restore-one"
+                @click="inspect({ ...batch, items: [item] }, 'restore')"
+              >
+                Restore file
+              </button>
             </li>
           </ul>
+          <button v-if="batch.items.length > heldLimit" class="btn" @click="heldLimit += 80">Show more files</button>
         </details>
         <div class="care-actions">
           <button type="button" class="btn" :disabled="!enabled" data-testid="sc-restore" @click="inspect(batch, 'restore')">
@@ -790,7 +837,11 @@ async function confirm() {
       </button>
     </details>
 
-    <ModalDialog v-if="confirmation" :title="titles[confirmation.action]" @close="closeDialog">
+    <ModalDialog
+      v-if="confirmation"
+      :title="restoringOne ? 'Restore this file?' : titles[confirmation.action]"
+      @close="closeDialog"
+    >
       <strong class="num">{{ plural(confirmation.items.length, 'item') }} · {{ exact(total(confirmation.items)) }}</strong>
       <ul class="care-list scroll" tabindex="0" aria-label="Items in this change" data-testid="sc-clean-summary">
         <li v-for="item in confirmation.items" :key="item.id">
@@ -818,6 +869,7 @@ async function confirm() {
           Move these files out of their current folders. Recovery keeps them and a local record of their locations on the same
           drive. This does not free space.
         </p>
+        <p v-else-if="restoringOne">Restore this file to its original folder. If its name is in use, it will stay in Recovery.</p>
         <p v-else>Restore the entire batch to its original folders. If a name is in use, that file will stay in Recovery.</p>
         <label v-if="confirmation.cache || confirmation.leftover" class="row">
           <input type="checkbox" v-model="closed" data-testid="sc-clean-closed" />
@@ -834,7 +886,7 @@ async function confirm() {
           :disabled="!ready"
           @click="confirm"
         >
-          {{ buttons[confirmation.action] }}
+          {{ restoringOne ? 'Restore file' : buttons[confirmation.action] }}
         </button>
       </div>
     </ModalDialog>

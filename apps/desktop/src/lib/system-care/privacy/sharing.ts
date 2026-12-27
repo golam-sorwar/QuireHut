@@ -37,8 +37,12 @@ export function pdfReview(items: HiddenItem[], signed: boolean): Review {
 }
 
 // A check releases all handles. Only an explicit handoff can transfer one to the copy tool.
-export async function inspectCopy(current: () => boolean, accept?: (file: OpenedFile, review: Review) => boolean) {
-  const files = await call('pickFiles', { many: false, kinds: ['pdf', 'image'] });
+export async function inspectCopy(
+  current: () => boolean,
+  accept?: (file: OpenedFile, review: Review) => boolean,
+  received?: OpenedFile[],
+) {
+  const files = received ?? (await call('pickFiles', { many: false, kinds: ['pdf', 'image'] }));
   if (!files.length) return null;
   let transferred = false;
   try {

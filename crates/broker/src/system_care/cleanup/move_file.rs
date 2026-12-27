@@ -3,6 +3,50 @@
 use super::{changed, invalid, File, Identity, Path, Result, Target};
 use std::fs;
 
+// Restore remains possible if a project has appeared since the move. Preview
+// and confirmation both need the stronger test for choosing a new copy.
+pub(super) fn selectable(t: &Target) -> bool {
+    if !user_file(t)
+        || t.leaf.to_ascii_lowercase().ends_with(".ts")
+        || t.path().iter().any(|part| {
+            let name = part.to_string_lossy().to_ascii_lowercase();
+            super::super::duplicates::managed(part)
+                || name.ends_with(".backupbundle")
+                || name.ends_with(".sparsebundle")
+                || name.starts_with("dropbox (")
+                || matches!(name.as_str(), "backup" | "backups" | "backups.backupdb")
+        })
+    {
+        return false;
+    }
+    let root = [std::env::home_dir(), Some(std::env::temp_dir())]
+        .into_iter()
+        .flatten()
+        .filter_map(|dir| dir.canonicalize().ok())
+        .filter(|dir| t.parent.path.starts_with(dir))
+        .max_by_key(|dir| dir.components().count());
+    let Some(root) = root else { return false };
+    t.parent
+        .path
+        .ancestors()
+        .take_while(|dir| dir.starts_with(&root))
+        .all(|dir| {
+            [
+                ".git",
+                ".hg",
+                ".svn",
+                "Cargo.toml",
+                "package.json",
+                "go.mod",
+                "composer.json",
+                "pyproject.toml",
+                "pubspec.yaml",
+            ]
+            .iter()
+            .all(|n| matches!(fs::symlink_metadata(dir.join(n)),Err(e) if e.kind()==std::io::ErrorKind::NotFound))
+        })
+}
+
 pub(super) fn user_file(t: &Target) -> bool {
     let path = t.path();
     // Never accept a program, profile, system store or a hidden file as a document duplicate.
