@@ -23,7 +23,13 @@ impl Data {
     }
     pub(crate) fn label(&self) -> String {
         match self {
-            Self::Num(n) | Self::Date(n) => n.to_string(),
+            Self::Num(n) | Self::Date(n) => {
+                if *n == 0. {
+                    "0".into()
+                } else {
+                    n.to_string()
+                }
+            }
             Self::Bool(b) => if *b { "TRUE" } else { "FALSE" }.into(),
             Self::Text(t) => t.clone(),
             Self::Empty => String::new(),
@@ -80,6 +86,7 @@ impl Data {
         match self {
             Self::Bool(b) => Ok(f64::from(*b)),
             Self::Empty => Ok(0.),
+            Self::Text(t) => parse_number(t).ok_or_else(bad),
             _ => self.numeric().ok_or_else(bad),
         }
     }
@@ -134,6 +141,12 @@ impl Data {
                 "0" | "FALSE" => false,
                 _ => return Err(bad()),
             }),
+            "error" => match raw.trim() {
+                "#N/A" | "#REF!" | "#NUM!" | "#DIV/0!" | "#NAME?" | "#NULL!" | "#VALUE!" | "#CALC!" => {
+                    Self::fault(raw.trim())
+                }
+                _ => return Err(bad()),
+            },
             _ => return Err(bad()),
         }
         .check()
@@ -146,8 +159,91 @@ impl Data {
             "#DIV/0!" => "#DIV/0!",
             "#NAME?" => "#NAME?",
             "#NULL!" => "#NULL!",
+            "#CALC!" => "#CALC!",
             _ => "#VALUE!",
         })
+    }
+}
+
+/// Parse an Excel numeric string (optional sign, digits, optional decimal/exponent,
+/// valid thousands commas, optional trailing `%`). Rejects non-finite and NaN/inf text.
+pub(super) fn parse_number(raw: &str) -> Option<f64> {
+    let s = raw.trim();
+    if s.is_empty() || s.len() > 128 {
+        return None;
+    }
+    let (body, percent) = match s.strip_suffix('%') {
+        Some(rest) => (rest.trim_end(), true),
+        None => (s, false),
+    };
+    if body.is_empty() {
+        return None;
+    }
+    let mut cleaned = String::new();
+    let target = if body.contains(',') {
+        let (sign, rest) = body.strip_prefix(['-', '+']).map_or(("", body), |r| (&body[..1], r));
+        let (whole, frac) = rest.split_once('.').unwrap_or((rest, ""));
+        if !whole.split(',').enumerate().all(|(i, g)| {
+            if i == 0 {
+                (1..=3).contains(&g.len()) && g.bytes().all(|b| b.is_ascii_digit())
+            } else {
+                g.len() == 3 && g.bytes().all(|b| b.is_ascii_digit())
+            }
+        }) {
+            return None;
+        }
+        cleaned.push_str(sign);
+        for g in whole.split(',') {
+            cleaned.push_str(g);
+        }
+        if rest.contains('.') {
+            cleaned.push('.');
+            cleaned.push_str(frac);
+        }
+        cleaned.as_str()
+    } else {
+        body
+    };
+    let b = target.as_bytes();
+    let mut i = usize::from(matches!(b.first(), Some(b'+' | b'-')));
+    let mut digits = 0usize;
+    while b.get(i).is_some_and(u8::is_ascii_digit) {
+        digits += 1;
+        i += 1;
+    }
+    if b.get(i) == Some(&b'.') {
+        i += 1;
+        while b.get(i).is_some_and(u8::is_ascii_digit) {
+            digits += 1;
+            i += 1;
+        }
+    }
+    if digits == 0 {
+        return None;
+    }
+    if matches!(b.get(i), Some(b'e' | b'E')) {
+        i += 1;
+        if matches!(b.get(i), Some(b'+' | b'-')) {
+            i += 1;
+        }
+        let mut exp_digits = 0usize;
+        while b.get(i).is_some_and(u8::is_ascii_digit) {
+            exp_digits += 1;
+            i += 1;
+        }
+        if exp_digits == 0 {
+            return None;
+        }
+    }
+    if i != b.len() {
+        return None;
+    }
+    let n = target.parse::<f64>().ok()?;
+    let n = if percent { n / 100. } else { n };
+    if n.is_finite() && n.abs() < 1e308 && (n == 0. || n.is_normal()) {
+        Some(if n == 0. { 0. } else { n })
+    } else {
+        None
     }
 }
 #[derive(Clone, Debug)]

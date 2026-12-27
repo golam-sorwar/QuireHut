@@ -22,6 +22,8 @@ fn binary(lhs: Input, op: &str, rhs: Input) -> Result<Input> {
                         (Data::Text(t), Data::Empty) => t.cmp(&String::new()),
                         (Data::Empty, v) if v.numeric().is_some() => Data::Num(0.).order(v),
                         (v, Data::Empty) if v.numeric().is_some() => v.order(&Data::Num(0.)),
+                        (Data::Empty, Data::Bool(x)) => false.cmp(x),
+                        (Data::Bool(x), Data::Empty) => x.cmp(&false),
                         _ => a.order(b),
                     };
                     Data::Bool(match op {
@@ -67,9 +69,6 @@ fn binary(lhs: Input, op: &str, rhs: Input) -> Result<Input> {
 }
 
 impl Parser<'_, '_, '_> {
-    pub(super) fn expr(&mut self, min: u8, depth: usize) -> Result<f64> {
-        self.typed(min, depth)?.num()
-    }
     pub(super) fn typed(&mut self, min: u8, depth: usize) -> Result<Input> {
         if depth >= 24 {
             return Err(large());
@@ -121,7 +120,7 @@ impl Parser<'_, '_, '_> {
             return binary(Input::one(Data::Num(0.)), "-", self.typed(6, depth + 1)?);
         }
         if self.accept('+') {
-            return self.typed(6, depth + 1);
+            return binary(Input::one(Data::Num(0.)), "+", self.typed(6, depth + 1)?);
         }
         if self.accept('"') {
             let mut s = String::new();
@@ -139,7 +138,9 @@ impl Parser<'_, '_, '_> {
             return Ok(Input::one(Data::Text(s)));
         }
         if self.src.starts_with('#') {
-            for msg in ["#N/A", "#VALUE!", "#REF!", "#NUM!", "#DIV/0!", "#NULL!", "#NAME?"] {
+            for msg in [
+                "#N/A", "#VALUE!", "#REF!", "#NUM!", "#DIV/0!", "#NULL!", "#NAME?", "#CALC!",
+            ] {
                 if let Some(rest) = self.src.strip_prefix(msg) {
                     self.src = rest;
                     return Ok(Input::one(Data::Fault(msg)));
@@ -153,6 +154,11 @@ impl Parser<'_, '_, '_> {
             .first()
             .is_some_and(|b| b.is_ascii_digit() || *b == b'.')
         {
+            // Whole-row references like 2:2 or 2:5 start with digits followed immediately by ':'.
+            let digit_end = self.src.bytes().take_while(u8::is_ascii_digit).count();
+            if digit_end > 0 && self.src[digit_end..].trim_ascii_start().starts_with(':') {
+                return self.range();
+            }
             let mut k = self
                 .src
                 .bytes()
@@ -220,33 +226,63 @@ impl Parser<'_, '_, '_> {
                 ("", word)
             }
         };
-        if self.accept(':') && col.trim_start_matches('$').bytes().all(|b| b.is_ascii_alphabetic()) {
-            let end = self.word();
-            let index = |c: &str| -> Result<usize> {
-                let s = c.strip_prefix('$').unwrap_or(c);
-                if s.is_empty() || !s.bytes().all(|b| b.is_ascii_alphabetic()) {
+        let clean = col.strip_prefix('$').unwrap_or(col);
+        if self.accept(':') && !clean.is_empty() {
+            if clean.bytes().all(|b| b.is_ascii_alphabetic()) {
+                let end = self.word();
+                let index = |c: &str| -> Result<usize> {
+                    let s = c.strip_prefix('$').unwrap_or(c);
+                    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_alphabetic()) {
+                        return Err(bad());
+                    }
+                    cell_at(&format!("{s}1")).map(|(_, i)| i + 1).ok_or_else(bad)
+                };
+                let left = index(col)?;
+                let right = index(end)?;
+                if right < left {
                     return Err(bad());
                 }
-                cell_at(&format!("{s}1")).map(|(_, i)| i + 1).ok_or_else(bad)
-            };
-            let left = index(col)?;
-            let right = index(end)?;
-            if right < left {
-                return Err(bad());
+                let height = if self.page.local(sheet) {
+                    self.page.last_row()
+                } else {
+                    self.page
+                        .other
+                        .get(&sheet.to_ascii_lowercase())
+                        .ok_or_else(bad)?
+                        .last_row
+                }
+                .clamp(1, 1_048_576);
+                let mut result = self.page.region(sheet, (1, left), height, right - left + 1, true)?;
+                result.blanks = (1_048_576 - height) * result.width;
+                return Ok(result);
             }
-            let height = if self.page.local(sheet) {
-                self.page.last_row()
-            } else {
-                self.page
-                    .other
-                    .get(&sheet.to_ascii_lowercase())
-                    .ok_or_else(bad)?
-                    .last_row
+            if clean.bytes().all(|b| b.is_ascii_digit()) {
+                let end = self.word();
+                let row_index = |r: &str| -> Result<usize> {
+                    let s = r.strip_prefix('$').unwrap_or(r);
+                    if s.is_empty() || s.starts_with('0') || !s.bytes().all(|b| b.is_ascii_digit()) {
+                        return Err(bad());
+                    }
+                    let n = s.parse::<usize>().map_err(|_| bad())?;
+                    if !(1..=1_048_576).contains(&n) {
+                        return Err(bad());
+                    }
+                    Ok(n)
+                };
+                let top = row_index(col)?;
+                let bottom = row_index(end)?;
+                if bottom < top {
+                    return Err(bad());
+                }
+                let width = self.page.last_col(sheet)?.clamp(1, 16_384);
+                let height = bottom - top + 1;
+                if height.saturating_mul(width) > 100_000 {
+                    return Err(large());
+                }
+                let mut result = self.page.region(sheet, (top, 1), height, width, true)?;
+                result.blanks = (16_384 - width) * height;
+                return Ok(result);
             }
-            .clamp(1, 1_048_576);
-            let mut result = self.page.region(sheet, (1, left), height, right - left + 1, true)?;
-            result.blanks = (1_048_576 - height) * result.width;
-            return Ok(result);
         }
         self.src = start;
         let (sheet, at) = self.reference()?;
@@ -283,6 +319,7 @@ impl Parser<'_, '_, '_> {
                 | "MATCH"
                 | "VLOOKUP"
                 | "HLOOKUP"
+                | "LOOKUP"
                 | "LARGE"
                 | "SMALL"
                 | "PERCENTILE"
@@ -294,7 +331,7 @@ impl Parser<'_, '_, '_> {
                 | "ROW"
                 | "COLUMN"
         ) {
-            return Ok(Input::one(Data::Num(self.special(name, depth)?).check()?));
+            return self.special(name, depth);
         }
         let mut args = Vec::new();
         if !self.accept(')') {

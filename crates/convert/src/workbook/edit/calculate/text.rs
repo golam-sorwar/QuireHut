@@ -1,5 +1,15 @@
 use super::{bad, Data, Input, Result};
 use crate::builtin::numbers;
+use crate::ooxml::column;
+
+// Windows-1252 mapping for code points 128..=159, matching Excel's CHAR/CODE.
+const CP1252: [char; 32] = [
+    '\u{20AC}', '\u{0081}', '\u{201A}', '\u{0192}', '\u{201E}', '\u{2026}', '\u{2020}', '\u{2021}', '\u{02C6}',
+    '\u{2030}', '\u{0160}', '\u{2039}', '\u{0152}', '\u{008D}', '\u{017D}', '\u{008F}', '\u{0090}', '\u{2018}',
+    '\u{2019}', '\u{201C}', '\u{201D}', '\u{2022}', '\u{2013}', '\u{2014}', '\u{02DC}', '\u{2122}', '\u{0161}',
+    '\u{203A}', '\u{0153}', '\u{009D}', '\u{017E}', '\u{0178}',
+];
+
 pub(super) fn clean(s: String) -> Result<Data> {
     if s.len() > 131068 || s.chars().count() > 32767 {
         return Err(bad());
@@ -12,6 +22,92 @@ fn position(n: i64) -> Result<usize> {
 pub(super) fn compute(name: &str, a: &[Input], late: bool) -> Result<Data> {
     let text = |i: usize| a.get(i).ok_or_else(bad)?.text();
     let int = |i: usize| position(a.get(i).ok_or_else(bad)?.integer()?);
+    if name == "CHAR" && a.len() == 1 {
+        let Ok(raw) = a[0].num() else {
+            return Ok(Data::Fault("#VALUE!"));
+        };
+        let n = raw.trunc();
+        if !(1.0..=255.0).contains(&n) {
+            return Ok(Data::Fault("#VALUE!"));
+        }
+        let code = n as u32;
+        let ch = if (128..=159).contains(&code) {
+            CP1252[(code - 128) as usize]
+        } else {
+            char::from_u32(code).unwrap_or('\0')
+        };
+        return clean(ch.to_string());
+    }
+    if name == "CODE" && a.len() == 1 {
+        let s = text(0)?;
+        let Some(ch) = s.chars().next() else {
+            return Ok(Data::Fault("#VALUE!"));
+        };
+        let code = CP1252
+            .iter()
+            .position(|&c| c == ch)
+            .map_or(ch as u32, |i| 128 + i as u32);
+        return Ok(Data::Num(f64::from(code)));
+    }
+    if name == "ADDRESS" && (2..=5).contains(&a.len()) {
+        let (Ok(row), Ok(col)) = (a[0].num(), a[1].num()) else {
+            return Ok(Data::Fault("#VALUE!"));
+        };
+        let (r, c) = (row.trunc(), col.trunc());
+        if !(1.0..=1_048_576.0).contains(&r) || !(1.0..=16_384.0).contains(&c) {
+            return Ok(Data::Fault("#VALUE!"));
+        }
+        let (r, c) = (r as usize, c as usize);
+        let abs = match a.get(2) {
+            Some(v) if !matches!(v.single()?, Data::Empty) => match v.num() {
+                Ok(n) if (1.0..=4.0).contains(&n.trunc()) => n.trunc() as u8,
+                _ => return Ok(Data::Fault("#VALUE!")),
+            },
+            _ => 1,
+        };
+        let a1 = match a.get(3) {
+            Some(v) if !matches!(v.single()?, Data::Empty) => match v.single()?.logical() {
+                Ok(b) => b,
+                Err(_) => return Ok(Data::Fault("#VALUE!")),
+            },
+            _ => true,
+        };
+        let mut out = String::new();
+        if let Some(sheet_arg) = a.get(4) {
+            if !matches!(sheet_arg.single()?, Data::Empty) {
+                let sheet = sheet_arg.text()?;
+                if !sheet.is_empty() {
+                    let simple = sheet.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                        && sheet.as_bytes()[0].is_ascii_alphabetic();
+                    if simple {
+                        out.push_str(&sheet);
+                    } else {
+                        out.push('\'');
+                        out.push_str(&sheet.replace('\'', "''"));
+                        out.push('\'');
+                    }
+                    out.push('!');
+                }
+            }
+        }
+        if a1 {
+            let label = column(c - 1);
+            match abs {
+                1 => out.push_str(&format!("${label}${r}")),
+                2 => out.push_str(&format!("{label}${r}")),
+                3 => out.push_str(&format!("${label}{r}")),
+                _ => out.push_str(&format!("{label}{r}")),
+            }
+        } else {
+            match abs {
+                1 => out.push_str(&format!("R{r}C{c}")),
+                2 => out.push_str(&format!("R{r}C[{c}]")),
+                3 => out.push_str(&format!("R[{r}]C{c}")),
+                _ => out.push_str(&format!("R[{r}]C[{c}]")),
+            }
+        }
+        return clean(out);
+    }
     if name == "CONCAT" || name == "TEXTJOIN" {
         let (sep, ignore, values) = if name == "TEXTJOIN" && a.len() >= 3 {
             (text(0)?, a[1].single()?.logical()?, &a[2..])

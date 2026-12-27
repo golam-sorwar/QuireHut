@@ -21,6 +21,7 @@ struct Values {
     blocked: HashSet<Coord>,
     hidden: HashSet<usize>,
     last_row: usize,
+    last_col: usize,
 }
 fn bad() -> FfError {
     FfError::invalid("Check the formula, its arguments and its cell references.")
@@ -51,6 +52,7 @@ fn read(xml: &str, strings: &[String], late: bool) -> Result<Values> {
     let mut v = Values::default();
     let mut row = 0;
     let mut budget = SIZE;
+    let mut max_col = 0;
     for r in d.root_element().kid("sheetData").ok_or_else(missing)?.kids("row") {
         row = row_number(r, row)?;
         if matches!(r.at("hidden"), Some("1" | "true")) {
@@ -59,6 +61,7 @@ fn read(xml: &str, strings: &[String], late: bool) -> Result<Values> {
         let mut col = 0;
         for c in r.kids("c") {
             col = column_number(c, row, col)?;
+            max_col = max_col.max(col);
             let pos = (row, col);
             if let Some(f) = c.kid("f") {
                 if f.at("t").is_some_and(|t| t != "normal") || f.text().is_none() {
@@ -92,6 +95,7 @@ fn read(xml: &str, strings: &[String], late: bool) -> Result<Values> {
         }
     }
     v.last_row = row;
+    v.last_col = max_col;
     Ok(v)
 }
 struct Page<'a> {
@@ -141,6 +145,16 @@ impl<'a> Page<'a> {
             .last_row
             .max(self.edits.keys().next_back().map_or(0, |p| p.0))
             .max(self.store.map_or(0, |s| s.source_row(s.rows().saturating_sub(1))))
+    }
+    fn last_col(&self, sheet: &str) -> Result<usize> {
+        if !self.local(sheet) {
+            return Ok(self.other.get(&sheet.to_ascii_lowercase()).ok_or_else(bad)?.last_col);
+        }
+        Ok(self
+            .values
+            .last_col
+            .max(self.edits.keys().map(|p| p.1).max().unwrap_or(0))
+            .max(self.store.map_or(0, Store::columns)))
     }
     fn local(&self, sheet: &str) -> bool {
         sheet.is_empty() || sheet.eq_ignore_ascii_case(self.name)
@@ -211,13 +225,6 @@ impl<'a> Page<'a> {
             SheetKind::Boolean => Data::raw("boolean", &c.raw, self.late),
             SheetKind::Error => Ok(Data::fault(&c.raw)),
         }
-    }
-    fn cell(&mut self, sheet: &str, at: Coord) -> Result<Option<f64>> {
-        let d = self.typed_cell(sheet, at)?;
-        if matches!(d, Data::Fault(_)) {
-            return Err(bad());
-        }
-        Ok(d.numeric())
     }
     fn typed_cell(&mut self, sheet: &str, at: Coord) -> Result<Data> {
         self.remaining = self.remaining.checked_sub(1).ok_or_else(large)?;
@@ -294,12 +301,6 @@ impl<'a> Page<'a> {
         }
         let first = input.items.into_iter().next().ok_or_else(bad)?;
         let value = if first == Data::Empty { Data::Num(0.) } else { first };
-        if let Data::Fault(code) = value {
-            return Err(FfError::invalid(format!(
-                "{} gives {code}. Check the formula.",
-                address(at)
-            )));
-        }
         if let Data::Text(t) = &value {
             self.text_left = self.text_left.checked_sub(t.len()).ok_or_else(large)?;
         }
@@ -581,7 +582,7 @@ pub(super) fn store(s: &Store, edits: &BTreeMap<Coord, Edit>) -> Result<Value> {
                 SheetKind::Number | SheetKind::Date => c.raw.parse().ok().map(Data::Num),
                 SheetKind::Text => Some(Data::Text(c.raw)),
                 SheetKind::Boolean => Data::raw("boolean", &c.raw, s.late()).ok(),
-                SheetKind::Error => None,
+                SheetKind::Error => Some(Data::fault(&c.raw)),
             };
             if let Some(v) = value {
                 values.cells.insert(at, v);
@@ -606,9 +607,5 @@ pub(super) fn fill(s: &Store, expression: &str, row: usize) -> Result<Data> {
     page.store = Some(s);
     page.at = (row, 1);
     let input = page.parse(expression.trim().strip_prefix('=').ok_or_else(bad)?)?;
-    let result = input.single()?.clone();
-    if matches!(result, Data::Fault(_)) {
-        return Err(bad());
-    }
-    Ok(result)
+    Ok(input.single()?.clone())
 }

@@ -22,6 +22,7 @@ mod metadata;
 mod rules;
 mod structure;
 use calculate::Data;
+pub(crate) use structure::{shift_formula_changes, shift_rect, shift_sqref, Change};
 #[cfg(test)]
 mod advanced_tests;
 mod statistics;
@@ -177,6 +178,7 @@ fn cell_xml(src: &str, old: Option<El>, e: &Edit, value: Option<&Data>, looks: &
                 "text" => Some("inlineStr".to_owned()),
                 "boolean" => Some("b".into()),
                 "date" => Some("d".into()),
+                "error" => Some("e".into()),
                 "formula" => value.and_then(Data::xlsx_type),
                 _ => None,
             },
@@ -187,6 +189,7 @@ fn cell_xml(src: &str, old: Option<El>, e: &Edit, value: Option<&Data>, looks: &
             "number" => format!("<v>{}</v>", formula::number(&e.value)?),
             "boolean" => format!("<v>{}</v>", Data::raw("boolean", &e.value, false)?.cache()?),
             "date" => format!("<v>{}</v>", x(&e.value)),
+            "error" => format!("<v>{}</v>", Data::raw("error", &e.value, false)?.cache()?),
             "formula" => {
                 let attrs = e
                     .spill
@@ -818,7 +821,7 @@ pub(crate) fn update_rows(
             SheetKind::Text => Data::raw("text", &cell.raw, store.late())?,
             SheetKind::Date => Data::raw("date", &cell.raw, store.late())?,
             SheetKind::Boolean => Data::raw("boolean", &cell.raw, store.late())?,
-            SheetKind::Error => return Err(unsupported()),
+            SheetKind::Error => Data::raw("error", &cell.raw, store.late())?,
         };
         Ok(value)
     };
@@ -882,7 +885,7 @@ pub(crate) fn excel_formula(source: &str) -> String {
                 let prefix = match source[start..i].to_ascii_uppercase().as_str() {
                     "FILTER" | "SORT" => "_xlfn._xlws.",
                     "IFNA" | "XOR" | "CONCAT" | "SWITCH" | "TEXTJOIN" | "XLOOKUP" | "XMATCH" | "UNIQUE"
-                    | "SEQUENCE" | "MINIFS" | "MAXIFS" | "RANK.EQ" => "_xlfn.",
+                    | "SEQUENCE" | "MINIFS" | "MAXIFS" | "RANK.EQ" | "IFS" | "ISOWEEKNUM" | "MODE.SNGL" => "_xlfn.",
                     _ => "",
                 };
                 if !prefix.is_empty() {

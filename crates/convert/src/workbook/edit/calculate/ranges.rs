@@ -1,34 +1,15 @@
-//! Numeric functions over bounded rectangles. Reject ambiguous input instead of
-//! guessing how Excel would coerce missing cells or text.
+//! Range, conditional, lookup, and array-math functions over bounded grids.
 use super::*;
+use std::cmp::Ordering;
 
-struct Rect<'s> {
-    sheet: &'s str,
+struct Rect {
     start: Coord,
     height: usize,
     width: usize,
 }
-impl Rect<'_> {
+impl Rect {
     fn len(&self) -> usize {
         self.height * self.width
-    }
-    fn value(&self, page: &mut Page, i: usize) -> Result<Option<f64>> {
-        if i >= self.len() {
-            return Err(bad());
-        }
-        page.cell(
-            self.sheet,
-            (self.start.0 + i / self.width, self.start.1 + i % self.width),
-        )
-    }
-    fn numbers(&self, page: &mut Page) -> Result<Vec<f64>> {
-        (0..self.len()).map(|i| self.value(page, i)?.ok_or_else(bad)).collect()
-    }
-    fn same(&self, other: &Self) -> Result<()> {
-        if (self.height, self.width) != (other.height, other.width) {
-            return Err(bad());
-        }
-        Ok(())
     }
 }
 fn compare(left: f64, op: &str, right: f64) -> bool {
@@ -47,12 +28,266 @@ fn operator(s: &str) -> &'static str {
         .find(|p| s.starts_with(p))
         .unwrap_or("")
 }
-fn position(n: f64, count: usize) -> Result<usize> {
-    if n.fract() != 0. || n < 1. || n > count as f64 {
-        return Err(bad());
-    }
-    Ok(n as usize - 1)
+
+#[derive(Clone, Copy)]
+enum Tok {
+    Star,
+    Any,
+    Lit(char),
 }
+
+fn unescape_wildcard(pattern: &str) -> String {
+    let mut out = String::with_capacity(pattern.len());
+    let mut chars = pattern.chars();
+    while let Some(c) = chars.next() {
+        if c == '~' {
+            match chars.next() {
+                Some(n @ ('*' | '?' | '~')) => out.push(n),
+                Some(n) => {
+                    out.push('~');
+                    out.push(n);
+                }
+                None => out.push('~'),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Case-insensitive Excel wildcard match (`*` = 0+ chars, `?` = 1 char, `~` escapes).
+/// Uses iterative backtracking with no regex compilation and no stack recursion.
+pub(super) fn wildcard_match(pattern: &str, text: &str) -> bool {
+    if pattern.len() > 2048 || text.len() > 131_068 {
+        return false;
+    }
+    let mut toks = Vec::with_capacity(pattern.len());
+    let mut chars = pattern.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '*' => {
+                if !matches!(toks.last(), Some(Tok::Star)) {
+                    toks.push(Tok::Star);
+                }
+            }
+            '?' => toks.push(Tok::Any),
+            '~' => {
+                let next = chars.next().unwrap_or('~');
+                for lc in next.to_lowercase() {
+                    toks.push(Tok::Lit(lc));
+                }
+            }
+            _ => {
+                for lc in c.to_lowercase() {
+                    toks.push(Tok::Lit(lc));
+                }
+            }
+        }
+    }
+    let hay: Vec<char> = text.chars().flat_map(char::to_lowercase).collect();
+    let (mut pi, mut hi) = (0usize, 0usize);
+    let mut star_pi: Option<usize> = None;
+    let mut star_hi = 0usize;
+    while hi < hay.len() {
+        if pi < toks.len() {
+            match toks[pi] {
+                Tok::Star => {
+                    star_pi = Some(pi);
+                    star_hi = hi;
+                    pi += 1;
+                    continue;
+                }
+                Tok::Any => {
+                    pi += 1;
+                    hi += 1;
+                    continue;
+                }
+                Tok::Lit(c) if c == hay[hi] => {
+                    pi += 1;
+                    hi += 1;
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        if let Some(sp) = star_pi {
+            star_hi += 1;
+            hi = star_hi;
+            pi = sp + 1;
+        } else {
+            return false;
+        }
+    }
+    while pi < toks.len() && matches!(toks[pi], Tok::Star) {
+        pi += 1;
+    }
+    pi == toks.len()
+}
+
+enum Crit {
+    Blank,
+    NotBlank,
+    Num(&'static str, f64),
+    Text(&'static str, String),
+    Bool(&'static str, bool),
+    Fault(&'static str, &'static str),
+}
+
+fn parse_crit(d: &Data, late: bool) -> Crit {
+    match d {
+        Data::Num(n) | Data::Date(n) => Crit::Num("=", *n),
+        Data::Bool(b) => Crit::Bool("=", *b),
+        Data::Empty => Crit::Blank,
+        Data::Fault(c) => Crit::Fault("=", c),
+        Data::Text(s) => {
+            if s.is_empty() || s == "=" {
+                return Crit::Blank;
+            }
+            if s == "<>" {
+                return Crit::NotBlank;
+            }
+            let op = operator(s);
+            let rest = &s[op.len()..];
+            let eff_op = if op.is_empty() { "=" } else { op };
+            if rest.is_empty() {
+                return Crit::Text(eff_op, String::new());
+            }
+            if let Some(n) = data::parse_number(rest) {
+                return Crit::Num(eff_op, n);
+            }
+            if let Ok(serial) = dates::parse_date_text(rest, late) {
+                return Crit::Num(eff_op, serial as f64);
+            }
+            if matches!(eff_op, "=" | "<>") && rest.eq_ignore_ascii_case("TRUE") {
+                return Crit::Bool(eff_op, true);
+            }
+            if matches!(eff_op, "=" | "<>") && rest.eq_ignore_ascii_case("FALSE") {
+                return Crit::Bool(eff_op, false);
+            }
+            if matches!(eff_op, "=" | "<>") {
+                for code in [
+                    "#N/A", "#VALUE!", "#REF!", "#NUM!", "#DIV/0!", "#NULL!", "#NAME?", "#CALC!",
+                ] {
+                    if rest.eq_ignore_ascii_case(code) {
+                        return Crit::Fault(eff_op, code);
+                    }
+                }
+            }
+            Crit::Text(eff_op, rest.to_owned())
+        }
+    }
+}
+
+fn matches_crit(cell: &Data, crit: &Crit) -> bool {
+    match crit {
+        Crit::Blank => matches!(cell, Data::Empty) || matches!(cell, Data::Text(t) if t.is_empty()),
+        Crit::NotBlank => !matches!(cell, Data::Empty),
+        Crit::Num(op, target) => match cell {
+            Data::Num(n) | Data::Date(n) => compare(*n, op, *target),
+            Data::Text(t) if matches!(*op, "=" | "<>") => {
+                let eq = data::parse_number(t).is_some_and(|n| n == *target);
+                if *op == "=" {
+                    eq
+                } else {
+                    !eq
+                }
+            }
+            _ => *op == "<>",
+        },
+        Crit::Text(op, pat) => match *op {
+            "=" => matches!(cell, Data::Text(t) if wildcard_match(pat, t)),
+            "<>" => !matches!(cell, Data::Text(t) if wildcard_match(pat, t)),
+            _ => match cell {
+                Data::Text(t) => {
+                    let cmp = t.to_lowercase().cmp(&unescape_wildcard(pat).to_lowercase());
+                    match *op {
+                        "<" => cmp.is_lt(),
+                        "<=" => cmp.is_le(),
+                        ">" => cmp.is_gt(),
+                        ">=" => cmp.is_ge(),
+                        _ => cmp.is_eq(),
+                    }
+                }
+                _ => false,
+            },
+        },
+        Crit::Bool(op, target) => match cell {
+            Data::Bool(b) => match *op {
+                "=" => b == target,
+                "<>" => b != target,
+                "<" => b < target,
+                "<=" => b <= target,
+                ">" => b > target,
+                _ => b >= target,
+            },
+            _ => *op == "<>",
+        },
+        Crit::Fault(op, code) => match cell {
+            Data::Fault(c) => {
+                if *op == "=" {
+                    c == code
+                } else {
+                    c != code
+                }
+            }
+            _ => *op == "<>",
+        },
+    }
+}
+
+fn same_type_cmp(a: &Data, b: &Data) -> Option<Ordering> {
+    match (a, b) {
+        (Data::Num(x) | Data::Date(x), Data::Num(y) | Data::Date(y)) => x.partial_cmp(y),
+        (Data::Text(x), Data::Text(y)) => Some(x.to_lowercase().cmp(&y.to_lowercase())),
+        (Data::Bool(x), Data::Bool(y)) => Some(x.cmp(y)),
+        _ => None,
+    }
+}
+
+/// Shared lookup matcher for `MATCH`, `VLOOKUP`, `HLOOKUP`, and `LOOKUP`.
+/// `mode == 0`: exact match (with Excel wildcards for text).
+/// `mode > 0`: largest/last matching-type value `<= target` (ascending).
+/// `mode < 0`: smallest/last matching-type value `>= target` (descending).
+fn lookup_index<'a>(target: &Data, items: impl Iterator<Item = &'a Data>, mode: i64) -> Option<usize> {
+    let mut best = None;
+    for (i, item) in items.enumerate() {
+        if mode == 0 {
+            let hit = match (target, item) {
+                (Data::Text(pat), Data::Text(t)) => wildcard_match(pat, t),
+                (Data::Num(x) | Data::Date(x), Data::Num(y) | Data::Date(y)) => x == y,
+                (Data::Bool(x), Data::Bool(y)) => x == y,
+                _ => false,
+            };
+            if hit {
+                return Some(i);
+            }
+        } else if mode > 0 {
+            match same_type_cmp(item, target) {
+                Some(Ordering::Less | Ordering::Equal) => best = Some(i),
+                Some(Ordering::Greater) => break,
+                None => {}
+            }
+        } else {
+            match same_type_cmp(item, target) {
+                Some(Ordering::Greater | Ordering::Equal) => best = Some(i),
+                Some(Ordering::Less) => break,
+                None => {}
+            }
+        }
+    }
+    best
+}
+
+fn same_shape(name: &str, a: &Input, b: &Input) -> Result<()> {
+    if (a.height(), a.width) != (b.height(), b.width) {
+        return Err(FfError::invalid(format!(
+            "{name}: the ranges must have the same number of rows and columns."
+        )));
+    }
+    Ok(())
+}
+
 impl<'s> Parser<'s, '_, '_> {
     fn require(&mut self, c: char) -> Result<()> {
         if self.accept(c) {
@@ -61,7 +296,7 @@ impl<'s> Parser<'s, '_, '_> {
             Err(bad())
         }
     }
-    fn rectangle(&mut self) -> Result<Rect<'s>> {
+    fn rectangle(&mut self) -> Result<Rect> {
         let (sheet, start) = self.reference()?;
         let (mut width, mut height) = (1, 1);
         if self.accept(':') {
@@ -79,145 +314,414 @@ impl<'s> Parser<'s, '_, '_> {
         {
             return Err(bad());
         }
-        Ok(Rect {
-            sheet,
-            start,
-            height,
-            width,
-        })
+        Ok(Rect { start, height, width })
     }
-    fn predicate(&mut self, depth: usize) -> Result<bool> {
-        let left = self.expr(0, depth)?;
-        self.trim();
-        let op = operator(self.src);
-        if op.is_empty() {
-            return Ok(left != 0.);
-        }
-        self.src = &self.src[op.len()..];
-        Ok(compare(left, op, self.expr(0, depth)?))
-    }
-    fn criterion(&mut self, depth: usize) -> Result<(&'static str, f64)> {
-        if self.accept('"') {
-            let (s, rest) = self.src.split_once('"').ok_or_else(bad)?;
-            self.src = rest;
-            let op = operator(s);
-            Ok((op, number(&s[op.len()..])?))
-        } else {
-            Ok(("=", self.expr(0, depth)?))
-        }
-    }
-    fn conditional(&mut self, name: &str, depth: usize) -> Result<f64> {
+    fn conditional(&mut self, name: &str, depth: usize) -> Result<Input> {
         let many = name.ends_with("IFS");
         let count = name.starts_with("COUNT");
-        let base = self.rectangle()?;
-        let mut matched = vec![true; base.len()];
-        let mut first = true;
+        let first_range = self.typed(0, depth)?;
+        let (base, mut matched, mut first_is_sum) = if many && !count {
+            self.require(',')?;
+            let crit_range = self.typed(0, depth)?;
+            same_shape(name, &first_range, &crit_range)?;
+            let len = crit_range.items.len();
+            (first_range, vec![true; len], Some(crit_range))
+        } else {
+            let len = first_range.items.len();
+            (first_range, vec![true; len], None)
+        };
+        let mut all_match_empty = true;
+        let mut first_loop = true;
         loop {
-            let cells = if first && (!many || count) {
-                &base
+            let cells = if let Some(cr) = first_is_sum.take() {
+                cr
+            } else if first_loop {
+                base.clone()
             } else {
                 self.require(',')?;
-                &self.rectangle()?
+                let r = self.typed(0, depth)?;
+                same_shape(name, &base, &r)?;
+                r
             };
-            base.same(cells)?;
             self.require(',')?;
-            let (op, target) = self.criterion(depth)?;
+            let crit_val = self.typed(0, depth)?.single()?.clone();
+            let crit = parse_crit(&crit_val, self.page.late);
+            all_match_empty &= matches_crit(&Data::Empty, &crit);
             for (i, m) in matched.iter_mut().enumerate() {
-                *m &= compare(cells.value(self.page, i)?.ok_or_else(bad)?, op, target);
+                *m &= matches_crit(&cells.items[i], &crit);
             }
-            first = false;
+            first_loop = false;
             self.trim();
             if !many || !self.src.starts_with(',') {
                 break;
             }
         }
         let source = if !many && !count && self.accept(',') {
-            self.rectangle()?
+            let s = self.typed(0, depth)?;
+            same_shape(name, &base, &s)?;
+            s
         } else {
-            self.require(')')?;
-            return self.reduce(name, &base, &matched);
+            base
         };
-        base.same(&source)?;
         self.require(')')?;
-        self.reduce(name, &source, &matched)
-    }
-    fn reduce(&mut self, name: &str, source: &Rect<'_>, matched: &[bool]) -> Result<f64> {
-        let count = matched.iter().filter(|x| **x).count();
-        if name.starts_with("COUNT") {
-            return Ok(count as f64);
+        if count {
+            let mut total = matched.iter().filter(|x| **x).count();
+            if all_match_empty {
+                total += source.blanks;
+            }
+            return Ok(Input::one(Data::Num(total as f64)));
         }
-        let mut v = vec![];
+        let mut vals = Vec::new();
         for (i, yes) in matched.iter().enumerate() {
             if *yes {
-                v.push(source.value(self.page, i)?.ok_or_else(bad)?)
-            }
-        }
-        match name {
-            "AVERAGEIF" | "AVERAGEIFS" if count == 0 => Err(bad()),
-            "AVERAGEIF" | "AVERAGEIFS" => Ok(v.iter().sum::<f64>() / count as f64),
-            "MINIFS" => Ok(v.into_iter().reduce(f64::min).unwrap_or(0.)),
-            "MAXIFS" => Ok(v.into_iter().reduce(f64::max).unwrap_or(0.)),
-            _ => Ok(v.iter().sum()),
-        }
-    }
-    pub(super) fn special(&mut self, name: &str, depth: usize) -> Result<f64> {
-        let result = match name {
-            "IF" => {
-                let test = self.predicate(depth)?;
-                self.require(',')?;
-                let yes = self.expr(0, depth)?;
-                self.require(',')?;
-                let no = self.expr(0, depth)?;
-                if test {
-                    yes
-                } else {
-                    no
+                match &source.items[i] {
+                    Data::Fault(c) => return Ok(Input::one(Data::Fault(c))),
+                    d => {
+                        if let Some(n) = d.numeric() {
+                            vals.push(n);
+                        }
+                    }
                 }
             }
+        }
+        let out = match name {
+            "AVERAGEIF" | "AVERAGEIFS" => {
+                if vals.is_empty() {
+                    Data::Fault("#DIV/0!")
+                } else {
+                    Data::Num(vals.iter().sum::<f64>() / vals.len() as f64)
+                }
+            }
+            "MINIFS" => Data::Num(vals.into_iter().reduce(f64::min).unwrap_or(0.)),
+            "MAXIFS" => Data::Num(vals.into_iter().reduce(f64::max).unwrap_or(0.)),
+            _ => Data::Num(vals.iter().sum()),
+        };
+        Ok(Input::one(out.check()?))
+    }
+    pub(super) fn special(&mut self, name: &str, depth: usize) -> Result<Input> {
+        match name {
             "SUMIF" | "SUMIFS" | "COUNTIF" | "COUNTIFS" | "AVERAGEIF" | "AVERAGEIFS" | "MINIFS" | "MAXIFS" => {
-                return self.conditional(name, depth)
+                self.conditional(name, depth)
             }
             "MATCH" | "VLOOKUP" | "HLOOKUP" => {
-                let target = self.expr(0, depth)?;
+                let target = self.typed(0, depth)?.single()?.clone();
                 self.require(',')?;
-                let range = self.rectangle()?;
-                self.require(',')?;
-                let horizontal = name == "HLOOKUP" || (name == "MATCH" && range.height == 1);
-                let idx = if name == "MATCH" {
-                    if range.height > 1 && range.width > 1 {
-                        return Err(bad());
+                let range = self.typed(0, depth)?;
+                let horizontal = name == "HLOOKUP" || (name == "MATCH" && range.height() == 1);
+                if name == "MATCH" {
+                    if range.height() > 1 && range.width > 1 {
+                        return Err(FfError::invalid(
+                            "MATCH: the lookup range must be a single row or a single column.",
+                        ));
                     }
-                    0
-                } else {
-                    let n = position(
-                        self.expr(0, depth)?,
-                        if horizontal { range.height } else { range.width },
-                    )?;
-                    self.require(',')?;
-                    n
-                };
-                if self.expr(0, depth)? != 0. {
-                    return Err(bad());
-                }
-                let mut value = None;
-                for i in 0..if horizontal { range.width } else { range.height } {
-                    let offset = if horizontal { i } else { i * range.width };
-                    if range.value(self.page, offset)?.ok_or_else(bad)? == target {
-                        value = Some(if name == "MATCH" {
-                            (i + 1) as f64
+                    let mode = if self.accept(',') {
+                        let m = self.typed(0, depth)?.single()?.clone();
+                        if matches!(m, Data::Fault(_)) {
+                            self.require(')')?;
+                            return Ok(Input::one(m));
+                        }
+                        let n = m
+                            .number()
+                            .map_err(|_| FfError::invalid("MATCH: match type must be -1, 0, or 1."))?;
+                        if n == 0. {
+                            0
+                        } else if n > 0. {
+                            1
                         } else {
-                            range
-                                .value(self.page, offset + if horizontal { idx * range.width } else { idx })?
-                                .ok_or_else(bad)?
-                        });
-                        break;
+                            -1
+                        }
+                    } else {
+                        1
+                    };
+                    self.require(')')?;
+                    if matches!(target, Data::Fault(_)) {
+                        return Ok(Input::one(target));
+                    }
+                    let found = lookup_index(&target, range.items.iter(), mode);
+                    return Ok(Input::one(match found {
+                        Some(i) => Data::Num((i + 1) as f64),
+                        None => Data::Fault("#N/A"),
+                    }));
+                }
+                self.require(',')?;
+                let idx_val = self.typed(0, depth)?.single()?.clone();
+                if matches!(target, Data::Fault(_)) {
+                    let _ = self.accept(',');
+                    if !self.src.trim_ascii_start().starts_with(')') {
+                        let _ = self.typed(0, depth)?;
+                    }
+                    self.require(')')?;
+                    return Ok(Input::one(target));
+                }
+                if matches!(idx_val, Data::Fault(_)) {
+                    if self.accept(',') {
+                        let _ = self.typed(0, depth)?;
+                    }
+                    self.require(')')?;
+                    return Ok(Input::one(idx_val));
+                }
+                let Ok(idx_num) = idx_val.number() else {
+                    if self.accept(',') {
+                        let _ = self.typed(0, depth)?;
+                    }
+                    self.require(')')?;
+                    return Ok(Input::one(Data::Fault("#VALUE!")));
+                };
+                let idx_i = idx_num.trunc() as i64;
+                let max_idx = if horizontal { range.height() } else { range.width } as i64;
+                let approx = if self.accept(',') {
+                    let flag = self.typed(0, depth)?.single()?.clone();
+                    if matches!(flag, Data::Fault(_)) {
+                        self.require(')')?;
+                        return Ok(Input::one(flag));
+                    }
+                    flag.logical().map_err(|_| {
+                        FfError::invalid(format!("{name}: range_lookup must be TRUE or FALSE (or 1 or 0)."))
+                    })?
+                } else {
+                    true
+                };
+                self.require(')')?;
+                if idx_i < 1 {
+                    return Ok(Input::one(Data::Fault("#VALUE!")));
+                }
+                if idx_i > max_idx {
+                    return Ok(Input::one(Data::Fault("#REF!")));
+                }
+                let idx = (idx_i - 1) as usize;
+                let mode = if approx { 1 } else { 0 };
+                let found = if horizontal {
+                    lookup_index(&target, range.items.iter().take(range.width), mode)
+                } else {
+                    lookup_index(&target, range.items.iter().step_by(range.width), mode)
+                };
+                Ok(Input::one(match found {
+                    Some(i) => {
+                        let cell_pos = if horizontal {
+                            idx * range.width + i
+                        } else {
+                            i * range.width + idx
+                        };
+                        match range.items[cell_pos].clone() {
+                            Data::Empty => Data::Num(0.),
+                            v => v,
+                        }
+                    }
+                    None => Data::Fault("#N/A"),
+                }))
+            }
+            "LOOKUP" => {
+                let target = self.typed(0, depth)?.single()?.clone();
+                self.require(',')?;
+                let vec1 = self.typed(0, depth)?;
+                let has_vec2 = self.accept(',');
+                let vec2 = if has_vec2 { Some(self.typed(0, depth)?) } else { None };
+                self.require(')')?;
+                if matches!(target, Data::Fault(_)) {
+                    return Ok(Input::one(target));
+                }
+                let (keys, vals): (Vec<&Data>, Vec<&Data>) = if let Some(ref v2) = vec2 {
+                    if (vec1.height() > 1 && vec1.width > 1) || (v2.height() > 1 && v2.width > 1) {
+                        return Err(FfError::invalid(
+                            "LOOKUP: lookup_vector and result_vector must each be a single row or column.",
+                        ));
+                    }
+                    (vec1.items.iter().collect(), v2.items.iter().collect())
+                } else if vec1.height() == 1 || vec1.width == 1 {
+                    let v: Vec<&Data> = vec1.items.iter().collect();
+                    (v.clone(), v)
+                } else if vec1.width > vec1.height() {
+                    let k = vec1.items.iter().take(vec1.width).collect();
+                    let last = (vec1.height() - 1) * vec1.width;
+                    let v = vec1.items.iter().skip(last).take(vec1.width).collect();
+                    (k, v)
+                } else {
+                    let k = vec1.items.iter().step_by(vec1.width).collect();
+                    let v = vec1.items.iter().skip(vec1.width - 1).step_by(vec1.width).collect();
+                    (k, v)
+                };
+                let found = lookup_index(&target, keys.into_iter(), 1);
+                Ok(Input::one(match found.and_then(|i| vals.get(i).copied()) {
+                    Some(Data::Empty) => Data::Num(0.),
+                    Some(v) => v.clone(),
+                    None => Data::Fault("#N/A"),
+                }))
+            }
+            "INDEX" => {
+                let array = self.typed(0, depth)?;
+                self.require(',')?;
+                let row_val = self.typed(0, depth)?.single()?.clone();
+                let col_val = if self.accept(',') {
+                    Some(self.typed(0, depth)?.single()?.clone())
+                } else {
+                    None
+                };
+                self.require(')')?;
+                if matches!(row_val, Data::Fault(_)) {
+                    return Ok(Input::one(row_val));
+                }
+                if let Some(ref cv) = col_val {
+                    if matches!(cv, Data::Fault(_)) {
+                        return Ok(Input::one(cv.clone()));
                     }
                 }
-                value.ok_or_else(bad)?
+                let Ok(r_f) = row_val.number() else {
+                    return Ok(Input::one(Data::Fault("#VALUE!")));
+                };
+                let r = r_f.trunc() as i64;
+                let c = match col_val {
+                    Some(cv) => {
+                        let Ok(c_f) = cv.number() else {
+                            return Ok(Input::one(Data::Fault("#VALUE!")));
+                        };
+                        c_f.trunc() as i64
+                    }
+                    None if array.width == 1 => 1,
+                    None if array.height() == 1 => {
+                        // Excel treats 1-row INDEX(range, n) as column n.
+                        let pos = r;
+                        if pos == 0 {
+                            return Ok(array);
+                        }
+                        if pos < 0 || pos as usize > array.width {
+                            return Ok(Input::one(Data::Fault("#REF!")));
+                        }
+                        let mut out = Input::one(array.items[pos as usize - 1].clone());
+                        if let Some((sheet, at)) = array.reference {
+                            out.reference = Some((sheet, (at.0, at.1 + pos as usize - 1)));
+                        }
+                        return Ok(out);
+                    }
+                    None if r == 0 => 0,
+                    None => {
+                        return Err(FfError::invalid(
+                            "INDEX: specify a column number for a multi-column range.",
+                        ));
+                    }
+                };
+                let h = array.height() as i64;
+                let w = array.width as i64;
+                if r < 0 || r > h || c < 0 || c > w {
+                    return Ok(Input::one(Data::Fault("#REF!")));
+                }
+                if r == 0 && c == 0 {
+                    return Ok(array);
+                }
+                if r == 0 {
+                    let ci = (c - 1) as usize;
+                    let items: Vec<Data> = array.items.iter().skip(ci).step_by(array.width).cloned().collect();
+                    let mut out = Input::grid(items, 1)?;
+                    if let Some((sheet, at)) = array.reference {
+                        out.reference = Some((sheet, (at.0, at.1 + ci)));
+                    }
+                    return Ok(out);
+                }
+                if c == 0 {
+                    let ri = (r - 1) as usize;
+                    let start = ri * array.width;
+                    let items = array.items[start..start + array.width].to_vec();
+                    let mut out = Input::grid(items, array.width)?;
+                    if let Some((sheet, at)) = array.reference {
+                        out.reference = Some((sheet, (at.0 + ri, at.1)));
+                    }
+                    return Ok(out);
+                }
+                let (ri, ci) = ((r - 1) as usize, (c - 1) as usize);
+                let mut out = Input::one(array.items[ri * array.width + ci].clone());
+                if let Some((sheet, at)) = array.reference {
+                    out.reference = Some((sheet, (at.0 + ri, at.1 + ci)));
+                }
+                Ok(out)
+            }
+            "SUMPRODUCT" => {
+                let mut arrays = vec![self.typed(0, depth)?];
+                while self.accept(',') {
+                    if arrays.len() >= 255 {
+                        return Err(large());
+                    }
+                    arrays.push(self.typed(0, depth)?);
+                }
+                self.require(')')?;
+                let first = &arrays[0];
+                for a in &arrays[1..] {
+                    same_shape(name, first, a)?;
+                }
+                let mut total = 0.;
+                for i in 0..first.items.len() {
+                    let mut prod = 1.;
+                    for a in &arrays {
+                        match &a.items[i] {
+                            Data::Fault(c) => return Ok(Input::one(Data::Fault(c))),
+                            Data::Num(n) | Data::Date(n) => prod *= n,
+                            _ => prod = 0.,
+                        }
+                    }
+                    total += prod;
+                }
+                Ok(Input::one(Data::Num(total).check()?))
+            }
+            "CORREL" => {
+                let first = self.typed(0, depth)?;
+                self.require(',')?;
+                let other = self.typed(0, depth)?;
+                self.require(')')?;
+                same_shape(name, &first, &other)?;
+                let mut pairs = Vec::new();
+                for (l, r) in first.items.iter().zip(&other.items) {
+                    if let Data::Fault(c) = l {
+                        return Ok(Input::one(Data::Fault(c)));
+                    }
+                    if let Data::Fault(c) = r {
+                        return Ok(Input::one(Data::Fault(c)));
+                    }
+                    if let (Some(a), Some(b)) = (l.numeric(), r.numeric()) {
+                        pairs.push((a, b));
+                    }
+                }
+                if pairs.len() < 2 {
+                    return Ok(Input::one(Data::Fault("#DIV/0!")));
+                }
+                let n = pairs.len() as f64;
+                let mx = pairs.iter().map(|(x, _)| x).sum::<f64>() / n;
+                let my = pairs.iter().map(|(_, y)| y).sum::<f64>() / n;
+                let (mut xy, mut xx, mut yy) = (0., 0., 0.);
+                for (i, j) in pairs {
+                    xy += (i - mx) * (j - my);
+                    xx += (i - mx).powi(2);
+                    yy += (j - my).powi(2);
+                }
+                let denom = xx.sqrt() * yy.sqrt();
+                Ok(Input::one(if denom == 0. {
+                    Data::Fault("#DIV/0!")
+                } else {
+                    Data::Num(xy / denom).check()?
+                }))
+            }
+            "LARGE" | "SMALL" | "PERCENTILE" | "QUARTILE" => {
+                let range = self.typed(0, depth)?;
+                self.require(',')?;
+                let p_val = self.typed(0, depth)?.single()?.clone();
+                self.require(')')?;
+                if matches!(p_val, Data::Fault(_)) {
+                    return Ok(Input::one(p_val));
+                }
+                let mut values = Vec::new();
+                for v in &range.items {
+                    match v {
+                        Data::Fault(c) => return Ok(Input::one(Data::Fault(c))),
+                        d => {
+                            if let Some(n) = d.numeric() {
+                                values.push(n);
+                            }
+                        }
+                    }
+                }
+                let p = p_val.number()?;
+                Ok(Input::one(Data::Num(statistics::sample(name, &values, p)?).check()?))
             }
             _ => {
                 let range = self.rectangle()?;
-                match name {
+                let n = match name {
                     "ROWS" => range.height as f64,
                     "COLUMNS" => range.width as f64,
                     "ROW" | "COLUMN" if range.len() == 1 => {
@@ -227,49 +731,11 @@ impl<'s> Parser<'s, '_, '_> {
                             range.start.1 as f64
                         }
                     }
-                    "INDEX" => {
-                        self.require(',')?;
-                        let row = position(self.expr(0, depth)?, range.height)?;
-                        let col = if self.accept(',') {
-                            position(self.expr(0, depth)?, range.width)?
-                        } else if range.width == 1 {
-                            0
-                        } else {
-                            return Err(bad());
-                        };
-                        range.value(self.page, row * range.width + col)?.ok_or_else(bad)?
-                    }
-                    "SUMPRODUCT" | "CORREL" => {
-                        self.require(',')?;
-                        let other = self.rectangle()?;
-                        range.same(&other)?;
-                        let a = range.numbers(self.page)?;
-                        let b = other.numbers(self.page)?;
-                        if name == "SUMPRODUCT" {
-                            a.iter().zip(b).map(|(x, y)| x * y).sum()
-                        } else {
-                            let x = a.iter().sum::<f64>() / a.len() as f64;
-                            let y = b.iter().sum::<f64>() / b.len() as f64;
-                            let (mut xy, mut xx, mut yy) = (0., 0., 0.);
-                            for (i, j) in a.iter().zip(b) {
-                                xy += (i - x) * (j - y);
-                                xx += (i - x).powi(2);
-                                yy += (j - y).powi(2)
-                            }
-                            xy / (xx.sqrt() * yy.sqrt())
-                        }
-                    }
-                    "LARGE" | "SMALL" | "PERCENTILE" | "QUARTILE" => {
-                        self.require(',')?;
-                        let p = self.expr(0, depth)?;
-                        let values = range.numbers(self.page)?;
-                        statistics::sample(name, &values, p)?
-                    }
                     _ => return Err(bad()),
-                }
+                };
+                self.require(')')?;
+                Ok(Input::one(Data::Num(n)))
             }
-        };
-        self.require(')')?;
-        Ok(result)
+        }
     }
 }

@@ -1,3 +1,6 @@
+#[path = "formula_matrix_tests.rs"]
+mod formula_matrix_tests;
+
 use super::*;
 pub(super) fn save(input: &[u8], name: &str, sheet: &str, edits: Value) -> Result<(Value, Vec<u8>)> {
     let out = tempfile::tempdir()?;
@@ -38,7 +41,6 @@ fn unsafe_formulas_cycles_and_duplicate_edits_are_rejected() {
         "=A$$1",
         "=A2",
         "=SUM(A1:A2)",
-        "=1/0",
         "=WEBSERVICE(A1)",
         "=[remote]Data!A1",
         "=2+2;3",
@@ -142,12 +144,8 @@ fn calculations_use_only_the_requested_ranges_and_test_their_shape() {
         );
     }
     for f in [
-        "=INDEX(A2:B4,0,1)",
-        "=VLOOKUP(1,A2:C4,3,1)",
         "=LARGE(A2:A4,0)",
-        "=AVERAGEIF(A2:A4,\">9\")",
         "=SUMIF(A2:A4,1,C2:C3)",
-        "=COUNTIF(A1:A4,\"a\")",
         "=MATCH(1,A2:C4,0)",
         "=IF(1,2,WEBSERVICE(A1))",
         "=SUMPRODUCT(A2:A4,B2:B3)",
@@ -164,6 +162,101 @@ fn calculations_use_only_the_requested_ranges_and_test_their_shape() {
             .is_err(),
             "{f}"
         );
+    }
+}
+
+#[test]
+fn formula_error_values_are_saved_propagated_and_caught_properly() {
+    let source = b"label,num,denom\nCork,10,0\nDublin,20,2\nGalway,30,3";
+    let (v, book) = save(
+        source,
+        "errors.csv",
+        "Data",
+        json!([
+            {"row":2,"column":4,"kind":"formula","value":"=B2/C2"},
+            {"row":3,"column":4,"kind":"formula","value":"=D2+5"},
+            {"row":4,"column":4,"kind":"formula","value":"=IFERROR(D2,99)"},
+            {"row":5,"column":4,"kind":"formula","value":"=IFNA(D2,99)"},
+            {"row":6,"column":4,"kind":"formula","value":"=VLOOKUP(\"Missing\",A2:B4,2,FALSE)"},
+            {"row":7,"column":4,"kind":"formula","value":"=IFNA(D6,42)"},
+            {"row":8,"column":4,"kind":"formula","value":"=ISERROR(D2)"},
+            {"row":9,"column":4,"kind":"formula","value":"=ISNA(D2)"},
+            {"row":10,"column":4,"kind":"formula","value":"=ISNA(D6)"},
+            {"row":11,"column":4,"kind":"formula","value":"=AVERAGEIF(B2:B4,\">999\")"},
+            {"row":12,"column":4,"kind":"formula","value":"=SQRT(-1)"},
+            {"row":13,"column":4,"kind":"formula","value":"=\"abc\"+1"}
+        ]),
+    )
+    .unwrap();
+    let results = v["results"].as_array().unwrap();
+    let by_row = |r: u64| results.iter().find(|c| c["row"] == r).unwrap();
+    assert_eq!(by_row(2)["kind"], "error");
+    assert_eq!(by_row(2)["value"], "#DIV/0!");
+    assert_eq!(by_row(3)["kind"], "error");
+    assert_eq!(by_row(3)["value"], "#DIV/0!");
+    assert_eq!(by_row(4)["value"], 99.);
+    assert_eq!(by_row(5)["kind"], "error");
+    assert_eq!(by_row(5)["value"], "#DIV/0!");
+    assert_eq!(by_row(6)["kind"], "error");
+    assert_eq!(by_row(6)["value"], "#N/A");
+    assert_eq!(by_row(7)["value"], 42.);
+    assert_eq!(by_row(8)["value"], "TRUE");
+    assert_eq!(by_row(9)["value"], "FALSE");
+    assert_eq!(by_row(10)["value"], "TRUE");
+    assert_eq!(by_row(11)["value"], "#DIV/0!");
+    assert_eq!(by_row(12)["value"], "#NUM!");
+    assert_eq!(by_row(13)["value"], "#VALUE!");
+
+    let mut parsed = Book::open(&book).unwrap();
+    let xml = read_text(&mut parsed, "xl/worksheets/sheet1.xml").unwrap();
+    assert!(xml.contains(r#"t="e"><f>B2/C2</f><v>#DIV/0!</v>"#));
+    assert!(xml.contains(r#"t="e"><f>VLOOKUP(&quot;Missing&quot;,A2:B4,2,FALSE)</f><v>#N/A</v>"#));
+
+    // Reopen and recalculate: changing C2 from 0 to 5 fixes D2 and dependent D3.
+    let (reopened, _) = save(
+        &book,
+        "errors.xlsx",
+        "Data",
+        json!([{"row":2,"column":3,"kind":"number","value":"5"}]),
+    )
+    .unwrap();
+    let updated = reopened["updated"].as_array().unwrap();
+    assert!(updated.iter().any(|c| c["row"] == 2 && c["value"] == 2.));
+    assert!(updated.iter().any(|c| c["row"] == 3 && c["value"] == 7.));
+    assert!(updated.iter().any(|c| c["row"] == 4 && c["value"] == 2.));
+    assert!(updated.iter().any(|c| c["row"] == 5 && c["value"] == 2.));
+}
+
+#[test]
+fn text_conditions_lookups_coercion_and_whole_rows_follow_excel() {
+    let source = b"city,amount,qty\nCork,10,2\nDublin,20,3\nAthens,30,4";
+    let formulas = [
+        ("=COUNTIF(A2:A4,\"Cork\")", json!(1.)),
+        ("=COUNTIF(A2:A4,\"a*\")", json!(1.)),
+        ("=SUMIF(A2:A4,\"<>Cork\",B2:B4)", json!(50.)),
+        ("=VLOOKUP(25,B2:C4,2,1)", json!(3.)),
+        ("=VLOOKUP(2,B2:C4,2,1)", json!("#N/A")),
+        ("=VLOOKUP(\"A*\",A2:B4,2,FALSE)", json!(30.)),
+        ("=SUM(INDEX(B2:C4,0,2))", json!(9.)),
+        ("=SUM(INDEX(B2:C4,2,0))", json!(23.)),
+        ("=SUMPRODUCT((A2:A4=\"Cork\")*B2:B4)", json!(10.)),
+        ("=SUM(\"5\",3)", json!(8.)),
+        ("=\"5\"+3", json!(8.)),
+        ("=\"x\"&TRUE", json!("xTRUE")),
+        ("=SUM(2:2)", json!(12.)),
+        ("=SUM(2:3)", json!(35.)),
+    ];
+    let edits: Vec<_> = formulas
+        .iter()
+        .enumerate()
+        .map(|(i, (f, _))| json!({"row":i+10,"column":4,"kind":"formula","value":f}))
+        .collect();
+    let (v, _) = save(source, "t.csv", "Data", Value::Array(edits)).unwrap();
+    let results = v["results"].as_array().unwrap();
+    for cell in results {
+        let i = cell["row"].as_u64().unwrap() as usize - 10;
+        let (f, expected) = &formulas[i];
+        assert_eq!(&cell["value"], expected, "{f}: {cell}");
     }
 }
 
