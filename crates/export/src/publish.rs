@@ -221,8 +221,11 @@ pub fn publish_noted(
 }
 
 /// Gives a finished file its name. Only `Replace` ever takes the place of another file.
-pub(crate) fn place(staged: &Path, dir: &Path, name: &str, conflict: Conflict) -> Result<Outcome> {
+pub fn place(staged: &Path, dir: &Path, name: &str, conflict: Conflict) -> Result<Outcome> {
     let want = dir.join(name);
+    if want.parent() != Some(dir) || Path::new(name).file_name() != Some(name.as_ref()) {
+        return Err(FfError::invalid("the output name must be a plain file name"));
+    }
     if conflict == Conflict::Replace {
         if want.symlink_metadata().is_ok_and(|m| !m.is_file()) {
             return Err(FfError::invalid("only a regular file can be replaced"));

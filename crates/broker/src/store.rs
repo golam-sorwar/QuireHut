@@ -104,6 +104,7 @@ pub struct Broker {
     compares: Viewer,
     // A cancelled sheet must not interrupt a document preview or comparison.
     sheets: Viewer,
+    pub(crate) notebook: crate::notebook::Notebook,
     sheet_job: Mutex<Option<(String, bool)>>,
     /// The file being checked, then those whose check was given up before it began.
     checking: Mutex<(String, HashSet<String>)>,
@@ -319,6 +320,7 @@ impl Broker {
             checks: viewer(&scratch),
             compares: viewer(&scratch),
             sheets: viewer(&scratch),
+            notebook: Default::default(),
             sheet_job: Mutex::new(None),
             checking: Mutex::default(),
             reader: viewer(&scratch),
