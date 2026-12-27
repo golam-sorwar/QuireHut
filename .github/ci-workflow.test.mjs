@@ -408,6 +408,100 @@ test('CI reads and lists every engine under the key and the path with which the 
   );
 });
 
+test('the result lists every long step and what the branch has stored', (t) => {
+  const step = stepsOf(jobsOf(workflow).result).find((step) => step.includes('- name: Report job queues'));
+  // It only informs, so it may fail.
+  strictEqual(valueOf(step, 'continue-on-error'), 'true');
+  const dir = mkdtempSync(join(tmpdir(), 'report & '));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const at = (seconds) => new Date(Date.UTC(2026, 0, 1) + seconds * 1000).toISOString().replace('.000Z', 'Z');
+  const ran = (name, from, to, conclusion = 'success') => ({ name, started_at: at(from), completed_at: at(to), conclusion });
+  const job = {
+    ...ran('test (macos-15)', 60, 1500),
+    created_at: at(0),
+    runner_id: 7,
+    steps: [
+      ran('Compiler tools', 60, 72),
+      ran('A short step', 72, 81),
+      ran('Wait for the checkers', 500, 500),
+      ran('Rust tests', 500, 900),
+      ran('Save the media engine', 900, 900, 'skipped'),
+      ran('Clippy', 1000, 1480),
+    ],
+  };
+  const running = {
+    name: 'CI result',
+    created_at: at(0),
+    started_at: at(1500),
+    completed_at: null,
+    conclusion: null,
+    runner_id: 8,
+    steps: [],
+  };
+  const skipped = { ...ran('caches-lint', 5, 5, 'skipped'), created_at: at(5), runner_id: 0, steps: [] };
+  writeFileSync(join(dir, 'jobs.json'), JSON.stringify({ jobs: [job, running, skipped] }));
+  writeFileSync(
+    join(dir, 'gh'),
+    `#!/bin/bash
+case "$*" in
+  *attempts/2/jobs*) cat "$(dirname "$0")/jobs.json" ;;
+  "api --method GET repos/o/r/actions/caches -f ref=refs/heads/a&b -f per_page=1 --jq .total_count") echo 0 ;;
+  "api --method GET repos/o/r/actions/caches -f ref=refs/heads/main -f per_page=1 --jq .total_count") echo 27 ;;
+  *) exit 9 ;;
+esac
+`,
+    { mode: 0o755 },
+  );
+  const env = {
+    ...process.env,
+    PATH: `${dir}${delimiter}${process.env.PATH}`,
+    GITHUB_REPOSITORY: 'o/r',
+    GITHUB_RUN_ID: '1',
+    GITHUB_RUN_ATTEMPT: '2',
+    GITHUB_REF: 'refs/heads/a&b',
+    GITHUB_STEP_SUMMARY: join(dir, 'summary'),
+  };
+  execFileSync('bash', ['-e', '-c', step.split('        run: |\n')[1]], { env });
+  const lines = readFileSync(env.GITHUB_STEP_SUMMARY, 'utf8').trim().split('\n');
+  ok(lines.includes('| test (macos-15) | 60 | 1440 |'));
+  // The tests and the lints of the Mac stand apart, and a wait counts even when there was nothing to wait for.
+  deepStrictEqual(
+    lines.filter((line) => /^\| test \(macos-15\) \| \D/.test(line)),
+    ['Compiler tools | 12', 'Wait for the checkers | 0', 'Rust tests | 400', 'Clippy | 480'].map(
+      (end) => `| test (macos-15) | ${end} |`,
+    ),
+  );
+  strictEqual(lines.at(-1), 'Cache entries stored now: 0 of refs/heads/a&b, 27 of refs/heads/main.');
+});
+
+test('a job names each cache it found, and tells a miss from one it does not use', () => {
+  const step = stepsOf(jobsOf(workflow).test).find((step) => step.includes('- name: Write summary'));
+  const says = (name, steps) => {
+    const [, expression] = step.match(new RegExp(`- ${name} cache hit: \\$\\{\\{ (.+?) \\}\\}`));
+    const all = Object.fromEntries(
+      ['node', 'packages', 'nextest', 'media', 'browser'].map((id) => [id, { outcome: 'skipped', outputs: {} }]),
+    );
+    return new Function('steps', `return ${expression.replaceAll('.cache-hit', "['cache-hit']")}`)({ ...all, ...steps });
+  };
+  const ended = (hit) => ({ outcome: 'success', outputs: hit ? { 'cache-hit': hit } : {} });
+  for (const [name, id] of [
+    ['Test runner', 'nextest'],
+    ['Media', 'media'],
+    ['Browser', 'browser'],
+  ]) {
+    ok(workflow.includes(`        id: ${id}\n`), id);
+    strictEqual(says(name, { [id]: ended('true') }), 'true');
+    strictEqual(says(name, { [id]: ended('') }), 'no');
+    strictEqual(says(name, {}), 'not used');
+  }
+  // On main the step that installs Node reads the packages, elsewhere a step that cannot save them.
+  match(workflow, /- &node\n        id: node\n/);
+  match(workflow, /name: Read the pnpm packages of main\n        id: packages\n/);
+  strictEqual(says('pnpm packages', { node: ended('true') }), 'true');
+  strictEqual(says('pnpm packages', { node: ended(''), packages: ended('true') }), 'true');
+  strictEqual(says('pnpm packages', { node: ended(''), packages: ended('') }), 'no');
+});
+
 test('lint and test entries are cleaned on main as soon as their own jobs have ended', () => {
   const jobs = jobsOf(workflow);
   const cleaning = { 'caches-lint': ['lint', 'ci-lint'], 'caches-tests': ['test', 'ci-test'] };

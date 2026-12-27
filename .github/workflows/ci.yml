@@ -113,6 +113,7 @@ jobs:
       # This action always saves what it did not find, so it looks after the packages on main alone.
       # Other runs read the same entry with the two steps below.
       - &node
+        id: node
         uses: actions/setup-node@v7
         with:
           node-version: 26
@@ -127,6 +128,7 @@ jobs:
         run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
       - &pnpm-packages
         name: Read the pnpm packages of main
+        id: packages
         if: github.ref != 'refs/heads/main'
         uses: actions/cache/restore@v6
         with:
@@ -651,8 +653,10 @@ jobs:
           echo "### Test (${{ matrix.os }} — ${{ job.status }})" >> "$GITHUB_STEP_SUMMARY"
           echo "- Commit: \`${{ github.sha }}\`" >> "$GITHUB_STEP_SUMMARY"
           echo "- Event: \`${{ github.event_name }}\`" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Media cache hit: ${{ steps.media.outputs.cache-hit || 'no' }}" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Browser cache hit: ${{ steps.browser.outputs.cache-hit || 'no' }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- pnpm packages cache hit: ${{ steps.node.outputs.cache-hit || steps.packages.outputs.cache-hit || 'no' }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Test runner cache hit: ${{ steps.nextest.outcome == 'skipped' && 'not used' || steps.nextest.outputs.cache-hit || 'no' }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Media cache hit: ${{ steps.media.outcome == 'skipped' && 'not used' || steps.media.outputs.cache-hit || 'no' }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Browser cache hit: ${{ steps.browser.outcome == 'skipped' && 'not used' || steps.browser.outputs.cache-hit || 'no' }}" >> "$GITHUB_STEP_SUMMARY"
           echo "- Features: \`${FEATURES:-none}\`" >> "$GITHUB_STEP_SUMMARY"
 
   result:
@@ -690,16 +694,25 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" |
-            jq -r '
-              "### Runner times in seconds", "", "| Job | Queue | Execution |", "| --- | ---: | ---: |",
-              (.jobs[] | select(.completed_at and .conclusion != "skipped") |
-                (.created_at | fromdate) as $created | (.started_at | fromdate) as $start |
-                (.completed_at | fromdate) as $end |
-                if $start < $created then "| \(.name) | reused | reused |"
-                elif .runner_id == 0 then "| \(.name) | \($end - $created) | no runner |"
-                else "| \(.name) | \($start - $created) | \($end - $start) |" end)
-            ' >> "$GITHUB_STEP_SUMMARY"
+          jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100")
+          jq -r '
+            def ran: select(.completed_at and .conclusion != "skipped");
+            "### Runner times in seconds", "", "| Job | Queue | Execution |", "| --- | ---: | ---: |",
+            (.jobs[] | ran |
+              (.created_at | fromdate) as $created | (.started_at | fromdate) as $start |
+              (.completed_at | fromdate) as $end |
+              if $start < $created then "| \(.name) | reused | reused |"
+              elif .runner_id == 0 then "| \(.name) | \($end - $created) | no runner |"
+              else "| \(.name) | \($start - $created) | \($end - $start) |" end),
+            "", "Steps of 10 seconds or more, and steps that wait for one in the background:", "",
+            "| Job | Step | Seconds |", "| --- | --- | ---: |",
+            (.jobs[] | ran | .name as $job | .steps[] | ran |
+              ((.completed_at | fromdate) - (.started_at | fromdate)) as $seconds |
+              select($seconds >= 10 or (.name | startswith("Wait for"))) |
+              "| \($job) | \(.name) | \($seconds) |"), ""
+          ' <<< "$jobs" >> "$GITHUB_STEP_SUMMARY"
+          stored() { gh api --method GET "repos/$GITHUB_REPOSITORY/actions/caches" -f ref="$1" -f per_page=1 --jq .total_count; }
+          echo "Cache entries stored now: $(stored "$GITHUB_REF") of $GITHUB_REF, $(stored refs/heads/main) of refs/heads/main." >> "$GITHUB_STEP_SUMMARY"
 
   # An entry is stored when its job ends, so cleaning needs jobs of its own. No check waits for them, but a release
   # waits for the end of the run. So they are short, and their steps are given up before a job runs out of time.
