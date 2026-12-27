@@ -22,7 +22,7 @@ When you leave an open document for Home, check its name or choose **Choose anot
 
 Check the list of files left out before you start. A result can have both saved files and unfinished work. Resolve the file problems before retrying. On Home, choose **Keep** to cancel discarding changes or forgetting an interrupted job.
 
-The sidebar is **Home**, **All tools**, **Batch**, **History** and **Settings**. Shortcuts you pin sit under those. Unpinning only removes the shortcut. **All tools** still lists every operation. An open PDF or picture stays in its tab when the next action fits it.
+The sidebar is **Home**, **All tools**, **Batch** and **History**, with **Settings** at the bottom. Shortcuts you pin sit under **Pinned**. The button beside the name collapses the sidebar to icons. Unpinning only removes the shortcut. **All tools** still lists every operation. An open PDF or picture stays in its tab when the next action fits it.
 
 ![QuireHut home and tool shortcuts](screenshots/home-light.webp)
 
@@ -110,6 +110,152 @@ More tools are under **All tools → Video Tools** and **Audio Tools**:
 **Original** is quick and keeps the full quality, but a cut can begin slightly before the time you chose. The other choices cut exactly.
 
 **Add sound to a video** keeps the picture as it is when the format you choose allows it. A different size, quality or picture setting makes the video again, which takes longer. **Original** can't be used here, because the new sound has to be written.
+
+## QuireHut Computer Care
+
+Open **Computer Care** from Home. Searching for the old name still finds the same tool. Pins, saved readings and Recovery records use the same local storage. Icons move briefly as you open rooms and details. Reduce motion in Settings or on your computer to keep them still. You can start without a document. Choose an icon on the left for an answer about one area. For more choices, open the list of tools below the answer. **Ask Care** understands short questions such as “My laptop is full”. It opens the relevant screen on this computer and never changes your files.
+
+### Run a Care Check
+
+1. Choose **Check this computer**. Watch the six steps. **Stop** ends the check. An important gap can show **Not fully checked**. Expand **Detailed** for smaller gaps even when the headline says **All good**. A normal login item alone needs no attention.
+2. Open the review. Check the selected groups. QuireHut can select older compiled scripts that a supported editor makes again. Personal files and downloads start unselected. **Why is this here?** explains a group. **Individual files** lets you search and sort. **Always leave this** protects a source in future reviews. Manage exceptions in **Ignore list**.
+3. You can add choices from **Clean up**, **Space**, **Apps** and **Privacy**. Choose **Review plan** to see what would move and which copy stays. Close the apps using those files, then confirm the amount to move to Recovery. Files that changed during review stay in place. Removing an app always has a separate confirmation.
+4. Choose **Undo move** for one group or **Undo all moves** for several. A move frees no space. **Free this space now** opens a separate review for eligible caches. Permanent deletion requires typing **DELETE**. Compare the free space readings afterwards. Other work can affect the result.
+
+**Safety Net → Open Recovery** shows your available groups. Choose **Restore all verified files…** to review several together. Close the apps and stop any builds first. Files that cannot safely return stay in Recovery. **Changes this session** keeps recent outcomes in this window. Clearing that list leaves your files and undo records alone.
+
+**History** in the results or **Safety Net** can remember dates and totals on this computer. Saving starts only when you turn it on. Clear saved readings there. The folder readings you save under **Space** are separate.
+
+Open **Clean up** for grouped results. **Detailed** shows individual choices. For more options, open **All Clean up tools**. Choose **Guide me** for suggestions or **Quick scan** for counts of caches, apps, startup items and background entries. Some locations may be unavailable. A count of installed apps cannot tell you how many are running.
+
+Choose **Device info** to check the macOS version, Windows build or Linux kernel release, CPU model, uptime, memory, temporary drive and power source. On laptops, you may also see charge, condition, cycle count and the percentage of original capacity the battery can still hold. A full charge can be 100% even when the battery holds less than it used to. Readings depend on the hardware and operating system. Allow a moment for two readings to measure CPU load. Choose **Refresh device info** for another sample. The processor count reflects what QuireHut can use. The architecture describes the running app and can differ from the physical chip under emulation.
+
+### Review downloads, projects and Trash
+
+- Choose **Developer & AI tools** to see selected model, editor, chat and download sizes. A model may be the only copy. Use the owning app to manage it. Conversations, sign-ins and local models stay outside the cleanup selection.
+- Choose **One project** to check a folder you select. Keep **Include subfolders** on for sizes. In **Projects at rest**, review selected Python or Rust build files. Stop builds and close the editor first. Choose only the files you want to move. A future build can take longer. These files can only be restored from Recovery. Check other build and dependency folders in the project’s own tools.
+- **Review Trash** estimates what is already in your system bin. On Mac, the size check needs your choice to include protected app data. You can always open Trash directly. Use the system window to review or restore files. QuireHut never empties it.
+
+### Choose what Computer Care can check
+
+Open **Privacy → Permissions**. Select a row to see which tools use it, what they look at and how to continue without it. Open **How does it work?** for instructions for your system. You can still check free space, processor activity and device details without including personal folders.
+
+1. In **Space**, choose **Look at my folders** to include names and sizes in your home folder and look for apps in recognised locations on connected drives. Choose **Not now** to keep the smaller check. Change this choice in **Always leave**. To work with one location, use **Another drive or folder** and pick it yourself.
+2. On a Mac, **Your folders** and **Protected app data** have separate controls in **Permissions**. Select **Review access**, then **Continue** or **Not now**. Your Mac may ask about Desktop, Documents and Downloads separately. Only enable protected checks if you want to measure locations such as Mail and Messages. Full Disk Access is a broad system permission. If your Mac offers folder selection, choose only what you need.
+3. **Allowed** describes the last check. **Partly allowed** can mean that one folder opened and another did not. A missing folder gives no proof of denial. Choose **Open settings** to review access and return to check again. If your Mac asks to restart QuireHut, finish your jobs and save your work first.
+4. **Stop checking** switches off the selected checks in Computer Care. Use your Mac’s privacy settings to revoke operating system access. After a change or an update, use **Check again** to verify access. Permission to look never confirms a cleanup.
+
+On Windows, try another destination if Controlled folder access blocks a save. Keep protection on. On Linux, open the drive in your files app first. If your organisation controls a setting, ask your administrator before changing it.
+
+### Understand hidden space
+
+Open **Space** and let the map finish measuring. A second reading can replace the first. Choose a measured area for its details. Select **Not identified** to see what the check missed. **Hidden space** groups items that are easy to miss, including app data, downloads for development tools, phone backups and virtual disks. These amounts already contribute to the map. **Not identified** is the remaining gap when the readings can be compared. It can include other accounts, snapshots and places that could not be checked. On a Mac, a second estimate can include space your system might release later. Only the free amount is available now.
+
+| Choice | What to do |
+| --- | --- |
+| **Safe to clear** | Review matching older compiled scripts for VS Code or VSCodium. The editor can rebuild them. Confirm the move separately. |
+| **Your choice** | Check what you might lose, especially backups, downloads and build files. |
+| **Clear it in its app** | Use the app that manages the data. A large folder may contain something unique. |
+| **Leave it to your Mac** or **Leave it to your computer** | Let the operating system manage these files. |
+
+Choose a place to see what it holds, the effect of removing it and whether it comes back. A size alone never selects a file. For a goal, choose **10 GB**, **20 GB**, **50 GB** or **Other**. **Select caches for goal** suggests eligible groups when available. Check the selection before choosing **Review**. A goal can exceed the available selection.
+
+### Find copies and see what grew
+
+In **Space → Details** on Windows, open Storage settings to review system files. Leave installer, memory and sleep files to Windows. Removing a previous Windows installation takes away the option to go back. On Linux, you may see Flatpak runtimes, Snap packages, logs and package downloads. Expand **Check with your system** to copy read-only checks for the areas found. QuireHut never runs them. On a Mac, check sound libraries, phone backups and app data in their owning apps.
+
+Choose a block in the Space Map to see what’s inside. Open **Details** below the map for full names and exact sizes. Choose **This computer** to go back from a folder.
+
+Open **All tools** beside the Space Map for more choices. For a one-folder check, start with the folder picker below the map.
+
+1. For a closer look, choose **Another drive or folder**. Subfolders are included at first. Open a folder and use the trail above the map to go back. Filter by type, minimum size, old installers, downloads or projects. For a longer check, pause and resume within five minutes. **Protect as reference** keeps the chosen folder and its subfolders out of cleanup until you change or clear the folder or close the tab. Use the back button to open another task. In **Track folder size**, choose **Save comparison point** to keep the current sizes in this tab. Choose **Refresh reading** later to see what changed. **Save totals** keeps a dated reading after you quit. Readings omit folder names, so keep track of which folder you checked.
+2. Open **Find copies & similar photos**. For pictures, turn on **Also look for similar photos**. Choose **Compare file contents** to find exact matches. Small previews start blurred. Compare similar pictures side by side or with the slider. **Zoom both** shows the same part of each picture. Zooming a preview can miss fine detail, so check the originals.
+3. Choose **Compare with an archive** and pick a second folder. Review differences in top-level names and sizes. For a closer check, choose the archive folder again to compare contents. Review any unchecked files. A match does not prove a backup is complete.
+4. For an eligible exact match, choose **Keep** beside the copy you need, then **Move** beside each extra copy. Repeat for each group you want to include. Changing the search clears selected extras. **Review copies** adds your choices to the shared review. Confirm within five minutes or compare again. Other apps may still need a file in its current location. Similar photos are for comparison only.
+
+You can also open **Check copies** under **Clean up** to pick a separate set of files. To take files to another computer, use **Copy files safely**. Check the results on the other drive before deciding what to do with the originals.
+
+### Tidy Downloads
+
+In **Space → All tools → Tidy Downloads**, choose files in Downloads. Tick the ones you want and choose **Review selection**. Check the destination beside each name. Confirm to move them into folders by kind. You can undo the move immediately or use **Safety Net → Open Recovery → Review Downloads moves** later. Choose the files to return and review the names. Empty folders can remain.
+
+In **Space → All tools**, choose **Shrink instead of delete** to open compatible files in a tool that can save a smaller copy. Tick files from one folder and choose **Make smaller**. If the check can verify the selection, choose the containing folder once. Otherwise the picker asks for the files again. If they changed or the selection expired, refresh the map and select them again. Use **Compare two previews** or **Compare two file sizes**, then check your saved copy against the original. To copy to another drive or computer, select the files and a destination. Review the result. The originals stay in place.
+
+### Check a busy file or a backup
+
+In **Speed → What is using this?**, choose a file or a folder on a drive. Check the named apps before closing anything. Other apps may still be using it. On Windows the drive list shows only apps running from that drive.
+
+In **Fix it**, open the backup check. Look for a date and the name of the tool that recorded it. A snapshot can be on the same drive. Check that you can restore a file before relying on it.
+
+In **Privacy**, review private names in a folder. You can separately choose a PDF to check its text, or check a photo or PDF for hidden details before sharing. Read the file yourself too. Scans and pictures can hide text from the check.
+
+### Move files and undo a move
+
+**Check caches** looks for older downloads. Thumbnails stay protected when the original cannot be verified. Narrow the results by age or source. Leave **Keep package downloads for offline use** on if you may need them later. You can also protect a source or browser profile for this review. For browser files, quit your browsers and choose **Privacy → Clean browser cache → Check browser cache**. Keep anything you need offline. The app or browser may have to download it again.
+
+1. Select the items, choose **Preview move…** and check the names. Close any apps using the caches. Confirm **Move to Recovery** only when ready.
+2. Check the result for each item. **Recovery uses the same drive. Moving files there frees no space.**
+3. Choose **Undo move…**, or return to **Safety Net → Open Recovery** after a restart. Expand a group and choose **Restore file** for one item or **Restore…** for the batch. If another file has taken a name, the held file stays in Recovery.
+
+Only standard and browser cache batches offer **Review deletion…**. Check the entire batch before typing **DELETE** and choosing **Delete permanently**. This cannot be undone. The result shows the change in free space when available. Other work may change the reading. Recovery keeps app leftovers and extra copies available for restoration.
+
+### Review an app before removing it
+
+In **Apps**, use **Watch an installation** to compare readings before and after installing something. You can watch for changes while the screen stays open. Other changes can appear too. Try going without a login item through the system controls. Recheck the item in Apps. Return to the system controls to put it back.
+
+Choose an app to explore **Overview**, **Files**, **Startup** and **Remove**. Look for its source, publisher, reported size and last use when available. Check what a startup entry might affect before opening system controls. A second installation or a helper may explain why an entry reappeared. **Behind the scenes** explains helpers, older versions and other findings. Open **More to check** for guidance. This page cannot remove apps or turn off background services.
+
+In **Apps → Compare apps**, select up to eight apps to check for shared helpers or data. Check running names for signs of activity. Matching names are clues. They cannot prove who owns a file or which app is running.
+
+1. Choose **Apps → Uninstall apps**. Select the installed app and choose **Review uninstall**. Check the name, installation scope and method. Save your work, back up data you need and quit the app and its helpers.
+2. For direct removal, check the impact and tick the confirmation. Confirm **Move to Trash** on a Mac. Windows Installer and Flatpak also require the exact app name. Confirm within five minutes. When direct removal is unavailable, choose **Show in Finder** or **Show app folder** if offered. Otherwise use **Open app manager** or **Continue manually** and follow your operating system or publisher’s instructions. Keep the same review open.
+3. Finish any installer prompts. Choose **Verify removal** in that review before changing the selection. If the result is uncertain, check the system’s app list before trying again. A request can still be in progress.
+
+| Platform | What the removal request does |
+| --- | --- |
+| macOS | **Move to Trash** sends an eligible app bundle you own to Trash. To restore it, look for **Put Back** in Finder before emptying Trash. |
+| Windows | **Open Windows Installer** starts the installer for an eligible MSI product. Check its prompts carefully, especially for a shared installation. |
+| Linux | **Uninstall Flatpak** requests removal of a single Flatpak for your account. It keeps local package objects and leaves app data in place. For other packages, use your software manager. Deleting a launcher only removes the shortcut. |
+
+**Recovery cannot reinstall an app.** You may need the original installer or software manager. Removal can affect shared helpers, file associations and other accounts.
+
+If the reviewed app is absent from the checked locations, **Check leftovers** may appear. Supported cache layouts include Visual Studio Code, VS Code Insiders, VSCodium, Cursor, Windsurf, Discord, Slack and Obsidian. A verified Flatpak installed for your account may also qualify. Close any remaining background tools. Review the files and use [Preview move and undo](#move-files-and-undo-a-move). Only eligible cache records at least 30 days old can move. A matching folder name alone never qualifies.
+
+### Check startup and privacy
+
+- Choose **See my apps** in **Apps**. Search and sort the list. **At least** means the check missed part of a location. Built-in apps are listed separately. Apps discovered on connected drives are for reference only. Open **Detailed** for coverage. A login trial can leave a reminder here after restarting. The reminder keeps no app name.
+- In **Apps**, choose **What opens at login?** or **Background apps**. These lists show entries that may start automatically. They cannot tell you what is running now. Open the system controls or folders to make changes. On Linux, these shortcuts open the file manager. Choose **Check for changes** to compare the last two readings.
+- In **Privacy → Check before sharing**, drop a photo or PDF or choose **Check a file**. Review the hidden details found in a local PDF or photo. Choose **Prepare a clean copy** and pick the original again. Review what the cleaning tool will remove and save a new copy. Return to **Check before sharing** and use **Compare another copy** to check an export of the same kind. Keep signed originals. Also review what is visible on each page or in the picture.
+- In **Privacy → Clear the recent list**, choose **Review recent list** when history is on. Check the count before clearing the list. Your files stay in place. Use **Undo clear** before quitting. In **Review local records**, **Keep this reading** lets you compare settings and counts after a refresh.
+- The private document check looks for clues in names in a folder you choose. Read the files yourself before sharing.
+- **Review a site reset** compares your choices with the options your browser shows. Save drafts first. If the browser would affect other accounts or devices, leave the data in place.
+
+### Check a busy queue or a large job
+
+Open **Speed** for a short observation. The ten busiest groups are only part of the measured programs. A sustained warning needs several readings. In **Speed**, open **Just now** to compare recent samples. In **Running apps**, compare processor and memory use. Take another reading to see what changed. Apps with the same name can appear together. A short check can miss a spike.
+
+In **Speed → See what’s busy**, choose **Start checking** and **Mark slowdown** to compare processor use and active workers before and after a delay. The timeline compares processor use, available memory, free space on the temporary drive and power when measured. The processor chart needs two readings. Choose **Keep for comparison** to compare another run. Choose **Free unused previews** to release idle previews. Files load again when you return to them. Open **Adjust job speed** to preview a change before choosing **Save speed**. Active files continue. You can restore the previous choice here until the speed changes again or the tab closes.
+
+Use **Speed → Protect my work** to try a different job speed during a call, recording, edit or export. Take the first reading, review the suggested change and repeat the same work after changing speed. Decide whether to keep it. This affects new QuireHut work only.
+
+Choose **Fix it → Solve a problem** for help with a missing file, a website, saving, low space, a slowdown or backup space. **Clean the screen** shows a dark background. Choose **Exit** or press Escape. The keyboard and touch controls remain active.
+
+Open **Fix it → Check before starting** before an export, recording or closing QuireHut. Review any work that still needs attention.
+
+For a call, recording, presentation or trip, open **Get ready**. **Help someone** offers a short report without personal names. Check it before copying it. If QuireHut cannot tell when a backup finished, check your backup app.
+
+**Will it fit?** can use a waiting job as a starting point. The size of an input is no guarantee of the size of the result. In **Fix it → Check space before a job**, enter your expected output and temporary space. Include other work that needs space at the same time. Choose **Check space** for an estimate. To watch temporary space only while this panel is visible, open **Remind me while I’m here**. Set a warning level and frequency, then choose **Start checks**. Leaving the panel or refreshing stops these checks.
+
+### Get warnings while QuireHut is open
+
+After your first check, you can choose whether to get low-space warnings. Choosing **Yes** checks space for your work every five minutes while the app is open. It never changes files. For more choices, use **Fix it**.
+
+1. Open **Fix it → Get warnings → Choose warnings**. Select a frequency and a threshold for free space on the temporary drive, CPU use or both. You can pause overnight or require external power.
+2. Choose **Enable background checks**. This replaces the panel timer. Checks continue when you leave QuireHut Computer Care or minimise QuireHut. They wait for active jobs to finish.
+3. Look for an alert in QuireHut or check the tray menu where available. Select a tray reading to open the matching section. Space, processor, memory and power readings can be unavailable or out of date. Open **Recent checks** for readings and reasons a check was skipped. Select a bar on the chart to inspect a reading. Two consecutive readings raise or clear a warning. A full drive warns immediately.
+4. Choose **Adjust** to preview how many earlier readings would have crossed a new threshold. Save your changes or choose **Turn off** to stop. Changing settings clears the readings. Quitting stops checks. If enabled, they resume the next time QuireHut starts. A warning never starts cleanup.
+
+See [review limits](limits.md#quirehut-computer-care), [what can be missed](limitations.md#quirehut-computer-care) and [what stays on disk](privacy.md#what-can-remain-on-disk).
 
 ## See work that is running
 

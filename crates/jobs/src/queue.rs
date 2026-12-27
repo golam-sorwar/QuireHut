@@ -269,6 +269,14 @@ struct Inner {
 #[derive(Clone)]
 pub struct Queue(Arc<Inner>);
 
+/// Estimates held by started tasks, including paused workers. No paths leave the queue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Reservations {
+    pub memory_mib: u64,
+    pub encoder_slots: usize,
+    pub drafts: usize,
+}
+
 /// What everything in the queue does together.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Overview {
@@ -578,6 +586,21 @@ impl Queue {
     pub fn output(&self, handle: &str) -> Option<Output> {
         self.0.lock().outputs.get(handle).cloned()
     }
+    /// Project the current policy onto a fresh reading without replacing the dispatcher's cached sample.
+    pub fn capacity(&self, computer: &Computer) -> (usize, Bounds) {
+        let s = self.0.lock();
+        (s.running, bounds(s.resource, computer, s.held))
+    }
+
+    pub fn reservations(&self) -> Reservations {
+        let s = self.0.lock();
+        Reservations {
+            memory_mib: s.held,
+            encoder_slots: s.cards,
+            drafts: s.outputs.values().filter(|o| !o.saved).count(),
+        }
+    }
+
     /// Results nobody saved yet.
     pub fn drafts(&self) -> Vec<PathBuf> {
         let s = self.0.lock();
@@ -1098,6 +1121,58 @@ mod tests {
                 Err(FfError::InputChanged)
             ));
         }
+    }
+
+    #[test]
+    fn projecting_capacity_includes_held_memory_without_changing_dispatch() {
+        let q = queue();
+        let computer = Computer {
+            cores: 8,
+            memory: 16_000,
+            free: Some(500),
+            battery: Some(false),
+        };
+        {
+            let mut s = q.0.lock();
+            s.resource = Resource::Auto;
+            s.held = 512;
+            s.running = 2;
+        }
+        let (running, limit) = q.capacity(&computer);
+        assert_eq!((running, limit.tasks, limit.memory), (2, 4, 912));
+        let (running, limit) = q.capacity(&Computer {
+            battery: Some(true),
+            ..computer
+        });
+        assert_eq!((running, limit.tasks), (2, 1));
+        assert_eq!(q.reservations().memory_mib, 512);
+        assert!(q.0.lock().computer.is_none());
+    }
+
+    #[test]
+    fn reading_reservations_counts_unsaved_outputs_and_keeps_the_queue_intact() {
+        let q = queue();
+        let dir = tempfile::tempdir().unwrap();
+        let handle = finished_image(&q, dir.path(), Target::Draft);
+        let need = Need {
+            memory: 512,
+            cards: 1,
+            disk: 0,
+        };
+        q.0.lock().take(need);
+        let first = q.reservations();
+        assert_eq!(
+            first,
+            Reservations {
+                memory_mib: 512,
+                encoder_slots: 1,
+                drafts: 1
+            }
+        );
+        assert_eq!(q.reservations(), first);
+        q.0.lock().give(need);
+        assert!(q.output(&handle).is_some());
+        assert_eq!(q.reservations().drafts, 1);
     }
 
     #[test]

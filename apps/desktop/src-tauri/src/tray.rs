@@ -1,15 +1,20 @@
 //! Controls beside the clock that work while the window is hidden. A system without such a place does without.
-use ff_broker::{Broker, Work};
-use std::{sync::Arc, time::Duration};
+use ff_broker::{Broker, CareMonitorStatus, Event, Work};
+use std::{
+    sync::Arc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 use tauri::{
-    menu::{Menu, MenuItem, PredefinedMenuItem},
+    menu::{Menu, MenuItem, PredefinedMenuItem, Submenu},
     tray::TrayIconBuilder,
-    AppHandle, Manager, Wry,
+    AppHandle, Emitter, Manager, Wry,
 };
 
 /// Kept while the controls are shown.
 pub struct Tray {
     state: MenuItem<Wry>,
+    care: Submenu<Wry>,
+    facts: Vec<MenuItem<Wry>>,
     pause: MenuItem<Wry>,
     stop: MenuItem<Wry>,
 }
@@ -45,9 +50,32 @@ fn words(w: Work) -> String {
     }
 }
 
+// IDs select fixed destinations. Menu labels and readings never become commands.
+const CARE_ROWS: [(&str, &str); 6] = [
+    ("care-status", "maintenance"),
+    ("care-space", "storage"),
+    ("care-processor", "performance"),
+    ("care-memory", "performance"),
+    ("care-power", "cleanup"),
+    ("care-jobs", "performance"),
+];
+
+fn destination(id: &str) -> Option<&'static str> {
+    CARE_ROWS.iter().find(|row| row.0 == id).map(|row| row.1)
+}
+
 fn build(app: &AppHandle) -> tauri::Result<Tray> {
     let item = |id: &str, text: &str, on: bool| MenuItem::with_id(app, id, text, on, None::<&str>);
+    let care = Submenu::new(app, "Computer Care off", false)?;
+    let mut facts = vec![];
+    for (id, _) in CARE_ROWS {
+        let row = item(id, "Waiting for a check", true)?;
+        care.append(&row)?;
+        facts.push(row);
+    }
     let t = Tray {
+        care,
+        facts,
         state: item("state", &words(Work::default()), false)?,
         pause: item("pause", "Pause all work", false)?,
         stop: item("stop", "Stop all work", false)?,
@@ -57,13 +85,21 @@ fn build(app: &AppHandle) -> tauri::Result<Tray> {
         item("quit", "Quit QuireHut", true)?,
     );
     let line = || PredefinedMenuItem::separator(app);
-    let menu = Menu::with_items(app, &[&t.state, &open, &line()?, &t.pause, &t.stop, &line()?, &quit])?;
+    let menu = Menu::with_items(
+        app,
+        &[&t.state, &t.care, &open, &line()?, &t.pause, &t.stop, &line()?, &quit],
+    )?;
     let mut tray = TrayIconBuilder::with_id("main").menu(&menu).tooltip("QuireHut");
     if let Some(i) = app.default_window_icon() {
         tray = tray.icon(i.clone());
     }
     tray.on_menu_event(|app, e| {
         let b = app.state::<Arc<Broker>>().inner().clone();
+        if let Some(section) = destination(e.id.as_ref()) {
+            show(app);
+            let _ = app.emit_to("main", "app", Event::CareOpen(section.into()));
+            return;
+        }
         match e.id.as_ref() {
             "show" => show(app),
             // Asked again at the moment of the choice, because the words may be a second old.
@@ -88,11 +124,103 @@ fn build(app: &AppHandle) -> tauri::Result<Tray> {
     Ok(t)
 }
 
+fn monitoring(status: &ff_broker::CareMonitorStatus) -> &'static str {
+    if status.error {
+        "Computer Care needs attention"
+    } else if !status.running {
+        "Computer Care off"
+    } else if status.low_space {
+        "Computer Care · Low space"
+    } else if status.high_cpu {
+        "Computer Care · High CPU"
+    } else {
+        "Computer Care monitoring"
+    }
+}
+
+// An older check can still carry an active warning. Never show its measurements
+// as current after a clock change, a long sleep or a missed interval.
+fn age(status: &CareMonitorStatus) -> Option<u64> {
+    if !status.running {
+        return None;
+    }
+    let last = status.history.first()?;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_millis() as u64;
+    let elapsed = now.checked_sub(last.at)?;
+    (elapsed <= u64::from(status.settings.interval_minutes) * 120_000).then_some(elapsed / 60_000)
+}
+
+fn amount(bytes: u64) -> String {
+    if bytes == 0 {
+        return "0 B".into();
+    }
+    if bytes < 1 << 20 {
+        return "Under 1 MiB".into();
+    }
+    if bytes < 1 << 30 {
+        return format!("{} MiB", bytes >> 20);
+    }
+    format!("{:.1} GiB", bytes as f64 / (1_u64 << 30) as f64)
+}
+
+fn facts(status: &CareMonitorStatus, minutes: Option<u64>, work: Work) -> [String; 6] {
+    let last = status.history.first().filter(|_| status.running && minutes.is_some());
+    let latest = match last.map(|row| row.reason.as_str()) {
+        _ if status.error => "Review check settings".into(),
+        _ if !status.running => "Checks off".into(),
+        None if status.history.is_empty() => "Waiting for a check".into(),
+        None => "Reading out of date".into(),
+        Some("quiet") => "Quiet hours".into(),
+        Some("work") => "Waiting for work to finish".into(),
+        Some("power") => "Waiting for external power".into(),
+        Some("checked") => match minutes {
+            Some(0) => "Checked just now".into(),
+            Some(m) => format!("Checked {m} min ago"),
+            None => "Time unknown".into(),
+        },
+        _ => "Not checked".into(),
+    };
+    let space = if status.settings.minimum_gib == 0 {
+        "Check off".into()
+    } else {
+        last.and_then(|s| s.free).map_or_else(|| "Unavailable".into(), amount)
+    };
+    let cpu = if status.settings.cpu_percent == 0 {
+        "Check off".into()
+    } else {
+        last.and_then(|s| s.cpu)
+            .map_or_else(|| "Unavailable".into(), |n| format!("{n}%"))
+    };
+    let memory = last
+        .and_then(|s| s.free_memory_mib)
+        .and_then(|n| n.checked_mul(1 << 20))
+        .map_or_else(|| "Unavailable".into(), amount);
+    let power = match last.and_then(|s| s.on_battery) {
+        Some(true) => "Battery",
+        Some(false) => "External",
+        None => "Unavailable",
+    };
+    [
+        format!("Status · {latest}"),
+        format!("Temporary space free · {space}"),
+        format!("Processor · {cpu}"),
+        format!("Est. available memory · {memory}"),
+        format!("Power · {power}"),
+        format!("QuireHut · {}", words(work)),
+    ]
+}
+
 fn update(app: &AppHandle) {
     let (Some(t), Some(b)) = (app.try_state::<Tray>(), app.try_state::<Arc<Broker>>()) else {
         return;
     };
     let w = b.work();
+    let status = b.care_monitor();
+    let _ = t.care.set_text(monitoring(&status));
+    let _ = t.care.set_enabled(status.running || status.error);
+    for (row, label) in t.facts.iter().zip(facts(&status, age(&status), w)) {
+        let _ = row.set_text(label);
+    }
     let _ = t.state.set_text(words(w));
     let _ = t
         .pause
@@ -110,10 +238,12 @@ pub fn start(app: &AppHandle) {
     app.manage(t);
     let app = app.clone();
     std::thread::spawn(move || {
-        let mut last = Work::default();
+        let mut last = (Work::default(), 0, None);
         loop {
             std::thread::sleep(Duration::from_secs(1));
-            let now = app.state::<Arc<Broker>>().work();
+            let b = app.state::<Arc<Broker>>();
+            let status = b.care_monitor();
+            let now = (b.work(), status.revision, age(&status));
             if now != last {
                 last = now;
                 update(&app);
@@ -129,6 +259,67 @@ pub fn here(app: &AppHandle) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn system_care_reports_attention_before_normal_monitoring() {
+        let mut status = ff_broker::CareMonitorStatus::default();
+        assert_eq!(monitoring(&status), "Computer Care off");
+        status.running = true;
+        assert_eq!(monitoring(&status), "Computer Care monitoring");
+        status.high_cpu = true;
+        assert_eq!(monitoring(&status), "Computer Care · High CPU");
+        status.low_space = true;
+        assert_eq!(monitoring(&status), "Computer Care · Low space");
+        status.error = true;
+        assert_eq!(monitoring(&status), "Computer Care needs attention");
+    }
+
+    #[test]
+    fn only_known_fact_ids_open_existing_sections() {
+        for (id, section) in CARE_ROWS {
+            assert_eq!(destination(id), Some(section));
+            assert!(matches!(section, "maintenance" | "storage" | "performance" | "cleanup"));
+        }
+        assert_eq!(destination("pause"), None);
+        assert_eq!(destination("care-remove"), None);
+        assert_eq!(destination("care-status/../"), None);
+    }
+
+    #[test]
+    fn warnings_and_old_measurements_do_not_invent_current_readings() {
+        let mut status = CareMonitorStatus {
+            running: true,
+            ..Default::default()
+        };
+        status.history.push(Default::default());
+        let sample = &mut status.history[0];
+        sample.free = Some(0);
+        sample.cpu = Some(47);
+        sample.free_memory_mib = Some(1536);
+        sample.on_battery = Some(true);
+        sample.reason = "checked".into();
+        let work = Work { files: 2, paused: true };
+        let now = facts(&status, Some(0), work);
+        assert!(now[0].contains("just now"));
+        assert!(now[1].contains("0 B"));
+        assert!(now[2].contains("47%"));
+        assert!(now[3].contains("1.5 GiB"));
+        assert!(now[4].contains("Battery"));
+        assert!(now[5].contains("Paused, 2 files"));
+        status.low_space = true;
+        let old = facts(&status, None, work);
+        assert!(old[0].contains("out of date"));
+        assert!(old[1..5].iter().all(|s| s.ends_with("Unavailable")));
+        assert!(old[5].contains("2 files"));
+        status.settings.cpu_percent = 0;
+        status.settings.minimum_gib = 0;
+        let disabled = facts(&status, Some(2), work);
+        assert!(disabled[1].ends_with("Check off"));
+        assert!(disabled[2].ends_with("Check off"));
+        status.running = false;
+        assert!(age(&status).is_none());
+        assert!(facts(&status, Some(1), work)[3].ends_with("Unavailable"));
+    }
+
     #[test]
     fn the_symbol_says_what_is_left() {
         let w = |files, paused| words(Work { files, paused });

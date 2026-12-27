@@ -6,25 +6,25 @@ Sizes below are approximate (based on 1.0.0). Verify the actual file size and ch
 
 | Your computer | Download | Approx. size | Then |
 | --- | --- | --- | --- |
-| **Windows 10 or 11** | [**Download for Windows** (.exe)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.0.1/QuireHut-windows-x64-setup.exe) | ~433 MB | Open the file |
-| **Mac with Apple silicon** (M1 or later) | [**Download for Apple silicon** (.dmg)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.0.1/QuireHut-macos-apple-silicon.dmg) | ~164 MB | Drag the application to *Applications* |
-| **Mac with Intel** | [**Download for Intel Mac** (.dmg)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.0.1/QuireHut-macos-intel.dmg) | ~175 MB | Drag the application to *Applications* |
-| **Ubuntu 24.04, Debian 13** or later | [**Download for Ubuntu and Debian** (.deb)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.0.1/QuireHut-linux-x64.deb) | ~170 MB | `sudo apt install ./QuireHut-linux-x64.deb` |
-| **Other recent Linux** | [**Download the AppImage**](https://github.com/golam-sorwar/QuireHut/releases/download/v1.0.1/QuireHut-linux-x64.AppImage) | ~238 MB | `chmod +x` the file and open it |
-| Linux x64 with GTK 3 and Python 3 (PyGObject) | [Graphical setup (.tar.gz)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.0.1/QuireHut-linux-x64-setup.tar.gz) | ~237 MB | Extract the archive, then run `python3 QuireHut-Setup/install.py` |
+| **Windows 10 or 11** | [**Download for Windows** (.exe)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.1.0/QuireHut-windows-x64-setup.exe) | ~433 MB | Open the file |
+| **Mac with Apple silicon** (M1 or later) | [**Download for Apple silicon** (.dmg)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.1.0/QuireHut-macos-apple-silicon.dmg) | ~164 MB | Drag the application to *Applications* |
+| **Mac with Intel** | [**Download for Intel Mac** (.dmg)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.1.0/QuireHut-macos-intel.dmg) | ~175 MB | Drag the application to *Applications* |
+| **Ubuntu 24.04, Debian 13** or later | [**Download for Ubuntu and Debian** (.deb)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.1.0/QuireHut-linux-x64.deb) | ~170 MB | `sudo apt install ./QuireHut-linux-x64.deb` |
+| **Other recent Linux** | [**Download the AppImage**](https://github.com/golam-sorwar/QuireHut/releases/download/v1.1.0/QuireHut-linux-x64.AppImage) | ~238 MB | `chmod +x` the file and open it |
+| Linux x64 with GTK 3 and Python 3 (PyGObject) | [Graphical setup (.tar.gz)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.1.0/QuireHut-linux-x64-setup.tar.gz) | ~237 MB | Extract the archive, then run `python3 QuireHut-Setup/install.py` |
 
 Not sure which Mac you have? Open **Apple menu → About This Mac**. "Chip: Apple" means Apple silicon.
 
 ## Supporting files
 
-Everyday users only need one installer above plus [SHA256SUMS.txt](https://github.com/golam-sorwar/QuireHut/releases/download/v1.0.1/SHA256SUMS.txt) to verify it. The release also includes:
+Everyday users only need one installer above plus [SHA256SUMS.txt](https://github.com/golam-sorwar/QuireHut/releases/download/v1.1.0/SHA256SUMS.txt) to verify it. The release also includes:
 
 - **Update packages and signatures** (`QuireHut-macos-apple-silicon.app.tar.gz`, `QuireHut-macos-intel.app.tar.gz`, `latest.json` and the five `.sig` files) used by **Settings → Updates**.
 - **Source archive** (`QuireHut-media-source.tar`) containing the corresponding source for bundled media engines.
 
 ## The first start
 
-Windows and macOS may display an unknown publisher warning. Keep your system's protections turned on and check the file's SHA-256 checksum against [SHA256SUMS.txt](https://github.com/golam-sorwar/QuireHut/releases/download/v1.0.1/SHA256SUMS.txt) from the same release before opening it.
+Windows and macOS may display an unknown publisher warning. Keep your system's protections turned on and check the file's SHA-256 checksum against [SHA256SUMS.txt](https://github.com/golam-sorwar/QuireHut/releases/download/v1.1.0/SHA256SUMS.txt) from the same release before opening it.
 
 - **Windows (PowerShell):** `Get-FileHash .\QuireHut-windows-x64-setup.exe -Algorithm SHA256`
 - **macOS (Terminal):** `shasum -a 256 QuireHut-macos-apple-silicon.dmg` (or `QuireHut-macos-intel.dmg`)
@@ -37,9 +37,16 @@ Continue only if the checksum matches, you trust the source and your device poli
 
 **When to stop:** do not open the file if its SHA-256 does not match `SHA256SUMS.txt`, if you downloaded it from an unfamiliar source, or if your system reports a different warning such as malware. See the [download safety guide](https://github.com/golam-sorwar/QuireHut/blob/main/docs/download-safety.md) and the [install guide](https://github.com/golam-sorwar/QuireHut#install).
 
-## New in 1.0.1
+## New in 1.1.0
 
-This maintenance release adds checks that upgrades from 1.0.0 keep your settings and recent files. It also checks the installers, update signatures and release notes together before publication.
+Open **Computer Care** for a local check of storage, apps, performance and privacy. You choose which folders to include and what to change.
+
+- See how much space is hidden and which app manages it. The map shows what it couldn’t measure.
+- Review items that start with your computer. Check what’s busy and get help with slowdowns.
+- Preview selected files and move supported items to Safety Net. You can restore them later. Moving them there frees no space. Removing an app or permanently deleting files is a separate choice.
+- Open files from your desktop and find pinned tools more easily in the sidebar.
+
+After an update, macOS may ask for access again. You can leave folders out of Computer Care and review your choices in Privacy.
 
 To update, open **Settings → Updates** or install over your existing version.
 

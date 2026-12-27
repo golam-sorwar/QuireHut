@@ -1,5 +1,7 @@
 /** Where a tool opens. Pure decisions so Home, search and the palette share one route. */
 
+import { sections, type Section } from './system-care/contract';
+
 export type RouteValues = Record<string, string>;
 
 export const PRIMARY = ['home', 'tools', 'batch', 'history', 'settings'] as const;
@@ -31,7 +33,7 @@ export const FRESH_HOME = [
   'markdown-studio',
 ] as const;
 
-export type Family = 'PDF' | 'Image' | 'Media' | 'Markdown' | 'Data' | 'Files' | 'Capture' | 'Developer' | 'Batch';
+export type Family = 'PDF' | 'Image' | 'Media' | 'Markdown' | 'Data' | 'Files' | 'Capture' | 'Developer' | 'System' | 'Batch';
 
 const PDF_MODES = new Set(['view', 'edit', 'add', 'annotate', 'form', 'redact', 'pages']);
 
@@ -45,6 +47,7 @@ export function familyOf(id: string, group: string): Family {
   if (id === 'files' || id === 'copy-files') return 'Files';
   if (id === 'capture') return 'Capture';
   if (id === 'developer-tools') return 'Developer';
+  if (id === 'system-care') return 'System';
   if (id === 'batch') return 'Batch';
   if (id === 'markdown-studio' || id === 'markdown-to-pdf' || id === 'pdf-to-markdown') return 'Markdown';
   if (group === 'Video Tools' || group === 'Audio Tools' || id === 'repair-media') return 'Media';
@@ -120,7 +123,18 @@ export function decideOpen(tool: { view: string; mode?: string; panel?: string; 
   return { do: 'tool' };
 }
 
+const carePhrases: Record<Section, string[]> = {
+  cleanup: ['system cleanup', 'cleanup', 'clean up', 'make room', 'temporary files'],
+  storage: ['storage', 'disk space', 'folder size'],
+  apps: ['apps', 'apps & startup', 'apps and startup', 'startup', 'background apps', 'login items'],
+  privacy: ['privacy', 'browser cleanup', 'browser privacy'],
+  performance: ['performance', 'job delay', 'slow jobs'],
+  maintenance: ['maintenance', 'system readiness'],
+};
+export const careAliases = 'system care ' + sections.flatMap((section) => carePhrases[section]).join(' ');
+
 const DIRECT: { phrase: string; tool: string; values: RouteValues }[] = [
+  ...sections.flatMap((section) => carePhrases[section].map((phrase) => ({ phrase, tool: 'system-care', values: { section } }))),
   { phrase: 'email sandbox', tool: 'developer-tools', values: { utility: 'email' } },
   { phrase: 'make a zip', tool: 'files', values: { section: 'archives' } },
   { phrase: 'archives', tool: 'files', values: { section: 'archives' } },
@@ -154,7 +168,13 @@ const DIRECT: { phrase: string; tool: string; values: RouteValues }[] = [
 export function directAction(query: string): { tool: string; values: RouteValues } | null {
   const q = query.trim().toLowerCase();
   if (!q) return null;
-  const hits = DIRECT.filter((d) => q === d.phrase || (d.phrase.includes(' ') && q.includes(d.phrase)));
+  const hits = DIRECT.filter(
+    (d) =>
+      q === d.phrase ||
+      (d.tool === 'system-care'
+        ? q === 'system care ' + d.phrase || q === 'computer care ' + d.phrase
+        : d.phrase.includes(' ') && q.includes(d.phrase)),
+  );
   hits.sort((a, b) => b.phrase.length - a.phrase.length);
   const hit = hits[0];
   return hit ? { tool: hit.tool, values: { ...hit.values } } : null;

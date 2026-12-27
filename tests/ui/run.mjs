@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -226,6 +226,581 @@ const flows = {
     assert.equal(JSON.parse(await result.inputValue()).length, 600);
     await input.fill('{"last":true}');
     assert.deepEqual(JSON.parse(await result.inputValue()), { last: true });
+  },
+  async 'system-care'({ page, answer, out, tool, view, shot, fx, home }) {
+    const dir = join(out, 'Review sample');
+    mkdirSync(dir);
+    mkdirSync(join(dir, 'Subfolder'));
+    writeFileSync(join(dir, 'Example.txt'), 'saved');
+    writeFileSync(join(dir, 'Subfolder', 'Nested.txt'), 'other');
+    const before = digest(join(dir, 'Example.txt'));
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await tool('Computer Care');
+    const care = view().locator('.system-care');
+    const active = care.getByRole('tabpanel');
+    const back = () => active.getByTestId('sc-task-back').click();
+    const chooseTask = (id) => active.getByTestId('sc-task-' + id).click();
+    const room = (label) => care.getByRole('tab', { name:label, exact:true }).click();
+    const tools = async label => {
+      await room(label);
+      await active.getByTestId('sc-all-tools').click();
+    };
+    await active.getByTestId('sc-start-check').waitFor();
+    assert.equal(await care.getByRole('tab').count(),8);
+    await page.waitForTimeout(460);
+    await shot('care-cleanup');
+    await care.getByRole('button', { name: 'Expand workspace' }).click();
+    for (const [width, height] of [[1790, 1135],[2560, 1400]]) {
+      await page.setViewportSize({ width, height });
+      const tabs=await care.getByRole('tablist').boundingBox();
+      const panel=await active.boundingBox();
+      assert.ok(tabs.x<=32&&panel.x>=tabs.x+tabs.width-1&&width-panel.x-panel.width<=32,'navigation and content fill the workspace');
+      assert.ok(await care.getByRole('tablist').evaluate(el=>el.clientHeight>=el.scrollHeight-1));
+    }
+    await shot('care-wide');
+    await care.getByRole('button', { name: 'Restore workspace' }).click();
+    await page.setViewportSize({ width: 1440, height: 900 });
+    for(const [name,size] of [['.cache',1010],['.gradle/caches',2052],['.cargo/registry/cache',1350],['Downloads',4120]]){
+      const target=join(home,name);
+      mkdirSync(target,{recursive:true});
+      writeFileSync(join(target,'Measure.pdf'),Buffer.alloc(size));
+    }
+    // Only the isolated test account has these invented cache contents.
+    const cacheDir = join(home, '.npm', '_cacache', 'content-v2', 'sha512', 'aa', 'bb');
+    const cacheFile = join(cacheDir, 'c'.repeat(124));
+    mkdirSync(cacheDir, { recursive: true });
+    writeFileSync(cacheFile, 'A synthetic package cache');
+    utimesSync(cacheFile, 100000, 100000);
+    const original = digest(cacheFile);
+    const start = active.getByTestId('sc-start-check');
+    await start.focus();
+    await page.keyboard.press('Enter');
+    await active.getByTestId('sc-results').waitFor();
+    assert.equal(await active.locator('article.result').count(), 5);
+    assert(await active.getByRole('button',{name:'Fix it'}).isVisible());
+    assert.equal(await active.getByTestId('sc-check-apply').count(),0);
+    await page.waitForTimeout(500);
+    await shot('care-check');
+    await page.setViewportSize({ width: 1024, height: 640 });
+    assert(await active.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+    await shot('care-results-small');
+    const warnings = active.getByTestId('sc-warning-choice');
+    await warnings.getByRole('button', { name: 'No', exact: true }).click();
+    await warnings.waitFor({state:'hidden'});
+    assert(await active.evaluate((el) => {
+      const row = el.querySelector('.links');
+      return [...el.querySelectorAll('article.result button')].every((b) => b.getBoundingClientRect().bottom <= row.getBoundingClientRect().top + 1);
+    }), 'every result action must be clear of the plan bar');
+    await active.getByTestId('sc-check-performance').click();
+    await active.getByTestId('sc-process-memoryBytes').waitFor();
+    await care.getByTestId('sc-return').click();
+    await active.getByTestId('sc-results').waitFor();
+    await page.setViewportSize({ width: 1440, height: 900 });
+    // Windows resolves the real profile via a system API. Never select a candidate there.
+    if (process.platform !== 'win32') {
+      await active.getByTestId('sc-check-cleanup').click();
+      const entry = active.getByTestId('sc-check-item');
+      await entry.waitFor();
+      assert.equal(await entry.count(), 1);
+      assert(await active.getByTestId('sc-review-plan').isDisabled());
+      assert(!(await entry.isChecked()));
+      await entry.check();
+      await room('Space');
+      await active.getByTestId('sc-folder-prompt').waitFor();
+      await active.getByTestId('sc-decline-folders').click();
+      await active.getByTestId('sc-folder-prompt').waitFor({state:'hidden'});
+      await care.getByTestId('sc-space-preferences').click();
+      const access=page.getByTestId('sc-home-choice');
+      assert(!(await access.isChecked()));
+      // The first map appears promptly. The deep pass also measures system
+      // folders on the runner and has its own five-minute broker budget.
+      const completedMap = page.waitForResponse(response => {
+        if (!response.url().endsWith('/call')) return false;
+        const request = response.request().postDataJSON();
+        return request?.do === 'careSpaceDeep' && request.personal && request.libraries;
+      }, { timeout: 310000 });
+      await access.check();
+      await page.getByRole('dialog').getByRole('button',{name:'Done'}).click();
+      const hidden=active.getByTestId('sc-hidden-open');
+      await hidden.waitFor();
+      const response = await completedMap;
+      assert.equal(response.status(), 200, 'the opted-in map finished');
+      const map = await response.json();
+      assert.equal(map.space.continuing, false);
+      assert(map.space.hidden?.length > 0, 'the completed map includes the hidden fixtures');
+      const measured = map.space.hidden.reduce((total, row) => total + row.allocated, 0);
+      assert.equal(map.space.visible + measured + map.space.unknown, map.capacity - map.free);
+      await page.waitForFunction(()=>document.querySelector('[data-testid="sc-hidden-open"]')?.textContent.includes('hidden places'));
+      await hidden.click();
+      await active.getByTestId('sc-hidden').waitFor();
+      await active.getByText('What happens if it goes?').waitFor();
+      await shot('care-hidden');
+      await active.getByTestId('sc-hidden-back').click();
+      await active.getByTestId('sc-space-tools').click();
+      await page.waitForTimeout(410);
+      await shot('care-drive');
+      const downloaded=join(home,'Downloads','Measure.pdf');
+      const organised=join(home,'Downloads','Documents','Measure.pdf');
+      const hash=digest(downloaded);
+      const tidy=active.getByRole('region',{name:'Organise Downloads'});
+      await active.getByTestId('sc-space-action-tidy').click();
+      await tidy.getByRole('button',{name:'Choose files in Downloads'}).click();
+      const selected=tidy.getByLabel('Move Measure.pdf');
+      await selected.waitFor();
+      assert(!(await selected.isChecked()));
+      await selected.check();
+      await tidy.getByRole('button',{name:'Review selection'}).click();
+      assert(!existsSync(organised));
+      await shot('care-downloads-review');
+      await tidy.getByRole('button',{name:'Move 1 file',exact:true}).click();
+      await tidy.getByText('Results in Downloads').waitFor();
+      assert(!existsSync(downloaded));
+      assert.equal(digest(organised),hash);
+      await tidy.getByRole('button',{name:'Review undo'}).click();
+      await tidy.getByLabel('Return Measure.pdf').check();
+      await tidy.getByRole('button',{name:'Review selection'}).click();
+      await tidy.getByRole('button',{name:'Return 1 file',exact:true}).click();
+      await tidy.getByText('Results in Downloads').waitFor();
+      assert(!existsSync(organised));
+      assert.equal(digest(downloaded),hash);
+      await active.getByTestId('sc-space-action-tidy').click();
+      await room('Overview');
+      assert(await entry.isChecked(),'room changes preserve the shared selection');
+      await shot('care-review');
+      await active.getByTestId('sc-review-plan').click();
+      const move = active.getByTestId('sc-check-apply');
+      assert(await move.isDisabled());
+      assert.equal(digest(cacheFile), original);
+      await active.getByTestId('sc-check-closed').check();
+      await shot('care-plan');
+      await move.click();
+      await active.getByTestId('sc-check-finished').waitFor();
+      assert(!existsSync(cacheFile));
+      await shot('care-receipt');
+      await active.getByTestId('sc-check-undo').click();
+      await active.getByTestId('sc-check-outcome').getByText(/1 restored/).waitFor();
+      assert.equal(digest(cacheFile), original);
+    }
+    await active.getByRole('button', { name: 'Done', exact: true }).click();
+    await start.waitFor();
+    if (process.platform !== 'win32') {
+      // The identity from the preview must not authorise a later replacement.
+      await start.click();
+      await active.getByTestId('sc-check-cleanup').click();
+      await active.getByTestId('sc-check-item').check();
+      await active.getByTestId('sc-review-plan').click();
+      await active.getByTestId('sc-check-closed').check();
+      renameSync(cacheFile, join(out, 'Earlier cache'));
+      writeFileSync(cacheFile, 'Different cache');
+      const replacement = digest(cacheFile);
+      await active.getByTestId('sc-check-apply').click();
+      await active.getByTestId('sc-check-outcome').getByText(/1 skipped/).waitFor();
+      assert.equal(digest(cacheFile), replacement);
+      assert.equal(digest(join(out, 'Earlier cache')), original);
+      assert.equal(await active.getByTestId('sc-check-undo').count(), 0);
+      await shot('care-changed');
+      await active.getByRole('button', { name: 'Done', exact: true }).click();
+      renameSync(cacheFile, join(out, 'Replacement cache'));
+      renameSync(join(out, 'Earlier cache'), cacheFile);
+    }
+    await start.click();
+    await active.getByTestId('sc-stop-check').click();
+    await active.getByText('Check cancelled').waitFor();
+    await active.getByRole('button', { name: 'Done', exact: true }).click();
+    assert.equal(digest(cacheFile), original);
+    const iconMotion = (selector) => care.locator(selector).first().evaluate(icon => getComputedStyle(icon).animationName);
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await room('Clean up');
+    assert.equal(await iconMotion('[aria-selected=true] > .care-object'), 'care-arrive');
+    assert.equal(await iconMotion('.room-scene .figure .care-object'), 'care-arrive');
+    await active.getByTestId('sc-all-tools').click();
+    assert.equal(await iconMotion('.choice:visible .tile'), 'care-arrive');
+    if (process.platform !== 'win32') {
+      await chooseTask('extra');
+      assert.equal(await iconMotion('.trail:visible .detail-icon'), 'care-arrive');
+      await active.getByTestId('sc-extra-check').click();
+      await active.getByText(/Managed elsewhere · No files selected/).waitFor();
+      await shot('care-extra');
+      await back();
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      await chooseTask('trash');
+      assert.equal(await iconMotion('.trail:visible .detail-icon'), 'none');
+      assert.equal(await iconMotion('[aria-selected=true] > .care-object'), 'none');
+      await page.emulateMedia({ reducedMotion: null });
+      if (process.platform === 'darwin') {
+        await active.getByTestId('sc-trash-access').click();
+        await active.getByTestId('sc-permission-protected').click();
+        await active.getByTestId('sc-permission-review').click();
+        await active.getByTestId('sc-permission-continue').click();
+        await active.getByTestId('sc-permission-off').waitFor();
+        await tools('Clean up');
+        await chooseTask('trash');
+      }
+      await active.getByTestId('sc-trash-check').click();
+      await active.getByText(/File sizes can differ/).waitFor();
+      assert.equal(await active.getByRole('button', { name: /empty trash/i }).count(), 0);
+      await shot('care-trash');
+      await back();
+    }
+    await care.getByTestId('sc-guide').click();
+    await active.getByTestId('sc-goal-export').click();
+    await shot('care-guide');
+    await active.getByTestId('sc-suggested').click();
+    await active.getByTestId('sc-readiness-advice').waitFor();
+    await back();
+    await tools('Clean up');
+    await care.getByTestId('sc-guide').click();
+    await active.getByTestId('sc-goal-launch').click();
+    await active.getByTestId('sc-suggested').click();
+    const inventoryDetails = active.locator('details').filter({ has: page.getByLabel('App evidence') });
+    await inventoryDetails.locator('summary').click();
+    await active.getByLabel('App evidence').waitFor();
+    assert.equal(await active.getByLabel('App evidence').inputValue(), 'startup');
+    await inventoryDetails.locator('summary').click();
+    assert(await active.getByLabel('App evidence').isHidden());
+    await back();
+    await tools('Clean up');
+    const copy = join(out, 'Extra.txt');
+    writeFileSync(copy, 'saved');
+    await answer(join(dir, 'Example.txt'), copy);
+    await care.getByTestId('sc-copies').click();
+    const item = care.getByTestId('sc-clean-item');
+    await item.waitFor();
+    assert(!(await item.isChecked()));
+    await item.check();
+    await care.getByTestId('sc-clean-preview').click();
+    const summary = page.getByTestId('sc-clean-summary');
+    await summary.waitFor();
+    assert((await summary.innerText()).includes('Extra.txt'));
+    assert(!(await summary.innerText()).includes(dir));
+    assert.equal(digest(copy), before);
+    await shot('care-preview');
+    await page.getByTestId('sc-clean-cancel').click();
+    assert.equal(digest(copy), before);
+    await care.getByTestId('sc-clean-preview').click();
+    await page.getByTestId('sc-clean-confirm').click();
+    await care.getByTestId('sc-clean-undo').waitFor();
+    assert(!existsSync(copy));
+    assert.equal(digest(join(dir, 'Example.txt')), before);
+    await shot('care-undo');
+    await care.getByTestId('sc-clean-undo').click();
+    await page.getByTestId('sc-clean-confirm').click();
+    await care.getByTestId('sc-clean-results').getByText(/Restored/).first().waitFor();
+    assert.equal(digest(copy), before);
+    await care.getByRole('tab', { name: 'Clean up' }).press('ArrowDown');
+    await care.getByTestId('sc-storage-panel').waitFor();
+    await answer(dir);
+    await care.getByTestId('sc-choose-folder').click();
+    await care.getByText('Example.txt', { exact: true }).waitFor();
+    assert(await care.getByLabel('Include subfolders').isChecked());
+    await care.getByText('Subfolder',{exact:true}).waitFor();
+    await care.getByLabel('Include subfolders').uncheck();
+    await care.getByText('Subfolder',{exact:true}).waitFor({state:'hidden'});
+    await care.getByLabel('Include subfolders').check();
+    await care.getByText('Subfolder', { exact: true }).waitFor();
+    assert(!((await care.innerText()).includes('Nested.txt')));
+    assert(!(await care.innerText()).includes(dir));
+    await shot('care-storage');
+    await active.getByRole('button', { name: /Inspect Example.txt/ }).click();
+    await active.getByTestId('sc-reference').click();
+    await active.locator('[data-testid="sc-reference"][aria-pressed="true"]').waitFor();
+    await active.getByRole('button', { name: 'Open folder Subfolder', exact: true }).click();
+    await active.getByText('Nested.txt', { exact: true }).waitFor();
+    await shot('care-subfolder');
+    await active.getByLabel('Parent folders').getByRole('button').first().click();
+    await active.getByText('Example.txt', { exact: true }).waitFor();
+    await active.getByTestId('sc-reference').click();
+    await active.locator('[data-testid="sc-reference"][aria-pressed="false"]').waitFor();
+    await back();
+    await chooseTask('growth');
+    await active.getByTestId('sc-save-totals').click();
+    const saved = active.getByTestId('sc-saved-readings');
+    await saved.getByText('Reading saved on this device.').waitFor();
+    assert(!(await saved.innerText()).includes('Example.txt'));
+    await saved.getByRole('button', { name: /Remove reading from/ }).click();
+    await saved.getByText('Reading removed.').waitFor();
+    await back();
+    await chooseTask('archive');
+    const archive = join(out, 'Second folder');
+    mkdirSync(archive);
+    writeFileSync(join(archive, 'Archive.txt'), 'saved');
+    await answer(archive);
+    await active.getByTestId('sc-archive-folder').click();
+    await active.getByRole('table', { name: 'Archive listing comparison' }).getByText('Archive.txt').waitFor();
+    assert(!(await active.innerText()).includes(archive));
+    await shot('care-archive');
+    await answer(archive);
+    await active.getByTestId('sc-archive-content').click();
+    const compared=active.getByRole('table',{name:'Archive content comparison'});
+    await compared.getByText('Same content as',{exact:false}).waitFor();
+    assert.match(await compared.innerText(),/Archive[.]txt/);
+    assert(!(await compared.innerText()).includes(archive));
+    assert.equal(digest(join(archive,'Archive.txt')),before);
+    await shot('care-archive-verified');
+    await back();
+    await chooseTask('copies');
+    await care.getByTestId('sc-compare').click();
+    await care.getByTestId('sc-duplicates').getByText(/No exact matches found/).waitFor();
+    if (process.platform !== 'win32') {
+      const another = join(dir,'Subfolder','Other.txt');
+      writeFileSync(another,'saved');
+      const second=join(dir,'Second.txt');
+      const keeper=join(dir,'Subfolder','Nested.txt');
+      writeFileSync(second,'other');
+      const otherHash=digest(keeper);
+      await active.getByTestId('sc-compare').click();
+      const matches=active.getByTestId('sc-duplicates');
+      const disclosures=matches.locator('details.match summary');
+      await disclosures.nth(1).waitFor();
+      await disclosures.first().click();
+      await disclosures.nth(1).click();
+      const extra=matches.getByRole('checkbox',{name:/Move Other.txt/});
+      assert(await extra.isDisabled());
+      await matches.getByRole('radio',{name:/Keep Example.txt/}).check();
+      assert(!(await extra.isChecked()));
+      await extra.check();
+      await matches.getByRole('radio',{name:/Keep Nested.txt/}).check();
+      await matches.getByRole('checkbox',{name:/Move Second.txt/}).check();
+      await matches.getByTestId('sc-review-exact').click();
+      await active.getByTestId('sc-review-plan').click();
+      const keepers=await active.getByTestId('sc-confirm-keeper').allInnerTexts();
+      assert.equal(keepers.length,2);
+      assert.match(keepers.join(' '),/Keep .*Example[.]txt/);
+      assert.match(keepers.join(' '),/Keep .*Nested[.]txt/);
+      assert.equal(digest(second),otherHash);
+      assert.equal(digest(another),before);
+      await active.getByTestId('sc-check-closed').check();
+      await active.getByTestId('sc-check-apply').click();
+      await active.getByTestId('sc-check-finished').waitFor();
+      assert(!existsSync(another));
+      assert(!existsSync(second));
+      assert.equal(digest(keeper),otherHash);
+      assert.equal(digest(join(dir,'Example.txt')),before);
+      await active.getByTestId('sc-check-undo').click();
+      await active.getByTestId('sc-check-outcome').getByText(/2 restored/).waitFor();
+      assert.equal(digest(another),before);
+      assert.equal(digest(second),otherHash);
+      assert.equal(digest(keeper),otherHash);
+      await shot('care-verified-copy');
+      await active.getByRole('button',{name:'Done',exact:true}).click();
+    }
+    await tools('Speed');
+    await chooseTask('activity');
+    await active.getByTestId('sc-performance-again').click();
+    const load = care.getByTestId('sc-performance-cpu');
+    await load.filter({ hasText: /%|Unavailable/ }).waitFor();
+    assert.match(await load.innerText(), /^(100|[0-9]{1,2})%$|^Unavailable$/);
+    await shot('care-sampling');
+    await care.getByTestId('sc-performance-stop').click();
+    await back();
+    await chooseTask('processes');
+    const orderByMemory = active.getByTestId('sc-process-memoryBytes');
+    await orderByMemory.click();
+    assert.equal(await orderByMemory.getAttribute('aria-pressed'), 'true');
+    // The busiest app may have started between readings. Compare the same named group.
+    const processNames = active.getByRole('group',{name:'Process groups'}).locator('.name bdi');
+    assert(await processNames.count() > 0 && await processNames.count() <= 10);
+    const beforeSample = await processNames.allTextContents();
+    const resample = active.getByTestId('sc-process-check');
+    await resample.click();
+    await until(async () => await resample.isEnabled(), 'the second sample finishes');
+    const common = (await processNames.allTextContents()).findIndex(name => beforeSample.includes(name));
+    assert(common >= 0, 'at least one running app persisted across both samples');
+    await processNames.nth(common).click();
+    await active.getByTestId('sc-process-change').waitFor();
+    await shot('care-processes');
+    await back();
+    await tools('Fix it');
+    await chooseTask('screen');
+    await active.getByTestId('sc-screen-start').click();
+    await page.getByTestId('sc-screen-exit').waitFor();
+    await page.keyboard.press('Escape');
+    await page.getByTestId('sc-screen-exit').waitFor({ state: 'hidden' });
+    await back();
+    await chooseTask('space');
+    await care.getByTestId('sc-maintenance-output').fill('9');
+    await care.getByTestId('sc-maintenance-temporary').fill('5');
+    await care.getByTestId('sc-maintenance-check').click();
+    await care.getByTestId('sc-maintenance-result').getByText(/No space reserved/).waitFor();
+    await back();
+    await chooseTask('reminders');
+    await care.getByTestId('sc-maintenance-start').click();
+    await care.getByTestId('sc-maintenance-due').waitFor();
+    await care.getByTestId('sc-maintenance-stop').click();
+    await back();
+    await care.getByTestId('sc-open-permissions').click();
+    await active.getByTestId('sc-permission-folders').waitFor();
+    await page.waitForTimeout(430);
+    await shot('care-permissions');
+    await back();
+    await chooseTask('sharing');
+    await answer(join(fx, 'survey.pdf'));
+    await active.getByTestId('sc-share-pick').click();
+    await active.getByTestId('sc-share-inspect').getByText('PDF check', { exact: true }).waitFor();
+    assert(!(await active.innerText()).includes('survey.pdf'));
+    await shot('care-sharing');
+    await back();
+    await care.getByTestId('sc-privacy-site').click();
+    await care.getByTestId('sc-privacy-decision').waitFor();
+    assert(!(await care.innerText()).includes('Review sample'));
+    assert(!(await care.innerText()).includes('Example.txt'));
+    await back();
+    await room('Space');
+    if (await active.getByTestId('sc-task-back').isVisible()) await back();
+    await chooseTask('large');
+    await care.getByLabel('Filter by name').fill('Example');
+    assert.equal(await care.getByText('Subfolder', { exact: true }).count(), 0);
+    await care.getByTestId('sc-clear-folder').click();
+    await care.getByTestId('sc-clear-folder').waitFor({state:'hidden'});
+    assert(!(await care.innerText()).includes('Example.txt'));
+    await care.getByRole('button', { name: 'Expand workspace' }).click();
+    await page.keyboard.press('Escape');
+    await care.getByRole('button', { name: 'Expand workspace' }).waitFor();
+    assert(await care.locator('.workspace-size').evaluate((b) => b === document.activeElement));
+    for (const [width, height] of [[1440, 900], [1024, 640]]) {
+      await page.setViewportSize({ width, height });
+      for (const label of ['Overview','Clean up','Space','Apps','Speed','Privacy','Fix it','Safety Net']) {
+        await room(label);
+        await active.evaluate((el) => { el.scrollTop = 0; });
+        await page.waitForTimeout(460);
+        assert(await active.evaluate((el) => el.scrollWidth <= el.clientWidth + 1), label + ' needs horizontal scrolling');
+        assert(await care.evaluate((el) => el.scrollWidth <= el.clientWidth + 1), 'Computer Care header overflows');
+        assert(await care.getByRole('tablist').evaluate(el=>el.clientHeight>=el.scrollHeight-1));
+        assert(await active.locator('img.care-object').evaluateAll(imgs=>imgs.some(img=>img.complete&&img.naturalWidth&&img.clientWidth>32)),label+' needs an icon');
+        await shot('care-' + width + '-' + label.toLowerCase().replaceAll(' ',''));
+      }
+    }
+    await care.getByTestId('sc-ask').click();
+    await page.getByRole('dialog').getByRole('searchbox').fill('My laptop is full');
+    await page.getByRole('dialog').getByRole('button',{name:'Open Space'}).click();
+    await active.getByTestId('sc-drive-map').waitFor();
+    await care.getByTestId('sc-device').click();
+    const device = page.getByRole('dialog', { name: 'Device info' });
+    await device.getByText(/^Checked /).waitFor();
+    assert.match(await device.getByTestId('sc-device-summary').innerText(), /macOS|Windows|Linux/);
+    await shot('care-device');
+    await device.getByRole('button', { name: 'Done' }).click();
+    await tools('Fix it');
+    await chooseTask('monitor');
+    await care.getByTestId('sc-background-edit').click();
+    await care.getByTestId('sc-background-enable').click();
+    await care.getByTestId('sc-background-state').filter({ hasText: /^On$/ }).waitFor();
+    await tools('Clean up');
+    await tools('Fix it');
+    if (await active.getByTestId('sc-task-monitor').isVisible()) await chooseTask('monitor');
+    await care.getByTestId('sc-background-latest').waitFor();
+    await care.getByTestId('sc-background-latest').scrollIntoViewIfNeeded();
+    await shot('care-background');
+    await care.getByTestId('sc-background-stop').click();
+    await care.getByTestId('sc-background-state').filter({ hasText: /^Off$/ }).waitFor();
+
+    // Test the interface with invented entries only. Never invoke an installed app or its installer.
+    const demo = { name: 'Example Studio', method: 'trash', detail: 'macOS app · This account · Move to Trash', state: 'ready', plan: 'demo-review', leftovers: false };
+    const calls = [];
+    await page.route('**/call', async (route) => {
+      const command = route.request().postDataJSON();
+      if (command.do === 'careApps') return route.fulfill({ json: { observedAt: Date.now(), sources: [
+        { label: 'Applications', account: true, kind: 'app', state: 'checked', skipped: 0,
+          entries: [{ name: demo.name, version: '2.0', modified: null, token: 'demo-entry' }] },
+      ] } });
+      if (command.do === 'careCaches') return route.fulfill({ json: {
+        plan: 'demo-cache', items: [], limited: false, skipped: 0, sources: [],
+      } });
+      if (command.do.startsWith('careApp')) {
+        calls.push(command.do);
+        return route.fulfill({ json: command.do === 'careAppDismiss' ? null : demo });
+      }
+      return route.continue();
+    });
+    await tools('Clean up');
+    await care.getByTestId('sc-quick').click();
+    const counts = care.getByTestId('sc-quick-results');
+    await counts.getByText('Apps & launchers', { exact: true }).waitFor();
+    assert(!(await counts.innerText()).includes(demo.name));
+    await shot('care-quick-scan');
+    await counts.getByRole('button', { name: /Apps & launchers/ }).click();
+    await care.getByTestId('sc-app-review').waitFor();
+    assert.equal(await care.getByLabel('App evidence').inputValue(), 'app');
+    await care.getByTestId('sc-app-review').click();
+    assert(await page.getByTestId('sc-app-submit').isDisabled());
+    await page.getByTestId('sc-app-saved').check();
+    assert.equal(await page.getByTestId('sc-app-confirmation').count(),0,'Moving a reviewed app to Trash needs the checkbox and normal confirmation');
+    assert(await page.getByTestId('sc-app-submit').isEnabled());
+    await shot('care-uninstall-preview');
+    await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
+    await page.getByRole('dialog').waitFor({ state: 'hidden' });
+    await back();
+    await chooseTask('compare');
+    const comparison = active.getByTestId('sc-app-comparison');
+    await comparison.getByRole('checkbox').first().check();
+    await comparison.getByText(/Open Details for individual uninstall options/).waitFor();
+    await shot('care-compare-apps');
+    await back();
+    await chooseTask('behind');
+    await active.getByTestId('sc-behind').waitFor();
+    await shot('care-behind');
+    assert(!calls.includes('careAppRemove'));
+
+    // A very large category beside small ones used to cover the details.
+    // Keep this separate from the real, permission-gated storage check above.
+    const breakdown = [
+      ['Other files',2680000000], ['Documents',318000000], ['Pictures',153000000],
+      ['Archives',66100000], ['Movies',47000000], ['Music',20000], ['Fonts',480],
+    ].map(([name,logical])=>({ name, logical, allocated: logical, files: 1 }));
+    const total = breakdown.reduce((n, item)=>n+item.logical,0);
+    const downloadsMap = { logical: total, allocated: total, free: 37000000000, capacity: 494000000000,
+      files: breakdown.length, directories: 1, samePool: true, skipped: 3, linked: 2, truncated: true,
+      rows: [{name:'Downloads', directory: true, files: breakdown.length, skipped: 0, logical: total, allocated: total, breakdown}],
+      space: { continuing: false, visible: total, cacheBytes:0, identified:total, unknown:457000000000-total,
+        additional:null, overlap:false, reasons:['Desktop','Documents'],volumes:[],cloud:0 }
+    };
+    await page.route('**/call', route => route.request().postDataJSON().do === 'careSpace'
+      ? route.fulfill({ json: downloadsMap }) : route.fallback());
+    await page.setViewportSize({ width: 1309, height: 914 });
+    await page.reload();
+    await page.getByRole('heading', { level: 1 }).waitFor();
+    await tool('Computer Care');
+    await care.getByRole('button', { name: 'Expand workspace' }).click();
+    await room('Space');
+    if (await active.getByTestId('sc-folder-prompt').isVisible()) await active.getByTestId('sc-decline-folders').click();
+    const blocks = active.getByTestId('sc-auto-blocks');
+    await blocks.getByRole('button', { name: /^Downloads,/ }).click();
+    const other = blocks.getByRole('button', { name: /^Other files,/ });
+    await other.focus();
+    await page.keyboard.press('Enter');
+    await active.getByRole('button', { name: 'Hide details' }).waitFor();
+    assert.equal(await blocks.getByRole('button').count(), 6);
+    for (const [width, height] of [[1309, 914], [1024, 640], [1800, 1020]]) {
+      await page.setViewportSize({ width, height });
+      const issues = await blocks.evaluate(async canvas => {
+        await document.fonts.ready;
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const bounds = canvas.getBoundingClientRect();
+        const seen = [], issues = [];
+        for (const tile of canvas.querySelectorAll('button')) {
+          const box = tile.getBoundingClientRect();
+          const name = tile.getAttribute('aria-label');
+          const inside = (a, b) => a.top >= b.top - 1 && a.bottom <= b.bottom + 1 &&
+            a.left >= b.left - 1 && a.right <= b.right + 1;
+          if (!inside(box, bounds) || box.width < 32 || box.height < 32) issues.push('Outside map: ' + name);
+          if (seen.some(r => Math.min(r.right, box.right) - Math.max(r.left, box.left) > 1 &&
+              Math.min(r.bottom, box.bottom) - Math.max(r.top, box.top) > 1)) issues.push('Overlap: ' + name);
+          seen.push(box);
+          const face = tile.firstElementChild.getBoundingClientRect();
+          for (const el of tile.querySelectorAll('bdi, small')) {
+            if (!inside(el.getBoundingClientRect(), face) || !el.clientHeight || el.scrollHeight > el.clientHeight + 1 ||
+                el.scrollWidth > el.clientWidth + 1) issues.push('Clipped: ' + el.textContent);
+          }
+        }
+        return issues;
+      });
+      assert.deepEqual(issues, [], 'Downloads map at ' + width);
+      const area = await blocks.boundingBox();
+      const toggle = await active.getByRole('button', { name: 'Hide details' }).boundingBox();
+      assert(area.y + area.height <= toggle.y, 'the map stays above its controls');
+      if (width === 1309) await shot('care-downloads-details');
+    }
+    assert.equal(digest(join(dir, 'Example.txt')), before);
   },
   async 'developer-tools'({ page, answer, out, tool, view, press }) {
     await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
@@ -2191,7 +2766,7 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
       const lowest = await page.locator('nav.side ul').last().boundingBox();
       return (await link.boundingBox()).y >= lowest.y + lowest.height;
     };
-    assert.ok(await below(), 'below Settings and Collapse');
+    assert.ok(await below(), 'below Settings');
     await link.hover();
     await shot('credit-light');
     await tool('Merge');
@@ -4764,7 +5339,7 @@ if (shots) mkdirSync(shots, { recursive: true });
 let failed = 0;
 const one = async ([name, flow], port) => {
   const started = Date.now();
-  const app = await launch({ port, theme: process.env.FF_THEME ?? 'light' });
+  const app = await launch({ port, theme: process.env.FF_THEME ?? 'light', isolatedCare: name === 'system-care' });
   app.page.setDefaultTimeout(10000);
   try {
     const result = await flow(helpers(app));
@@ -4806,7 +5381,7 @@ const expected = `
   images picture-studio upload wall history document unfinished capture edit onward recovery rebuild columns
   objects trust signing convert scan forms build share batch transfer jobs credit prepare ask foresee collide squeeze
   languages models review reviewing comparing printing assembling tables webpage markdown write outside grids
-  studio drawings papers device profiles jam clips access tool-bars small-window json-studio developer-tools text-base64 developer-files data-studio updates reviewed-ledger email-sandbox
+  studio drawings papers device profiles jam clips access tool-bars small-window json-studio system-care developer-tools text-base64 developer-files data-studio updates reviewed-ledger email-sandbox
 `
   .trim()
   .split(/\s+/);

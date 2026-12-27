@@ -1,0 +1,1166 @@
+//! One-use plans for cache groups and verified, explicitly selected copies.
+//! A storage grant is never a cleanup capability.
+mod catalog;
+pub(crate) use catalog::extra_sources;
+mod leftovers;
+mod move_file;
+mod query;
+mod tidy;
+pub use query::{care_answer, CareQuestion};
+
+pub(crate) use leftovers::{known_label, related};
+
+use super::{label, ordinary, MAX_BYTES};
+use crate::{settings, Broker};
+use catalog::{discover, Kind};
+use ff_core::{FfError, Result};
+use ff_export::{
+    transfer::{open_inside, Root},
+    Identity,
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{HashMap, HashSet},
+    fs::{self, File},
+    io::Read,
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering::Relaxed},
+        Mutex,
+    },
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+use ts_rs::TS;
+
+// Keep discovery, the review payload, the intent record and the vault bounded separately.
+// A full cache group shares one record. Per-file identity checks still happen at the move.
+const MAX_ITEMS: usize = 8192;
+const MAX_BATCHES: usize = 64;
+const MAX_HELD: usize = 32_768;
+const MAX_RECEIPT: usize = 8 << 20;
+pub(super) const MAX_COPIES: usize = 32;
+const MAX_COPY_BYTES: u64 = 512 << 20;
+const COPY_LIFETIME: Duration = Duration::from_secs(300);
+
+fn changed() -> FfError {
+    FfError::InputChanged
+}
+fn invalid() -> FfError {
+    FfError::invalid("review the selection again")
+}
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+fn valid_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|c| c.is_ascii_hexdigit())
+}
+
+#[derive(Serialize, TS)]
+#[ts(export)]
+pub(crate) struct CarePlan {
+    plan: String,
+    items: Vec<CareItem>,
+    skipped: usize,
+    limited: bool,
+    sources: Vec<CareSource>,
+}
+
+#[derive(Serialize, TS)]
+#[ts(export)]
+struct CareSource {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    waiting: Option<CacheWait>,
+    name: String,
+    status: String,
+    count: usize,
+}
+
+#[derive(Default, Serialize, TS)]
+#[ts(export)]
+struct CacheWait {
+    recent: u64,
+    locked: u64,
+}
+
+#[derive(Serialize, TS)]
+#[ts(export)]
+struct CareItem {
+    id: String,
+    name: String,
+    source: String,
+    keeper: Option<String>,
+    bytes: u64,
+    modified: u64,
+}
+
+#[derive(Serialize, TS)]
+#[ts(export)]
+pub(crate) struct CareRecovery {
+    batches: Vec<CareBatch>,
+    unavailable: usize,
+}
+
+#[derive(Serialize, TS)]
+#[ts(export)]
+struct CareBatch {
+    batch: String,
+    when: u64,
+    cache: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    leftover: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    project: Option<bool>,
+    items: Vec<CareItem>,
+}
+
+#[derive(Serialize, TS)]
+#[ts(export)]
+pub(crate) struct CareResult {
+    batch: String,
+    #[serde(rename = "availableChange", skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    available_change: Option<i64>,
+    #[serde(rename = "availableBefore", skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    available_before: Option<u64>,
+    #[serde(rename = "availableAfter", skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    available_after: Option<u64>,
+    outcomes: Vec<CareOutcome>,
+}
+
+#[derive(Serialize, TS)]
+#[ts(export)]
+struct CareOutcome {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    id: Option<String>,
+    name: String,
+    bytes: u64,
+    status: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Target {
+    parent: Root,
+    leaf: String,
+    identity: Identity,
+}
+
+impl Target {
+    fn new(path: &Path) -> Result<Self> {
+        let leaf = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(invalid)?
+            .to_string();
+        let base = path.parent().ok_or_else(invalid)?;
+        // macOS file pickers can return the system aliases /var and /tmp.
+        #[cfg(target_os = "macos")]
+        let expanded = if base.starts_with("/var") || base.starts_with("/tmp") {
+            Path::new("/private").join(base.strip_prefix("/").map_err(|_| invalid())?)
+        } else {
+            base.to_path_buf()
+        };
+        #[cfg(target_os = "macos")]
+        let base = expanded.as_path();
+        if !catalog::local(base) || !move_file::leaf_safe(&leaf) {
+            return Err(changed());
+        }
+        let parent = Root::new(base).map_err(|_| changed())?;
+        let p = parent.path.join(&leaf);
+        let m = fs::symlink_metadata(&p).map_err(|_| changed())?;
+        if !ordinary(&m) || !m.is_file() || m.len() > MAX_BYTES {
+            return Err(changed());
+        }
+        let identity = Identity::of(&p).map_err(|_| changed())?;
+        let item = Self { parent, leaf, identity };
+        item.open()?;
+        Ok(item)
+    }
+
+    fn path(&self) -> PathBuf {
+        self.parent.path.join(&self.leaf)
+    }
+
+    fn open(&self) -> Result<File> {
+        self.parent.check()?;
+        let path = self.path();
+        if path.file_name().and_then(|n| n.to_str()) != Some(self.leaf.as_str())
+            || self.identity.file_key().is_none()
+            || self.parent.path.canonicalize().ok().as_ref() != Some(&self.parent.path)
+            || !fs::symlink_metadata(&path).is_ok_and(|m| ordinary(&m) && m.is_file())
+        {
+            return Err(changed());
+        }
+        let (_, file) = open_inside(&self.parent.path, Path::new(&self.leaf))?;
+        let meta = file.metadata()?;
+        if !ordinary(&meta)
+            || !meta.is_file()
+            || !move_file::owned_single(&file, &meta)
+            || Identity::of_file(&file)? != self.identity
+        {
+            return Err(changed());
+        }
+        self.parent.check()?;
+        Ok(file)
+    }
+
+    fn title(&self) -> String {
+        format!(
+            "{} / {}",
+            label(std::ffi::OsStr::new(&self.parent.name())),
+            label(std::ffi::OsStr::new(&self.leaf))
+        )
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Pick {
+    id: String,
+    target: Target,
+    keeper: Option<Target>,
+    kind: Kind,
+    source: String,
+}
+impl Pick {
+    fn item(&self) -> CareItem {
+        let name = if matches!(self.kind, Kind::Copy | Kind::Project) {
+            self.target.title()
+        } else {
+            format!("Cache item {}", self.id.get(..6).unwrap_or("…"))
+        };
+        CareItem {
+            id: self.id.clone(),
+            name,
+            source: self.source.clone(),
+            keeper: self.keeper.as_ref().map(Target::title),
+            bytes: self.target.identity.len,
+            modified: self
+                .target
+                .identity
+                .modified()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map_or(0, |t| t.as_millis() as u64),
+        }
+    }
+
+    fn held(&self, root: &Root) -> Result<Target> {
+        if !valid_id(&self.id) {
+            return Err(invalid());
+        }
+        Ok(Target {
+            parent: root.clone(),
+            // A changed receipt must never turn a protected object into a discardable cache.
+            leaf: match self.kind {
+                Kind::Copy => format!("copy-{}", self.id),
+                Kind::Project => format!("project-{}", self.id),
+                Kind::Leftover => format!("leftover-{}", self.id),
+                _ => self.id.clone(),
+            },
+            identity: self.target.identity.clone(),
+        })
+    }
+}
+
+struct Pending {
+    when: Instant,
+    picks: Vec<Pick>,
+}
+
+impl Pending {
+    // A personal file choice is deliberately short-lived. Cache and leftover
+    // selections keep their identities until dismissed or used. The broker
+    // reconstructs their rules and checks current exclusions before each move.
+    fn expired(&self) -> bool {
+        self.expired_after(self.when.elapsed())
+    }
+
+    fn expired_after(&self, elapsed: Duration) -> bool {
+        elapsed >= COPY_LIFETIME && self.picks.iter().any(|p| matches!(p.kind, Kind::Copy | Kind::Project))
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Receipt {
+    when: u64,
+    picks: Vec<Pick>,
+}
+
+#[derive(Default)]
+pub(crate) struct Cleanup {
+    generation: Mutex<usize>,
+    tidy: tidy::Tidy,
+    plans: Mutex<HashMap<String, Pending>>,
+    change: Mutex<()>,
+}
+
+// Permission is sampled after the generation. A rapid opt-out and opt-in
+// cannot revive an earlier scan, preview, or already-consumed selection.
+#[derive(Clone, Copy)]
+struct Permit<'a> {
+    cleanup: &'a Cleanup,
+    generation: usize,
+}
+
+impl Permit<'_> {
+    fn check(&self) -> Result<()> {
+        self.run(|| Ok(()))
+    }
+
+    // Only hold this lock while publishing a plan or performing one final
+    // file operation. Never acquire the broker settings lock inside it.
+    fn run<T>(&self, operation: impl FnOnce() -> Result<T>) -> Result<T> {
+        let generation = self.cleanup.generation.lock().unwrap_or_else(|e| e.into_inner());
+        if *generation != self.generation {
+            return Err(FfError::Cancelled);
+        }
+        operation()
+    }
+
+    fn publish(&self, scan: catalog::Scan) -> Result<CarePlan> {
+        self.run(|| {
+            self.cleanup
+                .remember(scan.picks, scan.skipped, scan.limited, scan.sources)
+        })
+    }
+}
+
+fn protected_source(kind: Kind) -> bool {
+    matches!(kind, Kind::Chromium | Kind::Firefox | Kind::Script | Kind::Leftover)
+}
+
+fn compare(a: &Target, b: &Target, stop: &AtomicBool) -> Result<bool> {
+    if a.identity.len != b.identity.len || a.identity.same_file(&b.identity) {
+        return Ok(false);
+    }
+    let (mut left, mut right) = (a.open()?, b.open()?);
+    let mut buf = vec![0; 128 * 1024];
+    let (one, two) = buf.split_at_mut(64 * 1024);
+    let mut remaining = a.identity.len;
+    while remaining > 0 {
+        if stop.load(Relaxed) {
+            return Err(FfError::Cancelled);
+        }
+        let n = remaining.min(one.len() as u64) as usize;
+        left.read_exact(&mut one[..n])?;
+        right.read_exact(&mut two[..n])?;
+        if one[..n] != two[..n] {
+            return Ok(false);
+        }
+        remaining -= n as u64;
+    }
+    Ok(Identity::of_file(&left)? == a.identity && Identity::of_file(&right)? == b.identity)
+}
+
+impl Cleanup {
+    pub(crate) fn dismiss(&self, plan: &str) {
+        self.plans.lock().unwrap_or_else(|e| e.into_inner()).remove(plan);
+    }
+
+    fn remember(&self, picks: Vec<Pick>, skipped: usize, limited: bool, sources: Vec<CareSource>) -> Result<CarePlan> {
+        // Multiple discovery rules may encounter the same object. Only one can be reviewed.
+        let mut identities = HashSet::new();
+        let picks: Vec<_> = picks
+            .into_iter()
+            .filter(|pick| identities.insert(pick.target.identity.file_key()))
+            .collect();
+        let plan = ff_jobs::id();
+        let items = picks.iter().map(Pick::item).collect();
+        if !picks.is_empty() {
+            let mut plans = self.plans.lock().unwrap_or_else(|e| e.into_inner());
+            plans.retain(|_, p| !p.expired());
+            if plans.len() >= 8 {
+                return Err(FfError::invalid("close a previous review first"));
+            }
+            plans.insert(
+                plan.clone(),
+                Pending {
+                    when: Instant::now(),
+                    picks,
+                },
+            );
+        }
+        Ok(CarePlan {
+            plan,
+            items,
+            skipped,
+            limited,
+            sources,
+        })
+    }
+
+    fn permit(&self) -> Permit<'_> {
+        Permit {
+            cleanup: self,
+            generation: *self.generation.lock().unwrap_or_else(|e| e.into_inner()),
+        }
+    }
+
+    pub(crate) fn checked<T>(&self, read: impl FnOnce() -> Result<T>) -> Result<T> {
+        let grant = self.permit();
+        let data = read()?;
+        grant.check()?;
+        Ok(data)
+    }
+
+    pub(crate) fn revoke(&self) {
+        let mut generation = self.generation.lock().unwrap_or_else(|e| e.into_inner());
+        *generation = generation.wrapping_add(1);
+        self.plans.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.tidy.revoke();
+    }
+
+    pub(crate) fn caches(&self, broker: &Broker, browser: bool, stop: &AtomicBool) -> Result<CarePlan> {
+        let grant = self.permit();
+        let scan = if broker.care_protected() {
+            discover(browser, stop)?
+        } else {
+            catalog::restricted(browser, stop)?
+        };
+        grant.publish(scan)
+    }
+
+    /// Only the broker can supply the label from a verified removal review.
+    pub(crate) fn leftovers(&self, broker: &Broker, label: &str, stop: &AtomicBool) -> Result<CarePlan> {
+        let grant = self.permit();
+        if !broker.care_protected() {
+            return Err(invalid());
+        }
+        let scan = leftovers::review(&catalog::home()?, label, stop)?;
+        grant.publish(scan)
+    }
+
+    pub(crate) fn copies(&self, broker: &Broker, paths: Vec<PathBuf>, stop: &AtomicBool) -> Result<CarePlan> {
+        if paths.len() < 2 || paths.len() > MAX_COPIES {
+            return Err(FfError::invalid("choose between two and 32 copies"));
+        }
+        let mut picks = Vec::new();
+        let mut all = Vec::<Target>::new();
+        let mut seen = HashSet::new();
+        let mut skipped = 0;
+        let mut budget = MAX_COPY_BYTES;
+        let mut limited = false;
+        for path in paths {
+            if stop.load(Relaxed) {
+                return Err(FfError::Cancelled);
+            }
+            let Ok(t) = Target::new(&path) else {
+                skipped += 1;
+                continue;
+            };
+            if !seen.insert(t.identity.file_key()) || !broker.care_available(&t.path()) || !move_file::selectable(&t) {
+                skipped += 1;
+                continue;
+            }
+            if t.identity.len > 128 << 20 {
+                limited = true;
+                skipped += 1;
+                continue;
+            }
+            let mut keeper = None;
+            for k in all.iter().filter(|k| k.identity.len == t.identity.len) {
+                let Some(left) = budget.checked_sub(t.identity.len * 2) else {
+                    limited = true;
+                    break;
+                };
+                budget = left;
+                if compare(k, &t, stop)? {
+                    keeper = Some(k.clone());
+                    break;
+                }
+            }
+            if broker.care_reference(&t.path()) {
+                all.insert(0, t);
+                continue;
+            }
+            if let Some(k) = keeper {
+                // A reference copy is never offered for a move in this plan.
+                picks.push(Pick {
+                    id: ff_jobs::id(),
+                    target: t,
+                    keeper: Some(k),
+                    kind: Kind::Copy,
+                    source: "Exact copy".into(),
+                });
+            } else {
+                all.push(t);
+            }
+        }
+        self.remember(picks, skipped + all.len(), limited, vec![])
+    }
+
+    /// The first file is the keeper explicitly chosen from a content comparison.
+    /// Never pick another keeper, even if a member is missing or has since been replaced.
+    pub(crate) fn with_keepers(
+        &self,
+        broker: &Broker,
+        groups: Vec<Vec<(PathBuf, Identity)>>,
+        stop: &AtomicBool,
+    ) -> Result<CarePlan> {
+        if groups.is_empty()
+            || groups.len() > MAX_COPIES / 2
+            || groups.iter().any(|g| g.len() < 2)
+            || groups.iter().map(Vec::len).sum::<usize>() > MAX_COPIES
+        {
+            return Err(invalid());
+        }
+        let verified = |(path, identity): (PathBuf, Identity)| -> Result<Target> {
+            if stop.load(Relaxed) {
+                return Err(FfError::Cancelled);
+            }
+            let target = Target::new(&path)?;
+            if target.identity != identity
+                || target.identity.len > 128 << 20
+                || !broker.care_available(&target.path())
+                || !move_file::selectable(&target)
+            {
+                return Err(changed());
+            }
+            Ok(target)
+        };
+        let mut seen = HashSet::new();
+        let mut budget = MAX_COPY_BYTES;
+        let mut picks = vec![];
+        for paths in groups {
+            let mut paths = paths.into_iter();
+            let keeper = verified(paths.next().ok_or_else(invalid)?)?;
+            if !seen.insert(keeper.identity.file_key()) {
+                return Err(changed());
+            }
+            for member in paths {
+                let target = verified(member)?;
+                budget = budget.checked_sub(target.identity.len * 2).ok_or_else(invalid)?;
+                if broker.care_reference(&target.path())
+                    || !seen.insert(target.identity.file_key())
+                    || !compare(&keeper, &target, stop)?
+                {
+                    return Err(changed());
+                }
+                picks.push(Pick {
+                    id: ff_jobs::id(),
+                    source: "Exact copy".into(),
+                    kind: Kind::Copy,
+                    target,
+                    keeper: Some(keeper.clone()),
+                });
+            }
+        }
+        self.remember(picks, 0, false, vec![])
+    }
+
+    pub(crate) fn apply(&self, broker: &Broker, plan: &str, items: Vec<String>) -> Result<CareResult> {
+        let _guard = self.change.try_lock().map_err(|_| invalid())?;
+        let grant = self.permit();
+        if items.is_empty() || items.len() > MAX_ITEMS || !valid_id(plan) {
+            return Err(invalid());
+        }
+        let p = self
+            .plans
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(plan)
+            .ok_or_else(invalid)?;
+        if p.expired() {
+            return Err(invalid());
+        }
+        let selected = checked_selection(&items, &p.picks)?;
+        let picks = p
+            .picks
+            .into_iter()
+            .filter(|p| selected.contains(p.id.as_str()))
+            .collect::<Vec<_>>();
+        if picks.iter().any(|p| protected_source(p.kind)) && !broker.care_protected() {
+            return Err(invalid());
+        }
+        grant.check()?;
+        let root = vault(broker.config(), true)?;
+        let _lock = lock_vault(&root)?;
+        capacity(&root, picks.len())?;
+        // Another installation sharing its cache may have returned since preview.
+        if picks
+            .first()
+            .is_some_and(|p| p.kind == Kind::Leftover && !super::absent(&p.source))
+        {
+            return Err(changed());
+        }
+        grant.check()?;
+        let batch = ff_jobs::id();
+        let receipt = Receipt { when: now(), picks };
+        let dir = journal(&root, &batch, &receipt)?;
+        let mut rules = catalog::Rules::for_picks(&receipt.picks);
+        let mut outcomes = Vec::with_capacity(receipt.picks.len());
+        for p in &receipt.picks {
+            let result = (|| -> Result<()> {
+                grant.check()?;
+                if p.kind == Kind::Thumbnail
+                    || protected_source(p.kind) && !broker.care_protected()
+                    || !broker.care_available(&p.target.path())
+                    || broker.care_reference(&p.target.path())
+                    || broker.care_ignored(&p.source)
+                {
+                    return Err(changed());
+                }
+                if let Some(k) = &p.keeper {
+                    if !broker.care_available(&k.path())
+                        || !move_file::selectable(k)
+                        || !move_file::selectable(&p.target)
+                        || !compare(k, &p.target, &AtomicBool::new(false))?
+                        || k.open().is_err()
+                    {
+                        return Err(changed());
+                    }
+                } else if !rules.eligible(p) {
+                    return Err(changed());
+                }
+                let _lease = if p.kind == Kind::Project {
+                    Some(catalog::project_lease(p).ok_or_else(changed)?)
+                } else {
+                    None
+                };
+                grant.run(|| move_file::move_one(&p.target, &p.held(&dir)?))
+            })();
+            let status = if result.is_ok() {
+                "moved"
+            } else if fs::symlink_metadata(p.held(&dir)?.path()).is_ok() {
+                "unverified"
+            } else {
+                "skipped"
+            };
+            broker.shell.emit(crate::Event::CareProgress {
+                item: p.id.clone(),
+                status: status.into(),
+            });
+            outcomes.push(outcome(p, status));
+        }
+        tidy(&dir);
+        Ok(CareResult {
+            batch,
+            outcomes,
+            available_change: None,
+            available_before: None,
+            available_after: None,
+        })
+    }
+
+    pub(crate) fn show_recovery(&self, broker: &Broker) -> Result<()> {
+        let root = vault(broker.config(), false)?;
+        root.check()?;
+        broker.shell.reveal(&root.path)?;
+        Ok(())
+    }
+
+    pub(crate) fn recovery(&self, config: &Path) -> Result<CareRecovery> {
+        let _guard = self.change.try_lock().map_err(|_| invalid())?;
+        let mut batches = vec![];
+        let mut unavailable = 0;
+        let mut available = MAX_HELD;
+        if matches!(config.join("system-care").try_exists(), Ok(false)) {
+            return Ok(CareRecovery { batches, unavailable });
+        }
+        let root = vault(config, false)?;
+        let _lock = lock_vault(&root)?;
+        reconcile_empty(&root)?;
+        for entry in fs::read_dir(&root.path)?.take(MAX_BATCHES + 2) {
+            let Ok(e) = entry else {
+                unavailable += 1;
+                continue;
+            };
+            if e.file_name() == "lock" {
+                continue;
+            }
+            let batch = e.file_name().to_string_lossy().to_string();
+            let Ok((dir, receipt)) = read_receipt(&root, &batch) else {
+                unavailable += 1;
+                continue;
+            };
+            let mut items = vec![];
+            for p in &receipt.picks {
+                let held = p.held(&dir)?;
+                if p.kind.discardable() && move_file::reconcile(&held).is_err() {
+                    unavailable += 1;
+                    continue;
+                }
+                if available == 0 {
+                    unavailable += 1;
+                } else if held.open().is_ok() {
+                    items.push(p.item());
+                    available -= 1;
+                } else if !matches!(held.path().try_exists(), Ok(false)) {
+                    unavailable += 1;
+                }
+            }
+            if !items.is_empty() {
+                batches.push(CareBatch {
+                    batch,
+                    when: receipt.when,
+                    cache: receipt.picks.iter().all(|p| p.kind.discardable()),
+                    project: receipt.picks.iter().all(|p| p.kind == Kind::Project).then_some(true),
+                    leftover: receipt.picks.iter().all(|p| p.kind == Kind::Leftover).then_some(true),
+                    items,
+                });
+            }
+        }
+        batches.sort_by_key(|b| std::cmp::Reverse(b.when));
+        Ok(CareRecovery { batches, unavailable })
+    }
+
+    pub(crate) fn finish(&self, broker: &Broker, batch: &str, ids: &[String], discard: bool) -> Result<CareResult> {
+        let _guard = self.change.try_lock().map_err(|_| invalid())?;
+        let root = vault(broker.config(), false)?;
+        let _lock = lock_vault(&root)?;
+        let (dir, receipt) = read_receipt(&root, batch)?;
+        let before = if discard { super::free(&root.path) } else { None };
+        if discard
+            && receipt
+                .picks
+                .iter()
+                .any(|p| !p.kind.discardable() || p.keeper.is_some())
+        {
+            return Err(invalid());
+        }
+        // Treat the last displayed set as an upper bound even when a missing file reappears.
+        let selected = checked_selection(ids, &receipt.picks)?;
+        let mut outcomes = Vec::with_capacity(ids.len());
+        let mut rules = catalog::Rules::for_picks(&receipt.picks);
+        for p in receipt.picks.iter().filter(|p| selected.contains(p.id.as_str())) {
+            let held = p.held(&dir)?;
+            if matches!(held.path().try_exists(), Ok(false)) {
+                outcomes.push(outcome(p, "skipped"));
+                continue;
+            }
+            let lease = (p.kind == Kind::Project).then(|| catalog::project_lease(p));
+            let status = if discard {
+                if p.kind != Kind::Thumbnail
+                    && !broker.care_ignored(&p.source)
+                    && !broker.care_reference(&p.target.path())
+                    && move_file::discard(&held).is_ok()
+                {
+                    "discarded"
+                } else {
+                    "skipped"
+                }
+            } else if !broker.care_available(&p.target.path())
+                || !catalog::local(&p.target.parent.path)
+                || !(if p.kind == Kind::Copy {
+                    move_file::user_file(&p.target)
+                } else if p.kind == Kind::Project {
+                    matches!(&lease, Some(Some(_))) && catalog::project_restore(p, &held)
+                } else {
+                    rules.eligible(p)
+                })
+            {
+                "skipped"
+            } else if !matches!(fs::symlink_metadata(p.target.path()),Err(e) if e.kind()==std::io::ErrorKind::NotFound)
+            {
+                "conflict"
+            } else if move_file::move_one(&held, &p.target).is_ok() {
+                "restored"
+            } else {
+                "skipped"
+            };
+            outcomes.push(outcome(p, status));
+        }
+        tidy(&dir);
+        let after = if discard { super::free(&root.path) } else { None };
+        Ok(CareResult {
+            available_before: before,
+            available_after: after,
+            // The account's available space may change for unrelated reasons during a discard.
+            available_change: before.zip(after).map(|(a, b)| b as i64 - a as i64),
+            batch: batch.into(),
+            outcomes,
+        })
+    }
+}
+
+// Membership must be exact, even if a client supplied the same ID twice.
+fn checked_selection<'a>(ids: &'a [String], picks: &[Pick]) -> Result<HashSet<&'a str>> {
+    if ids.is_empty() || ids.len() > MAX_ITEMS || ids.iter().any(|id| !valid_id(id)) {
+        return Err(invalid());
+    }
+    let selected = ids.iter().map(String::as_str).collect::<HashSet<_>>();
+    if selected.len() != ids.len() || picks.iter().filter(|p| selected.contains(p.id.as_str())).count() != ids.len() {
+        return Err(invalid());
+    }
+    Ok(selected)
+}
+
+fn capacity(root: &Root, requested: usize) -> Result<()> {
+    root.check()?;
+    if fs::read_dir(&root.path)?.take(MAX_BATCHES + 1).count() > MAX_BATCHES {
+        reconcile_empty(root)?;
+    }
+    // Count actual held objects, not old receipt entries already restored.
+    // Unknown files consume the budget, but can never be silently discarded.
+    let mut held = requested;
+    let mut batches = 0;
+    for entry in fs::read_dir(&root.path)?.take(MAX_BATCHES + 2) {
+        let entry = entry?;
+        if entry.file_name() == "lock" {
+            continue;
+        }
+        batches += 1;
+        if batches >= MAX_BATCHES {
+            return Err(FfError::invalid("restore an earlier batch before moving more files"));
+        }
+        if !entry.file_type()?.is_dir()
+            || !valid_id(&entry.file_name().to_string_lossy())
+            || !catalog::local(&entry.path())
+        {
+            continue;
+        }
+        for file in fs::read_dir(entry.path())? {
+            if file?.file_name() != "receipt.json" {
+                held += 1;
+            }
+            if held > MAX_HELD {
+                return Err(FfError::invalid("restore an earlier batch before moving more files"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn journal(root: &Root, batch: &str, receipt: &Receipt) -> Result<Root> {
+    use std::io::Write;
+    let data = serde_json::to_vec(receipt).map_err(|_| invalid())?;
+    if data.len() > MAX_RECEIPT {
+        return Err(FfError::invalid("review fewer files together"));
+    }
+    let dir = new_directory(&root.path.join(batch))?;
+    // A full disk, truncated write or replacement must fail before the first move.
+    settings::write_with(&dir.path.join("receipt.json"), |file| {
+        file.write_all(&data)?;
+        Ok(())
+    })?;
+    let (observed, saved) = read_receipt(root, batch)?;
+    if observed != dir || serde_json::to_vec(&saved).map_err(|_| invalid())? != data {
+        return Err(changed());
+    }
+    move_file::sync(&dir.path)?;
+    move_file::sync(&root.path)?;
+    Ok(dir)
+}
+
+fn outcome(p: &Pick, status: &str) -> CareOutcome {
+    CareOutcome {
+        id: Some(p.id.clone()),
+        name: p.item().name,
+        bytes: p.target.identity.len,
+        status: status.into(),
+    }
+}
+
+fn new_directory(path: &Path) -> Result<Root> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new().mode(0o700).create(path)?;
+    }
+    #[cfg(not(unix))]
+    fs::create_dir(path)?;
+    Root::new(path)
+}
+fn vault(config: &Path, create: bool) -> Result<Root> {
+    let path = config.join("system-care");
+    if create && matches!(path.try_exists(), Ok(false)) {
+        return new_directory(&path);
+    }
+    let meta = fs::symlink_metadata(&path)?;
+    if !ordinary(&meta) || !meta.is_dir() {
+        return Err(invalid());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: geteuid has no arguments or preconditions.
+        if meta.mode() & 0o077 != 0 || meta.uid() != unsafe { libc::geteuid() } {
+            return Err(invalid());
+        }
+    }
+    Root::new(&path)
+}
+fn lock_vault(root: &Root) -> Result<File> {
+    root.check()?;
+    let path = root.path.join("lock");
+    if fs::symlink_metadata(&path).is_ok_and(|m| !m.is_file() || !ordinary(&m)) {
+        return Err(invalid());
+    }
+    let f = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path)?;
+    f.try_lock().map_err(|_| invalid())?;
+    Ok(f)
+}
+fn read_receipt(root: &Root, batch: &str) -> Result<(Root, Receipt)> {
+    if !valid_id(batch) {
+        return Err(invalid());
+    }
+    root.check()?;
+    let path = root.path.join(batch);
+    let m = fs::symlink_metadata(&path)?;
+    if !ordinary(&m) || !m.is_dir() {
+        return Err(invalid());
+    }
+    let dir = Root::new(&path)?;
+    if dir.path != path {
+        return Err(invalid());
+    }
+    let mut data = vec![];
+    let note = fs::symlink_metadata(path.join("receipt.json"))?;
+    if !ordinary(&note) || !note.is_file() || note.len() > MAX_RECEIPT as u64 {
+        return Err(invalid());
+    }
+    let (_, f) = open_inside(&path, Path::new("receipt.json"))?;
+    let meta = f.metadata()?;
+    if !ordinary(&meta) || !meta.is_file() || !move_file::owned_single(&f, &meta) || meta.len() > MAX_RECEIPT as u64 {
+        return Err(invalid());
+    }
+    f.take(MAX_RECEIPT as u64 + 1).read_to_end(&mut data)?;
+    if data.len() > MAX_RECEIPT || data.len() as u64 != meta.len() {
+        return Err(invalid());
+    }
+    let receipt: Receipt = serde_json::from_slice(&data).map_err(|_| invalid())?;
+    if receipt.picks.is_empty()
+        || receipt.picks.iter().map(|p| &p.id).collect::<HashSet<_>>().len() != receipt.picks.len()
+        || receipt.picks.len() > MAX_ITEMS
+        || receipt.picks.iter().any(|p| {
+            !valid_id(&p.id)
+                || !move_file::leaf_safe(&p.target.leaf)
+                || p.target.identity.len > MAX_BYTES
+                || (p.kind == Kind::Copy) != p.keeper.is_some()
+                || !p.target.parent.path.is_absolute()
+        })
+    {
+        return Err(invalid());
+    }
+    Ok((dir, receipt))
+}
+// A crash can leave an empty directory or a journal before the first move.
+fn reconcile_empty(root: &Root) -> Result<()> {
+    for e in fs::read_dir(&root.path)?.take(MAX_BATCHES + 2).flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        if !valid_id(&name) || !e.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        if let Ok((dir, _)) = read_receipt(root, &name) {
+            tidy(&dir);
+        } else if fs::read_dir(e.path()).is_ok_and(|mut it| it.next().is_none()) {
+            let _ = fs::remove_dir(e.path());
+        }
+    }
+    Ok(())
+}
+fn tidy(dir: &Root) {
+    if dir.check().is_ok()
+        && fs::read_dir(&dir.path).is_ok_and(|mut it| it.all(|e| e.is_ok_and(|f| f.file_name() == "receipt.json")))
+    {
+        let _ = fs::remove_file(dir.path.join("receipt.json"));
+        let _ = fs::remove_dir(&dir.path);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn revocation_blocks_late_scan_publication_and_private_probe_results() {
+        let cleanup = Cleanup::default();
+        let before = cleanup.permit();
+        assert!(matches!(
+            cleanup.checked(|| {
+                cleanup.revoke();
+                Ok(123)
+            }),
+            Err(FfError::Cancelled)
+        ));
+        let scan = || catalog::Scan {
+            picks: vec![],
+            sources: vec![],
+            skipped: 0,
+            limited: false,
+        };
+        assert!(matches!(before.publish(scan()), Err(FfError::Cancelled)));
+        assert!(cleanup.permit().publish(scan()).is_ok());
+        assert!(before.run(|| -> Result<()> { panic!("revoked move") }).is_err());
+        for kind in [Kind::Firefox, Kind::Chromium, Kind::Script, Kind::Leftover] {
+            assert!(protected_source(kind));
+        }
+        assert!(!protected_source(Kind::Npm));
+    }
+
+    #[test]
+    fn thousands_of_selected_objects_share_one_restartable_record() {
+        let home = tempfile::tempdir().unwrap();
+        let base = home.path().canonicalize().unwrap();
+        let cache = base.join("cache");
+        fs::create_dir(&cache).unwrap();
+        for n in 0_u32..2048 {
+            let mut item = File::create_new(cache.join(format!("{n:016x}_0"))).unwrap();
+            std::io::Write::write_all(&mut item, &n.to_le_bytes()).unwrap();
+            item.set_modified(UNIX_EPOCH + Duration::from_secs(100_000)).unwrap();
+        }
+        let scan = catalog::scan(
+            vec![catalog::Source {
+                home: base.clone(),
+                dir: cache,
+                kind: Kind::Chromium,
+                label: "Example".into(),
+                locks: vec![],
+            }],
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert!(!scan.limited);
+        assert_eq!(scan.sources[0].count, 2048);
+        let receipt = Receipt {
+            when: now(),
+            picks: scan.picks,
+        };
+        let ids = receipt.picks.iter().map(|p| p.id.clone()).collect::<Vec<_>>();
+        assert_eq!(checked_selection(&ids, &receipt.picks).unwrap().len(), 2048);
+        assert!(checked_selection(&[ids[0].clone(), ids[0].clone()], &receipt.picks).is_err());
+        assert!(checked_selection(&[ids[0].clone(), ff_jobs::id()], &receipt.picks).is_err());
+
+        let root = vault(&base, true).unwrap();
+        let batch = ff_jobs::id();
+        let dir = journal(&root, &batch, &receipt).unwrap();
+        let (original, changed, last) = (&receipt.picks[0], &receipt.picks[1], &receipt.picks[2047]);
+        let before = fs::read(original.target.path()).unwrap();
+        fs::write(changed.target.path(), b"replacement").unwrap();
+        assert!(move_file::move_one(&changed.target, &changed.held(&dir).unwrap()).is_err());
+        for p in [original, last] {
+            move_file::move_one(&p.target, &p.held(&dir).unwrap()).unwrap();
+        }
+        assert!(capacity(&root, MAX_HELD - 1).is_err());
+        let report = Cleanup::default().recovery(&base).unwrap();
+        assert_eq!(report.unavailable, 0);
+        assert_eq!(report.batches.len(), 1);
+        assert_eq!(report.batches[0].items.len(), 2);
+        let (saved_dir, saved) = read_receipt(&root, &batch).unwrap();
+        let first = &saved.picks[0];
+        move_file::move_one(&first.held(&saved_dir).unwrap(), &first.target).unwrap();
+        assert_eq!(fs::read(first.target.path()).unwrap(), before);
+        assert_eq!(fs::read(changed.target.path()).unwrap(), b"replacement");
+        assert!(capacity(&root, MAX_HELD - 1).is_ok());
+        let report = Cleanup::default().recovery(&base).unwrap();
+        assert_eq!(report.batches[0].items.len(), 1);
+        assert_eq!(report.batches[0].items[0].id, last.id);
+    }
+
+    #[test]
+    fn an_old_cache_snapshot_still_requires_an_unchanged_file_and_copy_consent_expires() {
+        let home = tempfile::tempdir().unwrap();
+        let base = home.path().canonicalize().unwrap();
+        let path = base.join("example.txt");
+        fs::write(&path, b"sample").unwrap();
+        let target = Target::new(&path).unwrap();
+        let mut pending = Pending {
+            when: Instant::now(),
+            picks: vec![Pick {
+                target,
+                id: ff_jobs::id(),
+                keeper: None,
+                kind: Kind::Npm,
+                source: "npm downloads".into(),
+            }],
+        };
+        assert!(!pending.expired_after(COPY_LIFETIME));
+        fs::write(&path, b"something different").unwrap();
+        assert!(pending.picks[0].target.open().is_err());
+        pending.picks[0].kind = Kind::Copy;
+        assert!(pending.expired_after(COPY_LIFETIME));
+    }
+
+    #[test]
+    fn project_sources_and_backups_cannot_be_chosen_as_redundant_personal_files() {
+        let home = tempfile::Builder::new().prefix("sample-").tempdir().unwrap();
+        let base = home.path().canonicalize().unwrap();
+        let file = base.join("guide.md");
+        fs::write(&file, b"example").unwrap();
+        let target = Target::new(&file).unwrap();
+        assert!(move_file::selectable(&target));
+        for name in ["Backups", "OneDrive - Work", "Nextcloud"] {
+            let dir = base.join(name);
+            fs::create_dir(&dir).unwrap();
+            let copy = dir.join("other.md");
+            fs::write(&copy, b"example").unwrap();
+            assert!(!move_file::selectable(&Target::new(&copy).unwrap()));
+        }
+        let source = base.join("main.ts");
+        fs::write(&source, b"example").unwrap();
+        assert!(!move_file::selectable(&Target::new(&source).unwrap()));
+        fs::write(base.join("package.json"), b"{}").unwrap();
+        assert!(!move_file::selectable(&target));
+    }
+
+    #[test]
+    fn recovery_refuses_a_truncated_or_oversized_record_without_touching_a_held_item() {
+        let home = tempfile::tempdir().unwrap();
+        let root = vault(home.path(), true).unwrap();
+        let batch = ff_jobs::id();
+        let dir = new_directory(&root.path.join(&batch)).unwrap();
+        let held = dir.path.join(ff_jobs::id());
+        fs::write(&held, b"keep").unwrap();
+        let note = dir.path.join("receipt.json");
+        fs::write(&note, br#"{"when":42,"picks":["#).unwrap();
+        assert!(read_receipt(&root, &batch).is_err());
+        File::options()
+            .write(true)
+            .open(note)
+            .unwrap()
+            .set_len(MAX_RECEIPT as u64 + 1)
+            .unwrap();
+        let report = Cleanup::default().recovery(home.path()).unwrap();
+        assert_eq!(report.unavailable, 1);
+        assert_eq!(fs::read(held).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn recovery_lists_only_completed_moves_after_an_interruption() {
+        let d = tempfile::tempdir().unwrap();
+        let root = vault(d.path(), true).unwrap();
+        let dir = new_directory(&root.path.join(ff_jobs::id())).unwrap();
+        let make = |name: &str| {
+            let path = d.path().join(name);
+            fs::write(&path, b"cache entry").unwrap();
+            Pick {
+                id: ff_jobs::id(),
+                target: Target::new(&path).unwrap(),
+                keeper: None,
+                kind: Kind::Thumbnail,
+                source: "Thumbnails".into(),
+            }
+        };
+        let r = Receipt {
+            when: now(),
+            picks: vec![make("one"), make("two")],
+        };
+        settings::write(&dir.path.join("receipt.json"), &r).unwrap();
+        let held = r.picks[0].held(&dir).unwrap();
+        move_file::move_one(&r.picks[0].target, &held).unwrap();
+        let abandoned = new_directory(&root.path.join(ff_jobs::id())).unwrap();
+        let journal = new_directory(&root.path.join(ff_jobs::id())).unwrap();
+        settings::write(&journal.path.join("receipt.json"), &r).unwrap();
+        let report = Cleanup::default().recovery(d.path()).unwrap();
+        assert!(!abandoned.path.exists() && !journal.path.exists());
+        assert_eq!(report.batches.len(), 1);
+        assert!(report.batches[0].cache);
+        assert_eq!(report.batches[0].items.len(), 1);
+        assert_eq!(fs::read(d.path().join("two")).unwrap(), b"cache entry");
+        move_file::discard(&held).unwrap();
+        assert!(!held.path().exists());
+        tidy(&dir);
+        assert!(!dir.path.exists());
+    }
+}

@@ -20,7 +20,7 @@ export const updates = reactive({
 /** Work a page runs on its own, outside the list of jobs, which a restart would cut off. */
 export const underway = ref(0);
 /** Pages that hold nothing a restart would lose unless they say so through `unsaved`. */
-const holdsNothing = new Set(['files', 'compare', 'check', 'compress-image', 'copy-files', 'markdown-studio']);
+const holdsNothing = new Set(['files', 'compare', 'check', 'compress-image', 'copy-files', 'markdown-studio', 'system-care']);
 export const blocked = computed(() => {
   if (working.value || underway.value) return 'Wait for running or paused jobs and transfers to finish.';
   if (savingSettings.value) return 'Wait for settings to finish saving.';

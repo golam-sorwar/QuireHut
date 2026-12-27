@@ -5,13 +5,24 @@ const MIB: u64 = 1 << 20;
 
 /// Memory of this computer in MiB, or a careful guess.
 pub fn total() -> u64 {
-    read().filter(|m| *m > 0).unwrap_or(4096)
+    measured_total().unwrap_or(4096)
+}
+
+/// The measured total in MiB, without the scheduler's fallback.
+pub fn measured_total() -> Option<u64> {
+    read().filter(|m| *m > 0)
 }
 #[cfg(target_os = "linux")]
 fn read() -> Option<u64> {
-    let s = std::fs::read_to_string("/proc/meminfo").ok()?;
+    use std::io::Read;
+    let mut s = String::new();
+    std::fs::File::open("/proc/meminfo")
+        .ok()?
+        .take(4096)
+        .read_to_string(&mut s)
+        .ok()?;
     let l = s.lines().find(|l| l.starts_with("MemTotal:"))?;
-    Some(l.split_whitespace().nth(1)?.parse::<u64>().ok()? / 1024)
+    Some(l.strip_suffix(" kB")?.split_whitespace().nth(1)?.parse::<u64>().ok()? / 1024)
 }
 #[cfg(target_os = "macos")]
 fn read() -> Option<u64> {
@@ -26,7 +37,7 @@ fn read() -> Option<u64> {
             0,
         )
     };
-    (r == 0).then_some(v / MIB)
+    (r == 0 && n == size_of::<u64>()).then_some(v / MIB)
 }
 #[cfg(windows)]
 fn read() -> Option<u64> {

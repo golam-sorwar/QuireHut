@@ -1,6 +1,6 @@
 /** Starts the real application core behind a local page and drives it in Chromium. */
 import { spawn, execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, existsSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createRequire } from 'node:module';
@@ -14,6 +14,7 @@ export async function launch({
   scale = 1,
   theme = 'light',
   settings = {},
+  isolatedCare = false,
 } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'ff-ui-')),
     fx = process.env.FF_FIXTURES ?? join(home, 'files'),
@@ -24,7 +25,10 @@ export async function launch({
     const s = spawn(
       join(root, 'target', process.env.FF_PROFILE ?? 'debug', 'ff-harness'),
       [join(root, 'apps/desktop/dist'), join(home, 'state'), String(port)],
-      { stdio: ['ignore', 'pipe', 'inherit'] },
+      {
+        stdio: ['ignore', 'pipe', 'inherit'],
+        ...(isolatedCare ? { env: { ...process.env, HOME: realpathSync(home), USERPROFILE: realpathSync(home) } } : {}),
+      },
     );
     await new Promise((ok, no) => {
       s.stdout.once('data', ok);

@@ -10,6 +10,7 @@ name = "quirehut-cli"
 path = "src/main.rs"
 
 [dependencies]
+ff-broker = { path = "../broker" }
 ff-core = { path = "../core" }
 ff-export = { path = "../export" }
 ff-jobs = { path = "../jobs" }

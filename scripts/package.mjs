@@ -96,7 +96,7 @@ if (localMac && requested.includes('app')) {
   const appEntitlements = join(shell, 'entitlements.plist');
   const signArgs = (extra, target) => ['--force', '--options', 'runtime', '--sign', identity, ...extra, target];
   // Re-sign sidecars with least-privilege entitlements (Tauri applies one plist to every executable).
-  run('codesign', signArgs(identity === '-' ? ['--entitlements', workerEntitlements] : [], join(macosBin, 'quirehut-worker')));
+  run('codesign', signArgs(['--entitlements', workerEntitlements], join(macosBin, 'quirehut-worker')));
   for (const name of ['quirehut-cli', 'quirehut-tesseract', ...mediaPrograms]) {
     run('codesign', signArgs([], join(macosBin, name)));
   }

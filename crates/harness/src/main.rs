@@ -158,6 +158,10 @@ fn answer(b: &Broker, shell: &Bridge, dist: &Path, url: &str, body: &str) -> Ans
     match url {
         "/call" => match serde_json::from_str(body) {
             Err(e) => js(json!({"code":"invalidRequest","detail":e.to_string()}), 400),
+            // The browser harness must never dispatch a real uninstall request.
+            Ok(ff_broker::Command::CareAppRemove { .. }) => {
+                js(json!({"code":"invalidRequest","detail":"desktop only"}), 400)
+            }
             Ok(c) => match b.run(c) {
                 Ok(Reply::Json(v)) => js(v, 200),
                 Ok(Reply::Pixels(p)) => Answer(200, "application/octet-stream", p),

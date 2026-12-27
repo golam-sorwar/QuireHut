@@ -1,4 +1,5 @@
 /** The only door to the native side. It carries typed commands and opaque handles, never paths. */
+import { recordChange } from './system-care/timeline';
 import type { RecoveredReview } from './data';
 import type { AddedModel } from '@/bindings/AddedModel';
 import type { Capabilities } from '@/bindings/Capabilities';
@@ -14,6 +15,21 @@ import type { Verdict } from '@/bindings/Verdict';
 import type { Event as AppEvent } from '@/bindings/Event';
 import type { FfError } from '@/bindings/FfError';
 import type { FoundTable } from '@/bindings/FoundTable';
+import type { AppsInventory } from '@/bindings/AppsInventory';
+import type { CareMonitorStatus } from '@/bindings/CareMonitorStatus';
+import type { CareDevice } from '@/bindings/CareDevice';
+import type { CareAppReview } from '@/bindings/CareAppReview';
+import type { CareActivity } from '@/bindings/CareActivity';
+import type { CareIcon } from '@/bindings/CareIcon';
+import type { CareVitals } from '@/bindings/CareVitals';
+import type { CareDuplicates } from '@/bindings/CareDuplicates';
+import type { CareScanProgress } from '@/bindings/CareScanProgress';
+import type { CareExtraReview } from '@/bindings/CareExtraReview';
+import type { CarePlan } from '@/bindings/CarePlan';
+import type { CareResult } from '@/bindings/CareResult';
+import type { CareRecovery } from '@/bindings/CareRecovery';
+import type { CareHistoryReview } from '@/bindings/CareHistoryReview';
+import type { SystemCareSnapshot } from '@/bindings/SystemCareSnapshot';
 import type { Grant } from '@/bindings/Grant';
 import type { HiddenItem } from '@/bindings/HiddenItem';
 import type { HistoryItem } from '@/bindings/HistoryItem';
@@ -175,6 +191,62 @@ interface Results {
   clearHistory: null;
   openFile: null;
   revealFile: null;
+  pickCareFolder: Grant | null;
+  careScanProgress: CareScanProgress | null;
+  enterCareFolder: Grant;
+  careReference: boolean;
+  careExtraSources: CareExtraReview;
+  forgetCareFolder: null;
+  systemCare: SystemCareSnapshot;
+  careApps: AppsInventory;
+  careActivity: CareActivity;
+  careAppFacts: import('@/bindings/CareAppFact').CareAppFact[];
+  careSpeed: CareActivity;
+  careSpaceDeep: import('@/bindings/CareFolder').CareFolder;
+  careIcons: CareIcon[];
+  careAppReview: CareAppReview;
+  careAppRemove: CareAppReview;
+  careAppVerify: CareAppReview;
+  careAppDismiss: null;
+  careLeftovers: CarePlan;
+  careMonitor: CareMonitorStatus;
+  careSetMonitor: CareMonitorStatus;
+  careDevice: CareDevice;
+  careManage: null;
+  careTrash: import('@/bindings/CareTrash').CareTrash;
+  careOpenTrash: null;
+  careStorageSettings: null;
+  careAppReveal: null;
+  careAccessSettings: null;
+  careFolderSettings: null;
+  careAccess: { id: string; status: string }[];
+  careHiddenFolder: null;
+  careSelectedFiles: OpenedFile[];
+  carePrivacySettings: null;
+  careVitals: CareVitals;
+  careSpace: import('@/bindings/CareFolder').CareFolder;
+  careCompareArchive: import('@/bindings/CareArchiveComparison').CareArchiveComparison;
+  careCopyReview: CarePlan;
+  careVolumeUse: import('@/bindings/CareFileUse').CareFileUse | null;
+  careFileUse: import('@/bindings/CareFileUse').CareFileUse | null;
+  careBackup: import('@/bindings/CareBackup').CareBackup;
+  careTidyPreview: import('@/bindings/CareTidyPreview').CareTidyPreview;
+  careTidyHistory: import('@/bindings/CareTidyHistory').CareTidyHistory;
+  careTidyApply: import('@/bindings/CareTidyResult').CareTidyResult;
+  careTidyUndo: import('@/bindings/CareTidyResult').CareTidyResult;
+  careTidyDismiss: null;
+  careProjectCaches: CarePlan;
+  careDuplicates: CareDuplicates;
+  careCaches: CarePlan;
+  careCopies: CarePlan | null;
+  careApply: CareResult;
+  careDismiss: null;
+  careRecovery: CareRecovery;
+  careShowRecovery: null;
+  careRestore: CareResult;
+  careDiscardCache: CareResult;
+  careHistory: CareHistoryReview;
+  cancelSystemCare: null;
   cacheBytes: number;
   clearCache: number;
   releaseMemory: null;
@@ -294,6 +366,10 @@ const chosenNothing: Partial<Record<Command['do'], unknown>> = {
   pickFiles: [],
   pickInputFolder: [],
   pickFolder: null,
+  pickCareFolder: null,
+  careCopies: null,
+  careVolumeUse: null,
+  careFileUse: null,
   pickSave: null,
   pickTransfer: null,
 };
@@ -303,7 +379,12 @@ export async function call<K extends Exclude<Command['do'], Drawn>>(
   name: K,
   ...args: object extends Args<K> ? [Args<K>?] : [Args<K>]
 ): Promise<Results[K]> {
-  if (!(name in chosenNothing)) return (await send({ do: name, ...args[0] }, false)) as Results[K];
+  if (!(name in chosenNothing)) {
+    const command = { do: name, ...args[0] } as Command;
+    const result = (await send(command, false)) as Results[K];
+    recordChange(command, result);
+    return result;
+  }
   // A second click while the window is on its way must not put another one behind it.
   if (choosing) return chosenNothing[name] as Results[K];
   choosing = true;

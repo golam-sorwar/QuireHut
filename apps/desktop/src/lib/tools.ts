@@ -1,5 +1,5 @@
 import { mediaTools, readParts, readTimes } from './media';
-import { FRESH_HOME, KEPT_HOME } from './navigate';
+import { careAliases, FRESH_HOME, KEPT_HOME } from './navigate';
 /** Every tool in the catalogue. Form tools describe their settings and the operations they build. */
 import type { Anchor } from '@/bindings/Anchor';
 import type { CommentFormat } from '@/bindings/CommentFormat';
@@ -359,6 +359,16 @@ export const tools: Tool[] = [
     aliases: 'rename batch prefix suffix number files compare folders sync archives zip tar offline transfer manifest',
     kinds: ['file'],
     many: true,
+  },
+  {
+    id: 'system-care',
+    view: 'page',
+    name: 'Computer Care',
+    summary: 'Clean up, free space and keep your computer running well.',
+    icon: 'desktop',
+    group: 'Automate',
+    aliases: careAliases,
+    kinds: [],
   },
   {
     id: 'developer-tools',

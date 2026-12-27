@@ -652,6 +652,170 @@ pub enum Command {
     RevealFile {
         handle: String,
     },
+    /// A short-lived folder grant for metadata and explicitly requested content reviews.
+    PickCareFolder,
+    CareScanProgress {
+        id: String,
+        paused: Option<bool>,
+    },
+    EnterCareFolder {
+        grant: String,
+        token: String,
+    },
+    CareReference {
+        grant: String,
+        protect: bool,
+    },
+    CareExtraSources {
+        id: String,
+    },
+    CareDevice,
+    CareApps,
+    CareActivity,
+    CareAppFacts {
+        tokens: Vec<String>,
+    },
+    CareSpeed,
+    CareSpaceDeep {
+        id: String,
+        personal: bool,
+        libraries: bool,
+    },
+    CareIcons {
+        tokens: Vec<String>,
+    },
+    CareAppReview {
+        token: String,
+    },
+    CareAppRemove {
+        plan: String,
+        confirmation: String,
+    },
+    CareAppVerify {
+        plan: String,
+    },
+    CareAppDismiss {
+        plan: String,
+    },
+    CareLeftovers {
+        id: String,
+        plan: String,
+    },
+    CareMonitor,
+    CareSetMonitor {
+        settings: crate::CareMonitorSettings,
+    },
+    CareTrash {
+        id: String,
+    },
+    CareOpenTrash,
+    CareStorageSettings {},
+    CareAccessSettings {},
+    CareFolderSettings {},
+    CareAccess {
+        protected: bool,
+    },
+    CareAppReveal {
+        token: String,
+    },
+    CareHiddenFolder {
+        kind: String,
+    },
+    CareSelectedFiles {
+        tokens: Vec<String>,
+    },
+    CarePrivacySettings,
+    CareManage {
+        startup: bool,
+    },
+    CareVitals,
+    CareFileUse,
+    CareVolumeUse,
+    CareBackup,
+    CareTidyPreview,
+    CareTidyHistory,
+    CareTidyApply {
+        plan: String,
+        items: Vec<String>,
+    },
+    CareTidyUndo {
+        batch: String,
+        items: Vec<String>,
+    },
+    CareTidyDismiss {
+        plan: String,
+    },
+    CareProjectCaches {
+        id: String,
+        grant: String,
+    },
+    CareSpace {
+        id: String,
+        personal: bool,
+        #[serde(default)]
+        #[ts(optional)]
+        libraries: Option<bool>,
+    },
+    CareCompareArchive {
+        id: String,
+        grant: String,
+        archive: String,
+        recursive: bool,
+    },
+    CareCopyReview {
+        id: String,
+        grant: String,
+        members: Vec<String>,
+        #[serde(default)]
+        #[ts(optional)]
+        additional: Option<Vec<Vec<String>>>,
+    },
+    CareDuplicates {
+        id: String,
+        grant: String,
+        recursive: bool,
+        photos: bool,
+    },
+    CareCaches {
+        id: String,
+        browser: bool,
+    },
+    CareCopies {
+        id: String,
+    },
+    CareApply {
+        plan: String,
+        items: Vec<String>,
+    },
+    CareDismiss {
+        plan: String,
+    },
+    CareRecovery,
+    CareShowRecovery,
+    CareRestore {
+        batch: String,
+        items: Vec<String>,
+    },
+    CareDiscardCache {
+        batch: String,
+        items: Vec<String>,
+        confirmation: String,
+    },
+    CareHistory {
+        action: String,
+        token: Option<String>,
+    },
+    ForgetCareFolder {
+        grant: String,
+    },
+    SystemCare {
+        id: String,
+        recursive: bool,
+        grant: Option<String>,
+    },
+    CancelSystemCare {
+        id: String,
+    },
     CacheBytes,
     ClearCache,
     ReleaseMemory,
@@ -831,10 +995,16 @@ pub enum Reply {
 #[serde(tag = "type", content = "data", rename_all = "camelCase")]
 #[ts(export)]
 pub enum Event {
+    CareOpen(String),
+    CareProgress {
+        item: String,
+        status: String,
+    },
+    CareMonitor(Box<crate::CareMonitorStatus>),
     Job(JobEvent),
     Opened(Vec<OpenedFile>),
     Dropped(Vec<OpenedFile>),
-    SettingsChanged(Settings),
+    SettingsChanged(Box<Settings>),
     Scanned {
         file: Box<OpenedFile>,
         blank: bool,
@@ -861,6 +1031,9 @@ pub struct ScratchPlace {
     pub free: Option<u64>,
     /// The chosen folder can't be used now, so the usual one is.
     pub missing: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub capacity: Option<u64>,
 }
 
 /// A folder or file the user chose in a dialog.

@@ -74,6 +74,32 @@ Check suggested repairs before applying them. Changing formats can change the or
 
 [Log Filter](developer-tools.md#logs-env-compare) reads large files in sections. Reopen the log if it changes. Narrow your filter if the saved report would exceed the [size limit](limits.md#developer-tools). Choose the file encoding yourself for older text without a marker. Hidden values can still appear in unusual fields. [Review the result before sharing](privacy.md#what-can-remain-on-disk). An email preview can differ from a real inbox. [Email Sandbox](developer-tools.md#inspect-a-message) never delivers test messages, opens outside links or predicts which messages will reach a recipient.
 
+## QuireHut Computer Care
+
+**Care Check** covers recognised locations. A missing reading stays unknown. A small gap can appear under **Detailed** even when the headline says **All good**. The review can miss custom downloads, active profiles and files on other drives. A project folder name cannot prove its contents are safe to remove. Project files, model files and unverified thumbnails stay protected. Trash estimates cover the home bin on Mac and Linux, and supported local drives on Windows.
+
+**Recovery takes space on the same drive.** A move can fail if a file is in use, has changed or is on another drive. If a folder is missing or a name is taken, restoration can leave files in Recovery. Extra copies and app leftovers can only be restored here. Permanent deletion of standard and browser cache batches is final.
+
+**Space Map** measures selected locations on the drive that holds your home folder. With your permission it can check more of that folder and show apps found on connected drives. The map can miss cloud files, redirected folders, protected data and files beyond a check limit. [Hidden space](help.md#understand-hidden-space) explains part of the measured total. It can include essential data. **Not identified** can include other accounts, snapshots and shared data. A goal can select more or less than you need. Check the groups before moving anything.
+
+**Large files** shows a selection of measured files. To use the folder shortcut, select files directly inside the same folder. A fresh check, a changed file, a different folder or expired access can require another selection. A smaller copy still uses space while you keep the original.
+
+**Ask Care** recognises some phrases. It can take you to a screen, but cannot change your files. Sorting Downloads only moves supported local files at the top of Downloads. It can leave empty folders. A changed file or a name in use can prevent undo. A private document check can miss things or flag an ordinary name. The size of a waiting job is only a starting point. Check your backup app before relying on a backup.
+
+**Project builds** may be in use or have changed since the preview. Most project files stay outside cleanup. A move to Recovery cannot free space. Rebuilding or changing the project may prevent a restore.
+
+**File and drive checks** can miss apps. On Windows a drive check looks for apps running from that drive. An empty list cannot tell you it is safe to unplug it. Some drives and backup tools do not report their status. A backup date cannot confirm that a file can be restored.
+
+**Space** can miss files in large or changing folders. Linked files can count twice on Windows. Matching contents can have different tags, permissions or uses. Similar photos can differ in small details, edits or motion. A folder comparison checks names and sizes. It cannot verify a backup. Saved totals can come from different folders. Shared space makes savings hard to predict.
+
+**Apps** checks common locations. **At least** means that access, a time limit or a skipped item left part of the list uncertain. Some apps have a different name in the list and on disk. It cannot list every app, confirm a startup cause or change login settings. Connected drives are checked only in recognised app locations. **Behind the scenes** gives clues about helpers and old versions. A missing icon or a similar name cannot tell you whether an app is installed or running. Direct removal covers selected Mac bundles, Windows Installer products and Linux Flatpaks for the current account. Use the system controls or your software manager for other apps. A removal request can fail or remain in progress. Checking again only covers the locations QuireHut can read. [Leftover checks](help.md#review-an-app-before-removing-it) cover specific older caches. Recovery can restore these files, but you may need to reinstall the app separately.
+
+**Privacy** checks selected browser caches. It cannot verify every browser has quit. A PDF or photo check can miss personal details, especially visible ones. Site reset uses your answers. [Permissions](help.md#choose-what-computer-care-can-check) can check specific folders on a Mac after consent. An accessible folder cannot confirm access to every app, file or backup. A missing folder gives no proof of denial. System updates, work policies or an app update can change access. A saved choice cannot guarantee that access will persist. Clearing the recent list leaves files in place. Undo can fail if the restored list would be too long.
+
+**Speed** changes how much new QuireHut work can start. The main processor reading covers the whole computer. **Running apps** can miss short-lived apps. Memory figures use different measures across systems. Some apps lack a reading. Two readings cannot tell you what caused a slowdown. Battery health and charge cycles depend on the laptop and its drivers. Device details may be incomplete, and the number of processors available to QuireHut can differ from the installed count.
+
+**Fix it** estimates cannot reserve space or guarantee that a job will finish. Panel checks stop when hidden. Optional background checks work only while QuireHut is open. Jobs, sleep, quiet hours or missing measurements can delay warnings. There is no automatic cleanup or repair. See [review limits](limits.md#quirehut-computer-care).
+
 ## Not fully tested
 
 - The installers for Windows and Mac passed automatic checks, but nobody has used the application there by hand yet.

@@ -5,7 +5,7 @@ import { test } from 'node:test';
 // The packages themselves are tested in ci-packages.test.mjs.
 for (const [paths, app, site, packages = 'all', route = 'full'] of [
   [['docs/index.md', 'docs/help.md'], false, true, 'none'],
-  [['docs/limits-reference.md'], true, true, 'ff-broker ff-harness quirehut-desktop'],
+  [['docs/limits-reference.md'], true, true, 'ff-broker ff-cli ff-harness quirehut-desktop'],
   [['docs/gone.md'], true, true],
   [['README.md', 'CHANGELOG.md'], false, true, 'none'],
   [['.github/workflows/pages.yml'], true, true],
@@ -19,7 +19,7 @@ for (const [paths, app, site, packages = 'all', route = 'full'] of [
   [['apps/desktop/src-tauri/src/main.rs'], true, true],
   [['crates/core/src/ops.rs'], true, true],
   [['crates/broker/src/command.rs'], true, true],
-  [['apps/desktop/src/lib/regex.ts'], true, false, 'ff-broker ff-harness quirehut-desktop'],
+  [['apps/desktop/src/lib/regex.ts'], true, false, 'ff-broker ff-cli ff-harness quirehut-desktop'],
   [['tests/ui/run.mjs', 'docs/index.md'], true, true, 'none', 'frontend'],
   [['tests/fixtures/check_mac_install.sh', 'tests/fixtures/check_ocr.py'], true, false, 'none', 'mac'],
   [['scripts/measure.mjs', 'apps/desktop/tests/home.test.ts'], true, false, 'none'],

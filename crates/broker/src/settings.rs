@@ -87,10 +87,89 @@ impl SavedPrint {
     }
 }
 
+/// Keep counts and names out of the history, including in incomplete reviews.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct CareTotals {
+    pub at: u64,
+    pub caches: Option<u64>,
+    pub browser: Option<u64>,
+    pub held: Option<u64>,
+}
+
+impl CareTotals {
+    fn fits(&self) -> bool {
+        (1..=8_640_000_000_000_000).contains(&self.at)
+            && [self.caches, self.browser, self.held]
+                .iter()
+                .all(|n| n.is_none_or(|v| v < 1 << 53))
+    }
+}
+
+fn source_label(label: &str) -> bool {
+    if matches!(
+        label,
+        "Firefox"
+            | "npm downloads"
+            | "pip downloads"
+            | "Homebrew downloads"
+            | "Cargo downloads"
+            | "Composer downloads"
+            | "Go module downloads"
+            | "VS Code · compiled scripts"
+            | "VSCodium · compiled scripts"
+            | "Python · compiled modules"
+            | "Rust · incremental builds"
+            | "Cursor · compiled scripts"
+            | "Windsurf · compiled scripts"
+            | "Exact copy"
+    ) || crate::system_care::cleanup::known_label(label)
+    {
+        return true;
+    }
+    let Some((app, profile)) = label.split_once(" · ") else {
+        return false;
+    };
+    if app == "Thumbnail cache" {
+        return matches!(profile, "normal" | "large" | "x-large" | "xx-large");
+    }
+    matches!(app, "Chrome" | "Chromium" | "Brave" | "Edge" | "Vivaldi")
+        && (profile == "Default"
+            || profile
+                .strip_prefix("Profile ")
+                .is_some_and(|id| id.parse::<u16>().is_ok()))
+}
+
+/// Only explicitly saved totals. No names, folder identifiers or paths.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SavedSpaceReading {
+    pub at: u64,
+    pub logical: u64,
+    pub free: Option<u64>,
+    pub files: u32,
+    pub recursive: bool,
+}
+
+impl SavedSpaceReading {
+    fn fits(&self) -> bool {
+        self.at > 0
+            && self.at <= 8_640_000_000_000_000
+            && self.logical < (1 << 53)
+            && self.free.is_none_or(|n| n < (1 << 53))
+            && self.files <= 1_000_000
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
 #[ts(export)]
 pub struct Settings {
+    #[serde(default)]
+    pub care_readings: Vec<SavedSpaceReading>,
+    pub care_ignored: Vec<String>,
+    pub keep_care_totals: bool,
+    pub care_totals: Vec<CareTotals>,
     pub theme: Theme,
     pub motion: Motion,
     pub language: String,
@@ -127,10 +206,30 @@ pub struct Settings {
     /// `kept` is an older Home. `fresh` is a profile created with the newer shortcuts.
     #[serde(default = "kept_home")]
     pub home_set: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub care_warning_choice: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub care_login_reminder: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub care_folder_choice: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub care_protected_choice: Option<bool>,
 }
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            care_readings: Vec::new(),
+            care_ignored: Vec::new(),
+            care_warning_choice: None,
+            care_login_reminder: None,
+            care_folder_choice: None,
+            care_protected_choice: None,
+            keep_care_totals: false,
+            care_totals: Vec::new(),
             theme: Theme::System,
             motion: Motion::System,
             language: "en".into(),
@@ -234,7 +333,13 @@ impl ClipLimit {
 
 impl Settings {
     pub fn check(&self) -> Result<()> {
-        let ok = self.author.len() <= 80
+        let ok = self.care_ignored.len() <= 100
+            && self.care_ignored.iter().all(|s| s.len() <= 100 && source_label(s))
+            && self.care_totals.len() <= 24
+            && self.care_totals.iter().all(CareTotals::fits)
+            && self.care_readings.len() <= 12
+            && self.care_readings.iter().all(SavedSpaceReading::fits)
+            && self.author.len() <= 80
             && !self.author.chars().any(char::is_control)
             && self.favourites.len() <= 1000
             && self.shortcuts.len() <= 100
@@ -357,6 +462,127 @@ pub fn recipes(config: &Path) -> (Vec<SavedRecipe>, Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn computer_care_reopens_legacy_settings_and_saved_history() {
+        let config = tempfile::tempdir().unwrap();
+        let path = config.path().join("settings.json");
+        // Persisted before the display-name change and the new folder choice.
+        let legacy = serde_json::json!({
+            "pins": ["system-care"],
+            "favourites": ["system-care"],
+            "careIgnored": ["Firefox", "Cargo downloads"],
+            "careLoginReminder": true,
+            "careWarningChoice": false,
+            "keepCareTotals": true,
+            "careTotals": [{"at": 500, "caches": null, "browser": 0, "held": 42}],
+            "careReadings": [{"at": 501, "logical": 781, "free": 360, "files": 4, "recursive": true}]
+        });
+        write(&path, &legacy).unwrap();
+        let mut settings: Settings = read(&path).unwrap();
+        settings.check().unwrap();
+        assert_eq!(settings.care_folder_choice, None);
+        settings.care_folder_choice = Some(false);
+        write(&path, &settings).unwrap();
+        assert_eq!(read::<Settings>(&path).unwrap(), settings);
+        let saved: serde_json::Value = read(&path).unwrap();
+        for (key, value) in legacy.as_object().unwrap() {
+            assert_eq!(saved.get(key), Some(value), "{key} must survive a settings edit");
+        }
+    }
+
+    #[test]
+    fn computer_care_finds_pre_rename_safety_net_receipts() {
+        use crate::system_care::cleanup::Cleanup;
+        use ff_export::{transfer::Root, Identity};
+        let config = tempfile::tempdir().unwrap();
+        let root = config.path().join("system-care");
+        let mut private = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            private.mode(0o700);
+        }
+        let batch = ff_jobs::id();
+        let dir = root.join(&batch);
+        private.recursive(true).create(&dir).unwrap();
+        let id = ff_jobs::id();
+        let held = dir.join(&id);
+        fs::write(&held, b"thumbnail").unwrap();
+        // Keep the historical on-disk keys independent of the current receipt serializer.
+        let receipt = serde_json::json!({
+            "when": 530,
+            "picks": [{
+                "id": id, "kind": "Thumbnail", "source": "Thumbnails", "keeper": null,
+                "target": {
+                    "leaf": "original.png", "parent": Root::new(config.path()).unwrap(),
+                    "identity": Identity::of(&held).unwrap()
+                }
+            }]
+        });
+        write(&dir.join("receipt.json"), &receipt).unwrap();
+        let recovery = Cleanup::default().recovery(config.path()).unwrap();
+        let report = serde_json::to_value(recovery).unwrap();
+        assert_eq!(report["unavailable"], 0);
+        assert_eq!(report["batches"][0]["batch"], batch);
+        assert_eq!(report["batches"][0]["items"][0]["id"], id);
+        assert_eq!(fs::read(held).unwrap(), b"thumbnail");
+    }
+
+    #[test]
+    fn care_preferences_do_not_accept_paths_or_unbounded_history() {
+        let mut s = Settings::default();
+        assert!(s.care_warning_choice.is_none());
+        s.care_warning_choice = Some(false);
+        assert_eq!(s.care_login_reminder, None);
+        s.care_login_reminder = Some(true);
+        assert!(s.care_folder_choice.is_none());
+        s.care_folder_choice = Some(false);
+        let reopened: Settings = serde_json::from_slice(&serde_json::to_vec(&s).unwrap()).unwrap();
+        assert_eq!(reopened.care_warning_choice, Some(false));
+        assert_eq!(reopened.care_login_reminder, Some(true));
+        assert_eq!(reopened.care_folder_choice, Some(false));
+        assert!(!s.keep_care_totals && s.care_totals.is_empty() && s.care_ignored.is_empty());
+        s.care_ignored = vec!["Firefox".into(), "Edge · Profile 1".into(), "Cargo downloads".into()];
+        s.care_totals = vec![
+            CareTotals {
+                at: 50,
+                caches: None,
+                browser: Some(0),
+                held: Some(130)
+            };
+            24
+        ];
+        assert!(s.check().is_ok());
+        s.care_ignored.push("Chrome · Profile 1/Private".into());
+        assert!(s.check().is_err());
+        s.care_ignored.pop();
+        s.care_totals.push(s.care_totals[0].clone());
+        assert!(s.check().is_err());
+    }
+    #[test]
+    fn only_a_small_set_of_measured_totals_can_be_saved() {
+        let reading = SavedSpaceReading {
+            at: 1,
+            logical: 20,
+            free: None,
+            files: 1,
+            recursive: true,
+        };
+        let mut settings = Settings {
+            care_readings: vec![reading.clone(); 12],
+            ..Default::default()
+        };
+        assert!(settings.check().is_ok());
+        let stored = serde_json::to_vec(&settings).unwrap();
+        assert_eq!(serde_json::from_slice::<Settings>(&stored).unwrap(), settings);
+        settings.care_readings.push(reading);
+        assert!(settings.check().is_err());
+        settings.care_readings.truncate(1);
+        settings.care_readings[0].logical = 1 << 53;
+        assert!(settings.check().is_err());
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert!(old.care_readings.is_empty());
+    }
     #[test]
     fn settings_of_earlier_versions_still_load() {
         let old = r#"{"theme":"dark","author":"R","sizes":[{"name":"Shop","width":600,"height":400}]}"#;

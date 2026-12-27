@@ -700,6 +700,15 @@ impl Store {
         &self.path
     }
 
+    /// The count alone keeps account details out of a system review.
+    pub(crate) fn auto_start_count(&self) -> Result<u32> {
+        self.conn
+            .query_row("SELECT COUNT(*) FROM projects WHERE auto_start != 0", [], |row| {
+                row.get(0)
+            })
+            .map_err(db_err)
+    }
+
     pub fn projects(&self) -> Result<Vec<MailProject>> {
         let mut stmt = self
             .conn

@@ -668,7 +668,8 @@ pub fn free_name(dir: &Path, name: &str) -> PathBuf {
 fn hex(b: &[u8; 32]) -> String {
     b.iter().map(|b| format!("{b:02x}")).collect()
 }
-fn hash(f: &mut File, most: u64, tick: &mut dyn FnMut(u64) -> Result<()>) -> Result<([u8; 32], u64)> {
+/// Streams SHA-256 from the current position. The caller checks the returned length and file identity.
+pub fn hash(f: &mut File, most: u64, tick: &mut dyn FnMut(u64) -> Result<()>) -> Result<([u8; 32], u64)> {
     let (mut h, mut n, mut buf) = (Sha256::new(), 0u64, vec![0u8; PIECE]);
     loop {
         let k = f.read(&mut buf)?;
@@ -731,7 +732,7 @@ fn enter(root: &Path, rel: &Path, make: bool) -> Result<PathBuf> {
 
 /// Opens a file and the folder it stands in, refusing a link at every step.
 #[cfg(unix)]
-fn open_inside(root: &Path, rel: &Path) -> Result<(File, File)> {
+pub fn open_inside(root: &Path, rel: &Path) -> Result<(File, File)> {
     use std::os::unix::fs::OpenOptionsExt;
     let mut dir = OpenOptions::new()
         .read(true)
@@ -771,7 +772,7 @@ fn open_at(dir: &File, name: &std::ffi::OsStr, flags: i32) -> Result<File> {
     Ok(unsafe { File::from_raw_fd(fd) })
 }
 #[cfg(windows)]
-fn open_inside(root: &Path, rel: &Path) -> Result<(File, File)> {
+pub fn open_inside(root: &Path, rel: &Path) -> Result<(File, File)> {
     use std::os::windows::fs::OpenOptionsExt;
     const BACKUP: u32 = 0x0200_0000;
     let parts = plain(rel)?;
