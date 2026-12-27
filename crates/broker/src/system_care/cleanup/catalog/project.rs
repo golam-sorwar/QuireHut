@@ -1,13 +1,13 @@
 //! Project caches are opt-in. The grant limits discovery, but is never a rule
 //! for moving a file. Reconstruct the exact layout and evidence for each move.
-use super::super::{CarePlan, Cleanup, MAX_RECEIPT};
+use super::super::{CarePlan, Cleanup, Locked, MAX_RECEIPT};
 use super::{invalid, local, old_enough, CareSource, FfError, Kind, Pick, Result, Scan, Target, MAX_ITEMS};
 use crate::{
     system_care::{duplicates::managed, Scope},
     Broker,
 };
 use std::{
-    fs::{self, File},
+    fs,
     io::Read,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering::Relaxed},
@@ -140,7 +140,7 @@ fn cargo_root(session: &Path) -> Option<&Path> {
 
 // Keep Cargo and rustc from taking exclusive build locks during a rename.
 // Never create lockfiles or infer inactivity from a missing lock.
-pub(in crate::system_care::cleanup) fn project_lease(item: &Pick) -> Option<Vec<File>> {
+pub(in crate::system_care::cleanup) fn project_lease(item: &Pick) -> Option<Vec<Locked>> {
     if item.kind != Kind::Project {
         return None;
     }
@@ -161,8 +161,7 @@ pub(in crate::system_care::cleanup) fn project_lease(item: &Pick) -> Option<Vec<
     .into_iter()
     .map(|path| {
         let target = Target::new(&path).ok()?;
-        let f = target.open().ok()?;
-        f.try_lock_shared().ok()?;
+        let f = Locked::shared(target.open().ok()?)?;
         // Fail closed if a build replaced the lock while we acquired it.
         target.open().ok()?;
         Some(f)
@@ -352,6 +351,12 @@ impl Cleanup {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::system_care::cleanup::starting;
+    use std::{
+        fs::File,
+        io::{BufRead, BufReader},
+        process::{Command, Stdio},
+    };
     fn old(path: &Path, content: &[u8]) {
         fs::write(path, content).unwrap();
         File::options()
@@ -435,6 +440,14 @@ mod tests {
 
     #[test]
     fn rust_requires_idle_locks_real_compiler_indexes_and_debug_layout() {
+        // Started once more by itself, as the other program.
+        if let Some(path) = std::env::var_os("QUIREHUT_TEST_LOCK") {
+            let file = File::options().read(true).write(true).open(path).unwrap();
+            file.try_lock().unwrap();
+            println!("has the lock");
+            let _ = std::io::stdin().read_line(&mut String::new());
+            return;
+        }
         let (_d, scope) = project();
         let root = &scope.path;
         let debug = root.join("target").join("debug");
@@ -465,9 +478,12 @@ mod tests {
         busy.try_lock().unwrap();
         assert!(!eligible(pick));
         assert!(check().picks.is_empty());
+        // Other tests start programs meanwhile, and each briefly holds a copy of this file.
+        busy.unlock().unwrap();
         drop(busy);
         assert!(eligible(pick));
         let lease = project_lease(pick).unwrap();
+        let mut others = lease.iter().map(|f| starting(f)).collect::<Vec<_>>();
         let build = File::options()
             .read(true)
             .write(true)
@@ -476,7 +492,27 @@ mod tests {
         assert!(build.try_lock().is_err());
         drop(lease);
         assert!(build.try_lock().is_ok());
-        drop(build);
+        build.unlock().unwrap();
+        assert!(others.iter_mut().all(|other| other.runs()));
+        drop((others, build));
+        // The lock of another program, such as Cargo, still stops the move for as long as it is held.
+        let name = "::rust_requires_idle_locks_real_compiler_indexes_and_debug_layout";
+        let test = module_path!().split_once("::").unwrap().1.to_owned() + name;
+        let mut cargo = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &test, "--nocapture"])
+            .env("QUIREHUT_TEST_LOCK", debug.join(".cargo-build-lock"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut said = BufReader::new(cargo.stdout.take().unwrap()).lines();
+        assert!(said.any(|line| line.unwrap().contains("has the lock")));
+        assert!(!eligible(pick));
+        assert!(check().picks.is_empty());
+        drop(cargo.stdin.take());
+        said.for_each(drop);
+        assert!(cargo.wait().unwrap().success());
+        assert!(eligible(pick));
         fs::write(session.join("query-cache.bin"), b"unrecognised").unwrap();
         assert!(!eligible(pick));
         assert!(check().picks.is_empty());
