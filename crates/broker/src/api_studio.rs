@@ -24,7 +24,18 @@ pub enum ApiStudioAsk {
         grant: String,
         project: ff_core::ApiProject,
     },
+    Start {
+        port: u16,
+        routes: Vec<ff_core::MockRoute>,
+        samples: ff_core::SampleDefinition,
+    },
     Stop {},
+    Status {},
+    Reset {},
+    Send {
+        request: ff_core::ApiRequest,
+        secrets: Vec<String>,
+    },
 }
 impl Broker {
     pub(crate) fn api_studio(&self, ask: ApiStudioAsk) -> Result<Reply> {
@@ -42,7 +53,54 @@ impl Broker {
                 save_project(&self.scratch, &to, project)?;
                 to_json(true)
             }
-            ApiStudioAsk::Stop {} => to_json(true),
+            ApiStudioAsk::Send { request, secrets } => {
+                let port = self
+                    .mock
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .as_ref()
+                    .map(ff_mail::mock::Mock::port);
+                Ok(Reply::Json(ff_mail::local_client::send(request, &secrets, port)?))
+            }
+            ApiStudioAsk::Start { port, routes, samples } => {
+                let mut server = self.mock.lock().unwrap_or_else(|e| e.into_inner());
+                if server.is_some() {
+                    return Err(FfError::invalid("Stop the server before changing its routes."));
+                }
+                let tables = if routes.iter().any(|r| r.table.is_some()) {
+                    let Reply::Json(mut sample) = self.run(Command::RunTool {
+                        kind: "api.sample".into(),
+                        handles: vec![],
+                        params: serde_json::json!({"definition":samples,"format":"json"}),
+                        save_grant: None,
+                    })?
+                    else {
+                        return Err(FfError::WorkerCrashed);
+                    };
+                    serde_json::from_value(sample["tables"].take())
+                        .map_err(|_| FfError::invalid("Generate the sample tables first."))?
+                } else {
+                    vec![]
+                };
+                let mock = ff_mail::mock::Mock::start(port, routes, tables)?;
+                let status = mock.status();
+                *server = Some(mock);
+                Ok(Reply::Json(status))
+            }
+            act => {
+                let mut server = self.mock.lock().unwrap_or_else(|e| e.into_inner());
+                if matches!(act, ApiStudioAsk::Stop {}) {
+                    *server = None
+                }
+                if let Some(mock) = &*server {
+                    if matches!(act, ApiStudioAsk::Reset {}) {
+                        mock.reset()
+                    }
+                    Ok(Reply::Json(mock.status()))
+                } else {
+                    Ok(Reply::Json(serde_json::json!({"port":null,"activity":[]})))
+                }
+            }
         }
     }
 }
@@ -63,7 +121,7 @@ fn save_project(scratch: &Path, to: &Path, project: ApiProject) -> Result<()> {
         .ok_or_else(|| FfError::invalid("Choose a file name."))?;
     let staged = scratch.join(ff_jobs::id());
     std::fs::write(&staged, bytes)?;
-    let result = ff_export::publish(&staged, dir, name, Conflict::Replace, &[]);
+    let result = ff_export::publish(&staged, dir, name, Conflict::Ask, &[]);
     let _ = std::fs::remove_file(staged);
     result.map(|_| ())
 }
@@ -79,8 +137,12 @@ fn the_project_file_contains_only_the_names_of_secret_fields() {
             "query":[],"headers":[{"kind":"secret","name":"Authorization"}]}],
         "samples":{"seed":7,"tables":[]},"routes":[]
     });
-    let project = serde_json::from_value(source.clone()).unwrap();
-    save_project(dir.path(), &destination, project).unwrap();
+    let project: ApiProject = serde_json::from_value(source.clone()).unwrap();
+    save_project(dir.path(), &destination, project.clone()).unwrap();
+    assert!(matches!(
+        save_project(dir.path(), &destination, project),
+        Err(FfError::DestinationExists)
+    ));
     let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(destination).unwrap()).unwrap();
     assert_eq!(saved, source);
     let mut invalid = saved;

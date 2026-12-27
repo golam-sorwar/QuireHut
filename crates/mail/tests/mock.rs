@@ -132,3 +132,22 @@ fn fixed_text_substitutes_path_values_and_errors_work_without_a_table() {
         assert!(response.ends_with("Hello reader"));
     }
 }
+
+#[test]
+fn a_later_read_cannot_recover_a_secret_from_an_edited_mock_record() {
+    let mock = start();
+    let port = mock.port();
+    let secret = "sample-secret";
+    let request = ff_core::ApiRequest {
+        name: "Add".into(),
+        address: format!("http://localhost:{port}/items"),
+        method: "POST".into(),
+        body: format!(r#"{{"name":"{secret}"}}"#),
+        query: vec![],
+        headers: vec![],
+        format: "json".into(),
+    };
+    assert!(ff_mail::local_client::send(request, &[secret.to_owned()], Some(port)).is_err());
+    assert!(!ask(port, "GET", "/items", "").contains(secret));
+    assert!(!mock.status().to_string().contains(secret));
+}

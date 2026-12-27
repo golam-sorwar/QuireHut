@@ -87,7 +87,7 @@ export function inlineCredential(request: ApiRequest): boolean {
 export function prepare(input: ApiRequest, environment: ApiEnvironment, values: Secrets) {
   const missing = new Set<string>(),
     problems = new Set<string>(),
-    secrets = new Set<string>();
+    secrets = new Set([...values.values()].filter(Boolean));
   const variables = new Map<string, ApiField>();
   for (const field of environment.variables) {
     const name = field.name.trim();
@@ -102,7 +102,6 @@ export function prepare(input: ApiRequest, environment: ApiEnvironment, values: 
       const privateValue = field?.kind === 'secret';
       const text = privateValue ? values.get(field) : field?.value;
       if (!text) missing.add(name);
-      if (privateValue && text) secrets.add(text);
       if (!text || (privateValue && preview)) return '{{' + name + '}}';
       budget -= text.length;
       if (budget < 0) {
