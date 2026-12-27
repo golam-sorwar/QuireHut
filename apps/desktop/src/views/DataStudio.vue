@@ -1386,7 +1386,7 @@ const statusLabels = computed<Record<MatchStatus | 'all', string>>(() => ({
               </select>
             </label>
 
-            <label class="inline-field">
+            <label v-if="inspectSide === 'left' ? leftFile : rightFile" class="inline-field">
               <span class="hint">Delimiter</span>
               <select
                 class="select compact-input"
@@ -1402,7 +1402,7 @@ const statusLabels = computed<Record<MatchStatus | 'all', string>>(() => ({
               </select>
             </label>
 
-            <label class="inline-field">
+            <label v-if="inspectSide === 'left' ? leftFile : rightFile" class="inline-field">
               <span class="hint">Encoding</span>
               <select
                 class="select compact-input"

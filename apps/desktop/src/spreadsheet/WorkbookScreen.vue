@@ -308,7 +308,7 @@ function sheetKey(e: KeyboardEvent, index: number) {
   padding: 0 8px;
   align-content: center;
   white-space: pre;
-  outline-offset: -2px;
+  outline-offset: -4px;
   line-height: 1.55;
 }
 .surface :deep(.cell[aria-selected='true'] .entry),

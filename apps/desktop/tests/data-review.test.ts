@@ -440,6 +440,8 @@ describe('what Data Studio shows and saves', () => {
   it('compares a table without a file using the date convention chosen for it', async () => {
     application();
     const w = studio();
+    expect(w.find('[aria-label="Delimiter"]').exists()).toBe(false);
+    expect(w.find('[aria-label="Encoding"]').exists()).toBe(false);
     await w.get('select[aria-label="Date convention"]').setValue('dmy');
     await flushPromises();
     await click(w, '2. Match columns');
