@@ -1,0 +1,217 @@
+import { computed, shallowReactive } from 'vue';
+import type { OpenedFile } from '@/bindings/OpenedFile';
+import type { WorkbookSummary } from '@/bindings/WorkbookSummary';
+import type { SheetContent } from '@/bindings/SheetContent';
+import type { SheetInfo } from '@/bindings/SheetInfo';
+import type { SheetCell } from '@/bindings/SheetCell';
+import type { DataTable } from '@/bindings/DataTable';
+import type WorkGrid from '@/components/grid/WorkGrid.vue';
+import { columnName, type GridRange } from '@/components/grid/grid';
+import { readAmount, formatAmount } from '@/lib/amounts';
+
+export interface Position {
+  selection: GridRange;
+  heading: number;
+  zoom: number;
+  confirmed: boolean;
+}
+
+export type Panel = 'read' | 'find' | 'filter' | 'clean' | 'save' | 'range';
+
+/** Only the grid uses view positions. All row and column lists contain one-based source indices. */
+export interface SheetView extends Position {
+  id: string;
+  file: OpenedFile | null;
+  book: WorkbookSummary;
+  sheet: SheetContent;
+  grid: InstanceType<typeof WorkGrid> | null;
+  panel: Panel | null;
+  readonly rows: number[];
+  readonly allRows: number[];
+  readonly columns: number[];
+  readonly widths: number[];
+  order: number[] | null;
+  table: DataTable | null;
+  compare: DataTable | null;
+  mark: ((row: number, column: number) => boolean) | null;
+  menu: { label: string; run: () => void }[];
+  copy: (() => void) | null;
+  cell: (row: number, column: number) => SheetCell | undefined;
+  text: (row: number, column: number) => string;
+}
+
+function visible(count: number, hidden: number[]) {
+  const skip = new Set(hidden);
+  const result: number[] = [];
+  for (let n = 1; n <= count; n++) if (!skip.has(n)) result.push(n);
+  return result;
+}
+
+/** Keep the original table's row numbers when data is pasted or formatting is too large. */
+export function plainSheet(table: DataTable, name: string, heading = 1): SheetContent {
+  return {
+    name,
+    heading,
+    rows: [],
+    merged: [],
+    hiddenColumns: [],
+    hiddenRows: [],
+    frozenColumns: 0,
+    frozenRows: 0,
+    widths: [],
+    looks: [],
+    delimiter: table.delimiter,
+    encoding: table.encoding,
+    dateConvention: table.dateConvention,
+    notices: table.warnings.map((w) => w.detail),
+  };
+}
+
+function tableCell(
+  table: DataTable,
+  index: Map<number, number>,
+  heading: number,
+  row: number,
+  column: number,
+): SheetCell | undefined {
+  const data = table.rows[index.get(row) ?? -1];
+  const at = column - 1;
+  const text = (row === heading ? table.headers : data?.cells)?.[at];
+  if (text === undefined) return;
+  const inferred = table.columns[at]?.inferred;
+  const kind = row !== heading && (inferred === 'number' || inferred === 'decimal') ? 'number' : 'text';
+  return {
+    column,
+    text,
+    raw: text,
+    kind,
+    formula: data?.formulas?.[at] ?? null,
+    look: 0,
+    doubtful: data?.doubtful?.includes(at) ?? false,
+  };
+}
+
+export function sheetView(
+  id: string,
+  file: OpenedFile | null,
+  book: WorkbookSummary,
+  info: SheetInfo,
+  sheet: SheetContent,
+  position?: Position,
+  table: DataTable | null = null,
+): SheetView {
+  // Index the sparse rows once. Expanding every blank in a large sheet can require more memory than the source.
+  const original = new Map(sheet.rows.map((r) => [r.row, r.cells]));
+  const rowIndex = computed(() => new Map(view.table?.rows.map((r, i) => [r.sourceRow, i])));
+  const allRows = computed(() => {
+    if (view.table) return [sheet.heading, ...rowIndex.value.keys()];
+    // A quoted field may span several physical lines. Keep their source numbers,
+    // but do not count continuation lines as empty records.
+    if (sheet.delimiter) return sheet.rows.map((row) => row.row);
+    return visible(info.rows, sheet.hiddenRows);
+  });
+  const columns = computed(() =>
+    view.table ? visible(view.table.headers.length, []) : visible(info.columns, sheet.hiddenColumns),
+  );
+  const widths = computed(() => columns.value.map((c) => sheet.widths[c - 1] ?? 120));
+  const view: SheetView = shallowReactive<SheetView>({
+    id,
+    file,
+    book,
+    sheet,
+    grid: null,
+    table,
+    compare: null,
+    order: null,
+    menu: [],
+    copy: null,
+    mark: null,
+    panel: null,
+    selection: { firstRow: 1, firstColumn: 1, lastRow: 1, lastColumn: 1 },
+    heading: sheet.heading,
+    zoom: 100,
+    confirmed: sheet.heading <= 1,
+    ...position,
+    get allRows() {
+      return allRows.value;
+    },
+    get rows() {
+      return view.order ?? allRows.value;
+    },
+    get columns() {
+      return columns.value;
+    },
+    get widths() {
+      return widths.value;
+    },
+    cell(row, column) {
+      if (view.table) return tableCell(view.table, rowIndex.value, sheet.heading, row, column);
+      const cells = original.get(row);
+      if (!cells) return;
+      if (cells[column - 1]?.column === column) return cells[column - 1];
+      let lo = 0,
+        hi = cells.length;
+      while (lo < hi) {
+        const index = Math.floor((lo + hi) / 2);
+        const item = cells[index]!;
+        if (item.column === column) return item;
+        if (item.column < column) lo = index + 1;
+        else hi = index;
+      }
+      return;
+    },
+    text(row, column) {
+      return view.cell(row, column)?.text ?? '';
+    },
+  });
+  return view;
+}
+
+export function address(view: SheetView, row: number, column: number) {
+  return columnName(view.columns[column - 1] ?? 1) + (view.rows[row - 1] ?? 1);
+}
+
+function* selectedCells(view: SheetView) {
+  const { firstRow, lastRow, firstColumn, lastColumn } = view.selection;
+  // A few nonempty cells can be millions of positions apart. Read the stored cells
+  // for broad ranges, but use indexed lookups for the usual single-cell selection.
+  if (!view.table && (lastRow - firstRow + 1) * (lastColumn - firstColumn + 1) > 1024) {
+    const rows = new Set(view.rows.slice(firstRow - 1, lastRow));
+    const columns = new Set(view.columns.slice(firstColumn - 1, lastColumn));
+    for (const line of view.sheet.rows) {
+      if (!rows.has(line.row)) continue;
+      for (const value of line.cells) if (columns.has(value.column)) yield value;
+    }
+    return;
+  }
+  for (let r = firstRow; r <= lastRow; r++) {
+    const row = view.rows[r - 1];
+    if (!row) continue;
+    for (let c = firstColumn; c <= lastColumn; c++) {
+      const column = view.columns[c - 1];
+      if (column) yield view.cell(row, column);
+    }
+  }
+}
+
+export function totals(view: SheetView) {
+  let count = 0,
+    numbers = 0,
+    sum = 0n,
+    exact = true;
+  for (const value of selectedCells(view)) {
+    if (!value?.text) continue;
+    count++;
+    if (value.kind !== 'number') continue;
+    const amount = value.raw.length <= 128 ? readAmount(value.raw) : null;
+    if (!amount || amount.currency) {
+      exact = false;
+      continue;
+    }
+    sum += amount.value;
+    numbers++;
+  }
+  if (!numbers || !exact) return { count };
+  const half = BigInt(Math.floor(numbers / 2)) * (sum < 0n ? -1n : 1n);
+  return { count, sum: formatAmount(sum), average: formatAmount((sum + half) / BigInt(numbers)) };
+}
