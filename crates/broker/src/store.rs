@@ -105,6 +105,8 @@ pub struct Broker {
     /// Comparisons and data tools, which may take minutes, so that nothing else waits for them.
     compares: Viewer,
     // A cancelled sheet must not interrupt a document preview or comparison.
+    samples: Viewer,
+    sample_job: Mutex<Option<(String, bool)>>,
     sheets: Viewer,
     pub(crate) notebook: crate::notebook::Notebook,
     sheet_job: Mutex<Option<(String, bool)>>,
@@ -321,6 +323,8 @@ impl Broker {
             writer: viewer(&scratch),
             checks: viewer(&scratch),
             compares: viewer(&scratch),
+            samples: viewer(&scratch),
+            sample_job: Mutex::new(None),
             sheets: viewer(&scratch),
             notebook: Default::default(),
             sheet_job: Mutex::new(None),
@@ -369,7 +373,15 @@ impl Broker {
                     // Keep the viewer warm between quick opens, but give its rendering
                     // caches back to the system once the last document has been closed.
                     b.viewer.tend(if empty { Duration::from_secs(10) } else { idle });
-                    for v in [&b.thumbs, &b.writer, &b.checks, &b.compares, &b.sheets, &b.reader] {
+                    for v in [
+                        &b.thumbs,
+                        &b.writer,
+                        &b.checks,
+                        &b.compares,
+                        &b.sheets,
+                        &b.samples,
+                        &b.reader,
+                    ] {
                         v.tend(idle);
                     }
                 }
@@ -1918,12 +1930,17 @@ impl Broker {
                 params,
                 save_grant,
             } => {
-                if kind == "devtools.cancelSheet" {
-                    let mut job = self.sheet_job.lock().unwrap_or_else(|e| e.into_inner());
+                if kind == "devtools.cancelSheet" || kind == "api.cancel" {
+                    let (jobs, worker) = if kind == "api.cancel" {
+                        (&self.sample_job, &self.samples)
+                    } else {
+                        (&self.sheet_job, &self.sheets)
+                    };
+                    let mut job = jobs.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some((id, cancelled)) = job.as_mut() {
                         if Some(id.as_str()) == params["job"].as_str() {
                             *cancelled = true;
-                            self.sheets.cancel();
+                            worker.cancel();
                             return Ok(Reply::Json(json!(true)));
                         }
                     }
@@ -1946,8 +1963,22 @@ impl Broker {
                         identity.check(path)?;
                     }
                 }
+                let mut params = params;
+                let sample = kind == "api.sample";
                 let sheet = kind == "devtools.sheet";
-                let worker = if sheet {
+                let worker = if sample {
+                    let key = params
+                        .as_object_mut()
+                        .and_then(|v| v.remove("job"))
+                        .and_then(|v| v.as_str().map(str::to_owned))
+                        .unwrap_or_else(id);
+                    let mut job = self.sample_job.lock().unwrap_or_else(|e| e.into_inner());
+                    if job.is_some() {
+                        return Err(FfError::invalid("Wait for the current sample or cancel it first."));
+                    }
+                    *job = Some((key, false));
+                    &self.samples
+                } else if sheet {
                     let grant = save_grant
                         .as_ref()
                         .ok_or_else(|| FfError::invalid("Choose a PDF destination."))?;
@@ -1969,8 +2000,9 @@ impl Broker {
                     out: staged.clone(),
                 };
                 let mut result = worker.ask(None, ask);
-                if sheet {
-                    let job = self.sheet_job.lock().unwrap_or_else(|e| e.into_inner()).take();
+                if sample || sheet {
+                    let jobs = if sample { &self.sample_job } else { &self.sheet_job };
+                    let job = jobs.lock().unwrap_or_else(|e| e.into_inner()).take();
                     if matches!(job, Some((_, true))) {
                         result = Err(FfError::Cancelled);
                     }
@@ -3548,6 +3580,7 @@ impl Broker {
                 self.checks.release();
                 self.compares.release();
                 self.sheets.release();
+                self.samples.release();
                 self.reader.release();
                 let drafts = self.queue.drafts();
                 let used: Vec<PathBuf> = {
@@ -3586,6 +3619,7 @@ impl Broker {
                 self.checks.release();
                 self.compares.release();
                 self.sheets.release();
+                self.samples.release();
                 self.reader.release();
                 done()
             }
@@ -3607,6 +3641,7 @@ impl Broker {
         self.checks.end();
         self.compares.end();
         self.sheets.end();
+        self.samples.end();
         self.reader.end();
         for d in self.scratches() {
             let _ = fs::remove_dir_all(&d);

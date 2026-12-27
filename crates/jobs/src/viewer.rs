@@ -55,7 +55,16 @@ const LONG: u64 = 30 * 60_000;
 pub fn reads_whole_files(kind: &str) -> bool {
     matches!(
         kind,
-        "data.import" | "data.reconcile" | "data.transform" | "data.export" | "compare.files"
+        "sheet.summary"
+            | "sheet.content"
+            | "sheet.export"
+            | "api.shape"
+            | "api.sample"
+            | "data.import"
+            | "data.reconcile"
+            | "data.transform"
+            | "data.export"
+            | "compare.files"
     )
 }
 fn limit(a: &Ask) -> u64 {

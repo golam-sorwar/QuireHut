@@ -15,6 +15,28 @@ fn reply(answer: &impl Serialize, limit: usize) -> Result<Value> {
 }
 
 pub(crate) fn run(kind: &str, inputs: &[Input], params: &Value, out: Option<&Path>) -> Result<Value> {
+    if kind == "sheet.export" {
+        let path = out.ok_or_else(|| FfError::invalid("Choose a destination for the copy."))?;
+        let table: ff_core::DataTable =
+            serde_json::from_value(params["table"].clone()).map_err(|_| FfError::invalid("Select a table to save."))?;
+        let width = table.headers.len();
+        if inputs.len() > 1
+            || width == 0
+            || width > 16384
+            || table.rows.len() > 1_048_575
+            || table.rows.len().saturating_mul(width) > 5_000_000
+            || table.rows.iter().any(|r| r.cells.len() != width)
+        {
+            return Err(FfError::invalid("Select a smaller, rectangular table to save."));
+        }
+        let bytes = match params["format"].as_str() {
+            Some("csv") => ff_convert::data::export_table_csv(&table).into_bytes(),
+            Some("xlsx") => ff_convert::data::export_table_xlsx(&table)?,
+            _ => return Err(FfError::invalid("Choose Excel or CSV.")),
+        };
+        std::fs::write(path, &bytes)?;
+        return Ok(serde_json::json!({"bytes":bytes.len(),"format":params["format"]}));
+    }
     let [input] = inputs else {
         return Err(FfError::invalid("Choose one spreadsheet."));
     };
@@ -43,6 +65,23 @@ pub(crate) fn run(kind: &str, inputs: &[Input], params: &Value, out: Option<&Pat
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn the_visible_table_saves_as_data_and_never_formula_code() {
+        let tmp = tempfile::tempdir().unwrap();
+        let table = ff_convert::data::import_clipboard_cells("Order\tCheck\n000127\t=1+1").unwrap();
+        for format in ["csv", "xlsx"] {
+            let file = tmp.path().join(format);
+            let params = json!({"table":table,"format":format});
+            let saved = run("sheet.export", &[], &params, Some(&file)).unwrap();
+            let bytes = std::fs::read(&file).unwrap();
+            assert_eq!(saved["bytes"], bytes.len());
+            if format == "csv" {
+                assert!(String::from_utf8(bytes).unwrap().contains("000127,'=1+1"))
+            } else {
+                assert!(bytes.starts_with(b"PK"))
+            }
+        }
+    }
     #[test]
     fn escaped_text_must_fit_the_worker_reply_or_offer_the_plain_table() {
         let result = reply(
