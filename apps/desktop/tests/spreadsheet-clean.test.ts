@@ -1,0 +1,229 @@
+import { flushPromises, mount } from '@vue/test-utils';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { nextTick } from 'vue';
+import type { DataTable, TransformStep } from '@/lib/data';
+import Clean from '@/spreadsheet/clean.vue';
+import Save from '@/spreadsheet/save.vue';
+import { changes, actionSteps } from '@/spreadsheet/clean';
+import { sheetTable } from '@/spreadsheet/save';
+import { sheetView } from '@/spreadsheet/view';
+import { book, sheet } from './workspace-examples';
+
+const call = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/bridge', async (real) => ({ ...(await real<typeof import('@/lib/bridge')>()), call }));
+const source = { handle: 'source', name: 'orders.xlsx', revision: 'one', bytes: 1000, info: null, error: null };
+
+function example() {
+  const cells = (row: number, ...texts: string[]) => ({
+    row,
+    cells: texts.map((text, i) => ({
+      text,
+      raw: text,
+      kind: 'text' as const,
+      column: i + 1,
+      look: 0,
+      doubtful: false,
+      formula: null,
+    })),
+  });
+  return sheetView(
+    'sheet-tab',
+    source,
+    { ...book },
+    { ...book.sheets[0]!, rows: 7 },
+    {
+      ...sheet,
+      rows: [
+        cells(1, 'Title'),
+        cells(3, 'Order', 'Customer'),
+        cells(4, '000127', '  Alex   Bell '),
+        cells(5, '000127', 'Alex Bell'),
+        cells(6, '000128', '=2+2'),
+        cells(7, '000129', 'Aster'),
+      ],
+    },
+  );
+}
+const opened: Array<() => void> = [];
+function screen(panel: 'clean' | 'save') {
+  const view = example();
+  view.panel = panel;
+  const w = mount(panel === 'clean' ? Clean : Save, { props: { view }, attachTo: document.body });
+  opened.push(() => w.unmount());
+  const press = async (text: string) => {
+    const btn = w.findAll('button').find((b) => b.text() === text);
+    expect(btn, text).toBeTruthy();
+    await btn!.trigger('click');
+    await flushPromises();
+  };
+  return { view, w, press };
+}
+const steps: TransformStep[] = [{ op: 'remove-duplicates', columns: ['Order'], keepLast: false }];
+const requests = (kind: string) => call.mock.calls.filter(([name, p]) => name === 'runTool' && p.kind === kind).map(([, p]) => p);
+beforeEach(() => {
+  call.mockReset().mockImplementation(async (name, p) => {
+    if (name === 'pickSave') return { grant: 'copy' };
+    if (name === 'pickFiles') return [{ ...source, handle: 'profile' }];
+    if (name === 'runTool') {
+      if (p.kind === 'data.transform') {
+        const before = p.params.table as DataTable;
+        let rows = before.rows;
+        for (const step of p.params.steps as TransformStep[]) {
+          if (step.op === 'remove-duplicates') rows = rows.filter((r) => r.sourceRow !== 5);
+          if (step.op === 'find-replace')
+            rows = rows.map((r) => ({ ...r, cells: r.cells.map((c) => c.trim().replace(/ +/g, ' ')) }));
+        }
+        return { ...before, rows };
+      }
+      if (p.kind === 'data.loadProfile') return { version: 1, steps };
+      if (p.kind === 'data.saveProfile' || p.kind === 'sheet.export') return { bytes: 24 };
+    }
+    throw new Error('Unexpected request');
+  });
+});
+afterEach(() => opened.splice(0).forEach((f) => f()));
+describe('Spreadsheet cleaning', () => {
+  it('sends each action to the original transform engine in the version one format', () => {
+    const draft = {
+      column: 'Customer',
+      second: 'Order',
+      target: 'Joined',
+      split: 'First, Last',
+      delimiter: ' ',
+      separator: ' / ',
+      find: 'old',
+      replace: 'new',
+      caseSensitive: false,
+      date: 'dmy',
+      country: '+353',
+      keepLast: false,
+    };
+    for (const op of [
+      'remove-duplicates',
+      'split-column',
+      'merge-columns',
+      'normalize-date',
+      'normalize-phone',
+      'find-replace',
+    ] as const) {
+      expect(actionSteps({ ...draft, op })[0]?.op).toBe(op);
+    }
+    const trim = actionSteps({ ...draft, op: 'spaces' })[0]!;
+    expect(trim).toMatchObject({ op: 'find-replace', regex: true, column: 'Customer' });
+    if (trim.op !== 'find-replace') throw Error();
+    expect('  Alex    Bell '.replace(new RegExp(trim.find, 'g'), trim.replace)).toBe('Alex Bell');
+  });
+  it('marks affected source cells before applying and undoes each change', async () => {
+    const { w, view, press } = screen('clean');
+    await w.get('[aria-label="Action"]').setValue('spaces');
+    await w.get('[aria-label="Column"]').setValue('Customer');
+    await press('Preview changes');
+    expect(view.mark?.(4, 2)).toBe(true);
+    expect(view.mark?.(4, 1)).toBe(false);
+    expect(view.text(4, 2)).toBe('  Alex   Bell ');
+    await press('Apply 1 change');
+    expect(view.mark).toBeNull();
+    expect(view.text(4, 2)).toBe('Alex Bell');
+    await press('Load steps');
+    expect(view.mark?.(5, 1)).toBe(true);
+    expect(view.mark?.(4, 1)).toBe(false);
+    await press('Apply 1 change');
+    expect(view.allRows).toEqual([3, 4, 6, 7]);
+    await press('Save steps');
+    expect(requests('data.saveProfile')[0]).toMatchObject({
+      handles: ['source'],
+      saveGrant: 'copy',
+      params: { profile: { version: 1, steps: [{ op: 'find-replace' }, steps[0]] } },
+    });
+    await press('Undo');
+    expect(view.allRows).toEqual([3, 4, 5, 6, 7]);
+    expect(view.text(4, 2)).toBe('Alex Bell');
+    await press('Undo');
+    expect(view.text(4, 2)).toBe('  Alex   Bell ');
+    expect(view.table).toBeNull();
+  });
+  it('invalidates a preview on edit or closing the panel', async () => {
+    const { w, view, press } = screen('clean');
+    await press('Load steps');
+    expect(view.mark).toBeTruthy();
+    await w.get('[aria-label="Action"]').setValue('split-column');
+    expect(view.mark).toBeNull();
+    expect(w.text()).not.toContain('Apply 1 change');
+    await press('Load steps');
+    await w.get('aside').trigger('keydown', { key: 'Escape' });
+    expect(view.panel).toBeNull();
+    expect(view.mark).toBeNull();
+  });
+  it('restores a cleaned sheet and its undo history on returning to that sheet', async () => {
+    const { w, view, press } = screen('clean');
+    await press('Load steps');
+    await press('Apply 1 change');
+    const again = example();
+    again.book = view.book;
+    again.panel = 'clean';
+    await w.setProps({ view: again });
+    expect(again.allRows).toEqual([3, 4, 6, 7]);
+    await press('Undo');
+    expect(again.text(5, 1)).toBe('000127');
+    expect(again.table).toBeNull();
+  });
+  it('marks source columns when proposed columns are still outside the grid', () => {
+    const view = example();
+    const table = sheetTable(view);
+    const result = {
+      ...table,
+      headers: [...table.headers, 'First', 'Last'],
+      rows: table.rows.map((r) => ({ ...r, cells: [...r.cells, ...r.cells[1]!.trim().split(/ +/)] })),
+    };
+    const diff = changes(
+      table,
+      result,
+      [{ op: 'split-column', column: 'Customer', delimiter: ' ', into: ['First', 'Last'] }],
+      view.columns,
+    );
+    expect(diff.mark(5, 2)).toBe(true);
+    expect(diff.mark(5, 1)).toBe(false);
+  });
+});
+describe('Save a copy', () => {
+  it('preserves displayed text and leaves a formula with no result blank', () => {
+    const view = sheetView('id', source, book, book.sheets[0]!, sheet);
+    expect(sheetTable(view).rows).toEqual([{ sourceRow: 4, cells: ['000127', ''] }]);
+  });
+  it('can project a single sheet and selected columns for comparison', () => {
+    const view = example();
+    const range = sheetTable(view, [7, 4], [2]);
+    expect(range.availableSheets).toEqual([]);
+    expect(range.headers).toEqual(['Customer']);
+    expect(range.rows).toEqual([
+      { sourceRow: 7, cells: ['Aster'] },
+      { sourceRow: 4, cells: ['  Alex   Bell '] },
+    ]);
+  });
+  it('sends exactly the filtered rows in their visible order with the original handle protected', async () => {
+    const { w, view, press } = screen('save');
+    view.order = [1, 2, 3, 7, 6];
+    await nextTick();
+    expect(w.text()).toContain('All rows (4)');
+    expect(w.text()).toContain('Visible rows (2)');
+    expect(w.text()).toMatch(/colours and formulas/i);
+    await w.get('input[value="visible"]').setValue();
+    await w.get('[aria-label="Format"]').setValue('csv');
+    await press('Save a copy');
+    const req = requests('sheet.export')[0];
+    expect(req).toMatchObject({ handles: ['source'], saveGrant: 'copy', params: { format: 'csv' } });
+    expect(req.params.table.rows).toEqual([
+      { sourceRow: 7, cells: ['000129', 'Aster'] },
+      { sourceRow: 6, cells: ['000128', '=2+2'] },
+    ]);
+    expect(view.text(6, 2)).toBe('=2+2');
+    expect(view.table).toBeNull();
+  });
+  it('cancelling the file picker leaves the source untouched', async () => {
+    const { view, press } = screen('save');
+    call.mockResolvedValueOnce(null);
+    await press('Save a copy');
+    expect(requests('sheet.export')).toEqual([]);
+    expect(view.table).toBeNull();
+  });
+});
