@@ -49,7 +49,7 @@ async function save(markdown: boolean) {
   </button>
   <Teleport to="body">
     <ModalDialog v-if="show" title="Export text" @close="show = false">
-      <p>Save the text from every page of the preview. Pictures and private notes are left out.</p>
+      <p>Save the text from every page of the preview. Pictures are left out.</p>
       <div class="actions">
         <button class="btn quiet" type="button" @click="show = false">Cancel</button>
         <button type="button" class="btn" :disabled="busy" @click="save(false)">Plain text</button>

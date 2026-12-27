@@ -388,6 +388,9 @@ export function openTool(tool: string, files: OpenedFile[] = [], values: Values 
 }
 /** Search that names a panel inside a workspace opens that panel. */
 let routeSerial = 0;
+export function openReminder(noteId: string): void {
+  openTool('notes', [], { action: 'read', noteId, routeSerial: ++routeSerial });
+}
 export function openSearched(query: string, toolId?: string): void {
   if (toolId === 'batch' && runningRequest(query)) return showRunning();
   if (toolId === 'add-content' && visualRequest(query)) return openTool(toolId, [], { visualSignature: true });

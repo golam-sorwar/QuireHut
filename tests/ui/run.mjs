@@ -1038,7 +1038,7 @@ sheet.save(xlsx)
     await press('Find tables');
     await view().getByText('1 cell to check').waitFor();
     assert.equal(await view().locator('.preview tr').count(), 62);
-    await press('Open in Data Studio');
+    await press('Open in Spreadsheet Studio');
     await answer(xlsx);
     await press('Choose second file');
     await press('Match columns');
@@ -5319,7 +5319,7 @@ const expected = `
   objects trust signing convert scan forms build share batch transfer jobs credit prepare ask foresee collide squeeze
   languages models review reviewing comparing printing assembling tables webpage markdown write outside grids
   studio drawings papers device profiles jam clips access tool-bars small-window json-studio system-care developer-tools text-base64 developer-files data-studio updates reviewed-ledger email-sandbox
-  feature-fixtures
+  feature-fixtures old-profile spreadsheet-print spreadsheet-visible spreadsheet-compare workspace-opening document-search reminder-restart api-workflow workspace-keys
 `
   .trim()
   .split(/\s+/);
