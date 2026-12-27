@@ -3,7 +3,7 @@ use ff_core::{Area, FfError, Result, Word};
 use libloading::Library;
 use std::ffi::{c_char, c_double, c_int, c_uint, c_ulong, c_void, CString};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 /// The most memory one drawn page may take, which allows A4 at more than 2000 DPI.
 const PIXELS_MIB: u64 = 1536;
@@ -120,7 +120,8 @@ impl Pdfium {
     pub fn available() -> bool {
         Self::get().is_ok()
     }
-    pub fn open(&'static self, bytes: Vec<u8>, password: Option<&str>) -> Result<View> {
+    pub fn open(&'static self, bytes: impl Into<Arc<Vec<u8>>>, password: Option<&str>) -> Result<View> {
+        let bytes = bytes.into();
         let a = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let pw = password
             .map(CString::new)
@@ -162,14 +163,14 @@ impl Pdfium {
     }
 }
 
-/// An open document. The bytes and form callbacks outlive the native handles.
+/// An open document. The shared bytes and form callbacks outlive the native handles.
 pub struct View {
     lib: &'static Pdfium,
     h: P,
     form: P,
     _info: Box<FormInfo>,
     pub pages: usize,
-    _bytes: Vec<u8>,
+    _bytes: Arc<Vec<u8>>,
 }
 unsafe impl Send for View {}
 impl Drop for View {
@@ -535,5 +536,35 @@ pub fn union(a: &Area, b: &Area) -> Area {
         y,
         w: a.right().max(b.right()) - x,
         h: a.bottom().max(b.bottom()) - y,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_pdf_bytes_are_reused_by_multiple_views_without_cloning() {
+        let mut doc = crate::Doc::blank();
+        let page = crate::pages::blank_page(&mut doc, 300.0, 400.0, None).unwrap();
+        doc.set_pages(&[page]).unwrap();
+        let bytes = Arc::new(doc.save().unwrap());
+        assert_eq!(Arc::strong_count(&bytes), 1);
+
+        let pdfium = Pdfium::get().unwrap();
+        let first = pdfium.open(bytes.clone(), None).unwrap();
+        let second = pdfium.open(bytes.clone(), None).unwrap();
+        assert_eq!(Arc::strong_count(&bytes), 3);
+        assert_eq!(first.pages, 1);
+        assert_eq!(second.pages, 1);
+        let a = first.render(0, 72.0).unwrap();
+        let b = second.render(0, 72.0).unwrap();
+        assert_eq!(a.dimensions(), b.dimensions());
+        assert_eq!(a.into_raw(), b.into_raw());
+
+        drop(first);
+        assert_eq!(Arc::strong_count(&bytes), 2);
+        drop(second);
+        assert_eq!(Arc::strong_count(&bytes), 1);
     }
 }

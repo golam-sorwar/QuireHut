@@ -136,7 +136,7 @@ impl PdfDoc {
         } else {
             bytes
         });
-        let view = Pdfium::get()?.open(source.to_vec(), None)?;
+        let view = Pdfium::get()?.open(source.clone(), None)?;
         let mut p = Self {
             input,
             source,
@@ -254,7 +254,7 @@ impl PdfDoc {
             }
         }
         let view = Pdfium::get()?
-            .open(bytes.to_vec(), None)
+            .open(bytes.clone(), None)
             .map_err(|_| FfError::verify("the edited document could not be reopened"))?;
         (self.view, self.at, self.model, self.draft) = (view, at, None, None);
         Ok(())
@@ -751,7 +751,7 @@ impl Viewer {
                     Some(Open::Pdf(p)) if before && p.at > 0 => {
                         let view = match p.before.take() {
                             Some(v) => v,
-                            None => Pdfium::get()?.open(p.source.to_vec(), None)?,
+                            None => Pdfium::get()?.open(p.source.clone(), None)?,
                         };
                         let i = p.before.insert(view).tile(page, scale, x, y, w, h, true)?;
                         Ok(pixels(DynamicImage::ImageRgba8(i), (w, h), vec![]))
