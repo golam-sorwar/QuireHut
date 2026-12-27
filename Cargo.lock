@@ -1837,6 +1837,7 @@ dependencies = [
 name = "ff-broker"
 version = "1.0.1"
 dependencies = [
+ "base64 0.22.1",
  "ff-core",
  "ff-export",
  "ff-jobs",
