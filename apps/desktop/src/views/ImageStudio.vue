@@ -12,6 +12,7 @@ import type { ShapeKind } from '@/bindings/ShapeKind';
 import AnchorPicker from '@/components/AnchorPicker.vue';
 import AppIcon from '@/components/AppIcon.vue';
 import AreaBox from '@/components/AreaBox.vue';
+import NextSteps from '@/components/NextSteps.vue';
 import CopyResult from '@/components/CopyResult.vue';
 import CurveEditor from '@/components/CurveEditor.vue';
 import CornerBox from '@/components/CornerBox.vue';
@@ -1665,6 +1666,7 @@ useShortcuts({
           </button>
           <CopyResult v-if="output" small :handle="output.handle" :disabled="!ready" />
         </div>
+        <NextSteps v-if="output" source="picture" :outputs="[output]" :disabled="!ready" />
         <button type="button" class="link centre" @click="many">Use these settings on many images</button>
       </footer>
     </aside>

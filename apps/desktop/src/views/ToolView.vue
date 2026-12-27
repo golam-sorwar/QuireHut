@@ -560,7 +560,7 @@ onUnmounted(() => {
           </li>
         </ul>
       </details>
-      <ResultPanel v-if="job" :key="job" :excluded="excluded.length" :job="job" @again="again">
+      <ResultPanel :source="tool.id" v-if="job" :key="job" :excluded="excluded.length" :job="job" @again="again">
         <template v-if="nextPdf" #review
           ><button type="button" class="btn" @click="compress(nextPdf.handle)">Compress PDF</button></template
         ><template v-else-if="weighing" #review

@@ -8,10 +8,12 @@ import { bytes, change, doing, explain, note, plural, stem } from '@/lib/format'
 import { ended, finished, jobs, notify, openFiles, report } from '@/lib/store';
 import { useSome } from '@/lib/some';
 import AppIcon from './AppIcon.vue';
+import NextSteps from './NextSteps.vue';
 import ModalDialog from './ModalDialog.vue';
 const props = defineProps<{
   job: string;
   compact?: boolean;
+  source?: string;
   excluded?: number;
   /** What a check of the results found. Without one, a finished file counts as ready. */
   verdict?: { tone: 'good' | 'wait' | 'warn' | 'bad'; title: string; text: string };
@@ -268,6 +270,7 @@ async function retry() {
         >
           Open with default app
         </button>
+        <NextSteps v-if="source && verdict?.tone !== 'bad'" :source="source" :outputs="outputs" :disabled="saving" />
       </template>
       <div v-for="(f, i) in failures.slice(0, 4)" :key="i" class="note bad" role="alert">
         <AppIcon name="warning" :size="18" />

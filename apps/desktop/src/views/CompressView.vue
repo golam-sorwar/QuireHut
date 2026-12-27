@@ -7,6 +7,7 @@ import type { OpenedFile } from '@/bindings/OpenedFile';
 import type { Operation } from '@/bindings/Operation';
 import AppIcon from '@/components/AppIcon.vue';
 import CompareSplit from '@/components/CompareSplit.vue';
+import NextSteps from '@/components/NextSteps.vue';
 import CopyResult from '@/components/CopyResult.vue';
 import FileList from '@/components/FileList.vue';
 import SegmentedControl from '@/components/SegmentedControl.vue';
@@ -213,6 +214,7 @@ useShortcuts({
           <AppIcon name="save" />{{ saving ? 'Saving…' : 'Save a copy' }}
         </button>
         <CopyResult v-if="output" :handle="output.handle" :disabled="!ready" />
+        <NextSteps v-if="output" source="picture" :outputs="[output]" :disabled="!ready" />
         <button type="button" class="link centre" @click="openTool('batch')">Compress many images at once</button>
       </footer>
     </aside>
