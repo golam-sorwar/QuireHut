@@ -388,7 +388,10 @@ fn insert_rows_makes_absolute_and_relative_references_follow_the_data() {
     let mut book = Book::open(&output).unwrap();
     let sheet = read_text(&mut book, "xl/worksheets/sheet1.xml").unwrap();
     assert!(sheet.contains("r=\"E3\"") && sheet.contains("<f>C3+$D$4</f>"));
-    assert!(steps(&output, "Data", json!([{"op":"deleteRow","at":4}])).is_err());
+    let deleted = steps(&output, "Data", json!([{"op":"deleteRow","at":4}])).unwrap();
+    let mut book = Book::open(&deleted).unwrap();
+    let sheet = read_text(&mut book, "xl/worksheets/sheet1.xml").unwrap();
+    assert!(sheet.contains("r=\"E3\"") && sheet.contains("<f>C3+#REF!</f>"));
     let plain = from_text(SOURCE, "csv", &Default::default()).unwrap();
     let changed=steps(&plain,"Data",json!([{"op":"moveColumn","at":2,"to":1},{"op":"moveRow","at":1,"to":3},{"op":"deleteColumn","at":3},{"op":"deleteRow","at":4}])).unwrap();
     let mut book = Book::open(&changed).unwrap();
