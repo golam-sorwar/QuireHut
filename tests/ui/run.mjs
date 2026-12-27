@@ -604,9 +604,14 @@ const flows = {
     const resample = active.getByTestId('sc-process-check');
     await resample.click();
     await until(async () => await resample.isEnabled(), 'the second sample finishes');
-    const common = (await processNames.allTextContents()).findIndex(name => beforeSample.includes(name));
-    assert(common >= 0, 'at least one running app persisted across both samples');
-    await processNames.nth(common).click();
+    const common = (await processNames.allTextContents()).find(name => beforeSample.includes(name));
+    assert(common, 'at least one running app persisted across both samples');
+    // New readings arrive every two seconds and change the order. Find the app by its name, not by its place.
+    // Without a figure for the whole computer the first app is open already, and a click would close it.
+    const chosen = active.getByRole('group',{name:'Process groups'}).getByRole('button')
+      .filter({ has: page.getByText(common, { exact: true }) });
+    if (await chosen.getAttribute('aria-expanded') !== 'true') await chosen.click();
+    await chosen.and(page.locator('[aria-expanded="true"]')).waitFor();
     await active.getByTestId('sc-process-change').waitFor();
     await shot('care-processes');
     await back();
