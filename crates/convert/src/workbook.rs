@@ -11,8 +11,8 @@ use crate::{
     office,
 };
 use ff_core::{
-    protocol::JSON_LIMIT, DataCellType, DataImportOptions, DataRow, FfError, Result, SheetCell, SheetContent,
-    SheetInfo, SheetKind, SheetLook, SheetRow, WorkbookSummary,
+    protocol::JSON_LIMIT, DataCellType, DataImportOptions, DataRow, DataSourceKind, DataTable, FfError, Result,
+    SheetCell, SheetContent, SheetInfo, SheetKind, SheetLook, SheetRow, WorkbookSummary,
 };
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -48,7 +48,7 @@ pub fn summary(bytes: &[u8], name: &str, options: &DataImportOptions) -> Result<
         for (sheet, path) in &mut book.sheets {
             let text = book.pack.text(path).ok_or_else(missing)?;
             let doc = tree(&text)?;
-            (sheet.rows, sheet.columns) = dimensions(doc.root_element())?;
+            (sheet.rows, sheet.columns) = dimensions(doc.root_element(), false)?;
         }
         (book.sheets.into_iter().map(|(s, _)| s).collect(), book.notices)
     } else {
@@ -89,6 +89,187 @@ pub fn content(bytes: &[u8], name: &str, sheet: &str, options: &DataImportOption
             .ok_or_else(|| FfError::invalid("Choose a heading row in the sheet."))?;
     }
     Ok(result)
+}
+
+/// Compact fallback. Exclude hidden values before generating headers, guesses or the reply.
+pub fn plain(bytes: &[u8], name: &str, sheet: &str, options: &DataImportOptions) -> Result<serde_json::Value> {
+    let kind = kind(bytes, name)?;
+    let mut hidden_rows = vec![];
+    let mut hidden_columns = vec![];
+    let mut rows = vec![];
+    let mut guessed = None;
+    let (source_kind, delimiter, encoding, date_convention, width) = if kind == "xlsx" {
+        let mut book = Book::open(bytes)?;
+        let (_, part) = book.sheets.iter().find(|(s, _)| s.name == sheet).ok_or_else(missing)?;
+        let xml = book.pack.text(part).ok_or_else(missing)?;
+        let doc = tree(&xml)?;
+        let root = doc.root_element();
+        let (_, columns) = dimensions(root, true)?;
+        let mut ink = Ink::new();
+        let formats = xlsx::formats(&mut book.pack, &book.rels, &mut ink)?;
+        let mut reader = formats.reader(book.late, &mut book.pack, &mut ink);
+        let layout = reader.layout(root, sheet)?;
+        let zeros = root
+            .path("sheetViews/sheetView")
+            .and_then(|v| v.at("showZeros"))
+            .is_none_or(on);
+        let mut positions = vec![None; columns + 1];
+        let mut width = 0;
+        for (i, pos) in positions.iter_mut().enumerate().skip(1) {
+            if layout.col(i - 1) == 0. {
+                hidden_columns.push(i);
+            } else {
+                *pos = Some(width);
+                width += 1;
+            }
+        }
+        let mut budget = JSON_LIMIT as usize;
+        let mut row = 0;
+        for r in root.kid("sheetData").into_iter().flat_map(|d| d.kids("row")) {
+            row = row_number(r, row)?;
+            if r.at("hidden").is_some_and(on) || r.number("ht") == Some(0.) {
+                hidden_rows.push(row);
+                continue;
+            }
+            if (rows.len() + 1).saturating_mul(width.max(1)) > MAX_CELLS {
+                return Err(split());
+            }
+            let mut cells = vec![String::new(); width];
+            let mut formulas = vec![];
+            let mut doubtful = vec![];
+            let mut col = 0;
+            let mut labels = 0;
+            let mut all_text = true;
+            for c in r.kids("c") {
+                col = column_number(c, row, col)?;
+                let Some(i) = positions[col] else { continue };
+                let (cell, raw) = reader.saved(c, zeros);
+                cells[i] = shown(&cell, &raw);
+                budget = budget.checked_sub(cells[i].len()).ok_or_else(split)?;
+                if !cells[i].is_empty() {
+                    labels += 1;
+                    all_text &= matches!(cell.value, Value::Text);
+                }
+                if let Some(f) = c.kid("f") {
+                    let formula = f.words();
+                    budget = budget.checked_sub(formula.len()).ok_or_else(split)?;
+                    formulas.resize(width, None);
+                    formulas[i] = Some(formula);
+                    if xlsx::unworked(c) {
+                        doubtful.push(i);
+                    }
+                }
+            }
+            if rows.len() < 20 && labels > 1 && all_text {
+                guessed.get_or_insert(row);
+            }
+            rows.push(DataRow {
+                source_row: row,
+                cells,
+                formulas,
+                doubtful,
+            });
+        }
+        (
+            DataSourceKind::Xlsx,
+            None,
+            "UTF-8".into(),
+            if book.late { "1904" } else { "1900" }.into(),
+            width,
+        )
+    } else {
+        if sheet != name {
+            return Err(missing());
+        }
+        let source = delimited(bytes, &kind, options)?;
+        if source.rows.len().saturating_mul(source.columns) > MAX_CELLS {
+            return Err(split());
+        }
+        for r in source.rows {
+            if rows.len() < 20 && r.cells.len() > 1 {
+                guessed.get_or_insert(r.source_row);
+            }
+            let mut cells = r.cells;
+            cells.resize(source.columns, String::new());
+            rows.push(DataRow {
+                source_row: r.source_row,
+                cells,
+                formulas: vec![],
+                doubtful: vec![],
+            });
+        }
+        (
+            if kind == "tsv" {
+                DataSourceKind::Tsv
+            } else {
+                DataSourceKind::Csv
+            },
+            Some(source.delimiter),
+            source.encoding,
+            options.date_convention.clone().unwrap_or_else(|| "ymd".into()),
+            source.columns,
+        )
+    };
+    let heading = options
+        .header_row
+        .map(|h| h.saturating_add(1))
+        .or(guessed)
+        .or_else(|| rows.first().map(|r| r.source_row))
+        .unwrap_or(1);
+    let at = rows.partition_point(|r| r.source_row < heading);
+    let headers = if rows.is_empty() && options.header_row.is_none() {
+        vec![String::new(); width]
+    } else {
+        if rows.get(at).is_none_or(|r| r.source_row != heading) {
+            return Err(FfError::invalid("Choose a visible heading row in the sheet."));
+        }
+        let headers = std::mem::take(&mut rows[at].cells);
+        rows.drain(..=at);
+        headers
+    };
+    let table = DataTable {
+        source_name: name.into(),
+        source_kind,
+        sheet_name: Some(sheet.into()),
+        available_sheets: vec![],
+        delimiter,
+        encoding,
+        columns: transform::infer_columns(&headers, &rows, &date_convention),
+        date_convention,
+        headers,
+        rows,
+        warnings: vec![],
+    };
+    #[derive(serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Reply {
+        #[serde(flatten)]
+        table: DataTable,
+        heading: usize,
+        hidden_rows: Vec<usize>,
+        hidden_columns: Vec<usize>,
+    }
+    let reply = Reply {
+        table,
+        heading,
+        hidden_rows,
+        hidden_columns,
+    };
+    crate::data::reconcile::check_message(&reply, JSON_LIMIT as usize - br#"{"tool":}"#.len()).map_err(|_| split())?;
+    serde_json::to_value(reply).map_err(|_| split())
+}
+
+fn split() -> FfError {
+    FfError::invalid("This file has more cells than QuireHut can show. Split it, or open one sheet.")
+}
+
+fn shown(cell: &Cell, raw: &str) -> String {
+    // Paper layout shortens long general numbers. A grid can scroll to keep every digit.
+    if matches!(cell.value, Value::Number(_, true)) && raw.len() > 15 && raw.bytes().all(|b| b.is_ascii_digit()) {
+        raw.to_owned()
+    } else {
+        cell.text.iter().map(|(t, _)| t.as_str()).collect()
+    }
 }
 
 fn heading(rows: &[SheetRow]) -> usize {
@@ -174,7 +355,7 @@ impl<'a> Book<'a> {
         let text = self.pack.text(part).ok_or_else(missing)?;
         let doc = tree(&text)?;
         let root = doc.root_element();
-        let (_, columns) = dimensions(root)?;
+        let (_, columns) = dimensions(root, true)?;
         if root.kid("drawing").is_some() || root.kid("conditionalFormatting").is_some() {
             self.notices
                 .push("Pictures and conditional formatting may be missing. Check the original file.".into());
@@ -220,14 +401,7 @@ impl<'a> Book<'a> {
                     "n" => SheetKind::Number,
                     _ => SheetKind::Text,
                 };
-                let mut text = cell.text.iter().map(|(t, _)| t.as_str()).collect::<String>();
-                // The paper layout shortens long general numbers. A grid can scroll to keep every digit.
-                if matches!(cell.value, Value::Number(_, true))
-                    && raw.len() > 15
-                    && raw.bytes().all(|b| b.is_ascii_digit())
-                {
-                    text.clone_from(&raw);
-                }
+                let text = shown(&cell, &raw);
                 budget = budget
                     .checked_sub(CELL_OVERHEAD + raw.len() + text.len() + formula.as_ref().map_or(0, String::len))
                     .ok_or_else(too_wide)?;
@@ -307,7 +481,7 @@ fn column_number(c: El, row: usize, previous: usize) -> Result<usize> {
     Ok(col)
 }
 
-fn dimensions(root: El) -> Result<(usize, usize)> {
+fn dimensions(root: El, enforce_limit: bool) -> Result<(usize, usize)> {
     if !root.is("worksheet") {
         return Err(missing());
     }
@@ -319,10 +493,8 @@ fn dimensions(root: El) -> Result<(usize, usize)> {
                 return Err(missing());
             }
             spans += (b - a + 1) as usize;
-            if spans > MAX_CELLS {
-                return Err(FfError::invalid(
-                    "This file has more cells than QuireHut can show. Split it, or open one sheet.",
-                ));
+            if enforce_limit && spans > MAX_CELLS {
+                return Err(split());
             }
         }
     }
@@ -333,10 +505,8 @@ fn dimensions(root: El) -> Result<(usize, usize)> {
         for c in r.kids("c") {
             col = column_number(c, row, col)?;
             count += 1;
-            if count > MAX_CELLS {
-                return Err(FfError::invalid(
-                    "This file has more cells than QuireHut can show. Split it, or open one sheet.",
-                ));
+            if enforce_limit && count > MAX_CELLS {
+                return Err(split());
             }
         }
         width = width.max(col);
@@ -495,12 +665,10 @@ impl Delimited {
                     doubtful: false,
                 });
             }
-            if !cells.is_empty() {
-                rows.push(SheetRow {
-                    row: r.source_row,
-                    cells,
-                });
-            }
+            rows.push(SheetRow {
+                row: r.source_row,
+                cells,
+            });
         }
         let style = SheetLook {
             font: String::new(),
