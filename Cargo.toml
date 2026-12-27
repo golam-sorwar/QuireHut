@@ -15,7 +15,7 @@ thiserror = "2"
 ts-rs = { version = "12", features = ["serde-json-impl", "no-serde-warnings"] }
 image = { version = "0.25.10", default-features = false, features = ["jpeg","png","webp","tiff","bmp","gif","ico"] }
 tempfile = "3"
-sha2 = "0.10"
+sha2 = "0.11"
 
 [profile.dev]
 debug = "line-tables-only"

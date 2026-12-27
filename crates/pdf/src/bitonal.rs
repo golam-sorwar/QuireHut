@@ -7,7 +7,7 @@ use fax::{decoder, encoder::Encoder, Color, VecWriter};
 use image::GrayImage;
 use lopdf::{Dictionary, Object, Stream};
 
-/// The fax encoding counts in 16 bits and adds two positions of a line.
+/// Both fit readers of fax that count in 16 bits and add two positions of a line.
 const WIDEST: u32 = 32_000;
 const TALLEST: u32 = 65_000;
 
@@ -84,13 +84,13 @@ pub fn decode_fax(doc: &Doc, s: &Stream, w: u32, h: u32) -> Option<Vec<u8>> {
     let row = stride(w);
     let size = row.checked_mul(h as usize).filter(|n| *n <= crate::doc::STREAM_LIMIT)?;
     let mut data = Vec::with_capacity(size);
-    decoder::decode_g4(s.content.iter().copied(), w as u16, Some(h as u16), |line| {
+    decoder::decode_g4(s.content.iter().copied(), w, Some(h), |line| {
         let at = data.len();
         // White first; every second stretch is black.
         data.resize(at + row, if black_is_one { 0 } else { 0xFF });
         for run in line.chunks(2) {
-            let to = run.get(1).map_or(w, |t| *t as u32).min(w);
-            for x in run[0] as u32..to {
+            let to = run.get(1).map_or(w, |t| *t).min(w);
+            for x in run[0]..to {
                 data[at + x as usize / 8] ^= 0x80 >> (x % 8);
             }
         }
@@ -145,7 +145,7 @@ fn fax(b: &Bits) -> Option<(Vec<u8>, bool)> {
                 Color::White
             }
         });
-        let Ok(()) = e.encode_line(line, b.w as u16);
+        let Ok(()) = e.encode_line(line, b.w);
     }
     let Ok(w) = e.finish();
     Some((w.finish(), black_is_one))

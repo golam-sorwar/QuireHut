@@ -325,7 +325,7 @@ fn remove_verified(held: &Target) -> Result<()> {
     {
         return Err(changed());
     }
-    let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
+    let disposition = FILE_DISPOSITION_INFO { DeleteFile: 1 };
     // SAFETY: the exclusive verified handle and the matching disposition structure are live for the call.
     let ok = unsafe {
         SetFileInformationByHandle(

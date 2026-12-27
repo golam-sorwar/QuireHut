@@ -1894,6 +1894,19 @@ fn validate_relative_path(rel: &str) -> Result<PathBuf> {
     Ok(out)
 }
 
+/// Feeds JSON to the digest piece by piece, so that a long plan is not held in memory twice.
+struct PlanDigest(Sha256);
+
+impl Write for PlanDigest {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.update(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 /// Bind a preview to the selected folders and observed files, including their identities.
 fn compute_plan_id(
     roots: &(Root, Root),
@@ -1901,12 +1914,12 @@ fn compute_plan_id(
     items: &[SyncPlanItem],
     sources: &[Option<MirrorSource>; 2],
 ) -> Result<String> {
-    let mut hasher = Sha256::new();
+    let mut hasher = PlanDigest(Sha256::new());
     serde_json::to_writer(&mut hasher, &(roots, direction, items)).map_err(|_| FfError::invalid("sync plan"))?;
     if sources.iter().any(Option::is_some) {
         serde_json::to_writer(&mut hasher, sources).map_err(|_| FfError::invalid("sync plan"))?;
     }
-    Ok(hex_digest(&hasher.finalize().into()))
+    Ok(hex_digest(&hasher.0.finalize().into()))
 }
 
 fn load_checkpoint(path: &Path, plan: &SyncPlan) -> Result<SyncCheckpoint> {
