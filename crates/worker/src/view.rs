@@ -60,6 +60,7 @@ enum Open {
 
 #[derive(Default)]
 pub struct Viewer {
+    table: crate::table::Window,
     docs: HashMap<String, Open>,
     desks: HashMap<String, Desk>,
     /// Drawings of documents. They live in another worker than the documents, which so stay quick to write in.
@@ -968,6 +969,17 @@ impl Viewer {
             )?)),
             Ask::Verify { input, needs, quality } => {
                 just(Answer::Verdicts(crate::ready::verify(&input, &needs, quality)?))
+            }
+            Ask::RunTool {
+                kind,
+                inputs,
+                params,
+                out,
+            } if kind.starts_with("table.") => {
+                let [input] = inputs.as_slice() else {
+                    return Err(FfError::invalid("Choose one workbook."));
+                };
+                just(Answer::Tool(self.table.run(&kind, input, &params, out.as_deref())?))
             }
             Ask::RunTool {
                 kind,

@@ -136,7 +136,7 @@ impl ReadingStore {
         if records.len() > MAX_REFS {
             return Err(FfError::invalid("The reading list is full. Clear unused places first."));
         }
-        records.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        records.sort_by_key(|record| std::cmp::Reverse(record.updated_at));
         write(&self.file(), records)
     }
 

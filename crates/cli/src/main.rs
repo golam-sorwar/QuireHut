@@ -1,6 +1,7 @@
 //! Command line access to the same operations as the application.
 //!
 //! Exit codes: 0 everything succeeded, 1 at least one file failed, 2 the request was not valid.
+mod api;
 mod copy;
 mod local;
 mod mail;
@@ -83,6 +84,14 @@ enum Question {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// Run an API Studio project against local servers. Read secrets from QUIREHUT_SECRET_NAME.
+    Api {
+        file: PathBuf,
+        #[arg(long)]
+        environment: Option<String>,
+        #[arg(long)]
+        allow_writes: bool,
+    },
     /// Read Computer Care totals without opening a workspace or changing files
     Care {
         #[arg(value_enum)]
@@ -816,6 +825,11 @@ fn run(mut cmd: Cmd) -> Result<bool> {
             }
             return Ok(true);
         }
+        Cmd::Api {
+            file,
+            environment,
+            allow_writes,
+        } => return api::run(&file, environment.as_deref(), allow_writes),
         Cmd::Har { file } => {
             let s = scratch()?;
             let viewer = Viewer::new(worker()?, s.0.clone());

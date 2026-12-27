@@ -9,6 +9,7 @@ import { today } from '@/notes/board/tasks';
 import AppIcon from '@/components/AppIcon.vue';
 import NoticeLine from '@/components/work/NoticeLine.vue';
 import SourceEditor from '@/markdown/SourceEditor.vue';
+import QuickNote from '@/notes/capture/QuickNote.vue';
 import NotePreview from '@/notes/NotePreview.vue';
 import { nameOf, notebook, problem, useDraft, type NoteList } from '@/notes/notebook';
 import { useLinkTarget } from '@/notes/links/target';
@@ -16,7 +17,7 @@ import { pastedPicture } from '@/notes/pictures';
 import { put } from '@/lib/markdown/text';
 import { useShortcuts, useVisible } from '@/lib/shortcuts';
 
-const props = defineProps<{ id: string; routeSerial?: number; newNote?: boolean; noteId?: string }>();
+const props = defineProps<{ id: string; routeSerial?: number; quick?: boolean; newNote?: boolean; noteId?: string }>();
 const parts = import.meta.glob<Component>(['../notes/links/NoteLinks.vue', '../notes/reminders/NoteReminder.vue'], {
   eager: true,
   import: 'default',
@@ -31,6 +32,19 @@ const mode = useTemplateRef<HTMLButtonElement>('mode');
 const search = useTemplateRef<HTMLInputElement>('search');
 const list = useTemplateRef<HTMLElement>('list');
 const region = ref<'menu' | 'list' | 'editor'>('menu');
+const quickOpen = ref(!!props.quick);
+const capture = useTemplateRef<InstanceType<typeof QuickNote>>('capture');
+function quickNote() {
+  quickOpen.value = true;
+  void nextTick(() => capture.value?.focus());
+}
+function captured(n: NoteFile, list: NoteList) {
+  books.value = list;
+  saved(n);
+  quickOpen.value = false;
+  resetList();
+  open(n.id);
+}
 const busy = ref(false);
 const error = ref('');
 const books = shallowRef<NoteList | null>();
@@ -115,6 +129,7 @@ const menus = computed((): Record<string, WorkAction[]> => {
   return {
     File: [
       { label: 'New note', run: () => create() },
+      { label: 'Quick note', run: quickNote },
       { label: 'Save note', run: () => save(), disabled: !dirty.value },
     ],
     Edit: [
@@ -295,6 +310,7 @@ function open(id?: string, titleFirst = false) {
   });
 }
 function route() {
+  if (props.quick) return quickNote();
   if (busy.value) {
     reroute = true;
     return;
@@ -306,7 +322,7 @@ function route() {
 function start(pick = false) {
   void run(async () => {
     books.value = await notebook<NoteList | null>({ act: pick ? 'choose' : 'list' });
-    if (!books.value) return;
+    if (!books.value || quickOpen.value) return;
     if (props.newNote || props.noteId) reroute = true;
     else if (books.value.notes[0]) await show(books.value.notes[0].id);
   });
@@ -394,6 +410,17 @@ onBeforeUnmount(() => {
 </script>
 <template>
   <section class="notes" aria-label="Notes &amp; Reminders">
+    <QuickNote
+      v-if="quickOpen"
+      ref="capture"
+      :id="id"
+      :flush="save"
+      :loading="busy"
+      :chosen="!!books"
+      @close="quickOpen = false"
+      @chosen="books = $event"
+      @saved="captured"
+    />
     <NoticeLine
       v-if="error"
       tone="failed"

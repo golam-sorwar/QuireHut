@@ -8,6 +8,8 @@ const props = withDefaults(
     rows: number;
     columns: number;
     cell: (row: number, column: number) => string;
+    // Windowed grids can resolve jumps outside the loaded rows in their worker.
+    nextFilled?: (row: number, column: number, direction: string) => Promise<{ row: number; column: number } | undefined>;
     label?: string;
     rowLabel?: (row: number) => string;
     columnLabel?: (column: number) => string;
@@ -19,7 +21,7 @@ const props = withDefaults(
   }>(),
   { label: 'Table', rowLabel: String, columnLabel: columnName, zoom: 100, frozenRows: 0, frozenColumns: 0 },
 );
-const emit = defineEmits<{ copy: [event: Event] }>();
+const emit = defineEmits<{ copy: [event: Event]; viewport: [rows: number[], columns: number[]] }>();
 const selection = defineModel<GridRange>('selection');
 const id = useId();
 const grid = ref<HTMLElement>();
@@ -52,6 +54,11 @@ const horizontal = computed(() => {
   for (let c = first; c <= last; c++) cols.push(c);
   return { offset, fixed, cols };
 });
+watch(
+  () => [vertical.value.rows, horizontal.value.cols] as const,
+  ([r, c]) => emit('viewport', r.filter(Boolean), c.filter(Boolean)),
+  { immediate: true, flush: 'post' },
+);
 const xOf = (c: number) => start(c) - (c <= horizontal.value.fixed ? 0 : horizontal.value.offset);
 const yOf = (r: number) => r * line.value - (r <= vertical.value.fixed ? 0 : vertical.value.top);
 function measure() {
@@ -204,8 +211,19 @@ function fit(c: number) {
   if (ctx) ctx.font = getComputedStyle(grid.value!.querySelector('.window')!).font;
   const pixels = (t: string) => (ctx ? ctx.measureText(t.slice(0, 512)).width : t.length * fontSize.value);
   let widest = pixels(props.columnLabel(c));
-  for (let row = 1; row <= props.rows && widest < 1200; row++) widest = Math.max(widest, pixels(props.cell(row, c)));
+  if (props.nextFilled) {
+    for (const row of vertical.value.rows) if (row) widest = Math.max(widest, pixels(props.cell(row, c)));
+  } else {
+    for (let row = 1; row <= props.rows && widest < 1200; row++) widest = Math.max(widest, pixels(props.cell(row, c)));
+  }
   resize(c, Math.ceil(widest) + 24);
+}
+let jumpId = 0;
+async function jump(direction: string, extend: boolean) {
+  const token = ++jumpId;
+  const from = active.value;
+  const target = await props.nextFilled?.(from.r, from.c, direction);
+  if (grid.value && target && token === jumpId && active.value === from) select(target.row, target.column, extend);
 }
 function key(event: KeyboardEvent) {
   if (event.defaultPrevented || event.isComposing || !populated.value) return;
@@ -225,6 +243,12 @@ function key(event: KeyboardEvent) {
     const dr = key === 'ArrowUp' ? -1 : key === 'ArrowDown' ? 1 : 0;
     const dc = key === 'ArrowLeft' ? -1 : key === 'ArrowRight' ? 1 : 0;
     if (dr || dc) {
+      if (ctrl && props.nextFilled) {
+        event.preventDefault();
+        event.stopPropagation();
+        void jump(key.slice(5).toLowerCase(), shiftKey);
+        return;
+      }
       do {
         const next = point(r + dr, c + dc);
         if (next.r === r && next.c === c) break;
@@ -256,7 +280,7 @@ const menuBox = ref<HTMLElement>();
 const actions = computed(() => [
   ...(props.menu ?? []),
   { label: 'Copy', run: requestCopy },
-  { label: 'Fit column to content', run: () => fit(active.value.c) },
+  { label: props.nextFilled ? 'Fit column to loaded rows' : 'Fit column to content', run: () => fit(active.value.c) },
   { label: 'Select row', run: () => select(active.value.r, 0) },
   { label: 'Select column', run: () => select(0, active.value.c) },
   { label: 'Select all', run: () => select(0, 0) },

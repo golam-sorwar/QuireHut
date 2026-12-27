@@ -23,7 +23,7 @@ export default async function linkedPlaces({ page:p,home,post,answer,crash,shot,
   await k.press('Escape');
   await enter('Add note');
   await reader.getByLabel('Private note',{exact:true}).pressSequentially('Prepare the badges');
-  await enter('Save note');
+  await reader.getByRole('button',{name:'Save note',exact:true}).and(p.locator(':enabled')).press('Enter');
   await reader.getByText('Prepare the badges',{exact:true}).first().waitFor();
   await shot('private-note');
   await enter('Add to note');
@@ -47,6 +47,8 @@ export default async function linkedPlaces({ page:p,home,post,answer,crash,shot,
   await list.waitFor();
   assert.equal(await list.getByText('Visit',{exact:true}).count(),1);
   await enter('Open',list);
+  // Restarting the app rebuilds the Office preview before it can restore a page.
+  await reader.locator('.pages canvas').first().waitFor({timeout:60000});
   await onSecond();
   await shot('reopened-page');
   await enter('Back to note');
@@ -69,7 +71,9 @@ export default async function linkedPlaces({ page:p,home,post,answer,crash,shot,
   await enter('Add to note');
   await dialog.getByLabel('Note title').waitFor();
   await enter('Add link',dialog);
-  const link=view().getByRole('region',{name:'Linked places'}).getByRole('button',{name:/orders.xlsx, .*cell B7/});
+  // Returning from a sheet keeps the old note visible while its editor is inert.
+  const link=view().locator('article:not([inert])').getByRole('region',{name:'Linked places'})
+    .getByRole('button',{name:/orders.xlsx, .*cell B7/}).and(p.locator(':enabled'));
   await link.waitFor();
   await crash();
   await k.press('ControlOrMeta+k');
@@ -82,6 +86,7 @@ export default async function linkedPlaces({ page:p,home,post,answer,crash,shot,
   await view().getByText('B7',{exact:true}).waitFor();
   await shot('linked-cell');
   await enter('Back to note');
+  await link.waitFor();
   const moved=join(home,'other.xlsx');
   renameSync(workbook,moved);
   await link.press('Enter');
@@ -94,4 +99,3 @@ export default async function linkedPlaces({ page:p,home,post,answer,crash,shot,
   await enter('Find the file');
   await view().getByText('B7',{exact:true}).waitFor();
 }
-

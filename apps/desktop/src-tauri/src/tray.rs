@@ -80,6 +80,7 @@ fn build(app: &AppHandle) -> tauri::Result<Tray> {
         pause: item("pause", "Pause all work", false)?,
         stop: item("stop", "Stop all work", false)?,
     };
+    let quick = item("quick-note", "Quick note", true)?;
     let reminders = item("reminders", "Notes & Reminders", true)?;
     let (open, quit) = (
         item("show", "Show QuireHut", true)?,
@@ -91,6 +92,7 @@ fn build(app: &AppHandle) -> tauri::Result<Tray> {
         &[
             &t.state,
             &t.care,
+            &quick,
             &reminders,
             &open,
             &line()?,
@@ -113,6 +115,10 @@ fn build(app: &AppHandle) -> tauri::Result<Tray> {
         }
         match e.id.as_ref() {
             "show" => show(app),
+            "quick-note" => {
+                show(app);
+                let _ = app.emit_to("main", "app", Event::QuickNote);
+            }
             "reminders" => {
                 show(app);
                 let _ = app.emit_to("main", "app", Event::OpenReminders);

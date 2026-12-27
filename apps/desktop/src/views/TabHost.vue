@@ -84,6 +84,7 @@ const form = computed(() => {
       <NotesView
         v-else-if="tab.tool === 'notes'"
         :id="tab.id"
+        :quick="tab.values?.action === 'quick'"
         :new-note="tab.values?.action === 'new'"
         :note-id="String(tab.values?.noteId ?? '')"
         :route-serial="Number(tab.values?.routeSerial ?? 0)" />

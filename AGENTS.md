@@ -40,9 +40,11 @@ QuireHut is a desktop application for PDFs and pictures. Three promises decide e
 | `crates/harness` | Serves the real page to a browser for tests | Be packaged |
 | `apps/desktop/src` | The page: `views` are screens, `editor` the PDF editor, `markdown` the Markdown workspace, `lib` logic without markup | Hold paths, or reach files or the network |
 | `apps/desktop/src/bindings` | Types generated from Rust | Be edited by hand |
-| `apps/desktop/src-tauri` | The window, menus and packaging | Have document logic |
+| `apps/desktop/src-tauri` | The window, menus, packaging and the API Studio connection gate in `src/api_send.rs` | Have document logic or give the page direct network access |
 | `tests/ui` | Complete workflows in a browser | |
 | `scripts` | `setup`, `dev`, `test`, `package`, `notices`, `languages`, `models`, `mail-support`, `spam-rules`, `measure`, `rules`, `tesseract`, `ffmpeg`, `installer-art`, `collect`, `release-meta`, `updates`, `try-package`, `mac-build-tools`; checks: `test-cli`, `test-linux-setup`, `test-publish`, `check-agent-docs` | |
+
+API Studio is the exception for user-directed requests to other servers. Keep it off by default. Allow only explicit Send, Run, Connect or Sign in actions through the desktop gate. Review destinations, verify certificates and strip credentials across origins. Test with loopback peers only. Keep the command line, mail client, mock server and webhook inbox local. Never run imported scripts or persist secret values.
 
 Do not add a crate, a top-level folder or a dependency when an existing one will do. A new dependency needs a permissive licence, must work offline, and is followed by `node scripts/notices.mjs`.
 

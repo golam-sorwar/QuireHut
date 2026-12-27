@@ -30,7 +30,7 @@ Use a text file up to 2,097,152 bytes with at most 100,000 values. For a larger 
 
 ## Sample records and local requests
 
-Use up to 100,000 sample rows and five million cells across all tables. A project and a response can each use up to 4,194,304 bytes. A request body can use up to 1,048,576 bytes. The mock server accepts up to 200 routes and shows the latest 200 requests.
+Use up to 100,000 sample rows and five million cells across all tables. A project can use up to 4,194,304 bytes and an imported collection up to 2,097,152 bytes. Keep typed bodies within 1,048,576 bytes. Each file and answer can use up to 104,857,600 bytes. You can run up to 10,000 requests with up to 50 rows at once. Set the wait between 1 and 300 seconds. Live keeps up to 10,000 messages or 33,554,432 bytes, whichever fills first. The mock server accepts up to 200 routes and shows the latest 200 requests.
 
 ## Email Sandbox
 
@@ -97,7 +97,10 @@ A **Largest file allowed** that you set is never exceeded. If a picture can't be
 
 | What | Limit | If you need more |
 | --- | --- | --- |
-| Spreadsheet Studio | 268,435,456 bytes and up to five million cells. A large sheet may need less detail | Split it into smaller sheets |
+| Smaller spreadsheet previews | 268,435,456 bytes and up to five million cells | Split the workbook if it needs too much memory |
+| Large CSV and TSV files | Up to 1,073,741,824 bytes and five million rows, depending on available memory | Open fewer rows |
+| Private page notes | 300 characters each | Put longer text in a linked note |
+| Task calendars | 2,097,152 bytes per file | Split the calendar |
 | Notebook | 20,000 notes and 134,217,728 bytes | Move older notes to another folder |
 | One note | 2,097,152 bytes of text | Split the note |
 | Pasted picture | 8,388,608 bytes | Reduce the picture first |

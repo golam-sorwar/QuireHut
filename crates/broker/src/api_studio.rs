@@ -22,7 +22,21 @@ pub enum ApiStudioAsk {
     },
     Save {
         grant: String,
+        #[serde(default)]
+        #[ts(optional)]
+        copy: Option<bool>,
         project: ff_core::ApiProject,
+    },
+    Update {
+        handle: String,
+        project: ff_core::ApiProject,
+    },
+    CloseProject {
+        handle: String,
+    },
+    Recover {},
+    Draft {
+        project: Option<ff_core::ApiProject>,
     },
     Start {
         port: u16,
@@ -33,34 +47,154 @@ pub enum ApiStudioAsk {
     Status {},
     Reset {},
     Send {
-        request: ff_core::ApiRequest,
+        request: Box<ff_core::ApiRequest>,
         secrets: Vec<String>,
+        #[serde(default)]
+        #[ts(optional)]
+        uploads: Option<Vec<crate::ApiUpload>>,
+        #[serde(default)]
+        #[ts(optional)]
+        environment: Option<String>,
+        #[serde(default)]
+        #[ts(optional)]
+        operation: Option<String>,
+    },
+    Cancel {
+        operation: String,
+    },
+    Preview {
+        id: String,
+        page: usize,
+    },
+    History {},
+    ClearHistory {},
+    Answer {
+        id: String,
+        offset: usize,
+        limit: usize,
+    },
+    Forget {
+        id: String,
+    },
+    Download {
+        id: String,
+        grant: String,
+    },
+    Cookies {
+        environment: String,
+    },
+    DeleteCookie {
+        environment: String,
+        origin: String,
+        path: String,
+        name: String,
     },
 }
 impl Broker {
     pub(crate) fn api_studio(&self, ask: ApiStudioAsk) -> Result<Reply> {
         match ask {
-            ApiStudioAsk::Open { handle } => self.run(Command::RunTool {
-                kind: "api.project.open".into(),
-                handles: vec![handle],
-                params: serde_json::Value::Null,
-                save_grant: None,
-            }),
-            ApiStudioAsk::Save { grant, project } => {
+            ApiStudioAsk::Open { handle } => {
+                let file = self.file(&handle)?;
+                file.identity.check(&file.path)?;
+                let result = self.run(Command::RunTool {
+                    kind: "api.project.open".into(),
+                    handles: vec![handle.clone()],
+                    params: serde_json::Value::Null,
+                    save_grant: None,
+                })?;
+                file.identity.check(&file.path)?;
+                self.api_files
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(handle, (file.path, file.identity));
+                Ok(result)
+            }
+            ApiStudioAsk::Save { grant, project, copy } => {
                 let Allowed::File(to) = self.allowed(&grant)? else {
                     return Err(FfError::invalid("Choose a project file."));
                 };
-                save_project(&self.scratch, &to, project)?;
-                to_json(true)
-            }
-            ApiStudioAsk::Send { request, secrets } => {
-                let port = self
-                    .mock
+                save_project(&self.scratch, &to, for_storage(project)?)?;
+                if copy == Some(true) {
+                    return to_json(true);
+                }
+                let handle = ff_jobs::id();
+                let identity = ff_export::Identity::of(&to)?;
+                self.api_files
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .as_ref()
-                    .map(ff_mail::mock::Mock::port);
-                Ok(Reply::Json(ff_mail::local_client::send(request, &secrets, port)?))
+                    .insert(handle.clone(), (to, identity));
+                to_json(serde_json::json!({"handle":handle}))
+            }
+            ApiStudioAsk::Update { handle, project } => {
+                let mut files = self.api_files.lock().unwrap_or_else(|e| e.into_inner());
+                let (to, identity) = files
+                    .get_mut(&handle)
+                    .ok_or_else(|| FfError::invalid("Open this API project again or save a copy."))?;
+                let project = for_storage(project)?;
+                match replace_project(&self.scratch, to, &project, Some(identity)) {
+                    Err(FfError::InputChanged) => return to_json(serde_json::json!({"changed":true})),
+                    other => other?,
+                }
+                *identity = ff_export::Identity::of(to)?;
+                to_json(serde_json::json!({"handle":handle}))
+            }
+            ApiStudioAsk::CloseProject { handle } => {
+                self.api_files.lock().unwrap_or_else(|e| e.into_inner()).remove(&handle);
+                to_json(true)
+            }
+            ApiStudioAsk::Recover {} => {
+                let _guard = self.api_draft.lock().unwrap_or_else(|e| e.into_inner());
+                if !self.keeps_unsaved() {
+                    return to_json(None::<ApiProject>);
+                }
+                to_json(get_draft(&self.config().join(DRAFT))?)
+            }
+            ApiStudioAsk::Draft { project } => {
+                let _guard = self.api_draft.lock().unwrap_or_else(|e| e.into_inner());
+                let keep = self.keeps_unsaved();
+                put_draft(&self.config().join(DRAFT), if keep { project } else { None })?;
+                to_json(keep)
+            }
+            ApiStudioAsk::Send {
+                request,
+                secrets,
+                uploads,
+                environment,
+                operation,
+            } => Ok(Reply::Json(self.send_local(
+                *request,
+                secrets,
+                uploads.as_deref().unwrap_or_default(),
+                environment.as_deref().unwrap_or_default(),
+                operation.as_deref().unwrap_or_default(),
+            )?)),
+            ApiStudioAsk::Preview { id, page } => Ok(Reply::Json(self.api_preview(&id, page)?)),
+            ApiStudioAsk::Cancel { operation } => to_json(self.api_transfer.cancel(&operation)),
+            ApiStudioAsk::History {} => to_json(self.api_history.list()),
+            ApiStudioAsk::ClearHistory {} => {
+                self.api_history.clear()?;
+                to_json(true)
+            }
+            ApiStudioAsk::Answer { id, offset, limit } => {
+                Ok(Reply::Json(self.api_transfer.window(&id, offset, limit)?))
+            }
+            ApiStudioAsk::Download { id, grant } => {
+                self.api_download(&id, &grant)?;
+                to_json(true)
+            }
+            ApiStudioAsk::Forget { id } => {
+                self.api_transfer.forget(&id);
+                to_json(true)
+            }
+            ApiStudioAsk::Cookies { environment } => Ok(Reply::Json(self.api_transfer.cookies(&environment))),
+            ApiStudioAsk::DeleteCookie {
+                environment,
+                origin,
+                path,
+                name,
+            } => {
+                self.api_transfer.delete(&environment, &origin, &path, &name);
+                to_json(true)
             }
             ApiStudioAsk::Start { port, routes, samples } => {
                 let mut server = self.mock.lock().unwrap_or_else(|e| e.into_inner());
@@ -107,6 +241,15 @@ impl Broker {
 
 /// A secret field has no value in the storage type. Never persist a resolved request.
 fn save_project(scratch: &Path, to: &Path, project: ApiProject) -> Result<()> {
+    replace_project(scratch, to, &project, None)
+}
+
+fn replace_project(
+    scratch: &Path,
+    to: &Path,
+    project: &ApiProject,
+    original: Option<&ff_export::Identity>,
+) -> Result<()> {
     if project.requests.is_empty() || project.environments.is_empty() {
         return Err(FfError::invalid("Keep at least one request and one environment."));
     }
@@ -121,9 +264,48 @@ fn save_project(scratch: &Path, to: &Path, project: ApiProject) -> Result<()> {
         .ok_or_else(|| FfError::invalid("Choose a file name."))?;
     let staged = scratch.join(ff_jobs::id());
     std::fs::write(&staged, bytes)?;
-    let result = ff_export::publish(&staged, dir, name, Conflict::Ask, &[]);
+    // publish verifies a sibling copy by reading it back, then rechecks the input
+    // identity immediately before the atomic rename.
+    let result = match original {
+        Some(id) => ff_export::publish(&staged, dir, name, Conflict::Replace, &[(to.to_owned(), id.clone())]),
+        None => ff_export::publish(&staged, dir, name, Conflict::Ask, &[]),
+    };
     let _ = std::fs::remove_file(staged);
     result.map(|_| ())
+}
+
+pub(crate) const DRAFT: &str = "api-draft.json";
+fn for_storage(mut project: ApiProject) -> Result<ApiProject> {
+    project.check_storage()?;
+    project.format = Some(2);
+    Ok(project)
+}
+
+pub(crate) fn clear_draft(config: &Path) -> Result<()> {
+    put_draft(&config.join(DRAFT), None)
+}
+fn put_draft(path: &Path, project: Option<ApiProject>) -> Result<()> {
+    if let Some(project) = project {
+        let project = for_storage(project)?;
+        if serde_json::to_vec_pretty(&project).map_or(true, |bytes| bytes.len() > 4 << 20) {
+            return Err(FfError::invalid("Keep this API project within 4 MiB."));
+        }
+        crate::settings::write(path, &project)
+    } else {
+        match std::fs::remove_file(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        }
+    }
+}
+
+fn get_draft(path: &Path) -> Result<Option<ApiProject>> {
+    if !path.try_exists()? {
+        return Ok(None);
+    }
+    let project = crate::settings::read(path)
+        .ok_or_else(|| FfError::invalid("Could not read the API recovery file. Open your saved project."))?;
+    for_storage(project).map(Some)
 }
 
 #[test]
@@ -151,4 +333,62 @@ fn the_project_file_contains_only_the_names_of_secret_fields() {
         serde_json::from_value::<ApiStudioAsk>(serde_json::json!({"act":"save","grant":"a","project":invalid}))
             .is_err()
     );
+}
+#[cfg(test)]
+mod project_tests {
+    use super::*;
+    use ff_export::Identity;
+    use serde_json::json;
+    use std::fs;
+
+    fn old() -> ApiProject {
+        serde_json::from_value(
+            json!({"name":"Orders","environments":[{"name":"Local","variables":[{"kind":"secret","name":"token"}]}],
+     "requests":[{"name":"All","address":"http://localhost:9001/orders","method":"GET","body":"","format":"text",
+       "query":[],"headers":[{"kind":"plain","name":"Authorization","value":"Bearer {{token}}"}]}],
+     "samples":{"seed":7,"tables":[]},"routes":[]}),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn saves_upgrade_without_changing_the_open_file_and_never_clobber_other_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("Orders.json");
+        let project = old();
+        assert!(project.format.is_none());
+        fs::write(&file, serde_json::to_vec(&project).unwrap()).unwrap();
+        let first = Identity::of(&file).unwrap();
+        let current = for_storage(project).unwrap();
+        assert_eq!(current.format, Some(2));
+        first.check(&file).unwrap();
+        replace_project(dir.path(), &file, &current, Some(&first)).unwrap();
+        let saved: ApiProject = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        assert_eq!(saved, current);
+        let next = Identity::of(&file).unwrap();
+        fs::write(&file, "outside edits").unwrap();
+        assert!(replace_project(dir.path(), &file, &current, Some(&next)).is_err());
+        assert_eq!(fs::read(&file).unwrap(), b"outside edits");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn projects_and_recovery_only_keep_slots() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut project = old();
+        let draft = dir.path().join("draft.json");
+        put_draft(&draft, Some(project.clone())).unwrap();
+        assert_eq!(get_draft(&draft).unwrap().unwrap().format, Some(2));
+        project.requests[0].headers[0] = ff_core::ApiField::Plain {
+            name: "Authorization".into(),
+            value: "Bearer synthetic-value".into(),
+        };
+        assert!(put_draft(&draft, Some(project)).is_err());
+        assert!(!fs::read_to_string(&draft).unwrap().contains("synthetic-value"));
+        put_draft(&draft, None).unwrap();
+        assert_eq!(get_draft(&draft).unwrap(), None);
+        let mut future = old();
+        future.format = Some(3);
+        assert!(for_storage(future).is_err());
+    }
 }

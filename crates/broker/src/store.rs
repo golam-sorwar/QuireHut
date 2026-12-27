@@ -127,10 +127,15 @@ pub struct Broker {
     /// What a rename cut off by a crash got back at this start, until the window has been told.
     restored: Mutex<ff_export::rename::Restored>,
     pub(crate) watch_state: Mutex<watch::Tracker>,
+    pub(crate) api_files: Mutex<HashMap<String, (PathBuf, Identity)>>,
+    pub(crate) api_draft: Mutex<()>,
+    pub(crate) api_history: crate::api_history::ApiHistory,
+    pub(crate) api_transfer: crate::api_transfer::Transfers,
     pub(crate) mock: Mutex<Option<ff_mail::mock::Mock>>,
     /// The mailbox of the Email Sandbox, once it could be opened. See [`Self::mail`].
     mail: Mutex<Option<Arc<ff_mail::MailService>>>,
-    program: Program,
+    pub(crate) program: Program,
+    pub(crate) tables: Mutex<HashMap<String, Arc<Viewer>>>,
 }
 
 pub(crate) fn revision(i: &Identity) -> String {
@@ -317,6 +322,7 @@ impl Broker {
         let recovery = Recovery::new(&places.cache, &run);
         if !settings.keep_unsaved {
             recovery.clear_inactive(&work)?;
+            crate::api_studio::clear_draft(&places.config)?;
         }
         let b = Arc::new(Self {
             history,
@@ -341,6 +347,10 @@ impl Broker {
             scanned: AtomicU32::new(0),
             restored: Mutex::new(restored),
             watch_state: Mutex::default(),
+            api_files: Mutex::default(),
+            api_draft: Mutex::default(),
+            api_history: crate::api_history::ApiHistory::new(&places.config, settings.keep_recents),
+            api_transfer: Default::default(),
             mock: Mutex::default(),
             mail: Mutex::default(),
             care: Default::default(),
@@ -348,6 +358,7 @@ impl Broker {
             removals: Default::default(),
             monitor: Default::default(),
             program: program.clone(),
+            tables: Mutex::new(HashMap::new()),
             shell,
             scratch,
             _lock: lock,
@@ -381,6 +392,9 @@ impl Broker {
                     // Keep the viewer warm between quick opens, but give its rendering
                     // caches back to the system once the last document has been closed.
                     b.viewer.tend(if empty { Duration::from_secs(10) } else { idle });
+                    for w in b.tables.lock().unwrap_or_else(|e| e.into_inner()).values() {
+                        w.tend(idle);
+                    }
                     for v in [
                         &b.thumbs,
                         &b.writer,
@@ -1947,6 +1961,16 @@ impl Broker {
                 params,
                 save_grant,
             } => {
+                if matches!(kind.as_str(), "table.close" | "table.cancel") {
+                    let [handle] = handles.as_slice() else {
+                        return Err(missing("workbook"));
+                    };
+                    if let Some(w) = self.tables.lock().unwrap_or_else(|e| e.into_inner()).remove(handle) {
+                        w.cancel();
+                        w.end();
+                    }
+                    return done();
+                }
                 if kind == "devtools.cancelSheet" || kind == "api.cancel" {
                     let (jobs, worker) = if kind == "api.cancel" {
                         (&self.sample_job, &self.samples)
@@ -1963,6 +1987,31 @@ impl Broker {
                     }
                     return Ok(Reply::Json(json!(false)));
                 }
+                if kind == "calendar.write" {
+                    let Some(grant) = save_grant.as_ref() else {
+                        return Err(FfError::invalid("Choose a calendar destination."));
+                    };
+                    let Allowed::File(to) = self.allowed(grant)? else {
+                        return Err(FfError::invalid("Choose a calendar destination."));
+                    };
+                    if !to.extension().is_some_and(|s| s.eq_ignore_ascii_case("ics")) {
+                        return Err(FfError::invalid("Use .ics for the calendar file."));
+                    }
+                }
+                let table = if kind.starts_with("table.") {
+                    let [handle] = handles.as_slice() else {
+                        return Err(missing("workbook"));
+                    };
+                    let grant = save_grant.as_ref().map(|g| self.allowed(g)).transpose()?;
+                    crate::sheet::validate_job(&kind, grant.as_ref())?;
+                    Some(self.table_worker(
+                        handle,
+                        &self.file(handle)?,
+                        kind == "table.preview" || params["preview"] == true,
+                    )?)
+                } else {
+                    None
+                };
                 let mut refs = Vec::with_capacity(handles.len());
                 for h in &handles {
                     refs.push(self.source(&JobInput {
@@ -1983,7 +2032,9 @@ impl Broker {
                 let mut params = params;
                 let sample = kind == "api.sample";
                 let sheet = kind == "devtools.sheet";
-                let worker = if sample {
+                let worker = if let Some(w) = table.as_deref() {
+                    w
+                } else if sample {
                     let key = params
                         .as_object_mut()
                         .and_then(|v| v.remove("job"))
@@ -2024,7 +2075,8 @@ impl Broker {
                         result = Err(FfError::Cancelled);
                     }
                 }
-                if log_page && guards.iter().any(|(path, identity)| identity.check(path).is_err()) {
+                if (log_page || table.is_some()) && guards.iter().any(|(path, identity)| identity.check(path).is_err())
+                {
                     result = Err(FfError::InputChanged);
                 }
                 for f in &refs {
@@ -3196,6 +3248,7 @@ impl Broker {
                         .keep_notes(settings.keep_unsaved.then(|| self.copies.clone()));
                 }
                 if previous.keep_recents != settings.keep_recents {
+                    self.api_history.keep(settings.keep_recents)?;
                     self.history.keep(settings.keep_recents);
                     self.reading.keep(settings.keep_recents);
                 }
@@ -3218,6 +3271,10 @@ impl Broker {
                         crate::system_care::forget_selections();
                     }
                     state.settings = settings.clone();
+                }
+                if !settings.keep_unsaved {
+                    let _guard = self.api_draft.lock().unwrap_or_else(|e| e.into_inner());
+                    crate::api_studio::clear_draft(self.config())?;
                 }
                 self.shell.emit(Event::SettingsChanged(Box::new(settings)));
                 done()
@@ -3281,6 +3338,7 @@ impl Broker {
                 done()
             }
             Command::ClearHistory => {
+                self.api_history.clear()?;
                 self.history.clear();
                 done()
             }
@@ -3720,6 +3778,10 @@ impl Broker {
         self.transfers.close();
         self.queue.close();
         self.batches.end_all();
+        for (_, w) in self.tables.lock().unwrap_or_else(|e| e.into_inner()).drain() {
+            w.cancel();
+            w.end();
+        }
         self.viewer.end();
         self.thumbs.end();
         self.writer.end();

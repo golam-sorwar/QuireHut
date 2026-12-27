@@ -31,7 +31,11 @@ The [everyday page](limits.md) lists the limits people meet. This one names ever
 
 | Limit | Kind | Source | If you need more |
 | --- | --- | --- | --- |
-| Spreadsheet input up to 256 MiB | safety measure | `crates/convert/src/workbook.rs` `MAX_BYTES: usize = 256 << 20` | Split the workbook |
+| Indexed CSV and TSV input up to 1 GiB | safety measure | `crates/convert/src/workbook/store.rs` `MAX_BYTES: usize = 1 << 30` | Split the file |
+| Indexed tables up to five million rows | safety measure | `crates/convert/src/workbook/store.rs` `MAX_ROWS: usize = 5_000_000` | Split the input |
+| Private page notes up to 300 characters | safety measure | `crates/broker/src/places.rs` `MAX_NOTE_CHARS: usize = 300` | Link a notebook entry |
+| Calendar files up to 2 MiB | safety measure | `crates/worker/src/calendar.rs` `LIMIT: usize = 2 * 1024 * 1024` | Split the calendar |
+| Standard spreadsheet preview up to 256 MiB | safety measure | `crates/convert/src/workbook.rs` `MAX_BYTES: usize = 256 << 20` | Split the workbook |
 | Five million cells | safety measure | `crates/convert/src/workbook.rs` `MAX_CELLS: usize = 5_000_000` | Split the sheet |
 | 20,000 notes | safety measure | `crates/broker/src/notebook.rs` `NOTES: usize = 20_000` | Archive older notes |
 | Notebook up to 128 MiB | safety measure | `crates/broker/src/notebook.rs` `BOOK_BYTES: u64 = 128 << 20` | Archive older notes |
@@ -44,8 +48,13 @@ The [everyday page](limits.md) lists the limits people meet. This one names ever
 | Project up to 4 MiB | safety measure | `crates/broker/src/api_studio.rs` `bytes.len() > 4 << 20` | Use smaller example bodies |
 | 200 mock routes | safety measure | `crates/mail/src/mock.rs` `routes.len() > 200` | Split the project |
 | 200 recent requests | display | `crates/mail/src/mock.rs` `activity.truncate(200)` | Check activity as you test |
-| Request body up to 1 MiB | safety measure | `crates/mail/src/local_client.rs` `r.body.len() > 1 << 20` | Send a smaller example |
-| Response body up to 4 MiB | safety measure | `crates/mail/src/local_client.rs` `MAX: usize = 4 << 20` | Request fewer rows |
+| Typed request body up to 1 MiB | safety measure | `crates/mail/src/local_client.rs` `r.body.len() > 1 << 20` | Send a smaller example |
+| Collection import up to 2 MiB | safety measure | `crates/worker/src/api_import.rs` `LIMIT: usize = 2 << 20` | Split the collection |
+| File and response up to 100 MiB each | safety measure | `crates/broker/src/api_transfer.rs` `MAX: u64 = 100 << 20` | Transfer smaller parts |
+| 500 history entries | display | `crates/broker/src/api_history.rs` `LIMIT: usize = 500` | Save a report |
+| 10,000 requests and 50 concurrent rows | safety measure | `apps/desktop/src/components/devtools/api/runner.ts` `runLimit = 10000` | Split the input |
+| 10,000 live messages or 32 MiB | display | `apps/desktop/src-tauri/src/api_live.rs` `b.rows.len() > 10000` | Save messages before older ones expire |
+| One live message up to 1 MiB | safety measure | `apps/desktop/src-tauri/src/api_live.rs` `MAX: usize = 1 << 20` | Send smaller messages |
 
 ## Email Sandbox
 

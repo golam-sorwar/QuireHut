@@ -1,0 +1,87 @@
+import { expect, it } from 'vitest';
+import {
+  blankProject,
+  prepare,
+  projectProblem,
+  readyRequest,
+  serializable,
+  snippets,
+  type Secrets,
+} from '@/components/devtools/api/request';
+import type { ApiField } from '@/bindings/ApiField';
+
+const marker = 'synthetic-key-for-session';
+function setup() {
+  const p = blankProject(),
+    request = p.requests[0]!,
+    env = p.environments[0]!;
+  p.folders = [['People', 'Customers', 'Current']];
+  p.groups = [
+    { path: ['People', 'Customers'], signIn: { slot: 'student', kind: 'bearer' } },
+    { path: ['People'], signIn: { kind: 'key', slot: 'entry' } },
+    { path: ['Other'], signIn: { kind: 'basic', slot: 'other' } },
+  ];
+  env.variables = [{ kind: 'secret', name: 'student' }];
+  const values: Secrets = new Map([[env.variables[0]!, marker]]);
+  const get = () => prepare(readyRequest(p, 0), env, values);
+  return { p, request, env, values, get };
+}
+it('inherits the nearest folder without mutating the request and permits an explicit opt out', () => {
+  const { p, request, get } = setup();
+  const ready = get();
+  expect(ready.request.headers).toContainEqual({ kind: 'plain', name: 'Authorization', value: 'Bearer ' + marker });
+  expect(ready.request.signIn?.slot).toBe('student');
+  expect(ready.secrets).toContain('Bearer ' + marker);
+  expect(ready.problems).toEqual([]);
+  expect(JSON.stringify(snippets(ready.preview))).not.toContain(marker);
+  expect(JSON.stringify(serializable(p))).not.toContain(marker);
+  expect(request.signIn).toBeUndefined();
+  expect(request.headers).toEqual([]);
+  request.signIn = { kind: 'none', slot: '' };
+  expect(get().request.headers).toEqual([]);
+});
+it('keeps API keys and Basic credentials out of copies, replaces one matching header, and hides serialized passwords', () => {
+  const { p, request, get } = setup();
+  request.signIn = { kind: 'key', slot: 'student', header: 'X-Campus-Key' };
+  request.headers.push({ kind: 'plain', name: 'x-campus-key', value: 'old' });
+  expect(get().request.headers).toEqual([{ kind: 'plain', name: 'X-Campus-Key', value: marker }]);
+  expect(JSON.stringify(snippets(get().preview))).not.toContain(marker);
+  request.headers = [];
+  request.signIn = { kind: 'basic', slot: 'student', username: 'guest' };
+  const encoded = btoa('guest:' + marker);
+  expect(get().request.headers[0]?.value).toBe('Basic ' + encoded);
+  expect(get().secrets).toContain(encoded);
+  expect(JSON.stringify([snippets(get().preview), serializable(p)])).not.toContain(encoded);
+});
+it('never accepts a plain credential as a sign-in slot and names missing values before send', () => {
+  const { p, get, env, values } = setup();
+  values.clear();
+  expect(get().missing).toContain('student');
+  env.variables = [{ kind: 'plain', name: 'student', value: marker }];
+  expect(get().problems.join(' ')).toMatch(/secret/i);
+  expect(projectProblem(p)).toMatch(/secret/i);
+  expect(JSON.stringify(get().preview)).not.toContain(marker);
+});
+it('expands form fields as data, and leaves multipart headers to the sender', () => {
+  const { request, get } = setup();
+  const field: ApiField = { kind: 'plain', name: 'label', value: 'a b&c' };
+  Object.assign(request, { format: 'form', method: 'POST', fields: [field] });
+  expect(get().preview.body).toBe('label=a+b%26c');
+  expect(get().request.headers.some((h) => h.name === 'Content-Type')).toBe(true);
+  Object.assign(request, { format: 'multipart', fields: [field] });
+  expect(get().request.fields).toEqual([field]);
+  expect(get().request.headers.some((h) => h.name === 'Content-Type')).toBe(false);
+});
+it('encodes GraphQL as JSON without retaining interpolated credentials', () => {
+  const { p, request, env, get } = setup();
+  env.variables.push({ kind: 'plain', name: 'id', value: '42' });
+  Object.assign(request, {
+    method: 'POST',
+    format: 'graphql',
+    body: 'query { person(id: {{id}}) { name } }',
+    variables: '{"count":3}',
+  });
+  expect(JSON.parse(get().preview.body)).toEqual({ query: 'query { person(id: 42) { name } }', variables: { count: 3 } });
+  expect(get().request.headers.find((h) => h.name === 'Content-Type')?.value).toBe('application/json');
+  expect(serializable(p).requests[0]?.body).toContain('{{id}}');
+});

@@ -107,8 +107,8 @@ function open(page?: number) {
   visible.value = true;
   emit('visible', true);
   error.value = notice.value = '';
-  void refresh().then(async () => {
-    await nextTick();
+  void refresh();
+  void nextTick(() => {
     if (visible.value) (input.value ?? closeButton.value)?.focus();
   });
 }

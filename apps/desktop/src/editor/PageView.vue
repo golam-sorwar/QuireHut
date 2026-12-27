@@ -515,7 +515,7 @@ function remark(page: number, index: number, kind: string) {
     :data-page="page"
     :style="{ width: `${display.width * zoom}px`, height: `${display.height * zoom}px` }"
   >
-    <PageMark v-if="ed.tab.session.info.type === 'pdf' && mode === 'view'" :page="page" />
+    <PageMark v-if="mode === 'view' && ed.tab.session.info?.type === 'pdf'" :page="page" />
     <div class="rotor" :style="rotor">
       <TileSurface
         class="page"

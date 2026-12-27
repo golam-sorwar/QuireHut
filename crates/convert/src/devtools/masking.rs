@@ -157,7 +157,7 @@ fn split_words(name: &str) -> Vec<String> {
 }
 
 /// Whether a field name, query key, header name or `.env` key likely holds a secret.
-pub(crate) fn key_sensitive(name: &str) -> bool {
+pub fn key_sensitive(name: &str) -> bool {
     let lower = name.trim().to_ascii_lowercase();
     if lower.is_empty() {
         return false;
@@ -657,7 +657,7 @@ fn query_value_secret(value: &str) -> bool {
 }
 
 /// Whether a URL, relative path or host-and-path string may hold credentials or a secret path token.
-pub(crate) fn url_has_secret(raw: &str) -> bool {
+pub fn url_has_secret(raw: &str) -> bool {
     let value = raw
         .trim()
         .trim_matches(|c: char| matches!(c, '"' | '\'' | '<' | '>' | '(' | ')' | ','));
@@ -833,7 +833,7 @@ impl<'de> Visitor<'de> for JsonSecrets<'_> {
 }
 
 /// Whether a complete value looks like a credential, token, webhook or reset link.
-pub(crate) fn value_has_credential_shape(raw: &str) -> bool {
+pub fn value_has_credential_shape(raw: &str) -> bool {
     let value = raw.trim();
     if value.is_empty() || is_iso_timestamp(unwrap_bracketed_timestamp(value)) || is_plain_timestamp_assignment(value) {
         return false;
@@ -857,7 +857,7 @@ pub(crate) fn value_has_credential_shape(raw: &str) -> bool {
 }
 
 /// Finds an embedded `key=value` / `key: value` assignment that names or contains a secret.
-pub(crate) fn text_has_secret(text: &str) -> bool {
+pub fn text_has_secret(text: &str) -> bool {
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return false;

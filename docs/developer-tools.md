@@ -235,7 +235,26 @@ payload,label,copies
 
 ## API Studio
 
-Choose **API Studio** to design a request. Pick the method and fill in the address, query, headers and body. For a variable named host, write <code v-pre>{{host}}</code> and enter its value under **Variables**. Mark credentials as secret before typing them. Use placeholders in the body. **Save project** and **Export project** need a new file name. Secret fields reopen empty. The examples under **Code** leave out secret values.
+Use **New request** to choose a method and address. Set query fields, headers and a body. For a variable named host, write <code v-pre>{{host}}</code> and enter its value under **Variables**. Mark credentials as secret before typing them. Keep them out of plain text. Open requests in tabs and organise them in folders.
+
+**Save project** remembers the file you choose. It checks for outside changes before replacing the file and offers a copy if the original changed. An older project opens without changing the source and saves in format 2. Secret fields reopen empty, including after recovering unfinished work.
+
+### Choose a destination
+
+Start with the local example below. To contact another server in the desktop app, open **Variables** beside the environment selector and turn on **Allow requests to other servers**. Check the destination before **Send** or Ctrl+Enter. **Not encrypted** means others on the network may read the request. Prefer HTTPS. A custom proxy, certificate authority or client certificate applies to the session. Use PEM files.
+
+Use **Sign-in** for an API key, Basic, Bearer or OAuth 2. A folder can supply sign-in settings. Client credentials use a token endpoint. Browser sign-in opens the provider in your system browser and waits for a local return with PKCE. The provider must allow the return address. Tokens and cookies stay in memory. Mark a sensitive environment as protected to review changes before sending.
+
+A request to another server can follow up to ten redirects. Check the redirect list. A different host, port or scheme loses sign-in details, cookies and request headers. A redirect that would replay a write across this boundary can stop the request. The local HTTP client returns the redirect itself.
+
+### Import and run
+
+1. **Import** a cURL request, Postman 2.1 or Insomnia collection, OpenAPI 3 JSON or YAML description, or HAR recording. Review what will replace the open project. Recognised credentials become empty secret fields. Supported Postman assertions become checks. Other scripts are skipped and never run.
+2. In **Checks**, test the status, time, a header, a field, a count or the shape of the answer. In **Before and after**, keep a returned field such as `id` for the next request in the row.
+3. Choose **Run folder** and select a CSV or sample rows if needed. Review every destination. Requests run in order within a row. Start with one row at a time for writes. Open a failed request from the results or save a table, HTML or JUnit report.
+4. Use **Open as table** to inspect records. Field checks and combined answer tables need small text answers, up to 2 MiB. Large answers open in sections. Downloads can have known secret values masked, which can change binary files. Verify a download before using it.
+
+**Export** offers OpenAPI, Postman and cURL. **API guide** saves HTML, Markdown or PDF. Check ordinary examples and names before sharing. **History** keeps request summaries, so save any answers you need separately.
 
 ### Test two linked tables
 
@@ -244,4 +263,8 @@ Choose **API Studio** to design a request. Pick the method and fill in the addre
 3. In **Requests**, choose **GET → Use server address → Send request**. Check the status, time, size and response headers. For a field check, enter `0.id` and the first customer’s number.
 4. Choose **Open as table** for an array of records or **Open in JSON Studio** to explore the result. Return to **Mock server** to **Reset data** or **Stop server**.
 
-Use HTTP with localhost or a loopback address. QuireHut does not follow redirects. An outside request can be copied as cURL. Running copied code in another program can send a real request. Use made-up data. Other programs on this computer can contact a running mock server. Changes to records last until you reset or stop it.
+Create mock routes from an OpenAPI import or a response. Add conditions on the path, query, headers or body. Put specific rules first because the first match wins. Other programs on this computer can contact a running mock server. Use made-up data. Changes to records last until you reset or stop it.
+
+### Live connections
+
+Choose **Live** in the desktop app to connect to a WebSocket or receive server events. Filter or save messages. Binary messages show their size. For an incoming request, choose **Webhook inbox**, choose a response and start the listener. It accepts requests from this computer only. Preparing a replay creates a draft. Review it before sending. Stop listeners when finished.

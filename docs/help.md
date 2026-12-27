@@ -445,13 +445,19 @@ When filling a form in the document, the panel lists required fields, values tha
 
 Open a Word file to see its pages. Press **Ctrl+F** (**⌘F** on Mac) to find a phrase. Check the preview for differences in fonts and page breaks. See [supported documents](formats.md#documents) if a file needs LibreOffice.
 
+Use **Add note** to keep a private reminder beside the current page. **Add to note** links the page to a notebook entry. Use **Back to note** after following a link. Private page notes stay on this computer when you share the original.
+
 Choose **Edit as PDF** to work on a PDF copy. **Export text** saves the text of every page as plain text or Markdown. Pictures are left out. Renaming changes the original’s name. Choose **Duplicate** to keep both.
 
 ## Notes & Reminders {#notes-and-reminders}
 
 Choose a folder for your notebook. Use **New note** on Home or in search and start typing. A title is optional. QuireHut saves after a pause. Wait for **Saved** before quitting. If another program changed the note, check both versions before continuing. Deleted notes can be restored from **Deleted**.
 
-Use **Checklist** and tick items in **Preview**. Choose **Remind me**, pick a date and check the next dates if it repeats. A date without a time means 9 am in the chosen time zone. **Later** gives you another hour. **Done** completes this occurrence. **Open** returns to the note.
+Choose **Quick note** from the tray or the File menu in Notes. Type a thought and choose **Add to today** to collect it on the daily page. You can also paste a picture or add a drawing.
+
+**Today**, **Board** and **Calendar** use the tasks in your notes. Moving a task or ticking it changes the checklist. A calendar import lets you review the tasks before adding them to a new note. Export dated tasks to use them in another calendar.
+
+Use **Checklist** and tick items in **Preview**. Choose **Remind me**, pick a date and check the next dates if it repeats. A date without a time means 9 am in the chosen time zone. **Later** gives you another hour. **Done** completes this occurrence. For a note with a linked place, choose **Open when due** to return to the page or cell. If the file has changed, check the link before using it again.
 
 QuireHut reminds you while it is running. Missed reminders appear when you open it. If you turn off desktop notifications, check Home or **Due** in Notes.
 
@@ -459,7 +465,9 @@ QuireHut reminds you while it is running. Missed reminders appear when you open 
 
 Search for **Data Studio** to open Spreadsheet Studio. Choose **Compare two files** for a new comparison. Your saved steps and mappings still work.
 
-Open a spreadsheet, choose a sheet and check the heading row. **Ctrl+F** (**⌘F** on Mac) finds a value. Filter from a column heading. **Original order** removes the sort. Choose **Save a copy** and check **Visible rows** or **All rows**. The copy keeps displayed values from this sheet. It leaves out hidden workbook rows and columns, formulas and colours. Keep your original workbook.
+Use **Open spreadsheet** for CSV, TSV, XLSX, XLSM or ODS files. Large sheets show a preview while the rest of the table loads. Wait for the row count before choosing **Save visible rows as CSV**. Use **Add to note** to link a selection to a note.
+
+On smaller sheets, choose a sheet and check the heading row. **Ctrl+F** (**⌘F** on Mac) finds a value. Filter from a column heading. **Original order** removes the sort. Choose **Save a copy** and check **Visible rows** or **All rows**. The copy keeps displayed values from this sheet. It leaves out hidden workbook rows and columns, formulas and colours. Keep your original workbook.
 
 To change how a file is read after cleaning, undo the cleaning steps first. Choose **Compare** with a range selected. After checking the second table, use **Back to sheet** to return to the same selection and filters.
 
@@ -505,7 +513,7 @@ To copy a card or a drive, use [Copy files safely](#copy-a-card-stick-or-folder-
 
 ## Developer Tools
 
-[The request editor](developer-tools.md#api-studio) creates sample records and sends requests only to a server on this computer.
+[The request editor](developer-tools.md#api-studio) creates sample records and tests requests on this computer. To contact another server, choose **Variables → Allow requests to other servers**. Check the destination before sending.
 
 In any Developer Tool, including **Email Sandbox**, choose **Expand workspace** at the top right for more room. Choose **Restore workspace** or press Escape to return.
 

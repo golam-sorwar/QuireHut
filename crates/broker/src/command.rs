@@ -1032,6 +1032,7 @@ pub enum Reply {
 #[serde(tag = "type", content = "data", rename_all = "camelCase")]
 #[ts(export)]
 pub enum Event {
+    QuickNote,
     OpenReminders,
     CareOpen(String),
     CareProgress {

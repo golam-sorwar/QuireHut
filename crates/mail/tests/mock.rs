@@ -9,6 +9,7 @@ use std::{
 
 fn route(method: &str, path: &str) -> MockRoute {
     MockRoute {
+        when: None,
         method: method.into(),
         path: path.into(),
         headers: vec![],
@@ -139,6 +140,11 @@ fn a_later_read_cannot_recover_a_secret_from_an_edited_mock_record() {
     let port = mock.port();
     let secret = "sample-secret";
     let request = ff_core::ApiRequest {
+        description: None,
+        sign_in: None,
+        fields: None,
+        variables: None,
+        timeout: None,
         name: "Add".into(),
         address: format!("http://localhost:{port}/items"),
         method: "POST".into(),
@@ -150,4 +156,84 @@ fn a_later_read_cannot_recover_a_secret_from_an_edited_mock_record() {
     assert!(ff_mail::local_client::send(request, &[secret.to_owned()], Some(port)).is_err());
     assert!(!ask(port, "GET", "/items", "").contains(secret));
     assert!(!mock.status().to_string().contains(secret));
+}
+
+fn conditional(source: &str, field: &str, equals: &str) -> ff_core::ApiMockRule {
+    ff_core::ApiMockRule {
+        source: source.into(),
+        field: field.into(),
+        equals: equals.into(),
+    }
+}
+
+fn fixed(path: &str, answer: &str, rules: Vec<ff_core::ApiMockRule>) -> MockRoute {
+    let mut r = route("POST", path);
+    r.table = None;
+    r.body = answer.into();
+    r.when = Some(rules);
+    r
+}
+
+#[test]
+fn the_first_route_matching_all_fields_wins_without_retaining_request_values() {
+    let specific = fixed(
+        "/orders/:id",
+        "first",
+        vec![
+            conditional("path", "id", "A B"),
+            conditional("query", "region", "West Coast"),
+            conditional("header", "X-Mode", "delivery"),
+            conditional("body", "items.0.sku", "000127"),
+        ],
+    );
+    let second = fixed(
+        "/orders/:id",
+        "second",
+        vec![conditional("query", "region", "West Coast")],
+    );
+    let fallback = fixed("/orders/:id", "default", vec![]);
+    let m = Mock::start(0, vec![specific, second, fallback], vec![]).unwrap();
+    let send = |id: &str, mode: &str, region: &str, body: &str| {
+        raw(m.port(),&format!("POST /orders/{id}?region={region} HTTP/1.1\r\nHost: localhost\r\nx-MODE: {mode}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",body.len()))
+    };
+    let body = r#"{"items":[{"sku":"000127"}]}"#;
+    assert!(send("A%20B", "delivery", "West+Coast", body).ends_with("first"));
+    assert!(send("A%20B", "pickup", "West+Coast", body).ends_with("second"));
+    assert!(send("B", "delivery", "West+Coast", body).ends_with("second"));
+    assert!(send("A%20B", "delivery", "West+Coast", "{}").ends_with("second"));
+    assert!(send("A%20B", "delivery", "East", body).ends_with("default"));
+    let activity = m.status();
+    assert_eq!(activity["activity"].as_array().unwrap().len(), 5);
+    for value in ["000127", "pickup", "West", "A%20B", "East", "delivery"] {
+        assert!(!activity.to_string().contains(value));
+    }
+}
+
+#[test]
+fn match_exact_text_json_numbers_and_form_fields_and_reject_unsafe_rules() {
+    for rule in [
+        conditional("script", "id", "x"),
+        conditional("header", "Authorization", "abc"),
+        conditional("body", "user.password", "abc"),
+        conditional("query", "", "abc"),
+        conditional("query", "id", "Bearer sample-only"),
+    ] {
+        assert!(Mock::start(0, vec![fixed("/check", "unsafe", vec![rule])], vec![]).is_err());
+    }
+    let rules = vec![
+        fixed("/check", "text matched", vec![conditional("body", "", "Hi there")]),
+        fixed("/check", "number matched", vec![conditional("body", "id", "42")]),
+        fixed(
+            "/check",
+            "form matched",
+            vec![conditional("body", "student", "Lily Rose")],
+        ),
+    ];
+    let server = Mock::start(0, rules, vec![]).unwrap();
+    assert_eq!(ask(server.port(), "POST", "/check", "Hi there"), "text matched");
+    assert_eq!(ask(server.port(), "POST", "/check", r#"{"id":42}"#), "number matched");
+    let form = "student=Lily+Rose";
+    let r=raw(server.port(),&format!("POST /check HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{form}",form.len()));
+    assert!(r.ends_with("form matched"));
+    assert!(ask(server.port(), "POST", "/check", "bad").contains("No matching route"));
 }

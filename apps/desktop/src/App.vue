@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { apiFrame } from '@/components/devtools/api/frame';
 import ReminderClock from '@/notes/reminders/ReminderClock.vue';
 import { computed, nextTick, onMounted, onUnmounted, ref, useTemplateRef, watch } from 'vue';
 import { batchPane, openTool, showRunning, working as busy } from '@/lib/store';
@@ -61,7 +62,7 @@ const pins = computed(() =>
 );
 const narrow = ref(false),
   inCare = computed(() => active.value.kind === 'tool' && active.value.tool === 'system-care'),
-  collapsed = computed(() => inCare.value || settings.sidebarCollapsed || narrow.value);
+  collapsed = computed(() => !!apiFrame.value || inCare.value || settings.sidebarCollapsed || narrow.value);
 const query = matchMedia('(max-width: 1100px)'),
   measure = () => {
     narrow.value = query.matches;
@@ -220,7 +221,7 @@ function openBatch() {
       <div class="brand">
         <BrandMark :size="28" /><span v-if="!collapsed">Quire<b>Hut</b></span>
         <button
-          v-if="!narrow && !inCare"
+          v-if="!narrow && !inCare && !apiFrame"
           type="button"
           class="toggle"
           :aria-label="collapsed ? 'Expand the sidebar' : 'Collapse the sidebar'"

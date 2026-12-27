@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { backToNote, selectedLocation, usePlace } from '@/notes/jump';
 import { isSpreadsheet } from '@/spreadsheet/open';
-import { nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
+import LargeWorkbook from '@/spreadsheet/LargeWorkbook.vue';
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 import type { OpenedFile } from '@/bindings/OpenedFile';
 import type { DataTable } from '@/bindings/DataTable';
 import type { WorkbookSummary } from '@/bindings/WorkbookSummary';
@@ -21,6 +22,13 @@ import { sheetView, plainSheet, type SheetView, type Position } from '@/spreadsh
 const props = defineProps<{ id: string; files: OpenedFile[]; initialLeft: DataTable | null; asSheet?: boolean }>();
 const source = shallowRef(props.files[0] ?? null);
 const view = shallowRef<SheetView>();
+const large = computed(
+  () =>
+    !!source.value?.handle &&
+    !source.value.error &&
+    isSpreadsheet(source.value.name) &&
+    (source.value.bytes >= 512 * 1024 || /\.(?:xlsm|ods)$/i.test(source.value.name)),
+);
 const available = shallowRef<WorkbookSummary>();
 const attempted = ref<string>();
 const alternative = ref('');
@@ -51,6 +59,11 @@ function title(name: string) {
   }
 }
 async function load(file: OpenedFile, requested?: string, options = defaultImportOptions()) {
+  if (!file.handle || file.error) {
+    source.value = null;
+    error.value = file.error ? readFailure(file.error) : 'Could not open this spreadsheet. Choose a readable file.';
+    return;
+  }
   if (!isSpreadsheet(file.name)) {
     comparing.value = true;
     return;
@@ -61,6 +74,11 @@ async function load(file: OpenedFile, requested?: string, options = defaultImpor
   attempted.value = requested;
   source.value = file;
   title(file.name);
+  if (large.value) {
+    view.value = undefined;
+    loading.value = '';
+    return;
+  }
   loading.value = 'Reading ' + (requested ?? file.name) + '…';
   try {
     const previous = view.value;
@@ -109,10 +127,11 @@ async function pick() {
   if (loading.value) return;
   const current = ++generation;
   try {
-    const [file] = await call('pickFiles', { many: false, kinds: ['file', 'document'] });
+    // The global Document picker omits XLSM. Restrict this selection to supported workbooks below.
+    const [file] = await call('pickFiles', { many: false, kinds: ['file', 'document'], any: true });
     if (!file || current !== generation) return;
     if (!isSpreadsheet(file.name)) {
-      error.value = 'Choose a CSV, TSV or Excel workbook. For other tables, choose Compare two files.';
+      error.value = 'Choose a CSV, TSV, XLSX, XLSM or ODS file. For other tables, choose Compare two files.';
       return;
     }
     await load(file);
@@ -156,7 +175,7 @@ const linked = usePlace(
   () => source.value?.handle,
   async (place) => {
     const file = source.value;
-    if (!file || !place.cells) return;
+    if (!file || !place.cells || large.value) return;
     if (!view.value || (place.sheet && view.value.sheet.name !== place.sheet)) await load(file, place.sheet);
     const v = view.value;
     if (!v || (place.sheet && place.sheet !== v.sheet.name)) return;
@@ -185,7 +204,8 @@ if (source.value && !comparing.value && !linked.value) void load(source.value);
     @back="back"
   />
   <section v-show="!(comparing || view?.compare)" class="spreadsheet" aria-label="Spreadsheet Studio" :aria-busy="!!loading">
-    <div v-if="!view && !loading && error && alternative && available" class="start scroll">
+    <LargeWorkbook v-if="!comparing && large && source" :file="source" :key="source.handle" />
+    <div v-else-if="!view && !loading && error && alternative && available" class="start scroll">
       <form class="stack" @submit.prevent="source && load(source, alternative)">
         <h1 class="clip">{{ available.name }}</h1>
         <p>Could not open {{ attempted }}.</p>
@@ -227,7 +247,9 @@ if (source.value && !comparing.value && !linked.value) void load(source.value);
         source ? { label: 'Try again', run: () => source && load(source, attempted) } : { label: 'Choose another', run: pick }
       "
     />
-    <button v-if="linked && source" class="btn quiet return-note" @click="backToNote(source.handle)">Back to note</button>
+    <button v-if="linked && source && !large" class="btn quiet return-note" @click="backToNote(source.handle)">
+      Back to note
+    </button>
     <WorkbookScreen
       v-if="view"
       :view="view"

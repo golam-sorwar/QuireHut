@@ -1,4 +1,4 @@
-import { mount } from '@vue/test-utils';
+import { flushPromises, mount } from '@vue/test-utils';
 import { nextTick } from 'vue';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import WorkGrid from '@/components/grid/WorkGrid.vue';
@@ -92,6 +92,48 @@ describe('reading a grid', () => {
     expect(selected()).toEqual(range(1, 2, 5, 2));
     await key('a', { metaKey: true });
     expect(selected()).toEqual(range(1, 1, 5, 4));
+  });
+  it('fits a windowed column using only the loaded rows, even at the bottom of a large sheet', async () => {
+    let reads = 0;
+    const { w, key } = setup({
+      rows: 5000000,
+      cell: (r) => {
+        ++reads;
+        return String(r);
+      },
+      nextFilled: async () => undefined,
+    });
+    await key('End', { ctrlKey: true });
+    await key('ContextMenu');
+    const fit = w.findAll('[role=menuitem]').find((el) => el.text() === 'Fit column to loaded rows');
+    expect(fit).toBeDefined();
+    reads = 0;
+    await fit!.trigger('click');
+    expect(reads).toBeLessThan(400);
+  });
+  it('uses the worker to jump across unloaded cells and keeps the initial selection anchor', async () => {
+    const nextFilled = vi.fn(async () => ({ row: 700, column: 1 }));
+    const { key, selected } = setup({ rows: 1000, cell: () => '', nextFilled });
+    await key('ArrowDown', { ctrlKey: true, shiftKey: true });
+    await flushPromises();
+    expect(nextFilled).toHaveBeenCalledWith(1, 1, 'down');
+    expect(selected()).toEqual(range(1, 1, 700, 1));
+  });
+  it('ignores a delayed jump after the user makes another selection', async () => {
+    let done!: (where: { row: number; column: number }) => void;
+    const nextFilled = vi.fn(
+      () =>
+        new Promise<{ row: number; column: number }>((resolve) => {
+          done = resolve;
+        }),
+    );
+    const { key, selected } = setup({ rows: 1000, cell: () => '', nextFilled });
+    await key('ArrowDown', { metaKey: true });
+    expect(nextFilled).toHaveBeenCalledOnce();
+    await key('ArrowRight');
+    done({ row: 900, column: 1 });
+    await flushPromises();
+    expect(selected()).toEqual(range(1, 2));
   });
   it('selects by heading, cell and Shift click and preserves a range on right-click', async () => {
     const { w, selected } = setup();

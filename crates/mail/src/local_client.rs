@@ -3,7 +3,7 @@ use crate::invalid;
 use ff_core::{ApiField, ApiRequest, FfError, Result};
 use serde_json::{json, Value};
 use std::{
-    io::{Read, Write},
+    io::{self, BufRead, BufReader, Read, Write},
     net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream},
     time::{Duration, Instant},
 };
@@ -43,7 +43,23 @@ fn destination(address: &str) -> Result<(SocketAddr, String)> {
         },
     ))
 }
-fn encode(v: &str) -> String {
+/// The literal loopback origin is also the boundary for in-memory cookies.
+pub fn location(address: &str) -> Result<(String, String, u16)> {
+    let (addr, path) = destination(address)?;
+    let host = address
+        .trim_start_matches("http://")
+        .split(['/', '?'])
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let host = host.strip_suffix(":80").unwrap_or(&host);
+    Ok((
+        format!("http://{host}"),
+        path.split('?').next().unwrap_or("/").to_owned(),
+        addr.port(),
+    ))
+}
+pub fn encode(v: &str) -> String {
     use std::fmt::Write;
     let mut text = String::new();
     for b in v.bytes() {
@@ -55,7 +71,7 @@ fn encode(v: &str) -> String {
     }
     text
 }
-fn prepare(r: &ApiRequest) -> Result<(SocketAddr, Vec<u8>)> {
+fn prepare(r: &ApiRequest, length: u64) -> Result<(SocketAddr, Vec<u8>)> {
     let (addr, mut path) = destination(&r.address)?;
     if !matches!(
         r.method.as_str(),
@@ -76,8 +92,7 @@ fn prepare(r: &ApiRequest) -> Result<(SocketAddr, Vec<u8>)> {
     }
     let mut message = format!(
         "{} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nContent-Length: {}\r\n",
-        r.method,
-        r.body.len()
+        r.method, length
     );
     for field in &r.headers {
         let ApiField::Plain { name, value } = field else {
@@ -108,7 +123,6 @@ fn prepare(r: &ApiRequest) -> Result<(SocketAddr, Vec<u8>)> {
         }
     }
     message.push_str("\r\n");
-    message.push_str(&r.body);
     Ok((addr, message.into_bytes()))
 }
 fn malformed() -> FfError {
@@ -209,7 +223,8 @@ fn response(data: &[u8], head: bool, secrets: &[String], elapsed: Duration) -> R
     Ok(json!({"status":status,"elapsed":elapsed.as_millis() as u64,"bytes":bytes.len(),"headers":headers,"body":body}))
 }
 pub fn send(request: ApiRequest, secrets: &[String], mock_port: Option<u16>) -> Result<Value> {
-    let (addr, message) = prepare(&request)?;
+    let (addr, mut message) = prepare(&request, request.body.len() as u64)?;
+    message.extend_from_slice(request.body.as_bytes());
     if secrets.len() > 128 || secrets.iter().map(String::len).sum::<usize>() > 65536 {
         return Err(invalid("Use fewer or shorter secret values."));
     }
@@ -243,4 +258,290 @@ pub fn send(request: ApiRequest, secrets: &[String], mock_port: Option<u16>) -> 
         data.extend_from_slice(&buf[..n]);
     }
     response(&data, request.method == "HEAD", secrets, start.elapsed())
+}
+
+/// Stream directly to a private sink. The caller owns the response and any cookies.
+pub fn send_stream<W: Write>(
+    request: &ApiRequest,
+    mut body: impl Read,
+    length: u64,
+    cancelled: impl Fn() -> bool,
+    sink: impl FnOnce(Vec<(String, String)>) -> Result<W>,
+) -> Result<(W, u16, Duration)> {
+    let (addr, header) = prepare(request, length)?;
+    let seconds = request.timeout.unwrap_or(35);
+    if !(1..=300).contains(&seconds) {
+        return Err(invalid("Choose a wait limit of 1 to 300 seconds."));
+    }
+    if cancelled() {
+        return Err(FfError::Cancelled);
+    }
+    let start = Instant::now();
+    let socket = TcpStream::connect_timeout(&addr, Duration::from_millis(150))
+        .map_err(|_| invalid("Start the local server and check its port."))?;
+    let tick = Some(Duration::from_millis(60));
+    socket.set_read_timeout(tick)?;
+    socket.set_write_timeout(tick)?;
+    let deadline = start + Duration::from_secs(seconds as u64);
+    let expired = || cancelled() || Instant::now() >= deadline;
+    let transfer = || -> Result<(W, u16, Duration)> {
+        let mut connection = Connection {
+            socket,
+            expired: &expired,
+        };
+        connection
+            .write_all(&header)
+            .map_err(|_| invalid("The local server did not accept the request. Check the address."))?;
+        let mut buf = vec![0; 64 << 10];
+        let mut left = length;
+        while left > 0 {
+            let size = left.min(buf.len() as u64) as usize;
+            let n = body
+                .read(&mut buf[..size])
+                .map_err(|_| invalid("The file could not be read. Choose it again."))?;
+            if n == 0 {
+                return Err(FfError::InputChanged);
+            }
+            connection
+                .write_all(&buf[..n])
+                .map_err(|_| invalid("The local server stopped reading. Check the request size."))?;
+            left -= n as u64;
+        }
+        let mut input = BufReader::with_capacity(64 << 10, connection);
+        let mut budget = 65536;
+        let (status, headers, length, chunked) = loop {
+            let line = read_line(&mut input, &mut budget)?;
+            let mut first = line.split_whitespace();
+            if !matches!(first.next(), Some("HTTP/1.1" | "HTTP/1.0")) {
+                return Err(malformed());
+            }
+            let status = first
+                .next()
+                .and_then(|v| v.parse::<u16>().ok())
+                .filter(|n| (100..=599).contains(n))
+                .ok_or_else(malformed)?;
+            let mut headers = vec![];
+            let mut length = None;
+            let mut chunked = false;
+            loop {
+                let text = read_line(&mut input, &mut budget)?;
+                if text.is_empty() {
+                    break;
+                }
+                let (name, value) = text.split_once(':').ok_or_else(malformed)?;
+                let value = value.trim();
+                if name.is_empty()
+                    || !name.bytes().all(|v| v.is_ascii_graphic())
+                    || value.chars().any(|c| c.is_control() && c != '\t')
+                {
+                    return Err(malformed());
+                }
+                if name.eq_ignore_ascii_case("content-length") {
+                    if length.is_some() || chunked {
+                        return Err(malformed());
+                    }
+                    length = Some(value.parse::<u64>().map_err(|_| malformed())?);
+                }
+                if name.eq_ignore_ascii_case("transfer-encoding") {
+                    if length.is_some() || chunked || !value.eq_ignore_ascii_case("chunked") {
+                        return Err(malformed());
+                    }
+                    chunked = true;
+                }
+                if headers.len() >= 1024 {
+                    return Err(malformed());
+                }
+                headers.push((name.to_owned(), value.to_owned()));
+            }
+            if status >= 200 {
+                break (status, headers, length, chunked);
+            }
+            if status == 101 {
+                return Err(invalid("This request changed protocol. Open Live instead."));
+            }
+        };
+        let empty = request.method == "HEAD" || matches!(status, 204 | 205 | 304);
+        if !empty && length.is_some_and(|n| n > LIMIT) {
+            return Err(too_large());
+        }
+        let mut output = sink(headers)?;
+        if !empty {
+            let mut total = 0u64;
+            loop {
+                let mut left = if chunked {
+                    let text = read_line(&mut input, &mut 8192)?;
+                    let n =
+                        u64::from_str_radix(text.split(';').next().unwrap_or_default(), 16).map_err(|_| malformed())?;
+                    if n == 0 {
+                        while !read_line(&mut input, &mut budget)?.is_empty() {}
+                        break;
+                    }
+                    if n > LIMIT - total {
+                        return Err(too_large());
+                    }
+                    n
+                } else {
+                    length.unwrap_or(LIMIT + 1)
+                };
+                while left > 0 {
+                    let take = left.min(buf.len() as u64) as usize;
+                    let n = input.read(&mut buf[..take]).map_err(|_| malformed())?;
+                    if n == 0 {
+                        if chunked || length.is_some() {
+                            return Err(malformed());
+                        }
+                        break;
+                    }
+                    total += n as u64;
+                    if total > LIMIT {
+                        return Err(too_large());
+                    }
+                    output
+                        .write_all(&buf[..n])
+                        .map_err(|_| invalid("The answer could not be kept. Check the available space."))?;
+                    left -= n as u64;
+                }
+                if !chunked {
+                    break;
+                }
+                let mut sep = [0; 2];
+                input.read_exact(&mut sep).map_err(|_| malformed())?;
+                if sep != *b"\r\n" {
+                    return Err(malformed());
+                }
+            }
+        }
+        output
+            .flush()
+            .map_err(|_| invalid("The answer could not be kept. Check the available space."))?;
+        Ok((output, status, start.elapsed()))
+    };
+    let reply = transfer();
+    if cancelled() {
+        Err(FfError::Cancelled)
+    } else if Instant::now() >= deadline {
+        Err(invalid(
+            "The request timed out. Check the server or increase the wait limit.",
+        ))
+    } else {
+        reply
+    }
+}
+
+const LIMIT: u64 = 100 << 20;
+fn too_large() -> FfError {
+    invalid("The answer exceeds 100 MiB. Ask for a smaller response.")
+}
+fn read_line(input: &mut impl BufRead, budget: &mut usize) -> Result<String> {
+    let mut bytes = Vec::new();
+    let n = input
+        .take(*budget as u64)
+        .read_until(b'\n', &mut bytes)
+        .map_err(|_| malformed())?;
+    if n < 2 || !bytes.ends_with(b"\r\n") {
+        return Err(malformed());
+    }
+    *budget -= n;
+    bytes.truncate(n - 2);
+    String::from_utf8(bytes).map_err(|_| malformed())
+}
+
+/// A short socket timeout is a cancellation opportunity, not the user's wait limit.
+struct Connection<'a> {
+    socket: TcpStream,
+    expired: &'a dyn Fn() -> bool,
+}
+impl Connection<'_> {
+    fn attempt(&mut self, mut action: impl FnMut(&mut TcpStream) -> io::Result<usize>) -> io::Result<usize> {
+        while !(self.expired)() {
+            match action(&mut self.socket) {
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted
+                    ) => {}
+                other => return other,
+            }
+        }
+        Err(io::ErrorKind::TimedOut.into())
+    }
+}
+impl Read for Connection<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.attempt(|s| s.read(buf))
+    }
+}
+impl Write for Connection<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.attempt(|s| s.write(buf))
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.socket.flush()
+    }
+}
+
+/// Matches raw, percent-encoded, form and JSON spellings. Unfinished suffixes stay in memory.
+pub struct Redactor {
+    pattern: Option<regex::bytes::Regex>,
+    longest: usize,
+}
+impl Redactor {
+    pub fn new(secrets: &[String]) -> Result<Self> {
+        if secrets.len() > 512 || secrets.iter().map(String::len).sum::<usize>() > 256 << 10 {
+            return Err(invalid("Use fewer or shorter secret values."));
+        }
+        let mut literals = Vec::new();
+        for secret in secrets.iter().filter(|v| !v.is_empty()) {
+            let encoded = encode(secret);
+            let escaped = Value::String(secret.clone()).to_string();
+            literals.extend([
+                secret.clone(),
+                encoded.replace("%20", "+"),
+                encoded,
+                escaped[1..escaped.len() - 1].to_owned(),
+            ]);
+        }
+        literals.sort_unstable_by(|a, b| b.len().cmp(&a.len()).then_with(|| b.cmp(a)));
+        literals.dedup();
+        let longest = literals.first().map_or(0, String::len);
+        let pattern = if literals.is_empty() {
+            None
+        } else {
+            let re = literals.iter().map(|s| regex::escape(s)).collect::<Vec<_>>().join("|");
+            Some(regex::bytes::Regex::new(&re).map_err(|_| invalid("Use fewer or shorter secret values."))?)
+        };
+        Ok(Self { pattern, longest })
+    }
+    pub fn text(&self, value: &str) -> String {
+        match &self.pattern {
+            Some(re) => String::from_utf8_lossy(&re.replace_all(value.as_bytes(), b"*".as_slice())).into_owned(),
+            None => value.to_owned(),
+        }
+    }
+    pub fn write_ready(&self, pending: &mut Vec<u8>, done: bool, out: &mut impl Write) -> io::Result<()> {
+        let cut = if done {
+            pending.len()
+        } else {
+            pending.len().saturating_sub(self.longest.saturating_sub(1))
+        };
+        if cut == 0 {
+            return Ok(());
+        }
+        let mut at = 0;
+        if let Some(re) = &self.pattern {
+            for found in re.find_iter(pending) {
+                if found.start() >= cut {
+                    break;
+                }
+                out.write_all(&pending[at..found.start()])?;
+                out.write_all(b"*")?;
+                at = found.end();
+            }
+        }
+        if at < cut {
+            out.write_all(&pending[at..cut])?;
+        }
+        pending.drain(..at.max(cut));
+        Ok(())
+    }
 }

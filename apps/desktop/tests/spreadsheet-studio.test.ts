@@ -59,6 +59,40 @@ afterEach(() => {
   recoveredReviews.delete('sheet-tab');
 });
 describe('Spreadsheet Studio', () => {
+  it.each(['Archive.ODS', 'Reports.Xlsm'])(
+    'allows %s through the Studio picker and opens it with the table reader',
+    async (name) => {
+      call.mockImplementation(async (command, p) => {
+        if (command === 'pickFiles') return [{ ...opened, name }];
+        if (p.kind === 'table.preview') return new Promise(() => {});
+      });
+      const { press } = screen([]);
+      await press('Open spreadsheet');
+      expect(call).toHaveBeenCalledWith('pickFiles', expect.objectContaining({ many: false, any: true }));
+      expect(calls('table.preview')[0]?.[1]).toMatchObject({ handles: ['picked'] });
+      expect(calls('sheet.summary')).toHaveLength(0);
+    },
+  );
+  it.each([
+    { ...opened, name: 'Reports.xlsm.exe' },
+    { ...opened, name: 'Reports.ods', handle: '' },
+    { ...opened, name: 'Reports.xlsx', bytes: 900000, error: { code: 'permissionDenied' } },
+  ])('does not send an unsupported or unreadable selection to the worker', async (file) => {
+    call.mockResolvedValueOnce([file]);
+    const { w, press } = screen([]);
+    await press('Open spreadsheet');
+    expect(call).toHaveBeenCalledTimes(1);
+    expect(w.text()).toContain('Choose another');
+  });
+  it('does not open a second reader in the background when starting a comparison', async () => {
+    const large = { ...opened, bytes: 900000 };
+    screen([large, opened]);
+    screen([large], table);
+    recoveredReviews.set('sheet-tab', {} as RecoveredReview);
+    screen([large]);
+    await flushPromises();
+    expect(call).not.toHaveBeenCalled();
+  });
   it('starts without a picker and sends only the chosen handle for the summary and first sheet', async () => {
     const { w, press } = screen([]);
     expect(w.text()).toContain('Open a spreadsheet to see its rows.');

@@ -9,11 +9,13 @@ import SpreadsheetStudio from '@/views/SpreadsheetStudio.vue';
 import DataStudio from '@/views/DataStudio.vue';
 import { book, sheet } from './workspace-examples';
 
-it('opens CSV, TSV and XLSX directly based on the final extension, regardless of case', () => {
-  expect(['orders.csv', 'SCHEDULE.TSV', 'costs.Xlsx'].every(isSpreadsheet)).toBe(true);
-  expect(['orders.csv.exe', 'copy.xlsx.bak', 'text.txt', 'prices.xls', 'book.xlsm', 'csv', 'data.json'].some(isSpreadsheet)).toBe(
-    false,
-  );
+it('opens CSV, TSV, XLSX, XLSM and ODS directly based on the final extension, regardless of case', () => {
+  expect(['orders.csv', 'SCHEDULE.TSV', 'costs.Xlsx', 'book.xlsm', 'Archive.ODS'].every(isSpreadsheet)).toBe(true);
+  expect(
+    ['orders.csv.exe', 'copy.xlsx.bak', 'text.txt', 'prices.xls', 'book.xlsm.exe', 'Archive.ods.bak', 'csv', 'data.json'].some(
+      isSpreadsheet,
+    ),
+  ).toBe(false);
 });
 const call = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/bridge', async (real) => ({ ...(await real<typeof import('@/lib/bridge')>()), call }));

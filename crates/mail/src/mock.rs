@@ -1,4 +1,6 @@
 //! An explicitly started loopback listener. Request values never enter its activity list.
+#[path = "mock_rules.rs"]
+mod rules;
 use crate::{
     api::{parse_query, read_http_line, respond},
     invalid,
@@ -48,10 +50,12 @@ impl Mock {
             return Err(invalid("Add between 1 and 200 routes."));
         }
         for r in &routes {
+            rules::validate(r.when.as_deref().unwrap_or_default())?;
             if !matches!(
                 r.method.as_str(),
                 "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS"
             ) || !r.path.starts_with('/')
+                || r.path.starts_with("//")
                 || r.path.len() > 2048
                 || r.path.contains(['?', '#', '\\'])
                 || r.path.chars().any(|c| c.is_control() || c.is_whitespace())
@@ -159,6 +163,7 @@ struct Request {
     method: String,
     path: String,
     query: HashMap<String, String>,
+    headers: HashMap<String, String>,
     body: Vec<u8>,
 }
 fn read(socket: &TcpStream) -> std::result::Result<Request, u16> {
@@ -177,6 +182,7 @@ fn read(socket: &TcpStream) -> std::result::Result<Request, u16> {
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
     let mut length = None;
     let mut host = false;
+    let mut headers = HashMap::new();
     let mut bytes = 0;
     loop {
         let header = line()?;
@@ -192,7 +198,8 @@ fn read(socket: &TcpStream) -> std::result::Result<Request, u16> {
             return Err(400);
         }
         let value = value.trim();
-        match name.to_ascii_lowercase().as_str() {
+        let key = name.to_ascii_lowercase();
+        match key.as_str() {
             "host" => {
                 let authority = value.to_ascii_lowercase();
                 let name = authority.strip_suffix(&format!(":{port}")).unwrap_or(&authority);
@@ -215,6 +222,9 @@ fn read(socket: &TcpStream) -> std::result::Result<Request, u16> {
             }
             _ => {}
         }
+        if !rules::private(&key) {
+            headers.entry(key).or_insert_with(|| value.to_owned());
+        }
     }
     if !host {
         return Err(403);
@@ -225,6 +235,7 @@ fn read(socket: &TcpStream) -> std::result::Result<Request, u16> {
         method: method.to_string(),
         path: path.into(),
         query: parse_query(query),
+        headers,
         body,
     })
 }
@@ -262,9 +273,12 @@ impl Server {
         if self.stop.load(Ordering::Acquire) {
             return;
         }
+        let parsed = rules::Body::default();
         let found = self.routes.iter().find_map(|r| {
             if r.method == request.method {
-                captures(&r.path, &request.path).map(|p| (r, p))
+                captures(&r.path, &request.path)
+                    .filter(|params| rules::matches(r.when.as_deref().unwrap_or_default(), &request, params, &parsed))
+                    .map(|p| (r, p))
             } else {
                 None
             }

@@ -16,9 +16,7 @@ pub(crate) fn open(inputs: &[Input]) -> Result<Value> {
     }
     let invalid = || FfError::invalid("Choose a JSON file saved by API Studio.");
     let project: ApiProject = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
-    if project.requests.is_empty() || project.environments.is_empty() {
-        return Err(invalid());
-    }
+    project.check_storage()?;
     serde_json::to_value(project).map_err(|_| invalid())
 }
 

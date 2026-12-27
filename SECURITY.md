@@ -58,11 +58,13 @@ File handles travel through the broker. The worker bounds UTF-8 reads and reject
 
 ## Documents and notebooks
 
-Worker processes read documents and create temporary preview PDFs. A preview is read-only. Exports check the input identity before publication. The notebook keeps Markdown and pictures under a selected folder. It checks revisions before saving edits and keeps deleted notes in that folder. Reminder notifications contain a generic message. Local recovery and reminder files may contain sensitive text.
+Worker processes read documents and create temporary preview PDFs. A preview is read-only. Exports check the input identity before publication. Linked notes use local file references checked by the broker. Private comments stay separate from the source file. Spreadsheet workers read data without executing macros. Copies from the windowed reader require a CSV file destination. The notebook keeps Markdown and pictures under a selected folder. It checks revisions before saving edits and keeps deleted notes in that folder. Reminder notifications contain a generic message. Local recovery and reminder files may contain sensitive text.
 
 ## Developer Tools
 
-API Studio connects directly to a numeric loopback socket. It resolves localhost internally and uses no DNS, proxy or redirects. The mock server binds only to IPv4 loopback on request. It rejects foreign origins. Other local clients can access its routes. Activity stores route patterns without request bodies, query values or credentials. Responses render as text. Use synthetic records and mark secrets before entering them.
+API Studio's local HTTP client and command line connect only to loopback. Other local programs can contact a running mock server or webhook inbox. Use synthetic records. The project and recovery formats keep only the names of secret slots. Treat ordinary request data, response downloads and chosen files as sensitive.
+
+The desktop connection gate is the exception for requests to other servers. Permission starts off. Only explicit sends, runs, connections and sign-ins may start traffic. The gate checks the destination against the requested origin, warns before unencrypted HTTP and requires certificate verification for HTTPS. Redirect handling is manual and bounded to ten hops. Changing scheme, host or port drops trust for the rest of the chain. Browser sign-in uses a loopback callback, state and PKCE. The worker imports bounded collections without executing scripts. The page never gains a general network permission.
 
 The desktop masks recognised values in ordinary log and environment reports even during a local reveal. The HAR export uses the full masked recording across filters and pages. Masking can miss private fields. JWT claims are unverified, and exporting them can expose personal information. A Wi-Fi code or its exported text can disclose the password.
 

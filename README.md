@@ -48,7 +48,7 @@ The pictures show the version in development. [Step-by-step guides](https://quir
 
 ### On the development branch
 
-Open CSV, TSV and XLSX files in [Spreadsheet Studio](docs/help.md#data-studio). Compare a range or save filtered rows to a new file. [Document Studio](docs/help.md#document-studio) lets you search a Word file and edit a PDF copy. [Notes & Reminders](docs/help.md#notes-and-reminders) keeps Markdown notes in your folder. [API Studio](docs/developer-tools.md#api-studio) tests requests on this computer.
+Open CSV, TSV, XLSX, XLSM and ODS files in [Spreadsheet Studio](docs/help.md#data-studio). Compare a range or save filtered rows to a new file. [Document Studio](docs/help.md#document-studio) lets you search a Word file and edit a PDF copy. [Notes & Reminders](docs/help.md#notes-and-reminders) keeps Markdown notes in your folder. [API Studio](docs/developer-tools.md#api-studio) tests requests on this computer and can contact other servers with your permission.
 
 ## Download
 

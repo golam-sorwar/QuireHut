@@ -1,0 +1,140 @@
+import { onMounted, onBeforeUnmount, ref, watch, type Ref } from 'vue';
+import type { ApiProject } from '@/bindings/ApiProject';
+import { call } from '@/lib/bridge';
+import { projectProblem, serializable, type Secrets } from './request';
+
+type Saved = { handle?: string; changed?: boolean };
+
+// A single writer also orders the last pending edit before a subsequent clear.
+let drafts = Promise.resolve();
+export function projectFile(
+  project: Ref<ApiProject>,
+  file: Readonly<Ref<string>>,
+  baseline: Ref<string>,
+  credentials: Secrets,
+  busy: Ref<boolean>,
+  failure: Ref<string>,
+  status: Ref<string>,
+  recoverable: boolean,
+) {
+  let handle = '',
+    timer: ReturnType<typeof setTimeout> | undefined,
+    ready = false,
+    closed = false;
+  const recovery = ref<ApiProject>(),
+    changed = ref(false);
+  function closeFile() {
+    if (handle) void call('apiStudio', { ask: { act: 'closeProject', handle } }).catch(() => {});
+    handle = '';
+  }
+  function draft(snapshot: ApiProject | null) {
+    clearTimeout(timer);
+    timer = undefined;
+    if (!recoverable) return drafts;
+    drafts = drafts
+      .then(async () => {
+        await call('apiStudio', { ask: { act: 'draft', project: snapshot } });
+      })
+      .catch(() => {
+        if (!closed) failure.value = 'Could not update recovery. Save your project to a file.';
+      });
+    return drafts;
+  }
+  function flush() {
+    timer = undefined;
+    if (!ready || recovery.value) return;
+    if (file.value === baseline.value) {
+      void draft(null);
+      return;
+    }
+    if (projectProblem(project.value, credentials)) return;
+    void draft({ ...JSON.parse(file.value), format: 2 });
+  }
+  function schedule() {
+    clearTimeout(timer);
+    if (ready && !recovery.value) timer = setTimeout(flush, 250);
+  }
+  watch([file, baseline], schedule, { flush: 'sync' });
+  onMounted(async () => {
+    if (!recoverable) return;
+    try {
+      await drafts;
+      const source = (await call('apiStudio', { ask: { act: 'recover' } })) as ApiProject | null;
+      if (closed) return;
+      if (source) {
+        if (projectProblem(source)) throw new Error();
+        recovery.value = serializable(source);
+      }
+      ready = true;
+      if (file.value !== baseline.value) schedule();
+    } catch {
+      failure.value = 'Could not load recovery. Open a saved project or start a new one.';
+    }
+  });
+  onBeforeUnmount(() => {
+    if (timer !== undefined) flush();
+    closed = true;
+    closeFile();
+  });
+  function selectFile(next = '') {
+    closeFile();
+    handle = next;
+    changed.value = false;
+    ready = recoverable;
+    recovery.value = undefined;
+    void draft(null);
+  }
+  function recover() {
+    if (!recovery.value) return;
+    closeFile();
+    credentials.clear();
+    project.value = recovery.value;
+    baseline.value = '';
+    recovery.value = undefined;
+    schedule();
+    status.value = 'Recovered unsaved work. Enter your secret values again and save the project.';
+  }
+  async function save(copy = false, another = false) {
+    if (busy.value) return;
+    busy.value = true;
+    failure.value = '';
+    changed.value = false;
+    try {
+      failure.value = projectProblem(project.value, credentials);
+      if (failure.value) return;
+      const snapshot = file.value,
+        data: ApiProject = { ...JSON.parse(snapshot), format: 2 };
+      let result: Saved;
+      if (handle && !copy && !another) {
+        result = (await call('apiStudio', { ask: { act: 'update', handle, project: data } })) as Saved;
+        if (result.changed) {
+          changed.value = true;
+          return;
+        }
+      } else {
+        const base =
+          project.value.name
+            .replace(/[^\p{L}\p{N} _.-]/gu, '_')
+            .trim()
+            .slice(0, 100) || 'Project';
+        const grant = await call('pickSave', { name: base + (copy ? '.json' : another ? ' copy.api.json' : '.api.json') });
+        if (!grant) return;
+        result = (await call('apiStudio', { ask: { act: 'save', grant: grant.grant, copy, project: data } })) as Saved;
+        if (!copy) {
+          closeFile();
+          handle = result?.handle ?? '';
+        }
+      }
+      if (!copy) {
+        baseline.value = snapshot;
+        if (file.value === snapshot) await draft(null);
+      }
+      status.value = copy ? 'Exported a copy without secret values.' : 'Project saved without secret values.';
+    } catch {
+      failure.value = 'Could not save this project. Choose a new file name and keep the project under 4 MiB.';
+    } finally {
+      busy.value = false;
+    }
+  }
+  return { changed, recovery, recover, save, selectFile };
+}

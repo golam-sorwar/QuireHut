@@ -70,7 +70,7 @@ pub fn reads_whole_files(kind: &str) -> bool {
 }
 fn limit(a: &Ask) -> u64 {
     match a {
-        Ask::RunTool { kind, .. } if reads_whole_files(kind) => LONG,
+        Ask::RunTool { kind, .. } if reads_whole_files(kind) || kind.starts_with("table.") => LONG,
         Ask::Open { .. }
         | Ask::Edit { .. }
         | Ask::Goto { .. }

@@ -1,5 +1,6 @@
 import { readJson, type JsonNode } from '@/lib/exact_json';
 import type { MockRoute } from '@/bindings/MockRoute';
+import type { ApiSignIn } from '@/bindings/ApiSignIn';
 import type { ApiProject } from '@/bindings/ApiProject';
 import type { ApiEnvironment } from '@/bindings/ApiEnvironment';
 import type { ApiRequest } from '@/bindings/ApiRequest';
@@ -50,8 +51,21 @@ function persisted(field: ApiField): ApiField {
 export function serializable(project: ApiProject): ApiProject {
   return {
     name: project.name,
-    environments: project.environments.map((e) => ({ name: e.name, variables: e.variables.map(persisted) })),
-    requests: project.requests.map((r) => ({ ...r, headers: r.headers.map(persisted), query: r.query.map(persisted) })),
+    format: project.format,
+    folders: project.folders,
+    checks: project.checks,
+    groups: project.groups,
+    environments: project.environments.map((e) => ({
+      name: e.name,
+      protected: e.protected,
+      variables: e.variables.map(persisted),
+    })),
+    requests: project.requests.map((r) => ({
+      ...r,
+      fields: r.fields?.map(persisted),
+      headers: r.headers.map(persisted),
+      query: r.query.map(persisted),
+    })),
     routes: project.routes.map((r) => ({ ...r, headers: r.headers.map(persisted) })),
     samples: project.samples,
   };
@@ -151,19 +165,81 @@ export function unsafeRoute(route: MockRoute) {
   return (
     addressCredential(route.path) ||
     pasted(route.body) ||
+    route.when?.some(
+      ({ field, equals }) => field.split('.').some(sensitive) || pastedField({ kind: 'plain', name: field, value: equals }),
+    ) ||
     route.headers.some((field) => field.kind === 'secret' || sensitive(field.name) || pastedField(field))
   );
 }
 
 /** Keep credentials in temporary fields even when pasted directly into a request. */
 export function inlineCredential(request: ApiRequest): boolean {
+  if (request.fields?.some(pastedField) || pasted(request.variables ?? '') || pasted(request.description ?? '')) return true;
   if (request.headers.some(pastedField) || request.query.some(pastedField) || addressCredential(request.address)) return true;
   if (request.format === 'form') return params(request.body);
   return pasted(request.body);
 }
 
+/** Request settings win. An explicit “none” also stops inheritance. */
+export function readyRequest(project: ApiProject, index: number): ApiRequest {
+  const request = project.requests[index]!;
+  if (request.signIn) return request;
+  const path = project.folders?.[index] ?? [];
+  let signIn: ApiSignIn | undefined;
+  let depth = -1;
+  for (const group of project.groups ?? []) {
+    if (!group.signIn || group.path.length <= depth || !group.path.every((part, i) => path[i] === part)) continue;
+    depth = group.path.length;
+    signIn = group.signIn;
+  }
+  return signIn ? { ...request, signIn } : request;
+}
+
+function unsafeSignIn(signIn: ApiSignIn) {
+  if (signIn.kind === 'none') return false;
+  return (
+    Object.values(signIn).some((s) => pasted(String(s))) ||
+    addressCredential(signIn.tokenUrl ?? '') ||
+    addressCredential(signIn.authorizeUrl ?? '')
+  );
+}
 /** Save and open cover every environment, including ones hidden in the editor. */
-export function projectProblem(project: ApiProject): string {
+export function projectProblem(project: ApiProject, values: Secrets = new Map()): string {
+  const snapshot = serializable(project);
+  const known = [...values.values()].filter(Boolean);
+  function unsafe(value: unknown): boolean {
+    if (typeof value === 'string') return known.some((v) => value === v || (v.length >= 4 && value.includes(v)));
+    return !!value && typeof value === 'object' && Object.values(value).some(unsafe);
+  }
+  if (known.length && unsafe(snapshot)) return 'Move passwords and tokens into a secret variable before saving.';
+  const signIn = [...project.requests, ...(project.groups ?? [])]
+    .map((item) => item.signIn)
+    .filter((s): s is ApiSignIn => !!s && s.kind !== 'none');
+  const slots = new Set(signIn.map((s) => s.slot.trim()).filter(Boolean));
+  if (
+    signIn.some(unsafeSignIn) ||
+    project.environments.some((env) => env.variables.some((f) => f.kind === 'plain' && !!f.value && slots.has(f.name.trim())))
+  )
+    return 'Use a secret variable for sign-in. Remove credentials from the server address.';
+  const names = [
+    project.name,
+    ...project.requests.map((r) => r.name),
+    ...project.environments.map((e) => e.name),
+    ...(project.folders ?? []).flat(),
+    ...(project.groups ?? []).flatMap((g) => g.path),
+  ];
+  if (
+    names.some(pasted) ||
+    (project.checks ?? [])
+      .flat()
+      .some(
+        ({ kind, field, value }) =>
+          [kind, field, value].some(pasted) ||
+          (kind !== 'capture' && literal(field.split('.').at(-1) ?? field, value)) ||
+          (kind === 'capture' && (sensitive(value) || field.split('.').some(sensitive))),
+      )
+  )
+    return 'Remove secret values from names, folders and checks.';
   if (project.routes.some(unsafeRoute)) return 'Remove secrets from mock paths, headers and responses.';
   const variables = project.environments.filter((env) => env.variables.some((field) => field.kind === 'plain'));
   const check = (request: ApiRequest) =>
@@ -210,24 +286,72 @@ export function prepare(input: ApiRequest, environment: ApiEnvironment, values: 
         return { kind: 'plain', name, value: substitute ? expand(raw) : raw };
       });
     }
-    const headers = fields(input.headers);
-    const body = expand(input.body);
-    if (body && !headers.some((h) => h.name.toLowerCase() === 'content-type')) {
-      const type =
-        input.format === 'json'
-          ? 'application/json'
-          : input.format === 'form'
-            ? 'application/x-www-form-urlencoded'
-            : 'text/plain';
-      headers.push({ kind: 'plain', name: 'Content-Type', value: type });
+    const sign = input.signIn;
+    const active = sign && ['bearer', 'basic', 'key'].includes(sign.kind);
+    const headerName = sign?.kind === 'key' ? sign.header?.trim() || 'X-API-Key' : 'Authorization';
+    const headers = fields(
+      active ? input.headers.filter((f) => f.name.trim().toLowerCase() !== headerName.toLowerCase()) : input.headers,
+    );
+    if (active) {
+      const name = sign.slot.trim(),
+        slot = variables.get(name);
+      const placeholder = '{{' + name + '}}';
+      if (!name || !/^[^{}\r\n]{1,128}$/.test(name)) problems.add('Choose a secret variable for sign-in.');
+      if (slot?.kind === 'plain') problems.add('Mark the sign-in variable as secret.');
+      const secret = value(slot?.kind === 'secret' ? slot : undefined, name);
+      let token = secret;
+      if (sign.kind === 'basic') {
+        if (!preview && secret !== placeholder) {
+          const bytes = new TextEncoder().encode((sign.username ?? '') + ':' + secret);
+          token = btoa(Array.from(bytes, (c) => String.fromCharCode(c)).join(''));
+          secrets.add(token);
+        }
+        token = 'Basic ' + token;
+      } else if (sign.kind === 'bearer') token = 'Bearer ' + token;
+      if (!preview && secret !== placeholder) secrets.add(token);
+      headers.push({ kind: 'plain', name: headerName, value: token });
     }
-    return { ...input, address: expand(input.address.trim()), headers, query: fields(input.query), body };
+    const formFields = input.format === 'multipart' || input.format === 'form' ? fields(input.fields ?? []) : undefined;
+    const rawBody = expand(input.body);
+    const variablesText = input.format === 'graphql' ? expand(input.variables ?? '') : undefined;
+    let body = rawBody;
+    if (input.format === 'graphql') {
+      const vars = variablesText?.trim();
+      const parsed = vars ? readJson(vars) : undefined;
+      if (!preview && parsed && (!parsed.ok || parsed.repeated.length || parsed.root.kind !== 'object') && !missing.size)
+        problems.add('Enter GraphQL variables as one JSON object with unique names.');
+      if (preview) body = '{"query":' + JSON.stringify(rawBody) + (vars ? ',"variables":' + vars : '') + '}';
+    } else if (preview && input.format === 'form' && formFields?.length) {
+      body = new URLSearchParams(formFields.map((f) => [f.name, f.value])).toString();
+    }
+    const defaultType: Record<string, string> = {
+      json: 'application/json',
+      graphql: 'application/json',
+      xml: 'application/xml',
+      form: 'application/x-www-form-urlencoded',
+    };
+    if (
+      (body || formFields?.length) &&
+      !['multipart', 'file'].includes(input.format) &&
+      !headers.some((h) => h.name.toLowerCase() === 'content-type')
+    ) {
+      headers.push({ kind: 'plain', name: 'Content-Type', value: defaultType[input.format] ?? 'text/plain' });
+    }
+    return {
+      ...input,
+      address: expand(input.address.trim()),
+      headers,
+      query: fields(input.query),
+      body,
+      fields: formFields,
+      variables: variablesText,
+    };
   }
   const request = resolve(false),
     preview = resolve(true);
   // The public expansion substitutes plain values but leaves marked secrets as
   // placeholders. A harmless-looking variable can be used as a password.
-  const blocked = inlineCredential(input) || inlineCredential(preview);
+  const blocked = inlineCredential(input) || inlineCredential(preview) || !!(input.signIn && unsafeSignIn(input.signIn));
   if (blocked) {
     problems.add('Move passwords and tokens into a secret variable before sending, saving or copying.');
     missing.clear();
@@ -235,12 +359,18 @@ export function prepare(input: ApiRequest, environment: ApiEnvironment, values: 
     preview.query = [];
     preview.address = '';
     preview.body = '';
+    preview.fields = undefined;
+    preview.variables = undefined;
+    preview.signIn = undefined;
   }
   if (!methods.includes(request.method)) problems.add('Choose a request method.');
   if (!request.address) problems.add('Enter an address.');
   if (request.headers.some((h) => /[^\x21-\x7e]|[:]/.test(h.name) || /[\r\n\0]/.test(h.value)))
     problems.add('Check the header names and values.');
-  if (request.body && ['HEAD', 'GET'].includes(request.method))
+  if (
+    (request.body || request.fields?.length || ['file', 'multipart'].includes(request.format)) &&
+    ['HEAD', 'GET'].includes(request.method)
+  )
     problems.add('Remove the body or choose a method that accepts one.');
   if (request.body && request.format === 'json' && !missing.size) {
     try {

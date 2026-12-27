@@ -12,6 +12,10 @@ A [folder review on macOS](benchmarks.md#quirehut-computer-care-folder-review-on
 
 The [local desktop check](benchmarks.md#desktop-workspaces-on-macos) measured a 1,314,691 byte increase after compressing the built page and three debug executables. Installer sizes and cold launch times can differ.
 
+## API Studio
+
+A 100 MiB local binary answer reached the private file and returned its first 64 KiB in a median of 130 ms during parallel builds. Five runs on the combined build gave a median of 54 ms on the same Apple silicon Mac. This measures a debug build against a loopback server without secret matches. It does not predict internet transfer time.
+
 ## JSON Studio
 
 [Formatting 10,000 generated records](benchmarks.md#json-studio-formatting-on-macos) took a median of 28.58 ms in the local processing function. The page schedules larger previews after a pause in typing and discards superseded results. This measurement excludes the interface.

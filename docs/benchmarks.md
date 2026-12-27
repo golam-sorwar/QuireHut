@@ -6,6 +6,14 @@ On an Apple silicon Mac, the page files and the debug desktop, worker and comman
 
 The local Chromium harness reloaded Home five times per build. The median time from navigation to the first visible main heading was 375.8 ms before and 52.6 ms afterwards. These warm reloads depend on cache state and other work on the computer. They do not measure a cold desktop launch.
 
+## API Studio on macOS
+
+With history enabled, a debug build received a 104,857,600-byte binary response over loopback in 44, 130 and 199 ms. The timer covered the private file write and serialising the first 64 KiB for the page. Other builds ran during this test. It used synthetic data without secret patterns and did not time durable storage or a separate download.
+
+On the combined build, five more loopback runs took 103, 54, 99, 34 and 37 ms through the first response window. The median was 54 ms. After timing, the harness requested the last 64 KiB of every file. Both windows matched the original bytes on all five runs.
+
+Using the same size calculation as the desktop workspaces above, the API build measured 283,468,696 bytes or 74,440,692 bytes compressed. Adding the workbook, document and notebook changes brought the combined total to 285,750,280 bytes or 74,935,347 bytes compressed. The median of five warm Home reloads on the combined build was 37.9 ms. These are development builds.
+
 ## QuireHut Computer Care Recovery on macOS
 
 The local debug harness measured 2,050 synthetic package cache entries with 4,297,064,456 logical bytes in 0.34 seconds. Sparse files made this a test of record handling and same-volume moves. It does not measure storage bandwidth or reclaimed space. One item stayed unselected. A selected file replaced after preview stayed in place. The other 2,048 moved in 15.00 seconds. After restarting, restoring them took 14.83 seconds. An independent content check verified the results.
