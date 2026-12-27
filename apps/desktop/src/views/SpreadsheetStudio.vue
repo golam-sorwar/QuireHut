@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { isSpreadsheet } from '@/spreadsheet/open';
-import { nextTick, onBeforeUnmount, ref, shallowRef } from 'vue';
+import { nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 import type { OpenedFile } from '@/bindings/OpenedFile';
 import type { DataTable } from '@/bindings/DataTable';
 import type { WorkbookSummary } from '@/bindings/WorkbookSummary';
 import { call } from '@/lib/bridge';
 import { defaultImportOptions, invokeDataCommand } from '@/lib/data';
-import { recoveredReviews, tabs } from '@/lib/store';
+import { useVisible } from '@/lib/shortcuts';
+import { notify, recoveredReviews, saveSettings, settings, tabs } from '@/lib/store';
 import ModalDialog from '@/components/ModalDialog.vue';
 import AppIcon from '@/components/AppIcon.vue';
 import EmptyScreen from '@/components/work/EmptyScreen.vue';
@@ -25,6 +26,17 @@ const loading = ref(''),
   error = ref(''),
   pasting = ref(false),
   text = ref('');
+// A file handoff can open several tabs. Wait until this one is visible.
+watch(
+  useVisible(),
+  (visible) => {
+    if (!visible || settings.spreadsheetNameSeen) return;
+    notify('Data Studio is now Spreadsheet Studio. Your comparisons are under Compare.');
+    void saveSettings({ spreadsheetNameSeen: true });
+  },
+  { immediate: true },
+);
+
 let generation = 0;
 onBeforeUnmount(() => generation++);
 function title(name: string) {
