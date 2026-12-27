@@ -1,30 +1,35 @@
 <script setup lang="ts">
-/** Places a person marked while reading. They stay on this computer and are never written into the document. */
+/** Places a person marked while reading. Kept in the app's private folder, never in the PDF. */
 import { computed, inject, ref, watch } from 'vue';
+import type { ReadingPlace } from '@/bindings/ReadingPlace';
 import AppIcon from '@/components/AppIcon.vue';
+import { call } from '@/lib/bridge';
 import { editorKey } from '@/lib/editor';
 import { plural } from '@/lib/format';
+import { report, settings } from '@/lib/store';
+
 const ed = inject(editorKey)!;
-interface Place {
-  page: number;
-  note: string;
-}
-const key = computed(() => `quirehut.reader:${ed.tab.file.name}`),
-  note = ref(''),
-  list = ref<Place[]>([]);
-function read(): Place[] {
+const note = ref(''),
+  list = ref<ReadingPlace[]>([]),
+  legacy = ref<ReadingPlace[]>([]),
+  loaded = ref(false);
+
+const legacyKey = computed(() => `quirehut.reader:${ed.tab.file.name}`);
+
+function readLegacy(): ReadingPlace[] {
   try {
-    const raw = localStorage.getItem(key.value),
-      found: unknown = raw ? JSON.parse(raw) : [];
+    const raw = localStorage.getItem(legacyKey.value);
+    if (!raw) return [];
+    const found: unknown = JSON.parse(raw);
     if (!Array.isArray(found)) return [];
     const count = ed.info.value.pages.length;
     return found
-      .flatMap((x): Place[] => {
+      .flatMap((x): ReadingPlace[] => {
         if (!x || typeof x !== 'object') return [];
         const page = (x as { page?: unknown }).page,
           text = (x as { note?: unknown }).note;
         return typeof page === 'number' && Number.isInteger(page) && page >= 0 && page < count
-          ? [{ page, note: typeof text === 'string' ? text.slice(0, 300) : '' }]
+          ? [{ page, note: typeof text === 'string' ? text.trim().slice(0, 300) : '' }]
           : [];
       })
       .sort((a, b) => a.page - b.page);
@@ -32,31 +37,71 @@ function read(): Place[] {
     return [];
   }
 }
-function save() {
+
+function clearLegacyKey() {
   try {
-    localStorage.setItem(key.value, JSON.stringify(list.value));
+    localStorage.removeItem(legacyKey.value);
   } catch {
-    // A window with storage closed keeps these places until it closes.
+    // Storage may be unavailable.
+  }
+  legacy.value = [];
+}
+
+let serial = 0;
+async function load() {
+  const token = ++serial;
+  loaded.value = false;
+  legacy.value = readLegacy();
+  const handle = ed.tab.file.handle;
+  if (!handle || !settings.keepRecents) {
+    list.value = [];
+    loaded.value = true;
+    return;
+  }
+  try {
+    const got = await call('filePlaces', { handle });
+    if (token !== serial) return;
+    const count = ed.info.value.pages.length;
+    list.value = got.places.filter((p) => p.page >= 0 && p.page < count).sort((a, b) => a.page - b.page);
+  } catch {
+    if (token !== serial) return;
+    list.value = [];
+  } finally {
+    if (token === serial) loaded.value = true;
   }
 }
+
+async function persist() {
+  const handle = ed.tab.file.handle;
+  if (!handle || !settings.keepRecents) return;
+  try {
+    await call('savePlaces', { handle, places: list.value.map((p) => ({ page: p.page, note: p.note })) });
+  } catch (e) {
+    report(e);
+  }
+}
+
 watch(
-  key,
+  [() => ed.tab.file.handle, () => settings.keepRecents],
   () => {
-    list.value = read();
+    void load();
   },
   { immediate: true },
 );
+
 watch(
   () => ed.info.value.pages.length,
   (count) => {
     const next = list.value.filter((p) => p.page < count);
     if (next.length !== list.value.length) {
       list.value = next;
-      save();
+      if (loaded.value) void persist();
     }
   },
 );
+
 const label = (p: number) => ed.info.value.pages[p]?.label ?? String(p + 1);
+
 function add() {
   const page = ed.current.value,
     text = note.value.trim(),
@@ -64,11 +109,27 @@ function add() {
   if (same >= 0) list.value = list.value.filter((_, i) => i !== same);
   list.value = [...list.value, { page, note: text }].sort((a, b) => a.page - b.page);
   note.value = '';
-  save();
+  void persist();
 }
+
 function remove(i: number) {
   list.value = list.value.filter((_, k) => k !== i);
-  save();
+  void persist();
+}
+
+function keepLegacy() {
+  const merged = [...list.value];
+  for (const item of legacy.value) {
+    if (!merged.some((p) => p.page === item.page && p.note === item.note)) merged.push(item);
+  }
+  merged.sort((a, b) => a.page - b.page);
+  list.value = merged;
+  clearLegacyKey();
+  void persist();
+}
+
+function deleteLegacy() {
+  clearLegacyKey();
 }
 </script>
 <template>
@@ -77,6 +138,19 @@ function remove(i: number) {
       <h3 class="grow">My places</h3>
       <span class="hint">{{ plural(list.length, 'place') }}</span>
     </div>
+    <div v-if="legacy.length" class="legacy stack" role="region" aria-label="Earlier notes">
+      <p>These notes may belong to another file with the same name.</p>
+      <ul class="legacy-list">
+        <li v-for="(p, i) in legacy" :key="`old-${p.page}-${i}`">
+          <strong>Page {{ label(p.page) }}</strong
+          ><span v-if="p.note" class="muted"> · {{ p.note }}</span>
+        </li>
+      </ul>
+      <div class="row">
+        <button type="button" class="btn primary grow" @click="keepLegacy">Keep</button>
+        <button type="button" class="btn grow" @click="deleteLegacy">Delete</button>
+      </div>
+    </div>
     <form class="stack" @submit.prevent="add">
       <label class="field">
         <span class="label">Note for page {{ label(ed.current.value) }}, optional</span>
@@ -84,6 +158,7 @@ function remove(i: number) {
       </label>
       <button type="submit" class="btn"><AppIcon name="star" :size="16" />Save page {{ label(ed.current.value) }}</button>
     </form>
+    <p v-if="!settings.keepRecents" class="hint">History is turned off, so notes stay only while this tab is open.</p>
     <ul v-if="list.length" class="list">
       <li v-for="(p, i) in list" :key="`${p.page}-${p.note}-${i}`">
         <button type="button" class="grow go" @click="ed.goTo(p.page)">
@@ -101,6 +176,20 @@ function remove(i: number) {
 <style scoped>
 .places {
   gap: 9px;
+}
+.legacy {
+  gap: 7px;
+  padding: 9px 10px;
+  border-radius: var(--r);
+  border: 1px solid var(--line-strong);
+  background: var(--sunken);
+  font-size: 12.5px;
+}
+.legacy-list {
+  display: grid;
+  gap: 3px;
+  max-height: 110px;
+  overflow: auto;
 }
 .list {
   display: grid;

@@ -59,9 +59,29 @@ const theme = set('theme'),
   recents = computed({
     get: () => settings.keepRecents,
     set: (v: boolean) => {
+      if (!v) clearLegacyPlaces();
       void saveSettings({ keepRecents: v }).then(refreshHistory);
     },
   });
+function clearLegacyPlaces() {
+  try {
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const k = localStorage.key(i);
+      if (k?.startsWith('quirehut.reader:')) localStorage.removeItem(k);
+    }
+  } catch {
+    // Storage may be unavailable.
+  }
+}
+async function clearPrivateNotes() {
+  try {
+    await call('clearPlaces');
+    clearLegacyPlaces();
+    notify('Private notes cleared', 'Saved reading places and notes were removed from this computer.');
+  } catch (e) {
+    report(e);
+  }
+}
 const speeds: Record<Settings['resource'], string> = {
   auto: 'Follows this computer. Slower on battery, or when memory is low.',
   eco: 'One thing at a time. Quieter, and uses less power.',
@@ -325,6 +345,13 @@ const parts = computed(() => {
                     label="Keep unfinished work if the app closes"
                     hint="Recover edits, scans and captures after a crash. Protected documents are excluded. Turning this off clears edit and scan recovery copies. Existing captures stay in Recent captures until discarded."
                   />
+                  <div class="item">
+                    <div>
+                      <h3>Private reading notes</h3>
+                      <p>Saved pages and notes stay on this computer and follow your history setting.</p>
+                    </div>
+                    <button type="button" class="btn" @click="clearPrivateNotes">Clear private notes</button>
+                  </div>
                 </div>
               </div>
               <div class="group">
