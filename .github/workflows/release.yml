@@ -381,6 +381,15 @@ jobs:
           xvfb-run -a /usr/bin/python3 "$GITHUB_WORKSPACE/scripts/test-linux-setup.py"
       - name: Install it and try it
         run: node scripts/try-package.mjs ${{ matrix.name }}
+      - name: Prove installed tools work offline
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            node scripts/test-offline.mjs --cli /usr/bin/quirehut-cli
+          elif [[ "$RUNNER_OS" == macOS ]]; then
+            node scripts/test-offline.mjs --cli /Applications/QuireHut.app/Contents/MacOS/quirehut-cli
+          else
+            node scripts/test-offline.mjs --cli "$LOCALAPPDATA/QuireHut/quirehut-cli.exe"
+          fi
       - uses: actions/upload-artifact@v7
         if: always()
         with:

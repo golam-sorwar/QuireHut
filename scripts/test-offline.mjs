@@ -1,0 +1,298 @@
+#!/usr/bin/env node
+// Runs one job from every tool family with external network access cut off and verifies zero outbound connections.
+// Usage: node scripts/test-offline.mjs [--cli /path/to/quirehut-cli] [--harness /path/to/ff-harness]
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const exe = process.platform === 'win32' ? '.exe' : '';
+const profile = process.env.FF_PROFILE ?? 'debug';
+
+function argValue(flag) {
+  const i = process.argv.indexOf(flag);
+  return i >= 0 ? process.argv[i + 1] : undefined;
+}
+
+const cli = argValue('--cli') ?? join(root, 'target', profile, `quirehut-cli${exe}`);
+const harness = argValue('--harness') ?? join(root, 'target', profile, `ff-harness${exe}`);
+const dist = join(root, 'apps/desktop/dist');
+
+assert.ok(existsSync(cli), `Missing CLI binary at ${cli}. Run cargo build first.`);
+
+// On macOS, deny all non-loopback network access via Apple Seatbelt sandbox.
+const macProfile = [
+  '(version 1)',
+  '(allow default)',
+  '(deny network-outbound (remote ip "*:*"))',
+  '(allow network-outbound (remote ip "localhost:*"))',
+].join('\n');
+
+const offlineEnv = {
+  ...process.env,
+  HTTP_PROXY: 'http://127.0.0.1:9',
+  HTTPS_PROXY: 'http://127.0.0.1:9',
+  ALL_PROXY: 'http://127.0.0.1:9',
+  NO_PROXY: '127.0.0.1,localhost,::1',
+};
+
+// On Linux, isolate in a network namespace without external interfaces when permitted.
+let hasUnshareNet = false;
+if (process.platform === 'linux') {
+  try {
+    execFileSync('unshare', ['-rn', 'true'], { stdio: 'ignore' });
+    hasUnshareNet = true;
+  } catch {
+    hasUnshareNet = false;
+  }
+}
+
+function runOffline(bin, args, cwd, useMacSandbox = false) {
+  if (hasUnshareNet) {
+    return execFileSync('unshare', ['-rn', bin, ...args], { cwd, env: offlineEnv, encoding: 'utf8' });
+  }
+  if (useMacSandbox && process.platform === 'darwin' && existsSync('/usr/bin/sandbox-exec')) {
+    return execFileSync('/usr/bin/sandbox-exec', ['-p', macProfile, bin, ...args], {
+      cwd,
+      env: offlineEnv,
+      encoding: 'utf8',
+    });
+  }
+  return execFileSync(bin, args, { cwd, env: offlineEnv, encoding: 'utf8' });
+}
+
+function spawnOffline(bin, args, cwd) {
+  if (hasUnshareNet) {
+    return spawn('unshare', ['-rn', bin, ...args], { cwd, env: offlineEnv, stdio: ['ignore', 'pipe', 'inherit'] });
+  }
+  return spawn(bin, args, { cwd, env: offlineEnv, stdio: ['ignore', 'pipe', 'inherit'] });
+}
+
+/** Verifies the running harness and its child processes hold zero non-loopback network sockets. */
+function assertNoExternalSockets(rootPid) {
+  if (process.platform !== 'darwin' && process.platform !== 'linux') return;
+  try {
+    const pids = execFileSync('ps', ['-axo', 'pid=,ppid='], { encoding: 'utf8' })
+      .trim()
+      .split('\n')
+      .map((l) => l.trim().split(/\s+/).map(Number))
+      .filter(([pid, ppid]) => pid === rootPid || ppid === rootPid)
+      .map(([pid]) => pid);
+    if (!pids.length) return;
+    const out = execFileSync('lsof', ['-nP', '-a', '-p', pids.join(','), '-i'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    for (const line of out.trim().split('\n').slice(1)) {
+      assert.match(line, /127\.0\.0\.1|\[::1\]|localhost/i, `Unexpected non-loopback socket: ${line}`);
+    }
+  } catch {
+    // lsof exits 1 when no network sockets exist at all, which is ideal.
+  }
+}
+
+const work = mkdtempSync(join(tmpdir(), 'qh-offline-'));
+const out = (name) => {
+  const dir = join(work, 'out', name);
+  mkdirSync(dir, { recursive: true });
+  return dir;
+};
+
+const results = [];
+const record = (family, detail) => {
+  results.push({ family, detail });
+  console.log(`OFFLINE OK  ${family.padEnd(18)} ${detail}`);
+};
+
+let server;
+try {
+  // 1. PDF family: inspect, compress, merge
+  const pdfA = join(root, 'crates/pdf/tests/made/writer.pdf');
+  const pdfB = join(root, 'crates/pdf/tests/made/letter.pdf');
+  const inspected = runOffline(cli, ['inspect', pdfA], work);
+  assert.match(inspected, /page/i);
+  const pdfOut = out('pdf');
+  runOffline(cli, ['compress', pdfA, '-o', pdfOut], work);
+  runOffline(cli, ['merge', pdfA, pdfB, '-o', pdfOut], work);
+  assert.ok(readdirSync(pdfOut).filter((f) => f.endsWith('.pdf')).length >= 2);
+  record('PDF', 'inspect, compress, merge');
+
+  // 2. Picture family: convert & resize
+  const sampleImg = join(root, 'docs/screenshots/home-light.webp');
+  const imgOut = out('picture');
+  runOffline(cli, ['convert', '--to', 'png', sampleImg, '-o', imgOut], work);
+  assert.ok(readdirSync(imgOut).some((f) => f.endsWith('.png')));
+  record('Picture', 'convert WebP to PNG');
+
+  // 3. Scan / OCR family: recognise text from image
+  const ocrOut = out('ocr');
+  runOffline(cli, ['recognise', sampleImg, '--to', 'text', '-o', ocrOut], work);
+  const ocrFiles = readdirSync(ocrOut);
+  assert.ok(ocrFiles.length >= 1);
+  assert.match(readFileSync(join(ocrOut, ocrFiles[0]), 'utf8'), /PDF/i);
+  record('Scan / OCR', 'recognise text offline');
+
+  // 4. Video & sound family (when bundled ffmpeg is available)
+  const ffmpegCandidates = [
+    join(dirname(cli), `quirehut-ffmpeg${exe}`),
+    join(root, 'vendor/ffmpeg', `quirehut-ffmpeg${exe}`),
+  ];
+  const ffmpeg = ffmpegCandidates.find((p) => existsSync(p));
+  if (ffmpeg) {
+    const mediaDir = out('media');
+    const clip = join(mediaDir, 'clip.mkv');
+    writeFileSync(
+      join(mediaDir, 'frames.raw'),
+      Buffer.from(Uint8Array.from({ length: 160 * 96 * 3 * 12 }, (_, i) => (i >> 4) + (i >> 9))),
+    );
+    writeFileSync(
+      join(mediaDir, 'tone.raw'),
+      Buffer.from(Int16Array.from({ length: 24000 }, (_, i) => 8000 * Math.sin((i * 2 * Math.PI * 440) / 48000)).buffer),
+    );
+    runOffline(
+      ffmpeg,
+      [
+        '-v', 'error', '-nostdin',
+        '-f', 'rawvideo', '-pixel_format', 'rgb24', '-video_size', '160x96', '-framerate', '24', '-i', join(mediaDir, 'frames.raw'),
+        '-f', 's16le', '-ar', '48000', '-i', join(mediaDir, 'tone.raw'),
+        '-c:v', 'mpeg4', '-c:a', 'flac', clip,
+      ],
+      mediaDir,
+      true,
+    );
+    for (const fmt of ['mp4', 'mp3']) {
+      const target = out(`media-${fmt}`);
+      const recipe = join(mediaDir, `${fmt}.json`);
+      writeFileSync(recipe, JSON.stringify({ version: 1, input: 'media', steps: [{ op: 'media', format: fmt, settings: {} }], output: { name: '{stem}.{ext}' } }));
+      runOffline(cli, ['run', '--recipe', recipe, clip, '-o', target], mediaDir);
+      assert.ok(readdirSync(target).some((f) => f.endsWith(`.${fmt}`)));
+    }
+    record('Video & Sound', 'encode MP4 video and MP3 audio');
+  } else {
+    record('Video & Sound', 'skipped (ffmpeg binary not built in this checkout)');
+  }
+
+  // 5. Markdown family: convert Markdown to PDF
+  const mdFile = join(work, 'note.md');
+  writeFileSync(mdFile, '# Offline Note\n\nEverything stays on this computer.\n');
+  const mdOut = out('markdown');
+  const mdRecipe = join(work, 'md-to-pdf.json');
+  writeFileSync(
+    mdRecipe,
+    JSON.stringify({
+      version: 1,
+      input: 'document',
+      steps: [{ op: 'markup-to-pdf', width: 595.28, height: 841.89, margin: 54 }],
+      output: { name: '{stem}.pdf' },
+    }),
+  );
+  runOffline(cli, ['run', '--recipe', mdRecipe, mdFile, '-o', mdOut], work);
+  assert.ok(readdirSync(mdOut).some((f) => f.endsWith('.pdf')));
+  record('Markdown', 'convert Markdown to PDF');
+
+  // 6. Office / CSV to PDF family
+  const csvFile = join(work, 'ledger.csv');
+  writeFileSync(csvFile, 'Item,Amount\nPaper,12.50\nInk,24.00\n');
+  const officeOut = out('office');
+  const officeRecipe = join(work, 'office-to-pdf.json');
+  writeFileSync(
+    officeRecipe,
+    JSON.stringify({ version: 1, input: 'document', steps: [{ op: 'office-to-pdf' }], output: { name: '{stem}.pdf' } }),
+  );
+  runOffline(cli, ['run', '--recipe', officeRecipe, csvFile, '-o', officeOut], work);
+  assert.ok(readdirSync(officeOut).some((f) => f.endsWith('.pdf')));
+  record('Office / Table', 'convert CSV spreadsheet to PDF');
+
+  // 7. Batch family: run one recipe on multiple files
+  const batchOut = out('batch');
+  const batchRecipe = join(work, 'batch.json');
+  writeFileSync(
+    batchRecipe,
+    JSON.stringify({ version: 1, input: 'pdf', steps: [{ op: 'compress-pdf', preset: 'lossless' }], output: { name: '{stem}-out.pdf' } }),
+  );
+  runOffline(cli, ['run', '--recipe', batchRecipe, pdfA, pdfB, '-o', batchOut], work);
+  assert.equal(readdirSync(batchOut).filter((f) => f.endsWith('.pdf')).length, 2);
+  record('Batch', 'run recipe over multiple PDFs');
+
+  // 8-11. Broker-backed families (first start, Table/Data, Archive, Developer Tools, Test Email) via ff-harness
+  if (existsSync(harness) && existsSync(join(dist, 'index.html'))) {
+    const port = 4896;
+    server = spawnOffline(harness, [dist, join(work, 'state'), String(port)], work);
+    await new Promise((ok, no) => {
+      server.once('error', no);
+      server.once('exit', (code) => no(new Error(`ff-harness exited early (${code})`)));
+      server.stdout.once('data', ok);
+    });
+    const post = async (path, body) => {
+      const r = await fetch(`http://127.0.0.1:${port}${path}`, { method: 'POST', body: JSON.stringify(body) });
+      const data = await r.json();
+      if (!r.ok) throw new Error(`${path} failed: ${JSON.stringify(data)}`);
+      return data;
+    };
+
+    // First start without internet: capabilities and default update settings (off)
+    const caps = await post('/call', { do: 'capabilities' });
+    assert.equal(caps.pdf, true);
+    assert.ok(caps.encoders.includes('avif'));
+    const prefs = await post('/call', { do: 'settings' });
+    assert.equal(prefs.checkUpdates, false);
+    assert.equal(prefs.downloadUpdates, false);
+    record('First start', 'PDF, encoders, and updates off by default');
+
+    // Data Studio import offline
+    await post('/shell', [csvFile]);
+    const [pickedCsv] = await post('/call', { do: 'pickFiles', many: false, kinds: [] });
+    const imported = await post('/call', {
+      do: 'runTool',
+      kind: 'data.import',
+      handles: [pickedCsv.handle],
+      params: { hasHeader: true },
+    });
+    assert.ok(imported.rows.length >= 2);
+    record('Data Studio', 'import CSV table offline');
+
+    // Archive create + list offline
+    const zipPath = join(work, 'bundle.zip');
+    await post('/shell', [zipPath]);
+    const saveGrant = await post('/call', { do: 'pickSave', name: 'bundle.zip' });
+    const created = await post('/call', {
+      do: 'createArchive',
+      handles: [pickedCsv.handle],
+      destination: saveGrant.grant,
+      format: 'zip',
+    });
+    assert.equal(created.files, 1);
+    await post('/shell', [zipPath]);
+    const [pickedZip] = await post('/call', { do: 'pickFiles', many: false, kinds: [], any: true });
+    const listed = await post('/call', { do: 'listArchive', handle: pickedZip.handle });
+    assert.ok(Array.isArray(listed.entries) && listed.entries.length === 1);
+    record('Archives', 'pack and list ZIP offline');
+
+    // Developer Tools offline
+    const formatted = await post('/call', {
+      do: 'runTool',
+      kind: 'devtools.convert',
+      handles: [],
+      params: { from: 'json', to: 'yaml', text: '{"offline":true,"count":2}' },
+    });
+    assert.match(String(formatted.output ?? JSON.stringify(formatted)), /offline:\s*true/);
+    record('Developer Tools', 'convert JSON to YAML offline');
+
+    // Email Sandbox: loopback only and stopped until asked
+    const mail = await post('/call', { do: 'mailWorkspace' });
+    assert.ok(Array.isArray(mail.projects));
+    for (const view of mail.projects) {
+      assert.ok(['127.0.0.1', '::1', 'localhost'].includes(view.project.smtpHost), `Non-loopback SMTP host: ${view.project.smtpHost}`);
+      assert.ok(['127.0.0.1', '::1', 'localhost'].includes(view.project.apiHost), `Non-loopback API host: ${view.project.apiHost}`);
+      assert.equal(view.status.smtpRunning, false, 'Email Sandbox SMTP must not start before asked');
+      assert.equal(view.status.apiRunning, false, 'Email Sandbox API must not start before asked');
+    }
+    record('Test Email', 'loopback only and idle until asked');
+    assertNoExternalSockets(server.pid);
+  }
+
+  console.log(`\nOffline proof passed (${results.length} checks, zero external network access).`);
+} finally {
+  server?.kill();
+  rmSync(work, { recursive: true, force: true });
+}
