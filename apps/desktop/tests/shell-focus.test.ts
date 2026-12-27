@@ -11,12 +11,12 @@ afterEach(() => {
   unsaved.clear();
 });
 
-it('includes the visible Batch label and job count in its accessible name', () => {
+it('includes the visible Running label and job count in its accessible name', () => {
   jobs.set('working', { job: 'working', state: 'running', items: [] });
   const w = shallowMount(App);
   try {
-    const button = w.get('button[aria-label^="Batch"]');
-    expect(button.attributes('aria-label')).toBe('Batch 1 running');
+    const button = w.get('button[aria-label^="Running"]');
+    expect(button.attributes('aria-label')).toBe('Running 1');
     expect(button.get('.count').text()).toBe('1');
   } finally {
     w.unmount();

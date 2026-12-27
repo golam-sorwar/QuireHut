@@ -16,6 +16,7 @@
 - On Mac, the processor use of the whole computer no longer disappears when other programs read it often. An app you opened in the list stays open while a new value is being measured.
 - Safety Net no longer sometimes asks you to review a selection again when you restore or list files right after another step.
 - On Mac and Linux, Email Sandbox no longer sometimes says that another window uses a mailbox when none does.
+- Find **Batch and recipes** in **All tools**. It is no longer in the sidebar, where you can pin it. While work is going on, **Running** in the sidebar shows how many tasks there are and opens the list.
 - On Windows, choose between two installers for the same app. **Standard** is smaller and uses the WebView2 already on the computer. It changes nothing if that is missing. **Full offline** brings it along, and earlier versions keep updating with it.
 
 ## 1.1.0 · Computer Care

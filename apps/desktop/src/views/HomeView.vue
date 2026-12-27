@@ -30,6 +30,7 @@ import {
   report,
   settings,
   show,
+  showRunning,
   track,
 } from '@/lib/store';
 import { findAnything, type SearchRow } from '@/lib/search';
@@ -99,7 +100,10 @@ async function finish(id: string) {
     const job = await call('resume', { id });
     if (job) {
       await track(job);
-      notify('The rest is being worked on', 'See it in Batch, under What’s running.');
+      notify('The rest is being worked on', 'You can leave this page. It keeps going.', 'info', {
+        label: 'What’s running',
+        run: showRunning,
+      });
     }
     await refreshTransfers();
   } catch (e) {

@@ -48,10 +48,9 @@ const ToolsView = defineAsyncComponent(() => import('@/views/ToolsView.vue'));
 
 /** The pieces of the logo: both sides of the roof, the wall and the foot. Places and pinned tools take them in turn. */
 const pieces = ['roof', 'eave', 'wall', 'foot'] as const;
-const nav: { id: 'home' | 'tools' | 'batch' | 'history'; label: string; icon: IconName }[] = [
+const nav: { id: 'home' | 'tools' | 'history'; label: string; icon: IconName }[] = [
   { id: 'home', label: 'Home', icon: 'home' },
   { id: 'tools', label: 'All tools', icon: 'apps' },
-  { id: 'batch', label: 'Batch', icon: 'batch' },
   { id: 'history', label: 'History', icon: 'history' },
 ];
 const pins = computed(() =>
@@ -243,10 +242,15 @@ useShortcuts({
   'capture-pause': () => runCaptureAction('toggle-pause'),
   'capture-mute': () => runCaptureAction('toggle-mic'),
 });
-function openBatch() {
-  if (activeId.value !== 'batch') batchPane.value = busy.value ? 'running' : 'setup';
-  show('batch');
+// The entry for running work comes and goes. While it has the focus it stays, or the focus would be lost.
+const held = ref(false);
+function hold(e: FocusEvent) {
+  // The window can lose the focus too. The entry gets it back with the window.
+  held.value = document.activeElement === e.currentTarget;
 }
+const listed = computed(() => active.value.kind === 'batch' && batchPane.value === 'running');
+const pinOpen = (id: string) =>
+  id === 'batch' ? active.value.kind === 'batch' && !listed.value : active.value.kind === 'tool' && active.value.tool === id;
 </script>
 <template>
   <div class="app" :class="{ collapsed }">
@@ -272,12 +276,11 @@ function openBatch() {
               type="button"
               :class="[pieces[i], { on: activeId === n.id }]"
               :aria-current="activeId === n.id ? 'page' : undefined"
-              :title="collapsed ? (n.id === 'batch' && busy ? `Batch ${busy} running` : n.label) : undefined"
-              :aria-label="n.id === 'batch' && busy ? `Batch ${busy} running` : n.label"
-              @click="n.id === 'batch' ? openBatch() : show(n.id)"
+              :title="collapsed ? n.label : undefined"
+              :aria-label="n.label"
+              @click="show(n.id)"
             >
-              <i class="tile"><AppIcon :name="n.icon" :size="17" /></i><span v-if="!collapsed">{{ n.label }}</span
-              ><strong v-if="n.id === 'batch' && busy" class="count">{{ ` ${busy}` }}</strong>
+              <i class="tile"><AppIcon :name="n.icon" :size="17" /></i><span v-if="!collapsed">{{ n.label }}</span>
             </button>
           </li>
         </ul>
@@ -286,8 +289,8 @@ function openBatch() {
           <li v-for="(tool, i) in pins" :key="tool.id">
             <button
               type="button"
-              :class="[pieces[i % pieces.length], { on: active.kind === 'tool' && active.tool === tool.id }]"
-              :aria-current="active.kind === 'tool' && active.tool === tool.id ? 'page' : undefined"
+              :class="[pieces[i % pieces.length], { on: pinOpen(tool.id) }]"
+              :aria-current="pinOpen(tool.id) ? 'page' : undefined"
               :aria-label="tool.name"
               :title="collapsed ? tool.name : undefined"
               @click="openTool(tool.id)"
@@ -298,6 +301,23 @@ function openBatch() {
         </ul>
       </div>
       <ul class="low">
+        <li v-if="busy || held" class="running">
+          <button
+            type="button"
+            class="foot"
+            :class="{ on: listed }"
+            :aria-current="listed ? 'page' : undefined"
+            :aria-label="busy ? `Running ${busy}` : 'Finished'"
+            :title="hint('jobs')"
+            @click="showRunning()"
+            @focus="hold"
+            @blur="hold"
+          >
+            <i class="tile"><AppIcon name="play" :size="17" /></i
+            ><span v-if="!collapsed">{{ busy ? 'Running' : 'Finished' }}</span
+            ><strong v-if="busy" class="count">{{ ` ${busy}` }}</strong>
+          </button>
+        </li>
         <li>
           <button
             type="button"
@@ -697,6 +717,10 @@ main :is(h1, h2):focus-visible {
 }
 .tab > button:first-child:focus-visible {
   outline-offset: -2px;
+}
+/* Work that is over at once would only make the menu flicker. */
+.running {
+  animation: appear 1ms linear 400ms backwards;
 }
 /* Shown only when reading takes long enough to be noticed. */
 .opening {

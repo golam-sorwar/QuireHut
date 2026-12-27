@@ -4,8 +4,6 @@ import { sections, type Section } from './system-care/contract';
 
 export type RouteValues = Record<string, string>;
 
-export const PRIMARY = ['home', 'tools', 'batch', 'history', 'settings'] as const;
-
 /** Shortcuts that were always in the sidebar. Missing settings keep this order. */
 export const WORKSPACE_PINS = ['markdown-studio', 'data-studio', 'capture', 'files', 'developer-tools'] as const;
 

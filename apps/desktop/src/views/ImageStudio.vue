@@ -41,7 +41,7 @@ import {
   type HistoryStepView,
 } from '@/lib/imageHistory';
 import { hint, useShortcuts, useVisible } from '@/lib/shortcuts';
-import { handoff, identify, imageEdits, notify, report, saveSettings, settings, show, type Tab } from '@/lib/store';
+import { handoff, identify, imageEdits, notify, report, saveSettings, settings, showBatch, type Tab } from '@/lib/store';
 import * as studio from '@/lib/studio';
 import type { Panel, SizeUnit, Studio } from '@/lib/studio';
 const props = defineProps<{ tab: Extract<Tab, { kind: 'document' }> }>();
@@ -912,7 +912,7 @@ function openBatch() {
   };
   if (s.sheet) notify('Pages will be found one by one', 'Each picture is straightened to its own sheet.');
   if (s.crop) notify('The crop stays with this picture', 'Review the full pictures in the batch.');
-  show('batch');
+  showBatch();
 }
 const mm = computed(() => dims.value.o.map((v) => ((v / ppi.value) * 25.4).toFixed(1)));
 useShortcuts({

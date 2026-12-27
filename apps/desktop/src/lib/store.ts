@@ -169,6 +169,10 @@ function openMarkdownExport(): boolean {
 }
 /** Set up a batch, or look at work that is already running. Both live in Batch. */
 export const batchPane = ref<'setup' | 'running'>('setup');
+export function showBatch(): void {
+  if (activeId.value !== 'batch') batchPane.value = 'setup';
+  show('batch');
+}
 export function showRunning(): void {
   batchPane.value = 'running';
   show('batch');
@@ -310,7 +314,7 @@ export function openTool(tool: string, files: OpenedFile[] = [], values: Values 
   );
   if (decision.do === 'stay') return;
   if (decision.do === 'batch') {
-    show('batch');
+    showBatch();
     return;
   }
   if (decision.do === 'switch') {

@@ -39,6 +39,12 @@ const helpers = (app) => {
       await page.keyboard.press('Enter');
       await view().getByRole('heading', { level, name: heading }).waitFor();
     },
+    /** Batch has no place in the menu. A person finds it in All tools. */
+    openBatch: async () => {
+      await page.getByLabel('Main', { exact: true }).getByRole('button', { name: 'All tools', exact: true }).click();
+      await page.locator('.tool-item .card').filter({ hasText: 'Batch and recipes' }).click();
+      await view().getByRole('heading', { level: 1, name: 'Batch' }).waitFor();
+    },
     choose: async (...files) => {
       await app.answer(...files);
       await view()
@@ -2614,8 +2620,8 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     assert.ok(!readFileSync(f, 'latin1').includes('01 555 0100'));
   },
 
-  async batch({ page, answer, shot, out, tool, choose, press }) {
-    await page.getByRole('button', { name: 'Batch', exact: true }).click();
+  async batch({ page, answer, shot, out, tool, choose, press, openBatch }) {
+    await openBatch();
     await answer('hills.jpg', 'valley.png', 'tall.webp', 'portrait.jpg', 'broken.jpg', 'mark.png');
     await page.getByRole('button', { name: 'Choose files' }).click();
     await page.waitForTimeout(800);
@@ -2773,7 +2779,7 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     const id = await ask({ do: 'startTransfer', request: { from: a.grant, to: b.grant } });
     await until(async () => (await ask({ do: 'transfers' })).find((t) => t.id === id).done > 2, 'some files are copied', 400);
     await ask({ do: 'pauseTransfer', id, on: true });
-    await page.getByRole('button', { name: /^Batch/ }).click();
+    await page.getByRole('button', { name: 'Running 1', exact: true }).click();
     const running = page.getByRole('region', { name: 'What’s running' });
     await running
       .getByText(/^Paused/)
@@ -2789,7 +2795,7 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
   },
 
   /** Order, pause and cancel in the list of jobs, and where temporary files go. */
-  async jobs({ page, answer, shot, home, out, fx, post }) {
+  async jobs({ page, answer, shot, home, out, fx, post, openBatch }) {
     const ask = async (command) => post('/call', command);
     const batch = async (name) => {
       const d = join(home, name);
@@ -2800,7 +2806,7 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     };
     await ask({ do: 'setSettings', settings: { ...(await ask({ do: 'settings' })), resource: 'eco' } });
     await page.reload();
-    await page.getByRole('button', { name: 'Batch', exact: true }).click();
+    await openBatch();
     await batch('first');
     await page.getByRole('combobox', { name: 'Size' }).selectOption('longest');
     await answer(out);
@@ -2812,8 +2818,19 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     await running.getByRole('button', { name: 'Files' }).click();
     await running.getByRole('button', { name: 'Run first 3.jpg next' }).click();
     await shot('jobs');
+    // Work that waits can be seen from every place, and reached without a pointer.
+    const menu = page.getByLabel('Main', { exact: true });
+    const entry = menu.getByRole('button', { name: 'Running 1', exact: true });
+    const settled = () => menu.getByRole('button', { name: 'Settings', exact: true }).boundingBox();
+    const place = await settled();
+    await menu.getByRole('button', { name: 'Home', exact: true }).click();
+    await entry.focus();
+    await shot('menu-running');
+    await page.keyboard.press('Enter');
     await running.getByRole('button', { name: 'Resume' }).click();
     await running.getByText('4 of 4 finished').waitFor({ timeout: 30000 });
+    await menu.getByRole('button', { name: /^(Running|Finished)/ }).waitFor({ state: 'detached' });
+    assert.deepEqual(await settled(), place, 'the menu does not move when the entry goes');
     assert.equal(readdirSync(out).length, 4);
 
     await page.getByRole('button', { name: 'Settings' }).click();
@@ -2905,8 +2922,8 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
         assert.ok(b.y >= 0 && b.y + b.height <= height, `out of reach at ${width} × ${height}`);
       }
       assert.ok(await below());
-      await page.getByRole('button', { name: 'Batch', exact: true }).focus();
-      const b = await page.getByRole('button', { name: 'Batch', exact: true }).boundingBox();
+      await page.getByRole('button', { name: 'History', exact: true }).focus();
+      const b = await page.getByRole('button', { name: 'History', exact: true }).boundingBox();
       assert.ok(b.y + b.height <= height, 'the places scroll into view');
       await shot(`credit-${width}`);
     }
@@ -2932,7 +2949,7 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
   },
 
   /** Written requirements are planned, met and checked on the saved file, and a failure is never shown as success. */
-  async prepare({ page, tool, choose, press, view, saveAs, shot, out, post, told }) {
+  async prepare({ page, tool, choose, press, view, saveAs, shot, out, post, told, openBatch }) {
     await tool('Prepare for upload');
     await choose('portrait.jpg');
     const field = (name) => view().getByLabel(name, { exact: true });
@@ -3005,7 +3022,7 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     await page.unroute('**/call');
 
     // The preset opens from the batch page, where the same requirements are listed as a recipe.
-    await page.getByRole('button', { name: 'Batch', exact: true }).click();
+    await openBatch();
     await view().locator('summary').filter({ hasText: 'Recipes' }).click();
     await page
       .getByRole('button', { name: /^Badge photo/ })
@@ -3069,9 +3086,9 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
   },
 
   /** Names and collisions are shown before a run, single files can differ, and results can go into one ZIP file. */
-  async foresee({ page, answer, shot, out, view, fx, told }) {
+  async foresee({ page, answer, shot, out, view, fx, told, openBatch }) {
     writeFileSync(join(out, 'hills.jpg'), 'older');
-    await page.getByRole('button', { name: 'Batch', exact: true }).click();
+    await openBatch();
     await answer('hills.jpg', 'valley.png', 'mark.png');
     await page.getByRole('button', { name: 'Choose files' }).click();
     await view().getByText('valley.png').waitFor();
@@ -4980,10 +4997,11 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     await press('Process audio');
     assert.equal(kinds(await saveAs('song.aiff'), 'audio')[0].codec_name, 'pcm_s16be');
   },
-  async access({ page, shot, tool, view }) {
+  async access({ page, shot, tool, view, openBatch }) {
     await page.setViewportSize({ width: 900, height: 600 });
     for (const name of ['Home', 'All tools', 'Batch', 'Settings']) {
-      await page.getByRole('button', { name, exact: true }).first().click();
+      if (name === 'Batch') await openBatch();
+      else await page.getByRole('button', { name, exact: true }).first().click();
       await page.waitForTimeout(250);
       const wide = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
       assert.ok(wide <= 0, `${name} is ${wide}px too wide`);
@@ -5008,7 +5026,7 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     // 200% zoom of this window: settings move below the work, and everything can be scrolled to.
     await page.setViewportSize({ width: 512, height: 320 });
     for (const name of ['Batch', 'Prepare for upload', 'Compress PDF', 'Compress image', 'Check document']) {
-      if (name === 'Batch') await page.getByRole('button', { name, exact: true }).click();
+      if (name === 'Batch') await openBatch();
       else await tool(name);
       const wide = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
       assert.ok(wide <= 0, `${name} is ${wide}px too wide at 200%`);
