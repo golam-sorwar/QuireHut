@@ -11,9 +11,9 @@ export default async function sheetWindow({page,home,out,post,answer,shot,view,m
  page.on('request',req=>{
   if(req.url().endsWith('/call') && req.postDataJSON().do==='runTool')commands.push(req.postDataJSON().kind)
  });
- page.on('response',async r=>{
+ page.on('response',r=>{
   if(r.url().endsWith('/call')&&r.request().postDataJSON().kind?.startsWith('table.')){
-    const n=await r.headerValue('content-length');
+    const n=r.headers()['content-length'];
     if(n)sizes.push(Number(n));
   }
  });
@@ -57,5 +57,5 @@ export default async function sheetWindow({page,home,out,post,answer,shot,view,m
  await view().getByText('1,000,000 rows',{exact:true}).waitFor();
  assert.ok(commands.includes('table.window'));
  assert.ok(!commands.some(n=>n==='sheet.content'||n==='data.import'));
- assert.ok(sizes.every(n=>n<=1000000));
+ assert.ok(sizes.length&&sizes.every(n=>n<=1000000));
 }
