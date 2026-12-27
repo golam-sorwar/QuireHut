@@ -312,9 +312,24 @@ const flows = {
       await care.getByTestId('sc-space-preferences').click();
       const access=page.getByTestId('sc-home-choice');
       assert(!(await access.isChecked()));
+      // The first map appears promptly. The deep pass also measures system
+      // folders on the runner and has its own five-minute broker budget.
+      const completedMap = page.waitForResponse(response => {
+        if (!response.url().endsWith('/call')) return false;
+        const request = response.request().postDataJSON();
+        return request?.do === 'careSpaceDeep' && request.personal && request.libraries;
+      }, { timeout: 310000 });
       await access.check();
       await page.getByRole('dialog').getByRole('button',{name:'Done'}).click();
       const hidden=active.getByTestId('sc-hidden-open');
+      await hidden.waitFor();
+      const response = await completedMap;
+      assert.equal(response.status(), 200, 'the opted-in map finished');
+      const map = await response.json();
+      assert.equal(map.space.continuing, false);
+      assert(map.space.hidden?.length > 0, 'the completed map includes the hidden fixtures');
+      const measured = map.space.hidden.reduce((total, row) => total + row.allocated, 0);
+      assert.equal(map.space.visible + measured + map.space.unknown, map.capacity - map.free);
       await page.waitForFunction(()=>document.querySelector('[data-testid="sc-hidden-open"]')?.textContent.includes('hidden places'));
       await hidden.click();
       await active.getByTestId('sc-hidden').waitFor();
@@ -725,6 +740,66 @@ const flows = {
     await active.getByTestId('sc-behind').waitFor();
     await shot('care-behind');
     assert(!calls.includes('careAppRemove'));
+
+    // A very large category beside small ones used to cover the details.
+    // Keep this separate from the real, permission-gated storage check above.
+    const breakdown = [
+      ['Other files',2680000000], ['Documents',318000000], ['Pictures',153000000],
+      ['Archives',66100000], ['Movies',47000000], ['Music',20000], ['Fonts',480],
+    ].map(([name,logical])=>({ name, logical, allocated: logical, files: 1 }));
+    const total = breakdown.reduce((n, item)=>n+item.logical,0);
+    const downloadsMap = { logical: total, allocated: total, free: 37000000000, capacity: 494000000000,
+      files: breakdown.length, directories: 1, samePool: true, skipped: 3, linked: 2, truncated: true,
+      rows: [{name:'Downloads', directory: true, files: breakdown.length, skipped: 0, logical: total, allocated: total, breakdown}],
+      space: { continuing: false, visible: total, cacheBytes:0, identified:total, unknown:457000000000-total,
+        additional:null, overlap:false, reasons:['Desktop','Documents'],volumes:[],cloud:0 }
+    };
+    await page.route('**/call', route => route.request().postDataJSON().do === 'careSpace'
+      ? route.fulfill({ json: downloadsMap }) : route.fallback());
+    await page.setViewportSize({ width: 1309, height: 914 });
+    await page.reload();
+    await page.getByRole('heading', { level: 1 }).waitFor();
+    await tool('Computer Care');
+    await care.getByRole('button', { name: 'Expand workspace' }).click();
+    await room('Space');
+    if (await active.getByTestId('sc-folder-prompt').isVisible()) await active.getByTestId('sc-decline-folders').click();
+    const blocks = active.getByTestId('sc-auto-blocks');
+    await blocks.getByRole('button', { name: /^Downloads,/ }).click();
+    const other = blocks.getByRole('button', { name: /^Other files,/ });
+    await other.focus();
+    await page.keyboard.press('Enter');
+    await active.getByRole('button', { name: 'Hide details' }).waitFor();
+    assert.equal(await blocks.getByRole('button').count(), 6);
+    for (const [width, height] of [[1309, 914], [1024, 640], [1800, 1020]]) {
+      await page.setViewportSize({ width, height });
+      const issues = await blocks.evaluate(async canvas => {
+        await document.fonts.ready;
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const bounds = canvas.getBoundingClientRect();
+        const seen = [], issues = [];
+        for (const tile of canvas.querySelectorAll('button')) {
+          const box = tile.getBoundingClientRect();
+          const name = tile.getAttribute('aria-label');
+          const inside = (a, b) => a.top >= b.top - 1 && a.bottom <= b.bottom + 1 &&
+            a.left >= b.left - 1 && a.right <= b.right + 1;
+          if (!inside(box, bounds) || box.width < 32 || box.height < 32) issues.push('Outside map: ' + name);
+          if (seen.some(r => Math.min(r.right, box.right) - Math.max(r.left, box.left) > 1 &&
+              Math.min(r.bottom, box.bottom) - Math.max(r.top, box.top) > 1)) issues.push('Overlap: ' + name);
+          seen.push(box);
+          const face = tile.firstElementChild.getBoundingClientRect();
+          for (const el of tile.querySelectorAll('bdi, small')) {
+            if (!inside(el.getBoundingClientRect(), face) || !el.clientHeight || el.scrollHeight > el.clientHeight + 1 ||
+                el.scrollWidth > el.clientWidth + 1) issues.push('Clipped: ' + el.textContent);
+          }
+        }
+        return issues;
+      });
+      assert.deepEqual(issues, [], 'Downloads map at ' + width);
+      const area = await blocks.boundingBox();
+      const toggle = await active.getByRole('button', { name: 'Hide details' }).boundingBox();
+      assert(area.y + area.height <= toggle.y, 'the map stays above its controls');
+      if (width === 1309) await shot('care-downloads-details');
+    }
     assert.equal(digest(join(dir, 'Example.txt')), before);
   },
   async 'developer-tools'({ page, answer, out, tool, view, press }) {
