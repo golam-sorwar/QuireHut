@@ -175,3 +175,63 @@ fn the_reading_choices_keep_the_title_and_the_actual_heading_addresses() {
     assert_eq!(sheet.delimiter.as_deref(), Some(";"));
     assert_eq!(sheet.date_convention, "dmy");
 }
+
+#[test]
+fn large_sheet_does_not_block_others_or_expose_hidden_cells_in_the_plain_table() {
+    let index = format!(
+        r#"<workbook xmlns:r="{}"><sheets><sheet name="Large" r:id="large"/><sheet name="Safe" r:id="safe"/></sheets></workbook>"#,
+        ooxml::REL
+    );
+    let rels = ooxml::rels(&[
+        ("large", "worksheet", "worksheets/large.xml"),
+        ("safe", "worksheet", "worksheets/safe.xml"),
+    ]);
+    let large = format!(
+        "<worksheet><cols>{}</cols><sheetData/></worksheet>",
+        r#"<col min="1" max="16384"/>"#.repeat(306)
+    );
+    let safe = r#"<worksheet><cols><col min="2" max="2" hidden="1"/></cols><sheetData>
+    <row r="3"><c t="str"><v>ID</v></c><c t="str"><v>Secret</v></c><c t="str"><v>Count</v></c></row>
+    <row r="4"><c t="str"><v>000127</v></c><c t="str"><v>Secret</v></c><c><f>3+4</f><v>7</v></c></row>
+    <row r="5" hidden="1"><c t="str"><v>Secret</v></c></row>
+    <row r="6"><c><v>9012345678901234567</v></c><c r="C6"><f t="shared" si="0"/></c></row>
+    </sheetData></worksheet>"#;
+    let bytes = ooxml::package(&[
+        ("xl/workbook.xml".into(), index.into_bytes()),
+        ("xl/_rels/workbook.xml.rels".into(), rels.into_bytes()),
+        ("xl/worksheets/large.xml".into(), large.into_bytes()),
+        ("xl/worksheets/safe.xml".into(), safe.as_bytes().to_vec()),
+    ])
+    .unwrap();
+    let options = DataImportOptions::default();
+    let summary = workbook::summary(&bytes, "book.xlsx", &options).unwrap();
+    assert_eq!(summary.sheets[1].rows, 6);
+    assert!(workbook::content(&bytes, "book.xlsx", "Large", &options).is_err());
+    let json = workbook::plain(&bytes, "book.xlsx", "Safe", &options).unwrap();
+    assert!(!json.to_string().contains("Secret"));
+    assert_eq!(json["heading"], 3);
+    assert_eq!(json["hiddenRows"], serde_json::json!([5]));
+    assert_eq!(json["hiddenColumns"], serde_json::json!([2]));
+    let table: ff_core::DataTable = serde_json::from_value(json).unwrap();
+    assert_eq!(table.headers, ["ID", "Count"]);
+    assert_eq!(table.rows.len(), 2);
+    assert_eq!(table.rows[0].cells, ["000127", "7"]);
+    assert_eq!(table.rows[0].formulas[1].as_deref(), Some("3+4"));
+    assert_eq!(table.rows[1].source_row, 6);
+    assert_eq!(table.rows[1].cells, ["9012345678901234567", ""]);
+    assert_eq!(table.rows[1].doubtful, [1]);
+}
+
+#[test]
+fn blank_records_survive_both_csv_views_but_quoted_lines_do_not_add_a_row() {
+    let bytes = b"ID,Note\n000127,\"a\nb\"\n,\n000128,end";
+    let opts = DataImportOptions {
+        delimiter: Some(','),
+        ..Default::default()
+    };
+    let sheet = workbook::content(bytes, "book.csv", "book.csv", &opts).unwrap();
+    assert_eq!(sheet.rows[2].row, 4);
+    let json = workbook::plain(bytes, "book.csv", "book.csv", &opts).unwrap();
+    assert_eq!(json["rows"][1]["sourceRow"], 4);
+    assert_eq!(json["rows"][2]["cells"][0], "000128");
+}

@@ -40,7 +40,7 @@ pub(crate) fn run(kind: &str, inputs: &[Input], params: &Value, out: Option<&Pat
     let [input] = inputs else {
         return Err(FfError::invalid("Choose one spreadsheet."));
     };
-    if out.is_some() || !matches!(kind, "sheet.summary" | "sheet.content") {
+    if out.is_some() || !matches!(kind, "sheet.summary" | "sheet.content" | "sheet.plain") {
         return Err(FfError::invalid("This spreadsheet is read only."));
     }
     let options: DataImportOptions = match params.get("options") {
@@ -59,6 +59,9 @@ pub(crate) fn run(kind: &str, inputs: &[Input], params: &Value, out: Option<&Pat
         .get("sheet")
         .and_then(Value::as_str)
         .ok_or_else(|| FfError::invalid("Choose a sheet."))?;
+    if kind == "sheet.plain" {
+        return workbook::plain(&bytes, &input.name, sheet, &options);
+    }
     reply(&workbook::content(&bytes, &input.name, sheet, &options)?, limit)
 }
 #[cfg(test)]
@@ -109,6 +112,10 @@ mod tests {
         let p = json!({"sheet":"orders.csv","options":{}});
         let sheet = run("sheet.content", &files, &p, None).unwrap();
         assert_eq!(sheet["rows"][1]["cells"][0]["raw"], "000127");
+        let plain = run("sheet.plain", &files, &p, None).unwrap();
+        assert_eq!(plain["rows"][0]["cells"][0], "000127");
+        assert_eq!(plain["heading"], 1);
+        assert!(run("sheet.plain", &files, &p, Some(&path)).is_err());
         assert!(run("sheet.content", &[], &p, None).is_err());
         assert!(run("sheet.write", &files, &p, None).is_err());
         assert!(run("sheet.content", &files, &p, Some(&path)).is_err());
