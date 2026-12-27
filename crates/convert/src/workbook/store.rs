@@ -1,5 +1,5 @@
 //! Positions in a sheet are zero-based. Only source_row and the wire metadata use file addresses.
-use super::{csv, excel, missing};
+use super::{csv, excel, missing, others};
 use crate::{builtin::numbers, data::transform};
 use ff_core::{
     DataCellType, DataImportOptions, DataRow, FfError, Result, SheetCell, SheetContent, SheetInfo, SheetKind,
@@ -23,6 +23,7 @@ pub(super) const BOOLEAN: u8 = 2;
 pub(super) const ERROR: u8 = 3;
 pub(super) const DATE: u8 = 4;
 pub(super) const MISSING: u8 = 5;
+pub(super) const REVIEW: u8 = 128;
 
 pub(super) fn limit() -> FfError {
     FfError::invalid("This table is too large. Open just the first rows, choose fewer columns or split the file.")
@@ -73,6 +74,7 @@ pub struct Store {
     pub(super) heading: usize,
     pub(super) inferred: Vec<SheetKind>,
     pub(super) excel: Option<excel::Layout>,
+    pub(super) imported: others::Imported,
     // A far-right value on a mostly empty sheet must never allocate all cells to its left.
     pub(super) sparse: HashMap<(u32, u16), Span>,
 }
@@ -100,7 +102,13 @@ impl Store {
                 csv::read(input, name, &kind, options, preview)?
             }
             "xlsx" | "xlsm" => excel::read(input, name, &kind, sheet, preview)?,
-            _ => return Err(FfError::unsupported("Choose a CSV, TSV or Excel file.")),
+            "ods" => others::ods(input, name, sheet, preview)?,
+            "json" | "html" | "htm" | "xml" => return others::structured(input, name, sheet, options, preview),
+            _ => {
+                return Err(FfError::unsupported(
+                    "Choose a CSV, TSV, Excel or OpenDocument spreadsheet.",
+                ))
+            }
         };
         if let Some(requested) = options.header_row {
             let at = store.rows.partition_point(|r| r.source as usize <= requested);
@@ -115,7 +123,7 @@ impl Store {
             }
         }
         store.sheet.heading = store.source_row(store.heading).max(1);
-        if store.excel.is_none() {
+        if store.sheet.delimiter.is_some() {
             store.infer()
         }
         let count = store.rows();
@@ -166,6 +174,7 @@ impl Store {
             columns: 0,
             heading: 0,
             excel: None,
+            imported: Default::default(),
             inferred: vec![],
             sparse: HashMap::new(),
         }
@@ -338,7 +347,13 @@ impl Store {
             } else {
                 self.inferred.get(col).cloned().unwrap_or(SheetKind::Text)
             };
-            (kind, 0, None)
+            let kind = match span.kind() & !REVIEW {
+                NUMBER => SheetKind::Number,
+                BOOLEAN => SheetKind::Boolean,
+                DATE => SheetKind::Date,
+                _ => kind,
+            };
+            (kind, self.imported.look(row, col), self.imported.formula(row, col))
         };
         SheetCell {
             column: col.saturating_add(1),
@@ -347,7 +362,7 @@ impl Store {
             text: self.value(row, col).into_owned(),
             look,
             formula,
-            doubtful: span.kind() == MISSING,
+            doubtful: span.kind() == MISSING || span.kind() & REVIEW != 0,
         }
     }
 }
