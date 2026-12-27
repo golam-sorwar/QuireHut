@@ -1,10 +1,34 @@
 // Treat run metadata, annotations and logs as data only. No PR files or artifacts enter this job.
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
 const repo = 'golam-sorwar/QuireHut';
+// Logs may include colour codes and installers contain arbitrary bytes. Only
+// use these arguments with a pipe or a file. Older clients lack the flag.
+export function capturedRead(path, probe = spawnSync) {
+  const asset = /^releases\/assets\/[1-9]\d*$/.test(path);
+  if (!asset && !/^actions\/jobs\/[1-9]\d*\/logs$/.test(path)) throw new Error('Expected a job log or release asset');
+  const flag = '--allow-escape-sequences';
+  const supports = probe('gh', ['api', flag, '--help'], { stdio: 'ignore', timeout: 5000 }).status === 0;
+  const headers = asset ? ['-H', 'Accept: application/octet-stream'] : [];
+  return ['api', ...(supports ? [flag] : []), ...headers, 'repos/' + repo + '/' + path];
+}
+
+export function jobLog(path) {
+  if (!path.endsWith('/logs')) throw new Error('Expected a job log');
+  // Do not include an untrusted response in a command error or workflow log.
+  const result = spawnSync('gh', capturedRead(path), {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'ignore'],
+    maxBuffer: 8 * 1024 * 1024,
+    timeout: 60000,
+  });
+  if (result.error || result.status !== 0) throw new Error('Could not read the complete job log');
+  return result.stdout;
+}
+
 const ci = '.github/workflows/ci.yml';
 const release = '.github/workflows/release.yml';
 const owner = repo.split('/')[0];
@@ -343,7 +367,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const { workflow_run: trigger } = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
   try {
     await recover(trigger, {
-      get: (path) => (path.endsWith('/logs') ? api(path) : JSON.parse(api(path))),
+      get: (path) => (path.endsWith('/logs') ? jobLog(path) : JSON.parse(api(path))),
       retry: (job) => api(`actions/jobs/${job}/rerun`, 'POST'),
       retryFailed: (run) => api(`actions/runs/${run}/rerun-failed-jobs`, 'POST'),
     });

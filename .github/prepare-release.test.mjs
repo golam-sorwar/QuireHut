@@ -231,6 +231,51 @@ test('a changed main, failed verifier, different attempt or manifest prevents pr
   }
 });
 
+test('a newly dispatched draft or promotion can acquire its title without a second dispatch', async () => {
+  const f = fixture();
+  f.add(1);
+  const titles = [];
+  f.afterDispatch = (run) => {
+    titles.push(run.display_title);
+    run.display_title = 'release';
+    run.status = 'queued';
+    run.conclusion = null;
+  };
+  f.wait = () => {
+    const run = f.runs[0];
+    run.display_title = titles.at(-1);
+    run.status = 'completed';
+    run.conclusion = 'success';
+  };
+  equal((await f.execute()).public, true);
+  deepEqual(titles, ['Prepare private draft', 'Promote draft 4']);
+  equal(f.calls.length, 2);
+});
+
+test('missing or contradictory release titles never count as a matching operation', async () => {
+  for (const [status, title, reads] of [
+    ['completed', 'release', 0],
+    ['queued', 'Try installers', 0],
+    ['queued', '', 5],
+    ['in_progress', 'release', 5],
+  ]) {
+    const f = fixture();
+    f.add(1);
+    let waited = 0;
+    f.afterDispatch = (run) => {
+      run.display_title = title;
+      run.status = status;
+    };
+    f.wait = () => {
+      if (++waited > 6) fail('Did not stop polling a contradictory title');
+    };
+    await rejects(f.execute(), /Unexpected release operation/);
+    equal(f.calls.length, 1);
+    equal(f.checks.length, 0);
+    equal(waited, reads);
+  }
+});
+
 test('a promotion failure stops immediately with no automatic retry', async () => {
   const f = fixture();
   f.add(1);

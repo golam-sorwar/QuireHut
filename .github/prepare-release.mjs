@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
+import { jobLog, planRetry } from './ci-recover.mjs';
 
 const repository = 'golam-sorwar/QuireHut';
 const positive = (n) => Number.isSafeInteger(n) && n > 0;
@@ -186,6 +187,7 @@ export async function prepare(env, { get, post, verify, checkDraft, wait, planRe
   async function waitForRun(workflow, id, mode, rDraftId) {
     report('- [' + mode + ' run ' + id + '](https://github.com/' + repository + '/actions/runs/' + id + ')');
     let expected = 1;
+    let titleReads = 0;
     for (;;) {
       const r = await current(workflow, id);
       if (mode === 'draft' || mode === 'publish') {
@@ -193,10 +195,16 @@ export async function prepare(env, { get, post, verify, checkDraft, wait, planRe
           r.run_attempt === expected && r.actor?.login === 'github-actions[bot]' && r.triggering_actor?.login === r.actor.login,
           'Unexpected release actor or attempt',
         );
-        ok(
-          r.display_title === (mode === 'draft' ? 'Prepare private draft' : 'Promote draft ' + rDraftId),
-          'Unexpected release operation',
-        );
+        const title = mode === 'draft' ? 'Prepare private draft' : 'Promote draft ' + rDraftId;
+        // A newly dispatched run can still show the workflow name. Re-read
+        // only that run, never dispatch again or accept a different title.
+        const pending = !r.display_title || r.display_title === 'release' || r.display_title === r.path;
+        if (pending && r.status !== 'completed' && titleReads < 5) {
+          titleReads++;
+          await wait(2000);
+          continue;
+        }
+        ok(r.display_title === title, 'Unexpected release operation');
       }
       if (r.status !== 'completed') {
         await wait(30000);
@@ -360,6 +368,7 @@ export async function prepare(env, { get, post, verify, checkDraft, wait, planRe
 }
 
 function api(path, body) {
+  if (!body && path.endsWith('/logs')) return jobLog(path);
   const args = ['api', '-H', 'X-GitHub-Api-Version: 2026-03-10', 'repos/' + repository + '/' + path];
   if (body) args.push('--method', 'POST', '--input', '-');
   const text = execFileSync('gh', args, {
@@ -369,11 +378,10 @@ function api(path, body) {
     maxBuffer: 8 * 1024 * 1024,
     timeout: 60000,
   });
-  return path.endsWith('/logs') ? text : text && JSON.parse(text);
+  return text && JSON.parse(text);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const { planRetry } = await import('./ci-recover.mjs');
   const report = (line) => {
     appendFileSync(process.env.GITHUB_STEP_SUMMARY, line + '\n');
     console.log(line);
