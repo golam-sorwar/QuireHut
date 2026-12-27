@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Checks built package and asset sizes against packaging/size-baseline.json.
-// Fails if total size grows by more than 3 MiB without a written reason, and names every new or grown file.
+// Enforce the budget on each download as well as the total. Show which files grew.
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, appendFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -175,7 +175,11 @@ export function resolveReason({ cliReason, growthFilePath, explicitGrowthFile, b
 export function compareMeasurement({ current, baselineEntry, maxGrowthBytes = DEFAULT_MAX_GROWTH_BYTES, reasonInfo = null }) {
   const baselineTotal = baselineEntry.totalBytes;
   const deltaBytes = current.totalBytes - baselineTotal;
-  const exceedsLimit = deltaBytes > maxGrowthBytes;
+  const fileGrowth = findFileGrowth(current.files, baselineEntry.files ?? {});
+  const download = fileGrowth.find(({ file, deltaBytes }) =>
+    /\.(?:exe|deb|appimage|dmg|tar\.gz)$/i.test(file) && deltaBytes > maxGrowthBytes,
+  );
+  const exceedsLimit = deltaBytes > maxGrowthBytes || Boolean(download);
   const approved = exceedsLimit && Boolean(reasonInfo?.reason);
   const passed = !exceedsLimit || approved;
 
@@ -188,9 +192,8 @@ export function compareMeasurement({ current, baselineEntry, maxGrowthBytes = DE
     })
     .sort((a, b) => b.currentBytes - a.currentBytes || b.deltaBytes - a.deltaBytes || a.name.localeCompare(b.name));
 
-  const fileGrowth = findFileGrowth(current.files, baselineEntry.files ?? {});
-
   return {
+    download,
     passed,
     exceedsLimit,
     approved,
@@ -529,9 +532,11 @@ function main() {
     statusText = `PASS (within +${formatMiB(result.maxGrowthBytes)} limit)`;
     console.log(`\nPASS: total size change ${formatSignedBytes(result.deltaBytes)} is within the +${formatMiB(result.maxGrowthBytes)} limit.`);
   } else {
-    statusText = `FAIL (grew by ${formatSignedBytes(result.deltaBytes)} without a written reason)`;
+    const culprit = result.download?.file ?? target;
+    const growth = formatSignedBytes(result.download?.deltaBytes ?? result.deltaBytes);
+    statusText = `FAIL (${culprit} grew by ${growth} without a written reason)`;
     console.error(
-      `\nFAIL: "${target}" grew by ${formatSignedBytes(result.deltaBytes)}, exceeding the +${result.maxGrowthBytes} B (+${formatMiB(result.maxGrowthBytes)}) limit without a written reason.`,
+      `\nFAIL: "${culprit}" grew by ${growth}, exceeding the +${result.maxGrowthBytes} B (+${formatMiB(result.maxGrowthBytes)}) limit without a written reason.`,
     );
     if (result.fileGrowth.length) {
       console.error('New or grown files (largest growth first):');

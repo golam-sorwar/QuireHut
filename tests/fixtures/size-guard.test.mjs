@@ -70,6 +70,24 @@ test('adding a stray file larger than 3 MiB fails and reports its exact filename
   );
 });
 
+test('a shrinking installer cannot hide another download growing past three MB', (t) => {
+  const { pkgDir, baseline } = makeFixture(t);
+  const args = ['--package', pkgDir, '--target', 'windows-x64', '--baseline', baseline, '--max-growth-bytes', '3000000'];
+  const standard = join(pkgDir, 'standard.exe');
+  const full = join(pkgDir, 'full.exe');
+  writeFileSync(standard, Buffer.alloc(1000));
+  writeFileSync(full, Buffer.alloc(4000000));
+  assert.equal(runGuard([...args, '--update']).status, 0);
+  writeFileSync(full, Buffer.alloc(1000));
+  writeFileSync(standard, Buffer.alloc(3001000));
+  assert.equal(runGuard(args).status, 0);
+  writeFileSync(standard, Buffer.alloc(3001001));
+  const result = runGuard(args);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /standard\.exe.*3000001/);
+  assert.equal(runGuard([...args, '--reason', 'Added offline format support']).status, 0);
+});
+
 test('growth at or below 3 MiB passes cleanly', (t) => {
   const { pkgDir, baseline } = makeFixture(t);
 
