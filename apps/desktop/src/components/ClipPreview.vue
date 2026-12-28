@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /** Only the visible clip gets a decoder. Media stays behind the broker's handle-based range protocol. */
-import { computed, onUnmounted, ref, useTemplateRef, watch } from 'vue';
+import { computed, nextTick, onUnmounted, ref, useTemplateRef, watch, type VNode } from 'vue';
 import type { OpenedFile } from '@/bindings/OpenedFile';
 import type { OutputFile } from '@/bindings/OutputFile';
 import type { Operation } from '@/bindings/Operation';
@@ -35,6 +35,12 @@ const light = ref<(Shown & { from: number }) | null>(null);
 const src = computed(() => light.value?.url ?? mediaUrl(props.file.handle));
 const offset = computed(() => light.value?.from ?? 0);
 const result = ref('');
+/** A player that has left the page goes on loading until it is told to stop. */
+function unload({ el }: VNode) {
+  const player = el as HTMLMediaElement;
+  player.removeAttribute('src');
+  player.load();
+}
 watch(
   () => [props.output?.handle, props.output?.saved],
   async (_, __, cleanup) => {
@@ -42,8 +48,9 @@ watch(
     if (!props.output) return;
     let live = true;
     let h = '';
+    // The player goes first. One that is still loading would ask for a file that is gone.
     const release = () => {
-      if (h) void call('forget', { handles: [h] }).catch(() => undefined);
+      if (h) void nextTick(() => call('forget', { handles: [h] })).catch(() => undefined);
     };
     cleanup(() => {
       live = false;
@@ -320,6 +327,7 @@ watch([loud, wave, on], ([canvas, levels]) => {
           playsinline
           preload="metadata"
           aria-label="Original media"
+          @vue:before-unmount="unload"
           @error="failed = true"
           @loadedmetadata="readDuration"
           @timeupdate="checkEnd"
@@ -338,6 +346,7 @@ watch([loud, wave, on], ([canvas, levels]) => {
           playsinline
           preload="metadata"
           aria-label="Sample of the result"
+          @vue:before-unmount="unload"
           @error="sampleFailed = true"
         />
       </figure>
@@ -353,6 +362,7 @@ watch([loud, wave, on], ([canvas, levels]) => {
           playsinline
           preload="metadata"
           aria-label="Converted media"
+          @vue:before-unmount="unload"
           @error="outputFailed = true"
         />
       </figure>
