@@ -6,6 +6,7 @@ import type { ApiProject } from '@/bindings/ApiProject';
 import type { ApiEnvironment } from '@/bindings/ApiEnvironment';
 import type { ApiRequest } from '@/bindings/ApiRequest';
 import type { ApiField } from '@/bindings/ApiField';
+import { fieldSteps } from './path';
 import { isSecretEnvKey, isSecretHeaderName, isSecretQueryParam } from '@/lib/devtools';
 
 export type Secrets = Map<ApiField, string>;
@@ -14,6 +15,10 @@ export const languages = ['cURL', 'JavaScript', 'PHP', 'Laravel', 'Python', 'Dar
 export type Language = (typeof languages)[number];
 type Plain = Extract<ApiField, { kind: 'plain' }>;
 type VisibleRequest = Omit<ApiRequest, 'headers' | 'query'> & { headers: Plain[]; query: Plain[] };
+/** Values from an answer or a table. Braces in them are text, so that an answer can never name a secret and receive it. */
+export const asWritten = new WeakSet<ApiField>();
+/** How many variables may follow each other inside their values. */
+const deepest = 16;
 const variable = /\{\{\s*([^{}\r\n]{1,128}?)\s*\}\}/g;
 
 export function blankRequest(): ApiRequest {
@@ -171,7 +176,7 @@ export function unsafeRoute(route: MockRoute) {
     addressCredential(route.path) ||
     pasted(route.body) ||
     route.when?.some(
-      ({ field, equals }) => field.split('.').some(sensitive) || pastedField({ kind: 'plain', name: field, value: equals }),
+      ({ field, equals }) => fieldSteps(field).some(sensitive) || pastedField({ kind: 'plain', name: field, value: equals }),
     ) ||
     route.headers.some((field) => field.kind === 'secret' || sensitive(field.name) || pastedField(field))
   );
@@ -250,8 +255,8 @@ export function secretProblem(project: ApiProject, values: Secrets = new Map()):
   if (sign) return { text: 'Use a secret variable for sign-in. Remove credentials from the server address.', place: sign };
   const unsafeCheck = ({ kind, field, value }: ApiCheck) =>
     [kind, field, value].some(pasted) ||
-    (kind !== 'capture' && literal(field.split('.').at(-1) ?? field, value)) ||
-    (kind === 'capture' && (sensitive(value) || field.split('.').some(sensitive)));
+    (kind !== 'capture' && literal(fieldSteps(field).at(-1) ?? field, value)) ||
+    (kind === 'capture' && (sensitive(value) || fieldSteps(field).some(sensitive)));
   const named =
     (pasted(project.name) && 'the project name') ||
     nth(
@@ -279,13 +284,24 @@ export function secretProblem(project: ApiProject, values: Secrets = new Map()):
   }
 }
 
-/** The names between double braces in a request, each once and in the order they are written. */
-export function usedVariables(request: ApiRequest) {
+const namesIn = (text: string) => Array.from(text.matchAll(variable), (m) => m[1]!);
+/**
+ * The names between double braces in a request, each once and in the order they are written. The names inside the values of
+ * `list` follow them.
+ */
+export function usedVariables(request: ApiRequest, list: readonly ApiField[] = []) {
   const { address, query, headers, body, fields, variables, format, signIn } = request;
   const texts = [address, body, format === 'graphql' ? (variables ?? '') : ''];
   for (const f of [...query, ...headers, ...(fields ?? [])]) texts.push(f.name, f.kind === 'plain' ? f.value : '');
   if (signIn && signIn.kind !== 'none') texts.push('{{' + signIn.slot + '}}');
-  return [...new Set(texts.flatMap((text) => Array.from(text.matchAll(variable), (m) => m[1]!)))];
+  const names = new Set(texts.flatMap(namesIn));
+  const values = new Map(list.map((f) => [f.name.trim(), f]));
+  // A set also visits what is added while it is read, and each name only once.
+  for (const name of names) {
+    const field = values.get(name);
+    if (field?.kind === 'plain' && !asWritten.has(field)) for (const inner of namesIn(field.value)) names.add(inner);
+  }
+  return [...names];
 }
 
 export function prepare(input: ApiRequest, environment: ApiEnvironment, values: Secrets) {
@@ -302,26 +318,42 @@ export function prepare(input: ApiRequest, environment: ApiEnvironment, values: 
   function resolve(preview: boolean): VisibleRequest {
     // Limit expansion even when a short project repeats one very large variable many times.
     let budget = 4 << 20;
-    function value(field: ApiField | undefined, name: string) {
+    /** `through` holds the variables whose values lead here. */
+    function value(field: ApiField | undefined, name: string, through: ApiField[] = []): string {
       const privateValue = field?.kind === 'secret';
       const text = privateValue ? values.get(field) : field?.value;
-      if (!text) missing.add(name);
-      if (!text || (privateValue && preview)) return '{{' + name + '}}';
+      const outer = through.find((f) => f.kind === 'secret');
+      // A name inside a secret value is a part of the secret. Say which secret, not what is in it.
+      if (!text && outer) problems.add('The value of ' + outer.name.trim() + ' uses a variable that has no value.');
+      else if (!text) missing.add(name);
+      if (!text || !field || (privateValue && preview)) return '{{' + name + '}}';
+      const round = through.includes(field);
+      if (round || through.length >= deepest) {
+        const place = (outer ?? (round ? field : through.at(-1)!)).name.trim();
+        problems.add(
+          round
+            ? 'The value of ' + place + ' leads back to itself. Enter it without that variable.'
+            : 'Use fewer variables inside the value of ' + place + '.',
+        );
+        return '{{' + name + '}}';
+      }
       budget -= text.length;
       if (budget < 0) {
         problems.add('Use a smaller request.');
         return '';
       }
-      return text;
+      if (asWritten.has(field)) return text;
+      const whole = expand(text, [...through, field]);
+      if (privateValue) secrets.add(whole);
+      return whole;
     }
-    const expand = (source: string) => source.replace(variable, (_, name: string) => value(variables.get(name), name));
+    const expand = (source: string, through?: ApiField[]) =>
+      source.replace(variable, (_, name: string) => value(variables.get(name), name, through));
     function fields(list: ApiField[]): Plain[] {
       return list.map((f) => {
         const name = expand(f.name).trim();
         if (!name) problems.add('Give each field a name.');
-        const raw = f.kind === 'secret' ? value(f, f.name) : f.value;
-        const substitute = f.kind === 'plain' || (!preview && !!values.get(f));
-        return { kind: 'plain', name, value: substitute ? expand(raw) : raw };
+        return { kind: 'plain', name, value: f.kind === 'secret' ? value(f, f.name) : expand(f.value) };
       });
     }
     const sign = input.signIn;

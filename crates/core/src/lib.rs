@@ -19,6 +19,7 @@ pub mod size;
 pub mod transfer;
 pub mod units;
 
+pub use api_project::field_steps;
 pub use components::{Component, ComponentFile, ComponentKind, Components, InstalledComponent};
 pub use convert::*;
 pub use data::*;

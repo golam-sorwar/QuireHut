@@ -1,6 +1,38 @@
 //! Storage checks also run on worker input and on the broker's recovery path.
 use crate::{ApiCheck, ApiField, ApiMockRule, ApiProject, ApiRequest, ApiSignIn, FfError, MockRoute, Result};
 
+/// The names and numbers that lead to a value in an answer: `orders.0.id`, or `["a.b"].id` for a name that a dot cannot mark.
+/// Text that is not a complete path in this form is only parted at its dots.
+pub fn field_steps(path: &str) -> Vec<String> {
+    bracketed(path).unwrap_or_else(|| path.split('.').map(str::to_owned).collect())
+}
+
+fn bracketed(mut rest: &str) -> Option<Vec<String>> {
+    let mut steps = vec![];
+    loop {
+        if rest.starts_with("[\"") {
+            let mut names = serde_json::Deserializer::from_str(&rest[1..]).into_iter::<String>();
+            steps.push(names.next()?.ok()?);
+            rest = rest[1 + names.byte_offset()..].strip_prefix(']')?;
+            if rest.is_empty() {
+                return Some(steps);
+            }
+            if rest.starts_with("[\"") {
+                continue;
+            }
+            rest = rest.strip_prefix('.')?;
+        } else {
+            let end = [rest.find('.'), rest.find("[\"")].into_iter().flatten().min();
+            steps.push(rest[..end.unwrap_or(rest.len())].to_owned());
+            rest = &rest[end.unwrap_or(rest.len())..];
+            if rest.is_empty() {
+                return Some(steps);
+            }
+            rest = rest.strip_prefix('.').unwrap_or(rest);
+        }
+    }
+}
+
 fn sensitive(name: &str) -> bool {
     let key = name.trim().to_ascii_lowercase().replace(['-', '_', ' '], "");
     [
@@ -109,7 +141,7 @@ impl MockRoute {
             .or_else(|| contains_credentials(&self.body).then(|| "body".into()))
             .or_else(|| {
                 let unsafe_rule = |rule: &ApiMockRule| {
-                    rule.field.split('.').any(sensitive)
+                    field_steps(&rule.field).iter().any(|step| sensitive(step))
                         || contains_credentials(&rule.field)
                         || contains_credentials(&rule.equals)
                         || literal(&rule.field, &rule.equals)
@@ -147,7 +179,8 @@ impl ApiProject {
         let unsafe_check = |c: &ApiCheck| {
             c.kind != "capture"
                 && (contains_credentials(&c.value)
-                    || literal(&c.field, &c.value) && matches!(c.kind.as_str(), "equals" | "contains" | "header"))
+                    || field_steps(&c.field).last().is_some_and(|name| literal(name, &c.value))
+                        && matches!(c.kind.as_str(), "equals" | "contains" | "header"))
         };
         for (i, list) in self.checks.iter().flatten().enumerate() {
             if let Some(at) = list.iter().position(unsafe_check) {
@@ -194,7 +227,7 @@ mod tests {
             "body":"","format":"text"});
         let route = json!({"method":"GET","path":"/a","status":200,"headers":[],"body":"","delay":0,"table":null});
         let good = json!({"name":"Shop","environments":[{"name":"Local","variables":[]}],"requests":[request, request],
-            "samples":{"seed":1,"tables":[]},"routes":[route]});
+            "samples":{"seed":1,"tables":[]},"routes":[route],"checks":[]});
         let check = |project: &serde_json::Value| {
             serde_json::from_value::<ApiProject>(project.clone())
                 .unwrap()
@@ -211,6 +244,11 @@ mod tests {
                 "/requests/1/address",
                 json!("http://me:synthetic-only@localhost/"),
                 "request 2, address",
+            ),
+            (
+                "/checks",
+                json!([[], [{"kind":"equals","field":"user[\"token\"]","value":"synthetic-only"}]]),
+                "request 2, check 1",
             ),
             (
                 "/requests/1/headers",
@@ -238,5 +276,23 @@ mod tests {
         let mut project = good;
         project["requests"][1]["timeout"] = json!(900);
         assert!(check(&project).unwrap_err().to_string().contains("request 2"));
+    }
+
+    #[test]
+    fn a_path_can_name_every_key() {
+        for (path, steps) in [
+            ("orders.0.id", vec!["orders", "0", "id"]),
+            (r#"["a.b"]"#, vec!["a.b"]),
+            (r#"a["b c"]["d\"]"].0"#, vec!["a", "b c", "d\"]", "0"]),
+            (r#"a.[""].x"#, vec!["a", "", "x"]),
+            // Anything else keeps the meaning it had before.
+            ("a..b", vec!["a", "", "b"]),
+            ("items[0].id", vec!["items[0]", "id"]),
+            (r#"a["b.c"#, vec![r#"a["b"#, "c"]),
+            (r#"["a"]b.c"#, vec![r#"["a"]b"#, "c"]),
+            ("", vec![""]),
+        ] {
+            assert_eq!(field_steps(path), steps, "{path}");
+        }
     }
 }

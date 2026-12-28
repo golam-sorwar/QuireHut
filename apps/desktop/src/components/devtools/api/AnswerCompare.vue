@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue';
 import { compare } from '@/lib/studio/transform';
 import { defaults } from '@/lib/studio/document';
+import { fieldPath } from './path';
 import type { Other } from './response';
 /** What changed between this answer and an earlier one or a saved example. */
 const props = defineProps<{ status: number; body: string; others: readonly Other[] }>();
@@ -12,6 +13,11 @@ watch(
 );
 const other = computed(() => props.others[chosen.value]);
 const most = 100;
+const steps = (pointer: string) =>
+  pointer
+    .split('/')
+    .slice(1)
+    .map((step) => step.replaceAll('~1', '/').replaceAll('~0', '~'));
 const changes = computed(() => {
   const before = other.value?.body ?? '',
     after = props.body;
@@ -20,7 +26,7 @@ const changes = computed(() => {
     return compare(before, after, { ...defaults, compare: 'Semantic' })
       .diffs.slice(0, most + 1)
       .map((d) => ({
-        place: d.path ? d.path.slice(1).replaceAll('/', '.').replaceAll('~1', '/').replaceAll('~0', '~') : 'Whole answer',
+        place: fieldPath(steps(d.path)) || 'Whole answer',
         before: d.left,
         after: d.right,
       }));

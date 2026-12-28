@@ -6,10 +6,13 @@ import { useSession } from './session';
 /** The variables that this request uses, with their values. A press leads to where the value is entered. */
 const { project, selected, active, environment, credentials, captures, ready, editVariable } = useSession();
 const chips = computed(() => {
-  const names = usedVariables(readyRequest(project.value, selected.value));
+  const kept = captures.value.get(environment.value);
+  const names = usedVariables(
+    readyRequest(project.value, selected.value),
+    active.value.variables.filter((f) => !kept?.has(f.name.trim())),
+  );
   if (!names.length) return [];
   const own = new Map(active.value.variables.map((f) => [f.name.trim(), f]));
-  const kept = captures.value.get(environment.value);
   return names.map((name) => {
     const field = own.get(name);
     if (field?.kind === 'secret') return { name, secret: true, value: credentials.get(field) ? 'Hidden' : '' };

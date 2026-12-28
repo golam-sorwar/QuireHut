@@ -1,4 +1,5 @@
 import type { ApiCheck } from '@/bindings/ApiCheck';
+import type { ApiField } from '@/bindings/ApiField';
 import type { ApiEnvironment } from '@/bindings/ApiEnvironment';
 import type { ApiProject } from '@/bindings/ApiProject';
 import { call } from '@/lib/bridge';
@@ -6,7 +7,8 @@ import { isSecretEnvValue, MASKED_SECRET } from '@/lib/devtools';
 import { compactJson } from '@/lib/exact_json';
 import { limit, parse } from '@/lib/studio/document';
 import { validateSchema } from '@/lib/studio/schema';
-import { pastedField, sensitive } from './request';
+import { fieldSteps } from './path';
+import { asWritten, pastedField, sensitive } from './request';
 import { atPath } from './response';
 
 export interface Reply {
@@ -121,7 +123,7 @@ export function evaluate(response: Reply, checks: ApiCheck[], doc = checks.some(
             /^(?:\*+|\[redacted\])$/i.test(scalar) ||
             !/^[\w.-]{1,128}$/.test(value) ||
             sensitive(value) ||
-            field.split('.').some(sensitive) ||
+            fieldSteps(field).some(sensitive) ||
             isSecretEnvValue(scalar) ||
             pastedField({ kind: 'plain', name: value, value: scalar })
           )
@@ -156,6 +158,10 @@ export function evaluate(response: Reply, checks: ApiCheck[], doc = checks.some(
 export function withCaptured(env: ApiEnvironment, captured: Map<string, string>): ApiEnvironment {
   const fields = new Map(env.variables.map((v) => [v.name.trim(), v]));
   for (const [name, value] of captured)
-    if (fields.get(name)?.kind !== 'secret' && !sensitive(name)) fields.set(name, { kind: 'plain', name, value });
+    if (fields.get(name)?.kind !== 'secret' && !sensitive(name)) {
+      const field: ApiField = { kind: 'plain', name, value };
+      asWritten.add(field);
+      fields.set(name, field);
+    }
   return { ...env, variables: [...fields.values()] };
 }

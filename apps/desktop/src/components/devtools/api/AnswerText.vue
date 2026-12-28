@@ -37,11 +37,12 @@ const query = ref(''),
   at = ref(0);
 const most = 1000;
 const places = computed(() => {
-  const q = query.value.toLowerCase(),
-    text = props.text.toLowerCase(),
-    found: number[] = [];
-  if (!finding.value || !q) return found;
-  for (let i = text.indexOf(q); i >= 0 && found.length < most; i = text.indexOf(q, i + q.length)) found.push(i);
+  const found: { from: number; length: number }[] = [];
+  if (!finding.value || !query.value) return found;
+  // Not by lower case, because some letters get longer in it and every place after them would shift.
+  const q = new RegExp(query.value.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&'), 'giu');
+  for (let hit = q.exec(props.text); hit && found.length < most; hit = q.exec(props.text))
+    found.push({ from: hit.index, length: hit[0].length });
   return found;
 });
 function range(from: number, length: number) {
@@ -66,8 +67,8 @@ const marks = () => (typeof CSS === 'undefined' ? undefined : CSS.highlights);
 async function mark() {
   await nextTick();
   marks()?.delete('answer-found');
-  const from = places.value[at.value];
-  const spot = body.value && from !== undefined ? range(from, query.value.length) : undefined;
+  const place = places.value[at.value];
+  const spot = body.value && place ? range(place.from, place.length) : undefined;
   if (!spot) return;
   if (marks()) marks()!.set('answer-found', new Highlight(spot));
   else {

@@ -5,6 +5,7 @@ import type { MockRoute } from '@/bindings/MockRoute';
 import type { ApiField } from '@/bindings/ApiField';
 import AppIcon from '@/components/AppIcon.vue';
 import { addressCredential, methods, pastedField, sensitive, unsafeRoute } from './request';
+import { fieldSteps } from './path';
 import { mock, refresh, reset, routesFromRequests, start } from './mock';
 
 const props = defineProps<{ project: ApiProject }>();
@@ -39,7 +40,7 @@ const errors: Record<number, string> = {
   500: 'Internal server error',
 };
 function secretField(field: string) {
-  return field.split('.').some(sensitive);
+  return fieldSteps(field).some(sensitive);
 }
 const blocked = computed(() =>
   props.project.routes.some(

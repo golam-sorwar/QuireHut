@@ -4,7 +4,7 @@ import AppIcon from '@/components/AppIcon.vue';
 import ContextMenu from '@/components/work/ContextMenu.vue';
 import type { JsonRead } from '@/lib/exact_json';
 import { indexDocument } from '@/lib/studio/document';
-import { atPath } from './response';
+import { fieldPath } from './path';
 /** An answer as a list that folds. Each entry can give its path, as checks use it, and its value. */
 const props = defineProps<{ source: string; doc: JsonRead & { ok: true } }>();
 const emit = defineEmits<{ copy: [text: string] }>();
@@ -37,14 +37,21 @@ const filtered = computed(() => {
   }
   return out;
 });
-function path(row: Row) {
-  const parts: string[] = [];
-  for (let at = row; at.parent >= 0; at = rows.value[at.parent]!) parts.unshift(at.key);
-  return parts.join('.');
+function steps(row: Row) {
+  const list: Row[] = [];
+  for (let at = row; at.parent >= 0; at = rows.value[at.parent]!) list.unshift(at);
+  return list;
 }
+const path = (row: Row) => fieldPath(steps(row).map((at) => at.key));
+/** A name that comes twice has no path of its own, and a check cannot tell which of the two is meant. */
+const unclear = computed(() => {
+  const twice = new Set(rows.value.filter((r) => r.duplicate).map((r) => r.parent + ' ' + r.key));
+  return (row: Row) => twice.size > 0 && steps(row).some((at) => twice.has(at.parent + ' ' + at.key));
+});
+const reason = 'This name appears more than once, so a path cannot tell which value is meant.';
 function value(row: Row) {
-  const node = atPath(props.doc.root, path(row));
-  return node?.kind === 'string' ? node.value : props.source.slice(row.start, row.end);
+  const text = props.source.slice(row.start, row.end);
+  return row.kind === 'string' ? (JSON.parse(text) as string) : text;
 }
 function press(row: Row) {
   chosen.value = row;
@@ -61,7 +68,7 @@ const menu = useTemplateRef<InstanceType<typeof ContextMenu>>('menu'),
 function show(event: MouseEvent, row: Row) {
   chosen.value = row;
   void menu.value?.show(event, [
-    { label: 'Copy path', icon: 'link', run: () => emit('copy', path(row)) },
+    { label: 'Copy path', icon: 'link', disabled: unclear.value(row), run: () => emit('copy', path(row)) },
     { label: 'Copy value', icon: 'copy', run: () => emit('copy', value(row)) },
   ]);
 }
@@ -120,8 +127,16 @@ watch(finding, (on) => on && void nextTick(() => input.value?.focus()), { immedi
     <span v-else :class="row.kind">{{ row.preview }}</span>
   </button>
   <div v-if="chosen" class="path">
-    <code class="clip" :title="path(chosen)">{{ path(chosen) || 'Whole answer' }}</code>
-    <button v-if="chosen.parent >= 0" type="button" class="btn quiet" @click="emit('copy', path(chosen))">
+    <span v-if="unclear(chosen)" class="hint grow" role="status">{{ reason }}</span>
+    <code v-else class="clip" :title="path(chosen)">{{ path(chosen) || 'Whole answer' }}</code>
+    <button
+      v-if="chosen.parent >= 0"
+      type="button"
+      class="btn quiet"
+      :disabled="unclear(chosen)"
+      :title="unclear(chosen) ? reason : undefined"
+      @click="emit('copy', path(chosen))"
+    >
       <AppIcon name="link" :size="16" />Copy path
     </button>
     <button type="button" class="btn quiet" @click="emit('copy', value(chosen))">
