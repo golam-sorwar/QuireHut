@@ -283,7 +283,7 @@ fn a_name_stands_for_cells_and_stays_while_a_formula_uses_it() {
     assert!(steps(&used, "Data", gone.clone())
         .unwrap_err()
         .to_string()
-        .contains("uses this name"));
+        .contains("still uses this name"));
     let gone = steps(&made, "Data", gone).unwrap();
     assert!(!parts_of(&gone)["xl/workbook.xml"].contains("definedName"));
     for wrong in ["A1", "R1C1", "r", "C", "2nd", "two words", "TRUE", "a-b", "", "AB12"] {
@@ -477,6 +477,31 @@ fn rules_of_newer_versions_go_with_the_others() {
     ))
     .unwrap();
     assert!(xml.contains(r#"type="dataBar" priority="3" id="{A}""#), "{xml}");
+}
+#[test]
+fn a_name_stays_while_another_name_a_chart_or_a_link_uses_it() {
+    let source = sheet("Item,Number\nA,1\nB,2\n");
+    let name = |n: &str, to: &str| format!(r#"<definedName name="{n}">{to}</definedName>"#);
+    let gone = json!([{"op":"name","name":"sales"}]);
+    let own = name("Sales", "Data!$B$2:$B$3");
+    let plain = by_hand(&source, ("<worksheet ", "<worksheet "), &own);
+    assert!(steps(&plain, "Data", gone.clone()).is_ok());
+    let second = by_hand(
+        &source,
+        ("<worksheet ", "<worksheet "),
+        &(own.clone() + &name("Total", "SUM(Sales)")),
+    );
+    let link = r#"</sheetData><hyperlinks><hyperlink ref="A1" location="Sales"/></hyperlinks>"#;
+    let linked = by_hand(&source, ("</sheetData>", link), &own);
+    let mut parts: Vec<_> = parts_of(&plain).into_iter().map(|(n, t)| (n, t.into_bytes())).collect();
+    let chart =
+        br#"<c:chartSpace xmlns:c="u:c"><c:val><c:numRef><c:f>Plan.xlsx!Sales</c:f></c:numRef></c:val></c:chartSpace>"#;
+    parts.push(("xl/charts/chart1.xml".into(), chart.to_vec()));
+    let charted = package(&parts).unwrap();
+    for made in [second, linked, charted] {
+        let said = steps(&made, "Data", gone.clone()).unwrap_err().to_string();
+        assert!(said.contains("still uses this name"), "{said}");
+    }
 }
 #[test]
 fn what_a_protected_sheet_allows_is_kept_while_the_protection_is_off() {

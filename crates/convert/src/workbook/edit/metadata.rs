@@ -6,7 +6,7 @@ use crate::workbook::aside::print_names;
 use structure::Change;
 const TYPES: &str = "[Content_Types].xml";
 const RELS: &str = "xl/_rels/workbook.xml.rels";
-const INDEX: &str = "xl/workbook.xml";
+pub(super) const INDEX: &str = "xl/workbook.xml";
 
 #[derive(Deserialize, Debug)]
 #[serde(

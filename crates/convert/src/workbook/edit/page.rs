@@ -426,21 +426,37 @@ pub(super) fn define(index: &str, names: &[Name]) -> Result<String> {
     }
     Ok(out)
 }
-/// Refuses to take a name away while a formula still says it.
+/// Refuses to take a name away while something in the workbook still says it.
 pub(super) fn unused(book: &mut Book, changed: &HashMap<String, String>, name: &str) -> Result<()> {
     let name = name.to_lowercase();
-    for (_, path) in book.sheets.clone() {
+    let mut places: Vec<String> = book.sheets.iter().map(|(_, path)| path.clone()).collect();
+    places.push(metadata::INDEX.to_owned());
+    // Charts and pivot tables name their cells too.
+    let others = book.pack.names().into_iter();
+    places.extend(others.filter(|p| {
+        let p = p.to_lowercase();
+        let named = ["xl/charts/", "xl/tables/", "xl/pivotcache/pivotcachedefinition"];
+        named.iter().any(|n| p.starts_with(n)) && p.ends_with(".xml")
+    }));
+    let word = |c: char| c.is_alphanumeric() || c == '_' || c == '.';
+    let says = |f: &str| f.to_lowercase().split(|c| !word(c)).any(|w| w == name);
+    let lower = |n: El, key: &str| n.at(key).map(str::to_lowercase);
+    for path in places {
         let text = part(book, changed, &path)?;
         if !text.to_lowercase().contains(&name) {
             continue;
         }
         let doc = tree(&text)?;
-        let word = |c: char| c.is_alphanumeric() || c == '_' || c == '.';
-        let says = |f: &str| f.to_lowercase().split(|c| !word(c)).any(|w| w == name);
-        let formulas = doc.descendants().filter(|n| n.tag_name().name().starts_with('f'));
-        if formulas.filter(|n| n.is_element()).any(|n| says(&n.words())) {
+        let uses = |n: El| match n.tag_name().name() {
+            "definedName" => lower(n, "name").as_deref() != Some(&name) && says(&n.words()),
+            "hyperlink" => n.at("location").is_some_and(says),
+            "cfvo" => n.at("val").is_some_and(says),
+            "worksheetSource" => lower(n, "name").as_deref() == Some(&name),
+            tag => (tag.starts_with('f') || tag == "calculatedColumnFormula") && says(&n.words()),
+        };
+        if doc.descendants().filter(|n| n.is_element()).any(uses) {
             return Err(FfError::invalid(
-                "A formula uses this name. Change the formula before you remove the name.",
+                "A formula, chart or link still uses this name. Change it before you remove the name.",
             ));
         }
     }
