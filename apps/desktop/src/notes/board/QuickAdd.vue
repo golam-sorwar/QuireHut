@@ -122,4 +122,8 @@ function details() {
   background: var(--warn-tint);
   border-radius: 6px;
 }
+input::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
 </style>

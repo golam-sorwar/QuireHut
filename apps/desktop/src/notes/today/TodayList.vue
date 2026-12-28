@@ -170,7 +170,6 @@ p {
 .task > .grow {
   display: grid;
   min-width: 0;
-  gap: 4px;
 }
 .name,
 .origin {
@@ -178,6 +177,8 @@ p {
   color: inherit;
   padding: 0;
   display: block;
+  /* Two places to press lie over each other, so each is large enough on its own. */
+  min-height: 24px;
 }
 .name {
   font-size: 14px;
