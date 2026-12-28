@@ -7,6 +7,7 @@ import { label } from '@/lib/shortcuts';
 import BodyEditor from './BodyEditor.vue';
 import CheckEditor from './CheckEditor.vue';
 import FieldList from './FieldList.vue';
+import SchemaHelp from './SchemaHelp.vue';
 import SignIn from './SignIn.vue';
 import VariableChips from './VariableChips.vue';
 import VariableHints from './VariableHints.vue';
@@ -105,6 +106,17 @@ function replaceBody() {
   uploads.value.splice(0);
   request.value.format = pendingFormat.value;
   pendingFormat.value = '';
+}
+const schema = ref(false);
+function insertField(text: string, group: string) {
+  const body = editor.value?.querySelector<HTMLTextAreaElement>('textarea#api-body');
+  if (!request.value.body.trim() || !body) {
+    request.value.body = (group === 'Mutation' ? 'mutation' : 'query') + ' {\n  ' + text + '\n}\n';
+    return;
+  }
+  body.focus();
+  body.setRangeText(text, body.selectionStart, body.selectionEnd, 'end');
+  body.dispatchEvent(new Event('input', { bubbles: true }));
 }
 async function copyCode() {
   const result = await copyToClipboard(examples.value[language.value], true);
@@ -205,6 +217,16 @@ async function copyCode() {
       >
         {{ part }}
       </button>
+      <button
+        v-if="tab === 'Body' && request.format === 'graphql'"
+        type="button"
+        class="btn quiet schema-toggle"
+        title="Show the fields of this server"
+        :aria-pressed="schema"
+        @click="schema = !schema"
+      >
+        <AppIcon name="book" :size="16" />Schema
+      </button>
       <select v-if="tab === 'Body'" class="select kind" aria-label="Body type" :value="request.format" @change="changeFormat">
         <option value="xml">XML</option>
         <option value="multipart">Multipart</option>
@@ -242,6 +264,12 @@ async function copyCode() {
         :request="request"
         :credentials="credentials"
         :uploads="uploads"
+      />
+      <SchemaHelp
+        v-if="tab === 'Body' && request.format === 'graphql' && schema"
+        :key="selected"
+        :blocked="blocked"
+        @insert="insertField"
       />
       <template v-if="tab === 'Code'">
         <div class="line">
