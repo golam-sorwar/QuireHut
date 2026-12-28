@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { eligible, repo, owner, squashMessage, squashTitle } from './owner-merge.mjs';
+import { eligible, merge, refreshPause, repo, owner, squashMessage, squashTitle } from './owner-merge.mjs';
 import { isPaused, squashFits } from './automation-policy.mjs';
 import { onSite, sizes } from './release-site.mjs';
 
@@ -173,4 +173,94 @@ test('a configured service identity can open a trusted work branch pull request'
   assert.throws(() => ready({ user: { login: 'other[bot]', type: 'Bot' } }));
   assert(isPaused({ QUIREHUT_AUTOMATION_PAUSED: 'true' }));
   assert(!isPaused({ QUIREHUT_AUTOMATION_PAUSED: 'false' }));
+});
+
+test('a service-identity merge reads the live pause switch and stops when it cannot be confirmed', async () => {
+  const service = {
+    GITHUB_ACTOR: 'quirehut-bot[bot]',
+    QUIREHUT_SERVICE_IDENTITY: 'quirehut-bot[bot]',
+    QUIREHUT_AUTOMATION_PAUSED: 'false',
+  };
+  refreshPause({ ...service }, () => 'false');
+  assert.throws(() => refreshPause({ ...service }, () => 'true'), /paused/);
+  assert.throws(
+    () =>
+      refreshPause({ ...service }, () => {
+        throw new Error('unreadable');
+      }),
+    /paused/,
+  );
+  refreshPause({ ...service, GITHUB_ACTOR: owner }, () => {
+    throw new Error('owner emergency path');
+  });
+
+  const writes = [];
+  const open = {
+    ...pr,
+    mergeable: true,
+    commits: 1,
+    body: 'Keep the reader smooth.',
+    user: { login: 'quirehut-bot[bot]', type: 'Bot' },
+  };
+  const io = (live) => ({
+    readPause: () => live,
+    api: (path, body, method) => {
+      if (method === 'PUT') writes.push(path);
+      if (path === 'pulls/7') return open;
+      throw new Error('Unexpected API query: ' + path);
+    },
+    gh: () => {
+      throw new Error('Unexpected GitHub query');
+    },
+  });
+  await assert.rejects(merge(7, sha, base, true, 1, { ...service }, io('true')), /paused/);
+  await assert.rejects(
+    merge(7, sha, base, true, 1, { ...service }, {
+      ...io('false'),
+      readPause: () => {
+        throw new Error('unreadable');
+      },
+    }),
+    /paused/,
+  );
+  assert.deepEqual(writes, []);
+});
+
+test('a service-identity merge rechecks the live pause switch immediately before writing', async () => {
+  const service = {
+    GITHUB_ACTOR: 'quirehut-bot[bot]',
+    QUIREHUT_SERVICE_IDENTITY: 'quirehut-bot[bot]',
+    QUIREHUT_AUTOMATION_PAUSED: 'false',
+  };
+  const writes = [];
+  let reads = 0;
+  const open = {
+    ...pr,
+    mergeable: true,
+    commits: 1,
+    body: 'Keep the reader smooth.',
+    user: { login: 'quirehut-bot[bot]', type: 'Bot' },
+  };
+  await assert.rejects(
+    merge(7, sha, base, true, 1, service, {
+      readPause: () => (++reads === 1 ? 'false' : 'true'),
+      api: (path, body, method) => {
+        if (method === 'PUT') writes.push(path);
+        if (path === 'pulls/7') return open;
+        if (path.startsWith('actions/workflows/ci.yml/runs?')) return { workflow_runs: [run] };
+        if (path === 'actions/runs/9/attempts/2/jobs?per_page=100') return { jobs: [check], total_count: 1 };
+        if (path === 'pulls/7/commits?per_page=100')
+          return [{ author: { login: 'quirehut-bot[bot]' }, committer: { login: 'quirehut-bot[bot]' }, commit: { message: 'Keep the reader smooth' } }];
+        if (path === 'commits/main') return { sha: base };
+        throw new Error('Unexpected API query: ' + path);
+      },
+      gh: () =>
+        JSON.stringify({
+          data: { repository: { pullRequest: decision } },
+        }),
+    }),
+    /paused/,
+  );
+  assert.equal(reads, 2);
+  assert.deepEqual(writes, []);
 });

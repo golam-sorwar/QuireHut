@@ -6,9 +6,11 @@ import { pathToFileURL } from 'node:url';
 import {
   assertCleanAttribution,
   authorizeActor,
+  isOwnerLogin,
   isPaused,
   isTrustedLogin,
   owner,
+  pauseVariable,
   repo,
   squashFits,
   squashMessage,
@@ -30,6 +32,43 @@ export function api(path, body, method = body ? 'POST' : 'GET') {
     stdio: ['pipe', 'pipe', 'inherit'],
   });
   return output && JSON.parse(output);
+}
+
+function pauseToken(env = process.env) {
+  return env.QUIREHUT_VARIABLES_TOKEN || env.GH_TOKEN || env.GITHUB_TOKEN || '';
+}
+
+export function readPauseVariable(env = process.env) {
+  const token = pauseToken(env);
+  assert(token, 'The pause switch could not be read');
+  try {
+    const output = execFileSync('gh', ['api', 'repos/' + repo + '/actions/variables/' + pauseVariable], {
+      encoding: 'utf8',
+      timeout: 60000,
+      maxBuffer: 8 << 20,
+      env: { ...process.env, GH_TOKEN: token, GITHUB_TOKEN: token },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    const variable = JSON.parse(output);
+    assert.equal(typeof variable?.value, 'string');
+    return variable.value;
+  } catch (error) {
+    const text = String(error.stderr ?? '') + String(error.stdout ?? '') + String(error.message ?? '');
+    if (/\b404\b/.test(text) || /Not Found/i.test(text)) return '';
+    throw new Error('The pause switch could not be read');
+  }
+}
+
+export function refreshPause(env = process.env, read = readPauseVariable) {
+  if (isOwnerLogin(env.GITHUB_ACTOR)) return env;
+  try {
+    env[pauseVariable] = read(env);
+    delete env.QUIREHUT_PAUSE_UNREADABLE;
+  } catch {
+    env.QUIREHUT_PAUSE_UNREADABLE = 'true';
+  }
+  if (isPaused(env)) throw new Error('Automation is paused');
+  return env;
 }
 
 export function eligible(pr, sha, base, decision, run, jobs, env = process.env) {
@@ -74,20 +113,23 @@ export function eligible(pr, sha, base, decision, run, jobs, env = process.env) 
   );
 }
 
-export async function merge(number, sha, base, auto = true, polls = 120, env = process.env) {
+export async function merge(number, sha, base, auto = true, polls = 120, env = process.env, io = {}) {
   assert.match(String(number), /^[1-9]\d*$/);
   const path = 'pulls/' + number;
+  const get = io.api ?? api;
+  const runGh = io.gh ?? gh;
+  const readPause = io.readPause ?? readPauseVariable;
   for (let i = 0; i < polls; i++) {
     if (i) await sleep(45000);
-    const pr = api(path);
+    const pr = get(path);
     assert.equal(String(pr.number), String(number));
     assert.equal(pr.head.sha, sha);
     if (pr.merged) return pr.merge_commit_sha;
     assert.equal(pr.state, 'open');
     if (!auto) continue;
-    if (isPaused(env) && env.GITHUB_ACTOR !== owner) throw new Error('Automation is paused');
+    refreshPause(env, readPause);
     const decision = JSON.parse(
-      gh(
+      runGh(
         'api',
         'graphql',
         '-F',
@@ -96,25 +138,26 @@ export async function merge(number, sha, base, auto = true, polls = 120, env = p
         'query=query($pr:Int!){repository(owner:"golam-sorwar",name:"QuireHut"){pullRequest(number:$pr){headRefOid baseRefOid mergeStateStatus reviewDecision}}}',
       ),
     ).data.repository.pullRequest;
-    const [run] = api('actions/workflows/ci.yml/runs?event=pull_request&head_sha=' + sha + '&per_page=1').workflow_runs;
+    const [run] = get('actions/workflows/ci.yml/runs?event=pull_request&head_sha=' + sha + '&per_page=1').workflow_runs;
     if (run?.conclusion !== 'success') continue;
-    const { jobs, total_count } = api('actions/runs/' + run.id + '/attempts/' + run.run_attempt + '/jobs?per_page=100');
+    const { jobs, total_count } = get('actions/runs/' + run.id + '/attempts/' + run.run_attempt + '/jobs?per_page=100');
     assert.equal(jobs.length, total_count);
     if (!eligible(pr, sha, base, decision, run, jobs, env)) continue;
-    const commits = api(path + '/commits?per_page=100');
+    const commits = get(path + '/commits?per_page=100');
     assert(
       commits.length === pr.commits &&
         commits.length &&
         commits.every((c) => isTrustedLogin(c.author?.login, env) && c.committer?.login !== 'dependabot[bot]'),
     );
     for (const commit of commits) assertCleanAttribution(commit.commit?.message ?? '');
-    assert.equal(api('commits/main').sha, base);
+    assert.equal(get('commits/main').sha, base);
     const commit_title = squashTitle(pr.title, pr.number);
     assert(commit_title.length <= 72);
     const commit_message = squashMessage(pr.body);
-    const result = api(path + '/merge', { sha, merge_method: 'squash', commit_title, commit_message }, 'PUT');
+    refreshPause(env, readPause);
+    const result = get(path + '/merge', { sha, merge_method: 'squash', commit_title, commit_message }, 'PUT');
     assert.equal(result.merged, true);
-    assert.equal(api(path).merge_commit_sha, result.sha);
+    assert.equal(get(path).merge_commit_sha, result.sha);
     return result.sha;
   }
   throw new Error('Waiting for review, required checks or merge of PR #' + number + '. No rule was bypassed.');

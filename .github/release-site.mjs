@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { curl } from '../scripts/download.mjs';
 import { checkAssets, files } from './verify-release.mjs';
 import { currentPolicyRevision, isOwnerLogin, isPaused, isTrustedLogin, repo } from './automation-policy.mjs';
-import { api, gh, merge } from './owner-merge.mjs';
+import { api, gh, merge, owner } from './owner-merge.mjs';
 
 const index = 'docs/.vitepress/release-assets.json';
 const read = (file) => readFileSync(file, 'utf8');
@@ -69,6 +69,11 @@ export function checkManifest(release, version, sha, manifest, notes) {
   assert.equal(hash.digest('hex'), manifest, 'Public assets changed since verification');
 }
 
+export function metadataPullsPath(ref) {
+  assert.match(ref, /^work\/downloads-v\d+\.\d+\.\d+$/);
+  return 'pulls?state=all&base=main&head=' + owner + ':' + ref;
+}
+
 async function updateMetadata(main, ref, { sha, version, data, author, manifest, report }) {
   const title = 'Show download sizes for QuireHut ' + version;
   const tree = api('git/trees', {
@@ -89,7 +94,7 @@ async function updateMetadata(main, ref, { sha, version, data, author, manifest,
     head = api('git/commits', { tree: tree.sha, parents: [sha], message: title, author, committer: author });
     api('git/refs', { ref: 'refs/heads/' + ref, sha: head.sha });
   }
-  const prs = api('pulls?state=all&base=main&head=' + author.name + ':' + ref);
+  const prs = api(metadataPullsPath(ref));
   assert(prs.length <= 1);
   const pr =
     prs[0] ??

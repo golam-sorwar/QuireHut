@@ -4,13 +4,21 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { repo, owner } from './owner-merge.mjs';
 import { files } from './verify-release.mjs';
-import { checkManifest, metadataRevision } from './release-site.mjs';
+import { checkManifest, metadataPullsPath, metadataRevision } from './release-site.mjs';
 
 const version = '1.2.3';
 const sha = 'a'.repeat(40);
 const merged = 'b'.repeat(40);
 const checksum = 'SHA256SUMS.txt';
 const digest = (value) => createHash('sha256').update(value).digest('hex');
+
+test('metadata pull requests are found by the repository owner, not the author login', () => {
+  assert.equal(metadataPullsPath('work/downloads-v' + version), 'pulls?state=all&base=main&head=' + owner + ':work/downloads-v' + version);
+  assert.throws(() => metadataPullsPath('work/other'));
+  const source = readFileSync('.github/release-site.mjs', 'utf8');
+  assert.match(source, /api\(metadataPullsPath\(ref\)\)/);
+  assert.doesNotMatch(source, /head=' \+ author\.name/);
+});
 
 test('only the protected metadata job receives the owner credential', () => {
   const workflow = readFileSync('.github/workflows/prepare-release.yml', 'utf8');

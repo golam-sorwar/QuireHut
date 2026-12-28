@@ -39,6 +39,7 @@ jobs:
       - run: node .github/owner-merge.mjs
         env:
           GH_TOKEN: ${{ github.token }}
+          QUIREHUT_VARIABLES_TOKEN: ${{ secrets.QUIREHUT_VARIABLES_TOKEN }}
           PR_HEAD: ${{ inputs.head }}
           PR_NUMBER: ${{ inputs.number }}
           QUIREHUT_AUTOMATION_PAUSED: ${{ vars.QUIREHUT_AUTOMATION_PAUSED }}
