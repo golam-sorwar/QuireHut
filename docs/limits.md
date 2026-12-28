@@ -85,6 +85,8 @@ A slow drive can take longer. If a review is partial, choose a smaller folder or
 
 ## PDFs
 
+The reader keeps a small set of nearby pages ready. A large page can still be read in smaller pieces at the same sharpness. Older pages load again when you return.
+
 | What | Limit | If you need more |
 | --- | --- | --- |
 | Blank pages added in one step | 1 million | Repeat the step |

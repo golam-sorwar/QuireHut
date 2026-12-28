@@ -44,7 +44,9 @@ Continue only if the checksum matches, you trust the source and your device poli
 
 Read long PDFs smoothly, keep private notes beside them and move a result straight into the next tool.
 
-- Scroll a PDF without gaps, resume where you stopped and mark pages in **My places**. Notes follow a PDF when you replace it in QuireHut. The PDF stays unchanged.
+- See a quick preview as scanned pages sharpen. The reader draws visible pages first and prepares the next area in the direction you scroll.
+- Use less memory when reading long PDFs. Automatic scrolling and file checks pause while the reader is hidden.
+- Resume where you stopped and mark pages in **My places**. Notes follow a PDF when you replace it in QuireHut. The PDF stays unchanged.
 - Compare a compressed PDF with the original at the same zoom before you save it.
 - Press **Space** to preview a file before renaming or packing it.
 - Try a batch on one file first. Retry only the files that failed.

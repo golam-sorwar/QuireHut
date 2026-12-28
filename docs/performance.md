@@ -10,6 +10,10 @@ In a [200 MB PDF rendering check](benchmarks.md#pdf-memory-on-macos), sharing th
 
 In a [12 MP AVIF encoding check](benchmarks.md#picture-encoding-on-macos), the median fell from 5.01 to 2.88 seconds. The encoded file was 2.9% smaller. Check fine detail in the exported picture before sharing.
 
+## Reading scans on Linux
+
+In a [scrolling check](benchmarks.md#scanned-pdf-scrolling-on-linux) at double display density, the number of samples without a page image fell from 269 to 32 out of 299. Previews filled 197 of the samples while details loaded. Frame times still varied, especially under load. A separate 600-cycle check measured 211 MiB of resident memory at the end and 26 MiB after the viewer stopped.
+
 ## QuireHut Computer Care
 
 On one Mac, [a grouped cache review](benchmarks.md#quirehut-computer-care-recovery-on-macos) measured 2,050 generated files in 0.34 seconds. Moving 2,048 of them took 15.00 seconds. Restoring them took 14.83 seconds. The files used little real space. These times measure a local move and restore, without a permanent deletion.

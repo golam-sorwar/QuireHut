@@ -6,7 +6,7 @@ import type { OpenedFile } from '@/bindings/OpenedFile';
 import { editorKey } from '@/lib/editor';
 import PdfEditor from '@/views/PdfEditor.vue';
 import { editors } from '@/lib/carry';
-import { handovers, modeSetters, unsaved, type Tab } from '@/lib/store';
+import { handovers, modeSetters, notices, unsaved, type Tab } from '@/lib/store';
 
 const bridge = vi.hoisted(() => ({
   reply: {} as Record<string, (a: never) => unknown>,
@@ -117,6 +117,7 @@ describe('form checks before saving', () => {
       field('secret', { typeName: 'password', value: '' }),
       field('name', { value: 'Other' }),
     ];
+    expect(mismatchedValues(opened, { missing: 'Ana' })).toEqual(['missing']);
     expect(mismatchedValues(opened, { amount: '10', day: '2026-03-09', total: '1', secret: 'hunter2', name: 'Ana' })).toEqual([
       'name',
     ]);
@@ -349,7 +350,7 @@ describe('filling fields on a page', () => {
 });
 
 describe('the guided fill panel', () => {
-  it('shows completion, goes to the next missing field and keeps contact choices private', async () => {
+  function mountPanel(pageCount = 1) {
     localStorage.clear();
     const entries = reactive<Record<string, string>>({}),
       fields = [
@@ -363,7 +364,7 @@ describe('the guided fill panel', () => {
         id: 's',
         tab: { session: { version: 1 } },
         info: computed(() => ({
-          pages: [{ width: 400, height: 600 }],
+          pages: Array.from({ length: pageCount }, () => ({ width: 400, height: 600 })),
           signed: false,
           encrypted: false,
           mayEdit: true,
@@ -384,12 +385,71 @@ describe('the guided fill panel', () => {
         failure: ref(null),
         contents: shallowReactive(new Map([[0, content]])),
         picked: ref(null),
-        load: vi.fn(() => Promise.resolve(content)),
+        load: vi.fn(async (_page: number): Promise<typeof content | null> => content),
         goTo,
         applyEntries: vi.fn(() => Promise.resolve(true)),
         edit: vi.fn(),
       };
     const w = mount(PdfInspector, { attachTo: document.body, global: { provide: { [editorKey]: ed } } });
+    return { w, ed, goTo, entries, content };
+  }
+
+  it('stops scanning pages when leaving Fill and resumes discovery when returning', async () => {
+    const { w, ed } = mountPanel(20);
+    try {
+      ed.formTool.value = 'text';
+      await flushPromises();
+      expect(ed.load.mock.calls.length).toBeLessThan(20);
+      ed.load.mockClear();
+      ed.formTool.value = 'fill';
+      await flushPromises();
+      expect(ed.load).toHaveBeenCalledTimes(20);
+    } finally {
+      w.unmount();
+    }
+  });
+
+  it('checks the last applied field even if another discovery starts, and reports incomplete checks', async () => {
+    const { w, ed, entries, content } = mountPanel(3);
+    try {
+      await flushPromises();
+      notices.splice(0);
+      const empty = { ...content, fields: [] };
+      let resume!: (page: typeof content) => void;
+      ed.load.mockImplementation(async (page) => (page === 2 ? content : empty));
+      ed.load.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resume = resolve;
+          }),
+      );
+      entries.name = 'Ana';
+      await flushPromises();
+      const apply = w.findAll('button').find((b) => b.text() === 'Apply 1 entry')!;
+      await apply.trigger('click');
+      await flushPromises();
+      ed.formTool.value = 'text';
+      await flushPromises();
+      ed.formTool.value = 'fill';
+      await flushPromises();
+      resume(empty);
+      await flushPromises();
+      expect(notices.at(-1)).toMatchObject({ title: 'Check the applied values', tone: 'error' });
+      ed.load.mockResolvedValueOnce(null);
+      await w
+        .findAll('button')
+        .find((b) => b.text() === 'Apply 1 entry')!
+        .trigger('click');
+      await flushPromises();
+      expect(notices.at(-1)).toMatchObject({ title: 'Could not verify all applied values', tone: 'error' });
+    } finally {
+      notices.splice(0);
+      w.unmount();
+    }
+  });
+
+  it('shows completion, goes to the next missing field and keeps contact choices private', async () => {
+    const { w, ed, goTo, entries } = mountPanel();
     await flushPromises();
     expect(w.get('[aria-label="Completion summary"]').text()).toContain('1 of 2 fields filled');
     expect(w.text()).toContain('Required still missing: name');

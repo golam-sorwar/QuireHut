@@ -1900,17 +1900,6 @@
   },
   {
    "type": "library",
-   "name": "float-ord",
-   "version": "0.3.2",
-   "licenses": [
-    {
-     "expression": "MIT  OR  Apache-2.0"
-    }
-   ],
-   "purl": "pkg:cargo/float-ord@0.3.2"
-  },
-  {
-   "type": "library",
    "name": "fnv",
    "version": "1.0.7",
    "licenses": [
@@ -6099,17 +6088,6 @@
   },
   {
    "type": "library",
-   "name": "tract-transformers",
-   "version": "0.23.12",
-   "licenses": [
-    {
-     "expression": "MIT OR Apache-2.0"
-    }
-   ],
-   "purl": "pkg:cargo/tract-transformers@0.23.12"
-  },
-  {
-   "type": "library",
    "name": "transpose",
    "version": "0.2.3",
    "licenses": [
@@ -7139,17 +7117,6 @@
     }
    ],
    "purl": "pkg:cargo/zocket@0.2.2"
-  },
-  {
-   "type": "library",
-   "name": "zopfli",
-   "version": "0.8.4",
-   "licenses": [
-    {
-     "expression": "Apache-2.0"
-    }
-   ],
-   "purl": "pkg:cargo/zopfli@0.8.4"
   },
   {
    "type": "library",

@@ -51,6 +51,8 @@
 
 ## 1.2.0 · Reading and next steps
 
+- See a quick preview while scanned PDF pages sharpen. The reader draws the visible area first and prepares more of the page in the direction you scroll.
+- Keep fewer old pages in memory. Pause automatic scrolling and file checks in hidden readers. Leaving Fill stops the background search for fields, while verification of applied values still checks every page.
 - Keep PDF pages in view during continuous scrolling and follow fast Page Up and Page Down presses. Read and edit signed PDFs without repeated banners. Signature controls fit in narrow windows and edits still save to a separate copy.
 - Keep private reading notes separate for PDFs with the same name. Notes and your last page follow a PDF when you replace it in QuireHut. Review earlier notes after an outside change, including notes on missing pages. Check how many notes will be deleted before clearing them or turning off file history.
 - Clear private notes and turn off file history even when the saved notes are damaged. Settings says so first, and nothing is deleted without a second confirmation. If another program holds the notes, you can try again.

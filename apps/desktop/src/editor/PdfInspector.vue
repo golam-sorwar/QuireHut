@@ -161,7 +161,11 @@ export function mismatchedValues(fields: FormField[], wanted: Record<string, str
   const out: string[] = [];
   for (const [name, value] of Object.entries(wanted)) {
     const f = fields.find((x) => x.name === name);
-    if (!f || f.typeName === 'password') continue;
+    if (!f) {
+      out.push(name);
+      continue;
+    }
+    if (f.typeName === 'password') continue;
     const got = f.value.trim(),
       want = value.trim();
     if (!got && want) {
@@ -533,22 +537,30 @@ const changed = computed(() => Object.keys(ed.entries).length);
 const fields = ref<FormField[]>([]),
   confirmFlatten = ref(false);
 let reading = 0;
-async function readFields(): Promise<FormField[]> {
+async function readFields(purpose: 'discover' | 'verify' = 'discover'): Promise<FormField[] | null> {
   const mine = ++reading,
+    version = ed.tab.session.version,
     list: FormField[] = [];
   for (let p = 0; p < info.value.pages.length; p++) {
     const c = await ed.load(p);
-    if (mine !== reading) return list;
-    if (c) list.push(...c.fields);
+    // Only discovery can be superseded. Verification needs every page from
+    // the same revision even when the person switches tools.
+    if (!c || version !== ed.tab.session.version || (purpose === 'discover' && mine !== reading)) return null;
+    list.push(...c.fields);
   }
   if (mine === reading) fields.value = list;
   return list;
 }
 watch(
   [mode, () => ed.formTool.value, () => ed.tab.session.version],
-  () => {
+  (_, __, cleanup) => {
     confirmFlatten.value = false;
-    if (mode.value === 'form' && ed.formTool.value === 'fill') void readFields();
+    if (mode.value === 'form' && ed.formTool.value === 'fill') {
+      void readFields();
+      cleanup(() => {
+        reading++;
+      });
+    }
   },
   { immediate: true },
 );
@@ -664,7 +676,11 @@ async function fill() {
   const wanted = { ...ed.entries };
   if (!Object.keys(wanted).length) return;
   if (!(await ed.applyEntries())) return;
-  const reopened = await readFields();
+  const reopened = await readFields('verify');
+  if (!reopened) {
+    notify('Could not verify all applied values', 'Review the fields before saving a copy.', 'error');
+    return;
+  }
   await nextTick();
   if (
     returnFocus &&

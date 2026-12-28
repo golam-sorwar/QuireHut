@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import { deepEqual, equal, fail, match, notEqual, ok, rejects, throws } from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { github, prepare, requiredJobs } from './prepare-release.mjs';
@@ -1218,8 +1218,12 @@ test('a downloaded installer runs again although the upload took its permission,
     const tried = mkdtempSync(join(top, 'tried '));
     for (const dir of ['installers', 'tools']) {
       mkdirSync(join(tried, dir));
-      for (const name of readdirSync(join(built, dir)))
-        writeFileSync(join(tried, dir, name), readFileSync(join(built, dir, name)), { mode: 0o644 });
+      for (const name of readdirSync(join(built, dir))) {
+        const file = join(tried, dir, name);
+        writeFileSync(file, readFileSync(join(built, dir, name)));
+        // Simulate the runner's artifact permissions even under a private local umask.
+        chmodSync(file, 0o644);
+      }
     }
     good(bash(tried, stepScript('try-linux', 'Check the downloaded files against the checksums of the build'), { SUMS: sums }));
     return tried;
@@ -1230,7 +1234,7 @@ test('a downloaded installer runs again although the upload took its permission,
 
   const allow = stepScript('try-linux', 'Allow the downloaded AppImage to run');
   ok(!/chmod[^\n]*(?:-R|\*)/.test(allow));
-  good(bash(tried, allow));
+  good(bash(tried, 'umask 022\n' + allow));
   equal(good(spawnSync(image, { encoding: 'utf8' })), 'AppImage\n');
   for (const name of names) {
     const file = join(tried, 'installers', name);

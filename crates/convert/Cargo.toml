@@ -14,7 +14,7 @@ serde.workspace = true
 serde_json.workspace = true
 roxmltree = "0.21"
 lopdf = { version = "0.48", default-features = false }
-zip = { version = "9", default-features = false, features = ["deflate"] }
+zip.workspace = true
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 tempfile.workspace = true
 sha2 = "0.11"

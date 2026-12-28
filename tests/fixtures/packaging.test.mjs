@@ -136,6 +136,7 @@ test('packaging works in a folder with spaces and signs that a shell would read'
     };
     mkdirSync(join(work, 'scripts'), { recursive: true });
     copyFileSync(join(root, 'scripts/package.mjs'), join(work, 'scripts/package.mjs'));
+    copyFileSync(join(root, 'scripts/size-guard.mjs'), join(work, 'scripts/size-guard.mjs'));
     put('packaging/engines.json', JSON.stringify({ languages: 'eng' }));
     // Stand-ins that only write down how they were started.
     const note = (name) => `require('node:fs').appendFileSync(${JSON.stringify(join(work, 'calls.txt'))}, JSON.stringify({ name: '${name}', args: process.argv.slice(2), cwd: process.cwd(), flags: process.env.CARGO_ENCODED_RUSTFLAGS, plain: process.env.RUSTFLAGS }) + '\\n');\n`;

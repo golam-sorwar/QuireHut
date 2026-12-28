@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Checks built package and asset sizes against packaging/size-baseline.json.
 // Enforce the budget on each download as well as the total. Show which files grew.
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, appendFileSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { createReadStream, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, appendFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -85,6 +86,32 @@ export function measurePath(targetPath) {
     parts,
     files,
   };
+}
+
+/** Report byte-identical shared libraries under the installed app, ignoring aliases. */
+export async function duplicateLibraries(folder) {
+  const groups = new Map(), seen = new Set(), copies = [];
+  for (const [file, size] of Object.entries(measurePath(folder).files)) {
+    if (!size || !/\.(?:dll|dylib|so(?:\.\d+)*)$/i.test(file)) continue;
+    const { dev, ino } = lstatSync(join(folder, file), { bigint: true });
+    const id = `${dev}/${ino}`;
+    if (ino && seen.has(id)) continue;
+    seen.add(id);
+    if (!groups.has(size)) groups.set(size, []);
+    groups.get(size).push(file);
+  }
+  for (const [bytes, files] of groups) {
+    if (files.length === 1) continue;
+    const hashes = new Map();
+    for (const file of files) {
+      const hash = createHash('sha256');
+      for await (const chunk of createReadStream(join(folder, file))) hash.update(chunk);
+      const digest = hash.digest('hex');
+      if (hashes.has(digest)) copies.push({ original: hashes.get(digest), file, bytes });
+      else hashes.set(digest, file);
+    }
+  }
+  return copies;
 }
 
 /** Normalises Vite-style content-hashed asset names (e.g. index-Ab12_Cd3.js) for rename matching. */

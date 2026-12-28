@@ -91,6 +91,33 @@ pub fn info(doc: &Doc) -> Result<PdfInfo> {
     })
 }
 
+/// A hint for the viewer. Look up a flattened page directly, without walking its
+/// content or collecting every page id for each tile. Misses only cost a redraw.
+pub fn has_large_image(doc: &Doc, page: usize) -> bool {
+    let images = || {
+        let pages = doc.sub(doc.catalog().ok()?, "Pages")?;
+        let leaf = doc.key(pages, "Kids")?.as_array().ok()?.get(page)?;
+        let resources = doc.sub(doc.get(leaf).as_dict().ok()?, "Resources")?;
+        doc.sub(resources, "XObject")
+    };
+    images().is_some_and(|objects| {
+        // A common scan has a single large picture. Do not spend a long time
+        // classifying a page with many resources or follow nested forms.
+        objects.iter().take(8).any(|(_, object)| {
+            let Ok(stream) = doc.get(object).as_stream() else {
+                return false;
+            };
+            let dict = &stream.dict;
+            doc.key(dict, "Subtype").and_then(|v| v.as_name().ok()) == Some(b"Image")
+                && ["Width", "Height"].iter().all(|side| {
+                    doc.key(dict, side)
+                        .and_then(|v| v.as_i64().ok())
+                        .is_some_and(|n| n >= 512)
+                })
+        })
+    })
+}
+
 pub fn is_signed(doc: &Doc) -> bool {
     doc.d
         .objects
