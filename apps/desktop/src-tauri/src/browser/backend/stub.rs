@@ -1,7 +1,5 @@
 //! Fail-closed fallback backend when no verified native isolation backend is compiled.
-use super::{
-    BackendError, NativeSession, NativeSessionBackend, ProbeResult, SessionSpec, UnsupportedReason,
-};
+use super::{BackendError, NativeSession, NativeSessionBackend, ProbeResult, SessionSpec, UnsupportedReason};
 use crate::browser::{Action, Host};
 use tao::event_loop::EventLoopProxy;
 use tauri::Url;
@@ -9,10 +7,7 @@ use tauri::Url;
 pub(super) struct StubBackend;
 
 impl StubBackend {
-    pub(super) fn refuse_open(
-        &self,
-        spec: &SessionSpec,
-    ) -> std::result::Result<Box<dyn NativeSession>, BackendError> {
+    pub(super) fn refuse_open(&self, spec: &SessionSpec) -> std::result::Result<Box<dyn NativeSession>, BackendError> {
         spec.validate()?;
         Err(BackendError("Project sessions are unavailable on this build.".into()))
     }

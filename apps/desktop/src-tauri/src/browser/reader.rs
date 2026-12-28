@@ -349,7 +349,6 @@ fn render(base: &Url, text: &str, plain: bool) -> Result<String, &'static str> {
     Ok(out)
 }
 
-
 /// Title for a Studio handoff: the article's extracted `<h1>` (the first
 /// level-one heading after the `Source:` line), else the leading document
 /// title, else `fallback`.

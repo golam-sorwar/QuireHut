@@ -3,10 +3,10 @@
 use crate::features::{Registry, Snapshot};
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Read, Write};
-use tauri::Emitter;
 use std::process::{ChildStdin, Command, Stdio};
 use std::sync::{mpsc, Mutex};
 use std::time::Duration;
+use tauri::Emitter;
 
 const SWITCH: &str = "--offline-browser";
 const HELLO: &[u8] = b"quirehut-browser-v1\n";
@@ -367,7 +367,11 @@ mod tests {
     #[test]
     fn stop_returns_immediately_for_already_exited_child() {
         let mut child = Command::new(if cfg!(windows) { "cmd" } else { "/bin/true" })
-            .args(if cfg!(windows) { &["/C", "exit", "0"][..] } else { &[][..] })
+            .args(if cfg!(windows) {
+                &["/C", "exit", "0"][..]
+            } else {
+                &[][..]
+            })
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -392,7 +396,11 @@ mod tests {
     #[test]
     fn stop_returns_immediately_when_exit_channel_is_disconnected() {
         let mut child = Command::new(if cfg!(windows) { "cmd" } else { "/bin/true" })
-            .args(if cfg!(windows) { &["/C", "exit", "0"][..] } else { &[][..] })
+            .args(if cfg!(windows) {
+                &["/C", "exit", "0"][..]
+            } else {
+                &[][..]
+            })
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -433,7 +441,10 @@ mod tests {
         assert_eq!(parsed.markdown, "# Hello\nWorld");
 
         assert!(encode_studio_handoff("Empty", "   ").is_none());
-        let huge = format!("studio:{{\"title\":\"a.md\",\"markdown\":\"{}\"}}\n", "x".repeat(MAX_STUDIO_HANDOFF_BYTES + 10));
+        let huge = format!(
+            "studio:{{\"title\":\"a.md\",\"markdown\":\"{}\"}}\n",
+            "x".repeat(MAX_STUDIO_HANDOFF_BYTES + 10)
+        );
         assert!(parse_studio_handoff(&huge).is_none());
         assert!(parse_studio_handoff("not-studio:{}\n").is_none());
     }

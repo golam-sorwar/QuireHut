@@ -53,15 +53,23 @@ pub(super) fn base64_encode(input: &[u8]) -> String {
         let n = (b0 << 16) | (b1 << 8) | b2;
         out.push(TABLE[((n >> 18) & 63) as usize] as char);
         out.push(TABLE[((n >> 12) & 63) as usize] as char);
-        out.push(if chunk.len() > 1 { TABLE[((n >> 6) & 63) as usize] as char } else { '=' });
-        out.push(if chunk.len() > 2 { TABLE[(n & 63) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 63) as usize] as char
+        } else {
+            '='
+        });
     }
     out
 }
 
 pub(super) fn base64_decode(input: &str) -> Option<Vec<u8>> {
     let bytes = input.as_bytes();
-    if bytes.len() % 4 != 0 {
+    if !bytes.len().is_multiple_of(4) {
         return None;
     }
     let val = |b: u8| -> Option<u32> {
@@ -75,7 +83,7 @@ pub(super) fn base64_decode(input: &str) -> Option<Vec<u8>> {
         }
     };
     let mut out = Vec::with_capacity((bytes.len() / 4) * 3);
-    for (idx, chunk) in bytes.chunks_exact(4).enumerate() {
+    for (idx, chunk) in bytes.as_chunks::<4>().0.iter().enumerate() {
         let last = idx + 1 == bytes.len() / 4;
         let a = val(chunk[0])?;
         let b = val(chunk[1])?;
@@ -198,6 +206,7 @@ impl PublicProxy {
     pub(super) fn address(&self) -> String {
         format!("http://{}", self.address)
     }
+    #[cfg(test)]
     pub(crate) fn credentials(&self) -> (&str, &str) {
         ("tab", &self.password)
     }

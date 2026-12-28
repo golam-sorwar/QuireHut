@@ -18,15 +18,19 @@ use tauri::Url;
 
 #[cfg(all(target_os = "linux", feature = "project-preview"))]
 mod linux;
+#[cfg(any(test, not(all(target_os = "linux", feature = "project-preview"))))]
 mod stub;
 
 /// Minimum WebView2 runtime version required for fail-closed per-tab isolation on Windows.
+#[cfg(test)]
 pub const MIN_WEBVIEW2_VERSION: (u32, u32, u32, u32) = (101, 0, 1210, 39);
 
 /// Minimum WebKitGTK version required for named-world selection and native Save dialogs on Linux.
+#[cfg(all(target_os = "linux", feature = "project-preview"))]
 pub const MIN_WEBKITGTK_VERSION: (u32, u32) = (2, 40);
 
 /// Returns true iff a detected WebView2 runtime version meets the fail-closed minimum gate.
+#[cfg(test)]
 pub fn webview2_version_supported(version: (u32, u32, u32, u32)) -> bool {
     version >= MIN_WEBVIEW2_VERSION
 }
@@ -38,12 +42,15 @@ pub enum SessionMode {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg(any(test, all(target_os = "linux", feature = "project-preview")))]
 pub enum IsolationMode {
     Ephemeral,
+    #[cfg(test)]
     IsolatedPersistent([u8; 16]),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg(all(target_os = "linux", feature = "project-preview"))]
 pub struct BackendCapabilities {
     pub ephemeral: bool,
     pub isolated_persistent: bool,
@@ -59,25 +66,33 @@ pub struct BackendCapabilities {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UnsupportedReason {
+    #[cfg(any(test, not(all(target_os = "linux", feature = "project-preview"))))]
     PlatformUnsupported,
-    EngineUnavailable,
-    EngineTooOld {
-        found: String,
-        minimum: &'static str,
-    },
+    #[cfg(all(target_os = "linux", feature = "project-preview"))]
+    EngineTooOld { found: String, minimum: &'static str },
+    #[cfg(all(target_os = "linux", feature = "project-preview"))]
     SandboxUnavailable(&'static str),
+    #[cfg(all(target_os = "linux", feature = "project-preview"))]
     UrlNotPermitted,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProbeResult {
+    #[cfg(all(target_os = "linux", feature = "project-preview"))]
     Supported(BackendCapabilities),
     Unsupported(UnsupportedReason),
 }
 
 impl ProbeResult {
     pub fn is_supported(&self) -> bool {
-        matches!(self, Self::Supported(_))
+        #[cfg(all(target_os = "linux", feature = "project-preview"))]
+        {
+            matches!(self, Self::Supported(_))
+        }
+        #[cfg(not(all(target_os = "linux", feature = "project-preview")))]
+        {
+            false
+        }
     }
 }
 
@@ -111,9 +126,11 @@ impl From<Box<dyn std::error::Error>> for BackendError {
 }
 
 pub struct SessionSpec {
+    #[cfg(all(target_os = "linux", feature = "project-preview"))]
     pub tab_id: u64,
     pub url: Url,
     pub mode: SessionMode,
+    #[cfg(any(test, all(target_os = "linux", feature = "project-preview")))]
     pub isolation: IsolationMode,
 }
 
@@ -137,8 +154,11 @@ impl SessionSpec {
     /// Centralized fail-closed validation called by every `NativeSessionBackend::open`.
     pub(crate) fn validate(&self) -> std::result::Result<(), BackendError> {
         if !self.url.username().is_empty() || self.url.password().is_some() {
-            return Err(BackendError("Session URL must not contain embedded credentials.".into()));
+            return Err(BackendError(
+                "Session URL must not contain embedded credentials.".into(),
+            ));
         }
+        #[cfg(test)]
         if let IsolationMode::IsolatedPersistent(id) = self.isolation {
             if id == [0; 16] {
                 return Err(BackendError("Persistent profile id must be non-zero.".into()));
@@ -180,9 +200,7 @@ pub trait NativeSessionBackend {
 
 /// UI-thread-bound (`!Send`, `?Sync`) isolated native browsing session.
 pub trait NativeSession {
-    fn tab_id(&self) -> u64;
     fn mode(&self) -> SessionMode;
-    fn capabilities(&self) -> BackendCapabilities;
     fn live(&self) -> bool {
         self.mode() == SessionMode::PublicBrowse
     }
@@ -191,31 +209,42 @@ pub trait NativeSession {
     fn navigate(&self, url: &Url) -> bool;
     fn move_history(&self, step: Movement);
     fn show(&self, visible: bool);
+    #[cfg(not(target_os = "linux"))]
     fn set_bounds(&self, rect: wry::Rect) -> std::result::Result<(), BackendError>;
     fn set_zoom(&self, level: f64);
     fn set_muted(&self, muted: bool);
     fn muted(&self) -> bool;
     fn set_writing_enabled(&self, enabled: bool);
     fn downloading(&self) -> bool;
+    #[cfg(feature = "project-preview")]
     fn cancel_download(&self, id: u64);
 
     fn download_snapshot(&self) -> serde_json::Value {
         serde_json::Value::Null
     }
+    #[cfg(feature = "project-preview")]
     fn dismiss_download(&self, _id: u64) {}
+    #[cfg(feature = "project-preview")]
     fn acknowledge_download(&self) {}
+    #[cfg(feature = "project-preview")]
     fn find(&self, _command: &str) {}
+    #[cfg(feature = "project-preview")]
     fn take_origin_change(&self) -> bool {
         false
     }
+    #[cfg(feature = "project-preview")]
     fn changed(&self) -> bool {
         false
     }
+    #[cfg(feature = "project-preview")]
     fn focus_content(&self) {}
+    #[cfg(feature = "project-preview")]
     fn link_revision_current(&self, _revision: u64) -> bool {
         false
     }
+    #[cfg(feature = "project-preview")]
     fn read_site_selection(&self, _serial: u64, _proxy: EventLoopProxy<Action>) {}
+    #[cfg(feature = "project-preview")]
     fn finish_site_selection(&self, _serial: u64, _replacement: Option<String>, _proxy: EventLoopProxy<Action>) {}
 }
 
@@ -247,17 +276,21 @@ mod tests {
     #[test]
     fn session_spec_validate_enforces_mode_and_url_invariants() {
         let valid_local = SessionSpec {
+            #[cfg(all(target_os = "linux", feature = "project-preview"))]
             tab_id: 1,
             url: Url::parse("http://localhost:3000/app").unwrap(),
             mode: SessionMode::LocalProject,
+            #[cfg(any(test, all(target_os = "linux", feature = "project-preview")))]
             isolation: IsolationMode::Ephemeral,
         };
         assert!(valid_local.validate().is_ok());
 
         let valid_public = SessionSpec {
+            #[cfg(all(target_os = "linux", feature = "project-preview"))]
             tab_id: 2,
             url: Url::parse("https://example.org/docs").unwrap(),
             mode: SessionMode::PublicBrowse,
+            #[cfg(any(test, all(target_os = "linux", feature = "project-preview")))]
             isolation: IsolationMode::Ephemeral,
         };
         assert!(valid_public.validate().is_ok());
@@ -287,9 +320,11 @@ mod tests {
             ("file:///etc/passwd", SessionMode::PublicBrowse),
         ] {
             let spec = SessionSpec {
+                #[cfg(all(target_os = "linux", feature = "project-preview"))]
                 tab_id: 3,
                 url: Url::parse(bad.0).unwrap(),
                 mode: bad.1,
+                #[cfg(any(test, all(target_os = "linux", feature = "project-preview")))]
                 isolation: IsolationMode::Ephemeral,
             };
             assert!(spec.validate().is_err(), "expected validation failure for {}", bad.0);
@@ -297,9 +332,11 @@ mod tests {
 
         // Zero persistent profile id is rejected
         let zero_profile = SessionSpec {
+            #[cfg(all(target_os = "linux", feature = "project-preview"))]
             tab_id: 4,
             url: Url::parse("https://example.org/").unwrap(),
             mode: SessionMode::PublicBrowse,
+            #[cfg(any(test, all(target_os = "linux", feature = "project-preview")))]
             isolation: IsolationMode::IsolatedPersistent([0; 16]),
         };
         assert!(zero_profile.validate().is_err());
@@ -313,18 +350,22 @@ mod tests {
             ProbeResult::Unsupported(UnsupportedReason::PlatformUnsupported)
         );
         let valid = SessionSpec {
+            #[cfg(all(target_os = "linux", feature = "project-preview"))]
             tab_id: 1,
             url,
             mode: SessionMode::PublicBrowse,
+            #[cfg(any(test, all(target_os = "linux", feature = "project-preview")))]
             isolation: IsolationMode::Ephemeral,
         };
         let err = stub::StubBackend.refuse_open(&valid).err().unwrap();
         assert!(err.to_string().contains("unavailable"));
 
         let invalid = SessionSpec {
+            #[cfg(all(target_os = "linux", feature = "project-preview"))]
             tab_id: 2,
             url: Url::parse("http://localhost:3000/").unwrap(),
             mode: SessionMode::PublicBrowse,
+            #[cfg(any(test, all(target_os = "linux", feature = "project-preview")))]
             isolation: IsolationMode::Ephemeral,
         };
         let invalid_err = stub::StubBackend.refuse_open(&invalid).err().unwrap();

@@ -1,7 +1,9 @@
 //! Interactive session facade owning a UI-thread-bound `Box<dyn NativeSession>`.
 //! Platform-specific engine logic lives behind `browser::backend`.
+#[cfg(any(test, all(target_os = "linux", feature = "project-preview")))]
+use super::backend::IsolationMode;
 use super::{
-    backend::{self, IsolationMode, NativeSession, SessionMode, SessionSpec},
+    backend::{self, NativeSession, SessionMode, SessionSpec},
     library, reader, Action, Host,
 };
 use tao::event_loop::EventLoopProxy;
@@ -76,42 +78,52 @@ impl Project {
         self.session.download_snapshot()
     }
 
+    #[cfg(feature = "project-preview")]
     pub fn cancel_download(&self, id: u64) {
         self.session.cancel_download(id);
     }
 
+    #[cfg(feature = "project-preview")]
     pub fn dismiss_download(&self, id: u64) {
         self.session.dismiss_download(id);
     }
 
+    #[cfg(feature = "project-preview")]
     pub fn acknowledge_download(&self) {
         self.session.acknowledge_download();
     }
 
+    #[cfg(feature = "project-preview")]
     pub fn find(&self, command: &str) {
         self.session.find(command);
     }
 
+    #[cfg(feature = "project-preview")]
     pub fn take_origin_change(&self) -> bool {
         self.session.take_origin_change()
     }
 
+    #[cfg(feature = "project-preview")]
     pub fn changed(&self) -> bool {
         self.session.changed()
     }
 
+    #[cfg(feature = "project-preview")]
     pub fn focus_content(&self) {
         self.session.focus_content();
     }
 
+    #[cfg(feature = "project-preview")]
     pub fn link_revision_current(&self, revision: u64) -> bool {
         self.session.link_revision_current(revision)
     }
 
+    #[cfg(feature = "project-preview")]
     pub fn read_site_selection(&self, serial: u64, proxy: EventLoopProxy<Action>) {
         self.session.read_site_selection(serial, proxy);
     }
 
+    #[cfg(feature = "project-preview")]
     pub fn finish_site_selection(&self, serial: u64, replacement: Option<String>, proxy: EventLoopProxy<Action>) {
         self.session.finish_site_selection(serial, replacement, proxy);
     }
@@ -141,15 +153,20 @@ impl Project {
     }
 
     pub fn open(host: &Host, url: &Url, proxy: EventLoopProxy<Action>, id: u64) -> super::Result<Self> {
+        // Only the Linux preview backend tags its native session with the tab id.
+        #[cfg(not(all(target_os = "linux", feature = "project-preview")))]
+        let _ = id;
         let mode = if url.scheme() == "https" {
             SessionMode::PublicBrowse
         } else {
             SessionMode::LocalProject
         };
         let spec = SessionSpec {
+            #[cfg(all(target_os = "linux", feature = "project-preview"))]
             tab_id: id,
             url: url.clone(),
             mode,
+            #[cfg(any(test, all(target_os = "linux", feature = "project-preview")))]
             isolation: IsolationMode::Ephemeral,
         };
         let session = backend::active().open(host, spec, proxy)?;
@@ -163,6 +180,7 @@ impl Project {
         self.session.show(visible);
     }
 
+    #[cfg(not(target_os = "linux"))]
     pub fn set_bounds(&self, rect: wry::Rect) -> super::Result<()> {
         self.session.set_bounds(rect).map_err(Into::into)
     }

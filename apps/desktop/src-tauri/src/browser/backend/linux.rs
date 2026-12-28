@@ -1,3 +1,8 @@
+use super::{
+    BackendCapabilities, BackendError, IsolationMode, NativeSession, NativeSessionBackend, ProbeResult, SessionMode,
+    SessionSpec, UnsupportedReason, MIN_WEBKITGTK_VERSION,
+};
+use crate::browser::project::{Movement, Status};
 use crate::browser::{
     attachments::Picker,
     downloads::Downloads,
@@ -7,11 +12,6 @@ use crate::browser::{
     public_proxy::PublicProxy,
     reader, Action, Host, Result,
 };
-use super::{
-    BackendCapabilities, BackendError, IsolationMode, NativeSession, NativeSessionBackend, ProbeResult,
-    SessionMode, SessionSpec, UnsupportedReason, MIN_WEBKITGTK_VERSION,
-};
-use crate::browser::project::{Movement, Status};
 use gtk::prelude::*;
 use std::{
     cell::{Cell, RefCell},
@@ -89,14 +89,12 @@ impl NativeSessionBackend for LinuxBackend {
                 "Persistent isolated profiles are not yet enabled on Linux.".into(),
             ));
         }
-        let session = Session::open(host, &spec.url, proxy, spec.tab_id, spec.mode)
-            .map_err(BackendError::from)?;
+        let session = Session::open(host, &spec.url, proxy, spec.tab_id, spec.mode).map_err(BackendError::from)?;
         Ok(Box::new(session))
     }
 }
 
 pub(super) struct Session {
-    tab_id: u64,
     mode: SessionMode,
     start: Url,
     pub(in crate::browser) view: WebView,
@@ -114,8 +112,6 @@ pub(super) struct Session {
     origin_changed: Rc<Cell<bool>>,
     pending: Rc<Cell<bool>>,
 }
-
-
 
 fn within(origin: &Url, uri: &str) -> bool {
     Url::parse(uri).is_ok_and(|url| {
@@ -377,7 +373,6 @@ impl Session {
         host.body.pack_start(&view, true, true, 0);
         view.load_uri(url.as_str());
         Ok(Self {
-            tab_id: id,
             mode,
             start: url.join("/")?,
             view,
@@ -476,14 +471,8 @@ impl Session {
 }
 
 impl NativeSession for Session {
-    fn tab_id(&self) -> u64 {
-        self.tab_id
-    }
     fn mode(&self) -> SessionMode {
         self.mode
-    }
-    fn capabilities(&self) -> BackendCapabilities {
-        LinuxBackend::CAPABILITIES
     }
     fn status(&self) -> Status {
         Session::status(self)
@@ -508,10 +497,6 @@ impl NativeSession for Session {
     }
     fn show(&self, visible: bool) {
         Session::show(self, visible)
-    }
-    fn set_bounds(&self, _rect: wry::Rect) -> std::result::Result<(), BackendError> {
-        // GTK manages child allocation inside Host::body.
-        Ok(())
     }
     fn set_zoom(&self, level: f64) {
         Session::zoom(self, level)

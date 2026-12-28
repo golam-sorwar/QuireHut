@@ -277,9 +277,7 @@ impl SitePrefs {
         let reason = current
             .and_then(handoff_reason)
             .or_else(|| remembered.then_some("You chose to always open this site in your default browser."));
-        let darkened = host
-            .as_deref()
-            .is_some_and(|h| self.darkened.iter().any(|x| x == h));
+        let darkened = host.as_deref().is_some_and(|h| self.darkened.iter().any(|x| x == h));
         let canvas = host.as_deref().is_some_and(is_canvas_app);
         json!({
             "alwaysExternal": self.always_external,

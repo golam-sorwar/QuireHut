@@ -106,10 +106,7 @@ impl Navigation {
                     || tabs.dialog
                     || *id != tab.id
                     || self.reviewing()
-                    || !tab
-                        .project
-                        .as_ref()
-                        .is_some_and(|p| p.link_revision_current(*revision))
+                    || !tab.project.as_ref().is_some_and(|p| p.link_revision_current(*revision))
             }
             Request::Follow(doc, _) => {
                 tabs.selected != Some(Page::Web)

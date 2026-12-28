@@ -1,9 +1,9 @@
 //! System webviews in a separate process. Only the trusted toolbar receives IPC.
 //! Reader stays inert. The optional native backend has no desktop bridge.
 mod address;
-mod backend;
 #[cfg(all(target_os = "linux", feature = "project-preview"))]
 mod attachments;
+mod backend;
 #[cfg(all(target_os = "linux", feature = "project-preview"))]
 mod download_file;
 #[cfg(all(target_os = "linux", feature = "project-preview"))]
@@ -25,9 +25,9 @@ mod public_proxy;
 mod reader;
 mod readers;
 mod resources;
-mod site_prefs;
 #[cfg(all(target_os = "linux", feature = "project-preview"))]
 mod selection;
+mod site_prefs;
 mod writing;
 use navigation::{Navigation, Request};
 use std::borrow::Cow;
