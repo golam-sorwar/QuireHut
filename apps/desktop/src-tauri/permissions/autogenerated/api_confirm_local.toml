@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-api-confirm-local"
+description = "Enables the api_confirm_local command without any pre-configured scope."
+commands.allow = ["api_confirm_local"]
+
+[[permission]]
+identifier = "deny-api-confirm-local"
+description = "Denies the api_confirm_local command without any pre-configured scope."
+commands.deny = ["api_confirm_local"]

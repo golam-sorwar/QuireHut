@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-api-sign-in"
+description = "Enables the api_sign_in command without any pre-configured scope."
+commands.allow = ["api_sign_in"]
+
+[[permission]]
+identifier = "deny-api-sign-in"
+description = "Denies the api_sign_in command without any pre-configured scope."
+commands.deny = ["api_sign_in"]

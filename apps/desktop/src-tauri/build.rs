@@ -22,6 +22,12 @@ fn main() {
             "capture_controller",
             "capture_window_visibility",
             "capture_native_shot",
+            "api_send",
+            "api_settings",
+            "api_sign_in",
+            "api_confirm_local",
+            "api_live",
+            "quiet_start",
         ])),
     )
     .expect("application manifest");
