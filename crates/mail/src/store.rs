@@ -60,15 +60,27 @@ pub fn sniff_mime(bytes: &[u8], declared: &str) -> &'static str {
     let sample = &bytes[..bytes.len().min(4096)];
     let looks_text = !sample.contains(&0) && std::str::from_utf8(sample).is_ok();
     if looks_text {
-        let trimmed = sample.trim_ascii_start();
-        let lower_head = String::from_utf8_lossy(&trimmed[..trimmed.len().min(128)]).to_ascii_lowercase();
-        if decl.contains("svg") || lower_head.starts_with("<svg") || lower_head.contains("<svg ") {
+        let without_bom = sample.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(sample);
+        let trimmed = without_bom.trim_ascii_start();
+        let lower_head = String::from_utf8_lossy(&trimmed[..trimmed.len().min(512)]).to_ascii_lowercase();
+        let has_svg_tag = lower_head.starts_with("<svg")
+            || lower_head.match_indices("<svg").any(|(idx, _)| {
+                matches!(
+                    lower_head.as_bytes().get(idx + 4),
+                    Some(b' ' | b'\t' | b'\r' | b'\n' | b'>' | b'/')
+                )
+            });
+        if decl.contains("svg") || has_svg_tag {
             return "image/svg+xml";
         }
         if decl.contains("html")
             || lower_head.starts_with("<!doctype html")
             || lower_head.starts_with("<html")
             || lower_head.starts_with("<script")
+            || lower_head.starts_with("<iframe")
+            || lower_head.starts_with("<body")
+            || lower_head.starts_with("<head")
+            || lower_head.contains("<script")
         {
             return "text/html";
         }
@@ -204,27 +216,83 @@ impl Drop for MailboxLock {
     }
 }
 
+fn check_private_regular_file(path: &Path) -> Result<Option<fs::Metadata>> {
+    match fs::symlink_metadata(path) {
+        Ok(m) => {
+            #[cfg(unix)]
+            let valid = {
+                use std::os::unix::fs::MetadataExt;
+                m.is_file() && m.nlink() == 1
+            };
+            #[cfg(not(unix))]
+            let valid = m.is_file();
+            if !valid {
+                return Err(FfError::invalid("Mail storage must use private regular files."));
+            }
+            Ok(Some(m))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => Err(FfError::invalid(
+            "Email sandbox storage folder is read-only. Choose a writable private folder or restore permissions.",
+        )),
+        Err(e) => Err(e.into()),
+    }
+}
+
 impl MailboxLock {
     pub fn acquire(dir: &Path) -> Result<Self> {
         let lock_path = dir.join("email-sandbox.lock");
+        let existing = check_private_regular_file(&lock_path)?;
         #[cfg(unix)]
-        let file = {
-            use std::os::unix::fs::OpenOptionsExt;
-            fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .mode(0o600)
-                .open(&lock_path)?
-        };
+        if let Some(meta) = existing {
+            use std::os::unix::fs::PermissionsExt;
+            let fmode = meta.permissions().mode() & 0o777;
+            if fmode & 0o077 != 0 {
+                fs::set_permissions(&lock_path, fs::Permissions::from_mode(fmode & 0o600))?;
+            }
+            if (fmode & 0o600) != 0o600 {
+                return Err(FfError::invalid(
+                    "Email sandbox storage folder is read-only. Choose a writable private folder or restore permissions.",
+                ));
+            }
+        }
         #[cfg(not(unix))]
-        let file = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&lock_path)?;
+        if existing.as_ref().is_some_and(|meta| meta.permissions().readonly()) {
+            return Err(FfError::invalid(
+                "Email sandbox storage folder is read-only. Choose a writable private folder or restore permissions.",
+            ));
+        }
+        let open_res = {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .create(true)
+                    .truncate(false)
+                    .mode(0o600)
+                    .open(&lock_path)
+            }
+            #[cfg(not(unix))]
+            {
+                fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .create(true)
+                    .truncate(false)
+                    .open(&lock_path)
+            }
+        };
+        let file = open_res.map_err(|e| {
+            if e.kind() == std::io::ErrorKind::PermissionDenied {
+                FfError::invalid(
+                    "Email sandbox storage folder is read-only. Choose a writable private folder or restore permissions.",
+                )
+            } else {
+                FfError::invalid(format!("Could not open the email sandbox lock file: {e}"))
+            }
+        })?;
         file.try_lock().map_err(|e| {
             let reason = match e {
                 std::fs::TryLockError::WouldBlock => {
@@ -478,12 +546,40 @@ fn ensure_column(conn: &Connection, table: &str, col: &str, def: &str) -> Result
 impl Store {
     pub fn open(dir: &Path) -> Result<Self> {
         let path = dir.join("email-sandbox.sqlite");
-        #[cfg(not(unix))]
-        fs::create_dir_all(dir)?;
+        match fs::symlink_metadata(dir) {
+            Ok(meta) => {
+                if !meta.is_dir() {
+                    return Err(FfError::invalid("Choose a private mail folder."));
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                #[cfg(unix)]
+                let create_res = {
+                    use std::os::unix::fs::DirBuilderExt;
+                    fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)
+                };
+                #[cfg(not(unix))]
+                let create_res = fs::create_dir_all(dir);
+                create_res.map_err(|err| {
+                    if err.kind() == std::io::ErrorKind::PermissionDenied {
+                        FfError::invalid(
+                            "Email sandbox storage folder is read-only. Choose a writable private folder or restore permissions.",
+                        )
+                    } else {
+                        FfError::invalid(format!("Could not create the email sandbox folder: {err}"))
+                    }
+                })?;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                return Err(FfError::invalid(
+                    "Email sandbox storage folder is read-only. Choose a writable private folder or restore permissions.",
+                ));
+            }
+            Err(e) => return Err(e.into()),
+        }
         #[cfg(unix)]
         {
-            use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
-            fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+            use std::os::unix::fs::PermissionsExt;
             let dir_meta = fs::symlink_metadata(dir)?;
             if !dir_meta.is_dir() {
                 return Err(FfError::invalid("Choose a private mail folder."));
@@ -498,10 +594,17 @@ impl Store {
                     "Email sandbox storage folder is read-only. Choose a writable private folder or restore permissions.",
                 ));
             }
-            for suffix in ["", "-shm", "-wal", "-journal"] {
-                let file = dir.join(format!("email-sandbox.sqlite{suffix}"));
-                match fs::symlink_metadata(&file) {
-                    Ok(m) if m.is_file() && m.nlink() == 1 => {
+        }
+        // Acquire the OS lock before creating or adjusting database files so a second owner never mutates
+        // an active mailbox, and any later open failure drops the lock immediately via MailboxLock::drop.
+        let lock = MailboxLock::acquire(dir)?;
+        for suffix in ["", "-shm", "-wal", "-journal"] {
+            let file = dir.join(format!("email-sandbox.sqlite{suffix}"));
+            match check_private_regular_file(&file)? {
+                Some(m) => {
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
                         let fmode = m.permissions().mode() & 0o777;
                         if fmode & 0o077 != 0 {
                             fs::set_permissions(&file, fs::Permissions::from_mode(fmode & 0o600))?;
@@ -512,21 +615,29 @@ impl Store {
                             ));
                         }
                     }
-                    Ok(_) => return Err(FfError::invalid("Mail storage must use private regular files.")),
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                        if suffix.is_empty() {
-                            fs::OpenOptions::new()
-                                .write(true)
-                                .create_new(true)
-                                .mode(0o600)
-                                .open(file)?;
+                    #[cfg(not(unix))]
+                    {
+                        if suffix.is_empty() && m.permissions().readonly() {
+                            return Err(FfError::invalid(
+                                "Email sandbox database is read-only and was left untouched.",
+                            ));
                         }
                     }
-                    Err(e) => return Err(e.into()),
+                }
+                None =>
+                {
+                    #[cfg(unix)]
+                    if suffix.is_empty() {
+                        use std::os::unix::fs::OpenOptionsExt;
+                        fs::OpenOptions::new()
+                            .write(true)
+                            .create_new(true)
+                            .mode(0o600)
+                            .open(&file)?;
+                    }
                 }
             }
         }
-        let lock = MailboxLock::acquire(dir)?;
         let existed_non_empty = fs::metadata(&path).is_ok_and(|m| m.len() > 0);
         let conn = Connection::open(&path).map_err(db_err)?;
         conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(db_err)?;
