@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { test } from 'node:test';
 import { readWorkspace } from './ci-packages.mjs';
+import { priorGreenCi } from './ci-preserve.mjs';
 
 const workflow = readFileSync('.github/workflows/ci.yml', 'utf8');
 test('the cache includes the ff dependency and excludes every workspace package', () => {
@@ -682,6 +683,61 @@ test('pull requests start CI only when ci:run is applied to a ready change', () 
   ok(!passed({ ...needs, unlabel: { result: 'skipped' } }));
   ok(!passed({ ...needs, scope: { result: 'skipped', outputs } }));
   ok(passed(needs, 'workflow_dispatch'));
+  match(jobs.result, /actions: read/);
+  match(jobs.result, /checks: read/);
+  match(jobs.result, /node \.github\/ci-preserve\.mjs/);
+  match(jobs.result, /ref: \$\{\{ github\.event\.pull_request\.base\.sha \}\}/);
+  match(jobs.result, /sparse-checkout: \.github\/ci-preserve\.mjs/);
+  const unlabel = readFileSync('.github/workflows/ci-unlabel.yml', 'utf8');
+  match(unlabel, /types: \[labeled\]/);
+  match(unlabel, /github\.event\.label\.name == 'ci:run'/);
+  match(unlabel, /group: ci-unlabel-\$\{\{ github\.event\.pull_request\.number \}\}/);
+  match(unlabel, /cancel-in-progress: false/);
+  match(unlabel, /pull-requests: write/);
+  match(unlabel, /labels\/ci%3Arun/);
+  ok(!unlabel.includes('ci-pr-expensive-queue'));
+});
+
+test('another label keeps a previous green CI result only for the same ready commit', () => {
+  const sha = 'a'.repeat(40);
+  const base = 'b'.repeat(40);
+  const run = {
+    id: 9,
+    path: '.github/workflows/ci.yml',
+    event: 'pull_request',
+    head_sha: sha,
+    display_title: 'PR #7 against ' + base,
+    status: 'completed',
+    conclusion: 'success',
+  };
+  const jobs = [
+    { name: 'scope', conclusion: 'success' },
+    { name: 'CI result', conclusion: 'success', head_sha: sha },
+  ];
+  const checks = [{ name: 'CI result', head_sha: sha, status: 'completed', conclusion: 'success' }];
+  const ready = (change = {}) =>
+    priorGreenCi({
+      draft: false,
+      label: 'area:ci',
+      sha,
+      base,
+      number: 7,
+      currentRunId: 12,
+      runs: [run],
+      jobs,
+      checkRuns: checks,
+      ...change,
+    });
+  ok(ready());
+  ok(!ready({ draft: true }));
+  ok(!ready({ label: 'ci:run' }));
+  ok(!ready({ runs: [{ ...run, conclusion: 'failure' }] }));
+  ok(!ready({ runs: [{ ...run, display_title: 'PR #7 against ' + sha }] }));
+  ok(!ready({ runs: [{ ...run, head_sha: base }] }));
+  ok(!ready({ jobs: [{ name: 'scope', conclusion: 'skipped' }, jobs[1]] }));
+  ok(!ready({ checkRuns: [{ ...checks[0], conclusion: 'failure' }] }));
+  ok(!ready({ checkRuns: [] }));
+  ok(!ready({ runs: [{ ...run, id: 12 }] }));
 });
 
 test('the scope job runs installer download and upgrade checks together', () => {

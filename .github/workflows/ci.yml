@@ -696,13 +696,33 @@ jobs:
   result:
     name: CI result
     permissions:
+      contents: read
       actions: read
+      checks: read
     needs: [unlabel, scope, website, preflight, lint, frontend, test]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
+      - uses: actions/checkout@v7
+        if: github.event_name == 'pull_request' && github.event.label.name != 'ci:run'
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/ci-preserve.mjs
+          sparse-checkout-cone-mode: false
+      - name: Keep a previous green CI result when another label is added
+        if: always() && github.event_name == 'pull_request' && github.event.label.name != 'ci:run'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          PR: ${{ github.event.pull_request.number }}
+          DRAFT: ${{ github.event.pull_request.draft }}
+          LABEL: ${{ github.event.label.name }}
+        run: node .github/ci-preserve.mjs
       - name: Require every selected check to succeed
+        if: github.event_name != 'pull_request' || github.event.label.name == 'ci:run'
         env:
           CHECKS: ${{ toJSON(needs) }}
           EVENT: ${{ github.event_name }}

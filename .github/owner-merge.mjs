@@ -35,8 +35,57 @@ export function emergencyOverride(actor, triggering, override, reason) {
   return true;
 }
 
-export function releaseFrozen({ prepareRuns = [], releaseRuns = [], releases = [] } = {}) {
-  if (prepareRuns.some((run) => live.has(run.status))) return true;
+export function metadataBranch(ref) {
+  return /^work\/downloads-v\d+\.\d+\.\d+$/.test(ref ?? '');
+}
+
+export function completeRuns(page) {
+  assert(Array.isArray(page?.workflow_runs));
+  assert(Number.isSafeInteger(page.total_count) && page.total_count <= page.workflow_runs.length, 'Incomplete workflow runs');
+  return page.workflow_runs;
+}
+
+export function workflowHistory(page) {
+  assert(Array.isArray(page?.workflow_runs));
+  assert(
+    Number.isSafeInteger(page.total_count) && page.total_count >= page.workflow_runs.length,
+    'Incomplete workflow runs',
+  );
+  // Newest first. A hidden older run can still be live, so stop unless a live run is already visible.
+  if (page.total_count > page.workflow_runs.length)
+    assert(
+      page.workflow_runs.some((run) => live.has(run.status)),
+      'Incomplete workflow runs',
+    );
+  return page.workflow_runs;
+}
+
+export function completeReleases(releases) {
+  assert(Array.isArray(releases) && releases.length < 100, 'Incomplete release history');
+  return releases;
+}
+
+export function releaseFrozen({
+  prepareRuns = [],
+  releaseRuns = [],
+  releases = [],
+  allowReleaseRunId,
+  metadata = false,
+} = {}) {
+  const allowed =
+    metadata && /^[1-9]\d*$/.test(String(allowReleaseRunId ?? '')) ? String(allowReleaseRunId) : '';
+  if (
+    prepareRuns.some(
+      (run) =>
+        live.has(run.status) &&
+        !(
+          allowed &&
+          String(run.id) === allowed &&
+          run.path === '.github/workflows/prepare-release.yml'
+        ),
+    )
+  )
+    return true;
   if (releaseRuns.some((run) => live.has(run.status) && run.display_title !== 'Try installers')) return true;
   return releases.some((release) => release.draft === true);
 }
@@ -126,32 +175,23 @@ export function squashTitle(title, number) {
   return subject.endsWith(suffix) || subject.length + suffix.length > 72 ? subject : subject + suffix;
 }
 
-function activeRuns(workflow) {
-  const runs = [];
-  for (const status of live) {
-    const page = api('actions/workflows/' + workflow + '/runs?status=' + status + '&per_page=20');
-    assert(Array.isArray(page.workflow_runs) && page.workflow_runs.length === Math.min(page.total_count, page.workflow_runs.length));
-    runs.push(...page.workflow_runs);
-  }
-  return runs;
+function workflowRuns(workflow) {
+  return workflowHistory(api('actions/workflows/' + workflow + '/runs?per_page=100'));
 }
 
-export function currentFreeze() {
+export function currentFreeze({ allowReleaseRunId, headRef } = {}) {
   return releaseFrozen({
-    prepareRuns: activeRuns('prepare-release.yml'),
-    releaseRuns: activeRuns('release.yml'),
-    releases: api('releases?per_page=100'),
+    prepareRuns: workflowRuns('prepare-release.yml'),
+    releaseRuns: workflowRuns('release.yml'),
+    releases: completeReleases(api('releases?per_page=100')),
+    allowReleaseRunId,
+    metadata: metadataBranch(headRef),
   });
 }
 
 export async function merge(number, sha, base, auto = true, polls = 120, options = {}) {
   assert.match(String(number), /^[1-9]\d*$/);
-  const override = emergencyOverride(
-    options.actor ?? owner,
-    options.triggering ?? owner,
-    options.override ?? false,
-    options.reason ?? '',
-  );
+  const override = emergencyOverride(options.actor, options.triggering, options.override ?? false, options.reason ?? '');
   const path = 'pulls/' + number;
   for (let i = 0; i < polls; i++) {
     if (i) await sleep(45000);
@@ -161,7 +201,8 @@ export async function merge(number, sha, base, auto = true, polls = 120, options
     if (pr.merged) return pr.merge_commit_sha;
     assert.equal(pr.state, 'open');
     if (!auto) continue;
-    if (!override && currentFreeze()) continue;
+    const freeze = { allowReleaseRunId: options.allowReleaseRunId, headRef: pr.head.ref };
+    if (!override && currentFreeze(freeze)) continue;
     const decision = JSON.parse(
       gh(
         'api',
@@ -173,11 +214,20 @@ export async function merge(number, sha, base, auto = true, polls = 120, options
       ),
     ).data.repository.pullRequest;
     const runs = api('actions/workflows/ci.yml/runs?event=pull_request&head_sha=' + sha + '&per_page=10').workflow_runs;
-    const run = selectCiRun(runs, sha, base, Number(number));
-    if (run?.conclusion !== 'success') continue;
-    const { jobs, total_count } = api('actions/runs/' + run.id + '/attempts/' + run.run_attempt + '/jobs?per_page=100');
-    assert.equal(jobs.length, total_count);
-    if (!eligible(pr, sha, base, decision, run, jobs)) continue;
+    const candidates = runs.filter((candidate) => selectCiRun([candidate], sha, base, Number(number)));
+    let run;
+    let jobs;
+    for (const candidate of candidates) {
+      if (candidate.conclusion !== 'success') continue;
+      const page = api('actions/runs/' + candidate.id + '/attempts/' + candidate.run_attempt + '/jobs?per_page=100');
+      assert.equal(page.jobs.length, page.total_count);
+      if (!page.jobs.some((job) => job.name === 'scope' && job.conclusion === 'success')) continue;
+      if (!eligible(pr, sha, base, decision, candidate, page.jobs)) continue;
+      run = candidate;
+      jobs = page.jobs;
+      break;
+    }
+    if (!run) continue;
     const checkRuns = api('commits/' + sha + '/check-runs?per_page=100').check_runs;
     if (!currentCiResult(checkRuns, sha)) continue;
     const commits = api(path + '/commits?per_page=100');
@@ -187,7 +237,7 @@ export async function merge(number, sha, base, auto = true, polls = 120, options
         commits.every((c) => c.author?.login === owner && c.committer?.login !== 'dependabot[bot]'),
     );
     assert.equal(api('commits/main').sha, base);
-    if (!override && currentFreeze()) continue;
+    if (!override && currentFreeze(freeze)) continue;
     const latest = api(path);
     assert.equal(latest.head.sha, sha);
     assert.equal(latest.base.sha, base);

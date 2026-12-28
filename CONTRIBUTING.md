@@ -43,7 +43,7 @@ Use [AGENTS.md](AGENTS.md) as the shared guide for human and AI-assisted changes
 
 After setup run `node scripts/test-cli.mjs` on any platform. Add `--heif` when testing a libheif-enabled worker. The script runs both binaries with matching Cargo settings. Tests use synthetic inputs and check exit codes 0 (success), 1 (item failure) and 2 (invalid request). Password prompts require an interactive terminal. Never pass passwords as arguments.
 
-GitHub does not run the expensive checks when a pull request is opened or updated. Run the local checks first. When the change is ready, apply the label `ci:run`. Drafts never run those checks. Apply the label again after a new commit.
+GitHub does not run the expensive checks when a pull request is opened or updated. Run the local checks first. When the change is ready, apply the label `ci:run`. Drafts never run those checks. The label is removed when it is applied. Apply it again after a new commit.
 
 The Office test uses Python isolated mode. Install packages in an activated virtual environment and verify with `python -I -c "import docx, pptx, openpyxl, PIL, numpy"`. The HEIC fixture needs an actual working HEVC encoder.
 

@@ -2,14 +2,18 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import {
+  completeReleases,
+  completeRuns,
   currentCiResult,
   eligible,
   emergencyOverride,
+  metadataBranch,
   releaseFrozen,
   repo,
   owner,
   selectCiRun,
   squashTitle,
+  workflowHistory,
 } from './owner-merge.mjs';
 import { onSite, sizes } from './release-site.mjs';
 
@@ -120,11 +124,93 @@ test('an active release freezes merges unless the owner records an emergency rea
   assert.throws(() => emergencyOverride('other', owner, true, 'Need to merge'));
   assert.throws(() => emergencyOverride(owner, 'other', true, 'Need to merge'));
   assert.throws(() => emergencyOverride(owner, owner, true, '  '));
+  assert.throws(() => emergencyOverride(undefined, owner, true, 'Need to merge'));
+  assert.throws(() => emergencyOverride(owner, undefined, true, 'Need to merge'));
+  assert.throws(() => emergencyOverride('', owner, true, 'Need to merge'));
+  const source = readFileSync('.github/owner-merge.mjs', 'utf8');
+  assert(!/options\.actor \?\? owner/.test(source));
+  assert(!/options\.triggering \?\? owner/.test(source));
   const workflow = readFileSync('.github/workflows/owner-merge.yml', 'utf8');
   assert.match(workflow, /group: merge-main-serial/);
   assert.match(workflow, /emergency_override:/);
   assert.match(workflow, /override_reason:/);
   assert.match(workflow, /sparse-checkout: \.github\/owner-merge\.mjs/);
+});
+
+test('a truncated freeze page or a full release list stops the merge', () => {
+  assert.deepEqual(completeRuns({ workflow_runs: [{ id: 1 }], total_count: 1 }), [{ id: 1 }]);
+  assert.throws(() => completeRuns({ workflow_runs: [{ id: 1 }], total_count: 2 }));
+  assert.throws(() => completeRuns({ workflow_runs: [], total_count: 1 }));
+  assert.deepEqual(workflowHistory({ workflow_runs: [{ id: 1, status: 'completed' }], total_count: 1 }), [
+    { id: 1, status: 'completed' },
+  ]);
+  assert.throws(() => workflowHistory({ workflow_runs: [{ id: 1, status: 'completed' }], total_count: 101 }));
+  assert.deepEqual(workflowHistory({ workflow_runs: [{ id: 1, status: 'in_progress' }], total_count: 101 }), [
+    { id: 1, status: 'in_progress' },
+  ]);
+  assert.equal(completeReleases(Array.from({ length: 99 }, () => ({ draft: false }))).length, 99);
+  assert.throws(() => completeReleases(Array.from({ length: 100 }, () => ({ draft: false }))));
+  const source = readFileSync('.github/owner-merge.mjs', 'utf8');
+  assert.match(source, /actions\/workflows\/' \+ workflow \+ '\/runs\?per_page=100'/);
+  assert(!/status=' \+ status/.test(source));
+  assert.match(source, /releases\?per_page=100/);
+});
+
+test('only the active release metadata pull request may ignore its own prepare-release run', () => {
+  const prepare = {
+    id: 44,
+    status: 'in_progress',
+    path: '.github/workflows/prepare-release.yml',
+  };
+  assert(metadataBranch('work/downloads-v1.2.3'));
+  assert(!metadataBranch('work/change'));
+  assert(!metadataBranch('work/downloads-v1.2'));
+  assert(
+    !releaseFrozen({
+      prepareRuns: [prepare],
+      allowReleaseRunId: '44',
+      metadata: true,
+    }),
+  );
+  assert(
+    releaseFrozen({
+      prepareRuns: [prepare],
+      allowReleaseRunId: '44',
+      metadata: false,
+    }),
+  );
+  assert(
+    releaseFrozen({
+      prepareRuns: [prepare],
+      allowReleaseRunId: '45',
+      metadata: true,
+    }),
+  );
+  assert(
+    releaseFrozen({
+      prepareRuns: [prepare, { ...prepare, id: 45 }],
+      allowReleaseRunId: '44',
+      metadata: true,
+    }),
+  );
+  assert(
+    releaseFrozen({
+      prepareRuns: [prepare],
+      releaseRuns: [{ status: 'in_progress', display_title: 'Prepare private draft' }],
+      allowReleaseRunId: '44',
+      metadata: true,
+    }),
+  );
+  assert(
+    releaseFrozen({
+      prepareRuns: [prepare],
+      releases: [{ draft: true }],
+      allowReleaseRunId: '44',
+      metadata: true,
+    }),
+  );
+  const source = readFileSync('.github/owner-merge.mjs', 'utf8');
+  assert.match(source, /job\.name === 'scope' && job\.conclusion === 'success'/);
 });
 
 test('the README and public site must account for every download', () => {

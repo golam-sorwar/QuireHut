@@ -1375,6 +1375,19 @@ test('repeated reads never pass the deadline that a title or a read already has'
   }
 });
 
+test('the website job asks for CI on the metadata pull request and names its own release run', () => {
+  const site = readFileSync('.github/release-site.mjs', 'utf8');
+  match(site, /api\('issues\/' \+ pr\.number \+ '\/labels', \{ labels: \['ci:run'\] \}\)/);
+  match(site, /allowReleaseRunId: process\.env\.GITHUB_RUN_ID/);
+  match(site, /actor: process\.env\.GITHUB_ACTOR/);
+  match(site, /triggering: process\.env\.GITHUB_TRIGGERING_ACTOR/);
+  const merge = readFileSync('.github/owner-merge.mjs', 'utf8');
+  match(merge, /metadataBranch\(headRef\)/);
+  match(merge, /allowReleaseRunId/);
+  const workflow = readFileSync('.github/workflows/prepare-release.yml', 'utf8');
+  match(workflow.split('\n  website:\n')[1].split('\n  report:\n')[0], /node \.github\/release-site\.mjs/);
+});
+
 test('repeated reads cannot use up the requests that the token has in an hour', async () => {
   const c = client(
     ...Array(100)
