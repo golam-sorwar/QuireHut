@@ -12,6 +12,7 @@ pub mod markdown;
 pub mod markup;
 pub mod merge;
 pub mod models;
+pub mod notes_import;
 pub mod ocr;
 pub mod office;
 pub mod ooxml;

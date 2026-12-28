@@ -39,6 +39,30 @@ fn checked_profile(profile: Value) -> Result<Value> {
 }
 
 pub fn run(kind: &str, inputs: &[Input], params: &Value, out: Option<&Path>) -> Result<Value> {
+    if kind == "notes.preview" && out.is_none() {
+        let mut batch = ff_convert::notes_import::Batch::default();
+        let mut left = 32 << 20;
+        for input in inputs {
+            use std::io::Read;
+            let file = std::fs::File::open(&input.path)?;
+            let modified = file
+                .metadata()?
+                .modified()
+                .ok()
+                .and_then(|v| v.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |v| v.as_millis() as u64);
+            let mut bytes = Vec::new();
+            file.take(left + 1).read_to_end(&mut bytes)?;
+            left = left
+                .checked_sub(bytes.len() as u64)
+                .ok_or_else(|| FfError::invalid("Choose up to 32 MiB of notes."))?;
+            batch.add(&input.name, &bytes, modified)?;
+        }
+        return batch.answer();
+    }
+    if kind.starts_with("calendar.") {
+        return crate::calendar::run(kind, inputs, params, out);
+    }
     match kind {
         "data.import" => {
             let input = inputs

@@ -82,7 +82,7 @@ pub struct Broker {
     places: Places,
     pub(crate) scratch: PathBuf,
     pub(crate) history: Arc<History>,
-    reading: ReadingStore,
+    pub(crate) reading: ReadingStore,
     pub(crate) recovery: Recovery,
     _lock: fs::File,
     state: Mutex<State>,
@@ -103,9 +103,12 @@ pub struct Broker {
     /// Goes through whole documents, so that pictures never wait for it.
     checks: Viewer,
     /// Comparisons and data tools, which may take minutes, so that nothing else waits for them.
-    compares: Viewer,
+    pub(crate) compares: Viewer,
     // A cancelled sheet must not interrupt a document preview or comparison.
     sheets: Viewer,
+    /// Held while the reminders are written. Knows the ids that notes had before they got one of their own.
+    pub(crate) reminder_write: Mutex<HashMap<String, String>>,
+    pub(crate) notebook: crate::notebook::Notebook,
     sheet_job: Mutex<Option<(String, bool)>>,
     /// The file being checked, then those whose check was given up before it began.
     checking: Mutex<(String, HashSet<String>)>,
@@ -325,6 +328,8 @@ impl Broker {
             checks: viewer(&scratch),
             compares: viewer(&scratch),
             sheets: viewer(&scratch),
+            reminder_write: Mutex::default(),
+            notebook: Default::default(),
             sheet_job: Mutex::new(None),
             checking: Mutex::default(),
             reader: viewer(&scratch),
@@ -461,6 +466,9 @@ impl Broker {
     }
     pub(crate) fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    pub(crate) fn keep_note_recents(&self) -> bool {
+        self.lock().settings.keep_recents
     }
     pub(crate) fn keeps_unsaved(&self) -> bool {
         self.lock().settings.keep_unsaved
@@ -701,7 +709,7 @@ impl Broker {
         f.identity.check(&f.path)?;
         Ok(f)
     }
-    fn input(f: &FileRef) -> Input {
+    pub(crate) fn input(f: &FileRef) -> Input {
         Input {
             path: f.path.clone(),
             name: f.name.clone(),
@@ -1825,6 +1833,8 @@ impl Broker {
     pub fn run(&self, c: Command) -> Result<Reply> {
         let done = || Ok(Reply::Json(Value::Null));
         match c {
+            Command::Notebook { ask } => self.notebook(*ask),
+            Command::Reminders { ask } => self.reminders(*ask),
             Command::Capabilities => {
                 let (a, _) = self.thumbs.ask(None, Ask::Capabilities)?;
                 let Answer::Capabilities(mut c) = a else {
@@ -1834,7 +1844,7 @@ impl Broker {
                 c.platform = std::env::consts::OS.into();
                 to_json(c)
             }
-            Command::PickFiles { many, kinds, any } => {
+            Command::PickFiles { many, kinds, any, only } => {
                 let mut e: Vec<&str> = vec![];
                 if kinds.is_empty() || kinds.contains(&Kind::Pdf) {
                     e.push("pdf");
@@ -1855,6 +1865,15 @@ impl Broker {
                 }
                 if any == Some(true) {
                     e.clear();
+                }
+                if let Some(only) = &only {
+                    let plain =
+                        |x: &String| (1..=12).contains(&x.len()) && x.bytes().all(|b| b.is_ascii_alphanumeric());
+                    // No endings would mean every file.
+                    if only.is_empty() || only.len() > 40 || !only.iter().all(plain) {
+                        return Err(FfError::PermissionDenied);
+                    }
+                    e = only.iter().map(String::as_str).collect();
                 }
                 to_json(self.add(self.shell.pick_files(many, &e)))
             }
@@ -3257,6 +3276,7 @@ impl Broker {
                 done()
             }
             Command::ClearHistory => {
+                self.clear_note_recents()?;
                 self.history.clear();
                 done()
             }
@@ -3303,6 +3323,30 @@ impl Broker {
                     self.reading.set_last_page(&f.path, page)?;
                 }
                 done()
+            }
+            Command::LinkFile { handle } => {
+                let f = self.file(&handle)?;
+                if f.copy {
+                    return Err(FfError::invalid("Save the file before linking it."));
+                }
+                f.identity.check(&f.path)?;
+                to_json(self.reading.link(&f.path)?)
+            }
+            Command::OpenPlace { id } => {
+                let path = self.reading.linked(&id)?;
+                let file = self.add(vec![path.clone()]).pop().ok_or(FfError::InputChanged)?;
+                let f = self.file(&file.handle)?;
+                if f.path != path || self.reading.linked(&id)? != path {
+                    return Err(FfError::InputChanged);
+                }
+                f.identity.check(&path)?;
+                to_json(file)
+            }
+            Command::FindPlace { id } => {
+                let Some(path) = self.shell.pick_files(false, &[]).into_iter().next() else {
+                    return to_json(self.reading.status(&id));
+                };
+                to_json(self.reading.locate(&id, &path)?)
             }
             Command::PlaceStatus { id } => to_json(self.reading.status(&id)),
             Command::ReviewPlaces => to_json(self.reading.review()?),

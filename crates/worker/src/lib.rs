@@ -1,4 +1,5 @@
 //! Document processing that runs outside the application process.
+mod calendar;
 mod codes;
 pub mod cutout;
 pub mod media;

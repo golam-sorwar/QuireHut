@@ -268,6 +268,8 @@ pub(crate) struct Paper {
     kept: bool,
     folders: Vec<PathBuf>,
     files: Vec<PathBuf>,
+    /// The notebook a text without a file of its own came from, so that its pictures are found.
+    notebook: Option<PathBuf>,
 }
 impl Paper {
     fn state(&self) -> u64 {
@@ -466,6 +468,7 @@ impl Broker {
             kept: false,
             folders: vec![],
             files: vec![],
+            notebook: None,
         })
     }
     /// Shows a document for the first time and remembers it.
@@ -618,6 +621,36 @@ impl Broker {
         to_json(serde_json::json!({ "markdown": o }))
     }
 
+    /// Clear the editor recovery copy only for the exact text that the notebook saved.
+    /// A later keystroke or an unavailable worker leaves the draft recoverable.
+    pub(crate) fn saved_note(&self, id: &str, text: &str) {
+        let Ok(paper) = self.paper(id) else { return };
+        let mut p = lock(&paper);
+        if p.path.is_some() || p.name != "Note.md" || p.is_saved() {
+            return;
+        }
+        if matches!(self.answer(id, &p, MdAsk::Wish(MdWish::Text)),Ok(MdAnswer::Text(value)) if value==text) {
+            p.saved = p.state();
+            self.keep_draft(id, &mut p, &[]);
+        }
+    }
+
+    /// Lets a text that was made of notes use the pictures of their notebook, and nothing else there.
+    pub(crate) fn place_notes(&self, id: &str, folder: &Path) -> Result<()> {
+        let paper = self.paper(id)?;
+        let mut p = lock(&paper);
+        if p.path.is_some() {
+            return Err(FfError::invalid("This document has a place of its own."));
+        }
+        if let Ok(assets) = fs::canonicalize(folder.join("assets")) {
+            if assets.parent() == Some(folder) {
+                p.folders = vec![assets];
+            }
+        }
+        p.notebook = Some(folder.to_owned());
+        Ok(())
+    }
+
     /// The present bytes as a private file.
     fn written(&self, id: &str, p: &Paper) -> Result<PathBuf> {
         let to = self.scratch.join(ff_jobs::id());
@@ -676,7 +709,8 @@ impl Broker {
         if remote(address) {
             return Err(MarkdownFile::Remote);
         }
-        let at = p.dir().and_then(|d| target(d, address)).ok_or(MarkdownFile::Ask)?;
+        let dir = p.dir().or(p.notebook.as_deref());
+        let at = dir.and_then(|d| target(d, address)).ok_or(MarkdownFile::Ask)?;
         let real = fs::canonicalize(&at);
         // The deepest folder that exists tells whether a missing file would lie in an allowed place.
         let place = match &real {

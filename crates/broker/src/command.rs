@@ -31,6 +31,9 @@ pub enum Command {
         /// Every file can be chosen, for work that treats files as they are, like renaming and packing.
         #[serde(default)]
         any: Option<bool>,
+        /// The only endings to offer, for a screen that opens fewer files than `kinds` can say.
+        #[serde(default)]
+        only: Option<Vec<String>>,
     },
     PickInputFolder {
         #[serde(default)]
@@ -669,6 +672,15 @@ pub enum Command {
         handle: String,
         page: Option<u32>,
     },
+    LinkFile {
+        handle: String,
+    },
+    OpenPlace {
+        id: String,
+    },
+    FindPlace {
+        id: String,
+    },
     PlaceStatus {
         id: String,
     },
@@ -968,6 +980,12 @@ pub enum Command {
         #[ts(type = "Record<string, string>")]
         replacements: serde_json::Value,
     },
+    Reminders {
+        ask: Box<crate::RemindersAsk>,
+    },
+    Notebook {
+        ask: Box<crate::NotebookAsk>,
+    },
 }
 
 /// What a comparison under review was made from.
@@ -1027,6 +1045,8 @@ pub enum Reply {
 #[serde(tag = "type", content = "data", rename_all = "camelCase")]
 #[ts(export)]
 pub enum Event {
+    QuickNote,
+    OpenReminders,
     CareOpen(String),
     CareProgress {
         item: String,
