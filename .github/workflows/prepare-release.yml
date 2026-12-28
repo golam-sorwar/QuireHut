@@ -14,7 +14,7 @@ on:
         default: false
 permissions: {}
 concurrency:
-  group: prepare-release-${{ github.repository }}-${{ github.ref }}-${{ github.actor }}
+  group: prepare-release-${{ github.repository }}-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:

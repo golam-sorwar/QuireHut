@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { test } from 'node:test';
 import { readWorkspace } from './ci-packages.mjs';
+import { priorGreenCi } from './ci-preserve.mjs';
 
 const workflow = readFileSync('.github/workflows/ci.yml', 'utf8');
 test('the cache includes the ff dependency and excludes every workspace package', () => {
@@ -554,10 +555,21 @@ test('every test target is covered by the unit, integration or documentation com
 });
 
 /** Runs the script of the job "CI result" with the results of the other jobs. */
-function passed(needs, event = 'pull_request') {
+function passed(needs, event = 'pull_request', trigger = {}) {
+  const checks = {
+    unlabel: { result: event === 'pull_request' ? 'success' : 'skipped' },
+    ...needs,
+  };
   const gate = workflow.slice(workflow.indexOf('jq -e --arg event')).split('\n      - name:')[0];
   const command = spawnSync('bash', ['-euc', gate], {
-    env: { ...process.env, CHECKS: JSON.stringify(needs), EVENT: event },
+    env: {
+      ...process.env,
+      CHECKS: JSON.stringify(checks),
+      EVENT: event,
+      ACTION: trigger.action ?? (event === 'pull_request' ? 'labeled' : ''),
+      LABEL: trigger.label ?? (event === 'pull_request' ? 'ci:run' : ''),
+      DRAFT: trigger.draft ?? (event === 'pull_request' ? 'false' : ''),
+    },
     encoding: 'utf8',
   });
   strictEqual(command.stderr, '');
@@ -632,6 +644,152 @@ test('Windows uses the existing OpenSSL only when it supports the test commands'
     match(result, /install -y qpdf poppler tesseract /);
     strictEqual(result.includes(' openssl '), install);
   }
+});
+
+test('pull requests start CI only when ci:run is applied to a ready change', () => {
+  const events = workflow.split('\non:\n')[1].split('\npermissions:')[0];
+  deepStrictEqual(
+    [...events.matchAll(/^  (\w+):/gm)].map((m) => m[1]),
+    ['pull_request', 'workflow_dispatch'],
+  );
+  match(events, /^  pull_request:\n    types: \[labeled\]\n/m);
+  ok(!/opened|synchronize|reopened|ready_for_review/.test(events));
+  match(workflow, /run-name: >-\n  \$\{\{ github\.event_name == 'pull_request' && format\('PR #\{0\} against \{1\}', github\.event\.pull_request\.number, github\.event\.pull_request\.base\.sha\)/);
+  match(
+    workflow,
+    /github\.event_name == 'workflow_dispatch' && format\('ci-main-\{0\}', github\.ref\)/,
+  );
+  match(workflow, /'ci-pr-expensive-queue'/);
+  match(workflow, /format\('ci-noop-\{0\}', github\.run_id\)/);
+  match(workflow, /^  cancel-in-progress: false$/m);
+  ok(!/cancel-in-progress: \$\{\{ github\.event_name == 'pull_request' \}\}/.test(workflow));
+  const jobs = jobsOf(workflow);
+  strictEqual(
+    valueOf(jobs.scope, 'if'),
+    "github.event_name != 'pull_request' || (github.event.action == 'labeled' && github.event.label.name == 'ci:run' && github.event.pull_request.draft == false)",
+  );
+  strictEqual(valueOf(jobs.result, 'if'), 'always()');
+  match(valueOf(jobs.result, 'needs'), /\bunlabel\b/);
+  match(jobs.unlabel, /pull-requests: write/);
+  match(jobs.unlabel, /labels\/ci%3Arun/);
+  match(workflow, /^permissions:\n  contents: read\n/m);
+  const outputs = { app: 'true', site: 'true', route: 'full', packages: 'all' };
+  const needs = { scope: { result: 'success', outputs }, frontend: { result: 'skipped' } };
+  for (const job of ['website', 'preflight', 'lint', 'test']) needs[job] = { result: 'success' };
+  ok(passed(needs));
+  ok(!passed(needs, 'pull_request', { label: 'bug' }));
+  ok(!passed(needs, 'pull_request', { label: 'P0' }));
+  ok(!passed(needs, 'pull_request', { draft: 'true' }));
+  ok(!passed({ ...needs, unlabel: { result: 'skipped' } }));
+  ok(!passed({ ...needs, scope: { result: 'skipped', outputs } }));
+  ok(passed(needs, 'workflow_dispatch'));
+  match(jobs.result, /actions: read/);
+  match(jobs.result, /checks: read/);
+  match(jobs.result, /node \.github\/ci-preserve\.mjs/);
+  match(jobs.result, /ref: \$\{\{ github\.event\.pull_request\.base\.sha \}\}/);
+  match(jobs.result, /sparse-checkout: \.github\/ci-preserve\.mjs/);
+  const unlabel = readFileSync('.github/workflows/ci-unlabel.yml', 'utf8');
+  match(unlabel, /types: \[labeled\]/);
+  match(unlabel, /github\.event\.label\.name == 'ci:run'/);
+  match(unlabel, /github\.event\.label\.name == 'ci:run' && format\('ci-unlabel-\{0\}', github\.event\.pull_request\.number\)/);
+  match(unlabel, /format\('ci-unlabel-noop-\{0\}', github\.run_id\)/);
+  match(unlabel, /cancel-in-progress: false/);
+  match(unlabel, /pull-requests: write/);
+  match(unlabel, /labels\/ci%3Arun/);
+  ok(!unlabel.includes('ci-pr-expensive-queue'));
+});
+
+test('another label keeps a previous green CI result only for the same ready commit', () => {
+  const sha = 'a'.repeat(40);
+  const base = 'b'.repeat(40);
+  const run = {
+    id: 9,
+    path: '.github/workflows/ci.yml',
+    event: 'pull_request',
+    head_sha: sha,
+    display_title: 'PR #7 against ' + base,
+    status: 'completed',
+    conclusion: 'success',
+  };
+  const jobs = [
+    { name: 'scope', conclusion: 'success' },
+    { name: 'CI result', conclusion: 'success', head_sha: sha },
+  ];
+  const checks = [{ name: 'CI result', head_sha: sha, status: 'completed', conclusion: 'success' }];
+  const ready = (change = {}) =>
+    priorGreenCi({
+      draft: false,
+      label: 'area:ci',
+      sha,
+      base,
+      number: 7,
+      currentRunId: 12,
+      runs: [run],
+      jobs,
+      checkRuns: checks,
+      ...change,
+    });
+  ok(ready());
+  ok(!ready({ draft: true }));
+  ok(!ready({ label: 'ci:run' }));
+  ok(!ready({ runs: [{ ...run, conclusion: 'failure' }] }));
+  ok(!ready({ runs: [{ ...run, display_title: 'PR #7 against ' + sha }] }));
+  ok(!ready({ runs: [{ ...run, head_sha: base }] }));
+  ok(!ready({ jobs: [{ name: 'scope', conclusion: 'skipped' }, jobs[1]] }));
+  ok(!ready({ checkRuns: [{ ...checks[0], conclusion: 'failure' }] }));
+  ok(!ready({ checkRuns: [] }));
+  ok(!ready({ runs: [{ ...run, id: 12 }] }));
+});
+
+test('a newer failed ci:run blocks preservation, and a second unrelated label still keeps a green result', () => {
+  const sha = 'a'.repeat(40);
+  const base = 'b'.repeat(40);
+  const green = {
+    id: 9,
+    path: '.github/workflows/ci.yml',
+    event: 'pull_request',
+    head_sha: sha,
+    display_title: 'PR #7 against ' + base,
+    status: 'completed',
+    conclusion: 'success',
+  };
+  const failed = { ...green, id: 11, conclusion: 'failure' };
+  const firstLabel = { ...green, id: 12 };
+  const secondLabel = { ...green, id: 13 };
+  const realJobs = [
+    { name: 'scope', conclusion: 'success' },
+    { name: 'CI result', conclusion: 'success', head_sha: sha },
+  ];
+  const failedJobs = [
+    { name: 'scope', conclusion: 'success' },
+    { name: 'CI result', conclusion: 'failure', head_sha: sha },
+  ];
+  const preserveJobs = [
+    { name: 'scope', conclusion: 'skipped' },
+    { name: 'CI result', conclusion: 'failure', head_sha: sha },
+  ];
+  const checks = [{ name: 'CI result', head_sha: sha, status: 'completed', conclusion: 'success' }];
+  const preserve = (runs, jobsByRun, currentRunId, checkRuns = checks) =>
+    priorGreenCi({
+      draft: false,
+      label: 'documentation',
+      sha,
+      base,
+      number: 7,
+      currentRunId,
+      runs,
+      jobsByRun,
+      checkRuns,
+    });
+  ok(
+    !preserve(
+      [secondLabel, failed, green],
+      { 9: realJobs, 11: failedJobs, 13: preserveJobs },
+      13,
+      [{ name: 'CI result', head_sha: sha, status: 'completed', conclusion: 'failure' }],
+    ),
+  );
+  ok(preserve([secondLabel, firstLabel, green], { 9: realJobs, 12: preserveJobs, 13: preserveJobs }, 13));
 });
 
 test('the scope job runs installer download and upgrade checks together', () => {

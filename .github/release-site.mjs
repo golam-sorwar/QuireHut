@@ -115,7 +115,12 @@ async function updateMetadata(main, ref, { sha, version, data, author, manifest,
   assert.equal(pr.head.repo.full_name, repo);
   assert.equal(pr.base.ref, 'main');
   report('Download metadata PR https://github.com/' + repo + '/pull/' + pr.number);
-  return merge(pr.number, head.sha, sha, true, 100);
+  api('issues/' + pr.number + '/labels', { labels: ['ci:run'] });
+  return merge(pr.number, head.sha, sha, true, 100, {
+    actor: process.env.GITHUB_ACTOR,
+    triggering: process.env.GITHUB_TRIGGERING_ACTOR,
+    allowReleaseRunId: process.env.GITHUB_RUN_ID,
+  });
 }
 
 // A Pages retry may run after the metadata PR has merged and its branch has been deleted.

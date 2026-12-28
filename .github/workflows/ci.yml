@@ -1,11 +1,14 @@
 # Builds and tests on every supported system. Installers are built by release.yml.
-# Routine development pushes do not trigger full cross-platform CI; run it explicitly
-# via workflow_dispatch on main before publishing a release.
+# Pull requests run this workflow only when the label ci:run is applied to a ready
+# pull request. Opening, updating or reopening a pull request does not start it.
+# Production CI on main stays a manual dispatch, including the frozen expected_sha
+# used by the release controller.
 name: ci
 run-name: >-
   ${{ github.event_name == 'pull_request' && format('PR #{0} against {1}', github.event.pull_request.number, github.event.pull_request.base.sha) || format('Production CI at {0}', github.sha) }}
 on:
   pull_request:
+    types: [labeled]
   workflow_dispatch:
     inputs:
       expected_sha:
@@ -14,9 +17,16 @@ on:
         default: ''
 permissions:
   contents: read
+# Production CI, pull-request CI and ignored label events never share a queue.
+# A later pull-request run must not cancel or replace a release validation on main.
 concurrency:
-  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: >-
+    ${{
+      github.event_name == 'workflow_dispatch' && format('ci-main-{0}', github.ref) ||
+      (github.event.label.name == 'ci:run' && github.event.pull_request.draft == false && 'ci-pr-expensive-queue') ||
+      format('ci-noop-{0}', github.run_id)
+    }}
+  cancel-in-progress: false
 env:
   # New lints in a later compiler must not stop a build that worked yesterday.
   RUSTUP_TOOLCHAIN: 1.100.1
@@ -30,7 +40,30 @@ env:
 # Only a run started by hand on main saves caches. Everything else reads them, so a
 # pull request takes no space from the entries that main and the releases need.
 jobs:
+  unlabel:
+    if: github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name == 'ci:run' && github.event.pull_request.draft == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Remove ci:run after the requested run has started
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          if gh api --method DELETE "repos/$GITHUB_REPOSITORY/issues/$PR/labels/ci%3Arun"; then
+            exit 0
+          fi
+          # A second start can find the label already gone.
+          remaining=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/labels" --jq '.[].name')
+          if grep -Fxq 'ci:run' <<< "$remaining"; then
+            exit 1
+          fi
   scope:
+    if: github.event_name != 'pull_request' || (github.event.action == 'labeled' && github.event.label.name == 'ci:run' && github.event.pull_request.draft == false)
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -663,27 +696,52 @@ jobs:
   result:
     name: CI result
     permissions:
+      contents: read
       actions: read
-    needs: [scope, website, preflight, lint, frontend, test]
+      checks: read
+    needs: [unlabel, scope, website, preflight, lint, frontend, test]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
+      - uses: actions/checkout@v7
+        if: github.event_name == 'pull_request' && github.event.label.name != 'ci:run'
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/ci-preserve.mjs
+          sparse-checkout-cone-mode: false
+      - name: Keep a previous green CI result when another label is added
+        if: always() && github.event_name == 'pull_request' && github.event.label.name != 'ci:run'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          PR: ${{ github.event.pull_request.number }}
+          DRAFT: ${{ github.event.pull_request.draft }}
+          LABEL: ${{ github.event.label.name }}
+        run: node .github/ci-preserve.mjs
       - name: Require every selected check to succeed
+        if: github.event_name != 'pull_request' || github.event.label.name == 'ci:run'
         env:
           CHECKS: ${{ toJSON(needs) }}
           EVENT: ${{ github.event_name }}
+          ACTION: ${{ github.event.action }}
+          LABEL: ${{ github.event.label.name }}
+          DRAFT: ${{ github.event.pull_request.draft }}
         run: |
-          jq -e --arg event "$EVENT" '
+          jq -e --arg event "$EVENT" --arg action "$ACTION" --arg label "$LABEL" --arg draft "$DRAFT" '
             .scope.outputs as $s |
             ($s.app == "true") as $app |
             ($s.site == "true") as $site |
             def required($enabled): if $enabled then .result == "success" else .result == "skipped" end;
+            ($event != "pull_request" or ($action == "labeled" and $label == "ci:run" and $draft == "false")) and
             .scope.result == "success" and
             ($app or $s.app == "false") and ($site or $s.site == "false") and ($app or $site) and
             (["full","mac","frontend","frontend-tests"] | index($s.route) != null) and
             ($s.route == "full" or ($app and $s.packages == "none")) and
             ($event == "pull_request" or ($app and $site and $s.route == "full" and $s.packages == "all")) and
+            (.unlabel | required($event == "pull_request")) and
             (.website | required($site)) and (.preflight | required($app)) and
             (.lint | required($app and $s.route == "full")) and
             (.frontend | required($s.route == "frontend" or $s.route == "frontend-tests")) and

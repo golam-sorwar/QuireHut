@@ -826,6 +826,13 @@ test('a missing required CI job stops the release even when CI calls itself gree
 const release = readFileSync('.github/workflows/release.yml', 'utf8');
 const section = (name) => release.split('\n  ' + name + ':\n')[1].split(/\n  (?:#|[a-z][\w-]*:\n)/)[0];
 
+test('only one release controller runs at a time', () => {
+  const workflow = readFileSync('.github/workflows/prepare-release.yml', 'utf8');
+  match(workflow, /group: prepare-release-\$\{\{ github\.repository \}\}-\$\{\{ github\.ref \}\}/);
+  ok(!/prepare-release-\$\{\{ github\.repository \}\}-\$\{\{ github\.ref \}\}-\$\{\{ github\.actor \}\}/.test(workflow));
+  match(workflow, /cancel-in-progress: false/);
+});
+
 test('waiting for CI holds no write access and does not block another release', () => {
   const gate = section('wait-for-ci');
   match(gate, /needs: \[media, build, build-intel, build-windows, try-linux, try-windows\]/);
@@ -1366,6 +1373,19 @@ test('repeated reads never pass the deadline that a title or a read already has'
     await rejects(async () => c.get('actions/runs/2', limit), /Command failed/);
     ok(c.elapsed() <= limit);
   }
+});
+
+test('the website job asks for CI on the metadata pull request and names its own release run', () => {
+  const site = readFileSync('.github/release-site.mjs', 'utf8');
+  match(site, /api\('issues\/' \+ pr\.number \+ '\/labels', \{ labels: \['ci:run'\] \}\)/);
+  match(site, /allowReleaseRunId: process\.env\.GITHUB_RUN_ID/);
+  match(site, /actor: process\.env\.GITHUB_ACTOR/);
+  match(site, /triggering: process\.env\.GITHUB_TRIGGERING_ACTOR/);
+  const merge = readFileSync('.github/owner-merge.mjs', 'utf8');
+  match(merge, /metadataBranch\(headRef\)/);
+  match(merge, /allowReleaseRunId/);
+  const workflow = readFileSync('.github/workflows/prepare-release.yml', 'utf8');
+  match(workflow.split('\n  website:\n')[1].split('\n  report:\n')[0], /node \.github\/release-site\.mjs/);
 });
 
 test('repeated reads cannot use up the requests that the token has in an hour', async () => {
