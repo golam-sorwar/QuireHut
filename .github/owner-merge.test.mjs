@@ -8,11 +8,11 @@ import {
   eligible,
   emergencyOverride,
   metadataBranch,
-  newestRealCi,
+  newestCiRun,
   releaseFrozen,
   repo,
   owner,
-  selectCiRun,
+  squashMessage,
   squashTitle,
 } from './owner-merge.mjs';
 import { onSite, sizes } from './release-site.mjs';
@@ -38,10 +38,10 @@ const run = {
   head_sha: sha,
   head_branch: 'work/change',
   event: 'pull_request',
-  path: '.github/workflows/ci.yml',
+  path: '.github/workflows/pull-request.yml',
   conclusion: 'success',
 };
-const check = { name: 'CI result', run_id: 9, run_attempt: 2, head_sha: sha, conclusion: 'success' };
+const check = { name: 'Pull request checks', run_id: 9, run_attempt: 2, head_sha: sha, conclusion: 'success' };
 
 test('a PR without required reviews can merge only when GitHub and CI agree', () => {
   const ready = (reviewDecision, mergeStateStatus = 'CLEAN', mergeable = true, jobs = [check]) =>
@@ -87,46 +87,25 @@ test('a designated owner PR must still have its exact approved head, base and su
     assert(!ready({}, {}, {}, [{ ...check, conclusion }]));
 });
 
-test('merge looks past skipped CI runs and still requires a green result on the exact head', () => {
-  const skipped = { ...run, id: 11, conclusion: 'skipped', display_title: 'PR #7 against ' + base };
-  const stale = { ...run, id: 10, conclusion: 'success', display_title: 'PR #7 against ' + sha };
-  const green = { ...run, conclusion: 'success' };
-  assert.equal(selectCiRun([skipped, green], sha, base, 7), green);
-  assert.equal(selectCiRun([skipped], sha, base, 7), undefined);
-  assert.equal(selectCiRun([stale], sha, base, 7), undefined);
-  assert.equal(selectCiRun([{ ...green, head_sha: base }], sha, base, 7), undefined);
-  const source = readFileSync('.github/owner-merge.mjs', 'utf8');
-  assert.match(source, /runs\?event=pull_request&head_sha=' \+ sha \+ '&per_page=10'/);
-  assert(!/per_page=1'/.test(source));
-});
-
-test('the newest real ci:run decides the merge even when an older run is green', () => {
-  const greenJobs = [
-    { name: 'scope', conclusion: 'success' },
-    { name: 'CI result', conclusion: 'success', head_sha: sha },
-  ];
-  const failedJobs = [
-    { name: 'scope', conclusion: 'success' },
-    { name: 'CI result', conclusion: 'failure', head_sha: sha },
-  ];
-  const preserveJobs = [
-    { name: 'scope', conclusion: 'skipped' },
-    { name: 'CI result', conclusion: 'success', head_sha: sha },
-  ];
-  const green = { ...run, id: 9, conclusion: 'success' };
+test('the newest run for the exact head and base decides the merge', () => {
   const failed = { ...run, id: 11, conclusion: 'failure' };
-  const preserve = { ...run, id: 12, conclusion: 'success' };
-  const jobsOf = (candidate) => ({ 9: greenJobs, 11: failedJobs, 12: preserveJobs })[candidate.id];
-  assert.equal(newestRealCi([preserve, failed, green], sha, base, 7, jobsOf).run, failed);
-  assert.equal(newestRealCi([preserve, green], sha, base, 7, jobsOf).run, green);
-  assert.equal(newestRealCi([{ ...failed, status: 'in_progress', conclusion: null }, green], sha, base, 7, jobsOf).run.id, 11);
-  const source = readFileSync('.github/owner-merge.mjs', 'utf8');
-  assert.match(source, /newestRealCi\(/);
-  assert(!/if \(candidate\.conclusion !== 'success'\) continue;/.test(source));
+  assert.equal(newestCiRun([run, failed], sha, base, 7), failed);
+  assert.equal(newestCiRun([{ ...run, id: 12, status: 'in_progress', conclusion: null }, run], sha, base, 7).id, 12);
+  for (const other of [{ head_sha: base }, { display_title: 'PR #7 against ' + sha }, { path: '.github/workflows/ci.yml' }])
+    assert.equal(newestCiRun([{ ...run, id: 13, ...other }, run], sha, base, 7), run);
+  assert.equal(newestCiRun([], sha, base, 7), undefined);
 });
 
-test('a skipped, pending or missing CI result never counts as a successful required check', () => {
-  const ready = { id: 3, name: 'CI result', head_sha: sha, status: 'completed', conclusion: 'success' };
+test('the merged commit keeps every message without the lines that tools add', () => {
+  const traces = '\n\nSome-Thread-ID: https://example.com/1\nCo-Authored-By: A <a@example.com>\n';
+  assert.equal(squashMessage(['Read pages faster\n\nThe session: opened once.' + traces]), 'The session: opened once.');
+  assert.equal(squashMessage(['Read pages faster' + traces]), '');
+  assert.equal(squashMessage(['One' + traces, 'Two\n\nWhy two.\n']), '* One\n\n* Two\n\nWhy two.');
+  assert.throws(() => squashMessage([]));
+});
+
+test('a skipped, pending or missing check never counts as a successful required check', () => {
+  const ready = { id: 3, name: 'Pull request checks', head_sha: sha, status: 'completed', conclusion: 'success' };
   assert(currentCiResult([ready], sha));
   assert(!currentCiResult([], sha));
   for (const conclusion of ['skipped', 'pending', 'cancelled', 'neutral', 'failure', null])
@@ -262,8 +241,6 @@ test('only the active release metadata pull request may ignore its own prepare-r
       metadata: true,
     }),
   );
-  const source = readFileSync('.github/owner-merge.mjs', 'utf8');
-  assert.match(source, /job\.name === 'scope' && job\.conclusion === 'success'/);
 });
 
 test('the README and public site must account for every download', () => {

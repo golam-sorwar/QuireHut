@@ -759,6 +759,30 @@ test('Windows uses the existing OpenSSL only when it supports the test commands'
   }
 });
 
+test('a pull request gets the quick checks under their own name', () => {
+  const source = readFileSync('.github/workflows/pull-request.yml', 'utf8');
+  const jobs = jobsOf(source);
+  deepStrictEqual(Object.keys(jobs), ['checks']);
+  // The release gate reads "CI result". Nothing but the full run may report it.
+  strictEqual(valueOf(jobs.checks, 'name'), 'Pull request checks');
+  ok(!source.includes('CI result'));
+  match(source, /^    types: \[opened, reopened, synchronize, edited\]$/m);
+  match(source, /^permissions:\n  contents: read\n/m);
+  ok(!/pull_request_target|secrets\.|: write/.test(source));
+  for (const part of ['scripts/rules.mjs', '--test .github/*.test.mjs', 'scripts/test-publish.sh', 'fmt --check', 'pnpm test', 'npm run build'])
+    ok(jobs.checks.includes(part), part);
+  // A skipped required check counts as passed on GitHub, so this job has no condition.
+  strictEqual(valueOf(jobs.checks, 'if'), undefined);
+  for (const title of ['fix: Read pages', 'Read pages.', 'a'.repeat(73), ' ']) {
+    const checked = spawnSync(process.execPath, ['.github/owner-merge.mjs', '--title'], {
+      env: { ...process.env, PR_TITLE: title, PR_NUMBER: '7' },
+    });
+    strictEqual(checked.status === 0, false, title);
+  }
+  const good = { ...process.env, PR_TITLE: 'Read very dense pages faster', PR_NUMBER: '7' };
+  strictEqual(spawnSync(process.execPath, ['.github/owner-merge.mjs', '--title'], { env: good }).status, 0);
+});
+
 test('pull requests start CI only when ci:run is applied to a ready change', () => {
   const events = workflow.split('\non:\n')[1].split('\npermissions:')[0];
   deepStrictEqual(
