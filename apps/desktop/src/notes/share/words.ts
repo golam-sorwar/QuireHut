@@ -1,34 +1,30 @@
 import type { NoteFile } from '@/bindings/NoteFile';
+import { links } from '../code';
 import { nameOf } from '../notebook';
 
-/** The header that other programs write at the top of a file. */
-const header = /^---\r?\n(?:[^]*?\n)?---[^\S\n]*(?:\r?\n|$)/;
+/** The header that other programs write at the top of a file. Words between two lines across the page are none. */
+function header(text: string): string {
+  const all = /^---\r?\n(?!\s*\n)((?:[^]*?\n)?)---[^\S\n]*(?:\r?\n|$)/.exec(text);
+  const lines = all?.[1]!.split('\n').filter((line) => line.trim()) ?? [];
+  const known = /^(?:\s+\S|- |#|[^\s:][^:]*:(?:\s|$))/;
+  return lines.some((line) => /^[^\s:#-][^:]*:(?:\s|$)/.test(line)) && lines.every((line) => known.test(line)) ? all![0] : '';
+}
 /** Links between notes mean nothing outside of the notebook, so only their words stay. Code stays as it is. */
 function plainLinks(text: string): string {
-  let fence = '';
-  return text
-    .split('\n')
-    .map((line) => {
-      const mark = /^\s*(`{3,}|~{3,})/.exec(line)?.[1];
-      if (mark) {
-        if (!fence) fence = mark;
-        else if (mark.startsWith(fence)) fence = '';
-        return line;
-      }
-      if (fence) return line;
-      return line.replace(/(`+)[^`]+\1|\[\[([^[\]\r\n]{1,240})\]\]/g, (all, code: string | undefined, link: string) => {
-        if (code) return all;
-        const [name, words] = link.split('|');
-        return (words ?? name!).trim();
-      });
-    })
-    .join('\n');
+  const lines = text.split('\n');
+  // From the last one on, so that the places before it stay.
+  for (const { line, at, words } of [...links(lines)].reverse()) {
+    const [name, shown] = words.split('|');
+    const s = lines[line]!;
+    lines[line] = s.slice(0, at - 2) + (shown ?? name!).trim() + s.slice(at + words.length + 2);
+  }
+  return lines.join('\n');
 }
 const first = (text: string) => /^\s*#[^\S\n]+(.+?)[^\S\n]*#*[^\S\n]*$/m.exec(text.trimStart().split('\n')[0] ?? '')?.[1];
 /** One Markdown text of one or several notes. The title stands above each, unless the note begins with it. */
 export function together(notes: readonly Pick<NoteFile, 'title' | 'text'>[]): string {
   const parts = notes.map((n) => {
-    const own = header.exec(n.text)?.[0] ?? '',
+    const own = header(n.text),
       body = plainLinks(n.text.slice(own.length)).replace(/\r\n/g, '\n').trim(),
       title = nameOf(n);
     const head =

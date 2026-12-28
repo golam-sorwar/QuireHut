@@ -35,7 +35,8 @@ const emit = defineEmits<{
   remind: [];
   due: [ids: string[]];
   done: [ids: string[]];
-  renamed: [from: string, to: string];
+  /** The title is written to its end. */
+  renamed: [];
 }>();
 const { note, desk, change, save, copied, failure, tags, setTags } = props.draft;
 const {
@@ -53,8 +54,6 @@ const {
   insertBlock,
   drawing,
 } = props.writing;
-/** The title when the cursor came to it. Links follow when it is left, not with every letter. */
-let titled = '';
 const heading = useTemplateRef<HTMLInputElement>('heading');
 const links = ref<InstanceType<typeof NoteLinks> | null>(null);
 const reminder = ref<InstanceType<typeof NoteReminder> | null>(null);
@@ -152,8 +151,7 @@ defineExpose({ title: () => heading.value?.focus(), reminder });
         placeholder="Untitled"
         maxlength="240"
         @input="change({ title: ($event.target as HTMLInputElement).value })"
-        @focus="titled = note.title"
-        @change="emit('renamed', titled, note.title)"
+        @change="emit('renamed')"
         @keydown.enter="focus()"
       />
       <label class="row tags"

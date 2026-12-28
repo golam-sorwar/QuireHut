@@ -26,6 +26,7 @@ import NoteEntries from '@/notes/list/NoteList.vue';
 import NotePlaces from '@/notes/list/NotePlaces.vue';
 import AskStart from '@/notes/reminders/AskStart.vue';
 import { matchTasks } from '@/notes/reminders/tasks';
+import { useRelinking } from '@/notes/links/relinking';
 import { useNotes } from '@/notes/list/notes';
 import { useSeveral } from '@/notes/list/several';
 import { noteMenus, taskMenus, type Studio } from '@/notes/menus';
@@ -46,9 +47,10 @@ const props = defineProps<{ id: string; routeSerial?: number; quick?: boolean; n
 const of = useNotes();
 const front = useVisible();
 const { books, due, done, query, groups, find, saved, reset } = of;
-const draft = useDraft(props.id, (n) => {
+const draft = useDraft(props.id, (n, before) => {
   saved(n);
-  void matchTasks(n).catch(() => {});
+  titles.saved(n);
+  void matchTasks(n, { before }).catch(() => {});
 });
 const { note, desk, edit, close, change, save, saving, dirty, failure, tags } = draft;
 useLinkTarget(save, (list, added) => {
@@ -73,7 +75,7 @@ async function run(action: () => Promise<void>, focus = false) {
       region.value = 'editor';
       return;
     }
-    await relinking;
+    await titles.follow();
     await action();
   } catch (e) {
     error.value = problem(e);
@@ -90,29 +92,24 @@ async function run(action: () => Promise<void>, focus = false) {
     }
   }
 }
-/** After a new title the notes that name this one get it too, before anything else is opened. */
-let relinking = Promise.resolve();
 const relinked = ref('');
-function renamed(from: string, to: string) {
-  const own = note.value;
-  if (!own || !from.trim() || !to.trim() || from.trim() === to.trim()) return;
-  relinking = (async () => {
-    if (!(await save()) || !note.value?.id) return;
-    const { changed, failed } = await notebook<{ changed: string[]; failed: number }>({
-      act: 'relink',
-      id: note.value.id,
-      from,
-      to,
-    });
-    const count = (n: number) => (n === 1 ? '1 note' : n + ' notes');
+const count = (n: number) => (n === 1 ? '1 note' : n + ' notes');
+const titles = useRelinking({
+  draft,
+  async told(changed, failed) {
     relinked.value =
       (changed.length ? 'Links in ' + count(changed.length) + ' have the new title.' : '') +
       (failed ? ' ' + count(failed) + ' could not be changed and still have the old title.' : '');
     if (changed.length) books.value = await notebook<NoteList>({ act: 'list' });
-  })().catch((e) => {
+  },
+  failed(e, again) {
     error.value = problem(e);
-    retry = () => renamed(from, to);
-  });
+    retry = again;
+  },
+});
+/** Saves what is open, also when its title is still being written. */
+async function saveAll() {
+  if (await save()) await titles.follow();
 }
 const several = useSeveral(of, run, async () => {
   if (note.value?.id && !books.value?.notes.some((n) => n.id === note.value?.id)) close();
@@ -162,6 +159,7 @@ async function show(id?: string) {
     deleted.value = file;
   } else {
     await edit(file);
+    titles.opened();
     deleted.value = undefined;
     preview.value = false;
   }
@@ -194,6 +192,7 @@ function start(pick = false) {
     if (quickOpen.value) return;
     if (props.newNote || props.noteId) reroute = true;
     else if (last) await show(last);
+    await titles.resume(books.value.notes);
   });
 }
 watch(() => note.value?.id, of.rememberNote);
@@ -314,7 +313,7 @@ function history() {
 function restored(value: NoteFile) {
   versions.value = false;
   saved(value);
-  void open(value.id);
+  void open(value.id).then(titles.follow);
 }
 function applyFolder(name: string) {
   organize.value = false;
@@ -424,7 +423,9 @@ const studio: Studio = {
 };
 const menus = computed(() => {
   const views: WorkAction[] = modes.map((name) => ({ label: name, run: () => switchTo(name) }));
-  return view.value === 'Notes' ? noteMenus(draft, writing, of, studio, views) : taskMenus(planner.value, studio, views);
+  return view.value === 'Notes'
+    ? noteMenus({ ...draft, save: () => saveAll().then(() => true) }, writing, of, studio, views)
+    : taskMenus(planner.value, studio, views);
 });
 const rowMenu = useTemplateRef<InstanceType<typeof ContextMenu>>('rowMenu');
 /** What a right click on a note offers. Each entry opens the note first, so that unsaved words are kept as always. */
@@ -459,10 +460,10 @@ useDropped(front, {
   link,
   said: (message) => (pasteError.value = message),
 });
-useShortcuts({ save: () => void save(), find: focusSearch });
+useShortcuts({ save: () => void saveAll(), find: focusSearch });
 watch(() => props.routeSerial, route);
 watch(front, (on) => {
-  if (!on) void save();
+  if (!on) void saveAll();
   else void lookAgain();
 });
 onMounted(() => {
@@ -644,7 +645,7 @@ onBeforeUnmount(() => window.removeEventListener('focus', lookAgain));
             @pin="change({ pinned: !note?.pinned })"
             @remove="remove"
             @restore="restore"
-            @save="save()"
+            @save="saveAll()"
           />
           <TaskTools
             v-else-if="view !== 'Notes'"
@@ -710,7 +711,7 @@ onBeforeUnmount(() => window.removeEventListener('focus', lookAgain));
           @picture="pictureInput?.click()"
           @place="linkOpen = true"
           @remind="remind"
-          @renamed="renamed"
+          @renamed="titles.follow()"
           @leave="tools?.focus()"
           @due="due = $event"
           @done="done = $event"
