@@ -28,8 +28,10 @@ export default async function spreadsheetPrint({ page, home, out, post, shot, vi
   assert.equal(await grid.evaluate((el) => el === document.activeElement), true);
   await page.keyboard.press('Shift+Space');
   await page.keyboard.press('ControlOrMeta+p');
-  const dialog = page.getByRole('dialog', { name: 'Print selection' });
-  await dialog.getByText(/1 visible row · 6 columns/).waitFor();
+  const dialog = page.getByRole('dialog', { name: 'Print', exact: true });
+  await dialog.getByText('Page 1 of 1', { exact: true }).waitFor();
+  assert.equal(await dialog.getByLabel(/^Print /).inputValue(), 'selection');
+  assert.equal(await dialog.locator('.sheet-page tr').last().locator('td').count(), 6);
   await shot('spreadsheet-print');
   // Chromium has no native print dialog here. Hand its print surface to
   // the PDF printer, and check the resulting file with a second reader.

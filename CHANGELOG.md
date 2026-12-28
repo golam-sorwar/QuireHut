@@ -9,7 +9,19 @@
 - Save now waits for a spreadsheet edit that is still finishing. Before, pressing it at that moment did nothing. The recovery copy no longer reports a fault when an edit overtakes it.
 - Find spreadsheet commands in the **File**, **Edit**, **View**, **Insert**, **Format** and **Data** menus, with icons and shortcuts. **Find a function** searches them by name.
 - Format cells from the toolbar without opening a side panel. Choose a currency, percentages, decimals, fonts, colours, borders, alignment and wrapping. Copy a look to other cells with **Paint formatting**. Underline and strikethrough are new.
-- Rename, duplicate, move, hide, show or delete a sheet from the menu on its tab. Add one with **New sheet**. Save a copy and open it to work on a new or duplicated sheet.
+- Rename, duplicate, move, hide, show or delete a sheet from the menu on its tab. Add one with **New sheet**. A new or duplicated sheet is ready to write in at once, and undo takes it away again.
+- Choose which sides of a cell get a line, how thick it is and its colour. Turn the text of a cell. The lines and turned text of a file are shown.
+- Give a cell of an Excel file a link or a comment, see the ones it has, and change or remove them. They move with their row or column.
+- Put charts on a sheet of an Excel file. They follow their cells, and can be moved, resized and changed. Charts of other programs are shown when QuireHut can draw them.
+- Colour cells by their values with shades, bars and rules in Excel files, and see the rules a file already has.
+- Decide what may be typed into cells, with your own message. Checks of a file now apply while you type.
+- Give cells a name for formulas, and protect a sheet with some cells left open.
+- Split a column of text into several, and remove repeated rows, right in an Excel file.
+- Paste only the values, formulas, formatting or column widths of copied cells, or turn rows into columns.
+- See the pages before you print a sheet. Choose paper, direction, margins, size, a header and a footer, and keep them with the workbook.
+- Freeze rows and columns by dragging the line beside the headings.
+- See what a function takes while you write a formula, the cells it uses in colour, and what an error means.
+- Show up to four values side by side in a summary, and the share of a row or column.
 - Edit Word documents with a toolbar of icons and menus in groups. Pick text colours and highlights from a palette, and alignment and line spacing from short lists. Page setup is under **File**. Letters and comparing are under **Tools**.
 - **History** now also lists the spreadsheets, Word documents, text and JSON files, videos and recordings you open. It updates at once. Settings files such as .env are left out.
 - **Open** in Spreadsheet, Document and Markdown Studio now offers only files that studio can open. Lists, pictures and saved steps are filtered the same way. An ODS spreadsheet no longer opens a second tab in Document Studio.
