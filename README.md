@@ -25,12 +25,14 @@ Open CSV, TSV, XLSX, XLSM and ODS files in [Spreadsheet Studio](docs/help.md#dat
 
 | System | Download | Size (v1.1.0) |
 | --- | --- | ---: |
-| **Windows** 10 or 11 · x64 | [Setup (.exe)](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-windows-x64-setup.exe) | 438 MB |
+| **Windows** 10 or 11 · x64 | [Full offline setup (.exe)](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-windows-x64-setup.exe) | 438 MB |
 | **Mac** · macOS 12+ | [Apple silicon](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-macos-apple-silicon.dmg) | 170 MB |
 | **Mac** · macOS 12+ | [Intel](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-macos-intel.dmg) | 180 MB |
 | **Linux** · Ubuntu 24.04+ or Debian 13+ · x64 | [Package (.deb)](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-linux-x64.deb) | 175 MB |
 | **Linux** · Other recent versions · x64 | [AppImage](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-linux-x64.AppImage) | 243 MB |
 | **Linux** · Guided install · x64 | [Setup (.tar.gz)](https://github.com/golam-sorwar/QuireHut/releases/latest/download/QuireHut-linux-x64-setup.tar.gz) | 243 MB |
+
+**Which Windows installer?** From version 1.2.0 there are two for the same app. **Standard** is smaller and needs Microsoft WebView2, which Windows 11 includes. **Full offline** brings everything along. If you aren’t sure, choose **Full offline**. The [download page](https://quirehut.golamsorwar.com/start.html#install-on-windows) lists each one once it is published.
 
 <a id="opening-it-on-a-mac"></a>
 
@@ -57,7 +59,7 @@ Choose the Debian package for Ubuntu 24.04 or Debian 13 and later. On other rece
     <td width="50%" valign="top">
       <strong><a href="docs/tools.md#data-studio">Find missing payments</a></strong><br>
       <img src="docs/screenshots/data-studio.webp" alt="A comparison of two spreadsheets showing changed and missing rows"><br>
-      Match two spreadsheets by order number and see which rows changed or went missing.
+      Match two spreadsheets by order number and see which rows changed or went missing. Open tables from PDFs and JSON too.
     </td>
   </tr>
   <tr>
@@ -73,6 +75,8 @@ Choose the Debian package for Ubuntu 24.04 or Debian 13 and later. On other rece
     </td>
   </tr>
 </table>
+
+**Working with many files?** Preview them, then [try a batch on one file](docs/tools.md#files-and-automation) before you run the rest.
 
 [Resize photos and scan pages](docs/tools.md#pictures-and-scans) · [Edit video and audio](docs/tools.md#capture-and-media) · [Process a folder](docs/tools.md#files-and-automation) · [Explore hidden space](docs/help.md#understand-hidden-space)
 

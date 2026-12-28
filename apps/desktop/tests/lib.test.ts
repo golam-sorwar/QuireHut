@@ -396,6 +396,14 @@ describe('messages', () => {
   it('always gives a next step', () => {
     expect(asError(new Error('x'))).toEqual({ code: 'workerCrashed' });
     expect(explain({ code: 'diskFull' }).next).not.toBe('');
+    // Notes that can't be used are never described as a problem with the open document.
+    const damaged = explain({ code: 'invalidRequest', detail: 'could not read saved places' });
+    expect(damaged.title).toBe('Saved notes couldn’t be read');
+    expect(damaged.next).toContain('Settings');
+    const locked = explain({ code: 'io', detail: 'saved notes are not available' });
+    expect(locked.title).toBe('Saved notes can’t be opened right now');
+    expect(locked.next).toContain('Try again');
+    expect(locked.next).not.toMatch(/delete/i);
     const old = explain({ code: 'unsupportedFormat', what: 'the old .doc format; save the file as .docx first' });
     expect(old.next).toContain('save it as .docx');
     expect(note({ code: 'office-left-out', detail: 'charts (2)' })).toContain('charts (2)');

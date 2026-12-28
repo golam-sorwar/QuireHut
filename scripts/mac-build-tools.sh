@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Keep missing release tools inside the runner. Never replace a system installation.
 set -euo pipefail
+scripts=$(cd "$(dirname "$0")" && pwd)
 prefix="${RUNNER_TEMP:?}/quirehut-tools"
 mkdir -p "$prefix/bin"
 export PATH="$prefix/bin:$PATH"
@@ -12,7 +13,7 @@ build_tool() (
   work=$(mktemp -d "$RUNNER_TEMP/quirehut-tool.XXXXXXXX")
   trap 'rm -rf "$work"' EXIT
   cd "$work"
-  curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 "$url" -o source.tar.xz
+  node "$scripts/download.mjs" -o source.tar.xz "$url"
   echo "$digest  source.tar.xz" | shasum -a 256 -c -
   tar -xf source.tar.xz
   cd "$name"

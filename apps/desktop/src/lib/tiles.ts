@@ -67,19 +67,19 @@ export function tile(t: TileAsk, wanted: () => boolean): Promise<HTMLCanvasEleme
       drop: () => done(null),
       run: async () => {
         try {
-          const c = paint(
-            await draw('tile', {
-              session: t.session,
-              page: t.page,
-              scale: t.scale,
-              x: t.x,
-              y: t.y,
-              w: t.w,
-              h: t.h,
-              draft: !!t.draft,
-              before: !!t.before,
-            }),
-          );
+          const pixels = await draw('tile', {
+            session: t.session,
+            page: t.page,
+            scale: t.scale,
+            x: t.x,
+            y: t.y,
+            w: t.w,
+            h: t.h,
+            draft: !!t.draft,
+            before: !!t.before,
+          });
+          if (!wanted()) return done(null);
+          const c = paint(pixels);
           if (!t.draft) cache.set(key, c);
           while (cache.size > LIMIT) {
             const first = cache.keys().next().value;

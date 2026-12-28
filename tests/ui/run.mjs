@@ -42,6 +42,12 @@ const helpers = (app) => {
       await pick(name);
       await view().getByRole('heading', { level, name: heading }).waitFor();
     },
+    /** Batch has no place in the menu. A person finds it in All tools. */
+    openBatch: async () => {
+      await page.getByLabel('Main', { exact: true }).getByRole('button', { name: 'All tools', exact: true }).click();
+      await page.locator('.tool-item .card').filter({ hasText: 'Batch and recipes' }).click();
+      await view().getByRole('heading', { level: 1, name: 'Batch' }).waitFor();
+    },
     choose: async (...files) => {
       await app.answer(...files);
       await view()
@@ -613,9 +619,14 @@ const flows = {
     const resample = active.getByTestId('sc-process-check');
     await resample.click();
     await until(async () => await resample.isEnabled(), 'the second sample finishes');
-    const common = (await processNames.allTextContents()).findIndex(name => beforeSample.includes(name));
-    assert(common >= 0, 'at least one running app persisted across both samples');
-    await processNames.nth(common).click();
+    const common = (await processNames.allTextContents()).find(name => beforeSample.includes(name));
+    assert(common, 'at least one running app persisted across both samples');
+    // New readings arrive every two seconds and change the order. Find the app by its name, not by its place.
+    // Without a figure for the whole computer the first app is open already, and a click would close it.
+    const chosen = active.getByRole('group',{name:'Process groups'}).getByRole('button')
+      .filter({ has: page.getByText(common, { exact: true }) });
+    if (await chosen.getAttribute('aria-expanded') !== 'true') await chosen.click();
+    await chosen.and(page.locator('[aria-expanded="true"]')).waitFor();
     await active.getByTestId('sc-process-change').waitFor();
     await shot('care-processes');
     await back();
@@ -1520,6 +1531,12 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     execFileSync('python3', [join(root, 'tests/fixtures/ledger.py'), pdf]);
     await choose(pdf);
     await press('Convert');
+    const steps = page.locator('.host:visible details.steps');
+    await steps.locator('summary').press('Enter');
+    await steps.getByRole('button', { name: 'Open in Spreadsheet Studio' }).press('Enter');
+    await page.locator('.host:visible [role=grid]').getByRole('gridcell').filter({ hasText: /\S/ }).first().waitFor();
+    assert.deepEqual(readdirSync(out), [], 'the table reaches Spreadsheet Studio before saving');
+    await page.getByRole('button', { name: /^Back to / }).first().press('Enter');
     await saveAs('ledger.xlsx');
     await visit();
     await past.getByRole('region', { name: 'Today' }).waitFor();
@@ -1539,6 +1556,69 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     assert.ok(existsSync(join(out, 'ledger.xlsx')), 'files stay when the list is cleared');
   },
 
+  async 'damaged-notes'({ page, home, notices, shot, crash }) {
+    const file = join(home, 'state/config/places.json');
+    const damaged = '[{"id":"a","path":"/private/secret.pdf","places":[{"page":1,"note":"Dismissal';
+    const kept = () => assert.equal(readFileSync(file, 'utf8'), damaged);
+    const box = (name) => page.getByRole('dialog', { name });
+    const button = (name) => page.getByRole('dialog').getByRole('button', { name, exact: true });
+    const cancelled = async () => {
+      assert(await button('Cancel').evaluate((b) => b === document.activeElement), 'the question starts on Cancel');
+      await page.keyboard.press('Enter');
+      await until(async () => !(await page.getByRole('dialog').count()), 'the question is closed');
+      kept();
+    };
+    const privacy = async () => {
+      await page.getByRole('button', { name: 'Settings', exact: true }).click();
+      await page.getByRole('tab', { name: 'Privacy' }).click();
+    };
+    const clear = page.getByRole('button', { name: 'Clear private notes' });
+    const history = page.getByRole('switch', { name: /Keep a list of files/ });
+    writeFileSync(file, damaged);
+    await privacy();
+    for (const [action, title] of [
+      [clear, 'Delete the damaged notes?'],
+      [history, 'Delete the damaged notes and turn off file history?'],
+    ]) {
+      await action.click();
+      await box('Saved notes couldn’t be read').waitFor();
+      await shot('damaged-notes-first');
+      const text = await page.locator('body').innerText();
+      assert(!/Dismissal|secret|places\.json/.test(text), 'neither the content nor the place is shown');
+      await cancelled();
+      await action.click();
+      await button('Delete saved notes…').click();
+      await box(title).waitFor();
+      await shot('damaged-notes-second');
+      await cancelled();
+      assert.equal(await history.getAttribute('aria-checked'), 'true');
+    }
+    // A backup that puts the notes back while the question is open is not deleted with the old answer.
+    await clear.click();
+    await button('Delete saved notes…').click();
+    writeFileSync(file, '[]');
+    await button('Delete damaged notes').click();
+    await until(() => notices.some((n) => n.includes('Saved notes changed')), 'the change is noticed');
+    assert.equal(readFileSync(file, 'utf8'), '[]');
+    writeFileSync(file, damaged);
+    await clear.click();
+    await button('Delete saved notes…').click();
+    await button('Delete damaged notes').click();
+    await until(() => !existsSync(file), 'the damaged notes are gone');
+    // From here on both actions work as usual. The other one also deletes by itself.
+    await clear.click();
+    await until(() => notices.filter((n) => n.includes('Private notes cleared')).length === 2, 'clearing works again');
+    writeFileSync(file, damaged);
+    await history.click();
+    await button('Delete saved notes…').click();
+    await button('Turn off history').click();
+    // The switch moves before the answer arrives, so the file tells when it is done.
+    await until(() => !existsSync(file), 'the damaged notes are gone with the history');
+    assert.equal(await history.getAttribute('aria-checked'), 'false');
+    await crash();
+    await privacy();
+    assert.equal(await history.getAttribute('aria-checked'), 'false');
+  },
   async document({ page, answer, shot, out }) {
     const mode = (name) => page.locator('.strip').getByRole('tab', { name, exact: true }).click();
     await answer('survey.pdf');
@@ -1553,6 +1633,20 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     await page.keyboard.press('Enter');
     await page.getByRole('button', { name: /Edit text: Yearly report/ }).waitFor();
     await shot('edit');
+    // Keep the save menu reachable while reviewing private notes in a small window.
+    const size = page.viewportSize();
+    await page.setViewportSize({ width: 900, height: 600 });
+    await page.getByRole('button', { name: 'Read aloud and reading tools' }).click();
+    const reader = page.getByRole('dialog', { name: 'Reading tools' });
+    await reader.getByRole('region', { name: 'My places' }).waitFor();
+    await page.getByRole('button', { name: 'More save options' }).click();
+    await page.getByRole('menuitem', { name: 'Replace original…' }).click();
+    const replace = page.getByRole('dialog', { name: 'Replace the original file?' });
+    await replace.waitFor();
+    await page.keyboard.press('Escape');
+    await replace.waitFor({ state: 'hidden' });
+    await reader.getByRole('button', { name: 'Close reading tools' }).click();
+    await page.setViewportSize(size);
     await mode('Redact');
     await page.getByLabel('Text to remove').fill('01 555 0100');
     await page.getByRole('button', { name: 'Mark', exact: true }).click();
@@ -2536,14 +2630,17 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     assert.ok(!readFileSync(f, 'latin1').includes('01 555 0100'));
   },
 
-  async batch({ page, answer, shot, out, tool, choose, press }) {
-    await page.getByRole('button', { name: 'Batch', exact: true }).click();
+  async batch({ page, answer, shot, out, tool, choose, press, openBatch }) {
+    await openBatch();
     await answer('hills.jpg', 'valley.png', 'tall.webp', 'portrait.jpg', 'broken.jpg', 'mark.png');
     await page.getByRole('button', { name: 'Choose files' }).click();
     await page.waitForTimeout(800);
     await page.getByRole('combobox', { name: 'Size' }).selectOption('longest');
+    await page.getByRole('button', { name: 'Try one file', exact: true }).click();
+    await page.getByRole('button', { name: 'Run all 6' }).waitFor();
+    assert.equal(readdirSync(out).length, 0, 'a trial must not write to the chosen folder');
     await answer(out);
-    await page.getByRole('button', { name: 'Run on 6 files' }).click();
+    await page.getByRole('button', { name: 'Run all 6' }).click();
     await page.getByText('5 done, 1 failed').waitFor({ timeout: 30000 });
     await shot('batch');
     assert.equal(readdirSync(out).length, 5);
@@ -2692,7 +2789,7 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     const id = await ask({ do: 'startTransfer', request: { from: a.grant, to: b.grant } });
     await until(async () => (await ask({ do: 'transfers' })).find((t) => t.id === id).done > 2, 'some files are copied', 400);
     await ask({ do: 'pauseTransfer', id, on: true });
-    await page.getByRole('button', { name: /^Batch/ }).click();
+    await page.getByRole('button', { name: 'Running 1', exact: true }).click();
     const running = page.getByRole('region', { name: 'What’s running' });
     await running
       .getByText(/^Paused/)
@@ -2708,7 +2805,7 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
   },
 
   /** Order, pause and cancel in the list of jobs, and where temporary files go. */
-  async jobs({ page, answer, shot, home, out, fx, post }) {
+  async jobs({ page, answer, shot, home, out, fx, post, openBatch }) {
     const ask = async (command) => post('/call', command);
     const batch = async (name) => {
       const d = join(home, name);
@@ -2719,7 +2816,7 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     };
     await ask({ do: 'setSettings', settings: { ...(await ask({ do: 'settings' })), resource: 'eco' } });
     await page.reload();
-    await page.getByRole('button', { name: 'Batch', exact: true }).click();
+    await openBatch();
     await batch('first');
     await page.getByRole('combobox', { name: 'Size' }).selectOption('longest');
     await answer(out);
@@ -2731,8 +2828,19 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     await running.getByRole('button', { name: 'Files' }).click();
     await running.getByRole('button', { name: 'Run first 3.jpg next' }).click();
     await shot('jobs');
+    // Work that waits can be seen from every place, and reached without a pointer.
+    const menu = page.getByLabel('Main', { exact: true });
+    const entry = menu.getByRole('button', { name: 'Running 1', exact: true });
+    const settled = () => menu.getByRole('button', { name: 'Settings', exact: true }).boundingBox();
+    const place = await settled();
+    await menu.getByRole('button', { name: 'Home', exact: true }).click();
+    await entry.focus();
+    await shot('menu-running');
+    await page.keyboard.press('Enter');
     await running.getByRole('button', { name: 'Resume' }).click();
     await running.getByText('4 of 4 finished').waitFor({ timeout: 30000 });
+    await menu.getByRole('button', { name: /^(Running|Finished)/ }).waitFor({ state: 'detached' });
+    assert.deepEqual(await settled(), place, 'the menu does not move when the entry goes');
     assert.equal(readdirSync(out).length, 4);
 
     await page.getByRole('button', { name: 'Settings' }).click();
@@ -2824,8 +2932,8 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
         assert.ok(b.y >= 0 && b.y + b.height <= height, `out of reach at ${width} × ${height}`);
       }
       assert.ok(await below());
-      await page.getByRole('button', { name: 'Batch', exact: true }).focus();
-      const b = await page.getByRole('button', { name: 'Batch', exact: true }).boundingBox();
+      await page.getByRole('button', { name: 'History', exact: true }).focus();
+      const b = await page.getByRole('button', { name: 'History', exact: true }).boundingBox();
       assert.ok(b.y + b.height <= height, 'the places scroll into view');
       await shot(`credit-${width}`);
     }
@@ -2851,7 +2959,7 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
   },
 
   /** Written requirements are planned, met and checked on the saved file, and a failure is never shown as success. */
-  async prepare({ page, tool, choose, press, view, saveAs, shot, out, post, told }) {
+  async prepare({ page, tool, choose, press, view, saveAs, shot, out, post, told, openBatch }) {
     await tool('Prepare for upload');
     await choose('portrait.jpg');
     const field = (name) => view().getByLabel(name, { exact: true });
@@ -2924,7 +3032,7 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     await page.unroute('**/call');
 
     // The preset opens from the batch page, where the same requirements are listed as a recipe.
-    await page.getByRole('button', { name: 'Batch', exact: true }).click();
+    await openBatch();
     await view().locator('summary').filter({ hasText: 'Recipes' }).click();
     await page
       .getByRole('button', { name: /^Badge photo/ })
@@ -2988,9 +3096,9 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
   },
 
   /** Names and collisions are shown before a run, single files can differ, and results can go into one ZIP file. */
-  async foresee({ page, answer, shot, out, view, fx, told }) {
+  async foresee({ page, answer, shot, out, view, fx, told, openBatch }) {
     writeFileSync(join(out, 'hills.jpg'), 'older');
-    await page.getByRole('button', { name: 'Batch', exact: true }).click();
+    await openBatch();
     await answer('hills.jpg', 'valley.png', 'mark.png');
     await page.getByRole('button', { name: 'Choose files' }).click();
     await view().getByText('valley.png').waitFor();
@@ -3103,6 +3211,13 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
       .click();
     await view().getByText('Ready to save').waitFor({ timeout: 120000 });
     assert.equal(await view().locator('form.stack').count(), 0, 'the settings stand beside a finished result');
+    const preview = view().getByRole('region', { name: 'Before and after PDF preview' });
+    const divider = preview.getByRole('slider', { name: 'Comparison divider' });
+    await divider.press('ArrowRight');
+    assert.equal(await divider.getAttribute('aria-valuenow'), '52');
+    const zoom = preview.getByRole('group', { name: 'Magnification' }).getByRole('button', { name: '200%', exact: true });
+    await zoom.press('Enter');
+    assert.equal(await zoom.getAttribute('aria-pressed'), 'true');
     await press('See what is still large');
     const rest = view().getByRole('region', { name: 'What is still large' });
     await rest.getByRole('heading', { name: 'Largest parts' }).waitFor({ timeout: 60000 });
@@ -3115,7 +3230,7 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     assert.equal(digest(join(fx, 'scans.pdf')), before, 'the original changed');
 
     // Rebuilding shows what is lost, asks, and can make the pages searchable again.
-    await page.getByRole('button', { name: 'Close Compress PDF' }).click();
+    await page.getByRole('button', { name: 'Close scans.pdf' }).click();
     await tool('Compress PDF');
     await choose('survey.pdf');
     await view().getByLabel('Compression').selectOption('reconstruct');
@@ -4892,10 +5007,11 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     await press('Process audio');
     assert.equal(kinds(await saveAs('song.aiff'), 'audio')[0].codec_name, 'pcm_s16be');
   },
-  async access({ page, shot, tool, view }) {
+  async access({ page, shot, tool, view, openBatch }) {
     await page.setViewportSize({ width: 900, height: 600 });
     for (const name of ['Home', 'All tools', 'Batch', 'Settings']) {
-      await page.getByRole('button', { name, exact: true }).first().click();
+      if (name === 'Batch') await openBatch();
+      else await page.getByRole('button', { name, exact: true }).first().click();
       await page.waitForTimeout(250);
       const wide = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
       assert.ok(wide <= 0, `${name} is ${wide}px too wide`);
@@ -4920,7 +5036,7 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     // 200% zoom of this window: settings move below the work, and everything can be scrolled to.
     await page.setViewportSize({ width: 512, height: 320 });
     for (const name of ['Batch', 'Prepare for upload', 'Compress PDF', 'Compress image', 'Check document']) {
-      if (name === 'Batch') await page.getByRole('button', { name, exact: true }).click();
+      if (name === 'Batch') await openBatch();
       else await tool(name);
       const wide = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
       assert.ok(wide <= 0, `${name} is ${wide}px too wide at 200%`);
@@ -4996,7 +5112,11 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     await page.keyboard.press('ControlOrMeta+o');
     await page.getByRole('toolbar', { name: 'PDF tools' }).getByRole('tab', { name: 'Edit', exact: true }).click();
     const pdf = await check('pdf', 1);
-    assert.deepEqual(pdf.flat(), [false, false, false, true, true]);
+    assert.deepEqual(pdf.flat(), [false, false, true, true, true]);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const modes = page.getByRole('tablist', { name: 'Mode' });
+    await modes.waitFor();
+    assert.equal(await modes.locator('.bar-word:visible').count(), 6);
     await answer('hills.jpg');
     await page.keyboard.press('ControlOrMeta+o');
     await page.getByRole('toolbar', { name: 'Image tools' }).waitFor();
@@ -5082,12 +5202,21 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     await page.getByRole('toolbar', { name: 'PDF tools' }).waitFor();
     await page.getByText('Opening survey.pdf…').waitFor({ state: 'detached' });
     await page.unroute('**/call');
-    const modes = page.getByRole('tablist', { name: 'Mode' });
-    await modes.getByRole('tab', { name: 'Edit', exact: true }).click();
+    const mode = async (name) => {
+      await view().locator('.mode-picker .mode-trigger').press('Enter');
+      await view().getByRole('menuitemradio', { name, exact: true }).press('Enter');
+    };
+    await mode('Edit');
     const bar = await page.getByRole('toolbar', { name: 'PDF tools' }).boundingBox();
     assert.ok(bar.height <= 50, `the PDF tools take ${bar.height}px, a second row`);
     await shot('small-edit');
-    await modes.getByRole('tab', { name: 'Pages', exact: true }).click();
+    await mode('Fill & Sign');
+    await view().getByRole('button', { name: 'Verify signatures', exact: true }).waitFor();
+    const formCut = await view()
+      .locator('.inspector')
+      .evaluate((e) => e.scrollWidth - e.clientWidth);
+    assert.ok(formCut <= 0, `the signature tools are cut off by ${formCut}px`);
+    await mode('Pages');
     const cut = await view()
       .locator('.inspector')
       .evaluate((e) => e.scrollWidth - e.clientWidth);
@@ -5399,7 +5528,7 @@ for (const file of readdirSync(new URL('./flows/', import.meta.url)).sort()) {
 }
 // Every flow there is. One that is lost or renamed, or added without being named here, fails the run.
 const expected = `
-  images picture-studio upload wall history document unfinished capture edit onward recovery rebuild columns
+  images picture-studio upload wall history damaged-notes document unfinished capture edit onward recovery rebuild columns
   objects trust signing convert scan forms build share batch transfer jobs credit prepare ask foresee collide squeeze
   languages models review reviewing comparing printing assembling tables webpage markdown write outside grids
   studio drawings papers device profiles jam clips access tool-bars small-window json-studio system-care developer-tools text-base64 developer-files data-studio updates reviewed-ledger email-sandbox

@@ -199,11 +199,6 @@ const run = computed(() => {
 <template>
   <h2>Edit original</h2>
   <SegmentedControl v-model="ed.editTool.value" label="What to edit" :options="tools" />
-  <div v-if="ed.info.value.signed" class="note warn">
-    <AppIcon name="signature" :size="18" /><span
-      >This document is signed. Any change ends the signature, so changes are saved as a new copy.</span
-    >
-  </div>
   <div v-if="kind && kinds[kind]" class="note">
     <AppIcon name="info" :size="18" /><span
       >{{ kinds[kind] }}<button type="button" class="link" @click="$emit('recognise')">Recognise text</button

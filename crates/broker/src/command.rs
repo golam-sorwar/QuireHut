@@ -437,6 +437,10 @@ pub enum Command {
         job: String,
         on: bool,
     },
+    RetryFailed {
+        job: String,
+        conflict: Option<Conflict>,
+    },
     Retry {
         job: String,
         conflict: Option<Conflict>,
@@ -616,6 +620,7 @@ pub enum Command {
     Settings,
     SetSettings {
         settings: Settings,
+        review: Option<crate::PlaceReview>,
     },
     Recipes,
     SaveRecipe {
@@ -651,6 +656,14 @@ pub enum Command {
     FilePlaces {
         handle: String,
     },
+    EarlierPlaces {
+        handle: String,
+    },
+    ResolvePlaces {
+        handle: String,
+        id: String,
+        keep: bool,
+    },
     SavePlaces {
         handle: String,
         places: Vec<crate::ReadingPlace>,
@@ -671,7 +684,10 @@ pub enum Command {
     PlaceStatus {
         id: String,
     },
-    ClearPlaces,
+    ReviewPlaces,
+    ClearPlaces {
+        review: Option<crate::PlaceReview>,
+    },
     /// Opens a file of the history with the program the computer uses for it.
     OpenFile {
         handle: String,

@@ -5,4 +5,4 @@ import type { ReadingPlace } from "./ReadingPlace";
 /**
  * Reading places and last stopped position returned to the page. Never contains a path.
  */
-export type FilePlaces = { id: string, status: FileRefStatus, places: Array<ReadingPlace>, lastPage: number | null, };
+export type FilePlaces = { id: string, status: FileRefStatus, places: Array<ReadingPlace>, lastPage: number | null, earlier?: number, };

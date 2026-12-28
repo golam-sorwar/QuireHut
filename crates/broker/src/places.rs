@@ -1,22 +1,29 @@
 //! Private per-file reading places and file references stored in the app's private config folder.
 //! Each file is identified by its content digest and private path; the interface only ever sees an opaque ID.
-use crate::settings::{read, write};
+use crate::settings::write;
 use ff_core::{FfError, Result};
+use ff_export::Identity;
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::{hash_map::DefaultHasher, HashMap, HashSet},
     fs,
+    hash::{Hash, Hasher},
+    io::{ErrorKind, Read},
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, Ordering},
-        Mutex,
+        atomic::{AtomicBool, AtomicU32, Ordering},
+        Arc, Mutex, MutexGuard,
     },
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use ts_rs::TS;
 
 const MAX_REFS: usize = 2_000;
 const MAX_PLACES: usize = 500;
 const MAX_NOTE_CHARS: usize = 300;
+const MAX_BYTES: usize = 4 << 20;
+/// The coarsest step in which a drive notes the time of a change.
+const TIME_STEP: Duration = Duration::from_secs(2);
 
 /// One marked page and optional note kept privately for a document.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -45,6 +52,22 @@ pub struct FilePlaces {
     pub status: FileRefStatus,
     pub places: Vec<ReadingPlace>,
     pub last_page: Option<u32>,
+    // Number of marks in the previous version offered for review.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub earlier: Option<usize>,
+}
+
+/// Counts only. A preview never needs to reveal which files have notes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct PlaceReview {
+    pub notes: usize,
+    pub files: usize,
+    pub revision: u32,
+    /// The saved notes are there but cannot be understood, so nothing could be counted.
+    #[serde(default)]
+    pub damaged: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -59,8 +82,28 @@ struct Record {
     last_page: Option<u32>,
     #[serde(default)]
     updated_at: u64,
+    /// A note leads to this file, so the record stays although it has no marks.
     #[serde(default)]
     linked: bool,
+}
+
+impl Record {
+    fn unused(&self) -> bool {
+        !self.linked && self.places.is_empty()
+    }
+}
+
+enum Saved {
+    Records(Vec<Record>),
+    /// Stands for the content, so that a confirmation for it cannot delete anything else.
+    Damaged(u64),
+}
+
+/// A lock or a missing permission says nothing about the content. It must never lead to deleting it.
+fn unavailable<E>(_: E) -> FfError {
+    FfError::Io {
+        detail: "saved notes are not available".into(),
+    }
 }
 
 fn canonical(path: &Path) -> PathBuf {
@@ -99,11 +142,20 @@ fn clean_places(places: Vec<ReadingPlace>) -> Vec<ReadingPlace> {
     out
 }
 
+// Concurrent lookups for the same file share one read. Files being hashed never
+// hold up reading, clearing or updating the private records for other files.
+type DigestSlot = Arc<Mutex<Option<(Identity, String)>>>;
+
 pub struct ReadingStore {
+    digests: Mutex<HashMap<PathBuf, DigestSlot>>,
     config: PathBuf,
     scratch: PathBuf,
     on: AtomicBool,
+    revision: AtomicU32,
+    damage: Mutex<Option<u64>>,
     turn: Mutex<()>,
+    #[cfg(test)]
+    reads: std::sync::atomic::AtomicUsize,
 }
 
 impl ReadingStore {
@@ -112,10 +164,15 @@ impl ReadingStore {
             config: config.into(),
             scratch: scratch.into(),
             on: AtomicBool::new(on),
+            revision: AtomicU32::new(0),
+            damage: Mutex::default(),
             turn: Mutex::default(),
+            digests: Mutex::default(),
+            #[cfg(test)]
+            reads: Default::default(),
         };
         if !on {
-            store.clear();
+            let _ = store.clear();
         }
         store
     }
@@ -128,56 +185,339 @@ impl ReadingStore {
         path.starts_with(&self.scratch) || canonical(path).starts_with(canonical(&self.scratch))
     }
 
-    fn load(&self) -> Vec<Record> {
-        read(&self.file()).unwrap_or_default()
+    fn load(&self) -> Result<Vec<Record>> {
+        match self.saved()? {
+            Saved::Records(records) => Ok(records),
+            Saved::Damaged(_) => Err(FfError::invalid("could not read saved places")),
+        }
+    }
+
+    fn saved(&self) -> Result<Saved> {
+        let file = match fs::File::open(self.file()) {
+            Ok(file) => file,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Saved::Records(Vec::new())),
+            Err(e) => return Err(unavailable(e)),
+        };
+        let len = file.metadata().map_err(unavailable)?.len();
+        let mut bytes = Vec::new();
+        file.take(MAX_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(unavailable)?;
+        if bytes.len() <= MAX_BYTES {
+            if let Ok(records) = serde_json::from_slice(&bytes) {
+                return Ok(Saved::Records(records));
+            }
+        }
+        let mut content = DefaultHasher::new();
+        (len, bytes).hash(&mut content);
+        Ok(Saved::Damaged(content.finish()))
     }
 
     fn save(&self, records: &mut Vec<Record>) -> Result<()> {
-        if records.len() > MAX_REFS {
-            return Err(FfError::invalid("The reading list is full. Clear unused places first."));
+        records.sort_by_key(|r| std::cmp::Reverse(r.updated_at));
+        // Never evict a person's notes or links to remember another reading position.
+        while records.len() > MAX_REFS {
+            let i = records
+                .iter()
+                .rposition(Record::unused)
+                .ok_or_else(|| FfError::invalid("too many saved places"))?;
+            records.remove(i);
         }
-        records.sort_by_key(|record| std::cmp::Reverse(record.updated_at));
+        let bytes = serde_json::to_vec_pretty(records).map_err(|_| FfError::invalid("saved places"))?;
+        if bytes.len() > MAX_BYTES {
+            return Err(FfError::invalid("saved places are full"));
+        }
         write(&self.file(), records)
     }
 
-    fn fingerprint(path: &Path) -> Result<(PathBuf, String, u64)> {
-        let meta = fs::metadata(path).map_err(|_| FfError::invalid("the file is no longer available"))?;
-        if !meta.is_file() {
-            return Err(FfError::invalid("the file is no longer available"));
-        }
-        let sha256 = ff_export::sha256_file(path).map_err(|_| FfError::invalid("could not read the file"))?;
-        Ok((canonical(path), sha256, meta.len()))
+    // A pending reading position does not change the notes under review.
+    fn save_notes(&self, records: &mut Vec<Record>) -> Result<()> {
+        self.save(records)?;
+        self.revision.fetch_add(1, Ordering::Relaxed);
+        Ok(())
     }
 
-    /// Finds an existing record for this file: exact path first, then same content whose old path is gone.
-    fn find_index(records: &[Record], canon: &Path, sha256: &str) -> Option<usize> {
-        if let Some(i) = records.iter().position(|r| r.path == canon && r.sha256 == sha256) {
-            return Some(i);
+    fn fingerprint(&self, path: &Path) -> Result<(PathBuf, String, u64)> {
+        let canon = fs::canonicalize(path)?;
+        let slot = {
+            let mut digests = self.digests.lock().unwrap_or_else(|e| e.into_inner());
+            if digests.len() >= MAX_REFS && !digests.contains_key(&canon) {
+                digests.clear();
+            }
+            digests.entry(canon.clone()).or_default().clone()
+        };
+        let mut cached = slot.lock().unwrap_or_else(|e| e.into_inner());
+        let identity = Identity::of(&canon)?;
+        if let Some((previous, hash)) = cached.as_ref() {
+            if previous == &identity && identity.file_key().is_some() && identity.modified().is_some() {
+                return Ok((canon, hash.clone(), identity.len));
+            }
         }
-        // A file renamed or moved retains its content digest while its old path no longer exists.
-        let mut moved = records
+        #[cfg(test)]
+        self.reads.fetch_add(1, Ordering::Relaxed);
+        let started = SystemTime::now();
+        let hash = ff_export::sha256_file(&canon)?;
+        identity.check(path)?;
+        let len = identity.len;
+        // Another change right after this one can carry the same time and length. So remember only a file
+        // that was at rest, or the notes of one content would appear beside another.
+        let at_rest = identity
+            .modified()
+            .and_then(|changed| started.duration_since(changed).ok())
+            .is_some_and(|rest| rest > TIME_STEP);
+        *cached = at_rest.then(|| (identity, hash.clone()));
+        Ok((canon, hash, len))
+    }
+
+    pub fn forget(&self, path: &Path) {
+        let canon = canonical(path);
+        self.digests.lock().unwrap_or_else(|e| e.into_inner()).remove(&canon);
+    }
+
+    // Equal bytes at another location can belong to a different person.
+    // Only a completed rename can transfer a reference to another path.
+    fn find_index(records: &[Record], canon: &Path, sha256: &str) -> Option<usize> {
+        records.iter().position(|r| r.path == canon && r.sha256 == sha256)
+    }
+
+    fn previous<'a>(records: &'a [Record], path: &Path, hash: &str) -> Option<&'a Record> {
+        records
             .iter()
-            .enumerate()
-            .filter(|(_, r)| r.sha256 == sha256 && !r.path.exists());
-        let index = moved.next()?.0;
-        moved.next().is_none().then_some(index)
+            .find(|r| r.path == path && r.sha256 != hash && !r.places.is_empty())
+    }
+
+    fn view(records: &[Record], path: &Path, hash: &str) -> FilePlaces {
+        let current = Self::find_index(records, path, hash).map(|i| &records[i]);
+        let earlier = Self::previous(records, path, hash).map(|r| r.places.len());
+        let changed = earlier.is_some() || (current.is_none() && records.iter().any(|r| r.path == path));
+        FilePlaces {
+            id: current.map(|r| r.id.clone()).unwrap_or_default(),
+            places: current.map(|r| r.places.clone()).unwrap_or_default(),
+            last_page: current.and_then(|r| r.last_page),
+            earlier,
+            status: if changed {
+                FileRefStatus::Changed
+            } else {
+                FileRefStatus::Found
+            },
+        }
+    }
+
+    /// The default reply contains only the count of earlier marks. Reading them
+    /// requires the separate action in the open document.
+    pub fn for_path(&self, path: &Path) -> Result<FilePlaces> {
+        if !self.on.load(Ordering::Relaxed) || self.is_scratch(path) {
+            return Ok(Self::view(&[], path, ""));
+        }
+        let (canon, hash, _) = self.fingerprint(path)?;
+        let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(Self::view(&self.load()?, &canon, &hash))
+    }
+
+    pub fn earlier(&self, path: &Path) -> Result<FilePlaces> {
+        let (canon, hash, _) = self.fingerprint(path)?;
+        let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
+        let records = self.load()?;
+        let old = Self::previous(&records, &canon, &hash).ok_or(FfError::InputChanged)?;
+        Ok(FilePlaces {
+            id: old.id.clone(),
+            status: FileRefStatus::Changed,
+            places: old.places.clone(),
+            last_page: None,
+            earlier: None,
+        })
+    }
+
+    fn join_marks(current: &mut Record, previous: Record) -> Result<()> {
+        current.places.extend(previous.places);
+        current
+            .places
+            .sort_by(|a, b| a.page.cmp(&b.page).then_with(|| a.note.cmp(&b.note)));
+        current.places.dedup();
+        if current.places.len() > MAX_PLACES {
+            return Err(FfError::invalid("too many places for this file"));
+        }
+        current.last_page = current.last_page.or(previous.last_page);
+        Ok(())
+    }
+
+    /// Move only the reviewed version, leaving newer notes and other files alone.
+    pub fn resolve(&self, path: &Path, id: &str, keep: bool) -> Result<FilePlaces> {
+        let (canon, hash, bytes) = self.fingerprint(path)?;
+        let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
+        let mut records = self.load()?;
+        let i = records
+            .iter()
+            .position(|r| r.path == canon && r.sha256 != hash && !r.places.is_empty())
+            .ok_or(FfError::InputChanged)?;
+        if !self.on.load(Ordering::Relaxed) || records[i].id != id {
+            return Err(FfError::InputChanged);
+        }
+        let mut old = records.remove(i);
+        if old.linked {
+            // The marks may move to the new version. A link still means the file it was made for.
+            let id = ff_jobs::id();
+            records.push(Record {
+                places: vec![],
+                last_page: None,
+                ..old.clone()
+            });
+            old.id = id;
+            old.linked = false;
+        }
+        if keep {
+            if let Some(i) = Self::find_index(&records, &canon, &hash) {
+                Self::join_marks(&mut records[i], old)?;
+                records[i].updated_at = now_secs();
+            } else {
+                old.sha256 = hash.clone();
+                old.bytes = bytes;
+                old.updated_at = now_secs();
+                records.push(old);
+            }
+        }
+        self.save_notes(&mut records)?;
+        Ok(Self::view(&records, &canon, &hash))
+    }
+
+    /// Only the record for the exact source may follow a replacement. A second
+    /// path to the same file is a different destination for reading places.
+    pub fn before_replace(&self, path: &Path, to: &Path) -> Option<String> {
+        if !self.on.load(Ordering::Relaxed) || !self.file().is_file() || canonical(path) != canonical(to) {
+            return None;
+        }
+        let current = self.for_path(path).ok()?;
+        (!current.id.is_empty()).then_some(current.id)
+    }
+
+    /// Use the verified output's digest. Reading the destination again could
+    /// instead attach the notes to a subsequent edit by a different program.
+    pub fn replaced(&self, to: &Path, id: &str, hash: String, bytes: u64) -> Result<()> {
+        let path = canonical(to);
+        let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
+        let mut records = self.load()?;
+        let Some(i) = records.iter().position(|r| r.id == id && r.path == path) else {
+            // Clearing notes during a save must not recreate them.
+            return Ok(());
+        };
+        let mut current = records.remove(i);
+        let mut other = None;
+        if let Some(j) = Self::find_index(&records, &path, &hash) {
+            let mut same = records.remove(j);
+            let twin = same.linked && current.linked;
+            if same.linked && !current.linked {
+                (current.id, current.linked) = (same.id.clone(), true);
+            }
+            Self::join_marks(&mut current, same.clone())?;
+            if twin {
+                // Each of the two links keeps its own record. The marks are together in the newer one.
+                same.places.clear();
+                same.last_page = None;
+                other = Some(same);
+            }
+        }
+        current.sha256 = hash;
+        current.bytes = bytes;
+        current.updated_at = now_secs();
+        records.push(current);
+        // Behind the one with the marks, also when both were used in the same second.
+        records.extend(other);
+        self.save_notes(&mut records)
+    }
+
+    /// Saves all marked pages, including any no longer present in the PDF.
+    pub fn set_places(&self, path: &Path, places: Vec<ReadingPlace>) -> Result<FilePlaces> {
+        if places.len() > MAX_PLACES {
+            return Err(FfError::invalid("too many places for this file"));
+        }
+        let cleaned = clean_places(places);
+        if !self.on.load(Ordering::Relaxed) || self.is_scratch(path) {
+            return Ok(FilePlaces {
+                places: cleaned,
+                ..Self::view(&[], path, "")
+            });
+        }
+        let (canon, hash, bytes) = self.fingerprint(path)?;
+        let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
+        if !self.on.load(Ordering::Relaxed) {
+            return Ok(Self::view(&[], path, ""));
+        }
+        let mut records = self.load()?;
+        if let Some(i) = Self::find_index(&records, &canon, &hash) {
+            if cleaned.is_empty() && records[i].last_page.is_none() && !records[i].linked {
+                records.remove(i);
+            } else {
+                records[i].places = cleaned;
+                records[i].updated_at = now_secs();
+            }
+        } else if !cleaned.is_empty() {
+            records.push(Record {
+                id: ff_jobs::id(),
+                sha256: hash.clone(),
+                bytes,
+                path: canon.clone(),
+                places: cleaned,
+                last_page: None,
+                updated_at: now_secs(),
+                linked: false,
+            });
+        }
+        self.save_notes(&mut records)?;
+        Ok(Self::view(&records, &canon, &hash))
+    }
+
+    /// Records the page where a person stopped reading, following the same privacy setting.
+    pub fn set_last_page(&self, path: &Path, page: Option<u32>) -> Result<()> {
+        if !self.on.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        let (canon, sha256, bytes) = self.fingerprint(path)?;
+        let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
+        if !self.on.load(Ordering::Relaxed) || self.is_scratch(&canon) {
+            return Ok(());
+        }
+        let mut records = self.load()?;
+        let at = now_secs();
+        if let Some(i) = Self::find_index(&records, &canon, &sha256) {
+            records[i].path = canon;
+            records[i].sha256 = sha256;
+            records[i].bytes = bytes;
+            records[i].last_page = page;
+            records[i].updated_at = at;
+            if records[i].unused() && records[i].last_page.is_none() {
+                records.remove(i);
+            }
+        } else if let Some(p) = page {
+            records.push(Record {
+                id: ff_jobs::id(),
+                sha256,
+                bytes,
+                path: canon,
+                places: vec![],
+                last_page: Some(p),
+                updated_at: at,
+                linked: false,
+            });
+        } else {
+            return Ok(());
+        }
+        self.save(&mut records)
     }
 
     /// Assign an opaque reference without inventing a page mark. A replacement at
     /// the same path must never inherit the old file's links.
     pub fn link(&self, path: &Path) -> Result<String> {
-        let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
         if !self.on.load(Ordering::Relaxed) || self.is_scratch(path) {
             return Err(FfError::invalid(
                 "Turn on recent files to remember a place in a saved file.",
             ));
         }
-        let (path, sha256, bytes) = Self::fingerprint(path)?;
-        let mut records = self.load();
+        let (path, sha256, bytes) = self.fingerprint(path)?;
+        let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
+        let mut records = self.load()?;
         let id = if let Some(i) = Self::find_index(&records, &path, &sha256) {
             let r = &mut records[i];
             r.linked = true;
-            r.path = path;
             r.updated_at = now_secs();
             r.id.clone()
         } else {
@@ -198,170 +538,45 @@ impl ReadingStore {
         Ok(id)
     }
 
-    pub fn resolve(&self, id: &str) -> Result<PathBuf> {
-        let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
+    /// The file a link leads to, while it is the same file at the same place.
+    pub fn linked(&self, id: &str) -> Result<PathBuf> {
         let missing = || FfError::invalid("The linked file was moved or deleted.");
         if !self.on.load(Ordering::Relaxed) {
             return Err(missing());
         }
-        let r = self.load().into_iter().find(|r| r.id == id).ok_or_else(missing)?;
+        let records = {
+            let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
+            self.load()?
+        };
+        let r = records.into_iter().find(|r| r.id == id).ok_or_else(missing)?;
         if !r.path.is_file() || self.is_scratch(&r.path) {
             return Err(missing());
         }
-        let (path, hash, size) = Self::fingerprint(&r.path)?;
+        let (path, hash, size) = self.fingerprint(&r.path)?;
         if path != r.path || hash != r.sha256 || size != r.bytes {
             return Err(FfError::InputChanged);
         }
         Ok(path)
     }
 
+    /// Lets a link lead to the file a person chose, if it has the same content.
     pub fn locate(&self, id: &str, selected: &Path) -> Result<FileRefStatus> {
-        let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
-        let mut records = self.load();
-        let Some(record) = records.iter_mut().find(|r| r.id == id) else {
-            return Ok(FileRefStatus::Missing);
-        };
         if !self.on.load(Ordering::Relaxed) || self.is_scratch(selected) {
             return Ok(FileRefStatus::Missing);
         }
-        let (path, hash, size) = Self::fingerprint(selected)?;
+        let (path, hash, size) = self.fingerprint(selected)?;
+        let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
+        let mut records = self.load()?;
+        let Some(record) = records.iter_mut().find(|r| r.id == id) else {
+            return Ok(FileRefStatus::Missing);
+        };
         if hash != record.sha256 || size != record.bytes {
             return Ok(FileRefStatus::Changed);
         }
         record.path = path;
         record.updated_at = now_secs();
-        self.save(&mut records)?;
+        self.save_notes(&mut records)?;
         Ok(FileRefStatus::Found)
-    }
-
-    /// Reads the saved places and last page for a file without exposing any path.
-    pub fn for_path(&self, path: &Path) -> Result<FilePlaces> {
-        let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
-        let (canon, sha256, bytes) = Self::fingerprint(path)?;
-        if !self.on.load(Ordering::Relaxed) || self.is_scratch(&canon) {
-            return Ok(FilePlaces {
-                id: String::new(),
-                status: FileRefStatus::Found,
-                places: vec![],
-                last_page: None,
-            });
-        }
-        let mut records = self.load();
-        if let Some(i) = Self::find_index(&records, &canon, &sha256) {
-            let status = if records[i].sha256 == sha256 {
-                FileRefStatus::Found
-            } else {
-                FileRefStatus::Changed
-            };
-            let path_moved = records[i].path != canon;
-            if path_moved {
-                records[i].path = canon;
-                records[i].bytes = bytes;
-                records[i].updated_at = now_secs();
-            }
-            let r = records[i].clone();
-            if path_moved {
-                self.save(&mut records)?;
-            }
-            return Ok(FilePlaces {
-                id: r.id.clone(),
-                status,
-                places: r.places.clone(),
-                last_page: r.last_page,
-            });
-        }
-        Ok(FilePlaces {
-            id: String::new(),
-            status: FileRefStatus::Found,
-            places: vec![],
-            last_page: None,
-        })
-    }
-
-    /// Saves reading places for a file. Does nothing when privacy settings forbid storing history.
-    pub fn set_places(&self, path: &Path, places: Vec<ReadingPlace>) -> Result<FilePlaces> {
-        let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
-        let (canon, sha256, bytes) = Self::fingerprint(path)?;
-        let cleaned = clean_places(places);
-        if !self.on.load(Ordering::Relaxed) || self.is_scratch(&canon) {
-            return Ok(FilePlaces {
-                id: String::new(),
-                status: FileRefStatus::Found,
-                places: cleaned,
-                last_page: None,
-            });
-        }
-        let mut records = self.load();
-        let at = now_secs();
-        let idx = if let Some(i) = Self::find_index(&records, &canon, &sha256) {
-            records[i].path = canon;
-            records[i].sha256 = sha256;
-            records[i].bytes = bytes;
-            records[i].places = cleaned.clone();
-            records[i].updated_at = at;
-            i
-        } else {
-            records.push(Record {
-                id: ff_jobs::id(),
-                sha256,
-                bytes,
-                path: canon,
-                places: cleaned.clone(),
-                last_page: None,
-                updated_at: at,
-                linked: false,
-            });
-            records.len() - 1
-        };
-        let result = FilePlaces {
-            id: records[idx].id.clone(),
-            status: FileRefStatus::Found,
-            places: records[idx].places.clone(),
-            last_page: records[idx].last_page,
-        };
-        if !records[idx].linked && records[idx].places.is_empty() && records[idx].last_page.is_none() {
-            records.remove(idx);
-        }
-        self.save(&mut records)?;
-        Ok(result)
-    }
-
-    /// Records the page where a person stopped reading, following the same privacy setting.
-    pub fn set_last_page(&self, path: &Path, page: Option<u32>) -> Result<()> {
-        let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
-        if !self.on.load(Ordering::Relaxed) {
-            return Ok(());
-        }
-        let (canon, sha256, bytes) = Self::fingerprint(path)?;
-        if self.is_scratch(&canon) {
-            return Ok(());
-        }
-        let mut records = self.load();
-        let at = now_secs();
-        if let Some(i) = Self::find_index(&records, &canon, &sha256) {
-            records[i].path = canon;
-            records[i].sha256 = sha256;
-            records[i].bytes = bytes;
-            records[i].last_page = page;
-            records[i].updated_at = at;
-            if !records[i].linked && records[i].places.is_empty() && records[i].last_page.is_none() {
-                records.remove(i);
-            }
-        } else if let Some(p) = page {
-            records.push(Record {
-                id: ff_jobs::id(),
-                sha256,
-                bytes,
-                path: canon,
-                places: vec![],
-                last_page: Some(p),
-                linked: false,
-                updated_at: at,
-            });
-        } else {
-            return Ok(());
-        }
-        self.save(&mut records)
     }
 
     /// Checks whether a stored file reference can be found again after a restart.
@@ -370,15 +585,15 @@ impl ReadingStore {
         if id.is_empty() || !self.on.load(Ordering::Relaxed) {
             return FileRefStatus::Missing;
         }
-        let records = self.load();
+        let Ok(records) = self.load() else {
+            return FileRefStatus::Missing;
+        };
         let Some(rec) = records.iter().find(|r| r.id == id) else {
             return FileRefStatus::Missing;
         };
-        if !rec.path.is_file() {
-            return FileRefStatus::Missing;
-        }
-        match ff_export::sha256_file(&rec.path) {
-            Ok(hash) if hash == rec.sha256 => FileRefStatus::Found,
+        drop(_turn);
+        match self.fingerprint(&rec.path) {
+            Ok((_, hash, _)) if hash == rec.sha256 => FileRefStatus::Found,
             Ok(_) => FileRefStatus::Changed,
             Err(_) => FileRefStatus::Missing,
         }
@@ -397,7 +612,7 @@ impl ReadingStore {
         if moved.is_empty() {
             return;
         }
-        let mut records = self.load();
+        let Ok(mut records) = self.load() else { return };
         let mut changed = false;
         for rec in &mut records {
             if let Some((_, to)) = moved.iter().find(|(from, _)| rec.path == *from) {
@@ -407,26 +622,86 @@ impl ReadingStore {
             }
         }
         if changed {
-            let _ = self.save(&mut records);
+            let _ = self.save_notes(&mut records);
         }
     }
 
-    pub fn clear(&self) {
+    fn counts(&self) -> Result<PlaceReview> {
+        let records = match self.saved()? {
+            Saved::Records(records) => records,
+            Saved::Damaged(content) => {
+                // Other damage needs another review, although there is nothing to count in either.
+                let mut seen = self.damage.lock().unwrap_or_else(|e| e.into_inner());
+                if seen.replace(content) != Some(content) {
+                    self.revision.fetch_add(1, Ordering::Relaxed);
+                }
+                return Ok(PlaceReview {
+                    notes: 0,
+                    files: 0,
+                    revision: self.revision.load(Ordering::Relaxed),
+                    damaged: true,
+                });
+            }
+        };
+        let marked = records.iter().filter(|r| !r.places.is_empty());
+        Ok(PlaceReview {
+            notes: marked.clone().map(|r| r.places.len()).sum(),
+            files: marked.map(|r| &r.path).collect::<HashSet<_>>().len(),
+            revision: self.revision.load(Ordering::Relaxed),
+            damaged: false,
+        })
+    }
+
+    pub fn review(&self) -> Result<PlaceReview> {
         let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
-        let _ = fs::remove_file(self.file());
+        self.counts()
     }
 
-    pub fn keep(&self, on: bool) {
-        self.on.store(on, Ordering::Relaxed);
-        if !on {
-            self.clear();
+    // Keep the lock from the final count through deletion. A new mark must
+    // never be cleared on the strength of an earlier confirmation.
+    pub fn approve(&self, review: Option<&PlaceReview>) -> Result<MutexGuard<'_, ()>> {
+        let turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
+        let current = self.counts()?;
+        // Notes that can be read again were not part of a confirmation for damaged ones.
+        let asks = current.notes > 0 || current.damaged || review.is_some_and(|r| r.damaged);
+        if asks && review != Some(&current) {
+            return Err(FfError::InputChanged);
         }
+        Ok(turn)
+    }
+
+    pub fn clear(&self) -> Result<()> {
+        self.digests.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        match fs::remove_file(self.file()) {
+            Ok(()) => {
+                self.revision.fetch_add(1, Ordering::Relaxed);
+                Ok(())
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(unavailable(e)),
+        }
+    }
+
+    pub fn keep(&self, on: bool) -> Result<()> {
+        if !on {
+            self.clear()?;
+        }
+        self.on.store(on, Ordering::Relaxed);
+        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn places(pages: &[u32]) -> Vec<ReadingPlace> {
+        let place = |page: &u32| ReadingPlace {
+            page: *page,
+            note: String::new(),
+        };
+        pages.iter().map(place).collect()
+    }
 
     #[test]
     fn links_survive_removing_the_last_mark_and_reject_a_namesake() {
@@ -442,21 +717,102 @@ mod tests {
         store.set_places(&original, vec![]).unwrap();
         store.set_last_page(&original, None).unwrap();
         let store = ReadingStore::new(&config, &scratch, true);
-        assert_eq!(store.resolve(&id).unwrap(), canonical(&original));
+        assert_eq!(store.linked(&id).unwrap(), canonical(&original));
         fs::rename(&original, &other).unwrap();
-        assert!(store.resolve(&id).is_err());
+        assert!(store.linked(&id).is_err());
         fs::write(&original, b"two").unwrap();
-        assert!(store.resolve(&id).is_err());
+        assert!(store.linked(&id).is_err());
         assert_eq!(store.locate(&id, &original).unwrap(), FileRefStatus::Changed);
-        assert!(store.resolve(&id).is_err());
+        assert!(store.linked(&id).is_err());
         let next = store.link(&original).unwrap();
         assert_ne!(id, next);
         assert_eq!(store.locate(&id, &other).unwrap(), FileRefStatus::Found);
-        assert_eq!(store.resolve(&id).unwrap(), canonical(&other));
-        assert_eq!(store.resolve(&next).unwrap(), canonical(&original));
-        store.keep(false);
+        assert_eq!(store.linked(&id).unwrap(), canonical(&other));
+        assert_eq!(store.linked(&next).unwrap(), canonical(&original));
+        store.keep(false).unwrap();
         assert!(store.link(&original).is_err());
-        assert!(store.resolve(&id).is_err());
+        assert!(store.linked(&id).is_err());
+    }
+
+    #[test]
+    fn marks_that_move_to_a_new_version_leave_the_link_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("report.pdf");
+        let store = ReadingStore::new(&dir.path().join("cfg"), &dir.path().join("scratch"), true);
+        for keep in [true, false] {
+            fs::write(&file, b"one").unwrap();
+            let id = store.link(&file).unwrap();
+            store.set_places(&file, places(&[1, 4])).unwrap();
+            fs::write(&file, b"another version").unwrap();
+            let old = store.earlier(&file).unwrap();
+            let now = store.resolve(&file, &old.id, keep).unwrap();
+            assert_eq!(now.places, if keep { places(&[1, 4]) } else { vec![] });
+            assert_ne!(now.id, id);
+            assert_eq!(store.status(&id), FileRefStatus::Changed);
+            fs::write(&file, b"one").unwrap();
+            assert_eq!(store.linked(&id).unwrap(), canonical(&file));
+            fs::write(&file, b"another version").unwrap();
+            store.set_places(&file, vec![]).unwrap();
+        }
+    }
+
+    #[test]
+    fn links_follow_a_file_that_quirehut_saves_also_when_two_meet() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("report.pdf");
+        let store = ReadingStore::new(&dir.path().join("cfg"), &dir.path().join("scratch"), true);
+        fs::write(&file, b"two").unwrap();
+        let later = store.link(&file).unwrap();
+        store.set_places(&file, places(&[7])).unwrap();
+        fs::write(&file, b"one").unwrap();
+        let id = store.link(&file).unwrap();
+        store.set_places(&file, places(&[1])).unwrap();
+        assert_eq!(store.before_replace(&file, &file), Some(id.clone()));
+        fs::write(&file, b"two").unwrap();
+        store
+            .replaced(&file, &id, ff_export::sha256_file(&file).unwrap(), 3)
+            .unwrap();
+        for link in [&id, &later] {
+            assert_eq!(store.linked(link).unwrap(), canonical(&file));
+        }
+        assert_eq!(store.for_path(&file).unwrap().places, places(&[1, 7]));
+    }
+
+    #[test]
+    fn fifty_page_turns_read_the_open_file_only_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("long.pdf");
+        let store = ReadingStore::new(&dir.path().join("cfg"), &dir.path().join("scratch"), true);
+        fs::write(&file, b"%PDF-1.4 long").unwrap();
+        // A file that changed just now is read each time. This one has been at rest for a while.
+        let written = fs::File::options().write(true).open(&file).unwrap();
+        written
+            .set_modified(SystemTime::now() - Duration::from_secs(60))
+            .unwrap();
+        drop(written);
+        store.for_path(&file).unwrap();
+        store.for_path(&file).unwrap();
+        for n in 1..=50 {
+            store.set_last_page(&file, Some(n)).unwrap();
+        }
+        let reads = store.reads.load(Ordering::Relaxed);
+        assert_eq!(reads, 1);
+        assert_eq!(store.for_path(&file).unwrap().last_page, Some(50));
+        fs::write(&file, b"different size").unwrap();
+        assert_eq!(store.for_path(&file).unwrap().status, FileRefStatus::Changed);
+        assert_eq!(store.reads.load(Ordering::Relaxed), 2);
+        let other = dir.path().join("next.pdf");
+        fs::write(&other, b"different size").unwrap();
+        fs::remove_file(&file).unwrap();
+        fs::rename(&other, &file).unwrap();
+        store.for_path(&file).unwrap();
+        assert_eq!(store.reads.load(Ordering::Relaxed), 3);
+        let output = fs::File::options().write(true).open(&file).unwrap();
+        output
+            .set_modified(UNIX_EPOCH + Duration::from_secs(1_600_000_000))
+            .unwrap();
+        store.for_path(&file).unwrap();
+        assert_eq!(store.reads.load(Ordering::Relaxed), 4);
     }
 
     #[test]
@@ -556,7 +912,7 @@ mod tests {
         assert!(store.for_path(&pdf).unwrap().places.is_empty());
 
         // Enabling, saving, then turning off deletes the stored file.
-        store.keep(true);
+        store.keep(true).unwrap();
         store
             .set_places(
                 &pdf,
@@ -567,7 +923,7 @@ mod tests {
             )
             .unwrap();
         assert!(cfg.join("places.json").exists());
-        store.keep(false);
+        store.keep(false).unwrap();
         assert!(!cfg.join("places.json").exists());
     }
 
@@ -606,6 +962,65 @@ mod tests {
     }
 
     #[test]
+    fn replacing_a_file_does_not_transfer_private_notes_even_after_turning_a_page() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("report.pdf");
+        let store = ReadingStore::new(&dir.path().join("cfg"), &dir.path().join("scratch"), true);
+        fs::write(&file, b"one").unwrap();
+        store
+            .set_places(
+                &file,
+                vec![ReadingPlace {
+                    page: 0,
+                    note: "Private".into(),
+                }],
+            )
+            .unwrap();
+        store.set_last_page(&file, Some(4)).unwrap();
+        fs::write(&file, b"two").unwrap();
+        let changed = store.for_path(&file).unwrap();
+        assert_eq!(changed.status, FileRefStatus::Changed);
+        assert!(changed.places.is_empty());
+        assert_eq!(changed.last_page, None);
+        store.set_last_page(&file, Some(2)).unwrap();
+        assert!(store.for_path(&file).unwrap().places.is_empty());
+        fs::write(&file, b"one").unwrap();
+        assert_eq!(store.for_path(&file).unwrap().places[0].note, "Private");
+        fs::rename(&file, dir.path().join("copy.pdf")).unwrap();
+        assert!(store.for_path(&dir.path().join("copy.pdf")).unwrap().places.is_empty());
+    }
+
+    // Some systems give two quick saves the same time. With the same length nothing but the content differs.
+    #[test]
+    fn a_file_replaced_within_the_same_moment_is_read_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("report.pdf");
+        let store = ReadingStore::new(&dir.path().join("cfg"), &dir.path().join("scratch"), true);
+        let moment = SystemTime::now();
+        let save = |content: &[u8]| {
+            fs::write(&file, content).unwrap();
+            fs::File::options()
+                .write(true)
+                .open(&file)
+                .unwrap()
+                .set_modified(moment)
+                .unwrap();
+        };
+        save(b"one");
+        let place = ReadingPlace {
+            page: 0,
+            note: "Private".into(),
+        };
+        store.set_places(&file, vec![place]).unwrap();
+        save(b"two");
+        let changed = store.for_path(&file).unwrap();
+        assert_eq!(changed.status, FileRefStatus::Changed);
+        assert!(changed.places.is_empty());
+        save(b"one");
+        assert_eq!(store.for_path(&file).unwrap().places[0].note, "Private");
+    }
+
+    #[test]
     fn clear_removes_all_saved_places_and_last_pages() {
         let dir = tempfile::tempdir().unwrap();
         let pdf = dir.path().join("book.pdf");
@@ -626,7 +1041,7 @@ mod tests {
         store.set_last_page(&pdf, Some(12)).unwrap();
         assert_eq!(store.for_path(&pdf).unwrap().last_page, Some(12));
 
-        store.clear();
+        store.clear().unwrap();
         assert!(!cfg.join("places.json").exists());
         let after = store.for_path(&pdf).unwrap();
         assert!(after.places.is_empty());

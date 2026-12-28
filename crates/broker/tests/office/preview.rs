@@ -38,6 +38,24 @@ fn drafts(a: &App) -> Vec<PathBuf> {
         .collect()
 }
 #[test]
+fn places_marked_in_the_preview_stay_with_the_original_document() {
+    let a = app();
+    let file = make(&a, 2);
+    let session = open(&a, &file).unwrap()["session"]["session"].clone();
+    let places = json!([{"page":1,"note":"Reply on Friday"}]);
+    let saved = a
+        .call(json!({"do":"savePlaces","handle":session,"places":places}))
+        .unwrap();
+    assert!(!saved["id"].as_str().unwrap().is_empty());
+    a.call(json!({"do":"setLastPlace","handle":session,"page":1})).unwrap();
+    a.call(json!({"do":"close","session":session})).unwrap();
+    let kept = a.call(json!({"do":"filePlaces","handle":file["handle"]})).unwrap();
+    assert_eq!((&kept["places"], &kept["lastPage"]), (&places, &json!(1)));
+    let again = open(&a, &file).unwrap()["session"]["session"].clone();
+    let got = a.call(json!({"do":"filePlaces","handle":again})).unwrap();
+    assert_eq!(got["id"], saved["id"]);
+}
+#[test]
 fn the_preview_has_its_own_search_and_can_never_replace_the_original() {
     let a = app();
     let file = make(&a, 2);

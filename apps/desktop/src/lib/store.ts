@@ -10,6 +10,7 @@ import type { MarkdownChange } from '@/bindings/MarkdownChange';
 import type { MarkdownOpened } from '@/bindings/MarkdownOpened';
 import type { OpenedFile } from '@/bindings/OpenedFile';
 import type { Operation } from '@/bindings/Operation';
+import type { PlaceReview } from '@/bindings/PlaceReview';
 import type { Session } from '@/bindings/Session';
 import type { Unsaved } from '@/bindings/Unsaved';
 import type { Settings } from '@/bindings/Settings';
@@ -20,6 +21,7 @@ import type { IconName } from './icons';
 import { remembered } from './languages';
 import { forget } from './tiles';
 import { moving, refreshTransfers, transfers } from './transfers';
+import { returnTo } from './nextSteps';
 import { runningRequest, visualRequest } from './search';
 import { carriedFile, decideOpen, directAction, type DocRef } from './navigate';
 import type { DataTable, RecoveredReview } from './data';
@@ -145,7 +147,12 @@ export const modeSetters = new Map<string, (mode: string) => void | Promise<bool
 export const imageEdits = new Map<string, { changed: () => boolean; showExport: () => void; saved: () => string | undefined }>();
 export const handovers = new Map<
   string,
-  { unfinished: () => boolean; ready: () => Promise<boolean>; markedOnly?: () => object | null }
+  {
+    unfinished: () => boolean;
+    ready: () => Promise<boolean>;
+    markedOnly?: () => object | null;
+    flushPosition?: () => Promise<void>;
+  }
 >();
 /** Opens export for the Markdown document already on screen, including unsaved text. */
 export const studioActions = new Map<string, { export: () => void }>();
@@ -165,6 +172,10 @@ function openMarkdownExport(): boolean {
 }
 /** Set up a batch, or look at work that is already running. Both live in Batch. */
 export const batchPane = ref<'setup' | 'running'>('setup');
+export function showBatch(): void {
+  if (activeId.value !== 'batch') batchPane.value = 'setup';
+  show('batch');
+}
 export function showRunning(): void {
   batchPane.value = 'running';
   show('batch');
@@ -306,7 +317,7 @@ export function openTool(tool: string, files: OpenedFile[] = [], values: Values 
   );
   if (decision.do === 'stay') return;
   if (decision.do === 'batch') {
-    show('batch');
+    showBatch();
     return;
   }
   if (decision.do === 'switch') {
@@ -375,11 +386,11 @@ export function openTool(tool: string, files: OpenedFile[] = [], values: Values 
     return;
   }
   const id = `tool-${++next}`;
+  const title = chosen.length === 1 ? chosen[0]!.name : chosen.length > 1 ? `${chosen.length} files` : t.name;
   tabs.push({
     id,
     kind: 'tool',
-    title:
-      tool === 'markdown-studio' || tool === 'document-studio' || tool === 'data-studio' ? (chosen[0]?.name ?? t.name) : t.name,
+    title,
     tool,
     files: chosen,
     values,
@@ -428,6 +439,7 @@ export const reviewedTables = new Map<string, DataTable>();
 /** Opens Data Studio on reviewed cells. An existing studio keeps its own work. */
 export function openReviewedTable(table: DataTable, file?: OpenedFile, asSheet = false): void {
   const id = `tool-${++next}`;
+  const origin = activeId.value;
   reviewedTables.set(id, table);
   tabs.push({
     id,
@@ -438,6 +450,7 @@ export function openReviewedTable(table: DataTable, file?: OpenedFile, asSheet =
     ...(asSheet ? { values: { asSheet: true } } : {}),
   });
   activeId.value = id;
+  returnTo.set(active.value, origin);
 }
 /** Comparisons that came back from a crash and wait for their tab. */
 export const recoveredReviews = new Map<string, RecoveredReview>();
@@ -601,6 +614,7 @@ export async function openFiles(files: OpenedFile[], mode = '', again = false, v
   for (const f of office.filter((f) => isSpreadsheet(f.name))) openTool('data-studio', [f]);
   const other = office.filter((f) => !isDocument(f.name) && !isSpreadsheet(f.name));
   if (other.length) openTool('office-to-pdf', other);
+  if (video.length || audio.length || office.length) void refreshHistory();
 }
 export async function openDocument(f: OpenedFile, mode = '', visual = false): Promise<void> {
   const session = await call('open', { handle: f.handle });
@@ -655,6 +669,15 @@ export function underWay(job: string): boolean {
   return !!s && !ended(s.state);
 }
 
+// A pending reading position needs the session until the write finishes.
+async function closeDocument(session: string, flushPosition?: () => Promise<void>) {
+  try {
+    if (flushPosition) await flushPosition();
+  } finally {
+    await call('close', { session });
+  }
+}
+
 export const closing = ref<Tab | null>(null);
 export function closeTab(id: string, sure = false): void {
   const i = tabs.findIndex((t) => t.id === id),
@@ -672,6 +695,7 @@ export function closeTab(id: string, sure = false): void {
   savers.delete(id);
   actions.delete(id);
   modeSetters.delete(id);
+  const flushPosition = handovers.get(id)?.flushPosition;
   handovers.delete(id);
   reviewedTables.delete(id);
   recoveredReviews.delete(id);
@@ -681,7 +705,7 @@ export function closeTab(id: string, sure = false): void {
   }
   if (t.kind === 'document') {
     forget(t.session.session);
-    void call('close', { session: t.session.session }).catch(report);
+    void closeDocument(t.session.session, flushPosition).catch(report);
   }
   if (activeId.value === id) activeId.value = (tabs[i] ?? tabs[i - 1] ?? home).id;
 }
@@ -755,6 +779,8 @@ const startPages = ['data-studio', 'document-studio', 'markdown-studio'];
 /** Shows a file of the history: here when there is an editor for it, otherwise in the computer's own program. */
 export async function reopen(h: HistoryItem): Promise<void> {
   if (!h.file) return;
+  // The comparison says what can be done with the old Excel format.
+  if (/\.xls$/i.test(h.name)) return openTool('data-studio', [h.file]);
   if (
     isSpreadsheet(h.name) ||
     isDocument(h.name) ||
@@ -947,16 +973,16 @@ export async function tellRestoredNames(): Promise<void> {
 }
 export const careProgress = ref<{ item: string; status: string }>();
 export const savingSettings = ref(0);
-export async function saveSettings(patch: Partial<Settings>): Promise<void> {
+export async function saveSettings(patch: Partial<Settings>, review?: PlaceReview, failed = report): Promise<void> {
   savingSettings.value++;
   const old = { ...settings };
   Object.assign(settings, patch);
   try {
-    await call('setSettings', { settings: { ...settings } });
+    await call('setSettings', { settings: { ...settings }, review });
     if (patch.keepUnsaved === false) leftovers.value = [];
   } catch (e) {
     Object.assign(settings, old);
-    report(e);
+    failed(e);
   } finally {
     savingSettings.value--;
   }

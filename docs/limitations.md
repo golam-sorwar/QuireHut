@@ -25,6 +25,9 @@ Check this page before an important task. Keep your original and look over the s
 - **Signatures.** QuireHut checks a signature without going online. It may answer “unknown” if it needs information from the internet.
 - **Copying and printing rules.** Not every PDF program respects a rule against editing or printing. Use an opening password for private files.
 
+- **Reading places.** Continue reading works with saved PDFs. A different copy, a change to the contents or a move outside QuireHut can leave the earlier places unavailable. A temporary result has no permanent reading position.
+- **Compression preview.** The suggested page is based on estimated savings. A page with smaller savings may have the detail that matters to you.
+
 ## Pictures and scans
 
 - **iPhone photos (HEIC)** can be opened but not saved in that format. On Windows and Mac this depends on your system.
@@ -32,7 +35,7 @@ Check this page before an important task. Keep your original and look over the s
 - **Enlarging** invents fine detail. Don't rely on it for faces, small print or evidence.
 - **Reading text in pictures** works for printed text, not handwriting. Small, blurred or shaded text loses letters.
 - **Photoshop files** open as one finished picture, without layers.
-- **Icons** open at one size. Version 1.0.1 may refuse icons containing a PNG without transparency. The next release can open these when only one picture matches the selected size.
+- **Icons** open at one size. An icon containing a PNG without transparency opens only when one picture matches the selected size.
 
 ## Spreadsheets, document previews and notes
 
@@ -45,7 +48,7 @@ Check this page before an important task. Keep your original and look over the s
 
 - **Office to PDF.** Lines and pages can break in other places. Shadows, some drawings and the newest chart types may be missing. The result names what it lost.
 - **Web pages to PDF.** Background pictures and unusual layouts are left out.
-- **Opening Markdown.** In 1.0.1, use **Open files…**. The next release adds **Open with** for notes in your file manager. On Linux, the portable AppImage alone may not appear in the menu. Use the setup wizard or the Debian package to add it.
+- **Opening Markdown.** Use **Open files…**, or **Open with** in your file manager. On Linux, the portable AppImage alone may not appear in the menu. Use the setup wizard or the Debian package to add it.
 - **Markdown.** Some kinds of diagrams aren't supported and appear as text. [See which ones work](diagrams.md).
 - **Translation** is for understanding a text. Don't use it for contracts or medical advice without someone who reads both languages.
 
@@ -70,6 +73,8 @@ Make a short test recording before an important one.
 - **Copy files safely** copies your files and their dates. Mac tags, empty folders and shortcuts are not copied.
 - After a restart, an unfinished file starts again from its beginning.
 - Folder rules only run while QuireHut is open.
+
+Quick look shows the first page, part of a table or the beginning of a text file. It cannot play sound or video. A protected or damaged file may have no preview.
 
 ## JSON Studio
 

@@ -78,11 +78,11 @@ export const developerTools = [
   ['code', 'API Studio', 'Test requests on this computer', '/developer-tools#api-studio'],
       ['code', 'JSON Studio', 'Explore, compare and generate code', '#json-studio'],
   ['text', 'Text & Encoding', 'Convert text and clean up lists', '#text-encoding'],
-  ['terminal', 'Dev Utilities', 'Regex, UUIDs, Unix time and cron', '#dev-utilities'],
   ['search', 'Logs & .env Compare', 'Search large logs and compare settings', '#logs-env-compare'],
   ['shield', 'HAR & JWT Inspector', 'Read requests and token claims', '#har-jwt-inspector'],
-  ['pen', 'Design & Web Helpers', 'Preview HTML and check contrast', '#design-web-helpers'],
   ['mail', 'Email Sandbox', 'Capture mail and test retries', '#email-sandbox'],
   ['scan', 'QR & Barcodes', 'Create codes and print PDF labels', '#qr-barcodes'],
+  ['pen', 'Design & Web Helpers', 'Preview HTML and check contrast', '#design-web-helpers'],
+  ['terminal', 'Dev Utilities', 'Regex, UUIDs, Unix time and cron', '#dev-utilities'],
   ['code', 'API Studio', 'Make sample records and test a local server', '#api-studio']
 ]

@@ -10,9 +10,7 @@ This guide follows the development branch. Check the [release notes](https://git
 
 On **Home**, choose **Open files…**, drop a file on the window or press **Ctrl+O** (**⌘O** on Mac). Search for a task such as “smaller” or “PDF to Word”. Press **Ctrl+K** (**⌘K** on Mac) to find a tool from another tab.
 
-**Coming in the next release.** More file types will appear under **Open with**. In 1.0.1, use **Open files…** if QuireHut is missing from the menu.
-
-Right-click a supported file in your file manager and choose **Open with → QuireHut**. On Mac, you can also Control-click in Finder. If QuireHut is already your default for that kind of file, double-click it.
+Right-click a supported file in your file manager and choose **Open with → QuireHut**. On Mac, you can also Control-click in Finder. If QuireHut is already your default for that kind of file, double-click it. If QuireHut is missing from the menu, use **Open files…**.
 
 PDFs and pictures open in separate tabs. Markdown files open in **Markdown Studio**. To put a picture in a note, drag it onto the Markdown source. CSV, TSV and XLSX files open in [Spreadsheet Studio](#data-studio). Word files, presentations, web pages and plain text open in [Document Studio](#document-studio). Search for **Word to PDF** or **Excel to PDF** to convert directly. Video and audio files go to their conversion tools. You can review the files before starting a conversion.
 
@@ -22,9 +20,11 @@ When you leave an open document for Home, check its name or choose **Choose anot
 
 Check the list of files left out before you start. A result can have both saved files and unfinished work. Resolve the file problems before retrying. On Home, choose **Keep** to cancel discarding changes or forgetting an interrupted job.
 
-The sidebar is **Home**, **All tools**, **Batch** and **History**, with **Settings** at the bottom. Shortcuts you pin sit under **Pinned**. The button beside the name collapses the sidebar to icons. Unpinning only removes the shortcut. **All tools** still lists every operation. An open PDF or picture stays in its tab when the next action fits it.
+The sidebar is **Home**, **All tools** and **History**, with **Settings** at the bottom. While work is going on or waiting, **Running** and a number appear above **Settings**. Shortcuts you pin sit under **Pinned**. The button beside the name collapses the sidebar to icons. Unpinning only removes the shortcut. **All tools** still lists every operation. An open PDF or picture stays in its tab when the next action fits it.
 
 ![QuireHut home and tool shortcuts](screenshots/home-light.webp)
+
+Try **bank statement** in search to reach **PDF to Excel**. For **remove duplicates**, start in **Spreadsheet Studio**. With history on, you can reopen recent CSV and Excel files there. A tool tab shows the file name or the number of files.
 
 ### Save and find a copy
 
@@ -32,11 +32,15 @@ The sidebar is **Home**, **All tools**, **Batch** and **History**, with **Settin
 - **Conversion tools** show a result before you save it. Read warnings and choose **Save as…** for a single result or the button showing the number of files for several. Keep the tab open until saving finishes.
 - **After saving**, use the folder icon (**Show in folder**) beside a saved result when available. Otherwise, check the folder you chose or look in **History** if enabled.
 
+When a result offers **Next steps**, choose where to take it. For example, after **PDF to Excel**, choose **Open in Spreadsheet Studio** to review the table or **Compare** to pick a second table. **Back** returns to the earlier tab. Leave it open until you have saved any results you want to keep.
+
 See [keyboard shortcuts](shortcuts.md) and [what stays on disk](privacy.md#what-can-remain-on-disk).
 
 ## Compress a PDF
 
 Choose **Compress PDF** and open a file. **What makes it large** lists pictures, scans, fonts and other parts with their size. A part used on several pages counts once. Each large part says whether it gets smaller, or which setting would change that.
+
+After compression, move the divider or choose **Side by side**. Choose **200%** to inspect small print and pictures on the same page. The preview starts on the page with the largest estimated saving when that information is available. Check other pages too.
 
 For a size limit, choose **Custom target size**, pick a common size or type your own, then choose **At most** or **Under**. See [how to compress a PDF to 500 KB](tools.md#compress-a-pdf-to-500-kb). The clearest result that fits is kept. If none fits, **What you can do** offers the smallest size that was tested and other ways.
 
@@ -63,6 +67,8 @@ If the image loses too much detail, check whether you can [resize the picture](t
 ![A divider compares the original portrait and the smaller JPG in Compress image](screenshots/compress.webp)
 
 **Divider**, **Side by side** and **Difference** show both pictures at the same spot, at 100, 200 or 400 %. Difference is black where nothing changed; 8× and 32× make small changes visible. The line below says how many pixels differ and by how much, measured in the two files. In the picture editor, **Compare** does the same with your edited picture before and after it is packed into its format.
+
+In the picture editor, open **History** beside Undo. Choose a named step to return to those settings. You can move forward again until you make a new edit.
 
 ## A picture for a website that sets rules
 
@@ -259,7 +265,7 @@ See [review limits](limits.md#quirehut-computer-care), [what can be missed](limi
 
 ## See work that is running
 
-**Batch** in the sidebar is one place for both. **Set up** runs the same steps on many files. **What’s running** lists what works and what waits, with speed and remaining time once they can be told. A number on Batch means something is still going. **Ctrl+J** (**⌘J** on a Mac) opens What’s running.
+While something is going on or waiting, **Running** appears in the sidebar with the number of tasks. Choose it, or press **Ctrl+J** (**⌘J** on a Mac), to open **What’s running**. The list shows what works and what waits, with speed and remaining time once they can be told. It is part of **Batch and recipes** in **All tools**, beside **Set up**.
 
 - **Pause** holds everything. On Linux and macOS, a file in progress goes on where it stopped; on Windows it is finished first. After closing the app, an unfinished file starts again.
 - The arrows change the order of tasks. **Files** shows what waits in a task, and **Next** puts one file first.
@@ -307,6 +313,14 @@ Press **Ctrl+K** (**⌘K**) and type a request, such as "compress below 2 MB" or
 **Check document** shows what is in a PDF or picture. Choose **Check every page** for scans, resolution, missing letters, hidden text and signatures. A hidden-text finding names the page and kind, including invisible, white, tiny, clipped, covered and transparent text; text-recognition layers are marked apart.
 
 ## Edit a PDF
+
+Pages keep loading while you scroll. Use **Page Up** and **Page Down** to move through a PDF or type a number in **Go to page** and press **Enter**.
+
+For a signed PDF, choose **Check signatures** in **Read** to inspect the signatures. You can start editing straight away. QuireHut saves your changes in a new copy. The digital signature stays with the original.
+
+Choose a mode such as **Edit**, **Comment**, **Fill & Sign** or **Pages** on the toolbar. In a narrow window, open the current mode to see the list. Look under **More** for less common actions.
+
+To combine pages from several PDFs, open **Merge PDF**. Show the pages for a file and untick any to leave out. Move pages earlier or later with the arrow buttons or Alt and the left or right arrow. Hiding the pages keeps your choices. **Reset** restores the order and selection for that file.
 
 Open the PDF and select a mode. For an application form, follow [Fill and sign a PDF](tools.md#fill-and-sign-a-pdf). To combine files, start with [Merge](tools.md#merge-pdfs).
 
@@ -426,7 +440,7 @@ To correct uncertain words, use **Check recognised text**. Enter confirms a word
 2. Add one row per copy and save it as **CSV UTF-8**.
 3. Open **Fill many copies of a form**, choose the form and the CSV, and pick the column that names each file.
 
-When filling a form in the document, the panel lists required fields, values that may not fit, script fields, signing restrictions and XFA limits before you apply or save. Password fields are masked and left out of copies and data exports. Applying keeps an editable copy by default; making entries permanent shows what will be lost and asks first.
+As you fill in a form, the panel lists required fields, values that may not fit, script fields and XFA limits. Password fields are masked and left out of copies and data exports. **Apply** keeps the fields editable. **Make entries permanent** shows what the copy will lose, including any digital signature, and asks you to confirm.
 
 ## Passwords and signatures
 
@@ -437,9 +451,23 @@ When filling a form in the document, the panel lists required fields, values tha
 - If another program changes the file while you edit it, a warning offers **Compare**, **Save a working copy** and **Open the file again**. The changed original is never overwritten silently.
 - In **Read**, the reading tools offer read aloud with voices installed on this computer, focus mode, temporary page turns, auto-scroll, a magnifier, copy area, private reading places and search across open PDFs.
 
+### Return to a page
+
+With history on, reopening the same PDF takes you back to the last page you read. Choose **Back to page 1** when the message appears to start again. In **Read**, open **My places** to mark a page and add a private note. The PDF stays unchanged.
+
+When you replace the open PDF in QuireHut, your notes and reading position follow it. A new copy starts without them. If a page disappears, its note stays in **My places** and the page is marked as missing. You can jump to it again if you undo the edit.
+
+If another app changes the PDF, **My places** shows how many earlier notes it found. Choose **Show them**, then **Keep for this version** or **Delete**. You can leave them for later. Older versions of QuireHut grouped notes by file name. Check those notes before choosing **Keep**. If the file is too short, open the longer file first.
+
+**Settings → Privacy → Clear private notes** removes saved places, notes and reading positions for all PDFs. Turning off file history also clears them. If you have notes, check the counts before confirming. **Cancel** is selected first.
+
+If you see **Saved notes couldn’t be read**, the saved notes are damaged. Nothing is deleted unless you choose **Delete saved notes…** and confirm once more. After that you can add notes, clear them and turn off file history again. If you see **Saved notes can’t be opened right now**, another program may be using them, or access is denied. Choose **Try again**.
+
 ## Many files
 
-**Batch** runs the same steps on many files. One damaged file doesn't stop the rest. Save the steps as a recipe to reuse them, or attach them to a folder so new files are handled while the application is open.
+Open **All tools → Batch and recipes** to run the same steps on many files. To keep it in the sidebar, choose the pin on its card. One damaged file doesn't stop the rest. Save the steps as a recipe to reuse them, or attach them to a folder so new files are handled while the application is open.
+
+Use **Try one file** to inspect a draft. The trial leaves your destination folder untouched. Choose **Run all** with the file count when you are ready. Filter the results by **Done**, **With a notice** or **Failed**. **Try failed again** leaves successful and cancelled files alone.
 
 ## The four studios
 
@@ -545,6 +573,8 @@ GitHub sees your IP address when QuireHut checks for an update. No account is ne
 
 ## Files
 
+In the rename list or the list of files to pack, focus a file and press Space. Use the arrow keys to move through your selection and Escape to close the preview. QuireHut opens one preview at a time. Sound and video stay silent.
+
 Review the destination and the listed names before confirming a replacement. Review again after changing the folders, list or conflict policy. **Stop after this group** finishes the current group of up to 16 files. Reopen the same list and review again to continue.
 
 Every change is shown first, and nothing happens until you agree.
@@ -563,6 +593,8 @@ To copy a card or a drive, use [Copy files safely](#copy-a-card-stick-or-folder-
 In any Developer Tool, including **Email Sandbox**, choose **Expand workspace** at the top right for more room. Choose **Restore workspace** or press Escape to return.
 
 Open [JSON Studio](developer-tools.md#json-studio) to work on one set of data. Choose **Load example** to try it. Switch between views without losing the input. **Review fixes** shows proposed changes before you accept them. **Save…** writes the result to a file you choose.
+
+In JSON Studio, switch to **Table** and choose **Open in Spreadsheet Studio** to work with the rows and columns you are showing. **Create sample data** makes five example rows. Choose **Show original data** to switch back. To test email, choose a running Email Sandbox project and press **Send sample email**. The sample stays on this computer.
 
 [Text & Encoding](developer-tools.md#text-encoding) shares tabs with [Dev Utilities](developer-tools.md#dev-utilities). Under **Options**, choose how to read or save older text files. Use **Save input as…** to change the encoding alone. [Logs & .env Compare](developer-tools.md#logs-env-compare) and [HAR & JWT Inspector](developer-tools.md#har-jwt-inspector) share another row. Open a large log in sections, then choose **Save all matches…** to include the whole file in the search. Check sensitive details before sharing a result.
 

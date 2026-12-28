@@ -1,5 +1,10 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
+import { asError, call } from '@/lib/bridge';
+import { explain } from '@/lib/format';
+import { openReviewedTable } from '@/lib/store';
+import { tableToDataStudio } from '@/lib/devtools/transfers';
+import { sampleAddress, sampleTable } from '@/lib/devtools/sampleData';
 import { csv, type Table } from '@/lib/studio/transform';
 import type { Options } from '@/lib/studio/document';
 import { plural } from '@/lib/format';
@@ -10,9 +15,15 @@ const hidden = ref(new Set<number>()),
   sort = ref(-1),
   descending = ref(false),
   page = ref(0);
-const columns = computed(() => props.data.columns.map((_, i) => i).filter((i) => !hidden.value.has(i)));
+const sample = ref(false);
+const data = computed(() => (sample.value ? sampleTable(props.data) : props.data));
+const mailboxes = ref<{ name: string; id: string }[]>([]);
+const project = ref('');
+const sending = ref(false);
+const message = ref('');
+const columns = computed(() => data.value.columns.map((_, i) => i).filter((i) => !hidden.value.has(i)));
 const rows = computed(() => {
-  const list = props.data.rows.filter(
+  const list = data.value.rows.filter(
     (row) => !query.value || row.some((c) => c.toLowerCase().includes(query.value.toLowerCase())),
   );
   const i = sort.value;
@@ -24,19 +35,57 @@ watch([query, columns], () => (page.value = 0));
 watch(
   () => props.data,
   () => {
-    hidden.value.clear();
-    sort.value = -1;
-    page.value = 0;
+    sample.value = false;
   },
 );
+watch(data, () => {
+  hidden.value.clear();
+  sort.value = -1;
+  page.value = 0;
+  query.value = '';
+  mailboxes.value = [];
+  project.value = '';
+  message.value = '';
+});
+function visibleTable(): Table {
+  return {
+    columns: columns.value.map((i) => data.value.columns[i]!),
+    rows: rows.value.map((row) => columns.value.map((i) => row[i]!)),
+  };
+}
 function exportCsv() {
-  return csv(
-    {
-      columns: columns.value.map((i) => props.data.columns[i]!),
-      rows: rows.value.map((row) => columns.value.map((i) => row[i]!)),
-    },
-    props.options,
-  );
+  return csv(visibleTable(), props.options);
+}
+async function chooseMailbox() {
+  const current = data.value;
+  message.value = '';
+  sending.value = true;
+  try {
+    const { projects } = await call('mailWorkspace');
+    if (current !== data.value) return;
+    mailboxes.value = projects.filter((p) => p.status.smtpRunning).map(({ project }) => ({ id: project.id, name: project.name }));
+    project.value = mailboxes.value[0]?.id ?? '';
+    if (!project.value) message.value = 'Start SMTP in Email Sandbox, then try again.';
+  } catch (error) {
+    if (current === data.value) message.value = explain(asError(error)).title;
+  } finally {
+    sending.value = false;
+  }
+}
+// Only a made-up address can reach the existing local sample command.
+const address = computed(() => (sample.value && rows.value[0] ? sampleAddress(data.value.rows.indexOf(rows.value[0])) : ''));
+async function sendSample() {
+  if (!project.value || !address.value || sending.value) return;
+  const current = data.value;
+  sending.value = true;
+  try {
+    const result = await call('mailSendSample', { project: project.value, to: address.value });
+    if (current === data.value) message.value = result.message;
+  } catch (error) {
+    if (current === data.value) message.value = explain(asError(error)).title;
+  } finally {
+    sending.value = false;
+  }
 }
 defineExpose({ exportCsv });
 </script>
@@ -60,6 +109,23 @@ defineExpose({ exportCsv });
     <span class="count">{{ plural(rows.length, 'row') }}</span><button :disabled="!page" @click="page--">Previous</button
     ><button :disabled="(page + 1) * size >= rows.length" @click="page++">Next</button>
   </div>
+  <div class="bar handoff">
+    <button type="button" :disabled="!rows.length" @click="openReviewedTable(tableToDataStudio(visibleTable(), sample))">
+      Open in Spreadsheet Studio
+    </button>
+    <button type="button" :disabled="sending" @click="sample = !sample">
+      {{ sample ? 'Show original data' : 'Create sample data' }}
+    </button>
+    <button v-if="sample && !mailboxes.length" type="button" :disabled="sending" @click="chooseMailbox">Email Sandbox</button>
+  </div>
+  <div v-if="sample && mailboxes.length" class="bar handoff">
+    <select v-model="project" :disabled="sending" aria-label="Email Sandbox project">
+      <option v-for="box in mailboxes" :key="box.id" :value="box.id">{{ box.name }}</option>
+    </select>
+    <span v-if="address">{{ address }}</span>
+    <button type="button" :disabled="!address || !project || sending" @click="sendSample">Send sample email</button>
+  </div>
+  <p v-if="message" role="status" class="hint">{{ message }}</p>
   <div class="sheet selectable">
     <table>
       <thead>
@@ -87,6 +153,13 @@ defineExpose({ exportCsv });
   </div>
 </template>
 <style scoped>
+.handoff {
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.handoff select {
+  max-width: 100%;
+}
 .wide {
   flex: 1 1 130px;
 }

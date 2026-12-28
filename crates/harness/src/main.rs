@@ -1,4 +1,4 @@
-//! Usage: ff-harness <dist> <state folder> <port>. Dialog answers are queued through `/shell`.
+//! Usage: ff-harness <dist> <state folder> <port> [installed worker]. Dialog answers are queued through `/shell`.
 use ff_broker::{Broker, Event, Places, Reply, Shell};
 use serde_json::{json, Value};
 use std::{
@@ -74,9 +74,11 @@ fn js(v: Value, code: u16) -> Answer {
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let (dist, state) = (PathBuf::from(&a[1]), PathBuf::from(&a[2]));
-    let worker = std::env::current_exe()
-        .unwrap()
-        .with_file_name(format!("quirehut-worker{}", std::env::consts::EXE_SUFFIX));
+    let worker = a.get(4).map(PathBuf::from).unwrap_or_else(|| {
+        std::env::current_exe()
+            .unwrap()
+            .with_file_name(format!("quirehut-worker{}", std::env::consts::EXE_SUFFIX))
+    });
     let shell = Arc::new(Bridge::default());
     let b = Broker::new(
         shell.clone(),

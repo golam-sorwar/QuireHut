@@ -109,7 +109,7 @@ function profile(home, theme) {
   return { settings, preferences, steps, mapping, source, target, originals };
 }
 
-export default async function oldProfile({ page, view, home, fx, post, tool, press, answer, crash, shot }) {
+export default async function oldProfile({ page, view, home, fx, post, tool, press, answer, crash, openBatch, shot }) {
   await page.setViewportSize({ width: 1024, height: 640 });
   await tool('Data Studio', 'Spreadsheet Studio');
   const message = page.getByText(hint, { exact: true });
@@ -149,7 +149,7 @@ export default async function oldProfile({ page, view, home, fx, post, tool, pre
   for (const [key, value] of Object.entries(settings)) assert.deepEqual(after[key], value);
   assert.equal(after.spreadsheetNameSeen, true);
 
-  await page.getByRole('button', { name: 'Batch', exact: true }).click();
+  await openBatch();
   await view().locator('summary').filter({ hasText: 'Recipes' }).click();
   for (const degrees of [90, 180]) {
     await view()

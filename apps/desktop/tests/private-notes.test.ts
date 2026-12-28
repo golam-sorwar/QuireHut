@@ -6,12 +6,14 @@ import type { FileRefStatus } from '@/bindings/FileRefStatus';
 import { editorKey } from '@/lib/editor';
 import { settings } from '@/lib/store';
 import * as bridge from '@/lib/bridge';
+import { clearedPlaces } from '@/editor/lastPlace';
 import PrivateNotes from '@/documents/privateNotes/PrivateNotes.vue';
 import PageMark from '@/documents/privateNotes/PageMark.vue';
 
 const stored = new Map<string, ReadingPlace[]>();
 let status: FileRefStatus;
 let failed: boolean;
+let earlier: number | undefined;
 const calls: string[] = [];
 beforeEach(() => {
   localStorage.clear();
@@ -19,6 +21,7 @@ beforeEach(() => {
   calls.length = 0;
   settings.keepRecents = true;
   status = 'found';
+  earlier = undefined;
   failed = false;
   vi.spyOn(bridge, 'call').mockImplementation((async (
     name: string,
@@ -29,7 +32,7 @@ beforeEach(() => {
       if (failed) throw new Error('test write error');
       stored.set(handle, places);
     }
-    return { id: 'ref-' + handle, status, places: [...(stored.get(handle) ?? [])], lastPage: null };
+    return { id: 'ref-' + handle, status, places: [...(stored.get(handle) ?? [])], lastPage: null, earlier };
   }) as typeof bridge.call);
 });
 afterEach(() => {
@@ -38,12 +41,12 @@ afterEach(() => {
   localStorage.clear();
 });
 async function reader(handle = 'first', selection?: { page: number; text: string }) {
-  const file = reactive({ handle, name: 'Letter.docx' });
+  const file = reactive({ handle: 'file-' + handle, name: 'Letter.docx' });
   const current = ref(0);
   const editor = {
     current,
     goTo: vi.fn(),
-    tab: { file, session: { handle: 'preview' } },
+    tab: { file, session: { session: handle, version: 1 } },
     selected: ref(selection),
     info: ref({ pages: [{ label: 'i' }, { label: '2' }, { label: '3' }] }),
   };
@@ -83,7 +86,7 @@ it('attaches quoted text to the original page and keeps files with the same name
   await a.save('Reply on Friday');
   expect(document.activeElement).toBe(a.entry().element);
   expect(stored.get('first')).toEqual([{ page: 1, note: expect.stringMatching(/A selected sentence.*Reply on Friday/) }]);
-  expect(stored.has('preview')).toBe(false);
+  expect([...stored.keys()]).toEqual(['first']);
   expect(calls.every((c) => ['savePlaces', 'filePlaces'].includes(c))).toBe(true);
   expect(a.mark.get('button').attributes('aria-label')).toBe('Show private notes on page 2');
   await a.panel.get('[aria-label="Close private notes"]').trigger('click');
@@ -152,15 +155,40 @@ it('keeps the draft on errors and refuses overlong text instead of losing charac
   a.dispose();
 });
 
-it.each(['changed', 'missing'] as const)('protects prior places when the source becomes %s', async (result) => {
+it('protects prior places when the source becomes missing', async () => {
   stored.set('first', [{ page: 1, note: 'Do not replace' }]);
   const a = await reader();
   await a.open();
-  status = result;
+  status = 'missing';
   await a.save('Draft');
   expect(calls).not.toContain('savePlaces');
   expect(a.panel.find('[role="alert"]').exists()).toBe(true);
   expect(a.mark.find('button').exists()).toBe(false);
   expect(stored.get('first')).toHaveLength(1);
+  a.dispose();
+});
+
+it('starts a new list for a changed file and says that there are earlier notes', async () => {
+  status = 'changed';
+  earlier = 2;
+  const a = await reader();
+  await a.open();
+  expect(a.panel.text()).toContain('This file has changed. 2 earlier notes can be reviewed');
+  await a.save('For the new version');
+  expect(stored.get('first')).toEqual([{ page: 0, note: 'For the new version' }]);
+  expect(a.panel.find('[role="alert"]').exists()).toBe(false);
+  a.dispose();
+});
+
+it('reads the notes again after they were cleared elsewhere and keeps the text being written', async () => {
+  stored.set('first', [{ page: 1, note: 'Cleared soon' }]);
+  const a = await reader();
+  await a.open();
+  await a.entry().setValue('Not saved yet');
+  stored.clear();
+  clearedPlaces.value++;
+  await flushPromises();
+  expect(a.panel.text()).not.toContain('Cleared soon');
+  expect(a.entry().element.value).toBe('Not saved yet');
   a.dispose();
 });

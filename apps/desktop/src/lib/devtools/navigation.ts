@@ -1,5 +1,5 @@
 /** Maps the developer shortcuts to workspaces and modes. */
-import type { DevToolId } from '@/lib/devtools';
+import type { DevToolId } from '@/lib/devtools/catalogue';
 import type { IconName } from '@/lib/icons';
 
 export type WorkspaceGroup = 'json' | 'text-utilities' | 'diagnostics' | 'design' | 'email' | 'codes' | 'api';

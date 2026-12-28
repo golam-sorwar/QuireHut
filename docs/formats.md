@@ -6,6 +6,8 @@ Check the input and output columns before choosing a [tool](tools.md). For a fil
 
 [QuireHut Computer Care](help.md#quirehut-computer-care) measures ordinary files of any format. Space on disk can differ from the size in a file list. **Compare file contents** reads matching-size files to find exact copies. **Similar photos** checks JPEG, PNG and WebP previews. **Space Map** checks local file names, dates and sizes. [Hidden space](help.md#understand-hidden-space) explains measured areas such as tool downloads, app data and disk images. The map can count an archive or a virtual disk without examining its contents. Choose one folder or drive for a closer look. **Make smaller** hands compatible files to the existing export tool. Opening those files requires a separate picker choice. For eligible matches, **Review copies** lets you name the one to keep before moving extras to Recovery. **Compare with an archive** compares entries and offers a separate content check. **Tidy Downloads** can move selected documents, pictures, videos and music into folders by kind. **Projects at rest** recognises some Python and Rust build files. **Check before sharing** looks for hidden details in a PDF or photo. Open the cleaning tool to prepare a new copy, then compare files of the same kind. A visual match never selects a file for removal. **Check copies** separately checks selected files of supported types, including PDFs, photos and videos, before offering to move extra copies to Recovery. See [review limits](limits.md#quirehut-computer-care).
 
+In **Files**, press Space on a file selected for renaming or packing. You can preview a picture, the first page of a PDF, DOCX, ODT, RTF, PPTX or ODP file, the first rows of a CSV, TSV, XLSX or XLSM file, or the start of a text file. See [preview limits](limits.md#files-and-folders).
+
 ## Pictures
 
 | Format | Read | Write | Notes |
@@ -22,7 +24,7 @@ Check the input and output columns before choosing a [tool](tools.md). For a fil
 | PSD | Composite image only | No | Requires a saved, flattened preview. Individual layers cannot be edited |
 | Camera RAW | No | No | Develop the photo in another program first |
 
-You can open JFIF pictures as JPEGs. Icons can contain several sizes. QuireHut opens one picture from the icon. Support for icons containing a PNG without transparency is coming in the next release.
+You can open JFIF pictures as JPEGs. Icons can contain several sizes. QuireHut opens one picture from the icon. An icon containing a PNG without transparency opens when only one picture matches the selected size.
 
 **What a picture keeps.** Review the warnings before saving. For upload forms, check [image dimensions](tools.md#resize-an-image) as well as [file size](help.md#compress-a-picture).
 
@@ -59,7 +61,7 @@ A local request test can use rows from a CSV, TSV or XLSX file. Save the results
 | HTML | PDF | Built in, or LibreOffice if present, after scripts and remote content are removed |
 | Markdown (.md, .markdown, .mdown) | PDF | Built in, with a tool of its own. Pictures, and sources in .bib or .json files, are used when you choose them |
 | Markdown | Word (.docx), web page, web page with its files, Markdown with its files, PNG or JPG pages, drawings as SVG | Built in. [What each one keeps](#what-markdown-keeps) is said before anything is saved |
-| Markdown | Markdown | Use **Open files…** to read and write in Markdown Studio. The next release also adds Markdown to **Open with → QuireHut**. What you don't change stays exactly the same |
+| Markdown | Markdown | Use **Open files…** or **Open with → QuireHut** to read and write in Markdown Studio. What you don't change stays exactly the same |
 | Plain text | PDF | Built in |
 | Pictures, including multi-page TIFF | PDF | Built in, with optional straightening, clean-up and text recognition |
 | PDF | JPG, PNG, WebP, TIFF, AVIF, BMP | Pages at a chosen resolution, or the pictures inside |

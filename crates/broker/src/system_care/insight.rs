@@ -233,6 +233,48 @@ mod tests {
         drop(open);
     }
 
+    // Programs close other files all the time. That must not hide the one that was asked about.
+    #[cfg(unix)]
+    #[test]
+    fn an_app_that_keeps_closing_other_files_is_still_found() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().canonicalize().unwrap();
+        if !native::local_mount(&dir) {
+            return;
+        }
+        let other = dir.join("other.txt");
+        fs::write(&other, b"").unwrap();
+        // The system looks at the files in the order of their numbers. Free lower ones for those that close.
+        let earlier = (0..64).map(|_| fs::File::open(&other).unwrap()).collect::<Vec<_>>();
+        let path = dir.join("fixture.txt");
+        let _open = fs::File::create(&path).unwrap();
+        drop(earlier);
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::fd::AsRawFd;
+            let info = fs::read_to_string(format!("/proc/self/fdinfo/{}", _open.as_raw_fd())).unwrap();
+            if !info.lines().any(|line| line.starts_with("ino:")) {
+                return; // Older kernels cannot identify a file from fdinfo.
+            }
+        }
+        let stop = AtomicBool::new(false);
+        let missed = std::thread::scope(|scope| {
+            for _ in 0..2 {
+                scope.spawn(|| {
+                    while !stop.load(Ordering::Relaxed) {
+                        drop((0..32).map(|_| fs::File::open(&other)).collect::<Vec<_>>());
+                    }
+                });
+            }
+            let missed = (0..60)
+                .filter(|_| inspect(&path, false).is_none_or(|report| report.applications.is_empty()))
+                .count();
+            stop.store(true, Ordering::Relaxed);
+            missed
+        });
+        assert_eq!(missed, 0);
+    }
+
     #[test]
     fn names_are_bounded_safe_and_unique() {
         let mut report = CareFileUse::default();

@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 // Refreshes docs/.vitepress/release-assets.json from local release files or GitHub release JSON.
-import { readFileSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const REPO = 'https://github.com/golam-sorwar/QuireHut'
+const STANDARD = 'QuireHut-windows-x64-standard-setup.exe'
 const REQUIRED = [
   'QuireHut-windows-x64-setup.exe',
   'QuireHut-macos-apple-silicon.dmg',
@@ -82,6 +83,10 @@ function buildAssets(sizeByName) {
     const bytes = sizeByName[filename]
     assets[filename] = { filename, bytes, size: formatMB(bytes) }
   }
+  if (Object.hasOwn(sizeByName, STANDARD)) {
+    const bytes = sizeByName[STANDARD]
+    assets[STANDARD] = { filename: STANDARD, bytes, size: formatMB(bytes) }
+  }
   return assets
 }
 
@@ -101,6 +106,7 @@ function fromDir(dir, rawVersion, rawPublished) {
     if (!stat.isFile()) fail(`Not a regular file: ${filePath}`)
     sizeByName[filename] = stat.size
   }
+  if (existsSync(join(dir, STANDARD))) sizeByName[STANDARD] = statSync(join(dir, STANDARD)).size
   return { version, publishedAt, assets: buildAssets(sizeByName) }
 }
 
@@ -144,4 +150,4 @@ const output = {
 }
 
 writeFileSync(opts.out, JSON.stringify(output, null, 2) + '\n', 'utf8')
-console.log(`Wrote ${opts.out} for ${tag} (${REQUIRED.length} assets, published ${publishedAt})`)
+console.log(`Wrote ${opts.out} for ${tag} (${Object.keys(assets).length} assets, published ${publishedAt})`)

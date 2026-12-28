@@ -390,22 +390,16 @@ impl Broker {
                         let state = b.lock();
                         (profile::idle(state.settings.resource), state.sessions.is_empty())
                     };
-                    // Keep the viewer warm between quick opens, but give its rendering
-                    // caches back to the system once the last document has been closed.
-                    b.viewer.tend(if empty { Duration::from_secs(10) } else { idle });
+                    let no_papers = b.papers.lock().is_ok_and(|p| p.is_empty());
+                    let rest = Duration::from_secs(10);
+                    // Keep workers warm between quick opens, but release idle memory once nothing is open.
+                    b.viewer.tend(if empty { rest } else { idle });
+                    b.writer.tend(if no_papers { rest } else { idle });
                     for w in b.tables.lock().unwrap_or_else(|e| e.into_inner()).values() {
                         w.tend(idle);
                     }
-                    for v in [
-                        &b.thumbs,
-                        &b.writer,
-                        &b.checks,
-                        &b.compares,
-                        &b.sheets,
-                        &b.samples,
-                        &b.reader,
-                    ] {
-                        v.tend(idle);
+                    for v in [&b.thumbs, &b.checks, &b.compares, &b.sheets, &b.samples, &b.reader] {
+                        v.tend(if empty { rest } else { idle });
                     }
                 }
                 None => return,
@@ -718,14 +712,24 @@ impl Broker {
     pub(crate) fn file(&self, h: &str) -> Result<FileRef> {
         self.lock().files.get(h).cloned().ok_or_else(|| missing("file"))
     }
+    /// The marks of a preview belong to the document it was made from.
     fn file_or_session(&self, h: &str) -> Result<FileRef> {
         let state = self.lock();
         state
             .files
             .get(h)
+            .or_else(|| state.preview_sources.get(h))
             .cloned()
             .or_else(|| state.sessions.get(h).map(|s| s.file.clone()))
             .ok_or_else(|| missing("file"))
+    }
+    fn reading_file(&self, handle: &str) -> Result<FileRef> {
+        let f = self.file_or_session(handle)?;
+        if f.copy || !self.lock().settings.keep_recents {
+            return Err(FfError::InputChanged);
+        }
+        f.identity.check(&f.path)?;
+        Ok(f)
     }
     pub(crate) fn input(f: &FileRef) -> Input {
         Input {
@@ -1767,6 +1771,11 @@ impl Broker {
         if same && changed {
             return Err(FfError::InputChanged);
         }
+        let reading = if same && !own.copy {
+            self.reading.before_replace(&own.path, &to)
+        } else {
+            None
+        };
         let f = self.snapshot(&d)?;
         let (dir, name) = (
             to.parent().unwrap_or(Path::new(".")).to_path_buf(),
@@ -1780,9 +1789,23 @@ impl Broker {
         if let Some(f) = original {
             guards.push((f.path, f.identity));
         }
-        let r = publish(&f.path, &dir, &name, Conflict::Replace, &guards);
+        let digest = std::cell::Cell::new(None);
+        let remember = |_: &Path, hash: &str| digest.set(Some(hash.to_owned()));
+        let r = ff_export::publish_noted(
+            &f.path,
+            &dir,
+            &name,
+            Conflict::Replace,
+            &guards,
+            if reading.is_some() { Some(&remember) } else { None },
+        );
         let _ = fs::remove_file(&f.path);
         r?;
+        if let (Some(id), Some(hash)) = (reading, digest.into_inner()) {
+            // The PDF has already been saved. If the private write fails, the
+            // original record remains available for review as an earlier version.
+            let _ = self.reading.replaced(&to, &id, hash, f.identity.len);
+        }
         let mut a = a;
         if same {
             // The file on disk is the new starting point; earlier states no longer exist.
@@ -1939,6 +1962,9 @@ impl Broker {
                 if r.error.is_none() {
                     if let Some(x) = self.lock().files.get_mut(&handle) {
                         x.password = f.password;
+                    }
+                    if !f.copy && matches!(r.info, Some(Inspection::Document { .. } | Inspection::Media { .. })) {
+                        self.history.add(&[f.path], Visit::Opened);
                     }
                 }
                 to_json(r)
@@ -2299,14 +2325,21 @@ impl Broker {
                 self.recovery.drop(&session);
                 let (closed, preview) = {
                     let mut state = self.lock();
-                    (state.sessions.remove(&session), state.preview_sources.remove(&session))
+                    let closed = state.sessions.remove(&session).map(|s| {
+                        let last = !state.sessions.values().any(|other| other.file.path == s.file.path);
+                        (s.file.path, last)
+                    });
+                    (closed, state.preview_sources.remove(&session))
                 };
-                if let Some(closed) = closed {
+                if let Some((path, last)) = closed {
+                    if last {
+                        self.reading.forget(&path);
+                    }
                     if self.viewer.running() {
                         let _ = self.viewer.ask(None, Ask::Close { id: session });
                     }
                     if preview.is_some() {
-                        fs::remove_file(closed.file.path)?;
+                        fs::remove_file(path)?;
                     }
                 }
                 done()
@@ -2944,6 +2977,7 @@ impl Broker {
                 self.queue.pause(&job, on)?;
                 done()
             }
+            Command::RetryFailed { job, conflict } => to_json(self.queue.retry_failed(&job, conflict)?),
             Command::Retry { job, conflict } => to_json(self.queue.retry(&job, conflict)?),
             Command::ForgetJob { job } => {
                 self.queue.forget(&job);
@@ -3043,7 +3077,11 @@ impl Broker {
                     .ok_or_else(|| missing("result"))?;
                 if keep == Some(true) && !o.saved {
                     // Saving or forgetting the job removes its draft while a tab may still show it.
-                    let own = self.scratch.join(id());
+                    // The spreadsheet reader takes the kind of file from its ending.
+                    let mut own = self.scratch.join(id());
+                    if let Some(kind) = Path::new(&o.name).extension() {
+                        own.set_extension(kind);
+                    }
                     if fs::hard_link(&o.path, &own).is_err() {
                         fs::copy(&o.path, &own)?;
                     }
@@ -3352,11 +3390,16 @@ impl Broker {
             Command::MailDisableSimulations { project } => to_json(self.mail()?.disable_simulations(&project)?),
 
             Command::Settings => to_json(&self.lock().settings),
-            Command::SetSettings { settings } => {
+            Command::SetSettings { settings, review } => {
                 settings.check()?;
+                let previous = self.lock().settings.clone();
+                let _turn = if previous.keep_recents && !settings.keep_recents {
+                    Some(self.reading.approve(review.as_ref())?)
+                } else {
+                    None
+                };
                 write(&self.config().join("settings.json"), &settings)?;
                 self.queue.set_limit(settings.resource);
-                let previous = self.lock().settings.clone();
                 if previous.keep_unsaved && !settings.keep_unsaved {
                     self.recovery.clear_inactive(&self.places.cache.join("work"))?;
                     self.batches.end_all();
@@ -3366,9 +3409,12 @@ impl Broker {
                         .keep_notes(settings.keep_unsaved.then(|| self.copies.clone()));
                 }
                 if previous.keep_recents != settings.keep_recents {
-                    self.api_history.keep(settings.keep_recents)?;
+                    let kept = self.reading.keep(settings.keep_recents);
+                    if let Err(e) = kept.and_then(|()| self.api_history.keep(settings.keep_recents)) {
+                        write(&self.config().join("settings.json"), &previous)?;
+                        return Err(e);
+                    }
                     self.history.keep(settings.keep_recents);
-                    self.reading.keep(settings.keep_recents);
                 }
                 {
                     // Invalidate capabilities before publishing a narrower choice. No
@@ -3465,26 +3511,38 @@ impl Broker {
                 self.history.clear();
                 done()
             }
+            Command::EarlierPlaces { handle } => {
+                let f = self.reading_file(&handle)?;
+                to_json(self.reading.earlier(&f.path)?)
+            }
+            Command::ResolvePlaces { handle, id, keep } => {
+                let f = self.reading_file(&handle)?;
+                to_json(self.reading.resolve(&f.path, &id, keep)?)
+            }
             Command::FilePlaces { handle } => {
                 let f = self.file_or_session(&handle)?;
+                f.identity.check(&f.path)?;
                 if f.copy {
                     return to_json(crate::FilePlaces {
                         id: String::new(),
                         status: crate::FileRefStatus::Found,
                         places: vec![],
                         last_page: None,
+                        earlier: None,
                     });
                 }
                 to_json(self.reading.for_path(&f.path)?)
             }
             Command::SavePlaces { handle, places } => {
                 let f = self.file_or_session(&handle)?;
+                f.identity.check(&f.path)?;
                 if f.copy {
                     return to_json(crate::FilePlaces {
                         id: String::new(),
                         status: crate::FileRefStatus::Found,
                         places,
                         last_page: None,
+                        earlier: None,
                     });
                 }
                 f.identity.check(&f.path)?;
@@ -3492,6 +3550,7 @@ impl Broker {
             }
             Command::SetLastPlace { handle, page } => {
                 let f = self.file_or_session(&handle)?;
+                f.identity.check(&f.path)?;
                 if !f.copy {
                     self.reading.set_last_page(&f.path, page)?;
                 }
@@ -3506,10 +3565,10 @@ impl Broker {
                 to_json(self.reading.link(&f.path)?)
             }
             Command::OpenPlace { id } => {
-                let path = self.reading.resolve(&id)?;
+                let path = self.reading.linked(&id)?;
                 let file = self.add(vec![path.clone()]).pop().ok_or(FfError::InputChanged)?;
                 let f = self.file(&file.handle)?;
-                if f.path != path || self.reading.resolve(&id)? != path {
+                if f.path != path || self.reading.linked(&id)? != path {
                     return Err(FfError::InputChanged);
                 }
                 f.identity.check(&path)?;
@@ -3522,8 +3581,10 @@ impl Broker {
                 to_json(self.reading.locate(&id, &path)?)
             }
             Command::PlaceStatus { id } => to_json(self.reading.status(&id)),
-            Command::ClearPlaces => {
-                self.reading.clear();
+            Command::ReviewPlaces => to_json(self.reading.review()?),
+            Command::ClearPlaces { review } => {
+                let _turn = self.reading.approve(review.as_ref())?;
+                self.reading.clear()?;
                 done()
             }
             Command::OpenFile { handle } => {

@@ -2,6 +2,14 @@
 
 The [mixed order benchmark](benchmarks.md#mixed-order-on-macos) took 4.98 s on macOS arm64. The maximum resident set reported by `/usr/bin/time -l` was 327,254,016 bytes. This is a debug process measurement and does not establish a combined peak for all processes.
 
+In a [75-page PDF scrolling check](benchmarks.md#pdf-scrolling-on-macos), pages kept drawing while the reader moved. In each pass through dense text, the number of frames missing the sampled part of a page fell from 210 out of 230 to zero.
+
+In a [reading position check](benchmarks.md#saving-reading-positions-on-macos) with a 200 MB PDF, saving 50 page positions took 0.18 seconds, down from 28.68 seconds. The reading tools read the whole file once across opening and those updates. This was one debug run on a Mac.
+
+In a [200 MB PDF rendering check](benchmarks.md#pdf-memory-on-macos), sharing the input reduced median peak memory from 397.4 to 206.6 MiB. In a separate debug run, the local engine and its workers used 16 MiB after the last viewer stopped. Both checks exclude the desktop window.
+
+In a [12 MP AVIF encoding check](benchmarks.md#picture-encoding-on-macos), the median fell from 5.01 to 2.88 seconds. The encoded file was 2.9% smaller. Check fine detail in the exported picture before sharing.
+
 ## QuireHut Computer Care
 
 On one Mac, [a grouped cache review](benchmarks.md#quirehut-computer-care-recovery-on-macos) measured 2,050 generated files in 0.34 seconds. Moving 2,048 of them took 15.00 seconds. Restoring them took 14.83 seconds. The files used little real space. These times measure a local move and restore, without a permanent deletion.
@@ -46,6 +54,10 @@ A 100 MiB local binary answer reached the private file and returned its first 64
 ## JSON Studio
 
 [Formatting 10,000 generated records](benchmarks.md#json-studio-formatting-on-macos) took a median of 28.58 ms in the local processing function. The page schedules larger previews after a pause in typing and discards superseded results. This measurement excludes the interface.
+
+## Developer Tools
+
+Opening Developer Tools with JSON Studio reads 134 kB of scripts, down from 551 kB. The other tools read between 99 and 302 kB, and Email Sandbox is the largest. These are sizes of the built files before compression. They are not a time.
 
 ## macOS engine sample
 

@@ -17,7 +17,7 @@ export function authorize(env, version, get) {
     assert.equal(env.GITHUB_ACTOR, owner);
     const retry = ['2', '3', '4'].includes(env.GITHUB_RUN_ATTEMPT) && env.GITHUB_TRIGGERING_ACTOR === 'github-actions[bot]';
     assert(env.GITHUB_TRIGGERING_ACTOR === owner || retry);
-    assert(!env.CONTROLLER && !env.EXPECTED_SHA);
+    assert(!env.CONTROLLER && !env.EXPECTED_SHA && !env.CI_RUN);
     assert.match(env.GITHUB_REF, /^refs\/heads\/(?:main|work\/[\w-][\w.-]*(?:\/[\w-][\w.-]*)*)$/);
     assert.equal(get('git/ref/' + env.GITHUB_REF.slice(5)).object.sha, sha, 'Trial branch moved');
     return;
@@ -52,6 +52,7 @@ export function authorize(env, version, get) {
   if (env.PUBLISH === 'true') assert.equal(run.display_title, prefix + 'true');
   else {
     assert.equal(env.EXPECTED_SHA, sha);
+    assert.match(env.CI_RUN ?? '', /^[1-9]\d*$/, 'Name the CI run that must be green');
     assert([prefix + 'false', prefix + 'true'].includes(run.display_title));
   }
 }

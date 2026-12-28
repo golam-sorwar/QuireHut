@@ -530,6 +530,13 @@ impl Queue {
     }
     /// Runs failed and cancelled items again, optionally with another rule for existing files.
     pub fn retry(&self, job: &str, conflict: Option<Conflict>) -> Result<usize> {
+        self.retry_items(job, conflict, true)
+    }
+    /// A retry from the failed list must respect earlier cancellations.
+    pub fn retry_failed(&self, job: &str, conflict: Option<Conflict>) -> Result<usize> {
+        self.retry_items(job, conflict, false)
+    }
+    fn retry_items(&self, job: &str, conflict: Option<Conflict>, include_cancelled: bool) -> Result<usize> {
         let mut s = self.0.lock();
         let j = s
             .jobs
@@ -538,7 +545,8 @@ impl Queue {
         let mut again = vec![];
         let to = if j.paused { JobState::Paused } else { JobState::Queued };
         for i in 0..j.slots.len() {
-            if !matches!(j.slots[i].view.state, JobState::Failed | JobState::Cancelled) {
+            let state = j.slots[i].view.state;
+            if state != JobState::Failed && !(include_cancelled && state == JobState::Cancelled) {
                 continue;
             }
             j.change(i, |x| {
@@ -1231,6 +1239,23 @@ mod tests {
             assert_eq!(j.count(state), j.slots.iter().filter(|x| x.view.state == state).count());
         }
     }
+    #[test]
+    fn retrying_failures_leaves_cancelled_items_alone() {
+        let q = queue();
+        let id = q.submit(vec![input(), input()]).unwrap();
+        q.pause(&id, true).unwrap();
+        q.cancel(&id, Some(0)).unwrap();
+        q.0.lock()
+            .jobs
+            .get_mut(&id)
+            .unwrap()
+            .change(1, |x| x.view.state = JobState::Failed);
+        assert_eq!(q.retry_failed(&id, None).unwrap(), 1);
+        let snap = q.snapshot(&id).unwrap();
+        assert_eq!(snap.items[0].state, JobState::Cancelled);
+        assert_eq!(snap.items[1].state, JobState::Paused);
+    }
+
     #[test]
     fn retry_does_not_resume_a_held_batch_or_leave_stale_progress() {
         let q = queue();

@@ -36,6 +36,37 @@ verify_image() {
   ' sums
 }
 
+# Retry only interrupted transfers, never checksum checks or installation.
+download_file() {
+  local url="$1" target="$2" http code delay=1
+  shift 2
+  while :; do
+    if http=$(curl -q -fL "$@" --proto '=https,file' --proto-redir '=https' -w '%{http_code}' -o "$target" -- "$url"); then
+      return 0
+    else
+      code=$?
+    fi
+    case "$code:$http" in
+      5:*|6:*|7:*|18:*|28:*|52:*|55:*|56:*|92:*|22:408|22:429|22:500|22:502|22:503|22:504) ;;
+      *) return "$code" ;;
+    esac
+    [ "$delay" -le 4 ] || return "$code"
+    echo "Interrupted download. Retrying in ${delay}s." >&2
+    sleep "$delay" || return 1
+    delay=$((delay * 2))
+  done
+}
+
+download_image() {
+  local from="$1" work="$2" file="$3"
+  download_file "$from/$file" "$work/$file" --progress-bar || return 1
+  download_file "$from/SHA256SUMS.txt" "$work/sums" -sS || return 1
+  (cd "$work" && verify_image "$file") || {
+    echo "The download differs from the published checksum. Nothing was installed." >&2
+    return 1
+  }
+}
+
 # Commit in one filesystem operation. A stopped upgrade must leave a launchable
 # application at the usual path. A first install must never replace a late arrival.
 commit_bundle() {
@@ -84,12 +115,7 @@ main() {
   work=$(mktemp -d)
   trap 'hdiutil detach -quiet "$work/image" 2>/dev/null || true; rm -rf "$work"' EXIT
   echo "Downloading QuireHut…"
-  curl -fL --progress-bar -o "$work/$file" "$from/$file"
-  curl -fsSL -o "$work/sums" "$from/SHA256SUMS.txt"
-  (cd "$work" && verify_image "$file") || {
-    echo "The download differs from the published checksum. Nothing was installed." >&2
-    exit 1
-  }
+  download_image "$from" "$work" "$file" || exit 1
   mkdir "$work/image"
   # The image shows the licence and waits for an answer.
   local attach_err="$work/attach.err"

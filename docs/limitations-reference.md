@@ -44,6 +44,9 @@ On Linux and macOS the folders a copy stands in are also written to the drive be
 
 | Area | Gap |
 | --- | --- |
+| Reading positions | Saved PDF handles only. The broker matches canonical location and content digest. An external move cannot transfer notes by inference. Temporary copies have no persistent reading state. |
+| Comparing compressed PDFs | The initial page uses an estimate from the size report. The preview falls back to the first page without a matching report. |
+| Quick look | One selected item at a time. Office previews use a temporary worker conversion. Table and text previews show a bounded subset. Audio and video have no player here. |
 | Editing original text | Columns can be edited as one text, but only a single paragraph can go on the next page: the last one on its page, outside frames and tables, onto one page, and only where that page has room. A link can’t move there with its words. A table is edited cell by cell. Split words keep a real hyphen after saving. Joined letters in Bengali, Hindi, Arabic and mixed direction stay together, and unsupported emoji or missing glyphs are refused (form fields use a warning and `?`). Vertical writing can't be edited, and other unusual text says why |
 | Compressing a PDF | Inks with their own names, pictures with see-through colours, and pictures inside comments, stamps and patterns stay exact. Unused letters are taken out of TrueType and CFF fonts, not out of Type 1 fonts or fonts of form fields. The sizes shown before compressing are estimates. Tried with made-up documents |
 | Text in scans | Rebuilt text uses the closest of three bundled font families, not the scan's own letters. Turned text and text over a photograph are refused. A scan stored as JPEG is saved once more, at high quality |

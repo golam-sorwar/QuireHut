@@ -1,12 +1,16 @@
 // Manual owner workflow only. Signing and publication stay in the protected release workflow.
-import { ok } from 'node:assert/strict';
+import { AssertionError, ok } from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
-import { jobLog, planRetry } from './ci-recover.mjs';
+import { readJobLog } from './job-log.mjs';
 
 const repository = 'golam-sorwar/QuireHut';
+// Before GitHub expands run-name, a new run may only have the workflow's name.
+const pendingTitle = (title) => title == null || title === '' || title === 'release';
+const titleTimeout = 'Timed out waiting for the release operation';
+const controllerActor = (run) => run.actor?.login === 'github-actions[bot]' && run.triggering_actor?.login === run.actor.login;
 const positive = (n) => Number.isSafeInteger(n) && n > 0;
 const read = (file) => readFileSync(file, 'utf8');
 const number = '(0|[1-9][0-9]*)';
@@ -49,7 +53,7 @@ export function requiredJobs(kind) {
     .split('required_' + kind + '_jobs=(\n')[1]
     ?.split('\n)')[0];
   const names = list?.split('\n').map((line) => line.match(/^  "([^"]+)"$/)?.[1]);
-  ok(names?.every(Boolean) && names.length >= (kind === 'ci' ? 8 : 7), 'Cannot read the release gates');
+  ok(names?.every(Boolean) && names.length >= (kind === 'ci' ? 7 : 10), 'Cannot read the release gates');
   return names;
 }
 
@@ -66,16 +70,18 @@ function passed(jobs, name) {
 function assertNoCollision(jobs, jobId, artifacts, attempt) {
   const name = jobs.find((j) => j.id === jobId)?.name;
   const target = name?.match(/^build(?:-intel|-windows)? \([^,]+, ([a-z0-9-]+)\)$/)?.[1];
-  ok(target || ['plan', 'media', 'draft'].includes(name), 'Unknown retry scope');
+  // These jobs leave nothing but diagnostics, which carry the number of their attempt.
+  const harmless = /^(?:try-(?:linux|windows) \([^()]+\)|wait-for-ci|draft)$/.test(name);
+  ok(target || harmless || ['plan', 'media'].includes(name), 'Unknown retry scope');
   for (const artifact of artifacts) {
-    const diagnostic = artifact.name.match(/^tried-[a-z0-9-]+-attempt-([1-9]\d*)$/);
+    const diagnostic = artifact.name.match(/^(?:tried|engine-log)-[a-z0-9-]+-attempt-([1-9]\d*)$/);
     if (diagnostic && Number(diagnostic[1]) <= attempt) continue;
     ok(
       !diagnostic &&
         artifact.expired === false &&
         artifact.size_in_bytes > 0 &&
-        (name === 'draft' ||
-          (target && artifact.name !== 'installer-' + target) ||
+        (harmless ||
+          (target && !['installer-' + target, 'tools-' + target].includes(artifact.name)) ||
           (name === 'media' && !/(-windows-x64|-media-source)$/.test(artifact.name))),
       'An expired or colliding artifact prevents safe recovery',
     );
@@ -88,8 +94,10 @@ export async function prepare(env, { get, post, verify, checkDraft, wait, planRe
   const tag = 'v' + version;
   const publish = env.AUTHORIZE_PUBLICATION === 'true';
   report('## QuireHut ' + tag + ' at ' + sha + '\n\nPublication authorised: ' + publish);
+  let moved = false;
   async function frozen() {
-    ok((await get('commits/main')).sha === sha, 'Main moved. The frozen release cannot continue');
+    moved = (await get('commits/main')).sha !== sha;
+    ok(!moved, 'Main moved. The frozen release cannot continue');
   }
   async function release() {
     const releases = await get('releases?per_page=100');
@@ -122,7 +130,7 @@ export async function prepare(env, { get, post, verify, checkDraft, wait, planRe
   async function noPriorPromotion(id) {
     const history = await runs('release');
     ok(
-      history.every((r) => r.status === 'completed' && r.display_title),
+      history.every((r) => r.status === 'completed' && typeof r.display_title === 'string' && !pendingTitle(r.display_title)),
       'Incomplete release history or active release',
     );
     // Even a failed or cancelled promotion may have made a public write.
@@ -132,7 +140,14 @@ export async function prepare(env, { get, post, verify, checkDraft, wait, planRe
     );
   }
   let production;
+  let stopped = false;
+  // The wait for the other run may still be under way when one of them has stopped the release.
+  async function pause(ms) {
+    await wait(ms);
+    ok(!stopped, 'The release has stopped');
+  }
   async function beforeWrite() {
+    ok(!stopped, 'The release has stopped');
     if (production) {
       const latest = (await runs('ci'))[0];
       ok(
@@ -154,9 +169,11 @@ export async function prepare(env, { get, post, verify, checkDraft, wait, planRe
     ok(positive(response?.workflow_run_id), 'Ambiguous dispatch. Inspect Actions before continuing');
     return response.workflow_run_id;
   }
-  async function current(workflow, id) {
+  async function current(workflow, id, deadline) {
     ok(positive(id), 'Missing run ID');
-    const r = await get('actions/runs/' + id);
+    const timeout = deadline === undefined ? 60000 : Math.min(60000, deadline - Date.now());
+    ok(timeout > 0, titleTimeout);
+    const r = await get('actions/runs/' + id, timeout);
     ok(
       r.id === id &&
         r.repository.full_name === repository &&
@@ -186,28 +203,29 @@ export async function prepare(env, { get, post, verify, checkDraft, wait, planRe
   }
   async function waitForRun(workflow, id, mode, rDraftId) {
     report('- [' + mode + ' run ' + id + '](https://github.com/' + repository + '/actions/runs/' + id + ')');
+    const title = mode === 'draft' ? 'Prepare private draft' : mode === 'publish' ? 'Promote draft ' + rDraftId : null;
+    let titleDeadline = title ? Date.now() + 120000 : undefined;
+    let titlePolls = 0;
     let expected = 1;
-    let titleReads = 0;
     for (;;) {
-      const r = await current(workflow, id);
-      if (mode === 'draft' || mode === 'publish') {
-        ok(
-          r.run_attempt === expected && r.actor?.login === 'github-actions[bot]' && r.triggering_actor?.login === r.actor.login,
-          'Unexpected release actor or attempt',
-        );
-        const title = mode === 'draft' ? 'Prepare private draft' : 'Promote draft ' + rDraftId;
-        // A newly dispatched run can still show the workflow name. Re-read
-        // only that run, never dispatch again or accept a different title.
-        const pending = !r.display_title || r.display_title === 'release' || r.display_title === r.path;
-        if (pending && r.status !== 'completed' && titleReads < 5) {
-          titleReads++;
-          await wait(2000);
+      const r = await current(workflow, id, titleDeadline);
+      if (title) {
+        ok(r.run_attempt === expected && controllerActor(r), 'Unexpected release actor or attempt');
+        if (r.display_title !== title) {
+          ok(titleDeadline !== undefined && pendingTitle(r.display_title), 'Unexpected release operation');
+          // Poll only the exact dispatched ID. Never dispatch again to obtain a title.
+          const left = titleDeadline - Date.now();
+          ok(left > 0 && titlePolls < 24, titleTimeout);
+          titlePolls++;
+          await pause(Math.min(5000, left));
           continue;
         }
-        ok(r.display_title === title, 'Unexpected release operation');
+        ok(titleDeadline === undefined || Date.now() <= titleDeadline, titleTimeout);
+        titleDeadline = undefined;
       }
       if (r.status !== 'completed') {
-        await wait(30000);
+        if (mode === 'draft') await frozen();
+        await pause(30000);
         continue;
       }
       await frozen();
@@ -217,10 +235,12 @@ export async function prepare(env, { get, post, verify, checkDraft, wait, planRe
       const { jobId, delaySeconds } = await retry(r, list);
       if (mode === 'draft') {
         // Only the controller's own draft may retry, before any write, on unchanged evidence.
-        await wait(delaySeconds * 1000);
+        await pause(delaySeconds * 1000);
         const fresh = await current(workflow, id);
         ok(
-          fresh.run_attempt === r.run_attempt &&
+          fresh.display_title === title &&
+            controllerActor(fresh) &&
+            fresh.run_attempt === r.run_attempt &&
             fresh.status === 'completed' &&
             fresh.conclusion === r.conclusion &&
             (await retry(fresh, await jobs(fresh))).jobId === jobId,
@@ -237,12 +257,50 @@ export async function prepare(env, { get, post, verify, checkDraft, wait, planRe
       expected = r.run_attempt + 1;
       for (let n = 0; ; n++) {
         ok(n < 50, 'Timed out waiting for recovery');
-        await wait(30000);
+        await pause(30000);
         const next = await current(workflow, id);
+        if (title) ok(next.display_title === title && controllerActor(next), 'Unexpected release recovery');
         if (next.run_attempt === expected) break;
         ok(next.run_attempt === r.run_attempt, 'Unexpected recovery attempt');
       }
       report('- Recovery started for job ' + jobId + ' on attempt ' + expected);
+    }
+  }
+
+  async function acceptCi(ci) {
+    ok(
+      [...requiredJobs('ci'), 'scope', 'website / verify'].every((name) => passed(ci.list, name)),
+      'Missing mandatory production job',
+    );
+    production = ci.run;
+  }
+  async function cancel(workflow, id) {
+    try {
+      if ((await current(workflow, id)).status === 'completed') return;
+      await post('actions/runs/' + id + '/cancel', {});
+      report('- Stopped run ' + id);
+    } catch {
+      // The reason why the release stopped matters more than this.
+      report('- Could not stop run ' + id + '. Check it in Actions');
+    }
+  }
+  // The installers are built while CI runs. Their run writes no draft before this CI run is green.
+  async function together(ciId, draftId) {
+    try {
+      const both = [waitForRun('ci', ciId, 'ci').then(acceptCi), waitForRun('release', draftId, 'draft')];
+      return (await Promise.all(both))[1];
+    } catch (error) {
+      stopped = true;
+      // Only a verdict stops the other run. An unreadable answer says nothing about either.
+      if (error instanceof AssertionError) {
+        // After a green CI the release run may be writing its draft. Half a draft would block this version.
+        const ci = await current('ci', ciId).catch(() => null);
+        if (ci && ci.conclusion !== 'success') await cancel('release', draftId);
+        // After a failed installer CI goes on, and the next controller uses it. For a commit that main has
+        // left, it is of no use. A run that the owner started is never stopped.
+        if (moved && ci && controllerActor(ci)) await cancel('ci', ciId);
+      }
+      throw error;
     }
   }
 
@@ -312,19 +370,16 @@ export async function prepare(env, { get, post, verify, checkDraft, wait, planRe
     await checkDraft();
     const latest = (await runs('ci'))[0];
     const id = latest ? latest.id : await start('ci', { expected_sha: sha });
-    const ci = await waitForRun('ci', id, 'ci');
-    ok(
-      [...requiredJobs('ci'), 'scope', 'website / verify'].every((name) => passed(ci.list, name)),
-      'Missing mandatory production job',
-    );
-    production = ci.run;
+    // A finished run is judged first, so that a known failure never starts a build.
+    const early = !r && latest?.status !== 'completed';
+    if (!early) await acceptCi(await waitForRun('ci', id, 'ci'));
     if (!r) {
       ok(
         !(await release()) && (await runs('release')).every((run) => run.status === 'completed'),
-        'Another release operation started during CI',
+        'Another release operation has started',
       );
-      const draftId = await start('release', { draft: 'true', publish: 'false', expected_sha: sha });
-      draft = await waitForRun('release', draftId, 'draft');
+      const draftId = await start('release', { draft: 'true', publish: 'false', expected_sha: sha, ci_run: String(id) });
+      draft = early ? await together(id, draftId) : await waitForRun('release', draftId, 'draft');
       r = await release();
       ok(r?.draft, 'Expected a private draft');
     }
@@ -367,21 +422,62 @@ export async function prepare(env, { get, post, verify, checkDraft, wait, planRe
   };
 }
 
-function api(path, body) {
-  if (!body && path.endsWith('/logs')) return jobLog(path);
-  const args = ['api', '-H', 'X-GitHub-Api-Version: 2026-03-10', 'repos/' + repository + '/' + path];
-  if (body) args.push('--method', 'POST', '--input', '-');
-  const text = execFileSync('gh', args, {
-    input: JSON.stringify(body),
-    encoding: 'utf8',
-    stdio: ['pipe', 'pipe', 'inherit'],
-    maxBuffer: 8 * 1024 * 1024,
-    timeout: 60000,
-  });
-  return text && JSON.parse(text);
+const temporary = new Set([429, 500, 502, 503, 504]);
+const interrupted =
+  /connection (?:reset|refused|timed out)|error connecting to|network is unreachable|no such host|i\/o timeout|TLS handshake timeout|deadline exceeded|\bEOF\b/i;
+
+// The server's verdict comes first. Without one, only a broken connection or a time limit may be tried again.
+function mayPass(error) {
+  const message = String(error.stderr ?? '');
+  const status = message.match(/\bHTTP (\d{3})\b/)?.[1];
+  return status ? temporary.has(Number(status)) : error.code === 'ETIMEDOUT' || interrupted.test(message);
+}
+
+// Reads are repeated twice within the time that one read may take. A write is never repeated, since an
+// interrupted one may have arrived.
+export function github({ run = execFileSync, pause = sleep, now = Date.now } = {}) {
+  // All runs of the repository share 1,000 requests in an hour. Waiting for both runs takes about 600.
+  let spare = 100;
+  function send(path, timeout, body) {
+    const args = ['api', '-H', 'X-GitHub-Api-Version: 2026-03-10', 'repos/' + repository + '/' + path];
+    if (body) args.push('--method', 'POST', '--input', '-');
+    let text;
+    try {
+      text = run('gh', args, {
+        input: JSON.stringify(body),
+        encoding: 'utf8',
+        stdio: 'pipe',
+        maxBuffer: 8 * 1024 * 1024,
+        timeout,
+      });
+    } catch (error) {
+      console.error(String(error.stderr ?? '').trim() || error.code || 'The request failed');
+      throw error;
+    }
+    return text && JSON.parse(text);
+  }
+  return {
+    async get(path, timeout = 60000) {
+      const deadline = now() + timeout;
+      for (const delay of [2000, 4000, null]) {
+        try {
+          // Three hanging tries and both pauses together take one minute.
+          return send(path, Math.min(18000, deadline - now()));
+        } catch (error) {
+          if (delay === null || !mayPass(error) || now() + delay >= deadline || spare === 0) throw error;
+          spare--;
+          console.error('Reading again in ' + delay / 1000 + ' seconds');
+          await pause(delay);
+        }
+      }
+    },
+    post: async (path, body) => send(path, 60000, body),
+  };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const { planRetry } = await import('./ci-recover.mjs');
+  const { get, post } = github();
   const report = (line) => {
     appendFileSync(process.env.GITHUB_STEP_SUMMARY, line + '\n');
     console.log(line);
@@ -389,8 +485,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   try {
     ok(execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim() === process.env.GITHUB_SHA);
     const outputs = await prepare(process.env, {
-      get: api,
-      post: api,
+      get: (path, timeout) => (path.endsWith('/logs') ? readJobLog(repository, path.split('/')[2]) : get(path, timeout)),
+      post,
       report,
       planRetry,
       wait: sleep,

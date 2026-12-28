@@ -2,11 +2,12 @@
 // Installs a finished installer on a throw-away machine and uses it: `node scripts/try-package.mjs windows-x64`.
 // Meant for build servers. It changes the computer it runs on.
 import { measureIdle } from '../tests/fixtures/mac-idle.mjs';
-import { checkProfile, manifests, verifyInstaller } from '../tests/fixtures/upgrade.mjs';
+import { downloadInstaller } from './installer-download.mjs';
+import { checkProfile } from '../tests/fixtures/upgrade.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { createReadStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -20,23 +21,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const { platform } = process;
 
 // A person who updates has an earlier version, with settings and a list of files. Both must survive.
-const old = async (version, end) => {
-  const former = `https://github.com/golam-sorwar/QuireHut/releases/download/v${version}`;
-  const earlier = mkdtempSync(join(tmpdir(), 'ff-old-'));
-  const n = `QuireHut-${name}${end}`;
-  const get = (f, limit) => {
-    const target = join(earlier, f);
-    run('curl', [
-      '--proto', '=https', '--proto-redir', '=https', '-fsSL', '--retry', '3', '--max-time', '300',
-      '--max-filesize', String(limit), '-o', target, `${former}/${f}`,
-    ]);
-    return target;
-  };
-  const sums = readFileSync(get('SHA256SUMS.txt', 1 << 20));
-  const installer = get(n, 1 << 30);
-  await verifyInstaller(n, createReadStream(installer), sums, manifests[version]);
-  return installer;
-};
+const old = (version, end) => downloadInstaller(name, version, end);
 const image = (f, app) => {
   const at = mkdtempSync(join(tmpdir(), 'ff-dmg-'));
   // An image that shows a licence asks for agreement first.
@@ -142,8 +127,24 @@ if (platform === 'linux') {
   }
   assert.equal(installedVersion(), expectedVersion, 'the disk image has a different version');
 } else {
+  assert.ok(existsSync(file('-standard-setup.exe')), 'missing standard Windows installer');
+  const fullSize = statSync(file('-setup.exe')).size;
+  const standardSize = statSync(file('-standard-setup.exe')).size;
+  assert.ok(
+    standardSize < fullSize - 100 * 1024 * 1024,
+    `standard installer (${standardSize}) should be much smaller than full offline (${fullSize})`,
+  );
+  const installedPrograms = () =>
+    ['QuireHut', 'quirehut-cli', 'quirehut-worker', 'quirehut-tesseract', 'quirehut-ffmpeg', 'quirehut-ffprobe'].map(
+      (name) => createHash('sha256').update(readFileSync(join(dir, name + '.exe'))).digest('hex'),
+    );
+  // The earlier installation already has a CLI, so existence alone cannot prove an upgrade.
+  run(file('-standard-setup.exe'), ['/S']);
+  assert.equal(execFileSync(cli, ['--version'], { encoding: 'utf8' }).trim(), `quirehut-cli ${expectedVersion}`);
+  checkProfile(kept, settings(), visits, history());
+  const standardPrograms = installedPrograms();
   run(file('-setup.exe'), ['/S']);
-  for (let i = 0; i < 60 && !existsSync(join(dir, 'quirehut-cli.exe')); i++) await wait(1000);
+  assert.deepEqual(installedPrograms(), standardPrograms, 'the Windows editions installed different programs');
   const registered = JSON.parse(execFileSync('powershell', ['-NoProfile', '-Command', String.raw`
     $app = 'HKCU:\Software\Classes\Applications\QuireHut.exe'
     @{

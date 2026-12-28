@@ -8,14 +8,21 @@ import { fileURLToPath } from 'node:url';
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const [name] = process.argv.slice(2);
 const bundle = join(root, 'target/release/bundle');
-const kinds = { deb: '.deb', appimage: '.AppImage', dmg: '.dmg', nsis: '-setup.exe' };
+const kinds = {
+  deb: '.deb',
+  appimage: '.AppImage',
+  dmg: '.dmg',
+  nsis: '-setup.exe',
+  'nsis-standard': '-standard-setup.exe',
+};
 let found = 0;
 let appImage = false;
 mkdirSync(join(root, 'installers'), { recursive: true });
 for (const [dir, end] of Object.entries(kinds)) {
   let files = [];
+  const ext = end.endsWith('.exe') ? '.exe' : end;
   try {
-    files = readdirSync(join(bundle, dir)).filter((f) => f.endsWith(end.replace('-setup', '')));
+    files = readdirSync(join(bundle, dir)).filter((f) => f.endsWith(ext));
   } catch {
     continue;
   }

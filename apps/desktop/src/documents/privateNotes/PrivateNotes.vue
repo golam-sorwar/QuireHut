@@ -4,6 +4,8 @@ import type { ReadingPlace } from '@/bindings/ReadingPlace';
 import AppIcon from '@/components/AppIcon.vue';
 import { call } from '@/lib/bridge';
 import { editorKey } from '@/lib/editor';
+import { clearedPlaces } from '@/editor/lastPlace';
+import { plural } from '@/lib/format';
 import { settings } from '@/lib/store';
 import { marksFor } from './marks';
 
@@ -11,7 +13,7 @@ const emit = defineEmits<{ visible: [value: boolean] }>();
 const ed = inject(editorKey)!;
 const marks = marksFor(ed);
 const places = marks.places;
-const handle = computed(() => ed.tab.file.handle);
+const handle = computed(() => ed.tab.session.session);
 const visible = ref(false);
 const loading = ref(false);
 const saving = ref(false);
@@ -19,6 +21,7 @@ const unavailable = ref('');
 const error = ref('');
 const notice = ref('');
 const temporary = ref(false);
+const earlier = ref(0);
 const target = ref(0);
 const activePage = ref(0);
 const input = ref<HTMLTextAreaElement>();
@@ -65,12 +68,11 @@ async function refresh() {
   try {
     const got = await call('filePlaces', { handle: handle.value });
     if (token !== version) return;
-    if (got.status !== 'found') {
+    // Notes of an earlier version are kept. The reading tools show them and ask what should happen to them.
+    earlier.value = got.earlier ?? 0;
+    if (got.status === 'missing') {
       places.value = [];
-      unavailable.value =
-        got.status === 'changed'
-          ? 'This file has changed. Open the original version to see its notes.'
-          : 'This file is missing. Open it again to see its notes.';
+      unavailable.value = 'This file is missing. Open it again to see its notes.';
       return;
     }
     places.value = got.places;
@@ -83,8 +85,10 @@ async function refresh() {
   }
 }
 watch(
-  [handle, () => settings.keepRecents],
-  () => {
+  [handle, () => ed.tab.session.version, () => settings.keepRecents, clearedPlaces],
+  (now, before) => {
+    // Saving the file or clearing notes elsewhere reads them again and keeps the text being written.
+    if (before && now[0] === before[0] && now[2] === before[2]) return void refresh();
     draft.value = quote.value = notice.value = error.value = '';
     places.value = [];
     temporary.value = !handle.value || !settings.keepRecents;
@@ -162,7 +166,7 @@ async function save() {
     else {
       const result = await call('savePlaces', { handle: handle.value, places: all });
       if (token !== version) return;
-      if (result.status !== 'found' || !result.places.some((p) => p.page === item.page && p.note === item.note))
+      if (result.status === 'missing' || !result.places.some((p) => p.page === item.page && p.note === item.note))
         throw new Error();
       temporary.value = !result.id;
       places.value = result.places;
@@ -191,6 +195,9 @@ async function save() {
     <div class="inside scroll">
       <p v-if="temporary" class="hint">
         {{ !settings.keepRecents ? 'History is off. ' : '' }}Notes stay only while this tab is open.
+      </p>
+      <p v-if="earlier && !temporary" class="hint">
+        This file has changed. {{ plural(earlier, 'earlier note') }} can be reviewed under Read aloud and reading tools.
       </p>
       <template v-if="unavailable">
         <p role="alert">{{ unavailable }}</p>

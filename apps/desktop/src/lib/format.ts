@@ -173,12 +173,22 @@ export function explain(e: FfError): { title: string; next: string; stays?: bool
     case 'signedDocument':
       return { title: 'This document is signed', next: 'Save your changes as a new copy. The signed original stays as it is.' };
     case 'invalidRequest':
+      if (e.detail === 'could not read saved places')
+        return {
+          title: 'Saved notes couldn’t be read',
+          next: 'Nothing was changed. Open Settings, then Privacy, and choose Clear private notes to see what you can do.',
+        };
       if (e.detail.startsWith('a compared file has changed'))
         return { title: capital(e.detail), next: 'Compare the two files again, or remove this entry on Home.' };
       return renaming(e.detail) ?? { title: capital(e.detail), next: 'Check what you chose and try again.' };
     case 'workerCrashed':
       return { title: 'Processing stopped unexpectedly', next: 'Your original is unchanged. Try again.' };
     case 'io':
+      if (notesLocked(e))
+        return {
+          title: 'Saved notes can’t be opened right now',
+          next: 'Another program may be using them, or access is denied. Nothing was changed. Try again.',
+        };
       if (/too large/i.test(e.detail))
         return {
           title: 'The drive can’t hold a file this large',
@@ -190,6 +200,9 @@ export function explain(e: FfError): { title: string; next: string; stays?: bool
       };
   }
 }
+/** The file with private notes is there, but this computer does not let the app use it at the moment. */
+export const notesLocked = (e: FfError): boolean => e.code === 'io' && e.detail === 'saved notes are not available';
+
 /** A rename that stopped or was put back names files, so it says what to do with those and stays on screen. */
 function renaming(detail: string): { title: string; next: string; stays: boolean } | undefined {
   const [, why, kept] = /^the rename stopped \((.*?)\)\. (.+)$/s.exec(detail) ?? [];

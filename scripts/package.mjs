@@ -2,7 +2,7 @@
 // Builds installers for this computer: `node scripts/package.mjs [bundle,…]`.
 // On a Mac, Tauri signs and notarises when the owner's keys are in the environment. See docs/signing.md.
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,24 +15,31 @@ const { platform } = process;
 // Match release.yml on a Mac without an Apple certificate. The installer verifies the complete bundle.
 if (platform === 'darwin' && !process.env.APPLE_SIGNING_IDENTITY && !process.env.APPLE_CERTIFICATE)
   process.env.APPLE_SIGNING_IDENTITY = '-';
-const run = (file, args, cwd = root) => execFileSync(file, args, { cwd, stdio: 'inherit', shell: platform === 'win32' });
+// Without a shell, which would read the spaces and signs in the name of a folder as its own.
+const run = (file, args, cwd = root) => execFileSync(file, args, { cwd, stdio: 'inherit' });
+const node = (...args) => run(process.execPath, args);
+// The program itself, as Windows can only start the shims of pnpm through a shell.
+const tauri = (...args) => run(process.execPath, [join(app, 'node_modules/@tauri-apps/cli/tauri.js'), ...args], app);
 const triple = /host: (\S+)/.exec(execFileSync('rustc', ['-vV'], { encoding: 'utf8' }))[1];
 const exe = platform === 'win32' ? '.exe' : '';
 
 // HEIC uses the system's libheif on Linux and the codec of the system itself elsewhere.
 const heif = (process.env.FF_HEIF ?? (platform === 'linux' ? '1' : '0')) === '1';
 
-run('node', ['scripts/setup.mjs']);
-run('node', ['scripts/tesseract.mjs']);
-run('node', ['scripts/models.mjs', 'bundle', join('vendor', 'models'), 'restore', 'restore-gentle']);
-run('node', ['scripts/ffmpeg.mjs']);
-run('node', ['scripts/notices.mjs']);
+node('scripts/setup.mjs');
+node('scripts/tesseract.mjs');
+node('scripts/models.mjs', 'bundle', join('vendor', 'models'), 'restore', 'restore-gentle');
+node('scripts/ffmpeg.mjs');
+node('scripts/notices.mjs');
 
 // Build paths would otherwise reveal the builder's user name through panic messages.
 const cargoHome = process.env.CARGO_HOME ?? join(homedir(), '.cargo');
-process.env.RUSTFLAGS = [process.env.RUSTFLAGS, `--remap-path-prefix=${root}=/app`, `--remap-path-prefix=${cargoHome}=/cargo`]
+// The encoded form, since the plain one is cut at every space in a path.
+const given = process.env.CARGO_ENCODED_RUSTFLAGS?.split('\x1f') ?? process.env.RUSTFLAGS?.split(/\s+/) ?? [];
+process.env.CARGO_ENCODED_RUSTFLAGS = [...given, `--remap-path-prefix=${root}=/app`, `--remap-path-prefix=${cargoHome}=/cargo`]
   .filter(Boolean)
-  .join(' ');
+  .join('\x1f');
+delete process.env.RUSTFLAGS;
 mkdirSync(join(shell, 'binaries'), { recursive: true });
 copyFileSync(join(root, 'vendor/tesseract', `quirehut-tesseract${exe}`), join(shell, 'binaries', `quirehut-tesseract-${triple}${exe}`));
 
@@ -76,8 +83,10 @@ const config = (name, bundle) => {
 // programs comes afterwards, because the application's build looks for them before they are made.
 const { externalBin, ...early } = bundle;
 const packages = ['ff-worker', 'ff-cli', 'quirehut-desktop'].flatMap((p) => ['-p', p]);
+// The release check drives the installed worker. The harness stays outside the bundle.
+if (process.env.CI) packages.push('-p', 'ff-harness');
 const features = heif ? ['--features', 'ff-worker/heif'] : [];
-run('pnpm', ['tauri', 'build', '--no-bundle', '--config', config('build.json', early), '--', '--locked', ...packages, ...features], app);
+tauri('build', '--no-bundle', '--config', config('build.json', early), '--', '--locked', ...packages, ...features);
 for (const name of ['quirehut-worker', 'quirehut-cli']) {
   copyFileSync(join(root, 'target/release', name + exe), join(shell, 'binaries', `${name}-${triple}${exe}`));
 }
@@ -87,7 +96,35 @@ const requested = wanted.split(',').map((s) => s.trim()).filter(Boolean);
 // A separate dmg-only Tauri call rebuilds the app, signs every helper again and then deletes the app.
 const localMac = platform === 'darwin' && !process.env.APPLE_CERTIFICATE;
 if (localMac && requested.includes('dmg') && !requested.includes('app')) requested.unshift('app');
-run('pnpm', ['tauri', 'bundle', '--config', config('bundle.json', bundle), '--bundles', requested.join(',')], app);
+tauri('bundle', '--config', config('bundle.json', bundle), '--bundles', requested.join(','));
+if (platform === 'win32' && requested.includes('nsis')) {
+  // Build the smaller Standard installer without the embedded WebView2 runtime alongside the full offline one.
+  const nsisDir = join(root, 'target/release/bundle/nsis');
+  const fullStage = mkdtempSync(join(root, 'target/release/bundle/.nsis-full-'));
+  const standardDir = join(root, 'target/release/bundle/nsis-standard');
+  const fullFiles = readdirSync(nsisDir).filter((f) => f.endsWith('.exe'));
+  if (fullFiles.length !== 1) throw new Error(`Expected one full offline Windows installer, found: ${fullFiles.join(', ')}`);
+  copyFileSync(join(nsisDir, fullFiles[0]), join(fullStage, fullFiles[0]));
+  try {
+    const standardBundle = {
+      ...bundle,
+      windows: {
+        webviewInstallMode: { type: 'skip' },
+        nsis: { installerHooks: 'installer-standard.nsh' },
+      },
+    };
+    tauri('bundle', '--config', config('bundle-standard.json', standardBundle), '--bundles', 'nsis');
+    const stdFiles = readdirSync(nsisDir).filter((f) => f.endsWith('.exe'));
+    if (stdFiles.length !== 1) throw new Error(`Expected one standard Windows installer, found: ${stdFiles.join(', ')}`);
+    rmSync(standardDir, { recursive: true, force: true });
+    mkdirSync(standardDir, { recursive: true });
+    const stdName = stdFiles[0].replace(/-setup\.exe$/i, '-standard-setup.exe');
+    renameSync(join(nsisDir, stdFiles[0]), join(standardDir, stdName));
+    copyFileSync(join(fullStage, fullFiles[0]), join(nsisDir, fullFiles[0]));
+  } finally {
+    rmSync(fullStage, { recursive: true, force: true });
+  }
+}
 if (localMac && requested.includes('app')) {
   const identity = process.env.APPLE_SIGNING_IDENTITY || '-';
   const appBundle = join(root, 'target/release/bundle/macos/QuireHut.app');
@@ -104,6 +141,11 @@ if (localMac && requested.includes('app')) {
   run('codesign', ['--verify', '--deep', '--strict', appBundle]);
   if (requested.includes('dmg')) updateImage(appBundle, identity);
 }
+// Leave any image that Tauri already signed and notarised intact.
+if (platform === 'linux') {
+  if (requested.includes('deb')) repackDeb();
+  if (requested.includes('appimage')) repackAppImage();
+}
 
 // Keep the Finder layout and licence from Tauri. Write to a shadow so the original image stays
 // intact until the complete signed app is in place and the compressed replacement is ready.
@@ -115,6 +157,7 @@ function updateImage(appBundle, identity) {
   const work = mkdtempSync(join(dir, '.repack-'));
   const shadow = join(work, 'changes');
   const mount = join(work, 'volume');
+  const verifyMount = join(work, 'verify');
   const result = join(work, 'signed.dmg');
   mkdirSync(mount);
   execFileSync('hdiutil', ['attach', image, '-nobrowse', '-shadow', shadow, '-mountpoint', mount], {
@@ -132,8 +175,74 @@ function updateImage(appBundle, identity) {
   } finally {
     run('hdiutil', ['detach', mount]);
   }
-  run('hdiutil', ['convert', '-shadow', shadow, '-format', 'UDZO', '-o', result, image]);
+  // ULMO (LZMA) is native since macOS 10.15 (supported on macOS 12+) and shrinks the image noticeably.
+  run('hdiutil', ['convert', '-shadow', shadow, '-format', 'ULMO', '-o', result, image]);
+  mkdirSync(verifyMount);
+  execFileSync('hdiutil', ['attach', result, '-nobrowse', '-mountpoint', verifyMount], {
+    input: 'Y\n',
+    env: { ...process.env, PAGER: 'cat' },
+    stdio: ['pipe', 'inherit', 'inherit'],
+  });
+  try {
+    run('diff', ['-qr', appBundle, join(verifyMount, 'QuireHut.app')]);
+  } finally {
+    run('hdiutil', ['detach', verifyMount]);
+  }
   if (identity !== '-') run('codesign', ['--force', '--sign', identity, result]);
   renameSync(result, image);
   rmSync(work, { recursive: true });
+}
+
+// Re-packs Linux .deb with standard xz compression (Ubuntu 24.04 & Debian 13) and checks byte-for-byte equality.
+function repackDeb() {
+  const dir = join(root, 'target/release/bundle/deb');
+  const files = readdirSync(dir).filter((file) => file.endsWith('.deb'));
+  if (files.length !== 1) return;
+  const deb = join(dir, files[0]);
+  const work = mkdtempSync(join(dir, '.deb-repack-'));
+  const before = join(work, 'before');
+  const after = join(work, 'after');
+  const repacked = join(work, 'repacked.deb');
+  try {
+    run('dpkg-deb', ['-R', deb, before]);
+    run('dpkg-deb', ['-Zxz', '-z9', '--root-owner-group', '-b', before, repacked]);
+    run('dpkg-deb', ['-R', repacked, after]);
+    run('diff', ['-qr', '--no-dereference', before, after]);
+    const beforeSize = statSync(deb).size;
+    const afterSize = statSync(repacked).size;
+    if (afterSize < beforeSize) renameSync(repacked, deb);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+}
+
+// Re-packs Linux AppImage squashfs with xz compression and verifies byte-for-byte equality.
+function repackAppImage() {
+  const dir = join(root, 'target/release/bundle/appimage');
+  const files = readdirSync(dir).filter((file) => file.endsWith('.AppImage'));
+  if (files.length !== 1) return;
+  const appImage = join(dir, files[0]);
+  // The runtime itself can contain the magic bytes of the appended filesystem.
+  const offset = Number(execFileSync(appImage, ['--appimage-offset'], { encoding: 'utf8' }).trim());
+  const raw = readFileSync(appImage);
+  if (!Number.isSafeInteger(offset) || offset <= 0 || raw.toString('ascii', offset, offset + 4) !== 'hsqs')
+    throw new Error('Cannot locate the AppImage filesystem.');
+  const work = mkdtempSync(join(dir, '.appimage-repack-'));
+  const before = join(work, 'before');
+  const after = join(work, 'after');
+  const sqfs = join(work, 'repacked.sqfs');
+  const repacked = join(work, 'repacked.AppImage');
+  try {
+    run('unsquashfs', ['-o', String(offset), '-d', before, appImage]);
+    run('mksquashfs', [before, sqfs, '-comp', 'xz', '-b', '1048576', '-all-root', '-noappend', '-quiet']);
+    const runtime = raw.subarray(0, offset);
+    const body = readFileSync(sqfs);
+    if (runtime.length + body.length >= raw.length) return;
+    writeFileSync(repacked, Buffer.concat([runtime, body]), { mode: 0o755 });
+    run('unsquashfs', ['-o', String(offset), '-d', after, repacked]);
+    run('diff', ['-qr', '--no-dereference', before, after]);
+    renameSync(repacked, appImage);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
 }

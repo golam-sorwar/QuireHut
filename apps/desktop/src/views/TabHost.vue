@@ -93,6 +93,7 @@ const form = computed(() => {
         :id="tab.id"
         :files="tab.files"
         :as-sheet="tab.values?.asSheet === true"
+        :compare="tab.values?.compare === true"
         :initial-left="reviewedTables.get(tab.id) ?? null" /><CaptureView
         v-else-if="tab.tool === 'capture'"
         :id="tab.id"

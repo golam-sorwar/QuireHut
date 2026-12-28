@@ -1,4 +1,4 @@
-import { enableAutoUnmount, mount } from '@vue/test-utils';
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { computed, defineComponent, nextTick, ref } from 'vue';
 import type { CareActivity } from '@/bindings/CareActivity';
@@ -132,6 +132,58 @@ describe('Speed facts', () => {
     await panel.get('input').setValue('Job 350');
     expect(panel.get('.ranking .item').text()).toContain('Job 350');
     expect(panel.find('.rest').exists()).toBe(false);
+  });
+
+  const context = { tabId: 'x', visible: true, revision: 1, busy: false, folder: null, error: '', snapshot: null };
+  const unknown = (i: number): CareActivity => ({ ...reading(i), totalCpuPercent: undefined, systemCpuPercent: undefined });
+  const opened = '.ranking [aria-expanded="true"]';
+
+  it('keeps a chosen app open when one reading has no new value for the whole computer', async () => {
+    const panel = mount(RunningApps, { props: { context: { ...context, checkedActivity: reading(1) } } });
+    await nextTick();
+    await panel.setProps({ context: { ...context, checkedActivity: unknown(2) } });
+    expect(panel.findAll(opened)).toHaveLength(0);
+    expect(panel.get('[data-testid="sc-process-summary"]').text()).toContain('Measuring');
+    expect(panel.get('.rest').text()).toContain('Measuring');
+    expect(panel.get('[data-testid="sc-process-summary"]').text()).not.toContain('0%');
+    await panel.get('.ranking .item').trigger('click');
+    expect(panel.get('[data-testid="sc-process-change"]').text()).toContain('30% → 30%');
+    await panel.setProps({ context: { ...context, checkedActivity: reading(3) } });
+    expect(panel.find('[data-testid="sc-process-change"]').exists()).toBe(true);
+    expect(panel.get('[data-testid="sc-process-summary"]').text()).toContain('45%');
+  });
+
+  it('opens the first app without a figure and keeps the same one open when the figure and the order change', async () => {
+    let finish!: (next: CareActivity) => void;
+    read.mockReturnValueOnce(new Promise((done) => (finish = done)));
+    const panel = mount(RunningApps, { props: { context } });
+    await nextTick();
+    expect(panel.text()).toContain('Measuring processor use');
+    expect(panel.find('.ranking').exists()).toBe(false);
+    finish(unknown(1));
+    await flushPromises();
+    expect(panel.get(opened).text()).toContain('Browser');
+    expect(panel.get('[data-testid="sc-process-summary"]').text()).toContain('unavailable');
+    const next = reading(2);
+    next.entries.push({ name: 'Editor', cpuPercent: 9, memoryBytes: 10, instances: 1 });
+    next.entries[1]!.cpuPercent = 1;
+    await panel.setProps({ context: { ...context, checkedActivity: next } });
+    expect(panel.get('.ranking .item').text()).toContain('Editor');
+    expect(panel.findAll(opened)).toHaveLength(1);
+    expect(panel.get(opened).text()).toContain('Browser');
+  });
+
+  it('opens nothing else when a chosen app leaves the list, and shows it again when it returns', async () => {
+    const panel = mount(RunningApps, { props: { context: { ...context, checkedActivity: reading(1) } } });
+    await nextTick();
+    await panel.get('.ranking .item').trigger('click');
+    expect(panel.get(opened).text()).toContain('Browser');
+    const without = { ...reading(2), entries: reading(2).entries.slice(2) };
+    await panel.setProps({ context: { ...context, checkedActivity: without } });
+    expect(panel.findAll('.ranking .item')).toHaveLength(1);
+    expect(panel.findAll(opened)).toHaveLength(0);
+    await panel.setProps({ context: { ...context, checkedActivity: reading(3) } });
+    expect(panel.get(opened).text()).toContain('Browser');
   });
 
   it('cancels the watch across visibility changes and ignores delayed replies after unmount', async () => {

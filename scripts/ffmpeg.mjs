@@ -4,10 +4,11 @@
 // Only free licences without the GPL, no network code, and only the formats the application offers or reads.
 // Needs a C and C++ compiler, make, CMake, Meson, NASM and pkg-config. The Windows programs are built on Linux with MinGW-w64.
 // `node scripts/ffmpeg.mjs --sources <folder>` collects the exact sources, which are published beside the installers.
+import { buildLog } from './build-log.mjs';
+import { curl } from './download.mjs';
 import { createHash } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { availableParallelism, tmpdir } from 'node:os';
+import { availableParallelism } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -23,12 +24,11 @@ const system = `${windows ? 'windows' : mac ? 'macos' : 'linux'}-${arm ? 'arm64'
 const exe = windows ? '.exe' : '';
 const out = join(root, 'vendor/ffmpeg');
 const jobs = process.env.FF_JOBS ?? String(availableParallelism());
-const run = (f, a, o = {}) => execFileSync(f, a, { stdio: 'inherit', ...o });
 
 /** Fetches a source archive and keeps it only when it is exactly the recorded one. */
 function download(name, to) {
   const { url, sha256 } = pins[name];
-  run('curl', ['-fsSL', '--retry', '3', '-o', to, url]);
+  curl(['-o', to, url]);
   const got = createHash('sha256').update(readFileSync(to)).digest('hex');
   if (got === sha256) return;
   rmSync(to);
@@ -100,7 +100,11 @@ function build(at) {
   if (mac) env.MACOSX_DEPLOYMENT_TARGET = '12.0';
   for (const n of ['CFLAGS', 'CXXFLAGS', 'CPPFLAGS', 'LDFLAGS']) delete env[n];
   const src = (n) => join(at, n);
-  const go = (n, f, a, more = {}) => run(f, a, { cwd: src(n), env: { ...env, ...more } });
+  const log = buildLog('ffmpeg');
+  const go = (n, f, a, more = {}) => {
+    log.part(n);
+    log.run(f, a, { cwd: src(n), env: { ...env, ...more } });
+  };
   const make = (n, ...a) => go(n, 'make', ['-j', jobs, ...a]);
 
   mkdirSync(join(made, 'lib/pkgconfig'), { recursive: true });
@@ -109,7 +113,7 @@ function build(at) {
     download(n, archive);
     mkdirSync(src(n));
     // Test pictures and videos of the libraries are not needed.
-    run('tar', ['-xzf', archive, '-C', src(n), '--strip-components=1', ...(n === 'openh264' ? ['--exclude=*/res/*'] : [])]);
+    log.run('tar', ['-xzf', archive, '-C', src(n), '--strip-components=1', ...(n === 'openh264' ? ['--exclude=*/res/*'] : [])]);
     rmSync(archive);
   }
 
@@ -288,6 +292,8 @@ if (args[0] === '--sources') {
   mkdirSync(to, { recursive: true });
   for (const n of Object.keys(pins)) download(n, join(to, `${n}-${pins[n].version}.tar.gz`));
   copyFileSync(fileURLToPath(import.meta.url), join(to, 'ffmpeg.mjs'));
+  copyFileSync(join(root, 'scripts', 'download.mjs'), join(to, 'download.mjs'));
+  copyFileSync(join(root, 'scripts', 'build-log.mjs'), join(to, 'build-log.mjs'));
   copyFileSync(join(root, 'packaging/engines.json'), join(to, 'engines.json'));
 } else {
   const digest = createHash('sha256').update(readFileSync(fileURLToPath(import.meta.url))).update(JSON.stringify([pins, engines.mediaOptions])).digest('hex');
@@ -296,8 +302,9 @@ if (args[0] === '--sources') {
   if (!existsSync(built) || readFileSync(built, 'utf8') !== mark) {
     if (process.platform === 'win32')
       throw new Error('The media engine for Windows is built on Linux: node scripts/ffmpeg.mjs windows-x64. Copy vendor/ffmpeg from there.');
-    // A short neutral folder, since parts of its name end up in messages of the engine.
-    const at = process.env.FF_MEDIA_WORK ?? join(process.platform === 'linux' ? '/tmp' : tmpdir(), 'ff-media');
+    // A short neutral folder, since parts of its name end up in messages of the engine. The one a Mac gives to each
+    // person would leave its name in the published programs.
+    const at = process.env.FF_MEDIA_WORK ?? join('/tmp', 'ff-media');
     if (existsSync(at)) throw new Error(`${at} exists already. Another build may be running; remove it if not.`);
     mkdirSync(at, { recursive: true });
     try {

@@ -3,7 +3,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { test } from 'node:test';
 import { readWorkspace } from './ci-packages.mjs';
 
@@ -22,8 +22,8 @@ test('the cache includes the ff dependency and excludes every workspace package'
   for (const { name } of readWorkspace(process.cwd())) ok(excluded(name), name);
 });
 
-test('the earlier main cache can supply dependencies without restoring workspace outputs into a build', (t) => {
-  const cwd = mkdtempSync(join(tmpdir(), 'earlier-cache-'));
+test('restored dependencies never bring outputs of the workspace into a build', (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), 'restored-cache-'));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const env = { ...process.env, RUNNER_TEMP: cwd, GITHUB_OUTPUT: join(cwd, 'output') };
   const step = workflow.split('        id: found\n        run: |\n')[1].split('\n      - ')[0];
@@ -36,17 +36,499 @@ test('the earlier main cache can supply dependencies without restoring workspace
   strictEqual(readFileSync(env.GITHUB_OUTPUT, 'utf8'), 'libraries=false\nlibraries=true\n');
   for (const name of packages) ok(!existsSync(join(root, name)), name);
   for (const name of ['ff', 'image']) ok(existsSync(join(root, name)), name);
-  const earlier = workflow.split('      - &earlier')[1].split('      - &found')[0];
-  match(earlier, /steps.primary.outputs.found != 'true'/);
-  match(earlier, /shared-key: \*previous-key\s+cache-bin: false\s+cache-targets: true\s+save-if: false/);
-  const key = workflow.match(/shared-key: &previous-key (.+)/)[1];
-  strictEqual(key, "ci-${{ github.job }}-${{ matrix.os }}-${{ matrix.os == 'ubuntu-24.04' && 'heif' || 'base' }}");
-  const policy = workflow.split('      - &local-cache')[1].split('      - &primary')[0];
-  match(policy, /head.repo.full_name == github.repository/);
-  match(policy, /user.login == github.repository_owner && github.actor == github.repository_owner/);
-  match(policy, /github.ref == format\('refs\/pull\/\{0\}\/merge'/);
-  match(policy, /lookup-only: true\s+save-if: false/);
-  match(policy, /github.job == 'test' && steps.pr-cache.outputs.allowed == 'true' &&\s+steps.previous.outputs.cache-hit == 'false'/);
+});
+
+/** The jobs of a workflow by name, with the steps that an alias repeats written out. */
+function jobsOf(source) {
+  const anchors = new Map(
+    [...source.matchAll(/^      - &([\w-]+)\n((?: {8}.*\n|\n)+)/gm)].map(([, name, step]) => [name, `      - &${name}\n${step}`]),
+  );
+  const parts = source.split('\njobs:\n')[1].split(/^  ([\w-]+):\n/m);
+  const jobs = {};
+  for (let i = 1; i < parts.length; i += 2)
+    jobs[parts[i]] = parts[i + 1].replace(/^      - \*([\w-]+)\n/gm, (_, name) => anchors.get(name));
+  return jobs;
+}
+const stepsOf = (job) => (job.split(/^    steps:\n/m)[1] ?? '').split(/^(?=      - )/m);
+/** The value of a key, also when it is folded over several lines. */
+const valueOf = (step, key) =>
+  step
+    .match(new RegExp(`^( +(?:- )?)${key}: (?:>-\\n((?:\\1 +.*\\n)+)|(.*)\\n)`, 'm'))
+    ?.slice(2)
+    .find(Boolean)
+    ?.trim();
+
+/** The expression as GitHub reads it. Everything a step could have found counts as missing, which is when it saves. */
+function allows(expression, github) {
+  const text = expression.replace(/^\$\{\{|\}\}$/g, '').replace(/steps\.[\w.-]+/g, "''");
+  return Boolean(
+    new Function('github', 'runner', 'matrix', 'needs', 'inputs', 'cancelled', `return (${text})`)(
+      github,
+      { os: 'Linux' },
+      { media: 'linux-x64' },
+      { scope: { outputs: { packages: 'all', route: 'full' } } },
+      {},
+      () => false,
+    ),
+  );
+}
+const owner = { repository: 'golam-sorwar/QuireHut', repository_owner: 'golam-sorwar', actor: 'golam-sorwar' };
+const onMain = { ...owner, event_name: 'workflow_dispatch', ref: 'refs/heads/main' };
+const elsewhere = [
+  { ...owner, event_name: 'pull_request', ref: 'refs/pull/7/merge', event: { pull_request: { number: 7 } } },
+  { ...owner, event_name: 'pull_request', ref: 'refs/pull/7/merge', actor: 'someone', event: { pull_request: { number: 7 } } },
+  { ...owner, event_name: 'workflow_dispatch', ref: 'refs/heads/work/other' },
+];
+
+/** The systems of the lint and test jobs in a full run. */
+const systems = { lint: ['ubuntu-24.04', 'windows-2022'], test: ['ubuntu-24.04', 'macos-15', 'windows-2022'] };
+const systemOf = (os) => ({ ubuntu: 'Linux', macos: 'macOS', windows: 'Windows' })[os.split('-')[0]];
+
+test('every job that builds Rust restores its libraries, only main saves them, and Linux lint has none', () => {
+  const jobs = jobsOf(workflow);
+  const building = Object.keys(jobs).filter((name) => /cargo (?:build|clippy|test) /.test(jobs[name]));
+  deepStrictEqual(building, Object.keys(systems));
+  const without = [];
+  for (const name of building) {
+    const listed = [...jobs[name].matchAll(/\bos"?: ?"?((?:ubuntu|macos|windows)-[\w.-]+)/g)].map((m) => m[1]);
+    deepStrictEqual([...new Set(listed)].sort(), [...systems[name]].sort());
+    const steps = stepsOf(jobs[name]);
+    // One step restores at once and saves at the end of the job.
+    const caches = steps.filter((step) => /uses: Swatinem\/rust-cache@[0-9a-f]{40} /.test(step));
+    strictEqual(caches.length, 1, name);
+    ok(steps.indexOf(caches[0]) < steps.findIndex((step) => /cargo (?:build|clippy|test) /.test(step)), name);
+    ok(!caches[0].includes('lookup-only'));
+    const save = valueOf(caches[0], 'save-if');
+    ok(allows(save, onMain), name);
+    for (const github of elsewhere) ok(!allows(save, github), `${name} ${github.ref}`);
+    // The key names the job, the system and the settings, so an entry never serves another job.
+    match(
+      valueOf(caches[0], 'shared-key'),
+      /^ci-\$\{\{ github\.job \}\}-\$\{\{ matrix\.os \}\}-\$\{\{ matrix\.os == 'ubuntu-24\.04' && 'heif' \|\| 'base' \}\}-\$\{\{ needs\.scope\.outputs\.profile \}\}$/,
+    );
+    const runs = new Function('github', 'runner', `return ${valueOf(caches[0], 'if') ?? true}`);
+    for (const os of systems[name]) if (!runs({ job: name }, { os: systemOf(os) })) without.push(`${name} ${os}`);
+  }
+  // It takes half as long as the tests beside it, so an entry would cost space and save no time.
+  deepStrictEqual(without, ['lint ubuntu-24.04']);
+});
+
+test('one Mac runs the tests and then the complete lints, also when a test failed', () => {
+  const { lint, test: tests, ...others } = jobsOf(workflow);
+  deepStrictEqual(
+    [...lint.matchAll(/^ +- \{ os: ([\w.-]+),/gm)].map((m) => m[1]),
+    ['ubuntu-24.04', 'windows-2022'],
+  );
+  match(lint, /^    runs-on: \$\{\{ matrix\.os \}\}\n/m);
+  for (const job of ['scope', 'preflight', 'result', 'caches']) ok(!/runs-on: macos/.test(others[job]), job);
+  const steps = stepsOf(tests);
+  const command = (step) =>
+    step.match(/^        run: (node .*cargo clippy .+)$/m)?.[1].replace(/ \$\{\{ matrix\.features \}\}/, '');
+  const at = steps.findIndex(command);
+  const clippy = steps[at];
+  strictEqual(command(clippy), command(stepsOf(lint).find(command)));
+  match(command(clippy), / -- cargo clippy --locked --workspace --all-targets -- -D warnings$/);
+  ok(!/continue-on-error/.test(clippy));
+  // After everything that only a Mac tests.
+  ok(steps.findLastIndex((step) => /if: runner\.os == 'macOS'\n/.test(step)) < at);
+  ok(steps.findIndex((step) => /nextest run/.test(step)) < at);
+
+  const runs = (step, { os = 'macOS', route = 'full', programs = 'success', cancelled = false } = {}) =>
+    new Function('runner', 'needs', 'steps', 'cancelled', `return ${valueOf(step, 'if')}`)(
+      { os },
+      { scope: { outputs: { route } } },
+      { programs: { outcome: programs } },
+      () => cancelled,
+    );
+  // Without a status function GitHub adds success(), and a failed test would skip the lints.
+  match(valueOf(clippy, 'if'), /!cancelled\(\)/);
+  strictEqual(runs(clippy), true);
+  for (const more of [{ os: 'Linux' }, { os: 'Windows' }, { route: 'mac' }, { cancelled: true }, { programs: 'skipped' }])
+    strictEqual(runs(clippy, more), false, JSON.stringify(more));
+  match(tests, /id: programs\n        run: node .* cargo build /);
+
+  // Its libraries go where the entry of the tests is taken from, so that the next run finds both.
+  ok(!/CARGO_TARGET_DIR|--target-dir/.test(tests));
+  match(tests, /cache-directories: \|\n +target\/debug\/build\/\*\n/);
+  match(
+    tests,
+    /rustup toolchain install 1\.100\.1 --profile minimal \$\{\{ runner\.os == 'macOS' && '--component clippy' \|\| '' \}\}/,
+  );
+});
+
+test('the Mac stores its entry once more now that it holds the libraries of the lints', () => {
+  const steps = stepsOf(jobsOf(workflow).test);
+  const mark = steps.findIndex((step) => /mkdir -p target\/lints\/\.cargo/.test(step));
+  ok(mark > 0 && mark < steps.findIndex((step) => step.includes('Swatinem/rust-cache@')));
+  // The other systems keep the entries they have.
+  strictEqual(valueOf(steps[mark], 'if'), "runner.os == 'macOS'");
+  // The Rust action adds every file of this name below the root to the last hash of the key and to nothing else.
+  match(
+    valueOf(steps[mark], 'run'),
+    /^mkdir -p target\/lints\/\.cargo && echo '# [\w ]+' > target\/lints\/\.cargo\/config\.toml$/,
+  );
+});
+
+test('a failed lint on the Mac makes CI result fail', (t) => {
+  const jobs = jobsOf(workflow);
+  const clippy = stepsOf(jobs.test).find((step) => step.includes('cargo clippy'));
+  // The command of the step passes on what Cargo says.
+  const dir = mkdtempSync(join(tmpdir(), 'mac lints & '));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const exit = (status) => {
+    writeFileSync(join(dir, 'cargo'), `#!/bin/sh\n[ "$1" = clippy ] || exit 99\nexit ${status}\n`, { mode: 0o700 });
+    const env = { ...process.env, PATH: dir + delimiter + process.env.PATH, RUNNER_TEMP: dir };
+    return spawnSync('bash', ['-e', '-o', 'pipefail', '-c', valueOf(clippy, 'run')], { env }).status;
+  };
+  strictEqual(exit(0), 0);
+  strictEqual(exit(101), 101);
+  // Neither the step nor the job forgives a failure, so the job fails.
+  ok(!/continue-on-error/.test(jobs.test));
+  // The job "CI result" always runs, waits for that job and reads its result.
+  strictEqual(valueOf(jobs.result, 'name'), 'CI result');
+  strictEqual(valueOf(jobs.result, 'if'), 'always()');
+  match(valueOf(jobs.result, 'needs'), /\btest\b/);
+  match(jobs.result, /CHECKS: \$\{\{ toJSON\(needs\) \}\}/);
+  ok(!/continue-on-error/.test(stepsOf(jobs.result).find((step) => step.includes('jq -e --arg event'))));
+  const outputs = { app: 'true', site: 'true', route: 'full', packages: 'all' };
+  const needs = { scope: { result: 'success', outputs }, frontend: { result: 'skipped' } };
+  for (const job of ['website', 'preflight', 'lint', 'test']) needs[job] = { result: 'success' };
+  for (const event of ['pull_request', 'workflow_dispatch']) {
+    ok(passed(needs, event));
+    ok(!passed({ ...needs, test: { result: 'failure' } }, event));
+  }
+});
+
+test('Mac and Windows install the checkers while Cargo builds, and no test starts without them', () => {
+  const steps = stepsOf(jobsOf(workflow).test);
+  const at = (text) => {
+    const found = steps.flatMap((step, i) => (step.includes(text) ? [i] : []));
+    strictEqual(found.length, 1, text);
+    return found[0];
+  };
+  const build = at('cargo build ');
+  const behind = steps.filter((step) => /^        background:/m.test(step));
+  deepStrictEqual(
+    behind.map((step) => [valueOf(step, 'if'), valueOf(step, 'background')]),
+    [
+      ["runner.os == 'macOS'", 'true'],
+      ["runner.os == 'Windows'", 'true'],
+    ],
+  );
+  for (const step of behind) {
+    ok(steps.indexOf(step) < build);
+    // A failure is reported where the job waits. Changes to the search path would only arrive there, in another order.
+    ok(!/continue-on-error|GITHUB_PATH|GITHUB_ENV/.test(step));
+    ok(!/\bnasm\b|pkgconf/.test(step));
+  }
+  const first = at('- name: Compiler tools\n');
+  ok(first < steps.indexOf(behind[0]));
+  match(steps[first], /brew install nasm pkgconf\n/);
+  match(steps[first], /choco install -y nasm\n/);
+  // Everything after this line may use the checkers. Nothing between them and this line does.
+  const wait = at('        wait-all:\n');
+  ok(at('cargo test --config .github/ci-profile.toml --locked --workspace --no-run') < wait);
+  ok(!/continue-on-error|^        if:/m.test(steps[wait]));
+  const checks = steps.flatMap((step, i) => (/fixtures\n|run: &fixtures/.test(step) ? [i] : []));
+  deepStrictEqual(
+    checks.map((i) => valueOf(steps[i], 'if')),
+    ["runner.os == 'Linux'", "runner.os != 'Linux'"],
+  );
+  ok(checks[0] < build && checks[1] === wait + 1);
+  ok(wait < at('nextest run'));
+});
+
+test('a failed engine build leaves its log with the run', () => {
+  const steps = stepsOf(jobsOf(workflow).test);
+  const keep = steps[steps.findIndex((step) => step.includes('run: node scripts/ffmpeg.mjs ')) + 1];
+  strictEqual(valueOf(keep, 'if'), 'failure()');
+  match(keep, /uses: actions\/upload-artifact@v7\n/);
+  match(keep, /path: vendor\/logs\/\n/);
+  // An earlier step can fail as well, and then there is no log.
+  match(keep, /if-no-files-found: ignore\n/);
+  match(keep, /retention-days: 7\n/);
+  // A second attempt must not fail because the first one left a file of the same name.
+  match(keep, /name: engine-log-\$\{\{ matrix\.os \}\}-\$\{\{ github\.run_attempt \}\}\n/);
+});
+
+test('every test of the packages runs in CI, and packaging also on Windows and Mac', () => {
+  match(jobsOf(workflow).scope, /^          node --test \.github\/\*\.test\.mjs tests\/fixtures\/\*\.test\.mjs$/m);
+  const desktop = stepsOf(jobsOf(workflow).test).find((step) => step.includes('- name: Check platform-specific desktop'));
+  strictEqual(valueOf(desktop, 'if'), "runner.os != 'Linux'");
+  // The shell stops at the first failure, because the job names bash.
+  match(desktop, /run: \|\n          pnpm test\n          cd \.\.\/\.\. && node --test tests\/fixtures\/packaging\.test\.mjs\n/);
+  match(jobsOf(workflow).test, /^    defaults:\n      run:\n        shell: bash\n/m);
+});
+
+test('nothing in a pull request can save a cache', () => {
+  for (const file of ['ci', 'site']) {
+    const source = readFileSync(`.github/workflows/${file}.yml`, 'utf8');
+    let saving = 0;
+    for (const step of Object.values(jobsOf(source)).flatMap(stepsOf)) {
+      const action = step.match(/uses: ([\w./-]+)@/)?.[1] ?? '';
+      // The plain action restores and saves. Only its two halves let a run do one without the other.
+      ok(action !== 'actions/cache', step);
+      let save;
+      if (action === 'actions/cache/save') save = valueOf(step, 'if');
+      else if (action === 'Swatinem/rust-cache') save = valueOf(step, 'save-if');
+      else if (action === 'actions/setup-node') {
+        save = valueOf(step, 'cache');
+        // Without this the action could choose a cache of its own.
+        strictEqual(valueOf(step, 'package-manager-cache'), 'false', step);
+      } else {
+        if (/^(?:actions|pnpm)\/(?:action-)?setup/.test(action)) ok(!/\bcache:/.test(step), step);
+        continue;
+      }
+      saving += 1;
+      ok(save && allows(save, onMain), step);
+      for (const github of elsewhere) ok(!allows(save, github), step);
+    }
+    ok(saving > 0, file);
+  }
+});
+
+test('the entries that only a release needs are read in every run on main, under the keys of the release', () => {
+  const release = readFileSync('.github/workflows/release.yml', 'utf8');
+  const jobs = jobsOf(workflow);
+  const plain = (text) => text.replace(/^ +/gm, '').trim();
+  // The same program gives both workflows the parts of the keys.
+  const pins = (source) => plain(source.split('node <<\'NODE\' >> "$GITHUB_OUTPUT"\n')[1].split(/^ +NODE$/m)[0]);
+  strictEqual(pins(workflow), pins(release));
+  const hashes = (text) => [...text.matchAll(/hashFiles\([^)]*\)/g)].map(([call]) => call);
+  const known = new Set(hashes(release));
+  const read = [...stepsOf(jobs.lint), ...stepsOf(jobs.test)].filter((step) => step.includes('actions/cache/restore@'));
+  const named = new Map([...workflow.matchAll(/: &([\w-]+) (.+)$/gm)].map(([, name, key]) => [name, key]));
+  const keys = read
+    .map((step) => step.match(/\bkey: (?:&[\w-]+ )?(?:\*([\w-]+)|(.+))/))
+    .map(([, name, key]) => named.get(name) ?? key);
+  for (const [start, names] of [
+    ['media-', ['windows-x64', 'macos-intel']],
+    ['ocr-', ['ubuntu-24.04', 'macos-15', 'macos-15-intel', 'windows-2022']],
+    ['mac-tools-', ['macos-15-intel']],
+    ['model-data-', ['']],
+  ])
+    for (const name of names) {
+      const key = keys.find((k) => k.startsWith(start + name + (name ? '-${{' : '${{')));
+      ok(key, start + name);
+      for (const call of hashes(key)) ok(known.has(call), call);
+    }
+  // The systems that run the tests read their own media engine there.
+  ok(keys.some((k) => k.startsWith('media-${{ matrix.media }}-')));
+  // They are read beside the tests, which must not see their files and which take longest. Clippy is over by then,
+  // and a warning in it changes nothing. A Windows entry has another version, so only a Windows machine finds it.
+  const steps = stepsOf(jobs.lint);
+  const clippy = steps.findIndex((step) => step.includes('cargo clippy'));
+  const kept = steps.filter((step) => step.includes('actions/cache/restore@'));
+  strictEqual(kept.length, 8);
+  for (const step of kept) {
+    ok(steps.indexOf(step) > clippy);
+    const system = /ocr-windows/.test(step) ? 'Windows' : 'Linux';
+    strictEqual(valueOf(step, 'if'), `runner.os == '${system}' && github.ref == 'refs/heads/main' && !cancelled()`);
+  }
+});
+
+test('CI reads and lists every engine under the key and the path with which the release stores it', () => {
+  const text = (name) => readFileSync(`.github/workflows/${name}.yml`, 'utf8');
+  /** The value of one input of a step: a word, a block of lines, or an alias for either. */
+  const input = (source, step, name) => {
+    const found = step.match(new RegExp(`\\b${name}: (?:&[\\w-]+ )?(.+)((?:\\n {12}.+)*)`));
+    if (!found) return '';
+    const [, first, block] = found;
+    if (first.startsWith('*')) return input(source, source.split(`: &${first.slice(1)} `)[1].replace(/^/, `${name}: `), name);
+    return first === '|' ? block.replace(/^ +/gm, '').trim() : first.replace(/ \}$/, '');
+  };
+  const describe = (source, step, key) =>
+    [
+      input(source, step, 'path').replace('${{ runner.temp }}', '/Users/runner/work/_temp'),
+      /enableCrossOsArchive: true/.test(step),
+      key,
+    ]
+      .join(' | ')
+      .replaceAll('steps.pins.outputs.', 'needs.scope.outputs.');
+  const release = text('release');
+  // More than one job can name the same machine.
+  const pairs = new Map([...release.matchAll(/\{ os: ([\w.-]+), name: ([\w-]+) \}/g)].map(([, os, name]) => [name, os]));
+  const machines = [...pairs].map(([name, os]) => ({ os, name }));
+  deepStrictEqual(machines.map(({ name }) => name).sort(), ['linux-x64', 'macos-apple-silicon', 'macos-intel', 'windows-x64']);
+  const stored = new Set();
+  // Jobs share one list of steps there, so the text is taken apart as a whole.
+  const steps = release.split(/^(?=      - )/m);
+  for (const step of steps.filter((step) => /uses: actions\/cache(?:\/save)?@/.test(step))) {
+    let key = input(release, step, 'key');
+    const id = key.match(/steps\.(\w+)\.outputs\.cache-primary-key/)?.[1];
+    if (id)
+      key = input(
+        release,
+        steps.find((s) => s.includes(`id: ${id}\n`) && s.includes('actions/cache/restore@')),
+        'key',
+      );
+    for (const { os, name } of machines)
+      stored.add(describe(release, step, key.replace('${{ matrix.os }}', os).replace('${{ matrix.name }}', name)));
+  }
+  const reading = Object.values(jobsOf(workflow))
+    .flatMap(stepsOf)
+    .filter((step) => /actions\/cache\/restore@/.test(step))
+    .map((step) => [step, input(workflow, step, 'key')])
+    .filter(([, key]) => /^(?:media|ocr|model-data|mac-tools)-/.test(key))
+    .flatMap(([step, key]) =>
+      key.includes('matrix.media')
+        ? ['linux-x64', 'macos-apple-silicon'].map((name) => [step, key.replace('${{ matrix.media }}', name)])
+        : [[step, key]],
+    );
+  strictEqual(reading.length, 10);
+  for (const [step, key] of reading) {
+    ok(stored.has(describe(workflow, step, key)), key);
+    // The first run after an engine changed finds none. That is reported and is no error.
+    ok(!step.includes('fail-on-cache-miss'));
+  }
+  // The other way round. Only the Intel Mac lacks tools that have to be built.
+  const read = new Set(reading.map(([step, key]) => describe(workflow, step, key)));
+  for (const entry of stored) if (!entry.includes('| mac-tools-')) ok(read.has(entry), entry);
+
+  const listed = jobsOf(workflow)['caches-tests'];
+  const table = [...listed.matchAll(/^ {10}(EXPECTED_(?!RUST)\w+): /gm)].map(([line, name]) =>
+    input(workflow, listed.slice(listed.indexOf(line)), name),
+  );
+  deepStrictEqual(table.sort(), reading.map(([, key]) => key).sort());
+  // The Rust action names an entry after its key and the job, or after the shared key alone.
+  const rust = workflow.split('EXPECTED_RUST: |\n')[1].split(/^ {10}\w/m)[0];
+  for (const [job, name] of [
+    ['build', 'linux-x64'],
+    ['build', 'macos-apple-silicon'],
+    ['build-windows', 'windows-x64'],
+    ['build-intel', 'macos-intel'],
+  ]) {
+    ok(jobsOf(release)[job].includes(`name: ${name} }`), job);
+    ok(rust.includes(`            v0-rust-${name}-build-\n`), name);
+    ok(name === 'macos-intel' || `${name}-${job}-`.startsWith(`${name}-build-`));
+  }
+  match(
+    release,
+    /shared-key: \$\{\{ matrix\.name == 'macos-intel' && 'macos-intel-build' \|\| '' \}\}\n +key: \$\{\{ matrix\.name \}\}\n/,
+  );
+});
+
+test('the result lists every long step and what the branch has stored', (t) => {
+  const step = stepsOf(jobsOf(workflow).result).find((step) => step.includes('- name: Report job queues'));
+  // It only informs, so it may fail.
+  strictEqual(valueOf(step, 'continue-on-error'), 'true');
+  const dir = mkdtempSync(join(tmpdir(), 'report & '));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const at = (seconds) => new Date(Date.UTC(2026, 0, 1) + seconds * 1000).toISOString().replace('.000Z', 'Z');
+  const ran = (name, from, to, conclusion = 'success') => ({ name, started_at: at(from), completed_at: at(to), conclusion });
+  const job = {
+    ...ran('test (macos-15)', 60, 1500),
+    created_at: at(0),
+    runner_id: 7,
+    steps: [
+      ran('Compiler tools', 60, 72),
+      ran('A short step', 72, 81),
+      ran('Wait for the checkers', 500, 500),
+      ran('Rust tests', 500, 900),
+      ran('Save the media engine', 900, 900, 'skipped'),
+      ran('Clippy', 1000, 1480),
+    ],
+  };
+  const running = {
+    name: 'CI result',
+    created_at: at(0),
+    started_at: at(1500),
+    completed_at: null,
+    conclusion: null,
+    runner_id: 8,
+    steps: [],
+  };
+  const skipped = { ...ran('caches-lint', 5, 5, 'skipped'), created_at: at(5), runner_id: 0, steps: [] };
+  writeFileSync(join(dir, 'jobs.json'), JSON.stringify({ jobs: [job, running, skipped] }));
+  writeFileSync(
+    join(dir, 'gh'),
+    `#!/bin/bash
+case "$*" in
+  *attempts/2/jobs*) cat "$(dirname "$0")/jobs.json" ;;
+  "api --method GET repos/o/r/actions/caches -f ref=refs/heads/a&b -f per_page=1 --jq .total_count") echo 0 ;;
+  "api --method GET repos/o/r/actions/caches -f ref=refs/heads/main -f per_page=1 --jq .total_count") echo 27 ;;
+  *) exit 9 ;;
+esac
+`,
+    { mode: 0o755 },
+  );
+  const env = {
+    ...process.env,
+    PATH: `${dir}${delimiter}${process.env.PATH}`,
+    GITHUB_REPOSITORY: 'o/r',
+    GITHUB_RUN_ID: '1',
+    GITHUB_RUN_ATTEMPT: '2',
+    GITHUB_REF: 'refs/heads/a&b',
+    GITHUB_STEP_SUMMARY: join(dir, 'summary'),
+  };
+  execFileSync('bash', ['-e', '-c', step.split('        run: |\n')[1]], { env });
+  const lines = readFileSync(env.GITHUB_STEP_SUMMARY, 'utf8').trim().split('\n');
+  ok(lines.includes('| test (macos-15) | 60 | 1440 |'));
+  // The tests and the lints of the Mac stand apart, and a wait counts even when there was nothing to wait for.
+  deepStrictEqual(
+    lines.filter((line) => /^\| test \(macos-15\) \| \D/.test(line)),
+    ['Compiler tools | 12', 'Wait for the checkers | 0', 'Rust tests | 400', 'Clippy | 480'].map(
+      (end) => `| test (macos-15) | ${end} |`,
+    ),
+  );
+  strictEqual(lines.at(-1), 'Cache entries stored now: 0 of refs/heads/a&b, 27 of refs/heads/main.');
+});
+
+test('a job names each cache it found, and tells a miss from one it does not use', () => {
+  const step = stepsOf(jobsOf(workflow).test).find((step) => step.includes('- name: Write summary'));
+  const says = (name, steps) => {
+    const [, expression] = step.match(new RegExp(`- ${name} cache hit: \\$\\{\\{ (.+?) \\}\\}`));
+    const all = Object.fromEntries(
+      ['node', 'packages', 'nextest', 'media', 'browser'].map((id) => [id, { outcome: 'skipped', outputs: {} }]),
+    );
+    return new Function('steps', `return ${expression.replaceAll('.cache-hit', "['cache-hit']")}`)({ ...all, ...steps });
+  };
+  const ended = (hit) => ({ outcome: 'success', outputs: hit ? { 'cache-hit': hit } : {} });
+  for (const [name, id] of [
+    ['Test runner', 'nextest'],
+    ['Media', 'media'],
+    ['Browser', 'browser'],
+  ]) {
+    ok(workflow.includes(`        id: ${id}\n`), id);
+    strictEqual(says(name, { [id]: ended('true') }), 'true');
+    strictEqual(says(name, { [id]: ended('') }), 'no');
+    strictEqual(says(name, {}), 'not used');
+  }
+  // On main the step that installs Node reads the packages, elsewhere a step that cannot save them.
+  match(workflow, /- &node\n        id: node\n/);
+  match(workflow, /name: Read the pnpm packages of main\n        id: packages\n/);
+  strictEqual(says('pnpm packages', { node: ended('true') }), 'true');
+  strictEqual(says('pnpm packages', { node: ended(''), packages: ended('true') }), 'true');
+  strictEqual(says('pnpm packages', { node: ended(''), packages: ended('') }), 'no');
+});
+
+test('lint and test entries are cleaned on main as soon as their own jobs have ended', () => {
+  const jobs = jobsOf(workflow);
+  const cleaning = { 'caches-lint': ['lint', 'ci-lint'], 'caches-tests': ['test', 'ci-test'] };
+  for (const [name, [job, entries]] of Object.entries(cleaning)) {
+    const clean = jobs[name];
+    strictEqual(valueOf(clean, 'needs'), `[scope, ${job}]`);
+    strictEqual(clean.match(/run: node \.github\/ci-caches\.mjs (.+)\n/)[1], entries);
+    ok(allows(valueOf(clean, 'if'), onMain));
+    for (const github of elsewhere) ok(!allows(valueOf(clean, 'if'), github));
+    // The key to the entries goes to that program alone, and nothing stored is unpacked beside it.
+    match(clean, /^    permissions:\n      contents: read\n      actions: write\n/m);
+    strictEqual(clean.match(/github\.token/g).length, 1);
+    // A release waits for the end of the whole run. So this job does nothing else and is given up soon, in a way
+    // that counts as passed: a failed step is forgiven, while a job that runs out of time would be cancelled.
+    strictEqual(valueOf(clean, 'continue-on-error'), 'true');
+    strictEqual(valueOf(clean, 'timeout-minutes'), '3');
+    const steps = stepsOf(clean).filter(Boolean);
+    strictEqual(steps.length, 2);
+    for (const step of steps) {
+      strictEqual(valueOf(step, 'continue-on-error'), 'true');
+      strictEqual(valueOf(step, 'timeout-minutes'), '1');
+    }
+  }
+  for (const [name, job] of Object.entries(jobs)) {
+    ok(!/^    needs: .*\bcaches/m.test(job), name);
+    if (!(name in cleaning)) ok(!/actions: write|ci-caches\.mjs/.test(job), name);
+  }
 });
 
 test('every test target is covered by the unit, integration or documentation command', () => {
@@ -69,19 +551,20 @@ test('every test target is covered by the unit, integration or documentation com
   match(workflow, /cargo test .* --doc --no-fail-fast/);
   ok(!workflow.includes('schedule:'));
   ok(!/^  push:/m.test(workflow));
-  match(workflow, /save-if: >-\s+.*workflow_dispatch.*refs\/heads\/main/);
 });
 
-test('each PR route requires all its jobs and production can never use a narrow route', () => {
+/** Runs the script of the job "CI result" with the results of the other jobs. */
+function passed(needs, event = 'pull_request') {
   const gate = workflow.slice(workflow.indexOf('jq -e --arg event')).split('\n      - name:')[0];
-  const passed = (needs, event = 'pull_request') => {
-    const command = spawnSync('bash', ['-euc', gate], {
-      env: { ...process.env, CHECKS: JSON.stringify(needs), EVENT: event },
-      encoding: 'utf8',
-    });
-    strictEqual(command.stderr, '');
-    return command.status === 0;
-  };
+  const command = spawnSync('bash', ['-euc', gate], {
+    env: { ...process.env, CHECKS: JSON.stringify(needs), EVENT: event },
+    encoding: 'utf8',
+  });
+  strictEqual(command.stderr, '');
+  return command.status === 0;
+}
+
+test('each PR route requires all its jobs and production can never use a narrow route', () => {
   for (const [route, app, site, required] of [
     ['full', false, true, ['website']],
     ['full', true, true, ['website', 'preflight', 'lint', 'test']],
@@ -146,35 +629,119 @@ test('Windows uses the existing OpenSSL only when it supports the test commands'
   ]) {
     const script = 'openssl() { ' + command + '; }\nretry() { printf "%s " "$@"; }\n' + block;
     const result = execFileSync('bash', ['-euc', script], { encoding: 'utf8' });
-    match(result, /nasm qpdf poppler tesseract/);
+    match(result, /install -y qpdf poppler tesseract /);
     strictEqual(result.includes(' openssl '), install);
   }
 });
 
+test('the scope job runs installer download and upgrade checks together', () => {
+  const tests = workflow
+    .split('  scope:\n')[1]
+    .split('  website:\n')[0]
+    .match(/node --test (.+)/)[1]
+    .split(/\s+/);
+  for (const suite of ['download', 'upgrade'])
+    ok(tests.includes('tests/fixtures/' + suite + '.test.mjs') || tests.includes('tests/fixtures/*.test.mjs'), suite);
+});
+
 test('a missing or damaged runner archive is fetched again and a bad replacement is never extracted', (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'runner-test-'));
+  const dir = mkdtempSync(join(tmpdir(), 'runner test & '));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   writeFileSync(join(dir, 'cargo-nextest'), 'synthetic runner');
   const archive = execFileSync('tar', ['-czf', '-', 'cargo-nextest'], { cwd: dir });
   const hash = createHash('sha256').update(archive).digest('hex');
   const block = workflow.split('          version="$NEXTEST_VERSION"')[1].split('      - name:')[0];
-  const script = 'curl() { cp response nextest.tar.gz; touch fetched; }\nversion=fixture\n' +
-    block.replace(/(Linux\) target=\S+ sum=)[0-9a-f]{64}/, (_, prefix) => prefix + hash);
-  for (const [cache, replacement, pass] of [
+  const script = 'version=fixture\n' + block.replace(/(Linux\) target=\S+ sum=)[0-9a-f]{64}/, (_, prefix) => prefix + hash);
+  // A real executable lets the shared downloader encounter the same curl exits as the workflow.
+  writeFileSync(
+    join(dir, 'curl'),
+    `#!/bin/sh
+set -eu
+printf x >> fetched
+if [ "$REPLY_KIND" = "reset" ] && [ "$(cat fetched)" = x ]; then
+  printf partial > nextest.tar.gz
+  echo 'curl: (56) Connection reset by peer' >&2
+  printf 000
+  exit 56
+fi
+if [ "$REPLY_KIND" = "missing" ]; then
+  printf 404
+  exit 22
+fi
+cp response nextest.tar.gz
+printf 200
+`,
+    { mode: 0o700 },
+  );
+  for (const [cache, replacement, pass, reply = 'normal', attempts = cache === archive ? 0 : 1] of [
     [undefined, archive, true],
     ['broken', archive, true],
     [archive, 'unused', true],
     ['broken', 'broken', false],
+    [undefined, archive, true, 'reset', 2],
+    [undefined, archive, false, 'missing', 1],
   ]) {
     const cwd = mkdtempSync(join(dir, 'run-'));
     if (cache) writeFileSync(join(cwd, 'nextest.tar.gz'), cache);
     writeFileSync(join(cwd, 'response'), replacement);
     const result = spawnSync('bash', ['-euc', script], {
       cwd,
-      env: { ...process.env, RUNNER_TEMP: cwd, RUNNER_OS: 'Linux', GITHUB_ENV: join(cwd, 'env') },
+      env: {
+        ...process.env,
+        PATH: dir + delimiter + process.env.PATH,
+        GITHUB_WORKSPACE: process.cwd(),
+        RUNNER_TEMP: cwd,
+        RUNNER_OS: 'Linux',
+        GITHUB_ENV: join(cwd, 'env'),
+        REPLY_KIND: reply,
+      },
     });
     strictEqual(result.status === 0, pass, result.stderr.toString());
     strictEqual(existsSync(join(cwd, 'fetched')), cache !== archive);
+    if (attempts) strictEqual(readFileSync(join(cwd, 'fetched'), 'utf8'), 'x'.repeat(attempts), reply);
     strictEqual(existsSync(join(cwd, 'nextest', 'cargo-nextest')), pass);
+  }
+});
+
+test('Linux and Mac use the page that was tested, and only after comparing its digest', (t) => {
+  const steps = stepsOf(jobsOf(workflow).test);
+  const verify = steps.find((step) => step.includes('EXPECTED: ${{ needs.preflight.outputs.digest }}'));
+  const load = steps.find((step) => step.includes('actions/download-artifact@'));
+  const build = steps.find((step) => /run: pnpm build\n/.test(step));
+  const runs = (step, os, frontend) =>
+    new Function('runner', 'needs', `return ${valueOf(step, 'if')}`)({ os }, { preflight: { outputs: { frontend } } });
+  // The files of Linux and Mac were compared and are the same. Those of Windows were not, so it builds its own.
+  for (const [os, uses] of [
+    ['Linux', true],
+    ['macOS', true],
+    ['Windows', false],
+  ])
+    for (const [frontend, there] of [
+      ['frontend-1-1', true],
+      ['', false],
+    ]) {
+      strictEqual(runs(load, os, frontend), uses && there);
+      strictEqual(runs(verify, os, frontend), uses && there);
+      strictEqual(runs(build, os, frontend), !(uses && there));
+    }
+  const dir = mkdtempSync(join(tmpdir(), 'page & '));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, 'made/dist'), { recursive: true });
+  mkdirSync(join(dir, 'apps/desktop'), { recursive: true });
+  writeFileSync(join(dir, 'made/dist/index.html'), 'page');
+  execFileSync('tar', ['-cf', join(dir, 'frontend.tar'), '-C', join(dir, 'made'), 'dist']);
+  const digest = createHash('sha256')
+    .update(readFileSync(join(dir, 'frontend.tar')))
+    .digest('hex');
+  const script = verify.split('        run: |\n')[1];
+  const page = join(dir, 'apps/desktop/dist/index.html');
+  for (const [expected, pass] of [
+    ['', false],
+    ['0'.repeat(64), false],
+    [digest, true],
+  ]) {
+    const env = { ...process.env, RUNNER_TEMP: dir, EXPECTED: expected };
+    strictEqual(spawnSync('bash', ['-euo', 'pipefail', '-c', script], { cwd: dir, env }).status === 0, pass, expected);
+    strictEqual(existsSync(page), pass, expected);
   }
 });

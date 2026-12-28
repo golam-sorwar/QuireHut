@@ -67,6 +67,7 @@ const props = defineProps<{
   embedded?: boolean;
   id?: string;
   files?: OpenedFile[];
+  compare?: boolean;
   initialLeft?: DataTable | null;
   initialRight?: DataTable | null;
   initialReport?: ReconcileReport | null;
@@ -691,6 +692,7 @@ async function openInitialTables() {
   if (recovered) return restore(recovered);
   // Only one import owns the busy state. A late reply must not replace newly pasted rows.
   if (leftFile.value && !leftTable.value) await loadSide('left', leftFile.value);
+  if (props.compare && leftTable.value && !rightFile.value) statusNote.value = 'Choose a right file to compare with this table.';
   if (rightFile.value && !rightTable.value) await loadSide('right', rightFile.value);
 }
 void openInitialTables();

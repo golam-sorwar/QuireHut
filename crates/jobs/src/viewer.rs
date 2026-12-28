@@ -254,3 +254,24 @@ impl Viewer {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_idle_viewer_releases_without_running_a_worker() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = Viewer::new(
+            Program {
+                exe: dir.path().join("missing-worker"),
+                languages: None,
+                components: None,
+            },
+            dir.path().to_path_buf(),
+        );
+        assert!(!v.running());
+        v.tend(Duration::ZERO);
+        assert!(!v.running());
+    }
+}

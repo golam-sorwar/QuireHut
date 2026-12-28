@@ -1047,7 +1047,7 @@ onUnmounted(() => {
     </div>
     <aside class="inspector scroll" aria-label="Settings">
       <div v-if="job" class="stack">
-        <ResultPanel :job="job" @again="back" />
+        <ResultPanel source="scan" :job="job" @again="back" />
         <section v-if="resultReady && chosenOutput" class="result-extra stack" aria-label="What you can do next">
           <p class="hint">
             <strong>{{ plural(resultOutputs.length, 'file') }}</strong>
