@@ -62,6 +62,18 @@ export function eligible(pr, sha, base, decision, run, jobs) {
   );
 }
 
+// GitHub normally appends the PR number after the checked subject. Supply
+// the final title ourselves so production CI sees a subject that still fits.
+export function squashTitle(title, number) {
+  assert(Number.isSafeInteger(number) && number > 0);
+  assert(typeof title === 'string' && !/[\r\n]/.test(title));
+  const subject = title.trim();
+  assert(subject && subject.length <= 72 && !subject.endsWith('.') && !/^[a-z]+(\([^)]*\))?!?: /.test(subject),
+    'Choose a plain PR title of at most 72 characters before merging.');
+  const suffix = ' (#' + number + ')';
+  return subject.endsWith(suffix) || subject.length + suffix.length > 72 ? subject : subject + suffix;
+}
+
 export async function merge(number, sha, base, auto = true, polls = 120) {
   assert.match(String(number), /^[1-9]\d*$/);
   const path = 'pulls/' + number;
@@ -95,7 +107,8 @@ export async function merge(number, sha, base, auto = true, polls = 120) {
         commits.every((c) => c.author?.login === owner && c.committer?.login !== 'dependabot[bot]'),
     );
     assert.equal(api('commits/main').sha, base);
-    const result = api(path + '/merge', { sha, merge_method: 'squash' }, 'PUT');
+    const commit_title = squashTitle(pr.title, pr.number);
+    const result = api(path + '/merge', { sha, merge_method: 'squash', commit_title }, 'PUT');
     assert.equal(result.merged, true);
     assert.equal(api(path).merge_commit_sha, result.sha);
     return result.sha;
