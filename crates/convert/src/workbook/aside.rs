@@ -213,7 +213,7 @@ pub(super) struct Aside {
     pub manual: bool,
 }
 /// A word as Excel compares it: without regard to capitals, and a number by its value.
-fn plain(word: &str) -> String {
+pub(super) fn plain(word: &str) -> String {
     let word = word.trim();
     match word.parse::<f64>() {
         Ok(n) if n.is_finite() => n.to_string(),

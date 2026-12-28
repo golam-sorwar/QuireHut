@@ -88,7 +88,10 @@ pub(super) fn beside_sheet(
     sheet: &str,
 ) -> Result<(String, String)> {
     let path = beside(sheet)?;
-    let known = changed.contains_key(&path) || book.pack.names().contains(&path);
+    // The names of a package may have capital letters, and a changed part takes the place of the one with its name.
+    let own = book.pack.written(&path);
+    let known = changed.contains_key(&path) || own.is_some();
+    let path = own.unwrap_or(path);
     let rels = if known {
         part(book, changed, &path)?
     } else {

@@ -199,7 +199,8 @@ const FORMULAS: [&str; 7] = [
 ];
 /// The parts that can have formulas with the name of a table.
 fn parts(book: &mut Book, changed: &Changed) -> Vec<String> {
-    let mut list = book.pack.names();
+    let names = book.pack.names();
+    let mut list: Vec<_> = names.iter().filter_map(|n| book.pack.written(n)).collect();
     list.extend(changed.keys().cloned());
     list.retain(|p| {
         let p = p.to_lowercase();
@@ -802,7 +803,7 @@ pub(super) fn remove(book: &mut Book, changed: &mut Changed, sheet: &str, name: 
     changed.insert(TYPES.into(), types);
     changed.remove(&own.path);
     // One that was only made in this change is not in the file yet.
-    Ok(book.pack.names().contains(&own.path).then_some(own.path))
+    Ok(book.pack.written(&own.path).is_some().then_some(own.path))
 }
 /// Whether a table has some of these cells.
 pub(super) fn meets(book: &mut Book, changed: &Changed, sheet: &str, area: [usize; 4]) -> Result<bool> {

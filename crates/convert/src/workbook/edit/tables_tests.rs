@@ -345,3 +345,36 @@ fn many_random_changes_leave_every_table_whole() {
     }
     assert!(went > 100 && refused > 20 && most > 1, "{went} {refused} {most}");
 }
+#[test]
+fn a_sheet_whose_part_has_capital_letters_keeps_what_belongs_to_it() {
+    let link = json!([{"op":"link","firstRow":2,"firstColumn":1,"lastRow":2,"lastColumn":1,"address":"https://example.com/a"}]);
+    let source = steps(&sales(), "Data", link).unwrap();
+    let source = made(&source, [1, 1, 4, 3], json!({"name":"Sales"})).unwrap();
+    let files = super::advanced_tests::parts_of(&source);
+    let mut zip = zip::ZipWriter::new(Cursor::new(vec![]));
+    for (name, text) in &files {
+        let big = |s: &str| {
+            s.replace("sheet1.xml", "Sheet1.xml")
+                .replace("table1.xml", "Table1.xml")
+        };
+        zip.start_file(big(name), zip::write::SimpleFileOptions::default())
+            .unwrap();
+        std::io::Write::write_all(&mut zip, big(text).as_bytes()).unwrap();
+    }
+    let source = zip.finish().unwrap().into_inner();
+    let rels = |file: &[u8]| super::advanced_tests::parts_of(file)["xl/worksheets/_rels/Sheet1.xml.rels"].clone();
+    // A second table leaves the link and the first table where they are.
+    let two = made(&source, [1, 5, 3, 6], json!({"name":"More"})).unwrap();
+    let kept = rels(&two);
+    assert!(kept.contains("https://example.com/a") && kept.contains("Table1.xml") && kept.contains("table2.xml"));
+    // The first table follows its rows, and gets a new heading.
+    let file = "xl/tables/Table1.xml";
+    let row = steps(&source, "Data", json!([{"op":"insertRow","at":3}])).unwrap();
+    assert!(super::advanced_tests::parts_of(&row)[file].contains(r#"ref="A1:C5""#));
+    let head = typed(&source, json!([{"row":1,"column":2,"kind":"text","value":"Area"}])).unwrap();
+    assert!(super::advanced_tests::parts_of(&head)[file].contains(r#"name="Area""#));
+    // A table that is taken away does not stay behind in the file.
+    let gone = steps(&source, "Data", json!([{"op":"dropTable","table":"Sales"}])).unwrap();
+    assert!(!super::advanced_tests::parts_of(&gone).contains_key(file));
+    assert!(rels(&gone).contains("https://example.com/a"));
+}

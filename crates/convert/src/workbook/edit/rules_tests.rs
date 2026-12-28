@@ -905,3 +905,59 @@ fn each_word_of_a_list_can_have_its_own_colour() {
     assert_eq!(filled(&gone), [red(4)]);
     assert!(steps(&source, "Data", json!([list("Open", json!(["red"]))])).is_err());
 }
+#[test]
+fn a_list_given_again_keeps_the_letters_that_its_rules_have() {
+    let source = sheet("Task,State\nA,Yes\nB,No\nC,Late\n");
+    let area = [2, 2, 4, 2];
+    let list = |words: &str, colours: Value| {
+        let more = json!({"kind":"words","from":words,"colours":colours,"message":"Choose one."});
+        on("dataCheck", area, more)
+    };
+    let words = "Yes\nNo\nLate";
+    let made = steps(
+        &source,
+        "Data",
+        json!([list(words, json!(["#00ff00", "#ff0000", "#ffff00"]))]),
+    )
+    .unwrap();
+    // Another program made one of them bold on its colour, and one bold and red without a colour behind it.
+    let fill = |c: &str| format!(r#"<dxf><fill><patternFill><bgColor rgb="FF{c}"/></patternFill></fill></dxf>"#);
+    let files = parts_of(&made);
+    let styles = files["xl/styles.xml"]
+        .replace(
+            &fill("FF0000"),
+            &fill("FF0000").replace("<fill>", "<font><b/></font><fill>"),
+        )
+        .replace(
+            &fill("FFFF00"),
+            r#"<dxf><font><b/><color rgb="FFFF0000"/></font></dxf>"#,
+        );
+    let mut zip = zip::ZipWriter::new(Cursor::new(vec![]));
+    for (name, text) in &files {
+        zip.start_file(name.as_str(), zip::write::SimpleFileOptions::default())
+            .unwrap();
+        let text = if name == "xl/styles.xml" { &styles } else { text };
+        std::io::Write::write_all(&mut zip, text.as_bytes()).unwrap();
+    }
+    let other = zip.finish().unwrap().into_inner();
+    let look = |bytes: &[u8], row: usize| {
+        let tones = store(bytes).tones();
+        let tone = tones.get(&(row - 1, 1));
+        tone.map(|t| (t.fill.clone(), t.bold, t.colour.clone()))
+            .unwrap_or_default()
+    };
+    let red = Some("#ff0000".to_owned());
+    let yes = (Some("#00ff00".to_owned()), None, None);
+    let shown = [yes.clone(), (red.clone(), Some(true), None), (None, Some(true), red)];
+    assert_eq!([2, 3, 4].map(|r| look(&other, r)), shown);
+    // The page sends back the colours that it knows.
+    let again = json!([list(words, json!(["#00ff00", "#ff0000", ""]))]);
+    let same = steps(&other, "Data", again).unwrap();
+    assert_eq!([2, 3, 4].map(|r| look(&same, r)), shown);
+    // Another colour, or none, changes only what is behind the letters.
+    let next = steps(&other, "Data", json!([list(words, json!(["", "", "#0000ff"]))])).unwrap();
+    assert_eq!(look(&next, 2), (None, None, None));
+    assert_eq!(look(&next, 3), (None, Some(true), None));
+    let blue = Some("#0000ff".to_owned());
+    assert_eq!(look(&next, 4), (blue, Some(true), Some("#ff0000".to_owned())));
+}

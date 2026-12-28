@@ -61,21 +61,21 @@ struct Styles {
 /// Which additions to the formats of cells show a tick box, in the order the formats count them.
 pub(crate) fn ticks(root: El) -> Vec<bool> {
     let bags: Vec<El> = root.kids("bag").collect();
-    let next = |bag: El, key: &str| -> Option<El> {
-        let id = bag.kids("bagId").find(|b| b.at("k") == Some(key))?;
-        bags.get(id.words().trim().parse::<usize>().ok()?).copied()
+    let number = |id: El| id.words().trim().parse::<usize>().ok();
+    // Each bag is looked through once, as very many formats can name the same large one.
+    let leads = |key: &str, to: &[bool]| -> Vec<bool> {
+        let next = |bag: &El| number(bag.kids("bagId").find(|b| b.at("k") == Some(key))?);
+        bags.iter()
+            .map(|b| next(b).is_some_and(|i| to.get(i) == Some(&true)))
+            .collect()
     };
+    let boxes: Vec<bool> = bags.iter().map(|b| b.at("type") == Some("Checkbox")).collect();
+    let shown = leads("XFControls", &leads("CellControl", &boxes));
     let list = bags.iter().find(|b| b.at("type") == Some("XFComplements"));
     let list = list.and_then(|b| b.kids("a").find(|a| a.at("k") == Some("MappedFeaturePropertyBags")));
     list.into_iter()
         .flat_map(|a| a.kids("bagId"))
-        .map(|id| {
-            let bag = id.words().trim().parse::<usize>().ok().and_then(|i| bags.get(i));
-            let control = bag
-                .and_then(|b| next(*b, "XFControls"))
-                .and_then(|b| next(b, "CellControl"));
-            control.is_some_and(|b| b.at("type") == Some("Checkbox"))
-        })
+        .map(|id| number(id).is_some_and(|i| shown.get(i) == Some(&true)))
         .collect()
 }
 /// Letters and number of a cell such as B7, counted from zero as row and column.
@@ -1553,6 +1553,22 @@ pub(crate) fn fields(t: &str) -> Vec<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn very_many_tick_box_formats_that_name_one_large_bag_are_read_at_once() {
+        let many = |item: &str| item.repeat(60_000);
+        let text = format!(
+            r#"<f><bag type="Checkbox"/><bag>{}</bag><bag type="XFControls"><bagId k="CellControl">0</bagId></bag><bag>{}<bagId k="XFControls">2</bagId></bag><bag type="XFComplements"><a k="MappedFeaturePropertyBags">{}<bagId>3</bagId><bagId>0</bagId><bagId>9</bagId></a></bag></f>"#,
+            many("<bagId>1</bagId>"),
+            many("<bagId>1</bagId>"),
+            many("<bagId>1</bagId><bagId>3</bagId>"),
+        );
+        let start = std::time::Instant::now();
+        let ticks = super::ticks(tree(&text).unwrap().root_element());
+        assert_eq!(ticks.len(), 120_003);
+        assert_eq!(ticks[120_000..], [true, false, false]);
+        assert_eq!(ticks.iter().filter(|t| **t).count(), 60_001);
+        assert!(start.elapsed() < std::time::Duration::from_secs(20));
+    }
     #[test]
     fn places_in_a_sheet_are_read() {
         assert_eq!(cell_at("$B$7"), Some((6, 1)));

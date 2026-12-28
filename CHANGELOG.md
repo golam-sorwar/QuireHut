@@ -12,6 +12,10 @@
 - Review selected text in a writing popup. Use basic edits or explicitly choose an installed local Ollama model. The Linux preview also supports selected plain website fields. Check a suggestion before replacing text and use Undo to restore it.
 - The four studios share one look: the same places for menus, tools and the status line, one colour for each studio, and tools that fold into **Show all tools** only when they do not fit.
 - Text sizes and spaces are the same in all four studios.
+- An edit in Spreadsheet Studio that overtakes a slow read no longer makes the app read the file again and drop unsaved changes.
+- Links and pictures of a sheet stay in the Excel copy when another program wrote the names of its parts with capital letters.
+- Changing a dropdown list keeps bold and coloured letters that Excel gave to its words.
+- Charts and pictures move with their rows as soon as you sort or filter.
 - **Show all tools** no longer opens and closes by itself at some window widths.
 - Write in Notes & Reminders as you read: headings, lists, ticks, tables and pictures look finished while you type. **View → Show source** brings the signs back. Lines you don't touch stay exactly as they are in the file.
 - Type **/** in a note to insert a heading, list, table, picture or drawing, and **[[** to link another note. Tools appear above chosen words. Drag a paragraph or move it with **Alt** and the arrow keys. Tick a task with **Ctrl+Enter** (**⌘Enter** on Mac).

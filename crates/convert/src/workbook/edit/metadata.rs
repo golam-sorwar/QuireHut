@@ -1329,22 +1329,36 @@ pub(super) fn apply(
                         message,
                     };
                     let range = rules::range((*first_row, *first_column), (*last_row, *last_column))?;
-                    let clean = rules::without(&rules::plain_words(&src, &range)?, &range, false, true)?;
-                    let mut looks: HashMap<&str, usize> = HashMap::new();
+                    let (clean, before) = rules::plain_words(&src, &range)?;
+                    let clean = rules::without(&clean, &range, false, true)?;
+                    let mut looks: HashMap<(Option<usize>, &str), usize> = HashMap::new();
                     let mut words = vec![];
                     let listed = from.lines().map(str::trim).filter(|w| kind == "words" && !w.is_empty());
-                    for (word, colour) in listed.zip(colours).filter(|(_, c)| !c.is_empty()) {
-                        let look = match looks.get(colour.as_str()) {
-                            Some(look) => *look,
-                            None => {
-                                let key = styles_of(book)?;
-                                let (styles, id) = rules::differential(&part(book, changed, &key)?, colour)?;
-                                changed.insert(key, styles);
-                                looks.insert(colour, id);
-                                id
-                            }
+                    let colours = colours.iter().map(String::as_str).chain(std::iter::repeat(""));
+                    for (word, colour) in listed.zip(colours) {
+                        let old = before.get(&crate::workbook::aside::plain(word)).copied();
+                        if let Some(look) = looks.get(&(old, colour)) {
+                            words.push((word, *look));
+                            continue;
+                        }
+                        let key = styles_of(book)?;
+                        let styles = part(book, changed, &key)?;
+                        // Bold letters and the like, which another program gave to the word, stay.
+                        let kept = old.map(|old| rules::recoloured(&styles, old, colour)).transpose()?;
+                        let (styles, id) = match kept.flatten() {
+                            Some(made) => made,
+                            None if colour.is_empty() => continue,
+                            None => match looks.get(&(None, colour)) {
+                                Some(look) => {
+                                    words.push((word, *look));
+                                    continue;
+                                }
+                                None => rules::differential(&styles, colour)?,
+                            },
                         };
-                        words.push((word, look));
+                        changed.insert(key, styles);
+                        looks.insert((old, colour), id);
+                        words.push((word, id));
                     }
                     let made = rules::checked(&clean, &range, &check, book.late)?;
                     changed.insert(path.clone(), rules::coloured(&made, &range, &words)?);
@@ -1359,7 +1373,7 @@ pub(super) fn apply(
                 } => {
                     let range = rules::range((*first_row, *first_column), (*last_row, *last_column))?;
                     let plain = match what.as_str() {
-                        "checks" => rules::plain_words(&src, &range)?,
+                        "checks" => rules::plain_words(&src, &range)?.0,
                         _ => src,
                     };
                     changed.insert(

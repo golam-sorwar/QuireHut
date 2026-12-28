@@ -58,6 +58,11 @@ impl<'a> Pack<'a> {
     pub fn has(&self, name: &str) -> bool {
         self.z.index_for_name(name).is_some()
     }
+    /// The name of a part as the package writes it, however its letters are asked for.
+    pub fn written(&self, name: &str) -> Option<String> {
+        let i = *self.names.get(&name.to_lowercase())?;
+        Some(self.z.name_for_index(i)?.ok()?.into_owned())
+    }
     /// Whether parts may be read a second time without using up what the document itself needs.
     pub fn roomy(&self) -> bool {
         self.left > TOTAL / 2

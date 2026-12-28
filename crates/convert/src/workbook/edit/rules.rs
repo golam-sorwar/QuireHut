@@ -80,20 +80,41 @@ pub(super) fn dropdown(src: &str, target: &str, values: &[String]) -> Result<Str
     }
 }
 pub(super) fn differential(src: &str, fill: &str) -> Result<(String, usize)> {
-    let rgb = fill
-        .strip_prefix('#')
-        .filter(|s| s.len() == 6 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-        .ok_or_else(invalid)?
-        .to_ascii_uppercase();
+    look(src, &format!("<dxf>{}</dxf>", behind(fill)?))
+}
+/// The look of an earlier rule with another colour behind the letters, or without one. There is none when nothing is
+/// left of it.
+pub(super) fn recoloured(src: &str, old: usize, fill: &str) -> Result<Option<(String, usize)>> {
+    let d = tree(src)?;
+    let list = d.root_element().kid("dxfs");
+    let Some(old) = list.and_then(|l| l.kids("dxf").nth(old)) else {
+        return Ok(None);
+    };
+    let new = if fill.is_empty() { String::new() } else { behind(fill)? };
+    let kept: Vec<El> = old.children().filter(|n| n.is_element() && !n.is("fill")).collect();
+    if kept.is_empty() {
+        return Ok(None);
+    }
+    // The parts of a look have a fixed order.
+    let (front, back): (Vec<El>, Vec<El>) = kept.into_iter().partition(|n| n.is("font") || n.is("numFmt"));
+    let text = |list: Vec<El>| list.into_iter().map(|n| &src[n.range()]).collect::<String>();
+    look(src, &format!("<dxf>{}{new}{}</dxf>", text(front), text(back))).map(Some)
+}
+fn behind(fill: &str) -> Result<String> {
+    let rgb = hex(fill)?;
+    Ok(format!(
+        r#"<fill><patternFill><bgColor rgb="FF{rgb}"/></patternFill></fill>"#
+    ))
+}
+fn look(src: &str, item: &str) -> Result<(String, usize)> {
     let d = tree(src)?;
     let root = d.root_element();
-    let item = format!(r#"<dxf><fill><patternFill><bgColor rgb="FF{rgb}"/></patternFill></fill></dxf>"#);
     if let Some(list) = root.kid("dxfs") {
         let count = list.kids("dxf").count();
         if count >= 65535 {
             return Err(large());
         }
-        let wrapped = append_to(src, list, &item, &[("count", Some((count + 1).to_string()))])?;
+        let wrapped = append_to(src, list, item, &[("count", Some((count + 1).to_string()))])?;
         Ok((patch(src, vec![(list.range(), wrapped)])?, count))
     } else {
         let pos = root
@@ -284,8 +305,10 @@ pub(super) fn coloured(src: &str, target: &str, words: &[(&str, usize)]) -> Resu
     changes.push((at..at, item));
     patch(src, changes)
 }
+/// The numbers of the looks that words had, before their rules went.
+pub(super) type Looks = HashMap<String, usize>;
 /// Takes the colours away that the words of a list have in exactly these cells. Every other rule stays.
-pub(super) fn plain_words(src: &str, target: &str) -> Result<String> {
+pub(super) fn plain_words(src: &str, target: &str) -> Result<(String, Looks)> {
     let doc = tree(src)?;
     let root = doc.root_element();
     let hole = crate::builtin::xlsx::area(target);
@@ -293,12 +316,22 @@ pub(super) fn plain_words(src: &str, target: &str) -> Result<String> {
     let lists = root.kids("dataValidations").flat_map(|l| l.kids("dataValidation"));
     let text = lists.filter(here).find_map(|c| c.kid("formula1")).map(|f| f.words());
     let Some(words) = text.as_deref().and_then(crate::workbook::aside::listed_words) else {
-        return Ok(src.to_owned());
+        return Ok((src.to_owned(), Looks::new()));
     };
     let of_list = |rule: El| crate::workbook::aside::word_of(rule).is_some_and(|w| words.contains(&w));
     let groups = root.kids("conditionalFormatting").filter(here);
-    let gone = groups.filter(|g| g.kids("cfRule").all(of_list));
-    patch(src, gone.map(|g| (g.range(), String::new())).collect())
+    let gone: Vec<El> = groups.filter(|g| g.kids("cfRule").all(of_list)).collect();
+    let mut rules: Vec<El> = gone.iter().flat_map(|g| g.kids("cfRule")).collect();
+    rules.sort_by_key(|r| r.whole("priority"));
+    let mut looks = Looks::new();
+    for rule in rules {
+        let look = rule.whole("dxfId").and_then(|i| usize::try_from(i).ok());
+        if let Some((word, look)) = crate::workbook::aside::word_of(rule).zip(look) {
+            looks.entry(word).or_insert(look);
+        }
+    }
+    let gone = gone.into_iter().map(|g| (g.range(), String::new()));
+    Ok((patch(src, gone.collect())?, looks))
 }
 
 /// What may be typed into cells. Dates come as year, month and day.
