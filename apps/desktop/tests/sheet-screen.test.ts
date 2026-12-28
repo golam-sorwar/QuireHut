@@ -214,7 +214,11 @@ it('opens a sheet that is not in the file yet for work', async () => {
 
 it('opens the File menu dialogs outside the toolbar, which can be folded away', async () => {
   const { w } = await screen();
-  for (const [entry, title] of [['Export…', 'Export spreadsheet']]) {
+  for (const [entry, title] of [
+    ['Export…', 'Export spreadsheet'],
+    ['Send to…', 'Send to'],
+    ['Add to note…', 'Add to note'],
+  ]) {
     await w
       .findAll('.titles button')
       .find((b) => b.text() === 'File')!

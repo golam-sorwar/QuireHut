@@ -9,6 +9,17 @@ import { book, sheet } from './workspace-examples';
 
 const call = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/bridge', async (real) => ({ ...(await real<typeof import('@/lib/bridge')>()), call }));
+vi.mock('@/notes/jump', async (real) => {
+  const mod = await real<typeof import('@/notes/jump')>();
+  return {
+    ...mod,
+    usePlace: (handle: () => string | undefined, arrive: (p: unknown) => void) => {
+      if (handle() !== 'linked-test') return mod.usePlace(handle, arrive);
+      arrive({ sheet: 'Archive', cells: 'A1' });
+      return { value: true };
+    },
+  };
+});
 const opened: OpenedFile = { handle: 'picked', revision: 'one', name: book.name, bytes: 1024, info: null, error: null };
 const table: DataTable = {
   sourceKind: 'clipboard',
@@ -396,6 +407,18 @@ it.each([1024, 524287, 524288, 90000000])('uses one worker viewport for ordinary
   expect(calls('table.preview')).toHaveLength(1);
   expect(calls('sheet.content')).toHaveLength(0);
   expect(w.text()).not.toContain('Edit cells');
+});
+
+it('uses the windowed reader when following a saved link into a named worksheet', async () => {
+  call.mockImplementation(async (_, p) => {
+    if (p.kind === 'sheet.summary') return { ...book, windowed: true };
+    if (p.kind === 'table.preview') return new Promise(() => {});
+  });
+  screen([{ ...opened, handle: 'linked-test' }]);
+  await flushPromises();
+  expect(calls('sheet.summary')[0]?.[1].params.windowed).toBe(true);
+  expect(calls('table.preview')[0]?.[1].params.sheet).toBe('Archive');
+  expect(calls('sheet.content')).toHaveLength(0);
 });
 
 it('inserts a row immediately from the Insert menu inside Spreadsheet Studio', async () => {

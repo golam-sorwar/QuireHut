@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef, watchEffect, watch, type Component } from 'vue';
+import SendTo from '@/components/work/SendTo.vue';
+import AddToNote from '@/notes/links/AddToNote.vue';
 import ModalDialog from '@/components/ModalDialog.vue';
 import type { OpenedFile } from '@/bindings/OpenedFile';
 import HighlightCells from './HighlightCells.vue';
@@ -338,6 +340,21 @@ function cell(r: number, c: number) {
   const view = props.view;
   return view.text(view.rows[r - 1]!, view.columns[c - 1]!);
 }
+function selectionRows() {
+  const { firstRow, firstColumn, lastRow, lastColumn } = props.view.selection;
+  const width = lastColumn - firstColumn + 1,
+    height = lastRow - firstRow + 1;
+  if (width > 16 || height > 100 || width * height > 1000) return;
+  return Array.from({ length: height }, (_, i) => Array.from({ length: width }, (_, j) => cell(firstRow + i, firstColumn + j)));
+}
+const sample = computed(() => {
+  const { firstRow, firstColumn, lastRow, lastColumn } = props.view.selection;
+  return Array.from({ length: Math.min(2, lastRow - firstRow + 1) }, (_, i) =>
+    Array.from({ length: Math.min(3, lastColumn - firstColumn + 1) }, (_, j) =>
+      cell(firstRow + i, firstColumn + j).slice(0, 200),
+    ),
+  );
+});
 function style(r: number, c: number) {
   const view = props.view;
   const row = view.rows[r - 1]!,
@@ -427,6 +444,33 @@ function sheetKey(e: KeyboardEvent, index: number) {
       ><button type="button" class="btn primary" :disabled="busy" @click="commit()">Apply</button
       ><button type="button" class="btn" :disabled="busy" @click="cancel">Cancel</button></template
     >
+    <AddToNote
+      v-if="view.file && !view.table && !active && view.rows.length && view.columns.length"
+      :file="view.file"
+      :sheet="view.sheet.name"
+      :cells="selected.address"
+      :sample="sample"
+      :reading="
+        view.sheet.delimiter ? { delimiter: view.sheet.delimiter, encoding: view.sheet.encoding.toLowerCase() } : undefined
+      "
+      :can-link-table="!view.sort && !view.filter && !view.order"
+    />
+    <SendTo
+      v-if="view.file && !view.table && !active && view.rows.length && view.columns.length"
+      :file="view.file"
+      :sheet="view.sheet.name"
+      :cells="selected.address"
+      :rows="selectionRows"
+      :reading="
+        view.sheet.delimiter ? { delimiter: view.sheet.delimiter, encoding: view.sheet.encoding.toLowerCase() } : undefined
+      "
+      :can-link-table="!view.sort && !view.filter && !view.order"
+    />
+    <SendTo
+      v-else-if="view.table && view.rows.length && view.columns.length"
+      :title="view.sheet.name + ' ' + selected.address"
+      :table="selectionRows"
+    />
     <span v-if="selected.merged" class="hint">Merged {{ selected.merged }}</span>
     <button
       type="button"

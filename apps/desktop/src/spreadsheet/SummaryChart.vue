@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import SendTo from '@/components/work/SendTo.vue';
 import { computed, ref } from 'vue';
 import { call } from '@/lib/bridge';
 import { readFailure } from './read';
@@ -64,6 +65,23 @@ const height = computed(() =>
       : 212,
 );
 const caption = computed(() => custom.value || props.title);
+async function picture() {
+  if (!chart.value) throw Error();
+  const node = chart.value.cloneNode(true) as SVGSVGElement;
+  node.setAttribute('color', '#17273a');
+  const png = document.createElement('canvas');
+  png.width = 960;
+  png.height = height.value * 3;
+  const pen = png.getContext('2d');
+  if (!pen) throw Error();
+  pen.fillStyle = '#fff';
+  pen.fillRect(0, 0, png.width, png.height);
+  const image = new Image();
+  image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(node));
+  await image.decode();
+  pen.drawImage(image, 0, 0, png.width, png.height);
+  return png.toDataURL('image/png');
+}
 const types = ['Bar', 'Column', 'Area', 'Line', 'Pie', 'Scatter'];
 const miniature = computed(() =>
   y.value.map((n, i) => ({
@@ -324,6 +342,7 @@ async function save() {
   ><button class="btn" type="button" v-if="edit && handle" :disabled="saving || !rows.length" @click="saveExcel">
     Save chart in Excel</button
   ><span role="status">{{ message }}</span>
+  <SendTo v-if="edit && rows.length" :title="[caption, name].filter(Boolean).join(' · ')" :picture="picture" />
 </template>
 <style scoped>
 .chart-previews {

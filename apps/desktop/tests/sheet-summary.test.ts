@@ -254,6 +254,34 @@ it('recalculates after the visible view changes and refuses a superseded save di
   expect(compute.mock.calls.every((args) => args.length === 2)).toBe(true);
 });
 
+it('links and refreshes the same source cells with the original separator', async () => {
+  const { readTable } = await import('@/lib/sendTo/linkedTable');
+  const { decodeLink } = await import('@/notes/links/place');
+  const place = {
+    version: 1,
+    key: 'fe8d8800-12e0-4cc7-92a1-001122334455',
+    id: 'a'.repeat(32),
+    name: 'Group.csv',
+    cells: 'A2',
+    reading: { delimiter: ';', encoding: 'utf-8' },
+    table: [['private']],
+  };
+  const link = decodeLink(JSON.stringify(place))!;
+  expect(link.reading).toEqual(place.reading);
+  expect(decodeLink(JSON.stringify({ ...place, reading: { ...place.reading, path: 'untrusted' } }))).toBeUndefined();
+  call.mockResolvedValueOnce({ rows: [['private']] }).mockResolvedValueOnce(null);
+  const file = { handle: 'chosen' } as import('@/bindings/OpenedFile').OpenedFile;
+  await readTable(file, undefined, link.cells, true, link.reading);
+  expect(call).toHaveBeenLastCalledWith('runTool', expect.objectContaining({ kind: 'table.close', handles: ['chosen'] }));
+  expect(call).toHaveBeenCalledWith(
+    'runTool',
+    expect.objectContaining({
+      kind: 'table.link',
+      params: expect.objectContaining({ options: place.reading, row: 2, column: 1 }),
+    }),
+  );
+});
+
 it('resizes the summary panel horizontally with keyboard and drag, clamped for 900x600 and 1024x640, and keeps table values intact', async () => {
   const { SUMMARY_DEFAULT_WIDTH, SUMMARY_MAX_WIDTH, SUMMARY_MIN_WIDTH, clampSummaryWidth } =
     await import('@/spreadsheet/summary');
