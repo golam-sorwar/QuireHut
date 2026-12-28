@@ -248,6 +248,8 @@ fn workspace(root: &Path) -> Result<(PathBuf, fs::File)> {
     f.try_lock().map_err(|_| FfError::Io {
         detail: "working folder".into(),
     })?;
+    // A copy of the lock in a program that is being started must not make an ended run look alive.
+    ff_jobs::notes::keep_owner(&dir)?;
     Ok((dir, f))
 }
 
@@ -3991,5 +3993,27 @@ impl Broker {
         let f = self.file(h).ok()?;
         f.identity.check(&f.path).ok()?;
         Some((f.path, f.name))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_working_folder_names_its_owner_beside_an_empty_lock_until_it_is_removed() {
+        let t = tempfile::tempdir().unwrap();
+        let work = t.path().join("work");
+        let (dir, lock) = workspace(&work).unwrap();
+        assert_eq!(fs::metadata(dir.join("lock")).unwrap().len(), 0);
+        let owner = fs::read_to_string(dir.join("owner")).unwrap();
+        assert!(owner.starts_with(&format!("{} ", std::process::id())), "{owner}");
+        assert!(!dir.join("owner.part").exists());
+        assert!(ff_jobs::notes::goes_on(&dir), "this run still works");
+        // The run ends, and its working folder is removed with everything in it.
+        drop(lock);
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(!dir.join("owner").exists());
+        assert_eq!(fs::read_dir(&work).unwrap().count(), 0);
     }
 }
