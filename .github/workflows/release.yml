@@ -147,7 +147,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: vendor/ffmpeg
-          key: media-windows-x64-${{ env.ImageOS || 'ubuntu-24.04' }}-${{ hashFiles('scripts/ffmpeg.mjs', 'packaging/engines.json') }}
+          key: media-windows-x64-${{ env.ImageOS || 'ubuntu-24.04' }}-${{ hashFiles('packaging/engines.json', 'scripts/ffmpeg-recipe.txt') }}
       - if: steps.media.outputs.cache-hit != 'true'
         run: |
           sudo apt-get -o Acquire::Retries=3 update && sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends g++-mingw-w64-x86-64-posix nasm meson ninja-build pkgconf
@@ -247,7 +247,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: vendor/ffmpeg
-          key: media-${{ matrix.name }}-${{ env.ImageOS || matrix.os }}-${{ hashFiles('scripts/ffmpeg.mjs', 'packaging/engines.json') }}
+          key: media-${{ matrix.name }}-${{ env.ImageOS || matrix.os }}-${{ hashFiles('packaging/engines.json', 'scripts/ffmpeg-recipe.txt') }}
       - name: Identify missing Mac tools
         if: runner.os == 'macOS'
         id: tools
@@ -275,7 +275,7 @@ jobs:
         if: runner.os != 'Windows' && steps.media.outputs.cache-hit != 'true'
         run: node scripts/ffmpeg.mjs
       - name: Save the media engine
-        if: runner.os != 'Windows' && steps.media.outputs.cache-hit != 'true'
+        if: runner.os != 'Windows' && github.ref == 'refs/heads/main' && steps.media.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: vendor/ffmpeg

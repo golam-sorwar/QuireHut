@@ -1156,4 +1156,47 @@ test('scope selects only the changes of a pull request when main advances', (t) 
   const manual = run(direct, '', 'workflow_dispatch');
   strictEqual(manual.status, 0, manual.stderr);
   strictEqual(manual.output, 'app=true\nsite=true\npackages=all\nroute=full\n');
+
+test('the media engine is stored under its pins and its recipe, never under the whole script', () => {
+  const release = readFileSync('.github/workflows/release.yml', 'utf8');
+  for (const [source, count] of [
+    [workflow, 5],
+    [release, 2],
+  ]) {
+    ok(!/hashFiles\([^)]*ffmpeg\.mjs/.test(source));
+    const keys = [...source.matchAll(/media-(?:\$\{\{ matrix\.\w+ \}\}|[a-z]+-[a-z0-9-]*?)-(?:\$\{\{ env\.ImageOS \|\| [^}]+ \}\}|[\w.-]+)-\$\{\{ (hashFiles\([^)]*\)) \}\}/g)];
+    strictEqual(keys.length, count);
+    for (const [, hash] of keys) strictEqual(hash, "hashFiles('packaging/engines.json', 'scripts/ffmpeg-recipe.txt')");
+  }
+});
+
+test('every installer reads the OCR engine of its own system, and only main stores that or a media engine', () => {
+  const jobs = jobsOf(readFileSync('.github/workflows/release.yml', 'utf8'));
+  // The steps are written once, so no system can lack a part of them.
+  const steps = stepsOf(jobs.build.replace('steps: &steps', 'steps:'));
+  const machines = ['build', 'build-intel', 'build-windows'].flatMap((name) => {
+    if (name !== 'build') match(jobs[name], /^    steps: \*steps$/m);
+    return [...jobs[name].matchAll(/- \{ os: ([\w.-]+), name: [\w-]+ \}/g)].map(([, os]) => os);
+  });
+  deepStrictEqual(machines.sort(), ['macos-15', 'macos-15-intel', 'ubuntu-24.04', 'windows-2022']);
+  const at = (text) => steps.findIndex((step) => step.includes(text));
+  const [read, build, save] = [
+    'Restore the native OCR engine',
+    'Prepare PDF, OCR and model files',
+    'Save the native OCR engine',
+  ].map(at);
+  ok(read > 0 && read < build && build < save);
+  strictEqual(
+    valueOf(steps[read], 'key'),
+    "ocr-${{ matrix.os }}-${{ steps.pins.outputs.ocr }}-${{ hashFiles('scripts/tesseract.mjs') }}",
+  );
+  strictEqual(valueOf(steps[read], 'if'), undefined);
+  strictEqual(valueOf(steps[save], 'key'), '${{ steps.ocr.outputs.cache-primary-key }}');
+  strictEqual(valueOf(steps[save], 'if'), "github.ref == 'refs/heads/main' && steps.ocr.outputs.cache-hit != 'true'");
+  // The digests of the sources are compared before they are unpacked.
+  match(readFileSync('scripts/tesseract.mjs', 'utf8'), /if \(got !== sha256\) throw new Error/);
+  for (const step of steps.filter((step) => step.includes('actions/cache/save@'))) {
+    ok(allows(valueOf(step, 'if'), onMain), step);
+    for (const github of elsewhere) ok(!allows(valueOf(step, 'if'), github), step);
+  }
 });

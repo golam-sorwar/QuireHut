@@ -302,13 +302,13 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: vendor/ffmpeg
-          key: &media-windows media-windows-x64-ubuntu24-${{ hashFiles('scripts/ffmpeg.mjs', 'packaging/engines.json') }}
+          key: &media-windows media-windows-x64-ubuntu24-${{ hashFiles('packaging/engines.json', 'scripts/ffmpeg-recipe.txt') }}
       - name: Keep the media engine for Intel Macs in use
         if: runner.os == 'Linux' && github.ref == 'refs/heads/main' && !cancelled()
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: vendor/ffmpeg
-          key: &media-intel media-macos-intel-macos15-${{ hashFiles('scripts/ffmpeg.mjs', 'packaging/engines.json') }}
+          key: &media-intel media-macos-intel-macos15-${{ hashFiles('packaging/engines.json', 'scripts/ffmpeg-recipe.txt') }}
       - name: Keep the OCR engine for Linux in use
         if: runner.os == 'Linux' && github.ref == 'refs/heads/main' && !cancelled()
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -546,7 +546,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: vendor/ffmpeg
-          key: media-${{ matrix.media }}-${{ env.ImageOS || matrix.os }}-${{ hashFiles('scripts/ffmpeg.mjs', 'packaging/engines.json') }}
+          key: media-${{ matrix.media }}-${{ env.ImageOS || matrix.os }}-${{ hashFiles('packaging/engines.json', 'scripts/ffmpeg-recipe.txt') }}
       - if: matrix.media
         run: node scripts/ffmpeg.mjs && echo "FF_NEEDS_MEDIA=1" >> "$GITHUB_ENV"
       - name: Keep the engine build log after a failure
@@ -876,13 +876,13 @@ jobs:
             v0-rust-macos-apple-silicon-build-macos26-
             v0-rust-macos-intel-build-macos15-
             v0-rust-macos-intel-build-macos26-
-          EXPECTED_MEDIA_LINUX: media-linux-x64-ubuntu24-${{ hashFiles('scripts/ffmpeg.mjs', 'packaging/engines.json') }}
+          EXPECTED_MEDIA_LINUX: media-linux-x64-ubuntu24-${{ hashFiles('packaging/engines.json', 'scripts/ffmpeg-recipe.txt') }}
           EXPECTED_MEDIA_MAC: |
-            media-macos-apple-silicon-macos15-${{ hashFiles('scripts/ffmpeg.mjs', 'packaging/engines.json') }}
-            media-macos-apple-silicon-macos26-${{ hashFiles('scripts/ffmpeg.mjs', 'packaging/engines.json') }}
+            media-macos-apple-silicon-macos15-${{ hashFiles('packaging/engines.json', 'scripts/ffmpeg-recipe.txt') }}
+            media-macos-apple-silicon-macos26-${{ hashFiles('packaging/engines.json', 'scripts/ffmpeg-recipe.txt') }}
           EXPECTED_MEDIA_INTEL: |
-            media-macos-intel-macos15-${{ hashFiles('scripts/ffmpeg.mjs', 'packaging/engines.json') }}
-            media-macos-intel-macos26-${{ hashFiles('scripts/ffmpeg.mjs', 'packaging/engines.json') }}
+            media-macos-intel-macos15-${{ hashFiles('packaging/engines.json', 'scripts/ffmpeg-recipe.txt') }}
+            media-macos-intel-macos26-${{ hashFiles('packaging/engines.json', 'scripts/ffmpeg-recipe.txt') }}
           EXPECTED_MEDIA_WINDOWS: *media-windows
           EXPECTED_OCR_LINUX: *ocr-linux
           EXPECTED_OCR_MAC: |
