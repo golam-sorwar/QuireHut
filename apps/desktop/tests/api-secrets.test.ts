@@ -1,11 +1,17 @@
+import { mount } from '@vue/test-utils';
 import { afterEach, expect, it, vi } from 'vitest';
 import cases from '../../../tests/fixtures/secret-spellings.json';
 import type { ApiField } from '@/bindings/ApiField';
 import { answerText } from '@/components/devtools/api/answerText';
 import { readReply, type Reply } from '@/components/devtools/api/checks';
 import { blankProject, blankRequest, prepare, projectProblem } from '@/components/devtools/api/request';
+import SendRequest from '@/components/devtools/api/SendRequest.vue';
+import { createSending } from '@/components/devtools/api/sending';
 import { createSession } from '@/components/devtools/api/session';
 import { coverSecrets, holdsSecret } from '@/components/devtools/api/spelling';
+import SendTo from '@/components/work/SendTo.vue';
+import * as bridge from '@/lib/bridge';
+import * as store from '@/lib/store';
 
 afterEach(() => vi.restoreAllMocks());
 const plain = (name: string, value: string): ApiField => ({ kind: 'plain', name, value });
@@ -190,6 +196,66 @@ it('knows a secret in the letters of a basic sign-in, and inside the text of a b
     session.project.value.requests[0]!.body = body;
     expect(projectProblem(session.project.value, session.known.value), body).toContain('request 1');
   }
+});
+
+it('covers columns, whole keys and every spelling in the text for a note', () => {
+  expect(note('name,password,n\r\nlily,hunter2,007\r\n"a, b","two\nlines, ""x""",8')).toBe(
+    'name,password,n\nlily,#,007\n"a, b","#",8',
+  );
+  expect(note('name;api key\nlily;x1\nanna;')).toBe('name;api key\nlily;#\nanna;');
+  expect(note('a\tsecret\n1\t2')).toBe('a\tsecret\n1\t#');
+  expect(note('id,name\n1,lily')).toBe('id,name\n1,lily');
+  const lines = 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASC\nq83vEjRWeJA=\n';
+  for (const kind of ['PRIVATE KEY', 'RSA PRIVATE KEY', 'OPENSSH PRIVATE KEY', 'PGP PRIVATE KEY BLOCK'])
+    expect(note(`key:\n-----BEGIN ${kind}-----\n${lines}-----END ${kind}-----\nend`), kind).toBe('key:\n#\nend');
+  expect(note('key:\n-----BEGIN PRIVATE KEY-----\n' + lines)).toBe('key:\n#');
+  expect(note('a\r\nline-one\r\nline-two\r\nb', ['line-one\nline-two'])).toBe('a\n#\nb');
+  expect(note('?q=a%26b%2Fc or a&amp;b/c', ['a&b/c'])).toBe('?q=# or #');
+  expect(note('abc,x\nxabcx,1\n5,abc', ['abc'])).toBe('#,x\nxabcx,1\n5,#');
+  expect(note('{"v":"abc","w":"xabcx","n":1987651,"m":12,"t":true,"z":null}', ['abc', '98765', '12'])).toBe(
+    '{\n  "v": "#",\n  "w": "xabcx",\n  "n": "#",\n  "m": "#",\n  "t": true,\n  "z": null\n}',
+  );
+});
+it('covers the same in a table and a spreadsheet, and says so', async () => {
+  const sent = vi.spyOn(store, 'openReviewedTable').mockImplementation(() => {});
+  const said = vi.spyOn(store, 'notify').mockImplementation(() => {});
+  const body =
+    '[{"name":"lily","password":"hunter2","code":"at ab\\/cdEFgh99","n":987651,"in":{"token":"x1"},"link":"/a"},{"name":"anna","password":null}]';
+  const show = (response: Reply, more = {}) =>
+    mount(SendRequest, {
+      props: { response, environment: 'local', previous: null, busy: false, problem: '', curl: '', checks: [], ...more },
+      global: { stubs: { SendTo: true } },
+    });
+  const w = show(reply(body), { secrets: ['ab/cdEFgh99', '98765'] });
+  await w.get('[aria-label="Open as table"]').trigger('click');
+  const rows = [
+    ['lily', mask, mask, mask, '{"token":"' + mask + '"}', '/a'],
+    ['anna', 'null', '', '', '', ''],
+  ];
+  expect(sent.mock.calls[0]![0].rows.map((row) => row.cells)).toEqual(rows);
+  expect(said).toHaveBeenLastCalledWith('Secret values are covered', expect.any(String));
+  const sendTo = w.getComponent(SendTo);
+  expect((await sendTo.props('records')!()).rows.map((row) => row.cells)).toEqual(rows);
+  expect(said).toHaveBeenCalledTimes(2);
+  expect(sendTo.props('text')!()).toContain('"code": "' + mask);
+  expect(said).toHaveBeenCalledTimes(3);
+  w.unmount();
+  // Nothing is said about an answer without any.
+  const plainly = show(reply('[{"name":"lily"}]'), { secrets: ['ab/cdEFgh99'] });
+  await plainly.get('[aria-label="Open as table"]').trigger('click');
+  expect(sent.mock.calls[1]![0].rows[0]!.cells).toEqual(['lily']);
+  expect(said).toHaveBeenCalledTimes(3);
+  plainly.unmount();
+});
+it('gives the secrets along when a long answer is made into a sheet', async () => {
+  const call = vi.spyOn(bridge, 'call').mockResolvedValue({ handle: 'sheet' } as never);
+  const session = createSession();
+  session.active.value.variables.push(secret('token'));
+  session.credentials.set(session.active.value.variables[0]!, 'ab/cdEFgh99');
+  const sending = createSending(session, () => false);
+  sending.response.value = { ...reply('name,password\nlily,hunter2', 'text/csv'), id: 'answer' };
+  await sending.sheetAnswer();
+  expect(call).toHaveBeenCalledWith('apiStudio', { ask: { act: 'sheet', id: 'answer', secrets: ['ab/cdEFgh99'] } });
 });
 
 it('takes apart no value without names, so that requests are prepared as quickly as before', () => {

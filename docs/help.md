@@ -555,7 +555,7 @@ In an Excel file, use **Insert**, **Edit** and **View** to add, delete, hide or 
 Use **Send to** to choose a destination. **Document with a refreshable table** lets you review changes from the original while the document tab stays open. The saved Word file keeps the displayed values. Choose **Back** to return to the source. When starting letters or a folder run, check the full saved list before continuing.
 
 - **From a note to a sheet:** put the cursor in a table and choose **Send to → Spreadsheet Studio**. Without a cursor in a table, the first one is taken. The note stays as it is.
-- **From an API answer to a note:** choose **Send to → Notes & Reminders**. The answer is added as text. Secret values are covered first.
+- **From an API answer to a note:** choose **Send to → Notes & Reminders**. The answer is added as text. Secret values are covered first, also in a table or a spreadsheet you make from the answer.
 - **From a cell or a Word copy to a reminder:** choose **File → Remind me…** in a sheet, or **Tools → Remind me** in a document. The chosen words name the task. Pick a note and a date, and **Open when due** leads back to the file.
 
 Choose **Summary** and select the fields for rows, columns and values. Pick a calculation, such as a sum, an average or the share of the row or column. **Add a value** shows up to four side by side. Dates can be grouped by month, quarter or year. Select a total to inspect its rows, then choose **Back to summary**. Use **Chart** to preview a chart with your data. Save a picture or choose **Save chart in Excel** for an editable chart and its source values. Choose **Open as sheet** to work with a separate copy of the totals in a new tab.

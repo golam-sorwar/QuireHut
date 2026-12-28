@@ -156,7 +156,7 @@ export function createSending(session: Session, waiting: () => boolean) {
   async function sheetAnswer() {
     const id = response.value?.id;
     if (!id) throw Error();
-    return (await call('apiStudio', { ask: { act: 'sheet', id } })) as OpenedFile;
+    return (await call('apiStudio', { ask: { act: 'sheet', id, secrets: [...session.known.value] } })) as OpenedFile;
   }
   return {
     response,
