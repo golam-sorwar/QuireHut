@@ -39,7 +39,7 @@ onMounted(() => void load());
 onBeforeUnmount(() => (active = false));
 </script>
 <template>
-  <aside aria-label="PDF layout" class="pages scroll">
+  <aside aria-label="PDF layout" class="pages scroll" tabindex="-1" @keydown.esc.stop.prevent="emit('close')">
     <header>
       <h2>PDF layout</h2>
       <button class="btn quiet" @click="emit('close')">Close</button>

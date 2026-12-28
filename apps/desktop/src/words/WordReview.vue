@@ -342,9 +342,16 @@ async function insertPicture() {
     busy.value = false;
   }
 }
+const showPagesButton = useTemplateRef<InstanceType<typeof ToolButton>>('showPagesButton');
 function showPages(on: boolean) {
+  const wasOpen = pages.value;
   pages.value = on;
   if (on) panel.value = false;
+  else if (wasOpen) {
+    void nextTick(() => {
+      (showPagesButton.value?.$el as HTMLButtonElement | undefined)?.focus();
+    });
+  }
 }
 function find() {
   rail.value = true;
@@ -559,6 +566,7 @@ function toggleReview() {
           <ToolGroup :rank="1" :line="false">
             <ToolButton name="Find and replace" icon="search" combo="Mod+F" @click="find" />
             <ToolButton
+              ref="showPagesButton"
               name="Show pages"
               hint="Preview the current PDF layout"
               icon="book"
@@ -788,9 +796,13 @@ function toggleReview() {
             v-model="annotation"
             :maxlength="adding === 'Link' ? 2048 : 800"
             :placeholder="adding === 'Link' ? 'https://…' : 'Write a note'"
+            :aria-invalid="!validAnnotation"
+            :aria-describedby="!validAnnotation ? 'word-annotation-error' : adding === 'Link' ? 'word-annotation-hint' : undefined"
         /></label>
-        <p v-if="!validAnnotation">Use https://, http:// or mailto: without sign-in details.</p>
-        <p v-else-if="adding === 'Link'">The address is saved in the copy. Nothing is opened.</p>
+        <p v-if="!validAnnotation" id="word-annotation-error" role="alert">
+          Use https://, http:// or mailto: without sign-in details.
+        </p>
+        <p v-else-if="adding === 'Link'" id="word-annotation-hint">The address is saved in the copy. Nothing is opened.</p>
         <div class="row">
           <button type="button" class="btn" @click="closeAnnotation()">Cancel</button
           ><button type="submit" class="btn primary" :disabled="!validAnnotation">

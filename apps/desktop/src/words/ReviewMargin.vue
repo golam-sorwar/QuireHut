@@ -1,12 +1,26 @@
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, nextTick, useTemplateRef } from 'vue';
 import { settings } from '@/lib/store';
 import type { WordEditor } from './editor';
 import { paragraph } from './layout';
 import { resolve } from './review';
 
 const props = defineProps<{ editor: WordEditor }>();
-const { blocks, loaded, index, busy, draft, selected, change, replace, focus } = props.editor;
+const { blocks, loaded, index, busy, draft, selected, message, change, replace, focus } = props.editor;
+const aside = useTemplateRef<HTMLElement>('aside');
+const heading = useTemplateRef<HTMLElement>('heading');
+const commentInput = useTemplateRef<HTMLTextAreaElement>('commentInput');
+async function restoreReviewFocus(pos: number) {
+  await nextTick();
+  const titles = aside.value?.querySelectorAll<HTMLButtonElement>('section.card button.card-title');
+  if (titles && titles.length > 0) {
+    titles[Math.min(Math.max(pos, 0), titles.length - 1)]?.focus();
+  } else if (commentInput.value) {
+    commentInput.value.focus();
+  } else {
+    heading.value?.focus();
+  }
+}
 const changes = computed(() =>
   blocks.value.map((block, i) => ({ block, i })).filter(({ block }) => block.before !== undefined || block.comment),
 );
@@ -24,7 +38,17 @@ function moment(value: string) {
   return Number.isNaN(date.valueOf()) ? '' : date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
 }
 function resolveSome(accept: boolean, i?: number) {
+  const pos = i === undefined ? 0 : changes.value.findIndex((c) => c.i === i);
   change(blocks.value.map((b, n) => (b.before !== undefined && (i === undefined || i === n) ? resolve(b, accept) : b)));
+  message.value =
+    i === undefined
+      ? accept
+        ? 'Accepted all suggestions.'
+        : 'Refused all suggestions.'
+      : accept
+        ? 'Suggestion accepted.'
+        : 'Suggestion refused.';
+  void restoreReviewFocus(pos);
 }
 function addComment() {
   const b = selected.value;
@@ -38,6 +62,7 @@ function addComment() {
   draft.value = '';
 }
 function done(i: number) {
+  const pos = changes.value.findIndex((c) => c.i === i);
   const b = { ...blocks.value[i]! };
   delete b.comment;
   if (b.before === undefined) {
@@ -45,11 +70,13 @@ function done(i: number) {
     delete b.author;
   }
   replace(i, b);
+  message.value = 'Comment removed.';
+  void restoreReviewFocus(pos);
 }
 </script>
 <template>
-  <aside class="review scroll">
-    <h2>
+  <aside ref="aside" class="review scroll">
+    <h2 ref="heading" tabindex="-1">
       Review <small>{{ pending }} pending</small>
     </h2>
     <p class="muted">Review one paragraph at a time. Word keeps suggestions and comments. PDF and text use proposed wording.</p>
@@ -60,6 +87,7 @@ function done(i: number) {
       <label class="sr" for="word-comment">Paragraph {{ index + 1 }}</label>
       <textarea
         id="word-comment"
+        ref="commentInput"
         v-model="draft"
         class="input"
         rows="2"
