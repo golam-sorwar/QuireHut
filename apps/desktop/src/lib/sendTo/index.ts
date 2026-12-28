@@ -23,6 +23,12 @@ export interface Transfer {
   records?: () => DataTable | Promise<DataTable>;
   openSheet?: () => Promise<OpenedFile>;
   mock?: () => void;
+  /** Looks for a table when the choices are shown, such as the one at the cursor. */
+  findTable?: () => DataTable | undefined;
+  /** Words of an open document. They can become a task, and there is no sense in sending them to a document again. */
+  writing?: boolean;
+  /** What a task made here is called. */
+  taskWords?: () => string;
 }
 export const labels = {
   note: 'Notes & Reminders',
@@ -37,13 +43,27 @@ export const labels = {
 export type Destination = keyof typeof labels;
 export function destinations(
   input: Partial<
-    Record<'markdown' | 'table' | 'text' | 'place' | 'picture' | 'records' | 'letters' | 'api' | 'linked' | 'mock', boolean>
+    Record<
+      | 'markdown'
+      | 'table'
+      | 'text'
+      | 'place'
+      | 'picture'
+      | 'records'
+      | 'letters'
+      | 'api'
+      | 'linked'
+      | 'mock'
+      | 'cells'
+      | 'writing',
+      boolean
+    >
   >,
 ) {
   const result: Destination[] = [];
   if (input.place || input.text || input.table || input.picture) result.push('note');
-  if (input.place && !input.table) result.push('reminder');
-  if (input.markdown || input.table || input.text || input.picture) result.push('document');
+  if ((input.place && !input.table) || input.cells || (input.text && input.writing)) result.push('reminder');
+  if (!input.writing && (input.markdown || input.table || input.text || input.picture)) result.push('document');
   if (input.linked) result.push('linked');
   if (input.letters) result.push('letters');
   if (input.api) result.push('api');
@@ -64,11 +84,24 @@ export function checkedTable(rows?: string[][]) {
     return;
   return rows.map((row) => [...row]);
 }
+const safe = (s: string) => s.replace(/[\r\n]+/g, ' ').replace(/[\\|\[\]<>*_`~]/g, '\\$&');
 export function tableText(rows: string[][]) {
-  const safe = (s: string) => s.replace(/[\r\n]+/g, ' ').replace(/[\\|\[\]<>*_`~]/g, '\\$&');
   const line = (row: string[]) => '| ' + row.map(safe).join(' | ') + ' |';
   return [line(rows[0]!), line(rows[0]!.map(() => '---')), ...rows.slice(1).map(line)].join('\n');
 }
+/** Plain words for a note, in which no letter is taken for a sign of Markdown. */
+export const plainText = (text: string) =>
+  text
+    .split(/\r\n?|\n/)
+    .map((line) =>
+      safe(line).replace(
+        /^(\s*)([-+#=]|\d+[.)])/,
+        (_, room: string, sign: string) => room + sign.slice(0, -1) + '\\' + sign.at(-1),
+      ),
+    )
+    .join('\n\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
 export function picturePayload(value: string) {
   const header = 'data:image/png;base64,';
   if (!value.startsWith(header + 'iVBORw0KGgo') || value.length > header.length + 4 * Math.ceil(1048576 / 3)) return;

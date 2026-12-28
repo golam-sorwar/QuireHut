@@ -562,6 +562,7 @@ onBeforeUnmount(() => {
             :busy="sending"
             :checks="checks"
             :curl="curl"
+            :secrets="credentials"
           />
         </aside>
       </div>

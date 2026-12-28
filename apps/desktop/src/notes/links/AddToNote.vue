@@ -74,7 +74,7 @@ async function load(choose = false) {
     if (mine === request) loading.value = false;
   }
 }
-function start() {
+function start(name?: string) {
   includeTable.value = false;
   source = props.file?.handle ?? '';
   target.value = {
@@ -87,7 +87,7 @@ function start() {
   session = props.session;
   rows = props.sample?.slice(0, 2).map((r) => r.slice(0, 3));
   existing.value = query.value = '';
-  title.value = label(target.value).slice(0, 240);
+  title.value = (name || label(target.value)).slice(0, 240);
   include.value = true;
   void load();
 }
@@ -164,7 +164,7 @@ async function submit() {
     title="Add to note"
     aria-label="Add to note"
     aria-haspopup="dialog"
-    @click="start"
+    @click="start()"
   >
     <AppIcon name="note" :size="16" /><span class="note-caption">Add to note</span>
   </button>

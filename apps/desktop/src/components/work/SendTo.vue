@@ -1,15 +1,26 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, useTemplateRef } from 'vue';
+import { computed, nextTick, ref, shallowRef, useTemplateRef } from 'vue';
 import type { NoteFile } from '@/bindings/NoteFile';
 import AppIcon from '@/components/AppIcon.vue';
 import ModalDialog from '@/components/ModalDialog.vue';
 import AddToNote from '@/notes/links/AddToNote.vue';
-import { decodeLink, label } from '@/notes/links/place';
+import { decodeLink, excerpt, label } from '@/notes/links/place';
 import { notebook } from '@/notes/notebook';
 import { call } from '@/lib/bridge';
 import { activeId, openReviewedTable, openTool } from '@/lib/store';
+import type { DataTable } from '@/lib/data';
 import { bounds, readTable } from '@/lib/sendTo/linkedTable';
-import { checkedTable, destinations, labels, picturePayload, tableText, type Transfer, type Destination } from '@/lib/sendTo';
+import {
+  checkedTable,
+  destinations,
+  labels,
+  picturePayload,
+  plainText,
+  tableText,
+  type Transfer,
+  type Destination,
+} from '@/lib/sendTo';
+import { openAsNewSheet } from '@/spreadsheet/starting';
 import { apiInput, reminderInput, rememberOrigin, toWord } from '@/lib/sendTo/route';
 const props = defineProps<Transfer>();
 const shown = ref(false),
@@ -19,6 +30,7 @@ const trigger = useTemplateRef<HTMLButtonElement>('trigger');
 const add = useTemplateRef<InstanceType<typeof AddToNote>>('add');
 const buttons = useTemplateRef<HTMLElement>('buttons');
 const linked = computed(() => !!(props.file && props.canLinkTable && bounds(props.cells)));
+const found = shallowRef<DataTable>();
 const hasTable = computed(() => !!(props.rows || props.table || linked.value));
 const options = computed(() => {
   const source = props.file?.name ?? '';
@@ -32,7 +44,9 @@ const options = computed(() => {
     picture: !!props.picture,
     letters: sheet && /\.(?:csv|xlsx|tsv)$/i.test(source),
     api: sheet && /\.(?:csv|xlsx|tsv)$/i.test(source),
-    records: !!props.records || !!props.openSheet,
+    records: !!props.records || !!props.openSheet || !!found.value,
+    cells: sheet,
+    writing: !!props.writing,
     mock: !!props.mock,
   });
 });
@@ -49,16 +63,22 @@ function origin() {
 function show() {
   owner = activeId.value;
   error.value = '';
+  found.value = props.findTable?.();
   shown.value = true;
 }
-defineExpose({ start: show });
+/** The way to a reminder without the list of choices. */
+function remindMe() {
+  owner = activeId.value;
+  return run('reminder');
+}
+defineExpose({ start: show, remindMe });
 function step(n: number) {
   const items = buttons.value?.querySelectorAll<HTMLButtonElement>('button:enabled');
   if (!items?.length) return;
   items[([...items].indexOf(document.activeElement as HTMLButtonElement) + items.length + n) % items.length]?.focus();
 }
 function added(note: NoteFile, key?: string) {
-  if (remind && key) reminderInput.value = { id: note.id, key };
+  if (remind) reminderInput.value = { id: note.id, key };
   const from = origin();
   void nextTick(() => rememberOrigin(from));
 }
@@ -84,8 +104,21 @@ async function body() {
     if (!/^assets\/[0-9a-f]{32}\.png$/i.test(ref)) throw Error();
     return '![Chart](' + ref + ')\n\n' + title.value;
   }
-  if (hasTable.value) return tableText(await selected());
+  if (hasTable.value) {
+    const rows = await selected();
+    return rows.length === 1 && rows[0]!.length === 1 ? plainText(rows[0]![0]!) : tableText(rows);
+  }
   return props.text?.() ?? '';
+}
+/** What a task is called: the chosen words, or those of the one chosen cell. */
+async function taskName() {
+  let words = props.taskWords?.() ?? props.quote;
+  if (!words && props.rows) {
+    const rows = await props.rows();
+    if (rows?.length === 1 && rows[0]!.length === 1 && /\p{L}/u.test(rows[0]![0]!)) words = rows[0]![0];
+  }
+  const short = excerpt(words);
+  return short && short.length > 80 ? short.slice(0, 80).replace(/\s+\S*$/, '') + '…' : short;
 }
 async function run(target: Destination) {
   if (busy.value || !options.value.includes(target) || owner !== activeId.value) return;
@@ -93,9 +126,10 @@ async function run(target: Destination) {
   const from = origin();
   if (target === 'note' || target === 'reminder') {
     remind = target === 'reminder';
+    const name = remind ? await taskName() : undefined;
     shown.value = false;
     await nextTick();
-    add.value?.start();
+    add.value?.start(name);
     return;
   }
   busy.value = true;
@@ -106,6 +140,7 @@ async function run(target: Destination) {
       apiInput.value = { file: props.file, sheet: props.sheet, reading: props.reading };
     } else if (target === 'spreadsheet') {
       if (props.openSheet) openTool('data-studio', [await props.openSheet()]);
+      else if (found.value) await openAsNewSheet(found.value);
       else openReviewedTable(await props.records!(), undefined, true);
     } else if (target === 'mock') {
       props.mock?.();
@@ -178,7 +213,10 @@ async function run(target: Destination) {
           />
           <span
             >{{ labels[dest] }}<small v-if="dest === 'api' || dest === 'letters'">Use all rows from the saved file</small>
-            <small v-if="dest === 'document' && hasTable">Insert a copy of the selected cells</small></span
+            <small v-if="dest === 'document' && hasTable">Insert a copy of the selected cells</small>
+            <small v-if="dest === 'spreadsheet' && found" class="clip">{{
+              'The table ' + (found.headers.filter(Boolean).join(', ') || 'of this note')
+            }}</small></span
           >
         </button>
         <p v-if="error" role="alert">{{ error }}</p>

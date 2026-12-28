@@ -13,6 +13,7 @@ const names = {
   export: ['Export…', 'extract'],
   sendTo: ['Send to…', 'arrow'],
   addToNote: ['Add to note…', 'note'],
+  remind: ['Remind me…', 'bell'],
   csv: ['Save visible rows as CSV', 'doc'],
   print: ['Print…', 'print', 'Mod+P'],
   undo: ['Undo', 'undo', 'Mod+Z'],
@@ -228,7 +229,7 @@ export function sheetMenus(h: Handlers, f?: Formatting, zoom?: { at: number; set
     items.length ? [{ label, icon, items, divide }] : [];
   const sizes = [70, 80, 90, 100, 120, 150, 200];
   return {
-    File: pick('new', 'open', '-', 'save', 'replace', 'export', 'csv', '-', 'sendTo', 'addToNote', '-', 'print'),
+    File: pick('new', 'open', '-', 'save', 'replace', 'export', 'csv', '-', 'sendTo', 'addToNote', 'remind', '-', 'print'),
     Edit: pick(
       'undo',
       'redo',

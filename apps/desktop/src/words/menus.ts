@@ -27,6 +27,8 @@ interface Actions {
   contents: () => void;
   letters: () => void;
   older: () => void;
+  sendTo: () => void;
+  remind: () => void;
   resolveAll: (accept: boolean) => void;
 }
 /** Every command of the Word editor, once, under the menu where Word users look for it. */
@@ -61,6 +63,7 @@ export function wordMenus(editor: WordEditor, a: Actions) {
             disabled: !ready.value,
           })),
         },
+        { label: 'Send to…', icon: 'arrow', run: a.sendTo, disabled: !ready.value },
         ...(canSetPaper.value
           ? [
               {
@@ -152,6 +155,7 @@ export function wordMenus(editor: WordEditor, a: Actions) {
           ]
         : [],
       Tools: [
+        { label: 'Remind me', icon: 'bell', run: a.remind, disabled: !ready.value },
         { label: 'Letters from a list', icon: 'copy', run: () => a.letters(), disabled: !canWriteLetters.value },
         { label: 'Compare with earlier DOCX', icon: 'compare', run: a.older, disabled: !ready.value },
         {

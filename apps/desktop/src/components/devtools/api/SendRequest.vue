@@ -13,6 +13,7 @@ import { copyToClipboard } from '@/lib/devtools';
 import { defaults, format, limit } from '@/lib/studio/document';
 import AnswerCompare from './AnswerCompare.vue';
 import AnswerText from './AnswerText.vue';
+import { answerText, fitsNote } from './answerText';
 import AnswerTree from './AnswerTree.vue';
 import { asTable, checkField, stillPage, tableColumns, type Other } from './response';
 import { evaluate, readReply, wholeReply, type Reply } from './checks';
@@ -27,6 +28,8 @@ const props = defineProps<{
   others?: readonly Other[];
   busy: boolean;
   problem: string;
+  /** Values that must not reach a file. */
+  secrets?: ReadonlyMap<unknown, string>;
   curl: string;
   checks: ApiCheck[];
 }>();
@@ -213,10 +216,11 @@ async function copy(text: string) {
       <span class="hint">{{ response.elapsed }} ms · {{ bytes(response.bytes) }}</span>
       <div class="uses">
         <SendTo
-          v-if="listed || openSheet"
+          v-if="listed || openSheet || fitsNote(response)"
           title="API response"
           :records="listed && !openWhole ? () => table! : undefined"
           :open-sheet="openWhole"
+          :text="fitsNote(response) ? () => answerText(response!, doc, secrets?.values() ?? []) : undefined"
         />
         <button
           v-if="listed"

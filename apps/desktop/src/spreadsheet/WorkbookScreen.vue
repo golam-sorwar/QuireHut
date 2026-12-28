@@ -663,7 +663,7 @@ function sheetKey(e: KeyboardEvent, index: number) {
       <template #right>
         <span v-if="stats.sum">Sum {{ stats.sum }}</span>
         <span v-if="stats.average">Average {{ stats.average }}</span>
-        <span>Count {{ stats.count.toLocaleString() }}</span>
+        <span class="count">Count {{ stats.count.toLocaleString() }}</span>
       </template>
     </StatusBar>
   </div>
@@ -835,9 +835,13 @@ function sheetKey(e: KeyboardEvent, index: number) {
   padding: 4px 16px;
 }
 .filter-heading {
-  float: right;
+  position: absolute;
+  inset: 0 4px 0 auto;
   color: inherit;
-  height: 100%;
+}
+.entry:has(.filter-heading) {
+  position: relative;
+  padding-right: 20px;
 }
 .bottom {
   display: flex;
@@ -862,5 +866,8 @@ function sheetKey(e: KeyboardEvent, index: number) {
 .status span + span {
   border-left: 1px solid var(--line);
   padding-left: 12px;
+}
+.count {
+  white-space: nowrap;
 }
 </style>

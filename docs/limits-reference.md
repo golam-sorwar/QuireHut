@@ -90,6 +90,7 @@ The [everyday page](limits.md) lists the limits people meet. This one names ever
 | Note body up to 2 MiB | safety measure | `crates/broker/src/notebook.rs` `BODY: usize = 2 << 20` | Split the note |
 | Pasted or dropped picture up to 8 MiB | safety measure | `crates/broker/src/notebook.rs` `PICTURE: usize = 8 << 20` | Scale down first |
 | 10,000 reminders | safety measure | `crates/broker/src/reminders.rs` `reminders.len() >= 10000` | Edit a reminder |
+| An API answer of 100,000 characters in a note | safety measure | `apps/desktop/src/components/devtools/api/answerText.ts` `most = 100_000` | Open it as a sheet or save it as a file |
 | 100,000 sample rows | safety measure | `crates/convert/src/devtools/sample.rs` `MAX_ROWS: usize = 100_000` | Work in batches |
 | Five million sample cells | safety measure | `crates/convert/src/devtools/sample.rs` `MAX_CELLS: usize = 5_000_000` | Use fewer fields |
 | Sample input up to 2 MiB | safety measure | `crates/convert/src/devtools/sample.rs` `SHAPE_BYTES: usize = 2 << 20` | Select a shorter example |

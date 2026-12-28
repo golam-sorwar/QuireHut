@@ -6,7 +6,7 @@ export type RunInput = { file: OpenedFile; sheet?: string; reading?: import('@/n
 export const apiLink = shallowRef<{ file: OpenedFile; request: number }>();
 export const apiInput = shallowRef<RunInput>();
 export const chooseServer = shallowRef(false);
-export const reminderInput = shallowRef<{ id: string; key: string }>();
+export const reminderInput = shallowRef<{ id: string; key?: string | undefined }>();
 type Origin = { id: string; focus?: HTMLElement };
 export const returns = shallowReactive(new Map<string, Origin>());
 export function toWord(input: WordInput) {

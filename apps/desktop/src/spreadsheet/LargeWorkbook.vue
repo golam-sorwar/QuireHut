@@ -33,6 +33,8 @@ import SheetCharts from './SheetCharts.vue';
 import type { ChartPlace, Look, SheetChart } from './figure';
 import ModalDialog from '@/components/ModalDialog.vue';
 import SendTo from '@/components/work/SendTo.vue';
+import { plural } from '@/lib/format';
+import { starting } from './starting';
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 import type { DataTable } from '@/bindings/DataTable';
 import type { OpenedFile } from '@/bindings/OpenedFile';
@@ -294,6 +296,11 @@ function styleOfCell(look: number | undefined, local?: Style): Style {
   return { ...style, ...local };
 }
 const fresh = computed(() => props.file.name === 'Untitled.xlsx');
+const rowWords = computed(() => {
+  if (!meta.value) return '';
+  const shown = meta.value.usedRows ?? Math.max(meta.value.rows - meta.value.heading, 0);
+  return filters.value.length ? `${shown.toLocaleString()} of ${plural(totalRows.value, 'row')}` : plural(shown, 'row');
+});
 async function format(style: StyleOf) {
   await editor.format(style);
   grid.value?.focus();
@@ -773,6 +780,11 @@ async function present(name: string) {
     if (alive && current === version) {
       busy.value = '';
       await nextTick();
+      const begin = partial.value ? undefined : starting.get(props.file.handle);
+      if (begin) {
+        starting.delete(props.file.handle);
+        await editor.putParts(begin);
+      }
       if (meta.value) {
         if (pending && !partial.value) void navigate(pending);
         void refreshCells();
@@ -1216,6 +1228,7 @@ const commands = computed<Handlers>(() => {
     export: { run: () => giveBack.value?.start(), disabled: still || !ready },
     sendTo: { run: () => sendTo.value?.start(), disabled: !sendTo.value },
     addToNote: { run: () => addToNote.value?.start(), disabled: !addToNote.value },
+    remind: { run: () => void sendTo.value?.remindMe(), disabled: !sendTo.value },
     csv: { run: save, disabled: locked.value || !ready },
     print: { run: openPrint, disabled: still || !ready },
     undo: { run: () => void editor.undo(), disabled: still || !state.value?.canUndo },
@@ -1850,10 +1863,7 @@ void open(pending?.sheet);
           <AppIcon name="plus" :size="16" />
         </button>
         <template #right>
-          <span
-            >{{ (meta.usedRows ?? Math.max(meta.rows - meta.heading, 0)).toLocaleString()
-            }}{{ filters.length ? ' of ' + totalRows.toLocaleString() : '' }} rows</span
-          ><template v-if="stats"
+          <span>{{ rowWords }}</span><template v-if="stats"
             ><span v-if="stats.sum != null"
               >Sum {{ stats.sum.toLocaleString() }} · Average {{ stats.average?.toLocaleString() }}</span
             ><span>Count {{ stats.count }}</span></template

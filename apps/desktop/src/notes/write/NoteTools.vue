@@ -11,6 +11,7 @@ import ToolGroup from '@/components/work/ToolGroup.vue';
 import ToolRow from '@/components/work/ToolRow.vue';
 import type { Look } from '@/lib/markdown/inline';
 import { nameOf } from '../notebook';
+import { noteTable } from '../sheet';
 import type { Writing } from './writing';
 /** The tools above the open note. */
 const props = defineProps<{
@@ -91,7 +92,12 @@ defineExpose({ focus: () => mode.value?.focus() });
       </template>
       <ToolGroup>
         <ToolButton name="Remind me" icon="bell" :disabled="!note.id && !note.title && !dirty" @click="emit('remind')" />
-        <SendTo v-if="desk" :title="nameOf(note)" :markdown="() => desk?.lines.all() ?? ''" />
+        <SendTo
+          v-if="desk"
+          :title="nameOf(note)"
+          :markdown="() => desk?.lines.all() ?? ''"
+          :find-table="() => desk && noteTable(desk.lines, desk.selection.value.start, nameOf(note!))"
+        />
       </ToolGroup>
       <div class="grow" />
       <ToolGroup :rank="4" :line="false">
