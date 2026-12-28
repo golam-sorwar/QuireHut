@@ -7,6 +7,8 @@ pub mod pipeline;
 pub mod ready;
 pub mod restore;
 pub mod sandbox;
+mod sheet;
+mod table;
 mod text_files;
 pub mod tools;
 pub mod view;

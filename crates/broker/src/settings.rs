@@ -206,6 +206,8 @@ pub struct Settings {
     /// `kept` is an older Home. `fresh` is a profile created with the newer shortcuts.
     #[serde(default = "kept_home")]
     pub home_set: String,
+    #[serde(default)]
+    pub spreadsheet_name_seen: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub care_warning_choice: Option<bool>,
@@ -270,6 +272,7 @@ impl Default for Settings {
             markdown: MarkdownView::default(),
             pins: Vec::new(),
             home_set: "fresh".into(),
+            spreadsheet_name_seen: true,
         }
     }
 }
@@ -598,6 +601,8 @@ mod tests {
         let restored: Settings = serde_json::from_slice(&serde_json::to_vec(&opted_in).unwrap()).unwrap();
         assert_eq!(restored, opted_in);
         assert_eq!(s.home_set, "kept");
+        assert!(!s.spreadsheet_name_seen);
+        assert!(Settings::default().spreadsheet_name_seen);
         assert!(s.pins.is_empty());
         assert_eq!(Settings::default().home_set, "fresh");
         assert!(Settings::default().pins.is_empty());

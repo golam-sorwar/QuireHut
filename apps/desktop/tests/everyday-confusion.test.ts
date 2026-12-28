@@ -159,9 +159,9 @@ describe('FX-2 everyday confusion fixes', () => {
     try {
       for (const [phrase, expectedLabel] of [
         ['bank statement', 'PDF to Excel'],
-        ['remove duplicates', 'Data Studio'],
-        ['excel', 'Data Studio'],
-        ['csv', 'Data Studio'],
+        ['remove duplicates', 'Spreadsheet Studio'],
+        ['excel', 'Spreadsheet Studio'],
+        ['csv', 'Spreadsheet Studio'],
         ['read word', 'Document Studio'],
         ['chart', 'Markdown Studio'],
         ['diagram', 'Markdown Studio'],

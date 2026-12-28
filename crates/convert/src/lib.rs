@@ -29,4 +29,5 @@ pub mod translate;
 pub mod values;
 pub mod word;
 pub mod words;
+pub mod workbook;
 pub mod xfdf;

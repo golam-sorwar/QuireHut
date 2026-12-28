@@ -1,0 +1,1019 @@
+//! Worker-local view and sparse changes over the compact store. Every request carries its
+//! sheet and view description so that a cold viewer can rebuild the same order.
+mod calculated;
+mod changes;
+mod scan;
+mod shape;
+use ff_convert::workbook::{store::Store, summary};
+use ff_core::{protocol::Input, DataImportOptions, FfError, Result};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::{
+    borrow::Cow,
+    collections::HashSet,
+    fs::File,
+    io::{BufWriter, Write},
+    path::{Path, PathBuf},
+};
+
+const MAX_REPLY: usize = 1_000_000;
+fn bad() -> FfError {
+    FfError::invalid("Check the sheet, cells and filter.")
+}
+fn bounded(v: Value) -> Result<Value> {
+    ff_convert::data::reconcile::check_message(&v, MAX_REPLY - 512)
+        .map_err(|_| FfError::invalid("Select a smaller part of the sheet."))?;
+    Ok(v)
+}
+#[derive(Default)]
+pub(crate) struct Window(Option<Active>, changes::Book, PathBuf);
+struct Active {
+    source: PathBuf,
+    preview: bool,
+    sheet: String,
+    options: DataImportOptions,
+    store: Store,
+    query: Option<Query>,
+    order: Vec<u32>,
+    cols: Vec<usize>,
+    heading: usize,
+    /// The colours of the rules, for one revision of the workbook.
+    tones: std::sync::Mutex<Option<(u64, Tones)>>,
+}
+type Tones = BTreeMap<(usize, usize), ff_convert::workbook::Tone>;
+#[derive(Default, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+struct Query {
+    filters: Vec<Filter>,
+    sort: Vec<Sort>,
+}
+#[derive(Deserialize, PartialEq)]
+struct Filter {
+    col: usize,
+    op: String,
+    #[serde(default)]
+    value: String,
+}
+#[derive(Deserialize, PartialEq)]
+struct Sort {
+    col: usize,
+    #[serde(default)]
+    number: bool,
+    #[serde(default)]
+    desc: bool,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Range {
+    first_row: usize,
+    last_row: usize,
+    first_column: usize,
+    last_column: usize,
+}
+
+fn number(s: &str) -> Option<f64> {
+    s.trim().parse::<f64>().ok().filter(|x| x.is_finite())
+}
+fn lower(s: &str) -> Cow<'_, str> {
+    if s.bytes().all(|c| c.is_ascii() && !c.is_ascii_uppercase()) {
+        Cow::Borrowed(s)
+    } else {
+        Cow::Owned(s.to_lowercase())
+    }
+}
+fn contains(text: &str, needle: &str) -> bool {
+    if needle.is_ascii() && text.is_ascii() {
+        text.as_bytes()
+            .windows(needle.len().max(1))
+            .any(|p| p.eq_ignore_ascii_case(needle.as_bytes()))
+    } else {
+        lower(text).contains(needle)
+    }
+}
+impl Window {
+    pub(crate) fn run(&mut self, kind: &str, input: &Input, p: &Value, out: Option<&Path>) -> Result<Value> {
+        let preview = kind == "table.preview" || p["preview"] == true;
+        let sheet = p["sheet"].as_str().unwrap_or_default();
+        let options: DataImportOptions = if p["options"].is_null() {
+            Default::default()
+        } else {
+            serde_json::from_value(p["options"].clone()).map_err(|_| bad())?
+        };
+        if self.2 != input.path {
+            self.0 = None;
+            self.1 = changes::Book::default();
+            self.2.clone_from(&input.path);
+        }
+        // Edits come after a new sheet, so everything reads the working copy that has it.
+        let input = &self.1.input(input);
+        self.1.guard(p)?;
+        if self
+            .0
+            .as_ref()
+            .is_none_or(|a| a.source != input.path || a.sheet != sheet || a.preview != preview || a.options != options)
+        {
+            self.0 = None;
+            let reader = File::open(&input.path)?;
+            let store = if preview {
+                Store::preview(reader, &input.name, sheet, &options)?
+            } else {
+                Store::open(reader, &input.name, sheet, &options)?
+            };
+            let hidden: HashSet<_> = store.hidden_columns().iter().copied().collect();
+            let cols = (0..store.columns()).filter(|c| !hidden.contains(&(c + 1))).collect();
+            self.0 = Some(Active {
+                source: input.path.clone(),
+                preview,
+                sheet: sheet.to_owned(),
+                options,
+                store,
+                order: vec![],
+                cols,
+                query: None,
+                heading: 0,
+                tones: Default::default(),
+            });
+            if let Err(err) = self.1.load(self.0.as_mut().ok_or_else(bad)?, input) {
+                self.0 = None;
+                return Err(err);
+            }
+        }
+        let a = self.0.as_mut().ok_or_else(bad)?;
+        let query = if p["query"].is_null() {
+            Query::default()
+        } else {
+            serde_json::from_value(p["query"].clone()).map_err(|_| bad())?
+        };
+        if a.query.as_ref() != Some(&query) {
+            a.update(query)?;
+        }
+        let mut reply = if matches!(kind, "table.change" | "table.history" | "table.save" | "table.draft") {
+            self.1.handle(kind, a, input, p, out)?
+        } else {
+            a.answer(kind, p, out, &self.1)?
+        };
+        if kind == "table.open" {
+            reply["state"] = self.1.status(a);
+        }
+        if reply["reopen"].is_string() {
+            // The sheets are other ones now, also when a recovery copy left the file itself where it was.
+            self.0 = None;
+        }
+        // A draft keeps the names in the file, because it is restored before the sheets are renamed again.
+        if kind != "table.draft" {
+            self.1.show_names(&mut reply);
+        }
+        reply["version"] = json!(p["version"].as_u64().unwrap_or(0));
+        bounded(reply)
+    }
+}
+/// Shared heading-row count used by both filtering/sorting and live layout sync.
+pub(super) fn heading_rows(order: &[u32], heading: usize) -> usize {
+    order.partition_point(|r| *r as usize <= heading)
+}
+fn used_rows(s: &Store, order: &[u32], cols: &[usize], heading: usize) -> usize {
+    let rows = order.len();
+    if rows <= 5000 {
+        order[heading.min(rows)..]
+            .iter()
+            .filter(|&&r| cols.iter().any(|&c| !s.raw(r as usize, c).is_empty()))
+            .count()
+    } else {
+        rows.saturating_sub(heading)
+    }
+}
+impl Active {
+    fn update(&mut self, q: Query) -> Result<()> {
+        if q.filters.len() > 32
+            || q.sort.len() > 5
+            || q.filters
+                .iter()
+                .any(|f| f.col == 0 || f.col > self.cols.len() || f.value.len() > 4096)
+            || q.sort.iter().any(|s| s.col == 0 || s.col > self.cols.len())
+        {
+            return Err(bad());
+        }
+        let s = &self.store;
+        let hide: HashSet<_> = s.hidden_rows().iter().copied().collect();
+        let mut order: Vec<u32> = (0..s.rows() as u32)
+            .filter(|r| hide.is_empty() || !hide.contains(&s.source_row(*r as usize)))
+            .collect();
+        let head = heading_rows(&order, s.heading());
+        for f in &q.filters {
+            let c = self.cols[f.col - 1];
+            let val = f.value.as_str();
+            let needle = lower(val);
+            let test = number(val);
+            let mut repeated = HashSet::new();
+            if f.op == "duplicate" {
+                let mut seen = HashSet::new();
+                for r in &order[head..] {
+                    let raw = s.raw(*r as usize, c);
+                    if !seen.insert(raw) {
+                        repeated.insert(raw);
+                    }
+                }
+            }
+            if !matches!(
+                f.op.as_str(),
+                "equals"
+                    | "contains"
+                    | "empty"
+                    | "filled"
+                    | "greater"
+                    | "less"
+                    | "duplicate"
+                    | "before"
+                    | "after"
+                    | "colour"
+                    | "display"
+                    | "month"
+                    | "quarter"
+                    | "year"
+            ) {
+                return Err(bad());
+            }
+            order.retain(|&r| {
+                let row = r as usize;
+                if row <= s.heading() {
+                    return true;
+                }
+                let text = s.raw(row, c);
+                match f.op.as_str() {
+                    "equals" => text == val,
+                    "contains" => val.is_empty() || contains(text, &needle),
+                    "empty" => text.is_empty(),
+                    "filled" => !text.is_empty(),
+                    "greater" => number(text).zip(test).is_some_and(|(x, y)| x > y),
+                    "less" => number(text).zip(test).is_some_and(|(x, y)| x < y),
+                    "before" => s.value(row, c).as_ref() < val,
+                    "after" => s.value(row, c).as_ref() > val,
+                    "display" | "month" | "quarter" | "year" => {
+                        summary::group(s.value(row, c), &f.op, &s.sheet().date_convention) == val
+                    }
+                    "colour" => s.looks().get(s.details(row, c).look).and_then(|l| l.fill.as_deref()) == Some(val),
+                    _ => repeated.contains(text),
+                }
+            });
+        }
+        for sort in q.sort.iter().rev() {
+            let c = self.cols[sort.col - 1];
+            if sort.number {
+                let values: Vec<_> = (0..s.rows()).map(|r| number(s.raw(r, c))).collect();
+                order[head..].sort_by(|&a, &b| {
+                    let (x, y) = (values[a as usize], values[b as usize]);
+                    if sort.desc {
+                        y.partial_cmp(&x)
+                    } else {
+                        x.partial_cmp(&y)
+                    }
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                });
+            } else {
+                order[head..].sort_by(|&a, &b| {
+                    let cmp = s.raw(a as usize, c).cmp(s.raw(b as usize, c));
+                    if sort.desc {
+                        cmp.reverse()
+                    } else {
+                        cmp
+                    }
+                });
+            }
+        }
+        self.order = order;
+        self.heading = head;
+        self.query = Some(q);
+        Ok(())
+    }
+    fn answer(&self, kind: &str, p: &Value, out: Option<&Path>, book: &changes::Book) -> Result<Value> {
+        let s = &self.store;
+        let rows = self.order.len();
+        let heading = self.heading;
+        let columns = self.cols.len();
+        let row = |i: usize| {
+            self.order
+                .get(i.wrapping_sub(1))
+                .copied()
+                .map(|n| n as usize)
+                .ok_or_else(bad)
+        };
+        let col = |i: usize| self.cols.get(i.wrapping_sub(1)).copied().ok_or_else(bad);
+        let index = |k: &str| p[k].as_u64().and_then(|v| usize::try_from(v).ok()).ok_or_else(bad);
+        match kind {
+            "table.open" | "table.preview" => {
+                let moves = book.moves(s);
+                let book = s.summary();
+                let mut remaining = 64 * 1024usize;
+                let headings = self
+                    .cols
+                    .iter()
+                    .take(512)
+                    .map(|&c| {
+                        let name = s.value(s.heading(), c);
+                        let end = name.floor_char_boundary(remaining.min(128).min(name.len()));
+                        remaining -= end;
+                        name[..end].to_string()
+                    })
+                    .collect::<Vec<_>>();
+                let used = used_rows(s, &self.order, &self.cols, heading);
+                Ok(
+                    json!({"rows":rows,"usedRows":used,"columns":columns,"heading":heading,"name":s.name(),"book":book,"headings":headings,
+        "widths":self.cols.iter().map(|&c|s.widths().get(c).copied().unwrap_or_default()).collect::<Vec<_>>(),
+        "sourceColumns":self.cols.iter().map(|&c|c+1).collect::<Vec<_>>(),"frozen":s.frozen_columns(),"frozenRows":s.frozen_rows(),
+        "aside":s.aside_summary(&moves),"notices":s.sheet().notices,"looks":s.looks().iter().take(256).collect::<Vec<_>>() }),
+                )
+            }
+            "table.chart" => ff_convert::workbook::edit::chart(&p["chart"], out.ok_or_else(bad)?),
+            "table.export" if self.preview => Err(bad()),
+            "table.export" => ff_convert::workbook::give_back::export(
+                s,
+                p,
+                out.ok_or(FfError::PermissionDenied)?,
+                &self.order,
+                &self.cols,
+                heading,
+            ),
+            "table.xlsx" => self.save_column(p, out),
+            "table.summary" => {
+                let config = &p["config"];
+                let field = |k: &str| config[k].as_u64().and_then(|v| usize::try_from(v).ok()).ok_or_else(bad);
+                let keys = match field("rows")? {
+                    0 => None,
+                    n => Some(col(n)?),
+                };
+                let cross = match field("columns")? {
+                    0 => None,
+                    i => Some(col(i)?),
+                };
+                if !p["calculated"].is_null() {
+                    let c = self.column(p)?;
+                    let order = &c.order[heading..];
+                    let records = order.iter().map(|&r| {
+                        let i = r as usize;
+                        (
+                            keys.map_or(Cow::Borrowed("All rows"), |c| s.value(i, c)),
+                            cross.map_or(Cow::Borrowed(""), |c| s.value(i, c)),
+                            "",
+                        )
+                    });
+                    let values = self.calculate(order, &c.formula)?;
+                    let mut values = values.iter().flatten();
+                    let mut sample = vec![];
+                    let mut result = summary::aggregate_with(config, records, &s.sheet().date_convention, |i, _| {
+                        let row = order[i] as usize;
+                        let value = *values.next().ok_or_else(bad)?;
+                        if sample.len() < 3 {
+                            sample.push(json!({"row":s.source_row(row),"value":value}));
+                        }
+                        Ok(Some(value))
+                    })?;
+                    result["sample"] = json!(sample);
+                    return Ok(result);
+                }
+                let values = col(field("values")?)?;
+                let records = self.order[heading..].iter().filter_map(|&r| {
+                    let i = r as usize;
+                    let key_val = keys.map_or(Cow::Borrowed("All rows"), |c| s.value(i, c));
+                    let cross_val = cross.map_or(Cow::Borrowed(""), |c| s.value(i, c));
+                    let metric = s.raw(i, values);
+                    let row_empty = !self.cols.iter().any(|&c| !s.raw(i, c).trim().is_empty());
+                    (!row_empty).then_some((key_val, cross_val, metric))
+                });
+                summary::aggregate(config, records, &s.sheet().date_convention)
+            }
+            "table.view" if !p["choices"].is_null() => {
+                let c = col(index("choices")?)?;
+                let mut values = std::collections::BTreeSet::new();
+                if rows <= 512 {
+                    for &r in &self.order[heading..] {
+                        let value = s.raw(r as usize, c);
+                        if value.len() > 1024 || values.len() > 100 {
+                            return Ok(json!({"choices":[]}));
+                        }
+                        if !value.is_empty() {
+                            values.insert(value);
+                        }
+                    }
+                }
+                Ok(json!({"choices":values}))
+            }
+            "table.view" => {
+                let used = used_rows(s, &self.order, &self.cols, heading);
+                Ok(json!({"rows":rows,"usedRows":used,"heading":heading}))
+            }
+            "table.link" => {
+                let (top, left, height, width) = (index("row")?, index("column")?, index("height")?, index("width")?);
+                if top == 0
+                    || top > 5_000_000
+                    || left == 0
+                    || left > 16_384
+                    || !(1..=50).contains(&height)
+                    || !(1..=16).contains(&width)
+                    || height * width > 200
+                    || left + width - 1 > s.columns()
+                    || (left..left + width).any(|c| s.hidden_columns().contains(&c))
+                {
+                    return Err(bad());
+                }
+                // A reference uses source coordinates, never the positions in
+                // a filtered view. Refuse holes and hidden data.
+                let start = (0..s.rows()).find(|&r| s.source_row(r) == top).ok_or_else(bad)?;
+                let mut data = Vec::new();
+                let mut bytes = 0;
+                for i in 0..height {
+                    if s.source_row(start + i) != top + i || s.hidden_rows().contains(&(top + i)) {
+                        return Err(bad());
+                    }
+                    let mut line = Vec::new();
+                    for c in left - 1..left - 1 + width {
+                        let text = s.details(start + i, c).text;
+                        bytes += text.len();
+                        if bytes > 16384 {
+                            return Err(FfError::invalid("Choose a smaller table to link."));
+                        }
+                        line.push(text);
+                    }
+                    data.push(line);
+                }
+                Ok(json!({"rows":data}))
+            }
+            "table.window" => {
+                let numbers = |key: &str| serde_json::from_value::<Vec<usize>>(p[key].clone()).map_err(|_| bad());
+                let rr = numbers("rows")?;
+                let cc = numbers("columns")?;
+                if rr.len() > 512 || cc.len() > 256 || rr.len() * cc.len() > 16384 {
+                    return Err(bad());
+                }
+                let copy = p["copy"] == true;
+                let full = p["full"] == true;
+                let mut data = Vec::with_capacity(rr.len());
+                let mut bytes = 0;
+                let mut known = self.tones.lock().unwrap_or_else(|e| e.into_inner());
+                let (_, tones) = match &mut *known {
+                    Some(old) if old.0 == book.revision() => old,
+                    slot => slot.insert((book.revision(), s.tones())),
+                };
+                for i in rr {
+                    let r = row(i)?;
+                    let mut toned = BTreeMap::new();
+                    let mut cells = vec![];
+                    let mut values = Vec::with_capacity(cc.len());
+                    let mut styles = Vec::with_capacity(cc.len());
+                    let mut extra = BTreeMap::new();
+                    let mut notes = Vec::new();
+                    for &j in &cc {
+                        let c = col(j)?;
+                        let cell = s.details(r, c);
+                        let mut text = cell.text;
+                        if !copy && text.len() > 4096 {
+                            text.truncate(text.floor_char_boundary(4096));
+                            text.push('…');
+                        }
+                        bytes += text.len();
+                        if full {
+                            let raw = cell.raw;
+                            bytes += raw.len() + cell.formula.as_ref().map_or(0, String::len);
+                            cells.push(json!([cell.kind, raw, cell.formula]));
+                        }
+                        if bytes >= MAX_REPLY {
+                            return Err(FfError::invalid("Select a smaller part of the sheet."));
+                        }
+                        values.push(text);
+                        if let Some(appearance) = book.style(s, r, c) {
+                            extra.insert(j, appearance);
+                        }
+                        if let Some(tone) = tones.get(&(r, c)) {
+                            toned.insert(j, tone);
+                        }
+                        if book
+                            .attached(s, "note", r, c)
+                            .or(s.comment(r, c))
+                            .is_some_and(|t| !t.is_empty())
+                        {
+                            notes.push(j);
+                        }
+                        styles.push((cell.kind, cell.look, cell.doubtful && cell.formula.is_some()));
+                    }
+                    data.push(json!({"row":i,"source":s.source_row(r),"values":values,"styles":styles,"extra":extra,"notes":notes,"tones":toned,"cells":cells}));
+                }
+                let mut reply = json!({"data":data});
+                if !p["suggest"].is_null() {
+                    reply["suggested"] = book.suggest(self, &p["suggest"])?;
+                }
+                if p["charts"] == true {
+                    reply["charts"] = book.charts(self)?;
+                }
+                Ok(reply)
+            }
+            "table.cell" => {
+                let r = row(index("row")?)?;
+                let c = col(index("column")?)?;
+                Ok(
+                    json!({"source":s.source_row(r),"cell":s.details(r,c),"style":book.style(s,r,c),
+                        "comment":book.attached(s,"note",r,c).or(s.comment(r,c)),
+                        "link":book.attached(s,"link",r,c).or(s.link(r,c)),
+                        "check":s.check_shown(r,c,&book.moves(s)),"loose":s.unlocked(r,c),
+                        "open":!s.protected()||s.unlocked(r,c)}),
+                )
+            }
+            "table.position" if !p["direction"].is_null() => {
+                let direction = p["direction"].as_str().ok_or_else(bad)?;
+                let (mut r, mut c) = (index("row")?, index("column")?);
+                row(r)?;
+                col(c)?;
+                let filled = |r: usize, c: usize| Ok::<_, FfError>(!s.value(row(r)?, col(c)?).is_empty());
+                let (from, mut before) = (filled(r, c)?, (r, c));
+                // From inside a filled block to its end, and otherwise to the next filled cell.
+                let mut inside = None;
+                loop {
+                    match direction {
+                        "up" if r > 1 => r -= 1,
+                        "down" if r < rows => r += 1,
+                        "left" if c > 1 => c -= 1,
+                        "right" if c < columns => c += 1,
+                        "up" | "down" | "left" | "right" => break,
+                        _ => return Err(bad()),
+                    }
+                    let here = filled(r, c)?;
+                    if *inside.get_or_insert(from && here) {
+                        if !here {
+                            (r, c) = before;
+                            break;
+                        }
+                    } else if here {
+                        break;
+                    }
+                    before = (r, c);
+                }
+                Ok(json!({"row":r,"column":c}))
+            }
+            // The last row and column with something in them. What is printed ends there.
+            "table.position" if p["end"] == true => {
+                let last = |&r: &u32| self.cols.iter().rposition(|&c| !s.raw(r as usize, c).is_empty());
+                let end = self.order.iter().rposition(|r| last(r).is_some()).map_or(0, |i| i + 1);
+                let column = if end > 50_000 {
+                    columns
+                } else {
+                    self.order[..end].iter().filter_map(last).max().map_or(0, |i| i + 1)
+                };
+                Ok(json!({"row":end,"column":column}))
+            }
+            "table.position" => {
+                let source = index("source")?;
+                let pos = self.order.iter().position(|&i| s.source_row(i as usize) == source);
+                Ok(json!({"row":pos.map(|n|n+1)}))
+            }
+            "table.find" => {
+                let key = p["needle"]
+                    .as_str()
+                    .filter(|v| !v.is_empty() && v.len() <= 1024)
+                    .ok_or_else(bad)?;
+                let key = lower(key);
+                let start = p["after"].as_u64().unwrap_or_default() as usize;
+                self.find(&key, start)
+            }
+            "table.selection" => {
+                let a: Range = serde_json::from_value(p["range"].clone()).map_err(|_| bad())?;
+                if a.first_row > a.last_row
+                    || a.first_column > a.last_column
+                    || a.last_row > rows
+                    || a.last_column > columns
+                {
+                    return Err(bad());
+                }
+                let (mut sum, mut correction, mut count, mut numbers, mut min, mut max) =
+                    (0.0, 0.0, 0u64, 0u64, f64::INFINITY, f64::NEG_INFINITY);
+                for i in a.first_row..=a.last_row {
+                    let r = row(i)?;
+                    for j in a.first_column..=a.last_column {
+                        let value = s.raw(r, col(j)?);
+                        count += u64::from(!value.is_empty());
+                        if let Some(x) = number(value) {
+                            let y = x - correction;
+                            let t = sum + y;
+                            correction = (t - sum) - y;
+                            sum = t;
+                            numbers += 1;
+                            min = min.min(x);
+                            max = max.max(x);
+                        }
+                    }
+                }
+                Ok(
+                    json!({"count":count,"sum":(numbers>0).then_some(sum),"average":sum/numbers as f64,"min":min,"max":max}),
+                )
+            }
+            "table.csv" => {
+                if self.preview {
+                    return Err(bad());
+                }
+                let mut dest = BufWriter::new(File::create(out.ok_or_else(bad)?)?);
+                for &r in &self.order {
+                    for (j, &c) in self.cols.iter().enumerate() {
+                        if j > 0 {
+                            dest.write_all(b",")?;
+                        }
+                        let text = ff_convert::data::safe_spreadsheet_text(&s.value(r as usize, c));
+                        if text.contains([',', '"', '\r', '\n']) {
+                            write!(dest, "\"{}\"", text.replace('"', "\"\""))?;
+                        } else {
+                            dest.write_all(text.as_bytes())?;
+                        }
+                    }
+                    dest.write_all(b"\r\n")?;
+                }
+                dest.flush()?;
+                Ok(json!({"rows":rows}))
+            }
+            _ => Err(bad()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn only_doubtful_formula_values_are_marked_in_the_requested_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = Input {
+            path: dir.path().join("prices.csv"),
+            name: "prices.csv".into(),
+            ..Default::default()
+        };
+        std::fs::write(&file.path, "Price,Cost\n3,27\n").unwrap();
+        let mut session = Window::default();
+        session.run("table.open", &file, &json!({}), None).unwrap();
+        let store = &mut session.0.as_mut().unwrap().store;
+        let mut old = store.details(1, 1);
+        old.formula = Some("UNSUPPORTED(9)".to_owned());
+        old.doubtful = true;
+        store.changes(std::collections::HashMap::from([((1, 1), old)]));
+        let result = session
+            .run("table.window", &file, &json!({"rows":[2],"columns":[1,2]}), None)
+            .unwrap();
+        assert_eq!(result["data"][0]["styles"][0][2], false);
+        assert_eq!(result["data"][0]["styles"][1][2], true);
+        assert_eq!(result["data"][0]["values"][1], "27");
+    }
+    #[test]
+    fn a_number_format_shows_at_once_and_clearing_it_brings_back_the_plain_value() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = Input {
+            path: dir.path().join("prices.csv"),
+            name: "prices.csv".into(),
+            ..Default::default()
+        };
+        std::fs::write(&file.path, "Price\n1234.5\n").unwrap();
+        let mut session = Window::default();
+        let mut style = |style: Value| {
+            let edit = json!({"view":true,"edits":[{"row":2,"column":1,"style":style}]});
+            session.run("table.change", &file, &edit, None).unwrap();
+            let data = session
+                .run("table.window", &file, &json!({"rows":[2],"columns":[1]}), None)
+                .unwrap()["data"][0]
+                .clone();
+            (
+                data["values"][0].as_str().unwrap().to_owned(),
+                data["extra"]["1"].clone(),
+            )
+        };
+        let euro = json!({"bold":true,"format":"currency","symbol":"€","decimals":1});
+        assert_eq!(style(euro).0, "€1,234.5");
+        let (text, look) = style(json!({"decimals":0,"format":"percent"}));
+        assert_eq!(text, "123450%");
+        assert_eq!(look["bold"], true);
+        let (text, look) = style(json!({"reset":true,"format":"general"}));
+        assert_eq!(text, "1234.5");
+        assert!(look["bold"].is_null() && look["decimals"].is_null());
+    }
+    #[test]
+    fn a_renamed_sheet_keeps_its_edits_through_undo_redo_and_saving() {
+        use ff_convert::workbook::{edit, save};
+        let dir = tempfile::tempdir().unwrap();
+        let blank = dir.path().join("blank.xlsx");
+        save::blank(File::create(&blank).unwrap()).unwrap();
+        let file = Input {
+            path: dir.path().join("two.xlsx"),
+            name: "two.xlsx".into(),
+            ..Default::default()
+        };
+        let make = json!({"sheet":"Data","edits":[{"row":1,"column":1,"kind":"text","value":"Item"}],
+            "steps":[{"op":"copySheet","name":"Other"}]});
+        edit::run(&blank, "two.xlsx", &make, Some(&file.path)).unwrap();
+        let mut session = Window::default();
+        let mut run = |kind: &str, p: Value| {
+            session
+                .run(kind, &file, &p, None)
+                .unwrap_or_else(|e| panic!("{kind} {p}: {e:?}"))
+        };
+        let typed = |sheet: &str, value: &str| json!({"sheet":sheet,"edits":[{"row":2,"column":1,"kind":"text","value":value}]});
+        run("table.change", typed("Other", "elsewhere"));
+        run("table.change", typed("Data", "before"));
+        let rename = json!({"sheet":"Data","operation":"layout","step":{"op":"renameSheet","name":"Budget"}});
+        let state = run("table.change", rename);
+        assert_eq!(state["name"], "Budget");
+        assert_eq!(state["canUndo"], true);
+        assert_eq!(state["changes"], 3);
+        run("table.change", typed("Data", "after"));
+        let cell = json!({"sheet":"Data","row":2,"column":1});
+        assert_eq!(run("table.cell", cell.clone())["cell"]["raw"], "after");
+        run("table.history", json!({"sheet":"Data","act":"undo"}));
+        assert_eq!(run("table.cell", cell.clone())["cell"]["raw"], "before");
+        let state = run("table.history", json!({"sheet":"Data","act":"undo"}));
+        assert_eq!(state["name"], "Data");
+        run("table.history", json!({"sheet":"Data","act":"redo"}));
+        let state = run("table.history", json!({"sheet":"Data","act":"redo"}));
+        assert_eq!(state["name"], "Budget");
+        let state = run("table.open", json!({"sheet":"Other"}))["state"].clone();
+        assert_eq!(state["changedSheets"], json!(["Data", "Other"]));
+        assert_eq!(run("table.cell", cell)["cell"]["raw"], "after");
+        let out = dir.path().join("saved.xlsx");
+        session.run("table.save", &file, &json!({}), Some(&out)).unwrap();
+        for (sheet, value) in [("Budget", "after"), ("Other", "elsewhere")] {
+            let saved = Store::open(File::open(&out).unwrap(), "saved.xlsx", sheet, &Default::default()).unwrap();
+            assert_eq!((saved.name(), saved.raw(1, 0)), (sheet, value));
+        }
+    }
+    #[test]
+    fn formulas_show_and_accept_the_new_name_of_a_sheet() {
+        use ff_convert::workbook::{edit, save};
+        let dir = tempfile::tempdir().unwrap();
+        let blank = dir.path().join("blank.xlsx");
+        save::blank(File::create(&blank).unwrap()).unwrap();
+        let file = Input {
+            path: dir.path().join("two.xlsx"),
+            name: "two.xlsx".into(),
+            ..Default::default()
+        };
+        let first = dir.path().join("first.xlsx");
+        let make = json!({"sheet":"Data","edits":[{"row":1,"column":1,"kind":"number","value":"4"}],
+            "steps":[{"op":"copySheet","name":"Other"}]});
+        edit::run(&blank, "two.xlsx", &make, Some(&first)).unwrap();
+        let formula = |row: usize, value: &str| json!({"sheet":"Other","edits":[{"row":row,"column":1,"kind":"formula","value":value}]});
+        edit::run(&first, "two.xlsx", &formula(1, "=Data!A1+1"), Some(&file.path)).unwrap();
+        let mut session = Window::default();
+        let mut run = |kind: &str, p: Value| {
+            session
+                .run(kind, &file, &p, None)
+                .unwrap_or_else(|e| panic!("{kind} {p}: {e:?}"))
+        };
+        let cell = |row: usize| json!({"sheet":"Other","row":row,"column":1});
+        run(
+            "table.change",
+            json!({"sheet":"Data","operation":"layout","step":{"op":"renameSheet","name":"Spring visits"}}),
+        );
+        assert_eq!(run("table.cell", cell(1))["cell"]["formula"], "'Spring visits'!A1+1");
+        run("table.change", formula(2, "='Spring visits'!A1*3"));
+        let seen = run("table.cell", cell(2))["cell"].clone();
+        assert_eq!(
+            (&seen["formula"], &seen["raw"]),
+            (&json!("'Spring visits'!A1*3"), &json!("12"))
+        );
+        run(
+            "table.change",
+            json!({"sheet":"Data","operation":"layout","step":{"op":"insertRow","at":1}}),
+        );
+        assert_eq!(run("table.cell", cell(2))["cell"]["formula"], "'Spring visits'!A2*3");
+        run("table.history", json!({"sheet":"Data","act":"undo"}));
+        run("table.history", json!({"sheet":"Data","act":"undo"}));
+        assert_eq!(run("table.cell", cell(2))["cell"]["formula"], "Data!A1*3");
+        run("table.history", json!({"sheet":"Data","act":"redo"}));
+        run("table.cell", cell(2));
+        let out = dir.path().join("saved.xlsx");
+        session
+            .run("table.save", &file, &json!({"sheet":"Other"}), Some(&out))
+            .unwrap();
+        let saved = Store::open(File::open(&out).unwrap(), "saved.xlsx", "Other", &Default::default()).unwrap();
+        for (row, formula, value) in [(0, "'Spring visits'!A1+1", "5"), (1, "'Spring visits'!A1*3", "12")] {
+            assert_eq!(saved.details(row, 0).formula.as_deref(), Some(formula));
+            assert_eq!(saved.raw(row, 0), value);
+        }
+    }
+    #[test]
+    fn a_hidden_or_duplicated_sheet_is_saved_with_its_edits() {
+        use ff_convert::workbook::{edit, save};
+        let dir = tempfile::tempdir().unwrap();
+        let blank = dir.path().join("blank.xlsx");
+        save::blank(File::create(&blank).unwrap()).unwrap();
+        let file = Input {
+            path: dir.path().join("two.xlsx"),
+            name: "two.xlsx".into(),
+            ..Default::default()
+        };
+        let make = json!({"sheet":"Data","edits":[{"row":1,"column":1,"kind":"text","value":"Item"}],
+            "steps":[{"op":"copySheet","name":"Other"}]});
+        edit::run(&blank, "two.xlsx", &make, Some(&file.path)).unwrap();
+        for (step, sheet, hidden) in [
+            (json!({"op":"hideSheet"}), "Data", true),
+            (json!({"op":"copySheet","name":"Data 2"}), "Data 2", false),
+        ] {
+            let mut session = Window::default();
+            let edit = json!({"sheet":"Data","edits":[{"row":2,"column":1,"kind":"text","value":"kept"}]});
+            session.run("table.change", &file, &edit, None).unwrap();
+            let layout = json!({"sheet":"Data","operation":"layout","step":step});
+            session.run("table.change", &file, &layout, None).unwrap();
+            let out = dir.path().join("saved.xlsx");
+            session
+                .run("table.save", &file, &json!({"sheet":"Data"}), Some(&out))
+                .unwrap();
+            let saved = Store::open(File::open(&out).unwrap(), "saved.xlsx", sheet, &Default::default()).unwrap();
+            assert_eq!(saved.raw(1, 0), "kept");
+            let sheets = saved.summary().sheets;
+            assert_eq!(sheets.iter().find(|s| s.name == sheet).unwrap().hidden, hidden);
+        }
+    }
+    #[test]
+    fn projected_calculations_follow_source_lines_and_the_chosen_separator() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = Input {
+            path: dir.path().join("lists.csv"),
+            name: "lists.csv".into(),
+            password: Default::default(),
+        };
+        std::fs::write(&file.path, "Name;Qty;Price\n\"Class\nvisit\";4;3\nTrip;3;5\n").unwrap();
+        let mut session = Window::default();
+        let mut p = json!({"sourceRows":[4,2],"calculated":{"name":"Cost","expression":"=B2*C2"},
+            "options":{"delimiter":";","headerRow":0},"config":{"rows":1,"columns":0,"values":-1,"period":"display","calc":"sum"}});
+        let summary = session.run("table.summary", &file, &p, None).unwrap();
+        assert_eq!(summary["total"], 27.0);
+        assert_eq!(summary["sample"][0]["row"], 4);
+        assert_eq!(summary["sample"][0]["value"], 15.0);
+        p["sourceRows"] = json!([2, 3]);
+        assert!(session.run("table.summary", &file, &p, None).is_err());
+    }
+    #[test]
+    fn windows_filter_and_restore_source_rows_without_serializing_the_table() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = Input {
+            path: dir.path().join("classes.csv"),
+            name: "classes.csv".into(),
+            password: Default::default(),
+        };
+        let mut csv = "Id,Campus,Count\n".to_string();
+        for i in 1..=1000 {
+            csv.push_str(&format!(
+                "{i:06},{},{}\n",
+                if i % 2 == 0 { "Cork" } else { "Dublin" },
+                1001 - i
+            ));
+        }
+        std::fs::write(&file.path, &csv).unwrap();
+        let mut session = Window::default();
+        let call = |s: &mut Window, a: &str, p: Value| s.run(a, &file, &p, None).unwrap();
+        let meta = call(&mut session, "table.open", json!({}));
+        assert_eq!(meta["rows"], 1001);
+        let linked = call(
+            &mut session,
+            "table.link",
+            json!({"row":2,"column":1,"width":2,"height":2}),
+        );
+        assert_eq!(linked["rows"], json!([["000001", "Dublin"], ["000002", "Cork"]]));
+        assert!(session
+            .run(
+                "table.link",
+                &file,
+                &json!({"row":1001,"column":1,"width":2,"height":2}),
+                None
+            )
+            .is_err());
+        assert!(!meta.to_string().contains("Dublin"));
+        let p = json!({"rows":[1,500,501],"columns":[1,2],"version":2});
+        let portion = call(&mut session, "table.window", p);
+        assert_eq!(portion["data"][2]["values"][0], "000500");
+        assert_eq!(portion["version"], 2);
+        assert!(!portion.to_string().contains("000501"));
+        let query = json!({"filters":[{"col":2,"op":"equals","value":"Cork"}],"sort":[{"col":3,"number":true}]});
+        let p = json!({"query":query,"rows":[1,2,501],"columns":[1,2],"version":3});
+        let loaded = call(&mut session, "table.view", p.clone());
+        assert_eq!(loaded["rows"], 501);
+        let result = call(&mut session, "table.window", p.clone());
+        assert_eq!(result["data"][1]["source"], 1001);
+        assert_eq!(result["data"][2]["source"], 3);
+        let mut restored = Window::default();
+        assert_eq!(call(&mut restored, "table.window", p), result);
+        assert_eq!(
+            call(&mut restored, "table.find", json!({"query":query,"needle":"000998"}))["row"],
+            3
+        );
+        assert_eq!(
+            call(
+                &mut restored,
+                "table.selection",
+                json!({"query":query,"range":{"firstRow":2,"lastRow":501,"firstColumn":3,"lastColumn":3}})
+            )["sum"],
+            250000.0
+        );
+        assert_eq!(call(&mut session, "table.view", json!({}))["rows"], 1001);
+        assert_eq!(std::fs::read_to_string(file.path).unwrap(), csv);
+    }
+    #[test]
+    fn summaries_respect_the_view_and_drill_back_to_original_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = Input {
+            path: dir.path().join("sales.csv"),
+            name: "sales.csv".into(),
+            password: Default::default(),
+        };
+        std::fs::write(&file.path, "Day,Place,Amount,State\n2025-01-01,Cork,2,paid\n2025-03-01,Cork,7,open\n2025-02-01,Limerick,4,paid\n2025-04-04,Cork,6,paid\n2025-01-03,Cork,3,paid\n").unwrap();
+        let mut session = Window::default();
+        let mut p = json!({"query":{"filters":[{"col":4,"op":"equals","value":"paid"}],"sort":[]},
+            "config":{"rows":1,"columns":2,"values":3,"calc":"sum","period":"quarter"}});
+        let answer = session.run("table.summary", &file, &p, None).unwrap();
+        assert_eq!(answer["count"], 4);
+        assert_eq!(answer["rows"][0]["label"], "2025 Q1");
+        assert_eq!(answer["rows"][0]["values"], json!([5.0, 4.0]));
+        assert_eq!(answer["totals"], json!([11.0, 4.0]));
+        assert_eq!(answer["total"], 15.0);
+        let filters = p["query"]["filters"].as_array_mut().unwrap();
+        filters.push(json!({"col":1,"op":"quarter","value":"2025 Q1"}));
+        filters.push(json!({"col":2,"op":"display","value":"Cork"}));
+        p["rows"] = json!([2, 3]);
+        p["columns"] = json!([3]);
+        let detail = session.run("table.window", &file, &p, None).unwrap();
+        assert_eq!(detail["data"][0]["source"], 2);
+        assert_eq!(detail["data"][1]["source"], 6);
+        p["config"]["values"] = json!(0);
+        assert!(session.run("table.summary", &file, &p, None).is_err());
+    }
+    #[test]
+    fn the_end_of_a_sheet_is_its_last_filled_row_and_column() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = Input {
+            path: dir.path().join("new.xlsx"),
+            name: "new.xlsx".into(),
+            password: Default::default(),
+        };
+        ff_convert::workbook::save::blank(File::create(&file.path).unwrap()).unwrap();
+        let mut session = Window::default();
+        let mut run = |kind: &str, p: Value| session.run(kind, &file, &p, None).unwrap();
+        let end = |run: &mut dyn FnMut(&str, Value) -> Value| {
+            let reply = run("table.position", json!({"end":true}));
+            [reply["row"].clone(), reply["column"].clone()]
+        };
+        assert_eq!(end(&mut run), [0, 0]);
+        for (row, column) in [(9, 2), (4, 5)] {
+            let edit = json!({"edits":[{"row":row,"column":column,"kind":"text","value":"x"}]});
+            run("table.change", edit);
+        }
+        assert_eq!(end(&mut run), [9, 5]);
+    }
+    #[test]
+    fn directed_jumps_use_filtered_positions_and_stop_at_sheet_edges() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = Input {
+            path: dir.path().join("notes.csv"),
+            name: "notes.csv".into(),
+            password: Default::default(),
+        };
+        std::fs::write(&file.path, "Flag,Note,Id\nyes,,1\nno,Skip,2\nyes,,3\nyes,0,4\nyes,,5\n").unwrap();
+        let mut session = Window::default();
+        let mut jump = |row: usize, column: usize, direction: &str| {
+            session.run(
+                "table.position",
+                &file,
+                &json!({"query":{"filters":[{"col":1,"op":"equals","value":"yes"}],"sort":[]},
+                "row":row,"column":column,"direction":direction}),
+                None,
+            )
+        };
+        assert_eq!(jump(1, 2, "down").unwrap()["row"], 4);
+        assert_eq!(jump(4, 2, "down").unwrap()["row"], 5);
+        assert_eq!(jump(4, 2, "up").unwrap()["row"], 1);
+        assert_eq!(jump(2, 1, "right").unwrap()["column"], 3);
+        assert_eq!(jump(2, 3, "left").unwrap()["column"], 1);
+        assert_eq!(jump(1, 1, "down").unwrap()["row"], 5);
+        assert_eq!(jump(1, 1, "right").unwrap()["column"], 3);
+        assert_eq!(jump(3, 3, "left").unwrap()["column"], 1);
+        assert_eq!(jump(4, 3, "up").unwrap()["row"], 1);
+        assert!(jump(0, 2, "up").is_err());
+        assert!(jump(1, 2, "sideways").is_err());
+    }
+    #[test]
+    fn copying_takes_complete_values_or_refuses_the_range() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = Input {
+            path: dir.path().join("notes.csv"),
+            name: "notes.csv".into(),
+            password: Default::default(),
+        };
+        let text = "林".repeat(2000);
+        std::fs::write(&file.path, format!("Note,Id\n{text},1\n{},2\n", "x".repeat(MAX_REPLY))).unwrap();
+        let mut session = Window::default();
+        let mut p = json!({"rows":[2],"columns":[1]});
+        let displayed = session.run("table.window", &file, &p, None).unwrap();
+        assert!(displayed["data"][0]["values"][0].as_str().unwrap().ends_with('…'));
+        p["copy"] = json!(true);
+        let copied = session.run("table.window", &file, &p, None).unwrap();
+        assert_eq!(copied["data"][0]["values"][0], text);
+        p["rows"] = json!([3]);
+        assert!(session.run("table.window", &file, &p, None).is_err());
+    }
+    #[test]
+    fn a_huge_window_or_unbounded_reply_is_declined() {
+        assert!(bounded(json!({"text":"x".repeat(1_048_576)})).is_err());
+        assert!(bounded(json!({"text":"x".repeat(200)})).is_ok());
+    }
+}

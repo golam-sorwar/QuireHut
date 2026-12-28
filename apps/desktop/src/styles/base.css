@@ -38,6 +38,18 @@
   --r-s: 6px;
   --r: 9px;
   --r-l: 14px;
+  --gap-1: 4px;
+  --gap-2: 8px;
+  --gap-3: 12px;
+  --gap-4: 16px;
+  --gap-5: 24px;
+  --gap-6: 32px;
+  --text-s: 12px;
+  --text: 13px;
+  --text-m: 14px;
+  --text-l: 16px;
+  --text-xl: 20px;
+  --text-2xl: 28px;
   --fast: 120ms;
   --slow: 180ms;
   --ease: cubic-bezier(0.2, 0.7, 0.3, 1);
@@ -766,7 +778,7 @@ input::-webkit-inner-spin-button {
   }
 }
 
-/* One colour for each studio, for the chosen item and small accents. */
+/* One colour for each studio, for the chosen item and small accents. Docs: architecture.md, "Studio design". */
 [data-studio] {
   --start: #1fa06b;
   --end: #0c6645;
@@ -784,6 +796,12 @@ input::-webkit-inner-spin-button {
   --end: #2350bd;
   --light: #e6edff;
   --accent: #2350bd;
+}
+[data-studio='api'] {
+  --start: #9270f4;
+  --end: #5d3bc4;
+  --light: #efeafd;
+  --accent: #42289c;
 }
 :root[data-theme='dark'] [data-studio] {
   --accent: color-mix(in srgb, var(--start), white 55%);

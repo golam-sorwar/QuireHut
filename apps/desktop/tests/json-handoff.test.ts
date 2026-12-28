@@ -30,7 +30,7 @@ it('passes only the visible columns and filtered rows without a floating point c
   const selector = w.get('select');
   (selector.element as HTMLSelectElement).selectedIndex = 3;
   await selector.trigger('change');
-  await click('Open in Data Studio');
+  await click('Open in Spreadsheet Studio');
   const result = vi.mocked(openReviewedTable).mock.calls[0]![0];
   expect(result.headers).toEqual(['code', 'id', 'total']);
   expect(result.rows).toEqual([{ sourceRow: 1, cells: ['00123', '12345678901234567890', '1.00'] }]);

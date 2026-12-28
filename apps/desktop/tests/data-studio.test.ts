@@ -382,9 +382,9 @@ describe('column mapping suggestions and validation', () => {
     );
 
     expect(errors).toEqual([
-      'Right column "MissingRef" is missing from the right table.',
-      'Left column "GhostAmount" is missing from the left table.',
-      'Mark at least one mapped column as a Key to match rows.',
+      'The second table has no column named "MissingRef".',
+      'The first table has no column named "GhostAmount".',
+      'Choose at least one column that identifies a row.',
     ]);
   });
 });
@@ -642,8 +642,8 @@ describe('DataStudio component', () => {
     const wrapper = mount(DataStudio, { props: {} });
     expect(run).not.toHaveBeenCalled();
     expect(wrapper.find('#pasted-cells').exists()).toBe(false);
-    await wrapper.get('button[aria-label="Paste cells into left table"]').trigger('click');
-    const useLeft = () => wrapper.findAll('button').find((b) => b.text() === 'Use as left table');
+    await wrapper.get('button[aria-label="Paste cells into first table"]').trigger('click');
+    const useLeft = () => wrapper.findAll('button').find((b) => b.text() === 'Use as first table');
     expect(useLeft()?.attributes('disabled')).toBeDefined();
     await wrapper.get('#pasted-cells').setValue('Name\nAda\n');
     expect(useLeft()?.attributes('disabled')).toBeUndefined();
@@ -651,7 +651,7 @@ describe('DataStudio component', () => {
     await flushPromises();
     expect(run).toHaveBeenCalledOnce();
     expect(wrapper.find('#pasted-cells').exists()).toBe(false);
-    expect(wrapper.text()).toContain('clipboard');
+    expect(wrapper.text()).toContain('Pasted cells');
     expect(wrapper.text()).toContain('JSON, XML, HTML or Markdown');
     run.mockRestore();
     wrapper.unmount();

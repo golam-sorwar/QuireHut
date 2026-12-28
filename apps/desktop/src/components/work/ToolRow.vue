@@ -23,7 +23,8 @@ function measure() {
   const sizes = groups.value.map((g) => ({ rank: g.rank, width: g.width() + 1 }));
   // Tools outside a group always stay, so their room is taken first. An empty stretch gives way.
   for (const el of row.value!.children)
-    if (!el.matches('.tool-group, .more, .grow')) sizes.push({ rank: 0, width: (el as HTMLElement).offsetWidth + 7 });
+    if (!el.matches('.tool-group, .more, .grow'))
+      sizes.push({ rank: 0, width: (el as HTMLElement).offsetWidth + (el.matches('.separator') ? 7 : 1) });
   let gone = fitting(sizes, room);
   if (gone.size) gone = fitting(sizes, room - 40);
   for (const g of groups.value) g.shown.value = !gone.has(g.rank);

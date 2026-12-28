@@ -18,7 +18,7 @@ const CleanView = defineAsyncComponent(() => import('./CleanView.vue')),
   FormBuilder = defineAsyncComponent(() => import('./FormBuilder.vue')),
   RedactMany = defineAsyncComponent(() => import('./RedactMany.vue'));
 const CaptureView = defineAsyncComponent(() => import('./CaptureView.vue'));
-const DataStudio = defineAsyncComponent(() => import('./DataStudio.vue'));
+const SpreadsheetStudio = defineAsyncComponent(() => import('./SpreadsheetStudio.vue'));
 const FilesView = defineAsyncComponent(() => import('./FilesView.vue'));
 const SystemCareView = defineAsyncComponent(() => import('./SystemCareView.vue'));
 const DevToolsView = defineAsyncComponent(() => import('./DevToolsView.vue'));
@@ -89,10 +89,11 @@ const form = computed(() => {
         :quick="tab.values?.action === 'quick'"
         :new-note="tab.values?.action === 'new'"
         :note-id="String(tab.values?.noteId ?? '')"
-        :route-serial="Number(tab.values?.routeSerial ?? 0)" /><DataStudio
+        :route-serial="Number(tab.values?.routeSerial ?? 0)" /><SpreadsheetStudio
         v-else-if="tab.tool === 'data-studio'"
         :id="tab.id"
         :files="tab.files"
+        :as-sheet="tab.values?.asSheet === true"
         :compare="tab.values?.compare === true"
         :initial-left="reviewedTables.get(tab.id) ?? null" /><CaptureView
         v-else-if="tab.tool === 'capture'"

@@ -128,6 +128,7 @@ describe('review decisions and a crash', () => {
   it('come back on the same comparison, and the old notes go after the new ones are written', async () => {
     const w = await reopened(reviewCheck(compared()));
     expect(stats(w).join()).toContain('Matched');
+    expect(w.get('.steps [aria-selected="true"]').text()).toBe('3. Review');
     const written = kept.findIndex((k) => k.from);
     const forgotten = kept.findIndex((k) => k.do === 'forgetUnsaved');
     expect(written).toBeGreaterThanOrEqual(0);
@@ -268,7 +269,7 @@ it('targets every column only for an explicit All columns replacement', async ()
   expect(kept.at(-1)?.from?.transforms.left.steps[0]).toMatchObject({ op: 'find-replace', column: null, find: 'needle' });
   await op.setValue('sort');
   expect((column.element as HTMLSelectElement).value).toBe('id');
-  await click(w, 'Right');
+  await click(w, 'right.csv');
   await click(w, 'Add step');
   expect(kept.at(-1)?.from?.transforms.right.steps[0]).toMatchObject({ op: 'sort', column: 'ref' });
   w.unmount();

@@ -22,6 +22,15 @@ pub const CONTENT: [&str; 49] = [
     "log", "srt", "vtt",
 ];
 
+/// Whether a file that was read as plain text is an ordinary document. Settings, keys, certificates and
+/// signatures stay out of the list. Tables and drawings that only open inside the application are on it.
+pub(crate) fn ordinary(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+        let e = e.to_ascii_lowercase();
+        e != "p7s" && (CONTENT.contains(&e.as_str()) || matches!(e.as_str(), "tsv" | "svg"))
+    })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "lowercase")]
 #[ts(export)]

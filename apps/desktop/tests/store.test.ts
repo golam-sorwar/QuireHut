@@ -52,8 +52,21 @@ describe('tabs', () => {
       ['convert-video', 'video'],
       ['convert-audio', 'audio'],
       ['markdown-studio', 'text'],
-      ['office-to-pdf', 'office'],
+      ['data-studio', 'office'],
     ]);
+  });
+  it('opens CSV, TSV and workbooks individually, reuses their open handles, and keeps direct conversion', async () => {
+    const files = ['orders.CSV', 'figures.tsv', 'book.XLSX'].map((name) => ({ name, handle: name, info: null }) as OpenedFile);
+    await store.openFiles(files);
+    expect(store.tabs.slice(1)).toMatchObject(
+      files.map((f) => ({ kind: 'tool', title: f.name, tool: 'data-studio', files: [f] })),
+    );
+    const file = files[1]!;
+    await store.reopen({ file, id: 'h', name: file.name, folder: '', at: 1, what: 'opened' });
+    expect(store.tabs).toHaveLength(4);
+    expect(store.activeId.value).toBe(store.tabs[2]!.id);
+    store.openTool('sheets-to-pdf', [files[2]!]);
+    expect(store.tabs.at(-1)).toMatchObject({ kind: 'tool', tool: 'sheets-to-pdf', files: [files[2]] });
   });
   it('keeps a document sent while a close question is waiting', async () => {
     await store.start();

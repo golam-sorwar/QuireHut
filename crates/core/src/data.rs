@@ -598,3 +598,111 @@ pub enum RepeatRule {
     Weekly,
     Monthly,
 }
+
+/// Sheet coordinates are one-based, inclusive and refer to source positions.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export)]
+pub struct WorkbookSummary {
+    pub name: String,
+    pub kind: String,
+    pub sheets: Vec<SheetInfo>,
+    pub notices: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export)]
+pub struct SheetInfo {
+    pub name: String,
+    pub hidden: bool,
+    pub rows: usize,
+    pub columns: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export)]
+pub struct SheetContent {
+    pub name: String,
+    pub rows: Vec<SheetRow>,
+    pub merged: Vec<[usize; 4]>,
+    pub widths: Vec<f64>,
+    pub hidden_rows: Vec<usize>,
+    pub hidden_columns: Vec<usize>,
+    pub frozen_rows: usize,
+    pub frozen_columns: usize,
+    pub heading: usize,
+    pub looks: Vec<SheetLook>,
+    pub delimiter: Option<String>,
+    pub encoding: String,
+    pub date_convention: String,
+    pub notices: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export)]
+pub struct SheetRow {
+    pub row: usize,
+    pub cells: Vec<SheetCell>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export)]
+pub struct SheetCell {
+    pub column: usize,
+    pub text: String,
+    pub raw: String,
+    pub formula: Option<String>,
+    pub kind: SheetKind,
+    pub look: usize,
+    pub doubtful: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export)]
+pub enum SheetKind {
+    Text,
+    Number,
+    Date,
+    Boolean,
+    Error,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export)]
+pub struct SheetLook {
+    pub font: String,
+    pub size: f64,
+    pub bold: bool,
+    pub italic: bool,
+    pub colour: Option<String>,
+    pub fill: Option<String>,
+    pub align: String,
+    pub underline: bool,
+    pub strike: bool,
+    pub valign: String,
+    pub wrap: bool,
+    /// Degrees the text turns to the left. 255 stands for letters under one another.
+    pub turn: i32,
+    /// The lines at the top, right, bottom and left, such as `thin #000000`.
+    pub edges: [Option<String>; 4],
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export)]
+pub struct SheetSelection {
+    pub sheet: String,
+    pub first_row: usize,
+    pub last_row: usize,
+    pub first_column: usize,
+    pub last_column: usize,
+    pub heading: usize,
+    pub include_hidden: bool,
+    pub include_filtered: bool,
+}

@@ -37,7 +37,7 @@ export type Family =
   | 'Image'
   | 'Media'
   | 'Markdown'
-  | 'Data'
+  | 'Spreadsheets'
   | 'Documents'
   | 'Productivity'
   | 'Files'
@@ -54,7 +54,7 @@ export function isPdfMode(mode: string): boolean {
 
 /** Display filter. The original eight groups stay on each tool for lookup. */
 export function familyOf(id: string, group: string): Family {
-  if (id === 'data-studio' || id === 'tables' || id === 'pdf-to-excel' || id === 'pdf-to-csv') return 'Data';
+  if (id === 'data-studio' || id === 'tables' || id === 'pdf-to-excel' || id === 'pdf-to-csv') return 'Spreadsheets';
   if (id === 'document-studio') return 'Documents';
   if (id === 'notes') return 'Productivity';
   if (id === 'files' || id === 'copy-files') return 'Files';

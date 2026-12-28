@@ -62,6 +62,12 @@ pub fn reads_whole_files(kind: &str) -> bool {
             | "words.preview"
             | "words.save"
             | "words.letters"
+            | "sheet.summary"
+            | "sheet.content"
+            | "sheet.edit"
+            | "sheet.check"
+            | "sheet.plain"
+            | "sheet.export"
             | "data.import"
             | "data.reconcile"
             | "data.transform"
@@ -71,7 +77,7 @@ pub fn reads_whole_files(kind: &str) -> bool {
 }
 fn limit(a: &Ask) -> u64 {
     match a {
-        Ask::RunTool { kind, .. } if reads_whole_files(kind) => LONG,
+        Ask::RunTool { kind, .. } if reads_whole_files(kind) || kind.starts_with("table.") => LONG,
         Ask::Open { .. }
         | Ask::Edit { .. }
         | Ask::Goto { .. }

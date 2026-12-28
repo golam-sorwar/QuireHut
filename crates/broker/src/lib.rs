@@ -10,6 +10,7 @@ mod print;
 mod publish;
 mod recovery;
 mod settings;
+mod sheet;
 mod store;
 mod system_care;
 mod unfinished;
