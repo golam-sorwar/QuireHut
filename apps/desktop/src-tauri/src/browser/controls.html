@@ -39,6 +39,11 @@
     #zoom {display:flex;align-items:center;margin-left:auto;border:1px solid var(--line);border-radius:11px}
     #zoom button {font-size:12px;padding:7px}
     #zoom svg {width:16px;height:16px}
+    #another {color:var(--accent);background:var(--soft)}
+    #another span {font-size:13px}
+    #http {background:var(--amber);color:var(--warn);padding:2px 6px;font-size:12px;font-weight:700;border-radius:6px}
+    #localMode {margin:8px 0}
+    #localMode code {font-weight:600;color:var(--ink);overflow-wrap:anywhere}
     #bookmark[aria-pressed=true] svg {fill:currentColor}
     #library .bar {margin:20px 0}
     #library h2 {margin-top:24px}
@@ -89,7 +94,7 @@
     #message,#warning {color:var(--warn);font-weight:600;overflow-wrap:anywhere}
     #destination {display:block; white-space:pre-wrap; overflow-wrap:anywhere; border:1px solid var(--line); background:var(--card); padding:18px; border-radius:14px; margin:18px 0; font:500 15px/1.6 ui-monospace,monospace; box-shadow:var(--shadow)}
     p+p {margin-top:8px}
-    @media(max-width:880px) { nav>strong { display:none } nav {gap:3px} }
+    @media(max-width:880px) { #another span {display:none} #another {padding:7px} nav>strong {display:none} nav {gap:3px} }
     @media(max-width:720px) { #resources span {display:none} nav,section {padding:0 7px} .tab button {padding:8px 6px} select {max-width:82px} section {gap:1px} .tab {max-width:155px} .icon {padding:6px;min-width:30px} main {padding:0 20px 20px} }
     @media(max-width:600px) {
       nav,section {min-width:0}
@@ -162,12 +167,14 @@
   <button class="icon" data-action="forward" id="forward" aria-label="Forward" title="Forward" disabled><svg aria-hidden="true" style="transform:rotate(180deg)"><use href="#arrow"/></svg></button>
   <button class="icon" data-action="reload" id="reload" aria-label="Reload" title="Reload" disabled><svg aria-hidden="true"><use href="#refresh"/></svg></button>
   <button class="icon" data-action="cancel" id="stop" aria-label="Stop loading" title="Stop loading" hidden><svg aria-hidden="true"><use href="#cross"/></svg></button>
-  <label class="bar"><svg aria-hidden="true"><use href="#search"/></svg>
+  <label class="bar"><svg id="addressIcon" aria-hidden="true"><use href="#search"/></svg>
+    <span id="http" hidden>HTTP</span>
     <input id="address" dir="ltr" autocomplete="off" spellcheck="false" aria-label="Address or search words" placeholder="Enter an address or search words" autocapitalize="off" autocorrect="off">
   </label>
   <select id="engine" title="Search engine" aria-label="Search engine">
     <option value="duckduckgo">DuckDuckGo</option><option value="google">Google</option><option value="bing">Bing</option>
   </select>
+  <button id="another" aria-label="Open another session" title="Open another session" hidden><svg aria-hidden="true"><use href="#copy"/></svg><span>Open another session</span></button>
   <button class="icon" data-action="external" id="external" title="Review in default browser" aria-label="Review in default browser" hidden><svg aria-hidden="true"><use href="#open"/></svg></button>
   <button class="icon" id="bookmark" data-action="bookmark" aria-pressed="false" aria-label="Bookmark page" title="Bookmark page" hidden><svg aria-hidden="true"><use href="#star"/></svg></button>
   <button class="icon" id="libraryButton" data-action="library" aria-pressed="false" aria-label="Bookmarks and history" title="Bookmarks and history"><svg aria-hidden="true"><use href="#shelf"/></svg></button>
@@ -199,11 +206,16 @@
   <h1 tabindex="-1" id="question">Open this address?</h1>
   <code id="destination" dir="ltr"></code>
   <p id="warning" hidden>HTTP is unencrypted. Others on the network may see or change this traffic.</p>
-  <p>Opening this address shares your request with the site. For searches, the search engine receives your query and may retain it.</p>
+  <div id="localMode" hidden>
+    <p><strong>Linux project preview</strong> runs scripts from this project only. Each tab keeps its own sign-in until you close it. Only basic HTTP is supported. Other sites, downloads and WebSockets are blocked.</p>
+    <p>To use this preview, your project server must include <code>QuireHut-Project: allow</code> on the first HTML page and each following response. Otherwise, use your default browser.</p>
+  </div>
+  <p id="webDisclosure">Opening this address shares your request with the site. For searches, the search engine receives your query and may retain it.</p>
   <p id="mode">The built-in reader shows text without scripts or cookies. Interactive pages may not work.</p>
   <p id="outsideOnly" hidden>This action opens a separate browser window or tab.</p>
   <p>Your default browser uses its own sign-ins and privacy settings. QuireHut does not transfer cookies.</p>
   <div class="buttons">
+    <button class="primary" id="local" hidden><svg aria-hidden="true"><use href="#shield"/></svg>Open isolated session</button>
     <button class="primary" id="read"><svg aria-hidden="true"><use href="#book"/></svg>Read here</button>
     <button id="outside"><svg aria-hidden="true"><use href="#open"/></svg>Open in default browser</button>
     <button data-action="cancel">Cancel</button>
@@ -335,7 +347,8 @@ function renderTabs(next) {
     addTab(name, icon, 'select-tab:' + id, 'close-tab:' + id, current, reader.loaded, asleep);
     if (!next.resources) return;
     const canUnload = reader.eligible && reader.loaded && !current && !keep && !reader.private;
-    const status = blank ? 'New tab' : asleep ? 'Unloaded · reopen to review' : current ? 'Selected · protected' :
+    const status = reader.local ? 'Temporary · protected · ' + reader.origin :
+      blank ? 'New tab' : asleep ? 'Unloaded · reopen to review' : current ? 'Selected · protected' :
       keep ? 'Background · kept active' : canUnload ? 'Background · safe to unload' : 'Background · protected';
     const controls = [];
     const add = (action, text, icon, label, style) => {
@@ -346,7 +359,9 @@ function renderTabs(next) {
     add('left', 'Move left', 'arrow').disabled = readers[index - 1]?.pinned !== pinned;
     add('right', 'Move right', 'arrow', '', 'reverse').disabled = readers[index + 1]?.pinned !== pinned;
     add('pin', pinned ? 'Unpin' : 'Pin', 'pin').setAttribute('aria-pressed', String(pinned));
-    if (reader.loaded) {
+    if (reader.loaded && reader.local) {
+      add('duplicate', 'Open another session', 'copy', 'Open another session');
+    } else if (reader.loaded) {
       add('duplicate', 'Duplicate for review', 'copy');
       add('keep', 'Keep active', '', 'Keep active').setAttribute('aria-pressed', String(keep));
       add('unload', 'Unload', '', 'Unload').disabled = !canUnload;
@@ -426,6 +441,9 @@ function render(next, failed) {
   const panel = next.resources || library;
   const web = next.active === 'Web' && !panel;
   const review = !panel && !next.active && !nav.loading && !!nav.review;
+  const project = !!current?.local;
+  const localReview = review && !!nav.local && !privateTab && nav.review.startsWith('http:');
+  const canWrite = !privateTab && !project && !localReview;
   const home = !panel && !next.active && !review && !nav.loading;
   state = next;
   document.querySelector('main').hidden = !!next.active && !panel;
@@ -434,7 +452,7 @@ function render(next, failed) {
   byId('review').hidden = !review;
   byId('loading').hidden = !nav.loading || panel;
   byId('panel').hidden = !next.resources;
-  byId('writingButton').hidden = privateTab;
+  byId('writingButton').hidden = !canWrite;
   byId('reopen').hidden = !next.canReopen || privateTab;
   byId('zoom').hidden = !web;
   byId('zoomIn').disabled = next.zoom >= 300;
@@ -442,42 +460,56 @@ function render(next, failed) {
   byId('scale').textContent = (next.zoom ?? 100) + '%';
   byId('scale').setAttribute('aria-label', 'Reset zoom, currently ' + byId('scale').textContent);
   byId('resources').setAttribute('aria-pressed',String(next.resources));
-  byId('back').disabled = !web || !nav.back;
-  byId('forward').disabled = !web || !nav.forward;
-  byId('external').hidden = !web;
+  byId('back').disabled = !web || project || !nav.back;
+  byId('forward').disabled = !web || project || !nav.forward;
+  byId('external').hidden = !web || project;
+  byId('another').hidden = !web || !project;
+  if (web && project) byId('another').dataset.action = 'duplicate-tab:' + current.id;
+  else delete byId('another').dataset.action;
+  byId('http').hidden = !web || !project;
+  byId('http').title = web && project ? 'Temporary session · Unencrypted HTTP · ' + current.origin : '';
+  byId('addressIcon').toggleAttribute('hidden', web && project);
   byId('reload').hidden = nav.loading;
-  byId('reload').disabled = !next.active || panel;
+  byId('reload').disabled = !next.active || panel || project;
   byId('stop').hidden = !nav.loading;
   byId('message').textContent = failed ? 'This page could not open. Close the window and try again.' : nav.message;
   byId('destination').textContent = review ? nav.review : '';
   byId('warning').hidden = !review || !nav.review.startsWith('http:');
-  byId('mode').hidden = nav.external;
-  byId('outsideOnly').hidden = !nav.external;
-  byId('question').textContent = nav.external ? 'Open in your default browser?' : 'Open this address?';
-  byId('read').hidden = nav.external;
-  byId('read').disabled = byId('outside').disabled = !review;
-  address.value = next.active === 'Web' ? nav.current : next.active ? next.active === 'Guide' ? 'qhfixture://localhost/guide' : 'qhfixture://localhost/app' :
+  byId('mode').hidden = nav.external || localReview;
+  byId('localMode').hidden = !localReview;
+  byId('webDisclosure').hidden = localReview;
+  byId('outsideOnly').hidden = !nav.external || localReview;
+  byId('question').textContent = localReview ? 'Open this local project?' :
+      nav.external ? 'Open in your default browser?' : 'Open this address?';
+  byId('read').hidden = nav.external || localReview;
+  byId('local').hidden = !localReview;
+  setApproval(review);
+  address.value = next.active === 'Web' ? (project ? current.origin : nav.current) : next.active ? next.active === 'Guide' ? 'qhfixture://localhost/guide' : 'qhfixture://localhost/app' :
       nav.review || (nav.message && !nav.loading && sameTab ? address.value : '');
   address.title = address.value;
   address.setCustomValidity('');
   renderTabs(next);
-  renderLibrary(next, library, privateTab, web);
+  renderLibrary(next, library, privateTab, web && !project);
   if (home && (!sameTab || byId('scratch')?.hidden)) focusAddress();
-  window.writingRender?.(privateTab ? {...next, writing:false, ollama:false} : next, home && !privateTab);
+  window.writingRender?.(canWrite ? next : {...next, writing:false, ollama:false}, home && canWrite);
   if (review) byId('question').focus();
   if (failed) {
     address.setCustomValidity('This page could not open. Close the window and try again.');
     address.reportValidity();
   }
 }
-function approve(action){
-  const nav = state.nav;
-  if (byId('review').hidden || address.value !== nav.review || !nav.review || nav.loading || (action === 'read' && nav.external)) return;
-  byId('read').disabled = byId('outside').disabled = true;
-  send(action + ':' + nav.serial);
+const approvalActions = ['read','local','outside'];
+function setApproval(allowed) {
+  for (const action of approvalActions) byId(action).disabled = !allowed || byId(action).hidden;
 }
-byId('read').addEventListener('click',() => approve('read'));
-byId('outside').addEventListener('click',() => approve('outside'));
+for (const action of approvalActions) {
+  byId(action).addEventListener('click', () => {
+    const nav = state.nav;
+    if (byId(action).disabled || byId('review').hidden || address.value !== nav.review || !nav.review || nav.loading) return;
+    setApproval(false);
+    send(action + ':' + nav.serial);
+  });
+}
 document.addEventListener('click', event => {
   const button = event.target.closest('button[data-action]');
   if (button && !button.disabled && !button.closest('[hidden]')) send(button.dataset.action);
@@ -491,7 +523,7 @@ address.addEventListener('input', () => {
   address.setCustomValidity('');
   if (!byId('review').hidden) {
     // Editing an address cannot approve the destination that was on screen.
-    byId('read').disabled = byId('outside').disabled = true;
+    setApproval(false);
     byId('message').textContent = 'Press Enter to review the edited address.';
   }
 });

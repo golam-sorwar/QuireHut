@@ -93,6 +93,107 @@ describe('Browser tabs and library', () => {
     expect(sent).toEqual(['select-tab:52', 'close-tab:52', 'close-tab:47', 'new', 'new-private', 'reopen']);
   });
 
+  it('opens a local project only from an explicit, unchanged native review', () => {
+    const { dom, el, sent, render, nav, click, address, key } = setup();
+    const review = 'http://localhost:8000/dashboard';
+    const pending = { ...nav, external: true, local: true, review, serial: 15 };
+    address.value = review;
+    address.dispatchEvent(new dom.Event('input'));
+    expect(sent).toEqual([]);
+    key('Enter', false);
+    expect(sent).toEqual(['visit:duckduckgo:' + review]);
+    render({ active: null, nav: pending });
+    expect(el('#question').textContent).toContain('project');
+    expect(el('#destination').textContent).toBe(review);
+    expect(el('#warning').hidden).toBe(false);
+    expect(el('#localMode').hidden).toBe(false);
+    expect(el('#localMode').textContent).toContain('Linux project preview');
+    expect(el('#localMode').textContent).toContain('QuireHut-Project: allow');
+    expect(el('#read').hidden).toBe(true);
+    expect(el('#outsideOnly').hidden).toBe(true);
+    expect(el('#writingButton').hidden).toBe(true);
+    expect(el('#local').hidden).toBe(false);
+    expect(el('#local').textContent).toContain('Open isolated session');
+    expect(sent).toHaveLength(1);
+    address.value = 'http://localhost:8001/';
+    address.dispatchEvent(new dom.Event('input'));
+    click('#local');
+    click('#outside');
+    expect(sent).toHaveLength(1);
+    render({ active: null, nav: { ...pending, serial: 16 } });
+    click('#read');
+    click('#local');
+    click('#local');
+    click('#outside');
+    expect(sent).toEqual(['visit:duckduckgo:' + review, 'local:16']);
+    render({ active: null, nav: { ...pending, serial: 17 } });
+    click('#outside');
+    expect(sent.at(-1)).toBe('outside:17');
+  });
+
+  it('keeps localhost external when isolation is unavailable or this tab is private', () => {
+    const { el, sent, render, nav, click, reader } = setup();
+    const pending = { ...nav, external: true, review: 'http://localhost:8000/' };
+    render({ active: null, nav: pending });
+    expect(el('#outsideOnly').hidden).toBe(false);
+    expect(el('#local').hidden).toBe(true);
+    click('#local');
+    render({ active: null, nav: { ...pending, local: true }, readers: [{ ...reader, private: true }] });
+    expect(el('#local').hidden).toBe(true);
+    expect(el('#localMode').hidden).toBe(true);
+    expect(el('#writingButton').hidden).toBe(true);
+    expect(el('.tab.active').textContent).toContain('Private');
+    click('#local');
+    expect(sent).toEqual([]);
+  });
+
+  it('shows the trusted local origin and opens another session by tab ID, never by page text', () => {
+    const { dom, el, sent, render, nav, click, reader, address, key, action } = setup();
+    const origin = 'http://127.0.0.1:8000';
+    const local = { ...reader, local: true, origin, title: 'Session 1' };
+    const state = { readers: [local], nav: { ...nav, current: origin, back: true, forward: true } };
+    render(state);
+    expect(address.value).toBe(origin);
+    expect(dom.document.querySelectorAll('#http')).toHaveLength(1);
+    expect(el('#http').hidden).toBe(false);
+    expect(el('#addressIcon').hasAttribute('hidden')).toBe(true);
+    for (const name of ['back', 'forward', 'reload']) expect(el('#' + name).hasAttribute('disabled')).toBe(true);
+    key('r');
+    expect(el('#http').textContent).toContain('HTTP');
+    expect(el('.tab.active').textContent).toContain('Session 1');
+    expect(el('#bookmark').hidden).toBe(true);
+    expect(el('#external').hidden).toBe(true);
+    expect(el('#writingButton').hidden).toBe(true);
+    expect(el('#another').hidden).toBe(false);
+    key('d');
+    expect(sent).toEqual([]);
+    click('#another');
+    expect(sent).toEqual(['duplicate-tab:47']);
+    render({
+      resources: true,
+      readers: [
+        { ...local, current: false },
+        { ...reader, id: '52' },
+      ],
+    });
+    expect(el('#list').textContent).toContain(origin);
+    expect(el('#list').textContent).toContain('Temporary');
+    expect(el('#list').textContent).toContain('protected');
+    expect(dom.document.querySelector('#list ' + action('unload-tab:47'))).toBeNull();
+    expect(dom.document.querySelector('#list ' + action('keep-tab:47'))).toBeNull();
+    const duplicate = '#list ' + action('duplicate-tab:47');
+    expect(el(duplicate).getAttribute('aria-label')).toContain('Open another session');
+    click(duplicate);
+    render();
+    expect(el('#another').hidden).toBe(true);
+    expect(el('#http').hidden).toBe(true);
+    expect(el('#addressIcon').hasAttribute('hidden')).toBe(false);
+    expect(el('#bookmark').hidden).toBe(false);
+    expect(el('#writingButton').hidden).toBe(false);
+    click('#another');
+    expect(sent).toEqual(['duplicate-tab:47', 'duplicate-tab:47']);
+  });
+
   it('keeps private browsing out of writing, bookmarking, history and reopen actions', () => {
     const { render, reader, el, key, sent } = setup();
     render({ readers: [{ ...reader, private: true }], canReopen: true });

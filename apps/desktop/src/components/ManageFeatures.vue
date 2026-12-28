@@ -12,8 +12,7 @@ const cards = [
     key: 'browser',
     icon: 'browser',
     name: 'Browser',
-    summary:
-      'Read public web pages or compare two built-in test sessions. Sites and search engines receive only requests you confirm.',
+    summary: 'Read public web pages or compare two built-in test sessions. Review each destination before opening it.',
     runtime: 'Uses your system web engine. Temporary sessions end when closed.',
   },
   {
@@ -137,7 +136,7 @@ function confirm() {
         stays available for offline restore.
       </p>
       <p v-else-if="pending === 'browser'">
-        Copy your draft first. Closing Browser ends both temporary sessions and discards any draft in that window.
+        Save your work first. Closing Browser ends all temporary sessions and discards any drafts in that window.
       </p>
       <p v-else>Cancel pending suggestions in Browser and Markdown Studio. Your existing text stays unchanged.</p>
       <div class="actions">

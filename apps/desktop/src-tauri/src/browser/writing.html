@@ -88,6 +88,7 @@
   window.checkDraft = (mode = 'window') => {
     if (closeDraft.open) return;
     if (mode === 'window' && !draft.value.length) return emit('discard-draft');
+    const project = mode === 'project' || mode === 'projects';
     const reload = mode === 'reload';
     const closingWindow = mode === 'window' || mode === 'all';
     get('closeDraftTitle').textContent = closingWindow ? 'Discard unsaved writing?' : 'Discard changes to your practice reply?';
@@ -96,6 +97,12 @@
     get('closeDraftMessage').textContent = closingWindow ?
       'Closing Browser will discard ' + affected + '. Keep the window open to copy your text first.' :
       (reload ? 'Reloading' : 'Closing') + ' this tab will reset the reply. Copy your changes first if you need them.';
+    if (project) {
+      get('closeDraftTitle').textContent = mode === 'projects' ? 'Close Browser and end all project sessions?' : 'End this project session?';
+      get('closeDraftMessage').textContent = mode === 'projects' ?
+        'Any unsaved changes, temporary sign-ins and drafts will be lost. Keep Browser open to save your work.' :
+        'Your temporary sign-in and any unsaved changes in this tab will be lost.';
+    }
     get('keepDraft').textContent = reload ? 'Keep editing' : 'Keep open';
     get('discardDraft').textContent = reload ? 'Discard and reload' : 'Discard and close';
     // Escape should keep the draft, even if the previous prompt was discarded.

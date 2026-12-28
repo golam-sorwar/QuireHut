@@ -1,7 +1,8 @@
 """Measure the standalone offline helper on an isolated Linux X11 display.
 
 Run with xdotool on PATH and 100% scaling. The trusted window title confirms
-the view transitions. It cannot prove sign-in isolation or time to first paint.
+the view transitions. The optional project check additionally verifies synthetic
+roles against the local fixture. Neither measures time to first paint.
 Output is JSON lines. A cycle includes a full helper restart. Example:
 
     python3 scripts/measure-browser.py target/debug/QuireHut --cycles 30
@@ -14,6 +15,7 @@ import platform
 import select
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from time import monotonic, sleep
 
@@ -125,6 +127,78 @@ def check_exit(cycle, delays):
             raise RuntimeError("Browser descendants survived shutdown")
 
 
+def project_check(process, window, cycle):
+    """Exercise two live stores through the native UI on an isolated display."""
+    def click(left, top):
+        x("mousemove", "--window", window, str(left), str(top), "click", "1")
+
+    fixture = Path(__file__).with_name("browser-fixture.py")
+    # Keep the test server out of process-tree memory samples. Its log contains
+    # only synthetic roles, never credentials or arbitrary request strings.
+    with subprocess.Popen([sys.executable, str(fixture)], stdout=subprocess.PIPE, bufsize=0) as server:
+        def receive(stage):
+            if not select.select([server.stdout], [], [], 10)[0]:
+                raise RuntimeError(f"No project response for {stage}")
+            line = server.stdout.readline()
+            if not line:
+                raise RuntimeError("Local project exited early")
+            event = json.loads(line)
+            if event["stage"] != stage:
+                raise RuntimeError(f"Expected {stage}, received {event['stage']}")
+            return event
+
+        def verify(role, reload=False):
+            if reload:
+                receive("page")
+            event = receive("state")
+            if not event["match"] or any(event[key] != role for key in ("cookie", "storage", "database", "server")):
+                raise RuntimeError(f"Project did not retain {role} across its stores")
+            report(cycle=cycle, **event)
+            # The event is logged just before the response enables the buttons.
+            sleep(0.25)
+
+        def approve(count):
+            # Never send an approval key in a build offering only external open.
+            check_window(process, "Review project", count)
+            sleep(0.25)
+            if select.select([server.stdout], [], [], 0)[0]:
+                raise RuntimeError("Project contacted before confirmation")
+            x("key", "Tab", "Return")
+            check_window(process, "Project session", count + 1)
+            verify("Guest", reload=True)
+
+        try:
+            address = receive("ready")["url"]
+            click(350, 84)
+            x("key", "ctrl+a")
+            x("type", "--delay", "12", address)
+            x("key", "Return")
+            approve(0)
+            click(92, 224)
+            verify("Admin")
+            click(762, 84)
+            approve(1)
+            click(224, 224)
+            verify("Student")
+            click(488, 224)
+            verify("Student", reload=True)
+            click(175, 30)
+            sleep(0.25)
+            click(488, 224)
+            verify("Admin", reload=True)
+            click(356, 224)
+            verify("Guest")
+            click(307, 30)
+            sleep(0.25)
+            click(488, 224)
+            verify("Student", reload=True)
+            if select.select([server.stdout], [], [], 0.5)[0]:
+                raise RuntimeError("Unexpected traffic after the project check")
+            report(cycle=cycle, stage="isolated-project", roles=2, secondary_requests=0)
+        finally:
+            server.terminate()
+
+
 def run(options, cycle):
     start = monotonic()
     # Match the native launch boundary. Keep loader paths for an extracted
@@ -147,44 +221,48 @@ def run(options, cycle):
         x("windowfocus", "--sync", window)
         measure(cycle, "blank", options.samples)
 
-        def open_tab(page, count):
-            x("mousemove", "--window", window, "350", "84", "click", "1", "key", "ctrl+a")
-            x("type", "--delay", "18", page.lower())
-            begin = monotonic()
-            x("key", "Return")
-            check_window(process, page, count)
-            return round((monotonic() - begin) * 1000)
+        if options.project:
+            project_check(process, window, cycle)
+            measure(cycle, "two-project-sessions", options.samples)
+        else:
+            def open_tab(page, count):
+                x("mousemove", "--window", window, "350", "84", "click", "1", "key", "ctrl+a")
+                x("type", "--delay", "18", page.lower())
+                begin = monotonic()
+                x("key", "Return")
+                check_window(process, page, count)
+                return round((monotonic() - begin) * 1000)
 
-        open_tab("Admin", 1)
-        open_tab("Student", 2)
-        open_tab("Guide", 3)
-        open_tab("Admin", 3)
-        measure(cycle, "two-roles-and-guide", options.samples)
-        x("mousemove", "--window", window, "950", "84", "click", "1")
-        check_window(process, "Resources", 3)
-        x("key", "alt+u")
-        check_window(process, "Resources", 2, 1)
-        x("key", "Escape")
-        check_window(process, "Admin", 2, 1)
-        measure(cycle, "guide-unloaded", options.samples)
-        report(cycle=cycle, stage="restore", view_created_ms=open_tab("Guide", 3))
-        measure(cycle, "guide-restored", options.samples)
+            open_tab("Admin", 1)
+            open_tab("Student", 2)
+            open_tab("Guide", 3)
+            open_tab("Admin", 3)
+            measure(cycle, "two-roles-and-guide", options.samples)
+            x("mousemove", "--window", window, "950", "84", "click", "1")
+            check_window(process, "Resources", 3)
+            x("key", "alt+u")
+            check_window(process, "Resources", 2, 1)
+            x("key", "Escape")
+            check_window(process, "Admin", 2, 1)
+            measure(cycle, "guide-unloaded", options.samples)
+            report(cycle=cycle, stage="restore", view_created_ms=open_tab("Guide", 3))
+            measure(cycle, "guide-restored", options.samples)
 
-        # A blank reader has no selected page. Panel commands must not
-        # implicitly select a page, dismiss the panel or reopen it on Escape.
-        x("mousemove", "--window", window, "350", "84", "click", "1", "key", "ctrl+t")
-        check_window(process, "New tab", 3)
-        x("key", "ctrl+h")
-        check_window(process, "Library", 3)
-        x("key", "Escape")
-        check_window(process, "New tab", 3)
-        x("mousemove", "--window", window, "950", "84", "click", "1")
-        check_window(process, "Resources", 3)
-        x("key", "alt+u")
-        check_window(process, "Resources", 2, 1)
-        x("key", "Escape")
-        check_window(process, "New tab", 2, 1)
-        report(cycle=cycle, stage="blank-tab-panels")
+            # A blank reader has no selected page. Panel commands must not
+            # implicitly select a page, dismiss the panel or reopen it on Escape.
+            x("mousemove", "--window", window, "350", "84", "click", "1", "key", "ctrl+t")
+            check_window(process, "New tab", 3)
+            x("key", "ctrl+h")
+            check_window(process, "Library", 3)
+            x("key", "Escape")
+            check_window(process, "New tab", 3)
+            x("mousemove", "--window", window, "950", "84", "click", "1")
+            check_window(process, "Resources", 3)
+            x("key", "alt+u")
+            check_window(process, "Resources", 2, 1)
+            x("key", "Escape")
+            check_window(process, "New tab", 2, 1)
+            report(cycle=cycle, stage="blank-tab-panels")
         process.stdin.write(b"close\n")
         process.stdin.flush()
         if process.wait(timeout=10):
@@ -204,6 +282,7 @@ def run(options, cycle):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
+    parser.add_argument("--project", action="store_true", help="Use a Linux project-preview build and two local sign-ins")
     parser.add_argument("--cycles", type=int, default=1)
     parser.add_argument("--samples", type=int, default=1, help="One-second CPU samples per stage")
     parser.add_argument("--after", nargs="+", type=int, default=[5, 30, 60], help="Seconds after final exit")
@@ -220,7 +299,7 @@ def main():
     if ctypes.CDLL(None).prctl(36, 1, 0, 0, 0):
         parser.error("Cannot track adopted helper processes.")
     report(stage="configuration", kernel=platform.release(), machine=platform.machine(),
-           executable_bytes=args.executable.stat().st_size, cycles=args.cycles,
+           executable_bytes=args.executable.stat().st_size, cycles=args.cycles, project=args.project,
            samples=args.samples, after=args.after, each=args.each)
     for cycle in range(1, args.cycles + 1):
         try:

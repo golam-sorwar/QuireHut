@@ -124,3 +124,5 @@ Developers and IT can read about [video encoders on each system](limitations-ref
 ## Browser preview
 
 **Read here** accepts simple public web pages and plain text in UTF-8 over HTTPS. Interactive forms, scripts and downloads need your usual browser. Writing Assistant returns plain text. The sample reply and temporary draft stay in Browser until you copy them.
+
+An optional Linux development build also supports [temporary sessions for a local HTTP project](help.md#test-a-local-project-on-linux) with explicit server permission. This mode is unavailable in standard packages.

@@ -159,3 +159,17 @@ Home used the same display and profile settings. Window appearance means a visib
 For the helper run, use an isolated Linux X11 session with xdotool and run `python3 scripts/measure-browser.py target/debug/QuireHut --cycles 3`. The process tree includes the helper, view and network processes. Median time to the controls signal was 971 ms (812–1,244). Median total PSS was 170.56 MiB blank, 294.03 MiB with the two roles and Guide, 258.37 MiB after unloading Guide and 296.63 MiB after restoring it. The restored view was created in 46 ms (21–50). These checks measure view creation, not the first usable paint. The helper figures are standalone totals. They do not measure incremental cost with the editor open.
 
 An earlier prototype completed 30 cycles, including checks at 5, 30 and 60 seconds after final close with no helper descendants left. The later writing build needs the full packaged test on every platform before a release comparison. No competitor or hardware savings are inferred.
+
+### Linux project sessions
+
+Build with `cargo build --locked -p quirehut-desktop --features tauri/custom-protocol,project-preview` after the desktop frontend build. On an isolated X11 display at 100% scale with xdotool and loopback available, run `python3 scripts/measure-browser.py target/debug/QuireHut --project --cycles 3`. This starts the packaged-code helper entry point from the debug binary and a temporary synthetic server. It verifies the initial guest, two separate sign-ins, each reload and independent logout. The server stops before sampling the two loaded pages.
+
+Three Linux x86-64 debug trials with WebKitGTK 2.52.6 and external networking disabled returned the following standalone helper process-tree measurements.
+
+| Measurement | Median | Range |
+| --- | ---: | ---: |
+| Controls ready | 1,018 ms | 857–1,259 ms |
+| Blank PSS | 172.68 MiB | 172.04–173.51 MiB |
+| Two local sessions PSS | 274.36 MiB | 273.09–275.26 MiB |
+
+The server reported eight matching role checks per cycle and no requests to the second test origin. No tracked descendants remained at 5, 30 or 60 seconds after the last exit. GLib logged a D-Bus name release warning at shutdown. One CPU sample per stage cannot establish steady idle use. These runs do not cover production packages, arbitrary sites, the main window or other platforms.

@@ -120,7 +120,7 @@ fn looks_like_file(host: &str) -> bool {
 
 fn service_url(url: &Url) -> bool {
     let path = url.path().to_ascii_lowercase();
-    matches!(url.port(), Some(1025 | 1026 | 1420 | 8025 | 8026 | 9222 | 11434))
+    matches!(url.port(), Some(1025 | 1026 | 1420 | 4801 | 8025 | 8026 | 9222 | 11434))
         || path.contains('%')
         || matches!(
             path.trim_start_matches('/').split('/').next(),

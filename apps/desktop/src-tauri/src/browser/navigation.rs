@@ -15,6 +15,7 @@ pub enum Request {
     Submit(String, String),
     Follow(u64, String),
     Confirm(u64, bool),
+    Local(u64),
     Finished(u64, Result<String, &'static str>),
     External,
     Back,
@@ -34,6 +35,7 @@ pub fn parse(input: &str) -> Option<Request> {
         _ => {
             let (action, body) = input.split_once(':')?;
             match action {
+                "local" => Some(Request::Local(body.parse().ok()?)),
                 "visit" => {
                     let (engine, query) = body.split_once(':')?;
                     Some(Request::Submit(query.into(), engine.into()))
@@ -75,7 +77,9 @@ impl Navigation {
     pub fn stale<V>(&self, req: &Request, tabs: &Tabs<V>) -> bool {
         match req {
             Request::Finished(id, _) => *id != self.serial || self.task.is_none(),
-            Request::Confirm(id, _) => *id != self.serial || self.task.is_some() || self.pending.is_none(),
+            Request::Confirm(id, _) | Request::Local(id) => {
+                *id != self.serial || self.task.is_some() || self.pending.is_none()
+            }
             Request::Follow(doc, _) => {
                 tabs.selected != Some(Page::Web)
                     || tabs.resources
@@ -112,6 +116,10 @@ impl Navigation {
                 } else {
                     (t.zoom + delta).clamp(50, 300)
                 };
+                if let Some(project) = &t.project {
+                    project.zoom(f64::from(zoom) / 100.);
+                    t.zoom = zoom;
+                }
                 if let Some(view) = &t.view {
                     if view.zoom(f64::from(zoom) / 100.).is_ok() {
                         t.zoom = zoom;
@@ -150,12 +158,17 @@ impl Navigation {
             }
         };
         if let Some(url) = url {
-            if !tabs.in_reader() {
+            if !tabs.in_reader() || tabs.readers.active().project.is_some() {
                 tabs.start(false);
             }
             let t = tabs.readers.active();
             let index = (t.url() == Some(&url)).then_some(t.index);
-            self.review(Intent::Read(url), index);
+            let intent = if url.scheme() == "http" {
+                Intent::External(url)
+            } else {
+                Intent::Read(url)
+            };
+            self.review(intent, index);
             tabs.resources = false;
             tabs.library_open = false;
             tabs.selected = None;
@@ -180,9 +193,21 @@ impl Navigation {
             "loading":self.task.is_some(),
             "message":self.message,
             "review":self.pending.as_ref().map(|p|p.url.as_str()),
+            "local":self.local_allowed(tabs),
             "external":self.pending.as_ref().is_some_and(|p|p.external),
             "back":tabs.in_reader() && t.index>0, "forward":tabs.in_reader() && t.index+1<t.history.len()
         })
+    }
+
+    pub fn local_allowed<V>(&self, tabs: &Tabs<V>) -> bool {
+        tabs.selected.is_none()
+            && !tabs.private()
+            && !tabs.resources
+            && !tabs.library_open
+            && self
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.external && super::project::Project::supported(&p.url))
     }
 
     fn review(&mut self, intent: Intent, index: Option<usize>) {
@@ -207,12 +232,13 @@ impl Navigation {
         req: Request,
         tabs: &mut Tabs<WebView>,
         library: &mut Library,
+        host: &super::Host,
         proxy: &EventLoopProxy<Action>,
         view: impl FnOnce(String, u64) -> super::Result<WebView>,
     ) {
         match req {
             Request::Submit(input, engine) => {
-                if !tabs.in_reader() {
+                if !tabs.in_reader() || tabs.readers.active().project.is_some() {
                     tabs.start(false);
                 }
                 self.review(classify(&input, &engine), None)
@@ -242,6 +268,22 @@ impl Navigation {
                     };
                     self.review(intent, Some(target));
                 }
+            }
+            Request::Local(id) => {
+                if id != self.serial || !self.local_allowed(tabs) {
+                    return;
+                }
+                let Some(review) = self.pending.as_ref() else { return };
+                let Ok(project) = super::project::Project::open(host, &review.url) else {
+                    self.message = "This project needs a sandboxed system web engine. Try your default browser.";
+                    return;
+                };
+                self.cancel();
+                if tabs.readers.active().loaded() || tabs.readers.active().url().is_some() {
+                    tabs.start(false)
+                }
+                tabs.readers.active_mut().project = Some(project);
+                tabs.reveal();
             }
             Request::Confirm(id, outside) => {
                 if id != self.serial || self.task.is_some() {
@@ -355,6 +397,29 @@ mod tests {
         assert!(nav.stale(&Request::Confirm(id, true), &tabs));
     }
 
+    #[test]
+    fn local_projects_need_a_live_nonprivate_review() {
+        let mut nav = Navigation::default();
+        let mut tabs = Tabs::<()>::default();
+        nav.review(classify("127.0.0.1:8000/class", ""), None);
+        let request = Request::Local(nav.serial);
+        assert!(!nav.stale(&request, &tabs));
+        tabs.start(true);
+        assert!(!nav.local_allowed(&tabs));
+        nav.cancel();
+        assert!(nav.stale(&request, &tabs));
+        assert!(parse("local:http://localhost:8000").is_none());
+        tabs.start(false);
+        for address in [
+            "localhost:4801",
+            "localhost:11434",
+            "localhost:8025",
+            "https://example.org/",
+        ] {
+            nav.review(classify(address, ""), None);
+            assert!(!nav.local_allowed(&tabs));
+        }
+    }
     #[test]
     fn cancelled_reviews_have_no_remaining_authority() {
         let mut nav = Navigation::default();

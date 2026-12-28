@@ -3,7 +3,10 @@
 mod address;
 mod editor;
 mod library;
+#[cfg(all(target_os = "linux", feature = "project-preview"))]
+mod local_proxy;
 mod navigation;
+mod project;
 mod reader;
 mod readers;
 mod writing;
@@ -115,6 +118,12 @@ impl<V> Default for Tabs<V> {
 impl<V> Tabs<V> {
     fn prompt(&self, action: &Action) -> Option<&'static str> {
         match action {
+            Action::Reader(readers::Command::Tab("close-tab", id))
+                if self.readers.slots.iter().any(|t| t.id == *id && t.project.is_some()) =>
+            {
+                Some("project")
+            }
+            Action::Exit if self.readers.slots.iter().any(|t| t.project.is_some()) => Some("projects"),
             Action::Exit => Some(if self.dirty.contains(&true) { "all" } else { "window" }),
             Action::Close(page) if self.dirty.get(*page as usize) == Some(&true) => Some("tab"),
             Action::Reload if self.selected.and_then(|page| self.dirty.get(page as usize)) == Some(&true) => {
@@ -171,16 +180,19 @@ impl<V> Tabs<V> {
         }
     }
 
-    fn title(&self) -> String {
+    fn title(&self, project_review: bool) -> String {
         let name = if self.resources {
             "Resources"
         } else if self.library_open {
             "Library"
+        } else if project_review {
+            "Review project"
+        } else if self.selected == Some(Page::Web) && self.readers.active().project.is_some() {
+            "Project session"
         } else {
             self.selected.map(Page::name).unwrap_or("New tab")
         };
-        let loaded =
-            self.views.iter().flatten().count() + self.readers.slots.iter().filter(|t| t.view.is_some()).count();
+        let loaded = self.views.iter().flatten().count() + self.readers.slots.iter().filter(|t| t.loaded()).count();
         let unloaded = usize::from(self.unloaded)
             + self
                 .readers
@@ -423,6 +435,9 @@ impl Host {
             .filter(|_| !tabs.resources && !tabs.library_open && !tabs.dialog);
         let foreground = tabs.readers.active().id;
         for tab in &tabs.readers.slots {
+            if let Some(project) = &tab.project {
+                project.show(current == Some(Page::Web) && tab.id == foreground);
+            }
             if let Some(view) = &tab.view {
                 view.set_visible(current == Some(Page::Web) && tab.id == foreground)?;
             }
@@ -602,7 +617,8 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
         }
         match action {
             Action::Writing(editor::Event::Generate(_))
-                if tabs.library_open || (editor.target.is_none() && tabs.private()) =>
+                if tabs.library_open
+                    || (editor.target.is_none() && (tabs.private() || tabs.readers.active().project.is_some())) =>
             {
                 return
             }
@@ -611,7 +627,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                     return;
                 }
             }
-            Action::Navigate(req) => nav.handle(req, &mut tabs, &mut library, &proxy, |html, id| {
+            Action::Navigate(req) => nav.handle(req, &mut tabs, &mut library, &host, &proxy, |html, id| {
                 host.build(Document::Fixture(Page::Web), Some(proxy.clone()), Some((html, id)))
             }),
             Action::Reader(cmd) => nav.controls(cmd, &mut tabs, &mut library),
@@ -658,7 +674,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
             *flow = ControlFlow::Exit;
             return;
         }
-        host.window.set_title(&tabs.title());
+        host.window.set_title(&tabs.title(nav.local_allowed(&tabs)));
         let mut snapshot = tabs.snapshot();
         if let Some(page) = editor.target {
             // Show the source role and its trusted address behind the review.
@@ -742,7 +758,10 @@ mod tests {
         assert!(guide.upgrade().is_none());
         assert_eq!(tabs.snapshot()["loaded"], serde_json::json!(["Admin", "Student"]));
         assert!(tabs.unloaded);
-        assert_eq!(tabs.title(), "QuireHut Browser · Resources · 2 loaded · 1 unloaded");
+        assert_eq!(
+            tabs.title(false),
+            "QuireHut Browser · Resources · 2 loaded · 1 unloaded"
+        );
         assert!(tabs.select(Page::Guide, || Err("engine unavailable".into())).is_err());
         assert!(tabs.unloaded);
         assert_eq!(tabs.selected, Some(Page::Student));

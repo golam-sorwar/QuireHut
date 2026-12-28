@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Open Browser in a separate window. Compare two built-in practice sessions, unload the guide and review a destination before reading a public page.
+- In Linux development builds with the project preview enabled, open a local test application in separate temporary sessions and check the same route as two users.
 - Enable Writing Assistant in Settings. Select a passage in a Browser draft or practice reply, right-click and choose Rephrase. Review, regenerate or edit a suggestion before replacing text. Use the offline example or a trusted local Ollama model. Markdown source offers offline rewrites.
 
 ## 1.2.0 · Reading and next steps

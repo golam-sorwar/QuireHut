@@ -23,7 +23,7 @@ function setup(writingEnabled = true, local = true) {
     rewriteSelection(value: { text: string; editable: boolean }): void;
     rewriteResult(value: { text: string; error: string }): void;
     closeWriting(): void;
-    checkDraft(mode?: 'window' | 'all' | 'tab' | 'reload'): void;
+    checkDraft(mode?: 'window' | 'all' | 'tab' | 'reload' | 'project' | 'projects'): void;
   };
   onTestFinished(() => dom.close());
   const sent: string[] = [];
@@ -99,6 +99,17 @@ describe('Browser Writing Assistant', () => {
     dom.checkDraft();
     expect(el('closeDraft').hasAttribute('open')).toBe(false);
     expect(sent).toEqual(['ready', 'discard-draft']);
+  });
+
+  it.each(['project', 'projects'] as const)('warns about ending temporary sessions on %s', async (mode) => {
+    const { dom, sent, el, click } = setup();
+    dom.checkDraft(mode);
+    expect(el('closeDraft').hasAttribute('open')).toBe(true);
+    expect(el('closeDraftTitle').textContent).toContain('project session');
+    expect(el('closeDraftMessage').textContent).toContain('unsaved');
+    click('keepDraft');
+    await dom.happyDOM.waitUntilComplete();
+    expect(sent).toEqual(['ready', 'keep-draft']);
   });
 
   it.each(['all', 'tab', 'reload'] as const)(

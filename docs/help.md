@@ -573,6 +573,17 @@ Use the star to bookmark a public page. **Library** searches saved addresses and
 
 To try the offline example, open **Admin** and **Student**. Sign in to the sample using its buttons. Switch between the tabs. Open **Guide**, switch back to another tab and choose **Resources → Unload inactive guide**. Select Guide again to restore it. **Keep active** prevents unloading.
 
+### Test a local project on Linux
+
+This developer preview is off in standard builds. It requires the **project-preview** build option, WebKitGTK sandbox support, Bubblewrap and xdg-dbus-proxy. If you only see **Open in default browser**, use that option for your project.
+
+1. Run a trusted local HTTP project. Its first page must be HTML and every response must include the header `QuireHut-Project: allow`. To try a fictional classroom, run `python3 scripts/browser-fixture.py` from the source folder.
+2. Enter the printed address in a normal Browser tab. Check the project and port before choosing **Open isolated session**. This sends the first request. The page can run scripts and make requests to that project.
+3. Choose **Admin**, then **Open another session**. Review the same address again and choose **Student** in the new tab. Use **Reload** on the test page to check the sign-ins. Sign out of Admin and verify Student stays signed in.
+4. Save any work before closing a session. Closing the tab ends its temporary sign-in. You can cancel the close warning to keep working. Stop the test server with Ctrl+C when finished.
+
+Use fictional accounts. The project header cannot prove the identity of a local service. If you stop or restart the server, close its tabs before reusing that port.
+
 ### Rephrase a selection
 
 1. In **Settings → Manage Features**, enable **Writing Assistant**. In Browser, choose the pen icon for a temporary draft or open a sample session and use **Practice reply**.

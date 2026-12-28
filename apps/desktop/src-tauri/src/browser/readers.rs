@@ -10,6 +10,7 @@ pub(super) struct Tab<V> {
     keep: bool,
     pub zoom: i32,
     pub view: Option<V>,
+    pub project: Option<super::project::Project>,
     pub document: u64,
     pub history: Vec<Url>,
     pub index: usize,
@@ -24,10 +25,14 @@ impl<V> Tab<V> {
             keep: false,
             zoom: 100,
             view: None,
+            project: None,
             document: 0,
             history: Vec::new(),
             index: 0,
         }
+    }
+    pub fn loaded(&self) -> bool {
+        self.project.is_some() || self.view.is_some()
     }
     pub fn url(&self) -> Option<&Url> {
         self.history.get(self.index)
@@ -101,9 +106,15 @@ impl<V> Readers<V> {
             .iter()
             .map(|t| {
                 let current = focused && self.active == t.id;
-                serde_json::json!({"id":t.id.to_string(),"title":t.url().and_then(Url::host_str).unwrap_or("New tab"),
+                let origin = t.project.as_ref().map(|p| p.start.origin().ascii_serialization());
+                let title = if origin.is_some() {
+                    format!("Session {}", t.id)
+                } else {
+                    t.url().and_then(Url::host_str).unwrap_or("New tab").to_owned()
+                };
+                serde_json::json!({"id":t.id.to_string(),"title":title,"local":origin.is_some(),"origin":origin,
                 "current":current,"private":t.private,"pinned":t.pinned,"keep":t.keep,
-                "loaded":t.view.is_some(),"blank":t.url().is_none(),"eligible":t.eligible(current)})
+                "loaded":t.loaded(),"blank":!t.loaded()&&t.url().is_none(),"eligible":t.eligible(current)})
             })
             .collect()
     }
@@ -166,7 +177,7 @@ impl<V> Tabs<V> {
     pub fn reveal(&mut self) {
         self.resources = false;
         self.library_open = false;
-        self.selected = self.readers.active().view.as_ref().map(|_| Page::Web);
+        self.selected = self.readers.active().loaded().then_some(Page::Web);
     }
     pub fn start(&mut self, private: bool) {
         self.readers.add(private);
@@ -206,7 +217,7 @@ impl<V> Tabs<V> {
                 }
             }
             "duplicate-tab" => {
-                let url = t.url()?.clone();
+                let url = t.project.as_ref().map(|p| &p.start).or_else(|| t.url())?.clone();
                 let private = t.private;
                 self.start(private);
                 return Some(url);

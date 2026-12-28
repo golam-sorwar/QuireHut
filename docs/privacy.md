@@ -56,3 +56,5 @@ File tools keep working offline. You control these optional connections.
 Use solid redaction to remove sensitive content, save a new copy and reopen the saved file to verify it. Look for hidden details too, such as the author name, attached files and hidden text. If you ask for support, send a made-up example instead of the original.
 
 [Technical safeguards, for IT](security.md) · [Report a security issue privately](https://github.com/golam-sorwar/QuireHut/security/advisories/new)
+
+In the optional Linux project preview, choosing **Open isolated session** sends a request to your local server before Browser can check whether it opted in. Its scripts and forms can then send information to the same project. That server may keep or forward it. Each session uses temporary site data and skips bookmarks and history. Closing a session cannot remove information already saved by the project.
