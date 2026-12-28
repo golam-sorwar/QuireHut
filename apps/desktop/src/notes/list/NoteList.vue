@@ -3,7 +3,7 @@ import { computed, nextTick, useTemplateRef, watch } from 'vue';
 import AppIcon from '@/components/AppIcon.vue';
 import DropMenu from '@/components/work/DropMenu.vue';
 import NoticeLine from '@/components/work/NoticeLine.vue';
-import { nameOf, type NoteList } from '../notebook';
+import { idFirst, nameOf, type NoteList } from '../notebook';
 import { today } from '../board/tasks';
 import { groupOf, orders, relative } from '../organize';
 import MarkedText from './MarkedText.vue';
@@ -29,12 +29,14 @@ watch([query, filter, tag, folder, order], () => {
 const deleted = computed(() => filter.value === 'Deleted');
 const rows = computed(() => {
   let before = '';
+  const here = new Set(shown.value.map((n) => n.id));
   return shown.value.slice(0, count.value).map((item) => {
     const group = groupOf(item, order.value),
       head = group !== before ? group : '';
     before = group;
     return {
       item,
+      key: here.has(idFirst(item.id)) ? item.id : idFirst(item.id),
       head,
       fact: facts.value[item.id],
       tags: item.tags.filter((t) => !t.startsWith('folder/')).slice(0, 3),
@@ -137,7 +139,7 @@ defineExpose({ focus });
     <p v-if="searchMessage" class="hint" role="status">{{ searchMessage }}</p>
     <NoticeLine v-if="searchError" tone="failed" :message="searchError" :action="{ label: 'Search again', run: find }" />
     <div ref="list" class="scroll" aria-label="Notes" @scroll.passive="scrolled">
-      <template v-for="{ item, head, fact, tags } in rows" :key="item.id">
+      <template v-for="{ item, key: own, head, fact, tags } in rows" :key="own">
         <h3 v-if="head" class="clip muted">{{ head }}</h3>
         <button
           type="button"

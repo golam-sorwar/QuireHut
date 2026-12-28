@@ -35,11 +35,15 @@ export function followIds(f: (from: string, to: string) => void) {
   return () => followers.delete(f);
 }
 export const idNow = (id: string): string => renewed.get(id) ?? id;
+const firsts = new Map<string, string>();
+/** The id that a note had when it was first seen here. A list keeps its row by this one, and with it the keyboard. */
+export const idFirst = (id: string): string => firsts.get(id) ?? id;
 /** Saves a note. All saving goes through here, so that everybody hears of a new id. */
 export async function saveNote(note: NoteFile, session?: string): Promise<NoteFile> {
   const saved = await notebook<NoteFile>({ act: 'save', note, session });
   if (note.id && saved.id !== note.id && note.revision.startsWith('import-')) {
     renewed.set(note.id, saved.id);
+    firsts.set(saved.id, idFirst(note.id));
     for (const f of followers) f(note.id, saved.id);
   }
   return saved;

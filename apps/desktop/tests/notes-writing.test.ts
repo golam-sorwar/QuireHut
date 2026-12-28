@@ -187,8 +187,11 @@ describe('writing in the finished look', () => {
       ['b'.repeat(32), make('b', 'Two', '', { links: [JSON.stringify({ version: 1, note: place, alias: 'One' })] })],
     ]);
     await open();
+    const row = app.get<HTMLElement>('.inbox .entry').element;
     type('1');
     await save();
+    // Its row stays, and with it the keyboard of a person who is in the list.
+    expect(app.get('.inbox .entry').element).toBe(row);
     type('2');
     await save();
     expect([...files.keys()].sort()).toEqual(['b'.repeat(32), 'f'.repeat(32)]);
