@@ -46,7 +46,13 @@ struct Delta {
     other_sheets_swap: Vec<(String, Entries)>,
     /// A last step that needs all the others in a file first.
     staged: Option<Value>,
+    /// The sheets after a working copy was taken back. Their changes were undone before and can be done again.
+    after: Option<BTreeMap<String, Layer>>,
 }
+/// Working copies that a workbook can have, and their bytes together. Each one is a whole file on the disk, and a
+/// recovery copy has to make all of them again.
+const STAGES: usize = 200;
+const STAGED: u64 = 1 << 30;
 impl Delta {
     // Invert the step in place. Layout steps swap the full entry map so moves
     // and deletes never collide or lose prior values on undo or redo.
@@ -267,6 +273,7 @@ impl Layer {
             steps: Some(steps),
             other_sheets_swap: vec![],
             staged: None,
+            after: None,
         })
     }
     fn merge(&self, a: &Active, p: &Value, version: u64) -> Result<Delta> {
@@ -353,6 +360,7 @@ impl Layer {
             steps: None,
             other_sheets_swap: vec![],
             staged: None,
+            after: None,
         })
     }
 }
@@ -635,9 +643,21 @@ impl Book {
         second.joined = true;
         Ok(vec![first, second])
     }
-    /// Only while nothing was changed since, so that no other edit is lost on the way.
+    /// Only while nothing was changed since, so that no other edit is lost on the way. An edit can be too old to be
+    /// undone and still be there.
     fn can_unstage(&self) -> bool {
-        self.stages.last().is_some_and(|s| s.before.is_some()) && self.sheets.values().all(|l| l.undo.is_empty())
+        let still = |l: &Layer| l.undo.is_empty() && l.entries.is_empty() && l.steps.is_empty();
+        self.stages.last().is_some_and(|s| s.before.is_some()) && self.sheets.values().all(still)
+    }
+    /// Says it before the limit is reached, while everything can still be saved and restored.
+    fn room(&self, more: usize) -> Result<()> {
+        let sizes = self.stages.iter().filter_map(|s| s.file.metadata().ok());
+        if self.stages.len() + more > STAGES || sizes.map(|m| m.len()).sum::<u64>() > STAGED {
+            return Err(FfError::invalid(
+                "This workbook holds as many changes of this kind as it can. Save a copy, open it and go on there.",
+            ));
+        }
+        Ok(())
     }
     fn unstage(&mut self) -> Result<Value> {
         let last = self.stages.pop().ok_or_else(bad)?;
@@ -645,11 +665,12 @@ impl Book {
             self.stages.pop();
         }
         let (sheets, at) = last.before.ok_or_else(bad)?;
-        self.sheets = sheets;
+        let after = std::mem::replace(&mut self.sheets, sheets);
         let layer = self.sheets.get_mut(&at).ok_or_else(bad)?;
         let mut step = layer.undo.pop_back().ok_or_else(bad)?;
         step.swap(layer);
         step.swap_others(&mut self.sheets);
+        step.after = Some(after);
         self.sheets.get_mut(&at).ok_or_else(bad)?.redo.push(step);
         self.revision += 1;
         Ok(json!({"revision":self.revision,"reopen":at}))
@@ -668,7 +689,10 @@ impl Book {
                 "Undo or save the changes before restoring the recovery copy.",
             ));
         }
-        let lists = book["stages"].as_array().filter(|l| l.len() <= 200).ok_or_else(bad)?;
+        let lists = book["stages"]
+            .as_array()
+            .filter(|l| l.len() <= STAGES)
+            .ok_or_else(bad)?;
         let mut next = Book {
             revision: self.revision,
             ..Default::default()
@@ -686,6 +710,7 @@ impl Book {
             } else if let Some(name) = applied[0]["sheet"].as_str() {
                 name.clone_into(&mut reopen);
             }
+            next.room(1)?;
             let stage = Self::stage(&next.input(input), applied.clone())?;
             next.push(stage);
         }
@@ -1135,6 +1160,7 @@ impl Book {
                 other_sheets_swap: vec![],
                 staged: Some(json!({"op":"paste","row":row + 1,"column":column + 1,
                     "text":p["text"],"formulas":p["formulas"]})),
+                after: None,
             }
         } else if kind == "table.change" && op == "layout" {
             let step = p.get("step").filter(|v| v.is_object()).ok_or_else(bad)?;
@@ -1267,16 +1293,17 @@ impl Book {
         let has_layout = layer.steps.iter().any(|s| s["op"] != "fill");
         let adding = layout_touched && layer.steps.iter().any(|s| adds(s) || settles(s));
         let staged = step.staged.clone();
-        let applied = if adding || staged.is_some() {
-            self.changed()
+        let (applied, room) = if adding || staged.is_some() {
+            (self.changed(), self.room(2))
         } else {
-            vec![]
+            (vec![], Ok(()))
         };
         let here = a.store.source_name().to_owned();
         let named = self.names().into_iter().find(|n| n.0 == here).map_or(here, |n| n.1);
         let layer = self.sheets.entry(a.store.source_name().to_owned()).or_default();
         let apply = (|| -> Result<Vec<Stage>> {
             if let Some(last) = staged.filter(|_| excel(a)) {
+                room?;
                 return Self::two_stages(input, applied, a.store.source_name(), &named, last);
             }
             if !layer.steps.is_empty() {
@@ -1285,6 +1312,7 @@ impl Book {
                         return Err(FfError::invalid("Use an Excel workbook to change the sheet layout."));
                     }
                 } else if adding {
+                    room?;
                     return Ok(vec![Self::stage(input, applied)?]);
                 } else if layout_touched && has_layout && !a.store.needs_stream_save() {
                     // Validate against the same protected parts and relationships as Save.
@@ -1320,12 +1348,14 @@ impl Book {
                 return Err(e);
             }
         };
+        let mut after = None;
         if undo {
             layer.redo.push(step)
         } else {
             if !redo {
                 layer.redo.clear()
             }
+            after = step.after.take();
             layer.undo.push_back(step);
             if layer.undo.len() > 200 {
                 layer.undo.pop_front();
@@ -1343,6 +1373,7 @@ impl Book {
                 }
                 self.push(stage);
             }
+            self.sheets = after.unwrap_or_default();
             return Ok(json!({"revision":self.revision,"reopen":name}));
         }
         self.revision += 1;
@@ -1801,6 +1832,97 @@ mod tests {
         let mut s = Window::default();
         s.run("table.open", &file, &json!({}), None).unwrap();
         (file, s)
+    }
+    #[test]
+    fn everything_after_a_working_copy_can_be_done_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let (file, mut s) = shown_book(dir.path(), None);
+        let typed = |row: usize, value: &str| json!({"edits":[{"row":row,"column":1,"kind":"number","value":value}]});
+        let name = |name: &str| json!({"operation":"layout","step":{"op":"name","name":name,"area":[1,1,2,1]}});
+        let changes = [
+            typed(1, "1"),
+            name("One"),
+            typed(2, "2"),
+            typed(3, "3"),
+            name("Two"),
+            typed(4, "4"),
+        ];
+        for p in &changes {
+            s.run("table.change", &file, p, None).unwrap();
+        }
+        let act = |s: &mut Window, act: &str| s.run("table.history", &file, &json!({"act":act}), None).unwrap();
+        let state = |s: &mut Window| {
+            let open = s.run("table.open", &file, &json!({}), None).unwrap();
+            let cell = |row: usize| json!({"row":row,"column":1});
+            let raw = |row: usize| s.run("table.cell", &file, &cell(row), None).unwrap()["cell"]["raw"].clone();
+            let cells: Vec<_> = (1..=4).map(raw).collect();
+            (
+                cells,
+                open["aside"]["names"].as_array().unwrap().len(),
+                open["state"]["canRedo"] == true,
+            )
+        };
+        let full = (vec![json!("1"), json!("2"), json!("3"), json!("4")], 2, false);
+        assert_eq!(state(&mut s), full);
+        for _ in 0..2 {
+            for _ in &changes {
+                act(&mut s, "undo");
+            }
+            assert_eq!(state(&mut s), (vec![json!(""); 4], 0, true));
+            for _ in &changes {
+                act(&mut s, "redo");
+            }
+            assert_eq!(state(&mut s), full);
+        }
+        // A new change takes the place of what could be done again.
+        for _ in 0..5 {
+            act(&mut s, "undo");
+        }
+        s.run("table.change", &file, &typed(1, "9"), None).unwrap();
+        assert!(!state(&mut s).2);
+    }
+    #[test]
+    fn an_edit_that_is_too_old_to_be_undone_is_not_lost_with_a_working_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let (file, mut s) = shown_book(dir.path(), None);
+        let name = json!({"operation":"layout","step":{"op":"name","name":"One","area":[1,1,2,1]}});
+        s.run("table.change", &file, &name, None).unwrap();
+        for row in 1..=201 {
+            let p = json!({"edits":[{"row":row,"column":1,"kind":"number","value":"7"}]});
+            s.run("table.change", &file, &p, None).unwrap();
+        }
+        let mut left = json!({"canUndo":true});
+        while left["canUndo"] == true {
+            left = s.run("table.history", &file, &json!({"act":"undo"}), None).unwrap();
+        }
+        let cell = s.run("table.cell", &file, &json!({"row":1,"column":1}), None).unwrap();
+        assert_eq!((&left["stages"], &cell["cell"]["raw"]), (&json!(1), &json!("7")));
+    }
+    #[test]
+    fn the_last_working_copy_that_fits_can_still_be_restored() {
+        let dir = tempfile::tempdir().unwrap();
+        let (file, mut s) = shown_book(dir.path(), None);
+        let name =
+            |n: usize| json!({"operation":"layout","step":{"op":"name","name":format!("Name_{n}"),"area":[1,1,2,1]}});
+        let mut made = 0;
+        let said = loop {
+            match s.run("table.change", &file, &name(made), None) {
+                Ok(_) => made += 1,
+                Err(e) => break e.to_string(),
+            }
+            assert!(made <= STAGES);
+        };
+        assert!(said.contains("Save a copy"), "{said}");
+        assert!(made >= STAGES - 1);
+        // Other changes go on.
+        let p = json!({"edits":[{"row":1,"column":1,"kind":"number","value":"7"}]});
+        s.run("table.change", &file, &p, None).unwrap();
+        let mut draft = s.run("table.draft", &file, &json!({}), None).unwrap();
+        draft["act"] = json!("restore");
+        let mut back = Window::default();
+        back.run("table.history", &file, &draft, None).unwrap();
+        let open = back.run("table.open", &file, &json!({}), None).unwrap();
+        assert_eq!(open["aside"]["names"].as_array().unwrap().len(), made);
     }
     const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
     /// Two sheets and a drawing with a picture on the first.
