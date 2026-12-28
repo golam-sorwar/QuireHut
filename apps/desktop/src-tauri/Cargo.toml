@@ -39,6 +39,9 @@ tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
 tauri-plugin-single-instance = "2"
 arboard = { version = "3", default-features = false, features = ["image-data"] }
+hyper = { optional = true, version = "1", features = ["http1", "client", "server"] }
+hyper-util = { optional = true, version = "0.1", features = ["tokio"] }
+http-body-util = { optional = true, version = "0.1" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.19"

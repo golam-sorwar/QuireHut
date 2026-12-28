@@ -3,7 +3,6 @@
 //! WebKit also needs its own isolated store, sandbox and navigation policy.
 use super::address::{classify, Intent};
 use super::public_proxy as auth;
-use gtk::glib;
 use http_body_util::{Either, Full};
 use hyper::{
     body::{Bytes, Incoming},
@@ -117,6 +116,7 @@ impl LocalProxy {
     pub(super) fn address(&self) -> String {
         format!("http://{}", self.address)
     }
+    #[cfg(all(target_os = "linux", feature = "project-preview"))]
     pub(super) fn install_auth(&self, view: &webkit2gtk::WebView) {
         auth::install_auth(view, self.address.port(), &self.password);
     }
@@ -280,17 +280,18 @@ impl WebSocket {
         if key.len() != 24 {
             return Err(BLOCKED);
         }
-        let nonce = glib::base64_decode(key);
-        if nonce.len() != 16 || glib::base64_encode(&nonce).as_str() != key {
+        let nonce = auth::base64_decode(key).ok_or(BLOCKED)?;
+        if nonce.len() != 16 || auth::base64_encode(&nonce).as_str() != key {
             return Err(BLOCKED);
         }
         // RFC 6455 section 4.2.2 uses this value for protocol confirmation.
-        let mut check = glib::Checksum::new(glib::ChecksumType::Sha1).ok_or(BLOCKED)?;
-        check.update(key.as_bytes());
-        check.update(b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
+        let mut payload = Vec::with_capacity(key.len() + 36);
+        payload.extend_from_slice(key.as_bytes());
+        payload.extend_from_slice(b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
+        let digest = sha1(&payload);
         Ok(Self {
             client: hyper::upgrade::on(req),
-            accept: glib::base64_encode(&check.digest()).to_string(),
+            accept: auth::base64_encode(&digest),
             protocol,
         })
     }
@@ -797,4 +798,49 @@ mod tests {
         assert_eq!(upstream.read(&mut [0; 1]).unwrap(), 0);
         assert_eq!(client.read(&mut [0; 1]).unwrap(), 0);
     }
+}
+
+fn sha1(data: &[u8]) -> [u8; 20] {
+    let mut h: [u32; 5] = [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0];
+    let bit_len = (data.len() as u64) * 8;
+    let mut padded = data.to_vec();
+    padded.push(0x80);
+    while padded.len() % 64 != 56 {
+        padded.push(0);
+    }
+    padded.extend_from_slice(&bit_len.to_be_bytes());
+    for block in padded.chunks_exact(64) {
+        let mut w = [0u32; 80];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([block[i * 4], block[i * 4 + 1], block[i * 4 + 2], block[i * 4 + 3]]);
+        }
+        for i in 16..80 {
+            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e] = h;
+        for (i, &word) in w.iter().enumerate() {
+            let (f, k) = match i {
+                0..=19 => ((b & c) | ((!b) & d), 0x5A827999),
+                20..=39 => (b ^ c ^ d, 0x6ED9EBA1),
+                40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1BBCDC),
+                _ => (b ^ c ^ d, 0xCA62C1D6),
+            };
+            let temp = a.rotate_left(5).wrapping_add(f).wrapping_add(e).wrapping_add(k).wrapping_add(word);
+            e = d;
+            d = c;
+            c = b.rotate_left(30);
+            b = a;
+            a = temp;
+        }
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+    }
+    let mut out = [0u8; 20];
+    for (i, word) in h.iter().enumerate() {
+        out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
+    }
+    out
 }

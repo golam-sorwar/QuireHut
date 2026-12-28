@@ -1016,7 +1016,9 @@ describe('Browser chrome Slice 1 theme, a11y, fixture gating, and streamlined re
     const tabButtons = Array.from(tablist.querySelectorAll<HTMLElement>('[role="tab"]'));
     expect(tabButtons).toHaveLength(3);
     const [first, second, third] = tabButtons as [HTMLElement, HTMLElement, HTMLElement];
+    expect(el('#browserPanel').getAttribute('role')).toBe('tabpanel');
     expect(first.getAttribute('aria-selected')).toBe('true');
+    expect(first.getAttribute('aria-controls')).toBe('browserPanel');
     expect(first.getAttribute('tabindex')).toBe('0');
     expect(second.getAttribute('aria-selected')).toBe('false');
     expect(second.getAttribute('tabindex')).toBe('-1');
@@ -1036,6 +1038,18 @@ describe('Browser chrome Slice 1 theme, a11y, fixture gating, and streamlined re
 
     first.dispatchEvent(new dom.KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }));
     expect(dom.document.activeElement).toBe(third);
+
+    // When no tab is currently selected, first tab still receives tabindex="0" fallback
+    render({
+      active: null,
+      readers: [
+        { ...reader, id: '47', current: false },
+        { ...reader, id: '52', current: false, title: 'example.net' },
+      ],
+    });
+    const unselectedTabs = Array.from(tablist.querySelectorAll<HTMLElement>('[role="tab"]'));
+    expect(unselectedTabs[0]?.getAttribute('tabindex')).toBe('0');
+    expect(unselectedTabs[1]?.getAttribute('tabindex')).toBe('-1');
   });
 
   it('hides fixture-only Unload guide button and disables Alt+U outside fixture builds', () => {
@@ -1069,5 +1083,25 @@ describe('Browser chrome Slice 1 theme, a11y, fixture gating, and streamlined re
     });
     expect(el('#primaryActions').contains(el('#outside'))).toBe(true);
     expect(el('#moreWays').hidden).toBe(true);
+  });
+
+  it('reserves Mod+K for the main app, uses Mod+L for address focus, and exposes toolbar shortcut hints', () => {
+    const { dom, el, address } = setup();
+    const resourcesBtn = el('#resources');
+    resourcesBtn.focus();
+    const kEvent = new dom.KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true, cancelable: true });
+    resourcesBtn.dispatchEvent(kEvent);
+    expect(kEvent.defaultPrevented).toBe(false);
+    expect(dom.document.activeElement).toBe(resourcesBtn);
+
+    const lEvent = new dom.KeyboardEvent('keydown', { key: 'l', ctrlKey: true, bubbles: true, cancelable: true });
+    resourcesBtn.dispatchEvent(lEvent);
+    expect(lEvent.defaultPrevented).toBe(true);
+    expect(dom.document.activeElement).toBe(address);
+
+    expect(el('[data-action="new"]').title).toMatch(/\((?:Ctrl\+|⌘)T\)/);
+    expect(el('#libraryButton').title).toMatch(/\((?:Ctrl\+|⌘)H\)/);
+    expect(el('#resources').title).toMatch(/\((?:Ctrl\+Shift\+|⌘⇧)A\)/);
+    expect(address.getAttribute('aria-keyshortcuts')).toBe('Control+L');
   });
 });

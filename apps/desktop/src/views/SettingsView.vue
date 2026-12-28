@@ -44,7 +44,11 @@ const info: Record<(typeof sections)[number], { icon: IconName; summary: string 
   Shortcuts: { icon: 'cursor', summary: 'Change the keys you use most so they fit the way you work.' },
   'Text recognition': { icon: 'scan-text', summary: 'Choose the languages QuireHut reads in scans and pictures.' },
   Extras: { icon: 'layers', summary: 'Optional translation and picture models, and fonts you have added.' },
-  'Manage Features': { icon: 'apps', summary: 'Choose which tools appear in QuireHut and review how they work.' },
+  'Manage Features': {
+    icon: 'apps',
+    summary:
+      'Enable or disable built-in optional features (Browser and Writing Assistant), or remove, reinstall, and repair the offline Browser guide.',
+  },
   Updates: { icon: 'updates', summary: 'Check for new versions and choose when to download them.' },
   About: { icon: 'info', summary: 'Version, licence and what this app stands for.' },
 };

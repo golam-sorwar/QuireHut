@@ -1,37 +1,11 @@
-//! The interactive preview has no custom schemes, IPC or document handles.
-//! A separate, ephemeral GTK context and a single-origin HTTP relay live and
-//! die together. Builds without a verified backend expose no launch action.
-use super::{library, reader, Action, Host};
+//! Interactive session facade owning a UI-thread-bound `Box<dyn NativeSession>`.
+//! Platform-specific engine logic lives behind `browser::backend`.
+use super::{
+    backend::{self, IsolationMode, NativeSession, SessionMode, SessionSpec},
+    library, reader, Action, Host,
+};
 use tao::event_loop::EventLoopProxy;
 use tauri::Url;
-
-#[cfg(all(target_os = "linux", feature = "project-preview"))]
-#[path = "project_gtk.rs"]
-mod native;
-
-#[cfg(not(all(target_os = "linux", feature = "project-preview")))]
-mod native {
-    use super::*;
-    pub(in crate::browser) struct Session;
-    pub(super) fn supported(_: &Url) -> bool {
-        false
-    }
-    impl Session {
-        pub(super) fn open(_: &Host, _: &Url, _: EventLoopProxy<Action>, _: u64) -> super::super::Result<Self> {
-            Err("Project sessions are unavailable on this build.".into())
-        }
-        pub(super) fn status(&self) -> Status {
-            Status::default()
-        }
-        pub(super) fn navigate(&self, _: Movement) {}
-        pub(super) fn mute(&self, _: bool) {}
-        pub(super) fn muted(&self) -> bool {
-            false
-        }
-        pub(super) fn show(&self, _: bool) {}
-        pub(super) fn zoom(&self, _: f64) {}
-    }
-}
 
 #[derive(Default)]
 pub(super) struct Status {
@@ -42,6 +16,7 @@ pub(super) struct Status {
     pub failed: bool,
     pub blocked: bool,
 }
+
 pub(super) enum Movement {
     Back,
     Forward,
@@ -51,7 +26,7 @@ pub(super) enum Movement {
 
 pub(super) struct Project {
     start: Url,
-    pub(super) session: native::Session,
+    session: Box<dyn NativeSession>,
 }
 
 // New sessions propose only a safe route from the committed document.
@@ -66,7 +41,7 @@ fn route(start: &Url, current: &Url) -> Option<Url> {
     if start.scheme() == "https" {
         return library::clean(&address);
     }
-    #[cfg(all(target_os = "linux", feature = "project-preview"))]
+    #[cfg(feature = "project-preview")]
     if address.origin() == start.origin() && super::local_proxy::permitted(&address) {
         return Some(address);
     }
@@ -77,83 +52,119 @@ impl Project {
     pub fn duplicate_url(&self) -> Option<Url> {
         route(&self.start, &self.status().url?)
     }
+
     pub fn browse(&self, url: &Url) -> bool {
         if !self.live() || !reader::allowed(url) {
             return false;
         }
-        #[cfg(all(target_os = "linux", feature = "project-preview"))]
-        {
-            use webkit2gtk::WebViewExt;
-            self.session.view.load_uri(url.as_str());
-            true
-        }
-        #[cfg(not(all(target_os = "linux", feature = "project-preview")))]
-        {
-            false
-        }
+        self.session.navigate(url)
     }
 
     pub fn supported(url: &Url) -> bool {
-        native::supported(url)
+        backend::active().probe(url).is_supported()
     }
+
     pub fn enable_writing(&self, enabled: bool) {
-        #[cfg(all(target_os = "linux", feature = "project-preview"))]
-        self.session.writing.set(enabled);
-        #[cfg(not(all(target_os = "linux", feature = "project-preview")))]
-        let _ = enabled;
+        self.session.set_writing_enabled(enabled);
     }
+
     pub fn downloading(&self) -> bool {
-        #[cfg(all(target_os = "linux", feature = "project-preview"))]
-        {
-            self.session.downloads.as_ref().is_some_and(|d| d.busy())
-        }
-        #[cfg(not(all(target_os = "linux", feature = "project-preview")))]
-        {
-            false
-        }
+        self.session.downloading()
     }
+
     pub fn download(&self) -> serde_json::Value {
-        #[cfg(all(target_os = "linux", feature = "project-preview"))]
-        if let Some(downloads) = &self.session.downloads {
-            return downloads.snapshot();
-        }
-        serde_json::Value::Null
+        self.session.download_snapshot()
     }
+
+    pub fn cancel_download(&self, id: u64) {
+        self.session.cancel_download(id);
+    }
+
+    pub fn dismiss_download(&self, id: u64) {
+        self.session.dismiss_download(id);
+    }
+
+    pub fn acknowledge_download(&self) {
+        self.session.acknowledge_download();
+    }
+
+    pub fn find(&self, command: &str) {
+        self.session.find(command);
+    }
+
+    pub fn take_origin_change(&self) -> bool {
+        self.session.take_origin_change()
+    }
+
+    pub fn changed(&self) -> bool {
+        self.session.changed()
+    }
+
+    pub fn focus_content(&self) {
+        self.session.focus_content();
+    }
+
+    pub fn link_revision_current(&self, revision: u64) -> bool {
+        self.session.link_revision_current(revision)
+    }
+
+    pub fn read_site_selection(&self, serial: u64, proxy: EventLoopProxy<Action>) {
+        self.session.read_site_selection(serial, proxy);
+    }
+
+    pub fn finish_site_selection(&self, serial: u64, replacement: Option<String>, proxy: EventLoopProxy<Action>) {
+        self.session.finish_site_selection(serial, replacement, proxy);
+    }
+
     pub fn live(&self) -> bool {
-        self.start.scheme() == "https"
+        self.session.live()
     }
+
     pub fn status(&self) -> Status {
         self.session.status()
     }
+
     pub fn navigate(&self, step: Movement) {
-        self.session.navigate(step)
+        self.session.move_history(step);
     }
+
     pub fn mute(&self, muted: bool) {
-        self.session.mute(muted)
+        self.session.set_muted(muted);
     }
+
     pub fn muted(&self) -> bool {
         self.session.muted()
     }
+
     pub fn origin(&self) -> String {
-        self.status()
-            .url
-            .as_ref()
-            .unwrap_or(&self.start)
-            .origin()
-            .ascii_serialization()
+        self.session.origin()
     }
+
     pub fn open(host: &Host, url: &Url, proxy: EventLoopProxy<Action>, id: u64) -> super::Result<Self> {
-        let session = native::Session::open(host, url, proxy, id)?;
+        let mode = if url.scheme() == "https" {
+            SessionMode::PublicBrowse
+        } else {
+            SessionMode::LocalProject
+        };
+        let spec = SessionSpec {
+            tab_id: id,
+            url: url.clone(),
+            mode,
+            isolation: IsolationMode::Ephemeral,
+        };
+        let session = backend::active().open(host, spec, proxy)?;
         Ok(Self {
             start: url.join("/")?,
             session,
         })
     }
+
     pub fn show(&self, visible: bool) {
-        self.session.show(visible)
+        self.session.show(visible);
     }
+
     pub fn zoom(&self, level: f64) {
-        self.session.zoom(level)
+        self.session.set_zoom(level);
     }
 }
 
@@ -171,7 +182,7 @@ mod route_tests {
         assert!(route(&start, &local).is_none());
         assert!(route(&local, &now).is_none());
         assert!(route(&local, &Url::parse("http://localhost:8090/").unwrap()).is_none());
-        #[cfg(all(target_os = "linux", feature = "project-preview"))]
+        #[cfg(feature = "project-preview")]
         {
             let next = local.join("/two?role=1#x").unwrap();
             assert_eq!(route(&local, &next).unwrap().as_str(), "http://localhost:8089/two");

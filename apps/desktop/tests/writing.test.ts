@@ -244,4 +244,22 @@ describe('Writing Assistant', () => {
     expect(fresh.replace('stale')).toBe(false);
     desk.close();
   });
+
+  it('uses unified Rephrase/Shorten action labels and preserves a valid selection across window blur', async () => {
+    const { view, desk, press } = await review();
+    const labels = view.findAll('select option').map((o) => o.text());
+    expect(labels).toEqual(['Rephrase', 'Shorten']);
+
+    window.dispatchEvent(new Event('blur'));
+    window.dispatchEvent(new Event('focus'));
+    await nextTick();
+    expect(view.find('[role=alert]').exists()).toBe(false);
+
+    await press('Generate');
+    await vi.advanceTimersByTimeAsync(1);
+    expect(view.find('[aria-label=Suggestion]').exists()).toBe(true);
+    await press('Replace');
+    expect(desk.lines.all()).toBe(original.replace(request, suggestion));
+    desk.close();
+  });
 });

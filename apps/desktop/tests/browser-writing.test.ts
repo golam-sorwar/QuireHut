@@ -388,4 +388,48 @@ describe('Browser Writing Assistant', () => {
     expect(el('rewritePopup').hasAttribute('open')).toBe(false);
     expect(el<HTMLTextAreaElement>('suggestion').value).toBe('');
   });
+
+  it('preserves native right-click on Shift+right-click or empty selection and provides ARIA menu keyboard navigation', () => {
+    const { dom, el, select } = setup();
+    const draft = el<HTMLTextAreaElement>('draft');
+    const menu = el('draftMenu');
+
+    // Empty selection preserves native right-click
+    draft.value = 'Hello world';
+    draft.setSelectionRange(0, 0);
+    const emptyCtx = new dom.MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+    draft.dispatchEvent(emptyCtx);
+    expect(emptyCtx.defaultPrevented).toBe(false);
+    expect(menu.hasAttribute('open')).toBe(false);
+
+    // Shift+right-click with selection preserves native menu
+    select();
+    const shiftCtx = new dom.MouseEvent('contextmenu', { bubbles: true, cancelable: true, shiftKey: true });
+    draft.dispatchEvent(shiftCtx);
+    expect(shiftCtx.defaultPrevented).toBe(false);
+    expect(menu.hasAttribute('open')).toBe(false);
+
+    // Normal right-click opens ARIA menu with keyboard navigation
+    const normalCtx = new dom.MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+    draft.dispatchEvent(normalCtx);
+    expect(normalCtx.defaultPrevented).toBe(true);
+    expect(menu.hasAttribute('open')).toBe(true);
+    expect(menu.getAttribute('role')).toBe('menu');
+    const items = Array.from(menu.querySelectorAll<HTMLElement>('[role="menuitem"]'));
+    expect(items).toHaveLength(3);
+    const [phrase, shorten, copyItem] = items as [HTMLElement, HTMLElement, HTMLElement];
+    expect(dom.document.activeElement).toBe(phrase);
+
+    menu.dispatchEvent(new dom.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+    expect(dom.document.activeElement).toBe(shorten);
+    menu.dispatchEvent(new dom.KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }));
+    expect(dom.document.activeElement).toBe(copyItem);
+    menu.dispatchEvent(new dom.KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }));
+    expect(dom.document.activeElement).toBe(phrase);
+    menu.dispatchEvent(new dom.KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true }));
+    expect(dom.document.activeElement).toBe(copyItem);
+    menu.dispatchEvent(new dom.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    expect(menu.hasAttribute('open')).toBe(false);
+    expect(dom.document.activeElement).toBe(draft);
+  });
 });

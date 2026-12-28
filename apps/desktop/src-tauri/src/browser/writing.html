@@ -60,10 +60,10 @@
     <button id="discardDraft">Discard and close</button>
   </div>
 </dialog>
-<dialog id="draftMenu" class="writer" aria-label="Selected text">
-  <button id="phrase"><svg aria-hidden="true"><use href="#pen"/></svg>Rephrase</button>
-  <button id="shorten"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 5h16M4 12h12M4 19h8"/></svg>Shorten</button>
-  <button id="copySelection"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 5V3H3v13h2"/></svg>Copy</button>
+<dialog id="draftMenu" class="writer" role="menu" aria-label="Selected text">
+  <button id="phrase" role="menuitem"><svg aria-hidden="true"><use href="#pen"/></svg>Rephrase</button>
+  <button id="shorten" role="menuitem"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 5h16M4 12h12M4 19h8"/></svg>Shorten</button>
+  <button id="copySelection" role="menuitem"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 5V3H3v13h2"/></svg>Copy</button>
 </dialog>
 <dialog class="writer" id="rewritePopup" aria-labelledby="writerTitle">
   <div class="writeLine">
@@ -287,6 +287,7 @@
     checkResult();
   };
   draft.oncontextmenu = event => {
+    if (event.shiftKey || draft.disabled || draft.readOnly) return;
     const selection = selected();
     if (!enabled || !selection.text.trim() || menu.open || popup.open) return;
     event.preventDefault();
@@ -295,11 +296,39 @@
     const box = draft.getBoundingClientRect();
     menu.style.left = Math.max(4,Math.min(event.clientX || box.left, innerWidth-menu.offsetWidth-5)) + 'px';
     menu.style.top = Math.max(4,Math.min(event.clientY || box.top, innerHeight-menu.offsetHeight-5)) + 'px';
+    menu.querySelector('[role="menuitem"]')?.focus();
+  };
+  menu.onkeydown = event => {
+    if (event.isComposing) return;
+    const items = Array.from(menu.querySelectorAll('[role="menuitem"]'));
+    if (!items.length) return;
+    const index = items.indexOf(document.activeElement);
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      items[(index + 1 + items.length) % items.length].focus();
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      items[(index - 1 + items.length) % items.length].focus();
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      items[0].focus();
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      items[items.length - 1].focus();
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      menu.close();
+    }
   };
   menu.onclick = event => {
     if (event.target === menu) menu.close();
   };
-  menu.onclose = () => {if (!popup.open) target = null;};
+  menu.onclose = () => {
+    if (!popup.open) {
+      target = null;
+      draft.focus();
+    }
+  };
   get('phrase').onclick = () => openPopup(target,'rewrite');
   get('shorten').onclick = () => openPopup(target,'shorten');
   get('reviewDraft').onclick = () => {

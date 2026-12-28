@@ -59,9 +59,19 @@ watch(
   },
   { flush: 'sync' },
 );
-onMounted(() => window.addEventListener('blur', invalidate));
+function onWindowBlur() {
+  if (working.value) cancel();
+}
+function onWindowFocus() {
+  if (!props.selection.current()) invalidate();
+}
+onMounted(() => {
+  window.addEventListener('blur', onWindowBlur);
+  window.addEventListener('focus', onWindowFocus);
+});
 onBeforeUnmount(() => {
-  window.removeEventListener('blur', invalidate);
+  window.removeEventListener('blur', onWindowBlur);
+  window.removeEventListener('focus', onWindowFocus);
   cancel();
 });
 async function generate() {
@@ -114,8 +124,8 @@ async function copy() {
             status = '';
           "
         >
-          <option value="rewrite">Rewrite politely</option>
-          <option value="shorten">Shorten a request</option>
+          <option value="rewrite">Rephrase</option>
+          <option value="shorten">Shorten</option>
         </select></label
       >
       <div class="review">

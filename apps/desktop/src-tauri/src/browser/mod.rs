@@ -1,6 +1,7 @@
 //! System webviews in a separate process. Only the trusted toolbar receives IPC.
 //! Reader stays inert. The optional native backend has no desktop bridge.
 mod address;
+mod backend;
 #[cfg(all(target_os = "linux", feature = "project-preview"))]
 mod attachments;
 #[cfg(all(target_os = "linux", feature = "project-preview"))]
@@ -15,11 +16,11 @@ mod library;
 mod link;
 #[cfg(all(target_os = "linux", feature = "project-preview"))]
 mod link_gtk;
-#[cfg(all(target_os = "linux", feature = "project-preview"))]
+#[cfg(feature = "project-preview")]
 mod local_proxy;
 mod navigation;
 mod project;
-#[cfg(all(target_os = "linux", feature = "project-preview"))]
+#[cfg(feature = "project-preview")]
 mod public_proxy;
 mod reader;
 mod readers;
@@ -650,7 +651,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                     } else {
                         key.to_string()
                     };
-                    if matches!(key.as_str(), "l" | "k" | "f") {
+                    if matches!(key.as_str(), "l" | "f") {
                         let _ = toolbar.focus();
                     }
                     let _=toolbar.evaluate_script(&format!("document.body.dispatchEvent(new KeyboardEvent('keydown',{{bubbles:true,ctrlKey:true,shiftKey:{shift},key:{}}}))",serde_json::json!(key)));
@@ -674,7 +675,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
             Event::UserEvent(Action::Find(cmd)) => {
                 if tabs.selected == Some(Page::Web) && !tabs.dialog && !tabs.library_open && !tabs.resources {
                     if let Some(project) = &tabs.readers.active().project {
-                        project.session.find(&cmd);
+                        project.find(&cmd);
                     }
                 }
                 return;
@@ -682,7 +683,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
             #[cfg(all(target_os = "linux", feature = "project-preview"))]
             Event::UserEvent(Action::DownloadChanged(id) | Action::Transfer(id, _)) => {
                 let Some(tab) = tabs.readers.slots.iter().find(|t| t.id == id) else { return };
-                let Some(downloads) = tab.project.as_ref().and_then(|p| p.session.downloads.as_ref()) else {
+                let Some(project) = tab.project.as_ref() else {
                     return;
                 };
                 let current = tabs.readers.active();
@@ -690,15 +691,15 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                 if let Event::UserEvent(Action::Transfer(_, cancel)) = event {
                     if !hidden && !tabs.dialog && (tabs.resources || current.id == id) {
                         if cancel {
-                            downloads.cancel();
+                            project.cancel_download(id);
                         } else {
-                            downloads.dismiss();
+                            project.dismiss_download(id);
                         }
                     }
                 } else {
-                    downloads.acknowledge();
+                    project.acknowledge_download();
                     if !hidden {
-                        let update = serde_json::json!({"id":id.to_string(),"download":downloads.snapshot()});
+                        let update = serde_json::json!({"id":id.to_string(),"download":project.download()});
                         let _ = toolbar.evaluate_script(&format!("window.downloadChanged?.({update})"));
                     }
                 }
@@ -711,9 +712,9 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                 };
                 let Some(project) = &t.project else { return };
                 let status = project.status();
-                let redirected = project.session.take_origin_change() && project.live();
+                let redirected = project.take_origin_change() && project.live();
                 let visible = !t.private || (tabs.in_reader() && tabs.readers.active().id == id);
-                if project.session.changed() && !t.private && !status.failed {
+                if project.changed() && !t.private && !status.failed {
                     if let Some(url) = &status.url {
                         library.visit(url);
                     }
@@ -722,7 +723,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                     && id == tabs.readers.active().id
                     && (status.failed || status.loading || status.url != editor.source)
                 {
-                    selection::finish(&project.session.view, 0, None, proxy.clone());
+                    project.finish_site_selection(0, None, proxy.clone());
                     editor.reset(&toolbar);
                     tabs.reveal();
                     let _ = host.layout(&toolbar, &tabs);
@@ -848,7 +849,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                 || (!resource_update && !matches!(action, Action::Writing(_) | Action::Focus | Action::Ready | Action::Theme(_))))
         {
             if let Some(project) = &tabs.readers.active().project {
-                selection::finish(&project.session.view, 0, None, proxy.clone());
+                project.finish_site_selection(0, None, proxy.clone());
             }
         }
         if !resource_update && !matches!(action, Action::Writing(_) | Action::Focus | Action::Ready | Action::Theme(_)) {
@@ -995,8 +996,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
             #[cfg(all(target_os = "linux", feature = "project-preview"))]
             if tabs.selected == Some(Page::Web) {
                 if let Some(project) = &tabs.readers.active().project {
-                    use gtk::prelude::*;
-                    project.session.view.grab_focus();
+                    project.focus_content();
                 }
             }
             if let Some(view) = tabs.selected.and_then(|page| tabs.view(page)) {

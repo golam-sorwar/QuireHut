@@ -342,7 +342,7 @@
   <button id="resources" aria-pressed="false" aria-label="Tabs and resources" title="Find tabs and manage resources" data-action="resources"><svg aria-hidden="true"><use href="#gauge"/></svg><span>Resources</span></button>
 </section>
 </header>
-<main>
+<main id="browserPanel" role="tabpanel">
 <p role="alert" id="message"></p>
 <div id="home">
   <h1><svg aria-hidden="true"><use href="#brand"/></svg>QuireHut</h1>
@@ -498,6 +498,28 @@
 <!--WRITING-->
 <script>
 const byId = id => document.getElementById(id);
+const modKey = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl+';
+const shiftMod = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘⇧' : 'Ctrl+Shift+';
+for (const [selector, hint, key] of [
+  ['[data-action="new"]', 'New tab (' + modKey + 'T)', 'Control+T'],
+  ['[data-action="new-private"]', 'New private tab (' + shiftMod + 'P)', 'Control+Shift+P'],
+  ['#reopen', 'Reopen closed tab (' + shiftMod + 'T)', 'Control+Shift+T'],
+  ['#findButton', 'Find in page (' + modKey + 'F)', 'Control+F'],
+  ['#zoomOut', 'Zoom out (' + modKey + '-)', 'Control+-'],
+  ['#scale', 'Reset zoom (' + modKey + '0)', 'Control+0'],
+  ['#zoomIn', 'Zoom in (' + modKey + '+)', 'Control+='],
+  ['#reload', 'Reload (' + modKey + 'R)', 'Control+R'],
+  ['#address', 'Address or search words (' + modKey + 'L)', 'Control+L'],
+  ['#bookmark', 'Bookmark page (' + modKey + 'D)', 'Control+D'],
+  ['#libraryButton', 'Bookmarks and history (' + modKey + 'H)', 'Control+H'],
+  ['#resources', 'Find tabs and manage resources (' + shiftMod + 'A)', 'Control+Shift+A'],
+]) {
+  const node = document.querySelector(selector);
+  if (node) {
+    node.title = hint;
+    node.setAttribute('aria-keyshortcuts', key);
+  }
+}
 const address = byId('address');
 const startSearch = byId('startSearch');
 const complete = byId('complete');
@@ -610,6 +632,7 @@ function addTab(name, icon, select, close, current, loaded, asleep, label = name
   const button = control(select, title, icon, label, 'label');
   button.setAttribute('role', 'tab');
   button.setAttribute('aria-selected', String(current));
+  button.setAttribute('aria-controls', 'browserPanel');
   button.setAttribute('tabindex', current ? '0' : '-1');
   if (asleep) button.append(element('span', 'Unloaded', 'badge'));
   tab.append(button, control(close, 'Close ' + name, 'cross', '', 'close'));
@@ -820,6 +843,9 @@ function renderTabs(next) {
   if (previous && previousGroup) Array.from(previousGroup.querySelectorAll('button'))
     .find(button => button.dataset.action === previous)?.focus({preventScroll:true});
   const strip = byId('tabs');
+  if (!strip.querySelector('[role="tab"][tabindex="0"]')) {
+    strip.querySelector('[role="tab"]')?.setAttribute('tabindex', '0');
+  }
   const active = strip.querySelector('.tab.active');
   if (active && !next.resources) {
     // Scroll only the tab strip. Do not shift the address bar or steal focus.
@@ -1412,7 +1438,6 @@ document.addEventListener('keydown', event => {
         else if (!byId('findButton').hidden) openFind();
         else return;
         break;
-      case 'k':
       case 'l': focusAddress(); break;
       case 't': send('new'); break;
       case 'h': if (!current?.private) send('library'); break;

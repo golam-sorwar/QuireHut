@@ -117,7 +117,7 @@ impl Editor {
                 }
                 self.cancel();
                 self.source = status.url;
-                super::selection::read(&project.session.view, self.serial, proxy.clone());
+                project.read_site_selection(self.serial, proxy.clone());
             }
             #[cfg(all(target_os = "linux", feature = "project-preview"))]
             Event::Applied(id, ok) if self.serial == id && self.target == Some(Page::Web) => {
@@ -149,7 +149,7 @@ impl Editor {
                 if id == self.serial && (text.trim().is_empty() || text.encode_utf16().count() > 16_384) =>
             {
                 if let Some(project) = &tabs.readers.active().project {
-                    super::selection::finish(&project.session.view, 0, None, proxy.clone());
+                    project.finish_site_selection(0, None, proxy.clone());
                 }
                 self.source = None;
             }
@@ -204,7 +204,7 @@ impl Editor {
                         let _ = toolbar.evaluate_script("window.rewriteStale()");
                         return false;
                     }
-                    super::selection::finish(&project.session.view, self.serial, replacement, proxy.clone());
+                    project.finish_site_selection(self.serial, replacement, proxy.clone());
                     if applying {
                         return false;
                     }

@@ -26,11 +26,9 @@ use tokio::{
     task::JoinSet,
     time::timeout,
 };
+#[cfg(all(target_os = "linux", feature = "project-preview"))]
 use webkit2gtk::{
-    glib::{
-        self,
-        translate::{ToGlibPtr, ToGlibPtrMut},
-    },
+    glib::translate::{ToGlibPtr, ToGlibPtrMut},
     AuthenticationRequestExt, AuthenticationScheme, Credential, CredentialPersistence, WebView, WebViewExt,
 };
 
@@ -45,6 +43,65 @@ pub(super) struct PublicProxy {
 
 // Local project and public HTTPS sessions use independent random credentials.
 // WebKit can satisfy only a proxy challenge on the listener assigned to that view.
+pub(super) fn base64_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = if chunk.len() > 1 { u32::from(chunk[1]) } else { 0 };
+        let b2 = if chunk.len() > 2 { u32::from(chunk[2]) } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 { TABLE[((n >> 6) & 63) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { TABLE[(n & 63) as usize] as char } else { '=' });
+    }
+    out
+}
+
+pub(super) fn base64_decode(input: &str) -> Option<Vec<u8>> {
+    let bytes = input.as_bytes();
+    if bytes.len() % 4 != 0 {
+        return None;
+    }
+    let val = |b: u8| -> Option<u32> {
+        match b {
+            b'A'..=b'Z' => Some(u32::from(b - b'A')),
+            b'a'..=b'z' => Some(u32::from(b - b'a' + 26)),
+            b'0'..=b'9' => Some(u32::from(b - b'0' + 52)),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    };
+    let mut out = Vec::with_capacity((bytes.len() / 4) * 3);
+    for (idx, chunk) in bytes.chunks_exact(4).enumerate() {
+        let last = idx + 1 == bytes.len() / 4;
+        let a = val(chunk[0])?;
+        let b = val(chunk[1])?;
+        if chunk[2] == b'=' {
+            if !last || chunk[3] != b'=' {
+                return None;
+            }
+            out.push(((a << 2) | (b >> 4)) as u8);
+        } else if chunk[3] == b'=' {
+            if !last {
+                return None;
+            }
+            let c = val(chunk[2])?;
+            out.push(((a << 2) | (b >> 4)) as u8);
+            out.push((((b & 0x0f) << 4) | (c >> 2)) as u8);
+        } else {
+            let c = val(chunk[2])?;
+            let d = val(chunk[3])?;
+            out.push(((a << 2) | (b >> 4)) as u8);
+            out.push((((b & 0x0f) << 4) | (c >> 2)) as u8);
+            out.push((((c & 0x03) << 6) | d) as u8);
+        }
+    }
+    Some(out)
+}
+
 pub(super) fn session_password() -> io::Result<String> {
     let mut bytes = [0; 32];
     #[expect(deprecated, reason = "Reuse the reader’s ring provider only for OS randomness")]
@@ -52,9 +109,10 @@ pub(super) fn session_password() -> io::Result<String> {
         .secure_random
         .fill(&mut bytes)
         .map_err(|_| io::Error::other("Could not initialise this session."))?;
-    Ok(glib::base64_encode(&bytes).to_string())
+    Ok(base64_encode(&bytes))
 }
 
+#[cfg(all(target_os = "linux", feature = "project-preview"))]
 pub(super) fn install_auth(view: &WebView, port: u16, password: &str) {
     let port = u32::from(port);
     let password = password.to_owned();
@@ -97,7 +155,7 @@ pub(super) fn challenge<T>(response: &mut Response<T>) {
 }
 
 pub(super) fn authorization(password: &str) -> String {
-    format!("Basic {}", glib::base64_encode(format!("tab:{password}").as_bytes()))
+    format!("Basic {}", base64_encode(format!("tab:{password}").as_bytes()))
 }
 
 impl PublicProxy {
@@ -141,6 +199,7 @@ impl PublicProxy {
         format!("http://{}", self.address)
     }
 
+    #[cfg(all(target_os = "linux", feature = "project-preview"))]
     pub(super) fn install_auth(&self, view: &WebView) {
         install_auth(view, self.address.port(), &self.password);
     }

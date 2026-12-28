@@ -1,4 +1,4 @@
-use super::super::{
+use crate::browser::{
     attachments::Picker,
     downloads::Downloads,
     leave::Guard,
@@ -7,7 +7,11 @@ use super::super::{
     public_proxy::PublicProxy,
     reader, Action, Host, Result,
 };
-use super::{Movement, Status};
+use super::{
+    BackendCapabilities, BackendError, IsolationMode, NativeSession, NativeSessionBackend, ProbeResult,
+    SessionMode, SessionSpec, UnsupportedReason, MIN_WEBKITGTK_VERSION,
+};
+use crate::browser::project::{Movement, Status};
 use gtk::prelude::*;
 use std::{
     cell::{Cell, RefCell},
@@ -22,7 +26,78 @@ use webkit2gtk::{
     WebViewExt, WebsiteDataManagerExt,
 };
 
-pub(in crate::browser) struct Session {
+pub(super) struct LinuxBackend;
+
+impl LinuxBackend {
+    const CAPABILITIES: BackendCapabilities = BackendCapabilities {
+        ephemeral: true,
+        isolated_persistent: false,
+        local_project: true,
+        public_browse: true,
+        downloads: true,
+        find_in_page: true,
+        site_writing: true,
+        mute: true,
+        denies_media_permissions: true,
+    };
+}
+
+impl NativeSessionBackend for LinuxBackend {
+    fn probe(&self, url: &Url) -> ProbeResult {
+        // SAFETY: these version getters have no parameters or initialization
+        // preconditions and return the version of the linked system library.
+        let version = unsafe {
+            (
+                webkit2gtk::ffi::webkit_get_major_version(),
+                webkit2gtk::ffi::webkit_get_minor_version(),
+            )
+        };
+        if version < MIN_WEBKITGTK_VERSION {
+            return ProbeResult::Unsupported(UnsupportedReason::EngineTooOld {
+                found: format!("{}.{}", version.0, version.1),
+                minimum: "2.40",
+            });
+        }
+        if std::env::var_os("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS").is_some() {
+            return ProbeResult::Unsupported(UnsupportedReason::SandboxUnavailable(
+                "WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS is set",
+            ));
+        }
+        if !["/usr/bin/bwrap", "/usr/bin/xdg-dbus-proxy"]
+            .iter()
+            .all(|p| std::path::Path::new(p).is_file())
+        {
+            return ProbeResult::Unsupported(UnsupportedReason::SandboxUnavailable(
+                "bwrap or xdg-dbus-proxy is missing",
+            ));
+        }
+        if !(permitted(url) || reader::allowed(url)) {
+            return ProbeResult::Unsupported(UnsupportedReason::UrlNotPermitted);
+        }
+        ProbeResult::Supported(Self::CAPABILITIES)
+    }
+
+    fn open(
+        &self,
+        host: &Host,
+        spec: SessionSpec,
+        proxy: EventLoopProxy<Action>,
+    ) -> std::result::Result<Box<dyn NativeSession>, BackendError> {
+        if spec.isolation != IsolationMode::Ephemeral {
+            return Err(BackendError(
+                "Persistent isolated profiles are not yet enabled on Linux.".into(),
+            ));
+        }
+        let session = Session::open(host, &spec.url, proxy, spec.tab_id, spec.mode)
+            .map_err(BackendError::from)?;
+        Ok(Box::new(session))
+    }
+}
+
+pub(super) struct Session {
+    tab_id: u64,
+    mode: SessionMode,
+    start: Url,
     pub(in crate::browser) view: WebView,
     pub(in crate::browser) writing: Rc<Cell<bool>>,
     picker: Option<Rc<Picker>>,
@@ -39,24 +114,7 @@ pub(in crate::browser) struct Session {
     pending: Rc<Cell<bool>>,
 }
 
-pub(super) fn supported(url: &Url) -> bool {
-    // Waiting for a native Save dialog in decide-destination and evaluating
-    // scripts in the named selection world both require WebKitGTK 2.40.
-    // SAFETY: these version getters have no parameters or initialization
-    // preconditions and return the version of the linked system library.
-    let version = unsafe {
-        (
-            webkit2gtk::ffi::webkit_get_major_version(),
-            webkit2gtk::ffi::webkit_get_minor_version(),
-        )
-    };
-    version >= (2, 40)
-        && (permitted(url) || reader::allowed(url))
-        && std::env::var_os("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS").is_none()
-        && ["/usr/bin/bwrap", "/usr/bin/xdg-dbus-proxy"]
-            .iter()
-            .all(|p| std::path::Path::new(p).is_file())
-}
+
 
 fn within(origin: &Url, uri: &str) -> bool {
     Url::parse(uri).is_ok_and(|url| {
@@ -77,8 +135,8 @@ fn current_uri(page: &WebView) -> Option<Url> {
 }
 
 impl Session {
-    pub(super) fn open(host: &Host, url: &Url, channel: EventLoopProxy<Action>, id: u64) -> Result<Self> {
-        if !supported(url) {
+    fn open(host: &Host, url: &Url, channel: EventLoopProxy<Action>, id: u64, mode: SessionMode) -> Result<Self> {
+        if !LinuxBackend.probe(url).is_supported() {
             return Err("The project sandbox is unavailable.".into());
         }
         let context = WebContext::new_ephemeral();
@@ -144,7 +202,7 @@ impl Session {
                 page.execute_editing_command(if shift { "Redo" } else { "Undo" });
                 return Propagation::Stop;
             }
-            if (if shift { "apt+\t" } else { "tfhlkwdr0123456789-=+\t" }).contains(key) {
+            if (if shift { "apt+\t" } else { "tfhlwdr0123456789-=+\t" }).contains(key) {
                 let _ = shortcuts.send_event(Action::Shortcut(id, key, shift));
                 return Propagation::Stop;
             }
@@ -181,6 +239,7 @@ impl Session {
         } else if let Some(relay) = &local {
             relay.install_auth(&view);
         }
+        // Contract invariant (wry #1918): explicitly deny all media/device/notification permissions.
         view.connect_permission_request(|_, r| {
             r.deny();
             true
@@ -317,6 +376,9 @@ impl Session {
         host.body.pack_start(&view, true, true, 0);
         view.load_uri(url.as_str());
         Ok(Self {
+            tab_id: id,
+            mode,
+            start: url.join("/")?,
             view,
             writing,
             picker,
@@ -409,6 +471,98 @@ impl Session {
     }
     pub(super) fn zoom(&self, level: f64) {
         self.view.set_zoom_level(level);
+    }
+}
+
+impl NativeSession for Session {
+    fn tab_id(&self) -> u64 {
+        self.tab_id
+    }
+    fn mode(&self) -> SessionMode {
+        self.mode
+    }
+    fn capabilities(&self) -> BackendCapabilities {
+        LinuxBackend::CAPABILITIES
+    }
+    fn status(&self) -> Status {
+        Session::status(self)
+    }
+    fn origin(&self) -> String {
+        self.status()
+            .url
+            .as_ref()
+            .unwrap_or(&self.start)
+            .origin()
+            .ascii_serialization()
+    }
+    fn navigate(&self, url: &Url) -> bool {
+        if !self.live() || !reader::allowed(url) {
+            return false;
+        }
+        self.view.load_uri(url.as_str());
+        true
+    }
+    fn move_history(&self, step: Movement) {
+        Session::navigate(self, step)
+    }
+    fn show(&self, visible: bool) {
+        Session::show(self, visible)
+    }
+    fn set_zoom(&self, level: f64) {
+        Session::zoom(self, level)
+    }
+    fn set_muted(&self, muted: bool) {
+        Session::mute(self, muted)
+    }
+    fn muted(&self) -> bool {
+        Session::muted(self)
+    }
+    fn set_writing_enabled(&self, enabled: bool) {
+        self.writing.set(enabled);
+    }
+    fn downloading(&self) -> bool {
+        self.downloads.as_ref().is_some_and(|d| d.busy())
+    }
+    fn cancel_download(&self, _id: u64) {
+        if let Some(downloads) = &self.downloads {
+            downloads.cancel();
+        }
+    }
+    fn download_snapshot(&self) -> serde_json::Value {
+        self.downloads
+            .as_ref()
+            .map_or(serde_json::Value::Null, |d| d.snapshot())
+    }
+    fn dismiss_download(&self, _id: u64) {
+        if let Some(downloads) = &self.downloads {
+            downloads.dismiss();
+        }
+    }
+    fn acknowledge_download(&self) {
+        if let Some(downloads) = &self.downloads {
+            downloads.acknowledge();
+        }
+    }
+    fn find(&self, command: &str) {
+        Session::find(self, command)
+    }
+    fn take_origin_change(&self) -> bool {
+        Session::take_origin_change(self)
+    }
+    fn changed(&self) -> bool {
+        Session::changed(self)
+    }
+    fn focus_content(&self) {
+        self.view.grab_focus();
+    }
+    fn link_revision_current(&self, revision: u64) -> bool {
+        self.links.as_ref().is_some_and(|l| l.current(revision))
+    }
+    fn read_site_selection(&self, serial: u64, proxy: EventLoopProxy<Action>) {
+        crate::browser::selection::read(&self.view, serial, proxy);
+    }
+    fn finish_site_selection(&self, serial: u64, replacement: Option<String>, proxy: EventLoopProxy<Action>) {
+        crate::browser::selection::finish(&self.view, serial, replacement, proxy);
     }
 }
 

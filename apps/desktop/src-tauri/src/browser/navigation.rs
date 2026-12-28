@@ -108,8 +108,7 @@ impl Navigation {
                     || !tab
                         .project
                         .as_ref()
-                        .and_then(|p| p.session.links.as_ref())
-                        .is_some_and(|source| source.current(*revision))
+                        .is_some_and(|p| p.link_revision_current(*revision))
             }
             Request::Follow(doc, _) => {
                 tabs.selected != Some(Page::Web)

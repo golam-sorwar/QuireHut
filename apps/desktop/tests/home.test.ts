@@ -15,6 +15,7 @@ vi.mock('@/lib/bridge', async (real) => ({
 }));
 
 import { features } from '@/lib/features';
+import { settingsAt } from '@/lib/components';
 import * as store from '@/lib/store';
 import { settings } from '@/lib/store';
 import HomeView from '@/views/HomeView.vue';
@@ -128,6 +129,18 @@ describe('Home', () => {
       .trigger('click');
     expect(second.find('#fav').exists()).toBe(true);
     expect(second.text()).toContain('Split');
+  });
+
+  it('links directly from All tools to Settings → Manage Features', async () => {
+    const w = mount(ToolsView);
+    const manageBtn = w.findAll('button').find((b) => b.text().trim() === 'Manage Features');
+    expect(manageBtn).toBeTruthy();
+    await manageBtn!.trigger('click');
+    await nextTick();
+    expect(store.activeId.value).toBe('settings');
+    expect(settingsAt.value).toBe('Manage Features');
+    settingsAt.value = '';
+    w.unmount();
   });
 
   it('adds and removes a favourite from the All tools card without opening the tool', async () => {
