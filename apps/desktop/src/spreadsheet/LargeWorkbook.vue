@@ -259,7 +259,9 @@ const pinned = computed(() => {
   return undefined;
 });
 const excelFile = computed(() => /\.xls[xm]$/i.test(props.file.name));
-const isStreaming = computed(() => (meta.value?.rows ?? 0) > 50000 || props.file.bytes > 32 * 1024 * 1024);
+const isStreaming = computed(
+  () => !!state.value?.large || (meta.value?.rows ?? 0) > 50000 || props.file.bytes > 32 * 1024 * 1024,
+);
 const hasFilterOrSort = computed(() => !!(filters.value.length || sort.value.length));
 const canQuickLayout = computed(
   () => excelFile.value && editable.value && !locked.value && !draft.value && !hasFilterOrSort.value,

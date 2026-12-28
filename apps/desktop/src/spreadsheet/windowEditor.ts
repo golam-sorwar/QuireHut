@@ -51,6 +51,8 @@ export interface State {
   book?: WorkbookSummary;
   merged?: [number, number, number, number][];
   aside?: Aside | null;
+  /** Too large for changes that touch more than cells, rows and simple rules. */
+  large?: boolean;
   heading: number;
 }
 type Draft = { edits: Edit[]; steps?: unknown[] };

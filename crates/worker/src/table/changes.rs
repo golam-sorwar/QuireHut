@@ -543,6 +543,15 @@ fn settles(step: &Value) -> bool {
         _ => false,
     }
 }
+/// Steps that a very large workbook can take. It is written while it is read, so nothing else can change in it.
+fn streams(step: &Value) -> bool {
+    match step["op"].as_str() {
+        Some("insertRow" | "deleteRow" | "hideRow" | "unhideRow" | "freeze" | "unfreeze") => true,
+        Some("merge" | "unmerge" | "choiceList") => true,
+        Some("colourRule") => !settles(step),
+        _ => false,
+    }
+}
 fn request(sheets: &[Value]) -> Value {
     if let [one] = sheets {
         let mut one = one.clone();
@@ -905,6 +914,7 @@ impl Book {
             .collect::<Vec<_>>();
         json!({"revision":self.revision,"canUndo":layer.is_some_and(|s|!s.undo.is_empty())||self.can_unstage(),"canRedo":layer.is_some_and(|s|!s.redo.is_empty()),
         "dirty":self.stages.len()!=self.saved_stages||self.sheets.values().any(|s|s.current!=s.saved),
+        "large":s.needs_stream_save(),
         "changes":self.stages.len()+self.sheets.values().map(|s|s.entries.len()+s.steps.len()).sum::<usize>(),"stages":self.stages.len(),
         "editedSheets":self.sheets.iter().filter(|(_,l)|l.current!=l.saved).map(|(n,_)|n).collect::<Vec<_>>(),
         "rows":rows,"usedRows":used_rows,"heading":a.heading,"columns":a.cols.len(),
@@ -938,27 +948,7 @@ impl Book {
                 }
                 return Err(FfError::invalid("Make an edit before saving a workbook."));
             }
-            let stream_ok = |steps: &Value| {
-                steps.as_array().is_some_and(|list| {
-                    list.iter().all(|st| {
-                        matches!(
-                            st["op"].as_str(),
-                            Some(
-                                "insertRow"
-                                    | "deleteRow"
-                                    | "hideRow"
-                                    | "unhideRow"
-                                    | "freeze"
-                                    | "unfreeze"
-                                    | "merge"
-                                    | "unmerge"
-                                    | "choiceList"
-                                    | "colourRule"
-                            )
-                        )
-                    })
-                })
-            };
+            let stream_ok = |steps: &Value| steps.as_array().is_some_and(|list| list.iter().all(streams));
             if a.store.needs_stream_save() && sheets.iter().all(|s| stream_ok(&s["steps"])) {
                 if sheets.len() > 32 {
                     return Err(size());
@@ -1152,7 +1142,7 @@ impl Book {
             if a.store.protected() && !matches!(step["op"].as_str(), Some("protect" | "pageSetup" | "name")) {
                 return Err(edit::protected());
             }
-            if settles(step) && (!excel(a) || a.store.needs_stream_save()) {
+            if settles(step) && !excel(a) || a.store.needs_stream_save() && !streams(step) {
                 return Err(FfError::invalid(
                     "Use an Excel workbook of ordinary size for this. Save a smaller copy of this file first.",
                 ));
@@ -1871,6 +1861,39 @@ mod tests {
         let p = json!({"rows":[],"columns":[],"suggest":range});
         let made = s.run("table.window", &file, &p, None).unwrap();
         assert_eq!(made["suggested"]["id"], 91);
+    }
+    #[test]
+    fn a_workbook_that_is_written_while_it_is_read_refuses_what_it_cannot_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let (file, mut s) = shown_book(dir.path(), Some(drawn_book(&" ".repeat(33 << 20))));
+        let one = |op: &str, more: Value| {
+            let mut step = json!({"op":op,"firstRow":1,"lastRow":1,"firstColumn":1,"lastColumn":1});
+            for (k, v) in more.as_object().unwrap() {
+                step[k] = v.clone();
+            }
+            json!({"operation":"layout","step":step})
+        };
+        let look = json!({"kind":"Column","title":"","firstRow":1,"lastRow":2,"firstColumn":1,"lastColumn":2,"names":false,"labels":false});
+        let place = json!({"row":4,"column":1,"width":300,"height":200});
+        for refused in [
+            one("link", json!({"address":"https://example.com"})),
+            one("note", json!({"text":"Hello"})),
+            json!({"operation":"layout","step":{"op":"chart","id":91,"place":place,"look":look}}),
+            json!({"operation":"layout","step":{"op":"insertColumn","at":1}}),
+            json!({"operation":"layout","step":{"op":"renameSheet","name":"New"}}),
+            one("dataCheck", json!({"kind":"whole","how":"equal","from":"1"})),
+        ] {
+            let said = s.run("table.change", &file, &refused, None).unwrap_err().to_string();
+            assert!(said.contains("ordinary size"), "{said}");
+        }
+        let p = json!({"edits":[{"row":1,"column":1,"kind":"number","value":"7"}]});
+        assert_eq!(s.run("table.change", &file, &p, None).unwrap()["large"], true);
+        let row = json!({"operation":"layout","step":{"op":"insertRow","at":2}});
+        s.run("table.change", &file, &row, None).unwrap();
+        let out = dir.path().join("out.xlsx");
+        s.run("table.save", &file, &json!({}), Some(&out)).unwrap();
+        let copy = Store::open(File::open(&out).unwrap(), "out.xlsx", "Data", &Default::default()).unwrap();
+        assert_eq!((copy.raw(0, 0), copy.raw(2, 1)), ("7", "4"));
     }
     #[test]
     fn a_suggested_chart_fits_the_cells_it_is_for() {
