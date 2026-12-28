@@ -1,5 +1,8 @@
+/** A longer path leads nowhere. It is not taken apart, so that a file made for it cannot keep the program busy. */
+const longest = 4096;
 /** The names and numbers that lead to a value in an answer: `orders.0.id`, or `["a.b"].id` for a name that a dot cannot mark. */
 export function fieldSteps(path: string): string[] {
+  if (path.length > longest) return [path];
   // Text that is not a complete path in this form is only parted at its dots.
   return bracketed(path) ?? path.split('.');
 }

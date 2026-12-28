@@ -2,10 +2,16 @@
 use crate::{ApiCheck, ApiField, ApiMockRule, ApiProject, ApiRequest, ApiSignIn, FfError, MockRoute, Result};
 
 /// The names and numbers that lead to a value in an answer: `orders.0.id`, or `["a.b"].id` for a name that a dot cannot mark.
-/// Text that is not a complete path in this form is only parted at its dots.
+/// Text that is not a complete path in this form is only parted at its dots. A path that is longer than any real one leads
+/// nowhere and is not taken apart, so that a file made for it cannot keep the program busy.
 pub fn field_steps(path: &str) -> Vec<String> {
+    if path.len() > LONGEST_PATH {
+        return vec![path.to_owned()];
+    }
     bracketed(path).unwrap_or_else(|| path.split('.').map(str::to_owned).collect())
 }
+
+const LONGEST_PATH: usize = 4096;
 
 fn bracketed(mut rest: &str) -> Option<Vec<String>> {
     let mut steps = vec![];
@@ -22,9 +28,13 @@ fn bracketed(mut rest: &str) -> Option<Vec<String>> {
             }
             rest = rest.strip_prefix('.')?;
         } else {
-            let end = [rest.find('.'), rest.find("[\"")].into_iter().flatten().min();
-            steps.push(rest[..end.unwrap_or(rest.len())].to_owned());
-            rest = &rest[end.unwrap_or(rest.len())..];
+            // Look for both at once. Looking to the end of the path for each step takes too long.
+            let bytes = rest.as_bytes();
+            let end = (0..bytes.len())
+                .find(|&i| bytes[i] == b'.' || bytes[i..].starts_with(b"[\""))
+                .unwrap_or(bytes.len());
+            steps.push(rest[..end].to_owned());
+            rest = &rest[end..];
             if rest.is_empty() {
                 return Some(steps);
             }
@@ -179,8 +189,8 @@ impl ApiProject {
         let unsafe_check = |c: &ApiCheck| {
             c.kind != "capture"
                 && (contains_credentials(&c.value)
-                    || field_steps(&c.field).last().is_some_and(|name| literal(name, &c.value))
-                        && matches!(c.kind.as_str(), "equals" | "contains" | "header"))
+                    || matches!(c.kind.as_str(), "equals" | "contains" | "header")
+                        && field_steps(&c.field).last().is_some_and(|name| literal(name, &c.value)))
         };
         for (i, list) in self.checks.iter().flatten().enumerate() {
             if let Some(at) = list.iter().position(unsafe_check) {
@@ -294,5 +304,16 @@ mod tests {
         ] {
             assert_eq!(field_steps(path), steps, "{path}");
         }
+    }
+
+    #[test]
+    fn a_very_long_path_is_read_at_once() {
+        // Without the limit as well, one look at each step has to be enough.
+        let long = "a.".repeat(200_000);
+        let begun = std::time::Instant::now();
+        assert_eq!(bracketed(&long).unwrap().len(), 200_001);
+        assert_eq!(field_steps(&long), [long.as_str()]);
+        assert_eq!(field_steps(&"a.".repeat(LONGEST_PATH / 2)).len(), LONGEST_PATH / 2 + 1);
+        assert!(begun.elapsed().as_secs() < 2, "{:?}", begun.elapsed());
     }
 }
