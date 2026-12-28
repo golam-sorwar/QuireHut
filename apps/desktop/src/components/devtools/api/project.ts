@@ -1,7 +1,7 @@
 import { onBeforeUnmount, ref, watch, type Ref } from 'vue';
 import type { ApiProject } from '@/bindings/ApiProject';
 import { call } from '@/lib/bridge';
-import { settings, refreshHistory } from '@/lib/store';
+import { notify, settings, refreshHistory } from '@/lib/store';
 import { rememberMethods } from './covers';
 import { readDraft, writeDraft } from './draft';
 import { projectProblem, serializable, type Secrets } from './request';
@@ -37,21 +37,37 @@ export function projectFile(
       if (!closed) failure.value = 'Could not update recovery. Save your project to a file.';
     });
   }
-  function flush() {
+  let told = '';
+  /** Says once that the work is not kept. The next message is only shown after it was kept again. */
+  function tell(problem: string, leaving: boolean) {
+    if (told) return;
+    told = 'This work can’t be recovered yet if the app closes. ' + problem;
+    // Another message can hold a button that is still needed, and nobody sees this page any more after leaving it.
+    if (leaving || status.value) notify('Not kept for recovery', told);
+    else status.value = told;
+  }
+  function kept() {
+    if (told && status.value === told) status.value = '';
+    told = '';
+  }
+  function flush(leaving = false) {
     // Also called when the project is left. The timer must not write once more after that.
     clearTimeout(timer);
     timer = undefined;
     if (!ready || recovery.value) return;
     if (file.value === baseline.value) {
+      kept();
       void draft(null);
       return;
     }
-    if (projectProblem(project.value, known.value)) return;
+    const problem = projectProblem(project.value, known.value);
+    if (problem) return tell(problem, leaving);
+    kept();
     void draft({ ...JSON.parse(file.value), format: 2 });
   }
   function schedule() {
     clearTimeout(timer);
-    if (ready && !recovery.value) timer = setTimeout(flush, 250);
+    if (ready && !recovery.value) timer = setTimeout(() => flush(), 250);
   }
   watch([file, baseline], schedule, { flush: 'sync' });
   /** `then` runs once it is known that there is nothing to recover. */
@@ -72,7 +88,7 @@ export function projectFile(
     if (!recovery.value && !closed) then?.();
   }
   onBeforeUnmount(() => {
-    if (timer !== undefined) flush();
+    if (timer !== undefined) flush(true);
     closed = true;
     closeFile();
   });
@@ -82,6 +98,7 @@ export function projectFile(
     changed.value = false;
     ready = recoverable;
     recovery.value = undefined;
+    kept();
     void draft(null);
   }
   function recover() {

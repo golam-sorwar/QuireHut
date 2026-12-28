@@ -1,9 +1,11 @@
-import { mount } from '@vue/test-utils';
+import { flushPromises, mount } from '@vue/test-utils';
 import { afterEach, expect, it, vi } from 'vitest';
+import { ref } from 'vue';
 import cases from '../../../tests/fixtures/secret-spellings.json';
 import type { ApiField } from '@/bindings/ApiField';
 import { answerText } from '@/components/devtools/api/answerText';
 import { readReply, type Reply } from '@/components/devtools/api/checks';
+import { projectFile } from '@/components/devtools/api/project';
 import { blankProject, blankRequest, prepare, projectProblem } from '@/components/devtools/api/request';
 import SendRequest from '@/components/devtools/api/SendRequest.vue';
 import { createSending } from '@/components/devtools/api/sending';
@@ -256,6 +258,51 @@ it('gives the secrets along when a long answer is made into a sheet', async () =
   sending.response.value = { ...reply('name,password\nlily,hunter2', 'text/csv'), id: 'answer' };
   await sending.sheetAnswer();
   expect(call).toHaveBeenCalledWith('apiStudio', { ask: { act: 'sheet', id: 'answer', secrets: ['ab/cdEFgh99'] } });
+});
+
+it('says once when the work cannot be kept for recovery', async () => {
+  vi.useFakeTimers();
+  try {
+    const call = vi.spyOn(bridge, 'call').mockResolvedValue(null as never);
+    const drafts = () =>
+      call.mock.calls.filter(([, args]) => (args as any).ask.act === 'draft' && (args as any).ask.project).length;
+    const said = vi.spyOn(store, 'notify').mockImplementation(() => {});
+    const project = ref(blankProject()),
+      file = ref('first'),
+      status = ref('');
+    const write = async (address: string) => {
+      project.value.requests[0]!.address = address;
+      file.value = JSON.stringify(project.value);
+      await vi.advanceTimersByTimeAsync(300);
+    };
+    const w = mount({
+      setup() {
+        const known = ref<string[]>([]);
+        const kept = projectFile(project, file, ref('first'), new Map(), known, ref(false), ref(''), status, true);
+        void kept.start();
+        return () => null;
+      },
+    });
+    await flushPromises();
+    await write('http://127.0.0.1/a');
+    expect([drafts(), status.value]).toEqual([1, '']);
+    await write('http://127.0.0.1/?token=abc');
+    expect(drafts()).toBe(1);
+    expect(status.value).toMatch(/can’t be recovered yet.+Move passwords.+Look at request 1/);
+    status.value = '';
+    await write('http://127.0.0.1/?token=abcd');
+    expect(status.value).toBe('');
+    await write('http://127.0.0.1/b');
+    expect(drafts()).toBe(2);
+    // It is said again after it was kept, and another message stays.
+    status.value = 'Request removed.';
+    await write('http://127.0.0.1/?token=abc');
+    expect(status.value).toBe('Request removed.');
+    expect(said).toHaveBeenCalledTimes(1);
+    w.unmount();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it('takes apart no value without names, so that requests are prepared as quickly as before', () => {
