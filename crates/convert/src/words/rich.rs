@@ -239,12 +239,7 @@ impl Extras {
             b.format = b
                 .format
                 .take()
-                .map(|f| format::Appearance {
-                    align: f.align,
-                    spacing: f.spacing,
-                    page_break: f.page_break,
-                    ..Default::default()
-                })
+                .map(format::Appearance::paragraph)
                 .filter(|f| f != &Default::default());
         } else {
             b.origin = pieces.first().and_then(|p| p.origin);

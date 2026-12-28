@@ -37,3 +37,34 @@ export function place(el: HTMLElement, from: number, to: number) {
   sel.removeAllRanges();
   sel.addRange(range);
 }
+/** Where the caret stands on screen, near enough to put a list beside it. */
+export function caretBox(el: HTMLElement, at: number): { left: number; top: number; bottom: number } {
+  const box = el.getBoundingClientRect();
+  if (!(el instanceof HTMLTextAreaElement)) {
+    const sel = el.ownerDocument.getSelection();
+    const rect = sel?.rangeCount ? sel.getRangeAt(0).getBoundingClientRect?.() : undefined;
+    return rect?.height ? rect : box;
+  }
+  // A text field does not tell, so its words are laid out a second time for one moment.
+  const twin = el.ownerDocument.createElement('div'),
+    mark = el.ownerDocument.createElement('span'),
+    look = getComputedStyle(el);
+  for (const key of ['font', 'letterSpacing', 'lineHeight', 'padding', 'border', 'boxSizing', 'textAlign', 'direction'] as const)
+    twin.style[key] = look[key];
+  Object.assign(twin.style, {
+    position: 'fixed',
+    visibility: 'hidden',
+    whiteSpace: 'pre-wrap',
+    overflowWrap: 'anywhere',
+    left: box.left + 'px',
+    top: box.top + 'px',
+    width: el.offsetWidth + 'px',
+  });
+  twin.textContent = el.value.slice(0, at);
+  mark.textContent = '\u200b';
+  twin.append(mark);
+  el.parentElement!.append(twin);
+  const rect = mark.getBoundingClientRect();
+  twin.remove();
+  return { left: rect.left, top: rect.top - el.scrollTop, bottom: rect.bottom - el.scrollTop };
+}

@@ -19,7 +19,9 @@ function setup() {
 it('formats a heading, applies a page break, previews the current snapshot and keeps the Word copy dirty', async () => {
   const ui = setup();
   await flushPromises();
-  await ui.get('[aria-label="Paragraph style"]').setValue('2');
+  await ui.get('[aria-label="Paragraph style"]').trigger('click');
+  document.querySelector<HTMLElement>('.drop-panel [aria-label="Heading 2"]')!.click();
+  await flushPromises();
   await ui.get('button[aria-label="Italic"]').trigger('click');
   await ui.get('[data-title=Insert]').trigger('click');
   await ui.get('button[aria-label="Page break before"]').trigger('click');

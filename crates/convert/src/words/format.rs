@@ -16,6 +16,110 @@ pub struct Appearance {
     pub align: Option<String>,
     pub spacing: Option<u16>,
     pub page_break: Option<bool>,
+    pub strike: Option<bool>,
+    pub position: Option<String>,
+    /// Twentieths of a point, as Word writes them.
+    pub indent: Option<u16>,
+    pub before: Option<u16>,
+    pub after: Option<u16>,
+}
+impl Appearance {
+    /// The part that belongs to the whole paragraph and not to its words.
+    pub(super) fn paragraph(self) -> Self {
+        Self {
+            align: self.align,
+            spacing: self.spacing,
+            page_break: self.page_break,
+            indent: self.indent,
+            before: self.before,
+            after: self.after,
+            ..Self::default()
+        }
+    }
+}
+const INDENT: std::ops::RangeInclusive<u16> = 0..=5760;
+const GAP: std::ops::RangeInclusive<u16> = 0..=1440;
+/// Word refuses some files whose properties stand in another order than its schema has them.
+const PARAGRAPH: [&str; 35] = [
+    "pStyle",
+    "keepNext",
+    "keepLines",
+    "pageBreakBefore",
+    "framePr",
+    "widowControl",
+    "numPr",
+    "suppressLineNumbers",
+    "pBdr",
+    "shd",
+    "tabs",
+    "suppressAutoHyphens",
+    "kinsoku",
+    "wordWrap",
+    "overflowPunct",
+    "topLinePunct",
+    "autoSpaceDE",
+    "autoSpaceDN",
+    "bidi",
+    "adjustRightInd",
+    "snapToGrid",
+    "spacing",
+    "ind",
+    "contextualSpacing",
+    "mirrorIndents",
+    "suppressOverlap",
+    "jc",
+    "textDirection",
+    "textAlignment",
+    "textboxTightWrap",
+    "outlineLvl",
+    "divId",
+    "cnfStyle",
+    "rPr",
+    "sectPr",
+];
+const RUN: [&str; 39] = [
+    "rStyle",
+    "rFonts",
+    "b",
+    "bCs",
+    "i",
+    "iCs",
+    "caps",
+    "smallCaps",
+    "strike",
+    "dstrike",
+    "outline",
+    "shadow",
+    "emboss",
+    "imprint",
+    "noProof",
+    "snapToGrid",
+    "vanish",
+    "webHidden",
+    "color",
+    "spacing",
+    "w",
+    "kern",
+    "position",
+    "sz",
+    "szCs",
+    "highlight",
+    "u",
+    "effect",
+    "bdr",
+    "shd",
+    "fitText",
+    "vertAlign",
+    "rtl",
+    "cs",
+    "em",
+    "lang",
+    "eastAsianLayout",
+    "specVanish",
+    "oMath",
+];
+fn position(s: &str) -> bool {
+    matches!(s, "superscript" | "subscript")
 }
 fn hex(s: &str) -> bool {
     s.len() == 6 && s.bytes().all(|c| c.is_ascii_hexdigit())
@@ -68,11 +172,23 @@ pub(super) fn read(p: Node<'_, '_>) -> Option<Appearance> {
                     .map(|v| v / 2)
             }
             "spacing" => {
-                look.spacing = n
-                    .attribute((W, "line"))
-                    .and_then(|v| v.parse().ok())
-                    .filter(|v| (120..=960).contains(v))
+                let number = |name| n.attribute((W, name)).and_then(|v| v.parse::<u16>().ok());
+                // The same name in the properties of words is the room between their letters.
+                if n.parent().is_some_and(|p| p.has_tag_name((W, "pPr"))) {
+                    look.spacing = number("line").filter(|v| (120..=960).contains(v));
+                    look.before = number("before").filter(|v| GAP.contains(v));
+                    look.after = number("after").filter(|v| GAP.contains(v));
+                }
             }
+            "ind" => {
+                look.indent = n
+                    .attribute((W, "left"))
+                    .or_else(|| n.attribute((W, "start")))
+                    .and_then(|v| v.parse().ok())
+                    .filter(|v| INDENT.contains(v))
+            }
+            "strike" => look.strike = Some(enabled(val)),
+            "vertAlign" => look.position = val.filter(|s| position(s)).map(str::to_owned),
             "jc" => look.align = val.filter(|s| alignment(s)).map(str::to_owned),
             "pageBreakBefore" => look.page_break = Some(enabled(val)),
             _ => {}
@@ -85,28 +201,59 @@ fn rewrite(src: &str, old: Option<Node<'_, '_>>, name: &str, mut changes: Vec<(&
     if changes.is_empty() {
         return old.map(|n| src[n.range()].to_owned()).unwrap_or_default();
     }
-    let mut before = String::new();
-    let mut kept = String::new();
+    let order: &[&str] = if name == "pPr" { &PARAGRAPH } else { &RUN };
+    let rank = |tag: &str| match order.iter().position(|n| *n == tag) {
+        Some(at) => at,
+        // What this does not know goes last. Only the record of an earlier change comes after it.
+        None if tag.ends_with("PrChange") => usize::MAX,
+        None => order.len(),
+    };
+    let mut parts = vec![];
     if let Some(node) = old {
         for piece in node.children() {
             if piece.tag_name().namespace() == Some(W) && changes.iter().any(|(key, _)| *key == piece.tag_name().name())
             {
                 continue;
             }
-            if piece.has_tag_name((W, "pStyle")) || piece.has_tag_name((W, "rStyle")) {
-                before.push_str(&src[piece.range()]);
+            let known = piece.tag_name().namespace() == Some(W);
+            let at = if known {
+                rank(piece.tag_name().name())
             } else {
-                kept.push_str(&src[piece.range()]);
-            }
+                order.len()
+            };
+            parts.push((at, src[piece.range()].to_owned()));
         }
     }
-    for (_, xml) in changes.drain(..) {
-        before.push_str(&xml)
-    }
-    if before.is_empty() && kept.is_empty() {
+    parts.extend(
+        changes
+            .drain(..)
+            .filter(|c| !c.1.is_empty())
+            .map(|(key, xml)| (rank(key), xml)),
+    );
+    if parts.is_empty() {
         return String::new();
     }
-    format!("<w:{name}>{before}{kept}</w:{name}>")
+    parts.sort_by_key(|p| p.0);
+    let inside: String = parts.into_iter().map(|p| p.1).collect();
+    format!("<w:{name}>{inside}</w:{name}>")
+}
+/// An element that keeps every attribute except the ones that were changed.
+fn attributes(para: Option<Node<'_, '_>>, name: &str, gone: &[&str], added: &str) -> String {
+    let mut out = String::new();
+    if let Some(old) = para.and_then(|p| p.children().find(|n| n.has_tag_name((W, name)))) {
+        for a in old
+            .attributes()
+            .filter(|v| v.namespace() == Some(W) && !gone.contains(&v.name()))
+        {
+            out.push_str(&format!(" w:{}=\"{}\"", a.name(), x(a.value())));
+        }
+    }
+    out.push_str(added);
+    if out.is_empty() {
+        out
+    } else {
+        format!("<w:{name}{out}/>")
+    }
 }
 
 pub(super) fn properties(
@@ -123,6 +270,9 @@ pub(super) fn properties(
         || look.highlight.as_deref().is_some_and(|s| !highlight(s))
         || look.align.as_deref().is_some_and(|s| !alignment(s))
         || look.spacing.is_some_and(|n| !(120..=960).contains(&n))
+        || look.position.as_deref().is_some_and(|s| !position(s))
+        || look.indent.is_some_and(|n| !INDENT.contains(&n))
+        || [look.before, look.after].iter().flatten().any(|n| !GAP.contains(n))
         || block.heading.is_some_and(|v| !(1..=9).contains(&v))
     {
         return Err(bad());
@@ -158,26 +308,34 @@ pub(super) fn properties(
     if let Some(xml) = numbering {
         para.push(("numPr", xml));
     }
+    let mut gone: Vec<&str> = vec![];
+    let mut added = String::new();
     if old.spacing != look.spacing {
-        let mut attrs = String::new();
-        if let Some(spacing) = para_old.and_then(|p| p.children().find(|n| n.has_tag_name((W, "spacing")))) {
-            for attr in spacing
-                .attributes()
-                .filter(|v| v.namespace() == Some(W) && !matches!(v.name(), "line" | "lineRule"))
-            {
-                attrs.push_str(&format!(" w:{}=\"{}\"", attr.name(), x(attr.value())));
+        gone.extend(["line", "lineRule"]);
+        if let Some(line) = look.spacing {
+            added.push_str(&format!(" w:line=\"{line}\" w:lineRule=\"auto\""))
+        }
+    }
+    for (was, now, name, others) in [
+        (old.before, look.before, "before", ["beforeLines", "beforeAutospacing"]),
+        (old.after, look.after, "after", ["afterLines", "afterAutospacing"]),
+    ] {
+        if was != now {
+            gone.push(name);
+            gone.extend(others);
+            if let Some(v) = now {
+                added.push_str(&format!(" w:{name}=\"{v}\""))
             }
         }
-        if let Some(line) = look.spacing {
-            attrs.push_str(&format!(" w:line=\"{line}\" w:lineRule=\"auto\""))
-        }
+    }
+    if !gone.is_empty() {
+        para.push(("spacing", attributes(para_old, "spacing", &gone, &added)));
+    }
+    if old.indent != look.indent {
+        let left = look.indent.map(|v| format!(" w:left=\"{v}\"")).unwrap_or_default();
         para.push((
-            "spacing",
-            if attrs.is_empty() {
-                String::new()
-            } else {
-                format!("<w:spacing{attrs}/>")
-            },
+            "ind",
+            attributes(para_old, "ind", &["left", "start", "leftChars", "startChars"], &left),
         ));
     }
     if old.align != look.align {
@@ -208,6 +366,7 @@ pub(super) fn properties(
         ("bCs", old.bold, look.bold),
         ("i", old.italic, look.italic),
         ("iCs", old.italic, look.italic),
+        ("strike", old.strike, look.strike),
     ] {
         if current != desired {
             run.push((
@@ -241,6 +400,14 @@ pub(super) fn properties(
             "highlight",
             look.highlight
                 .map(|v| format!("<w:highlight w:val=\"{v}\"/>"))
+                .unwrap_or_default(),
+        ));
+    }
+    if old.position != look.position {
+        run.push((
+            "vertAlign",
+            look.position
+                .map(|v| format!("<w:vertAlign w:val=\"{v}\"/>"))
                 .unwrap_or_default(),
         ));
     }

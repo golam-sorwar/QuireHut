@@ -100,8 +100,12 @@ it('copies a keyboard range across paragraphs and cuts it as one undoable change
   const box = ui.get<HTMLTextAreaElement>('[aria-label="Paragraph 1"]');
   box.element.setSelectionRange(4, 4);
   await box.trigger('keydown', { key: 'ArrowDown', shiftKey: true });
+  await flushPromises();
+  // The paragraph is shown in a way that can be partly shaded now. The keyboard has to be with it.
+  const line = ui.get('[aria-label="Paragraph 1"]');
+  expect(document.activeElement).toBe(line.element);
   const clipboard = { setData: vi.fn() };
-  await box.trigger('cut', { clipboardData: clipboard });
+  await line.trigger('cut', { clipboardData: clipboard });
   expect(clipboard.setData).toHaveBeenCalledWith('text/plain', 'two three\nSecond');
   expect((await saved())[0].text).toBe('One ');
   await ui.get('[aria-label="Undo"]').trigger('click');

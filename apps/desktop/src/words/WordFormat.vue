@@ -6,9 +6,8 @@ import ToolGroup from '@/components/work/ToolGroup.vue';
 import DropMenu from '@/components/work/DropMenu.vue';
 import { label as keys } from '@/lib/shortcuts';
 import type { Appearance } from './layout';
-import { heading } from './layout';
 import type { Block } from './review';
-import { alignItems, fonts, shades, spacingItems, textStyles, type Formatting } from './formatting';
+import { alignItems, fonts, gapItems, shades, spacingItems, styleItems, textStyles, type Formatting } from './formatting';
 const props = defineProps<{ block: Block; disabled: boolean }>();
 const emit = defineEmits<{ change: [block: Block]; apply: [updates: Appearance] }>();
 const look = computed(() => props.block.format ?? {});
@@ -39,17 +38,11 @@ const side = computed(
 </script>
 <template>
   <ToolGroup>
-    <select
-      class="style"
-      aria-label="Paragraph style"
-      title="Paragraph style"
-      :value="block.heading ?? 0"
-      :disabled="disabled"
-      @change="emit('change', heading(block, Number(($event.target as HTMLSelectElement).value)))"
-    >
-      <option value="0">Normal</option>
-      <option v-for="i in 6" :key="i" :value="i">Heading {{ i }}</option>
-    </select>
+    <DropMenu label="Paragraph style" :disabled="disabled" :items="styleItems(formatting)">
+      <template #trigger
+        ><span class="style">{{ block.heading ? 'Heading ' + block.heading : 'Normal' }}</span></template
+      >
+    </DropMenu>
   </ToolGroup>
   <ToolGroup :rank="1" :line="false">
     <select
@@ -89,6 +82,16 @@ const side = computed(
     >
       <AppIcon :name="key" :size="18" />
     </button>
+    <button
+      class="btn quiet"
+      title="Strikethrough"
+      aria-label="Strikethrough"
+      :aria-pressed="!!look.strike"
+      :disabled="disabled"
+      @click="apply({ strike: look.strike ? undefined : true })"
+    >
+      <AppIcon name="strike" :size="18" />
+    </button>
     <ColourMenu
       label="Text colour"
       icon="text-colour"
@@ -109,7 +112,12 @@ const side = computed(
   </ToolGroup>
   <ToolGroup :rank="2">
     <DropMenu label="Alignment" :icon="side" :disabled="disabled" :items="alignItems(formatting)" />
-    <DropMenu label="Line spacing" icon="line-space" :disabled="disabled" :items="spacingItems(formatting)" />
+    <DropMenu
+      label="Line spacing"
+      icon="line-space"
+      :disabled="disabled"
+      :items="[...spacingItems(formatting), ...gapItems(formatting)]"
+    />
   </ToolGroup>
 </template>
 <style scoped>
@@ -117,6 +125,7 @@ select {
   width: 85px;
 }
 .style {
-  width: 98px;
+  width: 72px;
+  text-align: left;
 }
 </style>

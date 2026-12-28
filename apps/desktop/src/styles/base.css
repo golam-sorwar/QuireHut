@@ -818,3 +818,8 @@ input::-webkit-inner-spin-button {
   --accent: var(--ink);
   --light: var(--tint);
 }
+
+/* A selection over several paragraphs of a Word copy. Only the window can paint it letter for letter. */
+::highlight(word-selection) {
+  background-color: rgb(5 99 193 / 28%);
+}

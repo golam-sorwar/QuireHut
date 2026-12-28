@@ -1,5 +1,5 @@
 import { clipboardLooks } from './clipboard';
-import { paragraph, tableBlock, type Appearance } from './layout';
+import { paragraph, parts, tableBlock, type Appearance } from './layout';
 import type { Block } from './review';
 
 export interface Piece {
@@ -18,8 +18,7 @@ export interface Span {
 export type Mark = Appearance & { link?: string; footnote?: string };
 
 export function inline(format: Appearance = {}): Appearance {
-  const { align, spacing, pageBreak, ...rest } = format;
-  return rest;
+  return parts(format)[1];
 }
 export function pieces(b: Block): Piece[] {
   return b.runs?.length ? b.runs : [{ text: b.text, origin: b.origin, format: inline(b.format) }];
@@ -37,8 +36,7 @@ function assemble(b: Block, runs: Piece[]): Block {
     if (tail && same(tail, r)) merged[merged.length - 1] = { ...r, text: tail.text + r.text };
     else merged.push(r);
   }
-  const { align, spacing, pageBreak } = b.format ?? {};
-  const next = { ...b, text: merged.map((p) => p.text).join(''), format: { align, spacing, pageBreak } as Appearance };
+  const next = { ...b, text: merged.map((p) => p.text).join(''), format: parts(b.format)[0] };
   if (!merged.length) {
     delete next.runs;
     next.format = { ...next.format, ...inline(b.format) };
@@ -150,11 +148,7 @@ export function cut(blocks: Block[], s: Span): Block[] | undefined {
 export function rangeStyle(blocks: Block[], s: Span, style: Mark): Block[] | undefined {
   if (!valid(blocks, s)) return;
   const next = blocks.slice();
-  const { align, spacing, pageBreak, ...mark } = style;
-  const layout: Appearance = {};
-  if ('align' in style) layout.align = align;
-  if ('spacing' in style) layout.spacing = spacing;
-  if ('pageBreak' in style) layout.pageBreak = pageBreak;
+  const [layout, mark] = parts(style) as [Appearance, Mark];
   const hasLayout = Object.keys(layout).length > 0,
     hasMark = Object.keys(mark).length > 0;
   for (let i = s.start; i <= s.end; i++) {

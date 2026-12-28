@@ -2,7 +2,7 @@ import { computed, shallowRef, type Ref } from 'vue';
 import type { MenuEntry } from '@/components/work/action';
 import { label as keyLabel } from '@/lib/shortcuts';
 import type { WordEditor } from './editor';
-import { alignItems, highlightItems, spacingItems, styleItems, textItems, type Formatting } from './formatting';
+import { alignItems, gapItems, highlightItems, spacingItems, styleItems, textItems, type Formatting } from './formatting';
 import type { Appearance } from './layout';
 
 interface Actions {
@@ -19,6 +19,7 @@ interface Actions {
   find: () => void;
   showPages: (on: boolean) => void;
   toggleReview: () => void;
+  quiet: Ref<boolean>;
   setPaper: () => void;
   picture: () => void;
   table: () => void;
@@ -31,7 +32,7 @@ interface Actions {
 /** Every command of the Word editor, once, under the menu where Word users look for it. */
 export function wordMenus(editor: WordEditor, a: Actions) {
   const { ready, busy, back, forward, canFormat, activeFormat, selected, mode } = editor;
-  const { undo, mark, format, listStyle, append } = editor;
+  const { undo, mark, format, listStyle, append, indent, clear } = editor;
   const { pending, rail, pages, panel, canInsert, canSetPaper, canWriteLetters } = a;
   const copied = shallowRef<Appearance>();
   const formatting = computed<Formatting | undefined>(() =>
@@ -90,6 +91,7 @@ export function wordMenus(editor: WordEditor, a: Actions) {
         { label: 'Outline', icon: 'sidebar', checked: rail.value, run: () => (rail.value = !rail.value) },
         { label: 'Show pages', icon: 'book', checked: pages.value, run: () => a.showPages(!pages.value), disabled: !ready.value },
         { label: 'Review', icon: 'note', checked: panel.value && !pages.value, run: a.toggleReview },
+        { label: 'Focus on writing', icon: 'edit-text', checked: a.quiet.value, run: () => (a.quiet.value = !a.quiet.value) },
         ...(a.file ? [{ label: 'Original pages', icon: 'doc' as const, divide: true, run: a.close, disabled: busy.value }] : []),
       ],
       Insert: [
@@ -120,7 +122,10 @@ export function wordMenus(editor: WordEditor, a: Actions) {
             { label: 'Highlight', icon: 'highlight', items: highlightItems(f) },
             { label: 'Paragraph style', icon: 'text', items: styleItems(f) },
             { label: 'Alignment', icon: 'align-left', items: alignItems(f) },
-            { label: 'Line spacing', icon: 'line-space', items: spacingItems(f) },
+            { label: 'Line spacing', icon: 'line-space', items: [...spacingItems(f), ...gapItems(f)] },
+            { label: 'Indent more', icon: 'indent-more', disabled: !canFormat.value, run: () => indent(1) },
+            { label: 'Indent less', icon: 'indent-less', disabled: !canFormat.value, run: () => indent(-1) },
+            { label: 'Clear formatting', icon: 'clear-format', disabled: !canFormat.value, run: clear },
             {
               label: 'Lists',
               icon: 'bullets',

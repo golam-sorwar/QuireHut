@@ -30,7 +30,8 @@ export default async function documentFormatting({ home, out, post, answer, view
   const enter = async (name) => view().getByRole('button', { name, exact: true }).press('Enter');
   const editor = view().getByRole('region', { name: 'Word copy' });
   await editor.getByLabel('Paragraph 1', { exact: true }).waitFor();
-  await editor.getByLabel('Paragraph style').selectOption('2');
+  await editor.getByRole('button', { name: 'Paragraph style', exact: true }).click();
+  await page.getByRole('group', { name: 'Paragraph style' }).getByRole('button', { name: 'Heading 2', exact: true }).click();
   await enter('Italic');
   await enter('Edit paragraph 2');
   await menu('Insert', 'Page break before');

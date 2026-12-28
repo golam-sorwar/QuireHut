@@ -15,24 +15,30 @@ import { history, notify, openFiles, refreshHistory, reopen, report, settings, t
 import { documents, isDocument } from '@/documents/kinds';
 import { incoming } from '@/words/inbox';
 import { usePlace } from '@/notes/jump';
+import { templates, type Template } from '@/words/templates';
 import Shown from '@/words/Shown.vue';
 import { rememberCover, covers } from '@/documents/preview';
 
 const props = defineProps<{ files: OpenedFile[]; id: string }>();
 const WordReview = defineAsyncComponent(() => import('@/words/WordReview.vue'));
-const sent = incoming.get(props.id);
+const sent = shallowRef(incoming.get(props.id));
 incoming.delete(props.id);
 const source = computed(() => props.files[0]);
 /** A Word file opens ready to write in. Other kinds open in the reader. */
 const word = computed(() => /\.docx$/i.test(source.value?.name ?? ''));
-const editing = ref(!!sent || word.value);
-const useSent = ref(!!sent);
+const editing = ref(!!sent.value || word.value);
+const useSent = ref(!!sent.value);
 // A view stays once it was open, so going to the other one keeps the place, the undo steps and unsaved words.
 const written = ref(editing.value);
 const refusal = ref('');
 function write() {
   refusal.value = '';
   written.value = editing.value = true;
+}
+function begin(template: Template) {
+  sent.value = { name: template.name, blocks: template.make() };
+  useSent.value = true;
+  write();
 }
 /** Back from writing: to the original pages of a file, or to the list of documents. */
 function putAside() {
@@ -58,6 +64,10 @@ const slot = (name: string) => {
 };
 const Organise = slot('organise'),
   ExportText = slot('export');
+const starts: readonly Template[] = [
+  { name: 'Blank page', about: 'An empty document', make: () => [{ text: '', locked: false }] },
+  ...templates,
+];
 const query = ref(''),
   saving = ref(false);
 const recent = computed(() =>
@@ -172,10 +182,10 @@ const similar = computed(() => warnings.value.some((w) => w.code === 'fonts-miss
   <Shown v-if="written" :on="editing">
     <WordReview :id="id" :file="source" :input="useSent ? sent : undefined" @close="putAside" @refuse="refuse" />
   </Shown>
-  <section v-if="!source && !editing" class="library scroll">
+  <section v-if="!source && !editing" class="library scroll" data-studio="document">
     <StudioScene
       kind="document"
-      :style="recent.length ? { height: 'max(370px,67%)' } : {}"
+      :style="{ height: 'max(330px, 56%)' }"
       :actions="[
         { label: 'Open document', run: choose },
         { label: 'New document', run: write },
@@ -188,6 +198,14 @@ const similar = computed(() => warnings.value.some((w) => w.code === 'fonts-miss
         },
       ]"
     />
+    <div class="shelf starts">
+      <h2>Start with</h2>
+      <div class="cards">
+        <button v-for="t of starts" :key="t.name" type="button" class="start" @click="begin(t)">
+          <strong>{{ t.name }}</strong><small>{{ t.about }}</small>
+        </button>
+      </div>
+    </div>
     <div class="shelf" ref="shelf" tabindex="-1">
       <div class="row">
         <h2 class="grow">Recent documents</h2>
@@ -302,6 +320,34 @@ const similar = computed(() => warnings.value.some((w) => w.code === 'fonts-miss
   max-width: 980px;
   margin: auto;
   padding: 24px;
+}
+.starts {
+  padding-bottom: 0;
+}
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(144px, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+}
+.start {
+  display: grid;
+  gap: 4px;
+  align-content: end;
+  min-height: 96px;
+  padding: 12px;
+  text-align: left;
+  color: var(--ink);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.start:hover {
+  border-color: var(--accent);
+}
+.start small {
+  color: var(--muted);
+  font-size: 12px;
 }
 .shelf ul {
   list-style: none;

@@ -86,7 +86,7 @@ function key(e: KeyboardEvent) {
               :name="entry.icon"
               :size="17"
           /></span>
-          <span class="words">{{ entry.label }}</span>
+          <span class="words" :style="'look' in entry ? entry.look : undefined">{{ entry.label }}</span>
           <small v-if="entry.path">{{ entry.path }}</small>
           <kbd v-else-if="'keys' in entry && entry.keys">{{ entry.keys }}</kbd>
           <AppIcon v-else-if="'items' in entry" name="chevron" :size="15" />

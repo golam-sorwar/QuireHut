@@ -1,6 +1,7 @@
 import { computed, nextTick, ref, shallowRef } from 'vue';
 import { settings } from '@/lib/store';
-import { paragraph } from './layout';
+import { STEP } from './formatting';
+import { heading, paragraph } from './layout';
 import { cut, merge, pasteAt, pasteBlocks, pieceAt, rangeStyle, split, valid, type Mark, type Span } from './runs';
 import { place, selection } from './selection';
 import { edit, track, type Block, type Review } from './review';
@@ -17,6 +18,11 @@ interface Options {
   review: () => void;
   /** A new suggestion was written. */
   suggested: () => void;
+}
+function typedPart(before: string, after: string) {
+  let from = 0;
+  while (from < before.length && before[from] === after[from]) from++;
+  return after.slice(from, from + after.length - before.length);
 }
 /** The words of one document: its paragraphs, the selection, undo and every change to them. It knows nothing of files. */
 export function wordEditor(o: Options) {
@@ -41,7 +47,9 @@ export function wordEditor(o: Options) {
     const at = span.value?.from ?? 0;
     return { ...b, format: { ...b.format, ...pieceAt(b, at).format } };
   });
-  function change(next: Block[]) {
+  /** Letters typed in one go are taken back in one go. A new word or a pause starts a new step. */
+  let typing: { blocks: Block[]; index: number; at: number; space: boolean } | undefined;
+  function change(next: Block[], join = false) {
     if (busy.value) return;
     if (next.length > 10000) {
       message.value = 'Keep this document under 10,000 paragraphs and objects.';
@@ -52,21 +60,36 @@ export function wordEditor(o: Options) {
       if (first?.paper && !next[0].paper) next[0] = { ...next[0], paper: first.paper };
       if (first?.section && !next[0].section) next[0] = { ...next[0], section: first.section };
     }
-    back.value = [...back.value.slice(-199), historyEntry()];
+    if (!join) back.value = [...back.value.slice(-199), historyEntry()];
+    typing = undefined;
     forward.value = [];
     blocks.value = next;
     message.value = '';
   }
-  function replace(i: number, b: Block) {
+  function replace(i: number, b: Block, join = false) {
     const next = blocks.value.slice();
     next[i] = { ...b, source: blocks.value[i]?.source };
-    change(next);
+    change(next, join);
   }
   function input(text: string) {
     const block = selected.value;
     if (!block || busy.value) return;
     const next = edit(block, text, mode.value === 'suggest', settings.author);
-    if (next !== block) replace(index.value, next);
+    if (next !== block) {
+      const one = Math.abs(text.length - block.text.length) === 1,
+        added = text.length > block.text.length;
+      const space = added && /\s$/.test(typedPart(block.text, text)),
+        now = Date.now();
+      const join =
+        one &&
+        !!typing &&
+        typing.blocks === blocks.value &&
+        typing.index === index.value &&
+        now - typing.at < 1200 &&
+        !(typing.space && !space);
+      replace(index.value, next, join);
+      typing = one ? { blocks: blocks.value, index: index.value, at: now, space } : undefined;
+    }
     if (next.before !== undefined) o.suggested();
   }
   function undo(redo = false) {
@@ -185,6 +208,26 @@ export function wordEditor(o: Options) {
         return { ...b, list: b.list?.kind === kind ? undefined : { kind, level } };
       }),
     );
+  }
+  /** One step in or out. A list item goes a level deeper instead. */
+  function indent(by: 1 | -1) {
+    if (selected.value?.list) return listStyle(by > 0 ? 'deeper' : 'less');
+    const at = Math.round((selected.value?.format?.indent ?? 0) / STEP) + by;
+    if (at <= 8) mark({ indent: at > 0 ? at * STEP : undefined });
+  }
+  /** Back to the look of the paragraph style. Links, footnotes, lists and page breaks are not a look. */
+  function clear() {
+    const s = activeRange();
+    const plain: Mark = {};
+    for (const key of ['bold', 'italic', 'underline', 'strike', 'position', 'font', 'size', 'color', 'highlight'] as const)
+      plain[key] = undefined;
+    const all = s.start !== s.end || (!s.from && s.to === selected.value?.text.length);
+    if (all) for (const key of ['align', 'spacing', 'indent', 'before', 'after'] as const) plain[key] = undefined;
+    const next = rangeStyle(blocks.value, s, plain);
+    if (!next) return blocked();
+    // The look of a heading is written beside its style, so it has to be put back.
+    for (let i = s.start; i <= s.end; i++) if (next[i]!.heading && all) next[i] = heading(next[i]!, next[i]!.heading!);
+    change(next);
   }
   function choose(i: number, event: MouseEvent) {
     if (event.shiftKey && paragraph(selected.value)) {
@@ -320,6 +363,8 @@ export function wordEditor(o: Options) {
     mark,
     format,
     listStyle,
+    indent,
+    clear,
     choose,
     extend,
     insertItems,

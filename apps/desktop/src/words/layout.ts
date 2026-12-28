@@ -14,7 +14,22 @@ export interface Appearance {
   align?: 'left' | 'right' | 'center' | 'both';
   spacing?: number;
   pageBreak?: boolean;
+  strike?: boolean;
+  position?: 'superscript' | 'subscript';
+  /** Twentieths of a point, as Word writes them. */
+  indent?: number;
+  before?: number;
+  after?: number;
 }
+const whole = ['align', 'spacing', 'pageBreak', 'indent', 'before', 'after'] as const;
+/** What belongs to the whole paragraph, and what belongs to its words. A name stays when its value is taken away. */
+export function parts(format: Appearance = {}): [paragraph: Appearance, words: Appearance] {
+  const all = Object.entries(format),
+    own = (key: string) => (whole as readonly string[]).includes(key);
+  return [Object.fromEntries(all.filter(([k]) => own(k))), Object.fromEntries(all.filter(([k]) => !own(k)))];
+}
+/** The size of heading 1, 2 and the smaller ones, in points. */
+export const headingSize = (level: number) => (level === 1 ? 20 : level === 2 ? 16 : 13);
 export interface Grid {
   original?: boolean;
   rows: string[][];
@@ -41,7 +56,7 @@ export function heading(block: Block, level: number): Block {
   if (level) {
     next.heading = level;
     next.format.bold = true;
-    next.format.size = level === 1 ? 20 : level === 2 ? 16 : 13;
+    next.format.size = headingSize(level);
   } else {
     delete next.heading;
     delete next.format.bold;
@@ -118,6 +133,11 @@ export function directToLook(f?: Appearance): Look {
   if (f.highlight !== undefined) out.highlight = f.highlight === 'none' ? undefined : highlightColor(f.highlight);
   if (f.align) out.align = f.align;
   if (f.spacing) out.lineHeight = String(f.spacing / 240);
+  if (f.strike !== undefined) out.strike = f.strike;
+  if (f.position) out.vertAlign = f.position === 'superscript' ? 'super' : 'sub';
+  if (f.indent !== undefined) out.indentLeftPt = f.indent / 20;
+  if (f.before !== undefined) out.spaceBeforePt = f.before / 20;
+  if (f.after !== undefined) out.spaceAfterPt = f.after / 20;
   return out;
 }
 export function lookCss(look?: Look, mode: 'block' | 'inline' = 'inline'): CSSProperties {
@@ -233,6 +253,7 @@ export function pageStyle(page?: PageLook, setup?: Paper, normal?: Look): CSSPro
   return css;
 }
 export function fromInput(input: WordInput): Block[] {
+  if (input.blocks) return input.blocks;
   const result: Block[] = [];
   if (input.markdown) {
     for (const line of input.markdown.replace(/\r\n?/g, '\n').split('\n')) {

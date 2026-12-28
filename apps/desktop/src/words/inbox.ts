@@ -1,4 +1,5 @@
 import type { OpenedFile } from '@/bindings/OpenedFile';
+import type { Block } from './review';
 import type { Place } from '@/notes/links/place';
 
 export interface WordInput {
@@ -6,6 +7,8 @@ export interface WordInput {
   rows?: string[][];
   place?: Place;
   markdown?: string;
+  /** A ready start, such as a letter. */
+  blocks?: Block[];
   picture?: string;
   lettersFrom?: OpenedFile;
   back?: () => void;

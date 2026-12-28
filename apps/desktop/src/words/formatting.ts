@@ -1,6 +1,6 @@
 import type { MenuEntry } from '@/components/work/action';
 import { label as keys } from '@/lib/shortcuts';
-import { heading, type Appearance } from './layout';
+import { heading, headingSize, type Appearance } from './layout';
 import type { Block } from './review';
 
 export const fonts = ['Arial', 'Calibri', 'Cambria', 'Courier New', 'Georgia', 'Inter', 'Times New Roman', 'Verdana'];
@@ -17,6 +17,8 @@ export const textStyles = [
   ['italic', 'Italic', 'Mod+I'],
   ['underline', 'Underline', 'Mod+U'],
 ] as const;
+/** The steps of the indent buttons: half an inch, as in Word. */
+export const STEP = 720;
 export interface Formatting {
   block: Block;
   disabled: boolean;
@@ -31,17 +33,38 @@ export const styleItems = (f: Formatting): MenuEntry[] =>
     label: level ? 'Heading ' + level : 'Normal',
     disabled: f.disabled,
     checked: (f.block.heading ?? 0) === level,
+    look: level ? 'font-weight:600;font-size:' + Math.max(13, headingSize(level)) + 'px' : undefined,
     run: () => f.change(heading(f.block, level)),
   }));
-export const textItems = (f: Formatting): MenuEntry[] =>
-  textStyles.map(([key, label, combo]) => ({
+const on = (f: Formatting, label: string, look: Appearance): MenuEntry => {
+  const [key, value] = Object.entries(look)[0] as [keyof Appearance, never];
+  const checked = lookOf(f)[key] === value;
+  return { label, disabled: f.disabled, checked, run: () => f.apply({ [key]: checked ? undefined : value }) };
+};
+export const textItems = (f: Formatting): MenuEntry[] => [
+  ...textStyles.map(([key, label, combo]) => ({
     label,
     icon: key,
     keys: keys(combo),
     disabled: f.disabled,
     checked: !!lookOf(f)[key],
     run: () => f.apply({ [key]: !lookOf(f)[key] }),
+  })),
+  on(f, 'Strikethrough', { strike: true }),
+  on(f, 'Superscript', { position: 'superscript' }),
+  on(f, 'Subscript', { position: 'subscript' }),
+];
+const gap = (f: Formatting, key: 'before' | 'after'): MenuEntry[] =>
+  [undefined, 0, 6, 12, 18, 24].map((points) => ({
+    label: points === undefined ? 'From the style' : points ? points + ' pt' : 'None',
+    disabled: f.disabled,
+    checked: lookOf(f)[key] === (points === undefined ? undefined : points * 20),
+    run: () => f.apply({ [key]: points === undefined ? undefined : points * 20 }),
   }));
+export const gapItems = (f: Formatting): MenuEntry[] => [
+  { label: 'Space before', disabled: f.disabled, divide: true, items: gap(f, 'before') },
+  { label: 'Space after', disabled: f.disabled, items: gap(f, 'after') },
+];
 export const alignItems = (f: Formatting): MenuEntry[] =>
   (
     [

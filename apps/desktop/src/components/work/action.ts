@@ -11,8 +11,10 @@ export interface WorkAction {
   checked?: boolean;
   /** Draws a line above this entry. */
   divide?: boolean;
+  /** How the entry's words look, for a choice that is a look itself. */
+  look?: string;
 }
-export interface WorkMenu extends Omit<WorkAction, 'run' | 'keys' | 'checked'> {
+export interface WorkMenu extends Omit<WorkAction, 'run' | 'keys' | 'checked' | 'look'> {
   items: readonly MenuEntry[];
 }
 export type MenuEntry = WorkAction | WorkMenu;

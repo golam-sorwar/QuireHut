@@ -196,6 +196,47 @@ fn format_changes_preserve_unknown_properties_and_roundtrip() {
     assert_eq!(write(Some(&saved), &result, true).unwrap(), saved);
 }
 #[test]
+fn line_through_raised_words_and_indents_keep_the_rest_in_the_order_of_word() {
+    let file = with_body(
+        r#"<w:p><w:pPr><w:keepNext/><w:spacing w:before="120" w:line="300" w:lineRule="exact"/><w:ind w:left="720" w:hanging="360"/><w:contextualSpacing/><w:jc w:val="both"/></w:pPr><w:r><w:rPr><w:rtl/><w:lang w:val="ar-SA"/></w:rPr><w:t>x2</w:t></w:r></w:p><w:p><w:r><w:rPr><w:spacing w:val="240"/><w:vertAlign w:val="subscript"/></w:rPr><w:t>wide</w:t></w:r></w:p><w:sectPr/>"#,
+    );
+    let mut state = read(Some(&file)).unwrap();
+    assert_eq!(write(Some(&file), &state, true).unwrap(), file);
+    let wide = state.blocks[1].format.clone().unwrap();
+    assert_eq!((wide.spacing, wide.position.as_deref()), (None, Some("subscript")));
+    let look = state.blocks[0].format.as_mut().unwrap();
+    assert_eq!((look.indent, look.before, look.after), (Some(720), Some(120), None));
+    (look.strike, look.position, look.indent) = (Some(true), Some("superscript".into()), Some(1080));
+    (look.after, look.bold) = (Some(0), Some(true));
+    let wanted = state.blocks[0].format.clone();
+    let saved = write(Some(&file), &state, true).unwrap();
+    let parts = unpack(&saved).unwrap();
+    let main = xml(&parts, MAIN).unwrap();
+    let at = |t: &str| main.find(t).unwrap_or_else(|| panic!("{t} in {main}"));
+    let order = [
+        "<w:keepNext/>",
+        "w:before=\"120\" w:line=\"300\" w:lineRule=\"exact\" w:after=\"0\"",
+        "<w:ind w:hanging=\"360\" w:left=\"1080\"/>",
+        "<w:contextualSpacing/>",
+        "<w:jc ",
+        "<w:b w:val=\"1\"/>",
+        "<w:strike w:val=\"1\"/>",
+        "<w:vertAlign w:val=\"superscript\"/>",
+        "<w:rtl/>",
+        "<w:lang ",
+    ];
+    assert!(order.windows(2).all(|p| at(p[0]) < at(p[1])), "{main}");
+    assert_eq!(read(Some(&saved)).unwrap().blocks[0].format, wanted);
+    for bad in [
+        serde_json::json!({"position":"\"/>"}),
+        serde_json::json!({"indent":60000}),
+        serde_json::json!({"after":2000}),
+    ] {
+        state.blocks[0].format = Some(serde_json::from_value(bad).unwrap());
+        assert!(write(Some(&file), &state, true).is_err());
+    }
+}
+#[test]
 fn table_values_are_literal_and_a_roundtrip_keeps_cells_editable() {
     let mut state = read(None).unwrap();
     let rows = vec![

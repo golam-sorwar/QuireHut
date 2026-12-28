@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue';
 import type { OpenedFile } from '@/bindings/OpenedFile';
 import type { Warning } from '@/bindings/Warning';
 import { call, asError } from '@/lib/bridge';
@@ -16,16 +16,23 @@ import ModalDialog from '@/components/ModalDialog.vue';
 import AppIcon from '@/components/AppIcon.vue';
 import Letters from './Letters.vue';
 import type { WordInput } from './inbox';
-import { blockStyle, display, fromInput, mergeLook, pageStyle, paragraph, tableBlock, type Picture } from './layout';
+import { blockStyle, display, fromInput, heading, mergeLook, pageStyle, paragraph, tableBlock, type Picture } from './layout';
 import WordTable from './WordTable.vue';
 import WordPicture from './WordPicture.vue';
 import WordFormat from './WordFormat.vue';
 import WordPages from './WordPages.vue';
 import WordPaper from './WordPaper.vue';
+import InsertMenu from '@/components/work/InsertMenu.vue';
+import type { WorkAction } from '@/components/work/action';
+import SelectionBar from './SelectionBar.vue';
+import { slashMenu } from './slash';
+import { dragSelection } from './drag';
+import { shade } from './shade';
 import { useWordRecovery } from './recovery';
+import { LOOKS, refill } from './older';
 import { wordEditor } from './editor';
 import { wordKeys } from './keys';
-import { pieceAt, markers } from './runs';
+import { pieceAt, markers, spliceText } from './runs';
 import WordLine from './WordLine.vue';
 import OutlinePanel from './OutlinePanel.vue';
 import ReviewMargin from './ReviewMargin.vue';
@@ -98,29 +105,103 @@ const editor = wordEditor({
 });
 const { blocks, saved, loaded, index, span, message, busy, draft, mode, back, forward } = editor;
 const { selected, ready, canFormat, activeFormat } = editor;
-const { change, replace, input, undo, focus, append, capture, activeRange, mark, format, listStyle } = editor;
+const { change, replace, input, undo, focus, append, capture, activeRange, mark, format, listStyle, indent, clear } = editor;
 const { choose, insertItems, clipboard, paste } = editor;
-const keys = wordKeys(editor, () => openAnnotation('Link'));
+const typeKeys = wordKeys(editor, () => openAnnotation('Link'));
+const slash = slashMenu(editor, () => page.value),
+  slashOpen = slash.open,
+  slashQuery = slash.query,
+  slashList = useTemplateRef<InstanceType<typeof InsertMenu>>('slashList');
+/** The open "/" list has the first say, then a writer without distractions, then the paragraph. */
+function keys(e: KeyboardEvent) {
+  if (slashOpen.value && (e.key === 'Escape' || slashList.value?.key(e))) {
+    if (e.key === 'Escape') slash.close();
+    e.preventDefault();
+    e.stopPropagation();
+    return;
+  }
+  typeKeys(e);
+  if (e.key === 'Escape' && quiet.value && !e.defaultPrevented) quiet.value = false;
+}
+const quiet = ref(false);
+const drag = dragSelection(editor),
+  several = computed(() => !!span.value && span.value.start !== span.value.end),
+  exact = ref(false);
+watch(
+  [span, blocks],
+  async () => {
+    if (several.value) await nextTick();
+    exact.value = shade(page.value, span.value);
+  },
+  { flush: 'post' },
+);
+watch(several, async (on) => {
+  // A plain paragraph changes into one that can show part of itself as selected. The keyboard stays with it.
+  if (!on) return;
+  await nextTick();
+  page.value?.querySelector<HTMLElement>('[data-at="' + index.value + '"]')?.focus({ preventScroll: true });
+});
+const slashItems = computed<WorkAction[]>(() => {
+  const b = selected.value;
+  const style = (level: number, label: string): WorkAction => ({
+    label,
+    icon: 'heading',
+    run: () => format(heading(b ?? { text: '', locked: false }, level)),
+  });
+  return [
+    style(1, 'Heading 1'),
+    style(2, 'Heading 2'),
+    style(3, 'Heading 3'),
+    { label: 'Normal text', icon: 'text', run: style(0, '').run },
+    { label: 'Bulleted list', icon: 'bullets', run: () => listStyle('bullet') },
+    { label: 'Numbered list', icon: 'numbers', run: () => listStyle('number') },
+    { label: 'Table', icon: 'table', run: insertTable, disabled: !canInsert.value },
+    { label: 'Picture', icon: 'image', run: () => void insertPicture(), disabled: !canInsert.value },
+    { label: 'Page break', icon: 'page-break', run: () => mark({ pageBreak: true }) },
+    { label: 'Contents list', icon: 'numbers', run: contents, disabled: !canInsert.value },
+    { label: 'Date', icon: 'calendar', run: () => insertWords(new Date().toLocaleDateString([], { dateStyle: 'long' })) },
+  ];
+});
+function insertWords(words: string) {
+  const s = editor.current(),
+    b = selected.value;
+  if (!b || s.start !== s.end) return;
+  replace(s.start, spliceText(b, s.from, s.to, words));
+  focus(s.start, s.from + words.length);
+}
+async function startComment() {
+  panel.value = true;
+  await nextTick();
+  shell.value?.querySelector<HTMLElement>('#word-comment')?.focus();
+}
+const counted = new WeakMap<Block, number>();
+/** Counted once for each paragraph, so a long document costs no more per letter than a short one. */
+function wordsIn(b: Block) {
+  let n = counted.get(b);
+  if (n === undefined) counted.set(b, (n = b.text.match(/\S+/gu)?.length ?? 0));
+  return n;
+}
+const words = computed(() => blocks.value.reduce((sum, b) => sum + wordsIn(b), 0));
 const paragraphs = computed(() => blocks.value.filter((b) => !b.table && !b.picture).length);
-const words = computed(() => blocks.value.reduce((sum, b) => sum + (b.text.match(/\S+/gu)?.length ?? 0), 0));
 const dirty = computed(() => blocks.value !== saved.value || !!draft.value.trim());
 const { available, issue, resume, discard } = useWordRecovery<{
   revision: string;
   blocks: Block[];
   draft: string;
   index: number;
+  looks?: number;
 }>(
   props,
   () =>
     loaded.value && dirty.value
-      ? { revision: loaded.value.revision, blocks: blocks.value, draft: draft.value, index: index.value }
+      ? { revision: loaded.value.revision, blocks: blocks.value, draft: draft.value, index: index.value, looks: LOOKS }
       : null,
   (value) => {
     if (value.revision !== loaded.value?.revision || !value.blocks.length || !value.blocks[value.index]) {
       message.value = 'This file has changed. Its recovery copy cannot be applied safely.';
       return;
     }
-    change(value.blocks);
+    change(value.looks === LOOKS ? value.blocks : refill(value.blocks, loaded.value.blocks));
     index.value = value.index;
     draft.value = value.draft;
     message.value = 'Recovered your changes. Save a copy to keep them.';
@@ -383,6 +464,7 @@ const menus = wordMenus(editor, {
   find,
   showPages,
   toggleReview,
+  quiet,
   setPaper: () => (settingPaper.value = true),
   picture: insertPicture,
   table: insertTable,
@@ -398,7 +480,7 @@ function toggleReview() {
 }
 </script>
 <template>
-  <section ref="shell" class="writer" data-studio="document" aria-label="Word copy" @keydown="keys">
+  <section ref="shell" class="writer" :class="{ quiet }" data-studio="document" aria-label="Word copy" @keydown="keys">
     <StudioHeader kind="document" :name="title" :state="status" :menus="menus">
       <template #actions>
         <button class="btn" :disabled="!ready" @click="save('pdf')"><AppIcon name="doc" :size="17" />Save as PDF</button>
@@ -429,6 +511,9 @@ function toggleReview() {
               :disabled="!canFormat"
               @click="listStyle('number')"
             />
+            <ToolButton name="Indent less" icon="indent-less" :disabled="!canFormat" @click="indent(-1)" />
+            <ToolButton name="Indent more" icon="indent-more" :disabled="!canFormat" @click="indent(1)" />
+            <ToolButton name="Clear formatting" icon="clear-format" :disabled="!canFormat" @click="clear" />
           </ToolGroup>
           <ToolGroup :rank="3">
             <ToolButton name="Insert link" icon="link" combo="Mod+K" :disabled="!canFormat" @click="openAnnotation('Link')" />
@@ -475,9 +560,18 @@ function toggleReview() {
       Hidden text stays in the Word copy. Letters omit paragraphs with hidden text.
     </div>
     <div class="desk">
-      <OutlinePanel v-if="rail" :editor="editor" />
+      <OutlinePanel v-if="rail && !quiet" :editor="editor" />
       <div ref="canvas" class="canvas scroll">
-        <article ref="page" class="paper-sheet" :style="[paperStyle, { zoom: zoom / 100 }]" @copy="clipboard" @cut="clipboard">
+        <article
+          ref="page"
+          class="paper-sheet"
+          :style="[paperStyle, { zoom: zoom / 100 }]"
+          @copy="clipboard"
+          @cut="clipboard"
+          @mousedown="drag.down"
+          @mousemove="drag.move"
+          @mouseup="drag.up"
+        >
           <header v-if="currentSetup?.header" class="paper-header" aria-label="Document header">{{ currentSetup.header }}</header>
           <p v-if="!loaded" class="paper-status">
             {{ busy ? 'Opening the copy…' : 'Return to the preview to read this document.' }}
@@ -490,7 +584,7 @@ function toggleReview() {
               heading: b.heading,
               'heading-fallback': b.heading && !paraLookOf(b).sizePt && !b.format?.size,
               proposed: b.before !== undefined,
-              multiselected: span && span.start !== span.end && i >= span.start && i <= span.end,
+              multiselected: !exact && span && span.start !== span.end && i >= span.start && i <= span.end,
             }"
             :style="b.table || b.picture ? undefined : blockStyle(b, paraLookOf(b))"
           >
@@ -526,7 +620,7 @@ function toggleReview() {
               <div :style="display(b, paraLookOf(b))">{{ b.text }}</div>
             </div>
             <textarea
-              v-else-if="index === i && !b.runs?.length"
+              v-else-if="index === i && !b.runs?.length && !several"
               :data-at="i"
               :disabled="busy"
               :value="b.text"
@@ -577,19 +671,37 @@ function toggleReview() {
         </article>
       </div>
       <WordPages
-        v-if="pages && loaded"
+        v-if="pages && loaded && !quiet"
         :blocks="blocks"
         :file="file"
         :comments="loaded.comments"
         :revision="loaded.revision"
         @close="showPages(false)"
       />
-      <ReviewMargin v-if="panel && !pages" :editor="editor" />
+      <ReviewMargin v-if="panel && !pages && !quiet" :editor="editor" />
     </div>
     <StatusBar v-model:zoom="zoom" :fit="fitWidth">
       <span>{{ words.toLocaleString() }} {{ words === 1 ? 'word' : 'words' }}</span>
       <span>{{ paragraphs.toLocaleString() }} {{ paragraphs === 1 ? 'paragraph' : 'paragraphs' }}</span>
+      <template #right
+        ><button v-if="quiet" type="button" class="btn quiet" @click="quiet = false">Show the tools</button></template
+      >
     </StatusBar>
+    <SelectionBar
+      :editor="editor"
+      :page="page"
+      :comments="!!loaded?.comments"
+      @link="openAnnotation('Link')"
+      @comment="startComment"
+    />
+    <InsertMenu
+      v-if="slashOpen"
+      ref="slashList"
+      :items="slashItems"
+      :query="slashQuery"
+      :place="slashOpen.place"
+      @pick="slash.pick"
+    />
     <ModalDialog v-if="available && loaded" title="Recover unsaved changes?" @close="resume">
       <p>An earlier editing session left a copy on this computer. The original stays unchanged.</p>
       <div class="row">
@@ -767,6 +879,10 @@ article.paper-sheet {
   color: #4a5568;
   border-top: 1px solid #d4dce3;
   overflow-wrap: anywhere;
+}
+.quiet :deep(.commands),
+.quiet :deep(.menu) {
+  display: none;
 }
 .multiselected {
   background: rgb(5 99 193 / 14%);
