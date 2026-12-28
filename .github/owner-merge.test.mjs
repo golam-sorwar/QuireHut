@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { eligible, repo, owner } from './owner-merge.mjs';
+import { eligible, repo, owner, squashTitle } from './owner-merge.mjs';
 import { onSite, sizes } from './release-site.mjs';
 
 const sha = 'a'.repeat(40);
@@ -126,4 +126,17 @@ test('the README gets a row for the Standard Windows installer as soon as a rele
   assert.throws(() => sizes(readme, { ...metadata, assets: { ...metadata.assets, 'QuireHut-other.exe': { size: '1 MB' } } }));
   delete metadata.assets[standard];
   assert.throws(() => sizes(lines.join('\n'), metadata));
+});
+
+test('the squash subject fits the repository limit including any pull request number', () => {
+  const title = 'Reduce gaps when scrolling scanned PDFs and release idle reader data';
+  assert.equal((title + ' (#19)').length, 74);
+  assert.equal(squashTitle(title, 19), title);
+  assert.equal(squashTitle('Keep the reader smooth', 20), 'Keep the reader smooth (#20)');
+  assert.equal(squashTitle('a'.repeat(65), 100).length, 72);
+  assert.equal(squashTitle('a'.repeat(72), 100).length, 72);
+  assert.equal(squashTitle('Fix the reader (#21)', 21), 'Fix the reader (#21)');
+  for (const bad of ['', ' ', 'a'.repeat(73), 'Fix\nbody', 'Fix\rbody', 'Fix the reader.', 'fix: read']) {
+    assert.throws(() => squashTitle(bad, 19));
+  }
 });
