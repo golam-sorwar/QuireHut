@@ -403,6 +403,7 @@ async function copy(text: string) {
     </div>
   </div>
 </template>
+<style scoped src="./parts.css"></style>
 <style scoped>
 .reply {
   display: flex;

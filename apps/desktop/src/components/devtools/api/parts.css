@@ -1,0 +1,88 @@
+/* Shared by the parts of API Studio. Each part imports it into its own scope. */
+.btn {
+  gap: 6px;
+  min-height: 32px;
+  font-size: 13px;
+}
+.line,
+.inline {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 8px;
+}
+.line {
+  flex-wrap: wrap;
+}
+.grow {
+  flex: 1;
+  min-width: 0;
+}
+.problem {
+  padding: 6px 12px;
+  font-size: 13px;
+  color: var(--warn);
+  background: var(--warn-tint);
+}
+.count {
+  color: var(--muted);
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+}
+.narrow {
+  display: none;
+}
+@media (max-width: 959px) {
+  .narrow {
+    display: flex;
+  }
+}
+[data-method='GET'] {
+  color: var(--tint-ink);
+}
+[data-method='POST'] {
+  color: var(--warn);
+}
+[data-method='PUT'],
+[data-method='PATCH'] {
+  color: var(--api-blue);
+}
+[data-method='DELETE'] {
+  color: var(--danger);
+}
+code {
+  font: 13px/1.5 var(--mono);
+  padding: 2px 6px;
+  background: var(--api-soft);
+  color: var(--api-ink);
+  border-radius: 5px;
+}
+
+.section-tabs {
+  display: flex;
+  gap: 14px;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--line);
+  overflow-x: auto;
+  scrollbar-width: thin;
+  flex: none;
+}
+.section-tabs .btn {
+  flex: none;
+  padding: 6px 1px 9px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  color: var(--muted);
+  font-size: 13px;
+  background: none;
+}
+.section-tabs .btn[aria-pressed='true'] {
+  color: var(--ink);
+  border-color: var(--api-accent);
+  font-weight: 600;
+}
+.section-tabs .btn:hover {
+  color: var(--ink);
+}

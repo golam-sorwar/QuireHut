@@ -1,0 +1,285 @@
+import { computed, inject, nextTick, reactive, ref, watch, type InjectionKey } from 'vue';
+import type { ApiRequest } from '@/bindings/ApiRequest';
+import type { ApiUpload } from '@/bindings/ApiUpload';
+import { native } from '@/lib/bridge';
+import { withCaptured } from './checks';
+import { mock } from './mock';
+import { blankProject, blankRequest, prepare, readyRequest, serializable, type Secrets } from './request';
+import { rearrange } from './runner';
+import { assignFolder, duplicateRequest, relocate, treeRows, type TreeRow } from './tree';
+
+export type Area = 'requests' | 'samples' | 'server' | 'run' | 'history' | 'live';
+export const sections = ['Query', 'Headers', 'Body', 'Sign-in', 'Before and after', 'Checks', 'Variables', 'Code'] as const;
+export type Section = (typeof sections)[number];
+
+/** The open project and what is chosen in it. Every part of the studio shares this one state. */
+export function createSession() {
+  const area = ref<Area>('requests'),
+    tab = ref<Section>('Query');
+  const project = ref(blankProject());
+  const generation = ref(0);
+  const credentials: Secrets = reactive(new Map());
+  const selected = ref(0),
+    environment = ref(0);
+  const request = computed(() => project.value.requests[selected.value]!);
+  const active = computed(() => project.value.environments[environment.value]!);
+  // Use a fresh scope per environment object, even across imports with identical names.
+  const scopes = new WeakMap<object, string>();
+  const environmentId = computed(() => {
+    const key = active.value;
+    if (!scopes.has(key)) scopes.set(key, crypto.randomUUID());
+    return scopes.get(key)!;
+  });
+  const attachments = new WeakMap<object, ApiUpload[]>();
+  const uploads = computed(() => {
+    const key = request.value;
+    if (!attachments.has(key)) attachments.set(key, reactive<ApiUpload[]>([]));
+    return attachments.get(key)!;
+  });
+  const captures = ref(new Map<number, Map<string, string>>());
+  const ready = computed(() =>
+    prepare(
+      readyRequest(project.value, selected.value),
+      withCaptured(active.value, captures.value.get(environment.value) ?? new Map()),
+      credentials,
+    ),
+  );
+  const status = ref(''),
+    failure = ref(''),
+    busy = ref(false),
+    sending = ref(false),
+    running = ref(false);
+  const file = computed(() => JSON.stringify(serializable(project.value)));
+  const baseline = ref(file.value);
+  const dirty = computed(() => file.value !== baseline.value);
+  watch(
+    file,
+    () => {
+      status.value = '';
+      failure.value = '';
+    },
+    { flush: 'sync' },
+  );
+
+  const opened = ref([0]),
+    sidebar = ref(false),
+    editing = ref(false),
+    hidden = ref(new Set<string>()),
+    query = ref(''),
+    searching = ref(false);
+  const rename = ref<TreeRow>(),
+    renamed = ref('');
+  const checks = computed(() => project.value.checks?.[selected.value] ?? []);
+  const folder = computed(() => project.value.folders?.[selected.value] ?? []);
+  const groups = computed(() => treeRows(project.value, hidden.value, query.value));
+  // The answer belongs to the request and environment it was sent from.
+  const forget = new Set<() => void>();
+  const left = () => forget.forEach((run) => run());
+  watch(active, left);
+
+  function choose(index: number) {
+    if (index < 0 || index >= project.value.requests.length || running.value) return;
+    if (index !== selected.value) {
+      left();
+      tab.value = 'Query';
+    }
+    selected.value = index;
+    if (!opened.value.includes(index)) opened.value.push(index);
+    area.value = 'requests';
+    sidebar.value = false;
+  }
+  function closeTab(index: number) {
+    opened.value = opened.value.filter((i) => i !== index);
+    if (selected.value === index) choose(opened.value.at(-1) ?? 0);
+  }
+  function move(delta: number) {
+    const from = selected.value,
+      to = from + delta;
+    if (to < 0 || to >= project.value.requests.length) return;
+    opened.value = opened.value.map((i) => (i === from ? to : i > from && i <= to ? i - 1 : i < from && i >= to ? i + 1 : i));
+    rearrange(project.value, from, to);
+    selected.value = to;
+  }
+  function addRequest() {
+    project.value.requests.push(blankRequest());
+    const index = project.value.requests.length - 1;
+    if (project.value.folders) assignFolder(project.value, index, folder.value);
+    choose(index);
+    tab.value = 'Query';
+    edit();
+  }
+  function removeRequest() {
+    if (project.value.requests.length < 2) return;
+    for (const field of [...request.value.headers, ...request.value.query, ...(request.value.fields ?? [])])
+      credentials.delete(field);
+    const old = selected.value;
+
+    opened.value = opened.value.filter((i) => i !== old).map((i) => (i > old ? i - 1 : i));
+    selected.value = Math.max(0, old - 1);
+    left();
+    rearrange(project.value, old);
+    choose(selected.value);
+  }
+  function duplicate(index = selected.value) {
+    choose(duplicateRequest(project.value, index));
+    query.value = '';
+  }
+  /** Asks the list to show the name of the chosen request for editing. */
+  const naming = ref(0);
+  function edit() {
+    editing.value = true;
+    sidebar.value = true;
+    void nextTick(() => naming.value++);
+  }
+  const finding = ref(0);
+  function find() {
+    sidebar.value = true;
+    searching.value = true;
+    void nextTick(() => finding.value++);
+  }
+  function setFolder(event: Event) {
+    const paths = (project.value.folders ??= []);
+    while (paths.length < project.value.requests.length) paths.push([]);
+    paths[selected.value] = (event.target as HTMLInputElement).value
+      .split('/')
+      .map((x) => x.trim())
+      .filter(Boolean)
+      .slice(0, 32);
+  }
+  function folderDialog(row?: TreeRow) {
+    rename.value = row ?? { name: '', index: -1, depth: 0, path: '', parts: [], count: 0 };
+    renamed.value = row?.name ?? '';
+  }
+  function renameFolder() {
+    const current = rename.value;
+    if (!current || !renamed.value.trim()) return;
+    const target = [...current.parts.slice(0, -1), renamed.value.trim()];
+    if (!current.parts.length) {
+      const path = renamed.value
+        .split('/')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (!path.length || path.length > 32 || groups.value.some((row) => row.path === JSON.stringify(path))) return;
+      (project.value.groups ??= []).push({ path });
+    } else if (!relocate(project.value, current.parts, target)) return;
+    rename.value = undefined;
+    hidden.value.clear();
+    query.value = '';
+  }
+  function drop(source: TreeRow | undefined, row: TreeRow) {
+    if (!source || source.path === row.path) return;
+    if (source.index < 0) {
+      if (!relocate(project.value, source.parts, [...row.parts, source.name]))
+        failure.value = 'Choose a different folder outside this one.';
+    } else {
+      assignFolder(project.value, source.index, row.parts);
+      choose(source.index);
+      if (row.index >= 0) move(row.index - source.index);
+    }
+    hidden.value.clear();
+  }
+
+  function addEnvironment() {
+    const list = project.value.environments;
+    list.push({ name: 'Environment ' + (list.length + 1), variables: [] });
+    environment.value = list.length - 1;
+    tab.value = 'Variables';
+  }
+  function removeEnvironment() {
+    if (project.value.environments.length < 2) return;
+    for (const field of active.value.variables) credentials.delete(field);
+    const old = environment.value;
+    environment.value = Math.max(0, old - 1);
+    project.value.environments.splice(old, 1);
+    captures.value.clear();
+  }
+  function useServer() {
+    request.value.address = 'http://127.0.0.1:' + mock.port + (project.value.routes.find((r) => r.method === 'GET')?.path ?? '/');
+  }
+
+  const inbox = ref(false);
+  function section(name: Section) {
+    area.value = 'requests';
+    tab.value = name;
+  }
+  function show(next: Area) {
+    area.value = next;
+    sidebar.value = false;
+  }
+  function livePage(showInbox = false) {
+    if (!native) return;
+    inbox.value = showInbox;
+    show('live');
+  }
+  function replay(incoming: ApiRequest) {
+    const index = project.value.requests.length;
+    project.value.requests.push(incoming);
+    choose(index);
+    tab.value = incoming.body ? 'Body' : 'Query';
+    status.value = 'Review the local address, then press Send. Original headers were left out.';
+  }
+  return {
+    area,
+    tab,
+    project,
+    generation,
+    credentials,
+    selected,
+    environment,
+    request,
+    active,
+    environmentId,
+    uploads,
+    captures,
+    ready,
+    status,
+    failure,
+    busy,
+    sending,
+    running,
+    file,
+    baseline,
+    dirty,
+    opened,
+    sidebar,
+    editing,
+    hidden,
+    query,
+    searching,
+    rename,
+    renamed,
+    checks,
+    folder,
+    groups,
+    forget,
+    naming,
+    finding,
+    inbox,
+    choose,
+    closeTab,
+    move,
+    addRequest,
+    removeRequest,
+    duplicate,
+    edit,
+    find,
+    setFolder,
+    folderDialog,
+    renameFolder,
+    drop,
+    addEnvironment,
+    removeEnvironment,
+    useServer,
+    section,
+    show,
+    livePage,
+    replay,
+  };
+}
+export type Session = ReturnType<typeof createSession>;
+export const sessionKey: InjectionKey<Session> = Symbol('API project');
+export function useSession() {
+  const session = inject(sessionKey);
+  if (!session) throw Error('Missing API project');
+  return session;
+}
