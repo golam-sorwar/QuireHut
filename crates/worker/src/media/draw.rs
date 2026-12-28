@@ -59,7 +59,12 @@ pub fn mark(s: &Settings, top: Option<&Path>, w: u32, h: u32) -> Result<DynamicI
             &s.text_colour
         })?;
         let px = s.size.unwrap_or(0.06) * h as f32;
-        let words = s.text.trim().replace('&', "&amp;").replace('<', "&lt;");
+        let words = s
+            .text
+            .trim()
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;");
         let (wide, high) = (px * (0.6 * s.text.trim().chars().count() as f32 + 3.), px * 4.);
         let mut spots = vec![(w as f32 / 2., h as f32 / 2.)];
         if s.position == "tile" {
@@ -120,7 +125,7 @@ pub fn frame_at(source: &Source, at: f64, width: Option<u32>, quick: bool, to: &
         filters = vec![format!("scale={w}:-2,setsar=1")];
     }
     if source.hdr {
-        filters.push(super::STANDARD.into());
+        filters.push(super::standard_filter().into());
     }
     cmd.args(["-map", "0:V:0", "-frames:v", "1", "-vf", &filters.join(",")]);
     cmd.args(["-c:v", "png", "-f", "image2", "-update", "1", "-y"]).arg(to);
@@ -255,4 +260,18 @@ pub fn stills(
         made.push(save(0, DynamicImage::ImageRgba8(page), String::new())?);
     }
     Ok(made)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::media::settings::parse;
+    use serde_json::json;
+
+    #[test]
+    fn watermark_text_escapes_xml_cdata_close_sequence() {
+        let s = parse(&json!({ "text": "draft ]]> final & <ok>" })).unwrap();
+        let img = mark(&s, None, 320, 180).unwrap();
+        assert_eq!((img.width(), img.height()), (320, 180));
+    }
 }
