@@ -278,6 +278,12 @@ const split = computed({
   get: () => (below.value ? down.value : across.value),
   set: (to: number) => ((below.value ? down : across).value = to),
 });
+// In a very low window the answer starts below the edge. Bring it up when it arrives.
+watch(response, async (reply) => {
+  if (!reply || !below.value) return;
+  await nextTick();
+  if (workspace.value) workspace.value.scrollTop = workspace.value.scrollHeight;
+});
 let watcher: ResizeObserver | undefined;
 watch(
   workspace,
@@ -777,7 +783,7 @@ onBeforeUnmount(() => {
 /* In a very low window both parts keep a useful height and the two scroll together. */
 .workspace.below {
   grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: minmax(164px, calc(var(--split) - 1px)) 1px minmax(128px, 1fr);
+  grid-template-rows: minmax(164px, calc(var(--split) - 1px)) 1px minmax(236px, 1fr);
   overflow-y: auto;
 }
 .workspace.idle {

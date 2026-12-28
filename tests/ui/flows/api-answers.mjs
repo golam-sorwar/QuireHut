@@ -91,6 +91,16 @@ export default async function apiAnswers({ page, view, tool, press, shot, answer
     await view().getByText('0.stock.shop', { exact: true }).waitFor();
     await shot('api-answer-compare');
 
+    // With text twice as large, the answer comes into view by itself.
+    await page.setViewportSize({ width: 720, height: 450 });
+    await press('Send request');
+    await page.waitForFunction(() => {
+      const at = document.querySelector('[aria-label="Response body"]')?.getBoundingClientRect();
+      const bar = document.querySelector('.api-studio .status-bar').getBoundingClientRect();
+      return at && at.top < bar.top - 40;
+    });
+    await page.setViewportSize({ width: 1440, height: 900 });
+
     // A page is drawn without running or loading anything in it.
     await send('/page');
     await part('Preview').click();
