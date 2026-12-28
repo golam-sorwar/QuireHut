@@ -12,7 +12,7 @@ const git = (...a) => execFileSync('git', a, { cwd: root, encoding: 'utf8' });
 const wrong = [];
 
 /** Lines that tools add about themselves. */
-const trace = /^\s*(co-authored-by:|[a-z]+-session:|.*generated (with|by) \[?(claude|copilot|cursor|codex|gemini|chatgpt|aider)\b).*$/i;
+const trace = /^\s*(co-authored-by:|[a-z-]+-(session|thread-id):|.*generated (with|by) \[?(claude|copilot|cursor|codex|gemini|chatgpt|aider)\b).*$/i;
 
 function checkMessage(text) {
   const [subject, second] = text.split('\n');
