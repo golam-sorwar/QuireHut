@@ -11,6 +11,7 @@ import ToolGroup from '@/components/work/ToolGroup.vue';
 import ToolRow from '@/components/work/ToolRow.vue';
 import { remembered } from '@/components/work/panels';
 import { asError, call, native } from '@/lib/bridge';
+import { label } from '@/lib/shortcuts';
 import { copyToClipboard } from '@/lib/devtools';
 import { apiInput, apiLink, chooseServer, type RunInput } from '@/lib/sendTo/route';
 import { history, refreshHistory, settings } from '@/lib/store';
@@ -410,6 +411,8 @@ onBeforeUnmount(() => {
     class="api-studio"
     data-studio="api"
     aria-label="API project"
+    @keydown.ctrl.s.exact.prevent.stop="!exchange && !discard && !rename && save(false)"
+    @keydown.meta.s.exact.prevent.stop="!exchange && !discard && !rename && save(false)"
     @keydown.ctrl.enter.prevent.stop="area === 'requests' && !exchange && !discard && !rename && send()"
     @keydown.meta.enter.prevent.stop="area === 'requests' && !exchange && !discard && !rename && send()"
   >
@@ -460,7 +463,7 @@ onBeforeUnmount(() => {
           class="btn quiet"
           type="button"
           aria-label="Save project"
-          title="Save project"
+          :title="'Save project · ' + label('Mod+S')"
           :disabled="busy"
           @click="save(false)"
         >

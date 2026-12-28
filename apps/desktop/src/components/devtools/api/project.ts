@@ -96,9 +96,16 @@ export function projectFile(
     schedule();
     status.value = 'Recovered unsaved work. Enter your secret values again and save the project.';
   }
+  let saving = false,
+    again = false;
   async function save(copy = false, another = false) {
-    if (busy.value) return;
+    if (busy.value) {
+      // Typing goes on while a file is written. A save pressed in that time must keep the newer text too.
+      if (saving && !copy && !another) again = true;
+      return;
+    }
     busy.value = true;
+    saving = true;
     failure.value = '';
     changed.value = false;
     try {
@@ -140,6 +147,10 @@ export function projectFile(
       failure.value = 'Could not save this project. Choose a new file name and keep the project under 4 MiB.';
     } finally {
       busy.value = false;
+      saving = false;
+      const more = again && !closed && !changed.value && !failure.value && file.value !== baseline.value;
+      again = false;
+      if (more) void save();
     }
   }
   return { changed, recovery, recover, save, selectFile };

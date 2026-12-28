@@ -4,6 +4,10 @@
 
 - The four studios share one look: the same places for menus, tools and the status line, one colour for each studio, and tools that fold into **Show all tools** only when they do not fit.
 - Zoom sits at the bottom right in spreadsheets and Word copies. **Fit width** shows the whole width of a page. A page is made smaller by itself when the window is narrow.
+- API Studio has a slim bar for requests, environments, the mock server, live messages, sample data and history. **Try an example** gives a first answer on this computer. Paste a cURL command into the address to fill in a request.
+- Read an answer in API Studio as text, raw, as a table, as a page or as a list that folds. Search it, copy the path of an entry and compare it with an earlier answer or an example. The answer can stand beside or below the request.
+- API Studio shows the variables a request uses with their values and marks the missing ones before you send. Two opening braces offer your variables. GraphQL requests can list the fields of the server, and a run shows a small chart of its times.
+- When an API project can't be opened, the message names the line or the request to look at. Ctrl+S or ⌘S saves the project.
 - Right-click a note or a request for its menu. Side panels keep their width, and a Word copy opens its review margin only when there is something in it.
 - Notes and its task views use icons in the toolbar, with words where an icon alone is not clear. The note list shows the first line after the title instead of the title again.
 - Save now waits for a spreadsheet edit that is still finishing. Before, pressing it at that moment did nothing. The recovery copy no longer reports a fault when an edit overtakes it.

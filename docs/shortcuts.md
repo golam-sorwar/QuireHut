@@ -63,6 +63,14 @@ In [JSON Studio](developer-tools.md#json-studio), use these keys while working i
 | Process now | ⌘Enter | Ctrl+Enter |
 | Save the result | ⌘S | Ctrl+S |
 
+In [API Studio](developer-tools.md#api-studio), these keys work anywhere in the project.
+
+| Action | macOS | Windows and Linux |
+| --- | --- | --- |
+| Send the request | ⌘Enter | Ctrl+Enter |
+| Save the project | ⌘S | Ctrl+S |
+| Rename the chosen request in the list | F2 | F2 |
+
 ## Change a shortcut
 
 Open **Settings → Shortcuts**. Select a shortcut and press the new keys. Press **Escape** to leave it unchanged.

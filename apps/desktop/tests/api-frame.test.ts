@@ -111,3 +111,27 @@ it('gives the old name back when a rename is given up', async () => {
   expect(document.activeElement).toBe(w.get('[data-request="0"]').element);
   w.unmount();
 });
+it('keeps a save that is pressed while the file is still being written', async () => {
+  const { w, press, get } = studio();
+  await get('Project name').setValue('First');
+  await press('Save project');
+  const written: string[] = [];
+  let finish = () => {};
+  vi.mocked(bridge.call).mockImplementation((async (_: string, args: any) => {
+    if (args?.ask?.act !== 'update') return null;
+    written.push(args.ask.project.name);
+    await new Promise<void>((done) => (finish = done));
+    return { name: 'Shop.api.json', handle: 'shop' };
+  }) as typeof bridge.call);
+  await get('Project name').setValue('Second');
+  await press('Save project');
+  await get('Project name').setValue('Third');
+  await get('Project name').trigger('keydown', { key: 's', ctrlKey: true });
+  finish();
+  await flushPromises();
+  finish();
+  await flushPromises();
+  expect(written).toEqual(['Second', 'Third']);
+  expect(w.emitted('dirty')?.at(-1)).toEqual([false]);
+  w.unmount();
+});
