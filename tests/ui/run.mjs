@@ -19,24 +19,27 @@ const digest = (f) => createHash('sha256').update(readFileSync(f)).digest('hex')
 const helpers = (app) => {
   const { page } = app;
   const view = () => page.locator('.host:visible');
+  /** Opens a tool through the search box, waiting for its active result instead of sleeping. */
+  const pick = async (name) => {
+    await page.keyboard.press('ControlOrMeta+k');
+    const box = page.getByRole('combobox', { name: 'Search tools' });
+    await box.fill(name);
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    await page.locator('#palette-list [aria-selected="true"]').first().waitFor();
+    await box.press('Enter');
+  };
   return {
     ...app,
     view,
     shot: async (name) => shots && page.screenshot({ path: join(shots, `${name}.png`) }),
     /** The start page of Markdown Studio, or its next tab. */
     studio: async () => {
-      await page.keyboard.press('ControlOrMeta+k');
-      await page.keyboard.type('Markdown Studio');
-      await page.waitForTimeout(150);
-      await page.keyboard.press('Enter');
+      await pick('Markdown Studio');
       await view().getByRole('heading', { level: 1, name: 'Markdown Studio' }).waitFor();
     },
     /** Opens a tool the way a person would: through the search box. */
     tool: async (name, heading = name, level = 1) => {
-      await page.keyboard.press('ControlOrMeta+k');
-      await page.keyboard.type(name);
-      await page.waitForTimeout(150);
-      await page.keyboard.press('Enter');
+      await pick(name);
       await view().getByRole('heading', { level, name: heading }).waitFor();
     },
     /** Batch has no place in the menu. A person finds it in All tools. */
@@ -52,6 +55,12 @@ const helpers = (app) => {
         .click();
     },
     press: (name) => view().getByRole('button', { name, exact: true }).click(),
+    /** Chooses from the menus above a document or spreadsheet: the title, any submenu, then the entry. */
+    menu: async (title, ...entries) => {
+      const bar = view().locator('.studio-head .menu');
+      await bar.locator('.titles').getByRole('button', { name: title, exact: true }).click();
+      for (const name of entries) await bar.locator('.functions').getByRole('button', { name, exact: true }).click();
+    },
     saveAs: async (name) => {
       await view().getByText('Ready to save').waitFor({ timeout: 60000 });
       await app.answer(join(app.out, name));
@@ -1130,16 +1139,16 @@ sheet.save(xlsx)
     await press('Find tables');
     await view().getByText('1 cell to check').waitFor();
     assert.equal(await view().locator('.preview tr').count(), 62);
-    await press('Open in Data Studio');
+    await press('Open in Spreadsheet Studio');
     await answer(xlsx);
-    await press('Choose right file');
+    await press('Choose second file');
     await press('Match columns');
-    await view().getByLabel('Key toggle for row 1', { exact: true }).check();
+    await view().getByLabel('Identifies a row, mapping 1', { exact: true }).check();
     await press('Compare tables');
     await view().getByText('62/62 · 63/63', { exact: true }).waitFor();
     await press('Changed (1)');
     await view().getByLabel('Decision note').fill('Checked the reference');
-    await press('Accept left');
+    await press('Use ledger.pdf');
     await press('Save results');
     const report = join(out, 'exceptions.xlsx');
     await answer(report);
@@ -1173,16 +1182,17 @@ print(json.dumps(dict(exceptions=records('Exceptions'), matched=records('Matched
     const source = join(out, 'right.csv');
     writeFileSync(source, 'ID,Amount\n007,10\n9007199254740993,31\n');
     const before = digest(source);
-    await tool('Data Studio');
-    await press('Paste cells into left table');
-    const dialog = page.getByRole('dialog', { name: 'Paste cells into left table' });
+    await tool('Data Studio', 'Spreadsheet Studio');
+    await press('Compare two files');
+    await press('Paste cells into first table');
+    const dialog = page.getByRole('dialog', { name: 'Paste cells into first table' });
     await dialog.getByLabel('Pasted cells').fill('ID\tAmount\n007\t20\n007\t10\n9007199254740993\t30');
-    await dialog.getByRole('button', { name: 'Use as left table' }).click();
+    await dialog.getByRole('button', { name: 'Use as first table' }).click();
     await answer(source);
-    await press('Choose right file');
+    await press('Choose second file');
     await view().getByText('2 rows', { exact: true }).waitFor();
     const tab = (name) => view().getByRole('tab', { name, exact: true }).click();
-    await tab('Left');
+    await tab('Pasted cells');
     await tab('Transform (0)');
     await view().getByLabel('Transform operation').selectOption('sort');
     await view().getByLabel('Target column').selectOption('Amount');
@@ -1220,7 +1230,7 @@ print(json.dumps(dict(exceptions=records('Exceptions'), matched=records('Matched
     assert.deepEqual(changed.rightValues, [{ ID: '9007199254740993', Amount: '31' }]);
     assert.equal(digest(source), before);
     await tab('1. Open');
-    await press('Paste cells into left table');
+    await press('Paste cells into first table');
     await page.getByRole('dialog', { name: 'Discard your transform steps?' }).getByRole('button', { name: 'Keep reviewing' }).click();
     await view().getByText(/Steps are unsaved/).waitFor();
     await press('Undo');
@@ -1529,9 +1539,9 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     await press('Convert');
     const steps = page.locator('.host:visible details.steps');
     await steps.locator('summary').press('Enter');
-    await steps.getByRole('button', { name: 'Open in Data Studio' }).press('Enter');
-    await page.locator('.host:visible').getByText(/^Loaded [\d,]+ rows from/).waitFor();
-    assert.deepEqual(readdirSync(out), [], 'the table reaches Data Studio before saving');
+    await steps.getByRole('button', { name: 'Open in Spreadsheet Studio' }).press('Enter');
+    await page.locator('.host:visible [role=grid]').getByRole('gridcell').filter({ hasText: /\S/ }).first().waitFor();
+    assert.deepEqual(readdirSync(out), [], 'the table reaches Spreadsheet Studio before saving');
     await page.getByRole('button', { name: /^Back to / }).first().press('Enter');
     await saveAs('ledger.xlsx');
     await visit();
@@ -5122,7 +5132,8 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     await press('Compare');
     await view().getByRole('radio', { name: 'Side by side' }).waitFor();
     await check('compare', 1);
-    await tool('Data Studio');
+    await tool('Data Studio', 'Spreadsheet Studio');
+    await press('Compare two files');
     await check('data', 1);
     await tool('Developer Tools');
     await check('json-studio', 1);
@@ -5511,12 +5522,23 @@ const apart = (name, port) =>
 // A name used twice would drop the first flow without a word.
 const written = readFileSync(fileURLToPath(import.meta.url), 'utf8').match(/^  async '?[\w-]+'?\(/gm);
 assert.equal(written.length, Object.keys(flows).length, 'two flows have the same name');
+// Each new file exports one workflow. Check before assigning so a file cannot replace an existing test.
+for (const file of readdirSync(new URL('./flows/', import.meta.url)).sort()) {
+  if (!file.endsWith('.mjs')) continue;
+  const name = file.slice(0, -4);
+  assert.match(name, /^[a-z][a-z0-9-]*$/);
+  assert.equal(Object.hasOwn(flows, name), false, 'duplicate flow: ' + name);
+  const { default: flow } = await import('./flows/' + file);
+  assert.equal(typeof flow, 'function', 'missing workflow in ' + file);
+  flows[name] = flow;
+}
 // Every flow there is. One that is lost or renamed, or added without being named here, fails the run.
 const expected = `
   images picture-studio upload wall history damaged-notes document unfinished capture edit onward recovery rebuild columns
   objects trust signing convert scan forms build share batch transfer jobs credit prepare ask foresee collide squeeze
   languages models review reviewing comparing printing assembling tables webpage markdown write outside grids
   studio drawings papers device profiles jam clips access tool-bars small-window json-studio system-care developer-tools text-base64 developer-files data-studio updates reviewed-ledger email-sandbox
+  studio-budget workbook-edit workbook-fill workbook-layout workbook-live-layout workbook-million sheet-window spreadsheet-calculate spreadsheet-compare spreadsheet-print spreadsheet-repeat spreadsheet-rules spreadsheet-summary spreadsheet-tidy spreadsheet-visible
 `
   .trim()
   .split(/\s+/);

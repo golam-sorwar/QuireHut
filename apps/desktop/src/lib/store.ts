@@ -1,4 +1,5 @@
 /** Application state shared by the views. Documents and results stay on the native side. */
+import { isSpreadsheet } from '@/spreadsheet/open';
 import { refreshFeatures } from './features';
 import { settingsAt } from './components';
 import { acceptMonitor, background, loadMonitor } from '@/lib/system-care/maintenance/background';
@@ -66,6 +67,7 @@ const defaults: Settings = {
   careTotals: [],
   pins: [],
   homeSet: 'kept',
+  spreadsheetNameSeen: true,
 };
 export const settings = reactive<Settings>({ ...defaults });
 export const capabilities = ref<Capabilities | null>(null);
@@ -437,16 +439,17 @@ export const hasUnsaved = (t: Tab): boolean => (t.kind === 'document' && t.sessi
 /** Reviewed tables waiting for the Data Studio tab that was opened for them. */
 export const reviewedTables = new Map<string, DataTable>();
 /** Opens Data Studio on reviewed cells. An existing studio keeps its own work. */
-export function openReviewedTable(table: DataTable, file?: OpenedFile): void {
+export function openReviewedTable(table: DataTable, file?: OpenedFile, asSheet = false): void {
   const id = `tool-${++next}`;
   const origin = activeId.value;
   reviewedTables.set(id, table);
   tabs.push({
     id,
     kind: 'tool',
-    title: table.sheetName || 'Data Studio',
+    title: table.sheetName || 'Spreadsheet Studio',
     tool: 'data-studio',
     files: file ? [file] : [],
+    ...(asSheet ? { values: { asSheet: true } } : {}),
   });
   activeId.value = id;
   returnTo.set(active.value, origin);
@@ -456,7 +459,7 @@ export const recoveredReviews = new Map<string, RecoveredReview>();
 export function openReview(review: RecoveredReview): void {
   const id = `tool-${++next}`;
   recoveredReviews.set(id, review);
-  tabs.push({ id, kind: 'tool', title: 'Data Studio', tool: 'data-studio', files: [] });
+  tabs.push({ id, kind: 'tool', title: 'Spreadsheet Studio', tool: 'data-studio', files: [] });
   activeId.value = id;
 }
 /** Markdown documents that are already open and wait for their tab, by its name. */
@@ -546,6 +549,11 @@ export async function openFiles(files: OpenedFile[], mode = '', again = false, v
       // The same handle is the document already open, including unsaved edits.
       // `again` is the explicit "open the file on disk" action.
       if (!again && raw.handle) {
+        const opened = tabs.find((t) => t.kind === 'tool' && t.tool === 'data-studio' && t.files[0]?.handle === raw.handle);
+        if (opened) {
+          activeId.value = opened.id;
+          continue;
+        }
         const existing = tabs.find((t) => t.kind === 'document' && t.file.handle === raw.handle);
         if (existing?.kind === 'document') {
           focusMode(existing, mode, visual);
@@ -553,6 +561,11 @@ export async function openFiles(files: OpenedFile[], mode = '', again = false, v
         }
       }
       await whileOpening(raw.handle || raw.name, raw.name, async () => {
+        // The workbook reader detects its own encoding and handles sparse sheets.
+        if (raw.handle && isSpreadsheet(raw.name) && !raw.error) {
+          documents.push(raw);
+          return;
+        }
         const f = await identify(raw);
         if (f.error) {
           const x = explain(f.error);
@@ -580,7 +593,9 @@ export async function openFiles(files: OpenedFile[], mode = '', again = false, v
   const markdown = (f: OpenedFile) => f.info?.type === 'document' && f.info.format === 'md',
     office = documents.filter((f) => !markdown(f));
   for (const f of documents.filter(markdown)) openTool('markdown-studio', [f]);
-  if (office.length) openTool('office-to-pdf', office);
+  for (const f of office.filter((f) => isSpreadsheet(f.name))) openTool('data-studio', [f]);
+  const other = office.filter((f) => !isSpreadsheet(f.name));
+  if (other.length) openTool('office-to-pdf', other);
   if (video.length || audio.length || office.length) void refreshHistory();
 }
 export async function openDocument(f: OpenedFile, mode = '', visual = false): Promise<void> {
@@ -731,11 +746,12 @@ export async function refreshHistory(): Promise<void> {
 /** Shows a file of the history: here when there is an editor for it, otherwise in the computer's own program. */
 export async function reopen(h: HistoryItem): Promise<void> {
   if (!h.file) return;
-  if (/\.(csv|tsv|xlsx|xls|ods)$/i.test(h.name)) {
-    openTool('data-studio', [h.file]);
-    return;
-  }
-  if (/\.(pdf|jpe?g|jfif|png|webp|avif|hei[cf]|tiff?|bmp|gif|ico|svg|psd|md|markdown|mdown|mkd)$/i.test(h.name))
+  // The comparison says what can be done with the old Excel format.
+  if (/\.xls$/i.test(h.name)) return openTool('data-studio', [h.file]);
+  if (
+    isSpreadsheet(h.name) ||
+    /\.(pdf|jpe?g|jfif|png|webp|avif|hei[cf]|tiff?|bmp|gif|ico|svg|psd|md|markdown|mdown|mkd)$/i.test(h.name)
+  )
     await openFiles([h.file]);
   else {
     const handle = h.file.handle;

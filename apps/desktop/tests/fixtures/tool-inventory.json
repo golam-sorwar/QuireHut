@@ -99,10 +99,10 @@
     },
     {
       "id": "data-studio",
-      "name": "Data Studio",
+      "name": "Spreadsheet Studio",
       "group": "Automate",
       "view": "page",
-      "aliases": "csv tsv xlsx excel reconcile compare spreadsheets exceptions table clean transform",
+      "aliases": "data studio csv tsv xlsx excel reconcile compare spreadsheets exceptions table clean transform",
       "mode": ""
     },
     {

@@ -63,6 +63,7 @@ enum Open {
 
 #[derive(Default)]
 pub struct Viewer {
+    table: crate::table::Window,
     docs: HashMap<String, Open>,
     sheets: Sheets,
     desks: HashMap<String, Desk>,
@@ -1061,6 +1062,26 @@ impl Viewer {
             )?)),
             Ask::Verify { input, needs, quality } => {
                 just(Answer::Verdicts(crate::ready::verify(&input, &needs, quality)?))
+            }
+            Ask::RunTool {
+                kind,
+                inputs,
+                params,
+                out,
+            } if kind.starts_with("table.") => {
+                if kind == "table.shape" {
+                    let (input, others) = inputs.split_first().ok_or(FfError::PermissionDenied)?;
+                    return just(Answer::Tool(self.table.shape(
+                        input,
+                        others,
+                        &params,
+                        out.as_deref(),
+                    )?));
+                }
+                let [input] = inputs.as_slice() else {
+                    return Err(FfError::invalid("Choose one workbook."));
+                };
+                just(Answer::Tool(self.table.run(&kind, input, &params, out.as_deref())?))
             }
             Ask::RunTool {
                 kind,

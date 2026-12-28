@@ -3,6 +3,7 @@
 //! Every format becomes one of three simple models: running text, sheets or slides. These are laid out into
 //! drawing operations and written as a PDF. Nothing is loaded from outside the file.
 pub mod chart;
+pub(crate) mod conditions;
 pub mod css;
 pub mod docx;
 pub mod drawing;

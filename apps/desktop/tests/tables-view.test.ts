@@ -28,7 +28,7 @@ it('hands over only the latest reviewed cells and notes after overlapping edits 
   });
   const w = shallowMount(TablesView, { props: { id: 'tables', files: [file] } });
   const button = (name: string) => w.findAll('button').find((b) => b.text() === name)!;
-  const handover = () => button('Open in Data Studio');
+  const handover = () => button('Open in Spreadsheet Studio');
   const edit = () => button('Add a column line').trigger('click');
   const wait = async () => {
     await vi.advanceTimersByTimeAsync(350);

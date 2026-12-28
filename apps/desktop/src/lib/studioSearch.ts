@@ -109,11 +109,11 @@ registerStudioProvider({
       },
       {
         id: 'data-studio',
-        name: 'Data Studio',
+        name: 'Spreadsheet Studio',
         summary: 'Open, compare and clean spreadsheets and tables',
         icon: 'table',
         tool: 'data-studio',
-        words: 'excel csv spreadsheet table',
+        words: 'excel csv spreadsheet data table',
       },
       {
         id: 'markdown-studio',

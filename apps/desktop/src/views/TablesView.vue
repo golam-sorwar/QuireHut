@@ -560,7 +560,7 @@ onUnmounted(() => {
           Create Excel file
         </button>
         <button type="button" class="btn wide" :disabled="!!busy || !found.length" @click="save('csv')">Create CSV</button>
-        <button type="button" class="btn wide" :disabled="!!busy || !table" @click="toStudio">Open in Data Studio</button>
+        <button type="button" class="btn wide" :disabled="!!busy || !table" @click="toStudio">Open in Spreadsheet Studio</button>
       </div>
     </aside>
   </div>

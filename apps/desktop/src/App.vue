@@ -61,7 +61,8 @@ const pins = computed(() =>
 );
 const narrow = ref(false),
   inCare = computed(() => active.value.kind === 'tool' && active.value.tool === 'system-care'),
-  collapsed = computed(() => inCare.value || settings.sidebarCollapsed || narrow.value),
+  inStudio = computed(() => active.value.kind === 'tool' && active.value.tool === 'data-studio'),
+  collapsed = computed(() => inStudio.value || inCare.value || settings.sidebarCollapsed || narrow.value),
   showAmbient = computed(() => {
     const cur = active.value;
     if (cur.kind === 'home') return true;
@@ -259,7 +260,7 @@ const pinOpen = (id: string) =>
       <div class="brand">
         <BrandMark :size="28" /><span v-if="!collapsed">Quire<b>Hut</b></span>
         <button
-          v-if="!narrow && !inCare"
+          v-if="!narrow && !inCare && !inStudio"
           type="button"
           class="toggle"
           :aria-label="collapsed ? 'Expand the sidebar' : 'Collapse the sidebar'"

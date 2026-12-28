@@ -121,7 +121,7 @@ describe('studios in the Command Palette', () => {
     const box = palette();
     await type(box, 'studio');
     expect(names(box)).toContain('JSON Studio');
-    expect(names(box).filter((n) => n === 'Data Studio')).toHaveLength(1);
+    expect(names(box).filter((n) => n === 'Spreadsheet Studio')).toHaveLength(1);
     expect(names(box).filter((n) => n === 'Markdown Studio')).toHaveLength(1);
     await type(box, 'mail catcher');
     expect(names(box)).toContain('Email Sandbox');
@@ -151,7 +151,8 @@ describe('studios in the Command Palette', () => {
   it('does not list a studio twice when its tool is already a result', async () => {
     const box = palette();
     await type(box, 'data studio');
-    expect(names(box).filter((n) => n === 'Data Studio')).toHaveLength(1);
+    expect(names(box)).not.toContain('Data Studio');
+    expect(names(box).filter((n) => n === 'Spreadsheet Studio')).toHaveLength(1);
     await type(box, 'markdown studio');
     expect(names(box).filter((n) => n === 'Markdown Studio')).toHaveLength(1);
     box.unmount();

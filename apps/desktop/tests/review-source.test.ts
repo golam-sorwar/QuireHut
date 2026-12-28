@@ -73,7 +73,7 @@ it('keeps stale reviewed cells out of exports and Data Studio', async () => {
     await flushPromises();
     expect(w.get('td').text()).toBe('reviewed');
     changed();
-    for (const action of ['Create Excel file', 'Create CSV', 'Open in Data Studio']) {
+    for (const action of ['Create Excel file', 'Create CSV', 'Open in Spreadsheet Studio']) {
       store.notices.splice(0);
       await w
         .findAll('button')
