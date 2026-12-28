@@ -84,7 +84,7 @@ The [everyday page](limits.md) lists the limits people meet. This one names ever
 | 20,000 notes | safety measure | `crates/broker/src/notebook.rs` `NOTES: usize = 20_000` | Archive older notes |
 | Notebook up to 128 MiB | safety measure | `crates/broker/src/notebook.rs` `BOOK_BYTES: u64 = 128 << 20` | Archive older notes |
 | Note body up to 2 MiB | safety measure | `crates/broker/src/notebook.rs` `BODY: usize = 2 << 20` | Split the note |
-| Pasted picture up to 8 MiB | safety measure | `crates/broker/src/notebook.rs` `PICTURE: usize = 8 << 20` | Scale down first |
+| Pasted or dropped picture up to 8 MiB | safety measure | `crates/broker/src/notebook.rs` `PICTURE: usize = 8 << 20` | Scale down first |
 | 10,000 reminders | safety measure | `crates/broker/src/reminders.rs` `reminders.len() >= 10000` | Edit a reminder |
 | 100,000 sample rows | safety measure | `crates/convert/src/devtools/sample.rs` `MAX_ROWS: usize = 100_000` | Work in batches |
 | Five million sample cells | safety measure | `crates/convert/src/devtools/sample.rs` `MAX_CELLS: usize = 5_000_000` | Use fewer fields |

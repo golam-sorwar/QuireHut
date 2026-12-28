@@ -14,7 +14,7 @@ On **Home**, choose **Open files…**, drop a file on the window or press **Ctrl
 
 Right-click a supported file in your file manager and choose **Open with → QuireHut**. On Mac, you can also Control-click in Finder. If QuireHut is already your default for that kind of file, double-click it.
 
-PDFs and pictures open in separate tabs. Markdown files open in **Markdown Studio**. To put a picture in a note, drag it onto the Markdown source. CSV, TSV and XLSX files open in [Spreadsheet Studio](#data-studio). Word files, presentations, web pages and plain text open in [Document Studio](#document-studio). Search for **Word to PDF** or **Excel to PDF** to convert directly. Video and audio files go to their conversion tools. You can review the files before starting a conversion.
+PDFs and pictures open in separate tabs. Markdown files open in **Markdown Studio**. To put a picture in a note, drop it on the open note or on the Markdown source. CSV, TSV and XLSX files open in [Spreadsheet Studio](#data-studio). Word files, presentations, web pages and plain text open in [Document Studio](#document-studio). Search for **Word to PDF** or **Excel to PDF** to convert directly. Video and audio files go to their conversion tools. You can review the files before starting a conversion.
 
 Check the suggested tool, file, format and size before running. If a word was missed or the results are unexpected, search by tool name or browse **All tools**. For a visible signature, search for “add my signature”. For a digital signature with a certificate, choose **Sign with a certificate**. You can fill existing fields in **Fill & Sign**.
 
@@ -468,19 +468,31 @@ Choose **Edit as PDF** to work on a PDF copy. **Export text** saves the text of 
 
 ## Notes & Reminders {#notes-and-reminders}
 
-Choose a folder for your notebook. Use **New note** on Home or in search and start typing. A title is optional. QuireHut saves after a pause. Wait for **Saved** before quitting. If another program changed the note, check both versions before continuing. Deleted notes can be restored from **Deleted**.
+Choose a folder for your notebook. Use **New note** on Home or in search and start typing. A title is optional. QuireHut saves after a pause. Wait for **Saved** before quitting. If another program changed the note, compare both versions and choose one, or keep both as two notes. Deleted notes can be restored from **Deleted**.
+
+You write in the finished look. Click a tick, a table cell or a heading and change it. **View → Show source** shows the Markdown signs instead. Type **/** at the start of a line to insert something, or **[[** to link another note. Choose some words to see the tools for them. To move a paragraph, drag the handle beside it.
+
+Drop pictures and other files on the open note. A picture is copied into the notebook. Another file is linked, so keep it where it is.
+
+**Insert** also starts a note from a template, such as a meeting, a shopping list or a visit. To make your own, open a note and choose **Tools → Use as a template**.
+
+Choose **File → Print or save as PDF** to see the pages first. **File → Save as Word, web page or other** makes a separate copy. Your note stays as it is.
 
 Use **File → Open Markdown folder** for an existing notebook. **File → Import notes** previews a Notion Markdown export in a ZIP file, Google Keep notes in a ZIP or JSON file, Evernote ENEX files and individual Markdown files. Check the titles, dates, pictures and skipped items before importing. **Undo import** moves the last unchanged batch to **Deleted** during this session. Pictures stay available for restored notes.
 
 Save a search to use it again in the same notebook. With recent items on, the notebook can reopen your last note. To refer to a request, choose **Link a place**, select the saved project and pick the request number. Check the request after opening the link. You decide when to send it.
 
-Use **File → Version history** to preview an earlier note before restoring it. Folders in the sidebar group notes by tag. Moving a note between groups leaves its file in the notebook folder.
+Use **File → Version history** to preview an earlier note before restoring it. Folders in the sidebar group notes by tag, and a folder can hold others: write **Home/Garden**. Moving a note between groups leaves its file in the notebook folder.
+
+Sort the list by change or by title with the button above it. To work on several notes, choose **Choose several notes** or hold **Ctrl** (**⌘** on Mac) and click them. You can then move, tag, pin, print or delete them together. If you rename a note, the links to it in other notes get the new name.
 
 Choose **Quick note** from the tray or the File menu in Notes. Type a thought and choose **Add to today** to collect it on the daily page. You can also paste a picture or add a drawing.
 
-**Today**, **Board** and **Calendar** use the tasks in your notes. Moving a task or ticking it changes the checklist. A calendar import lets you review the tasks before adding them to a new note. Export dated tasks to use them in another calendar.
+**Today**, **Board** and **Calendar** use the tasks in your notes. Moving a task or ticking it changes the checklist. Drag a task in the calendar to give it another day.
 
-Use **Checklist** and tick items in **Preview**. Choose **Remind me**, pick a date and check the next dates if it repeats. A date without a time means 9 am in the chosen time zone. **Later** gives you another hour. **Done** completes this occurrence. For a note with a linked place, choose **Open when due** to return to the page or cell. If the file has changed, check the link before using it again.
+Write a new task in the line at the top, such as **Call Aoife tomorrow at 3, every week**. What was understood appears below it. Choose **No date** if those words belong to the task. Tasks go into the note **Tasks**, unless you choose another place under **Details**. A calendar import lets you review the tasks before adding them to a new note. Export dated tasks to use them in another calendar.
+
+Use **Checklist** and tick items in the note. Choose **Remind me**, pick a date and check the next dates if it repeats. A date without a time means 9 am in the chosen time zone. **Later** gives you another hour, and the arrow beside it offers other times. **Done** completes this occurrence. A task and its reminder belong together, so finishing one finishes the other. For a note with a linked place, choose **Open when due** to return to the page or cell. If the file has changed, check the link before using it again.
 
 QuireHut reminds you while it is running. Missed reminders appear when you open it. If you turn off desktop notifications, check Home or **Due** in Notes. To start quietly when you sign in, open **Tools → Start at login**. This option starts off. You can turn it off again in the same place.
 
