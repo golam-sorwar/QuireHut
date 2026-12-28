@@ -48,7 +48,7 @@ import WorkGrid from '@/components/grid/WorkGrid.vue';
 import AppIcon from '@/components/AppIcon.vue';
 import { columnName, gridText, type Spot } from '@/components/grid/grid';
 import { copyText } from '@/lib/clipboard';
-import { call } from '@/lib/bridge';
+import { asError, call } from '@/lib/bridge';
 import { readFailure } from './read';
 import SummaryPanel from './SummaryPanel.vue';
 import type { Config, Detail, Aggregate } from './summary';
@@ -464,6 +464,10 @@ async function ask<T>(name: string, params: Record<string, unknown> = {}, saveGr
       ...params,
     },
     saveGrant,
+  }).catch((e: unknown) => {
+    const failure = asError(e);
+    if (alive && 'detail' in failure && failure.detail.startsWith('The workbook session changed')) void editor.lost();
+    throw e;
   })) as T & { version: number };
   if (alive && v.version === now && version === now) return v;
 }

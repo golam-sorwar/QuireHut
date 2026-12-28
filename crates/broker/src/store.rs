@@ -2055,6 +2055,8 @@ impl Broker {
                     "devtools.open" => Some(true),
                     _ => None,
                 };
+                let changes = matches!(kind.as_str(), "table.change" | "table.history");
+                let whole = kind != "table.preview" && params["preview"] != true;
                 let ask = Ask::RunTool {
                     kind,
                     inputs,
@@ -2062,6 +2064,14 @@ impl Broker {
                     out: staged.clone(),
                 };
                 let mut result = worker.ask(None, ask);
+                if let (Some(w), Ok(_)) = (table.as_deref(), &result) {
+                    if whole {
+                        w.mark_loaded();
+                    }
+                    if changes {
+                        w.mark_changed();
+                    }
+                }
                 if sheet {
                     let job = self.sheet_job.lock().unwrap_or_else(|e| e.into_inner()).take();
                     if matches!(job, Some((_, true))) {
@@ -3732,6 +3742,10 @@ impl Broker {
                 self.compares.release();
                 self.sheets.release();
                 self.reader.release();
+                let edited = {
+                    let tables = self.tables.lock().unwrap_or_else(|e| e.into_inner());
+                    tables.values().any(|w| w.changed())
+                };
                 let drafts = self.queue.drafts();
                 let used: Vec<PathBuf> = {
                     let s = self.lock();
@@ -3751,7 +3765,9 @@ impl Broker {
                 let dirs = self.scratches();
                 for e in dirs.iter().filter_map(|d| fs::read_dir(d).ok()).flatten().flatten() {
                     let p = e.path();
-                    if e.file_name() == "lock" || used.iter().any(|u| u.starts_with(&p)) {
+                    // The working copies of an open workbook hold changes that were not saved yet.
+                    let working = edited && e.file_name().to_string_lossy().starts_with("sheet-stage-");
+                    if e.file_name() == "lock" || working || used.iter().any(|u| u.starts_with(&p)) {
                         continue;
                     }
                     let _ = if p.is_dir() {
@@ -3770,6 +3786,9 @@ impl Broker {
                 self.compares.release();
                 self.sheets.release();
                 self.reader.release();
+                for w in self.tables.lock().unwrap_or_else(|e| e.into_inner()).values() {
+                    w.tend(Duration::ZERO);
+                }
                 done()
             }
         }
