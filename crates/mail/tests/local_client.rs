@@ -182,6 +182,44 @@ fn streaming_redaction_protects_escaped_values_across_every_split() {
 }
 
 #[test]
+fn an_answer_that_comes_in_parts_shows_no_spelling_of_a_secret() {
+    use ff_mail::local_client::Redactor;
+    let hide = Redactor::new(&["ab/cdEFgh99".into(), "Zoë&co".into(), "one two".into()]).unwrap();
+    let body = r#"{"a":"\\ab\/cdEFgh99","b":"\u0061b\u002fcdEFgh99"} ab%2FcdEFgh99 Zo%C3%AB%26co Zo&#235;&amp;co one+two \\n end"#;
+    let clean = r#"{"a":"\\*","b":"*"} * * * * \\n end"#;
+    assert_eq!(hide.text(body), clean);
+    let body = body.repeat(40);
+    for size in [1, 7, 64, 500, 5000] {
+        let (mut pending, mut out) = (Vec::new(), Vec::new());
+        for part in body.as_bytes().chunks(size) {
+            pending.extend_from_slice(part);
+            hide.write_ready(&mut pending, false, &mut out).unwrap();
+            assert!(pending.len() < 1000 + size);
+        }
+        hide.write_ready(&mut pending, true, &mut out).unwrap();
+        assert_eq!(String::from_utf8(out).unwrap(), clean.repeat(40), "{size}");
+    }
+}
+
+#[test]
+fn a_secret_stays_out_of_mock_data_in_every_spelling_and_a_short_one_only_when_equal() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let mut r = request(&format!("http://127.0.0.1:{port}/"));
+    r.method = "POST".into();
+    let mut refused = |body: &str, secret: &str| {
+        r.body = body.into();
+        let error = send(r.clone(), &[secret.into()], Some(port)).unwrap_err().to_string();
+        error.contains("Keep secrets out of mock data")
+    };
+    assert!(refused(r#"{"a":"ab\/cdEFgh99"}"#, "ab/cdEFgh99"));
+    assert!(refused("5", "5"));
+    // Nothing listens there, so this one is only refused because it was sent.
+    assert!(!refused(r#"{"id":57}"#, "5"));
+}
+
+#[test]
 fn the_configured_wait_limit_applies_before_response_headers() {
     use ff_mail::local_client::send_stream;
     use std::time::{Duration, Instant};

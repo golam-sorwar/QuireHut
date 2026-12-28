@@ -15,6 +15,7 @@ pub mod protocol;
 pub mod publish;
 pub mod ready;
 pub mod recipe;
+pub mod secrets;
 pub mod size;
 pub mod transfer;
 pub mod units;
