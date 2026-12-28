@@ -118,6 +118,11 @@ export function windowEditor(o: Options) {
       keep(name);
       return;
     }
+    // An edit on its way would make the worker refuse this copy as out of date. It is taken after the edit instead.
+    const later = () => {
+      if (alive) recovery ||= setTimeout(() => void checkpoint(), 400);
+    };
+    if (changing.value) return later();
     try {
       const data = await o.ask<Draft>('draft');
       if (!data || revision !== state.value?.revision || !alive) return;
@@ -126,6 +131,7 @@ export function windowEditor(o: Options) {
         keep(name);
       } else keep(name, data);
     } catch {
+      if (changing.value || revision !== state.value?.revision) return later();
       recoveryError.value = 'Recovery is unavailable. Save a copy regularly.';
     }
   }
@@ -365,7 +371,28 @@ export function windowEditor(o: Options) {
     await nextTick();
     o.grid.value?.focus();
   }
+  /** An edit that is just finishing must not swallow a save. A long fill and a save under way still do. */
+  let saving = false;
+  const settled = () =>
+    new Promise<void>((resolve) => {
+      if (!changing.value || saving || progress.value) return resolve();
+      const stop = watch([changing, progress], () => {
+        if (changing.value && !progress.value) return;
+        stop();
+        resolve();
+      });
+    });
   async function save(original = false) {
+    await settled();
+    if (saving || !alive) return false;
+    saving = true;
+    try {
+      return await write(original);
+    } finally {
+      saving = false;
+    }
+  }
+  async function write(original: boolean) {
     replace.value = false;
     if (locked.value || !(await commit()) || !state.value?.changes) return false;
     let saved = false;
@@ -428,7 +455,7 @@ export function windowEditor(o: Options) {
   embedding(false);
   useShortcuts({ save: () => void save(), 'save-as': () => void save(), undo: () => void undo(), redo: () => void undo(true) });
   onBeforeUnmount(() => {
-    alive = false;
+    alive = changing.value = false;
     clearTimeout(recovery);
     if (o.id && unsaved.get(o.id) === guard) unsaved.delete(o.id);
     if (o.id && savers.get(o.id) === saveTab) savers.delete(o.id);

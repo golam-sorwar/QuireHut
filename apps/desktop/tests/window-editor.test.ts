@@ -1,0 +1,114 @@
+import { flushPromises, mount } from '@vue/test-utils';
+import { beforeEach, expect, it, vi } from 'vitest';
+import { defineComponent, h, ref } from 'vue';
+import { settings } from '@/lib/store';
+import { windowEditor, type State } from '@/spreadsheet/windowEditor';
+
+const call = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/bridge', async (real) => ({ ...(await real<typeof import('@/lib/bridge')>()), call }));
+
+const state = (revision: number): State => ({
+  revision,
+  changes: revision,
+  canUndo: true,
+  canRedo: false,
+  dirty: true,
+  editedSheets: ['List'],
+  rows: 1,
+  heading: 1,
+});
+const file = { name: 'List.xlsx', bytes: 9, handle: 'one', revision: 'x', info: null, error: null };
+
+function start() {
+  let revision = 0,
+    release = () => {};
+  const asked: string[] = [];
+  const held = { next: false };
+  const ask = vi.fn(async (name: string) => {
+    asked.push(name);
+    if (name === 'draft') return { edits: [{ row: 1, column: 1, value: 'a' }] };
+    if (name === 'save') return { bytes: 9 };
+    if (name === 'history') return state(revision);
+    if (held.next) await new Promise<void>((resolve) => (release = resolve));
+    return state(++revision);
+  });
+  let editor!: ReturnType<typeof windowEditor>;
+  const w = mount(
+    defineComponent({
+      setup() {
+        editor = windowEditor({
+          file,
+          sheet: () => 'List',
+          range: ref({ firstRow: 1, firstColumn: 1, lastRow: 1, lastColumn: 1 }),
+          grid: ref(),
+          detail: ref(),
+          ask: ask as never,
+          busy: ref(''),
+          error: ref(''),
+          message: ref(''),
+          allowed: () => true,
+          refresh: async () => {},
+          replaced: () => {},
+        } as Parameters<typeof windowEditor>[0]);
+        return () => h('div');
+      },
+    }),
+  );
+  const edit = () => editor.run(() => editor.change([{ row: 1, column: 1, value: 'a' }]));
+  return { w, editor, asked, edit, held, ask, release: () => release() };
+}
+beforeEach(() => {
+  settings.keepUnsaved = true;
+  call.mockReset().mockImplementation(async (name: string) => (name === 'pickSave' ? { grant: 'g' } : true));
+});
+
+it('takes the recovery copy after an edit that is on its way', async () => {
+  vi.useFakeTimers();
+  const s = start();
+  await s.edit();
+  s.held.next = true;
+  await vi.advanceTimersByTimeAsync(1500);
+  const second = s.edit();
+  await vi.advanceTimersByTimeAsync(300);
+  expect(s.asked).not.toContain('draft');
+  s.release();
+  await second;
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(s.asked).toContain('draft');
+  expect(s.editor.recoveryError.value).toBe('');
+  expect(call.mock.calls.some(([, p]) => p?.params?.act === 'save')).toBe(true);
+  s.w.unmount();
+  vi.useRealTimers();
+});
+
+it('tries the recovery copy again when an edit overtook it', async () => {
+  vi.useFakeTimers();
+  const s = start();
+  await s.edit();
+  s.ask.mockImplementationOnce(async () => {
+    void s.edit();
+    throw Error('The workbook session changed.');
+  });
+  await vi.advanceTimersByTimeAsync(4000);
+  expect(s.editor.recoveryError.value).toBe('');
+  expect(s.asked).toContain('draft');
+  s.w.unmount();
+  vi.useRealTimers();
+});
+
+it('saves once when Save is pressed while an edit finishes', async () => {
+  const s = start();
+  await s.edit();
+  s.held.next = true;
+  const second = s.edit();
+  await flushPromises();
+  const first = s.editor.save(),
+    again = s.editor.save();
+  await flushPromises();
+  expect(s.asked).not.toContain('save');
+  s.release();
+  await second;
+  expect([await first, await again]).toEqual([true, false]);
+  expect(s.asked.filter((n) => n === 'save')).toHaveLength(1);
+  s.w.unmount();
+});
