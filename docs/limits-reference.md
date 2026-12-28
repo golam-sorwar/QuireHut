@@ -40,6 +40,9 @@ The [everyday page](limits.md) lists the limits people meet. This one names ever
 | Streamed Excel row buffer up to 16 MiB | safety measure | `crates/convert/src/workbook/stream_save.rs` `MAX_ROW: usize = 16 << 20` | Split extremely wide rows |
 | Dropdown list up to 255 UTF-16 units including separators | format limit | `crates/convert/src/workbook/edit/rules.rs` `joined.encode_utf16().count() > 255` | Use shorter choices |
 | 1,000,000 cells for all colour rules of a sheet together | display | `crates/convert/src/workbook/aside.rs` `CELLS: usize = 1_000_000` | Later rules are kept in the file and not shown |
+| 50,000 groups of cells for all checks of a sheet | safety measure | `crates/convert/src/workbook/aside.rs` `GROUPS: usize = 50_000` | Use one check for cells that stand together |
+| 1,000 page breaks and 1,000 pages for a fitted print | safety measure | `crates/convert/src/workbook/edit/page.rs` `v.len() <= 1000` and `a <= 1000 && b <= 1000` | Change them in Excel. What was not changed stays as it is |
+| 200 changes to rules, checks, names, protection, pages and new sheets, or 1 GiB of working copies | safety measure | `crates/worker/src/table/changes.rs` `STAGES: usize = 200` and `STAGED: u64 = 1 << 30` | Save a copy and go on there |
 | Up to 50,000 cells and 1,000 pages in one print | safety measure | `apps/desktop/src/spreadsheet/LargeWorkbook.vue` `count * columns.length > 50000` and `apps/desktop/src/spreadsheet/pages.ts` `plan.pages.length > 1000` | Print a smaller part |
 | Paste special for up to 10,000 copied cells | safety measure | `apps/desktop/src/spreadsheet/LargeWorkbook.vue` `h * w > 10000` | Copy a smaller part |
 | Split text and remove duplicates for up to 10,000 cells and 50 parts | safety measure | `apps/desktop/src/spreadsheet/TidyPanel.vue` `rows * props.columns > 10000` and `most > 50` | Choose fewer rows, or use Clean for a text table |
