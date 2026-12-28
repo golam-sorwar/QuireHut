@@ -371,7 +371,7 @@ export function openTool(tool: string, files: OpenedFile[] = [], values: Values 
   const open = tabs.find((x) => x.kind === 'tool' && x.tool === tool && !chosen.length);
   if (
     open?.kind === 'tool' &&
-    (tool === 'files' || tool === 'developer-tools' || tool === 'data-studio' || tool === 'capture' || tool === 'system-care')
+    (tool === 'notes' || tool === 'files' || tool === 'developer-tools' || tool === 'data-studio' || tool === 'capture' || tool === 'system-care')
   ) {
     if (Object.keys(values).length) open.values = { ...open.values, ...values };
     activeId.value = open.id;
@@ -391,6 +391,9 @@ export function openTool(tool: string, files: OpenedFile[] = [], values: Values 
 }
 /** Search that names a panel inside a workspace opens that panel. */
 let routeSerial = 0;
+export function openReminder(noteId: string): void {
+  openTool('notes', [], { action: 'read', noteId, routeSerial: ++routeSerial });
+}
 export function openSearched(query: string, toolId?: string): void {
   if (toolId === 'batch' && runningRequest(query)) return showRunning();
   if (toolId === 'add-content' && visualRequest(query)) return openTool(toolId, [], { visualSignature: true });
@@ -837,6 +840,8 @@ export async function start(): Promise<void> {
     else if (e.type === 'markdown') outside.set(e.data.session, e.data.change);
     else if (e.type === 'transfer') transfers.set(e.data.id, e.data);
     else if (e.type === 'careProgress') careProgress.value = e.data;
+    else if (e.type === 'quickNote') openTool('notes', [], { action: 'quick', routeSerial: ++routeSerial });
+    else if (e.type === 'openReminders') openTool('notes');
     else if (e.type === 'careOpen') {
       if (['cleanup', 'maintenance', 'storage', 'performance'].includes(e.data))
         openTool('system-care', [], { section: e.data, routeSerial: ++routeSerial });

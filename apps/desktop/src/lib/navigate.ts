@@ -32,7 +32,7 @@ export const FRESH_HOME = [
   'markdown-studio',
 ] as const;
 
-export type Family = 'PDF' | 'Image' | 'Media' | 'Markdown' | 'Data' | 'Files' | 'Capture' | 'Developer' | 'System' | 'Batch';
+export type Family = 'PDF' | 'Image' | 'Media' | 'Markdown' | 'Data' | 'Productivity' | 'Files' | 'Capture' | 'Developer' | 'System' | 'Batch';
 
 const PDF_MODES = new Set(['view', 'edit', 'add', 'annotate', 'form', 'redact', 'pages']);
 
@@ -43,6 +43,7 @@ export function isPdfMode(mode: string): boolean {
 /** Display filter. The original eight groups stay on each tool for lookup. */
 export function familyOf(id: string, group: string): Family {
   if (id === 'data-studio' || id === 'tables' || id === 'pdf-to-excel' || id === 'pdf-to-csv') return 'Data';
+  if (id === 'notes') return 'Productivity';
   if (id === 'files' || id === 'copy-files') return 'Files';
   if (id === 'capture') return 'Capture';
   if (id === 'developer-tools') return 'Developer';
@@ -134,6 +135,7 @@ export const careAliases = 'system care ' + sections.flatMap((section) => carePh
 
 const DIRECT: { phrase: string; tool: string; values: RouteValues }[] = [
   ...sections.flatMap((section) => carePhrases[section].map((phrase) => ({ phrase, tool: 'system-care', values: { section } }))),
+  { phrase: 'new note', tool: 'notes', values: { action: 'new' } },
   { phrase: 'email sandbox', tool: 'developer-tools', values: { utility: 'email' } },
   { phrase: 'make a zip', tool: 'files', values: { section: 'archives' } },
   { phrase: 'archives', tool: 'files', values: { section: 'archives' } },

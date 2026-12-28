@@ -2,6 +2,8 @@
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, useTemplateRef, watch } from 'vue';
 import { batchPane, history, openTool, showRunning, working as busy } from '@/lib/store';
 import AmbientBackdrop from '@/components/AmbientBackdrop.vue';
+import BackToSource from '@/components/work/BackToSource.vue';
+import ReminderClock from '@/notes/reminders/ReminderClock.vue';
 import AppIcon from '@/components/AppIcon.vue';
 import AuthorCredit from '@/components/AuthorCredit.vue';
 import BrandMark from '@/components/BrandMark.vue';
@@ -61,13 +63,14 @@ const pins = computed(() =>
 );
 const narrow = ref(false),
   inCare = computed(() => active.value.kind === 'tool' && active.value.tool === 'system-care'),
-  collapsed = computed(() => inCare.value || settings.sidebarCollapsed || narrow.value),
+  inStudio = computed(() => active.value.kind === 'tool' && active.value.tool === 'notes'),
+  collapsed = computed(() => inStudio.value || inCare.value || settings.sidebarCollapsed || narrow.value),
   showAmbient = computed(() => {
     const cur = active.value;
     if (cur.kind === 'home') return true;
     if (cur.kind === 'history') return history.value.length === 0;
     if (cur.kind === 'tool') {
-      const dense = ['developer-tools', 'data-studio', 'system-care', 'files', 'capture', 'markdown-studio'];
+      const dense = ['developer-tools', 'data-studio', 'system-care', 'files', 'capture', 'markdown-studio', 'notes'];
       return !cur.files.length && !dense.includes(cur.tool);
     }
     return false;
@@ -254,12 +257,13 @@ const pinOpen = (id: string) =>
 </script>
 <template>
   <div class="app" :class="{ collapsed }">
+    <ReminderClock />
     <a class="skip" href="#main">Skip to content</a>
     <nav class="side" aria-label="Main">
       <div class="brand">
         <BrandMark :size="28" /><span v-if="!collapsed">Quire<b>Hut</b></span>
         <button
-          v-if="!narrow && !inCare"
+          v-if="!narrow && !inCare && !inStudio"
           type="button"
           class="toggle"
           :aria-label="collapsed ? 'Expand the sidebar' : 'Collapse the sidebar'"
@@ -337,6 +341,7 @@ const pinOpen = (id: string) =>
     <div class="main">
       <AmbientBackdrop v-if="showAmbient" />
       <nav v-if="files.length" ref="row" class="tabs scroll" aria-label="Open work">
+        <BackToSource />
         <button
           v-if="previousTab"
           class="btn quiet back-link"

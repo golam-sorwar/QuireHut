@@ -280,6 +280,11 @@ interface Results {
   guessLanguage: LanguageGuess;
   /** Depends on what is asked, see `lib/markdown/desk`. */
   markdown: unknown;
+  linkFile: string;
+  openPlace: OpenedFile;
+  findPlace: FileRefStatus;
+  notebook: unknown;
+  reminders: unknown;
   runTool: unknown;
   previewRename: RenamePreviewItem[];
   applyRename: RenameUndoManifest;
@@ -624,4 +629,11 @@ export async function onCaptureState(handler: (state: CaptureSessionSnapshot) =>
   if (!native) return () => undefined;
   const { listen: on } = await import('@tauri-apps/api/event');
   return on<CaptureSessionSnapshot>('capture-state', (e) => handler(e.payload));
+}
+
+/** A read has no argument. Only the installed application knows its login item. */
+export async function quietStart(enabled?: boolean): Promise<{ enabled: boolean; available: boolean }> {
+  if (!native) return { enabled: false, available: false };
+  const { invoke } = await import('@tauri-apps/api/core');
+  return invoke('quiet_start', { enabled: enabled ?? null });
 }

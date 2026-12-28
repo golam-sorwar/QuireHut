@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import DueList from '@/notes/reminders/DueList.vue';
 import { computed, onMounted, ref } from 'vue';
 import type { HistoryItem } from '@/bindings/HistoryItem';
 import AppIcon from '@/components/AppIcon.vue';
@@ -161,6 +162,9 @@ onMounted(refreshHistory);
               @keydown.esc.prevent="query = ''"
             />
           </div>
+          <button type="button" class="btn open" @click="openSearched('new note', 'notes')">
+            <AppIcon name="plus" :size="16" />New note
+          </button>
           <button type="button" class="btn open" @click="pickAndOpen">
             Open files… <span class="muted">{{ label(combo('open')) }}</span>
           </button>
@@ -170,6 +174,7 @@ onMounted(refreshHistory);
         <BrandMark :size="156" class="mark" />
       </div>
     </section>
+    <DueList />
     <section v-if="currentOffer" class="row wrap">
       <p class="grow clip">Use current file {{ currentOffer.name }}</p>
       <button v-for="tool in suggestions" :key="tool.id" type="button" class="btn quiet" @click="openTool(tool.id)">

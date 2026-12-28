@@ -1,0 +1,214 @@
+<script setup lang="ts">
+import { computed, nextTick, ref, useTemplateRef } from 'vue';
+import type { NoteFile } from '@/bindings/NoteFile';
+import AppIcon from '@/components/AppIcon.vue';
+import ModalDialog from '@/components/ModalDialog.vue';
+import AddToNote from '@/notes/links/AddToNote.vue';
+import { label } from '@/notes/links/place';
+import { notebook } from '@/notes/notebook';
+import { activeId } from '@/lib/store';
+import { bounds, readTable } from '@/lib/sendTo/linkedTable';
+import { checkedTable, destinations, labels, picturePayload, tableText, type Transfer, type Destination } from '@/lib/sendTo';
+import { reminderInput, rememberOrigin } from '@/lib/sendTo/route';
+const props = defineProps<Transfer>();
+const shown = ref(false),
+  busy = ref(false),
+  error = ref('');
+const trigger = useTemplateRef<HTMLButtonElement>('trigger');
+const add = useTemplateRef<InstanceType<typeof AddToNote>>('add');
+const buttons = useTemplateRef<HTMLElement>('buttons');
+const linked = computed(() => !!(props.file && props.canLinkTable && bounds(props.cells)));
+const hasTable = computed(() => !!(props.rows || props.table || linked.value));
+const options = computed(() => {
+  const source = props.file?.name ?? '';
+  const sheet = !!props.cells && !!source;
+  return destinations({
+    place: !!props.file && !sheet,
+    table: hasTable.value,
+    linked: linked.value,
+    markdown: !!props.markdown,
+    text: !!props.text,
+    picture: !!props.picture,
+    letters: sheet && /\.(?:csv|xlsx|tsv)$/i.test(source),
+    api: sheet && /\.(?:csv|xlsx|tsv)$/i.test(source),
+    records: !!props.records || !!props.openSheet,
+    mock: !!props.mock,
+  });
+});
+const title = computed(
+  () =>
+    props.title ||
+    (props.file ? label({ name: props.file.name, page: props.page, sheet: props.sheet, cells: props.cells }) : 'Selection'),
+);
+let owner = '';
+let remind = false;
+function origin() {
+  return { id: owner, focus: trigger.value ?? undefined };
+}
+function show() {
+  owner = activeId.value;
+  error.value = '';
+  shown.value = true;
+}
+defineExpose({ start: show });
+function step(n: number) {
+  const items = buttons.value?.querySelectorAll<HTMLButtonElement>('button:enabled');
+  if (!items?.length) return;
+  items[([...items].indexOf(document.activeElement as HTMLButtonElement) + items.length + n) % items.length]?.focus();
+}
+function added(note: NoteFile, key?: string) {
+  if (remind && key) reminderInput.value = { id: note.id, key };
+  const from = origin();
+  void nextTick(() => rememberOrigin(from));
+}
+async function selected(refresh = false) {
+  const rows =
+    !refresh && (props.rows || props.table)
+      ? await (props.rows ?? props.table)!()
+      : linked.value && props.file
+        ? await readTable(props.file, props.sheet, props.cells, false, props.reading)
+        : undefined;
+  const copy = checkedTable(rows);
+  if (!copy) throw new RangeError();
+  return copy;
+}
+async function chart() {
+  const png = picturePayload(await props.picture!());
+  if (!png) throw new RangeError();
+  return png;
+}
+async function body() {
+  if (props.picture) {
+    const ref = await notebook<string>({ act: 'asset', data: await chart() });
+    if (!/^assets\/[0-9a-f]{32}\.png$/i.test(ref)) throw Error();
+    return '![Chart](' + ref + ')\n\n' + title.value;
+  }
+  if (hasTable.value) return tableText(await selected());
+  return props.text?.() ?? '';
+}
+async function run(target: Destination) {
+  if (busy.value || !options.value.includes(target) || owner !== activeId.value) return;
+  error.value = '';
+  if (target === 'note' || target === 'reminder') {
+    remind = target === 'reminder';
+    shown.value = false;
+    await nextTick();
+    add.value?.start();
+    return;
+  }
+  busy.value = true;
+  try {
+    if (target === 'linked') {
+      shown.value = false;
+      await nextTick();
+      add.value?.start();
+    }
+  } catch (e) {
+    error.value = e instanceof RangeError ? 'Choose a smaller selection.' : 'That could not be sent.';
+  } finally {
+    busy.value = false;
+  }
+}
+</script>
+<template>
+  <button
+    v-if="options.length"
+    type="button"
+    title="Send to"
+    aria-label="Send to"
+    aria-haspopup="dialog"
+    class="btn quiet send"
+    ref="trigger"
+    @click="show"
+  >
+    <AppIcon name="arrow" :size="16" /><span>Send to</span>
+  </button>
+  <Teleport to="body">
+    <ModalDialog v-if="shown" title="Send to" @close="!busy && (shown = false)">
+      <div ref="buttons" class="stack destinations" @keydown.down.prevent="step(1)" @keydown.up.prevent="step(-1)">
+        <p class="clip muted">{{ title }}</p>
+        <button
+          type="button"
+          v-for="dest in options"
+          :key="dest"
+          :disabled="busy"
+          class="btn quiet destination"
+          @click="run(dest)"
+        >
+          <AppIcon
+            :name="
+              dest === 'note'
+                ? 'note'
+                : dest === 'reminder'
+                  ? 'history'
+                  : dest === 'spreadsheet'
+                    ? 'table'
+                    : dest === 'api' || dest === 'mock'
+                      ? 'code'
+                      : 'page'
+            "
+            :size="18"
+          />
+          <span
+            >{{ labels[dest] }}<small v-if="dest === 'api' || dest === 'letters'">Use all rows from the saved file</small>
+            <small v-if="dest === 'document' && hasTable">Insert a copy of the selected cells</small></span
+          >
+        </button>
+        <p v-if="error" role="alert">{{ error }}</p>
+        <p v-if="busy" role="status">Preparing selection…</p>
+      </div>
+    </ModalDialog>
+  </Teleport>
+  <AddToNote
+    ref="add"
+    hidden
+    :file="file"
+    :page="page"
+    :sheet="sheet"
+    :cells="cells"
+    :title="title"
+    :session="session"
+    :quote="quote"
+    :sample="sample"
+    :can-link-table="linked"
+    :reading="reading"
+    :body="hasTable || picture || text ? body : undefined"
+    @added="added"
+  />
+</template>
+<style scoped>
+.send {
+  flex: none;
+}
+.destinations {
+  gap: 4px;
+  width: min(380px, 100%);
+}
+.destination {
+  justify-content: flex-start;
+  line-height: 1.45;
+  text-align: left;
+  gap: 12px;
+  padding: 10px;
+}
+.destination small {
+  display: block;
+  color: var(--muted);
+  font-weight: 400;
+}
+.destinations p {
+  font-size: 13px;
+  margin: 2px 6px 6px;
+}
+[role='alert'] {
+  color: var(--danger);
+}
+@media (max-width: 1100px) {
+  .send span {
+    display: none;
+  }
+  .send {
+    padding-inline: 7px;
+  }
+}
+</style>

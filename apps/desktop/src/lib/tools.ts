@@ -328,6 +328,16 @@ const office = (id: string, name: string, icon: IconName, aliases: string, summa
 export const tools: Tool[] = [
   ...mediaTools,
   {
+    id: 'notes',
+    kinds: [],
+    name: 'Notes & Reminders',
+    summary: 'Write notes and set reminders on this computer',
+    icon: 'checklist',
+    aliases: 'new note notes reminders notebook',
+    group: 'Automate',
+    view: 'page',
+  },
+  {
     id: 'data-studio',
     view: 'page',
     name: 'Data Studio',

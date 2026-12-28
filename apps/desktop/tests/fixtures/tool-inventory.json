@@ -2,6 +2,14 @@
   "groups": ["Edit PDF", "Organise pages", "Convert", "Images", "Video Tools", "Audio Tools", "Protect and review", "Automate"],
   "tools": [
     {
+      "id": "notes",
+      "name": "Notes & Reminders",
+      "group": "Automate",
+      "view": "page",
+      "aliases": "new note notes reminders notebook",
+      "mode": ""
+    },
+    {
       "id": "convert-video",
       "name": "Convert and compress video",
       "group": "Video Tools",

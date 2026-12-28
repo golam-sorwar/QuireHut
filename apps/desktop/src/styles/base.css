@@ -765,3 +765,32 @@ input::-webkit-inner-spin-button {
     border-style: dashed;
   }
 }
+
+/* One colour for each studio, for the chosen item and small accents. */
+[data-studio] {
+  --start: #1fa06b;
+  --end: #0c6645;
+  --light: #e3f0ea;
+  --accent: #0d553e;
+}
+[data-studio='notes'] {
+  --start: #e98a2b;
+  --end: #a84d10;
+  --light: #fdf1dc;
+  --accent: #8a5200;
+}
+:root[data-theme='dark'] [data-studio] {
+  --accent: color-mix(in srgb, var(--start), white 55%);
+  --light: color-mix(in srgb, var(--panel), var(--start) 26%);
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme='system'] [data-studio],
+  :root:not([data-theme]) [data-studio] {
+    --accent: color-mix(in srgb, var(--start), white 55%);
+    --light: color-mix(in srgb, var(--panel), var(--start) 26%);
+  }
+}
+:root[data-theme='contrast'] [data-studio] {
+  --accent: var(--ink);
+  --light: var(--tint);
+}
