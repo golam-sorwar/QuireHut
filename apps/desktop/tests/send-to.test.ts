@@ -111,6 +111,12 @@ it('stores only a link identifier and selected cells when a table is refreshable
   expect(JSON.stringify(received)).not.toContain('opaque');
 });
 it('does not offer API Studio while the application has none', async () => {
+  const tools = DEV_TOOLS as unknown as { id: string }[];
+  const index = tools.findIndex((tool) => tool.id === 'api');
+  if (index >= 0) {
+    const [api] = tools.splice(index, 1);
+    onTestFinished(() => void tools.splice(index, 0, api!));
+  }
   originate();
   const w = mount(SendTo, { props: { file: sourceFile, cells: 'A2:B2' }, global: { stubs: { teleport: true } } });
   await w.get('button[aria-label="Send to"]').trigger('click');
@@ -119,9 +125,7 @@ it('does not offer API Studio while the application has none', async () => {
   expect(offered.some((t) => t.startsWith('API Studio'))).toBe(false);
 });
 it('offers a sheet as runner input without issuing any network or native request', async () => {
-  const tools = DEV_TOOLS as unknown as { id: string }[];
-  tools.push({ id: 'api' });
-  onTestFinished(() => void tools.pop());
+  expect(DEV_TOOLS.some((tool) => tool.id === 'api')).toBe(true);
   originate();
   const call = vi.spyOn(bridge, 'call');
   const w = mount(SendTo, { props: { file: sourceFile, cells: 'A2:B2' }, global: { stubs: { teleport: true } } });
