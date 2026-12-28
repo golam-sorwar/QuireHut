@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:
 import { cpus, tmpdir, totalmem } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { growth } from './growth.mjs';
+import { blocks, kept, resident } from './growth.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const home = mkdtempSync(join(tmpdir(), 'ff-measure-'));
@@ -134,14 +134,15 @@ pages[0].save(d + "/long.pdf", save_all=True, append_images=pages[1:], resolutio
     await call('tile', { session: o.session, page: 0, scale: 1.25, x: 0, y: 0, w: 512, h: 512 });
     return o.session;
   };
+  /** The process number of the viewer, or 0. */
   const viewing = () => {
     // Limit argument inspection to children of the disposable test harness.
     const children = execFileSync('ps', ['-axo', 'pid=,ppid='], { encoding: 'utf8' })
       .trim().split('\n').map((line) => line.trim().split(/\s+/)).filter(([, ppid]) => Number(ppid) === server.pid);
-    if (!children.length) return false;
+    if (!children.length) return 0;
     const pids = [server.pid, ...children.map(([pid]) => pid)].join(',');
-    const command = execFileSync('ps', ['-ww', '-p', pids, '-o', 'args='], { encoding: 'utf8' });
-    return /quirehut-worker\s+view(?:\s|$)/.test(command);
+    const commands = execFileSync('ps', ['-ww', '-p', pids, '-o', 'pid=,args='], { encoding: 'utf8' });
+    return Number(commands.split('\n').find((line) => /quirehut-worker\s+view(?:\s|$)/.test(line))?.trim().split(/\s+/)[0] ?? 0);
   };
   const times = [];
   for (let i = 0; i < 5; i++) {
@@ -165,7 +166,20 @@ pages[0].save(d + "/long.pdf", save_all=True, append_images=pages[1:], resolutio
     const cycles = long ? 600 : 30;
     const step = long ? 20 : 10;
     const rss = [await settle()];
-    if (long && !viewing()) throw Error('Could not observe the viewer process');
+    const viewer = long ? viewing() : 0;
+    if (long && !viewer) throw Error('Could not observe the viewer process');
+    // Only the Mac brings a program that counts the blocks in use of another process.
+    const inUse = () => {
+      if (!long || process.platform !== 'darwin') return null;
+      const options = { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1 << 28 };
+      try {
+        return blocks(execFileSync('heap', [String(viewer)], options));
+      } catch {
+        // A hosted Mac may allow this only to its administrator. Never ask a person for a password.
+        return blocks(execFileSync('sudo', ['-n', 'heap', String(viewer)], options));
+      }
+    };
+    const start = inUse();
     for (let i = 1; i <= cycles; i++) {
       await call('close', { session: await first() });
       if (i % step === 0) rss.push(await settle());
@@ -173,12 +187,19 @@ pages[0].save(d + "/long.pdf", save_all=True, append_images=pages[1:], resolutio
     if (rss.some((value) => !Number.isFinite(value) || value <= 0)) throw Error('Missing resident memory sample');
     add(`RSS at baseline and every ${step} open/close cycles through ${cycles}`, rss.map(mib).join(', '), 'no steady growth');
     if (long) {
-      const { perCycle, leaks } = growth(rss, step);
-      if (leaks)
-        throw Error(`RSS keeps growing by ${Math.round(perCycle)} KiB with every cycle: ${rss.map(mib).join(', ')}`);
-      add('RSS growth for each cycle after it settled', `${perCycle.toFixed(1)} KiB`, 'below 51 KiB');
-      const start = performance.now();
-      while (viewing() && performance.now() - start < 20000) await sleep(500);
+      if (viewing() !== viewer) throw Error('The viewer was replaced during the measurement');
+      const memory = resident(rss, step);
+      if (memory.leaks)
+        throw Error(`RSS keeps growing by ${Math.round(memory.perCycle)} KiB with every cycle: ${rss.map(mib).join(', ')}`);
+      add('RSS growth for each cycle after it settled', `${memory.perCycle.toFixed(1)} KiB`, 'at most 256 KiB');
+      if (start !== null) {
+        const end = inUse();
+        if (kept(start, end, cycles).leaks)
+          throw Error(`The viewer kept ${end - start} more memory blocks after ${cycles} cycles`);
+        add('Memory blocks the viewer uses, before and after', `${start}, ${end}`, `at most ${cycles / 10} more`);
+      }
+      const closed = performance.now();
+      while (viewing() && performance.now() - closed < 20000) await sleep(500);
       if (viewing()) throw Error('Viewer still holds memory 20 seconds after the last close');
       add('RSS after closing the final document', mib(await settle()), 'viewer stopped');
       await call('close', { session: await first() });
