@@ -599,6 +599,24 @@ describe('malformed, BOM, primitive, and large JSON edge cases', () => {
     expect(offsetForLineColumn('abc', 0, 0)).toBe(0);
   });
 
+  it('maps line 1 error positions past a leading UTF-8 BOM to the original source offset', () => {
+    const src = '\uFEFF{"a": 1 2}';
+    const r = run(src, 'Format');
+    const m = r.error.match(/Line (\d+), column (\d+)/);
+    expect(m).toBeTruthy();
+    expect(+m![1]!).toBe(1);
+    const offset = offsetForLineColumn(src, +m![1]!, +m![2]!);
+    expect(offset).toBe(+m![2]!);
+    expect(src[offset]).toBe('2');
+
+    // Errors on later lines are unaffected by the BOM on line 1.
+    const multi = '\uFEFF{\n  "a": 1,\n  "b": @\n}';
+    const later = offsetForLineColumn(multi, 3, 8);
+    expect(multi[later]).toBe('@');
+    expect(offsetForLineColumn('\uFEFF{"a": 1}', 1, 1)).toBe(1);
+    expect(offsetForLineColumn('{"a": 1}', 1, 1)).toBe(0);
+  });
+
   it('parses UTF-8 BOM JSON cleanly and maps tree offsets back to source', () => {
     const src = '\uFEFF{"a": 1, "b": [2, 3]}';
     const r = run(src, 'Format');
@@ -728,6 +746,19 @@ describe('JSON Studio keyboard & ARIA accessibility', () => {
     await nextTick();
     expect(w.get('nav.crumb').attributes('aria-label')).toBe('Selected path');
     expect(w.get('.surface').attributes('tabindex')).toBe('0');
+    expect(w.get('.surface').attributes('role')).toBe('region');
+    expect(w.get('.surface').attributes('aria-label')).toBe('JSON tree');
+
+    // Graph view exposes the same labelled, focusable region
+    await w
+      .get('nav.modes')
+      .findAll('[role="tab"]')
+      .find((b) => b.text() === 'Graph')!
+      .trigger('click');
+    await nextTick();
+    expect(w.get('.surface.graph').attributes('role')).toBe('region');
+    expect(w.get('.surface.graph').attributes('tabindex')).toBe('0');
+    expect(w.get('.surface.graph').attributes('aria-label')).toBe('JSON graph');
     await w.get('input[aria-label="Search keys and values"]').setValue('zzznomatch');
     await nextTick();
     expect(w.get('.bar.none').attributes('role')).toBe('status');

@@ -178,6 +178,7 @@ watch(filtered, () => {
       v-if="graph"
       ref="canvas"
       class="surface graph"
+      role="region"
       tabindex="0"
       aria-label="JSON graph"
       @pointerdown="start"
@@ -224,7 +225,7 @@ watch(filtered, () => {
         </div>
       </div>
     </div>
-    <div v-else class="surface" tabindex="0" aria-label="JSON tree">
+    <div v-else class="surface" role="region" tabindex="0" aria-label="JSON tree">
       <div
         v-for="item in visible"
         :key="item.id"

@@ -106,6 +106,8 @@ function onMenuKeydown(event: KeyboardEvent) {
   }
   if (!moreOpen.value) return;
   if (event.key === 'Tab') {
+    // Stop the browser moving focus into the menu, which is unmounted right after and would drop focus to <body>.
+    event.preventDefault();
     moreBtn.value?.focus();
     moreOpen.value = false;
     return;

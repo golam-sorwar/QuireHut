@@ -90,7 +90,9 @@ describe('ModeBar keyboard navigation and compact More menu accessibility', () =
         const openMenu = w.get(`#${menuId}`);
         const activeItem = openMenu.findAll('[role="menuitemradio"]')[1]!;
         expect(document.activeElement).toBe(activeItem.element);
-        await activeItem.trigger('keydown', { key: 'Tab', shiftKey });
+        const tabEvent = new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true });
+        activeItem.element.dispatchEvent(tabEvent);
+        expect(tabEvent.defaultPrevented).toBe(true);
         expect(document.activeElement).toBe(moreBtn.element);
         expect(document.activeElement).not.toBe(document.body);
         await nextTick();

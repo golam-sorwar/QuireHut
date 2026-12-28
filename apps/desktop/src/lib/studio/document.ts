@@ -59,7 +59,9 @@ export function offsetForLineColumn(text: string, line: number, column = 1) {
       i++;
     }
   }
-  return Math.min(text.length, i + targetCol - 1);
+  // readJson reports line and column after stripping a leading UTF-8 BOM, so line 1 columns sit one character later.
+  const bom = targetLine === 1 && text.charCodeAt(0) === 0xfeff ? 1 : 0;
+  return Math.min(text.length, i + targetCol - 1 + bom);
 }
 export function parse(text: string) {
   checkSize(text);
