@@ -1284,4 +1284,175 @@ describe('Browser chrome Slice 1 theme, a11y, fixture gating, and streamlined re
     expect(el('#externalSitesSection').hidden).toBe(true);
     expect(active()).toBe(el('#library h1'));
   });
+
+  it('supports manual tab suspend/wake from the tab strip and configurable idle minutes', () => {
+    const { dom, el, nav, sent, render, reader } = setup();
+    render({
+      active: 'Web',
+      resources: true,
+      policy: 'balanced',
+      idleMinutes: 10,
+      readers: [
+        { ...reader, id: '1', title: 'docs.example.org', current: true, loaded: true, canSuspend: false },
+        { ...reader, id: '2', title: 'wiki.example.org', current: false, loaded: true, canSuspend: true },
+        { ...reader, id: '3', title: 'notes.example.org', current: false, loaded: false, suspended: true, blank: false },
+      ],
+      nav: { ...nav, current: 'https://docs.example.org/' },
+    });
+
+    const sleepBtn = dom.document.querySelector('#tabs [data-action="suspend-tab:2"]') as HTMLButtonElement | null;
+    const wakeBtn = dom.document.querySelector('#tabs [data-action="wake-tab:3"]') as HTMLButtonElement | null;
+    expect(sleepBtn).not.toBeNull();
+    expect(sleepBtn!.getAttribute('aria-label')).toContain('Suspend');
+    expect(wakeBtn).not.toBeNull();
+    expect(wakeBtn!.getAttribute('aria-label')).toContain('Wake');
+
+    sleepBtn!.click();
+    wakeBtn!.click();
+
+    const idleInput = el('#idleMinutes') as unknown as HTMLInputElement;
+    expect(idleInput.value).toBe('10');
+    idleInput.value = '5';
+    idleInput.dispatchEvent(new dom.window.Event('change'));
+
+    expect(sent).toContain('suspend-tab:2');
+    expect(sent).toContain('wake-tab:3');
+    expect(sent).toContain('idle:5');
+  });
+
+  it('offers session restore on non-private Home/Library and hides it in private tabs', () => {
+    const { el, nav, sent, render, reader } = setup();
+    render({
+      active: null,
+      readers: [{ ...reader, id: '1', current: true, loaded: false, blank: true }],
+      session: { canRestore: true, tabCount: 3, restored: false, available: true },
+      nav,
+    });
+    expect(el('#sessionRestore').hidden).toBe(false);
+    expect(el('#sessionRestoreText').textContent).toContain('3 tabs');
+    el('#restoreSessionBtn').click();
+    el('#dismissSessionBtn').click();
+    expect(sent).toContain('restore-session');
+    expect(sent).toContain('dismiss-session');
+
+    // Private tabs never surface saved sessions.
+    render({
+      active: null,
+      readers: [{ ...reader, id: '2', current: true, private: true, loaded: false, blank: true }],
+      session: { canRestore: true, tabCount: 3, restored: false, available: true },
+      nav,
+    });
+    expect(el('#sessionRestore').hidden).toBe(true);
+
+    // Session notice is announced in toolbar status when a live page hides <main>.
+    render({
+      active: 'Web',
+      readers: [{ ...reader, id: '1', title: 'docs.example.org', current: true, loaded: true }],
+      sessionNotice: 'Restored 3 tabs from your previous session (suspended until opened).',
+      nav: { ...nav, current: 'https://docs.example.org/' },
+    });
+    expect(el('#studioStatus').hidden).toBe(false);
+    expect(el('#studioStatus').textContent).toContain('Restored 3 tabs');
+  });
+
+  it('renders split view controls, keyboard shortcut, badge, and dynamic toolbar height', () => {
+    const { dom, el, nav, sent, render, reader } = setup();
+    const rect = (top: number, bottom: number) => () =>
+      ({
+        top,
+        bottom,
+        height: bottom - top,
+        left: 0,
+        right: 800,
+        width: 800,
+        x: 0,
+        y: top,
+        toJSON: () => ({}),
+      }) as unknown as DOMRect;
+    Object.defineProperty(el('header'), 'getBoundingClientRect', { value: rect(0, 112) });
+    Object.defineProperty(el('#splitBar'), 'getBoundingClientRect', { value: rect(112, 156) });
+
+    render({
+      active: 'Web',
+      split: '2',
+      readers: [
+        { ...reader, id: '1', title: 'docs.example.org', current: true, loaded: true },
+        { ...reader, id: '2', title: 'wiki.example.org', current: false, split: true, loaded: true },
+      ],
+      nav: { ...nav, current: 'https://docs.example.org/' },
+    });
+
+    expect(el('#splitButton').hidden).toBe(false);
+    expect(el('#splitButton').getAttribute('aria-pressed')).toBe('true');
+    expect(el('#splitBar').hidden).toBe(false);
+    expect(el('#splitStatus').textContent).toContain('docs.example.org');
+    expect(el('#splitStatus').textContent).toContain('wiki.example.org');
+    expect(sent).toContain('chrome-height:156');
+
+    const tabs = dom.document.querySelectorAll('#tabs .tab');
+    expect(tabs[1]!.classList.contains('split')).toBe(true);
+    expect(tabs[1]!.textContent).toContain('Split');
+
+    el('#splitSwap').click();
+    el('#splitClose').click();
+    dom.document.body.dispatchEvent(
+      new dom.window.KeyboardEvent('keydown', { key: 'S', ctrlKey: true, shiftKey: true, bubbles: true }),
+    );
+    expect(sent).toContain('split-swap');
+    expect(sent).toContain('split-close');
+    expect(sent).toContain('split-toggle');
+  });
+
+  it('filters site preferences in Library, shows default-deny permissions, and restores focus on reset/clear', () => {
+    const { dom, el, nav, sent, render } = setup();
+    const openLibrary = (sites: Array<{ host: string; alwaysExternal: boolean; darkened: boolean }>) =>
+      render({
+        active: null,
+        libraryOpen: true,
+        sitePrefs: {
+          alwaysExternal: sites.filter((s) => s.alwaysExternal).map((s) => s.host),
+          darkened: sites.filter((s) => s.darkened).map((s) => s.host),
+          sites,
+        },
+        nav,
+      });
+
+    openLibrary([
+      { host: 'docs.example.org', alwaysExternal: false, darkened: true },
+      { host: 'mail.example.org', alwaysExternal: true, darkened: true },
+    ]);
+
+    expect(el('#permissionsPosture').textContent).toContain('blocked for all sites');
+    expect(el('#sitePrefsList').textContent).toContain('docs.example.org');
+    expect(el('#sitePrefsList').textContent).toContain('Always external');
+    expect(el('#sitePrefsList').textContent).toContain('Darken page');
+    expect(el('#clearSitePrefs').hidden).toBe(false);
+
+    // Filter narrows the site preferences list.
+    const filter = el('#filter') as unknown as HTMLInputElement;
+    filter.value = 'mail';
+    filter.dispatchEvent(new dom.window.Event('input'));
+    expect(el('#sitePrefsList').textContent).toContain('mail.example.org');
+    expect(el('#sitePrefsList').textContent).not.toContain('docs.example.org');
+    filter.value = '';
+    filter.dispatchEvent(new dom.window.Event('input'));
+
+    // Resetting one host sends reset-site-prefs and keeps focus in the list.
+    const resetBtn = el('#sitePrefsList').querySelector(
+      'button[aria-label*="Reset site preferences for docs.example.org"]',
+    ) as unknown as HTMLButtonElement;
+    resetBtn.focus();
+    resetBtn.click();
+    expect(sent).toContain('reset-site-prefs:docs.example.org');
+    openLibrary([{ host: 'mail.example.org', alwaysExternal: true, darkened: true }]);
+    expect(el('#sitePrefsList').contains(dom.document.activeElement)).toBe(true);
+
+    // Clearing all sends clear-site-prefs and restores focus to #library h1.
+    el('#clearSitePrefs').focus();
+    el('#clearSitePrefs').click();
+    expect(sent).toContain('clear-site-prefs');
+    openLibrary([]);
+    expect(el('#clearSitePrefs').hidden).toBe(true);
+    expect(dom.document.activeElement).toBe(el('#library h1'));
+  });
 });

@@ -27,6 +27,7 @@ mod readers;
 mod resources;
 #[cfg(all(target_os = "linux", feature = "project-preview"))]
 mod selection;
+mod session;
 mod site_prefs;
 mod writing;
 use navigation::{Navigation, Request};
@@ -66,6 +67,22 @@ fn chrome_geometry(window_height: u32, page_open: bool, chrome: u32) -> (u32, u3
     }
     let bar = chrome.min(window_height);
     (bar, bar, window_height.saturating_sub(bar).max(1))
+}
+
+/// Side-by-side split pane bounds in logical pixels: `(left, right)` as `(x, y, width, height)`.
+/// Both panes sit below the dynamic toolbar height and never overlap.
+#[cfg(any(not(target_os = "linux"), test))]
+type PaneBounds = (u32, u32, u32, u32);
+
+#[cfg(any(not(target_os = "linux"), test))]
+fn split_geometry(window_width: u32, window_height: u32, chrome: u32) -> (PaneBounds, PaneBounds) {
+    let width = window_width.max(2);
+    let (_, top, body_height) = chrome_geometry(window_height, true, chrome);
+    let gap = if width >= 3 { 1 } else { 0 };
+    let left_w = ((width - gap) / 2).max(1);
+    let right_x = left_w + gap;
+    let right_w = width.saturating_sub(right_x).max(1);
+    ((0, top, left_w, body_height), (right_x, top, right_w, body_height))
 }
 
 fn parse_chrome_height(s: &str) -> Option<u32> {
@@ -115,6 +132,9 @@ enum Action {
     Focus,
     Theme(&'static str),
     AlwaysExternal(String, bool),
+    ForgetDarken(String),
+    ResetSitePrefs(String),
+    ClearSitePrefs,
     ToggleDarken,
     SendStudio(Option<String>),
     ChromeHeight(u32),
@@ -148,6 +168,7 @@ fn command(s: &str) -> Option<Action> {
         "protect" if cfg!(feature = "browser-fixtures") => Action::Protect,
         "unload" if cfg!(feature = "browser-fixtures") => Action::Unload,
         "toggle-darken" => Action::ToggleDarken,
+        "clear-site-prefs" => Action::ClearSitePrefs,
         "send-studio" => Action::SendStudio(None),
         _ if s.starts_with("chrome-height:") => Action::ChromeHeight(parse_chrome_height(s)?),
         "Admin" if cfg!(feature = "browser-fixtures") => Action::Open(Page::Admin),
@@ -165,6 +186,12 @@ fn command(s: &str) -> Option<Action> {
                 .or_else(|| s.strip_prefix("forget-external:"))
             {
                 return Some(Action::AlwaysExternal(host.to_owned(), false));
+            }
+            if let Some(host) = s.strip_prefix("forget-darken:") {
+                return Some(Action::ForgetDarken(host.to_owned()));
+            }
+            if let Some(host) = s.strip_prefix("reset-site-prefs:") {
+                return Some(Action::ResetSitePrefs(host.to_owned()));
             }
             if let Some(text) = s.strip_prefix("send-draft-studio:") {
                 return Some(Action::SendStudio(Some(text.to_owned())));
@@ -593,12 +620,15 @@ impl Host {
             .selected
             .filter(|_| !tabs.resources && !tabs.library_open && !tabs.dialog);
         let foreground = tabs.readers.active().id;
+        let secondary = tabs.readers.split_tab().map(|t| t.id);
+        let split_active = current == Some(Page::Web) && secondary.is_some();
         for tab in &tabs.readers.slots {
+            let show_tab = current == Some(Page::Web) && (tab.id == foreground || Some(tab.id) == secondary);
             if let Some(project) = &tab.project {
-                project.show(current == Some(Page::Web) && tab.id == foreground);
+                project.show(show_tab);
             }
             if let Some(view) = &tab.view {
-                view.set_visible(current == Some(Page::Web) && tab.id == foreground)?;
+                view.set_visible(show_tab)?;
             }
         }
         for page in PAGES {
@@ -622,6 +652,12 @@ impl Host {
             let window_height = if height == 0 { MAX_CHROME } else { height.max(BAR) };
             let (toolbar_height, _, _) = chrome_geometry(window_height, current.is_some(), self.chrome.get());
             self.header.set_height_request(toolbar_height as i32);
+            self.body.set_orientation(if split_active {
+                gtk::Orientation::Horizontal
+            } else {
+                gtk::Orientation::Vertical
+            });
+            self.body.set_homogeneous(split_active);
             self.body.set_visible(current.is_some());
             let _ = toolbar;
         }
@@ -634,14 +670,38 @@ impl Host {
             };
             let (toolbar_height, top, body_height) = chrome_geometry(size.height, current.is_some(), self.chrome.get());
             toolbar.set_bounds(bounds(0, toolbar_height))?;
+            let rect = |(x, y, w, h)| wry::Rect {
+                position: tao::dpi::LogicalPosition::new(x, y).into(),
+                size: LogicalSize::new(w, h).into(),
+            };
             let body = bounds(top, body_height);
-            if current == Some(Page::Web) {
+            if split_active {
+                let (left, right) = split_geometry(size.width, size.height, self.chrome.get());
+                let left_rect = rect(left);
+                let right_rect = rect(right);
                 if let Some(project) = &tabs.readers.active().project {
-                    project.set_bounds(body)?;
+                    project.set_bounds(left_rect)?;
                 }
-            }
-            if let Some(view) = current.and_then(|page| tabs.view(page)) {
-                view.set_bounds(body)?;
+                if let Some(view) = &tabs.readers.active().view {
+                    view.set_bounds(left_rect)?;
+                }
+                if let Some(sec) = tabs.readers.split_tab() {
+                    if let Some(project) = &sec.project {
+                        project.set_bounds(right_rect)?;
+                    }
+                    if let Some(view) = &sec.view {
+                        view.set_bounds(right_rect)?;
+                    }
+                }
+            } else {
+                if current == Some(Page::Web) {
+                    if let Some(project) = &tabs.readers.active().project {
+                        project.set_bounds(body)?;
+                    }
+                }
+                if let Some(view) = current.and_then(|page| tabs.view(page)) {
+                    view.set_bounds(body)?;
+                }
             }
         }
         Ok(())
@@ -690,6 +750,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
     let mut tabs = Tabs::default();
     tabs.load_resources(root.as_deref());
     let mut site_prefs = site_prefs::SitePrefs::new(root.clone());
+    let mut session_store = session::SessionStore::new(root.clone());
     let mut studio_notice: Option<&'static str> = None;
     let mut library = library::Library::new(root);
     let mut theme = "system";
@@ -972,6 +1033,29 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                 }
             }
             Action::Reader(readers::Command::Tab("reset-tab", id)) => tabs.reset_session(id),
+            Action::Reader(readers::Command::RestoreSession) => {
+                if !tabs.private() {
+                    if let Some(saved) = session_store.take_previous() {
+                        if let Some(url) = tabs.restore_session(saved) {
+                            nav.handle(
+                                Request::Submit(url.to_string(), String::new()),
+                                &mut tabs,
+                                &mut library,
+                                &host,
+                                &proxy,
+                                |html, id| {
+                                    host.build(Document::Fixture(Page::Web), Some(proxy.clone()), Some((html, id)))
+                                },
+                            );
+                        }
+                    }
+                }
+            }
+            Action::Reader(readers::Command::DismissSession) => {
+                if !tabs.private() {
+                    session_store.dismiss();
+                }
+            }
             Action::Reader(cmd) => nav.controls(cmd, &mut tabs, &mut library),
             Action::Reload if tabs.selected == Some(Page::Web) => nav.reload(&mut tabs),
             Action::Open(p) => {
@@ -1014,6 +1098,21 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
             Action::AlwaysExternal(host, enabled) => {
                 if !tabs.private() {
                     let _ = site_prefs.set_always_external(&host, enabled);
+                }
+            }
+            Action::ForgetDarken(host) => {
+                if !tabs.private() {
+                    let _ = site_prefs.set_darkened(&host, false);
+                }
+            }
+            Action::ResetSitePrefs(host) => {
+                if !tabs.private() {
+                    let _ = site_prefs.clear_host(&host);
+                }
+            }
+            Action::ClearSitePrefs => {
+                if !tabs.private() {
+                    let _ = site_prefs.clear_all();
                 }
             }
             Action::ToggleDarken => {
@@ -1095,10 +1194,18 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                 ));
             }
         }
+        if !resource_update {
+            let _ = session_store.save_from(&tabs);
+        }
         snapshot["sitePrefs"] = site_prefs.snapshot_for(active_web_url.as_ref(), tabs.private());
+        snapshot["session"] = session_store.snapshot(tabs.private());
+        snapshot["split"] = tabs.readers.split_tab().map(|t| t.id.to_string()).into();
         snapshot["canSendStudio"] = (tabs.selected == Some(Page::Web) && tabs.readers.active().markdown.is_some()).into();
         if let Some(note) = studio_notice.take() {
             snapshot["studioNotice"] = note.into();
+        }
+        if let Some(note) = session_store.take_notice() {
+            snapshot["sessionNotice"] = note.into();
         }
         if resource_update {
             let _ = toolbar.evaluate_script(&format!("window.updateResources?.({snapshot})"));
@@ -1311,5 +1418,80 @@ mod slice3_command_tests {
         assert_eq!(chrome_geometry(BAR, true, 172).0, BAR);
         // An unknown window height falls back to the largest chrome, not `BAR`.
         assert_eq!(chrome_geometry(MAX_CHROME, true, 172).0, 172);
+    }
+
+    #[test]
+    fn split_geometry_divides_width_without_overlap_below_dynamic_toolbar() {
+        let (left, right) = split_geometry(1024, 700, 112);
+        assert_eq!(left, (0, 112, 511, 588));
+        assert_eq!(right, (512, 112, 512, 588));
+        assert!(left.0 + left.2 < right.0);
+        assert_eq!(right.0 + right.2, 1024);
+
+        // Odd width and expanded toolbar (handoff/split bar active).
+        let (l2, r2) = split_geometry(1025, 700, 180);
+        assert_eq!(l2, (0, 180, 512, 520));
+        assert_eq!(r2, (513, 180, 512, 520));
+        assert_eq!(r2.0 + r2.2, 1025);
+
+        // Toolbar clamped to MAX_CHROME.
+        let (l3, r3) = split_geometry(800, 700, 999);
+        assert_eq!(l3.1, MAX_CHROME);
+        assert_eq!(r3.1, MAX_CHROME);
+        assert_eq!(l3.3, 700 - MAX_CHROME);
+
+        // Narrowest degenerate window still produces non-overlapping >= 1px panes.
+        let (l4, r4) = split_geometry(2, 120, 112);
+        assert_eq!(l4, (0, 112, 1, 8));
+        assert_eq!(r4, (1, 112, 1, 8));
+    }
+
+    #[test]
+    fn parses_slice4_ipc_commands() {
+        assert!(matches!(
+            command("suspend-tab:4"),
+            Some(Action::Reader(readers::Command::Tab("suspend-tab", 4)))
+        ));
+        assert!(matches!(
+            command("wake-tab:4"),
+            Some(Action::Reader(readers::Command::Tab("wake-tab", 4)))
+        ));
+        assert!(matches!(
+            command("split-toggle"),
+            Some(Action::Reader(readers::Command::SplitToggle))
+        ));
+        assert!(matches!(
+            command("split-swap"),
+            Some(Action::Reader(readers::Command::SplitSwap))
+        ));
+        assert!(matches!(
+            command("split-close"),
+            Some(Action::Reader(readers::Command::SplitClose))
+        ));
+        assert!(matches!(
+            command("split-tab:2"),
+            Some(Action::Reader(readers::Command::Tab("split-tab", 2)))
+        ));
+        assert!(matches!(
+            command("restore-session"),
+            Some(Action::Reader(readers::Command::RestoreSession))
+        ));
+        assert!(matches!(
+            command("dismiss-session"),
+            Some(Action::Reader(readers::Command::DismissSession))
+        ));
+        assert!(matches!(
+            command("idle:10"),
+            Some(Action::Reader(readers::Command::Resources(
+                resources::Setting::IdleMinutes(10)
+            )))
+        ));
+        assert!(
+            matches!(command("forget-darken:docs.example.org"), Some(Action::ForgetDarken(h)) if h == "docs.example.org")
+        );
+        assert!(
+            matches!(command("reset-site-prefs:docs.example.org"), Some(Action::ResetSitePrefs(h)) if h == "docs.example.org")
+        );
+        assert!(matches!(command("clear-site-prefs"), Some(Action::ClearSitePrefs)));
     }
 }

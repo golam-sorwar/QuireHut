@@ -31,6 +31,7 @@ impl Policy {
 pub(super) enum Setting {
     Policy(Policy),
     Budget(u32),
+    IdleMinutes(u16),
     Favorites(bool),
     Recent(bool),
 }
@@ -46,6 +47,13 @@ impl Setting {
             "recent-on" => Self::Recent(true),
             "recent-off" => Self::Recent(false),
             _ => {
+                if let Some(digits) = text.strip_prefix("idle:") {
+                    let n = digits.parse::<u16>().ok()?;
+                    if n.to_string() != digits || n > 240 {
+                        return None;
+                    }
+                    return Some(Self::IdleMinutes(n));
+                }
                 let digits = text.strip_prefix("budget:")?;
                 let n = digits.parse::<u32>().ok()?;
                 if n.to_string() != digits {
@@ -62,6 +70,8 @@ impl Setting {
 struct Preferences {
     policy: Policy,
     budget: u32,
+    #[serde(default)]
+    idle_minutes: u16,
     favorites: bool,
     recent: bool,
 }
@@ -71,6 +81,7 @@ impl Default for Preferences {
         Self {
             policy: Policy::Balanced,
             budget: 0,
+            idle_minutes: 0,
             favorites: true,
             recent: false,
         }
@@ -172,8 +183,13 @@ impl Scheduler {
     // release. Do not retry immediately if a kernel statistic is unavailable.
     fn decide(&mut self, now: Instant, loaded: usize, oldest: Option<(usize, Instant)>) -> Review {
         self.wake = None;
-        let (Some((preferred, idle)), Some((index, since))) = (self.prefs.policy.limits(), oldest) else {
+        let (Some((preferred, policy_idle)), Some((index, since))) = (self.prefs.policy.limits(), oldest) else {
             return Review::Wait;
+        };
+        let idle = if self.prefs.idle_minutes > 0 {
+            Duration::from_secs(u64::from(self.prefs.idle_minutes) * 60)
+        } else {
+            policy_idle
         };
         let over_count = loaded > preferred;
         if !over_count && (!cfg!(target_os = "linux") || self.prefs.budget == 0) {
@@ -223,6 +239,7 @@ impl<V> Tabs<V> {
         match change {
             Setting::Policy(policy) => s.prefs.policy = policy,
             Setting::Budget(budget) => s.prefs.budget = budget,
+            Setting::IdleMinutes(mins) => s.prefs.idle_minutes = mins,
             Setting::Favorites(on) => s.prefs.favorites = on,
             Setting::Recent(on) => s.prefs.recent = on,
         }
@@ -246,6 +263,7 @@ impl<V> Tabs<V> {
         let memory = s.measured.filter(|(t, _)| now < *t + REVIEW).and_then(|(_, n)| n);
         snapshot["policy"] = serde_json::json!(s.prefs.policy);
         snapshot["budget"] = s.prefs.budget.into();
+        snapshot["idleMinutes"] = s.prefs.idle_minutes.into();
         snapshot["showFavorites"] = s.prefs.favorites.into();
         snapshot["showRecent"] = s.prefs.recent.into();
         snapshot["budgetSupported"] = cfg!(target_os = "linux").into();
@@ -435,6 +453,43 @@ mod tests {
         damaged.load_resources(Some(&dir));
         setting(&mut damaged, "recent-off");
         assert_eq!(fs::read_to_string(&path).unwrap(), "broken");
+    }
+
+    #[test]
+    fn custom_idle_threshold_persists_and_overrides_policy_interval() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().canonicalize().unwrap().join("idle-test");
+        let mut tabs = Tabs::<()>::default();
+        tabs.load_resources(Some(&dir));
+        assert!(parse("idle:01").is_none());
+        assert!(parse("idle:241").is_none());
+        assert!(parse("idle:-1").is_none());
+        setting(&mut tabs, "policy:save");
+        setting(&mut tabs, "idle:1");
+        let mut snap = serde_json::json!({});
+        tabs.resource_snapshot(&mut snap);
+        assert_eq!(snap["idleMinutes"], 1);
+
+        // With Save policy (2 preferred tabs) and custom 1m idle threshold,
+        // the oldest of 3 loaded tabs suspends after 60s instead of 180s.
+        let t0 = Instant::now();
+        load(&mut tabs, "https://example.org/one");
+        tabs.start(false);
+        load(&mut tabs, "https://example.org/two");
+        tabs.start(false);
+        load(&mut tabs, "https://example.org/three");
+        tabs.review_at(t0);
+        assert!(tabs.readers.slots[0].loaded());
+        tabs.review_at(t0 + Duration::from_secs(60));
+        assert!(!tabs.readers.slots[0].loaded());
+        assert!(tabs.readers.slots[0].suspended);
+        // Active tab is never auto-suspended.
+        assert!(tabs.readers.active().loaded());
+
+        let mut reopened = Tabs::<()>::default();
+        reopened.load_resources(Some(&dir));
+        reopened.resource_snapshot(&mut snap);
+        assert_eq!(snap["idleMinutes"], 1);
     }
 
     #[cfg(unix)]

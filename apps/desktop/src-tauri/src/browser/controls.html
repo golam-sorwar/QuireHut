@@ -205,6 +205,19 @@
     #issueBar {display:flex;align-items:center;gap:8px;width:100%}
     #issueReason {flex:1;min-width:0;max-height:51px;overflow:auto;white-space:normal;overflow-wrap:anywhere;margin:0;font-size:13px;line-height:17px;color:var(--warn)}
     #issueReview {font-size:13px;color:var(--accent);background:var(--soft)}
+    #splitBar {display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:6px 14px;border-bottom:1px solid var(--line);background:var(--card);font-size:13px}
+    #splitBar p {margin:0;flex:1 1 200px}
+    #splitBar button {border:1px solid var(--line);background:var(--bg);padding:5px 10px;border-radius:8px;font-size:13px}
+    #sessionRestore {border:1px solid var(--line);background:var(--card);border-radius:14px;padding:14px 16px;margin:14px 0;box-shadow:var(--shadow)}
+    #sessionRestore p {margin:0;font-weight:500}
+    #sessionRestore .buttons {margin-top:10px}
+    .tab .tabAction {padding:3px 6px;font-size:11px;border-radius:6px;margin-right:2px;color:var(--muted)}
+    .tab .tabAction:hover {color:var(--accent);background:var(--soft)}
+    .tab.split {box-shadow:inset 0 -2px 0 var(--accent)}
+    #sitePrefsSection {margin-top:20px}
+    #sitePrefsList .badges {display:flex;gap:6px;flex-wrap:wrap;margin-top:4px}
+    #sitePrefsList .prefBadge {font-size:12px;padding:2px 8px;border-radius:999px;background:var(--soft);color:var(--accent)}
+    #permissionsPosture {font-size:13px;color:var(--muted);margin:6px 0 10px}
     #memory {font-size:14px;font-weight:600;color:var(--accent)}
     #resourceNotice {color:var(--warn)}
     .actions { align-items:stretch; gap:14px; margin:28px 0 20px; flex-wrap:wrap }
@@ -349,6 +362,7 @@
   </label>
   <button id="another" aria-label="Open another session" title="Open another session" hidden><svg aria-hidden="true"><use href="#copy"/></svg><span>Open another session</span></button>
   <button class="icon" data-action="external" id="external" title="Open in default browser after review" aria-label="Open in default browser after review" hidden><svg aria-hidden="true"><use href="#open"/></svg></button>
+  <button class="icon" id="splitButton" data-action="split-toggle" aria-pressed="false" aria-label="Split view" title="Split view" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/></svg></button>
   <button class="icon" id="darkenButton" data-action="toggle-darken" aria-pressed="false" aria-label="Darken page" title="Darken page" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg></button>
   <button id="sendStudio" data-action="send-studio" aria-label="Send to Markdown Studio" title="Send article to Markdown Studio" hidden><svg aria-hidden="true"><use href="#pen"/></svg><span>Send to Studio</span></button>
   <button class="icon" id="bookmark" data-action="bookmark" aria-pressed="false" aria-label="Bookmark page" title="Bookmark page" hidden><svg aria-hidden="true"><use href="#star"/></svg></button>
@@ -362,9 +376,21 @@
   <label id="alwaysExternalLabel"><input id="alwaysExternal" type="checkbox">Always open this site in my browser</label>
   <button id="handoffOpen" class="primary">Open in default browser</button>
 </div>
+<div id="splitBar" role="group" aria-label="Split view controls" hidden>
+  <p id="splitStatus" role="status" aria-live="polite"></p>
+  <button id="splitSwap" data-action="split-swap" aria-label="Swap split panes" title="Swap split panes">Swap panes</button>
+  <button id="splitClose" data-action="split-close" aria-label="Close split view" title="Close split view">Close split</button>
+</div>
 <p id="studioStatus" role="status" aria-live="polite" hidden></p>
 <main id="browserPanel" role="tabpanel">
 <p role="alert" id="message"></p>
+<div id="sessionRestore" role="region" aria-label="Previous session" hidden>
+  <p id="sessionRestoreText"></p>
+  <div class="buttons">
+    <button id="restoreSessionBtn" class="primary" data-action="restore-session">Restore previous session</button>
+    <button id="dismissSessionBtn" data-action="dismiss-session">Dismiss</button>
+  </div>
+</div>
 <div id="home">
   <h1><svg aria-hidden="true"><use href="#brand"/></svg>QuireHut</h1>
   <div id="startBar" class="bar">
@@ -459,6 +485,14 @@
     <h2>Sites opened in default browser</h2>
     <div id="externalSites"></div>
   </div>
+  <div id="sitePrefsSection">
+    <h2>Site preferences and permissions</h2>
+    <p id="permissionsPosture">Camera, microphone, location, notifications, and clipboard access are blocked for all sites.</p>
+    <div id="sitePrefsList"></div>
+    <div class="buttons">
+      <button id="clearSitePrefs" data-action="clear-site-prefs" hidden>Clear all site preferences</button>
+    </div>
+  </div>
   <div id="clearReview" hidden>
     <p>Clear history and recently closed tabs? Your bookmarks will stay.</p>
     <div class="buttons"><button data-action="clear-history">Clear all history</button><button id="keepHistory">Cancel</button></div>
@@ -476,6 +510,10 @@
         <option value="balanced">Balanced</option><option value="save">Save memory</option><option value="keep">Keep loaded</option>
       </select>
     </label>
+    <label id="idleLabel">Idle suspension (minutes)
+      <input id="idleMinutes" type="number" min="0" max="240" step="1" value="0" aria-describedby="idleHelp">
+    </label>
+    <p id="idleHelp">Use 0 for the policy default (15 min Balanced, 3 min Save). Active and private tabs never auto-suspend.</p>
     <label id="budgetLabel" hidden>Soft budget (MiB)
       <input id="budget" type="number" min="0" max="4294967295" step="1" required aria-describedby="budgetHelp">
     </label>
@@ -537,6 +575,7 @@ for (const [selector, hint, key] of [
   ['#address', 'Address or search words (' + modKey + 'L)', 'Control+L'],
   ['#bookmark', 'Bookmark page (' + modKey + 'D)', 'Control+D'],
   ['#libraryButton', 'Bookmarks and history (' + modKey + 'H)', 'Control+H'],
+  ['#splitButton', 'Split view (' + shiftMod + 'S)', 'Control+Shift+S'],
   ['#resources', 'Find tabs and manage resources (' + shiftMod + 'A)', 'Control+Shift+A'],
 ]) {
   const node = document.querySelector(selector);
@@ -647,20 +686,28 @@ function control(action, title, symbol, label, className) {
   if (label) button.append(element('span', label));
   return button;
 }
-function addTab(name, icon, select, close, current, loaded, asleep, label = name) {
+function addTab(name, icon, select, close, current, loaded, asleep, label = name, extra = {}) {
   const tab = element('div', null, 'tab');
   tab.setAttribute('role', 'presentation');
   tab.classList.toggle('open', loaded);
   tab.classList.toggle('active', current);
   tab.classList.toggle('asleep', asleep);
-  const title = name + (asleep ? ', unloaded' : loaded ? ', loaded' : '');
+  tab.classList.toggle('split', Boolean(extra.split));
+  const title = name + (asleep ? ', unloaded' : loaded ? ', loaded' : '') + (extra.split ? ', split pane' : '');
   const button = control(select, title, icon, label, 'label');
   button.setAttribute('role', 'tab');
   button.setAttribute('aria-selected', String(current));
   button.setAttribute('aria-controls', 'browserPanel');
   button.setAttribute('tabindex', current ? '0' : '-1');
   if (asleep) button.append(element('span', 'Unloaded', 'badge'));
-  tab.append(button, control(close, 'Close ' + name, 'cross', '', 'close'));
+  if (extra.split) button.append(element('span', 'Split', 'badge'));
+  tab.append(button);
+  if (extra.canSuspend && extra.suspendAction) {
+    tab.append(control(extra.suspendAction, 'Suspend ' + name, '', 'Sleep', 'tabAction'));
+  } else if (asleep && extra.wakeAction) {
+    tab.append(control(extra.wakeAction, 'Wake ' + name, '', 'Wake', 'tabAction'));
+  }
+  tab.append(control(close, 'Close ' + name, 'cross', '', 'close'));
   byId('tabs').append(tab);
 }
 function row(name, status, controls, action, current) {
@@ -817,7 +864,12 @@ function renderTabs(next) {
       nickname || reader.title);
     const icon = pinned ? 'pin' : reader.private ? 'lock' : reader.muted ? 'silent' : reader.live || blank || reader.local ? 'globe' : 'book';
     const label = reader.live && !hidden ? prefix + (nickname || '#' + id) + ' · ' + (reader.origin || reader.title).replace(/^https:\/\//,'') : name;
-    addTab(name, icon, 'select-tab:' + id, 'close-tab:' + id, current, reader.loaded, asleep, label);
+    addTab(name, icon, 'select-tab:' + id, 'close-tab:' + id, current, reader.loaded, asleep, label, {
+      split: Boolean(reader.split),
+      canSuspend: Boolean(reader.canSuspend),
+      suspendAction: 'suspend-tab:' + id,
+      wakeAction: 'wake-tab:' + id,
+    });
     if (!next.resources) return;
     const canUnload = !reader.live && reader.eligible && reader.loaded && !current && !keep && !reader.private;
     const status = hidden ? 'Switch to manage' : reader.local ? 'Temporary · protected · ' + reader.origin :
@@ -992,6 +1044,9 @@ function renderPolicy(next) {
     save:'Aim for 2 loaded tabs. Eligible pages can unload after 3 minutes of inactivity.'
   };
   byId('policyHelp').textContent = help[mode];
+  const idleInput = byId('idleMinutes');
+  byId('idleLabel').hidden = byId('idleHelp').hidden = mode === 'keep';
+  if (document.activeElement !== idleInput) idleInput.value = String(next.idleMinutes ?? 0);
   byId('budgetLabel').hidden = byId('budgetHelp').hidden = !next.budgetSupported || mode === 'keep';
   if (document.activeElement !== budget) budget.value = String(next.budget ?? 0);
   byId('memory').hidden = !next.budgetSupported;
@@ -1008,6 +1063,14 @@ budget.onchange = () => {
 };
 budget.onkeydown = event => {
   if (event.key === 'Enter' && budget.reportValidity()) budget.blur();
+};
+const idleInput = byId('idleMinutes');
+idleInput.onchange = () => {
+  if (!idleInput.reportValidity()) return;
+  send('idle:' + idleInput.valueAsNumber);
+};
+idleInput.onkeydown = event => {
+  if (event.key === 'Enter' && idleInput.reportValidity()) idleInput.blur();
 };
 // Native pressure and history events may arrive during an edit or a rewrite.
 // Never replay a navigation review or reset input fields on a passive update.
@@ -1150,7 +1213,10 @@ function listAddresses() {
       kind === 'bookmark' ? 'Use the star on a page to save it here.' : 'No recorded pages.'));
   }
 }
-byId('filter').oninput = listAddresses;
+byId('filter').oninput = () => {
+  listAddresses();
+  if (state) renderSitePrefsList(state.sitePrefs ?? {});
+};
 byId('clear').onclick = () => {
   byId('clearReview').hidden = false;
   byId('keepHistory').focus();
@@ -1178,6 +1244,98 @@ function renderLibrary(next, visible, privateTab, web) {
   byId('clear').hidden = !library.history.length && !next.canReopen;
   byId('clear').textContent = library.history.length ? 'Clear history' : 'Clear recently closed tabs';
   if (opening) byId('filter').focus();
+}
+function renderSitePrefsList(sp) {
+  const needle = byId('filter').value.trim().toLowerCase();
+  const extHosts = Array.isArray(sp.alwaysExternal) ? sp.alwaysExternal : [];
+  byId('externalSitesSection').hidden = !extHosts.length;
+  const extBox = byId('externalSites');
+  const extButtons = Array.from(extBox.querySelectorAll('button'));
+  const focusedExt = extButtons.indexOf(document.activeElement);
+  extBox.replaceChildren();
+  for (const host of extHosts) {
+    if (needle && !host.toLowerCase().includes(needle)) continue;
+    const row = document.createElement('div');
+    row.className = 'row';
+    const label = document.createElement('span');
+    label.className = 'details';
+    label.dir = 'ltr';
+    label.textContent = host;
+    const remove = document.createElement('button');
+    remove.textContent = 'Remove';
+    remove.setAttribute('aria-label', 'Remove ' + host + ' from default browser list');
+    remove.onclick = () => send('forget-external:' + host);
+    row.append(label, remove);
+    extBox.append(row);
+  }
+  if (focusedExt >= 0 && !extButtons[focusedExt].isConnected && !extBox.contains(document.activeElement)) {
+    const remaining = Array.from(extBox.querySelectorAll('button'));
+    if (remaining.length) remaining[Math.min(focusedExt, remaining.length - 1)].focus();
+    else {
+      const heading = byId('library').querySelector('h1');
+      heading.tabIndex = -1;
+      heading.focus();
+    }
+  }
+
+  // Unified per-site preferences & permissions list with search filter and focus restoration.
+  const sites = Array.isArray(sp.sites)
+    ? sp.sites
+    : Array.from(new Set([...(sp.alwaysExternal ?? []), ...(sp.darkened ?? [])]))
+        .sort()
+        .map(host => ({
+          host,
+          alwaysExternal: (sp.alwaysExternal ?? []).includes(host),
+          darkened: (sp.darkened ?? []).includes(host),
+        }));
+  const prefsBox = byId('sitePrefsList');
+  const clearBtn = byId('clearSitePrefs');
+  const hadClearFocus = document.activeElement === clearBtn;
+  const prevBtns = Array.from(prefsBox.querySelectorAll('button'));
+  const focusedPref = prevBtns.indexOf(document.activeElement);
+  prefsBox.replaceChildren();
+  let matched = 0;
+  for (const entry of sites) {
+    if (needle && !entry.host.toLowerCase().includes(needle)) continue;
+    matched++;
+    const item = element('div', null, 'row');
+    const info = element('div', null, 'details');
+    const hostEl = element('strong', entry.host);
+    hostEl.dir = 'ltr';
+    const badges = element('div', null, 'badges');
+    if (entry.alwaysExternal) badges.append(element('span', 'Always external', 'prefBadge'));
+    if (entry.darkened) badges.append(element('span', 'Darken page', 'prefBadge'));
+    info.append(hostEl, badges);
+    const tools = element('div', null, 'tools');
+    if (entry.darkened) {
+      const unDark = element('button', 'Remove Darken');
+      unDark.setAttribute('aria-label', 'Remove Darken page for ' + entry.host);
+      unDark.onclick = () => send('forget-darken:' + entry.host);
+      tools.append(unDark);
+    }
+    const reset = element('button', 'Reset');
+    reset.setAttribute('aria-label', 'Reset site preferences for ' + entry.host);
+    reset.onclick = () => send('reset-site-prefs:' + entry.host);
+    tools.append(reset);
+    item.append(info, tools);
+    prefsBox.append(item);
+  }
+  if (!matched) {
+    prefsBox.append(element('p', needle ? 'No matching site preferences.' : 'No saved per-site preferences.'));
+  }
+  clearBtn.hidden = !sites.length;
+  if (
+    (focusedPref >= 0 && !prevBtns[focusedPref].isConnected && !prefsBox.contains(document.activeElement)) ||
+    (hadClearFocus && clearBtn.hidden)
+  ) {
+    const remaining = Array.from(prefsBox.querySelectorAll('button'));
+    if (remaining.length) remaining[Math.min(Math.max(focusedPref, 0), remaining.length - 1)].focus();
+    else {
+      const heading = byId('library').querySelector('h1');
+      heading.tabIndex = -1;
+      heading.focus();
+    }
+  }
 }
 function render(next, failed) {
   const previous = state;
@@ -1236,19 +1394,46 @@ function render(next, failed) {
   byId('reload').hidden = nav.loading;
   byId('reload').disabled = !next.active || panel || project;
   byId('stop').hidden = !nav.loading;
+  const noticeText = next.studioNotice || next.sessionNotice || '';
   byId('message').textContent = failed
     ? 'This page could not open. Close the window and try again.'
-    : (nav.message || next.studioNotice || '');
+    : (nav.message || noticeText);
   if (next.studioNotice) {
     const dn = byId('draftNotice');
     if (dn) dn.textContent = next.studioNotice;
   }
   // <main> is hidden while a live or Reader page is open, so Studio handoff
-  // results are repeated in a toolbar live region that stays visible.
+  // and session notices are repeated in a toolbar live region that stays visible.
   const studioStatus = byId('studioStatus');
-  const showStudio = Boolean(next.studioNotice) && document.querySelector('main').hidden;
+  const showStudio = Boolean(noticeText) && document.querySelector('main').hidden;
   studioStatus.hidden = !showStudio;
-  studioStatus.textContent = showStudio ? next.studioNotice : '';
+  studioStatus.textContent = showStudio ? noticeText : '';
+  // Session Restore banner (visible on Home and Library for non-private tabs).
+  const sessionInfo = next.session ?? {};
+  const showRestore = !privateTab && Boolean(sessionInfo.canRestore) && (home || library);
+  byId('sessionRestore').hidden = !showRestore;
+  if (showRestore) {
+    const n = Number(sessionInfo.tabCount) || 0;
+    byId('sessionRestoreText').textContent =
+      'Previous session available (' + n + (n === 1 ? ' tab' : ' tabs') + ', restored suspended until opened).';
+  }
+  // Split View controls & live status announcement.
+  const splitTarget = next.split ? (next.readers ?? []).find(r => r.id === next.split) : null;
+  const samePrivacyCount = (next.readers ?? []).filter(r => r.private === privateTab).length;
+  const splitBtn = byId('splitButton');
+  splitBtn.hidden = panel || library || samePrivacyCount < 2;
+  splitBtn.setAttribute('aria-pressed', String(Boolean(splitTarget)));
+  splitBtn.title = (splitTarget ? 'Close split view' : 'Split view') + ' (' + shiftMod + 'S)';
+  splitBtn.setAttribute('aria-label', splitTarget ? 'Close split view' : 'Split view');
+  const showSplitBar = Boolean(splitTarget) && !panel && !library;
+  byId('splitBar').hidden = !showSplitBar;
+  if (showSplitBar) {
+    const leftName = current?.title || 'Primary tab';
+    const rightName = splitTarget.title || 'Secondary tab';
+    byId('splitStatus').textContent = 'Split view: ' + leftName + ' and ' + rightName;
+  } else {
+    byId('splitStatus').textContent = '';
+  }
   const sp = next.sitePrefs ?? {};
   const highContrast = next.theme === 'contrast';
   const darkenBtn = byId('darkenButton');
@@ -1268,36 +1453,7 @@ function render(next, failed) {
     byId('alwaysExternalLabel').hidden = privateTab;
     byId('alwaysExternal').checked = Boolean(sp.currentAlwaysExternal);
   }
-  const extHosts = Array.isArray(sp.alwaysExternal) ? sp.alwaysExternal : [];
-  byId('externalSitesSection').hidden = !extHosts.length;
-  const extBox = byId('externalSites');
-  const extButtons = Array.from(extBox.querySelectorAll('button'));
-  const focusedIndex = extButtons.indexOf(document.activeElement);
-  extBox.replaceChildren();
-  for (const host of extHosts) {
-    const row = document.createElement('div');
-    row.className = 'row';
-    const label = document.createElement('span');
-    label.className = 'details';
-    label.dir = 'ltr';
-    label.textContent = host;
-    const remove = document.createElement('button');
-    remove.textContent = 'Remove';
-    remove.setAttribute('aria-label', 'Remove ' + host + ' from default browser list');
-    remove.onclick = () => send('forget-external:' + host);
-    row.append(label, remove);
-    extBox.append(row);
-  }
-  // Removing a remembered site re-renders the list; keep keyboard focus on it.
-  if (focusedIndex >= 0 && !extButtons[focusedIndex].isConnected && !extBox.contains(document.activeElement)) {
-    const remaining = Array.from(extBox.querySelectorAll('button'));
-    if (remaining.length) remaining[Math.min(focusedIndex, remaining.length - 1)].focus();
-    else {
-      const heading = byId('library').querySelector('h1');
-      heading.tabIndex = -1;
-      heading.focus();
-    }
-  }
+  renderSitePrefsList(sp);
   byId('destination').textContent = review ? nav.review : '';
   byId('warning').hidden = !review || !nav.review.startsWith('http:');
   byId('mode').hidden = nav.external || localReview;
@@ -1372,7 +1528,7 @@ let reportedChrome = 0;
 function reportChrome() {
   const header = document.querySelector('header');
   let bottom = header.getBoundingClientRect().bottom;
-  for (const id of ['handoffBar', 'studioStatus']) {
+  for (const id of ['handoffBar', 'splitBar', 'studioStatus']) {
     const extra = byId(id);
     if (extra.hidden) continue;
     const style = getComputedStyle(extra);
@@ -1545,6 +1701,7 @@ document.addEventListener('keydown', event => {
         if (state.resources) tabFilter.focus();
         else send('resources');
       } else if (key === 'p') send('new-private');
+      else if (key === 's' && !byId('splitButton').hidden) send('split-toggle');
       else if (key === 't' && !byId('reopen').hidden) send('reopen');
       else return;
     } else switch (key) {

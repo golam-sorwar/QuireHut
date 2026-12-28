@@ -243,6 +243,86 @@ impl SitePrefs {
         normalized_host(url).is_some_and(|h| self.darkened.contains(&h))
     }
 
+    pub(super) fn set_darkened(&mut self, host: &str, enabled: bool) -> Result<(), &'static str> {
+        let host = host.trim().to_ascii_lowercase();
+        if !valid_host(&host) {
+            return Err(UNAVAILABLE);
+        }
+        if enabled && is_canvas_app(&host) {
+            return Ok(());
+        }
+        let prev = self.darkened.clone();
+        self.darkened.retain(|h| h != &host);
+        if enabled {
+            if self.darkened.len() >= MAX_HOSTS {
+                self.darkened = prev;
+                return Err(UNAVAILABLE);
+            }
+            self.darkened.insert(0, host);
+        }
+        if let Err(err) = self.save() {
+            self.darkened = prev;
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    pub(super) fn clear_host(&mut self, host: &str) -> Result<(), &'static str> {
+        let host = host.trim().to_ascii_lowercase();
+        if !valid_host(&host) {
+            return Err(UNAVAILABLE);
+        }
+        let prev_ext = self.always_external.clone();
+        let prev_dark = self.darkened.clone();
+        self.always_external.retain(|h| h != &host);
+        self.darkened.retain(|h| h != &host);
+        if self.always_external == prev_ext && self.darkened == prev_dark {
+            return Ok(());
+        }
+        if let Err(err) = self.save() {
+            self.always_external = prev_ext;
+            self.darkened = prev_dark;
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    pub(super) fn clear_all(&mut self) -> Result<(), &'static str> {
+        if self.always_external.is_empty() && self.darkened.is_empty() {
+            return Ok(());
+        }
+        let prev_ext = self.always_external.clone();
+        let prev_dark = self.darkened.clone();
+        self.always_external.clear();
+        self.darkened.clear();
+        if let Err(err) = self.save() {
+            self.always_external = prev_ext;
+            self.darkened = prev_dark;
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    fn site_summaries(&self) -> Vec<Value> {
+        let mut hosts = std::collections::BTreeSet::new();
+        for h in &self.always_external {
+            hosts.insert(h.as_str());
+        }
+        for h in &self.darkened {
+            hosts.insert(h.as_str());
+        }
+        hosts
+            .into_iter()
+            .map(|h| {
+                json!({
+                    "host": h,
+                    "alwaysExternal": self.always_external.iter().any(|x| x == h),
+                    "darkened": self.darkened.iter().any(|x| x == h),
+                })
+            })
+            .collect()
+    }
+
     pub(super) fn toggle_darkened(&mut self, host: &str) -> Result<bool, &'static str> {
         let host = host.trim().to_ascii_lowercase();
         if !valid_host(&host) {
@@ -282,6 +362,14 @@ impl SitePrefs {
         json!({
             "alwaysExternal": self.always_external,
             "darkened": self.darkened,
+            "sites": self.site_summaries(),
+            "permissions": {
+                "camera": "denied",
+                "microphone": "denied",
+                "location": "denied",
+                "notifications": "denied",
+                "clipboard": "denied",
+            },
             "currentHost": host,
             "currentAlwaysExternal": remembered,
             "currentDarkened": darkened,
@@ -301,6 +389,9 @@ impl SitePrefs {
             snapshot["currentAlwaysExternal"] = false.into();
             snapshot["currentDarkened"] = false.into();
             snapshot["handoffReason"] = builtin.into();
+            snapshot["alwaysExternal"] = json!([]);
+            snapshot["darkened"] = json!([]);
+            snapshot["sites"] = json!([]);
         }
         snapshot
     }
@@ -371,6 +462,10 @@ mod tests {
         assert_eq!(private["currentAlwaysExternal"], false);
         assert_eq!(private["currentDarkened"], false);
         assert!(private["handoffReason"].is_null());
+        assert_eq!(private["alwaysExternal"], json!([]));
+        assert_eq!(private["darkened"], json!([]));
+        assert_eq!(private["sites"], json!([]));
+        assert_eq!(private["permissions"]["camera"], "denied");
 
         // Built-in default-browser-only sites still explain the handoff.
         let signin = Url::parse("https://accounts.google.com/signin").unwrap();
@@ -378,6 +473,35 @@ mod tests {
             prefs.snapshot_for(Some(&signin), true)["handoffReason"],
             "Google sign-in requires your default browser."
         );
+    }
+
+    #[test]
+    fn site_summaries_and_reset_clear_all_persist_cleanly() {
+        let home = tempfile::tempdir().unwrap();
+        let mut prefs = SitePrefs::new(Some(home.path().to_owned()));
+        prefs.set_always_external("mail.example.org", true).unwrap();
+        prefs.set_darkened("mail.example.org", true).unwrap();
+        prefs.set_darkened("docs.example.org", true).unwrap();
+
+        let snap = prefs.snapshot_for(None, false);
+        let sites = snap["sites"].as_array().unwrap();
+        assert_eq!(sites.len(), 2);
+        assert_eq!(sites[0]["host"], "docs.example.org");
+        assert_eq!(sites[0]["alwaysExternal"], false);
+        assert_eq!(sites[0]["darkened"], true);
+        assert_eq!(sites[1]["host"], "mail.example.org");
+        assert_eq!(sites[1]["alwaysExternal"], true);
+        assert_eq!(sites[1]["darkened"], true);
+
+        prefs.clear_host("mail.example.org").unwrap();
+        assert_eq!(prefs.snapshot_for(None, false)["sites"].as_array().unwrap().len(), 1);
+
+        prefs.clear_all().unwrap();
+        let reloaded = SitePrefs::new(Some(home.path().to_owned()));
+        assert!(reloaded.snapshot_for(None, false)["sites"]
+            .as_array()
+            .unwrap()
+            .is_empty());
     }
 
     #[cfg(unix)]

@@ -180,6 +180,19 @@ impl Navigation {
                 tabs.configure_resources(setting);
                 None
             }
+            Command::SplitToggle => {
+                tabs.readers.toggle_split();
+                None
+            }
+            Command::SplitSwap => {
+                tabs.readers.swap_split();
+                None
+            }
+            Command::SplitClose => {
+                tabs.readers.close_split();
+                None
+            }
+            Command::RestoreSession | Command::DismissSession => None,
             _ if tabs.private() => return,
             Command::Library => {
                 tabs.resources = false;
