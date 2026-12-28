@@ -305,6 +305,27 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    /// The tests in a browser reach the commands without the window, so they can't see one that is refused there.
+    #[test]
+    fn the_window_may_use_every_command() {
+        let listed = |text: &str, from: &str| -> Vec<String> {
+            let list = text.split_once(from).unwrap().1.split_once(']').unwrap().0;
+            let words = list.split(',').map(|w| w.trim().trim_matches('"'));
+            words.filter(|w| !w.is_empty()).map(str::to_owned).collect()
+        };
+        let main = include_str!("main.rs");
+        let commands = listed(main, "tauri::generate_handler![");
+        let built = listed(include_str!("../build.rs"), ".commands(&[");
+        let allowed = listed(include_str!("../capabilities/main.json"), "\"permissions\": [");
+        assert!(commands.len() > 20);
+        for command in commands {
+            let name = command.rsplit("::").next().unwrap();
+            assert!(built.iter().any(|b| b == name), "{name} is missing in build.rs");
+            let allow = format!("allow-{}", name.replace('_', "-"));
+            assert!(allowed.contains(&allow), "{allow} is missing in capabilities/main.json");
+        }
+    }
+
     #[test]
     fn a_remote_address_never_becomes_a_file_path() {
         for url in [
