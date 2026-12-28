@@ -710,7 +710,7 @@ describe('Browser tabs and library', () => {
 
   it('switches and closes only the addressed reader and keeps shortcuts in the trusted toolbar', () => {
     const { el, click, action, sent, key, render } = setup();
-    expect(el(action('select-tab:47')).getAttribute('aria-current')).toBe('true');
+    expect(el(action('select-tab:47')).getAttribute('aria-selected')).toBe('true');
     click(action('select-tab:52'));
     click(action('close-tab:52'));
     key('w');
@@ -903,7 +903,7 @@ describe('Browser tabs and library', () => {
     };
     render(state);
     expect(el('#summary').textContent).toContain('2 loaded');
-    expect(el(action('Admin')).getAttribute('aria-current')).toBe('true');
+    expect(el(action('Admin')).getAttribute('aria-selected')).toBe('true');
     expect(el('#unload').hasAttribute('disabled')).toBe(true);
     click(action('protect'));
     render({ ...state, protected: false, eligible: true });
@@ -990,5 +990,84 @@ describe('Browser tabs and library', () => {
     Object.assign(paste, { clipboardData: { getData: () => 'first line\napi key' } });
     address.dispatchEvent(paste);
     expect(paste.defaultPrevented).toBe(true);
+  });
+});
+
+describe('Browser chrome Slice 1 theme, a11y, fixture gating, and streamlined review', () => {
+  it('syncs QuireHut data-theme tokens including light, dark, contrast, and system fallback', () => {
+    const { dom, render } = setup();
+    expect(dom.document.documentElement.dataset.theme).toBe('system');
+    render({ theme: 'dark' });
+    expect(dom.document.documentElement.dataset.theme).toBe('dark');
+    render({ theme: 'contrast' });
+    expect(dom.document.documentElement.dataset.theme).toBe('contrast');
+    render({ theme: 'light' });
+    expect(dom.document.documentElement.dataset.theme).toBe('light');
+    render({ theme: 'invalid-theme' });
+    expect(dom.document.documentElement.dataset.theme).toBe('system');
+  });
+
+  it('uses ARIA tablist/tab with roving tabindex, arrow-key navigation, and visible Unloaded badge', () => {
+    const { dom, el, render, reader } = setup();
+    const asleepTab = { ...reader, id: '60', current: false, loaded: false, title: 'archived.example' };
+    render({ readers: [reader, { ...reader, id: '52', current: false, title: 'example.net' }, asleepTab] });
+    const tablist = el('#tabs');
+    expect(tablist.getAttribute('role')).toBe('tablist');
+    const tabButtons = Array.from(tablist.querySelectorAll<HTMLElement>('[role="tab"]'));
+    expect(tabButtons).toHaveLength(3);
+    const [first, second, third] = tabButtons as [HTMLElement, HTMLElement, HTMLElement];
+    expect(first.getAttribute('aria-selected')).toBe('true');
+    expect(first.getAttribute('tabindex')).toBe('0');
+    expect(second.getAttribute('aria-selected')).toBe('false');
+    expect(second.getAttribute('tabindex')).toBe('-1');
+    expect(third.querySelector('.badge')?.textContent).toBe('Unloaded');
+
+    first.focus();
+    first.dispatchEvent(new dom.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+    expect(dom.document.activeElement).toBe(second);
+    expect(second.getAttribute('tabindex')).toBe('0');
+    expect(first.getAttribute('tabindex')).toBe('-1');
+
+    second.dispatchEvent(new dom.KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }));
+    expect(dom.document.activeElement).toBe(third);
+
+    third.dispatchEvent(new dom.KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }));
+    expect(dom.document.activeElement).toBe(first);
+
+    first.dispatchEvent(new dom.KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }));
+    expect(dom.document.activeElement).toBe(third);
+  });
+
+  it('hides fixture-only Unload guide button and disables Alt+U outside fixture builds', () => {
+    const { dom, el, sent, render } = setup();
+    render({ examples: false, resources: true, eligible: true, loaded: ['Guide'] });
+    expect(el('#unload').hidden).toBe(true);
+    expect(el('#unload').hasAttribute('aria-keyshortcuts')).toBe(false);
+    dom.document.dispatchEvent(new dom.KeyboardEvent('keydown', { key: 'u', altKey: true, bubbles: true, cancelable: true }));
+    expect(sent).toEqual([]);
+  });
+
+  it('streamlines #review with one primary action, collapsed More ways to open, and on-demand details', () => {
+    const { el, nav, render } = setup();
+    render({
+      active: null,
+      nav: { ...nav, review: 'https://example.org/docs', interactive: true, external: false, serial: 5 },
+    });
+    expect(el('#review').hidden).toBe(false);
+    expect(el('#reviewSummary').textContent).toContain('Browse runs scripts');
+    expect((el('#reviewDetails') as unknown as { open: boolean }).open).toBe(false);
+    expect((el('#moreWays') as unknown as { open: boolean }).open).toBe(false);
+    expect(el('#moreWays').hidden).toBe(false);
+    expect(el('#primaryActions').querySelectorAll('button:not([hidden]):not([data-action="cancel"])')).toHaveLength(1);
+    expect(el('#primaryActions').contains(el('#browse'))).toBe(true);
+    expect(el('#secondaryActions').contains(el('#read'))).toBe(true);
+    expect(el('#secondaryActions').contains(el('#outside'))).toBe(true);
+
+    render({
+      active: null,
+      nav: { ...nav, review: 'https://accounts.google.com/', interactive: false, external: true, serial: 6 },
+    });
+    expect(el('#primaryActions').contains(el('#outside'))).toBe(true);
+    expect(el('#moreWays').hidden).toBe(true);
   });
 });

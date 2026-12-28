@@ -88,6 +88,7 @@ enum Action {
     Protect,
     Unload,
     Focus,
+    Theme(&'static str),
     Edited(Page, bool),
     KeepDraft,
     DiscardDraft,
@@ -594,6 +595,10 @@ fn listen(proxy: EventLoopProxy<Action>) -> std::io::Result<()> {
                 "focus\n" => Action::Focus,
                 "writing-on\n" => Action::Writing(editor::Event::Enable(true)),
                 "writing-off\n" => Action::Writing(editor::Event::Enable(false)),
+                "theme:light\n" => Action::Theme("light"),
+                "theme:dark\n" => Action::Theme("dark"),
+                "theme:contrast\n" => Action::Theme("contrast"),
+                "theme:system\n" => Action::Theme("system"),
                 _ => Action::Exit,
             };
             if proxy.send_event(action).is_err() {
@@ -617,6 +622,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
     let mut tabs = Tabs::default();
     tabs.load_resources(root.as_deref());
     let mut library = library::Library::new(root);
+    let mut theme = "system";
     host.layout(&toolbar, &tabs)?;
     listen(events.create_proxy())?;
     let mut started = false;
@@ -839,13 +845,13 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
         #[cfg(all(target_os = "linux", feature = "project-preview"))]
         if editor.source.is_some()
             && (matches!(action, Action::Writing(editor::Event::Enable(false)))
-                || (!resource_update && !matches!(action, Action::Writing(_) | Action::Focus | Action::Ready)))
+                || (!resource_update && !matches!(action, Action::Writing(_) | Action::Focus | Action::Ready | Action::Theme(_))))
         {
             if let Some(project) = &tabs.readers.active().project {
                 selection::finish(&project.session.view, 0, None, proxy.clone());
             }
         }
-        if !resource_update && !matches!(action, Action::Writing(_) | Action::Focus | Action::Ready) {
+        if !resource_update && !matches!(action, Action::Writing(_) | Action::Focus | Action::Ready | Action::Theme(_)) {
             editor.reset(&toolbar);
         }
         let interrupts = match &action {
@@ -927,6 +933,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                 host.window.set_focus();
                 return;
             }
+            Action::Theme(next_theme) => theme = next_theme,
             Action::Edited(..) | Action::Ready | Action::Exit | Action::KeepDraft | Action::DiscardDraft => {}
         }
         if let Some(project) = &tabs.readers.active().project {
@@ -948,6 +955,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
         let mut snapshot = tabs.snapshot();
         tabs.resource_snapshot(&mut snapshot);
         snapshot["examples"] = cfg!(feature = "browser-fixtures").into();
+        snapshot["theme"] = theme.into();
         if resource_update {
             let _ = toolbar.evaluate_script(&format!("window.updateResources?.({snapshot})"));
             return;

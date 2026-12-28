@@ -1,11 +1,19 @@
 <script setup lang="ts">
 import { ref } from 'vue';
-import { changing, featureError, features, refreshFeatures, type Change, type Feature } from '@/lib/features';
+import {
+  changing,
+  featureError,
+  features,
+  refreshFeatures,
+  resetFeatureSettings,
+  type Change,
+  type Feature,
+} from '@/lib/features';
 import { openTool } from '@/lib/store';
 import AppIcon from './AppIcon.vue';
 import ModalDialog from './ModalDialog.vue';
 
-const pending = ref<Feature>();
+const pending = ref<Feature | 'reset'>();
 const cards = [
   {
     id: 'browser',
@@ -41,17 +49,18 @@ async function change(id: Feature, action: Change) {
   await refreshFeatures(id, action);
 }
 function confirm() {
-  const id = pending.value;
+  const action = pending.value;
   pending.value = undefined;
-  if (id) void change(id, id === 'sample-guide' ? 'remove' : 'disable');
+  if (action === 'reset') void resetFeatureSettings();
+  else if (action) void change(action, action === 'sample-guide' ? 'remove' : 'disable');
 }
 </script>
 <template>
   <div class="features" :aria-busy="changing">
     <div v-if="featureError" role="alert" class="row wrap">
-      <span class="grow">{{ featureError }}</span><button class="btn" :disabled="changing" @click="refreshFeatures()">
-        Retry
-      </button>
+      <span class="grow">{{ featureError }}</span>
+      <button class="btn" :disabled="changing" @click="refreshFeatures()">Retry</button>
+      <button v-if="!features" class="btn danger" :disabled="changing" @click="pending = 'reset'">Reset feature settings…</button>
     </div>
     <template v-if="features">
       <div class="meta row wrap">
@@ -122,15 +131,21 @@ function confirm() {
     <ModalDialog
       v-if="pending"
       :title="
-        pending === 'sample-guide'
-          ? 'Remove Browser guide?'
-          : pending === 'browser'
-            ? 'Disable Browser?'
-            : 'Disable Writing Assistant?'
+        pending === 'reset'
+          ? 'Reset feature settings?'
+          : pending === 'sample-guide'
+            ? 'Remove Browser guide?'
+            : pending === 'browser'
+              ? 'Disable Browser?'
+              : 'Disable Writing Assistant?'
       "
       @close="pending = undefined"
     >
-      <p v-if="pending === 'sample-guide'">
+      <p v-if="pending === 'reset'">
+        Restore default feature settings (Browser ready, Writing Assistant needing setup, and the built-in Browser guide
+        restored). Any open Browser window will close and its temporary sessions and drafts will be discarded.
+      </p>
+      <p v-else-if="pending === 'sample-guide'">
         Remove {{ features?.guideBytes.toLocaleString() }} bytes of local guide text. Disk space recovered may vary. The built-in
         copy stays available for offline restore.
       </p>
@@ -140,7 +155,9 @@ function confirm() {
       <p v-else>Cancel pending suggestions in Browser and Markdown Studio. Your existing text stays unchanged.</p>
       <div class="actions">
         <button class="btn" autofocus @click="pending = undefined">Cancel</button>
-        <button class="btn danger" @click="confirm">{{ pending === 'sample-guide' ? 'Remove guide' : 'Disable' }}</button>
+        <button class="btn danger" @click="confirm">
+          {{ pending === 'reset' ? 'Reset feature settings' : pending === 'sample-guide' ? 'Remove guide' : 'Disable' }}
+        </button>
       </div>
     </ModalDialog>
   </div>

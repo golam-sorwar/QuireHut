@@ -39,7 +39,7 @@ struct Session {
     exited: mpsc::Receiver<()>,
 }
 impl Session {
-    fn launch(writing: bool, root: &std::path::Path) -> Result<Self, &'static str> {
+    fn launch(writing: bool, theme: Option<&str>, root: &std::path::Path) -> Result<Self, &'static str> {
         let mut cmd = Command::new(std::env::current_exe().map_err(|_| START_ERROR)?);
         cmd.env_clear()
             .arg(SWITCH)
@@ -112,6 +112,9 @@ impl Session {
         ready.recv_timeout(Duration::from_secs(12)).map_err(|_| START_ERROR)?;
         handover.send(child).map_err(|_| START_ERROR)?;
         let mut session = Self { input, exited };
+        if let Some(theme) = sanitize_theme(theme) {
+            session.set_theme(theme).map_err(|_| START_ERROR)?;
+        }
         if writing {
             session.set_writing(true).map_err(|_| START_ERROR)?;
         }
@@ -121,6 +124,10 @@ impl Session {
     fn set_writing(&mut self, enabled: bool) -> std::io::Result<()> {
         self.input
             .write_all(if enabled { b"writing-on\n" } else { b"writing-off\n" })
+    }
+
+    fn set_theme(&mut self, theme: &str) -> std::io::Result<()> {
+        self.input.write_all(format!("theme:{theme}\n").as_bytes())
     }
 }
 
@@ -137,22 +144,38 @@ impl DesktopFeatures {
             session: Mutex::default(),
         }
     }
-    fn open(&self) -> Result<(), String> {
+    fn open(&self, theme: Option<&str>) -> Result<(), String> {
         let mut session = self.session.lock().map_err(|_| START_ERROR)?;
         if !self.registry.browser_ready() {
             return Err("Browser is disabled or needs repair.".into());
         }
         if let Some(live) = session.as_mut() {
-            if matches!(live.exited.try_recv(), Err(mpsc::TryRecvError::Empty)) {
-                return live.input.write_all(b"focus\n").map_err(|_| START_ERROR.to_string());
+            match live.exited.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => {
+                    if let Some(theme) = sanitize_theme(theme) {
+                        let _ = live.set_theme(theme);
+                    }
+                    if live.input.write_all(b"focus\n").is_ok() {
+                        return Ok(());
+                    }
+                    *session = None;
+                }
+                Ok(()) | Err(mpsc::TryRecvError::Disconnected) => {
+                    *session = None;
+                }
             }
         }
-        *session = Some(Session::launch(self.registry.writing_ready(), &self.root)?);
+        *session = Some(Session::launch(self.registry.writing_ready(), theme, &self.root)?);
         Ok(())
     }
     fn manage(&self, id: Option<&str>, action: Option<&str>) -> Result<Snapshot, String> {
         match (id, action) {
             (None, None) => self.registry.status(),
+            (None, Some("reset")) => {
+                let mut session = self.session.lock().map_err(|_| STOP_ERROR)?;
+                stop(&mut session)?;
+                self.registry.reset_feature_settings()
+            }
             (Some("browser"), Some("disable")) => {
                 let mut session = self.session.lock().map_err(|_| STOP_ERROR)?;
                 stop(&mut session)?;
@@ -180,9 +203,31 @@ impl DesktopFeatures {
     }
 }
 
+fn sanitize_theme(theme: Option<&str>) -> Option<&'static str> {
+    match theme {
+        Some("light") => Some("light"),
+        Some("dark") => Some("dark"),
+        Some("contrast") => Some("contrast"),
+        Some("system") => Some("system"),
+        _ => None,
+    }
+}
+
 fn stop(session: &mut Option<Session>) -> Result<(), String> {
     if let Some(live) = session.as_mut() {
-        let _ = live.input.write_all(b"close\n");
+        match live.exited.try_recv() {
+            Ok(()) | Err(mpsc::TryRecvError::Disconnected) => {
+                *session = None;
+                return Ok(());
+            }
+            Err(mpsc::TryRecvError::Empty) => {}
+        }
+        if live.input.write_all(b"close\n").is_err()
+            && !matches!(live.exited.try_recv(), Err(mpsc::TryRecvError::Empty))
+        {
+            *session = None;
+            return Ok(());
+        }
         if let Err(mpsc::RecvTimeoutError::Timeout) = live.exited.recv_timeout(Duration::from_secs(3)) {
             return Err(STOP_ERROR.into());
         }
@@ -203,9 +248,12 @@ pub async fn manage_features(
         .map_err(|_| STOP_ERROR)?
 }
 #[tauri::command]
-pub async fn open_browser(state: tauri::State<'_, std::sync::Arc<DesktopFeatures>>) -> Result<(), String> {
+pub async fn open_browser(
+    state: tauri::State<'_, std::sync::Arc<DesktopFeatures>>,
+    theme: Option<String>,
+) -> Result<(), String> {
     let state = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || state.open())
+    tauri::async_runtime::spawn_blocking(move || state.open(theme.as_deref()))
         .await
         .map_err(|_| START_ERROR)?
 }
@@ -218,9 +266,68 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let state = DesktopFeatures::new(root.path().to_owned());
         state.manage(Some("browser"), Some("disable")).unwrap();
-        assert!(state.open().is_err());
+        assert!(state.open(None).is_err());
         assert!(state.manage(None, Some("enable")).is_err());
         assert!(state.manage(Some("browser"), None).is_err());
         assert!(state.session.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn stop_returns_immediately_for_already_exited_child() {
+        let mut child = Command::new(if cfg!(windows) { "cmd" } else { "/bin/true" })
+            .args(if cfg!(windows) { &["/C", "exit", "0"][..] } else { &[][..] })
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let input = child.stdin.take().unwrap();
+        let _ = child.wait();
+        let (end, exited) = mpsc::sync_channel(1);
+        end.send(()).unwrap();
+        let mut session = Some(Session { input, exited });
+
+        let started = std::time::Instant::now();
+        assert!(stop(&mut session).is_ok());
+        assert!(session.is_none());
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "stop() stalled for {:?} on an already-exited child",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn stop_returns_immediately_when_exit_channel_is_disconnected() {
+        let mut child = Command::new(if cfg!(windows) { "cmd" } else { "/bin/true" })
+            .args(if cfg!(windows) { &["/C", "exit", "0"][..] } else { &[][..] })
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let input = child.stdin.take().unwrap();
+        let _ = child.wait();
+        let (end, exited) = mpsc::sync_channel(1);
+        drop(end);
+        let mut session = Some(Session { input, exited });
+
+        let started = std::time::Instant::now();
+        assert!(stop(&mut session).is_ok());
+        assert!(session.is_none());
+        assert!(started.elapsed() < Duration::from_millis(500));
+    }
+
+    #[test]
+    fn manage_reset_recovers_damaged_registry() {
+        let root = tempfile::tempdir().unwrap();
+        let state = DesktopFeatures::new(root.path().to_owned());
+        state.manage(None, None).unwrap();
+        std::fs::write(root.path().join("features").join("registry"), b"{").unwrap();
+        assert!(state.manage(None, None).is_err());
+        let reset = serde_json::to_value(state.manage(None, Some("reset")).unwrap()).unwrap();
+        assert_eq!(reset["browser"], "ready");
+        assert_eq!(reset["writing"], "setup");
+        assert!(state.manage(None, Some("enable")).is_err());
     }
 }

@@ -16,7 +16,7 @@ const GUIDE: &str = include_str!("browser-guide.txt");
 const OLD_GUIDE_SHA256: &str = "8277e55caabda3637c275686aa22406ccdb2bae149ce887ab8ea96bccf79464b";
 const FILE: &str = "registry";
 const UNAVAILABLE: &str = "Feature settings could not be read. Check your account permissions.";
-const DAMAGED: &str = "Feature settings need repair. Restore them from a working backup.";
+const DAMAGED: &str = "Feature settings are damaged and could not be read. Reset feature settings to restore defaults.";
 const WRITE_ERROR: &str = "Could not save this change. Check permissions and free space, then try again.";
 
 // A single rename commits both the choices and the guide. The fixed header
@@ -206,6 +206,46 @@ impl Registry {
 
     pub fn change(&self, id: &str, action: &str) -> Result<Snapshot, String> {
         self.transaction(Some((id, action)))
+    }
+
+    pub fn reset_feature_settings(&self) -> Result<Snapshot, String> {
+        let root = self.0.lock().map_err(|_| UNAVAILABLE)?;
+        let dir = root.join("features");
+        fs::create_dir_all(&*root).map_err(|_| WRITE_ERROR)?;
+        let base = fs::symlink_metadata(&*root).map_err(|_| UNAVAILABLE)?;
+        if !base.is_dir() || linked(&base) {
+            return Err(UNAVAILABLE.into());
+        }
+        let fresh = Record::fresh();
+        match fs::symlink_metadata(&dir) {
+            Ok(m) if m.is_dir() && !linked(&m) => {
+                let file = dir.join(FILE);
+                match fs::symlink_metadata(&file) {
+                    Ok(meta) if linked(&meta) || !meta.is_file() => return Err(UNAVAILABLE.into()),
+                    Ok(_) => {}
+                    Err(e) if e.kind() == ErrorKind::NotFound => {}
+                    Err(_) => return Err(UNAVAILABLE.into()),
+                }
+                fresh.write(&dir)?;
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                let mut builder = tempfile::Builder::new();
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    builder.permissions(fs::Permissions::from_mode(0o700));
+                }
+                let stage = builder
+                    .prefix(".features-")
+                    .tempdir_in(&*root)
+                    .map_err(|_| WRITE_ERROR)?;
+                fresh.write(stage.path())?;
+                fs::rename(stage.path(), &dir).map_err(|_| WRITE_ERROR)?;
+                let _ = stage.keep();
+            }
+            _ => return Err(UNAVAILABLE.into()),
+        }
+        Ok(fresh.snapshot())
     }
 
     fn transaction(&self, change: Option<(&str, &str)>) -> Result<Snapshot, String> {
@@ -405,5 +445,42 @@ mod tests {
         fs::rename(dir, &other).unwrap();
         symlink(&other, dir).unwrap();
         assert!(registry.status().is_err());
+    }
+
+    #[test]
+    fn reset_feature_settings_recovers_damaged_and_missing_records() {
+        let (_home, registry, file) = setup();
+        for malformed in [vec![0; MAX_RECORD + 1], b"{".to_vec(), b"bad".to_vec()] {
+            fs::write(&file, &malformed).unwrap();
+            assert!(registry.status().is_err());
+            let recovered = serde_json::to_value(registry.reset_feature_settings().unwrap()).unwrap();
+            assert_eq!(recovered["browser"], "ready");
+            assert_eq!(recovered["writing"], "setup");
+            assert_eq!(recovered["guide"], "ready");
+            assert_eq!(recovered["guideText"], GUIDE);
+        }
+        fs::remove_file(&file).unwrap();
+        assert!(registry.status().is_err());
+        let recovered = serde_json::to_value(registry.reset_feature_settings().unwrap()).unwrap();
+        assert_eq!(recovered["browser"], "ready");
+        assert!(file.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reset_feature_settings_refuses_symlinks() {
+        use std::os::unix::fs::symlink;
+        let (home, registry, file) = setup();
+        let target = home.path().join("protected-target");
+        fs::write(&target, b"keep-me").unwrap();
+        fs::remove_file(&file).unwrap();
+        symlink(&target, &file).unwrap();
+        assert!(registry.reset_feature_settings().is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"keep-me");
+        let dir = file.parent().unwrap();
+        let other = home.path().join("other-dir");
+        fs::rename(dir, &other).unwrap();
+        symlink(&other, dir).unwrap();
+        assert!(registry.reset_feature_settings().is_err());
     }
 }

@@ -2,7 +2,7 @@ import { shallowRef, ref } from 'vue';
 import { featureRequest, native } from './bridge';
 
 export type Feature = 'browser' | 'writing-assistant' | 'sample-guide';
-export type Change = 'enable' | 'disable' | 'remove' | 'reinstall' | 'repair';
+export type Change = 'enable' | 'disable' | 'remove' | 'reinstall' | 'repair' | 'reset';
 export interface FeatureStatus {
   browser: 'ready' | 'disabled';
   writing: 'setup' | 'ready' | 'disabled';
@@ -39,4 +39,8 @@ export async function refreshFeatures(id?: Feature, action?: Change) {
   } finally {
     changing.value = false;
   }
+}
+
+export async function resetFeatureSettings() {
+  return refreshFeatures(undefined, 'reset');
 }

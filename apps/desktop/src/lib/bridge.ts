@@ -634,5 +634,6 @@ export async function featureRequest(id?: import('./features').Feature, action?:
 
 export async function openBrowser() {
   const { invoke } = await import('@tauri-apps/api/core');
-  return invoke<void>('open_browser');
+  const theme = typeof document !== 'undefined' ? document.documentElement.dataset.theme : undefined;
+  return invoke<void>('open_browser', theme ? { theme } : {});
 }

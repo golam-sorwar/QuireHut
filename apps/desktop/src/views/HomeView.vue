@@ -35,18 +35,13 @@ import {
   track,
 } from '@/lib/store';
 import { findAnything, type SearchRow } from '@/lib/search';
-import { homeTools, suited, toolById } from '@/lib/tools';
+import { homeTools, suited } from '@/lib/tools';
 import { openUpdates } from '@/lib/updates';
 const query = ref('');
 const searching = computed(() => query.value.trim().length > 0);
 const found = computed(() => findAnything(query.value, capabilities.value?.ocrLanguages ?? [], settings.ocrLanguages));
 const home = computed(() => homeTools(settings.favourites, settings.homeSet));
-const toolsShown = computed(() => {
-  const shown = [...home.value.chosen, ...home.value.popular];
-  const browser = toolById('browser');
-  if (browser && !shown.includes(browser)) shown.push(browser);
-  return shown;
-});
+const toolsShown = computed(() => [...home.value.chosen, ...home.value.popular]);
 const suggestions = computed(() => {
   const f = offeredFiles()[0];
   if (searching.value || f?.info?.type !== 'image' || (!f.info.hasGps && f.bytes <= 1_000_000)) return [];

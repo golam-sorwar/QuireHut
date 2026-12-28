@@ -7,15 +7,35 @@
   <title>QuireHut Browser</title>
   <style>
     :root {
-      color-scheme:light dark;
-      --bg:#f4f7f6; --card:#fff; --ink:#1b263b; --sub:#52635d; --line:#d7e3dd;
-      --accent:#0d5c36; --soft:#e1f6eb; --warn:#934b00; --amber:#fff1d2;
-      --shadow:0 2px 6px #16382606,0 8px 26px #16382606;
+      color-scheme:light;
+      --bg:#f4f6f5; --card:#ffffff; --ink:#1b263b; --sub:#55665f; --line:#dce3df;
+      --accent:#0d5c36; --on-accent:#ffffff; --soft:#e3f0ea; --warn:#8a5200; --amber:#fdf1dc; --focus:#1a7fd4;
+      --shadow:0 2px 6px rgb(24 40 34 / 0.07),0 10px 28px rgb(24 40 34 / 0.09);
+      --backdrop:rgb(24 40 34 / 0.25);
       font:14px/1.5 system-ui,sans-serif;
       color:var(--ink); background:var(--bg);
     }
+    :root[data-theme="dark"] {
+      color-scheme:dark;
+      --bg:#141917; --card:#1d2622; --ink:#f0f5f2; --sub:#a9b8b1; --line:#2d3934;
+      --accent:#4ed98a; --on-accent:#0b2219; --soft:#20392f; --warn:#f09a00; --amber:#372b17; --focus:#7cc0ff;
+      --shadow:0 2px 6px rgb(0 0 0 / 0.3),0 10px 28px rgb(0 0 0 / 0.35);
+      --backdrop:rgb(0 0 0 / 0.45);
+    }
     @media(prefers-color-scheme:dark) {
-      :root { --bg:#141d22; --card:#1d292f; --ink:#edf5f2; --sub:#b2c7c0; --line:#384b4f; --accent:#84e8b3; --soft:#1a4336; --warn:#ffcc7b; --amber:#453723 }
+      :root[data-theme="system"], :root:not([data-theme]) {
+        color-scheme:dark;
+        --bg:#141917; --card:#1d2622; --ink:#f0f5f2; --sub:#a9b8b1; --line:#2d3934;
+        --accent:#4ed98a; --on-accent:#0b2219; --soft:#20392f; --warn:#f09a00; --amber:#372b17; --focus:#7cc0ff;
+        --shadow:0 2px 6px rgb(0 0 0 / 0.3),0 10px 28px rgb(0 0 0 / 0.35);
+        --backdrop:rgb(0 0 0 / 0.45);
+      }
+    }
+    :root[data-theme="contrast"] {
+      color-scheme:light;
+      --bg:#ffffff; --card:#ffffff; --ink:#000000; --sub:#000000; --line:#000000;
+      --accent:#00452f; --on-accent:#ffffff; --soft:#ffffff; --warn:#5a3400; --amber:#ffffff; --focus:#0037da;
+      --shadow:none; --backdrop:rgb(0 0 0 / 0.35);
     }
     * { box-sizing:border-box }
     [hidden] { display:none !important }
@@ -27,7 +47,7 @@
     button {display:inline-flex; align-items:center; justify-content:center; gap:7px; line-height:1.4}
     button:hover:not(:disabled),button[aria-pressed=true],select:hover { background:var(--soft); color:var(--accent) }
     button:disabled {opacity:.45;cursor:default}
-    :focus-visible {outline:2px solid var(--accent);outline-offset:-2px}
+    :focus-visible {outline:2px solid var(--focus);outline-offset:-2px}
     header { height:112px; overflow:auto; background:var(--card); border-bottom:1px solid var(--line) }
     nav,section,.row,.tab,.actions,.bar,.buttons,.kicker { display:flex; align-items:center; gap:8px }
     nav,section { padding:0 16px; height:55px; white-space:nowrap; min-width:500px }
@@ -36,6 +56,8 @@
     nav>strong svg {width:27px;height:27px;stroke:none}
     #tabs {display:flex;gap:4px;overflow-x:auto;min-width:88px;scrollbar-width:thin}
     .tab .label span {overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+    .tab .badge {flex:none;font-size:11px;line-height:1.2;padding:1px 6px;border-radius:999px;background:var(--amber);color:var(--warn);border:1px solid var(--line)}
+    :root[data-theme="contrast"] .tab.active {border:2px solid var(--ink)}
     #zoom {display:flex;align-items:center;margin-left:auto;border:1px solid var(--line);border-radius:11px}
     #zoom button {font-size:12px;padding:7px}
     #zoom svg {width:16px;height:16px}
@@ -181,8 +203,12 @@
     .row {justify-content:space-between;padding:14px 0;border-bottom:1px solid var(--line);flex-wrap:wrap}
     .row button,.buttons button { border:1px solid var(--line); background:var(--card) }
     .buttons { flex-wrap:wrap; margin-top:20px }
-    .buttons .primary {background:var(--accent);color:var(--card);border-color:var(--accent)}
-    .primary:focus-visible {outline-color:var(--card);outline-offset:-4px}
+    .buttons .primary {background:var(--accent);color:var(--on-accent);border-color:var(--accent)}
+    .primary:focus-visible {outline-color:var(--on-accent);outline-offset:-4px}
+    #reviewDetails,#moreWays {margin-top:12px}
+    #reviewDetails summary,#moreWays summary {cursor:pointer;font-weight:600;color:var(--accent);width:fit-content;border-radius:6px;padding:4px 0}
+    #reviewDetails > :not(summary) {margin-top:8px}
+    #moreWays .buttons {margin-top:10px}
     .primary:hover:focus-visible {outline-color:var(--accent)}
     #message,#warning {color:var(--warn);font-weight:600;overflow-wrap:anywhere}
     #destination {display:block; white-space:pre-wrap; overflow-wrap:anywhere; border:1px solid var(--line); background:var(--card); padding:18px; border-radius:14px; margin:18px 0; font:500 15px/1.6 ui-monospace,monospace; box-shadow:var(--shadow)}
@@ -263,7 +289,7 @@
 <header>
 <nav aria-label="Browser tabs">
   <strong><svg aria-hidden="true"><use href="#brand"/></svg>QuireHut</strong>
-  <div id="tabs"></div>
+  <div id="tabs" role="tablist" aria-label="Open tabs"></div>
   <button class="icon" data-action="new" aria-label="New tab" title="New tab"><svg aria-hidden="true"><use href="#plus"/></svg></button>
   <button class="icon" data-action="new-private" aria-label="New private tab" title="New private tab"><svg aria-hidden="true"><use href="#lock"/></svg></button>
   <div id="zoom" hidden>
@@ -358,25 +384,34 @@
   <h1 tabindex="-1" id="question">Open this address?</h1>
   <code id="destination" dir="ltr"></code>
   <p id="warning" hidden>HTTP is unencrypted. Others on the network may see or change this traffic.</p>
-  <div id="localMode" hidden>
-    <p><strong>Linux project preview</strong> runs scripts from this project only. Each tab keeps its own sign-in until you close it. Only this project can receive HTTP and WebSocket requests. Downloads are blocked.</p>
-    <p>To use this preview, your project server must include <code>QuireHut-Project: allow</code> on the first HTML page and each following response, including WebSocket upgrades. Otherwise, use your default browser.</p>
-  </div>
-  <p id="webDisclosure">Opening this address shares your request with the site. For searches, the search engine receives your query and may retain it.</p>
-  <p id="browseMode" hidden>Browse runs scripts and uses cookies in this session. Sites can connect to other services.</p>
-  <p id="linkNote" hidden>The original tab stays open. The new tab starts without its cookies.</p>
-  <p id="reuseNote" hidden>Browsing in this tab keeps your session but may discard unsaved changes. Choose New session to leave the page open with its own sign-in.</p>
-  <p id="mode">Reader Mode shows text without scripts or cookies. Some sites need interactive browsing.</p>
-  <p id="outsideOnly" hidden>This action opens a separate browser window or tab.</p>
-  <p id="signInHelp">For sign-ins or calls that need more access, open in your default browser. Your cookies stay separate.</p>
-  <div class="buttons">
+  <p id="reviewSummary"></p>
+  <details id="reviewDetails">
+    <summary>Privacy and session details</summary>
+    <div id="localMode" hidden>
+      <p><strong>Linux project preview</strong> runs scripts from this project only. Each tab keeps its own sign-in until you close it. Only this project can receive HTTP and WebSocket requests. Downloads are blocked.</p>
+      <p>To use this preview, your project server must include <code>QuireHut-Project: allow</code> on the first HTML page and each following response, including WebSocket upgrades. Otherwise, use your default browser.</p>
+    </div>
+    <p id="webDisclosure">Opening this address shares your request with the site. For searches, the search engine receives your query and may retain it.</p>
+    <p id="browseMode" hidden>Browse runs scripts and uses cookies in this session. Sites can connect to other services.</p>
+    <p id="linkNote" hidden>The original tab stays open. The new tab starts without its cookies.</p>
+    <p id="reuseNote" hidden>Browsing in this tab keeps your session but may discard unsaved changes. Choose New session to leave the page open with its own sign-in.</p>
+    <p id="mode">Reader Mode shows text without scripts or cookies. Some sites need interactive browsing.</p>
+    <p id="outsideOnly" hidden>This action opens a separate browser window or tab.</p>
+    <p id="signInHelp">For sign-ins or calls that need more access, open in your default browser. Your cookies stay separate.</p>
+  </details>
+  <div class="buttons" id="primaryActions">
     <button class="primary" id="local" hidden><svg aria-hidden="true"><use href="#shield"/></svg>Open isolated session</button>
     <button class="primary" id="browse" hidden><svg aria-hidden="true"><use href="#globe"/></svg><span>Browse</span></button>
-    <button id="fresh" hidden><svg aria-hidden="true"><use href="#copy"/></svg>New session</button>
     <button class="primary" id="read"><svg aria-hidden="true"><use href="#book"/></svg>Reader Mode</button>
-    <button id="outside"><svg aria-hidden="true"><use href="#open"/></svg>Open in default browser</button>
-    <button data-action="cancel">Cancel</button>
+    <button data-action="cancel" id="cancelReview">Cancel</button>
   </div>
+  <details id="moreWays" hidden>
+    <summary>More ways to open</summary>
+    <div class="buttons" id="secondaryActions">
+      <button id="fresh" hidden><svg aria-hidden="true"><use href="#copy"/></svg>New session</button>
+      <button id="outside"><svg aria-hidden="true"><use href="#open"/></svg>Open in default browser</button>
+    </div>
+  </details>
 </div>
 <div id="loading" hidden>
   <span class="kicker"><svg aria-hidden="true"><use href="#refresh"/></svg>Web reader</span>
@@ -436,7 +471,7 @@
   <p id="noTabs" hidden>No matching tabs.</p>
   <p id="reason"></p>
   <div class="buttons">
-    <button id="unload" class="primary" data-action="unload" aria-keyshortcuts="Alt+U" title="Alt+U">Unload inactive guide</button>
+    <button id="unload" class="primary" data-action="unload" hidden>Unload inactive guide</button>
     <button data-action="resources">Back to browsing</button>
   </div>
 </div>
@@ -567,12 +602,16 @@ function control(action, title, symbol, label, className) {
 }
 function addTab(name, icon, select, close, current, loaded, asleep, label = name) {
   const tab = element('div', null, 'tab');
+  tab.setAttribute('role', 'presentation');
   tab.classList.toggle('open', loaded);
   tab.classList.toggle('active', current);
   tab.classList.toggle('asleep', asleep);
   const title = name + (asleep ? ', unloaded' : loaded ? ', loaded' : '');
   const button = control(select, title, icon, label, 'label');
-  button.setAttribute('aria-current', String(current));
+  button.setAttribute('role', 'tab');
+  button.setAttribute('aria-selected', String(current));
+  button.setAttribute('tabindex', current ? '0' : '-1');
+  if (asleep) button.append(element('span', 'Unloaded', 'badge'));
   tab.append(button, control(close, 'Close ' + name, 'cross', '', 'close'));
   byId('tabs').append(tab);
 }
@@ -765,8 +804,16 @@ function renderTabs(next) {
   byId('summary').textContent = loaded + ' loaded · ' + unloaded + ' unloaded';
   byId('reason').textContent = !next.examples ? '' : next.eligible ? 'Only Guide will be unloaded.' :
     next.active === 'Guide' ? 'Switch to another tab before unloading the guide.' : '';
-  byId('unload').hidden = !next.examples || !next.loaded.includes('Guide');
+  const showUnload = Boolean(next.examples && next.loaded.includes('Guide'));
+  byId('unload').hidden = !showUnload;
   byId('unload').disabled = !next.eligible;
+  if (showUnload) {
+    byId('unload').setAttribute('aria-keyshortcuts', 'Alt+U');
+    byId('unload').title = 'Alt+U';
+  } else {
+    byId('unload').removeAttribute('aria-keyshortcuts');
+    byId('unload').removeAttribute('title');
+  }
   syncSession();
   if (next.resources) filterTabs();
   else tabFilter.value = '';
@@ -1082,6 +1129,8 @@ function renderLibrary(next, visible, privateTab, web) {
   if (opening) byId('filter').focus();
 }
 function render(next, failed) {
+  const previous = state;
+  document.documentElement.dataset.theme = ['light','dark','contrast','system'].includes(next.theme) ? next.theme : 'system';
   const nav = next.nav;
   // A fixture selection temporarily covers its native page during rewrite.
   // Keep the source role current even if the last reader was private.
@@ -1155,6 +1204,30 @@ function render(next, failed) {
       nav.external ? 'Open in your default browser?' : newTab ? privateTab ? 'Open link in a new private tab?' : 'Open link in a new tab?' : 'Open this address?';
   byId('read').hidden = nav.external || localReview;
   byId('local').hidden = !localReview;
+  byId('reviewSummary').textContent = localReview
+    ? 'Runs scripts from this local project in an isolated tab with downloads blocked.'
+    : nav.external
+      ? 'Opens this address in your default browser with separate cookies.'
+      : interactive
+        ? 'Browse runs scripts and temporary cookies in this tab. Reader Mode and other options are under More ways to open.'
+        : 'Reader Mode loads text without scripts or cookies. Your request is shared with the site.';
+  const primaryId = localReview ? 'local' : nav.external ? 'outside' : interactive ? 'browse' : 'read';
+  const primaryActions = byId('primaryActions');
+  const cancelReview = byId('cancelReview');
+  const secondaryActions = byId('secondaryActions');
+  for (const id of approvalActions) {
+    const btn = byId(id);
+    const isPrimary = id === primaryId;
+    btn.classList.toggle('primary', isPrimary);
+    if (isPrimary) primaryActions.insertBefore(btn, cancelReview);
+    else secondaryActions.append(btn);
+  }
+  const hasSecondary = approvalActions.some(id => id !== primaryId && !byId(id).hidden);
+  byId('moreWays').hidden = !hasSecondary;
+  if (review && (!previous || previous.nav?.serial !== nav.serial || previous.nav?.review !== nav.review)) {
+    byId('moreWays').open = false;
+    byId('reviewDetails').open = false;
+  }
   setApproval(review);
   const editingStart = home && sameTab && !byId('preferences').hidden;
   if (!editingStart) address.value = next.active === 'Web' ? (project ? current.origin : nav.current) : next.active ? next.active === 'Guide' ? 'qhfixture://localhost/guide' : 'qhfixture://localhost/app' :
@@ -1193,6 +1266,23 @@ for (const action of approvalActions) {
 document.addEventListener('click', event => {
   const button = event.target.closest('button[data-action]');
   if (button && !button.disabled && !button.closest('[hidden]')) send(button.dataset.action);
+});
+byId('tabs').addEventListener('keydown', event => {
+  if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
+  const tab = event.target.closest('[role="tab"]');
+  if (!tab) return;
+  const tabs = Array.from(byId('tabs').querySelectorAll('[role="tab"]'));
+  const index = tabs.indexOf(tab);
+  if (index < 0 || !tabs.length) return;
+  let nextIndex = -1;
+  if (event.key === 'ArrowRight') nextIndex = (index + 1) % tabs.length;
+  else if (event.key === 'ArrowLeft') nextIndex = (index - 1 + tabs.length) % tabs.length;
+  else if (event.key === 'Home') nextIndex = 0;
+  else if (event.key === 'End') nextIndex = tabs.length - 1;
+  if (nextIndex < 0) return;
+  event.preventDefault();
+  for (let i = 0; i < tabs.length; i++) tabs[i].setAttribute('tabindex', i === nextIndex ? '0' : '-1');
+  tabs[nextIndex].focus();
 });
 byId('tabs').addEventListener('auxclick', event => {
   if (event.button !== 1) return;
@@ -1280,7 +1370,7 @@ document.addEventListener('keydown', event => {
       !event.ctrlKey && !event.metaKey && field.selectionStart === field.value.length) {
     event.preventDefault();
     acceptSuggestion(field);
-  } else if (event.altKey && event.key.toLowerCase() === 'u' && state.examples && state.resources && state.eligible) {
+  } else if (event.altKey && event.key.toLowerCase() === 'u' && state.examples === true && state.resources && state.eligible && !byId('unload').hidden) {
     event.preventDefault();
     send('unload');
   } else if (event.key === 'Escape') {
@@ -1304,7 +1394,7 @@ document.addEventListener('keydown', event => {
       tabs[key === '9' ? tabs.length - 1 : Number(key) - 1]?.click();
     } else if (key === 'tab') {
       const labels = Array.from(document.querySelectorAll('#tabs .label'));
-      const index = labels.findIndex(button => button.getAttribute('aria-current') === 'true');
+      const index = labels.findIndex(button => button.getAttribute('aria-selected') === 'true');
       if (labels.length) labels[(index + (event.shiftKey ? -1 : 1) + labels.length) % labels.length].click();
     } else if (['=', '+', '-', '0'].includes(key) && !byId('zoom').hidden) {
       byId(key === '0' ? 'scale' : key === '-' ? 'zoomOut' : 'zoomIn').click();

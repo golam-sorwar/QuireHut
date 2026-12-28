@@ -1,7 +1,7 @@
 <style>
   #scratch,.writer { color:var(--ink); background:var(--card); border:1px solid var(--line); border-radius:17px; box-shadow:var(--shadow); padding:18px; margin-bottom:22px }
-  .writer { margin:auto; width:min(480px,95vw); max-height:94vh; overflow:auto; box-shadow:0 12px 54px #071a1940 }
-  .writer::backdrop { background:#081d2438 }
+  .writer { margin:auto; width:min(480px,95vw); max-height:94vh; overflow:auto; box-shadow:var(--shadow) }
+  .writer::backdrop { background:var(--backdrop, rgb(24 40 34 / 0.25)) }
   #draftMenu { position:fixed; margin:0; width:194px; padding:6px; border-radius:13px }
   #draftMenu::backdrop { background:transparent }
   #draftMenu button { width:100%; justify-content:flex-start }

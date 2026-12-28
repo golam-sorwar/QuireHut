@@ -1,6 +1,6 @@
 import { mount, flushPromises } from '@vue/test-utils';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { features, featureReady, type FeatureStatus } from '@/lib/features';
+import { featureError, features, featureReady, type FeatureStatus } from '@/lib/features';
 import { findAnything, catalogue } from '@/lib/search';
 import { homeTools, toolById } from '@/lib/tools';
 import { closeTab, openTool, tabs } from '@/lib/store';
@@ -26,6 +26,7 @@ const initial: FeatureStatus = {
 afterEach(() => {
   for (const tab of [...tabs]) if (tab.kind === 'tool') closeTab(tab.id, true);
   features.value = undefined;
+  featureError.value = '';
   vi.clearAllMocks();
 });
 
@@ -93,6 +94,31 @@ describe('optional workspaces', () => {
     expect(view.get('[role="dialog"]').text()).toContain('42 bytes');
     await press('Cancel');
     expect(featureRequest).toHaveBeenCalledTimes(1);
+    view.unmount();
+  });
+  it('offers a confirmed Reset feature settings recovery when feature settings are damaged', async () => {
+    features.value = undefined;
+    featureError.value = 'Feature settings are damaged and could not be read. Reset feature settings to restore defaults.';
+    const view = mount(ManageFeatures, { global: { stubs: { ModalDialog: { template: '<div role="dialog"><slot/></div>' } } } });
+    const press = async (label: string) => {
+      await view
+        .findAll('button')
+        .find((b) => b.text().trim() === label)!
+        .trigger('click');
+      await flushPromises();
+    };
+    expect(view.text()).toContain('Reset feature settings…');
+    await press('Reset feature settings…');
+    expect(view.get('[role="dialog"]').text()).toContain('Restore default feature settings');
+    await press('Cancel');
+    expect(featureRequest).not.toHaveBeenCalled();
+
+    vi.mocked(featureRequest).mockResolvedValueOnce(initial);
+    await press('Reset feature settings…');
+    await press('Reset feature settings');
+    expect(featureRequest).toHaveBeenCalledWith(undefined, 'reset');
+    expect(features.value).toEqual(initial);
+    expect(featureError.value).toBe('');
     view.unmount();
   });
 });
