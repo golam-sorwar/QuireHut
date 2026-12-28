@@ -119,11 +119,13 @@ impl Import {
     }
 
     pub(super) fn address(&mut self, raw: &str, request: &mut ApiRequest) -> Result<()> {
+        // The part after # stays in a browser. It is never sent.
+        let raw = raw.split('#').next().unwrap_or_default();
         let (raw, query) = raw.split_once('?').unwrap_or((raw, ""));
         let base = raw.trim();
         if base.is_empty()
             || base.len() > 16384
-            || base.contains(['#', '\\'])
+            || base.contains('\\')
             || url_has_secret(base)
             || !(base.starts_with("https://") || base.starts_with("http://") || base.starts_with("{{"))
         {

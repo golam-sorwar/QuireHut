@@ -25,7 +25,7 @@ async function add() {
       {{
         capture
           ? 'Keep ordinary values in this session. Use a variable in a later request.'
-          : 'Use dots for nested fields, such as orders.0.id. Leave the field blank for the whole answer.'
+          : 'Use dots for nested fields, such as orders.0.id, and ["a.b"] for a name with a dot. Leave the field blank for the whole answer.'
       }}
     </p>
     <div ref="rules" class="stack" v-if="shown.length">

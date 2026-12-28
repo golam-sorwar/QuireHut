@@ -215,6 +215,7 @@ fn match_exact_text_json_numbers_and_form_fields_and_reject_unsafe_rules() {
         conditional("script", "id", "x"),
         conditional("header", "Authorization", "abc"),
         conditional("body", "user.password", "abc"),
+        conditional("body", r#"["a.b"]["password"]"#, "abc"),
         conditional("query", "", "abc"),
         conditional("query", "id", "Bearer sample-only"),
     ] {
@@ -225,6 +226,11 @@ fn match_exact_text_json_numbers_and_form_fields_and_reject_unsafe_rules() {
         fixed("/check", "number matched", vec![conditional("body", "id", "42")]),
         fixed(
             "/check",
+            "name matched",
+            vec![conditional("body", r#"["a.b"].0"#, "yes")],
+        ),
+        fixed(
+            "/check",
             "form matched",
             vec![conditional("body", "student", "Lily Rose")],
         ),
@@ -232,6 +238,10 @@ fn match_exact_text_json_numbers_and_form_fields_and_reject_unsafe_rules() {
     let server = Mock::start(0, rules, vec![]).unwrap();
     assert_eq!(ask(server.port(), "POST", "/check", "Hi there"), "text matched");
     assert_eq!(ask(server.port(), "POST", "/check", r#"{"id":42}"#), "number matched");
+    assert_eq!(
+        ask(server.port(), "POST", "/check", r#"{"a.b":["yes"]}"#),
+        "name matched"
+    );
     let form = "student=Lily+Rose";
     let r=raw(server.port(),&format!("POST /check HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{form}",form.len()));
     assert!(r.ends_with("form matched"));

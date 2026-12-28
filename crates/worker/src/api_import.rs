@@ -255,8 +255,12 @@ impl Import {
 
     fn read(&mut self, source: &str) -> Result<()> {
         let source = source.trim_start_matches('\u{feff}').trim();
-        if source.starts_with("curl ") || source.starts_with("curl\t") {
-            return self.add(&curl::request(source)?, &[], "", &Value::Null);
+        if curl::named(source) {
+            let request = curl::request(source)?;
+            if request["insecure"] == true {
+                self.warn("The option -k was left out. Certificates are still checked.");
+            }
+            return self.add(&request, &[], "", &Value::Null);
         }
         let yaml;
         let json = if source.starts_with('{') {

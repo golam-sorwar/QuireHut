@@ -1,21 +1,30 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 import type { ApiCheck } from '@/bindings/ApiCheck';
+import type { OpenedFile } from '@/bindings/OpenedFile';
+import SendTo from '@/components/work/SendTo.vue';
 import EmptyScreen from '@/components/work/EmptyScreen.vue';
 import AppIcon from '@/components/AppIcon.vue';
 import { call } from '@/lib/bridge';
 import AnswerViewer from './AnswerViewer.vue';
 import { bytes } from '@/lib/format';
-import { notify } from '@/lib/store';
+import { notify, openReviewedTable } from '@/lib/store';
 import { copyToClipboard } from '@/lib/devtools';
-import { defaults, format, indexDocument } from '@/lib/studio/document';
-import { asTable, checkField } from './response';
-import { evaluate, readReply, type Reply } from './checks';
+import { defaults, format, limit } from '@/lib/studio/document';
+import AnswerCompare from './AnswerCompare.vue';
+import AnswerText from './AnswerText.vue';
+import AnswerTree from './AnswerTree.vue';
+import { asTable, checkField, stillPage, tableColumns, type Other } from './response';
+import { evaluate, readReply, wholeReply, type Reply } from './checks';
 const props = defineProps<{
   response: Reply | null;
   environment: string;
   createMock?: () => void;
+  tryExample?: () => void;
+  openSheet?: () => Promise<OpenedFile>;
   previous: Reply | null;
+  /** Earlier answers and saved examples to compare with. */
+  others?: readonly Other[];
   busy: boolean;
   problem: string;
   curl: string;
@@ -25,24 +34,52 @@ const emit = defineEmits<{ json: [body: string] }>();
 const expected = ref(200),
   field = ref(''),
   value = ref('');
-const tabs = ['Body', 'Table', 'Headers', 'Cookies', 'Time', 'Compare', 'Checks'] as const;
+const tabs = ['Body', 'Raw', 'Preview', 'Table', 'Headers', 'Cookies', 'Time', 'Compare', 'Checks'] as const;
 const tab = ref<(typeof tabs)[number]>('Body'),
   tree = ref(false),
-  search = ref(''),
-  page = ref(0);
-const collapsed = ref(new Set<number>());
-const doc = computed(() => (props.response ? readReply(props.response) : null));
+  finding = ref(false);
+// JSON that came in parts is put together, so that it can be read, folded and searched as one.
+const whole = shallowRef<Reply>(),
+  gathering = ref(false);
+const response = computed(() => whole.value ?? props.response);
+// A long answer is read before it is shown, so that reading and drawing are two short waits instead of one long one.
+const early = shallowRef<{ reply: Reply; doc: ReturnType<typeof readReply> }>();
+const doc = computed(() => {
+  if (!response.value) return null;
+  return early.value?.reply === response.value ? early.value.doc : readReply(response.value);
+});
+const large = computed(() => (response.value?.body.length ?? 0) > 200000);
 const pretty = computed(() => {
   try {
     if (doc.value) return format(doc.value, defaults);
   } catch {
     /* Show original text if indentation would exceed the display limit. */
   }
-  return props.response?.body ?? '';
+  return response.value?.body ?? '';
 });
+const complete = computed(() => !!response.value && !response.value.more && !response.value.binary);
+const page = computed(() =>
+  complete.value && /^text\/html\b/i.test(response.value!.mime ?? '') ? stillPage(response.value!.body) : '',
+);
+const others = computed<readonly Other[]>(
+  () =>
+    props.others ??
+    (props.previous && !props.previous.more && !props.previous.binary ? [{ ...props.previous, label: 'Previous answer' }] : []),
+);
+const shownTabs = computed(() =>
+  tabs.filter(
+    (name) =>
+      (name !== 'Raw' || doc.value) &&
+      (name !== 'Preview' || page.value) &&
+      (name !== 'Table' || listed.value) &&
+      (name !== 'Compare' || (complete.value && others.value.length)),
+  ),
+);
+// Whether there is a table is known at once. A long one is only built when it is looked at or handed on.
+const listed = computed(() => !!tableColumns(doc.value));
 const table = computed(() => asTable(doc.value));
 const saved = computed(() => props.checks.filter((c) => c.kind !== 'capture'));
-const checks = computed(() => (props.response ? evaluate(props.response, saved.value, doc.value).results : []));
+const checks = computed(() => (response.value ? evaluate(response.value, saved.value, doc.value).results : []));
 function describe(i: number) {
   const item = saved.value[i]!;
   if (item.kind === 'status') return 'Status is ' + item.value;
@@ -50,29 +87,11 @@ function describe(i: number) {
   if (item.kind === 'time') return 'Answer in ' + item.value + ' ms or less';
   return checks.value[i]?.label;
 }
-const highlighted = computed(() => {
-  const s = pretty.value;
-  if (!doc.value || s.length > 48000) return [{ text: s || 'Empty response', tone: '' }];
-  return Array.from(
-    s.matchAll(/"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|\b(?:true|false|null)\b|[^"\da-z-]+|[^]/g),
-    (m) => {
-      const t = m[0];
-      const tone = t.startsWith('"')
-        ? /^\s*:/.test(s.slice(m.index + t.length, m.index + t.length + 40))
-          ? 'key'
-          : 'value'
-        : /^[-\d]/.test(t)
-          ? 'number'
-          : '';
-      return { text: t, tone };
-    },
-  );
-});
 const quick = computed(() =>
   checks.value.length
     ? []
     : [
-        { ok: props.response?.status === expected.value, label: 'Status' },
+        { ok: response.value?.status === expected.value, label: 'Status' },
         ...(field.value.trim()
           ? [
               {
@@ -86,10 +105,13 @@ const quick = computed(() =>
 const passed = computed(() => [...quick.value, ...checks.value].filter((c) => c.ok).length);
 const timing = computed(() =>
   (['connect', 'wait', 'receive'] as const).flatMap((part) => {
-    const ms = props.response?.[part];
+    const ms = response.value?.[part];
     return ms == null ? [] : [{ part, ms }];
   }),
 );
+// A long answer goes to a sheet as a file, because all its rows at once are too much for the page.
+const openWhole = computed(() => (!listed.value || props.response?.more ? props.openSheet : undefined));
+const searchable = computed(() => (tab.value === 'Body' && !!doc.value) || tab.value === 'Raw');
 const words: Record<number, string> = {
   100: 'Continue',
   101: 'Switching protocols',
@@ -132,58 +154,41 @@ const words: Record<number, string> = {
   502: 'Bad gateway',
   503: 'Unavailable',
 };
-const lines = computed(() =>
-  pretty.value.length <= 80000
-    ? pretty.value
-        .split('\n')
-        .map((_, i) => i + 1)
-        .join('\n')
-    : '',
-);
 const headers = computed(
-  () => props.response?.headers.filter(([name]) => tab.value !== 'Cookies' || name.toLowerCase() === 'set-cookie') ?? [],
+  () => response.value?.headers.filter(([name]) => tab.value !== 'Cookies' || name.toLowerCase() === 'set-cookie') ?? [],
 );
-const rows = computed(() => {
-  try {
-    return doc.value && props.response ? indexDocument(props.response.body, doc.value) : [];
-  } catch {
-    return [];
-  }
-});
-const filtered = computed(() => {
-  const out = [],
-    q = search.value.toLowerCase();
-  for (let i = 0; i < rows.value.length; i++) {
-    const row = rows.value[i]!;
-    if (!q || row.key.toLowerCase().includes(q) || (!row.count && row.preview.toLowerCase().includes(q))) out.push(row);
-    if (!q && collapsed.value.has(row.id)) i = row.last;
-  }
-  return out;
-});
-const changes = computed(() => {
-  if (!props.previous || !props.response) return [];
-  const before = props.previous.body.split('\n'),
-    after = props.response.body.split('\n');
-  const out = [];
-  for (let i = 0; i < Math.max(before.length, after.length) && out.length < 100; i++)
-    if (before[i] !== after[i]) out.push({ line: i + 1, before: before[i], after: after[i] });
-  return out;
-});
+const downloadProblem = ref('');
+let current = 0;
 watch(
   () => props.response,
-  () => {
+  async (reply) => {
+    const mine = ++current;
     downloadProblem.value = '';
-    tree.value = false;
-    collapsed.value.clear();
-    search.value = '';
+    whole.value = early.value = undefined;
+    gathering.value = false;
+    finding.value = false;
     tab.value = 'Body';
-    page.value = 0;
+    tree.value = false;
+    if (!reply?.more || reply.binary || reply.bytes > limit || !/json/i.test(reply.mime ?? '')) return;
+    gathering.value = true;
+    const all = await wholeReply(reply, () => mine !== current).catch(() => reply);
+    if (mine !== current) return;
+    if (!all.more) {
+      early.value = { reply: all, doc: readReply(all) };
+      await new Promise((next) => setTimeout(next));
+      if (mine !== current) return;
+    }
+    gathering.value = false;
+    if (all.more) return;
+    whole.value = all;
+    // A long answer opens folded into pages, which stays quick to scroll.
+    tree.value = large.value && !!doc.value;
   },
+  { immediate: true },
 );
-watch(search, () => (page.value = 0));
-const downloadProblem = ref('');
+onBeforeUnmount(() => current++);
 async function download() {
-  const id = props.response?.id;
+  const id = response.value?.id;
   if (!id) return;
   downloadProblem.value = '';
   try {
@@ -200,35 +205,38 @@ async function copy(text: string) {
 </script>
 <template>
   <div class="reply">
-    <div class="headline">
+    <div v-if="response" class="headline">
       <strong>Response</strong>
-      <template v-if="response">
-        <strong class="status" :data-code="Math.floor(response.status / 100)"
-          >{{ response.status }} {{ words[response.status] }}</strong
+      <strong class="status" :data-code="Math.floor(response.status / 100)"
+        >{{ response.status }} {{ words[response.status] }}</strong
+      >
+      <span class="hint">{{ response.elapsed }} ms · {{ bytes(response.bytes) }}</span>
+      <div class="uses">
+        <SendTo
+          v-if="listed || openSheet"
+          title="API response"
+          :records="listed && !openWhole ? () => table! : undefined"
+          :open-sheet="openWhole"
+        />
+        <button
+          v-if="listed"
+          type="button"
+          class="btn quiet"
+          aria-label="Open as table"
+          title="Open as table"
+          @click="table && openReviewedTable(table, undefined, true)"
         >
-        <span class="hint">{{ response.elapsed }} ms · {{ bytes(response.bytes) }}</span>
+          <AppIcon name="table" :size="18" />
+        </button>
         <button
           v-if="createMock"
           type="button"
           class="btn quiet"
           aria-label="Create mock route"
-          title="Create mock route"
+          title="Create mock route. The answer becomes an example of the mock server"
           @click="createMock"
         >
-          <AppIcon name="desktop" :size="16" />
-        </button>
-        <button
-          type="button"
-          v-if="doc && rows.length"
-          class="btn quiet copy"
-          @click="
-            tree = !tree;
-            tab = 'Body';
-          "
-          :aria-label="tree ? 'Show text' : 'Find or fold'"
-          :title="tree ? 'Show text' : 'Find or fold'"
-        >
-          <AppIcon :name="tree ? 'code' : 'tree'" :size="16" />
+          <AppIcon name="desktop" :size="18" />
         </button>
         <button
           type="button"
@@ -238,17 +246,17 @@ async function copy(text: string) {
           title="Open in JSON Studio"
           @click="emit('json', response.body)"
         >
-          <AppIcon name="braces" :size="16" />
+          <AppIcon name="braces" :size="18" />
         </button>
         <button
           v-if="doc && response.id"
           type="button"
           class="btn quiet"
-          title="Download"
+          title="Save as a file"
           aria-label="Download"
           @click="download"
         >
-          <AppIcon name="save" :size="16" />
+          <AppIcon name="save" :size="18" />
         </button>
         <button
           v-if="!response.binary && !response.more"
@@ -258,9 +266,9 @@ async function copy(text: string) {
           title="Copy response"
           @click="copy(response.body)"
         >
-          <AppIcon name="copy" :size="16" />
+          <AppIcon name="copy" :size="18" />
         </button>
-      </template>
+      </div>
     </div>
     <div v-if="downloadProblem" role="alert" class="problem">{{ downloadProblem }}</div>
     <div v-if="problem" role="alert" class="problem">
@@ -269,61 +277,54 @@ async function copy(text: string) {
     <template v-else-if="response">
       <div class="section-tabs" role="group" aria-label="Response sections">
         <button
-          v-for="name in tabs"
+          v-for="name in shownTabs"
           :key="name"
           class="btn quiet"
           type="button"
-          :disabled="
-            (name === 'Table' && !table) ||
-            (name === 'Compare' && (!previous || previous.more || previous.binary || response.more || response.binary))
-          "
           :aria-pressed="tab === name"
           @click="tab = name"
         >
           {{ name }}
         </button>
+        <span class="grow" />
+        <span v-if="searchable" class="views">
+          <button
+            v-if="tab === 'Body'"
+            type="button"
+            class="btn quiet"
+            :aria-pressed="tree"
+            :title="tree ? 'Show as text' : 'Show as a list that folds'"
+            aria-label="Fold"
+            @click="tree = !tree"
+          >
+            <AppIcon name="tree" :size="18" />
+          </button>
+          <button
+            type="button"
+            class="btn quiet"
+            :aria-pressed="finding"
+            title="Find in response"
+            aria-label="Search response"
+            @click="finding = !finding"
+          >
+            <AppIcon name="search" :size="18" />
+          </button>
+        </span>
       </div>
       <section class="body scroll selectable">
+        <p v-if="gathering" class="hint" role="status">Reading the whole answer…</p>
         <AnswerViewer
           v-if="tab === 'Cookies' || (tab === 'Body' && !doc)"
           :response="response"
           :environment="environment"
           :tab="tab"
         />
-        <template v-else-if="tab === 'Body'">
-          <template v-if="tree">
-            <div class="tools">
-              <input class="input" type="search" aria-label="Find in response" placeholder="Find in response" v-model="search" />
-              <button class="btn" type="button" :disabled="!page" @click="page--">Previous</button>
-              <button class="btn" type="button" :disabled="filtered.length <= (page + 1) * 200" @click="page++">Next</button>
-            </div>
-            <p v-if="!filtered.length" class="hint">No matching fields.</p>
-            <div
-              class="branch"
-              v-for="row in filtered.slice(page * 200, (page + 1) * 200)"
-              :key="row.id"
-              :style="{ paddingLeft: Math.min(12, row.depth) * 14 + 'px' }"
-            >
-              <button
-                type="button"
-                class="btn quiet"
-                v-if="row.count"
-                :disabled="!!search"
-                :aria-expanded="!collapsed.has(row.id)"
-                @click="collapsed.has(row.id) ? collapsed.delete(row.id) : collapsed.add(row.id)"
-              >
-                <AppIcon :name="collapsed.has(row.id) ? 'chevron' : 'down'" :size="14" />{{ row.key }} ({{ row.count }})
-              </button>
-              <span v-else>{{ row.key }} · {{ row.preview }}</span>
-            </div>
-          </template>
-          <div v-else class="code">
-            <pre v-if="lines" aria-hidden="true" class="numbers">{{ lines }}</pre>
-            <pre
-              aria-label="Response body"
-            ><span v-for="(token,i) in highlighted" :key="i" :class="token.tone">{{token.text}}</span></pre>
-          </div>
+        <template v-else-if="tab === 'Body' && doc">
+          <AnswerTree v-if="tree" v-model:finding="finding" :source="response.body" :doc="doc" @copy="copy" />
+          <AnswerText v-else v-model:finding="finding" :text="pretty" json />
         </template>
+        <AnswerText v-if="tab === 'Raw'" v-model:finding="finding" :text="response.body" wrap />
+        <iframe v-if="tab === 'Preview'" class="page" sandbox="" title="Preview of the page" :srcdoc="page" />
         <template v-if="tab === 'Table' && table">
           <p class="hint">Showing {{ Math.min(100, table.rows.length) }} of {{ table.rows.length }} rows.</p>
           <table>
@@ -364,17 +365,14 @@ async function copy(text: string) {
             <span :class="part"></span>{{ part }} · {{ ms }} ms
           </div>
         </template>
-        <template v-if="tab === 'Compare' && previous">
-          <strong>Previous {{ previous.status }} · Now {{ response.status }}</strong>
-          <p class="hint">{{ changes.length ? 'First 100 changed lines' : 'The two bodies match.' }}</p>
-          <div v-for="change in changes" :key="change.line">
-            <strong>Line {{ change.line }}</strong>
-            <div class="bad">− {{ change.before }}</div>
-            <div class="good">+ {{ change.after }}</div>
-          </div>
-        </template>
+        <AnswerCompare v-if="tab === 'Compare'" :status="response.status" :body="response.body" :others="others" />
         <template v-if="tab === 'Checks'"
-          ><p v-if="!checks.length" class="hint">Add checks in the request editor.</p>
+          ><div v-if="!checks.length" class="quick">
+            <label>Expected status<input type="number" min="100" max="599" class="input" v-model.number="expected" /></label>
+            <label>Field<input class="input" placeholder="0.id" v-model="field" /></label>
+            <label>Expected value<input class="input" v-model="value" /></label>
+          </div>
+          <p v-if="!checks.length" class="hint">These try one value now. Add checks to the request to keep them.</p>
           <p v-for="(item, i) in checks" :key="i" :class="item.ok ? 'good' : 'bad'">
             {{ item.ok ? 'Passed' : 'Failed' }} · {{ item.label }}
           </p>
@@ -382,7 +380,11 @@ async function copy(text: string) {
       </section>
     </template>
     <EmptyScreen v-else-if="busy" kind="loading" sentence="Sending…" />
-    <EmptyScreen v-else sentence="Send a request to see its response here." />
+    <EmptyScreen
+      v-else
+      sentence="Send a request to see its response here."
+      :example="tryExample && { label: 'Try an example', run: tryExample }"
+    />
     <div v-if="response" class="summary">
       <div role="status" class="tools">
         <strong>{{ passed }} of {{ quick.length + checks.length }} checks passed</strong>
@@ -394,11 +396,6 @@ async function copy(text: string) {
       </div>
       <div v-for="(result, i) in checks" :key="i" class="saved-check">
         <AppIcon :name="result.ok ? 'check' : 'warning'" :class="result.ok ? 'good' : 'bad'" :size="16" />{{ describe(i) }}
-      </div>
-      <div v-if="!checks.length" class="quick">
-        <label>Expected status<input type="number" min="100" max="599" class="input" v-model.number="expected" /></label>
-        <label>Field<input class="input" placeholder="0.id" v-model="field" /></label>
-        <label>Expected value<input class="input" v-model="value" /></label>
       </div>
     </div>
   </div>
@@ -423,22 +420,21 @@ async function copy(text: string) {
   flex-wrap: wrap;
 }
 .headline {
-  min-height: 56px;
-  padding: 4px 14px;
+  min-height: 52px;
+  padding: 4px 12px;
+  gap: 2px 4px;
+}
+.headline > .hint,
+.headline > .status {
+  margin-left: 4px;
 }
 .headline > strong:first-child {
   font-size: 15px;
 }
-.copy {
-  margin-left: auto;
-}
 .headline .btn {
-  width: 28px;
-  padding: 3px;
-  min-height: 28px;
-}
-.headline .btn + .btn {
-  margin-left: -4px;
+  min-width: 28px;
+  min-height: 32px;
+  padding: 0 5px;
 }
 .timing {
   display: flex;
@@ -502,34 +498,40 @@ async function copy(text: string) {
 }
 .summary {
   border-top: 1px solid var(--line);
-  padding: 10px 12px;
+  padding: 6px 12px;
 }
 .summary .tools {
   gap: 4px 12px;
-  margin-bottom: 8px;
 }
 .outcome {
   gap: 3px;
   font-size: 12px;
 }
-.code {
-  display: flex;
-  gap: 16px;
-  min-width: max-content;
-}
 pre,
-.branch {
-  white-space: pre;
-  margin: 0;
-  font: 13px/1.65 var(--mono);
-  color: var(--ink);
+.uses {
+  display: flex;
+  flex: none;
+  margin-left: auto;
 }
-.numbers {
-  color: var(--muted);
-  text-align: right;
-  user-select: none;
-  padding-right: 10px;
-  border-right: 1px solid var(--line);
+.uses :deep(.send span) {
+  display: none;
+}
+.views {
+  display: flex;
+  flex: none;
+  gap: 4px;
+}
+.views .btn {
+  padding: 0 6px;
+  border-radius: var(--r-s);
+}
+.page {
+  width: 100%;
+  height: 100%;
+  min-height: 240px;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: var(--r-s);
 }
 .good {
   color: var(--tint-ink);
@@ -571,23 +573,6 @@ dd {
 }
 
 pre,
-.branch {
-  font:
-    13px/1.65 ui-monospace,
-    SFMono-Regular,
-    Menlo,
-    Consolas,
-    monospace;
-}
-.key {
-  color: var(--api-blue);
-}
-.value {
-  color: var(--tint-ink);
-}
-.number {
-  color: var(--warn);
-}
 .saved-check {
   display: flex;
   gap: 8px;

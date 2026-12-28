@@ -14,7 +14,24 @@ fn invalid() -> FfError {
 fn missing() -> FfError {
     FfError::invalid("Set the missing QUIREHUT_SECRET_ variable or check the project variables.")
 }
-type Variables = HashMap<String, String>;
+type Variables = HashMap<String, Variable>;
+#[derive(Clone, Default)]
+struct Variable {
+    text: String,
+    secret: bool,
+    /// From an answer or a table. Braces in it are text, so that an answer can never name a secret and receive it.
+    as_is: bool,
+}
+impl Variable {
+    fn as_is(text: String) -> Self {
+        Self {
+            text,
+            as_is: true,
+            ..Self::default()
+        }
+    }
+}
+
 fn secret(name: &str) -> Result<String> {
     let key: String = name
         .chars()
@@ -31,13 +48,38 @@ fn secret(name: &str) -> Result<String> {
         .filter(|v| !v.is_empty())
         .ok_or_else(missing)
 }
-fn substitute(text: &str, variables: &Variables) -> Result<String> {
+/// Fills in the variables of a text, and those inside their values. A variable that leads back to itself is refused.
+fn substitute(text: &str, variables: &Variables, hidden: &mut Vec<String>) -> Result<String> {
+    expand(text, variables, hidden, &mut vec![], &mut (4 << 20))
+}
+fn expand<'a>(
+    text: &str,
+    variables: &'a Variables,
+    hidden: &mut Vec<String>,
+    through: &mut Vec<&'a str>,
+    budget: &mut usize,
+) -> Result<String> {
     let mut rest = text;
     let mut out = String::new();
     while let Some((before, tail)) = rest.split_once("{{") {
         let (name, after) = tail.split_once("}}").ok_or_else(missing)?;
         out.push_str(before);
-        out.push_str(variables.get(name.trim()).ok_or_else(missing)?);
+        let (name, variable) = variables.get_key_value(name.trim()).ok_or_else(missing)?;
+        if through.len() >= 16 || through.contains(&name.as_str()) {
+            return Err(invalid());
+        }
+        *budget = budget.checked_sub(variable.text.len() + 1).ok_or_else(invalid)?;
+        if variable.as_is {
+            out.push_str(&variable.text);
+        } else {
+            through.push(name);
+            let value = expand(&variable.text, variables, hidden, through, budget)?;
+            through.pop();
+            if variable.secret && value != variable.text {
+                hidden.push(value.clone());
+            }
+            out.push_str(&value);
+        }
         if out.len() > 1 << 20 {
             return Err(invalid());
         }
@@ -49,11 +91,11 @@ fn substitute(text: &str, variables: &Variables) -> Result<String> {
 
 fn prepare(project: &ApiProject, index: usize, vars: &Variables, hidden: &mut Vec<String>) -> Result<ApiRequest> {
     let mut r = project.requests[index].clone();
-    r.address = substitute(&r.address, vars)?;
+    r.address = substitute(&r.address, vars, hidden)?;
     ff_mail::local_client::location(&r.address)?;
-    r.body = substitute(&r.body, vars)?;
+    r.body = substitute(&r.body, vars, hidden)?;
     if let Some(value) = &mut r.variables {
-        *value = substitute(value, vars)?;
+        *value = substitute(value, vars, hidden)?;
     }
     for field in r
         .query
@@ -63,8 +105,8 @@ fn prepare(project: &ApiProject, index: usize, vars: &Variables, hidden: &mut Ve
     {
         *field = match field {
             ApiField::Plain { name, value } => ApiField::Plain {
-                name: substitute(name, vars)?,
-                value: substitute(value, vars)?,
+                name: substitute(name, vars, hidden)?,
+                value: substitute(value, vars, hidden)?,
             },
             ApiField::Secret { name } => {
                 let value = secret(name)?;
@@ -204,12 +246,12 @@ impl Report {
         checks.iter().all(|c| {
             let mut node = doc.as_ref();
             if !c.field.is_empty() {
-                for part in c.field.split('.') {
+                for part in ff_core::field_steps(&c.field) {
                     node = node.and_then(|v| {
                         if v.is_array() {
                             v.get(part.parse::<usize>().ok()?)
                         } else {
-                            v.get(part)
+                            v.get(&part)
                         }
                     });
                 }
@@ -254,7 +296,7 @@ impl Report {
                                             .any(|s| s.to_ascii_lowercase().contains(word))
                                     }) =>
                         {
-                            vars.insert(value.to_owned(), text);
+                            vars.insert(value.to_owned(), Variable::as_is(text));
                             true
                         }
                         _ => false,
@@ -355,7 +397,11 @@ fn records(viewer: &Viewer, options: &Options, count: usize, protected: &[&str])
         {
             return Err(table_error());
         }
-        Ok(names.iter().map(|n| (*n).to_owned()).zip(row.cells).collect())
+        Ok(names
+            .iter()
+            .map(|n| (*n).to_owned())
+            .zip(row.cells.into_iter().map(Variable::as_is))
+            .collect())
     })
     .collect()
 }
@@ -502,15 +548,22 @@ pub(super) fn run(options: Options) -> Result<bool> {
     let mut vars = Variables::new();
     let mut hidden = Vec::new();
     for f in &selected.variables {
-        let (name, value) = match f {
-            ApiField::Plain { name, value } => (name, value.clone()),
+        let (name, text, secret) = match f {
+            ApiField::Plain { name, value } => (name, value.clone(), false),
             ApiField::Secret { name } => {
                 let value = secret(name)?;
                 hidden.push(value.clone());
-                (name, value)
+                (name, value, true)
             }
         };
-        vars.insert(name.trim().to_owned(), value);
+        vars.insert(
+            name.trim().to_owned(),
+            Variable {
+                text,
+                secret,
+                as_is: false,
+            },
+        );
     }
     let protected: Vec<_> = selected
         .variables

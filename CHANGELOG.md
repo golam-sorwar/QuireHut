@@ -4,6 +4,11 @@
 
 - The four studios share one look: the same places for menus, tools and the status line, one colour for each studio, and tools that fold into **Show all tools** only when they do not fit.
 - Zoom sits at the bottom right in spreadsheets and Word copies. **Fit width** shows the whole width of a page. A page is made smaller by itself when the window is narrow.
+- API Studio has a slim bar for requests, environments, the mock server, live messages, sample data and history. **Try an example** gives a first answer on this computer. Paste a cURL command into the address to fill in a request.
+- Read an answer in API Studio as text, raw, as a table, as a page or as a list that folds. Search it, copy the path of an entry and compare it with an earlier answer or an example. The answer can stand beside or below the request.
+- API Studio shows the variables a request uses with their values and marks the missing ones before you send. Two opening braces offer your variables. GraphQL requests can list the fields of the server, and a run shows a small chart of its times.
+- When an API project can't be opened, the message names the line or the request to look at. Ctrl+S or ⌘S saves the project, including the field you are typing in.
+- Bring back a removed API request with **Undo**. Use a variable inside the value of another one. Copy the path of an entry whose name has dots or spaces, and use it in a check.
 - Right-click a note or a request for its menu. Side panels keep their width, and a Word copy opens its review margin only when there is something in it.
 - A Word file opens ready to write in. The first change makes a copy, and the original stays as it is. **View → Original pages** shows the file as it was.
 - Select across paragraphs with the mouse in a Word copy. A small toolbar appears beside the selection. Type **/** to insert a heading, list, table, picture, page break or contents list.

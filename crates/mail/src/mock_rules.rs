@@ -1,7 +1,7 @@
 //! Ordered, exact matches only. No scripts, regular expressions or interpolation.
 use super::Request;
 use crate::{api::parse_query, invalid, local_client::encode};
-use ff_core::{ApiMockRule, Result};
+use ff_core::{field_steps, ApiMockRule, Result};
 use serde_json::Value;
 use std::{cell::OnceCell, collections::HashMap};
 
@@ -41,7 +41,7 @@ pub(super) fn validate(rules: &[ApiMockRule]) -> Result<()> {
             ));
         }
         let prefix = rule.equals.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
-        if name.split('.').any(private)
+        if field_steps(name).iter().any(|step| private(step))
             || matches!(
                 prefix.as_str(),
                 "basic" | "bearer" | "token" | "digest" | "oauth" | "api-key" | "apikey"
@@ -91,10 +91,10 @@ impl Body {
         else {
             return false;
         };
-        for part in field.split('.') {
+        for part in field_steps(field) {
             let Some(child) = (match item {
                 Value::Array(a) => part.parse::<usize>().ok().and_then(|i| a.get(i)),
-                Value::Object(o) => o.get(part),
+                Value::Object(o) => o.get(&part),
                 _ => None,
             }) else {
                 return false;

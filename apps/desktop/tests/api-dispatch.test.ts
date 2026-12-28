@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
 import * as bridge from '@/lib/bridge';
 import * as dispatch from '@/components/devtools/api/dispatch';
-import ApiStudio from '@/components/devtools/api/ApiStudio.vue';
+import ApiStudio from '@/components/devtools/api/ApiWorkspace.vue';
 import type { ApiProject } from '@/bindings/ApiProject';
 const marker = 'only-during-the-test';
 afterEach(() => vi.restoreAllMocks());
@@ -28,6 +28,7 @@ function setup() {
 it('sets secret folder login once and hands the same isolated environment to the next protected send', async () => {
   const { w, get, press, saved, send } = setup();
   try {
+    await press('Notes');
     await get('Folder path').setValue('Root / Child');
     await press('Sign-in');
     await get('Apply sign-in to').setValue('1');
@@ -37,7 +38,7 @@ it('sets secret folder login once and hands the same isolated environment to the
     await press('Apply sign-in');
     await press('Send request');
     await press('New request');
-    await press('Variables');
+    await press('Environments');
     await get('Protected environment').setValue(true);
     await press('Send request');
     expect(send).toHaveBeenCalledTimes(2);
@@ -184,7 +185,7 @@ it('makes a mock route from the original sent template without copying the resol
   try {
     send.mockResolvedValue({ ...reply, body: '{"name":"Sky"}' });
     await get('Address').setValue('http://127.0.0.1:8080/students/{{student}}');
-    await press('Variables');
+    await press('Environments');
     await press('Add variable');
     await get('Variable 1 name').setValue('student');
     await get('Variable 1 value').setValue('77');

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RunChart from './RunChart.vue';
 import SendTo from '@/components/work/SendTo.vue';
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 import type { ApiProject } from '@/bindings/ApiProject';
@@ -357,6 +358,7 @@ onBeforeUnmount(() => {
       <p role="status" class="hint">{{ busy ? progress + ' finished' : reviewing ? 'Preparing the rows…' : status }}</p>
       <template v-if="rows.length">
         <strong>{{ description }}</strong>
+        <RunChart :rows="rows" />
         <div class="reports">
           <SendTo v-if="answers" title="API answers" :records="() => answers!" />
           <button v-if="answers" type="button" class="btn" @click="openReviewedTable(answers, undefined, true)">

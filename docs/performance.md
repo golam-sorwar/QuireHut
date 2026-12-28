@@ -51,6 +51,8 @@ A local test transferred one million records to Spreadsheet Studio in 3.43 secon
 
 A 100 MiB local binary answer reached the private file and returned its first 64 KiB in a median of 130 ms during parallel builds. Five runs on the combined build gave a median of 54 ms on the same Apple silicon Mac. This measures a debug build against a loopback server without secret matches. It does not predict internet transfer time.
 
+In a project with 500 requests, one letter typed into an address took 3.9 ms of work in the middle, and 13.8 ms before only the changed request was written again. A JSON answer of 1 MB could be read, folded and searched as a whole 209 to 304 ms after **Send** in three runs, while other programs were being built on the machine. Both were measured with a debug build on a shared virtual Linux machine without a graphics card, against a server on the same machine.
+
 ## JSON Studio
 
 [Formatting 10,000 generated records](benchmarks.md#json-studio-formatting-on-macos) took a median of 28.58 ms in the local processing function. The page schedules larger previews after a pause in typing and discards superseded results. This measurement excludes the interface.

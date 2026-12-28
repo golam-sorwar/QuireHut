@@ -1,5 +1,37 @@
 //! Storage checks also run on worker input and on the broker's recovery path.
-use crate::{ApiField, ApiProject, ApiSignIn, FfError, Result};
+use crate::{ApiCheck, ApiField, ApiMockRule, ApiProject, ApiRequest, ApiSignIn, FfError, MockRoute, Result};
+
+/// The names and numbers that lead to a value in an answer: `orders.0.id`, or `["a.b"].id` for a name that a dot cannot mark.
+/// Text that is not a complete path in this form is only parted at its dots.
+pub fn field_steps(path: &str) -> Vec<String> {
+    bracketed(path).unwrap_or_else(|| path.split('.').map(str::to_owned).collect())
+}
+
+fn bracketed(mut rest: &str) -> Option<Vec<String>> {
+    let mut steps = vec![];
+    loop {
+        if rest.starts_with("[\"") {
+            let mut names = serde_json::Deserializer::from_str(&rest[1..]).into_iter::<String>();
+            steps.push(names.next()?.ok()?);
+            rest = rest[1 + names.byte_offset()..].strip_prefix(']')?;
+            if rest.is_empty() {
+                return Some(steps);
+            }
+            if rest.starts_with("[\"") {
+                continue;
+            }
+            rest = rest.strip_prefix('.')?;
+        } else {
+            let end = [rest.find('.'), rest.find("[\"")].into_iter().flatten().min();
+            steps.push(rest[..end.unwrap_or(rest.len())].to_owned());
+            rest = &rest[end.unwrap_or(rest.len())..];
+            if rest.is_empty() {
+                return Some(steps);
+            }
+            rest = rest.strip_prefix('.').unwrap_or(rest);
+        }
+    }
+}
 
 fn sensitive(name: &str) -> bool {
     let key = name.trim().to_ascii_lowercase().replace(['-', '_', ' '], "");
@@ -79,7 +111,85 @@ fn sign_in(s: &ApiSignIn) -> bool {
         || contains_credentials(&s.slot)
 }
 
+/// The first field of a list that holds a credential, by its number.
+fn field(part: &str, list: &[ApiField]) -> Option<String> {
+    list.iter().position(unsafe_field).map(|i| format!("{part} {}", i + 1))
+}
+
+impl ApiRequest {
+    fn credential(&self) -> Option<String> {
+        let has = |text: &Option<String>| text.as_deref().is_some_and(contains_credentials);
+        if address(&self.address) {
+            return Some("address".into());
+        }
+        field("query", &self.query)
+            .or_else(|| field("header", &self.headers))
+            .or_else(|| contains_credentials(&self.body).then(|| "body".into()))
+            .or_else(|| field("body field", self.fields.as_deref().unwrap_or_default()))
+            .or_else(|| has(&self.variables).then(|| "GraphQL variables".into()))
+            .or_else(|| self.sign_in.as_ref().is_some_and(sign_in).then(|| "sign-in".into()))
+            .or_else(|| has(&self.description).then(|| "notes".into()))
+    }
+}
+
+impl MockRoute {
+    fn credential(&self) -> Option<String> {
+        if address(&self.path) {
+            return Some("path".into());
+        }
+        field("header", &self.headers)
+            .or_else(|| contains_credentials(&self.body).then(|| "body".into()))
+            .or_else(|| {
+                let unsafe_rule = |rule: &ApiMockRule| {
+                    field_steps(&rule.field).iter().any(|step| sensitive(step))
+                        || contains_credentials(&rule.field)
+                        || contains_credentials(&rule.equals)
+                        || literal(&rule.field, &rule.equals)
+                };
+                let at = self.when.iter().flatten().position(unsafe_rule)?;
+                Some(format!("rule {}", at + 1))
+            })
+    }
+}
+
 impl ApiProject {
+    /// The first place that holds a credential. Places are named by number,
+    /// because a name that a person chose can hold the credential as well.
+    fn credential(&self) -> Option<String> {
+        for (i, e) in self.environments.iter().enumerate() {
+            if let Some(at) = field("variable", &e.variables) {
+                return Some(format!("environment {}, {at}", i + 1));
+            }
+        }
+        for (i, r) in self.requests.iter().enumerate() {
+            if let Some(at) = r.credential() {
+                return Some(format!("request {}, {at}", i + 1));
+            }
+        }
+        for (i, f) in self.groups.iter().flatten().enumerate() {
+            if f.sign_in.as_ref().is_some_and(sign_in) {
+                return Some(format!("folder {}, sign-in", i + 1));
+            }
+        }
+        for (i, r) in self.routes.iter().enumerate() {
+            if let Some(at) = r.credential() {
+                return Some(format!("mock route {}, {at}", i + 1));
+            }
+        }
+        let unsafe_check = |c: &ApiCheck| {
+            c.kind != "capture"
+                && (contains_credentials(&c.value)
+                    || field_steps(&c.field).last().is_some_and(|name| literal(name, &c.value))
+                        && matches!(c.kind.as_str(), "equals" | "contains" | "header"))
+        };
+        for (i, list) in self.checks.iter().flatten().enumerate() {
+            if let Some(at) = list.iter().position(unsafe_check) {
+                return Some(format!("request {}, check {}", i + 1, at + 1));
+            }
+        }
+        None
+    }
+
     pub fn check_storage(&self) -> Result<()> {
         if !matches!(self.format, None | Some(1 | 2)) {
             return Err(FfError::invalid(
@@ -89,53 +199,100 @@ impl ApiProject {
         if self.requests.is_empty() || self.environments.is_empty() {
             return Err(FfError::invalid("Keep at least one request and one environment."));
         }
-        if self
-            .requests
-            .iter()
-            .any(|r| r.timeout.is_some_and(|s| !(1..=300).contains(&s)))
-        {
-            return Err(FfError::invalid("Choose a wait limit of 1 to 300 seconds."));
+        let late = |r: &ApiRequest| r.timeout.is_some_and(|s| !(1..=300).contains(&s));
+        if let Some(at) = self.requests.iter().position(late) {
+            return Err(FfError::invalid(format!(
+                "Choose a wait limit of 1 to 300 seconds in request {}.",
+                at + 1
+            )));
         }
-        if self.environments.iter().any(|e| e.variables.iter().any(unsafe_field))
-            || self.requests.iter().any(|r| {
-                address(&r.address)
-                    || contains_credentials(&r.body)
-                    || r.variables.as_deref().is_some_and(contains_credentials)
-                    || r.description.as_deref().is_some_and(contains_credentials)
-                    || r.query
-                        .iter()
-                        .chain(&r.headers)
-                        .chain(r.fields.iter().flatten())
-                        .any(unsafe_field)
-                    || r.sign_in.as_ref().is_some_and(sign_in)
-            })
-            || self
-                .groups
-                .iter()
-                .flatten()
-                .filter_map(|f| f.sign_in.as_ref())
-                .any(sign_in)
-            || self.routes.iter().any(|r| {
-                address(&r.path)
-                    || contains_credentials(&r.body)
-                    || r.headers.iter().any(unsafe_field)
-                    || r.when.iter().flatten().any(|rule| {
-                        rule.field.split('.').any(sensitive)
-                            || contains_credentials(&rule.field)
-                            || contains_credentials(&rule.equals)
-                            || literal(&rule.field, &rule.equals)
-                    })
-            })
-            || self.checks.iter().flatten().flatten().any(|c| {
-                c.kind != "capture"
-                    && (contains_credentials(&c.value)
-                        || literal(&c.field, &c.value) && matches!(c.kind.as_str(), "equals" | "contains" | "header"))
-            })
-        {
-            return Err(FfError::invalid(
-                "Remove credentials from the project and use a secret variable.",
-            ));
+        match self.credential() {
+            Some(place) => Err(FfError::invalid(format!(
+                "Remove credentials from {place} and use a secret variable."
+            ))),
+            None => Ok(()),
         }
-        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_refused_project_names_the_place_and_never_the_value() {
+        let plain = |name: &str, value: &str| json!({"kind":"plain","name":name,"value":value});
+        let request = json!({"name":"One","method":"GET","address":"http://localhost/","query":[],"headers":[],
+            "body":"","format":"text"});
+        let route = json!({"method":"GET","path":"/a","status":200,"headers":[],"body":"","delay":0,"table":null});
+        let good = json!({"name":"Shop","environments":[{"name":"Local","variables":[]}],"requests":[request, request],
+            "samples":{"seed":1,"tables":[]},"routes":[route],"checks":[]});
+        let check = |project: &serde_json::Value| {
+            serde_json::from_value::<ApiProject>(project.clone())
+                .unwrap()
+                .check_storage()
+        };
+        check(&good).unwrap();
+        let bad = [
+            (
+                "/environments/0/variables",
+                json!([plain("a", "b"), plain("token", "synthetic-only")]),
+                "environment 1, variable 2",
+            ),
+            (
+                "/requests/1/address",
+                json!("http://me:synthetic-only@localhost/"),
+                "request 2, address",
+            ),
+            (
+                "/checks",
+                json!([[], [{"kind":"equals","field":"user[\"token\"]","value":"synthetic-only"}]]),
+                "request 2, check 1",
+            ),
+            (
+                "/requests/1/headers",
+                json!([plain("Cookie", "synthetic-only")]),
+                "request 2, header 1",
+            ),
+            (
+                "/requests/0/body",
+                json!("{\"password\":\"synthetic-only\"}"),
+                "request 1, body",
+            ),
+            (
+                "/routes/0/headers",
+                json!([plain("Set-Cookie", "synthetic-only")]),
+                "mock route 1, header 1",
+            ),
+        ];
+        for (at, value, place) in bad {
+            let mut project = good.clone();
+            *project.pointer_mut(at).unwrap() = value;
+            let text = check(&project).unwrap_err().to_string();
+            assert!(text.contains(&format!("from {place} and")), "{text}");
+            assert!(!text.contains("synthetic-only"), "{text}");
+        }
+        let mut project = good;
+        project["requests"][1]["timeout"] = json!(900);
+        assert!(check(&project).unwrap_err().to_string().contains("request 2"));
+    }
+
+    #[test]
+    fn a_path_can_name_every_key() {
+        for (path, steps) in [
+            ("orders.0.id", vec!["orders", "0", "id"]),
+            (r#"["a.b"]"#, vec!["a.b"]),
+            (r#"a["b c"]["d\"]"].0"#, vec!["a", "b c", "d\"]", "0"]),
+            (r#"a.[""].x"#, vec!["a", "", "x"]),
+            // Anything else keeps the meaning it had before.
+            ("a..b", vec!["a", "", "b"]),
+            ("items[0].id", vec!["items[0]", "id"]),
+            (r#"a["b.c"#, vec![r#"a["b"#, "c"]),
+            (r#"["a"]b.c"#, vec![r#"["a"]b"#, "c"]),
+            ("", vec![""]),
+        ] {
+            assert_eq!(field_steps(path), steps, "{path}");
+        }
     }
 }

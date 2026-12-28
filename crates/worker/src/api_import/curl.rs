@@ -12,9 +12,17 @@ fn words(source: &str) -> Result<Vec<String>> {
         if c == '\\' && quote != Some('\'') {
             let next = chars.next().ok_or_else(invalid)?;
             if next != '\n' {
+                // Between double quotes a shell keeps the backslash in front of every other character.
+                if quote.is_some() && !matches!(next, '$' | '\u{60}' | '"' | '\\') {
+                    word.push(c);
+                }
                 word.push(next);
                 active = true;
             }
+        } else if c == '$' && quote.is_none() && chars.as_str().starts_with('\'') {
+            chars.next();
+            word.push_str(&escaped(&mut chars)?);
+            active = true;
         } else if matches!(c, '$' | '\u{60}') && quote != Some('\'') {
             return Err(invalid());
         } else if let Some(q) = quote {
@@ -50,12 +58,109 @@ fn words(source: &str) -> Result<Vec<String>> {
     Ok(words)
 }
 
+/// The rest of `$'…'`, which browsers use for text with quotes, line breaks and letters outside ASCII.
+fn escaped(chars: &mut std::str::Chars) -> Result<String> {
+    let mut bytes = vec![];
+    loop {
+        let mut c = chars.next().ok_or_else(invalid)?;
+        if c == '\'' {
+            return String::from_utf8(bytes).map_err(|_| invalid());
+        }
+        if c == '\\' {
+            let kind = chars.next().ok_or_else(invalid)?;
+            c = match kind {
+                'n' => '\n',
+                'r' => '\r',
+                't' => '\t',
+                'a' => '\u{7}',
+                'b' => '\u{8}',
+                'f' => '\u{c}',
+                'v' => '\u{b}',
+                'e' | 'E' => '\u{1b}',
+                '\\' | '\'' | '"' | '?' => kind,
+                'x' => {
+                    bytes.push(number(chars, 16, 2)? as u8);
+                    continue;
+                }
+                'u' => char::from_u32(number(chars, 16, 4)?).ok_or_else(invalid)?,
+                'U' => char::from_u32(number(chars, 16, 8)?).ok_or_else(invalid)?,
+                _ => return Err(invalid()),
+            };
+        }
+        bytes.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
+    }
+}
+
+/// Up to `most` digits. A command cannot hold the character zero.
+fn number(chars: &mut std::str::Chars, base: u32, most: usize) -> Result<u32> {
+    let mut value = 0;
+    for _ in 0..most {
+        let Some(digit) = chars.clone().next().and_then(|c| c.to_digit(base)) else {
+            break;
+        };
+        chars.next();
+        value = value * base + digit;
+    }
+    (value != 0).then_some(value).ok_or_else(invalid)
+}
+
+/// Whether a text is a command for this program, by its name or by its file name on Windows.
+pub(super) fn named(source: &str) -> bool {
+    let first = source.split_whitespace().next().unwrap_or_default();
+    first.eq_ignore_ascii_case("curl") || first.eq_ignore_ascii_case("curl.exe")
+}
+
+/// Takes joined short options such as `-sSL` or `-XPOST` apart.
+fn separate(words: Vec<String>) -> Vec<String> {
+    let mut out = vec![];
+    let mut value = false;
+    for word in words {
+        let mut rest = word.strip_prefix('-').unwrap_or_default();
+        if value || rest.len() < 2 || rest.starts_with('-') {
+            value = !value && TAKES_VALUE.contains(&word.as_str());
+            out.push(word);
+            continue;
+        }
+        while let Some(c) = rest.chars().next() {
+            let option = format!("-{c}");
+            rest = &rest[c.len_utf8()..];
+            value = TAKES_VALUE.contains(&option.as_str());
+            out.push(option);
+            if value && !rest.is_empty() {
+                out.push(rest.to_owned());
+                value = false;
+                break;
+            }
+        }
+    }
+    out
+}
+const TAKES_VALUE: [&str; 16] = [
+    "-X",
+    "--request",
+    "-H",
+    "--header",
+    "-u",
+    "--user",
+    "-d",
+    "--data",
+    "--data-raw",
+    "--data-binary",
+    "--json",
+    "--url",
+    "-b",
+    "--cookie",
+    "-A",
+    "--user-agent",
+];
+
 pub(super) fn request(source: &str) -> Result<Value> {
-    let args = words(source)?;
-    let mut args = args.iter().map(String::as_str);
-    if args.next() != Some("curl") {
+    if !named(source) {
         return Err(invalid());
     }
+    let args = separate(words(source)?);
+    let mut args = args.iter().map(String::as_str).skip(1);
+    let mut insecure = false;
     let mut method = None;
     let mut url = None;
     let mut headers = vec![];
@@ -83,8 +188,16 @@ pub(super) fn request(source: &str) -> Result<Value> {
                 }
             }
             "--url" if url.is_none() => url = Some(next()?),
-            "-s" | "--silent" | "-S" | "--show-error" | "-sS" => {}
-            _ if option.starts_with("-X") => method = Some(&option[2..]),
+            "-b" | "--cookie" => {
+                let _ = next()?;
+                headers.push(json!({"key":"Cookie","type":"secret"}));
+            }
+            "-A" | "--user-agent" => headers.push(json!({"key":"User-Agent","value":next()?})),
+            // Browsers add these to a copied command. They change what curl shows, not what it sends.
+            "--compressed" | "-L" | "--location" | "-i" | "--include" | "-v" | "--verbose" => {}
+            "-s" | "--silent" | "-S" | "--show-error" | "-f" | "--fail" => {}
+            // Certificates are checked all the same. The person has to know, because the answer can differ.
+            "-k" | "--insecure" => insecure = true,
             _ if url.is_none() && (option.starts_with("http://") || option.starts_with("https://")) => {
                 url = Some(option)
             }
@@ -107,5 +220,5 @@ pub(super) fn request(source: &str) -> Result<Value> {
         } else {
             ""
         });
-    Ok(json!({"method":method,"url":url,"header":headers,"body":{"raw":body,"mimeType":mime}}))
+    Ok(json!({"method":method,"url":url,"header":headers,"body":{"raw":body,"mimeType":mime},"insecure":insecure}))
 }

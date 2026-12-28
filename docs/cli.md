@@ -55,7 +55,7 @@ quirehut-cli api project.json --environment Local --data cases.csv --junit resul
 
 Start the local server first. Set secret values through the environment of the process. A slot called `access-token` uses `QUIREHUT_SECRET_ACCESS_TOKEN`. Use a local API key, Basic or Bearer. Review protected writes before adding `--allow-writes`. A failed request or check returns a nonzero exit status. OAuth, desktop file selections and other servers are outside this command.
 
-Use a CSV, TSV or XLSX file with unique column names in the first row. The names supply request variables. Each row runs the project with fresh values. For a workbook, use `--sheet` to name the worksheet. Choose a new report name. The JUnit report identifies rows and requests by number and omits the request and response contents.
+Use a CSV, TSV or XLSX file with unique column names in the first row. The names supply request variables. A saved variable can use other variables. Values from a table row or an answer are used as they are. Each row runs the project with fresh values. For a workbook, use `--sheet` to name the worksheet. Choose a new report name. The JUnit report identifies rows and requests by number and omits the request and response contents.
 
 ## Inspect local test email
 

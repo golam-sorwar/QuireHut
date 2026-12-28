@@ -51,6 +51,7 @@ it('uses the first destination again and offers a copy if an outside edit interv
     await flushPromises();
     expect(w.get('.scene.api').text()).toContain("Test it before it's built");
     await w.get('.scene.api .cta').trigger('click');
+    await vi.waitFor(() => w.get('[aria-label="Project name"]'), 5000);
     await w.get('[aria-label="Project name"]').setValue('First');
     await save();
     await w.get('[aria-label="Project name"]').setValue('Second');
@@ -70,7 +71,7 @@ it('offers a safe recovery after restart and leaves the recovered project unsave
     name === 'apiStudio' && args.ask.act === 'recover' ? saved : null) as typeof bridge.call);
   const w = mount(ApiStudio, { props: { recoverable: true }, attachTo: document.body });
   try {
-    await flushPromises();
+    await vi.waitFor(() => w.get('.api-studio .actions'), 5000);
     const restore = Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Recover project');
     expect(restore).toBeDefined();
     restore!.click();

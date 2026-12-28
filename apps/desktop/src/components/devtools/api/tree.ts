@@ -50,7 +50,9 @@ export function relocate(project: ApiProject, from: string[], to: string[]) {
   return true;
 }
 export function assignFolder(project: ApiProject, index: number, path: string[]) {
-  const folders = (project.folders ??= []);
+  // The value of `??=` is the bare new list, and nothing notices what is put into that. Read it back through the project.
+  project.folders ??= [];
+  const { folders } = project;
   while (folders.length < project.requests.length) folders.push([]);
   folders[index] = [...path];
 }

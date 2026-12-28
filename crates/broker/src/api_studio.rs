@@ -118,12 +118,11 @@ impl Broker {
                 let Allowed::File(to) = self.allowed(&grant)? else {
                     return Err(FfError::invalid("Choose a project file."));
                 };
-                save_project(&self.scratch, &to, for_storage(project)?)?;
+                let identity = save_project(&self.scratch, &to, for_storage(project)?)?;
                 if copy == Some(true) {
                     return to_json(true);
                 }
                 let handle = ff_jobs::id();
-                let identity = ff_export::Identity::of(&to)?;
                 self.history.add(std::slice::from_ref(&to), Visit::Saved);
                 let name = to.file_name().unwrap_or_default().to_string_lossy().into_owned();
                 self.api_files
@@ -138,11 +137,10 @@ impl Broker {
                     .get_mut(&handle)
                     .ok_or_else(|| FfError::invalid("Open this API project again or save a copy."))?;
                 let project = for_storage(project)?;
-                match replace_project(&self.scratch, to, &project, Some(identity)) {
+                *identity = match replace_project(&self.scratch, to, &project, Some(identity)) {
                     Err(FfError::InputChanged) => return to_json(serde_json::json!({"changed":true})),
                     other => other?,
-                }
-                *identity = ff_export::Identity::of(to)?;
+                };
                 let saved = to.clone();
                 drop(files);
                 self.history.add(std::slice::from_ref(&saved), Visit::Saved);
@@ -253,7 +251,7 @@ impl Broker {
 }
 
 /// A secret field has no value in the storage type. Never persist a resolved request.
-fn save_project(scratch: &Path, to: &Path, project: ApiProject) -> Result<()> {
+fn save_project(scratch: &Path, to: &Path, project: ApiProject) -> Result<ff_export::Identity> {
     replace_project(scratch, to, &project, None)
 }
 
@@ -262,7 +260,7 @@ fn replace_project(
     to: &Path,
     project: &ApiProject,
     original: Option<&ff_export::Identity>,
-) -> Result<()> {
+) -> Result<ff_export::Identity> {
     if project.requests.is_empty() || project.environments.is_empty() {
         return Err(FfError::invalid("Keep at least one request and one environment."));
     }
@@ -278,13 +276,14 @@ fn replace_project(
     let staged = scratch.join(ff_jobs::id());
     std::fs::write(&staged, bytes)?;
     // publish verifies a sibling copy by reading it back, then rechecks the input
-    // identity immediately before the atomic rename.
+    // identity immediately before the atomic rename. The identity it gives back is
+    // that of the copy, so an outside change right after the rename is not taken as ours.
     let result = match original {
-        Some(id) => ff_export::publish(&staged, dir, name, Conflict::Replace, &[(to.to_owned(), id.clone())]),
-        None => ff_export::publish(&staged, dir, name, Conflict::Ask, &[]),
+        Some(id) => ff_export::publish_known(&staged, dir, name, Conflict::Replace, &[(to.to_owned(), id.clone())]),
+        None => ff_export::publish_known(&staged, dir, name, Conflict::Ask, &[]),
     };
     let _ = std::fs::remove_file(staged);
-    result.map(|_| ())
+    result?.1.ok_or(FfError::DestinationExists)
 }
 
 pub(crate) const DRAFT: &str = "api-draft.json";
@@ -383,6 +382,34 @@ mod project_tests {
         assert!(replace_project(dir.path(), &file, &current, Some(&next)).is_err());
         assert_eq!(fs::read(&file).unwrap(), b"outside edits");
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_change_right_after_a_save_is_not_taken_as_our_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let file = dir.path().join("Orders.json");
+        let mut project = for_storage(old()).unwrap();
+        for round in 0..60 {
+            fs::write(&file, "before").unwrap();
+            let first = Identity::of(&file).unwrap();
+            project.name = format!("Round {round}");
+            let known = std::thread::scope(|s| {
+                // Another program writes as soon as it sees the new file.
+                let outside = s.spawn(|| {
+                    while fs::read(&file).is_ok_and(|now| now == b"before") {}
+                    fs::write(&file, "outside edits").unwrap();
+                });
+                let known = replace_project(scratch.path(), &file, &project, Some(&first)).unwrap();
+                outside.join().unwrap();
+                known
+            });
+            assert!(matches!(
+                replace_project(scratch.path(), &file, &project, Some(&known)),
+                Err(FfError::InputChanged)
+            ));
+            assert_eq!(fs::read(&file).unwrap(), b"outside edits");
+        }
     }
 
     #[test]

@@ -1,10 +1,12 @@
 import { readJson, type JsonNode } from '@/lib/exact_json';
 import type { MockRoute } from '@/bindings/MockRoute';
 import type { ApiSignIn } from '@/bindings/ApiSignIn';
+import type { ApiCheck } from '@/bindings/ApiCheck';
 import type { ApiProject } from '@/bindings/ApiProject';
 import type { ApiEnvironment } from '@/bindings/ApiEnvironment';
 import type { ApiRequest } from '@/bindings/ApiRequest';
 import type { ApiField } from '@/bindings/ApiField';
+import { fieldSteps } from './path';
 import { isSecretEnvKey, isSecretHeaderName, isSecretQueryParam } from '@/lib/devtools';
 
 export type Secrets = Map<ApiField, string>;
@@ -13,6 +15,10 @@ export const languages = ['cURL', 'JavaScript', 'PHP', 'Laravel', 'Python', 'Dar
 export type Language = (typeof languages)[number];
 type Plain = Extract<ApiField, { kind: 'plain' }>;
 type VisibleRequest = Omit<ApiRequest, 'headers' | 'query'> & { headers: Plain[]; query: Plain[] };
+/** Values from an answer or a table. Braces in them are text, so that an answer can never name a secret and receive it. */
+export const asWritten = new WeakSet<ApiField>();
+/** How many variables may follow each other inside their values. */
+const deepest = 16;
 const variable = /\{\{\s*([^{}\r\n]{1,128}?)\s*\}\}/g;
 
 export function blankRequest(): ApiRequest {
@@ -47,6 +53,15 @@ function persisted(field: ApiField): ApiField {
   return { kind: 'plain', name, value: field.value };
 }
 
+export function storedRequest(request: ApiRequest): ApiRequest {
+  return {
+    ...request,
+    fields: request.fields?.map(persisted),
+    headers: request.headers.map(persisted),
+    query: request.query.map(persisted),
+  };
+}
+
 /** Copy only stored fields. Runtime substitutions and the secret map never belong to this object. */
 export function serializable(project: ApiProject): ApiProject {
   return {
@@ -60,12 +75,7 @@ export function serializable(project: ApiProject): ApiProject {
       protected: e.protected,
       variables: e.variables.map(persisted),
     })),
-    requests: project.requests.map((r) => ({
-      ...r,
-      fields: r.fields?.map(persisted),
-      headers: r.headers.map(persisted),
-      query: r.query.map(persisted),
-    })),
+    requests: project.requests.map(storedRequest),
     routes: project.routes.map((r) => ({ ...r, headers: r.headers.map(persisted) })),
     samples: project.samples,
   };
@@ -166,19 +176,24 @@ export function unsafeRoute(route: MockRoute) {
     addressCredential(route.path) ||
     pasted(route.body) ||
     route.when?.some(
-      ({ field, equals }) => field.split('.').some(sensitive) || pastedField({ kind: 'plain', name: field, value: equals }),
+      ({ field, equals }) => fieldSteps(field).some(sensitive) || pastedField({ kind: 'plain', name: field, value: equals }),
     ) ||
     route.headers.some((field) => field.kind === 'secret' || sensitive(field.name) || pastedField(field))
   );
 }
 
-/** Keep credentials in temporary fields even when pasted directly into a request. */
-export function inlineCredential(request: ApiRequest): boolean {
-  if (request.fields?.some(pastedField) || pasted(request.variables ?? '') || pasted(request.description ?? '')) return true;
-  if (request.headers.some(pastedField) || request.query.some(pastedField) || addressCredential(request.address)) return true;
-  if (request.format === 'form') return params(request.body);
-  return pasted(request.body);
+/** The part of a request that holds a credential itself, or nothing. */
+function credentialPart(request: ApiRequest): string {
+  if (addressCredential(request.address)) return 'address';
+  if (request.query.some(pastedField)) return 'query';
+  if (request.headers.some(pastedField)) return 'headers';
+  if (request.fields?.some(pastedField) || (request.format === 'form' ? params(request.body) : pasted(request.body)))
+    return 'body';
+  if (pasted(request.variables ?? '')) return 'GraphQL variables';
+  return pasted(request.description ?? '') ? 'notes' : '';
 }
+/** Keep credentials in temporary fields even when pasted directly into a request. */
+export const inlineCredential = (request: ApiRequest) => !!credentialPart(request);
 
 /** Request settings win. An explicit “none” also stops inheritance. */
 export function readyRequest(project: ApiProject, index: number): ApiRequest {
@@ -205,49 +220,88 @@ function unsafeSignIn(signIn: ApiSignIn) {
 }
 /** Save and open cover every environment, including ones hidden in the editor. */
 export function projectProblem(project: ApiProject, values: Secrets = new Map()): string {
+  const { text = '', place = '' } = secretProblem(project, values) ?? {};
+  return text && place ? text + ' Look at ' + place + '.' : text;
+}
+/** What keeps a project from being saved or opened, and its place. A name can hold the secret, so a place is a number. */
+export function secretProblem(project: ApiProject, values: Secrets = new Map()): { text: string; place: string } | undefined {
   const snapshot = serializable(project);
   const known = [...values.values()].filter(Boolean);
   function unsafe(value: unknown): boolean {
     if (typeof value === 'string') return known.some((v) => value === v || (v.length >= 4 && value.includes(v)));
     return !!value && typeof value === 'object' && Object.values(value).some(unsafe);
   }
-  if (known.length && unsafe(snapshot)) return 'Move passwords and tokens into a secret variable before saving.';
-  const signIn = [...project.requests, ...(project.groups ?? [])]
-    .map((item) => item.signIn)
-    .filter((s): s is ApiSignIn => !!s && s.kind !== 'none');
-  const slots = new Set(signIn.map((s) => s.slot.trim()).filter(Boolean));
-  if (
-    signIn.some(unsafeSignIn) ||
-    project.environments.some((env) => env.variables.some((f) => f.kind === 'plain' && !!f.value && slots.has(f.name.trim())))
-  )
-    return 'Use a secret variable for sign-in. Remove credentials from the server address.';
-  const names = [
-    project.name,
-    ...project.requests.map((r) => r.name),
-    ...project.environments.map((e) => e.name),
-    ...(project.folders ?? []).flat(),
-    ...(project.groups ?? []).flatMap((g) => g.path),
-  ];
-  if (
-    names.some(pasted) ||
-    (project.checks ?? [])
-      .flat()
-      .some(
-        ({ kind, field, value }) =>
-          [kind, field, value].some(pasted) ||
-          (kind !== 'capture' && literal(field.split('.').at(-1) ?? field, value)) ||
-          (kind === 'capture' && (sensitive(value) || field.split('.').some(sensitive))),
-      )
-  )
-    return 'Remove secret values from names, folders and checks.';
-  if (project.routes.some(unsafeRoute)) return 'Remove secrets from mock paths, headers and responses.';
+  const move = 'Move passwords and tokens into a secret variable before saving.';
+  const nth = (name: string, at: number) => (at < 0 ? '' : name + ' ' + (at + 1));
+  if (known.length && unsafe(snapshot)) {
+    const place =
+      nth('request', snapshot.requests.findIndex(unsafe)) ||
+      nth('environment', snapshot.environments.findIndex(unsafe)) ||
+      nth('mock route', snapshot.routes.findIndex(unsafe));
+    return { text: move, place };
+  }
+  const signs = (list: { signIn?: ApiSignIn }[]) => list.map((item) => item.signIn).filter((s) => s && s.kind !== 'none');
+  const slots = new Set([...signs(project.requests), ...signs(project.groups ?? [])].map((s) => s!.slot.trim()).filter(Boolean));
+  const open = (item: { signIn?: ApiSignIn }) => !!item.signIn && unsafeSignIn(item.signIn);
+  const sign =
+    nth('request', project.requests.findIndex(open)) ||
+    nth('folder', project.groups?.findIndex(open) ?? -1) ||
+    nth(
+      'environment',
+      project.environments.findIndex((env) =>
+        env.variables.some((f) => f.kind === 'plain' && !!f.value && slots.has(f.name.trim())),
+      ),
+    );
+  if (sign) return { text: 'Use a secret variable for sign-in. Remove credentials from the server address.', place: sign };
+  const unsafeCheck = ({ kind, field, value }: ApiCheck) =>
+    [kind, field, value].some(pasted) ||
+    (kind !== 'capture' && literal(fieldSteps(field).at(-1) ?? field, value)) ||
+    (kind === 'capture' && (sensitive(value) || fieldSteps(field).some(sensitive)));
+  const named =
+    (pasted(project.name) && 'the project name') ||
+    nth(
+      'request',
+      project.requests.findIndex(
+        (r, i) => pasted(r.name) || project.folders?.[i]?.some(pasted) || project.checks?.[i]?.some(unsafeCheck),
+      ),
+    ) ||
+    nth(
+      'environment',
+      project.environments.findIndex((e) => pasted(e.name)),
+    ) ||
+    nth('folder', project.groups?.findIndex((g) => g.path.some(pasted)) ?? -1);
+  if (named) return { text: 'Remove secret values from names, folders and checks.', place: named };
+  const route = project.routes.findIndex(unsafeRoute);
+  if (route >= 0) return { text: 'Remove secrets from mock paths, headers and responses.', place: nth('mock route', route) };
+  const environment = project.environments.findIndex((env) => env.variables.some(pastedField));
+  if (environment >= 0) return { text: move, place: nth('environment', environment) };
   const variables = project.environments.filter((env) => env.variables.some((field) => field.kind === 'plain'));
-  const check = (request: ApiRequest) =>
-    inlineCredential(request) ||
-    (JSON.stringify(request).includes('{{') && variables.some((env) => prepare(request, env, new Map()).blocked));
-  if (project.environments.some((env) => env.variables.some(pastedField)) || project.requests.some(check))
-    return 'Move passwords and tokens into a secret variable before saving.';
-  return '';
+  for (const [i, request] of project.requests.entries()) {
+    const part = credentialPart(request);
+    if (part) return { text: move, place: nth('request', i) + ', ' + part };
+    if (JSON.stringify(request).includes('{{') && variables.some((env) => prepare(request, env, new Map()).blocked))
+      return { text: move, place: nth('request', i) };
+  }
+}
+
+const namesIn = (text: string) => Array.from(text.matchAll(variable), (m) => m[1]!);
+/**
+ * The names between double braces in a request, each once and in the order they are written. The names inside the values of
+ * `list` follow them.
+ */
+export function usedVariables(request: ApiRequest, list: readonly ApiField[] = []) {
+  const { address, query, headers, body, fields, variables, format, signIn } = request;
+  const texts = [address, body, format === 'graphql' ? (variables ?? '') : ''];
+  for (const f of [...query, ...headers, ...(fields ?? [])]) texts.push(f.name, f.kind === 'plain' ? f.value : '');
+  if (signIn && signIn.kind !== 'none') texts.push('{{' + signIn.slot + '}}');
+  const names = new Set(texts.flatMap(namesIn));
+  const values = new Map(list.map((f) => [f.name.trim(), f]));
+  // A set also visits what is added while it is read, and each name only once.
+  for (const name of names) {
+    const field = values.get(name);
+    if (field?.kind === 'plain' && !asWritten.has(field)) for (const inner of namesIn(field.value)) names.add(inner);
+  }
+  return [...names];
 }
 
 export function prepare(input: ApiRequest, environment: ApiEnvironment, values: Secrets) {
@@ -264,26 +318,42 @@ export function prepare(input: ApiRequest, environment: ApiEnvironment, values: 
   function resolve(preview: boolean): VisibleRequest {
     // Limit expansion even when a short project repeats one very large variable many times.
     let budget = 4 << 20;
-    function value(field: ApiField | undefined, name: string) {
+    /** `through` holds the variables whose values lead here. */
+    function value(field: ApiField | undefined, name: string, through: ApiField[] = []): string {
       const privateValue = field?.kind === 'secret';
       const text = privateValue ? values.get(field) : field?.value;
-      if (!text) missing.add(name);
-      if (!text || (privateValue && preview)) return '{{' + name + '}}';
+      const outer = through.find((f) => f.kind === 'secret');
+      // A name inside a secret value is a part of the secret. Say which secret, not what is in it.
+      if (!text && outer) problems.add('The value of ' + outer.name.trim() + ' uses a variable that has no value.');
+      else if (!text) missing.add(name);
+      if (!text || !field || (privateValue && preview)) return '{{' + name + '}}';
+      const round = through.includes(field);
+      if (round || through.length >= deepest) {
+        const place = (outer ?? (round ? field : through.at(-1)!)).name.trim();
+        problems.add(
+          round
+            ? 'The value of ' + place + ' leads back to itself. Enter it without that variable.'
+            : 'Use fewer variables inside the value of ' + place + '.',
+        );
+        return '{{' + name + '}}';
+      }
       budget -= text.length;
       if (budget < 0) {
         problems.add('Use a smaller request.');
         return '';
       }
-      return text;
+      if (asWritten.has(field)) return text;
+      const whole = expand(text, [...through, field]);
+      if (privateValue) secrets.add(whole);
+      return whole;
     }
-    const expand = (source: string) => source.replace(variable, (_, name: string) => value(variables.get(name), name));
+    const expand = (source: string, through?: ApiField[]) =>
+      source.replace(variable, (_, name: string) => value(variables.get(name), name, through));
     function fields(list: ApiField[]): Plain[] {
       return list.map((f) => {
         const name = expand(f.name).trim();
         if (!name) problems.add('Give each field a name.');
-        const raw = f.kind === 'secret' ? value(f, f.name) : f.value;
-        const substitute = f.kind === 'plain' || (!preview && !!values.get(f));
-        return { kind: 'plain', name, value: substitute ? expand(raw) : raw };
+        return { kind: 'plain', name, value: f.kind === 'secret' ? value(f, f.name) : expand(f.value) };
       });
     }
     const sign = input.signIn;
