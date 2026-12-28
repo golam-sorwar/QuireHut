@@ -587,6 +587,10 @@ Choose **+** for a new tab or the lock for a **Private tab**. Private tabs skip 
 
 In an interactive HTTPS tab in the Linux preview, enter an address or search and choose **Browse in this tab** to keep using its cookies and site storage. Save any unfinished edits first. Choose **New session** to leave that page open and start with separate storage. **Reader Mode** opens a separate reading tab.
 
+To keep a website open while you follow a link in the Linux preview, right-click the link and choose **Open link in new tab…**. You can also use Ctrl+click or middle-click. Check the address, then choose **Browse in new tab** or **Reader Mode**. Escape returns to the original page. The new tab has a separate sign-in. Starting from a private tab keeps the new tab private.
+
+This action appears for eligible public HTTPS links. If a link needs your existing sign-in, follow it normally in the original tab. Some links contain private information or use a format Browser cannot check. Browser leaves those out of the new-tab menu. Review the full address before opening it in another browser.
+
 If the site warns about unsaved changes, **Stay** keeps the page open. Enter on the default button or Escape also keeps it open. Choose **Leave** only when you are ready to discard changes. Some sites never warn you. Save your draft before you close or reset a session.
 
 In the Linux preview, select **Blocked** or **Load failed** in the address bar for details. **Review site…** shows the current page’s address before you decide whether to open it in your default browser. Check the address first. A blocked link may point somewhere else. You may need to sign in again. Press Escape to dismiss the details.

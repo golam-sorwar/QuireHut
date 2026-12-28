@@ -1,16 +1,21 @@
 //! Selection review starts in a native context menu. A page cannot request
 //! generation or receive a suggestion before the user chooses Replace.
-use super::{editor, Action};
-use gtk::gio;
+use super::{editor, link_gtk::Links, Action};
+use gtk::{gio, prelude::WidgetExt};
 use javascriptcore::ValueExt;
 use std::{cell::Cell, rc::Rc};
 use tao::event_loop::EventLoopProxy;
 use webkit2gtk::{ContextMenuExt, ContextMenuItem, HitTestResultExt, UserContentManagerExt, WebView, WebViewExt};
 const WORLD: &str = "QuireHutSelection";
-pub(super) fn install(view: &WebView, channel: EventLoopProxy<Action>, tab: u64) -> Rc<Cell<bool>> {
+pub(super) fn install(
+    view: &WebView,
+    channel: EventLoopProxy<Action>,
+    tab: u64,
+    links: Option<Rc<Links>>,
+) -> Rc<Cell<bool>> {
     let enabled = Rc::new(Cell::new(false));
     let active = enabled.clone();
-    view.connect_context_menu(move |_, menu, _, hit| {
+    view.connect_context_menu(move |view, menu, _, hit| {
         use webkit2gtk::{ContextMenuAction as Edit, ContextMenuItemExt};
         let safe: Vec<_> = menu
             .items()
@@ -23,11 +28,15 @@ pub(super) fn install(view: &WebView, channel: EventLoopProxy<Action>, tab: u64)
             })
             .collect();
         menu.remove_all();
+        let link = view.is_drawable() && links.as_ref().is_some_and(|links| links.menu(menu, hit));
+        if link && !safe.is_empty() {
+            menu.append(&ContextMenuItem::new_separator());
+        }
         if !active.get() || !hit.context_is_editable() || !hit.context_is_selection() {
             for action in &safe {
                 menu.append(action);
             }
-            return safe.is_empty();
+            return !link && safe.is_empty();
         }
         let item = gio::SimpleAction::new("rewrite", None);
         let tx = channel.clone();

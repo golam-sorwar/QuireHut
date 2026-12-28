@@ -30,6 +30,14 @@ a reset and verify Student remains. Confirm Reset session, then visit the
 same page from the blank tab. Expect Guest. Reload the first tab and check
 that Admin remains. Avoid real credentials and accounts for these checks.
 
+On HTTPS, choose Admin, then request Same page in a new tab from its link
+menu. Cancel the review. Expect no new page event. Repeat and approve the
+reviewed /class address. Expect Guest in all four fields before choosing
+Student. Reload the original tab and verify Admin remains. Also try Other
+site and check the destination before opening. Restricted link must never
+open a new session or send a request. An unexpected restricted-link event
+means the protected URL reached the fixture.
+
 In either mode, replace /class with /draft. Type fictional text, follow
 the link and choose Stay. Verify the text is intact. Repeat and choose
 Leave, then expect a page request for /class. In a fresh draft, choose
@@ -177,7 +185,7 @@ section h2 { margin:0 }
     · <a href="/redirect">Redirect to other site</a> · <a href="/local">Blocked redirect</a>
     · <a href="/class" target="_blank" rel="noopener">Blocked pop-up</a></p>
   <label><input id="edit" type="checkbox"> Simulate a page edit after 4 seconds</label>
-  <p><a href="/downloads">Download checks</a></p>
+  <p><a href="/downloads">Download checks</a> · <a href="/class?code=fictional">Restricted link</a></p>
 </section>
 <script>
 document.getElementById('select').onclick = () => {
@@ -359,6 +367,9 @@ class Classroom(QuietHandler):
             host = self.headers.get("Host", "").removesuffix(":443")
             if host not in HTTPS_HOSTS:
                 return self.reply("Fixture only", status=403)
+            if self.path == "/class?code=fictional":
+                report(stage="unexpected", kind="restricted-link")
+                return self.reply("Restricted fixture link", status=403)
             if self.path in ATTACHMENTS:
                 return self.attachment(ATTACHMENTS[self.path])
             if self.path in ("/downloads", "/automatic"):

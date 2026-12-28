@@ -126,3 +126,5 @@ In [three Linux development runs](benchmarks.md#browser-preview-on-linux), media
 In the separate [Linux project session check](benchmarks.md#linux-project-sessions), the standalone debug helper used a median 172.68 MiB PSS when blank and 274.36 MiB with two local sessions. The pages were loaded from a small test application. These totals do not estimate memory use on general websites.
 
 In [30 later Linux debug runs](benchmarks.md#browser-helper-with-the-standard-tab-controls), median Browser readiness was 1.29 seconds, with a median 173.1 MiB for a blank tab. A separate 60-second sample measured 1.82% of one core at idle. Both readiness and idle use missed the early goals. No helper descendants remained at 5, 30 or 60 seconds after the final close. These figures exclude the main window.
+
+In [three runs with four interactive HTTPS tabs](benchmarks.md#opening-links-in-separate-sessions), the standalone Linux debug helper used a median 366.6 MiB PSS. Median readiness was 919 ms and shutdown took 19 ms. Each tab had its own temporary sign-in store. All pages used a small isolated fixture. Results on complex websites may differ.

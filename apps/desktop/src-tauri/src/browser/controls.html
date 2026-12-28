@@ -364,10 +364,11 @@
   </div>
   <p id="webDisclosure">Opening this address shares your request with the site. For searches, the search engine receives your query and may retain it.</p>
   <p id="browseMode" hidden>Browse runs scripts and uses cookies in this session. Sites can connect to other services.</p>
+  <p id="linkNote" hidden>The original tab stays open. The new tab starts without its cookies.</p>
   <p id="reuseNote" hidden>Browsing in this tab keeps your session but may discard unsaved changes. Choose New session to leave the page open with its own sign-in.</p>
   <p id="mode">Reader Mode shows text without scripts or cookies. Some sites need interactive browsing.</p>
   <p id="outsideOnly" hidden>This action opens a separate browser window or tab.</p>
-  <p>For sign-ins or calls that need more access, open in your default browser. Your cookies stay separate.</p>
+  <p id="signInHelp">For sign-ins or calls that need more access, open in your default browser. Your cookies stay separate.</p>
   <div class="buttons">
     <button class="primary" id="local" hidden><svg aria-hidden="true"><use href="#shield"/></svg>Open isolated session</button>
     <button class="primary" id="browse" hidden><svg aria-hidden="true"><use href="#globe"/></svg><span>Browse</span></button>
@@ -1140,15 +1141,18 @@ function render(next, failed) {
   byId('warning').hidden = !review || !nav.review.startsWith('http:');
   byId('mode').hidden = nav.external || localReview;
   byId('browse').hidden = byId('browseMode').hidden = !interactive;
-  const reuse = interactive && nav.reuse === true;
+  const newTab = review && nav.newTab === true;
+  byId('linkNote').hidden = !newTab;
+  const reuse = interactive && !newTab && nav.reuse === true;
   byId('fresh').hidden = byId('reuseNote').hidden = !reuse;
-  byId('browse').querySelector('span').textContent = reuse ? 'Browse in this tab' : 'Browse';
+  byId('browse').querySelector('span').textContent = reuse ? 'Browse in this tab' : newTab ? 'Browse in new tab' : 'Browse';
   byId('read').classList.toggle('primary',!interactive);
   byId('localMode').hidden = !localReview;
-  byId('webDisclosure').hidden = localReview;
+  byId('webDisclosure').hidden = localReview || newTab;
+  byId('signInHelp').hidden = newTab;
   byId('outsideOnly').hidden = !nav.external || localReview;
   byId('question').textContent = localReview ? 'Open this local project?' :
-      nav.external ? 'Open in your default browser?' : 'Open this address?';
+      nav.external ? 'Open in your default browser?' : newTab ? privateTab ? 'Open link in a new private tab?' : 'Open link in a new tab?' : 'Open this address?';
   byId('read').hidden = nav.external || localReview;
   byId('local').hidden = !localReview;
   setApproval(review);

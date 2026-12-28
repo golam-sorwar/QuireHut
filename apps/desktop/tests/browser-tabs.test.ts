@@ -454,6 +454,32 @@ describe('Browser tabs and library', () => {
     expect(sent).toEqual(['browse:3']);
   });
 
+  it('reviews links without reusing the original sign-in or starting a request on display', () => {
+    const { el, reader, nav, sent, click, render, key } = setup();
+    const review = 'https://other.example.org/class';
+    const proposal = { ...nav, interactive: true, review, serial: 21, newTab: true };
+    const source = { ...reader, live: true };
+    render({ active: null, readers: [source], nav: proposal });
+    expect(el('#question').textContent).toBe('Open link in a new tab?');
+    expect(el('#destination').textContent).toBe(review);
+    expect(el('#browse').textContent).toContain('Browse in new tab');
+    expect(el('#linkNote').hidden).toBe(false);
+    expect(el('#reuseNote').hidden).toBe(true);
+    expect(el('#fresh').hidden).toBe(true);
+    expect(sent).toEqual([]);
+    key('Escape', false);
+    expect(sent).toEqual(['cancel']);
+    render({ active: null, readers: [{ ...source, private: true }], nav: { ...proposal, serial: 23 } });
+    expect(el('#question').textContent).toBe('Open link in a new private tab?');
+    click('#browse');
+    click('#browse');
+    click('#outside');
+    expect(sent).toEqual(['cancel', 'browse:23']);
+    render({ active: 'Web', readers: [source], nav });
+    expect(el('#linkNote').hidden).toBe(true);
+    expect(el('#destination').textContent).toBe('');
+  });
+
   it('explains a blocked link without sending a query, exposing page markup or opening anything', () => {
     const { dom, reader, render, nav, address, sent, el, click, key } = setup();
     const live = { ...reader, live: true };

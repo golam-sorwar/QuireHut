@@ -15,6 +15,8 @@ use wry::WebView;
 pub enum Request {
     Submit(String, String),
     Follow(u64, String),
+    #[cfg(all(target_os = "linux", feature = "project-preview"))]
+    Link(u64, u64, Url),
     Confirm(u64, bool),
     Local(u64),
     Browse(u64),
@@ -69,6 +71,7 @@ struct Review {
     external: bool,
     index: Option<usize>,
     session: Option<u64>,
+    new_tab_from: Option<u64>,
 }
 
 #[derive(Default)]
@@ -87,8 +90,26 @@ impl Navigation {
                 *id != self.serial
                     || self.task.is_some()
                     || self.pending.is_none()
+                    || self.pending.as_ref().and_then(|p| p.new_tab_from).is_some_and(|id| {
+                        tabs.readers.active().id != id || tabs.selected.is_some() || tabs.resources || tabs.library_open
+                    })
                     || (self.session().is_some() && !self.can_resume(tabs))
                     || (matches!(req, Request::Fresh(_)) && !self.can_resume(tabs))
+            }
+            #[cfg(all(target_os = "linux", feature = "project-preview"))]
+            Request::Link(id, revision, _) => {
+                let tab = tabs.readers.active();
+                tabs.selected != Some(Page::Web)
+                    || tabs.resources
+                    || tabs.library_open
+                    || tabs.dialog
+                    || *id != tab.id
+                    || self.reviewing()
+                    || !tab
+                        .project
+                        .as_ref()
+                        .and_then(|p| p.session.links.as_ref())
+                        .is_some_and(|source| source.current(*revision))
             }
             Request::Follow(doc, _) => {
                 tabs.selected != Some(Page::Web)
@@ -207,6 +228,9 @@ impl Navigation {
             tabs.selected = None;
         }
     }
+    pub fn link_review(&self) -> bool {
+        self.pending.as_ref().is_some_and(|p| p.new_tab_from.is_some())
+    }
     pub fn reviewing(&self) -> bool {
         self.pending.is_some() || !self.message.is_empty()
     }
@@ -226,6 +250,7 @@ impl Navigation {
             "current": project.map(|p|p.origin()).or_else(||tabs.in_reader().then(|| t.url()).flatten().map(ToString::to_string)),
             "interactive": self.interactive_allowed(tabs),
             "reuse": self.can_resume(tabs),
+            "newTab":self.link_review(),
             "serial":self.serial,
             "loading":self.task.is_some() || status.loading,
             "blocked":status.blocked,
@@ -283,6 +308,7 @@ impl Navigation {
             external,
             index,
             session: None,
+            new_tab_from: None,
         });
     }
 
@@ -310,6 +336,15 @@ impl Navigation {
                 self.review(intent, None);
                 if let Some(review) = self.pending.as_mut().filter(|_| reuse) {
                     review.session = Some(tabs.readers.active().id);
+                }
+            }
+            #[cfg(all(target_os = "linux", feature = "project-preview"))]
+            Request::Link(id, _, url) => {
+                // Retain the source until confirmation. Browse and Reader both
+                // allocate a new tab with the source's private setting.
+                self.review(Intent::Read(url), None);
+                if let Some(review) = self.pending.as_mut() {
+                    review.new_tab_from = Some(id);
                 }
             }
             Request::Follow(_, link) => {
@@ -419,6 +454,7 @@ impl Navigation {
                 if tabs.readers.active().project.is_some() {
                     tabs.start(tabs.private());
                     review.session = None;
+                    review.new_tab_from = None;
                 }
                 let channel = proxy.clone();
                 self.message = "";
@@ -537,6 +573,26 @@ mod tests {
         assert!(nav.stale(&Request::Fresh(id), &tabs));
         assert!(nav.stale(&Request::Confirm(id, false), &tabs));
         assert!(!nav.snapshot(&tabs)["reuse"].as_bool().unwrap());
+    }
+
+    #[test]
+    fn native_link_review_is_single_use_and_bound_to_the_original_tab() {
+        let mut tabs = Tabs::<()>::default();
+        let mut nav = Navigation::default();
+        assert!(parse("link:1:https://example.org").is_none());
+        nav.review(classify("https://example.org/page", ""), None);
+        nav.pending.as_mut().unwrap().new_tab_from = Some(tabs.readers.active().id);
+        let id = nav.serial;
+        assert_eq!(nav.snapshot(&tabs)["newTab"], true);
+        assert_eq!(nav.snapshot(&tabs)["reuse"], false);
+        assert!(!nav.stale(&Request::Browse(id), &tabs));
+        tabs.resources = true;
+        assert!(nav.stale(&Request::Confirm(id, true), &tabs));
+        tabs.start(true);
+        assert!(nav.stale(&Request::Browse(id), &tabs));
+        assert!(nav.stale(&Request::Confirm(id, false), &tabs));
+        nav.cancel();
+        assert!(nav.stale(&Request::Confirm(id, true), &tabs));
     }
 
     #[test]

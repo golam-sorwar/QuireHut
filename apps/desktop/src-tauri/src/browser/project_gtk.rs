@@ -2,6 +2,7 @@ use super::super::{
     attachments::Picker,
     downloads::Downloads,
     leave::Guard,
+    link_gtk::{LinkDecision, Links},
     local_proxy::{permitted, LocalProxy},
     public_proxy::PublicProxy,
     reader, Action, Host, Result,
@@ -26,6 +27,7 @@ pub(in crate::browser) struct Session {
     pub(in crate::browser) writing: Rc<Cell<bool>>,
     picker: Option<Rc<Picker>>,
     guard: Rc<Guard>,
+    pub(in crate::browser) links: Option<Rc<Links>>,
     pub(in crate::browser) downloads: Option<Rc<Downloads>>,
     _local: Option<LocalProxy>,
     _public: Option<PublicProxy>,
@@ -172,7 +174,8 @@ impl Session {
             None
         });
         view.connect_enter_fullscreen(|_| true);
-        let writing = super::super::selection::install(&view, channel.clone(), id);
+        let links = live.then(|| Links::install(&view, id, channel.clone()));
+        let writing = super::super::selection::install(&view, channel.clone(), id, links.clone());
         if let Some(relay) = &public {
             relay.install_auth(&view);
         } else if let Some(relay) = &local {
@@ -195,6 +198,7 @@ impl Session {
         view.connect_show_notification(|_, _| true);
         let origin = url.clone();
         let transfers = downloads.clone();
+        let clicks = links.clone();
         view.connect_decide_policy(move |page, decision, kind| {
             let mut gesture = false;
             let request = match kind {
@@ -203,6 +207,10 @@ impl Session {
                     .and_then(|p| p.navigation_action())
                     .and_then(|mut action| {
                         gesture = action.is_user_gesture();
+                        if let Some(result) = clicks.as_ref().and_then(|c| c.modified(page, &mut action)) {
+                            gesture &= matches!(result, LinkDecision::Block);
+                            return None;
+                        }
                         if kind == PolicyDecisionType::NewWindowAction {
                             return None;
                         }
@@ -313,6 +321,7 @@ impl Session {
             writing,
             picker,
             guard,
+            links,
             downloads,
             _local: local,
             _public: public,

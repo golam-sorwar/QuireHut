@@ -11,6 +11,10 @@ mod editor;
 #[cfg(all(target_os = "linux", feature = "project-preview"))]
 mod leave;
 mod library;
+#[cfg(any(test, all(target_os = "linux", feature = "project-preview")))]
+mod link;
+#[cfg(all(target_os = "linux", feature = "project-preview"))]
+mod link_gtk;
 #[cfg(all(target_os = "linux", feature = "project-preview"))]
 mod local_proxy;
 mod navigation;
@@ -265,11 +269,17 @@ impl<V> Tabs<V> {
         }
     }
 
-    fn title(&self, project_review: bool) -> String {
+    fn title(&self, project_review: bool, link_review: bool) -> String {
         let name = if self.resources {
             "Resources"
         } else if self.library_open {
             "Library"
+        } else if link_review {
+            if self.private() {
+                "Review private link"
+            } else {
+                "Review link"
+            }
         } else if project_review {
             "Review project"
         } else if self.selected == Some(Page::Web) && self.readers.active().project.is_some() {
@@ -810,6 +820,10 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
             }
             action
         };
+        #[cfg(all(target_os = "linux", feature = "project-preview"))]
+        if matches!(&action, Action::Navigate(Request::Link(..))) && editor.target.is_some() {
+            return;
+        }
         if matches!(&action,Action::Navigate(req) if nav.stale(req,&tabs)) {
             return;
         }
@@ -818,7 +832,10 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
         let ready = matches!(action, Action::Ready);
         let restore_focus = matches!(action, Action::Writing(editor::Event::Finish(_)));
         #[cfg(all(target_os = "linux", feature = "project-preview"))]
-        let restore_focus = restore_focus || matches!(action, Action::Writing(editor::Event::Applied(_, true)));
+        let restore_focus = restore_focus || matches!(action, Action::Writing(editor::Event::Applied(_, true)))
+            || (matches!(action, Action::Navigate(Request::Cancel)) && nav.link_review());
+        #[cfg(all(target_os = "linux", feature = "project-preview"))]
+        let focus_review = matches!(action, Action::Navigate(Request::Link(..)));
         #[cfg(all(target_os = "linux", feature = "project-preview"))]
         if editor.source.is_some()
             && (matches!(action, Action::Writing(editor::Event::Enable(false)))
@@ -921,7 +938,13 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
             *flow = ControlFlow::Exit;
             return;
         }
-        host.window.set_title(&tabs.title(nav.local_allowed(&tabs)));
+        // A link gesture originates in another engine view. Focus the
+        // trusted controls before asking the user to review its address.
+        #[cfg(all(target_os = "linux", feature = "project-preview"))]
+        if focus_review {
+            let _ = toolbar.focus();
+        }
+        host.window.set_title(&tabs.title(nav.local_allowed(&tabs), nav.link_review()));
         let mut snapshot = tabs.snapshot();
         tabs.resource_snapshot(&mut snapshot);
         snapshot["examples"] = cfg!(feature = "browser-fixtures").into();
@@ -1024,7 +1047,7 @@ mod tests {
         assert_eq!(tabs.snapshot()["loaded"], serde_json::json!(["Admin", "Student"]));
         assert!(tabs.unloaded);
         assert_eq!(
-            tabs.title(false),
+            tabs.title(false, false),
             "QuireHut Browser · Resources · 2 loaded · 1 unloaded"
         );
         assert!(tabs.select(Page::Guide, || Err("engine unavailable".into())).is_err());

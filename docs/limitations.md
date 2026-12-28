@@ -119,4 +119,6 @@ The standard Browser shows text and links in Reader Mode. Switching tabs can can
 
 The Linux preview opens some interactive sites. Each tab starts a temporary session. Closing it clears that session. Save drafts first. A site can warn you before navigation, but some sites never do. Calls, camera, microphone and notifications are blocked. Only simple file controls on public pages can open the system picker. A site may receive a file as soon as you select it. Only direct attachment links in **Browse** support [saving a download](help.md#save-a-download-in-the-linux-preview).
 
+In the Linux preview, opening a link in a new tab starts a separate sign-in. If the link needs your current account, use the original tab. Some private and encoded addresses are unavailable in the new-tab menu.
+
 Right-click rewriting supports some plain text fields. Use the temporary draft for other fields and review the result before pasting. Browser and Writing Assistant can each be disabled. Only the guide can be removed and reinstalled separately.

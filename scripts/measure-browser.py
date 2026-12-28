@@ -4,7 +4,9 @@ Run with xdotool on PATH and 100% scaling. The default opens the normal
 toolbar and tests lazy tabs without making requests. --project checks two
 synthetic roles against a local server. Add --reset-session to exercise the
 trusted session reset controls. --draft verifies native leave warnings on a
-local project. --fixtures requires browser-fixtures.
+local project. --fixtures requires browser-fixtures. --links takes the
+JSON lines log of a running browser-fixture.py --https in a disposable
+network namespace. Use the isolated setup in that script at 100% scale.
 Transition times include X11 input delivery and native window-title observation.
 Neither the readiness handshake nor a title change measures time to first paint.
 Output is JSON lines. A cycle includes a full helper restart. Example:
@@ -321,6 +323,111 @@ def project_check(process, window, cycle, reset, draft):
             server.terminate()
 
 
+def link_check(process, window, cycle, log):
+    """Use only the HTTPS acceptance server in a loopback-only namespace."""
+    import socket
+    host = "sample.example.org"
+    address = f"https://{host}/class"
+    if {name for _, name in socket.if_nameindex()} != {"lo"} or socket.gethostbyname(host) != "93.184.216.34":
+        raise RuntimeError("Use the isolated HTTPS fixture described in browser-fixture.py")
+
+    def click(left, top, button=1):
+        x("mousemove", "--window", window, str(left), str(top), "click", str(button))
+
+    def expect(page, count):
+        check_window(process, page, count)
+        sleep(0.3)
+
+    def events():
+        # The server appends a line at a time. Only inspect complete records.
+        data = log.read_text().rpartition("\n")[0]
+        rows = [json.loads(line) for line in data.splitlines()]
+        if not rows or rows[0].get("url") != address or any(r["stage"] == "unexpected" for r in rows):
+            raise RuntimeError("Wrong fixture or unexpected network activity")
+        return [r for r in rows if r["stage"] in ("page", "state")]
+
+    def unchanged():
+        if events() != accepted:
+            raise RuntimeError("A link sent a request before approval")
+
+    def role(name, opened=False):
+        start = monotonic()
+        while monotonic() - start < 10:
+            rows = events()[len(accepted):]
+            if rows and rows[-1]["stage"] == "state":
+                break
+            sleep(0.05)
+        else:
+            raise RuntimeError(f"Timed out waiting for {name}")
+        if opened and (rows[0].get("site") != "sample" or rows[0].get("method") != "GET"):
+            raise RuntimeError("Wrong destination or method")
+        if len(rows) != 1 + int(opened) or not rows[-1]["match"] or any(
+            rows[-1][key] != name for key in ("cookie", "storage", "database", "server")
+        ):
+            raise RuntimeError(f"Wrong store or request count for {name}")
+        accepted.extend(rows)
+        sleep(0.3)
+
+    def approve():
+        x("key", "Tab")
+        sleep(0.2)
+        x("key", "Return")
+
+    def visit(private):
+        click(350, 84)
+        x("key", "ctrl+a")
+        x("type", "--delay", "12", address)
+        x("key", "Return")
+        expect("Private tab" if private else "New tab", 2 if private else 0)
+        unchanged()
+        approve()
+        expect("Website", 3 if private else 1)
+        role("Guest", opened=True)
+
+    accepted = events()
+    if cycle == 1 and accepted:
+        raise RuntimeError("Start the links test with a fresh HTTPS fixture log")
+    visit(False)
+    click(92, 224)
+    role("Admin")
+    click(756, 538, 2)  # A restricted query must not leave this tab.
+    expect("Website", 1)
+    unchanged()
+    click(622, 447, 3)
+    sleep(0.35)
+    x("key", "Down", "Return")
+    expect("Review link", 1)
+    unchanged()
+    x("key", "Escape")
+    expect("Website", 1)
+    unchanged()
+    x("mousemove", "--window", window, "622", "447", "keydown", "ctrl", "click", "1", "keyup", "ctrl")
+    expect("Review link", 1)
+    unchanged()
+    approve()
+    expect("Website", 2)
+    role("Guest", opened=True)
+    click(224, 224)
+    role("Student")
+    x("key", "ctrl+1")
+    sleep(0.4)
+    click(488, 224)
+    role("Admin", opened=True)
+    x("key", "ctrl+shift+p")
+    expect("Private tab", 2)
+    visit(True)
+    click(224, 224)
+    role("Student")
+    click(622, 447, 2)
+    expect("Review private link", 3)
+    unchanged()
+    approve()
+    expect("Website", 4)
+    role("Guest", opened=True)
+    unchanged()
+    report(cycle=cycle, stage="link-review", retained="Admin", fresh="Guest", private_fresh="Guest")
+
+
 def run(options, cycle, home):
     # Match the native launch boundary. Keep loader paths for an extracted
     # test runtime, without inheriting account or credential variables.
@@ -346,7 +453,10 @@ def run(options, cycle, home):
         x("windowfocus", "--sync", window)
         measure(cycle, "blank", options.samples)
 
-        if options.project or options.draft:
+        if options.links:
+            link_check(process, window, cycle, options.links)
+            measure(cycle, "four-web-sessions", options.samples)
+        elif options.project or options.draft:
             project_check(process, window, cycle, options.reset_session, options.draft)
             measure(cycle, "after-draft" if options.draft else "two-project-sessions", options.samples)
         elif options.fixtures:
@@ -413,6 +523,7 @@ def main():
     parser.add_argument("executable", type=Path)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--project", action="store_true", help="Use a Linux project-preview build and two local sign-ins")
+    mode.add_argument("--links", type=Path, help="Read the isolated HTTPS fixture log during native link tests")
     mode.add_argument("--draft", action="store_true", help="Test a local draft in the Linux project preview")
     mode.add_argument("--fixtures", action="store_true", help="Exercise the browser-fixtures build's practice tabs")
     parser.add_argument("--reset-session", action="store_true", help="Test cancellation and reset in --project")
@@ -435,7 +546,8 @@ def main():
         parser.error("Cannot track adopted helper processes.")
     report(stage="configuration", kernel=platform.release(), machine=platform.machine(),
            executable_bytes=args.executable.stat().st_size, cycles=args.cycles, project=args.project,
-           fixtures=args.fixtures, draft=args.draft, reset=args.reset_session, samples=args.samples, after=args.after, each=args.each)
+           fixtures=args.fixtures, draft=args.draft, links=bool(args.links), reset=args.reset_session,
+           samples=args.samples, after=args.after, each=args.each)
     with TemporaryDirectory(prefix="qh-benchmark-") as home:
         for cycle in range(1, args.cycles + 1):
             try:

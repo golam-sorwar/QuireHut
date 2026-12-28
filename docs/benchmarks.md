@@ -258,3 +258,24 @@ Run `python3 scripts/measure-browser.py target/debug/QuireHut --draft --cycles 3
 | Helper shutdown | 32 ms | 32–64 ms |
 
 Across nine one-second samples for each stage, median CPU use was 1.742% of one core on the blank tab and 0% after leaving the draft. Peaks were 6.051% and 0.910%. The blank tab exceeded the provisional CPU and readiness goals. A short sample just after startup cannot establish sustained idle cost. No tracked descendants remained after one second in any run or at 5, 30 and 60 seconds after the last run. These figures cover a standalone debug helper before a final toolbar spacing and tooltip adjustment. They do not measure packaged startup or memory added to an open desktop.
+
+### Opening links in separate sessions
+
+On an isolated Linux X11 display at 100% scale, start the HTTPS server as described in `scripts/browser-fixture.py`. Redirect its output to a new `fixture.jsonl` and run the following from the same loopback-only namespace with the test certificate trusted only there.
+
+```sh
+python3 scripts/measure-browser.py target/debug/QuireHut --links fixture.jsonl --cycles 3 --samples 3 --after 1 5 30 60
+```
+
+Each run rejected a restricted link, cancelled the native link menu’s review and opened an approved link using Ctrl+click. The second tab started as Guest. After a Student sign-in there, the first tab still reported Admin on reload. A middle-click in a private Student tab opened a fresh private session. The fixture checked the cookie, local storage, IndexedDB and server value, using fictional roles. No unexpected request reached the fixture.
+
+| Linux x86-64 debug helper with WebKitGTK 2.52.6 | Median | Range |
+| --- | ---: | ---: |
+| Readiness handshake | 919 ms | 814–1,334 ms |
+| Blank tab process tree PSS | 177.4 MiB | 176.6–179.9 MiB |
+| Four interactive sessions PSS | 366.6 MiB | 366.4–369.3 MiB |
+| Helper shutdown | 19 ms | 16–32 ms |
+
+The nine one-second CPU readings per stage had medians of 3.234% of one logical core at startup and 11.266% just after opening the fourth tab. Peaks were 9.316% and 20.689%. These initial samples include work immediately following a transition. They cannot establish sustained idle usage or a comparison with other browsers.
+
+A separate run with `--samples 15 --after 1 5` averaged 0.716% of one core over the final ten one-second samples with four tabs. The blank window averaged 2.188% over its final ten samples, still above the provisional 0.5% goal. These are short observations on a virtual display. No tracked descendants remained at the one-second checks or at 5, 30 and 60 seconds following the last shutdown of the three-run series.
