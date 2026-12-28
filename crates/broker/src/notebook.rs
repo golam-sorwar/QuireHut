@@ -90,7 +90,7 @@ pub enum NotebookAsk {
 #[derive(Default)]
 pub(crate) struct Notebook(Mutex<Option<Book>>);
 
-// Search the whole text, but return only the title and first non-empty line.
+// Search the whole text, but return only the title and one line to know the note by.
 // Reads and writes still validate the on-disk file, even for cached search hits.
 struct Entry {
     preview: NoteFile,
@@ -100,20 +100,42 @@ struct Entry {
 impl Entry {
     fn from_note(note: &NoteFile, deleted: bool) -> Self {
         let mut preview = note.clone();
-        preview.text = note
-            .text
-            .lines()
-            .find(|line| !line.trim().is_empty())
-            .unwrap_or_default()
-            .chars()
-            .take(160)
-            .collect();
+        preview.text = glance(&note.title, &note.text);
         Self {
             preview,
             search: format!("{}\n{}\n{}", note.title, note.tags.join("\n"), note.text).to_lowercase(),
             deleted,
         }
     }
+}
+/// The first line that says more than the title does, without the Markdown signs around its words.
+fn glance(title: &str, text: &str) -> String {
+    let mut first = String::new();
+    for line in text.lines() {
+        let line = line.trim().trim_start_matches(['#', '>']).trim_start();
+        let line = ["- ", "* ", "+ "]
+            .iter()
+            .find_map(|m| line.strip_prefix(m))
+            .unwrap_or(line);
+        let line = ["[ ] ", "[x] ", "[X] "]
+            .iter()
+            .find_map(|m| line.strip_prefix(m))
+            .unwrap_or(line);
+        // The cut comes first, so that a line of many megabytes costs no more than a short one.
+        let words: String = line.chars().take(200).collect();
+        let words = words.replace("**", "").replace("[[", "").replace("]]", "");
+        let words = words.replace(['*', '`', '|'], " ");
+        let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !words.chars().any(char::is_alphanumeric) {
+            continue;
+        }
+        let words: String = words.chars().take(160).collect();
+        if words != title.trim() {
+            return words;
+        }
+        first = words;
+    }
+    first
 }
 struct Book {
     cache: HashMap<String, Entry>,
@@ -671,5 +693,29 @@ impl Broker {
             NotebookAsk::Asset { data } => to_json(asset(&book.folder, &data)?),
             NotebookAsk::Image { reference } => to_json(image_data(&book.folder, &reference)?),
         }
+    }
+}
+
+#[cfg(test)]
+mod glance_tests {
+    use super::glance;
+
+    #[test]
+    fn a_note_is_known_by_its_first_line_after_the_title() {
+        for (title, text, want) in [
+            (
+                "Garden",
+                "# Garden\n\nWhat to do *before* spring.",
+                "What to do before spring.",
+            ),
+            ("Garden", "# Garden\n", "Garden"),
+            ("Shopping", "- [ ] **Milk** and [[Bread]]", "Milk and Bread"),
+            ("Hours", "| --- | ---: |\n| Work | 6 |", "Work 6"),
+            ("Mine", "snake_case stays", "snake_case stays"),
+            ("Empty", "\n---\n", ""),
+        ] {
+            assert_eq!(glance(title, text), want);
+        }
+        assert_eq!(glance("", &"ż".repeat(5_000_000)).chars().count(), 160);
     }
 }
