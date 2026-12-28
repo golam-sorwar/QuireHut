@@ -16,7 +16,9 @@ const { targets, sources, matches, selected, select, key } = useWiki(
   (links) => emit('links', links),
   () => emit('focus'),
 );
-defineExpose({ key });
+const listId = `note-link-choices-${crypto.randomUUID().slice(0, 8)}`;
+const activeOptionId = computed(() => (matches.value.length ? `${listId}-option-${selected.value}` : undefined));
+defineExpose({ key, listId, activeOptionId });
 const places = computed(() =>
   props.note.links.flatMap((raw, index) => {
     const place = decodeLink(raw);
@@ -84,20 +86,24 @@ function remove(index: number, raw: string) {
 }
 </script>
 <template>
-  <section v-if="matches.length" class="linked choices" aria-label="Link to another note">
-    <h3>Link to another note</h3>
-    <button
-      v-for="(item, i) in matches"
-      :key="item.id"
-      type="button"
-      class="row related"
-      :aria-current="selected === i"
-      @mousedown.prevent
-      @click="select(item)"
-    >
-      <AppIcon name="note" :size="16" /><strong class="clip">{{ nameOf(item) }}</strong>
-      <span class="muted clip">{{ item.text }}</span>
-    </button>
+  <section v-if="matches.length" class="linked choices" :aria-labelledby="listId + '-label'">
+    <h3 :id="listId + '-label'">Link to another note</h3>
+    <div :id="listId" role="listbox" :aria-labelledby="listId + '-label'" :aria-activedescendant="activeOptionId" class="choices-list">
+      <button
+        v-for="(item, i) in matches"
+        :id="`${listId}-option-${i}`"
+        :key="item.id"
+        type="button"
+        role="option"
+        class="row related"
+        :aria-selected="selected === i"
+        @mousedown.prevent
+        @click="select(item)"
+      >
+        <AppIcon name="note" :size="16" /><strong class="clip">{{ nameOf(item) }}</strong>
+        <span class="muted clip">{{ item.text }}</span>
+      </button>
+    </div>
   </section>
   <section v-if="places.length" class="linked" aria-label="Linked places" :aria-busy="busy">
     <h3>Linked places</h3>
@@ -169,6 +175,10 @@ h3 {
 .choices {
   gap: 4px;
 }
+.choices-list {
+  display: grid;
+  gap: 4px;
+}
 .related {
   padding: 4px;
   gap: 8px;
@@ -187,7 +197,8 @@ h3 {
   margin-left: auto;
 }
 .related:hover,
-.related[aria-current='true'] {
+.related[aria-current='true'],
+.related[aria-selected='true'] {
   background: var(--tint);
 }
 .related svg {

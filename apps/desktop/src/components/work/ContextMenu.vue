@@ -12,15 +12,17 @@ const open = ref(false),
   place = ref({ left: '0px', top: '0px' });
 const studio = ref<string>();
 let owner: HTMLElement | null = null;
-async function show(event: MouseEvent, entries: readonly MenuEntry[]) {
+async function show(event: MouseEvent | KeyboardEvent, entries: readonly MenuEntry[]) {
   if (!entries.length) return;
   event.preventDefault();
   items.value = entries;
   owner = document.activeElement as HTMLElement | null;
-  studio.value = (event.target as HTMLElement).closest<HTMLElement>('[data-studio]')?.dataset.studio;
-  let { clientX: x, clientY: y } = event;
-  if (!x && !y) {
-    const from = (event.target as HTMLElement).getBoundingClientRect();
+  const anchor = (event.currentTarget as HTMLElement | null) ?? (event.target as HTMLElement | null);
+  studio.value = anchor?.closest<HTMLElement>('[data-studio]')?.dataset.studio;
+  let x = 'clientX' in event ? event.clientX : 0;
+  let y = 'clientY' in event ? event.clientY : 0;
+  if (!x && !y && anchor) {
+    const from = anchor.getBoundingClientRect();
     x = from.left + 12;
     y = from.bottom;
   }

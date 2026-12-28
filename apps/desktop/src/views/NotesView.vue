@@ -592,7 +592,7 @@ const headingItems = computed<MenuEntry[]>(() => [
 ]);
 const rowMenu = useTemplateRef<InstanceType<typeof ContextMenu>>('rowMenu');
 /** What a right click on a note offers. Each entry opens the note first, so that unsaved words are kept as always. */
-function noteMenu(event: MouseEvent, item: NoteList['notes'][number]) {
+function noteMenu(event: MouseEvent | KeyboardEvent, item: NoteList['notes'][number]) {
   const first = (then: () => void) => async () => {
     if (note.value?.id !== item.id) await open(item.id);
     if (note.value?.id === item.id) then();
@@ -612,6 +612,9 @@ function noteMenu(event: MouseEvent, item: NoteList['notes'][number]) {
         { label: 'Move to Deleted', icon: 'trash', divide: true, run: first(() => void remove()) },
       ];
   void rowMenu.value?.show(event, entries);
+}
+function noteMenuKey(event: KeyboardEvent, item: NoteList['notes'][number]) {
+  if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) noteMenu(event, item);
 }
 async function switchMode() {
   preview.value = !preview.value;
@@ -1078,6 +1081,7 @@ onBeforeUnmount(() => {
               :disabled="busy"
               @click="open(item.id)"
               @contextmenu="noteMenu($event, item)"
+              @keydown="noteMenuKey($event, item)"
             >
               <strong class="row"
                 ><AppIcon v-if="item.pinned" name="pin" :size="14" /><span class="clip">{{ nameOf(item) }}</span></strong

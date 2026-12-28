@@ -87,18 +87,54 @@ async function submit() {
         .map((s) => '  - [ ] ' + s);
       ok = await append(destination.value, item.title.trim(), [line, ...extra].join('\n'));
     }
-    if (ok) draft.value = undefined;
-    else issue.value = error.value;
+    if (ok) {
+      draft.value = undefined;
+      if (old) {
+        await nextTick();
+        restoreBoardFocus(old.column, old.key, -1, false);
+      }
+    } else issue.value = error.value;
   } catch (e) {
     issue.value = e instanceof Error ? e.message : problem(e);
   }
 }
-async function move(task: Task, index: number) {
+function restoreBoardFocus(fromColumn: Column, key: string, laneIndex: number, keepInLane: boolean) {
+  if (!keepInLane) {
+    const moved = cards.value?.querySelector<HTMLButtonElement>('[data-task="' + key + '"]');
+    if (moved) {
+      moved.focus();
+      return;
+    }
+  }
+  const sourceLane = cards.value?.querySelector<HTMLElement>(`[data-lane="${fromColumn}"]`);
+  const selector = keepInLane ? 'input[type="checkbox"]' : 'button[data-task]';
+  const remaining = sourceLane?.querySelectorAll<HTMLElement>(selector);
+  if (remaining && remaining.length > 0) {
+    remaining[Math.min(Math.max(laneIndex, 0), remaining.length - 1)]?.focus();
+    return;
+  }
+  const heading = sourceLane?.querySelector<HTMLElement>('h2');
+  if (heading) heading.focus();
+  else cards.value?.focus();
+}
+async function move(task: Task, index: number, keepInLane = false) {
   const column = columns[index];
   if (!column || column === task.column || busy.value) return;
+  const fromColumn = task.column;
+  const laneTasks = lanes.value.find((l) => l.name === fromColumn)?.tasks ?? [];
+  const laneIndex = laneTasks.findIndex((t) => t.key === task.key);
   if (await change(task, { column })) {
     await nextTick();
-    cards.value?.querySelector<HTMLButtonElement>('[data-task="' + task.key + '"]')?.focus();
+    restoreBoardFocus(fromColumn, task.key, laneIndex, keepInLane);
+  }
+}
+async function undoTask() {
+  await undo();
+  await nextTick();
+  if (!document.activeElement || document.activeElement === document.body) {
+    const firstCard = cards.value?.querySelector<HTMLElement>('button[data-task]');
+    if (firstCard) firstCard.focus();
+    else cards.value?.focus();
   }
 }
 function dropColumn(index: number) {
@@ -171,7 +207,7 @@ async function importTasks() {
   if (await append('', 'Calendar tasks', list.map((item) => taskLine(item)).join('\n'))) imported.value = undefined;
   else issue.value = error.value;
 }
-defineExpose({ redo, repeatMove, create, exportCalendar, importCalendar, refresh, undo, restore, count, busy, loading });
+defineExpose({ redo, repeatMove, create, exportCalendar, importCalendar, refresh, undo: undoTask, restore, count, busy, loading });
 </script>
 <template>
   <section class="planning" :aria-label="view" :aria-busy="loading || busy" @dragend="dragged = undefined">
@@ -180,7 +216,7 @@ defineExpose({ redo, repeatMove, create, exportCalendar, importCalendar, refresh
       <span v-else role="status">{{
         status || (transfer ? 'Working on calendar…' : restore ? 'Task updated.' : 'Reading tasks…')
       }}</span>
-      <button v-if="restore" class="btn" aria-label="Undo task change" type="button" @click="undo">Undo</button>
+      <button v-if="restore" class="btn" aria-label="Undo task change" type="button" @click="undoTask">Undo</button>
       <button
         v-if="error"
         class="btn"
@@ -197,16 +233,17 @@ defineExpose({ redo, repeatMove, create, exportCalendar, importCalendar, refresh
       </button>
     </div>
     <div v-if="view === 'Board'" class="workspace">
-      <div ref="cards" class="board scroll">
+      <div ref="cards" class="board scroll" tabindex="-1">
         <section
           v-for="(lane, index) in lanes"
           :key="lane.name"
           :aria-label="lane.name"
+          :data-lane="lane.name"
           class="lane"
           @dragover.prevent
           @drop.prevent="dropColumn(index)"
         >
-          <h2>
+          <h2 tabindex="-1">
             <i></i>{{ lane.name }} <span class="muted">{{ lane.tasks.length }}</span>
           </h2>
           <article
@@ -218,6 +255,9 @@ defineExpose({ redo, repeatMove, create, exportCalendar, importCalendar, refresh
             draggable="true"
             @dragstart="dragged = task"
           >
+            <span v-if="task.priority === 'high' || task.priority === 'low'" class="sr">{{
+              task.priority === 'high' ? 'High priority' : 'Low priority'
+            }}</span>
             <div class="row heading">
               <button
                 class="name"
@@ -235,7 +275,7 @@ defineExpose({ redo, repeatMove, create, exportCalendar, importCalendar, refresh
                 type="checkbox"
                 :aria-label="(index === 2 ? 'Reopen · ' : 'Done · ') + task.title"
                 :checked="index === 2"
-                @click.prevent="move(task, index === 2 ? 0 : 2)"
+                @click.prevent="move(task, index === 2 ? 0 : 2, true)"
               />
             </div>
             <progress
