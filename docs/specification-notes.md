@@ -4,7 +4,7 @@ The owner's implementation brief 1.0 is the master specification. This page keep
 
 ## Never
 
-- Accounts, activation, quotas, adverts, telemetry or remote calls except for GitHub release checks and downloads the user requests or enables.
+- Accounts, activation, quotas, adverts, telemetry or remote calls except for the Browser exception below and GitHub release checks and downloads the user requests or enables.
 - Changing an original, unless the person chose Replace after a clear warning. Signed originals are never replaced. Redacted, protected and repaired results are always new files.
 - Silently flattening, dropping pages, lowering resolution, substituting fonts, removing transparency or discarding animation.
 - Adding the author's name, the application's name, a logo, a hidden identifier or the system user name to any output, including metadata, sidecars, archives, reports and print titles. The default comment author is "Reviewer".
@@ -27,3 +27,11 @@ Publishing a version, buying or using signing certificates, registering accounts
 ## Performance targets
 
 Home within 2 s warm and 200 MiB; idle processor use below 1%; first page within 1.5 s; a 12 MP photo to 1920 px within 3 s; normal work below 512 MiB; cancellation acknowledged within 150 ms and finished within 2 s; no growth after 30 openings. Measured values are in [performance.md](performance.md).
+
+## Browser exception approved by the owner on 28 December 2026
+
+Only the separate Browser may contact websites and search engines when the person explicitly navigates or submits a search. Typing, opening a blank window, loading the included examples and closing Browser must not send requests. Keep site content away from desktop commands, private services, file handles and other profiles. Use a restricted mode or the system browser when those boundaries cannot be enforced. Show the destination before handing it off. Never transfer sign-in state.
+
+The owner also requested connected AI for an explicit Rephrase or Regenerate inside Browser. Restrict this to a reviewed selection and an explicitly chosen model on the local Ollama loopback endpoint. Show the destination before generating. Never discover services, send other page content, retry silently or fall back to a hosted provider. Only a user action can replace text.
+
+This exception does not authorise remote writing services, online component installation, telemetry or any new network access in the main window, file broker or workers. The other rules above remain in force.

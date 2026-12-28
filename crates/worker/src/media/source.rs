@@ -230,7 +230,7 @@ impl Source {
                     title: text(&c["tags"]["title"]),
                 })
             })
-            .filter(|c| c.end > c.start && c.end.is_finite())
+            .filter(|c| c.start.is_finite() && c.end.is_finite() && c.start >= 0. && c.end > c.start)
             .collect();
         Some(Self {
             path: path.to_path_buf(),
@@ -307,4 +307,23 @@ fn video_tracks_count_even_without_dimensions_but_cover_art_does_not() {
     let target = super::container("mp4").unwrap();
     let error = super::check(&source, &settings, &target, &[]).unwrap_err();
     assert!(error.to_string().contains("video dimensions"));
+}
+
+#[test]
+fn chapters_reject_non_finite_or_negative_start_times() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let report = json!({
+        "streams": [{"codec_type": "audio", "codec_name": "aac"}],
+        "chapters": [
+            {"start_time": "-inf", "end_time": "5.0", "tags": {"title": "neg-inf"}},
+            {"start_time": "-1.0", "end_time": "2.0", "tags": {"title": "neg"}},
+            {"start_time": "NaN", "end_time": "3.0", "tags": {"title": "nan"}},
+            {"start_time": "1.0", "end_time": "inf", "tags": {"title": "pos-inf"}},
+            {"start_time": "5.0", "end_time": "2.0", "tags": {"title": "inverted"}},
+            {"start_time": "1.0", "end_time": "4.0", "tags": {"title": "valid"}}
+        ]
+    });
+    let source = Source::from_report(file.path(), &report).unwrap();
+    assert_eq!(source.chapters.len(), 1);
+    assert_eq!(source.chapters[0].title, "valid");
 }

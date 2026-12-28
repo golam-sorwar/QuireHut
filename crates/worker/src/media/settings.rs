@@ -298,6 +298,8 @@ pub fn parse(settings: &Value) -> Result<Settings> {
             || !s.sound.is_empty()
             || s.sample_rate.is_some()
             || s.channels.is_some()
+            || !matches!(s.channel_mode.as_str(), "" | "keep")
+            || s.bits.is_some()
             || s.audio_kbps.is_some()
             || !matches!(s.codec.as_str(), "" | "auto" | "copy")
         {

@@ -426,6 +426,17 @@ export function unpack(b: ArrayBuffer): Pixels {
   };
 }
 
+export interface StudioHandoff {
+  title: string;
+  markdown: string;
+}
+
+export async function listenStudioHandoff(heard: (handoff: StudioHandoff) => void): Promise<void> {
+  if (!native) return;
+  const { listen: on } = await import('@tauri-apps/api/event');
+  await on<StudioHandoff>('browser-studio-handoff', (e) => heard(e.payload));
+}
+
 export async function listen(heard: (e: AppEvent) => void, leaving: () => void): Promise<void> {
   if (native) {
     const { listen: on } = await import('@tauri-apps/api/event');
@@ -624,4 +635,16 @@ export async function onCaptureState(handler: (state: CaptureSessionSnapshot) =>
   if (!native) return () => undefined;
   const { listen: on } = await import('@tauri-apps/api/event');
   return on<CaptureSessionSnapshot>('capture-state', (e) => handler(e.payload));
+}
+
+/** Only the trusted main window can request these fixed desktop actions. */
+export async function featureRequest(id?: import('./features').Feature, action?: import('./features').Change) {
+  const { invoke } = await import('@tauri-apps/api/core');
+  return invoke<import('./features').FeatureStatus>('manage_features', { id, action });
+}
+
+export async function openBrowser() {
+  const { invoke } = await import('@tauri-apps/api/core');
+  const theme = typeof document !== 'undefined' ? document.documentElement.dataset.theme : undefined;
+  return invoke<void>('open_browser', theme ? { theme } : {});
 }

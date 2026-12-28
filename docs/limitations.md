@@ -112,3 +112,15 @@ Check suggested repairs before applying them. Changing formats can change the or
 - Real printers, scanners and screen readers still need testing.
 
 Developers and IT can read the [technical details of these gaps](limitations-reference.md).
+
+## Browser preview
+
+The standard Browser shows text and links in Reader Mode. Switching tabs can cancel a pending Reader request. Use your usual browser for sign-ins, downloads, meetings and screen sharing. QuireHut does not copy your login.
+
+Reader Mode cannot open every site. Some, such as Wikipedia, refuse it. **Open in default browser** still works there. Reading pages on Windows still needs a check on a real computer. On Windows, Browser shortcuts work only after you click the toolbar. On a Mac and on Windows, a click in the other pane of a split does not select it. Choose its tab instead.
+
+The Linux preview opens some interactive sites. Each tab starts a temporary session. Closing it clears that session. Save drafts first. A site can warn you before navigation, but some sites never do. Calls, camera, microphone and notifications are blocked. Only simple file controls on public pages can open the system picker. A site may receive a file as soon as you select it. Only direct attachment links in **Browse** support [saving a download](help.md#save-a-download-in-the-linux-preview).
+
+In the Linux preview, opening a link in a new tab starts a separate sign-in. If the link needs your current account, use the original tab. Some private and encoded addresses are unavailable in the new-tab menu.
+
+Right-click rewriting supports some plain text fields. Use the temporary draft for other fields and review the result before pasting. Browser and Writing Assistant can each be disabled. Only the guide can be removed and reinstalled separately.

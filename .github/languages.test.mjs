@@ -46,12 +46,23 @@ test('timeouts and server requests to wait stay within the retry budget', async 
   assert.deepEqual(waits, [1000, 30000]);
 });
 
-test('persistent outages stop after three retries without publishing a partial file', async (t) => {
+test('persistent outages stop after six retries without publishing a partial file', async (t) => {
   const { get, file, calls } = fixture(t);
-  await assert.rejects(get(...[500, 502, 504, 503].map((status) => new Response(null, { status }))), /ara: 503/);
-  assert.equal(calls(), 4);
+  await assert.rejects(
+    get(...[500, 502, 504, 500, 502, 504, 503].map((status) => new Response(null, { status }))),
+    /ara: 503/,
+  );
+  assert.equal(calls(), 7);
   assert.equal(existsSync(file), false);
   assert.equal(existsSync(file + '.part'), false);
+});
+
+test('a verified language file is reused without another request', async (t) => {
+  const { get, file, calls } = fixture(t);
+  writeFileSync(file, data);
+  await get();
+  assert.equal(calls(), 0);
+  assert.deepEqual(readFileSync(file), data);
 });
 
 test('a damaged cache is replaced only after the new model matches both pins', async (t) => {

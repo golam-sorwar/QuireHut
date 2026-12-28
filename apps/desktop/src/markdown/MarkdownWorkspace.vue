@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /** An open Markdown document: source, live preview and printed pages, with everything that can be done to it. */
-import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, useTemplateRef, watch } from 'vue';
+import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, shallowRef, useTemplateRef, watch } from 'vue';
 import type { MdCompared } from '@/bindings/MdCompared';
 import type { MdDrawingTemplate } from '@/bindings/MdDrawingTemplate';
 import type { MdHeading } from '@/bindings/MdHeading';
@@ -11,6 +11,9 @@ import SegmentedControl from '@/components/SegmentedControl.vue';
 import SliderField from '@/components/SliderField.vue';
 import ToggleSwitch from '@/components/ToggleSwitch.vue';
 import { call } from '@/lib/bridge';
+import { featureReady } from '@/lib/features';
+import { markdownSelection } from '@/lib/markdown/rewrite';
+import type { WritingSelection } from '@/lib/writing';
 import type { Act } from '@/lib/markdown/acts';
 import { plural } from '@/lib/format';
 import type { Desk } from '@/lib/markdown/desk';
@@ -61,6 +64,7 @@ import PublishDialog from './PublishDialog.vue';
 import QuickSwitch from './QuickSwitch.vue';
 import RepairTable from './RepairTable.vue';
 import SourceEditor from './SourceEditor.vue';
+import SelectionMenu from './SelectionMenu.vue';
 const props = defineProps<{ id: string; desk: Desk }>();
 const d = props.desk,
   l = d.lines;
@@ -657,6 +661,36 @@ function picture() {
     return notify('Nothing is selected', 'Select text in the source first.', 'error');
   picturing.value = [start, end];
 }
+const RewriteDialog = defineAsyncComponent(() => import('@/components/RewriteDialog.vue'));
+const rewriting = shallowRef<WritingSelection>();
+const popup = shallowRef<{ x: number; y: number; selection: WritingSelection }>();
+const canRewrite = computed(() => featureReady('writing-assistant') && shows.value.source && !d.locked);
+watch([canRewrite, visible], () => {
+  rewriting.value = undefined;
+  popup.value = undefined;
+});
+function showSelectionMenu(event: MouseEvent) {
+  if (!canRewrite.value || !visible.value) return;
+  const selection = markdownSelection(d);
+  if (typeof selection === 'string') return;
+  event.preventDefault();
+  popup.value = { x: event.clientX, y: event.clientY, selection };
+}
+function closeSelectionMenu(restore: boolean) {
+  popup.value = undefined;
+  if (restore) editor.value?.focus();
+}
+function reviewSelection() {
+  const target = popup.value?.selection;
+  closeSelectionMenu(true);
+  if (canRewrite.value && visible.value && target?.current()) rewriting.value = target;
+}
+function rewrite() {
+  if (!canRewrite.value || !visible.value) return;
+  const selection = markdownSelection(d);
+  if (typeof selection === 'string') return notify('Rewrite selection', selection, 'error');
+  rewriting.value = selection;
+}
 const troubles = computed(() =>
   d.diagnostics.value.slice(0, 2000).map((x) => ({ start: d.ahead(x.range.start), end: d.ahead(x.range.end) })),
 );
@@ -671,6 +705,18 @@ const acts = computed<Act[]>(() => {
       icon: 'text',
       run: engine({ do: 'heading', level: n }),
     })),
+    ...(canRewrite.value
+      ? [
+          {
+            id: 'md-rewrite',
+            group: 'Text',
+            label: 'Rewrite selection…',
+            icon: 'pen',
+            words: 'writing assistant',
+            run: rewrite,
+          } as Act,
+        ]
+      : []),
     { id: 'md-strong', group: 'Text', label: 'Bold', icon: 'bold', run: engine({ do: 'strong' }) },
     { id: 'md-emphasis', group: 'Text', label: 'Italic', icon: 'italic', run: engine({ do: 'emphasis' }) },
     { id: 'md-strike', group: 'Text', label: 'Strike through', icon: 'strike', run: engine({ do: 'strike' }) },
@@ -1382,7 +1428,9 @@ function jumpTo(s: Span) {
             :hits="hits"
             :hit="hit"
             :troubles="troubles"
+            @selection-menu="showSelectionMenu"
             @scrolled="
+              popup = undefined;
               adding = null;
               sourceMoved();
             "
@@ -1429,14 +1477,18 @@ function jumpTo(s: Span) {
         <AppIcon name="chevron" :size="14" />
       </button>
       <span v-if="shows.source">Line {{ spot.line }}, column {{ spot.column }}</span
-      ><span v-if="spot.chosen && shows.source">{{ plural(spot.chosen, 'letter') }} selected</span><span class="grow" /><span>{{
-        plural(d.state.value.words, 'word')
-      }}</span
+      ><span v-if="spot.chosen && shows.source">{{ plural(spot.chosen, 'letter') }} selected</span>
+      <button v-if="spot.chosen && canRewrite" type="button" class="link" aria-label="Rewrite selection" @click="rewrite">
+        Rewrite…
+      </button>
+      <span class="grow" /><span>{{ plural(d.state.value.words, 'word') }}</span
       ><span class="wide-only">{{ plural(d.state.value.letters, 'letter') }}</span
       ><span class="wide-only">{{ minutes === 1 ? 'One minute' : `${minutes} minutes` }} to read</span
       ><span class="wide-only">{{ encoding }}, {{ ends }}</span
       ><span role="status">{{ d.saving.value ? 'Saving…' : d.saved.value ? 'Saved' : 'Unsaved changes' }}</span>
     </div>
+    <SelectionMenu v-if="popup && canRewrite && visible" v-bind="popup" @close="closeSelectionMenu" @rewrite="reviewSelection" />
+    <RewriteDialog v-if="rewriting && canRewrite && visible" :selection="rewriting" @close="rewriting = undefined" />
     <PublishDialog
       v-if="publishing || picturing"
       :desk="d"

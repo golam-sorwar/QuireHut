@@ -119,6 +119,18 @@ describe('Settings', () => {
     expect(w.text()).not.toContain('veraPDF');
     expect(w.text()).not.toContain('Tesseract');
   });
+
+  it('describes Manage Features with honest modular scope copy', async () => {
+    const w = mount(SettingsView);
+    await flushPromises();
+    const tab = w.findAll('button[role="tab"]').find((b) => b.text() === 'Manage Features');
+    expect(tab).toBeTruthy();
+    await tab!.trigger('click');
+    await flushPromises();
+    expect(w.text()).toContain('Enable or disable built-in optional features');
+    expect(w.text()).toContain('offline Browser guide');
+    w.unmount();
+  });
 });
 
 describe('Batch', () => {

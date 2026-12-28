@@ -1,7 +1,7 @@
 import { deepStrictEqual, doesNotMatch, fail, match, ok, rejects, strictEqual } from 'node:assert';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { planRetry, recover } from './ci-recover.mjs';
+import { backoffSeconds, planRetry, recover } from './ci-recover.mjs';
 
 const repo = { full_name: 'golam-sorwar/QuireHut' };
 const run = {
@@ -67,13 +67,26 @@ test('only a job that already queued for a machine is repeated after a shorter p
   for (const [i, [queued, other]] of [
     [30, 120],
     [120, 300],
-    [600, 600],
   ].entries()) {
     strictEqual((await at(i + 1, job, unavailable)).delaySeconds, queued);
     strictEqual((await at(i + 1, job, lost)).delaySeconds, other);
     strictEqual((await at(i + 1, download, log('ECONNRESET'))).delaySeconds, other);
   }
+  // CI stops after two repetitions. The third attempt is not repeated.
+  strictEqual(await at(3, job, unavailable), null);
   strictEqual(await at(4, job, fail), null);
+  const release = (n) =>
+    planRetry(
+      { ...run, path: '.github/workflows/release.yml', run_attempt: n },
+      [
+        { ...job, name: 'build (macos-15, macos-apple-silicon)', run_attempt: n },
+        { ...job, id: 70, name: 'draft', conclusion: 'skipped', run_attempt: n },
+        { ...job, id: 71, name: 'publish', conclusion: 'skipped', run_attempt: n },
+      ],
+      unavailable,
+    );
+  strictEqual((await release(3))?.delaySeconds, 600);
+  strictEqual(await release(4), null);
 });
 
 test('a cancelled run requires exactly one confirmed unassigned hosted runner and no conflicting evidence', async () => {
@@ -287,7 +300,7 @@ function fixture(pr = false) {
       if (path === 'pulls/7') return state.pr;
       if (path === 'git/commits/' + 'c'.repeat(40)) return { parents: state.parents };
       const query = pr ? 'pull_request&branch=ci%2Ftest' : 'workflow_dispatch&branch=main';
-      if (path === 'actions/workflows/ci.yml/runs?event=' + query + '&per_page=1')
+      if (path === 'actions/workflows/ci.yml/runs?event=' + query + '&per_page=100')
         return { workflow_runs: [{ id: state.latest }] };
       fail('Unexpected API read ' + path);
     },
@@ -308,8 +321,12 @@ test('retries target the failed job and stop after the third request, even with 
     await recover(state.trigger, state);
     await recover(state.trigger, state);
     // Between two requests recovery looks every 30 seconds whether the repeated run has ended.
-    deepStrictEqual(state.delays, [30000, 30000, 120000, 30000, 600000]);
-    deepStrictEqual(state.posts, [101, 102, 103]);
+    // CI repeats a commit twice, and each pause stays within a fifth of 30 and 120 seconds.
+    strictEqual(state.delays.length, 3);
+    ok(state.delays[0] >= 24000 && state.delays[0] <= 36000, String(state.delays[0]));
+    strictEqual(state.delays[1], 30000);
+    ok(state.delays[2] >= 96000 && state.delays[2] <= 144000, String(state.delays[2]));
+    deepStrictEqual(state.posts, [101, 102]);
   }
 });
 
@@ -383,8 +400,8 @@ test('the exact PR run title recovers missing associations only on the tested me
     let checked = false;
     await recover(s.trigger, {
       ...s,
-      wait(ms) {
-        if (ms === 30000) {
+      wait() {
+        if (!checked) {
           checked = true;
           change?.(s);
         }
@@ -527,7 +544,7 @@ function trial(branch = 'work/fix-mac-release-bundle') {
       if (path === 'git/ref/heads/' + branch) return { object: { sha: state.head } };
       if (
         path ===
-        'actions/workflows/release.yml/runs?event=workflow_dispatch&branch=' + encodeURIComponent(branch) + '&per_page=1'
+        'actions/workflows/release.yml/runs?event=workflow_dispatch&branch=' + encodeURIComponent(branch) + '&per_page=100'
       )
         return { workflow_runs: [{ id: state.latest }] };
       fail('Unexpected trial read ' + path);
@@ -735,8 +752,8 @@ test('both Mac queues can be recovered together only when every cancellation is 
         if (path.includes('/annotations?')) return confirmed();
         return s.get(path);
       },
-      wait(ms) {
-        if (ms === 30000 && changed) next = { ...lint, id: 15 };
+      wait() {
+        if (changed) next = { ...lint, id: 15 };
       },
       retry: fail,
       retryFailed(id) {
@@ -746,4 +763,369 @@ test('both Mac queues can be recovered together only when every cancellation is 
     });
     deepStrictEqual(posts, changed ? [] : [run.id]);
   }
+});
+
+const fields = [
+  'timestamp_utc', 'workflow', 'run_id', 'job_id', 'run_attempt', 'attempt', 'head_sha', 'pr_number',
+  'runner_label', 'runner_id', 'runner_name', 'actual_image_os', 'created_at', 'started_at', 'completed_at',
+  'queue_wait_s', 'job_duration_s', 'conclusion', 'classification', 'action', 'reason', 'backoff_s',
+  'rerun_scope', 'fallback_used', 'from_runner', 'to_runner',
+];
+const recorded = (summary) => {
+  strictEqual(summary.length, 1);
+  for (const field of fields) ok(field in summary[0], field);
+  return summary[0];
+};
+
+test('CI declines a third attempt and records the exhausted budget', async () => {
+  const state = fixture();
+  state.trigger = { ...state.trigger, run_attempt: 3 };
+  state.next = { ...state.next, run_attempt: 3 };
+  const summary = [];
+  await recover(state.trigger, { ...state, summary, random: () => 0.5 });
+  deepStrictEqual(state.posts, []);
+  const decision = recorded(summary);
+  strictEqual(decision.action, 'declined');
+  strictEqual(decision.reason, 'attempt_budget_exhausted');
+  strictEqual(decision.attempt, 3);
+});
+
+test('release drafts may be repeated a third time and stop on the fourth attempt', async () => {
+  const draft = (n) => [
+    { ...job, name: 'build (macos-15, macos-apple-silicon)', run_attempt: n },
+    { ...job, id: 70, name: 'draft', conclusion: 'skipped', run_attempt: n },
+    { ...job, id: 71, name: 'publish', conclusion: 'skipped', run_attempt: n },
+  ];
+  const releaseRun = (n) => ({ ...run, path: '.github/workflows/release.yml', run_attempt: n });
+  strictEqual((await planRetry(releaseRun(3), draft(3), unavailable))?.delaySeconds, 600);
+  strictEqual(await planRetry(releaseRun(4), draft(4), unavailable), null);
+  strictEqual(await planRetry({ ...run, run_attempt: 3 }, [{ ...job, run_attempt: 3 }], unavailable), null);
+});
+
+test('jitter keeps each pause within a fifth of its base', () => {
+  for (const base of [120, 300, 600]) {
+    strictEqual(backoffSeconds(base, () => 0), Math.round(base * 0.8));
+    strictEqual(backoffSeconds(base, () => 0.5), base);
+    strictEqual(backoffSeconds(base, () => 1), Math.round(base * 1.2));
+    for (const sample of [0, 0.1, 0.25, 0.5, 0.75, 0.9, 0.999]) {
+      const value = backoffSeconds(base, () => sample);
+      ok(value >= base * 0.8 && value <= base * 1.2, base + ' ' + value);
+    }
+  }
+});
+
+test('a mixed code and infrastructure failure is declined with a structured reason', async () => {
+  const state = fixture();
+  const broken = { ...transfer('Rust tests'), id: 43, name: 'test (ubuntu-24.04, true, linux-x64)', runner_id: 8 };
+  const summary = [];
+  await recover(state.trigger, {
+    ...state,
+    summary,
+    get(path) {
+      if (path.endsWith('/jobs?per_page=100')) {
+        const jobs = [{ ...job, id: 101 }, broken, passed, result];
+        return { jobs, total_count: jobs.length };
+      }
+      if (path.includes('/annotations?')) return path.includes('/101/') ? unavailable() : [];
+      return state.get(path);
+    },
+    retry: fail,
+    retryFailed: fail,
+  });
+  deepStrictEqual(state.posts, []);
+  const decision = recorded(summary);
+  strictEqual(decision.action, 'declined');
+  strictEqual(decision.reason, 'mixed_code_failure');
+  strictEqual(decision.classification, 'mixed');
+});
+
+test('a user cancellation and a superseded run are declined with a structured reason', async () => {
+  for (const [annotations, classification] of [
+    [[{ ...capacity, message: 'The operation was canceled.' }], 'cancelled_queued'],
+    [[{ annotation_level: 'failure', path: '.github', message: 'The run was canceled because a higher priority waiting request exists' }], 'superseded'],
+  ]) {
+    const state = fixture();
+    const trigger = { ...state.trigger, conclusion: 'cancelled' };
+    state.next.conclusion = 'cancelled';
+    const summary = [];
+    await recover(trigger, {
+      ...state,
+      summary,
+      get(path) {
+        if (path.includes('/annotations?')) return annotations;
+        return state.get(path);
+      },
+      retry: fail,
+    });
+    deepStrictEqual(state.posts, []);
+    const decision = recorded(summary);
+    strictEqual(decision.action, 'declined');
+    strictEqual(decision.classification, classification);
+    ok(decision.reason);
+  }
+});
+
+test('a cancelled run is not retried for an internal server error annotation', async () => {
+  const cancelled = { ...run, conclusion: 'cancelled' };
+  strictEqual(
+    await planRetry(cancelled, [job], () => [{ ...capacity, message: 'Internal server error. Correlation ID: abc' }]),
+    null,
+  );
+  strictEqual(await planRetry(cancelled, [job], () => [capacity, { ...capacity, message: 'Internal server error. Correlation ID: abc' }]), null);
+});
+
+test('a later preservation run does not make the failed CI run outdated', async () => {
+  const state = fixture(true);
+  state.latest = 202;
+  const summary = [];
+  await recover(state.trigger, {
+    ...state,
+    summary,
+    random: () => 0.5,
+    get(path) {
+      if (path === 'actions/workflows/ci.yml/runs?event=pull_request&branch=ci%2Ftest&per_page=100')
+        return { workflow_runs: [{ id: 202, run_attempt: 1 }, { id: state.trigger.id, run_attempt: 1 }] };
+      if (path === 'actions/runs/202/attempts/1/jobs?per_page=100')
+        return { jobs: [{ id: 9, name: 'scope', conclusion: 'skipped' }], total_count: 1 };
+      return state.get(path);
+    },
+    retry(id) {
+      state.retry(id);
+      state.next.conclusion = 'success';
+    },
+  });
+  deepStrictEqual(state.posts, [101]);
+  strictEqual(summary[0].action, 'retried');
+});
+
+test('a later real CI run still makes the failed run outdated', async () => {
+  const state = fixture(true);
+  const summary = [];
+  await recover(state.trigger, {
+    ...state,
+    summary,
+    get(path) {
+      if (path === 'actions/workflows/ci.yml/runs?event=pull_request&branch=ci%2Ftest&per_page=100')
+        return { workflow_runs: [{ id: 303, run_attempt: 1 }, { id: state.trigger.id, run_attempt: 1 }] };
+      if (path === 'actions/runs/303/attempts/1/jobs?per_page=100')
+        return { jobs: [{ id: 9, name: 'scope', conclusion: 'success' }], total_count: 1 };
+      return state.get(path);
+    },
+    retry: fail,
+  });
+  deepStrictEqual(state.posts, []);
+  strictEqual(recorded(summary).action, 'declined');
+});
+
+test('a newer real CI run stays newer when a preservation run follows it', async () => {
+  const state = fixture(true);
+  const summary = [];
+  await recover(state.trigger, {
+    ...state,
+    summary,
+    get(path) {
+      if (path === 'actions/workflows/ci.yml/runs?event=pull_request&branch=ci%2Ftest&per_page=100')
+        return {
+          workflow_runs: [
+            { id: 404, run_attempt: 1 },
+            { id: 303, run_attempt: 1 },
+            { id: state.trigger.id, run_attempt: 1 },
+          ],
+        };
+      if (path === 'actions/runs/404/attempts/1/jobs?per_page=100')
+        return { jobs: [{ id: 8, name: 'scope', conclusion: 'skipped' }], total_count: 1 };
+      if (path === 'actions/runs/303/attempts/1/jobs?per_page=100')
+        return { jobs: [{ id: 9, name: 'scope', conclusion: 'success' }], total_count: 1 };
+      return state.get(path);
+    },
+    retry: fail,
+  });
+  deepStrictEqual(state.posts, []);
+  strictEqual(recorded(summary).action, 'declined');
+});
+
+test('telemetry names the runner the attempt used, and only macOS switches', async () => {
+  const first = fixture();
+  const summary = [];
+  await recover(first.trigger, {
+    ...first,
+    summary,
+    random: () => 0.5,
+    retry(id) {
+      first.retry(id);
+      first.next.conclusion = 'success';
+    },
+  });
+  strictEqual(summary[0].action, 'retried');
+  strictEqual(summary[0].from_runner, 'macos-15');
+  strictEqual(summary[0].to_runner, 'macos-26');
+  strictEqual(summary[0].fallback_used, true);
+
+  const second = fixture();
+  second.trigger = { ...second.trigger, run_attempt: 2 };
+  second.next = { ...second.next, run_attempt: 2 };
+  const later = [];
+  await recover(second.trigger, {
+    ...second,
+    summary: later,
+    random: () => 0.5,
+    retry(id) {
+      second.retry(id);
+      second.next.conclusion = 'success';
+    },
+  });
+  strictEqual(later[0].action, 'retried');
+  strictEqual(later[0].from_runner, 'macos-26');
+  strictEqual(later[0].to_runner, 'macos-26');
+
+  const third = fixture();
+  third.trigger = { ...third.trigger, run_attempt: 3 };
+  third.next = { ...third.next, run_attempt: 3 };
+  const declined = [];
+  await recover(third.trigger, { ...third, summary: declined, retry: fail });
+  strictEqual(declined[0].action, 'declined');
+  strictEqual(declined[0].reason, 'attempt_budget_exhausted');
+  strictEqual(declined[0].from_runner, 'macos-26');
+});
+
+test('a later Linux attempt stays on ubuntu-24.04', async () => {
+  const state = fixture();
+  state.trigger = { ...state.trigger, run_attempt: 2 };
+  state.next = { ...state.next, run_attempt: 2 };
+  const summary = [];
+  await recover(state.trigger, {
+    ...state,
+    summary,
+    random: () => 0.5,
+    get(path) {
+      const page = state.get(path);
+      if (path.includes('/jobs?per_page=100'))
+        return {
+          ...page,
+          jobs: page.jobs.map((job) =>
+            job.name.startsWith('test (macos') ? { ...job, name: 'test (ubuntu-24.04, true, linux-x64)' } : job,
+          ),
+        };
+      return page;
+    },
+    retry(id) {
+      state.retry(id);
+      state.next.conclusion = 'success';
+    },
+  });
+  strictEqual(summary[0].action, 'retried');
+  strictEqual(summary[0].from_runner, 'ubuntu-24.04');
+  strictEqual(summary[0].to_runner, 'ubuntu-24.04');
+  strictEqual(summary[0].fallback_used, false);
+});
+
+const stamp = (text) => (path) =>
+  path.endsWith('/logs')
+    ? text
+        .split('\n')
+        .map((line, i) => `2026-01-01T12:00:01.${String(i).padStart(3, '0')}0000Z ${line}`)
+        .join('\n')
+    : [];
+const statusOf = (task, state, exit) => `parallel-ci-status phase=1 task="${task}" status=${state} exit=${exit} signal=`;
+const combinedStatuses = (programs, tests, browser) =>
+  [statusOf('Build the programs', ...programs), statusOf('Build the tests', ...tests), statusOf('Prepare the browser', ...browser)].join('\n');
+const runnerSummary = [
+  '| Task | Phase | Status | Exit | Signal | Seconds | Log |',
+  '| --- | ---: | --- | ---: | --- | ---: | --- |',
+  '| Build the programs | 1 | passed | 0 |  | 40.1 | Build-the-programs.log |',
+  '| Build the tests | 1 | passed | 0 |  | 38.2 | Build-the-tests.log |',
+  '| Prepare the browser | 1 | failed | 1 |  | 95.3 | Prepare-the-browser.log |',
+];
+
+test('the combined Linux build step retries a browser download failure only when the builds passed', async () => {
+  const step = transfer('Build the programs and prepare the browser');
+  const built = combinedStatuses(['passed', 0], ['passed', 0], ['failed', 1]);
+  for (const browser of ['npm error code ETIMEDOUT', 'npm error 503 Service Unavailable']) {
+    strictEqual((await planRetry(run, [step], stamp(`[Prepare the browser] ${browser}\n${built}`)))?.jobId, job.id, browser);
+    strictEqual(await planRetry(run, [step], stamp(`[Prepare the browser] ${browser}`)), null, `missing status / ${browser}`);
+    strictEqual(await planRetry(run, [step], stamp(`${browser}\n${built}`)), null, `unprefixed / ${browser}`);
+  }
+  const failedPrograms = combinedStatuses(['failed', 101], ['blocked', ''], ['passed', 0]);
+  strictEqual(
+    (await planRetry(run, [step], stamp(`[Build the programs] error: failed to download package with status code: 502\n${failedPrograms}`)))?.jobId,
+    job.id,
+  );
+  strictEqual(await planRetry(run, [step], stamp('error: failed to download package with status code: 502')), null);
+});
+
+test('the combined Linux build step fails closed unless the failed task itself ended with a temporary failure', async () => {
+  const step = transfer('Build the programs and prepare the browser');
+  const built = combinedStatuses(['passed', 0], ['passed', 0], ['failed', 1]);
+  // Realistic order: a long browser error, then the runner summary and the status lines.
+  const npmError = [
+    'npm error code ETIMEDOUT',
+    'npm error syscall connect',
+    'npm error errno ETIMEDOUT',
+    'npm error network request to https://registry.npmjs.org/playwright failed',
+    'npm error network This is a problem related to network connectivity.',
+    'npm error network In most cases you are behind a proxy or have bad network settings.',
+    'npm error network',
+    'npm error network If you are behind a proxy, please make sure that the proxy is configured.',
+    'npm error A complete log of this run can be found in: /tmp/npm-cache/_logs/debug-0.log',
+    'npm error code ETIMEDOUT',
+    'npm error errno ETIMEDOUT',
+  ].map((line) => `[Prepare the browser] ${line}`);
+  const footer = [...runnerSummary, ...built.split('\n'), 'parallel-ci-telemetry {"budget":4}', 'parallel CI: Prepare the browser: failed'];
+  strictEqual((await planRetry(run, [step], stamp([...npmError, ...footer].join('\n'))))?.jobId, job.id);
+
+  // A download message from another task does not excuse a deterministic test build failure.
+  const testsFailed = combinedStatuses(['passed', 0], ['failed', 101], ['passed', 0]);
+  for (const other of ['[Prepare the browser] error: failed to download package', '[Build the programs] error: failed to download package with status code: 502'])
+    strictEqual(
+      await planRetry(run, [step], stamp(`${other}\n[Build the tests] error[E0308]: mismatched types\n${testsFailed}`)),
+      null,
+      other,
+    );
+
+  // Every failed build must itself end with a transient download failure.
+  const bothFailed = combinedStatuses(['failed', 101], ['failed', 101], ['passed', 0]);
+  strictEqual(
+    await planRetry(
+      run,
+      [step],
+      stamp(
+        `[Build the programs] error: failed to download package with status code: 502\n[Build the tests] error: failed to run custom build command for \`ring v0.17.0\`\n${bothFailed}`,
+      ),
+    ),
+    null,
+  );
+  strictEqual(
+    (
+      await planRetry(
+        run,
+        [step],
+        stamp(
+          `[Build the programs] error: failed to download package with status code: 502\n[Build the tests] error: failed to fetch package with status code: 503\n${bothFailed}`,
+        ),
+      )
+    )?.jobId,
+    job.id,
+  );
+
+  for (const build of [
+    'error: failed to run custom build command for `ring v0.17.0`',
+    'error: failed to parse manifest at `/home/runner/work/QuireHut/QuireHut/Cargo.toml`',
+  ]) {
+    const failedBuild = combinedStatuses(['failed', 101], ['blocked', ''], ['failed', 1]);
+    strictEqual(
+      await planRetry(run, [step], stamp(`[Build the programs] ${build}\n[Prepare the browser] npm error code ETIMEDOUT\n${failedBuild}`)),
+      null,
+      build,
+    );
+  }
+  strictEqual(await planRetry(run, [step], stamp('[Prepare the browser] npm error 503 Service Unavailable')), null, 'no status');
+  strictEqual(
+    await planRetry(
+      run,
+      [step],
+      stamp(`[Build the programs] parallel-ci-status phase=1 task="Build the programs" status=passed exit=0 signal=\n[Prepare the browser] npm error code ETIMEDOUT`),
+    ),
+    null,
+    'prefixed status line',
+  );
 });

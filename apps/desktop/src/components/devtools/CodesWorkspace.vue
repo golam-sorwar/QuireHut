@@ -632,7 +632,7 @@ defineExpose({ section, createType, loadExample, clear, copyOutput, saveOutput }
               </button>
             </div>
           </template>
-          <pre class="dt-textarea bordered mono selectable" data-testid="preview-output">{{
+          <pre class="dt-textarea bordered mono selectable" data-testid="preview-output" tabindex="0">{{
             displayText || 'Enter a code or load an example.'
           }}</pre>
         </div>
@@ -663,7 +663,7 @@ defineExpose({ section, createType, loadExample, clear, copyOutput, saveOutput }
                   ? 'Matches Create'
                   : 'Different from Create'
             }}</span>
-            <pre v-if="showReading" class="selectable">{{ reading.payload }}</pre>
+            <pre v-if="showReading" class="selectable" tabindex="0">{{ reading.payload }}</pre>
           </div>
           <p v-if="truncated">Showing the first 32 results.</p>
         </template>

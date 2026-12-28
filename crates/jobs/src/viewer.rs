@@ -127,7 +127,7 @@ impl Viewer {
     }
     /// Notes that the present worker has changes that nothing else knows. It is not stopped for being idle, because
     /// a new one would start without them.
-    pub fn mark_changed(&self) {
+    fn mark_changed(&self) {
         self.changed.store(true, SeqCst);
     }
     pub fn changed(&self) -> bool {
@@ -152,6 +152,11 @@ impl Viewer {
             match self.attempt(&mut live, doc, &ask) {
                 Ok((Answer::Failed(e), _)) => return Err(e),
                 Ok(a) => {
+                    // Record the edit before dropping the lock used by idle cleanup.
+                    if matches!(&ask, Ask::RunTool { kind, .. } if matches!(kind.as_str(), "table.change" | "table.history"))
+                    {
+                        self.mark_changed();
+                    }
                     if let Ok(mut u) = self.used.lock() {
                         *u = Instant::now();
                     }
@@ -263,8 +268,12 @@ impl Viewer {
             self.late.store(true, SeqCst);
             stop(pid);
         }
-        if self.running() && !self.changed() && due == 0 && self.used.lock().is_ok_and(|u| u.elapsed() > idle) {
-            self.release();
+        if self.running() && due == 0 {
+            let Ok(mut live) = self.live.try_lock() else { return };
+            if !self.changed() && self.used.lock().is_ok_and(|u| u.elapsed() > idle) {
+                *live = None;
+                self.pid.store(0, SeqCst);
+            }
         }
     }
 }

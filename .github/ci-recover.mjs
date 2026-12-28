@@ -9,10 +9,19 @@ const repo = 'golam-sorwar/QuireHut';
 const ci = '.github/workflows/ci.yml';
 const release = '.github/workflows/release.yml';
 const owner = repo.split('/')[0];
+// One commit is repeated at most twice by CI, so a CI run stops after its third attempt.
+// The release controller keeps three repetitions, which is four attempts.
+const retries = { ci: 2, release: 3 };
 const delays = [120, 300, 600];
 // GitHub gives up on a job only after it queued for a quarter of an hour, so a long pause adds nothing but time.
 // The last request keeps its full pause, to outlast a longer shortage.
 const queueDelays = [30, 120, 600];
+// A pause moves by up to a fifth either way, so runs that stopped together do not ask again together.
+const jitter = 0.2;
+export function backoffSeconds(seconds, random = Math.random) {
+  const spread = (random() * 2 - 1) * jitter;
+  return Math.round(seconds * (1 + Math.max(-jitter, Math.min(jitter, spread))));
+}
 const noRunner = 'hosted runner unavailable';
 // Jobs that delete old caches change neither a verdict nor an installer, and no other job may need them.
 const cleanup = /^caches(?:$|[ -])/;
@@ -75,7 +84,7 @@ async function cause(job, get, cancelled) {
   if (!steps.length && failures.some((a) => runnerFailure.test(a.message))) return 'runner or service interruption';
   if (job.conclusion !== 'failure' || steps.length !== 1 || steps[0].conclusion !== 'failure') return null;
   const step = steps[0];
-  const cargo = /^(?:Build the programs|Build the tests|Build workspace|Clippy)$/.test(step.name);
+  const cargo = /^(?:Build the programs|Build the programs and prepare the browser|Build the tests|Build workspace|Clippy)$/.test(step.name);
   if (!transfer.has(step.name) && !action.test(step.name) && !install.test(step.name) && !cargo) return null;
   if (failures.some((a) => runnerFailure.test(a.message))) return 'runner or service interruption';
 
@@ -107,9 +116,72 @@ async function cause(job, get, cancelled) {
       return 'temporary language download failure';
   }
   const tail = lines.slice(-16).join('\n');
-  if (!interrupted.test(tail)) return null;
-  if (cargo && !/error: failed to (?:download|fetch)|failed to get .* as a dependency/i.test(tail)) return null;
+  const cargoDownload = /error: failed to (?:download|fetch)|failed to get .* as a dependency/i;
+  if (step.name === 'Build the programs and prepare the browser') {
+    // The runner summary follows the task output, so the end of the step log says little about the failed task.
+    // Fail closed on the per-task status lines, then read only the end of the failed task's own output.
+    if (!combinedBuildRetry(lines.map((line) => line.replace(/^\S+ /, '')))) return null;
+  } else {
+    if (!interrupted.test(tail)) return null;
+    if (cargo && !cargoDownload.test(tail)) return null;
+  }
   return 'temporary download or transfer failure';
+}
+
+const statusLine = /^parallel-ci-status phase=(\d+) task=("(?:[^"\\]|\\.)*") status=([a-z]+) exit=(-?\d*) signal=(\S*)$/;
+
+/** Reads each task status exactly once. A missing, repeated, or malformed line leaves that task unconfirmed. */
+function taskStatuses(lines) {
+  const found = new Map();
+  for (const line of lines) {
+    const match = statusLine.exec(line.trim());
+    if (!match) continue;
+    let task;
+    try {
+      task = JSON.parse(match[2]);
+    } catch {
+      continue;
+    }
+    const entry = { phase: Number(match[1]), status: match[3], exit: match[4] === '' ? null : Number(match[4]), signal: match[5] };
+    found.set(task, found.has(task) ? null : entry);
+  }
+  return found;
+}
+
+const passedCleanly = (entry) => Boolean(entry) && entry.status === 'passed' && entry.exit === 0 && entry.signal === '';
+const failedCleanly = (entry) =>
+  Boolean(entry) && entry.status === 'failed' && entry.signal === '' && Number.isInteger(entry.exit) && entry.exit !== 0;
+
+/** The last lines one task printed, without the task prefix. */
+function taskTail(lines, task) {
+  const prefix = `[${task}] `;
+  return lines
+    .filter((line) => line.startsWith(prefix))
+    .slice(-16)
+    .map((line) => line.slice(prefix.length))
+    .join('\n');
+}
+
+export function combinedBuildRetry(lines) {
+  const statuses = taskStatuses(lines);
+  const programs = statuses.get('Build the programs');
+  const tests = statuses.get('Build the tests');
+  const browser = statuses.get('Prepare the browser');
+  const cargoDownload = /error: failed to (?:download|fetch)|failed to get .* as a dependency/i;
+  const buildsPassed = passedCleanly(programs) && (passedCleanly(tests) || (Boolean(tests) && tests.status === 'skipped'));
+  if (buildsPassed) return failedCleanly(browser) && interrupted.test(taskTail(lines, 'Prepare the browser'));
+  // A build that is not confirmed to have passed may be repeated only when every failed build ended with a
+  // transient Cargo download failure in its own output.
+  if (![programs, tests].every(Boolean)) return false;
+  // A blocked test build never started, so it neither confirms nor hides a failure of the program build.
+  const failed = [
+    ['Build the programs', programs],
+    ['Build the tests', tests],
+  ].filter(([, entry]) => !passedCleanly(entry) && !['skipped', 'blocked'].includes(entry.status));
+  return (
+    failed.length > 0 &&
+    failed.every(([name, entry]) => failedCleanly(entry) && cargoDownload.test(taskTail(lines, name)))
+  );
 }
 
 // The listener must never replay a draft or a promotion. Only the release controller owns draft retries.
@@ -162,7 +234,8 @@ async function trialArtifacts(run, jobs, get) {
 // The release controller also checks the draft inputs, existing artifacts and current main before any retry.
 export async function planRetry(run, jobs, get) {
   if (run.status !== 'completed' || !interruptedRun(run) || !id(run.id) || !id(run.run_attempt)) return null;
-  if (run.run_attempt > delays.length || !Array.isArray(jobs) || !jobs.length || jobs.length > 100) return null;
+  const limit = run.path === ci ? retries.ci : retries.release;
+  if (run.run_attempt > limit || !Array.isArray(jobs) || !jobs.length || jobs.length > 100) return null;
   if (
     jobs.some(
       (j) =>
@@ -220,6 +293,28 @@ export async function planRetry(run, jobs, get) {
   const reason = await cause(job, get, cancelled);
   if (!reason) return null;
   return { jobId: job.id, delaySeconds: (reason === noRunner ? queueDelays : delays)[run.run_attempt - 1], reason };
+}
+
+// How a completed CI run failed, for admission control. The same checks decide whether recovery repeats a run,
+// so the two never disagree: a run that recovery would repeat for a lost runner or a temporary transfer failure
+// is infrastructure, a run with both an infrastructure and a code failure is mixed, and anything else that
+// failed a step is code. A timeout without a failed step is not a verified code failure.
+export async function classifyFailure(run, jobs, get) {
+  if (!Array.isArray(jobs)) return 'unreadable';
+  const failed = jobs.filter((j) => !cleanup.test(j.name) && !['skipped', 'success'].includes(j.conclusion));
+  const notes = [];
+  for (const job of failed) notes.push(...(await annotationsOf(job, get)));
+  const classification = classify(run, jobs, notes);
+  if (classification === 'mixed') return 'mixed';
+  const plan = await planRetry(run, jobs, get);
+  if (plan) return 'infra';
+  if (classification === 'acquisition_timeout' || classification === 'cancelled_queued') return 'infra';
+  const failedSteps = failed.some(
+    (j) => j.name !== 'CI result' && j.steps?.some((step) => ['failure', 'cancelled'].includes(step.conclusion)),
+  );
+  if (run.conclusion === 'timed_out' && !failedSteps) return 'timed_out';
+  if (classification === 'test_failure' || failedSteps) return 'code';
+  return run.conclusion === 'timed_out' ? 'timed_out' : 'code';
 }
 
 // A branch search cannot prove which base was tested. Only use associations bound to the run.
@@ -289,22 +384,194 @@ async function current(trigger, run, get) {
     if (merge.parents.length !== 2 || merge.parents[0].sha !== pr.base.sha || merge.parents[1].sha !== pr.head.sha) return false;
   } else return false;
   const workflow = run.path === ci ? 'ci.yml' : 'release.yml';
-  const latest = await get(`actions/workflows/${workflow}/runs?event=${event}&branch=${encodeURIComponent(branch)}&per_page=1`);
-  return latest.workflow_runs[0]?.id === run.id ? identity : null;
+  const latest = await get(`actions/workflows/${workflow}/runs?event=${event}&branch=${encodeURIComponent(branch)}&per_page=100`);
+  if (!Array.isArray(latest.workflow_runs)) return null;
+  // A later run that did no checks, because its scope job was skipped, does not replace the run that did them.
+  // Only that case is passed over. Any other newer run still makes this one outdated.
+  for (const newer of latest.workflow_runs) {
+    if (newer.id === run.id) return identity;
+    if (run.path !== ci || !(await preservation(newer, get))) return null;
+  }
+  return null;
 }
 
-export async function recover(trigger, { get, retry, retryFailed, wait = sleep }) {
+async function preservation(newer, get) {
+  if (!id(newer.id) || !id(newer.run_attempt)) return false;
+  const page = await get(`actions/runs/${newer.id}/attempts/${newer.run_attempt}/jobs?per_page=100`);
+  if (!Array.isArray(page?.jobs) || page.jobs.length !== page.total_count) return false;
+  const scope = page.jobs.filter((job) => job.name === 'scope');
+  return scope.length === 1 && scope[0].conclusion === 'skipped';
+}
+
+const seconds = (from, until) => {
+  const span = (Date.parse(until) - Date.parse(from)) / 1000;
+  return Number.isFinite(span) ? Math.round(span) : null;
+};
+
+const pairs = {
+  'macos-15': 'macos-26',
+  'macos-15-intel': 'macos-26-intel',
+  // Linux and Windows fallbacks stay dormant, so a later attempt keeps the primary label.
+  'ubuntu-24.04': 'ubuntu-24.04',
+  'windows-2022': 'windows-2022',
+};
+const primaryOf = (label) => Object.keys(pairs).find((name) => name === label || pairs[name] === label) ?? null;
+
+// The label a job asked for is in its name, as in "test (macos-15, false, macos-apple-silicon)".
+function labelOf(job) {
+  const named = /\(((?:ubuntu|macos|windows)-[\w.-]+)/.exec(job?.name ?? '')?.[1];
+  if (named) return named;
+  return Array.isArray(job?.labels) && typeof job.labels[0] === 'string' ? job.labels[0] : null;
+}
+
+function prNumber(run) {
+  const title = /^PR #([1-9]\d*) against [a-f0-9]{40}$/.exec(run?.display_title ?? '');
+  if (title) return Number(title[1]);
+  const linked = run?.pull_requests?.[0]?.number;
+  return id(linked) ? linked : null;
+}
+
+async function annotationsOf(job, get) {
+  if (!job) return [];
+  try {
+    const list = await get(`check-runs/${job.id}/annotations?per_page=100`);
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
+const acquired = 'The job was not acquired by Runner of type hosted even after multiple attempts';
+
+function classify(run, jobs, notes) {
+  const failed = (jobs ?? []).filter((j) => !cleanup.test(j.name) && !['skipped', 'success'].includes(j.conclusion));
+  const targets = failed.filter((j) => !(run.path === ci && j.name === 'CI result' && failed.length > 1));
+  const unassigned = (j) => !j.steps?.length && j.runner_id === 0 && !j.runner_name;
+  const text = notes.map((a) => `${a.title ?? ''} ${a.message ?? ''}`).join('\n');
+  const timeout = notes.some((a) => a.path === '.github' && a.message === acquired);
+  if (/higher priority waiting request|superseded/i.test(text)) return 'superseded';
+  const infra = targets.filter((j) => j.conclusion === 'cancelled' && unassigned(j));
+  const code = targets.filter((j) => !(j.conclusion === 'cancelled' && unassigned(j)));
+  if (infra.length && code.length) return 'mixed';
+  if (timeout && targets.length && targets.every((j) => unassigned(j))) return 'acquisition_timeout';
+  if (targets.some((j) => j.conclusion === 'cancelled' && unassigned(j))) return 'cancelled_queued';
+  if (run.conclusion === 'cancelled' || targets.some((j) => j.conclusion === 'cancelled')) return 'cancelled_queued';
+  if (targets.some((j) => j.steps?.some((step) => ['failure', 'cancelled'].includes(step.conclusion)))) return 'test_failure';
+  return 'infra_flake';
+}
+
+function declineReason(run, jobs, classification, limit) {
+  if (run.run_attempt > limit) return 'attempt_budget_exhausted';
+  if (classification === 'mixed') return 'mixed_code_failure';
+  if (classification === 'superseded') return 'superseded';
+  if (classification === 'cancelled_queued') return 'cancelled_without_acquisition_timeout';
+  if (classification === 'test_failure') return 'code_failure';
+  return 'not_a_confirmed_infrastructure_interruption';
+}
+
+async function record(summary, decision) {
+  const line = JSON.stringify(decision);
+  console.log(line);
+  const table = [
+    '',
+    '| Recovery | Value |',
+    '| --- | --- |',
+    `| classification | ${decision.classification} |`,
+    `| action | ${decision.action} |`,
+    `| reason | ${decision.reason} |`,
+    `| attempt | ${decision.attempt} |`,
+    `| from_runner | ${decision.from_runner ?? ''} |`,
+    `| to_runner | ${decision.to_runner ?? ''} |`,
+    `| backoff_s | ${decision.backoff_s ?? ''} |`,
+    '',
+    '```json',
+    line,
+    '```',
+    '',
+  ].join('\n');
+  if (process.env.GITHUB_STEP_SUMMARY) {
+    try {
+      const { appendFileSync } = await import('node:fs');
+      appendFileSync(process.env.GITHUB_STEP_SUMMARY, table);
+    } catch {
+      // A summary that cannot be written does not change the decision.
+    }
+  }
+  summary.push(decision);
+}
+
+function baseDecision(trigger, run, job, attempt) {
+  const label = labelOf(job);
+  const primary = primaryOf(label);
+  const assigned = job && job.runner_id !== 0;
+  return {
+    timestamp_utc: new Date().toISOString(),
+    workflow: (run ?? trigger).path === release ? 'release' : 'ci',
+    run_id: trigger.id,
+    job_id: job?.id ?? null,
+    run_attempt: (run ?? trigger).run_attempt ?? attempt,
+    attempt,
+    head_sha: (run ?? trigger).head_sha ?? null,
+    pr_number: prNumber(run ?? trigger),
+    runner_label: label,
+    runner_id: job?.runner_id ?? null,
+    runner_name: job?.runner_name ?? null,
+    actual_image_os: null,
+    created_at: job?.created_at ?? null,
+    started_at: job?.started_at ?? null,
+    completed_at: job?.completed_at ?? null,
+    queue_wait_s: job ? seconds(job.created_at, assigned ? job.started_at : job.completed_at) : null,
+    job_duration_s: job && assigned ? seconds(job.started_at, job.completed_at) : null,
+    conclusion: job?.conclusion ?? run?.conclusion ?? trigger.conclusion ?? null,
+  };
+}
+
+export async function recover(trigger, { get, retry, retryFailed, wait = sleep, random = Math.random, summary = [] }) {
+  const decisions = summary;
+  const limit = trigger?.path === ci ? retries.ci : retries.release;
+  const finish = async (action, reason, classification, extra = {}) => {
+    const run = extra.run ?? trigger;
+    const job = extra.job ?? null;
+    const attempt = extra.attempt ?? trigger?.run_attempt ?? null;
+    const label = labelOf(job);
+    const primary = primaryOf(label);
+    // An installer is always built on the system its job names. Only tests may move to another one.
+    const fallbackLabel = primary && trigger.path === ci ? pairs[primary] : (primary ?? label);
+    const switches = primary !== null && fallbackLabel !== primary;
+    // The job name keeps the primary label, so the attempt tells which runner this attempt used.
+    const from = attempt !== 1 && switches ? fallbackLabel : (primary ?? label);
+    const nextAttempt = action === 'retried' ? attempt + 1 : attempt;
+    const to = action === 'retried' && nextAttempt !== 1 && switches ? fallbackLabel : action === 'retried' ? (primary ?? label) : from;
+    await record(decisions, {
+      ...baseDecision(trigger, run, job, attempt),
+      classification,
+      action,
+      reason,
+      backoff_s: extra.backoff_s ?? null,
+      rerun_scope: extra.rerun_scope ?? null,
+      fallback_used: switches && (attempt !== 1 || (action === 'retried' && nextAttempt !== 1)),
+      from_runner: from,
+      to_runner: to,
+    });
+  };
+
   if (
     !trigger ||
     (trigger.path !== ci && !trial(trigger)) ||
     !id(trigger.id) ||
     !id(trigger.run_attempt) ||
     !interruptedRun(trigger)
-  )
-    return;
+  ) {
+    if (trigger && id(trigger.id))
+      await finish('declined', 'not_a_recoverable_run', 'infra_flake', { attempt: trigger.run_attempt ?? null });
+    return decisions;
+  }
+
   const url = `actions/runs/${trigger.id}`;
+  let seen = { run: trigger, jobs: [] };
   async function inspect(attempt) {
     const run = await get(url);
+    seen.run = run;
     if (run.run_attempt !== attempt || !interruptedRun(run)) return null;
     if (attempt === trigger.run_attempt && run.conclusion !== trigger.conclusion) return null;
     if (trigger.path === release) {
@@ -314,17 +581,53 @@ export async function recover(trigger, { get, retry, retryFailed, wait = sleep }
     }
     const page = await get(url + '/attempts/' + attempt + '/jobs?per_page=100');
     if (page.jobs.length !== page.total_count) return null;
+    seen.jobs = page.jobs;
     const plan = await planRetry(run, page.jobs, get);
     if (!plan || (trigger.path === release && !(await trialArtifacts(run, page.jobs, get)))) return null;
     const identity = await current(trigger, run, get);
     return identity ? { ...plan, identity, conclusion: run.conclusion } : null;
   }
 
-  for (let attempt = trigger.run_attempt; attempt <= delays.length; attempt++) {
-    const plan = await inspect(attempt);
-    if (!plan) return;
-    console.log(`Run ${trigger.id}, attempt ${attempt}: ${plan.reason}. Checking again in ${plan.delaySeconds} seconds.`);
-    await wait(plan.delaySeconds * 1000);
+  async function declined(attempt, reason) {
+    const jobs = seen.jobs ?? [];
+    const failed = jobs.filter((j) => !cleanup.test(j.name) && !['skipped', 'success'].includes(j.conclusion));
+    const job = failed.find((j) => j.name !== 'CI result') ?? failed[0] ?? null;
+    const notes = await annotationsOf(job, get);
+    const classification = classify(seen.run ?? trigger, jobs, notes);
+    await finish('declined', reason ?? declineReason(seen.run ?? trigger, jobs, classification, limit), classification, {
+      run: seen.run,
+      job,
+      attempt,
+    });
+  }
+
+  if (trigger.run_attempt > limit) {
+    try {
+      await inspect(trigger.run_attempt);
+    } catch {
+      // The decision is still recorded from what the event already says.
+    }
+    await declined(trigger.run_attempt, 'attempt_budget_exhausted');
+    return decisions;
+  }
+
+  for (let attempt = trigger.run_attempt; attempt <= limit; attempt++) {
+    let plan;
+    try {
+      plan = await inspect(attempt);
+    } catch (error) {
+      await declined(attempt, 'recovery_evidence_unavailable');
+      throw error;
+    }
+    if (!plan) {
+      await declined(attempt);
+      return decisions;
+    }
+    const backoff = backoffSeconds(plan.delaySeconds, random);
+    const job = (seen.jobs ?? []).find((j) => j.id === plan.jobId) ?? null;
+    const scope = plan.jobIds ? 'failed_only' : 'single_job';
+    console.log(`Run ${trigger.id}, attempt ${attempt}: ${plan.reason}. Checking again in ${backoff} seconds.`);
+    await wait(backoff * 1000);
     const fresh = await inspect(attempt);
     if (
       fresh?.jobId !== plan.jobId ||
@@ -332,21 +635,34 @@ export async function recover(trigger, { get, retry, retryFailed, wait = sleep }
       fresh.reason !== plan.reason ||
       fresh.identity !== plan.identity ||
       fresh.conclusion !== plan.conclusion
-    )
-      return;
+    ) {
+      await declined(attempt, 'evidence_changed_during_backoff');
+      return decisions;
+    }
+    await finish('retried', plan.reason, plan.reason === noRunner || plan.reason === 'hosted runners unavailable' ? 'acquisition_timeout' : 'infra_flake', {
+      run: seen.run,
+      job,
+      attempt,
+      backoff_s: backoff,
+      rerun_scope: scope,
+    });
     // The job endpoint also reruns dependents. Never repeat a POST on an ambiguous response.
     if (plan.jobIds) await retryFailed(trigger.id);
     else await retry(plan.jobId);
-    if (attempt === delays.length) return;
+    if (attempt === limit) return decisions;
     // Do not depend on a second workflow_run delivery for an action triggered by GITHUB_TOKEN.
     for (let polls = 0; polls < 180; polls++) {
       await wait(30000);
       const next = await get(url);
       if (next.run_attempt === attempt && polls < 3) continue;
-      if (next.run_attempt !== attempt + 1) return;
+      if (next.run_attempt !== attempt + 1) {
+        await declined(attempt, 'next_attempt_not_observed');
+        return decisions;
+      }
       if (next.status === 'completed') break;
     }
   }
+  return decisions;
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

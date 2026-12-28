@@ -2055,7 +2055,6 @@ impl Broker {
                     "devtools.open" => Some(true),
                     _ => None,
                 };
-                let changes = matches!(kind.as_str(), "table.change" | "table.history");
                 let whole = kind != "table.preview" && params["preview"] != true;
                 let ask = Ask::RunTool {
                     kind,
@@ -2067,9 +2066,6 @@ impl Broker {
                 if let (Some(w), Ok(_)) = (table.as_deref(), &result) {
                     if whole {
                         w.mark_loaded();
-                    }
-                    if changes {
-                        w.mark_changed();
                     }
                 }
                 if sheet {

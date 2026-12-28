@@ -14,9 +14,19 @@ const emit = defineEmits<{ select: [mode: M] }>();
 
 const root = ref<HTMLElement>();
 const moreBtn = ref<HTMLButtonElement>();
+const moreWrap = ref<HTMLElement>();
+const moreMenu = ref<HTMLElement>();
 const moreOpen = ref(false);
 const compact = ref(false);
+const menuId = `dt-more-menu-${Math.random().toString(36).slice(2, 8)}`;
 let observer: ResizeObserver | null = null;
+
+function onDocumentPointerDown(event: PointerEvent) {
+  if (!moreOpen.value) return;
+  const target = event.target as Node | null;
+  if (target && moreWrap.value?.contains(target)) return;
+  moreOpen.value = false;
+}
 
 function measure() {
   const el = root.value;
@@ -31,11 +41,13 @@ onMounted(() => {
     observer = new ResizeObserver(measure);
     observer.observe(root.value);
   }
+  document.addEventListener('pointerdown', onDocumentPointerDown);
 });
 
 onBeforeUnmount(() => {
   observer?.disconnect();
   observer = null;
+  document.removeEventListener('pointerdown', onDocumentPointerDown);
 });
 
 function closeMore(returnFocus = true) {
@@ -74,12 +86,43 @@ function onTabKeydown(event: KeyboardEvent, index: number) {
   });
 }
 
+function toggleMore() {
+  moreOpen.value = !moreOpen.value;
+  if (moreOpen.value) {
+    void nextTick(() => {
+      const items = [...(moreMenu.value?.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]') ?? [])];
+      const activeItem = items.find((el) => el.getAttribute('aria-checked') === 'true') ?? items[0];
+      activeItem?.focus();
+    });
+  }
+}
+
 function onMenuKeydown(event: KeyboardEvent) {
   if (event.key === 'Escape') {
     event.preventDefault();
     event.stopPropagation();
     closeMore(true);
+    return;
   }
+  if (!moreOpen.value) return;
+  if (event.key === 'Tab') {
+    // Stop the browser moving focus into the menu, which is unmounted right after and would drop focus to <body>.
+    event.preventDefault();
+    moreBtn.value?.focus();
+    moreOpen.value = false;
+    return;
+  }
+  const items = [...(moreMenu.value?.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]') ?? [])];
+  if (!items.length) return;
+  const currentIndex = items.indexOf(document.activeElement as HTMLButtonElement);
+  let nextIndex: number | null = null;
+  if (event.key === 'ArrowDown') nextIndex = currentIndex < 0 ? 0 : (currentIndex + 1) % items.length;
+  else if (event.key === 'ArrowUp') nextIndex = currentIndex <= 0 ? items.length - 1 : currentIndex - 1;
+  else if (event.key === 'Home') nextIndex = 0;
+  else if (event.key === 'End') nextIndex = items.length - 1;
+  if (nextIndex === null) return;
+  event.preventDefault();
+  items[nextIndex]?.focus();
 }
 
 defineExpose({
@@ -115,22 +158,23 @@ defineExpose({
         <AppIcon :name="mode.icon" :size="16" />
         <span class="dt-mode-word">{{ mode.label }}</span>
       </button>
-      <div v-if="compact" class="dt-more-wrap" @keydown="onMenuKeydown">
+      <div v-if="compact" ref="moreWrap" class="dt-more-wrap" @keydown="onMenuKeydown">
         <button
           ref="moreBtn"
           type="button"
           class="dt-mode-tab dt-more-btn"
           :aria-expanded="moreOpen"
+          :aria-controls="menuId"
           aria-haspopup="menu"
           aria-label="More modes"
           title="More modes"
           data-testid="mode-more-btn"
-          @click="moreOpen = !moreOpen"
+          @click="toggleMore"
         >
           <AppIcon name="more" :size="16" />
           <span>More</span>
         </button>
-        <div v-if="moreOpen" class="dt-more-menu" role="menu" aria-label="More modes">
+        <div v-if="moreOpen" :id="menuId" ref="moreMenu" class="dt-more-menu" role="menu" aria-label="More modes">
           <button
             v-for="mode in modes"
             :key="mode.id"
