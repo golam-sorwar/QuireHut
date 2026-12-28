@@ -711,7 +711,10 @@ async function open(name = '') {
   if (meta.value && !partial.value) positions.set(opened.value, snapshot());
   await present(name);
 }
+/** Until the sheet takes keys. It shows its rows earlier, while a recovery copy is still looked for. */
+const opening = ref(true);
 async function present(name: string) {
+  opening.value = true;
   painting.value = false;
   const saved = positions.get(name);
   ++windowId;
@@ -792,6 +795,7 @@ async function present(name: string) {
   } finally {
     if (alive && current === version) {
       busy.value = '';
+      opening.value = false;
       await nextTick();
       const begin = partial.value ? undefined : starting.get(props.file.handle);
       if (begin) {
@@ -1488,7 +1492,7 @@ void open(pending?.sheet);
 </script>
 <template>
   <section class="book" data-studio="sheet" @keydown="shortcut">
-    <StudioHeader kind="sheet" :name="file.name" :state="partial ? 'Opening…' : editor.label.value" :menus="menus">
+    <StudioHeader kind="sheet" :name="file.name" :state="partial || opening ? 'Opening…' : editor.label.value" :menus="menus">
       <template #actions
         ><button v-if="linked" class="btn" @click="backToNote(file.handle)">Back to note</button
         ><button class="btn primary" :disabled="locked || partial" @click="showSave">

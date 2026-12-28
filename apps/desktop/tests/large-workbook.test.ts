@@ -597,3 +597,25 @@ it('routes paste over 10,000 cells to the worker as one bulk step', async () => 
     w.unmount();
   }
 });
+
+it('says that a workbook is opening until it takes keys', async () => {
+  const w = await openCell('Cork');
+  w.unmount();
+  const usual = call.getMockImplementation()!;
+  let found = (_: null) => {};
+  call.mockImplementation((name, ask) => (ask.kind === 'sheet.draft' ? new Promise((done) => (found = done)) : usual(name, ask)));
+  const slow = mount(LargeWorkbook, {
+    props: { file: { name: 'List.xlsx', bytes: 900, handle: 'slow', revision: 'y', info: null, error: null } },
+  });
+  await flushPromises();
+  const said = () => slow.get('[role=status]').text();
+  // The rows are there, but a recovery copy could still replace them.
+  expect(slow.text()).toContain('Cork');
+  expect(said()).toBe('Opening…');
+  for (let i = 0; i < 3; i++) {
+    found(null);
+    await flushPromises();
+  }
+  expect(said()).toBe('Saved');
+  slow.unmount();
+});

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 
 const fixture = String.raw`
 from openpyxl import Workbook
@@ -161,6 +161,8 @@ export default async function workbookEdit({ page, home, out, post, answer, view
     const grid = pane.getByRole('grid', { name: 'Sales' });
     const line = pane.getByLabel('Value or formula', { exact: true });
     const at = (r, c) => grid.locator('[aria-rowindex="' + (r + 1) + '"] [role=gridcell][aria-colindex="' + (c + 1) + '"]');
+    // The file before says “Saved” too, until this one takes its place.
+    await pane.getByRole('heading', { name: basename(source) }).waitFor();
     await pane.getByText('Saved', { exact: true }).waitFor();
     await pane.locator('[role=grid]:not([inert])').waitFor();
     await grid.focus();
@@ -262,7 +264,8 @@ export default async function workbookEdit({ page, home, out, post, answer, view
   await post('/open', [source]);
   const pane = view().getByRole('region', { name: 'Spreadsheet Studio' });
   const grid = pane.getByRole('grid', { name: 'recover.csv' });
-  await pane.locator('[role=grid]:not([inert])').waitFor();
+  await grid.waitFor();
+  await pane.getByText('Saved', { exact: true }).waitFor();
   await grid.focus();
   await page.keyboard.press('ArrowDown');
   await page.keyboard.press('F2');
@@ -303,7 +306,11 @@ more['A1']='=Plan!A2'; more['A3']='End'; book.save(sys.argv[1])`,
   await post('/open', [two]);
   const both = view().getByRole('region', { name: 'Spreadsheet Studio' });
   const cells = (name) => both.getByRole('grid', { name, exact: true });
-  const ready = () => both.locator('[role=grid]:not([inert])').waitFor();
+  // The rows of a sheet show before it takes keys.
+  const ready = async () => {
+    await both.getByText('Opening…', { exact: true }).waitFor({ state: 'hidden' });
+    await both.locator('[role=grid]:not([inert])').waitFor();
+  };
   const type = async (name, text) => {
     await cells(name).waitFor();
     await ready();
