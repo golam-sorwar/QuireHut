@@ -980,6 +980,9 @@ pub enum Command {
         #[ts(type = "Record<string, string>")]
         replacements: serde_json::Value,
     },
+    OfficePreview {
+        ask: Box<crate::OfficePreviewAsk>,
+    },
     Reminders {
         ask: Box<crate::RemindersAsk>,
     },

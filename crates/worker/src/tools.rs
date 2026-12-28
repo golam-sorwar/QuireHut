@@ -60,6 +60,9 @@ pub fn run(kind: &str, inputs: &[Input], params: &Value, out: Option<&Path>) -> 
         }
         return batch.answer();
     }
+    if kind.starts_with("words.") {
+        return crate::words::run(kind, inputs, params, out);
+    }
     if kind.starts_with("calendar.") {
         return crate::calendar::run(kind, inputs, params, out);
     }

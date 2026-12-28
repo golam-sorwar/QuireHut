@@ -90,3 +90,6 @@ mod notebook;
 pub use notebook::NotebookAsk;
 mod reminders;
 pub use reminders::RemindersAsk;
+
+mod office_preview;
+pub use office_preview::OfficePreviewAsk;

@@ -113,6 +113,20 @@ impl History {
             let _ = fs::remove_file(self.former());
         }
     }
+    pub(crate) fn renamed(&self, from: &Path, to: &Path) {
+        let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
+        if !self.on.load(Ordering::Relaxed) || from == to {
+            return;
+        }
+        let mut entries = self.load();
+        if entries.iter().any(|e| e.path == from) {
+            entries.retain(|e| e.path != to);
+            for item in entries.iter_mut().filter(|e| e.path == from) {
+                item.path = to.into();
+            }
+            self.store(&entries);
+        }
+    }
     pub fn add(&self, paths: &[PathBuf], what: Visit) {
         let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
         if !self.on.load(Ordering::Relaxed) {

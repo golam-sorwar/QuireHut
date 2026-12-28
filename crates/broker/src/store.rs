@@ -73,6 +73,8 @@ pub(crate) struct State {
     replacement: Option<(String, TransferRequest, transfer::Prepared)>,
     pub(crate) files: HashMap<String, FileRef>,
     sessions: HashMap<String, Sess>,
+    pub(crate) office_jobs: HashMap<String, String>,
+    pub(crate) preview_sources: HashMap<String, FileRef>,
     grants: HashMap<String, Allowed>,
     settings: Settings,
 }
@@ -159,7 +161,7 @@ fn save_mail_bytes(shell: &Arc<dyn Shell>, scratch: &Path, name: &str, bytes: &[
 }
 
 /// A result never takes the place of a file it was made from through a plain save.
-fn keep_original(to: &Path, guards: &[(PathBuf, Identity)]) -> Result<()> {
+pub(crate) fn keep_original(to: &Path, guards: &[(PathBuf, Identity)]) -> Result<()> {
     if is_one_of(to, guards) {
         Err(FfError::invalid("choose another name so the original file is kept"))
     } else {
@@ -389,7 +391,7 @@ impl Broker {
         Ok(b)
     }
     /// Runs a rename with its folders noted for as long as their records last.
-    fn noting_rename<T>(&self, paths: &[PathBuf], rename: impl FnOnce() -> Result<T>) -> Result<T> {
+    pub(crate) fn noting_rename<T>(&self, paths: &[PathBuf], rename: impl FnOnce() -> Result<T>) -> Result<T> {
         let note = self.config().join(RENAMING);
         let mut folders: Vec<PathBuf> = read(&note).unwrap_or_default();
         folders.extend(paths.iter().filter_map(|p| p.parent()).map(Path::to_path_buf));
@@ -697,6 +699,7 @@ impl Broker {
         state
             .files
             .get(h)
+            .or_else(|| state.preview_sources.get(h))
             .cloned()
             .or_else(|| state.sessions.get(h).map(|s| s.file.clone()))
             .ok_or_else(|| missing("file"))
@@ -900,6 +903,25 @@ impl Broker {
             warnings,
         })
     }
+    pub(crate) fn session_info(&self, s: &str, a: Answer) -> Result<Session> {
+        let Answer::Info { info, warnings } = a else {
+            return Err(FfError::WorkerCrashed);
+        };
+        let st = self.lock();
+        let x = st.sessions.get(s).ok_or_else(|| missing("document"))?;
+        Ok(Session {
+            session: s.into(),
+            name: x.file.name.clone(),
+            bytes: x.file.identity.len,
+            info,
+            version: x.version,
+            undo: x.at.checked_sub(1).map(|i| x.edits[i].op.name()),
+            redo: x.edits.get(x.at).map(|e| e.op.name()),
+            dirty: x.at != x.saved_at,
+            same_pages: !x.edits[..x.at].iter().any(|e| e.op.moves_pages()),
+            warnings,
+        })
+    }
     fn open(&self, handle: &str, edits: Vec<Edit>, at: usize) -> Result<(String, Answer)> {
         let f = self.file(handle)?;
         let path = f.path.clone();
@@ -907,7 +929,13 @@ impl Broker {
         self.history.add(&[path], Visit::Opened);
         Ok(opened)
     }
-    fn open_file(&self, f: FileRef, edits: Vec<Edit>, at: usize, saved_at: usize) -> Result<(String, Answer)> {
+    pub(crate) fn open_file(
+        &self,
+        f: FileRef,
+        edits: Vec<Edit>,
+        at: usize,
+        saved_at: usize,
+    ) -> Result<(String, Answer)> {
         f.identity.check(&f.path)?;
         let s = id();
         let input = Self::input(&f);
@@ -941,6 +969,9 @@ impl Broker {
     }
     /// Opens a file, or a second view of a document as it is now. Tools get the latter from an open document.
     fn open_again(&self, handle: &str) -> Result<(String, Answer)> {
+        if self.lock().preview_sources.contains_key(handle) {
+            return Err(FfError::invalid("Save the preview as a PDF before editing."));
+        }
         let now = self
             .lock()
             .sessions
@@ -956,6 +987,9 @@ impl Broker {
     }
     /// The present state, unless it is being saved and so must not change.
     fn editable(&self, s: &str) -> Result<Doc> {
+        if self.lock().preview_sources.contains_key(s) {
+            return Err(FfError::invalid("Save the preview as a PDF before editing."));
+        }
         if self.lock().sessions.get(s).is_some_and(|x| x.saving) {
             return Err(busy());
         }
@@ -1332,7 +1366,7 @@ impl Broker {
         to_json(json!({ "changed": changed, "missing": missing }))
     }
     /// A job input is either an opened file or the present state of an open document.
-    fn source(&self, i: &JobInput) -> Result<FileRef> {
+    pub(crate) fn source(&self, i: &JobInput) -> Result<FileRef> {
         let edited = self.lock().sessions.get(&i.handle).map(|s| (s.at > 0, s.file.clone()));
         match edited {
             Some((edited, f)) => {
@@ -1834,6 +1868,7 @@ impl Broker {
         let done = || Ok(Reply::Json(Value::Null));
         match c {
             Command::Notebook { ask } => self.notebook(*ask),
+            Command::OfficePreview { ask } => self.office_preview(*ask),
             Command::Reminders { ask } => self.reminders(*ask),
             Command::Capabilities => {
                 let (a, _) = self.thumbs.ask(None, Ask::Capabilities)?;

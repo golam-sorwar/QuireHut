@@ -539,6 +539,16 @@ pub struct RenameUndoManifest {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[ts(export)]
+pub struct OfficePreview {
+    pub session: crate::Session,
+    pub name: String,
+    pub kind: String,
+    pub warnings: Vec<Warning>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export)]
 pub struct NoteFile {
     pub id: String,
     pub title: String,
