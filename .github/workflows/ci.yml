@@ -244,13 +244,13 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: vendor/ffmpeg
-          key: &media-windows media-windows-x64-${{ hashFiles('scripts/ffmpeg.mjs', 'packaging/engines.json') }}
+          key: &media-windows media-windows-x64-${{ hashFiles('packaging/engines.json', 'scripts/ffmpeg-recipe.txt') }}
       - name: Keep the media engine for Intel Macs in use
         if: runner.os == 'Linux' && github.ref == 'refs/heads/main' && !cancelled()
         uses: actions/cache/restore@v6
         with:
           path: vendor/ffmpeg
-          key: &media-intel media-macos-intel-${{ hashFiles('scripts/ffmpeg.mjs', 'packaging/engines.json') }}
+          key: &media-intel media-macos-intel-${{ hashFiles('packaging/engines.json', 'scripts/ffmpeg-recipe.txt') }}
       - name: Keep the OCR engine for Linux in use
         if: runner.os == 'Linux' && github.ref == 'refs/heads/main' && !cancelled()
         uses: actions/cache/restore@v6
@@ -469,7 +469,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: vendor/ffmpeg
-          key: media-${{ matrix.media }}-${{ hashFiles('scripts/ffmpeg.mjs', 'packaging/engines.json') }}
+          key: media-${{ matrix.media }}-${{ hashFiles('packaging/engines.json', 'scripts/ffmpeg-recipe.txt') }}
       - if: matrix.media
         run: node scripts/ffmpeg.mjs && echo "FF_NEEDS_MEDIA=1" >> "$GITHUB_ENV"
       - name: Keep the engine build log after a failure
@@ -765,8 +765,8 @@ jobs:
             v0-rust-windows-x64-build-
             v0-rust-macos-apple-silicon-build-
             v0-rust-macos-intel-build-
-          EXPECTED_MEDIA_LINUX: media-linux-x64-${{ hashFiles('scripts/ffmpeg.mjs', 'packaging/engines.json') }}
-          EXPECTED_MEDIA_MAC: media-macos-apple-silicon-${{ hashFiles('scripts/ffmpeg.mjs', 'packaging/engines.json') }}
+          EXPECTED_MEDIA_LINUX: media-linux-x64-${{ hashFiles('packaging/engines.json', 'scripts/ffmpeg-recipe.txt') }}
+          EXPECTED_MEDIA_MAC: media-macos-apple-silicon-${{ hashFiles('packaging/engines.json', 'scripts/ffmpeg-recipe.txt') }}
           EXPECTED_MEDIA_INTEL: *media-intel
           EXPECTED_MEDIA_WINDOWS: *media-windows
           EXPECTED_OCR_LINUX: *ocr-linux
