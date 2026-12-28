@@ -1,7 +1,16 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { eligible, repo, owner, squashTitle } from './owner-merge.mjs';
+import {
+  currentCiResult,
+  eligible,
+  emergencyOverride,
+  releaseFrozen,
+  repo,
+  owner,
+  selectCiRun,
+  squashTitle,
+} from './owner-merge.mjs';
 import { onSite, sizes } from './release-site.mjs';
 
 const sha = 'a'.repeat(40);
@@ -70,6 +79,52 @@ test('a designated owner PR must still have its exact approved head, base and su
     assert(!ready({}, {}, change));
   for (const checks of [[], [check, check], [{ ...check, run_attempt: 1 }], [{ ...check, conclusion: 'skipped' }]])
     assert(!ready({}, {}, {}, checks));
+  for (const conclusion of ['pending', 'cancelled', 'neutral', 'failure'])
+    assert(!ready({}, {}, {}, [{ ...check, conclusion }]));
+});
+
+test('merge looks past skipped CI runs and still requires a green result on the exact head', () => {
+  const skipped = { ...run, id: 11, conclusion: 'skipped', display_title: 'PR #7 against ' + base };
+  const stale = { ...run, id: 10, conclusion: 'success', display_title: 'PR #7 against ' + sha };
+  const green = { ...run, conclusion: 'success' };
+  assert.equal(selectCiRun([skipped, green], sha, base, 7), green);
+  assert.equal(selectCiRun([skipped], sha, base, 7), undefined);
+  assert.equal(selectCiRun([stale], sha, base, 7), undefined);
+  assert.equal(selectCiRun([{ ...green, head_sha: base }], sha, base, 7), undefined);
+  const source = readFileSync('.github/owner-merge.mjs', 'utf8');
+  assert.match(source, /runs\?event=pull_request&head_sha=' \+ sha \+ '&per_page=10'/);
+  assert(!/per_page=1'/.test(source));
+});
+
+test('a skipped, pending or missing CI result never counts as a successful required check', () => {
+  const ready = { id: 3, name: 'CI result', head_sha: sha, status: 'completed', conclusion: 'success' };
+  assert(currentCiResult([ready], sha));
+  assert(!currentCiResult([], sha));
+  for (const conclusion of ['skipped', 'pending', 'cancelled', 'neutral', 'failure', null])
+    assert(!currentCiResult([{ ...ready, conclusion }], sha));
+  assert(!currentCiResult([{ ...ready, status: 'in_progress', conclusion: null }], sha));
+  assert(!currentCiResult([{ ...ready, head_sha: base }], sha));
+  assert(!currentCiResult([{ ...ready, id: 4, conclusion: 'skipped' }, ready], sha));
+});
+
+test('an active release freezes merges unless the owner records an emergency reason', () => {
+  assert(!releaseFrozen({}));
+  assert(releaseFrozen({ prepareRuns: [{ status: 'in_progress' }] }));
+  assert(releaseFrozen({ prepareRuns: [{ status: 'queued' }] }));
+  assert(releaseFrozen({ releaseRuns: [{ status: 'waiting', display_title: 'Prepare private draft' }] }));
+  assert(!releaseFrozen({ releaseRuns: [{ status: 'in_progress', display_title: 'Try installers' }] }));
+  assert(releaseFrozen({ releases: [{ draft: true }] }));
+  assert(!releaseFrozen({ releases: [{ draft: false }] }));
+  assert(!emergencyOverride(owner, owner, false, ''));
+  assert(emergencyOverride(owner, owner, true, 'Release controller is stuck'));
+  assert.throws(() => emergencyOverride('other', owner, true, 'Need to merge'));
+  assert.throws(() => emergencyOverride(owner, 'other', true, 'Need to merge'));
+  assert.throws(() => emergencyOverride(owner, owner, true, '  '));
+  const workflow = readFileSync('.github/workflows/owner-merge.yml', 'utf8');
+  assert.match(workflow, /group: merge-main-serial/);
+  assert.match(workflow, /emergency_override:/);
+  assert.match(workflow, /override_reason:/);
+  assert.match(workflow, /sparse-checkout: \.github\/owner-merge\.mjs/);
 });
 
 test('the README and public site must account for every download', () => {

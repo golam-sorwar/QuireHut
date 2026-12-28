@@ -826,6 +826,13 @@ test('a missing required CI job stops the release even when CI calls itself gree
 const release = readFileSync('.github/workflows/release.yml', 'utf8');
 const section = (name) => release.split('\n  ' + name + ':\n')[1].split(/\n  (?:#|[a-z][\w-]*:\n)/)[0];
 
+test('only one release controller runs at a time', () => {
+  const workflow = readFileSync('.github/workflows/prepare-release.yml', 'utf8');
+  match(workflow, /group: prepare-release-\$\{\{ github\.repository \}\}-\$\{\{ github\.ref \}\}/);
+  ok(!/prepare-release-\$\{\{ github\.repository \}\}-\$\{\{ github\.ref \}\}-\$\{\{ github\.actor \}\}/.test(workflow));
+  match(workflow, /cancel-in-progress: false/);
+});
+
 test('waiting for CI holds no write access and does not block another release', () => {
   const gate = section('wait-for-ci');
   match(gate, /needs: \[media, build, build-intel, build-windows, try-linux, try-windows\]/);

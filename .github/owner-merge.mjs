@@ -6,6 +6,9 @@ import { pathToFileURL } from 'node:url';
 
 export const repo = 'golam-sorwar/QuireHut';
 export const owner = 'golam-sorwar';
+const live = new Set(['queued', 'in_progress', 'waiting', 'pending', 'requested']);
+const blocked = new Set(['skipped', 'pending', 'cancelled', 'neutral', 'failure', 'timed_out', 'action_required', 'stale']);
+
 export function gh(...args) {
   return execFileSync('gh', args, { encoding: 'utf8', timeout: 60000, maxBuffer: 8 << 20, stdio: ['pipe', 'pipe', 'inherit'] });
 }
@@ -20,6 +23,48 @@ export function api(path, body, method = body ? 'POST' : 'GET') {
     stdio: ['pipe', 'pipe', 'inherit'],
   });
   return output && JSON.parse(output);
+}
+
+export function emergencyOverride(actor, triggering, override, reason) {
+  const requested = override === true || override === 'true';
+  if (!requested) return false;
+  assert.equal(actor, owner, 'Only the owner may override a release freeze.');
+  assert.equal(triggering, owner, 'Only the owner may override a release freeze.');
+  assert.equal(typeof reason, 'string');
+  assert(reason.trim(), 'An emergency override needs a reason.');
+  return true;
+}
+
+export function releaseFrozen({ prepareRuns = [], releaseRuns = [], releases = [] } = {}) {
+  if (prepareRuns.some((run) => live.has(run.status))) return true;
+  if (releaseRuns.some((run) => live.has(run.status) && run.display_title !== 'Try installers')) return true;
+  return releases.some((release) => release.draft === true);
+}
+
+export function currentCiResult(checkRuns, sha) {
+  assert.match(sha, /^[a-f0-9]{40}$/);
+  const found = [...checkRuns]
+    .filter((check) => check.name === 'CI result' && check.head_sha === sha)
+    .sort((a, b) => (b.id ?? 0) - (a.id ?? 0));
+  if (found.length === 0) return false;
+  const latest = found[0];
+  if (latest.status && latest.status !== 'completed') return false;
+  if (blocked.has(latest.conclusion) || latest.conclusion !== 'success') return false;
+  return true;
+}
+
+export function selectCiRun(runs, sha, base, number) {
+  assert.match(sha, /^[a-f0-9]{40}$/);
+  assert.match(base, /^[a-f0-9]{40}$/);
+  const title = 'PR #' + number + ' against ' + base;
+  return runs.find(
+    (run) =>
+      run.conclusion !== 'skipped' &&
+      run.path === '.github/workflows/ci.yml' &&
+      run.event === 'pull_request' &&
+      run.head_sha === sha &&
+      run.display_title === title,
+  );
 }
 
 export function eligible(pr, sha, base, decision, run, jobs) {
@@ -53,13 +98,20 @@ export function eligible(pr, sha, base, decision, run, jobs) {
   )
     return false;
   const checks = jobs.filter((j) => j.name === 'CI result');
-  return (
-    checks.length === 1 &&
-    checks[0].run_id === run.id &&
-    checks[0].run_attempt === run.run_attempt &&
-    checks[0].head_sha === sha &&
-    checks[0].conclusion === 'success'
-  );
+  if (
+    checks.length !== 1 ||
+    checks[0].run_id !== run.id ||
+    checks[0].run_attempt !== run.run_attempt ||
+    checks[0].head_sha !== sha ||
+    checks[0].conclusion !== 'success'
+  )
+    return false;
+  if (checks[0].status && checks[0].status !== 'completed') return false;
+  return jobs.every((job) => {
+    if (job.name === 'CI result') return job.conclusion === 'success';
+    if (job.status && job.status !== 'completed') return false;
+    return !blocked.has(job.conclusion) || job.conclusion === 'skipped';
+  });
 }
 
 // GitHub normally appends the PR number after the checked subject. Supply
@@ -74,8 +126,32 @@ export function squashTitle(title, number) {
   return subject.endsWith(suffix) || subject.length + suffix.length > 72 ? subject : subject + suffix;
 }
 
-export async function merge(number, sha, base, auto = true, polls = 120) {
+function activeRuns(workflow) {
+  const runs = [];
+  for (const status of live) {
+    const page = api('actions/workflows/' + workflow + '/runs?status=' + status + '&per_page=20');
+    assert(Array.isArray(page.workflow_runs) && page.workflow_runs.length === Math.min(page.total_count, page.workflow_runs.length));
+    runs.push(...page.workflow_runs);
+  }
+  return runs;
+}
+
+export function currentFreeze() {
+  return releaseFrozen({
+    prepareRuns: activeRuns('prepare-release.yml'),
+    releaseRuns: activeRuns('release.yml'),
+    releases: api('releases?per_page=100'),
+  });
+}
+
+export async function merge(number, sha, base, auto = true, polls = 120, options = {}) {
   assert.match(String(number), /^[1-9]\d*$/);
+  const override = emergencyOverride(
+    options.actor ?? owner,
+    options.triggering ?? owner,
+    options.override ?? false,
+    options.reason ?? '',
+  );
   const path = 'pulls/' + number;
   for (let i = 0; i < polls; i++) {
     if (i) await sleep(45000);
@@ -85,6 +161,7 @@ export async function merge(number, sha, base, auto = true, polls = 120) {
     if (pr.merged) return pr.merge_commit_sha;
     assert.equal(pr.state, 'open');
     if (!auto) continue;
+    if (!override && currentFreeze()) continue;
     const decision = JSON.parse(
       gh(
         'api',
@@ -95,11 +172,14 @@ export async function merge(number, sha, base, auto = true, polls = 120) {
         'query=query($pr:Int!){repository(owner:"golam-sorwar",name:"QuireHut"){pullRequest(number:$pr){headRefOid baseRefOid mergeStateStatus reviewDecision}}}',
       ),
     ).data.repository.pullRequest;
-    const [run] = api('actions/workflows/ci.yml/runs?event=pull_request&head_sha=' + sha + '&per_page=1').workflow_runs;
+    const runs = api('actions/workflows/ci.yml/runs?event=pull_request&head_sha=' + sha + '&per_page=10').workflow_runs;
+    const run = selectCiRun(runs, sha, base, Number(number));
     if (run?.conclusion !== 'success') continue;
     const { jobs, total_count } = api('actions/runs/' + run.id + '/attempts/' + run.run_attempt + '/jobs?per_page=100');
     assert.equal(jobs.length, total_count);
     if (!eligible(pr, sha, base, decision, run, jobs)) continue;
+    const checkRuns = api('commits/' + sha + '/check-runs?per_page=100').check_runs;
+    if (!currentCiResult(checkRuns, sha)) continue;
     const commits = api(path + '/commits?per_page=100');
     assert(
       commits.length === pr.commits &&
@@ -107,6 +187,10 @@ export async function merge(number, sha, base, auto = true, polls = 120) {
         commits.every((c) => c.author?.login === owner && c.committer?.login !== 'dependabot[bot]'),
     );
     assert.equal(api('commits/main').sha, base);
+    if (!override && currentFreeze()) continue;
+    const latest = api(path);
+    assert.equal(latest.head.sha, sha);
+    assert.equal(latest.base.sha, base);
     const commit_title = squashTitle(pr.title, pr.number);
     const result = api(path + '/merge', { sha, merge_method: 'squash', commit_title }, 'PUT');
     assert.equal(result.merged, true);
@@ -123,7 +207,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   assert.equal(env.GITHUB_REPOSITORY, repo);
   assert.equal(env.GITHUB_REF, 'refs/heads/main');
   assert.equal(env.GITHUB_EVENT_NAME, 'workflow_dispatch');
-  const sha = await merge(env.PR_NUMBER, env.PR_HEAD, env.GITHUB_SHA);
+  const sha = await merge(env.PR_NUMBER, env.PR_HEAD, env.GITHUB_SHA, true, 120, {
+    actor: env.GITHUB_ACTOR,
+    triggering: env.GITHUB_TRIGGERING_ACTOR,
+    override: env.EMERGENCY_OVERRIDE,
+    reason: env.OVERRIDE_REASON,
+  });
   console.log('Merged ' + sha);
   // A merge by GITHUB_TOKEN does not emit a Pages push run.
   const info = api('commits/' + sha);

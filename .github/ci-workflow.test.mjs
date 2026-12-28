@@ -554,10 +554,21 @@ test('every test target is covered by the unit, integration or documentation com
 });
 
 /** Runs the script of the job "CI result" with the results of the other jobs. */
-function passed(needs, event = 'pull_request') {
+function passed(needs, event = 'pull_request', trigger = {}) {
+  const checks = {
+    unlabel: { result: event === 'pull_request' ? 'success' : 'skipped' },
+    ...needs,
+  };
   const gate = workflow.slice(workflow.indexOf('jq -e --arg event')).split('\n      - name:')[0];
   const command = spawnSync('bash', ['-euc', gate], {
-    env: { ...process.env, CHECKS: JSON.stringify(needs), EVENT: event },
+    env: {
+      ...process.env,
+      CHECKS: JSON.stringify(checks),
+      EVENT: event,
+      ACTION: trigger.action ?? (event === 'pull_request' ? 'labeled' : ''),
+      LABEL: trigger.label ?? (event === 'pull_request' ? 'ci:run' : ''),
+      DRAFT: trigger.draft ?? (event === 'pull_request' ? 'false' : ''),
+    },
     encoding: 'utf8',
   });
   strictEqual(command.stderr, '');
@@ -632,6 +643,45 @@ test('Windows uses the existing OpenSSL only when it supports the test commands'
     match(result, /install -y qpdf poppler tesseract /);
     strictEqual(result.includes(' openssl '), install);
   }
+});
+
+test('pull requests start CI only when ci:run is applied to a ready change', () => {
+  const events = workflow.split('\non:\n')[1].split('\npermissions:')[0];
+  deepStrictEqual(
+    [...events.matchAll(/^  (\w+):/gm)].map((m) => m[1]),
+    ['pull_request', 'workflow_dispatch'],
+  );
+  match(events, /^  pull_request:\n    types: \[labeled\]\n/m);
+  ok(!/opened|synchronize|reopened|ready_for_review/.test(events));
+  match(workflow, /run-name: >-\n  \$\{\{ github\.event_name == 'pull_request' && format\('PR #\{0\} against \{1\}', github\.event\.pull_request\.number, github\.event\.pull_request\.base\.sha\)/);
+  match(
+    workflow,
+    /github\.event_name == 'workflow_dispatch' && format\('ci-main-\{0\}', github\.ref\)/,
+  );
+  match(workflow, /'ci-pr-expensive-queue'/);
+  match(workflow, /format\('ci-noop-\{0\}', github\.run_id\)/);
+  match(workflow, /^  cancel-in-progress: false$/m);
+  ok(!/cancel-in-progress: \$\{\{ github\.event_name == 'pull_request' \}\}/.test(workflow));
+  const jobs = jobsOf(workflow);
+  strictEqual(
+    valueOf(jobs.scope, 'if'),
+    "github.event_name != 'pull_request' || (github.event.action == 'labeled' && github.event.label.name == 'ci:run' && github.event.pull_request.draft == false)",
+  );
+  strictEqual(valueOf(jobs.result, 'if'), 'always()');
+  match(valueOf(jobs.result, 'needs'), /\bunlabel\b/);
+  match(jobs.unlabel, /pull-requests: write/);
+  match(jobs.unlabel, /labels\/ci%3Arun/);
+  match(workflow, /^permissions:\n  contents: read\n/m);
+  const outputs = { app: 'true', site: 'true', route: 'full', packages: 'all' };
+  const needs = { scope: { result: 'success', outputs }, frontend: { result: 'skipped' } };
+  for (const job of ['website', 'preflight', 'lint', 'test']) needs[job] = { result: 'success' };
+  ok(passed(needs));
+  ok(!passed(needs, 'pull_request', { label: 'bug' }));
+  ok(!passed(needs, 'pull_request', { label: 'P0' }));
+  ok(!passed(needs, 'pull_request', { draft: 'true' }));
+  ok(!passed({ ...needs, unlabel: { result: 'skipped' } }));
+  ok(!passed({ ...needs, scope: { result: 'skipped', outputs } }));
+  ok(passed(needs, 'workflow_dispatch'));
 });
 
 test('the scope job runs installer download and upgrade checks together', () => {
