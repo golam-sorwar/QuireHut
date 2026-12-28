@@ -432,4 +432,42 @@ describe('Browser Writing Assistant', () => {
     expect(menu.hasAttribute('open')).toBe(false);
     expect(dom.document.activeElement).toBe(draft);
   });
+
+  it('supports Send to Markdown Studio, engine badge, word-level diff, and one-click Offline Rules fallback', () => {
+    const { dom, el, click, draft, sent } = setup(true, true);
+    click('writingButton');
+    draft.value = 'can you please send the report on monday';
+    draft.dispatchEvent(new dom.Event('input'));
+
+    click('sendDraftStudio');
+    expect(sent.at(-1)).toBe('send-draft-studio:can you please send the report on monday');
+
+    // Open rewrite dialog on selected draft text
+    draft.setSelectionRange(0, draft.value.length);
+    click('reviewDraft');
+    expect(el('engineBadge').textContent).toBe('Offline Rules');
+
+    // Switch to Local Ollama, simulate error, and verify one-click fallback to Offline Rules
+    const provider = el<HTMLSelectElement>('provider');
+    provider.value = 'local';
+    provider.dispatchEvent(new dom.Event('change'));
+    el<HTMLInputElement>('modelName').value = 'llama3.2';
+    el('modelName').dispatchEvent(new dom.Event('input'));
+    expect(el('engineBadge').textContent).toBe('Local Ollama · llama3.2');
+
+    click('generate');
+    dom.rewriteResult({ text: '', error: 'Local Ollama is not running.' });
+    expect(el('fallbackRules').hidden).toBe(false);
+
+    click('fallbackRules');
+    expect(provider.value).toBe('basic');
+    expect(el('engineBadge').textContent).toBe('Offline Rules');
+    expect(el('fallbackRules').hidden).toBe(true);
+
+    // Deliver Offline Rules suggestion and verify accessible word-level diff (<del>/<ins>)
+    dom.rewriteResult({ text: 'Could you please send the report on Monday?', error: '' });
+    expect(el('wordDiff').hidden).toBe(false);
+    expect(el('wordDiff').querySelectorAll('del').length).toBeGreaterThan(0);
+    expect(el('wordDiff').querySelectorAll('ins').length).toBeGreaterThan(0);
+  });
 });

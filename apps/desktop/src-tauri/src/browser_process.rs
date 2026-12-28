@@ -1,13 +1,80 @@
 //! Browser uses the installed executable with a different entry point. The child
 //! receives no document paths, app state, Tauri plugins or network control port.
 use crate::features::{Registry, Snapshot};
-use std::io::{Read, Write};
+use serde::{Deserialize, Serialize};
+use std::io::{BufRead, BufReader, Read, Write};
+use tauri::Emitter;
 use std::process::{ChildStdin, Command, Stdio};
 use std::sync::{mpsc, Mutex};
 use std::time::Duration;
 
 const SWITCH: &str = "--offline-browser";
 const HELLO: &[u8] = b"quirehut-browser-v1\n";
+const STUDIO_PREFIX: &str = "studio:";
+pub const MAX_STUDIO_HANDOFF_BYTES: usize = 128 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StudioHandoff {
+    pub title: String,
+    pub markdown: String,
+}
+
+fn clean_text(input: &str, max_len: usize) -> String {
+    let mut out = String::with_capacity(input.len().min(max_len));
+    for ch in input.chars() {
+        if ch.is_control() && !matches!(ch, '\n' | '\t') {
+            continue;
+        }
+        if out.len() + ch.len_utf8() > max_len {
+            break;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+pub(crate) fn encode_studio_handoff(title: &str, markdown: &str) -> Option<String> {
+    let md = clean_text(markdown.trim(), MAX_STUDIO_HANDOFF_BYTES - 1024);
+    if md.is_empty() {
+        return None;
+    }
+    let clean_title = clean_text(title.trim(), 120).replace(['\n', '\t'], " ");
+    let title = if clean_title.is_empty() {
+        "Browser article.md".to_owned()
+    } else if clean_title.ends_with(".md") {
+        clean_title
+    } else {
+        format!("{clean_title}.md")
+    };
+    let payload = serde_json::to_string(&StudioHandoff { title, markdown: md }).ok()?;
+    if payload.len() + STUDIO_PREFIX.len() + 1 > MAX_STUDIO_HANDOFF_BYTES {
+        return None;
+    }
+    Some(format!("{STUDIO_PREFIX}{payload}\n"))
+}
+
+pub(crate) fn parse_studio_handoff(line: &str) -> Option<StudioHandoff> {
+    let trimmed = line.trim_end_matches(['\r', '\n']);
+    if trimmed.len() > MAX_STUDIO_HANDOFF_BYTES {
+        return None;
+    }
+    let json = trimmed.strip_prefix(STUDIO_PREFIX)?;
+    let parsed: StudioHandoff = serde_json::from_str(json).ok()?;
+    let markdown = clean_text(parsed.markdown.trim(), MAX_STUDIO_HANDOFF_BYTES);
+    if markdown.is_empty() {
+        return None;
+    }
+    let title = clean_text(parsed.title.trim(), 120).replace(['\n', '\t'], " ");
+    Some(StudioHandoff {
+        title: if title.is_empty() {
+            "Browser article.md".to_owned()
+        } else {
+            title
+        },
+        markdown,
+    })
+}
 const START_ERROR: &str = "Browser could not start. Check the system web engine and try again.";
 const STOP_ERROR: &str = "Close the Browser window and try again.";
 
@@ -39,7 +106,12 @@ struct Session {
     exited: mpsc::Receiver<()>,
 }
 impl Session {
-    fn launch(writing: bool, theme: Option<&str>, root: &std::path::Path) -> Result<Self, &'static str> {
+    fn launch(
+        writing: bool,
+        theme: Option<&str>,
+        root: &std::path::Path,
+        app: Option<tauri::AppHandle>,
+    ) -> Result<Self, &'static str> {
         let mut cmd = Command::new(std::env::current_exe().map_err(|_| START_ERROR)?);
         cmd.env_clear()
             .arg(SWITCH)
@@ -90,7 +162,7 @@ impl Session {
         }
         let mut child = Starting(cmd.spawn().map_err(|_| START_ERROR)?);
         let mut input = child.0.stdin.take().ok_or(START_ERROR)?;
-        let mut output = child.0.stdout.take().ok_or(START_ERROR)?;
+        let output = child.0.stdout.take().ok_or(START_ERROR)?;
         let (start, ready) = mpsc::sync_channel(1);
         let (handover, running) = mpsc::sync_channel::<Starting>(1);
         let (end, exited) = mpsc::sync_channel(1);
@@ -99,9 +171,28 @@ impl Session {
         std::thread::Builder::new()
             .name("browser-lifetime".into())
             .spawn(move || {
+                let mut reader = BufReader::new(output);
                 let mut answer = [0; 6];
-                if output.read_exact(&mut answer).is_ok() && &answer == b"ready\n" && start.send(()).is_ok() {
+                if reader.read_exact(&mut answer).is_ok() && &answer == b"ready\n" && start.send(()).is_ok() {
                     if let Ok(mut child) = running.recv() {
+                        let mut line = String::new();
+                        loop {
+                            line.clear();
+                            match reader
+                                .by_ref()
+                                .take(MAX_STUDIO_HANDOFF_BYTES as u64 + 2)
+                                .read_line(&mut line)
+                            {
+                                Ok(0) | Err(_) => break,
+                                Ok(_) => {
+                                    if let Some(handoff) = parse_studio_handoff(&line) {
+                                        if let Some(handle) = &app {
+                                            let _ = handle.emit("browser-studio-handoff", handoff);
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         let _ = child.0.wait();
                         let _ = end.send(());
                     }
@@ -144,7 +235,7 @@ impl DesktopFeatures {
             session: Mutex::default(),
         }
     }
-    fn open(&self, theme: Option<&str>) -> Result<(), String> {
+    fn open(&self, theme: Option<&str>, app: Option<tauri::AppHandle>) -> Result<(), String> {
         let mut session = self.session.lock().map_err(|_| START_ERROR)?;
         if !self.registry.browser_ready() {
             return Err("Browser is disabled or needs repair.".into());
@@ -165,7 +256,7 @@ impl DesktopFeatures {
                 }
             }
         }
-        *session = Some(Session::launch(self.registry.writing_ready(), theme, &self.root)?);
+        *session = Some(Session::launch(self.registry.writing_ready(), theme, &self.root, app)?);
         Ok(())
     }
     fn manage(&self, id: Option<&str>, action: Option<&str>) -> Result<Snapshot, String> {
@@ -249,11 +340,12 @@ pub async fn manage_features(
 }
 #[tauri::command]
 pub async fn open_browser(
+    app: tauri::AppHandle,
     state: tauri::State<'_, std::sync::Arc<DesktopFeatures>>,
     theme: Option<String>,
 ) -> Result<(), String> {
     let state = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || state.open(theme.as_deref()))
+    tauri::async_runtime::spawn_blocking(move || state.open(theme.as_deref(), Some(app)))
         .await
         .map_err(|_| START_ERROR)?
 }
@@ -266,7 +358,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let state = DesktopFeatures::new(root.path().to_owned());
         state.manage(Some("browser"), Some("disable")).unwrap();
-        assert!(state.open(None).is_err());
+        assert!(state.open(None, None).is_err());
         assert!(state.manage(None, Some("enable")).is_err());
         assert!(state.manage(Some("browser"), None).is_err());
         assert!(state.session.lock().unwrap().is_none());
@@ -329,5 +421,20 @@ mod tests {
         assert_eq!(reset["browser"], "ready");
         assert_eq!(reset["writing"], "setup");
         assert!(state.manage(None, Some("enable")).is_err());
+    }
+
+    #[test]
+    fn studio_handoff_round_trips_sanitizes_and_enforces_bounds() {
+        let frame = encode_studio_handoff("Docs\x07\nTitle", "# Hello\x00\nWorld").unwrap();
+        assert!(frame.starts_with("studio:"));
+        assert!(frame.ends_with('\n'));
+        let parsed = parse_studio_handoff(&frame).unwrap();
+        assert_eq!(parsed.title, "Docs Title.md");
+        assert_eq!(parsed.markdown, "# Hello\nWorld");
+
+        assert!(encode_studio_handoff("Empty", "   ").is_none());
+        let huge = format!("studio:{{\"title\":\"a.md\",\"markdown\":\"{}\"}}\n", "x".repeat(MAX_STUDIO_HANDOFF_BYTES + 10));
+        assert!(parse_studio_handoff(&huge).is_none());
+        assert!(parse_studio_handoff("not-studio:{}\n").is_none());
     }
 }

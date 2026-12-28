@@ -1104,4 +1104,89 @@ describe('Browser chrome Slice 1 theme, a11y, fixture gating, and streamlined re
     expect(el('#resources').title).toMatch(/\((?:Ctrl\+Shift\+|⌘⇧)A\)/);
     expect(address.getAttribute('aria-keyshortcuts')).toBe('Control+L');
   });
+
+  it('shows inline handoff bar outside main with remember toggle, Library host removal, per-site darken, studioNotice, and remembered review copy', () => {
+    const { dom, el, sent, nav, render } = setup();
+    const readers = [{ id: 1, title: 'Google', current: true, pinned: false, private: false, loaded: true, eligible: false }];
+    render({
+      active: 'Web',
+      readers,
+      canSendStudio: true,
+      theme: 'light',
+      studioNotice: 'Sent to Markdown Studio.',
+      sitePrefs: {
+        currentHost: 'accounts.google.com',
+        handoffReason: 'Google sign-in requires your default browser.',
+        currentAlwaysExternal: false,
+        currentDarkened: false,
+        currentCanvas: false,
+        alwaysExternal: ['mail.google.com'],
+        darkened: [],
+        available: true,
+      },
+      nav: { ...nav, current: 'https://accounts.google.com/signin', external: false },
+    });
+
+    // Handoff bar sits outside <main> so it remains visible above live pages
+    expect(el('#browserPanel').contains(el('#handoffBar'))).toBe(false);
+    expect(el('#handoffBar').hidden).toBe(false);
+    expect(el('#handoffBar').getAttribute('role')).toBe('status');
+    expect(el('#handoffReason').textContent).toContain('Google sign-in');
+    expect(el('#message').textContent).toBe('Sent to Markdown Studio.');
+
+    // Handoff CTA triggers direct external IPC
+    el('#handoffOpen').click();
+    expect(sent.at(-1)).toBe('external');
+
+    const remember = el('#alwaysExternal') as unknown as HTMLInputElement;
+    remember.checked = true;
+    remember.dispatchEvent(new dom.Event('change'));
+    expect(sent.at(-1)).toBe('always-external-on:accounts.google.com');
+
+    expect(el('#sendStudio').hidden).toBe(false);
+    el('#sendStudio').click();
+    expect(sent.at(-1)).toBe('send-studio');
+
+    expect(el('#darkenButton').hidden).toBe(false);
+    expect(el('#darkenButton').getAttribute('aria-pressed')).toBe('false');
+    el('#darkenButton').click();
+    expect(sent.at(-1)).toBe('toggle-darken');
+
+    // High Contrast and canvas apps disable per-site darken
+    render({
+      active: 'Web',
+      readers,
+      canSendStudio: false,
+      theme: 'contrast',
+      sitePrefs: {
+        currentHost: 'figma.com',
+        handoffReason: null,
+        currentAlwaysExternal: false,
+        currentDarkened: true,
+        currentCanvas: true,
+        alwaysExternal: ['mail.google.com'],
+        darkened: ['figma.com'],
+        available: true,
+      },
+      nav: { ...nav, current: 'https://figma.com/file/1' },
+    });
+    expect((el('#darkenButton') as unknown as HTMLButtonElement).disabled).toBe(true);
+    expect(el('#darkenButton').getAttribute('aria-pressed')).toBe('false');
+    expect(el('#sendStudio').hidden).toBe(true);
+
+    // Library lists remembered external hosts with accessible Remove <host> action
+    expect(el('#externalSitesSection').hidden).toBe(false);
+    const removeBtn = el('#externalSites').querySelector('button') as unknown as HTMLButtonElement;
+    expect(removeBtn.getAttribute('aria-label')).toContain('mail.google.com');
+    removeBtn.click();
+    expect(sent.at(-1)).toBe('forget-external:mail.google.com');
+
+    // Remembered-site external review preserves the remembered reason
+    render({
+      active: null,
+      readers,
+      nav: { ...nav, review: 'https://mail.google.com/', external: true, remembered: true, serial: 9 },
+    });
+    expect(el('#reviewSummary').textContent).toContain('always open this site in your default browser');
+  });
 });

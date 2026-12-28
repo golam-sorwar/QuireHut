@@ -95,6 +95,15 @@
     #localMode {margin:8px 0}
     #localMode code {font-weight:600;color:var(--ink);overflow-wrap:anywhere}
     #bookmark[aria-pressed=true] svg {fill:currentColor}
+    #handoffBar {display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;padding:10px 14px;margin-bottom:16px;border:1px solid var(--line);border-radius:12px;background:var(--amber);color:var(--ink)}
+    #handoffBar p {flex:1 1 240px;font-size:13px}
+    #handoffBar label {display:inline-flex;align-items:center;gap:6px;font-size:13px;cursor:pointer}
+    #handoffBar input[type=checkbox] {width:15px;height:15px;accent-color:var(--accent)}
+    #sendStudio {font-size:13px;padding:7px 10px;background:var(--soft);color:var(--accent)}
+    #handoffBar {margin:8px 16px 0}
+    @media(forced-colors:active) {
+      #handoffBar,#sendStudio {border:1px solid CanvasText;background:Canvas;color:CanvasText}
+    }
     #library .bar {margin:20px 0}
     #library h2 {margin-top:24px}
     #library .label {flex:1;overflow-wrap:anywhere;justify-content:start;text-align:left}
@@ -336,12 +345,19 @@
   </label>
   <button id="another" aria-label="Open another session" title="Open another session" hidden><svg aria-hidden="true"><use href="#copy"/></svg><span>Open another session</span></button>
   <button class="icon" data-action="external" id="external" title="Open in default browser after review" aria-label="Open in default browser after review" hidden><svg aria-hidden="true"><use href="#open"/></svg></button>
+  <button class="icon" id="darkenButton" data-action="toggle-darken" aria-pressed="false" aria-label="Darken page" title="Darken page" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg></button>
+  <button id="sendStudio" data-action="send-studio" aria-label="Send to Markdown Studio" title="Send article to Markdown Studio" hidden><svg aria-hidden="true"><use href="#pen"/></svg><span>Send to Studio</span></button>
   <button class="icon" id="bookmark" data-action="bookmark" aria-pressed="false" aria-label="Bookmark page" title="Bookmark page" hidden><svg aria-hidden="true"><use href="#star"/></svg></button>
   <button class="icon" id="libraryButton" data-action="library" aria-pressed="false" aria-label="Bookmarks and history" title="Bookmarks and history"><svg aria-hidden="true"><use href="#shelf"/></svg></button>
   <button class="icon" id="writingButton" aria-label="Writing Assistant" title="Writing Assistant" aria-expanded="false" aria-controls="scratch"><svg aria-hidden="true"><use href="#pen"/></svg></button>
   <button id="resources" aria-pressed="false" aria-label="Tabs and resources" title="Find tabs and manage resources" data-action="resources"><svg aria-hidden="true"><use href="#gauge"/></svg><span>Resources</span></button>
 </section>
 </header>
+<div id="handoffBar" role="status" aria-live="polite" aria-label="Default browser handoff" hidden>
+  <p><strong id="handoffReason"></strong> <span>Uses your default browser so sign-ins and cookies stay separate from QuireHut.</span></p>
+  <label id="alwaysExternalLabel"><input id="alwaysExternal" type="checkbox">Always open this site in my browser</label>
+  <button id="handoffOpen" class="primary">Open in default browser</button>
+</div>
 <main id="browserPanel" role="tabpanel">
 <p role="alert" id="message"></p>
 <div id="home">
@@ -433,6 +449,10 @@
     <button id="record"></button>
     <button id="clear" hidden>Clear history</button>
     <button data-action="library">Back to browsing</button>
+  </div>
+  <div id="externalSitesSection" hidden>
+    <h2>Sites opened in default browser</h2>
+    <div id="externalSites"></div>
   </div>
   <div id="clearReview" hidden>
     <p>Clear history and recently closed tabs? Your bookmarks will stay.</p>
@@ -1211,7 +1231,50 @@ function render(next, failed) {
   byId('reload').hidden = nav.loading;
   byId('reload').disabled = !next.active || panel || project;
   byId('stop').hidden = !nav.loading;
-  byId('message').textContent = failed ? 'This page could not open. Close the window and try again.' : nav.message;
+  byId('message').textContent = failed
+    ? 'This page could not open. Close the window and try again.'
+    : (nav.message || next.studioNotice || '');
+  if (next.studioNotice) {
+    const dn = byId('draftNotice');
+    if (dn) dn.textContent = next.studioNotice;
+  }
+  const sp = next.sitePrefs ?? {};
+  const highContrast = next.theme === 'contrast';
+  const darkenBtn = byId('darkenButton');
+  darkenBtn.hidden = !web || panel || privateTab;
+  darkenBtn.disabled = highContrast || Boolean(sp.currentCanvas);
+  darkenBtn.setAttribute('aria-pressed', String(Boolean(!highContrast && !sp.currentCanvas && sp.currentDarkened)));
+  darkenBtn.title = highContrast
+    ? 'Darken page is disabled in High Contrast theme'
+    : sp.currentCanvas
+      ? 'Darken page is disabled on canvas apps'
+      : 'Darken page for this site';
+  byId('sendStudio').hidden = !next.canSendStudio || panel;
+  const showHandoff = Boolean(sp.currentHost && sp.handoffReason && !panel && !next.libraryOpen);
+  byId('handoffBar').hidden = !showHandoff;
+  if (showHandoff) {
+    byId('handoffReason').textContent = sp.handoffReason;
+    byId('alwaysExternalLabel').hidden = privateTab;
+    byId('alwaysExternal').checked = Boolean(sp.currentAlwaysExternal);
+  }
+  const extHosts = Array.isArray(sp.alwaysExternal) ? sp.alwaysExternal : [];
+  byId('externalSitesSection').hidden = !extHosts.length;
+  const extBox = byId('externalSites');
+  extBox.replaceChildren();
+  for (const host of extHosts) {
+    const row = document.createElement('div');
+    row.className = 'row';
+    const label = document.createElement('span');
+    label.className = 'details';
+    label.dir = 'ltr';
+    label.textContent = host;
+    const remove = document.createElement('button');
+    remove.textContent = 'Remove';
+    remove.setAttribute('aria-label', 'Remove ' + host + ' from default browser list');
+    remove.onclick = () => send('forget-external:' + host);
+    row.append(label, remove);
+    extBox.append(row);
+  }
   byId('destination').textContent = review ? nav.review : '';
   byId('warning').hidden = !review || !nav.review.startsWith('http:');
   byId('mode').hidden = nav.external || localReview;
@@ -1233,7 +1296,9 @@ function render(next, failed) {
   byId('reviewSummary').textContent = localReview
     ? 'Runs scripts from this local project in an isolated tab with downloads blocked.'
     : nav.external
-      ? 'Opens this address in your default browser with separate cookies.'
+      ? (nav.remembered
+          ? 'You chose to always open this site in your default browser. Cookies stay separate from QuireHut.'
+          : 'Opens this address in your default browser with separate cookies.')
       : interactive
         ? 'Browse runs scripts and temporary cookies in this tab. Reader Mode and other options are under More ways to open.'
         : 'Reader Mode loads text without scripts or cookies. Your request is shared with the site.';
@@ -1386,6 +1451,15 @@ function requestReview(field) {
   send(command);
 }
 byId('go').onclick = () => requestReview(startSearch);
+byId('handoffOpen').onclick = () => {
+  if (!byId('review').hidden && !byId('outside').hidden) byId('outside').click();
+  else send('external');
+};
+byId('alwaysExternal').onchange = () => {
+  const host = state?.sitePrefs?.currentHost;
+  if (!host) return;
+  send((byId('alwaysExternal').checked ? 'always-external-on:' : 'always-external-off:') + host);
+};
 document.addEventListener('keydown', event => {
   if (event.isComposing || !state || event.defaultPrevented || event.target.closest('dialog')) return;
   const field = event.target === address || event.target === startSearch ? event.target : null;

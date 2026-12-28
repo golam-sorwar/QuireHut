@@ -25,6 +25,7 @@ mod public_proxy;
 mod reader;
 mod readers;
 mod resources;
+mod site_prefs;
 #[cfg(all(target_os = "linux", feature = "project-preview"))]
 mod selection;
 mod writing;
@@ -90,6 +91,9 @@ enum Action {
     Unload,
     Focus,
     Theme(&'static str),
+    AlwaysExternal(String, bool),
+    ToggleDarken,
+    SendStudio(Option<String>),
     Edited(Page, bool),
     KeepDraft,
     DiscardDraft,
@@ -119,6 +123,8 @@ fn command(s: &str) -> Option<Action> {
         "resources" => Action::Resources,
         "protect" if cfg!(feature = "browser-fixtures") => Action::Protect,
         "unload" if cfg!(feature = "browser-fixtures") => Action::Unload,
+        "toggle-darken" => Action::ToggleDarken,
+        "send-studio" => Action::SendStudio(None),
         "Admin" if cfg!(feature = "browser-fixtures") => Action::Open(Page::Admin),
         "Student" if cfg!(feature = "browser-fixtures") => Action::Open(Page::Student),
         "Guide" if cfg!(feature = "browser-fixtures") => Action::Open(Page::Guide),
@@ -126,10 +132,22 @@ fn command(s: &str) -> Option<Action> {
         "close-Student" if cfg!(feature = "browser-fixtures") => Action::Close(Page::Student),
         "close-Guide" if cfg!(feature = "browser-fixtures") => Action::Close(Page::Guide),
         _ => {
+            if let Some(host) = s.strip_prefix("always-external-on:") {
+                return Some(Action::AlwaysExternal(host.to_owned(), true));
+            }
+            if let Some(host) = s
+                .strip_prefix("always-external-off:")
+                .or_else(|| s.strip_prefix("forget-external:"))
+            {
+                return Some(Action::AlwaysExternal(host.to_owned(), false));
+            }
+            if let Some(text) = s.strip_prefix("send-draft-studio:") {
+                return Some(Action::SendStudio(Some(text.to_owned())));
+            }
             return editor::command(s)
                 .map(Action::Writing)
                 .or_else(|| navigation::parse(s).map(Action::Navigate))
-                .or_else(|| readers::parse(s).map(Action::Reader))
+                .or_else(|| readers::parse(s).map(Action::Reader));
         }
     })
 }
@@ -628,6 +646,8 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
     let toolbar = host.view(Document::Toolbar, Some(events.create_proxy()))?;
     let mut tabs = Tabs::default();
     tabs.load_resources(root.as_deref());
+    let mut site_prefs = site_prefs::SitePrefs::new(root.clone());
+    let mut studio_notice: Option<&'static str> = None;
     let mut library = library::Library::new(root);
     let mut theme = "system";
     host.layout(&toolbar, &tabs)?;
@@ -898,9 +918,16 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                     return;
                 }
             }
-            Action::Navigate(req) => nav.handle(req, &mut tabs, &mut library, &host, &proxy, |html, id| {
-                host.build(Document::Fixture(Page::Web), Some(proxy.clone()), Some((html, id)))
-            }),
+            Action::Navigate(req) => {
+                nav.handle(req, &mut tabs, &mut library, &host, &proxy, |html, id| {
+                    host.build(Document::Fixture(Page::Web), Some(proxy.clone()), Some((html, id)))
+                });
+                if let Some(pending) = nav.pending_url() {
+                    if site_prefs.is_always_external(pending) {
+                        nav.force_external();
+                    }
+                }
+            }
             Action::Reader(readers::Command::Tab("reset-tab", id)) => tabs.reset_session(id),
             Action::Reader(cmd) => nav.controls(cmd, &mut tabs, &mut library),
             Action::Reload if tabs.selected == Some(Page::Web) => nav.reload(&mut tabs),
@@ -941,6 +968,47 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                 return;
             }
             Action::Theme(next_theme) => theme = next_theme,
+            Action::AlwaysExternal(host, enabled) => {
+                if !tabs.private() {
+                    let _ = site_prefs.set_always_external(&host, enabled);
+                }
+            }
+            Action::ToggleDarken => {
+                if !tabs.private() {
+                    let active_url = tabs
+                        .readers
+                        .active()
+                        .project
+                        .as_ref()
+                        .and_then(|p| p.status().url)
+                        .or_else(|| tabs.readers.active().url().cloned());
+                    if let Some(host) = active_url.as_ref().and_then(site_prefs::normalized_host) {
+                        let _ = site_prefs.toggle_darkened(&host);
+                    }
+                }
+            }
+            Action::SendStudio(draft) => {
+                let payload = if let Some(text) = draft {
+                    crate::browser_process::encode_studio_handoff("Browser draft", &text)
+                } else {
+                    let tab = tabs.readers.active();
+                    let title = tab.url().and_then(|u| u.host_str()).unwrap_or("Reader article");
+                    tab.markdown
+                        .as_deref()
+                        .and_then(|md| crate::browser_process::encode_studio_handoff(title, md))
+                };
+                studio_notice = if let Some(frame) = payload {
+                    use std::io::Write;
+                    let mut out = std::io::stdout().lock();
+                    if out.write_all(frame.as_bytes()).and_then(|()| out.flush()).is_ok() {
+                        Some("Sent to Markdown Studio.")
+                    } else {
+                        Some("Could not send to Markdown Studio.")
+                    }
+                } else {
+                    Some("Nothing to send to Markdown Studio.")
+                };
+            }
             Action::Edited(..) | Action::Ready | Action::Exit | Action::KeepDraft | Action::DiscardDraft => {}
         }
         if let Some(project) = &tabs.readers.active().project {
@@ -963,6 +1031,30 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
         tabs.resource_snapshot(&mut snapshot);
         snapshot["examples"] = cfg!(feature = "browser-fixtures").into();
         snapshot["theme"] = theme.into();
+        let active_web_url = if tabs.selected == Some(Page::Web) {
+            tabs.readers
+                .active()
+                .project
+                .as_ref()
+                .and_then(|p| p.status().url)
+                .or_else(|| tabs.readers.active().url().cloned())
+        } else {
+            nav.pending_url().cloned()
+        };
+        let darken_active = theme != "contrast"
+            && active_web_url.as_ref().is_some_and(|u| site_prefs.is_darkened(u));
+        if tabs.selected == Some(Page::Web) {
+            if let Some(view) = &tabs.readers.active().view {
+                let _ = view.evaluate_script(&format!(
+                    "document.documentElement.classList.toggle('qh-darken',{darken_active})"
+                ));
+            }
+        }
+        snapshot["sitePrefs"] = site_prefs.snapshot(active_web_url.as_ref());
+        snapshot["canSendStudio"] = (tabs.selected == Some(Page::Web) && tabs.readers.active().markdown.is_some()).into();
+        if let Some(note) = studio_notice.take() {
+            snapshot["studioNotice"] = note.into();
+        }
         if resource_update {
             let _ = toolbar.evaluate_script(&format!("window.updateResources?.({snapshot})"));
             return;
@@ -1113,5 +1205,32 @@ mod tests {
         for invalid in ["exit", "open", "focus", "Admin\n", "Admin 2", path, "launch", "file"] {
             assert!(command(invalid).is_none());
         }
+    }
+}
+
+#[cfg(test)]
+mod slice3_command_tests {
+    use super::*;
+
+    #[test]
+    fn parses_slice3_ipc_commands() {
+        assert!(matches!(
+            command("always-external-on:accounts.google.com"),
+            Some(Action::AlwaysExternal(h, true)) if h == "accounts.google.com"
+        ));
+        assert!(matches!(
+            command("always-external-off:accounts.google.com"),
+            Some(Action::AlwaysExternal(h, false)) if h == "accounts.google.com"
+        ));
+        assert!(matches!(
+            command("forget-external:mail.google.com"),
+            Some(Action::AlwaysExternal(h, false)) if h == "mail.google.com"
+        ));
+        assert!(matches!(command("toggle-darken"), Some(Action::ToggleDarken)));
+        assert!(matches!(command("send-studio"), Some(Action::SendStudio(None))));
+        assert!(matches!(
+            command("send-draft-studio:hello world"),
+            Some(Action::SendStudio(Some(t))) if t == "hello world"
+        ));
     }
 }

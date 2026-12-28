@@ -69,6 +69,7 @@ fn linked(input: &str) -> Option<Url> {
 struct Review {
     url: Url,
     external: bool,
+    remembered: bool,
     index: Option<usize>,
     session: Option<u64>,
     new_tab_from: Option<u64>,
@@ -230,6 +231,15 @@ impl Navigation {
     pub fn link_review(&self) -> bool {
         self.pending.as_ref().is_some_and(|p| p.new_tab_from.is_some())
     }
+    pub fn force_external(&mut self) {
+        if let Some(pending) = self.pending.as_mut() {
+            pending.external = true;
+            pending.remembered = true;
+        }
+    }
+    pub fn pending_url(&self) -> Option<&Url> {
+        self.pending.as_ref().map(|p| &p.url)
+    }
     pub fn reviewing(&self) -> bool {
         self.pending.is_some() || !self.message.is_empty()
     }
@@ -305,6 +315,7 @@ impl Navigation {
         self.pending = Some(Review {
             url,
             external,
+            remembered: false,
             index,
             session: None,
             new_tab_from: None,
@@ -478,6 +489,10 @@ impl Navigation {
                         return;
                     }
                 };
+                let markdown = self.pending.as_ref().map(|r| {
+                    let title = r.url.host_str().unwrap_or("Reader article");
+                    reader::html_to_markdown(title, &r.url, &html)
+                });
                 let Ok(webview) = view(html, id) else {
                     self.message = "Reading view could not start.";
                     return;
@@ -491,6 +506,7 @@ impl Navigation {
                     library.visit(&review.url);
                 }
                 t.commit(webview, id, review.url, review.index);
+                t.markdown = markdown;
                 tabs.reveal();
                 self.cancel();
             }

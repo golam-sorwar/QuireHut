@@ -229,6 +229,11 @@ a{color:var(--link);text-underline-offset:.2em}a:focus-visible{outline:2px solid
 pre,code,blockquote{background:var(--soft);border-radius:6px;white-space:pre-wrap}
 pre,blockquote{padding:1em;margin:1em 0}code{font-size:.9em}table{display:block;overflow:auto;border-collapse:collapse}
 th,td{text-align:start;padding:.4em;border:1px solid var(--soft)}
+@media(prefers-color-scheme:light){
+html.qh-darken{filter:invert(.9) hue-rotate(180deg);background:var(--paper)}
+html.qh-darken :is(img,video,picture,svg){filter:invert(1) hue-rotate(180deg)}
+}
+@media(forced-colors:active){html.qh-darken,html.qh-darken :is(img,video,picture,svg){filter:none}}
 </style></head><body><main dir="auto">"#;
 const END: &str = "</main></body></html>";
 
@@ -342,6 +347,223 @@ fn render(base: &Url, text: &str, plain: bool) -> Result<String, &'static str> {
     }
     out.push_str(END);
     Ok(out)
+}
+
+
+/// Convert sanitized Reader Mode HTML into bounded plain UTF-8 Markdown for
+/// handoff to QuireHut Markdown Studio (no raw HTML, scripts, or cookies).
+pub(super) fn html_to_markdown(fallback_title: &str, url: &Url, html: &str) -> String {
+    let doc = Document::from(html);
+    let main = doc.select_single("main");
+    let page_title = doc
+        .select_single("title")
+        .nodes()
+        .first()
+        .map(|n| n.text().trim().to_owned())
+        .filter(|t| !t.is_empty())
+        .or_else(|| {
+            doc.select_single("main h1")
+                .nodes()
+                .first()
+                .map(|n| n.text().trim().to_owned())
+                .filter(|t| !t.is_empty())
+        })
+        .unwrap_or_else(|| fallback_title.trim().to_owned());
+
+    let mut out = String::new();
+    if !page_title.is_empty() {
+        out.push_str("# ");
+        out.push_str(&page_title);
+        out.push_str("\n\n");
+    }
+    out.push_str("Source: ");
+    out.push_str(url.as_str());
+    out.push_str("\n\n");
+    if let Some(root) = main.nodes().first() {
+        append_markdown(root, &mut out, 0, None);
+    }
+    out.trim().to_owned()
+}
+
+fn append_markdown(node: &NodeRef<'_>, out: &mut String, depth: usize, list_idx: Option<usize>) {
+    if depth > 64 || out.len() > 110 * 1024 {
+        return;
+    }
+    if node.is_text() {
+        let text = node.text();
+        let compact = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !compact.is_empty() {
+            if out.ends_with(|c: char| !c.is_whitespace() && !matches!(c, '(' | '[' | '`' | '|')) {
+                out.push(' ');
+            }
+            out.push_str(&compact);
+        }
+        return;
+    }
+    let Some(name) = node.node_name() else { return };
+    match name.as_ref() {
+        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+            let level = name.as_ref()[1..].parse::<usize>().unwrap_or(2).min(6);
+            if !out.ends_with("\n\n") && !out.is_empty() {
+                out.push_str("\n\n");
+            }
+            for _ in 0..level {
+                out.push('#');
+            }
+            out.push(' ');
+            for child in node.children_it(false) {
+                append_markdown(&child, out, depth + 1, None);
+            }
+            out.push_str("\n\n");
+        }
+        "p" | "div" => {
+            if !out.ends_with("\n\n") && !out.is_empty() {
+                out.push_str("\n\n");
+            }
+            for child in node.children_it(false) {
+                append_markdown(&child, out, depth + 1, None);
+            }
+            out.push_str("\n\n");
+        }
+        "a" => {
+            let label = node.text().split_whitespace().collect::<Vec<_>>().join(" ");
+            let raw_href = node.attr("href").map(|v| v.trim().to_owned()).unwrap_or_default();
+            let href = Url::parse(&raw_href)
+                .ok()
+                .filter(|u| u.scheme() == "qh-reader")
+                .and_then(|u| u.query_pairs().find(|(k, _)| k == "url").map(|(_, v)| v.into_owned()))
+                .unwrap_or(raw_href);
+            if !label.is_empty() && (href.starts_with("https://") || href.starts_with("http://")) {
+                if out.ends_with(|c: char| !c.is_whitespace() && !matches!(c, '(' | '[' | '|')) {
+                    out.push(' ');
+                }
+                out.push('[');
+                out.push_str(&label);
+                out.push_str("](");
+                out.push_str(&href);
+                out.push(')');
+            } else {
+                for child in node.children_it(false) {
+                    append_markdown(&child, out, depth + 1, None);
+                }
+            }
+        }
+        "ol" => {
+            if !out.ends_with("\n\n") && !out.is_empty() {
+                out.push_str("\n\n");
+            }
+            let mut idx = 1usize;
+            for child in node.children_it(false) {
+                if child.node_name().as_deref() == Some("li") {
+                    append_markdown(&child, out, depth + 1, Some(idx));
+                    idx += 1;
+                }
+            }
+            out.push('\n');
+        }
+        "ul" => {
+            if !out.ends_with("\n\n") && !out.is_empty() {
+                out.push_str("\n\n");
+            }
+            for child in node.children_it(false) {
+                if child.node_name().as_deref() == Some("li") {
+                    append_markdown(&child, out, depth + 1, None);
+                }
+            }
+            out.push('\n');
+        }
+        "li" => {
+            if !out.ends_with('\n') && !out.is_empty() {
+                out.push('\n');
+            }
+            if let Some(n) = list_idx {
+                out.push_str(&format!("{n}. "));
+            } else {
+                out.push_str("- ");
+            }
+            for child in node.children_it(false) {
+                append_markdown(&child, out, depth + 1, None);
+            }
+            out.push('\n');
+        }
+        "table" => {
+            if !out.ends_with("\n\n") && !out.is_empty() {
+                out.push_str("\n\n");
+            }
+            let mut rows: Vec<Vec<String>> = Vec::new();
+            collect_table_rows(node, &mut rows);
+            if let Some(first) = rows.first() {
+                let cols = first.len().max(1);
+                out.push_str("| ");
+                out.push_str(&first.join(" | "));
+                out.push_str(" |\n| ");
+                out.push_str(&vec!["---"; cols].join(" | "));
+                out.push_str(" |\n");
+                for row in rows.iter().skip(1) {
+                    out.push_str("| ");
+                    out.push_str(&row.join(" | "));
+                    out.push_str(" |\n");
+                }
+                out.push('\n');
+            }
+        }
+        "blockquote" => {
+            if !out.ends_with("\n\n") && !out.is_empty() {
+                out.push_str("\n\n");
+            }
+            out.push_str("> ");
+            for child in node.children_it(false) {
+                append_markdown(&child, out, depth + 1, None);
+            }
+            out.push_str("\n\n");
+        }
+        "pre" => {
+            if !out.ends_with("\n\n") && !out.is_empty() {
+                out.push_str("\n\n");
+            }
+            out.push_str("```\n");
+            out.push_str(node.text().trim());
+            out.push_str("\n```\n\n");
+        }
+        "code" => {
+            out.push('`');
+            out.push_str(node.text().trim());
+            out.push('`');
+        }
+        "br" => out.push_str("  \n"),
+        "hr" => out.push_str("\n---\n\n"),
+        _ => {
+            for child in node.children_it(false) {
+                append_markdown(&child, out, depth + 1, None);
+            }
+        }
+    }
+}
+
+fn collect_table_rows(node: &NodeRef<'_>, rows: &mut Vec<Vec<String>>) {
+    for child in node.children_it(false) {
+        match child.node_name().as_deref() {
+            Some("tr") => {
+                let mut cells = Vec::new();
+                for cell in child.children_it(false) {
+                    if matches!(cell.node_name().as_deref(), Some("th" | "td")) {
+                        let text = cell
+                            .text()
+                            .split_whitespace()
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                            .replace('|', "\\|");
+                        cells.push(text);
+                    }
+                }
+                if !cells.is_empty() {
+                    rows.push(cells);
+                }
+            }
+            Some("thead" | "tbody" | "tfoot") => collect_table_rows(&child, rows),
+            _ => {}
+        }
+    }
 }
 
 #[cfg(test)]
@@ -469,5 +691,26 @@ mod tests {
             render(&base(), &"<br>".repeat(MAX_TAGS + 1), false).unwrap_err(),
             TOO_LARGE
         );
+    }
+
+    #[test]
+    fn html_to_markdown_extracts_clean_markdown_without_scripts() {
+        let url = Url::parse("https://example.org/guide").unwrap();
+        let html = render(
+            &url,
+            "<html><body><h1>Real Guide Title</h1><p>Read <a href=\"https://example.org/docs\">the docs</a>.</p><ol><li>First</li><li>Second</li></ol><table><tr><th>Name</th><th>Value</th></tr><tr><td>A</td><td>1</td></tr></table><script>alert(1)</script></body></html>",
+            false,
+        )
+        .unwrap();
+        let md = html_to_markdown("example.org", &url, &html);
+        assert!(md.contains("# Real Guide Title"));
+        assert!(md.contains("Source: https://example.org/guide"));
+        assert!(md.contains("[the docs](https://example.org/docs)"));
+        assert!(md.contains("1. First"));
+        assert!(md.contains("2. Second"));
+        assert!(md.contains("| Name | Value |"));
+        assert!(md.contains("| A | 1 |"));
+        assert!(!md.contains("alert(1)"));
+        assert!(!md.contains("<script"));
     }
 }

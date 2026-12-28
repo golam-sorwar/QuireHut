@@ -15,7 +15,7 @@ import type { Session } from '@/bindings/Session';
 import type { Unsaved } from '@/bindings/Unsaved';
 import type { Settings } from '@/bindings/Settings';
 import { computed, reactive, ref, shallowReactive, shallowRef, toRaw, watch, watchEffect } from 'vue';
-import { asError, call, listen, openBrowser, windowDo, windowStays } from './bridge';
+import { asError, call, listen, listenStudioHandoff, openBrowser, windowDo, windowStays } from './bridge';
 import { explain, note } from './format';
 import type { IconName } from './icons';
 import { remembered } from './languages';
@@ -882,6 +882,14 @@ export async function start(): Promise<void> {
     const r = document.documentElement;
     r.dataset.theme = settings.theme;
     r.dataset.motion = settings.motion;
+  });
+  void listenStudioHandoff(async ({ title, markdown }) => {
+    try {
+      const opened = (await call('markdown', { ask: { act: 'new', name: title, text: markdown } })) as MarkdownOpened;
+      openMarkdown(opened);
+    } catch (e) {
+      report(e);
+    }
   });
   await listening;
   void loadMonitor();

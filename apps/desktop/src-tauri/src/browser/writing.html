@@ -19,6 +19,16 @@
   #rewritePopup .buttons #cancelRewrite {margin-left:auto}
   #writerNotice:empty {display:none}
   #changedDetails {font-size:12px;overflow-wrap:anywhere}
+  .engineRow {display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;color:var(--sub);margin:6px 0}
+  .engineBadge {display:inline-flex;align-items:center;padding:2px 8px;border-radius:999px;font-weight:600;background:var(--soft);color:var(--accent);border:1px solid var(--line)}
+  .wordDiff {padding:8px 10px;border-radius:10px;border:1px solid var(--line);background:var(--bg);font-size:13px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere;margin-top:6px;max-height:10em;overflow:auto}
+  .wordDiff del {background:var(--amber);color:var(--warn);text-decoration:line-through;border-radius:4px;padding:0 2px}
+  .wordDiff ins {background:var(--soft);color:var(--accent);text-decoration:underline;text-underline-offset:2px;border-radius:4px;padding:0 2px;font-weight:600}
+  @media(forced-colors:active) {
+    .engineBadge,.wordDiff {border:1px solid CanvasText;background:Canvas;color:CanvasText}
+    .wordDiff del {text-decoration:line-through;border:1px solid CanvasText}
+    .wordDiff ins {text-decoration:underline;border:1px solid CanvasText}
+  }
   #changedDetails mark {border-radius:4px;padding:2px 4px;color:var(--warn);background:var(--amber)}
   #changedDetails p {margin:5px 0}
   #changedDetails summary {cursor:pointer;color:var(--sub)}
@@ -48,6 +58,7 @@
       <button id="reviewDraft" class="primary"><svg aria-hidden="true"><use href="#pen"/></svg>Rewrite</button>
       <button id="undoDraft" disabled>Undo rewrite</button>
       <button id="copyDraft">Copy draft</button>
+      <button id="sendDraftStudio">Send to Markdown Studio</button>
     </div>
     <p id="draftNotice" role="status"></p>
   </div>
@@ -94,9 +105,12 @@
   </label>
   <label id="modelField" hidden>Installed model name<input id="modelName" autocomplete="off" spellcheck="false" placeholder="Enter your model name"></label>
   <p id="localWarning" hidden>Generate sends this selection and instruction to Ollama at 127.0.0.1:11434. Use only a trusted local model. A service can forward data. Remove private details first.</p>
+  <div class="engineRow"><span id="engineBadge" class="engineBadge">Offline Rules</span><span id="engineNote">Stays on this device</span></div>
   <p id="basicWarning">Basic edits use simple English rules on this device. <span id="modelHint">Choose Local Ollama for more actions.</span></p>
   <label id="suggestionField" hidden>Suggestion · edit before using<textarea id="suggestion" rows="3" autocomplete="off" spellcheck="false" dir="auto"></textarea></label>
+  <div id="wordDiff" class="wordDiff" role="region" aria-label="Word-level diff" hidden></div>
   <p role="status" id="writerNotice"></p>
+  <button id="fallbackRules" hidden>Use Offline Rules instead</button>
   <details id="changedDetails" hidden>
     <summary>Compare key details</summary>
     <p>Original <mark id="oldDetails" dir="auto"></mark></p>
@@ -118,6 +132,62 @@
   const notice = get('writerNotice'), model = get('modelName'), draftNotice = get('draftNotice');
   const language = get('targetLanguage'), instruction = get('customInstruction');
   const modelOptions = get('modelActions').querySelectorAll('option');
+  get('sendDraftStudio').onclick = () => {
+    const text = draft.value.trim();
+    if (!text) {
+      draftNotice.textContent = 'Type or paste a draft first.';
+      return;
+    }
+    emit('send-draft-studio:' + text);
+    draftNotice.textContent = 'Sending draft to Markdown Studio…';
+  };
+  function updateEngineBadge() {
+    const badge = get('engineBadge');
+    const note = get('engineNote');
+    if (provider.value === 'local') {
+      const m = model.value.trim();
+      badge.textContent = m ? 'Local Ollama · ' + m : 'Local Ollama';
+      note.textContent = 'Local 127.0.0.1:11434 · stays on this device';
+    } else {
+      badge.textContent = 'Offline Rules';
+      note.textContent = 'Zero network · stays on this device';
+    }
+  }
+  function renderWordDiff(before, after) {
+    const box = get('wordDiff');
+    box.replaceChildren();
+    if (!after || before === after || before.length + after.length > 16384) {
+      box.hidden = true;
+      return;
+    }
+    const a = before.split(/(\s+)/), b = after.split(/(\s+)/);
+    const n = a.length, m = b.length;
+    if (n * m > 120000) {
+      const del = document.createElement('del'); del.textContent = before;
+      const ins = document.createElement('ins'); ins.textContent = after;
+      box.append(del, document.createTextNode(' '), ins);
+      box.hidden = false;
+      return;
+    }
+    const dp = Array.from({length: n + 1}, () => new Uint16Array(m + 1));
+    for (let i = n - 1; i >= 0; i--)
+      for (let j = m - 1; j >= 0; j--)
+        dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+    let i = 0, j = 0;
+    while (i < n || j < m) {
+      if (i < n && j < m && a[i] === b[j]) {
+        box.append(document.createTextNode(a[i]));
+        i++; j++;
+      } else if (j < m && (i === n || dp[i][j + 1] >= dp[i + 1][j])) {
+        const ins = document.createElement('ins'); ins.textContent = b[j++];
+        box.append(ins);
+      } else {
+        const del = document.createElement('del'); del.textContent = a[i++];
+        box.append(del);
+      }
+    }
+    box.hidden = false;
+  }
   let enabled = false, local = false, home = false, opening = false;
   let revision = 0, target = null, undo = null, pending = false;
   get('home').before(scratch);
@@ -268,6 +338,7 @@
     const warning = issue(selection.text);
     notice.textContent = warning;
     get('generate').disabled = !!warning;
+    updateEngineBadge();
     popup.showModal();
   }
   window.rewriteSelection = ({text,editable,site}) => {
@@ -407,6 +478,8 @@
         /^(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b/i.test(token)).join(' · ');
     const before = details(original.value), after = details(result.value);
     get('changedDetails').hidden = !valid || before === after;
+    renderWordDiff(original.value, result.value);
+    updateEngineBadge();
     get('oldDetails').textContent = before || '—';
     get('newDetails').textContent = after || '—';
     notice.textContent = stale ? 'The selection changed. Copy the suggestion instead.' :
@@ -415,13 +488,28 @@
       result.value === original.value ? 'The wording is unchanged. You can edit it here.' : '';
   }
   result.oninput = checkResult;
+  provider.addEventListener('change', () => {
+    get('fallbackRules').hidden = true;
+    updateEngineBadge();
+  });
+  model.addEventListener('input', updateEngineBadge);
+  get('fallbackRules').onclick = () => {
+    provider.value = 'basic';
+    if (action.value !== 'rewrite' && action.value !== 'shorten') action.value = 'rewrite';
+    get('fallbackRules').hidden = true;
+    provider.dispatchEvent(new Event('change'));
+    get('generate').focus();
+    get('generate').click();
+  };
   window.rewriteResult = ({text,error}) => {
     if (!popup.open || !pending || !target || target.applying || !enabled) return;
     if (error || typeof text !== 'string' || !text.trim() || text.length > 32768) {
       setBusy(false);
       notice.textContent = error || 'No usable suggestion was returned. Try a shorter selection.';
+      get('fallbackRules').hidden = provider.value !== 'local';
       return;
     }
+    get('fallbackRules').hidden = true;
     result.value = text;
     get('suggestionField').hidden = get('copySuggestion').hidden = false;
     setBusy(false);

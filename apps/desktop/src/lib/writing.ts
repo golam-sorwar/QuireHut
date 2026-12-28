@@ -68,3 +68,51 @@ export function changedDetails(original: string, suggestion: string): string[] {
   }
   return [...review];
 }
+
+export interface DiffPart {
+  kind: 'same' | 'del' | 'ins';
+  text: string;
+}
+
+/** Lightweight word-level diff for accessible suggestion review (bounded). */
+export function wordDiff(before: string, after: string): DiffPart[] {
+  if (!after || before === after) return [];
+  const a = before.split(/(\s+)/);
+  const b = after.split(/(\s+)/);
+  const n = a.length,
+    m = b.length;
+  if (n * m > 120_000) {
+    return [
+      { kind: 'del', text: before },
+      { kind: 'same', text: ' ' },
+      { kind: 'ins', text: after },
+    ];
+  }
+  const dp: Uint16Array[] = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) {
+    for (let j = m - 1; j >= 0; j--) {
+      dp[i]![j] = a[i] === b[j] ? dp[i + 1]![j + 1]! + 1 : Math.max(dp[i + 1]![j]!, dp[i]![j + 1]!);
+    }
+  }
+  const parts: DiffPart[] = [];
+  let i = 0,
+    j = 0;
+  const push = (kind: DiffPart['kind'], text: string) => {
+    if (!text) return;
+    const prev = parts[parts.length - 1];
+    if (prev && prev.kind === kind) prev.text += text;
+    else parts.push({ kind, text });
+  };
+  while (i < n || j < m) {
+    if (i < n && j < m && a[i] === b[j]) {
+      push('same', a[i]!);
+      i++;
+      j++;
+    } else if (j < m && (i === n || dp[i]![j + 1]! >= dp[i + 1]![j]!)) {
+      push('ins', b[j++]!);
+    } else {
+      push('del', a[i++]!);
+    }
+  }
+  return parts;
+}

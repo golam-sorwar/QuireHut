@@ -10,6 +10,7 @@ import {
   previewRewrite,
   resultLimit,
   reviewIssue,
+  wordDiff,
   type RewriteRequest,
   type WritingSelection,
 } from '@/lib/writing';
@@ -29,6 +30,9 @@ const copyOnly = computed(() => result.value !== null && props.selection.canRepl
 const issue = computed(() => reviewIssue(props.selection.text));
 const changes = computed(() =>
   result.value === null || result.value.length > resultLimit ? [] : changedDetails(props.selection.text, result.value),
+);
+const diffParts = computed(() =>
+  result.value === null || result.value.length > resultLimit ? [] : wordDiff(props.selection.text, result.value),
 );
 let request: AbortController | null = null;
 function cancel() {
@@ -110,7 +114,8 @@ async function copy() {
 <template>
   <ModalDialog class="rewrite" title="Rewrite selection" @close="close">
     <div :id="privacyHint" class="row hint">
-      <AppIcon name="lock" :size="16" />Offline · English rules only. Your words stay on this device.
+      <span class="engine-badge"><AppIcon name="lock" :size="14" />Offline Rules</span>
+      <span>English rules only. Your words stay on this device.</span>
     </div>
     <template v-if="!issue">
       <label class="row"
@@ -148,6 +153,13 @@ async function copy() {
             @input="status = ''"
           />
         </label>
+      </div>
+      <div v-if="diffParts.length" class="word-diff scroll" role="region" aria-label="Word-level diff">
+        <template v-for="(part, idx) in diffParts" :key="idx">
+          <del v-if="part.kind === 'del'">{{ part.text }}</del>
+          <ins v-else-if="part.kind === 'ins'">{{ part.text }}</ins>
+          <span v-else>{{ part.text }}</span>
+        </template>
       </div>
       <p v-if="result !== null && result.length > resultLimit" class="bad" role="alert">
         Shorten the suggestion before replacing.
@@ -226,6 +238,41 @@ async function copy() {
 .details {
   max-height: 6em;
   overflow-wrap: anywhere;
+}
+.engine-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-weight: 600;
+  color: var(--accent);
+  background: var(--accent-tint, var(--sunken));
+}
+.word-diff {
+  padding: 10px 12px;
+  background: var(--sunken);
+  border-radius: var(--r);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 9em;
+  line-height: 1.5;
+}
+.word-diff del {
+  background: var(--warn-tint);
+  color: var(--warn);
+  text-decoration: line-through;
+  border-radius: var(--r-s);
+  padding: 0 2px;
+}
+.word-diff ins {
+  background: var(--accent-tint, var(--sunken));
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  font-weight: 600;
+  border-radius: var(--r-s);
+  padding: 0 2px;
 }
 .details bdi {
   display: inline-block;

@@ -13,6 +13,7 @@ pub(super) struct Tab<V> {
     inactive_since: Option<Instant>,
     pub zoom: i32,
     pub view: Option<V>,
+    pub markdown: Option<String>,
     pub project: Option<super::project::Project>,
     pub document: u64,
     pub history: Vec<Url>,
@@ -30,6 +31,7 @@ impl<V> Tab<V> {
             inactive_since: None,
             zoom: 100,
             view: None,
+            markdown: None,
             project: None,
             document: 0,
             history: Vec::new(),
@@ -54,6 +56,7 @@ impl<V> Tab<V> {
     }
     pub(super) fn unload(&mut self) {
         self.view = None;
+        self.markdown = None;
         self.inactive_since = None;
     }
     pub fn commit(&mut self, view: V, document: u64, url: Url, index: Option<usize>) {

@@ -262,4 +262,22 @@ describe('Writing Assistant', () => {
     expect(desk.lines.all()).toBe(original.replace(request, suggestion));
     desk.close();
   });
+
+  it('renders an explicit Offline Rules engine badge and word-level diff in RewriteDialog', async () => {
+    const { wordDiff } = await import('@/lib/writing');
+    const parts = wordDiff('send report monday', 'Could you please send report Monday?');
+    expect(parts.some((p) => p.kind === 'del')).toBe(true);
+    expect(parts.some((p) => p.kind === 'ins')).toBe(true);
+    expect(wordDiff('same', 'same')).toEqual([]);
+
+    const { view, desk, press } = await review();
+    expect(view.text()).toContain('Offline Rules');
+    await press('Generate');
+    await vi.advanceTimersByTimeAsync(1);
+    const diff = view.find('[aria-label="Word-level diff"]');
+    expect(diff.exists()).toBe(true);
+    expect(diff.findAll('del').length).toBeGreaterThan(0);
+    expect(diff.findAll('ins').length).toBeGreaterThan(0);
+    desk.close();
+  });
 });

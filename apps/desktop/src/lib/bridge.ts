@@ -426,6 +426,17 @@ export function unpack(b: ArrayBuffer): Pixels {
   };
 }
 
+export interface StudioHandoff {
+  title: string;
+  markdown: string;
+}
+
+export async function listenStudioHandoff(heard: (handoff: StudioHandoff) => void): Promise<void> {
+  if (!native) return;
+  const { listen: on } = await import('@tauri-apps/api/event');
+  await on<StudioHandoff>('browser-studio-handoff', (e) => heard(e.payload));
+}
+
 export async function listen(heard: (e: AppEvent) => void, leaving: () => void): Promise<void> {
   if (native) {
     const { listen: on } = await import('@tauri-apps/api/event');
