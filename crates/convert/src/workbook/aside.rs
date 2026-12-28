@@ -149,6 +149,11 @@ struct Check {
     stops: bool,
     blank: bool,
 }
+/// The words of a list, or the cells that hold its values.
+enum Source<'a> {
+    Words(&'a str),
+    Cells([usize; 4]),
+}
 #[derive(Default)]
 pub(super) struct Aside {
     rules: Vec<Rule>,
@@ -433,14 +438,14 @@ impl Store {
         let inside = |a: &[usize; 4]| (a[0]..=a[2]).contains(&r) && (a[1]..=a[3]).contains(&c);
         self.aside()?.checks.iter().find(|k| k.areas.iter().any(inside))
     }
-    /// The values a cell can be given: the words of a list, or the cells of this sheet it names.
-    fn choices(&self, check: &Check) -> Option<Vec<String>> {
+    /// Where the values of a list come from.
+    fn source<'a>(&self, check: &'a Check) -> Option<Source<'a>> {
         if check.kind != "list" {
             return None;
         }
         let from = check.first.trim();
         if let Some(words) = from.strip_prefix('"').and_then(|f| f.strip_suffix('"')) {
-            return Some(words.split(',').map(|w| w.trim().to_owned()).collect());
+            return Some(Source::Words(words));
         }
         let own = from.rsplit_once('!').is_none_or(|(sheet, _)| {
             let sheet = sheet
@@ -454,13 +459,69 @@ impl Store {
         if self.moved() || (last + 1).saturating_sub(a).saturating_mul(d + 1 - b) > 1000 {
             return None;
         }
-        let cells = (a..=last).flat_map(|r| (b..=d).map(move |c| (r, c)));
-        Some(
-            cells
-                .map(|(r, c)| self.value(r, c).into_owned())
-                .filter(|v| !v.is_empty())
+        Some(Source::Cells([a, b, last, d]))
+    }
+    /// The values a cell can be given: the words of a list, or the cells of this sheet it names.
+    fn choices(&self, check: &Check) -> Option<Vec<Value>> {
+        // The words are read as they would be typed. A cell says itself what it holds.
+        Some(match self.source(check)? {
+            Source::Words(words) => words.split(',').map(|w| json!({"text":w.trim()})).collect(),
+            Source::Cells([a, b, c, d]) => (a..=c)
+                .flat_map(|r| (b..=d).map(move |c| (r, c)))
+                .filter(|&(r, c)| !self.value(r, c).is_empty())
+                .map(|(r, c)| {
+                    let (kind, value) = self.held(r, c);
+                    json!({"text":self.value(r, c),"kind":kind,"value":value})
+                })
                 .collect(),
-        )
+        })
+    }
+    /// The kind of a cell and its value, written as it would be typed. A day comes as year, month and day.
+    fn held(&self, row: usize, col: usize) -> (&'static str, String) {
+        let kind = self.details(row, col).kind;
+        let raw = self.raw(row, col);
+        let day = |n: f64| numbers::show(n, "yyyy-mm-dd", self.late()).text;
+        match kind {
+            SheetKind::Number => ("number", raw.trim().to_owned()),
+            SheetKind::Boolean => ("boolean", self.value(row, col).to_uppercase()),
+            SheetKind::Date => match raw.trim().parse::<f64>().ok().or_else(|| iso(raw, self.late())) {
+                Some(n) if n.fract() == 0. => ("date", day(n)),
+                Some(n) => ("number", n.to_string()),
+                None => ("text", raw.to_owned()),
+            },
+            _ => ("text", raw.to_owned()),
+        }
+    }
+    /// Whether a typed value is one of the list, however the cells of the list show it.
+    fn listed(&self, check: &Check, kind: &str, value: &str) -> Option<bool> {
+        let number = |s: &str| s.trim().parse::<f64>().ok().filter(|n| n.is_finite());
+        let typed = match kind {
+            "date" => iso(value, self.late()),
+            "number" => number(value),
+            _ => None,
+        };
+        let [a, b, c, d] = match self.source(check)? {
+            Source::Words(words) => {
+                let same = |w: &str| w == value || typed.is_some() && typed == number(w);
+                return Some(words.split(',').any(|w| same(w.trim())));
+            }
+            Source::Cells(cells) => cells,
+        };
+        // Most cells are told apart without copying them.
+        let same = |r: usize, c: usize| {
+            let raw = self.raw(r, c);
+            match typed {
+                Some(_) => {
+                    typed == number(raw).or_else(|| raw.contains('-').then(|| iso(raw, self.late())).flatten())
+                        && matches!(self.details(r, c).kind, SheetKind::Number | SheetKind::Date)
+                }
+                None if kind == "boolean" => {
+                    self.value(r, c).eq_ignore_ascii_case(value) && self.details(r, c).kind == SheetKind::Boolean
+                }
+                None => raw == value && matches!(self.details(r, c).kind, SheetKind::Text | SheetKind::Error),
+            }
+        };
+        Some((a..=c).any(|r| (b..=d).any(|c| same(r, c))))
     }
     /// What the screen shows about the check of a cell.
     pub fn check_shown(&self, row: usize, col: usize) -> Value {
@@ -492,7 +553,7 @@ impl Store {
             (Some(v), Some(a)) => compared(&check.how, v, a, bound(&check.second)),
         };
         let fits = match check.kind.as_str() {
-            "list" => self.choices(check).map(|list| list.iter().any(|v| v == value)),
+            "list" => self.listed(check, kind, value),
             "whole" => judge(number.filter(|v| v.fract() == 0. && kind == "number")),
             "decimal" => judge(number.filter(|_| kind == "number")),
             "textLength" => judge(Some(value.encode_utf16().count() as f64)),

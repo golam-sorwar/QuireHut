@@ -54,7 +54,13 @@ export interface Check {
   title: string;
   message: string;
   hint: string;
-  choices: string[] | null;
+  choices: Choice[] | null;
+}
+/** A value to choose. Without a kind it is one of the words of a list and is read as if it was typed. */
+export interface Choice {
+  text: string;
+  kind?: string;
+  value?: string;
 }
 export const papers = {
   a4: ['A4', 210, 297],

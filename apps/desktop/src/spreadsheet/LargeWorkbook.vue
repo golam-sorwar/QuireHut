@@ -7,7 +7,7 @@ import { freeName, sheetTabs, type SheetStep, type SheetTab } from './tabs';
 import SheetToolbar from './SheetToolbar.vue';
 import DropMenu from '@/components/work/DropMenu.vue';
 import type { MenuEntry } from '@/components/work/action';
-import type { Style } from './edit';
+import { typed, type Style } from './edit';
 import SheetLayout from './SheetLayout.vue';
 import WindowActions from './WindowActions.vue';
 import { useShortcuts } from '@/lib/shortcuts';
@@ -23,9 +23,10 @@ import NamesPanel from './NamesPanel.vue';
 import TidyPanel from './TidyPanel.vue';
 import PrintSheet from './PrintSheet.vue';
 import PasteSpecial from './PasteSpecial.vue';
-import { tint, type Aside, type Check, type Page, type Tone } from './aside';
+import { tint, type Aside, type Check, type Choice, type Page, type Tone } from './aside';
 import type { PrintData } from './pages';
 import { bare, special, type Copied, type Part } from './special';
+import { valueOf } from './tidy';
 import HighlightCells from './HighlightCells.vue';
 import CellExtra from './CellExtra.vue';
 import ChartPanel from './ChartPanel.vue';
@@ -541,12 +542,22 @@ function layoutRule(op: string, r: number, c: number) {
       column <= (s.lastColumn ?? 0),
   );
 }
-const dropdown = computed(
-  () => layoutRule('choiceList', range.value.firstRow, range.value.firstColumn)?.values ?? detail.value?.check?.choices,
+const dropdown = computed<Choice[] | null | undefined>(
+  () =>
+    layoutRule('choiceList', range.value.firstRow, range.value.firstColumn)?.values?.map((text) => ({ text })) ??
+    detail.value?.check?.choices,
 );
+/** The place of the value that the cell has now. */
+const chosenItem = computed(() => {
+  const now = detail.value?.cell;
+  const at = dropdown.value?.findIndex((c) => (c.kind === now?.kind && c.value === now?.raw) || c.text === now?.text) ?? -1;
+  return at < 0 || !now?.raw ? '' : at;
+});
 function chooseItem(event: Event) {
-  const value = (event.target as HTMLSelectElement).value;
-  void editor.run(() => editor.change([{ row: range.value.firstRow, column: range.value.firstColumn, kind: 'text', value }]));
+  const item = dropdown.value?.[Number((event.target as HTMLSelectElement).value)];
+  if (!item) return;
+  const value = item.kind ? valueOf(item.kind, item.value ?? '') : typed(item.text, false);
+  void editor.run(() => editor.change([{ row: range.value.firstRow, column: range.value.firstColumn, ...value }]));
 }
 function unverified(r: number, c: number) {
   const i = screen.value?.index.get(c);
@@ -1513,11 +1524,11 @@ void open(pending?.sheet);
           aria-label="Choose cell value"
           v-if="dropdown && !draft"
           :disabled="locked"
-          :value="formula"
+          :value="chosenItem"
           @change="chooseItem"
         >
           <option value="" disabled>Choose a value</option>
-          <option v-for="name in dropdown" :key="name" :value="name">{{ name }}</option>
+          <option v-for="(item, i) in dropdown" :key="i" :value="i">{{ item.text }}</option>
         </select>
         <template v-if="draft"
           ><button class="btn primary" :disabled="locked" @click="editor.commit()">Apply</button

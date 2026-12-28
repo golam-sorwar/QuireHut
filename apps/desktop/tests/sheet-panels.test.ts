@@ -287,6 +287,43 @@ describe('a workbook with rules', () => {
     expect(run(closed, 'unprotect')!.disabled).toBe(true);
     closed.unmount();
   });
+  it('writes what the cell of a list holds, and the words of a list as if they were typed', async () => {
+    const choices = [
+      { text: '1,000', kind: 'number', value: '1000' },
+      { text: '6-Jan-24', kind: 'date', value: '2024-01-06' },
+      { text: '007', kind: 'text', value: '007' },
+      { text: '2' },
+      { text: 'All' },
+    ];
+    const cell = { text: '1,000', raw: '1000', kind: 'number', formula: null, look: 0 };
+    const show = () => open({}, { check: { kind: 'list', choices }, cell });
+    const w = await show();
+    const pick = w.get('[aria-label="Choose cell value"]');
+    expect((pick.element as HTMLSelectElement).value).toBe('0');
+    expect(pick.findAll('option').map((o) => o.text())).toEqual(['Choose a value', '1,000', '6-Jan-24', '007', '2', 'All']);
+    const wanted = [
+      { kind: 'number', value: '1000' },
+      { kind: 'date', value: '2024-01-06' },
+      { kind: 'text', value: '007' },
+      { kind: 'number', value: '2' },
+      { kind: 'text', value: 'All' },
+    ];
+    w.unmount();
+    for (const [i, value] of wanted.entries()) {
+      const one = await show();
+      await one.get('[aria-label="Choose cell value"]').setValue(String(i));
+      await flushPromises();
+      expect(changes().at(-1)!.edits).toEqual([{ row: 1, column: 1, ...value }]);
+      one.unmount();
+    }
+  });
+  it('offers no links, comments or charts when the worker says that the file is too large', async () => {
+    const w = await open({ state: { ...base().state, large: true } });
+    for (const id of ['link', 'comment', 'insertChart', 'checks', 'columnLeft'])
+      expect(run(w, id)).toMatchObject({ disabled: true, note: 'smaller files only' });
+    expect(run(w, 'rowAbove')!.disabled).toBe(false);
+    w.unmount();
+  });
   it('pastes the values of copied cells at another place', async () => {
     const w = await open();
     expect(run(w, 'pasteSpecial')!.disabled).toBe(true);

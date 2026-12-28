@@ -145,7 +145,8 @@ fn a_check_refuses_what_does_not_fit_and_says_why() {
     let said = ok(2, "date", "2024-02-01").unwrap_err().to_string();
     assert!(said.contains("2025-01-01"), "{said}");
     assert!(ok(3, "text", "B").is_ok() && ok(3, "text", "C").is_err());
-    assert_eq!(s.check_shown(1, 3)["choices"], json!(["A", "B"]));
+    let shown = |v: &str| json!({"text":v,"kind":"text","value":v});
+    assert_eq!(s.check_shown(1, 3)["choices"], json!([shown("A"), shown("B")]));
     assert!(s.check_shown(20, 3).is_null());
     // A new check takes the place of the old one in its cells only.
     let next = on(
@@ -528,4 +529,39 @@ fn what_a_protected_sheet_allows_is_kept_while_the_protection_is_off() {
     // Nothing is left of the plain one.
     let plain = switch(&switch(&source, true), false);
     assert!(!parts_of(&plain)["xl/worksheets/sheet1.xml"].contains("sheetProtection"));
+}
+#[test]
+fn a_list_takes_the_values_of_its_cells_and_not_how_they_look() {
+    let source = sheet("Pick,Day,Word,Sizes,Days\n,,,1000,2024-01-06\n,,,2000,2024-02-07\n");
+    let source = {
+        let dir = tempfile::tempdir().unwrap();
+        let (from, to) = (dir.path().join("a.xlsx"), dir.path().join("b.xlsx"));
+        std::fs::write(&from, &source).unwrap();
+        let day = |row: usize, value: &str| json!({"row":row,"column":5,"kind":"date","value":value});
+        let look = |row: usize| json!({"row":row,"column":4,"style":{"format":"number","decimals":0}});
+        let edits = json!([day(2, "2024-01-06"), day(3, "2024-02-07"), look(2), look(3)]);
+        super::run(&from, "a.xlsx", &json!({"sheet":"Data","edits":edits}), Some(&to)).unwrap();
+        std::fs::read(&to).unwrap()
+    };
+    let list = |c: usize, from: &str| on("dataCheck", [2, c, 9, c], json!({"kind":"list","from":from}));
+    let words = on("dataCheck", [2, 3, 9, 3], json!({"kind":"words","from":"1\n2\nAll"}));
+    let made = steps(
+        &source,
+        "Data",
+        json!([list(1, "$D$2:$D$3"), list(2, "$E$2:$E$3"), words]),
+    )
+    .unwrap();
+    let s = store(&made);
+    let ok = |c: usize, kind: &str, v: &str| s.check_typed(1, c, kind, v).is_ok();
+    assert_eq!(
+        s.check_shown(1, 0)["choices"][1],
+        json!({"text":"2,000","kind":"number","value":"2000"})
+    );
+    assert!(ok(0, "number", "2000") && ok(0, "number", "2000.0"));
+    assert!(!ok(0, "text", "2,000") && !ok(0, "text", "2000") && !ok(0, "number", "3000"));
+    let day = &s.check_shown(1, 1)["choices"][0];
+    assert_eq!((&day["kind"], &day["value"]), (&json!("date"), &json!("2024-01-06")));
+    assert!(ok(1, "date", "2024-01-06") && !ok(1, "date", "2024-01-07"));
+    assert_eq!(s.check_shown(1, 2)["choices"][1], json!({"text":"2"}));
+    assert!(ok(2, "number", "2") && ok(2, "text", "All") && !ok(2, "number", "3"));
 }
