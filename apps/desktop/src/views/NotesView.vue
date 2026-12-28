@@ -63,6 +63,7 @@ const deleted = shallowRef<NoteFile>();
 const region = ref<'menu' | 'list' | 'editor'>('menu');
 let retry = () => {};
 let reroute = false;
+const root = useTemplateRef<HTMLElement>('root');
 async function run(action: () => Promise<void>, focus = false) {
   if (busy.value) return;
   busy.value = true;
@@ -84,7 +85,8 @@ async function run(action: () => Promise<void>, focus = false) {
       route();
     } else if (focus && !error.value) {
       await nextTick();
-      writing.focus();
+      // A menu that was opened in the meantime would close if the text took the focus.
+      if (!root.value?.querySelector('.studio-head .titles [aria-expanded="true"]')) writing.focus();
     }
   }
 }
@@ -470,7 +472,7 @@ onMounted(() => {
 onBeforeUnmount(() => window.removeEventListener('focus', lookAgain));
 </script>
 <template>
-  <section class="notes notes-workspace" data-studio="notes" aria-label="Notes &amp; Reminders">
+  <section ref="root" class="notes notes-workspace" data-studio="notes" aria-label="Notes &amp; Reminders">
     <AskStart />
     <QuietStart v-if="startup" @close="startup = false" />
     <QuickNote
