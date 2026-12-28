@@ -50,6 +50,10 @@ pub(super) fn dropdown(src: &str, target: &str, values: &[String]) -> Result<Str
         r#"<dataValidation type="list" allowBlank="1" showErrorMessage="1" sqref="{target}"><formula1>"{}"</formula1></dataValidation>"#,
         x(&joined)
     );
+    let hole = crate::builtin::xlsx::area(target).ok_or_else(invalid)?;
+    if !newer(src, root, hole, false, true)?.is_empty() {
+        return Err(FfError::invalid("This range already has a validation rule."));
+    }
     if let Some(list) = root.kid("dataValidations") {
         let mut count = 1;
         let [a, b, c, e] = crate::builtin::xlsx::area(target).ok_or_else(invalid)?;
@@ -188,7 +192,10 @@ pub(super) fn scale(kind: &str, fill: &str, colours: &[String]) -> Result<Option
 /// The newest rule comes first, as in Excel. Otherwise an older one could hide what was just added.
 fn make_room(root: El) -> Result<Vec<(std::ops::Range<usize>, String)>> {
     let mut changes = Vec::new();
-    for rule in root.kids("conditionalFormatting").flat_map(|f| f.kids("cfRule")) {
+    // The rules that newer versions of Excel add in a place of their own count in the same order.
+    let newer = root.kids("extLst").flat_map(|e| e.descendants());
+    let rules = root.kids("conditionalFormatting").flat_map(|f| f.kids("cfRule"));
+    for rule in rules.chain(newer.filter(|n| n.is("cfRule"))) {
         if let Some(old) = rule.attribute_node("priority") {
             let next = old.value().parse::<i32>().map_err(|_| unsupported())?;
             let next = next.checked_add(1).ok_or_else(large)?;
@@ -360,41 +367,109 @@ fn still(formula: &str) -> bool {
     let fixed = cells.split(':').all(|c| c.matches('$').count() == 2);
     f.parse::<f64>().is_ok() || quoted(f) || fixed && crate::builtin::xlsx::area(&cells.replace('$', "")).is_some()
 }
+/// What an item with these cells says after a part of them is taken out. Nothing means that the item goes.
+fn rest(list: &str, hole: [usize; 4], formulas: &[El]) -> Result<Option<String>> {
+    let mut left = vec![];
+    for area in list.split_ascii_whitespace() {
+        let area = crate::builtin::xlsx::area(area).ok_or_else(unsupported)?;
+        left.extend(cut(area, hole));
+    }
+    let name = |[a, b, c, d]: [usize; 4]| {
+        let (first, last) = (address((a + 1, b + 1)), address((c + 1, d + 1)));
+        if first == last {
+            first
+        } else {
+            format!("{first}:{last}")
+        }
+    };
+    let next = left.into_iter().map(name).collect::<Vec<_>>().join(" ");
+    let corner = |s: &str| s.split([' ', ':']).next().map(str::to_owned);
+    if !next.is_empty() && corner(&next) != corner(list) && !formulas.iter().all(|f| still(&f.words())) {
+        return Err(FfError::invalid(
+            "This rule counts from its first cell. Select all of its cells to change it.",
+        ));
+    }
+    Ok((!next.is_empty()).then_some(next))
+}
+type Changes = Vec<(std::ops::Range<usize>, String)>;
+/// The same for what newer versions of Excel write at the end of a sheet, such as bars with an axis and lists from
+/// another sheet. Without this a rule would come back in Excel after it was taken away here.
+fn newer(src: &str, root: El, hole: [usize; 4], colours: bool, checks: bool) -> Result<Changes> {
+    let mut changes = vec![];
+    let Some(all) = root.kid("extLst") else {
+        return Ok(changes);
+    };
+    let elements = |n: El<'_, '_>| n.children().filter(|c| c.is_element()).count();
+    let mut gone = 0;
+    for ext in all.kids("ext") {
+        let mut own = vec![];
+        let (mut items, mut out) = (0, 0);
+        for list in ext.children().filter(|n| n.is_element()) {
+            let item = match list.tag_name().name() {
+                "conditionalFormattings" if colours => "conditionalFormatting",
+                "dataValidations" if checks => "dataValidation",
+                _ => {
+                    items += 1;
+                    continue;
+                }
+            };
+            let before = out;
+            for n in list.children().filter(|n| n.is_element()) {
+                items += 1;
+                let cells = n.kid("sqref").filter(|_| n.is(item)).ok_or_else(unsupported)?;
+                let formulas: Vec<El> = n.descendants().filter(|f| f.is("f")).collect();
+                let list = cells.words();
+                match rest(&list, hole, &formulas)? {
+                    Some(next) if touches(&list, hole) => {
+                        own.push((rename::text_range(src, cells)?, next));
+                    }
+                    Some(_) => {}
+                    None => {
+                        out += 1;
+                        own.push((n.range(), String::new()));
+                    }
+                }
+            }
+            if let Some(count) = list.attribute_node("count").filter(|_| out > before) {
+                let left = elements(list) - (out - before);
+                own.push((count.range(), format!(r#"count="{left}""#)));
+            }
+        }
+        if out > 0 && out == items {
+            gone += 1;
+            changes.push((ext.range(), String::new()));
+        } else {
+            changes.extend(own);
+        }
+    }
+    if gone > 0 && gone == elements(all) {
+        return Ok(vec![(all.range(), String::new())]);
+    }
+    Ok(changes)
+}
+fn touches(list: &str, [e, f, g, h]: [usize; 4]) -> bool {
+    let mut areas = list.split_ascii_whitespace().filter_map(crate::builtin::xlsx::area);
+    areas.any(|[a, b, c, d]| e <= c && g >= a && f <= d && h >= b)
+}
 /// The sheet without the colour rules or the checks of these cells.
 pub(super) fn without(src: &str, target: &str, colours: bool, checks: bool) -> Result<String> {
     let hole = crate::builtin::xlsx::area(target).ok_or_else(invalid)?;
     let doc = tree(src)?;
     let root = doc.root_element();
-    let mut changes = vec![];
-    // Nothing means that the item goes.
-    let rest = |item: El, formulas: &[El]| -> Result<Option<String>> {
-        let list = item.at("sqref").ok_or_else(unsupported)?;
-        let mut left = vec![];
-        for area in list.split_ascii_whitespace() {
-            let area = crate::builtin::xlsx::area(area).ok_or_else(unsupported)?;
-            left.extend(cut(area, hole));
-        }
-        let name = |[a, b, c, d]: [usize; 4]| {
-            let (first, last) = (address((a + 1, b + 1)), address((c + 1, d + 1)));
-            if first == last {
-                first
-            } else {
-                format!("{first}:{last}")
-            }
-        };
-        let next = left.into_iter().map(name).collect::<Vec<_>>().join(" ");
-        let corner = |s: &str| s.split([' ', ':']).next().map(str::to_owned);
-        if !next.is_empty() && corner(&next) != corner(list) && !formulas.iter().all(|f| still(&f.words())) {
-            return Err(FfError::invalid(
-                "This rule counts from its first cell. Select all of its cells to change it.",
-            ));
-        }
-        Ok((!next.is_empty()).then_some(next))
-    };
-    if let Some(list) = root.kid("dataValidations").filter(|_| checks) {
+    let mut changes = newer(src, root, hole, colours, checks)?;
+    // What lies elsewhere is not written again.
+    let over = |item: &El| touches(item.at("sqref").unwrap_or(""), hole);
+    let rest = |item: El, formulas: &[El]| rest(item.at("sqref").ok_or_else(unsupported)?, hole, formulas);
+    let list = root.kid("dataValidations").filter(|_| checks);
+    if let Some(list) = list.filter(|l| l.kids("dataValidation").any(|i| over(&i))) {
         let mut count = 0;
         let mut body = String::new();
         for item in list.kids("dataValidation") {
+            if !over(&item) {
+                count += 1;
+                body.push_str(&src[item.range()]);
+                continue;
+            }
             let formulas: Vec<El> = item.kids("formula1").chain(item.kids("formula2")).collect();
             if let Some(next) = rest(item, &formulas)? {
                 count += 1;
@@ -410,7 +485,7 @@ pub(super) fn without(src: &str, target: &str, colours: bool, checks: bool) -> R
         changes.push((list.range(), next));
     }
     if colours {
-        for group in root.kids("conditionalFormatting") {
+        for group in root.kids("conditionalFormatting").filter(over) {
             let formulas: Vec<El> = group.kids("cfRule").flat_map(|r| r.kids("formula")).collect();
             let next = match rest(group, &formulas)? {
                 Some(next) => append_to(src, group, "", &[("sqref", Some(next))])?,

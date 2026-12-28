@@ -2,10 +2,11 @@
 //! attached to complex sheets are never detached or copied by approximation.
 use super::*;
 use crate::ooxml::REL;
+use crate::workbook::aside::print_names;
 use structure::Change;
 const TYPES: &str = "[Content_Types].xml";
 const RELS: &str = "xl/_rels/workbook.xml.rels";
-const INDEX: &str = "xl/workbook.xml";
+pub(super) const INDEX: &str = "xl/workbook.xml";
 
 #[derive(Deserialize, Debug)]
 #[serde(
@@ -745,7 +746,7 @@ fn layout(src: &str, op: &Operation, sheet: &str) -> Result<Option<(String, Hash
         return Err(unsupported());
     }
     // Names and the printed page can change on a protected sheet, as in Excel.
-    if root.kid("sheetProtection").is_some() && !matches!(op, Protect { .. } | PageSetup { .. } | Name { .. }) {
+    if closed(root) && !matches!(op, Protect { .. } | PageSetup { .. } | Name { .. }) {
         return Err(protected());
     }
     let result = match *op {
@@ -1171,9 +1172,19 @@ pub(super) fn apply(
                     continue;
                 }
                 PageSetup { page } => {
-                    changed.insert(path.clone(), page.put(&src)?);
-                    // The name of the sheet is put in front when it is final.
-                    for (name, target) in page.names("") {
+                    let at = tabs.iter().find(|t| t.source == sheet).ok_or_else(unsupported)?.index;
+                    let mut said = {
+                        let doc = tree(changed.get(INDEX).ok_or_else(unsupported)?)?;
+                        print_names(doc.root_element(), at)
+                    };
+                    // An earlier change of the page in the same plan counts as well.
+                    for (_, name, _, target) in defined.iter().filter(|d| d.0 == sheet && d.2) {
+                        said.retain(|s| s.0 != *name);
+                        said.extend(target.clone().map(|t| (name.clone(), t)));
+                    }
+                    let (next, names) = page.put(&src, &said)?;
+                    changed.insert(path.clone(), next);
+                    for (name, target) in names {
                         defined.push((sheet.clone(), name.to_owned(), true, target));
                     }
                     continue;

@@ -46,7 +46,13 @@ struct Delta {
     other_sheets_swap: Vec<(String, Entries)>,
     /// A last step that needs all the others in a file first.
     staged: Option<Value>,
+    /// The sheets after a working copy was taken back. Their changes were undone before and can be done again.
+    after: Option<BTreeMap<String, Layer>>,
 }
+/// Working copies that a workbook can have, and their bytes together. Each one is a whole file on the disk, and a
+/// recovery copy has to make all of them again.
+const STAGES: usize = 200;
+const STAGED: u64 = 1 << 30;
 impl Delta {
     // Invert the step in place. Layout steps swap the full entry map so moves
     // and deletes never collide or lose prior values on undo or redo.
@@ -267,6 +273,7 @@ impl Layer {
             steps: Some(steps),
             other_sheets_swap: vec![],
             staged: None,
+            after: None,
         })
     }
     fn merge(&self, a: &Active, p: &Value, version: u64) -> Result<Delta> {
@@ -353,6 +360,7 @@ impl Layer {
             steps: None,
             other_sheets_swap: vec![],
             staged: None,
+            after: None,
         })
     }
 }
@@ -543,6 +551,15 @@ fn settles(step: &Value) -> bool {
         _ => false,
     }
 }
+/// Steps that a very large workbook can take. It is written while it is read, so nothing else can change in it.
+fn streams(step: &Value) -> bool {
+    match step["op"].as_str() {
+        Some("insertRow" | "deleteRow" | "hideRow" | "unhideRow" | "freeze" | "unfreeze") => true,
+        Some("merge" | "unmerge" | "choiceList") => true,
+        Some("colourRule") => !settles(step),
+        _ => false,
+    }
+}
 fn request(sheets: &[Value]) -> Value {
     if let [one] = sheets {
         let mut one = one.clone();
@@ -626,9 +643,21 @@ impl Book {
         second.joined = true;
         Ok(vec![first, second])
     }
-    /// Only while nothing was changed since, so that no other edit is lost on the way.
+    /// Only while nothing was changed since, so that no other edit is lost on the way. An edit can be too old to be
+    /// undone and still be there.
     fn can_unstage(&self) -> bool {
-        self.stages.last().is_some_and(|s| s.before.is_some()) && self.sheets.values().all(|l| l.undo.is_empty())
+        let still = |l: &Layer| l.undo.is_empty() && l.entries.is_empty() && l.steps.is_empty();
+        self.stages.last().is_some_and(|s| s.before.is_some()) && self.sheets.values().all(still)
+    }
+    /// Says it before the limit is reached, while everything can still be saved and restored.
+    fn room(&self, more: usize) -> Result<()> {
+        let sizes = self.stages.iter().filter_map(|s| s.file.metadata().ok());
+        if self.stages.len() + more > STAGES || sizes.map(|m| m.len()).sum::<u64>() > STAGED {
+            return Err(FfError::invalid(
+                "This workbook holds as many changes of this kind as it can. Save a copy, open it and go on there.",
+            ));
+        }
+        Ok(())
     }
     fn unstage(&mut self) -> Result<Value> {
         let last = self.stages.pop().ok_or_else(bad)?;
@@ -636,11 +665,12 @@ impl Book {
             self.stages.pop();
         }
         let (sheets, at) = last.before.ok_or_else(bad)?;
-        self.sheets = sheets;
+        let after = std::mem::replace(&mut self.sheets, sheets);
         let layer = self.sheets.get_mut(&at).ok_or_else(bad)?;
         let mut step = layer.undo.pop_back().ok_or_else(bad)?;
         step.swap(layer);
         step.swap_others(&mut self.sheets);
+        step.after = Some(after);
         self.sheets.get_mut(&at).ok_or_else(bad)?.redo.push(step);
         self.revision += 1;
         Ok(json!({"revision":self.revision,"reopen":at}))
@@ -659,7 +689,10 @@ impl Book {
                 "Undo or save the changes before restoring the recovery copy.",
             ));
         }
-        let lists = book["stages"].as_array().filter(|l| l.len() <= 200).ok_or_else(bad)?;
+        let lists = book["stages"]
+            .as_array()
+            .filter(|l| l.len() <= STAGES)
+            .ok_or_else(bad)?;
         let mut next = Book {
             revision: self.revision,
             ..Default::default()
@@ -677,6 +710,7 @@ impl Book {
             } else if let Some(name) = applied[0]["sheet"].as_str() {
                 name.clone_into(&mut reopen);
             }
+            next.room(1)?;
             let stage = Self::stage(&next.input(input), applied.clone())?;
             next.push(stage);
         }
@@ -865,7 +899,8 @@ impl Book {
             .chain(a.store.charts())
             .chain(steps)
             .filter_map(|c| c["id"].as_u64());
-        let id = used.max().unwrap_or(0) + 1;
+        // Pictures and the charts that are too many to be listed have numbers too.
+        let id = used.max().unwrap_or(0).max(a.store.drawn()) + 1;
         // Past every hidden column. A chart is about ten rows of the screen high.
         let column = (look.last_column + 2).min(16_384);
         let row = (look.first_row + there.len() * 12).min(1_048_576);
@@ -904,6 +939,7 @@ impl Book {
             .collect::<Vec<_>>();
         json!({"revision":self.revision,"canUndo":layer.is_some_and(|s|!s.undo.is_empty())||self.can_unstage(),"canRedo":layer.is_some_and(|s|!s.redo.is_empty()),
         "dirty":self.stages.len()!=self.saved_stages||self.sheets.values().any(|s|s.current!=s.saved),
+        "large":s.needs_stream_save(),
         "changes":self.stages.len()+self.sheets.values().map(|s|s.entries.len()+s.steps.len()).sum::<usize>(),"stages":self.stages.len(),
         "editedSheets":self.sheets.iter().filter(|(_,l)|l.current!=l.saved).map(|(n,_)|n).collect::<Vec<_>>(),
         "rows":rows,"usedRows":used_rows,"heading":a.heading,"columns":a.cols.len(),
@@ -937,27 +973,7 @@ impl Book {
                 }
                 return Err(FfError::invalid("Make an edit before saving a workbook."));
             }
-            let stream_ok = |steps: &Value| {
-                steps.as_array().is_some_and(|list| {
-                    list.iter().all(|st| {
-                        matches!(
-                            st["op"].as_str(),
-                            Some(
-                                "insertRow"
-                                    | "deleteRow"
-                                    | "hideRow"
-                                    | "unhideRow"
-                                    | "freeze"
-                                    | "unfreeze"
-                                    | "merge"
-                                    | "unmerge"
-                                    | "choiceList"
-                                    | "colourRule"
-                            )
-                        )
-                    })
-                })
-            };
+            let stream_ok = |steps: &Value| steps.as_array().is_some_and(|list| list.iter().all(streams));
             if a.store.needs_stream_save() && sheets.iter().all(|s| stream_ok(&s["steps"])) {
                 if sheets.len() > 32 {
                     return Err(size());
@@ -1144,6 +1160,7 @@ impl Book {
                 other_sheets_swap: vec![],
                 staged: Some(json!({"op":"paste","row":row + 1,"column":column + 1,
                     "text":p["text"],"formulas":p["formulas"]})),
+                after: None,
             }
         } else if kind == "table.change" && op == "layout" {
             let step = p.get("step").filter(|v| v.is_object()).ok_or_else(bad)?;
@@ -1151,7 +1168,7 @@ impl Book {
             if a.store.protected() && !matches!(step["op"].as_str(), Some("protect" | "pageSetup" | "name")) {
                 return Err(edit::protected());
             }
-            if settles(step) && (!excel(a) || a.store.needs_stream_save()) {
+            if settles(step) && !excel(a) || a.store.needs_stream_save() && !streams(step) {
                 return Err(FfError::invalid(
                     "Use an Excel workbook of ordinary size for this. Save a smaller copy of this file first.",
                 ));
@@ -1276,16 +1293,17 @@ impl Book {
         let has_layout = layer.steps.iter().any(|s| s["op"] != "fill");
         let adding = layout_touched && layer.steps.iter().any(|s| adds(s) || settles(s));
         let staged = step.staged.clone();
-        let applied = if adding || staged.is_some() {
-            self.changed()
+        let (applied, room) = if adding || staged.is_some() {
+            (self.changed(), self.room(2))
         } else {
-            vec![]
+            (vec![], Ok(()))
         };
         let here = a.store.source_name().to_owned();
         let named = self.names().into_iter().find(|n| n.0 == here).map_or(here, |n| n.1);
         let layer = self.sheets.entry(a.store.source_name().to_owned()).or_default();
         let apply = (|| -> Result<Vec<Stage>> {
             if let Some(last) = staged.filter(|_| excel(a)) {
+                room?;
                 return Self::two_stages(input, applied, a.store.source_name(), &named, last);
             }
             if !layer.steps.is_empty() {
@@ -1294,6 +1312,7 @@ impl Book {
                         return Err(FfError::invalid("Use an Excel workbook to change the sheet layout."));
                     }
                 } else if adding {
+                    room?;
                     return Ok(vec![Self::stage(input, applied)?]);
                 } else if layout_touched && has_layout && !a.store.needs_stream_save() {
                     // Validate against the same protected parts and relationships as Save.
@@ -1329,12 +1348,14 @@ impl Book {
                 return Err(e);
             }
         };
+        let mut after = None;
         if undo {
             layer.redo.push(step)
         } else {
             if !redo {
                 layer.redo.clear()
             }
+            after = step.after.take();
             layer.undo.push_back(step);
             if layer.undo.len() > 200 {
                 layer.undo.pop_front();
@@ -1352,6 +1373,7 @@ impl Book {
                 }
                 self.push(stage);
             }
+            self.sheets = after.unwrap_or_default();
             return Ok(json!({"revision":self.revision,"reopen":name}));
         }
         self.revision += 1;
@@ -1795,6 +1817,205 @@ mod tests {
         assert_eq!(cell(&mut s, 4, 1)["cell"]["raw"], "");
         assert!(tones(&mut s).iter().all(Value::is_null));
         change(&mut s, typed(1, 1, "500")).unwrap();
+    }
+    /// A workbook on the disk and a window that shows it.
+    fn shown_book(dir: &Path, bytes: Option<Vec<u8>>) -> (Input, Window) {
+        let file = Input {
+            path: dir.join("plan.xlsx"),
+            name: "plan.xlsx".into(),
+            ..Default::default()
+        };
+        match bytes {
+            Some(bytes) => std::fs::write(&file.path, bytes).unwrap(),
+            None => save::blank(File::create(&file.path).unwrap()).unwrap(),
+        }
+        let mut s = Window::default();
+        s.run("table.open", &file, &json!({}), None).unwrap();
+        (file, s)
+    }
+    #[test]
+    fn everything_after_a_working_copy_can_be_done_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let (file, mut s) = shown_book(dir.path(), None);
+        let typed = |row: usize, value: &str| json!({"edits":[{"row":row,"column":1,"kind":"number","value":value}]});
+        let name = |name: &str| json!({"operation":"layout","step":{"op":"name","name":name,"area":[1,1,2,1]}});
+        let changes = [
+            typed(1, "1"),
+            name("One"),
+            typed(2, "2"),
+            typed(3, "3"),
+            name("Two"),
+            typed(4, "4"),
+        ];
+        for p in &changes {
+            s.run("table.change", &file, p, None).unwrap();
+        }
+        let act = |s: &mut Window, act: &str| s.run("table.history", &file, &json!({"act":act}), None).unwrap();
+        let state = |s: &mut Window| {
+            let open = s.run("table.open", &file, &json!({}), None).unwrap();
+            let cell = |row: usize| json!({"row":row,"column":1});
+            let raw = |row: usize| s.run("table.cell", &file, &cell(row), None).unwrap()["cell"]["raw"].clone();
+            let cells: Vec<_> = (1..=4).map(raw).collect();
+            (
+                cells,
+                open["aside"]["names"].as_array().unwrap().len(),
+                open["state"]["canRedo"] == true,
+            )
+        };
+        let full = (vec![json!("1"), json!("2"), json!("3"), json!("4")], 2, false);
+        assert_eq!(state(&mut s), full);
+        for _ in 0..2 {
+            for _ in &changes {
+                act(&mut s, "undo");
+            }
+            assert_eq!(state(&mut s), (vec![json!(""); 4], 0, true));
+            for _ in &changes {
+                act(&mut s, "redo");
+            }
+            assert_eq!(state(&mut s), full);
+        }
+        // A new change takes the place of what could be done again.
+        for _ in 0..5 {
+            act(&mut s, "undo");
+        }
+        s.run("table.change", &file, &typed(1, "9"), None).unwrap();
+        assert!(!state(&mut s).2);
+    }
+    #[test]
+    fn an_edit_that_is_too_old_to_be_undone_is_not_lost_with_a_working_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let (file, mut s) = shown_book(dir.path(), None);
+        let name = json!({"operation":"layout","step":{"op":"name","name":"One","area":[1,1,2,1]}});
+        s.run("table.change", &file, &name, None).unwrap();
+        for row in 1..=201 {
+            let p = json!({"edits":[{"row":row,"column":1,"kind":"number","value":"7"}]});
+            s.run("table.change", &file, &p, None).unwrap();
+        }
+        let mut left = json!({"canUndo":true});
+        while left["canUndo"] == true {
+            left = s.run("table.history", &file, &json!({"act":"undo"}), None).unwrap();
+        }
+        let cell = s.run("table.cell", &file, &json!({"row":1,"column":1}), None).unwrap();
+        assert_eq!((&left["stages"], &cell["cell"]["raw"]), (&json!(1), &json!("7")));
+    }
+    #[test]
+    fn the_last_working_copy_that_fits_can_still_be_restored() {
+        let dir = tempfile::tempdir().unwrap();
+        let (file, mut s) = shown_book(dir.path(), None);
+        let name =
+            |n: usize| json!({"operation":"layout","step":{"op":"name","name":format!("Name_{n}"),"area":[1,1,2,1]}});
+        let mut made = 0;
+        let said = loop {
+            match s.run("table.change", &file, &name(made), None) {
+                Ok(_) => made += 1,
+                Err(e) => break e.to_string(),
+            }
+            assert!(made <= STAGES);
+        };
+        assert!(said.contains("Save a copy"), "{said}");
+        assert!(made >= STAGES - 1);
+        // Other changes go on.
+        let p = json!({"edits":[{"row":1,"column":1,"kind":"number","value":"7"}]});
+        s.run("table.change", &file, &p, None).unwrap();
+        let mut draft = s.run("table.draft", &file, &json!({}), None).unwrap();
+        draft["act"] = json!("restore");
+        let mut back = Window::default();
+        back.run("table.history", &file, &draft, None).unwrap();
+        let open = back.run("table.open", &file, &json!({}), None).unwrap();
+        assert_eq!(open["aside"]["names"].as_array().unwrap().len(), made);
+    }
+    const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+    /// Two sheets and a drawing with a picture on the first.
+    fn drawn_book(second: &str) -> Vec<u8> {
+        let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        let rels = |list: &[(&str, &str, &str)]| {
+            let one = |(id, kind, to): &(&str, &str, &str)| {
+                format!(r#"<Relationship Id="{id}" Type="{rel}/{kind}" Target="{to}"/>"#)
+            };
+            format!(
+                r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{}</Relationships>"#,
+                list.iter().map(one).collect::<String>()
+            )
+        };
+        let drawing = r#"<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"><xdr:oneCellAnchor><xdr:pic><xdr:nvPicPr><xdr:cNvPr id="90" name="Logo"/></xdr:nvPicPr></xdr:pic></xdr:oneCellAnchor></xdr:wsDr>"#;
+        let first = r#"<sheetData><row r="1"><c r="A1"><v>1</v></c><c r="B1"><v>2</v></c></row><row r="2"><c r="A2"><v>3</v></c><c r="B2"><v>4</v></c></row></sheetData><drawing r:id="d"/>"#;
+        let styles = r#"<fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="1"><fill><patternFill patternType="none"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs>"#;
+        let kind = "application/vnd.openxmlformats-officedocument";
+        let types = format!(
+            r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="{kind}.spreadsheetml.sheet.main+xml"/></Types>"#
+        );
+        let part = |name: &str, text: String| (name.to_owned(), text.into_bytes());
+        ff_convert::ooxml::package(&[
+            part("[Content_Types].xml", types),
+            part("_rels/.rels", rels(&[("a", "officeDocument", "xl/workbook.xml")])),
+            part(
+                "xl/workbook.xml",
+                format!(r#"<workbook xmlns="{MAIN}" xmlns:r="{rel}"><sheets><sheet name="Data" sheetId="1" r:id="a"/><sheet name="More" sheetId="2" r:id="b"/></sheets></workbook>"#),
+            ),
+            part(
+                "xl/_rels/workbook.xml.rels",
+                rels(&[
+                    ("a", "worksheet", "worksheets/sheet1.xml"),
+                    ("b", "worksheet", "worksheets/sheet2.xml"),
+                    ("c", "styles", "styles.xml"),
+                ]),
+            ),
+            part("xl/styles.xml", format!(r#"<styleSheet xmlns="{MAIN}">{styles}</styleSheet>"#)),
+            part(
+                "xl/worksheets/sheet1.xml",
+                format!(r#"<worksheet xmlns="{MAIN}" xmlns:r="{rel}">{first}</worksheet>"#),
+            ),
+            part("xl/worksheets/_rels/sheet1.xml.rels", rels(&[("d", "drawing", "../drawings/drawing1.xml")])),
+            part("xl/drawings/drawing1.xml", drawing.to_owned()),
+            part("xl/drawings/_rels/drawing1.xml.rels", rels(&[])),
+            part(
+                "xl/worksheets/sheet2.xml",
+                format!(r#"<worksheet xmlns="{MAIN}"><sheetData>{second}</sheetData></worksheet>"#),
+            ),
+        ])
+        .unwrap()
+    }
+    #[test]
+    fn a_new_chart_gets_a_number_after_the_pictures_of_the_sheet() {
+        let dir = tempfile::tempdir().unwrap();
+        let (file, mut s) = shown_book(dir.path(), Some(drawn_book("")));
+        let range = json!({"firstRow":1,"firstColumn":1,"lastRow":2,"lastColumn":2});
+        let p = json!({"rows":[],"columns":[],"suggest":range});
+        let made = s.run("table.window", &file, &p, None).unwrap();
+        assert_eq!(made["suggested"]["id"], 91);
+    }
+    #[test]
+    fn a_workbook_that_is_written_while_it_is_read_refuses_what_it_cannot_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let (file, mut s) = shown_book(dir.path(), Some(drawn_book(&" ".repeat(33 << 20))));
+        let one = |op: &str, more: Value| {
+            let mut step = json!({"op":op,"firstRow":1,"lastRow":1,"firstColumn":1,"lastColumn":1});
+            for (k, v) in more.as_object().unwrap() {
+                step[k] = v.clone();
+            }
+            json!({"operation":"layout","step":step})
+        };
+        let look = json!({"kind":"Column","title":"","firstRow":1,"lastRow":2,"firstColumn":1,"lastColumn":2,"names":false,"labels":false});
+        let place = json!({"row":4,"column":1,"width":300,"height":200});
+        for refused in [
+            one("link", json!({"address":"https://example.com"})),
+            one("note", json!({"text":"Hello"})),
+            json!({"operation":"layout","step":{"op":"chart","id":91,"place":place,"look":look}}),
+            json!({"operation":"layout","step":{"op":"insertColumn","at":1}}),
+            json!({"operation":"layout","step":{"op":"renameSheet","name":"New"}}),
+            one("dataCheck", json!({"kind":"whole","how":"equal","from":"1"})),
+        ] {
+            let said = s.run("table.change", &file, &refused, None).unwrap_err().to_string();
+            assert!(said.contains("ordinary size"), "{said}");
+        }
+        let p = json!({"edits":[{"row":1,"column":1,"kind":"number","value":"7"}]});
+        assert_eq!(s.run("table.change", &file, &p, None).unwrap()["large"], true);
+        let row = json!({"operation":"layout","step":{"op":"insertRow","at":2}});
+        s.run("table.change", &file, &row, None).unwrap();
+        let out = dir.path().join("out.xlsx");
+        s.run("table.save", &file, &json!({}), Some(&out)).unwrap();
+        let copy = Store::open(File::open(&out).unwrap(), "out.xlsx", "Data", &Default::default()).unwrap();
+        assert_eq!((copy.raw(0, 0), copy.raw(2, 1)), ("7", "4"));
     }
     #[test]
     fn a_suggested_chart_fits_the_cells_it_is_for() {

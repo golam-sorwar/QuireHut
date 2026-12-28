@@ -1,6 +1,6 @@
 use super::advanced_tests::{parts_of, steps};
 use super::*;
-use crate::workbook::store::Store;
+use crate::{ooxml::REL, workbook::store::Store};
 
 fn sheet(text: &str) -> Vec<u8> {
     from_text(text.as_bytes(), "csv", &Default::default()).unwrap()
@@ -145,7 +145,8 @@ fn a_check_refuses_what_does_not_fit_and_says_why() {
     let said = ok(2, "date", "2024-02-01").unwrap_err().to_string();
     assert!(said.contains("2025-01-01"), "{said}");
     assert!(ok(3, "text", "B").is_ok() && ok(3, "text", "C").is_err());
-    assert_eq!(s.check_shown(1, 3)["choices"], json!(["A", "B"]));
+    let shown = |v: &str| json!({"text":v,"kind":"text","value":v});
+    assert_eq!(s.check_shown(1, 3)["choices"], json!([shown("A"), shown("B")]));
     assert!(s.check_shown(20, 3).is_null());
     // A new check takes the place of the old one in its cells only.
     let next = on(
@@ -283,7 +284,7 @@ fn a_name_stands_for_cells_and_stays_while_a_formula_uses_it() {
     assert!(steps(&used, "Data", gone.clone())
         .unwrap_err()
         .to_string()
-        .contains("uses this name"));
+        .contains("still uses this name"));
     let gone = steps(&made, "Data", gone).unwrap();
     assert!(!parts_of(&gone)["xl/workbook.xml"].contains("definedName"));
     for wrong in ["A1", "R1C1", "r", "C", "2nd", "two words", "TRUE", "a-b", "", "AB12"] {
@@ -292,4 +293,326 @@ fn a_name_stands_for_cells_and_stays_while_a_formula_uses_it() {
     for fine in ["Sales", "_x", "Tax.2024", "Größe", "Quarter1", "Rate"] {
         assert!(name_checked(fine).is_ok(), "{fine}");
     }
+}
+/// The workbook with a part of its sheet and of its list of names changed by hand.
+fn by_hand(source: &[u8], (from, to): (&str, &str), names: &str) -> Vec<u8> {
+    let parts = parts_of(source).into_iter().map(|(name, text)| {
+        let text = match name.as_str() {
+            "xl/worksheets/sheet1.xml" => {
+                assert!(text.contains(from), "{text}");
+                text.replacen(from, to, 1)
+            }
+            "xl/workbook.xml" if !names.is_empty() => {
+                text.replace("</sheets>", &format!("</sheets><definedNames>{names}</definedNames>"))
+            }
+            _ => text,
+        };
+        (name, text.into_bytes())
+    });
+    package(&parts.collect::<Vec<_>>()).unwrap()
+}
+fn page_of(bytes: &[u8]) -> Value {
+    store(bytes).aside_summary()["page"].clone()
+}
+#[test]
+fn a_page_keeps_what_the_person_did_not_change() {
+    let source = sheet("Item,Number\nA,1\nB,2\n");
+    let end = "</worksheet>";
+    let breaks: String = (1..=1200).map(|n| format!(r#"<brk id="{n}" man="1"/>"#)).collect();
+    let print = |name: &str, target: &str| {
+        format!(r#"<definedName name="_xlnm.Print_{name}" localSheetId="0">{target}</definedName>"#)
+    };
+    let kept = [
+        r#"<pageMargins left="0.7012" right="0.123456" top="0.75" bottom="0.333333" header="0.3" footer="0.3"/>"#,
+        r#"<pageSetup paperSize="43" scale="5" fitToWidth="0" fitToHeight="0" firstPageNumber="0" useFirstPageNumber="1"/>"#,
+        "<headerFooter><oddHeader>&amp;LOne\nTwo&amp;R2024</oddHeader></headerFooter>",
+        &format!(r#"<rowBreaks count="1200" manualBreakCount="1200">{breaks}</rowBreaks>"#),
+        r#"<colBreaks count="1" manualBreakCount="1"><brk id="2" max="7" man="1"/></colBreaks>"#,
+    ];
+    let areas = [
+        "Data!$A$1:$B$2,Data!$A$3:$B$3",
+        "Data!$A:$B",
+        "Data!$A$1",
+        "OFFSET(Data!$A$1,0,0,2,2)",
+        "'a,b'!$A$1:$B$2",
+    ];
+    for area in areas {
+        let names = print("Area", area) + &print("Titles", "Data!$A:$A,Data!$1:$1");
+        let bytes = by_hand(&source, (end, &format!("{}{end}", kept.concat())), &names);
+        let fit = by_hand(&bytes, ("<worksheet ", "<worksheet "), "");
+        assert_eq!(page_of(&fit)["titleColumns"], json!([1, 1]));
+        let mut page = page_of(&fit);
+        page["grid"] = json!(true);
+        let made = steps(&fit, "Data", json!([{"op":"pageSetup","page":page}])).unwrap();
+        let parts = parts_of(&made);
+        for part in &kept {
+            assert!(parts["xl/worksheets/sheet1.xml"].contains(part), "{part}");
+        }
+        assert!(
+            parts["xl/workbook.xml"].contains(&names),
+            "{}",
+            parts["xl/workbook.xml"]
+        );
+        assert!(page_of(&made)["grid"] == true);
+        // Only what is changed is written, and a new area takes the place of the old one.
+        page["margins"][0] = json!(30.);
+        page["header"][2] = json!("End");
+        page["area"] = json!([1, 1, 2, 1]);
+        let made = parts_of(&steps(&fit, "Data", json!([{"op":"pageSetup","page":page}])).unwrap());
+        let xml = &made["xl/worksheets/sheet1.xml"];
+        for side in [
+            r#"left="0.7012""#,
+            r#"right="0.123456""#,
+            r#"top="1.181""#,
+            r#"bottom="0.333333""#,
+        ] {
+            assert!(xml.contains(side), "{side}");
+        }
+        assert!(xml.contains("<oddHeader>&amp;LOne\nTwo&amp;REnd</oddHeader>"), "{xml}");
+        assert!(made["xl/workbook.xml"].contains("'Data'!$A$1:$A$2</definedName>"));
+        page["breaks"] = json!([1]);
+        let said = steps(&fit, "Data", json!([{"op":"pageSetup","page":page}])).unwrap_err();
+        assert!(said.to_string().contains("page breaks"), "{said}");
+    }
+}
+#[test]
+fn a_print_area_that_cannot_be_shown_is_told_of() {
+    let source = sheet("Item,Number\nA,1\nB,2\n");
+    let with = |name: &str, target: &str| {
+        let item = format!(r#"<definedName name="_xlnm.Print_{name}" localSheetId="0">{target}</definedName>"#);
+        let made = by_hand(&source, ("<worksheet ", "<worksheet "), &item);
+        (page_of(&made), made)
+    };
+    let one = with("Area", "Data!$B$2").0;
+    assert_eq!((&one["area"], one.get("areaOther")), (&json!([2, 2, 2, 2]), None));
+    for other in ["Data!$A$1:$A$2,Data!$B$1:$B$2", "Data!$A:$B", "#REF!"] {
+        let page = with("Area", other).0;
+        assert!(page["area"].is_null() && page["areaOther"] == true, "{other}");
+    }
+    let (mut page, made) = with("Titles", "Data!$1:$1,Data!$3:$3");
+    assert!(page["titleRows"].is_null() && page["titlesOther"] == true);
+    page["titleRows"] = json!([1, 1]);
+    let said = steps(&made, "Data", json!([{"op":"pageSetup","page":page}])).unwrap_err();
+    assert!(said.to_string().contains("repeated rows"), "{said}");
+}
+#[test]
+fn very_many_rules_do_not_hide_the_page_and_the_protection() {
+    let source = sheet("Item,Number\nA,1\nB,2\n");
+    let rule = r#"<conditionalFormatting sqref="A1"><cfRule type="expression" priority="1"><formula>A1="xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"</formula></cfRule></conditionalFormatting>"#;
+    let more = format!(
+        r#"</sheetData><sheetProtection sheet="1"/>{}<pageSetup orientation="landscape"/>"#,
+        rule.repeat(14_000)
+    );
+    let made = by_hand(&source, ("</sheetData>", &more), "");
+    let said = store(&made).aside_summary();
+    assert_eq!(
+        (&said["protected"], &said["page"]["landscape"]),
+        (&json!(true), &json!(true))
+    );
+}
+#[test]
+fn the_cells_that_a_check_names_move_with_the_rows() {
+    let source = sheet("Item,Kind,Words\nA,x,\nB,y,\nC,z,\n");
+    let list = on("dataCheck", [2, 2, 4, 2], json!({"kind":"list","from":"$A$2:$A$4"}));
+    let words = on("dataCheck", [2, 3, 4, 3], json!({"kind":"words","from":"A2\nDon't"}));
+    let made = steps(&source, "Data", json!([list, words])).unwrap();
+    let after = |steps_: Value| store(&steps(&made, "Data", steps_).unwrap());
+    let s = after(json!([{"op":"insertRow","at":1}]));
+    assert_eq!(s.check_shown(2, 1)["from"], "$A$3:$A$5");
+    assert_eq!(s.check_shown(2, 2)["from"], "\"A2,Don't\"");
+    assert!(s.check_typed(2, 1, "text", "A").is_ok() && s.check_typed(2, 1, "text", "Item").is_err());
+    let s = after(json!([{"op":"insertColumn","at":1}]));
+    assert_eq!(s.check_shown(1, 2)["from"], "$B$2:$B$4");
+    let s = after(json!([{"op":"deleteRow","at":3}]));
+    assert_eq!(s.check_shown(1, 1)["from"], "$A$2:$A$3");
+    let said = steps(&made, "Data", json!([{"op":"deleteColumn","at":1}])).unwrap_err();
+    assert!(said.to_string().contains("check for typed values"), "{said}");
+}
+#[test]
+fn rules_of_newer_versions_go_with_the_others() {
+    let source = sheet("Score,Kind\n10,a\n20,b\n30,c\n");
+    let bars = on("colourRule", [2, 1, 4, 1], json!({"kind":"bars","fill":"#5b9bd5"}));
+    let made = steps(&source, "Data", json!([bars])).unwrap();
+    let ext = |rules: &str, checks: &str| {
+        format!(
+            r#"<extLst><ext xmlns:x14="u:14" uri="{{78C0D931}}"><x14:conditionalFormattings>{rules}</x14:conditionalFormattings></ext><ext xmlns:x14="u:14" uri="{{CCE6A557}}"><x14:dataValidations xmlns:xm="u:m" count="2">{checks}</x14:dataValidations></ext></extLst></worksheet>"#
+        )
+    };
+    let rule = r#"<x14:conditionalFormatting xmlns:xm="u:m"><x14:cfRule type="dataBar" priority="2" id="{A}"/><xm:sqref>A2:A4</xm:sqref></x14:conditionalFormatting>"#;
+    let check = |cells: &str| {
+        format!(
+            r#"<x14:dataValidation type="list"><x14:formula1><xm:f>Lists!$A$1:$A$3</xm:f></x14:formula1><xm:sqref>{cells}</xm:sqref></x14:dataValidation>"#
+        )
+    };
+    let all = ext(rule, &(check("B2:B4") + &check("C2:C4")));
+    let made = by_hand(&made, ("</worksheet>", &all), "");
+    // They are not shown, and not as a rule without cells either.
+    assert_eq!(store(&made).aside_summary()["checks"], json!([]));
+    let run =
+        |step: Value| steps(&made, "Data", json!([step])).map(|b| parts_of(&b)["xl/worksheets/sheet1.xml"].clone());
+    let xml = run(on("clearRules", [1, 1, 9, 1], json!({}))).unwrap();
+    assert!(
+        !xml.contains("cfRule") && !xml.contains("conditionalFormatting"),
+        "{xml}"
+    );
+    assert!(xml.contains(&check("B2:B4")) && xml.contains(&check("C2:C4")));
+    let xml = run(on("clearRules", [3, 1, 3, 2], json!({}))).unwrap();
+    assert!(
+        xml.contains("<xm:sqref>A2 A4</xm:sqref>") && xml.contains("<xm:sqref>B2 B4</xm:sqref>"),
+        "{xml}"
+    );
+    let xml = run(on("dataCheck", [2, 2, 4, 2], json!({"kind":"words","from":"a\nb"}))).unwrap();
+    assert!(
+        !xml.contains("B2:B4</xm:sqref>") && xml.contains(r#"xmlns:xm="u:m" count="1">"#),
+        "{xml}"
+    );
+    let xml = run(on("clearRules", [1, 1, 9, 9], json!({}))).unwrap();
+    assert!(!xml.contains("extLst"), "{xml}");
+    let said = run(on("choiceList", [2, 2, 4, 2], json!({"values":["a"]}))).unwrap_err();
+    assert!(said.to_string().contains("already has"), "{said}");
+    // A new rule comes before all others.
+    let xml = run(on(
+        "colourRule",
+        [2, 1, 4, 1],
+        json!({"kind":"top","value":"1","fill":"#ff0000"}),
+    ))
+    .unwrap();
+    assert!(xml.contains(r#"type="dataBar" priority="3" id="{A}""#), "{xml}");
+}
+#[test]
+fn a_name_stays_while_another_name_a_chart_or_a_link_uses_it() {
+    let source = sheet("Item,Number\nA,1\nB,2\n");
+    let name = |n: &str, to: &str| format!(r#"<definedName name="{n}">{to}</definedName>"#);
+    let gone = json!([{"op":"name","name":"sales"}]);
+    let own = name("Sales", "Data!$B$2:$B$3");
+    let plain = by_hand(&source, ("<worksheet ", "<worksheet "), &own);
+    assert!(steps(&plain, "Data", gone.clone()).is_ok());
+    let second = by_hand(
+        &source,
+        ("<worksheet ", "<worksheet "),
+        &(own.clone() + &name("Total", "SUM(Sales)")),
+    );
+    let link = r#"</sheetData><hyperlinks><hyperlink ref="A1" location="Sales"/></hyperlinks>"#;
+    let linked = by_hand(&source, ("</sheetData>", link), &own);
+    let mut parts: Vec<_> = parts_of(&plain).into_iter().map(|(n, t)| (n, t.into_bytes())).collect();
+    let chart =
+        br#"<c:chartSpace xmlns:c="u:c"><c:val><c:numRef><c:f>Plan.xlsx!Sales</c:f></c:numRef></c:val></c:chartSpace>"#;
+    parts.push(("xl/charts/chart1.xml".into(), chart.to_vec()));
+    let charted = package(&parts).unwrap();
+    for made in [second, linked, charted] {
+        let said = steps(&made, "Data", gone.clone()).unwrap_err().to_string();
+        assert!(said.contains("still uses this name"), "{said}");
+    }
+}
+#[test]
+fn what_a_protected_sheet_allows_is_kept_while_the_protection_is_off() {
+    let source = sheet("Item,Number\nA,1\nB,2\n");
+    let own = r#"</sheetData><sheetProtection sheet="1" objects="1" scenarios="1" sort="0" autoFilter="0"/>"#;
+    let made = by_hand(&source, ("</sheetData>", own), "");
+    let switch = |bytes: &[u8], on: bool| steps(bytes, "Data", json!([{"op":"protect","on":on}])).unwrap();
+    let off = switch(&made, false);
+    assert!(!store(&off).protected());
+    // Everything can be changed meanwhile, also its rows.
+    let off = steps(
+        &off,
+        "Data",
+        json!([{"op":"insertRow","at":2},{"op":"freeze","rows":1,"columns":0}]),
+    )
+    .unwrap();
+    let on = switch(&off, true);
+    assert!(store(&on).protected());
+    let xml = &parts_of(&on)["xl/worksheets/sheet1.xml"];
+    let tag = xml.split("<sheetProtection").nth(1).unwrap().split('>').next().unwrap();
+    for said in [r#"sheet="1""#, r#"sort="0""#, r#"autoFilter="0""#, r#"objects="1""#] {
+        assert!(tag.contains(said), "{tag}");
+    }
+    // Nothing is left of the plain one.
+    let plain = switch(&switch(&source, true), false);
+    assert!(!parts_of(&plain)["xl/worksheets/sheet1.xml"].contains("sheetProtection"));
+}
+#[test]
+fn a_list_takes_the_values_of_its_cells_and_not_how_they_look() {
+    let source = sheet("Pick,Day,Word,Sizes,Days\n,,,1000,2024-01-06\n,,,2000,2024-02-07\n");
+    let source = {
+        let dir = tempfile::tempdir().unwrap();
+        let (from, to) = (dir.path().join("a.xlsx"), dir.path().join("b.xlsx"));
+        std::fs::write(&from, &source).unwrap();
+        let day = |row: usize, value: &str| json!({"row":row,"column":5,"kind":"date","value":value});
+        let look = |row: usize| json!({"row":row,"column":4,"style":{"format":"number","decimals":0}});
+        let edits = json!([day(2, "2024-01-06"), day(3, "2024-02-07"), look(2), look(3)]);
+        super::run(&from, "a.xlsx", &json!({"sheet":"Data","edits":edits}), Some(&to)).unwrap();
+        std::fs::read(&to).unwrap()
+    };
+    let list = |c: usize, from: &str| on("dataCheck", [2, c, 9, c], json!({"kind":"list","from":from}));
+    let words = on("dataCheck", [2, 3, 9, 3], json!({"kind":"words","from":"1\n2\nAll"}));
+    let made = steps(
+        &source,
+        "Data",
+        json!([list(1, "$D$2:$D$3"), list(2, "$E$2:$E$3"), words]),
+    )
+    .unwrap();
+    let s = store(&made);
+    let ok = |c: usize, kind: &str, v: &str| s.check_typed(1, c, kind, v).is_ok();
+    assert_eq!(
+        s.check_shown(1, 0)["choices"][1],
+        json!({"text":"2,000","kind":"number","value":"2000"})
+    );
+    assert!(ok(0, "number", "2000") && ok(0, "number", "2000.0"));
+    assert!(!ok(0, "text", "2,000") && !ok(0, "text", "2000") && !ok(0, "number", "3000"));
+    let day = &s.check_shown(1, 1)["choices"][0];
+    assert_eq!((&day["kind"], &day["value"]), (&json!("date"), &json!("2024-01-06")));
+    assert!(ok(1, "date", "2024-01-06") && !ok(1, "date", "2024-01-07"));
+    assert_eq!(s.check_shown(1, 2)["choices"][1], json!({"text":"2"}));
+    assert!(ok(2, "number", "2") && ok(2, "text", "All") && !ok(2, "number", "3"));
+}
+#[test]
+fn rules_for_very_many_empty_cells_end_soon() {
+    let source = sheet(&format!("Number\n5\n{}", "1\n".repeat(15_000)));
+    let bars = |cells: &str, priority: usize| {
+        format!(
+            r#"<conditionalFormatting sqref="{cells}"><cfRule type="dataBar" priority="{priority}"><dataBar><cfvo type="min"/><cfvo type="max"/><color rgb="FF00FF00"/></dataBar></cfRule></conditionalFormatting>"#
+        )
+    };
+    // None of these cells is there, but each of the groups has all rows.
+    let far: Vec<String> = (1..=4000).map(|n| format!("XF{n}:XF15000")).collect();
+    let rule = |n: usize| format!(r#"<cfRule type="top10" priority="{}" rank="1"/>"#, n + 2);
+    let far = format!(
+        r#"<conditionalFormatting sqref="{}">{}</conditionalFormatting>"#,
+        far.join(" "),
+        (0..900).map(rule).collect::<String>()
+    );
+    let more = format!("</sheetData>{}{far}{}", bars("A2", 1), bars("A3", 2000));
+    let made = by_hand(&source, ("</sheetData>", &more), "");
+    // The first rule is shown. The last one comes after more than a sheet can be asked for.
+    assert_eq!(store(&made).tones().into_keys().collect::<Vec<_>>(), [(1, 0)]);
+}
+#[test]
+fn a_rule_for_very_long_texts_ends_soon() {
+    let source = sheet(&format!("Text\n{}", "a\n".repeat(4000)));
+    let area = [2, 1, 4001, 1];
+    let step = on(
+        "colourRule",
+        area,
+        json!({"kind":"contains","value":"x","fill":"#ff0000"}),
+    );
+    let made = steps(&source, "Data", json!([step])).unwrap();
+    let shared = |text: &str| {
+        let mut parts = parts_of(&made);
+        let cell = r#"t="inlineStr"><is><t xml:space="preserve">a</t></is></c>"#;
+        let sheet = parts.get_mut("xl/worksheets/sheet1.xml").unwrap();
+        assert!(sheet.contains(cell));
+        *sheet = sheet.replace(cell, r#"t="s"><v>0</v></c>"#);
+        let rel = format!(
+            r#"<Relationship Id="rText" Type="{REL}/sharedStrings" Target="sharedStrings.xml"/></Relationships>"#
+        );
+        let rels = parts.get_mut("xl/_rels/workbook.xml.rels").unwrap();
+        *rels = rels.replace("</Relationships>", &rel);
+        let list = format!(r#"<sst xmlns="{NS}"><si><t>{text}</t></si></sst>"#);
+        parts.insert("xl/sharedStrings.xml".into(), list);
+        let parts: Vec<_> = parts.into_iter().map(|(n, t)| (n, t.into_bytes())).collect();
+        store(&package(&parts).unwrap()).tones().len()
+    };
+    assert_eq!(shared("x"), 4000);
+    // One text of 30,000 letters in each cell is small in the file and a lot to read.
+    assert_eq!(shared(&"x".repeat(30_000)), 0);
 }

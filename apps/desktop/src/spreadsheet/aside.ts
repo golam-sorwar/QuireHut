@@ -21,6 +21,10 @@ export interface Page {
   area: Area | null;
   titleRows: [number, number] | null;
   titleColumns: [number, number] | null;
+  /** The file has these in a form that is not shown here. They stay as they are. */
+  areaOther?: true;
+  titlesOther?: true;
+  breaksOther?: true;
 }
 type Texts = [string, string, string];
 /** First row, first column, last row and last column. */
@@ -50,7 +54,13 @@ export interface Check {
   title: string;
   message: string;
   hint: string;
-  choices: string[] | null;
+  choices: Choice[] | null;
+}
+/** A value to choose. Without a kind it is one of the words of a list and is read as if it was typed. */
+export interface Choice {
+  text: string;
+  kind?: string;
+  value?: string;
 }
 export const papers = {
   a4: ['A4', 210, 297],

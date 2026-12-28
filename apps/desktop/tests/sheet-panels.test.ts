@@ -142,6 +142,23 @@ describe('print preview', () => {
     expect(w.text()).toContain('Kept with the workbook');
     w.unmount();
   });
+  it('tells of a print area and repeated rows that it can’t show', async () => {
+    const keep = vi.fn().mockResolvedValue(true);
+    const page = { ...plainPage(), areaOther: true as const, titlesOther: true as const };
+    const w = open({ page, keep });
+    await flushPromises();
+    expect(w.text()).toContain("has a print area that can't be shown here. It stays in the file.");
+    expect(w.text()).toContain("repeats rows in a way that can't be shown here");
+    const repeat = w.findAll('label').find((l) => l.text().includes('Repeat the heading'))!;
+    expect(repeat.get('input').attributes('disabled')).toBeDefined();
+    expect(w.findAll('option').map((o) => o.attributes('value'))).not.toContain('area');
+    await w
+      .findAll('button')
+      .find((b) => b.text().includes('Keep with'))!
+      .trigger('click');
+    expect(keep).toHaveBeenCalledWith(page);
+    w.unmount();
+  });
   it('puts all columns on one page when the file asks for nothing else and they stay readable', async () => {
     const wide = (n: number) => async () => ({
       ...data(3),
@@ -269,6 +286,43 @@ describe('a workbook with rules', () => {
     const closed = await open({ aside: { ...aside, password: true } });
     expect(run(closed, 'unprotect')!.disabled).toBe(true);
     closed.unmount();
+  });
+  it('writes what the cell of a list holds, and the words of a list as if they were typed', async () => {
+    const choices = [
+      { text: '1,000', kind: 'number', value: '1000' },
+      { text: '6-Jan-24', kind: 'date', value: '2024-01-06' },
+      { text: '007', kind: 'text', value: '007' },
+      { text: '2' },
+      { text: 'All' },
+    ];
+    const cell = { text: '1,000', raw: '1000', kind: 'number', formula: null, look: 0 };
+    const show = () => open({}, { check: { kind: 'list', choices }, cell });
+    const w = await show();
+    const pick = w.get('[aria-label="Choose cell value"]');
+    expect((pick.element as HTMLSelectElement).value).toBe('0');
+    expect(pick.findAll('option').map((o) => o.text())).toEqual(['Choose a value', '1,000', '6-Jan-24', '007', '2', 'All']);
+    const wanted = [
+      { kind: 'number', value: '1000' },
+      { kind: 'date', value: '2024-01-06' },
+      { kind: 'text', value: '007' },
+      { kind: 'number', value: '2' },
+      { kind: 'text', value: 'All' },
+    ];
+    w.unmount();
+    for (const [i, value] of wanted.entries()) {
+      const one = await show();
+      await one.get('[aria-label="Choose cell value"]').setValue(String(i));
+      await flushPromises();
+      expect(changes().at(-1)!.edits).toEqual([{ row: 1, column: 1, ...value }]);
+      one.unmount();
+    }
+  });
+  it('offers no links, comments or charts when the worker says that the file is too large', async () => {
+    const w = await open({ state: { ...base().state, large: true } });
+    for (const id of ['link', 'comment', 'insertChart', 'checks', 'columnLeft'])
+      expect(run(w, id)).toMatchObject({ disabled: true, note: 'smaller files only' });
+    expect(run(w, 'rowAbove')!.disabled).toBe(false);
+    w.unmount();
   });
   it('pastes the values of copied cells at another place', async () => {
     const w = await open();

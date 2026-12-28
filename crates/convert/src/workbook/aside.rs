@@ -11,7 +11,10 @@ use crate::builtin::{
 use ff_core::{FfError, Result, SheetKind};
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashMap};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+};
 
 /// The parts of a worksheet that are kept while it is read. All of them together are small in an honest file.
 const PARTS: [&str; 10] = [
@@ -27,23 +30,25 @@ const PARTS: [&str; 10] = [
     "colBreaks",
 ];
 const MOST: usize = 2 << 20;
-/// Cells that all rules of a sheet may look at together. More would make each change slow.
+/// Cells that all rules of a sheet may look at together. More would make each change slow. Every group of cells of a
+/// rule counts as one more, also when it is empty, and a long text counts as several.
 const CELLS: usize = 1_000_000;
+/// Groups of cells that all checks of a sheet have together. Each typed value looks through them.
+const GROUPS: usize = 50_000;
 
-/// Puts the wanted parts of a sheet together again while its tags pass by.
+/// Puts the wanted parts of a sheet together again while its tags pass by. Rules and checks are apart from the page,
+/// so that very many of them don't hide how the sheet is printed and protected.
 #[derive(Default)]
 pub(super) struct Kept {
-    xml: String,
+    xml: [String; 2],
+    /// Which of the two the open part goes to.
+    now: usize,
     depth: usize,
     /// Extensions name spaces of their own and are left out.
     skipped: usize,
-    full: bool,
 }
 impl Kept {
     pub fn see(&mut self, tag: &str, open: bool, attrs: &str, body: &str) {
-        if self.depth == 0 && (!open || !PARTS.contains(&tag)) || self.full {
-            return;
-        }
         if self.skipped > 0 || tag == "extLst" {
             if open {
                 self.skipped += 1;
@@ -52,25 +57,43 @@ impl Kept {
             }
             return;
         }
+        if self.depth == 0 {
+            if !open || !PARTS.contains(&tag) {
+                return;
+            }
+            self.now = usize::from(!matches!(tag, "conditionalFormatting" | "dataValidations"));
+        }
+        let xml = &mut self.xml[self.now];
+        let full = xml.len() > MOST;
         if open {
             self.depth += 1;
-            self.xml.push('<');
-            self.xml.push_str(tag);
-            for (name, value) in attributes(attrs) {
-                self.xml.push(' ');
-                self.xml.push_str(name);
-                self.xml.push('=');
-                self.xml.push_str(value);
+            if full {
+                return;
             }
-            self.xml.push('>');
+            xml.push('<');
+            xml.push_str(tag);
+            for (name, value) in attributes(attrs) {
+                xml.push(' ');
+                xml.push_str(name);
+                xml.push('=');
+                xml.push_str(value);
+            }
+            xml.push('>');
         } else {
-            self.xml.push_str(body);
-            self.xml.push_str("</");
-            self.xml.push_str(tag);
-            self.xml.push('>');
             self.depth -= 1;
+            if full {
+                return;
+            }
+            xml.push_str(body);
+            xml.push_str("</");
+            xml.push_str(tag);
+            xml.push('>');
         }
-        self.full = self.xml.len() > MOST;
+    }
+    /// All that was kept, without a side that was too large.
+    fn text(&self) -> String {
+        let whole = self.xml.iter().filter(|x| x.len() <= MOST);
+        format!("<sheet>{}</sheet>", whole.map(String::as_str).collect::<String>())
     }
 }
 /// The attributes without a name space, each with its quotes.
@@ -116,7 +139,8 @@ fn hex([r, g, b]: Rgb) -> String {
 }
 
 pub(super) struct Rule {
-    areas: Vec<[usize; 4]>,
+    /// Rules of one group share their cells.
+    areas: Arc<[[usize; 4]]>,
     xml: String,
 }
 #[derive(Debug, Clone)]
@@ -131,6 +155,11 @@ struct Check {
     hint: String,
     stops: bool,
     blank: bool,
+}
+/// The words of a list, or the cells that hold its values.
+enum Source<'a> {
+    Words(&'a str),
+    Cells([usize; 4]),
 }
 #[derive(Default)]
 pub(super) struct Aside {
@@ -159,18 +188,16 @@ impl Aside {
         let mut out = Self::default();
         let (print, names) = names.into_iter().partition(|(n, _)| n.starts_with("_xlnm."));
         out.names = names;
-        if kept.full {
-            return out;
-        }
-        let text = format!("<sheet>{}</sheet>", kept.xml);
+        let text = kept.text();
         let Ok(doc) = tree(&text) else { return out };
         let root = doc.root_element();
         let mut rules: Vec<(i64, Rule)> = vec![];
         for group in root.kids("conditionalFormatting") {
+            let areas: Arc<[_]> = areas(group).into();
             for r in group.kids("cfRule").take(1000) {
                 if rules.len() < 1000 {
                     let xml = text[r.range()].to_owned();
-                    let areas = areas(group);
+                    let areas = areas.clone();
                     rules.push((r.whole("priority").unwrap_or(0), Rule { areas, xml }));
                 }
                 for c in r.descendants().filter(|n| n.is("color")) {
@@ -184,11 +211,17 @@ impl Aside {
         out.rules = rules.into_iter().map(|r| r.1).collect();
         out.looks = formats.tones();
         let list = root.kid("dataValidations").into_iter();
+        let mut groups = GROUPS;
         for c in list.flat_map(|l| l.kids("dataValidation")).take(5000) {
+            let areas = areas(c);
+            let Some(rest) = groups.checked_sub(areas.len()) else {
+                break;
+            };
+            groups = rest;
             let say = |k: &str| c.at(k).unwrap_or("").to_owned();
             let formula = |k: &str| c.kid(k).map(|f| f.words()).unwrap_or_default();
             out.checks.push(Check {
-                areas: areas(c),
+                areas,
                 kind: say("type"),
                 how: c.at("operator").unwrap_or("between").to_owned(),
                 first: formula("formula1"),
@@ -204,7 +237,7 @@ impl Aside {
                 blank: c.at("allowBlank").is_some_and(on),
             });
         }
-        out.page = page(root, print);
+        out.page = page(root, &print);
         out.protected = root
             .kid("sheetProtection")
             .filter(|p| p.at("sheet").is_some_and(on))
@@ -241,20 +274,53 @@ pub(crate) const PAPERS: [(&str, i64); 6] = [
     ("a5", 11),
     ("tabloid", 3),
 ];
-fn page(root: El, print: Vec<(String, String)>) -> Value {
+pub(crate) const AREA: &str = "_xlnm.Print_Area";
+pub(crate) const TITLES: &str = "_xlnm.Print_Titles";
+/// The names for printing that belong to the sheet at this place of the workbook, with what they stand for.
+pub(crate) fn print_names(workbook: El, at: usize) -> Vec<(String, String)> {
+    let list = workbook.kid("definedNames").into_iter();
+    list.flat_map(|l| l.kids("definedName"))
+        .filter(|n| n.at("localSheetId").and_then(|i| i.parse().ok()) == Some(at))
+        .filter_map(|n| Some((n.at("name").filter(|l| [AREA, TITLES].contains(l))?, n)))
+        .map(|(label, n)| (label.to_owned(), n.words()))
+        .collect()
+}
+/// The parts of a list of cells, without the name of their sheet. A name can have a comma or a quote in it.
+fn parts(target: &str) -> Vec<&str> {
+    let mut quoted = false;
+    let list = target.split(move |c| {
+        quoted ^= c == '\'';
+        c == ',' && !quoted
+    });
+    list.map(|p| p.rsplit('!').next().unwrap_or(p).trim()).collect()
+}
+/// How the page is set. Forms that can't be shown are only told of, so that they are never written over.
+pub(crate) fn page(root: El, print: &[(String, String)]) -> Value {
     let (mut print_area, mut rows, mut columns) = (None, None, None);
-    for (name, target) in &print {
-        for part in target.split(',') {
-            let cells = part.rsplit('!').next().unwrap_or("").replace('$', "");
-            let Some((a, b)) = cells.split_once(':') else { continue };
-            if name.ends_with("Area") {
-                print_area = area(&cells).map(|a| a.map(|n| n + 1));
-            } else if let (Ok(a), Ok(b)) = (a.parse::<usize>(), b.parse::<usize>()) {
-                rows = Some([a, b]);
-            } else if let (Some(a), Some(b)) = (cell_at(&format!("{a}1")), cell_at(&format!("{b}1"))) {
-                columns = Some([a.1 + 1, b.1 + 1]);
+    let (mut area_other, mut titles_other) = (false, false);
+    for (name, target) in print {
+        let list = parts(target);
+        if name == AREA {
+            match list.as_slice() {
+                [one] if area(one).is_some() => print_area = area(one).map(|a| a.map(|n| n + 1)),
+                _ => area_other = true,
+            }
+            continue;
+        }
+        for part in list {
+            let cells = part.replace('$', "");
+            let (a, b) = cells.split_once(':').unwrap_or_default();
+            if let (Some(a), Some(b), None) = (row_of(a), row_of(b), rows) {
+                rows = Some([a.min(b), a.max(b)]);
+            } else if let (Some(a), Some(b), None) = (column_of(a), column_of(b), columns) {
+                columns = Some([a.min(b), a.max(b)]);
+            } else {
+                titles_other = true;
             }
         }
+    }
+    if titles_other {
+        (rows, columns) = (None, None);
     }
     let setup = root.kid("pageSetup");
     let at = |k: &str| setup.and_then(|p| p.whole(k));
@@ -270,29 +336,55 @@ fn page(root: El, print: Vec<(String, String)>) -> Value {
     let yes = |k: &str| options.and_then(|o| o.at(k)).is_some_and(on);
     let texts = root.kid("headerFooter");
     let text = |k: &str| texts.and_then(|t| t.kid(k)).map(|t| t.words()).unwrap_or_default();
-    let breaks = |k: &str| -> Vec<i64> {
+    let breaks = |k: &str, most: i64| -> (Vec<i64>, bool) {
         let list = root.kid(k).into_iter().flat_map(|b| b.kids("brk"));
-        list.take(1000).filter_map(|b| b.whole("id")).collect()
+        let mut all: Vec<_> = list.take(1001).map(|b| b.whole("id").unwrap_or(0)).collect();
+        let other = all.len() > 1000 || all.iter().any(|n| !(1..=most).contains(n));
+        all.retain(|n| (1..=most).contains(n));
+        all.truncate(1000);
+        (all, other)
     };
-    json!({
+    let (row_breaks, more_rows) = breaks("rowBreaks", 1_048_575);
+    let (column_breaks, more_columns) = breaks("colBreaks", 16_383);
+    let first = setup
+        .filter(|p| p.at("useFirstPageNumber").is_some_and(on))
+        .and_then(|p| p.whole("firstPageNumber"));
+    let pages = |k: &str| at(k).unwrap_or(1).clamp(0, 32_767);
+    let mut out = json!({
         "paper": paper,
         "landscape": setup.and_then(|p| p.at("orientation")) == Some("landscape"),
         "scale": at("scale").unwrap_or(100).clamp(10, 400),
-        "fit": fits.then(|| [at("fitToWidth").unwrap_or(1), at("fitToHeight").unwrap_or(1)]),
+        "fit": fits.then(|| [pages("fitToWidth"), pages("fitToHeight")]),
         "margins": [margin("top", 0.75), margin("right", 0.7), margin("bottom", 0.75), margin("left", 0.7)],
         "grid": yes("gridLines"),
         "headings": yes("headings"),
         "centre": [yes("horizontalCentered"), yes("verticalCentered")],
         "across": setup.and_then(|p| p.at("pageOrder")) == Some("overThenDown"),
-        "first": setup.filter(|p| p.at("useFirstPageNumber").is_some_and(on)).and_then(|p| p.whole("firstPageNumber")),
+        "first": first.filter(|n| u32::try_from(*n).is_ok()),
         "header": sections(&text("oddHeader")),
         "footer": sections(&text("oddFooter")),
-        "breaks": breaks("rowBreaks"),
-        "columnBreaks": breaks("colBreaks"),
+        "breaks": row_breaks,
+        "columnBreaks": column_breaks,
         "area": print_area,
         "titleRows": rows,
         "titleColumns": columns,
-    })
+    });
+    let others = [
+        ("areaOther", area_other),
+        ("titlesOther", titles_other),
+        ("breaksOther", more_rows || more_columns),
+    ];
+    for (key, _) in others.into_iter().filter(|o| o.1) {
+        out[key] = json!(true);
+    }
+    out
+}
+fn row_of(s: &str) -> Option<usize> {
+    s.parse().ok().filter(|n| (1..=1_048_576).contains(n))
+}
+fn column_of(s: &str) -> Option<usize> {
+    let letters = !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphabetic());
+    cell_at(&format!("{s}1")).filter(|_| letters).map(|c| c.1 + 1)
 }
 /// The left, middle and right text of a header. Nothing when it has fonts or pictures, which can't be shown here.
 fn sections(text: &str) -> Option<[String; 3]> {
@@ -323,6 +415,12 @@ pub(crate) const FIELDS: [(char, &str); 6] = [
     ('T', "{time}"),
 ];
 
+/// The rows or columns from one to another. They are sorted.
+fn within(all: &[(usize, usize)], from: usize, to: usize) -> &[(usize, usize)] {
+    let start = all.partition_point(|p| p.0 < from);
+    let end = all.partition_point(|p| p.0 <= to);
+    &all[start..end.max(start)]
+}
 /// How a typed value compares with the bounds of a check.
 fn compared(how: &str, v: f64, a: f64, b: Option<f64>) -> Option<bool> {
     Some(match how {
@@ -360,14 +458,14 @@ impl Store {
         let inside = |a: &[usize; 4]| (a[0]..=a[2]).contains(&r) && (a[1]..=a[3]).contains(&c);
         self.aside()?.checks.iter().find(|k| k.areas.iter().any(inside))
     }
-    /// The values a cell can be given: the words of a list, or the cells of this sheet it names.
-    fn choices(&self, check: &Check) -> Option<Vec<String>> {
+    /// Where the values of a list come from.
+    fn source<'a>(&self, check: &'a Check) -> Option<Source<'a>> {
         if check.kind != "list" {
             return None;
         }
         let from = check.first.trim();
         if let Some(words) = from.strip_prefix('"').and_then(|f| f.strip_suffix('"')) {
-            return Some(words.split(',').map(|w| w.trim().to_owned()).collect());
+            return Some(Source::Words(words));
         }
         let own = from.rsplit_once('!').is_none_or(|(sheet, _)| {
             let sheet = sheet
@@ -381,13 +479,69 @@ impl Store {
         if self.moved() || (last + 1).saturating_sub(a).saturating_mul(d + 1 - b) > 1000 {
             return None;
         }
-        let cells = (a..=last).flat_map(|r| (b..=d).map(move |c| (r, c)));
-        Some(
-            cells
-                .map(|(r, c)| self.value(r, c).into_owned())
-                .filter(|v| !v.is_empty())
+        Some(Source::Cells([a, b, last, d]))
+    }
+    /// The values a cell can be given: the words of a list, or the cells of this sheet it names.
+    fn choices(&self, check: &Check) -> Option<Vec<Value>> {
+        // The words are read as they would be typed. A cell says itself what it holds.
+        Some(match self.source(check)? {
+            Source::Words(words) => words.split(',').map(|w| json!({"text":w.trim()})).collect(),
+            Source::Cells([a, b, c, d]) => (a..=c)
+                .flat_map(|r| (b..=d).map(move |c| (r, c)))
+                .filter(|&(r, c)| !self.value(r, c).is_empty())
+                .map(|(r, c)| {
+                    let (kind, value) = self.held(r, c);
+                    json!({"text":self.value(r, c),"kind":kind,"value":value})
+                })
                 .collect(),
-        )
+        })
+    }
+    /// The kind of a cell and its value, written as it would be typed. A day comes as year, month and day.
+    fn held(&self, row: usize, col: usize) -> (&'static str, String) {
+        let kind = self.details(row, col).kind;
+        let raw = self.raw(row, col);
+        let day = |n: f64| numbers::show(n, "yyyy-mm-dd", self.late()).text;
+        match kind {
+            SheetKind::Number => ("number", raw.trim().to_owned()),
+            SheetKind::Boolean => ("boolean", self.value(row, col).to_uppercase()),
+            SheetKind::Date => match raw.trim().parse::<f64>().ok().or_else(|| iso(raw, self.late())) {
+                Some(n) if n.fract() == 0. => ("date", day(n)),
+                Some(n) => ("number", n.to_string()),
+                None => ("text", raw.to_owned()),
+            },
+            _ => ("text", raw.to_owned()),
+        }
+    }
+    /// Whether a typed value is one of the list, however the cells of the list show it.
+    fn listed(&self, check: &Check, kind: &str, value: &str) -> Option<bool> {
+        let number = |s: &str| s.trim().parse::<f64>().ok().filter(|n| n.is_finite());
+        let typed = match kind {
+            "date" => iso(value, self.late()),
+            "number" => number(value),
+            _ => None,
+        };
+        let [a, b, c, d] = match self.source(check)? {
+            Source::Words(words) => {
+                let same = |w: &str| w == value || typed.is_some() && typed == number(w);
+                return Some(words.split(',').any(|w| same(w.trim())));
+            }
+            Source::Cells(cells) => cells,
+        };
+        // Most cells are told apart without copying them.
+        let same = |r: usize, c: usize| {
+            let raw = self.raw(r, c);
+            match typed {
+                Some(_) => {
+                    typed == number(raw).or_else(|| raw.contains('-').then(|| iso(raw, self.late())).flatten())
+                        && matches!(self.details(r, c).kind, SheetKind::Number | SheetKind::Date)
+                }
+                None if kind == "boolean" => {
+                    self.value(r, c).eq_ignore_ascii_case(value) && self.details(r, c).kind == SheetKind::Boolean
+                }
+                None => raw == value && matches!(self.details(r, c).kind, SheetKind::Text | SheetKind::Error),
+            }
+        };
+        Some((a..=c).any(|r| (b..=d).any(|c| same(r, c))))
     }
     /// What the screen shows about the check of a cell.
     pub fn check_shown(&self, row: usize, col: usize) -> Value {
@@ -419,7 +573,7 @@ impl Store {
             (Some(v), Some(a)) => compared(&check.how, v, a, bound(&check.second)),
         };
         let fits = match check.kind.as_str() {
-            "list" => self.choices(check).map(|list| list.iter().any(|v| v == value)),
+            "list" => self.listed(check, kind, value),
             "whole" => judge(number.filter(|v| v.fract() == 0. && kind == "number")),
             "decimal" => judge(number.filter(|_| kind == "number")),
             "textLength" => judge(Some(value.encode_utf16().count() as f64)),
@@ -468,29 +622,36 @@ impl Store {
         let Some(aside) = self.aside().filter(|a| !a.rules.is_empty()) else {
             return BTreeMap::new();
         };
-        let rows = self.view_rows();
-        let cols = self.view_columns();
+        // In the order of the file, so that the cells of a rule are found without a look at all others.
+        let (mut rows, mut cols) = (self.view_rows(), self.view_columns());
+        rows.sort_unstable();
+        cols.sort_unstable();
         let mut budget = CELLS;
         for rule in &aside.rules {
             let mut at = vec![];
-            for a in &rule.areas {
-                let r = rows.iter().filter(|(r, _)| (a[0]..=a[2]).contains(r));
-                let c: Vec<usize> = cols
-                    .iter()
-                    .filter(|(c, _)| (a[1]..=a[3]).contains(c))
-                    .map(|c| c.1)
-                    .collect();
-                for &(_, r) in r {
-                    at.extend(c.iter().map(|&c| (r, c)));
-                    if at.len() > budget {
-                        break;
-                    }
-                }
-            }
-            let Some(rest) = budget.checked_sub(at.len()) else {
-                break;
+            let mut spend = |n: usize| {
+                let rest = budget.checked_sub(n);
+                budget = rest.unwrap_or(0);
+                rest.is_some()
             };
-            budget = rest;
+            let all = rule.areas.iter().all(|a| {
+                let cols = within(&cols, a[1], a[3]);
+                let rows = if cols.is_empty() {
+                    &[]
+                } else {
+                    within(&rows, a[0], a[2])
+                };
+                spend(1)
+                    && rows.iter().all(|&(_, r)| {
+                        cols.iter().all(|&(_, c)| {
+                            at.push((r, c));
+                            spend(1 + self.raw(r, c).len() / 32)
+                        })
+                    })
+            });
+            if !all {
+                break;
+            }
             let Ok(doc) = tree(&rule.xml) else { continue };
             let number = |&(r, c): &(usize, usize)| {
                 let raw = self.raw(r, c).trim();

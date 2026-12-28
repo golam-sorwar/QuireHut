@@ -916,6 +916,10 @@ impl Store {
     pub fn charts(&self) -> &[Value] {
         self.excel.as_ref().map_or(&[], |e| &e.charts)
     }
+    /// The highest number that something on the drawing of the sheet has, also what is not listed.
+    pub fn drawn(&self) -> u64 {
+        self.excel.as_ref().map_or(0, |e| e.drawn)
+    }
     pub fn comment(&self, row: usize, col: usize) -> Option<&str> {
         let (r, c) = match &self.layout {
             Some(lv) => lv.orig_cell(row, col)?,
