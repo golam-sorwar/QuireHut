@@ -56,10 +56,15 @@ export function readReply(response: Reply) {
 
 const needsBody = (check: ApiCheck) => !['status', 'time', 'header'].includes(check.kind);
 
-// Only assemble JSON when a saved check needs it. Never accept a syntactically
-// valid prefix as the entire document, even when a page ends after a number.
+// Only assemble JSON when a saved check needs it.
 export async function checkedReply(reply: Reply, checks: ApiCheck[], stopped = () => false): Promise<Reply> {
-  if (!checks.some(needsBody) || !reply.id || !reply.more || reply.binary || reply.bytes > limit) return reply;
+  return checks.some(needsBody) ? wholeReply(reply, stopped) : reply;
+}
+
+/** The whole text of an answer that came in parts. Never accept a syntactically
+ * valid prefix as the entire document, even when a page ends after a number. */
+export async function wholeReply(reply: Reply, stopped = () => false): Promise<Reply> {
+  if (!reply.id || !reply.more || reply.binary || reply.bytes > limit) return reply;
   let { body, next } = reply;
   let more: boolean = reply.more;
   while (more) {

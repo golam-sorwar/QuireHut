@@ -1,6 +1,9 @@
 import type { DataTable } from '@/bindings/DataTable';
 import { compactJson, type JsonNode, type JsonRead } from '@/lib/exact_json';
 
+/** Something an answer can be compared with. */
+export type Other = { label: string; status: number; body: string };
+
 const field = (v: JsonNode) => (v.kind === 'string' ? v.value : compactJson(v));
 export function atPath(root: JsonNode, path: string) {
   if (!path.trim()) return root;

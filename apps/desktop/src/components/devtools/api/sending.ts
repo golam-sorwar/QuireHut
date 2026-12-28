@@ -7,7 +7,7 @@ import { checkedReply, evaluate, readReply, type Reply } from './checks';
 import { cancelApi, displayTarget, sendApi } from './dispatch';
 import { mock, refresh, routeFromAnswer } from './mock';
 import { blankRequest, projectProblem } from './request';
-import { asTable } from './response';
+import { asTable, type Other } from './response';
 import { releaseReply } from './runner';
 import type { Session } from './session';
 
@@ -25,8 +25,25 @@ export function createSending(session: Session, waiting: () => boolean) {
   const sentTarget = ref('');
   const serverRevision = ref(0);
 
+  // Only the text shown is kept to compare with. The rest of an earlier answer is let go.
+  const earlier = shallowRef<(Reply & { at: string })[]>([]);
+  let answered = '';
+  const clock = new Intl.DateTimeFormat(undefined, { timeStyle: 'medium' });
+  function keep(reply: Reply | null) {
+    previous.value = reply;
+    if (!reply) return;
+    void releaseReply(reply);
+    if (!reply.more && !reply.binary) earlier.value = [{ ...reply, at: answered }, ...earlier.value].slice(0, 5);
+  }
+  const others = computed<Other[]>(() => [
+    ...earlier.value.map((r) => ({ label: 'Answer from ' + r.at + ' · ' + r.status, status: r.status, body: r.body })),
+    ...project.value.routes
+      .filter((r) => r.method === candidate.value?.method && r.path === candidate.value.path && !r.table && r.body)
+      .map((r) => ({ label: 'Example · ' + r.method + ' ' + r.path + ' · ' + r.status, status: r.status, body: r.body })),
+  ]);
+
   function reset() {
-    if (previous.value) void releaseReply(previous.value);
+    earlier.value = [];
     if (response.value) void releaseReply(response.value);
     response.value = null;
     sentRequest.value = undefined;
@@ -63,8 +80,7 @@ export function createSending(session: Session, waiting: () => boolean) {
     captures.value.set(env, values);
     sentTarget.value = displayTarget(input.preview.address);
     sending.value = true;
-    if (previous.value) void releaseReply(previous.value);
-    previous.value = response.value;
+    keep(response.value);
     response.value = null;
     problem.value = '';
     try {
@@ -84,6 +100,7 @@ export function createSending(session: Session, waiting: () => boolean) {
       }
       sentRequest.value = template;
       response.value = reply;
+      answered = clock.format(new Date());
       const { captured, results } = evaluate(reply, rules);
       if (
         results.some((result) => !result.ok) ||
@@ -147,6 +164,7 @@ export function createSending(session: Session, waiting: () => boolean) {
   return {
     response,
     previous,
+    others,
     problem,
     cancelled,
     sentTarget,

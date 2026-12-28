@@ -129,7 +129,7 @@ const answer = createSending(
     !!changed.value ||
     !!recovery.value,
 );
-const { response, previous, problem, cancelled, blocked, candidate, canOpenAnswer, serverRevision } = answer;
+const { response, previous, others, problem, cancelled, blocked, candidate, canOpenAnswer, serverRevision } = answer;
 const { send, cancel, makeRoute, openResult, sheetAnswer } = answer;
 let incoming: Collection | undefined;
 function load(data: Collection) {
@@ -259,11 +259,16 @@ async function copyServer() {
       : 'Select the address to copy it.';
 }
 // The answer sits beside the request, or below it when a person prefers that or there is too little room.
-const split = remembered('api.split', 50),
+const across = remembered<number>('api.split', 50),
+  down = remembered<number>('api.splitBelow', 42),
   preferBelow = remembered<boolean>('api.below', false),
   room = ref(1280);
 const workspace = useTemplateRef<HTMLElement>('workspace');
 const below = computed(() => preferBelow.value || room.value < 760);
+const split = computed({
+  get: () => (below.value ? down.value : across.value),
+  set: (to: number) => ((below.value ? down : across).value = to),
+});
 let watcher: ResizeObserver | undefined;
 watch(
   workspace,
@@ -532,7 +537,7 @@ onBeforeUnmount(() => {
           :flat="below"
           :least="25"
           :most="75"
-          :start="50"
+          :start="below ? 42 : 50"
           :unit="percent"
         />
         <aside class="result" aria-label="Send and check">
@@ -545,6 +550,7 @@ onBeforeUnmount(() => {
             :response="response"
             :environment="environmentId"
             :previous="previous"
+            :others="others"
             :problem="problem"
             :busy="sending"
             :checks="checks"

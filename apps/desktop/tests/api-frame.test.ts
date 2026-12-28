@@ -89,10 +89,10 @@ it('puts the response below the request and remembers it', async () => {
   await press('Response below');
   expect(get('Request height').attributes('aria-orientation')).toBe('horizontal');
   await get('Request height').trigger('keydown', { key: 'ArrowDown' });
-  expect(get('Request height').attributes('aria-valuenow')).toBe('52');
+  expect(get('Request height').attributes('aria-valuenow')).toBe('44');
   w.unmount();
   const again = studio();
-  expect(again.get('Request height').attributes('aria-valuenow')).toBe('52');
+  expect(again.get('Request height').attributes('aria-valuenow')).toBe('44');
   again.w.unmount();
 });
 it('gives the old name back when a rename is given up', async () => {
