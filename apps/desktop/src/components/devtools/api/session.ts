@@ -6,7 +6,16 @@ import { remembered } from '@/components/work/panels';
 import { native } from '@/lib/bridge';
 import { withCaptured } from './checks';
 import { mock } from './mock';
-import { blankProject, blankRequest, prepare, readyRequest, serializable, storedRequest, type Secrets } from './request';
+import {
+  blankProject,
+  blankRequest,
+  prepare,
+  readyRequest,
+  sensitive,
+  serializable,
+  storedRequest,
+  type Secrets,
+} from './request';
 import { rearrange } from './runner';
 import { assignFolder, duplicateRequest, relocate, treeRows, type TreeRow } from './tree';
 
@@ -213,6 +222,16 @@ export function createSession() {
     environment.value = all.length - 1;
     show('environments');
   }
+  /** Leads to the place where the value of a variable is entered, and adds the variable when there is none. */
+  function editVariable(name: string) {
+    const list = active.value.variables;
+    let at = list.findIndex((f) => f.name.trim() === name);
+    if (at < 0) at = list.push(sensitive(name) ? { kind: 'secret', name } : { kind: 'plain', name, value: '' }) - 1;
+    show('environments');
+    wanted.value = at;
+  }
+  /** The variable whose value should get the keyboard focus. */
+  const wanted = ref(-1);
   function removeEnvironment() {
     if (project.value.environments.length < 2) return;
     for (const field of active.value.variables) credentials.delete(field);
@@ -308,6 +327,8 @@ export function createSession() {
     renameFolder,
     drop,
     addEnvironment,
+    editVariable,
+    wanted,
     removeEnvironment,
     useServer,
     section,

@@ -1,10 +1,16 @@
 <script setup lang="ts">
+import { onMounted, useTemplateRef } from 'vue';
 import AppIcon from '@/components/AppIcon.vue';
 import ApiAccess from './ApiAccess.vue';
 import FieldList from './FieldList.vue';
 import { useSession } from './session';
 /** The environments with their variables, and which servers may be contacted. */
-const { project, active, environment, credentials, captures, addEnvironment, removeEnvironment } = useSession();
+const { project, active, environment, credentials, captures, wanted, addEnvironment, removeEnvironment } = useSession();
+const details = useTemplateRef<HTMLElement>('details');
+onMounted(() => {
+  if (wanted.value >= 0) details.value?.querySelectorAll('.field-pair')[wanted.value]?.querySelectorAll('input')[1]?.focus();
+  wanted.value = -1;
+});
 </script>
 <template>
   <section class="environments" aria-label="Environments">
@@ -27,7 +33,7 @@ const { project, active, environment, credentials, captures, addEnvironment, rem
         ><span class="count">{{ item.variables.length }}</span>
       </button>
     </aside>
-    <div class="details scroll">
+    <div ref="details" class="details scroll">
       <div class="line">
         <input v-model="active.name" class="input grow" aria-label="Environment name" autocomplete="off" />
         <button

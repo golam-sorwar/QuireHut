@@ -8,6 +8,8 @@ import BodyEditor from './BodyEditor.vue';
 import CheckEditor from './CheckEditor.vue';
 import FieldList from './FieldList.vue';
 import SignIn from './SignIn.vue';
+import VariableChips from './VariableChips.vue';
+import VariableHints from './VariableHints.vue';
 import { isCurl, pasteCurl } from './curl';
 import { mock } from './mock';
 import { languages, methods, readyRequest, snippets, type Language } from './request';
@@ -45,7 +47,8 @@ const examples = computed(() => snippets(ready.value.preview));
 const canCopy = computed(() => !ready.value.blocked);
 const focused = ref(false);
 const addressParts = computed(() => request.value.address.split(/(\{\{[^{}]+\}\})/g));
-const address = useTemplateRef<HTMLInputElement>('address');
+const editor = useTemplateRef<HTMLElement>('editor'),
+  address = useTemplateRef<HTMLInputElement>('address');
 watch(landing, () => {
   if (!list.value || window.innerWidth < 960) address.value?.focus();
 });
@@ -111,7 +114,7 @@ async function copyCode() {
 }
 </script>
 <template>
-  <section class="request-editor" aria-label="Request editor">
+  <section ref="editor" class="request-editor" aria-label="Request editor">
     <div v-if="opened.length > 1" ref="tabs" class="opened" role="group" aria-label="Open requests">
       <div v-for="index in opened" :key="index" class="tab" :class="{ on: selected === index }">
         <button
@@ -186,9 +189,7 @@ async function copyCode() {
       </button>
     </div>
 
-    <p v-if="ready.missing.length" class="problem" role="status">
-      Enter {{ ready.missing.join(', ') }} in Variables or the marked secret fields.
-    </p>
+    <VariableChips />
     <p v-for="issue in ready.problems" :key="issue" class="problem" role="status">{{ issue }}</p>
     <div class="section-tabs" role="group" aria-label="Request sections">
       <button
@@ -280,6 +281,7 @@ async function copyCode() {
         Use <code v-pre>{{ name }}</code> for a variable. Keep passwords and tokens in secret variables.
       </p>
     </div>
+    <VariableHints v-if="editor" :within="editor" />
   </section>
   <ModalDialog v-if="pendingFormat" title="Change body type?" @close="pendingFormat = ''">
     <p>Changing this type clears the current body, variables and attachments. It leaves files on your computer untouched.</p>

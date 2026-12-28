@@ -279,6 +279,15 @@ export function secretProblem(project: ApiProject, values: Secrets = new Map()):
   }
 }
 
+/** The names between double braces in a request, each once and in the order they are written. */
+export function usedVariables(request: ApiRequest) {
+  const { address, query, headers, body, fields, variables, format, signIn } = request;
+  const texts = [address, body, format === 'graphql' ? (variables ?? '') : ''];
+  for (const f of [...query, ...headers, ...(fields ?? [])]) texts.push(f.name, f.kind === 'plain' ? f.value : '');
+  if (signIn && signIn.kind !== 'none') texts.push('{{' + signIn.slot + '}}');
+  return [...new Set(texts.flatMap((text) => Array.from(text.matchAll(variable), (m) => m[1]!)))];
+}
+
 export function prepare(input: ApiRequest, environment: ApiEnvironment, values: Secrets) {
   const missing = new Set<string>(),
     problems = new Set<string>(),
