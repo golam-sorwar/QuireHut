@@ -8,9 +8,10 @@ import { MASKED_SECRET } from '@/lib/devtools';
 import { Lines } from '@/lib/markdown/text';
 import { destinations, plainText } from '@/lib/sendTo';
 import { reminderInput } from '@/lib/sendTo/route';
-import { activeId, reviewedTables, tabs } from '@/lib/store';
+import { activeId, notices, reviewedTables, tabs } from '@/lib/store';
 import { noteTable } from '@/notes/sheet';
 import type { Reminder } from '@/bindings/Reminder';
+import DueList from '@/notes/reminders/DueList.vue';
 import NoteReminder from '@/notes/reminders/NoteReminder.vue';
 import { alerts } from '@/notes/reminders/schedule';
 import { asWritten, openAsNewSheet, starting } from '@/spreadsheet/starting';
@@ -215,6 +216,23 @@ describe('Send to and Remind me', () => {
       expect.stringContaining('Order flour'),
     ]);
     alerts.value = [];
+  });
+  it.each([
+    ['missing', 'Plan.csv was moved or deleted'],
+    ['changed', 'Plan.csv has changed'],
+  ])('says why a reminder opens its note and not its file: %s', async (status, words) => {
+    const key = '01234567-89ab-cdef-0123-456789abcdef';
+    const place = { version: 1, id: 'a'.repeat(32), key, name: 'Plan.csv', page: 1 };
+    vi.spyOn(bridge, 'call').mockImplementation(async (command) =>
+      command === 'placeStatus' ? (status as never) : ({ id: 'n1', links: [JSON.stringify(place)] } as never),
+    );
+    alerts.value = [{ ...reminder, state: 'due', place: key, shown: ['2026-01-05'] }];
+    const list = mount(DueList);
+    await list.findAll('button')[0]!.trigger('click');
+    await flushPromises();
+    expect(notices.at(-1)).toMatchObject({ title: words, tone: 'error' });
+    alerts.value = [];
+    list.unmount();
   });
   it('shows a price with its decimals and does not shorten the name of a version', () => {
     const read = asWritten([

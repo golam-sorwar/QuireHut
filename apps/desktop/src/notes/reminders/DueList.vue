@@ -3,7 +3,7 @@ import DropMenu from '@/components/work/DropMenu.vue';
 import AppIcon from '@/components/AppIcon.vue';
 import { due, later, tomorrow } from './schedule';
 import { finishBoth } from './tasks';
-import { openReminder, report } from '@/lib/store';
+import { notify, openReminder, report } from '@/lib/store';
 import type { Reminder } from '@/bindings/Reminder';
 import type { NoteFile } from '@/bindings/NoteFile';
 import { call } from '@/lib/bridge';
@@ -21,7 +21,15 @@ async function follow(r: Reminder) {
     try {
       const note = (await call('notebook', { ask: { act: 'read', id: r.note } })) as NoteFile;
       const link = note.links.map(decodeLink).find((p) => p?.key === r.place);
-      if (link && (await call('placeStatus', { id: link.id })) === 'found') return await openLinked(link, note.id);
+      if (link) {
+        const status = await call('placeStatus', { id: link.id });
+        if (status === 'found') return await openLinked(link, note.id);
+        notify(
+          link.name + (status === 'missing' ? ' was moved or deleted' : ' has changed'),
+          'Press the link in the note, then Find the file.',
+          'error',
+        );
+      }
     } catch (e) {
       report(e);
     }
