@@ -171,12 +171,36 @@ pub fn publish_noted(
     sources: &[(PathBuf, Identity)],
     note: Option<Note>,
 ) -> Result<Outcome> {
+    commit(result, dir, name, conflict, sources, note).map(|(outcome, _)| outcome)
+}
+
+/// The same as `publish`, for a file that is saved again later. What it looks like is taken before it gets its name.
+/// Asking the name afterwards could describe a change that another program made in between.
+/// Nothing was saved when there is no identity.
+pub fn publish_known(
+    result: &Path,
+    dir: &Path,
+    name: &str,
+    conflict: Conflict,
+    sources: &[(PathBuf, Identity)],
+) -> Result<(Outcome, Option<Identity>)> {
+    commit(result, dir, name, conflict, sources, None)
+}
+
+fn commit(
+    result: &Path,
+    dir: &Path,
+    name: &str,
+    conflict: Conflict,
+    sources: &[(PathBuf, Identity)],
+    note: Option<Note>,
+) -> Result<(Outcome, Option<Identity>)> {
     let want = dir.join(name);
     if want.parent() != Some(dir) || name.is_empty() {
         return Err(FfError::invalid("the output name must be a plain file name"));
     }
     if conflict == Conflict::Skip && want.symlink_metadata().is_ok() {
-        return Ok(Outcome::Skipped);
+        return Ok((Outcome::Skipped, None));
     }
     if conflict == Conflict::Ask && want.symlink_metadata().is_ok() {
         return Err(FfError::DestinationExists);
@@ -217,7 +241,10 @@ pub fn publish_noted(
             let _ = fs::set_permissions(&staged.0, m.permissions());
         }
     }
-    place(&staged.0, dir, name, conflict)
+    let known = Identity::of(&staged.0)?;
+    let outcome = place(&staged.0, dir, name, conflict)?;
+    let known = matches!(outcome, Outcome::Saved(_)).then_some(known);
+    Ok((outcome, known))
 }
 
 /// Gives a finished file its name. Only `Replace` ever takes the place of another file.
