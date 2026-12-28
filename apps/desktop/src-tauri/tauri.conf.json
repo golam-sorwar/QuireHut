@@ -22,6 +22,7 @@
         "minHeight": 600,
         "center": true,
         "visible": false,
+        "backgroundThrottling": "throttle",
         "dragDropEnabled": true
       }
     ],

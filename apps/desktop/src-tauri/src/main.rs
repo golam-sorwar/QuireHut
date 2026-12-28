@@ -445,3 +445,10 @@ fn the_desktop_executable_matches_the_product_name() {
     // Settings, history and unsaved work stand in folders of this name. A new name would leave them behind.
     assert_eq!(config["identifier"], "studio.foliofern.desktop");
 }
+
+#[test]
+fn the_clock_of_reminders_runs_in_a_hidden_window() {
+    let config: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+    // macOS stops a hidden page completely unless it is told not to.
+    assert_eq!(config["app"]["windows"][0]["backgroundThrottling"], "throttle");
+}
