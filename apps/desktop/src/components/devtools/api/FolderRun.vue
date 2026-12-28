@@ -182,7 +182,7 @@ async function start() {
   emit('running', true);
   cancelled.value = false;
   progress.value = 0;
-  const table = answerTable(props.secrets);
+  const table = answerTable();
   const runId = crypto.randomUUID();
   let failed = false;
   try {
@@ -208,9 +208,9 @@ async function start() {
         }
       },
       () => cancelled.value,
-      (row, reply) => {
+      (row, reply, secrets) => {
         progress.value++;
-        table.collect(row, reply);
+        table.collect(row, reply, secrets);
         if (reply) {
           if (!row.ok && failures.size < 100 && reply.body.length <= 65536) failures.set(row, reply);
           else void releaseReply(reply);

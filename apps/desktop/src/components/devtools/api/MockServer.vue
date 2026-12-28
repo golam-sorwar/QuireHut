@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, inject, ref, watch } from 'vue';
 import type { ApiProject } from '@/bindings/ApiProject';
 import type { MockRoute } from '@/bindings/MockRoute';
 import type { ApiField } from '@/bindings/ApiField';
@@ -7,6 +7,8 @@ import AppIcon from '@/components/AppIcon.vue';
 import { addressCredential, methods, pastedField, sensitive, unsafeRoute } from './request';
 import { fieldSteps } from './path';
 import { mock, refresh, reset, routesFromRequests, start } from './mock';
+import { sessionKey } from './session';
+import { holdsAny } from './variables';
 
 const props = defineProps<{ project: ApiProject }>();
 const port = ref(0);
@@ -42,12 +44,17 @@ const errors: Record<number, string> = {
 function secretField(field: string) {
   return fieldSteps(field).some(sensitive);
 }
-const blocked = computed(() =>
-  props.project.routes.some(
-    (r) =>
-      unsafeRoute(r) ||
-      r.when?.some((c) => secretField(c.field) || pastedField({ kind: 'plain', name: c.field, value: c.equals })),
-  ),
+// The secrets that are entered now. Everything on this computer can ask the server.
+const session = inject(sessionKey, undefined);
+const known = computed(() => !!session && holdsAny([props.project.routes, props.project.samples], session.known.value));
+const blocked = computed(
+  () =>
+    known.value ||
+    props.project.routes.some(
+      (r) =>
+        unsafeRoute(r) ||
+        r.when?.some((c) => secretField(c.field) || pastedField({ kind: 'plain', name: c.field, value: c.equals })),
+    ),
 );
 const placeholders: Record<string, string> = {
   path: 'Parameter, or blank for path',

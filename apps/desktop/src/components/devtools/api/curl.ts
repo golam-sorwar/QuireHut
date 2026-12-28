@@ -1,13 +1,13 @@
 import type { ApiField } from '@/bindings/ApiField';
 import { call } from '@/lib/bridge';
 import type { Collection } from './collection';
-import { blankRequest, projectProblem, type Secrets } from './request';
+import { blankRequest, projectProblem } from './request';
 import type { Session } from './session';
 
 export const isCurl = (text: string) => /^\s*curl(?:\.exe)?\s/i.test(text);
 
 /** Reads a pasted command in the worker, which keeps secret values out of the answer. Nothing is run or sent. */
-async function read(text: string, known: Secrets) {
+async function read(text: string, known: readonly string[]) {
   if (text.length > 2 << 20) throw Error();
   const data = (await call('runTool', { kind: 'api.import', handles: [], params: { text } })) as Collection;
   const request = data.project.requests[0];
@@ -17,7 +17,7 @@ async function read(text: string, known: Secrets) {
 
 /** Puts the command into the request it was pasted into, or into a new one when that one already holds something. */
 export async function pasteCurl(session: Session, text: string) {
-  const { project, active, busy, status, failure, tab, credentials } = session;
+  const { project, active, busy, status, failure, tab } = session;
   if (busy.value) return;
   // Another request can be chosen while the command is read.
   const now = session.request.value,
@@ -25,7 +25,7 @@ export async function pasteCurl(session: Session, text: string) {
   busy.value = true;
   failure.value = '';
   try {
-    const { request, variables, notes } = await read(text, credentials);
+    const { request, variables, notes } = await read(text, session.known.value);
     const stays = session.request.value === now;
     const used = !!(
       !project.value.requests.includes(now) ||

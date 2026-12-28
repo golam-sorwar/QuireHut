@@ -20,6 +20,7 @@ import {
 } from './request';
 import { rearrange } from './runner';
 import { assignFolder, duplicateRequest, relocate, treeRows, type TreeRow } from './tree';
+import { createReader, secretForms } from './variables';
 
 export type Area = 'requests' | 'environments' | 'samples' | 'server' | 'run' | 'history' | 'live';
 export const sections = ['Query', 'Headers', 'Body', 'Sign-in', 'Checks', 'Before and after', 'Code', 'Notes'] as const;
@@ -53,12 +54,15 @@ export function createSession() {
     return attachments.get(key)!;
   });
   const captures = ref(new Map<number, Map<string, string>>());
-  const ready = computed(() =>
-    prepare(
-      readyRequest(project.value, selected.value),
-      withCaptured(active.value, captures.value.get(environment.value) ?? new Map()),
-      credentials,
-    ),
+  /** An environment with the values that were kept from answers. */
+  const filled = (index: number) => withCaptured(project.value.environments[index]!, captures.value.get(index) ?? new Map());
+  const scope = computed(() => filled(environment.value));
+  // Typing in a request does not work out the variables again.
+  const reader = computed(() => createReader(scope.value, credentials));
+  const ready = computed(() => prepare(readyRequest(project.value, selected.value), scope.value, credentials, reader.value));
+  /** Every form of every secret. Nothing that holds one may be saved, shown or served. */
+  const known = computed(() =>
+    secretForms([...project.value.environments, ...project.value.environments.map((_, i) => filled(i))], credentials),
   );
   const status = ref(''),
     failure = ref(''),
@@ -293,7 +297,7 @@ export function createSession() {
   function useServer() {
     const server = 'http://127.0.0.1:' + mock.port;
     // An address that starts with a variable keeps it, so that every request with it follows.
-    const name = /^\s*\{\{\s*([^{}\r\n]+?)\s*\}\}(?=\/|$)/.exec(request.value.address)?.[1];
+    const name = /^\{\{([^{}\r\n]+)\}\}(?=\/|$)/.exec(request.value.address.trim())?.[1]?.trim();
     const list = active.value.variables;
     const at = list.findIndex((f) => f.name.trim() === name);
     if (name && list[at]?.kind !== 'secret') {
@@ -329,6 +333,7 @@ export function createSession() {
     project,
     generation,
     credentials,
+    known,
     selected,
     environment,
     request,

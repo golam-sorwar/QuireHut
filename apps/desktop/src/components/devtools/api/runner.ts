@@ -117,7 +117,7 @@ export async function runRows(
   parallel: number,
   send: Send,
   stopped: () => boolean,
-  progress?: (row: RunResult, reply?: Reply) => void,
+  progress?: (row: RunResult, reply: Reply | undefined, secrets: string[]) => void,
   options: Settings = {},
 ) {
   limits(rows, indices, parallel);
@@ -169,7 +169,7 @@ export async function runRows(
           return;
         }
         report.push(result);
-        progress?.(result, reply);
+        progress?.(result, reply, input.secrets);
         if (!result.ok && options.stopOnFailure) {
           halted = true;
           options.stop?.();

@@ -13,6 +13,7 @@ export function projectFile(
   file: Readonly<Ref<string>>,
   baseline: Ref<string>,
   credentials: Secrets,
+  known: Readonly<Ref<readonly string[]>>,
   busy: Ref<boolean>,
   failure: Ref<string>,
   status: Ref<string>,
@@ -45,7 +46,7 @@ export function projectFile(
       void draft(null);
       return;
     }
-    if (projectProblem(project.value, credentials)) return;
+    if (projectProblem(project.value, known.value)) return;
     void draft({ ...JSON.parse(file.value), format: 2 });
   }
   function schedule() {
@@ -108,7 +109,7 @@ export function projectFile(
     failure.value = '';
     changed.value = false;
     try {
-      failure.value = projectProblem(project.value, credentials);
+      failure.value = projectProblem(project.value, known.value);
       if (failure.value) return;
       const snapshot = file.value,
         data: ApiProject = { ...JSON.parse(snapshot), format: 2 };

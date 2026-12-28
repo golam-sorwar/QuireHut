@@ -7,19 +7,28 @@ import type { ApiEnvironment } from '@/bindings/ApiEnvironment';
 import type { ApiRequest } from '@/bindings/ApiRequest';
 import type { ApiField } from '@/bindings/ApiField';
 import { fieldSteps } from './path';
+import {
+  asWritten,
+  budget,
+  createReader,
+  faultTexts,
+  holdsAny,
+  pieces,
+  secretForms,
+  type Budget,
+  type Filled,
+  type Reader,
+  type Secrets,
+} from './variables';
 import { isSecretEnvKey, isSecretHeaderName, isSecretQueryParam } from '@/lib/devtools';
 
-export type Secrets = Map<ApiField, string>;
+export type { Secrets };
+
 export const methods = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'];
 export const languages = ['cURL', 'JavaScript', 'PHP', 'Laravel', 'Python', 'Dart'] as const;
 export type Language = (typeof languages)[number];
 type Plain = Extract<ApiField, { kind: 'plain' }>;
 type VisibleRequest = Omit<ApiRequest, 'headers' | 'query'> & { headers: Plain[]; query: Plain[] };
-/** Values from an answer or a table. Braces in them are text, so that an answer can never name a secret and receive it. */
-export const asWritten = new WeakSet<ApiField>();
-/** How many variables may follow each other inside their values. */
-const deepest = 16;
-const variable = /\{\{\s*([^{}\r\n]{1,128}?)\s*\}\}/g;
 
 export function blankRequest(): ApiRequest {
   return {
@@ -218,19 +227,38 @@ function unsafeSignIn(signIn: ApiSignIn) {
     addressCredential(signIn.authorizeUrl ?? '')
   );
 }
+/** The parts of a request that differ between environments. The others need only one look. */
+function changing(request: ApiRequest): ApiRequest {
+  const uses = (text = '') => text.includes('{{');
+  const list = (fields: ApiField[]) => fields.filter((f) => uses(f.name) || (f.kind === 'plain' && uses(f.value)));
+  const body = uses(request.body) || uses(request.variables);
+  return {
+    ...request,
+    address: uses(request.address) ? request.address : '',
+    query: list(request.query),
+    headers: list(request.headers),
+    fields: request.fields && list(request.fields),
+    body: body ? request.body : '',
+    variables: body ? request.variables : undefined,
+    description: undefined,
+  };
+}
 /** Save and open cover every environment, including ones hidden in the editor. */
-export function projectProblem(project: ApiProject, values: Secrets = new Map()): string {
+export function projectProblem(project: ApiProject, values: Secrets | readonly string[] = []): string {
   const { text = '', place = '' } = secretProblem(project, values) ?? {};
   return text && place ? text + ' Look at ' + place + '.' : text;
 }
-/** What keeps a project from being saved or opened, and its place. A name can hold the secret, so a place is a number. */
-export function secretProblem(project: ApiProject, values: Secrets = new Map()): { text: string; place: string } | undefined {
+/**
+ * What keeps a project from being saved or opened, and its place. A name can hold the secret, so a place is a number.
+ * `values` are the secrets of this project, or every form of them when they belong to another one.
+ */
+export function secretProblem(
+  project: ApiProject,
+  values: Secrets | readonly string[] = [],
+): { text: string; place: string } | undefined {
   const snapshot = serializable(project);
-  const known = [...values.values()].filter(Boolean);
-  function unsafe(value: unknown): boolean {
-    if (typeof value === 'string') return known.some((v) => value === v || (v.length >= 4 && value.includes(v)));
-    return !!value && typeof value === 'object' && Object.values(value).some(unsafe);
-  }
+  const known = values instanceof Map ? secretForms(project.environments, values) : values;
+  const unsafe = (value: unknown) => holdsAny(value, known);
   const move = 'Move passwords and tokens into a secret variable before saving.';
   const nth = (name: string, at: number) => (at < 0 ? '' : name + ' ' + (at + 1));
   if (known.length && unsafe(snapshot)) {
@@ -242,10 +270,10 @@ export function secretProblem(project: ApiProject, values: Secrets = new Map()):
   }
   const signs = (list: { signIn?: ApiSignIn }[]) => list.map((item) => item.signIn).filter((s) => s && s.kind !== 'none');
   const slots = new Set([...signs(project.requests), ...signs(project.groups ?? [])].map((s) => s!.slot.trim()).filter(Boolean));
-  const open = (item: { signIn?: ApiSignIn }) => !!item.signIn && unsafeSignIn(item.signIn);
+  const unsafeSign = (item: { signIn?: ApiSignIn }) => !!item.signIn && unsafeSignIn(item.signIn);
   const sign =
-    nth('request', project.requests.findIndex(open)) ||
-    nth('folder', project.groups?.findIndex(open) ?? -1) ||
+    nth('request', project.requests.findIndex(unsafeSign)) ||
+    nth('folder', project.groups?.findIndex(unsafeSign) ?? -1) ||
     nth(
       'environment',
       project.environments.findIndex((env) =>
@@ -275,16 +303,28 @@ export function secretProblem(project: ApiProject, values: Secrets = new Map()):
   if (route >= 0) return { text: 'Remove secrets from mock paths, headers and responses.', place: nth('mock route', route) };
   const environment = project.environments.findIndex((env) => env.variables.some(pastedField));
   if (environment >= 0) return { text: move, place: nth('environment', environment) };
-  const variables = project.environments.filter((env) => env.variables.some((field) => field.kind === 'plain'));
+  // A harmless looking variable can hold a password. All requests in all environments share one limit, because a small file
+  // can ask for more text than there is time for. A password is never as long as the longest value here.
+  const limit: Budget = { left: 16 << 20, longest: 65536 };
+  const readers = project.environments
+    .filter((env) => env.variables.some((field) => field.kind === 'plain'))
+    .map((env) => createReader(env, new Map(), limit));
   for (const [i, request] of project.requests.entries()) {
     const part = credentialPart(request);
     if (part) return { text: move, place: nth('request', i) + ', ' + part };
-    if (JSON.stringify(request).includes('{{') && variables.some((env) => prepare(request, env, new Map()).blocked))
-      return { text: move, place: nth('request', i) };
+    const open = changing(request);
+    const size = JSON.stringify(open).length;
+    if (!open.address && !open.body && !open.variables && ![open.query, open.headers, open.fields].some((l) => l?.length))
+      continue;
+    for (const reader of readers) {
+      limit.left -= size;
+      if (limit.left < 0) break;
+      if (inlineCredential(complete(open, reader, true, limit))) return { text: move, place: nth('request', i) };
+    }
   }
 }
 
-const namesIn = (text: string) => Array.from(text.matchAll(variable), (m) => m[1]!);
+const namesIn = (text: string) => pieces(text).filter((_, i) => i % 2);
 /**
  * The names between double braces in a request, each once and in the order they are written. The names inside the values of
  * `list` follow them.
@@ -304,121 +344,113 @@ export function usedVariables(request: ApiRequest, list: readonly ApiField[] = [
   return [...names];
 }
 
-export function prepare(input: ApiRequest, environment: ApiEnvironment, values: Secrets) {
+type Notes = { missing: Set<string>; problems: Set<string>; secrets: Set<string> };
+/** A request with its variables filled in. In a preview the secrets keep their names. */
+function complete(
+  input: ApiRequest,
+  reader: Reader,
+  preview: boolean,
+  limit: Budget,
+  notes: Notes = { missing: new Set(), problems: new Set(), secrets: new Set() },
+  values: Secrets = new Map(),
+): VisibleRequest {
+  const { missing, problems, secrets } = notes;
+  function take({ text, shown, ...open }: Filled) {
+    for (const name of open.missing) missing.add(name);
+    for (const problem of faultTexts(open.problems)) problems.add(problem);
+    return preview ? shown : text;
+  }
+  const expand = (source: string) => take(reader.fill(source, limit));
+  /** The value of a secret that a request holds itself. */
+  function own(field: ApiField) {
+    const text = values.get(field);
+    if (text) return take(reader.secret(field.name, text));
+    missing.add(field.name);
+    return '{{' + field.name + '}}';
+  }
+  function fields(list: ApiField[]): Plain[] {
+    return list.map((f) => {
+      const name = expand(f.name).trim();
+      if (!name) problems.add('Give each field a name.');
+      return { kind: 'plain', name, value: f.kind === 'secret' ? own(f) : expand(f.value) };
+    });
+  }
+  const sign = input.signIn;
+  const active = sign && ['bearer', 'basic', 'key'].includes(sign.kind);
+  const headerName = sign?.kind === 'key' ? sign.header?.trim() || 'X-API-Key' : 'Authorization';
+  const headers = fields(
+    active ? input.headers.filter((f) => f.name.trim().toLowerCase() !== headerName.toLowerCase()) : input.headers,
+  );
+  if (active) {
+    const name = sign.slot.trim(),
+      hides = reader.isSecret(name);
+    const placeholder = '{{' + name + '}}';
+    if (!name || !/^[^{}\r\n]{1,128}$/.test(name)) problems.add('Choose a secret variable for sign-in.');
+    if (hides === false) problems.add('Mark the sign-in variable as secret.');
+    if (!hides) missing.add(name);
+    const secret = hides ? take(reader.read(name)) : placeholder;
+    let token = secret;
+    if (sign.kind === 'basic') {
+      if (!preview && secret !== placeholder) {
+        const bytes = new TextEncoder().encode((sign.username ?? '') + ':' + secret);
+        token = btoa(Array.from(bytes, (c) => String.fromCharCode(c)).join(''));
+        secrets.add(token);
+      }
+      token = 'Basic ' + token;
+    } else if (sign.kind === 'bearer') token = 'Bearer ' + token;
+    if (!preview && secret !== placeholder) secrets.add(token);
+    headers.push({ kind: 'plain', name: headerName, value: token });
+  }
+  const formFields = input.format === 'multipart' || input.format === 'form' ? fields(input.fields ?? []) : undefined;
+  const rawBody = expand(input.body);
+  const variablesText = input.format === 'graphql' ? expand(input.variables ?? '') : undefined;
+  let body = rawBody;
+  if (input.format === 'graphql') {
+    const vars = variablesText?.trim();
+    const parsed = vars ? readJson(vars) : undefined;
+    if (!preview && parsed && (!parsed.ok || parsed.repeated.length || parsed.root.kind !== 'object') && !missing.size)
+      problems.add('Enter GraphQL variables as one JSON object with unique names.');
+    if (preview) body = '{"query":' + JSON.stringify(rawBody) + (vars ? ',"variables":' + vars : '') + '}';
+  } else if (preview && input.format === 'form' && formFields?.length) {
+    body = new URLSearchParams(formFields.map((f) => [f.name, f.value])).toString();
+  }
+  const defaultType: Record<string, string> = {
+    json: 'application/json',
+    graphql: 'application/json',
+    xml: 'application/xml',
+    form: 'application/x-www-form-urlencoded',
+  };
+  if (
+    (body || formFields?.length) &&
+    !['multipart', 'file'].includes(input.format) &&
+    !headers.some((h) => h.name.toLowerCase() === 'content-type')
+  ) {
+    headers.push({ kind: 'plain', name: 'Content-Type', value: defaultType[input.format] ?? 'text/plain' });
+  }
+  return {
+    ...input,
+    address: expand(input.address.trim()),
+    headers,
+    query: fields(input.query),
+    body,
+    fields: formFields,
+    variables: variablesText,
+  };
+}
+
+export function prepare(
+  input: ApiRequest,
+  environment: ApiEnvironment,
+  values: Secrets,
+  reader: Reader = createReader(environment, values),
+) {
   const missing = new Set<string>(),
     problems = new Set<string>(),
-    secrets = new Set([...values.values()].filter(Boolean));
-  const variables = new Map<string, ApiField>();
-  for (const field of environment.variables) {
-    const name = field.name.trim();
-    if (!name) continue;
-    if (variables.has(name)) problems.add('Give each variable a different name.');
-    variables.set(name, field);
-  }
-  function resolve(preview: boolean): VisibleRequest {
-    // Limit expansion even when a short project repeats one very large variable many times.
-    let budget = 4 << 20;
-    /** `through` holds the variables whose values lead here. */
-    function value(field: ApiField | undefined, name: string, through: ApiField[] = []): string {
-      const privateValue = field?.kind === 'secret';
-      const text = privateValue ? values.get(field) : field?.value;
-      const outer = through.find((f) => f.kind === 'secret');
-      // A name inside a secret value is a part of the secret. Say which secret, not what is in it.
-      if (!text && outer) problems.add('The value of ' + outer.name.trim() + ' uses a variable that has no value.');
-      else if (!text) missing.add(name);
-      if (!text || !field || (privateValue && preview)) return '{{' + name + '}}';
-      const round = through.includes(field);
-      if (round || through.length >= deepest) {
-        const place = (outer ?? (round ? field : through.at(-1)!)).name.trim();
-        problems.add(
-          round
-            ? 'The value of ' + place + ' leads back to itself. Enter it without that variable.'
-            : 'Use fewer variables inside the value of ' + place + '.',
-        );
-        return '{{' + name + '}}';
-      }
-      budget -= text.length;
-      if (budget < 0) {
-        problems.add('Use a smaller request.');
-        return '';
-      }
-      if (asWritten.has(field)) return text;
-      const whole = expand(text, [...through, field]);
-      if (privateValue) secrets.add(whole);
-      return whole;
-    }
-    const expand = (source: string, through?: ApiField[]) =>
-      source.replace(variable, (_, name: string) => value(variables.get(name), name, through));
-    function fields(list: ApiField[]): Plain[] {
-      return list.map((f) => {
-        const name = expand(f.name).trim();
-        if (!name) problems.add('Give each field a name.');
-        return { kind: 'plain', name, value: f.kind === 'secret' ? value(f, f.name) : expand(f.value) };
-      });
-    }
-    const sign = input.signIn;
-    const active = sign && ['bearer', 'basic', 'key'].includes(sign.kind);
-    const headerName = sign?.kind === 'key' ? sign.header?.trim() || 'X-API-Key' : 'Authorization';
-    const headers = fields(
-      active ? input.headers.filter((f) => f.name.trim().toLowerCase() !== headerName.toLowerCase()) : input.headers,
-    );
-    if (active) {
-      const name = sign.slot.trim(),
-        slot = variables.get(name);
-      const placeholder = '{{' + name + '}}';
-      if (!name || !/^[^{}\r\n]{1,128}$/.test(name)) problems.add('Choose a secret variable for sign-in.');
-      if (slot?.kind === 'plain') problems.add('Mark the sign-in variable as secret.');
-      const secret = value(slot?.kind === 'secret' ? slot : undefined, name);
-      let token = secret;
-      if (sign.kind === 'basic') {
-        if (!preview && secret !== placeholder) {
-          const bytes = new TextEncoder().encode((sign.username ?? '') + ':' + secret);
-          token = btoa(Array.from(bytes, (c) => String.fromCharCode(c)).join(''));
-          secrets.add(token);
-        }
-        token = 'Basic ' + token;
-      } else if (sign.kind === 'bearer') token = 'Bearer ' + token;
-      if (!preview && secret !== placeholder) secrets.add(token);
-      headers.push({ kind: 'plain', name: headerName, value: token });
-    }
-    const formFields = input.format === 'multipart' || input.format === 'form' ? fields(input.fields ?? []) : undefined;
-    const rawBody = expand(input.body);
-    const variablesText = input.format === 'graphql' ? expand(input.variables ?? '') : undefined;
-    let body = rawBody;
-    if (input.format === 'graphql') {
-      const vars = variablesText?.trim();
-      const parsed = vars ? readJson(vars) : undefined;
-      if (!preview && parsed && (!parsed.ok || parsed.repeated.length || parsed.root.kind !== 'object') && !missing.size)
-        problems.add('Enter GraphQL variables as one JSON object with unique names.');
-      if (preview) body = '{"query":' + JSON.stringify(rawBody) + (vars ? ',"variables":' + vars : '') + '}';
-    } else if (preview && input.format === 'form' && formFields?.length) {
-      body = new URLSearchParams(formFields.map((f) => [f.name, f.value])).toString();
-    }
-    const defaultType: Record<string, string> = {
-      json: 'application/json',
-      graphql: 'application/json',
-      xml: 'application/xml',
-      form: 'application/x-www-form-urlencoded',
-    };
-    if (
-      (body || formFields?.length) &&
-      !['multipart', 'file'].includes(input.format) &&
-      !headers.some((h) => h.name.toLowerCase() === 'content-type')
-    ) {
-      headers.push({ kind: 'plain', name: 'Content-Type', value: defaultType[input.format] ?? 'text/plain' });
-    }
-    return {
-      ...input,
-      address: expand(input.address.trim()),
-      headers,
-      query: fields(input.query),
-      body,
-      fields: formFields,
-      variables: variablesText,
-    };
-  }
-  const request = resolve(false),
-    preview = resolve(true);
+    secrets = new Set(reader.forms);
+  if (reader.repeated) problems.add('Give each variable a different name.');
+  const notes = { missing, problems, secrets };
+  const request = complete(input, reader, false, budget(), notes, values),
+    preview = complete(input, reader, true, budget(), notes, values);
   // The public expansion substitutes plain values but leaves marked secrets as
   // placeholders. A harmless-looking variable can be used as a password.
   const blocked = inlineCredential(input) || inlineCredential(preview) || !!(input.signIn && unsafeSignIn(input.signIn));

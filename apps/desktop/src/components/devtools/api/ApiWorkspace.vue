@@ -52,6 +52,7 @@ const {
   project,
   generation,
   credentials,
+  known,
   selected,
   environment,
   active,
@@ -101,7 +102,7 @@ const {
   recover,
   save,
   selectFile,
-} = projectFile(project, file, baseline, credentials, busy, failure, status, !!props.recoverable);
+} = projectFile(project, file, baseline, credentials, known, busy, failure, status, !!props.recoverable);
 /** Right after a request was removed, the message line offers it back. */
 const undo = computed(() => !failure.value && !!status.value && status.value === removed.value.at(-1)?.message);
 type Change = 'open' | 'new' | 'import' | 'linked' | 'example';
@@ -618,7 +619,7 @@ onBeforeUnmount(() => {
     <ExchangeDialog
       v-if="exchange"
       :project="project"
-      :credentials="credentials"
+      :credentials="known"
       :environment="environment"
       :mode="exchange"
       @close="exchange = undefined"
