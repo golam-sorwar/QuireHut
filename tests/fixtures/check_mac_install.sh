@@ -20,6 +20,67 @@ echo changed >> "$file"
 if verify_image "$file"; then echo "Accepted a changed download" >&2; exit 1; fi
 echo "Image identity and checksum checks passed."
 
+# Record only transfers. The installer and the network are never started.
+mkdir release trial
+echo signed-image > "release/$file"
+(cd release && shasum -a 256 "$file" > SHA256SUMS.txt)
+download_image "file://$work/release" "$work/trial" "$file"
+cmp "trial/$file" "release/$file"
+(
+  sleep() { echo "wait $1" >> calls; }
+  curl() {
+    local target="" url="" asset
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        -o) shift; target=$1 ;;
+        https://*) url=$1 ;;
+        --retry*) echo "Unexpected second retry budget" >&2; return 2 ;;
+      esac
+      shift
+    done
+    asset=$(basename "$url")
+    echo "$asset" >> calls
+    case "$reply:$asset" in
+      reset:*)
+        if [ "$(grep -Fxc "$asset" calls)" = 1 ]; then
+          echo partial > "$target"
+          echo "curl: (56) Connection reset by peer" >&2
+          printf 000
+          return 56
+        fi ;;
+      outage:*) printf 000; return 56 ;;
+      unavailable:*) printf 503; return 22 ;;
+      absent:*) printf 404; return 22 ;;
+      missing:SHA256SUMS.txt) printf 404; return 22 ;;
+      corrupt:SHA256SUMS.txt) echo bad > "$target"; printf 200; return 0 ;;
+    esac
+    cp "release/$asset" "$target" || return 1
+    printf 200
+  }
+  from=https://example.invalid
+  : > calls
+  reply=reset
+  download_image "$from" "$work/trial" "$file" 2> reset-log || { cat reset-log >&2; exit 1; }
+  test "$(grep -c 'Connection reset by peer' reset-log)" = 2
+  cmp "trial/$file" "release/$file"
+  test "$(cat calls)" = "$(printf '%s\n' "$file" 'wait 1' "$file" SHA256SUMS.txt 'wait 1' SHA256SUMS.txt)"
+  for reply in outage unavailable absent missing corrupt; do
+    : > calls
+    if download_image "$from" "$work/trial" "$file" 2>/dev/null; then
+      echo "Accepted $reply" >&2
+      exit 1
+    fi
+    if [ "$reply" = outage ] || [ "$reply" = unavailable ]; then
+      test "$(cat calls)" = "$(printf '%s\n' "$file" 'wait 1' "$file" 'wait 2' "$file" 'wait 4' "$file")"
+    elif [ "$reply" = absent ]; then
+      test "$(cat calls)" = "$file"
+    else
+      test "$(cat calls)" = "$(printf '%s\n' "$file" SHA256SUMS.txt)"
+    fi
+  done
+)
+echo "Mac image and checksum downloads stop after three retries or a permanent failure."
+
 app="$work/QuireHut.app"
 stage="$work/Üser's staged.app"
 mkdir "$stage"

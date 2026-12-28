@@ -13,7 +13,7 @@ for (const [paths, app, site, packages = 'all', route = 'full'] of [
   [['.github/workflows/ci.yml'], true, true],
   [['apps/desktop/tests/home.test.ts'], true, false, 'none', 'frontend-tests'],
   [['apps/desktop/src/App.vue', 'apps/desktop/tests/home.test.ts'], true, false, 'none', 'frontend'],
-  [['apps/desktop/src/lib/devtools.ts'], true, true, 'none', 'frontend'],
+  [['apps/desktop/src/lib/devtools/catalogue.ts'], true, true, 'none', 'frontend'],
   [['apps/desktop/src/lib/bridge.ts'], true, true],
   [['apps/desktop/src/bindings/Op.ts'], true, true],
   [['apps/desktop/src-tauri/src/main.rs'], true, true],

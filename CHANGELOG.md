@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.2.0 · Reading and next steps
+
+- Keep PDF pages in view during continuous scrolling and follow fast Page Up and Page Down presses. Read and edit signed PDFs without repeated banners. Signature controls fit in narrow windows and edits still save to a separate copy.
+- Keep private reading notes separate for PDFs with the same name. Notes and your last page follow a PDF when you replace it in QuireHut. Review earlier notes after an outside change, including notes on missing pages. Check how many notes will be deleted before clearing them or turning off file history.
+- Clear private notes and turn off file history even when the saved notes are damaged. Settings says so first, and nothing is deleted without a second confirmation. If another program holds the notes, you can try again.
+- Resume reading where you stopped or go back to page one. Saving your position no longer reads the whole unchanged PDF on every page turn.
+- Find tools with everyday phrases. See file names on tabs and reopen recent tables in Data Studio.
+- Compare a compressed PDF with the original at the same zoom. Select and reorder pages within each file when merging. Find PDF modes by name and revisit named picture edits.
+- Press Space to preview a selected file before renaming or packing it. Try one file before running a batch and retry only the failures.
+- Open Developer Tools faster. Each tool loads when you choose it. If one can’t open, QuireHut says so and you can try again without losing what you typed in the others.
+- Continue from a result without saving a temporary copy yourself. Take a PDF or JSON table into Data Studio. Create sample rows in JSON Studio and send a sample to a local Email Sandbox project.
+- Share the open PDF in memory with its renderer. Release the idle viewer when nothing is open and use faster settings for large AVIF exports.
+- On Mac, **Speed → What is using this?** now finds an app that is opening or closing other files at the same moment. If it can’t look at every program, it says that it checked only a part.
+- On Mac, the processor use of the whole computer no longer disappears when other programs read it often. An app you opened in the list stays open while a new value is being measured.
+- Safety Net no longer sometimes asks you to review a selection again when you restore or list files right after another step.
+- On Mac and Linux, Email Sandbox no longer sometimes says that another window uses a mailbox when none does.
+- Find **Batch and recipes** in **All tools**. It is no longer in the sidebar, where you can pin it. While work is going on, **Running** in the sidebar shows how many tasks there are and opens the list.
+- On Windows, choose between two installers for the same app. **Standard** is smaller and uses the WebView2 already on the computer. It changes nothing if that is missing. **Full offline** brings it along, and earlier versions keep updating with it.
+
 ## 1.1.0 · Computer Care
 
 - Keep the Space Map and its size labels in view when you open details or resize the window.

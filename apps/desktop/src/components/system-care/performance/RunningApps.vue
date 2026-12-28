@@ -36,7 +36,12 @@ const options = [
 const artwork = computed(() => appArtwork(props.context.checkedApps));
 const platform = computed(() => props.context.snapshot?.platform);
 const cores = computed(() => current.value?.cores ?? props.context.snapshot?.cores);
-const verdict = computed(() => speedVerdict(current.value, !!props.context.snapshot?.activeCount));
+const verdict = computed(() => {
+  const found = speedVerdict(current.value, !!props.context.snapshot?.activeCount);
+  return measuring.value && found.label === 'Unknown'
+    ? { label: 'Measuring', detail: 'No new processor value yet. Check again in a moment.' }
+    : found;
+});
 const count = computed(() => programCount(current.value));
 const groups = computed(() => (current.value ? groupedActivity(current.value) : []));
 const ranked = computed(() => {
@@ -55,13 +60,24 @@ const rows = computed(() => {
       : ranked.value;
   return list.slice(0, 10);
 });
-const choice = computed(() =>
-  selected.value === undefined
-    ? current.value?.totalCpuPercent == null
-      ? rows.value[0]
-      : undefined
-    : rows.value.find((r) => r.entry.name === selected.value),
+// Without a figure for the whole computer the first app opens by itself. The first reading decides this. If each
+// one did, an app could open under the pointer, and the click meant to open it would close it for good.
+const firstOpen = ref(false);
+function openFirst() {
+  selected.value = firstOpen.value ? rows.value[0]?.entry.name : undefined;
+}
+watch(
+  current,
+  (next, before) => {
+    if (!next || before) return;
+    firstOpen.value = next.totalCpuPercent == null;
+    openFirst();
+  },
+  { flush: 'sync' },
 );
+const choice = computed(() => rows.value.find((r) => r.entry.name === selected.value));
+// Earlier readings had the figure, so this one only came too early for a new value. That is not 0%.
+const measuring = computed(() => !!current.value && !firstOpen.value && current.value.totalCpuPercent == null);
 const parts = computed(() => groups.value.find((group) => group.name === choice.value?.entry.name)?.parts ?? []);
 const relations = computed(() => (current.value && choice.value ? family(current.value, choice.value.entry.name) : []));
 const remaining = computed(() => {
@@ -110,9 +126,7 @@ function cancel() {
   busy.value = failed.value = false;
 }
 const hidden = ref(document.hidden);
-watch([metric, query], () => {
-  selected.value = undefined;
-});
+watch([metric, query], openFirst);
 watch(
   [() => props.context.visible, () => props.context.revision, hidden],
   () => {
@@ -254,7 +268,7 @@ onBeforeUnmount(() => {
           >Everything else
           <span class="hint">System, other accounts and remaining apps</span>
         </span>
-        <span class="num">{{ coreShare(remaining, cores) }}</span>
+        <span class="num">{{ measuring ? 'Measuring…' : coreShare(remaining, cores) }}</span>
       </div>
       <details>
         <summary>Detailed · {{ new Date(current.observedAt).toLocaleTimeString() }}</summary>

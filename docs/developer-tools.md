@@ -16,6 +16,8 @@ Try **Load example** before pasting your own data. It replaces the example field
 
 JSON Studio combines **Structured Data** and **Code from JSON**. Choose **Load example** to explore two orders. For your own data, paste into **Input**, drop one UTF-8 file or choose **Open**. Switch views to work on the same data. The original stays on the left until you edit it or choose **Use as input**.
 
+In **Table**, select **Open in Data Studio** to pass the filtered rows and visible columns into a new tab. Text such as `00042` and long numeric identifiers retain their digits. **Create sample data** makes five rows using the table shape. Select **Email Sandbox**, choose a running local project and use **Send sample email** for a generated address. **Show original data** returns to the source.
+
 ![JSON Studio with the eight tools in the sidebar and an order formatted beside its source](screenshots/json-studio.png)
 
 ### Format and check JSON
@@ -66,17 +68,6 @@ Choose **Transform → Base64**. Paste `Hello`, choose **Encode** and check for 
 
 [All Developer Tools](#other-tools)
 
-## Dev Utilities {#dev-utilities}
-
-Use the tabs above the input to move between these utilities and [Text & Encoding](#text-encoding). **Clear** affects the active utility. Selecting another tab keeps its draft.
-
-- **Regex** — Try `order-(\d+)` with `order-42 order-73`. Select the second match to inspect `73`. Enter `id:$1` to preview a replacement before **Apply**. Read any [search limit](limits.md#developer-tools) notice before relying on the result.
-- **UUID** — Choose random **v4** or time-ordered **v7**, set a count from 1 to 500 and choose **Generate**. Changing uppercase, hyphens or the output format keeps the same IDs. Copy one or save the list as text, CSV or JSON.
-- **Unix Time** — Try `1735689600` in seconds or `1735689600000` in milliseconds. Both give midnight UTC on 1 January 2025. Choose a time zone to check the local date. **Batch** takes one value per line. Check warnings for skipped or repeated local times when the clocks change.
-- **Cron** — Enter `0 9 * * 1-5` for weekday mornings at nine. Check the next runs in your chosen time zone. If you restrict both the day of the month and the weekday, either can match. The preview never schedules a job.
-
-[All Developer Tools](#other-tools)
-
 ## Logs & .env Compare {#logs-env-compare}
 
 Choose **Log Filter** or **.env Compare**. The same row also opens [HAR Inspector and JWT Decoder](#har-jwt-inspector).
@@ -103,18 +94,6 @@ Choose **Log Filter** or **.env Compare**. The same row also opens [HAR Inspecto
 **JWT Decoder** displays the stated algorithm, issuer, subject, audience and times. **Show token** temporarily exposes the original text. Leave it off when sharing your screen. **Open timestamp** takes the stated expiry to **Unix Time** in seconds. Use **Restore previous input** to return to the earlier time and unit.
 
 Decoding does **not** check the signature. Dates do not prove a claim is genuine. Copied and saved claims may identify people. Use the sample when testing.
-
-[All Developer Tools](#other-tools)
-
-## Design & Web Helpers {#design-web-helpers}
-
-- **Color** accepts HEX, RGB and HSL. Inspect the converted values, including OKLCH, and send a shade to **WCAG Contrast**. Pick a backdrop for transparent colors. Review the ratio and suggested foreground before choosing **Apply**.
-- **Gradient** previews linear, radial or conic backgrounds. Add a stop, change its position or opacity and copy the CSS.
-- **CSS Units** uses your root, parent and viewport sizes. With a 16 px root and a 20 px parent, 24 px gives 1.5 rem and 1.2 em.
-- **HTML Preview** — Choose **Load example** or paste a snippet. Try **Mobile**, **Tablet**, **Desktop** or a custom width. Turn on **Compare** for a second width. Adjust the zoom and try **Dark** or **Images**. Remote resources stay blocked.
-- Use **Text**, **HTML Source**, **HTML Check** and **Tech Info** to inspect content and warnings. Separate CSS affects the preview only. **Copy** and **Save…** use the sanitized HTML. Open [Email Sandbox](#email-sandbox) to inspect a captured message. Email apps can display the same content differently.
-
-![Gradient controls beside a preview and the generated CSS for three color stops](screenshots/developer-gradient.png)
 
 [All Developer Tools](#other-tools)
 
@@ -232,3 +211,26 @@ payload,label,copies
 ![Eight valid labels on two sheets with two exclusions confirmed and a numbered layout of the first page](screenshots/developer-labels.png)
 
 [All Developer Tools](#other-tools) · [Command line](cli.md) · [Technical limitations](limitations-reference.md)
+
+## Design & Web Helpers {#design-web-helpers}
+
+- **Color** accepts HEX, RGB and HSL. Inspect the converted values, including OKLCH, and send a shade to **WCAG Contrast**. Pick a backdrop for transparent colors. Review the ratio and suggested foreground before choosing **Apply**.
+- **Gradient** previews linear, radial or conic backgrounds. Add a stop, change its position or opacity and copy the CSS.
+- **CSS Units** uses your root, parent and viewport sizes. With a 16 px root and a 20 px parent, 24 px gives 1.5 rem and 1.2 em.
+- **HTML Preview** — Choose **Load example** or paste a snippet. Try **Mobile**, **Tablet**, **Desktop** or a custom width. Turn on **Compare** for a second width. Adjust the zoom and try **Dark** or **Images**. Remote resources stay blocked.
+- Use **Text**, **HTML Source**, **HTML Check** and **Tech Info** to inspect content and warnings. Separate CSS affects the preview only. **Copy** and **Save…** use the sanitized HTML. Open [Email Sandbox](#email-sandbox) to inspect a captured message. Email apps can display the same content differently.
+
+![Gradient controls beside a preview and the generated CSS for three color stops](screenshots/developer-gradient.png)
+
+[All Developer Tools](#other-tools)
+
+## Dev Utilities {#dev-utilities}
+
+Use the tabs above the input to move between these utilities and [Text & Encoding](#text-encoding). **Clear** affects the active utility. Selecting another tab keeps its draft.
+
+- **Regex** — Try `order-(\d+)` with `order-42 order-73`. Select the second match to inspect `73`. Enter `id:$1` to preview a replacement before **Apply**. Read any [search limit](limits.md#developer-tools) notice before relying on the result.
+- **UUID** — Choose random **v4** or time-ordered **v7**, set a count from 1 to 500 and choose **Generate**. Changing uppercase, hyphens or the output format keeps the same IDs. Copy one or save the list as text, CSV or JSON.
+- **Unix Time** — Try `1735689600` in seconds or `1735689600000` in milliseconds. Both give midnight UTC on 1 January 2025. Choose a time zone to check the local date. **Batch** takes one value per line. Check warnings for skipped or repeated local times when the clocks change.
+- **Cron** — Enter `0 9 * * 1-5` for weekday mornings at nine. Check the next runs in your chosen time zone. If you restrict both the day of the month and the weekday, either can match. The preview never schedules a job.
+
+[All Developer Tools](#other-tools)

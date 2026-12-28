@@ -136,7 +136,7 @@ impl PdfDoc {
         } else {
             bytes
         });
-        let view = Pdfium::get()?.open(source.to_vec(), None)?;
+        let view = Pdfium::get()?.open(source.clone(), None)?;
         let mut p = Self {
             input,
             source,
@@ -254,7 +254,7 @@ impl PdfDoc {
             }
         }
         let view = Pdfium::get()?
-            .open(bytes.to_vec(), None)
+            .open(bytes.clone(), None)
             .map_err(|_| FfError::verify("the edited document could not be reopened"))?;
         (self.view, self.at, self.model, self.draft) = (view, at, None, None);
         Ok(())
@@ -624,26 +624,29 @@ impl Viewer {
                     &options,
                 )))
             }
-            Ask::Capabilities => just(Answer::Capabilities(Capabilities {
-                pdf: Pdfium::available(),
-                office: ff_convert::engines::office().is_some(),
-                ocr_languages: models::ready(models::root().as_deref()),
-                heic: ff_imaging::heic::ready(),
-                background: components::ready(components::root().as_deref()).contains(&"background".into()),
-                components: components::ready(components::root().as_deref()),
-                archive_check: ff_convert::engines::verapdf().is_some(),
-                encoders: vec![
-                    ImageFormat::Jpeg,
-                    ImageFormat::Png,
-                    ImageFormat::Webp,
-                    ImageFormat::Avif,
-                    ImageFormat::Tiff,
-                    ImageFormat::Bmp,
-                    ImageFormat::Gif,
-                    ImageFormat::Ico,
-                ],
-                ..Default::default()
-            })),
+            Ask::Capabilities => {
+                let installed = components::ready(components::root().as_deref());
+                just(Answer::Capabilities(Capabilities {
+                    pdf: Pdfium::available(),
+                    office: ff_convert::engines::office().is_some(),
+                    ocr_languages: models::ready(models::root().as_deref()),
+                    heic: ff_imaging::heic::ready(),
+                    background: installed.iter().any(|c| c == "background"),
+                    components: installed,
+                    archive_check: ff_convert::engines::verapdf().is_some(),
+                    encoders: vec![
+                        ImageFormat::Jpeg,
+                        ImageFormat::Png,
+                        ImageFormat::Webp,
+                        ImageFormat::Avif,
+                        ImageFormat::Tiff,
+                        ImageFormat::Bmp,
+                        ImageFormat::Gif,
+                        ImageFormat::Ico,
+                    ],
+                    ..Default::default()
+                }))
+            }
             Ask::Inspect { input } => just(Answer::Info {
                 info: inspect(&input)?,
                 warnings: vec![],
@@ -748,7 +751,7 @@ impl Viewer {
                     Some(Open::Pdf(p)) if before && p.at > 0 => {
                         let view = match p.before.take() {
                             Some(v) => v,
-                            None => Pdfium::get()?.open(p.source.to_vec(), None)?,
+                            None => Pdfium::get()?.open(p.source.clone(), None)?,
                         };
                         let i = p.before.insert(view).tile(page, scale, x, y, w, h, true)?;
                         Ok(pixels(DynamicImage::ImageRgba8(i), (w, h), vec![]))

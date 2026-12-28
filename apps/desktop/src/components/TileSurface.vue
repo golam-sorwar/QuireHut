@@ -27,14 +27,17 @@ const scale = computed(() => props.zoom * ratio);
 let round = 0,
   alive = true,
   watcher: IntersectionObserver | null = null,
-  timer = 0;
+  timer = 0,
+  frame = 0,
+  lastWindow = '';
+let wanted = new Set<string>();
+const pending = new Map<string, Promise<void>>();
 
-async function refresh() {
+async function refresh(scrolling = false) {
   const el = box.value,
     host = layer.value;
   if (!el || !host || !near.value) return;
-  const mine = ++round,
-    s = scale.value,
+  const s = scale.value,
     W = Math.max(1, Math.round(props.width * s)),
     H = Math.max(1, Math.round(props.height * s));
   const r = el.getBoundingClientRect(),
@@ -46,13 +49,18 @@ async function refresh() {
   const y0 = Math.max(0, Math.floor(((v.top - r.top - pad) * k) / TILE)),
     y1 = Math.min(Math.ceil(H / TILE), Math.ceil(((v.bottom - r.top + pad) * k) / TILE));
   const draft = props.draft?.n ?? 0,
-    stamp = `${props.session}/${props.version}/${props.page}/${s.toFixed(4)}`,
+    stamp = `${props.session}/${props.version}/${props.page}/${s.toFixed(4)}/${+!!props.before}/${W}/${H}`,
     a = props.draft?.area,
     // Tiles that the typing does not reach stay as they are.
     settled = (x: number, y: number, w: number, h: number) =>
       !a || a.x * s >= x + w + 2 || (a.x + a.w) * s <= x - 2 || a.y * s >= y + h + 2 || (a.y + a.h) * s <= y - 2;
+  const windowKey = [stamp, draft, x0, x1, y0, y1].join();
+  if (scrolling && lastWindow === windowKey) return;
+  lastWindow = windowKey;
+  const mine = ++round;
   const jobs: Promise<void>[] = [];
   const keep = new Set<string>();
+  wanted = keep;
   for (let ty = y0; ty < y1; ty++)
     for (let tx = x0; tx < x1; tx++) {
       const x = tx * TILE,
@@ -64,23 +72,30 @@ async function refresh() {
       if (w <= 0 || h <= 0) continue;
       keep.add(id);
       if ([...host.children].some((c) => (c as HTMLElement).dataset.id === id)) continue;
-      jobs.push(
-        tile(
-          {
-            session: props.session,
-            version: props.version,
-            draft: same ? 0 : draft,
-            before: props.before,
-            page: props.page,
-            scale: s,
-            x,
-            y,
-            w,
-            h,
-          },
-          () => alive && mine === round,
-        ).then((c) => {
-          if (!c || !alive || mine !== round) return;
+      // Two successive viewports often share most of their tiles. Keep those
+      // requests alive so even a slow reply can paint during a long scroll.
+      const existing = pending.get(id);
+      if (existing) {
+        jobs.push(existing);
+        continue;
+      }
+      const job = tile(
+        {
+          session: props.session,
+          version: props.version,
+          draft: same ? 0 : draft,
+          before: props.before,
+          page: props.page,
+          scale: s,
+          x,
+          y,
+          w,
+          h,
+        },
+        () => alive && wanted.has(id),
+      )
+        .then((c) => {
+          if (!c || !alive || !wanted.has(id)) return;
           // A canvas can only be in one place; views showing the same tile twice get a copy.
           const n = c.isConnected ? copy(c) : c;
           n.dataset.id = id;
@@ -91,12 +106,14 @@ async function refresh() {
             height: `${(h / H) * 100}%`,
           });
           host.append(n);
-        }),
-      );
+        })
+        .finally(() => pending.delete(id));
+      pending.set(id, job);
+      jobs.push(job);
     }
   try {
     await Promise.all(jobs);
-    failed.value = false;
+    if (alive && mine === round) failed.value = false;
   } catch {
     if (alive && mine === round) failed.value = true;
   }
@@ -116,7 +133,14 @@ function soon(ms = 60) {
   clearTimeout(timer);
   timer = window.setTimeout(() => void refresh(), ms);
 }
-const onScroll = () => soon(40);
+// Do not wait for scrolling to stop. A trackpad can send events on every frame.
+function onScroll() {
+  if (frame || !near.value) return;
+  frame = requestAnimationFrame(() => {
+    frame = 0;
+    void refresh(true);
+  });
+}
 onMounted(() => {
   watcher = new IntersectionObserver(
     (e) => {
@@ -124,6 +148,8 @@ onMounted(() => {
       if (near.value) soon(0);
       else {
         round++;
+        lastWindow = '';
+        wanted.clear();
         layer.value?.replaceChildren();
       }
     },
@@ -140,7 +166,7 @@ watch(
   },
 );
 watch(
-  () => [props.session, props.version, props.page, props.draft?.n],
+  () => [props.session, props.version, props.page, props.draft?.n, props.before],
   () => soon(0),
 );
 watch(
@@ -149,6 +175,8 @@ watch(
 );
 onBeforeUnmount(() => {
   alive = false;
+  cancelAnimationFrame(frame);
+  wanted.clear();
   round++;
   watcher?.disconnect();
   props.root?.removeEventListener('scroll', onScroll);

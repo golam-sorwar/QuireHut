@@ -193,7 +193,15 @@ fn check_image_budget(bytes: &[u8], mime: &str) -> std::result::Result<Option<(u
 
 /// Process-lifetime OS lock ensuring a single desktop or CLI owner writes to a persistent mailbox.
 pub struct MailboxLock {
-    _file: File,
+    file: File,
+}
+
+impl Drop for MailboxLock {
+    fn drop(&mut self) {
+        // A program that is just being started holds a copy of the file until it runs. Closing ours alone would
+        // leave the lock in place for that long, and the next try would report another owner that is not there.
+        let _ = self.file.unlock();
+    }
 }
 
 impl MailboxLock {
@@ -226,7 +234,7 @@ impl MailboxLock {
             };
             FfError::invalid(reason)
         })?;
-        Ok(Self { _file: file })
+        Ok(Self { file })
     }
 }
 
@@ -2271,6 +2279,32 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_closed_mailbox_opens_again_while_another_program_is_being_started() {
+        use std::process::{Command, Stdio};
+        let dir = tempfile::tempdir().unwrap();
+        let lock = MailboxLock::acquire(dir.path()).unwrap();
+        // As a program that is just being started, this one has a copy of the open file.
+        let mut other = if cfg!(windows) {
+            let mut wait = Command::new("ping");
+            wait.args(["-n", "60", "127.0.0.1"]);
+            wait
+        } else {
+            let mut wait = Command::new("sleep");
+            wait.arg("60");
+            wait
+        };
+        let copy = lock.file.try_clone().unwrap();
+        let mut other = other.stdin(copy).stdout(Stdio::null()).spawn().unwrap();
+        let while_open = MailboxLock::acquire(dir.path()).is_ok();
+        drop(lock);
+        let runs = other.try_wait().unwrap().is_none();
+        let again = MailboxLock::acquire(dir.path()).is_ok();
+        other.kill().unwrap();
+        other.wait().unwrap();
+        assert!(!while_open && runs && again);
+    }
 
     #[test]
     fn mbox_date_formats_rfc4155_utc_asctime_and_preserves_timestamps() {

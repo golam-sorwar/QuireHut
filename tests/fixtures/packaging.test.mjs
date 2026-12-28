@@ -1,0 +1,181 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const root = fileURLToPath(new URL('../../', import.meta.url));
+
+test('standard Windows installer checks WebView2 offline without downloading and shares hooks', () => {
+  const std = readFileSync(join(root, 'apps/desktop/src-tauri/installer-standard.nsh'), 'utf8');
+  const full = readFileSync(join(root, 'apps/desktop/src-tauri/installer.nsh'), 'utf8');
+  const common = readFileSync(join(root, 'apps/desktop/src-tauri/installer-common.nsh'), 'utf8');
+
+  for (const hooks of [std, full]) assert.match(hooks, /!include "\$\{TAURIDIR\}\\installer-common\.nsh"/);
+  // Tauri creates the destination before PREINSTALL. Interactive and silent
+  // checks both have to run earlier, including on an upgrade.
+  assert.match(std, /!define MUI_CUSTOMFUNCTION_GUIINIT CheckQuireHutRuntime/);
+  assert.match(std, /Section -CheckRuntime\s+Call CheckQuireHutRuntime\s+SectionEnd/);
+  assert.match(std, /Function CheckQuireHutRuntime[\s\S]+SetErrorLevel 2[\s\S]+FunctionEnd\s+!macro NSIS_HOOK_PREINSTALL/);
+  assert.match(std, /F3017226-FE2A-4295-8BDF-00C3A9A7E4C5/);
+  assert.match(std, /SOFTWARE\\WOW6432Node\\Microsoft\\EdgeUpdate\\Clients/);
+  assert.match(std, /SOFTWARE\\Microsoft\\EdgeUpdate\\Clients/);
+  assert.match(std, /Software\\Microsoft\\EdgeUpdate\\Clients/);
+  assert.match(std, /This computer needs the full offline installer\./);
+  assert.match(std, /QuireHut-windows-x64-setup\.exe/);
+  assert.match(std, /https:\/\/github\.com\/golam-sorwar\/QuireHut\/releases\/latest/);
+  assert.match(std, /\bAbort\b/);
+  assert.doesNotMatch(std, /inetc|NSISdl|curl|Invoke-WebRequest|powershell|URLDownload/i);
+  assert.match(common, /NSIS_HOOK_POSTINSTALL/);
+  assert.match(common, /NSIS_HOOK_POSTUNINSTALL/);
+});
+
+test('packaging and collection scripts produce both Windows installers with stable names', () => {
+  const pkg = readFileSync(join(root, 'scripts/package.mjs'), 'utf8');
+  const collect = readFileSync(join(root, 'scripts/collect.mjs'), 'utf8');
+  assert.match(pkg, /webviewInstallMode:\s*\{\s*type:\s*'skip'\s*\}/);
+  assert.match(pkg, /installer-standard\.nsh/);
+  assert.match(collect, /nsis:\s*'-setup\.exe'/);
+  assert.match(collect, /'nsis-standard':\s*'-standard-setup\.exe'/);
+});
+
+test('the Windows trial checks the standard upgrade before installing the full edition', () => {
+  const script = readFileSync(join(root, 'scripts/try-package.mjs'), 'utf8');
+  const standard = script.indexOf("run(file('-standard-setup.exe')");
+  const full = script.indexOf("run(file('-setup.exe')", standard);
+  assert.ok(standard >= 0 && full > standard);
+  const upgrade = script.slice(standard, full);
+  assert.match(upgrade, /execFileSync\(cli, \['--version'\]/);
+  assert.match(upgrade, /checkProfile\(kept, settings\(\), visits, history\(\)\)/);
+  assert.match(script.slice(full), /assert\.deepEqual\(installedPrograms\(\), standardPrograms/);
+});
+
+test('updater manifest uses the standard Windows installer and verifies signed version metadata', () => {
+  const { version } = JSON.parse(readFileSync(join(root, 'apps/desktop/package.json'), 'utf8'));
+  const dir = mkdtempSync(join(tmpdir(), 'qh-updates-'));
+  try {
+    const assets = [
+      'QuireHut-macos-apple-silicon.app.tar.gz',
+      'QuireHut-macos-intel.app.tar.gz',
+      'QuireHut-windows-x64-setup.exe',
+      'QuireHut-windows-x64-standard-setup.exe',
+      'QuireHut-linux-x64.AppImage',
+      'QuireHut-linux-x64.deb',
+    ];
+    const sig = Buffer.from(`untrusted comment\nAAAA\ntrusted comment: timestamp:1\tversion:${version}\tfile:test\nBBBB\n`).toString('base64');
+    for (const name of assets) {
+      writeFileSync(join(dir, name), 'payload');
+      writeFileSync(join(dir, `${name}.sig`), sig);
+    }
+    execFileSync('node', [join(root, 'scripts/updates.mjs'), dir], { cwd: root });
+    const feed = JSON.parse(readFileSync(join(dir, 'latest.json'), 'utf8'));
+    assert.equal(feed.version, version);
+    assert.match(feed.platforms['windows-x86_64'].url, /QuireHut-windows-x64-setup\.exe$/);
+    assert.match(feed.platforms['windows-x86_64-standard'].url, /QuireHut-windows-x64-standard-setup\.exe$/);
+    const meta = join(dir, 'assets.json');
+    for (const name of ['macos-intel.dmg', 'macos-apple-silicon.dmg', 'linux-x64-setup.tar.gz'])
+      writeFileSync(join(dir, 'QuireHut-' + name), 'fixture');
+    execFileSync('node', [join(root, 'scripts/release-meta.mjs'), '--dir', dir, '--version', version, '--out', meta]);
+    assert.equal(JSON.parse(readFileSync(meta)).assets['QuireHut-windows-x64-standard-setup.exe'].bytes, 7);
+    // Reject mismatched version comment.
+    const wrong = Buffer.from('untrusted comment\nAAAA\ntrusted comment: version:0.0.0\nBBBB\n').toString('base64');
+    writeFileSync(join(dir, 'QuireHut-windows-x64-standard-setup.exe.sig'), wrong);
+    assert.throws(() => execFileSync('node', [join(root, 'scripts/updates.mjs'), dir], { cwd: root, stdio: 'pipe' }));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('stronger Linux and Mac repacking preserves contents byte for byte', () => {
+  const pkg = readFileSync(join(root, 'scripts/package.mjs'), 'utf8');
+  assert.match(pkg, /-format', 'ULMO'/);
+  assert.match(pkg, /'-Zxz', '-z9'/);
+  assert.match(pkg, /'--root-owner-group'/);
+  assert.match(pkg, /'--appimage-offset'/);
+  assert.match(pkg, /'-all-root'/);
+  assert.equal(pkg.match(/'--no-dereference'/g)?.length, 2);
+  assert.doesNotMatch(pkg, /repackMacDmg\(process.env.APPLE_SIGNING_IDENTITY\)/);
+  assert.match(pkg, /'-comp', 'xz'/);
+  assert.match(pkg, /diff', \['-qr'/);
+
+  if (process.platform === 'darwin') {
+    const work = mkdtempSync(join(tmpdir(), 'qh-ulmo-test-'));
+    try {
+      const src = join(work, 'src');
+      mkdirSync(src);
+      // Repetitive text compresses significantly better with ULMO (LZMA) than UDZO (zlib).
+      writeFileSync(join(src, 'sample.txt'), 'QuireHut offline document engine\n'.repeat(120_000));
+      const udzo = join(work, 'udzo.dmg');
+      const ulmo = join(work, 'ulmo.dmg');
+      execFileSync('hdiutil', ['create', '-srcfolder', src, '-format', 'UDZO', '-ov', udzo], { stdio: 'pipe' });
+      execFileSync('hdiutil', ['convert', udzo, '-format', 'ULMO', '-o', ulmo], { stdio: 'pipe' });
+      assert.ok(statSync(ulmo).size < statSync(udzo).size, 'ULMO should be smaller than UDZO');
+      const mount = join(work, 'mount');
+      mkdirSync(mount);
+      execFileSync('hdiutil', ['attach', ulmo, '-nobrowse', '-mountpoint', mount], { stdio: 'pipe' });
+      try {
+        execFileSync('diff', ['-qr', src, mount], { stdio: 'pipe' });
+      } finally {
+        execFileSync('hdiutil', ['detach', mount], { stdio: 'pipe' });
+      }
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+  }
+});
+
+test('packaging works in a folder with spaces and signs that a shell would read', () => {
+  const work = mkdtempSync(join(tmpdir(), 'qh package & (test) %PATH% '));
+  try {
+    const exe = process.platform === 'win32' ? '.exe' : '';
+    const put = (file, text = '') => {
+      mkdirSync(dirname(join(work, file)), { recursive: true });
+      writeFileSync(join(work, file), text);
+    };
+    mkdirSync(join(work, 'scripts'), { recursive: true });
+    copyFileSync(join(root, 'scripts/package.mjs'), join(work, 'scripts/package.mjs'));
+    put('packaging/engines.json', JSON.stringify({ languages: 'eng' }));
+    // Stand-ins that only write down how they were started.
+    const note = (name) => `require('node:fs').appendFileSync(${JSON.stringify(join(work, 'calls.txt'))}, JSON.stringify({ name: '${name}', args: process.argv.slice(2), cwd: process.cwd(), flags: process.env.CARGO_ENCODED_RUSTFLAGS, plain: process.env.RUSTFLAGS }) + '\\n');\n`;
+    for (const name of ['setup', 'tesseract', 'models', 'ffmpeg', 'notices'])
+      put(`scripts/${name}.mjs`, `import { createRequire } from 'node:module';\nconst require = createRequire(import.meta.url);\n${note(name)}`);
+    put('apps/desktop/node_modules/@tauri-apps/cli/tauri.js', note('tauri'));
+    put('apps/desktop/src-tauri/tauri.conf.json', '{}');
+    put(`vendor/tesseract/quirehut-tesseract${exe}`);
+    for (const name of ['ffmpeg', 'ffprobe']) put(`vendor/ffmpeg/quirehut-${name}${exe}`);
+    for (const name of ['worker', 'cli']) put(`target/release/quirehut-${name}${exe}`);
+
+    // A package format that needs no work of its own afterwards, on every system.
+    execFileSync(process.execPath, [join(work, 'scripts/package.mjs'), 'none & such'], {
+      env: { ...process.env, CARGO_ENCODED_RUSTFLAGS: undefined, RUSTFLAGS: '--cfg extra' },
+      stdio: 'pipe',
+    });
+    const calls = readFileSync(join(work, 'calls.txt'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+    assert.deepEqual(calls.map((c) => c.name), ['setup', 'tesseract', 'models', 'ffmpeg', 'notices', 'tauri', 'tauri']);
+    const [build, bundle] = calls.filter((c) => c.name === 'tauri');
+    assert.deepEqual(build.args.slice(0, 3), ['build', '--no-bundle', '--config']);
+    assert.deepEqual(build.args.slice(4, 6), ['--', '--locked']);
+    assert.deepEqual(bundle.args.slice(3), ['--bundles', 'none & such']);
+    const flags = build.flags.split('\x1f');
+    assert.deepEqual(flags.slice(0, 2), ['--cfg', 'extra']);
+    assert.match(flags[2], /^--remap-path-prefix=.* & \(test\) %PATH% .*=\/app$/);
+    assert.equal(flags.length, 4);
+    assert.equal(build.plain, undefined);
+    for (const call of [build, bundle]) {
+      const config = call.args[call.args.indexOf('--config') + 1];
+      assert.ok(config.includes(' & (test) %PATH% '), config);
+      assert.ok(JSON.parse(readFileSync(config, 'utf8')).bundle.resources);
+      assert.ok(existsSync(join(call.cwd, 'src-tauri/tauri.conf.json')), call.cwd);
+    }
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('no script hands its arguments to a shell', () => {
+  for (const dir of ['scripts', '.github', 'tests/fixtures', 'tests/ui'])
+    for (const file of readdirSync(join(root, dir)).filter((f) => f.endsWith('.mjs') && !f.endsWith('.test.mjs')))
+      assert.doesNotMatch(readFileSync(join(root, dir, file), 'utf8'), /\bshell:(?!\s*false)/, join(dir, file));
+});

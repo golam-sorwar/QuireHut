@@ -1,29 +1,7 @@
-import { deepStrictEqual, fail, rejects, strictEqual, throws } from 'node:assert';
+import { deepStrictEqual, doesNotMatch, fail, match, ok, rejects, strictEqual } from 'node:assert';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { capturedRead, planRetry, recover } from './ci-recover.mjs';
-
-test('only captured job logs and binary downloads request raw bytes on clients that support them', () => {
-  const modern = (command, args, options) => {
-    strictEqual(command, 'gh');
-    deepStrictEqual(args, ['api', '--allow-escape-sequences', '--help']);
-    strictEqual(options.stdio, 'ignore');
-    return { status: 0 };
-  };
-  const path = 'actions/jobs/123/logs';
-  const url = 'repos/golam-sorwar/QuireHut/';
-  deepStrictEqual(capturedRead(path, modern), ['api', '--allow-escape-sequences', url + path]);
-  deepStrictEqual(capturedRead(path, () => ({ status: 1 })), ['api', url + path]);
-  deepStrictEqual(capturedRead('releases/assets/7', modern), [
-    'api',
-    '--allow-escape-sequences',
-    '-H',
-    'Accept: application/octet-stream',
-    url + 'releases/assets/7',
-  ]);
-  for (const bad of ['actions/jobs/123/rerun', 'releases/assets/7?x=1', '../logs', 'actions/jobs/0/logs']) {
-    throws(() => capturedRead(bad, modern), /Expected a job log or release asset/);
-  }
-});
+import { planRetry, recover } from './ci-recover.mjs';
 
 const repo = { full_name: 'golam-sorwar/QuireHut' };
 const run = {
@@ -156,6 +134,52 @@ test('temporary transfer failures only count in a matching step with no other sa
   strictEqual(await planRetry(run, [download], log('ETIMEDOUT'.padEnd(8 * 1024 * 1024))), null);
 });
 
+test('an installation in the background may be repeated although the step that waits for it failed as well', async () => {
+  const failed = (name, start, end) => ({
+    name,
+    conclusion: 'failure',
+    started_at: '2026-01-01T12:00:' + start + 'Z',
+    completed_at: '2026-01-01T12:00:' + end + 'Z',
+  });
+  const waiting = failed('Wait for the checkers', '05', '06');
+  const plan = (steps, message = 'curl: (56) Connection reset by peer') =>
+    planRetry(run, [{ ...transfer('unused'), steps }, passed, result], log(message));
+  strictEqual((await plan([failed('Compiler tools', '00', '02')]))?.jobId, job.id);
+  strictEqual(await plan([failed('Compiler tools', '00', '02')], 'No package found'), null);
+
+  for (const name of ['macOS libraries and checkers', 'Windows checkers']) {
+    const install = failed(name, '00', '02');
+    strictEqual((await plan([install, waiting]))?.jobId, job.id);
+    strictEqual((await plan([install]))?.jobId, job.id);
+    for (const text of ['No package found', 'ECONNRESET checksum mismatch', 'ETIMEDOUT error: could not compile'])
+      strictEqual(await plan([install, waiting], text), null);
+    // The reason must be in the installation. The time of the waiting step does not count.
+    const later = (path) => (path.endsWith('/logs') ? '2026-01-01T12:00:05.5Z ECONNRESET' : []);
+    strictEqual(await planRetry(run, [{ ...transfer('unused'), steps: [install, waiting] }, result], later), null);
+    // Any other failure beside them is a real one until somebody has looked at it.
+    for (const other of ['Rust tests', 'Build the tests', 'Clippy', 'Compiler tools', 'Check fixtures before the tests']) {
+      for (const conclusion of ['failure', 'cancelled'])
+        strictEqual(await plan([install, { ...failed(other, '02', '04'), conclusion }, waiting]), null);
+      strictEqual(await plan([failed(other, '00', '02'), waiting]), null, other);
+    }
+    for (const conclusion of ['cancelled', 'timed_out']) {
+      strictEqual(await plan([{ ...install, conclusion }, waiting]), null);
+      if (conclusion === 'cancelled') strictEqual(await plan([install, { ...waiting, conclusion }]), null);
+    }
+  }
+  strictEqual(await plan([failed('macOS libraries and checkers', '00', '02'), failed('Windows checkers', '00', '02'), waiting]), null);
+  // Alone it says nothing about the cause, whatever stands in its log.
+  strictEqual(await plan([{ ...waiting, started_at: '2026-01-01T12:00:00Z' }]), null);
+  strictEqual(await plan([waiting, waiting]), null);
+
+  // The names are those of the workflow.
+  const steps = readFileSync('.github/workflows/ci.yml', 'utf8').split(/\n(?=      - )/);
+  const names = (key) => steps.filter((step) => step.includes('\n        ' + key)).map((step) => step.match(/name: (.+)/)[1]);
+  deepStrictEqual(names('background: true'), ['macOS libraries and checkers', 'Windows checkers']);
+  deepStrictEqual(names('wait-all:'), ['Wait for the checkers']);
+  strictEqual(steps.filter((step) => step.includes('- name: Compiler tools\n')).length, 1);
+});
+
 test('a release plan must prove that publication and draft writes never ran', async () => {
   const release = { ...run, path: '.github/workflows/release.yml' };
   const draft = { ...job, id: 70, name: 'draft', conclusion: 'skipped' };
@@ -179,7 +203,38 @@ test('a release plan must prove that publication and draft writes never ran', as
     const plan = await planRetry(release, [{ ...download, steps: [...download.steps, write] }, publish], log('ECONNRESET'));
     strictEqual(plan?.jobId, conclusion === 'skipped' ? job.id : undefined);
   }
+  // Waiting for CI writes nothing, so an interrupted runner may repeat it. Its verdict may not.
+  const waiting = { ...job, name: 'wait-for-ci' };
+  strictEqual((await planRetry(release, [waiting, draft, publish], unavailable)).jobId, job.id);
+  const refused = { ...transfer('Wait until CI is green on this commit'), name: 'wait-for-ci' };
+  strictEqual(await planRetry(release, [refused, draft, publish], log('HTTP 502')), null);
   await recover(release, { get: fail, wait: fail, retry: fail });
+});
+
+test('a failed cache clean-up never hides a real failure and never stops the recovery of a missing Mac', async () => {
+  const gate = { ...result, steps: [{ name: 'Require every selected check to succeed', conclusion: 'failure' }] };
+  const release = { ...run, path: '.github/workflows/release.yml' };
+  const skipped = (name, id) => ({ ...job, id, name, conclusion: 'skipped' });
+  const build = { ...job, name: 'build (macos-15, macos-apple-silicon)' };
+  const broken = transfer('Rust tests');
+  for (const conclusion of ['failure', 'cancelled']) {
+    for (const name of ['caches', 'caches-lint', 'caches (test)']) {
+      const caches = { ...job, id: 40, name, conclusion, runner_id: 9, steps: [{ name: 'Delete', conclusion }] };
+      strictEqual((await planRetry(run, [job, passed, gate, caches], unavailable))?.jobId, job.id);
+      strictEqual((await planRetry({ ...run, conclusion: 'cancelled' }, [job, passed, caches], unavailable))?.jobId, job.id);
+      const other = [skipped('draft', 41), skipped('publish', 42), caches];
+      strictEqual((await planRetry(release, [build, ...other], unavailable))?.jobId, job.id);
+
+      // Everything else is judged as if the clean-up did not exist. On its own it is no reason to repeat anything.
+      strictEqual(await planRetry(run, [broken, gate, caches], log('assertion failed')), null);
+      strictEqual(await planRetry(run, [job, { ...broken, id: 43, name: 'preflight' }, gate, caches], unavailable), null);
+      strictEqual(await planRetry(release, [{ ...build, ...broken, name: build.name }, ...other], log('assertion failed')), null);
+      strictEqual(await planRetry(run, [passed, caches], fail), null);
+      strictEqual(await planRetry(release, [{ ...build, conclusion: 'success' }, ...other], fail), null);
+      for (const other of ['test (caches)', 'cachesx', 'lint-caches'])
+        strictEqual(await planRetry(run, [job, gate, { ...caches, name: other }], unavailable), null);
+    }
+  }
 });
 
 // Model an API that retains successful jobs while replacing the interrupted job on each attempt.
@@ -424,6 +479,8 @@ function trial(branch = 'work/fix-mac-release-bundle') {
     { ...passed, name: 'build-windows (windows-2022, windows-x64)', id: 15 },
     { ...job, name: 'draft', id: 16, conclusion: 'skipped' },
     { ...job, name: 'publish', id: 17, conclusion: 'skipped' },
+    { ...passed, name: 'try-linux (ubuntu-24.04, linux-x64)', id: 20 },
+    { ...passed, name: 'try-windows (windows-2022, windows-x64)', id: 21 },
   ];
   const artifacts = [
     'media-windows-x64',
@@ -431,6 +488,9 @@ function trial(branch = 'work/fix-mac-release-bundle') {
     'installer-linux-x64',
     'installer-windows-x64',
     'tried-linux-x64-attempt-1',
+    'engine-log-macos-apple-silicon-attempt-1',
+    'tools-linux-x64',
+    'tools-windows-x64',
   ].map((name) => ({ name, expired: false, size_in_bytes: 100 }));
   const state = {
     trigger,
@@ -474,8 +534,30 @@ test('an owner trial can recover an unassigned installer job on the current work
   const windows = trial();
   [windows.jobs[0].name, windows.jobs[4].name] = [windows.jobs[4].name, windows.jobs[0].name];
   windows.artifacts[3].name = 'installer-macos-apple-silicon';
+  windows.artifacts.pop();
+  windows.jobs.pop();
   await recover(windows.trigger, windows);
   deepStrictEqual(windows.posts, [10]);
+});
+
+test('a job that recovery may ignore can neither fail a run nor hold up a check, a draft or a publication', () => {
+  for (const file of ['ci', 'release']) {
+    const jobs = readFileSync('.github/workflows/' + file + '.yml', 'utf8').split('\njobs:\n')[1].split(/\n(?=  [\w-]+:\n)/);
+    for (const text of jobs) {
+      const [, name] = text.match(/^\s*([\w-]+):/);
+      if (/^caches(?:$|-)/.test(name)) match(text, /\n    continue-on-error: true\n/, name);
+      else doesNotMatch(text.match(/\n    needs: .*/)?.[0] ?? '', /\bcaches\b/, name);
+    }
+  }
+});
+
+test('a trial on main is recovered whatever became of its cache clean-up', async () => {
+  for (const conclusion of ['success', 'failure', 'skipped']) {
+    const s = trial('main');
+    s.jobs.push({ ...passed, name: 'caches', id: 18, conclusion }, { ...passed, name: 'caches-build', id: 19, conclusion });
+    await recover(s.trigger, s);
+    deepStrictEqual(s.posts, [10]);
+  }
 });
 
 test('media recovery requires the dependent Windows job to have produced no payload', async () => {
@@ -487,10 +569,44 @@ test('media recovery requires the dependent Windows job to have produced no payl
     if (!retained) {
       s.jobs[4].conclusion = 'skipped';
       s.artifacts.splice(2, 1);
+      s.artifacts.pop();
     }
     await recover(s.trigger, s);
     deepStrictEqual(s.posts, retained ? [] : [10]);
   }
+});
+
+test('an interrupted trial of an installer is repeated without building the installer again', async () => {
+  for (const [at, target] of [
+    [7, 'linux'],
+    [8, 'windows'],
+  ]) {
+    const s = trial();
+    // The Mac was built, and the machine that should try the other installer never came.
+    [s.jobs[0].name, s.jobs[at].name] = [s.jobs[at].name, s.jobs[0].name];
+    ok(s.jobs[0].name.startsWith('try-' + target));
+    s.artifacts.push({ ...s.artifacts[0], name: 'installer-macos-apple-silicon' });
+    await recover(s.trigger, s);
+    deepStrictEqual(s.posts, [10]);
+
+    // Without the installer of the build there is nothing to try again.
+    const lost = trial();
+    [lost.jobs[0].name, lost.jobs[at].name] = [lost.jobs[at].name, lost.jobs[0].name];
+    lost.artifacts.push({ ...lost.artifacts[0], name: 'installer-macos-apple-silicon' });
+    lost.artifacts.splice(
+      lost.artifacts.findIndex((a) => a.name === 'tools-' + target + '-x64'),
+      1,
+    );
+    await recover(lost.trigger, lost);
+    deepStrictEqual(lost.posts, []);
+  }
+  // An installer that does not work is no interruption.
+  const release = { ...run, path: '.github/workflows/release.yml' };
+  const others = ['draft', 'publish'].map((name, i) => ({ ...job, id: 30 + i, name, conclusion: 'skipped' }));
+  const failed = { ...transfer('Install it and try it'), name: 'try-windows (windows-2022, windows-x64)' };
+  strictEqual(await planRetry(release, [failed, ...others], log('ETIMEDOUT')), null);
+  const download = { ...transfer('Run actions/download-artifact@v8'), name: failed.name };
+  strictEqual((await planRetry(release, [download, ...others], log('ECONNRESET')))?.jobId, job.id);
 });
 
 test('release events without an owner trial never enter the recovery loop', async () => {
@@ -526,6 +642,7 @@ test('owner trial recovery stops when evidence changes or an artifact would coll
     (s) => s.artifacts.splice(0, 1),
     (s) => s.artifacts.push({ ...s.artifacts[0], name: 'installer-macos-apple-silicon' }),
     (s) => s.artifacts.push({ ...s.artifacts[0], name: 'tried-macos-apple-silicon-attempt-2' }),
+    (s) => s.artifacts.push({ ...s.artifacts[0], name: 'engine-log-macos-apple-silicon-attempt-2' }),
   ]) {
     const s = trial();
     let waited = false;

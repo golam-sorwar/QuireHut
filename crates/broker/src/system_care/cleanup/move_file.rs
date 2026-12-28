@@ -1,6 +1,6 @@
 //! An exclusive same-volume rename preserves file identity, permissions and extended attributes.
 //! There is deliberately no copy, replace or recursive-delete fallback.
-use super::{changed, invalid, File, Identity, Path, Result, Target};
+use super::{changed, invalid, File, Identity, Locked, Path, Result, Target};
 use std::fs;
 
 // Restore remains possible if a project has appeared since the move. Preview
@@ -222,8 +222,7 @@ pub(super) fn move_one(from: &Target, to: &Target) -> Result<()> {
     if !plain(from) || !plain(to) || from.identity != to.identity {
         return Err(invalid());
     }
-    let source = from.open()?;
-    source.try_lock().map_err(|_| changed())?;
+    let source = Locked::exclusive(from.open()?).ok_or_else(changed)?;
     to.parent.check()?;
     if !matches!(fs::symlink_metadata(to.path()),Err(e) if e.kind()==std::io::ErrorKind::NotFound) {
         return Err(changed());
@@ -272,8 +271,7 @@ pub(super) fn discard(held: &Target) -> Result<()> {
 #[cfg(unix)]
 fn remove_verified(held: &Target) -> Result<()> {
     use std::{os::fd::AsRawFd, os::unix::fs::MetadataExt};
-    let original = held.open()?;
-    original.try_lock().map_err(|_| changed())?;
+    let original = Locked::exclusive(held.open()?).ok_or_else(changed)?;
     let isolated = pending(held);
     let name = std::ffi::CString::new(isolated.leaf.as_bytes()).map_err(|_| invalid())?;
     held.identity.check(&held.path())?;

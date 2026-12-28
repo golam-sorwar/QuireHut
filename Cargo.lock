@@ -1835,7 +1835,7 @@ dependencies = [
 
 [[package]]
 name = "ff-broker"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "ff-core",
  "ff-export",
@@ -1858,7 +1858,7 @@ dependencies = [
 
 [[package]]
 name = "ff-cli"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "clap",
  "ff-broker",
@@ -1877,7 +1877,7 @@ dependencies = [
 
 [[package]]
 name = "ff-convert"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "base64 0.23.1",
  "crc32fast",
@@ -1909,7 +1909,7 @@ dependencies = [
 
 [[package]]
 name = "ff-core"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1919,7 +1919,7 @@ dependencies = [
 
 [[package]]
 name = "ff-export"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "ff-core",
  "flate2",
@@ -1937,7 +1937,7 @@ dependencies = [
 
 [[package]]
 name = "ff-harness"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "ff-broker",
  "serde_json",
@@ -1945,7 +1945,7 @@ dependencies = [
 
 [[package]]
 name = "ff-imaging"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "avif-serialize",
  "ff-core",
@@ -1974,7 +1974,7 @@ dependencies = [
 
 [[package]]
 name = "ff-jobs"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "ff-core",
  "ff-export",
@@ -1988,7 +1988,7 @@ dependencies = [
 
 [[package]]
 name = "ff-mail"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "base64 0.22.1",
  "ff-core",
@@ -2003,7 +2003,7 @@ dependencies = [
 
 [[package]]
 name = "ff-pdf"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "cms",
  "der",
@@ -2033,7 +2033,7 @@ dependencies = [
 
 [[package]]
 name = "ff-resize"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "fast_image_resize",
  "image",
@@ -2041,11 +2041,11 @@ dependencies = [
 
 [[package]]
 name = "ff-translate"
-version = "1.1.0"
+version = "1.2.0"
 
 [[package]]
 name = "ff-worker"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "ff-convert",
  "ff-core",
@@ -4891,7 +4891,7 @@ dependencies = [
 
 [[package]]
 name = "quirehut-desktop"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "arboard",
  "ff-broker",

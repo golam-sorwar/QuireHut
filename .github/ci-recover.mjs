@@ -1,38 +1,17 @@
 // Treat run metadata, annotations and logs as data only. No PR files or artifacts enter this job.
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { readJobLog } from './job-log.mjs';
 
 const repo = 'golam-sorwar/QuireHut';
-// Logs may include colour codes and installers contain arbitrary bytes. Only
-// use these arguments with a pipe or a file. Older clients lack the flag.
-export function capturedRead(path, probe = spawnSync) {
-  const asset = /^releases\/assets\/[1-9]\d*$/.test(path);
-  if (!asset && !/^actions\/jobs\/[1-9]\d*\/logs$/.test(path)) throw new Error('Expected a job log or release asset');
-  const flag = '--allow-escape-sequences';
-  const supports = probe('gh', ['api', flag, '--help'], { stdio: 'ignore', timeout: 5000 }).status === 0;
-  const headers = asset ? ['-H', 'Accept: application/octet-stream'] : [];
-  return ['api', ...(supports ? [flag] : []), ...headers, 'repos/' + repo + '/' + path];
-}
-
-export function jobLog(path) {
-  if (!path.endsWith('/logs')) throw new Error('Expected a job log');
-  // Do not include an untrusted response in a command error or workflow log.
-  const result = spawnSync('gh', capturedRead(path), {
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'ignore'],
-    maxBuffer: 8 * 1024 * 1024,
-    timeout: 60000,
-  });
-  if (result.error || result.status !== 0) throw new Error('Could not read the complete job log');
-  return result.stdout;
-}
-
 const ci = '.github/workflows/ci.yml';
 const release = '.github/workflows/release.yml';
 const owner = repo.split('/')[0];
 const delays = [120, 300, 600];
+// Jobs that delete old caches change neither a verdict nor an installer, and no other job may need them.
+const cleanup = /^caches(?:$|[ -])/;
 const id = (n) => Number.isSafeInteger(n) && n > 0;
 const interruptedRun = (run) => run.conclusion === 'failure' || run.conclusion === 'cancelled';
 const never = [
@@ -45,6 +24,7 @@ const runnerFailure = /^The (?:hosted )?runner .* lost communication with the se
 const transfer = new Set([
   'Set up job',
   'Test runner',
+  'Compiler tools',
   'Windows checkers',
   'Linux libraries and checkers',
   'macOS libraries and checkers',
@@ -56,6 +36,8 @@ const transfer = new Set([
   'Run pnpm install --frozen-lockfile',
   'Install Mac tools for compiling FFmpeg',
 ]);
+// These are installed in the background. When one fails, the step that waits for it fails as well.
+const background = new Set(['Windows checkers', 'macOS libraries and checkers']);
 const install = /^Run (?:rustup toolchain install|sudo apt-get|choco install) /;
 const action = /^Run (?:actions\/(?:checkout|setup-node|setup-python|upload-artifact|download-artifact)|pnpm\/action-setup)@/;
 const interrupted =
@@ -66,7 +48,10 @@ async function cause(job, get, cancelled) {
   if (!Array.isArray(annotations) || annotations.length >= 100 || annotations.some((a) => unsafe(a.message) || unsafe(a.title)))
     return null;
   const failures = annotations.filter((a) => a.annotation_level === 'failure' && a.path === '.github');
-  const steps = job.steps.filter((step) => ['failure', 'cancelled'].includes(step.conclusion));
+  let steps = job.steps.filter((step) => ['failure', 'cancelled'].includes(step.conclusion));
+  // Only these two count as one failure. Any other failed step still prevents a repetition.
+  if (steps.some((step) => background.has(step.name) && step.conclusion === 'failure'))
+    steps = steps.filter((step) => step.name !== 'Wait for the checkers' || step.conclusion !== 'failure');
   // A capacity notice on its own can also accompany a manual cancellation.
   const unassigned = !job.steps.length && job.runner_id === 0 && !job.runner_name;
   const capacity = failures.find(
@@ -141,7 +126,8 @@ async function trialArtifacts(run, jobs, get) {
   const targets = new Set();
   const expected = new Set();
   for (const job of jobs) {
-    if (job.conclusion === 'skipped' || job.name === 'plan') continue;
+    // A trial of an installer leaves nothing but diagnostics.
+    if (job.conclusion === 'skipped' || /^(?:plan$|try-(?:linux|windows) \()/.test(job.name) || cleanup.test(job.name)) continue;
     if (job.name === 'media') {
       if (job.conclusion === 'success') {
         expected.add('media-windows-x64');
@@ -153,13 +139,16 @@ async function trialArtifacts(run, jobs, get) {
       )?.[1];
       if (!target || targets.has(target) || (target === 'windows-x64' && media?.conclusion !== 'success')) return false;
       targets.add(target);
-      if (job.conclusion === 'success') expected.add('installer-' + target);
+      if (job.conclusion === 'success') {
+        expected.add('installer-' + target);
+        if (!target.startsWith('macos-')) expected.add('tools-' + target);
+      }
     }
   }
   const page = await get('actions/runs/' + run.id + '/artifacts?per_page=100');
   if (page.artifacts.length !== page.total_count) return false;
   for (const artifact of page.artifacts) {
-    const diagnostic = artifact.name.match(/^tried-[a-z0-9-]+-attempt-([1-9]\d*)$/);
+    const diagnostic = artifact.name.match(/^(?:tried|engine-log)-[a-z0-9-]+-attempt-([1-9]\d*)$/);
     if (diagnostic && Number(diagnostic[1]) <= run.run_attempt) continue;
     if (artifact.expired !== false || !id(artifact.size_in_bytes) || !expected.delete(artifact.name)) return false;
   }
@@ -198,13 +187,13 @@ export async function planRetry(run, jobs, get) {
     }
   } else if (run.path !== ci) return null;
 
-  const failed = jobs.filter((j) => !['skipped', 'success'].includes(j.conclusion));
+  const failed = jobs.filter((j) => !cleanup.test(j.name) && !['skipped', 'success'].includes(j.conclusion));
   const cancelled = run.conclusion === 'cancelled';
   if (cancelled && failed.length !== 1) return null;
   const targets = failed.filter(
     (j) => !(run.path === ci && j.name === 'CI result' && j.conclusion === 'failure' && failed.length > 1),
   );
-  // Both Mac jobs can exhaust the hosted queue together. A failed-jobs
+  // Several jobs can exhaust the hosted queue together. A failed-jobs
   // request is safe only when the gate is the sole additional failure.
   if (run.path === ci && targets.length > 1 && !cancelled) {
     const gate = failed.find((j) => j.name === 'CI result' && j.conclusion === 'failure');
@@ -224,7 +213,7 @@ export async function planRetry(run, jobs, get) {
   // A parallel failure of unknown origin must be investigated before anything is repeated.
   if (targets.length !== 1 || !['failure', 'cancelled'].includes(targets[0].conclusion)) return null;
   const job = targets[0];
-  if (run.path !== ci && !/^(?:media|build(?:-intel|-windows)? \(.+\)|draft)$/.test(job.name)) return null;
+  if (run.path !== ci && !/^(?:media|(?:build(?:-intel|-windows)?|try-(?:linux|windows)) \(.+\)|wait-for-ci|draft)$/.test(job.name)) return null;
   const reason = await cause(job, get, cancelled);
   return reason ? { jobId: job.id, delaySeconds, reason } : null;
 }
@@ -367,7 +356,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const { workflow_run: trigger } = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
   try {
     await recover(trigger, {
-      get: (path) => (path.endsWith('/logs') ? jobLog(path) : JSON.parse(api(path))),
+      get: (path) => (path.endsWith('/logs') ? readJobLog(repo, path.split('/')[2]) : JSON.parse(api(path))),
       retry: (job) => api(`actions/jobs/${job}/rerun`, 'POST'),
       retryFailed: (run) => api(`actions/runs/${run}/rerun-failed-jobs`, 'POST'),
     });

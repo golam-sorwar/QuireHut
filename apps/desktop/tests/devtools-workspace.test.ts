@@ -1,5 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { nextTick } from 'vue';
 import { BASE64_MAX_INPUT_BYTES, runBase64 } from '@/lib/devtools/base64';
 import {
@@ -14,6 +14,9 @@ import { DEV_TOOLS, searchDevTools } from '@/lib/devtools';
 import { findTools } from '@/lib/tools';
 import { unsaved } from '@/lib/store';
 import DevToolsView from '@/views/DevToolsView.vue';
+import { everyToolReady } from './devtools-ready';
+
+beforeAll(everyToolReady);
 
 const mockBridge = vi.hoisted(() => ({ calls: [] as [string, any][], copied: [] as string[] }));
 vi.mock('@/lib/bridge', async (real) => ({
@@ -190,16 +193,16 @@ describe('Base64 pure helper', () => {
 });
 
 describe('merged navigation mapping', () => {
-  it('keeps JSON Studio at row 1 and Email Sandbox at row 7 with all 8 shortcuts intact', () => {
+  it('keeps JSON Studio first and all 8 developer tool shortcuts intact in workflow order', () => {
     expect(DEV_TOOLS.map((t) => t.id)).toEqual([
       'structured',
       'text',
-      'utilities',
       'logs-env',
       'http-jwt',
-      'design',
       'email',
       'codes',
+      'design',
+      'utilities',
     ]);
     expect(workspaceGroupForTool('structured')).toBe('json');
     expect(workspaceGroupForTool('codegen')).toBe('json');

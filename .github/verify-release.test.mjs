@@ -54,6 +54,8 @@ test('manual promotion is owner-only and automation must have explicit live auth
   }
   env.EXPECTED_SHA = sha;
   env.PUBLISH = 'false';
+  for (const run of [undefined, '', '0', '4 or 5']) assert.throws(() => authorize({ ...env, CI_RUN: run }, version, get));
+  env.CI_RUN = '4';
   authorize(env, version, get);
   releases = [{ tag_name: 'v1.0.0', draft: true }];
   assert.throws(() => authorize(env, version, get));
@@ -96,7 +98,7 @@ test('draft inventory must contain exactly the expected files and release notes'
     body: 'notes',
     assets,
   };
-  assert.equal(files.length, 16);
+  assert.equal(files.length, 18);
   checkAssets(draft, version, sha, false, 'notes');
   for (const invalid of [
     { assets: assets.slice(1) },
@@ -116,24 +118,43 @@ test('each installer needs a successful launch and signing step in the accepted 
     'build (macos-15, macos-apple-silicon)',
     'build-intel (macos-15-intel, macos-intel)',
     'build-windows (windows-2022, windows-x64)',
+    'try-linux (ubuntu-24.04, linux-x64)',
+    'try-windows (windows-2022, windows-x64)',
+    'wait-for-ci',
     'draft',
-  ].map((name) => ({
-    name,
-    run_attempt: 2,
-    conclusion: 'success',
-    steps: ['Install it and try it', 'Sign the Tauri updater package', 'Test the Linux setup wizard'].map((name) => ({
-      name,
-      conclusion: 'success',
-    })),
-  }));
+  ].map((name) => {
+    const sign = ['Sign the Tauri updater package'];
+    const attempt = ['Install it and try it', 'Exercise local tools with the installed worker'];
+    const steps = name.startsWith('try-')
+      ? ['Check the downloaded files against the checksums of the build', ...attempt]
+      : name.includes('macos')
+        ? [...sign, ...attempt]
+        : name.startsWith('build')
+          ? sign
+          : [];
+    if (name.startsWith('try-linux')) steps.push('Test the Linux setup wizard');
+    return { name, run_attempt: 2, conclusion: 'success', steps: steps.map((name) => ({ name, conclusion: 'success' })) };
+  });
   checkJobs(jobs, 2);
-  assert.throws(() => checkJobs(jobs.slice(1), 2));
+  for (const { name } of jobs)
+    assert.throws(() =>
+      checkJobs(
+        jobs.filter((job) => job.name !== name),
+        2,
+      ),
+    );
   assert.throws(() => checkJobs([...jobs, jobs[0]], 2));
   jobs[2].run_attempt = 1;
   assert.throws(() => checkJobs(jobs, 2));
   jobs[2].run_attempt = 2;
-  jobs[2].steps[2].conclusion = 'skipped';
-  assert.throws(() => checkJobs(jobs, 2));
+  checkJobs(jobs, 2);
+  // Every one of these steps counts, in the job where it belongs.
+  for (const job of jobs)
+    for (const step of job.steps) {
+      step.conclusion = 'skipped';
+      assert.throws(() => checkJobs(jobs, 2), new RegExp(step.name), job.name);
+      step.conclusion = 'success';
+    }
 });
 
 test('the draft log must record every digest exactly once in checksum order', () => {
@@ -173,6 +194,7 @@ test('installer trials must be requested by the owner on the current main or a w
     { GITHUB_REF: 'refs/heads/external' },
     { GITHUB_SHA: 'b'.repeat(40) },
     { CONTROLLER: '23' },
+    { CI_RUN: '23' },
   ]) assert.throws(() => authorize({ ...env, ...change }, version, get));
   authorize({ ...env, GITHUB_TRIGGERING_ACTOR: 'github-actions[bot]', GITHUB_RUN_ATTEMPT: '2' }, version, get);
 });

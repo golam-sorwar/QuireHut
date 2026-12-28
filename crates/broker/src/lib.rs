@@ -5,6 +5,7 @@ mod command;
 mod history;
 mod local;
 mod markdown;
+mod places;
 mod print;
 mod publish;
 mod recovery;
@@ -18,6 +19,7 @@ pub use command::{Command, Compared, ComparedSide, Event, Reply, Saved, ScratchP
 pub use ff_export::files::natural;
 pub use history::{HistoryItem, Visit};
 pub use markdown::{MarkdownAsk, MarkdownChange, MarkdownFile, MarkdownOpened, MarkdownReply, MarkdownSaved};
+pub use places::{FilePlaces, FileRefStatus, PlaceReview, ReadingPlace};
 pub use publish::{MarkdownFormat, MarkdownStage, MarkdownStaged, Publishing};
 pub use recovery::Unsaved;
 pub use settings::{SavedRecipe, Settings, WatchRule};

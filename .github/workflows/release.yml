@@ -12,6 +12,10 @@ on:
         description: Run ID supplied only by Prepare and Publish Release
         type: string
         default: ''
+      ci_run:
+        description: CI run ID supplied only by Prepare and Publish Release
+        type: string
+        default: ''
       intel:
         description: Include Intel Mac in a trial (always included for drafts and publishing)
         type: boolean
@@ -54,6 +58,7 @@ concurrency:
   group: release-${{ github.ref }}-${{ inputs.publish && 'promote' || inputs.draft && 'draft' || inputs.intel && 'trial-intel' || 'trial' }}
   cancel-in-progress: ${{ !inputs.draft && !inputs.publish }}
 env:
+  CI_RUN: ${{ inputs.ci_run }}
   CONTROLLER: ${{ inputs.controller }}
   DRAFT: ${{ inputs.draft }}
   EXPECTED_SHA: ${{ inputs.expected_sha }}
@@ -134,6 +139,14 @@ jobs:
         run: |
           sudo apt-get -o Acquire::Retries=3 update && sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends g++-mingw-w64-x86-64-posix nasm meson ninja-build pkgconf
           node scripts/ffmpeg.mjs windows-x64
+      - name: Keep the engine build log after a failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: engine-log-media-windows-x64-attempt-${{ github.run_attempt }}
+          path: vendor/logs/
+          if-no-files-found: ignore
+          retention-days: 7
       - run: |
           node scripts/ffmpeg.mjs --sources "$RUNNER_TEMP/sources"
           mkdir installers
@@ -165,6 +178,9 @@ jobs:
           - { os: macos-15, name: macos-apple-silicon }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
+    # A Mac sets nothing here, and an empty value does not replace that of Linux.
+    outputs:
+      linux_x64: ${{ steps.sums.outputs.sums }}
     defaults: &defaults
       run:
         shell: bash
@@ -181,7 +197,7 @@ jobs:
           cache: pnpm
           cache-dependency-path: apps/desktop/pnpm-lock.yaml
       - if: runner.os == 'Linux'
-        run: sudo apt-get -o Acquire::Retries=3 update && sudo apt-get -o Acquire::Retries=3 install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libheif-dev nasm meson ninja-build pkgconf xvfb python3-gi gir1.2-gtk-3.0
+        run: sudo apt-get -o Acquire::Retries=3 update && sudo apt-get -o Acquire::Retries=3 install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libheif-dev nasm meson ninja-build pkgconf squashfs-tools
       - if: runner.os == 'Windows'
         run: choco install -y nasm && echo "C:\Program Files\NASM" >> "$GITHUB_PATH"
       - run: rustup toolchain install 1.100.1 --profile minimal
@@ -271,6 +287,14 @@ jobs:
           node scripts/setup.mjs
           node scripts/tesseract.mjs
           node scripts/models.mjs bundle vendor/models restore restore-gentle
+      - name: Keep the engine build log after a failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: engine-log-${{ matrix.name }}-attempt-${{ github.run_attempt }}
+          path: vendor/logs/
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Save the native OCR engine
         if: github.ref == 'refs/heads/main' && steps.ocr.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
@@ -326,7 +350,17 @@ jobs:
           else
             node scripts/package.mjs
           fi
+      # The Rust cache is saved at the end of a job that succeeds, or when this variable is set. From here
+      # on the libraries are complete, so a failure in signing or testing does not cost them. An unfinished
+      # build is not saved: the key would be taken, and an entry is never replaced under the same key.
+      - name: Keep the compiled libraries even if a later step fails
+        if: github.ref == 'refs/heads/main'
+        run: echo "CACHE_ON_FAILURE=true" >> "$GITHUB_ENV"
       - run: node scripts/collect.mjs ${{ matrix.name }}
+      - name: Check package and asset sizes
+        run: |
+          node scripts/size-guard.mjs --dir apps/desktop/dist --target desktop-dist --max-growth-bytes 3000000 --summary
+          node scripts/size-guard.mjs --package installers --target ${{ matrix.name }} --max-growth-bytes 3000000 --allow-missing-baseline --summary
       # Sign the final updater payload only. No signing secrets reach the build or the installer tests.
       - name: Sign the Tauri updater package
         env:
@@ -346,10 +380,11 @@ jobs:
               COPYFILE_DISABLE=1 tar -czf "$asset" -C target/release/bundle/macos QuireHut.app
               ;;
             Linux) asset="$base.AppImage" ;;
-            Windows) asset="$base-setup.exe" ;;
+            Windows) asset="$base-standard-setup.exe" ;;
             *) exit 1 ;;
           esac
           assets=("$asset")
+          if [[ "$RUNNER_OS" == Windows ]]; then assets+=("$base-setup.exe"); fi
           if [[ "$RUNNER_OS" == Linux ]]; then assets+=("$base.deb"); fi
           version=$(node -p "require('./apps/desktop/package.json').version")
           for asset in "${assets[@]}"; do
@@ -382,16 +417,27 @@ jobs:
           }
           NODE
           done
-      - name: Test the Linux setup wizard
-        if: runner.os == 'Linux'
-        run: |
-          tar xzf installers/QuireHut-linux-x64-setup.tar.gz -C "$RUNNER_TEMP"
-          cd "$RUNNER_TEMP/QuireHut-Setup"
-          xvfb-run -a /usr/bin/python3 "$GITHUB_WORKSPACE/scripts/test-linux-setup.py"
-      - name: Install it and try it
+      # A Mac tries its own installer here. The others only build, and a job of its own tries the uploaded files,
+      # so that a trial can be repeated without a new build.
+      - &try
+        name: Install it and try it
+        if: runner.os == 'macOS' || startsWith(github.job, 'try-')
         run: node scripts/try-package.mjs ${{ matrix.name }}
-      - uses: actions/upload-artifact@v7
-        if: always()
+      - &try-offline
+        name: Exercise local tools with the installed worker
+        if: runner.os == 'macOS' || startsWith(github.job, 'try-')
+        env: { FF_PROFILE: release }
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            node scripts/test-offline.mjs --cli /usr/bin/quirehut-cli
+          elif [[ "$RUNNER_OS" == macOS ]]; then
+            node scripts/test-offline.mjs --cli /Applications/QuireHut.app/Contents/MacOS/quirehut-cli
+          else
+            node scripts/test-offline.mjs --cli "$LOCALAPPDATA/QuireHut/quirehut-cli.exe"
+          fi
+      - &tried
+        uses: actions/upload-artifact@v7
+        if: always() && (runner.os == 'macOS' || startsWith(github.job, 'try-'))
         with:
           name: tried-${{ matrix.name }}-attempt-${{ github.run_attempt }}
           path: tried/
@@ -405,6 +451,31 @@ jobs:
           path: installers/
           if-no-files-found: error
           retention-days: 7
+      # The trial also drives the installed worker through this program and the page. Neither is released.
+      # An archive keeps the permission to run it.
+      - name: Pack the tools of the trial
+        if: runner.os != 'macOS'
+        run: |
+          mkdir tools
+          tar -czf tools/tools.tar.gz target/release/ff-harness${{ runner.os == 'Windows' && '.exe' || '' }} apps/desktop/dist
+      - uses: actions/upload-artifact@v7
+        if: runner.os != 'macOS'
+        with:
+          name: tools-${{ matrix.name }}
+          compression-level: 0
+          path: tools/
+          if-no-files-found: error
+          retention-days: 7
+      # Last, so that a trial only starts when all of its files were uploaded.
+      - name: Record the checksums of the installers for their trial
+        if: runner.os != 'macOS'
+        id: sums
+        run: |
+          {
+            echo "sums<<END"
+            (cd installers && sha256sum -- *)
+            echo "END"
+          } >> "$GITHUB_OUTPUT"
   build-intel:
     needs: plan
     if: ${{ !inputs.publish && (inputs.intel || inputs.draft) }}
@@ -425,13 +496,159 @@ jobs:
           - { os: windows-2022, name: windows-x64 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
+    outputs:
+      windows_x64: ${{ steps.sums.outputs.sums }}
     defaults: *defaults
     steps: *steps
+  # A fresh machine without the libraries and programs of the build, as on the computer of a person.
+  try-linux:
+    # This starts when the Mac of the same matrix has ended too, but a Mac that failed or was never assigned
+    # does not prevent it.
+    if: ${{ !cancelled() && !inputs.publish && needs.build.outputs.linux_x64 != '' }}
+    needs: build
+    strategy:
+      matrix:
+        include:
+          - { os: ubuntu-24.04, name: linux-x64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults: *defaults
+    steps: &try-steps
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v7
+        with: { node-version: 26, package-manager-cache: false }
+      - uses: actions/download-artifact@v8
+        with:
+          name: installer-${{ matrix.name }}
+          path: installers
+      - name: Check the downloaded files against the checksums of the build
+        run: |
+          export LC_ALL=C
+          printf '%s\n' "$SUMS" > installers.sums
+          (cd installers && sha256sum --check --strict ../installers.sums)
+          # A file without a recorded checksum was not part of the build.
+          diff <(sed -E 's/^[0-9a-f]{64} [ *]//' installers.sums | sort) <(ls -A installers | sort)
+        env:
+          SUMS: ${{ needs.build.outputs.linux_x64 || needs.build-windows.outputs.windows_x64 }}
+      # An upload takes the permission to run. Only this file needs it back: apt reads the package, and both
+      # archives keep the permissions of the programs in them. What is released is the upload, not this copy.
+      - name: Allow the downloaded AppImage to run
+        if: runner.os == 'Linux'
+        run: |
+          chmod +x installers/QuireHut-linux-x64.AppImage
+          (cd installers && sha256sum --check --strict ../installers.sums)
+      - uses: actions/download-artifact@v8
+        with:
+          name: tools-${{ matrix.name }}
+          path: tools
+      - run: tar -xzf tools/tools.tar.gz
+      - if: runner.os == 'Linux'
+        run: sudo apt-get -o Acquire::Retries=3 update && sudo apt-get -o Acquire::Retries=3 install -y lsof xvfb python3-gi gir1.2-gtk-3.0
+      - name: Test the Linux setup wizard
+        if: runner.os == 'Linux'
+        run: |
+          tar xzf installers/QuireHut-linux-x64-setup.tar.gz -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP/QuireHut-Setup"
+          xvfb-run -a /usr/bin/python3 "$GITHUB_WORKSPACE/scripts/test-linux-setup.py"
+      - *try
+      - *try-offline
+      - *tried
+  try-windows:
+    if: ${{ !inputs.publish }}
+    needs: build-windows
+    strategy:
+      matrix:
+        include:
+          - { os: windows-2022, name: windows-x64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults: *defaults
+    steps: *try-steps
 
+  # A cache entry is stored when its job ends, so deleting the one it replaces needs jobs of its own. No
+  # installer and no draft waits for them.
+  caches-build:
+    needs: build
+    if: github.ref == 'refs/heads/main' && !inputs.publish && !cancelled()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    continue-on-error: true
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - &cleaner
+        uses: actions/checkout@v7
+        timeout-minutes: 1
+        continue-on-error: true
+        with: { persist-credentials: false }
+      - name: Delete replaced Rust entries
+        timeout-minutes: 1
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/ci-caches.mjs linux-x64-build macos-apple-silicon-build
+  caches-windows:
+    needs: build-windows
+    if: github.ref == 'refs/heads/main' && !inputs.publish && !cancelled()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    continue-on-error: true
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - *cleaner
+      - name: Delete replaced Rust entries
+        timeout-minutes: 1
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/ci-caches.mjs windows-x64-build
+  caches-intel:
+    needs: build-intel
+    if: github.ref == 'refs/heads/main' && !inputs.publish && !cancelled() && needs.build-intel.result != 'skipped'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    continue-on-error: true
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - *cleaner
+      - name: Delete replaced Rust entries
+        timeout-minutes: 1
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/ci-caches.mjs macos-intel-build
+  # The release controller builds the installers while CI still runs. This job starts after the last
+  # installer, so that a missing Mac can be recovered at once. It waits outside the group release-write
+  # and can only read. The wait also ends when the controller stops or main moves.
+  wait-for-ci:
+    if: ${{ inputs.draft && !inputs.publish }}
+    needs: [media, build, build-intel, build-windows, try-linux, try-windows]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 255
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - name: Wait until CI is green on this commit
+        if: inputs.controller != ''
+        run: scripts/publish.sh --wait-ci
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Leave the CI check of a manual draft to its publication
+        if: inputs.controller == ''
+        run: echo "This draft was started by hand. Its CI run is checked before publication." >> "$GITHUB_STEP_SUMMARY"
   # The owner looks at the draft, then promotes that exact run without rebuilding.
   draft:
     if: ${{ inputs.draft && !inputs.publish }}
-    needs: [media, build, build-intel, build-windows]
+    needs: [media, build, build-intel, build-windows, try-linux, try-windows, wait-for-ci]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     concurrency: { group: release-write, cancel-in-progress: false }
@@ -457,6 +674,8 @@ jobs:
           title="QuireHut ${tag#v}"
           states=$(gh release list --limit 100 --json tagName --jq ".[] | select(.tagName == \"$tag\") | .tagName")
           [[ -z "$states" ]] || { echo "::error::A release for $tag already exists."; exit 1; }
+          # CI may have been repeated since the wait ended. Nothing may stand between this look and the write.
+          if [[ -n "$CONTROLLER" ]]; then scripts/publish.sh --check-ci; fi
           gh release create "$tag" --draft --target "$GITHUB_SHA" --title "$title" --notes-file docs/release-notes.md all/*
           draft_id=$(gh release view "$tag" --json databaseId --jq .databaseId)
           manifest_sha=$(sha256sum all/SHA256SUMS.txt | awk '{print $1}')
@@ -532,7 +751,7 @@ jobs:
             zip="$tmp/$name.zip"
             dest="$tmp/$name"
             mkdir -p "$dest"
-            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$zip"
+            node .github/download-asset.mjs artifact "$id" "$zip"
             python3 - "$zip" "$dest" <<'PY'
           import os, stat, sys, zipfile
           zip_path, dest = sys.argv[1], sys.argv[2]
@@ -569,6 +788,7 @@ jobs:
             "all/QuireHut-macos-apple-silicon.app.tar.gz"
             "all/QuireHut-macos-intel.app.tar.gz"
             "all/QuireHut-windows-x64-setup.exe"
+            "all/QuireHut-windows-x64-standard-setup.exe"
             "all/QuireHut-linux-x64.AppImage"
             "all/QuireHut-linux-x64.deb"
           )

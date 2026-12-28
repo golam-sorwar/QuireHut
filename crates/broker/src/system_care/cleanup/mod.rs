@@ -54,6 +54,35 @@ fn now() -> u64 {
         .unwrap_or_default()
         .as_millis() as u64
 }
+/// An open file with its lock. A program that is just being started holds a copy of every open file until
+/// it runs. If we only closed ours, the lock would stay for that long, and the next step would take it for
+/// the lock of somebody else. So give it back first, on every way out.
+struct Locked(File);
+
+impl Locked {
+    fn exclusive(file: File) -> Option<Self> {
+        file.try_lock().ok()?;
+        Some(Self(file))
+    }
+    fn shared(file: File) -> Option<Self> {
+        file.try_lock_shared().ok()?;
+        Some(Self(file))
+    }
+}
+
+impl std::ops::Deref for Locked {
+    type Target = File;
+    fn deref(&self) -> &File {
+        &self.0
+    }
+}
+
+impl Drop for Locked {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 fn valid_id(id: &str) -> bool {
     id.len() == 32 && id.bytes().all(|c| c.is_ascii_hexdigit())
 }
@@ -887,7 +916,7 @@ fn vault(config: &Path, create: bool) -> Result<Root> {
     }
     Root::new(&path)
 }
-fn lock_vault(root: &Root) -> Result<File> {
+fn lock_vault(root: &Root) -> Result<Locked> {
     root.check()?;
     let path = root.path.join("lock");
     if fs::symlink_metadata(&path).is_ok_and(|m| !m.is_file() || !ordinary(&m)) {
@@ -899,8 +928,7 @@ fn lock_vault(root: &Root) -> Result<File> {
         .read(true)
         .write(true)
         .open(path)?;
-    f.try_lock().map_err(|_| invalid())?;
-    Ok(f)
+    Locked::exclusive(f).ok_or_else(invalid)
 }
 fn read_receipt(root: &Root, batch: &str) -> Result<(Root, Receipt)> {
     if !valid_id(batch) {
@@ -970,6 +998,38 @@ fn tidy(dir: &Root) {
     }
 }
 
+/// A second program with a copy of an open file, as one that is being started has.
+#[cfg(test)]
+struct Starting(std::process::Child);
+#[cfg(test)]
+fn starting(file: &File) -> Starting {
+    use std::process::{Command, Stdio};
+    let mut program = if cfg!(windows) {
+        let mut wait = Command::new("ping");
+        wait.args(["-n", "60", "127.0.0.1"]);
+        wait
+    } else {
+        let mut wait = Command::new("sleep");
+        wait.arg("60");
+        wait
+    };
+    program.stdin(file.try_clone().unwrap()).stdout(Stdio::null());
+    Starting(program.spawn().unwrap())
+}
+#[cfg(test)]
+impl Starting {
+    fn runs(&mut self) -> bool {
+        self.0.try_wait().unwrap().is_none()
+    }
+}
+#[cfg(test)]
+impl Drop for Starting {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -997,6 +1057,29 @@ mod tests {
             assert!(protected_source(kind));
         }
         assert!(!protected_source(Kind::Npm));
+    }
+
+    #[test]
+    fn a_lock_ends_on_every_way_out_while_another_program_is_being_started() {
+        let home = tempfile::tempdir().unwrap();
+        let root = vault(home.path(), true).unwrap();
+        for way in ["finished", "error", "cancelled", "panic"] {
+            let mut other = None;
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<()> {
+                let lock = lock_vault(&root)?;
+                other = Some(starting(&lock));
+                assert!(lock_vault(&root).is_err(), "the work under it still goes on");
+                match way {
+                    "finished" => Ok(()),
+                    "error" => Err(changed()),
+                    "cancelled" => Err(FfError::Cancelled),
+                    _ => panic!("a made-up fault"),
+                }
+            }));
+            assert_eq!(matches!(result, Ok(Ok(()))), way == "finished");
+            assert!(other.as_mut().unwrap().runs());
+            assert!(lock_vault(&root).is_ok(), "{way}");
+        }
     }
 
     #[test]

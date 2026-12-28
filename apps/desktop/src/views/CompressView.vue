@@ -7,6 +7,7 @@ import type { OpenedFile } from '@/bindings/OpenedFile';
 import type { Operation } from '@/bindings/Operation';
 import AppIcon from '@/components/AppIcon.vue';
 import CompareSplit from '@/components/CompareSplit.vue';
+import NextSteps from '@/components/NextSteps.vue';
 import CopyResult from '@/components/CopyResult.vue';
 import FileList from '@/components/FileList.vue';
 import SegmentedControl from '@/components/SegmentedControl.vue';
@@ -179,6 +180,13 @@ useShortcuts({
             hint="Sharper coloured text, larger file"
           />
           <ToggleSwitch v-model="v.details" label="Remove personal details" hint="Location, camera and author information" />
+          <p v-if="format === 'avif'" class="hint">
+            {{
+              (info?.width ?? 0) * (info?.height ?? 0) >= 4_000_000
+                ? 'Large AVIF photos can take a few seconds to encode.'
+                : 'AVIF encoding takes a moment longer than JPG or WebP.'
+            }}
+          </p>
         </template>
         <div v-if="beforeError || afterError" class="note bad" role="alert">{{ beforeError || afterError }}</div>
         <div v-if="blocked" class="note warn"><AppIcon name="info" :size="18" />{{ blocked }}</div>
@@ -206,6 +214,7 @@ useShortcuts({
           <AppIcon name="save" />{{ saving ? 'Saving…' : 'Save a copy' }}
         </button>
         <CopyResult v-if="output" :handle="output.handle" :disabled="!ready" />
+        <NextSteps v-if="output" source="picture" :outputs="[output]" :disabled="!ready" />
         <button type="button" class="link centre" @click="openTool('batch')">Compress many images at once</button>
       </footer>
     </aside>

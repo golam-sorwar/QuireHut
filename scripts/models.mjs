@@ -8,7 +8,8 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { retryDownload } from './download.mjs';
 import { gunzipSync, inflateRawSync } from 'node:zlib';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -17,18 +18,16 @@ const texts = 'https://storage.googleapis.com/moz-fx-translations-data--303e-pro
 const pictures = 'https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/';
 const sha = (b) => createHash('sha256').update(b).digest('hex');
 
-async function get(url) {
-  for (let i = 0; ; i++) {
-    try {
-      const r = await fetch(url);
-      if (!r.ok) throw new Error(`${r.status} for ${url}`);
-      const b = Buffer.from(await r.arrayBuffer());
-      return b[0] === 0x1f && b[1] === 0x8b ? gunzipSync(b) : b;
-    } catch (e) {
-      if (i === 3) throw e;
-      await new Promise((ok) => setTimeout(ok, 1000 << i));
+export async function get(url, request = fetch, pause) {
+  const b = await retryDownload(async () => {
+    const response = await request(url);
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw Object.assign(new Error(response.status + ' for ' + url), { httpStatus: response.status });
     }
-  }
+    return Buffer.from(await response.arrayBuffer());
+  }, pause);
+  return b[0] === 0x1f && b[1] === 0x8b ? gunzipSync(b) : b;
 }
 
 /** Files of a ZIP archive, by name. */
@@ -194,10 +193,12 @@ async function bundle(folder, only) {
   writeFileSync(join(folder, 'LICENCES.txt'), `${about.join('\n')}\n\n${mine}`);
 }
 
-const [what, ...rest] = process.argv.slice(2);
-if (what === 'bundle' && rest.length) await bundle(resolve(rest[0]), rest.slice(1));
-else if (what === 'list' && !rest.length) await list();
-else {
-  console.error('Use: models.mjs bundle <folder> [identifier…], or models.mjs list');
-  process.exitCode = 2;
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const [what, ...rest] = process.argv.slice(2);
+  if (what === 'bundle' && rest.length) await bundle(resolve(rest[0]), rest.slice(1));
+  else if (what === 'list' && !rest.length) await list();
+  else {
+    console.error('Use: models.mjs bundle <folder> [identifier…], or models.mjs list');
+    process.exitCode = 2;
+  }
 }

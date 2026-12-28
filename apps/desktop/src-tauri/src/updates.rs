@@ -41,7 +41,7 @@ fn allowed(version: &str, url: &tauri::Url) -> bool {
     let file = match (std::env::consts::OS, std::env::consts::ARCH) {
         ("macos", "aarch64") => "macos-apple-silicon.app.tar.gz",
         ("macos", "x86_64") => "macos-intel.app.tar.gz",
-        ("windows", "x86_64") => "windows-x64-setup.exe",
+        ("windows", "x86_64") => "windows-x64-standard-setup.exe",
         ("linux", "x86_64") if matches!(bundle_type(), Some(BundleType::Deb)) => "linux-x64.deb",
         ("linux", "x86_64") => "linux-x64.AppImage",
         _ => return false,
@@ -83,11 +83,11 @@ fn failure(e: Error) -> &'static str {
 #[tauri::command]
 pub async fn check_update(app: AppHandle, state: State<'_, Updates>) -> Result<Option<Offer>> {
     let mut slot = state.package.try_lock().map_err(|_| "busy")?;
-    let updater = app
-        .updater_builder()
-        .timeout(Duration::from_secs(25))
-        .build()
-        .map_err(failure)?;
+    let builder = app.updater_builder().timeout(Duration::from_secs(25));
+    // Older clients accept only the full installer's URL on the default target.
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    let builder = builder.target("windows-x86_64-standard");
+    let updater = builder.build().map_err(failure)?;
     let Some(mut release) = updater.check().await.map_err(failure)? else {
         *slot = None;
         return Ok(None);
@@ -480,6 +480,12 @@ mod tests {
     use std::io::Seek;
     #[test]
     fn only_a_versioned_github_asset_is_allowed() {
+        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+        {
+            let base = "https://github.com/golam-sorwar/QuireHut/releases/download/v2.0.0/QuireHut-windows-x64";
+            assert!(allowed("2.0.0", &format!("{base}-standard-setup.exe").parse().unwrap()));
+            assert!(!allowed("2.0.0", &format!("{base}-setup.exe").parse().unwrap()));
+        }
         for url in [
             "https://example.org/update",
             "https://github.com/golam-sorwar/QuireHut/releases/download/v1.0.0/QuireHut-macos-apple-silicon.app.tar.gz",

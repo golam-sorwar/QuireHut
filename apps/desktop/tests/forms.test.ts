@@ -614,7 +614,7 @@ describe('building a form', () => {
 });
 
 describe('PDF command bar and inspector', () => {
-  function documentView(visualSignature = false) {
+  function documentView(visualSignature = false, stubEditPanel = true) {
     bridge.reply = { page: () => ({ kind: 'text', fields: [field('Name')], blocks: [] }) };
     const info = {
       type: 'pdf',
@@ -640,7 +640,7 @@ describe('PDF command bar and inspector', () => {
     const w = mount(PdfEditor, {
       attachTo: document.body,
       props: { tab },
-      global: { stubs: { PageView: true, TileSurface: true, DocumentPanel: true, EditPanel: true } },
+      global: { stubs: { PageView: true, TileSurface: true, DocumentPanel: true, EditPanel: stubEditPanel } },
     });
     return {
       tab,
@@ -712,6 +712,38 @@ describe('PDF command bar and inspector', () => {
       close();
     }
   });
+  it('keeps signed documents free of repeated banners while reading, editing and filling', async () => {
+    const { tab, w, close } = documentView(false, false);
+    try {
+      if (tab.session.info.type !== 'pdf') throw Error();
+      tab.session.info.signed = true;
+      const warnings = () =>
+        w
+          .findAll('.note.warn')
+          .map((note) => note.text())
+          .join(' ');
+      for (const mode of ['view', 'edit', 'form'] as const) {
+        await modeSetters.get(tab.id)!(mode);
+        await flushPromises();
+        expect(tab.mode).toBe(mode);
+        expect.soft(warnings(), mode).not.toMatch(/sign(?:ed|ature)/i);
+      }
+      const ed = editors.get(tab.id)!;
+      ed.entries.Name = 'Example';
+      await flushPromises();
+      expect(warnings()).not.toMatch(/sign(?:ed|ature)/i);
+      delete ed.entries.Name;
+      await flushPromises();
+      await w
+        .findAll('button')
+        .find((b) => b.text() === 'Make entries permanent')!
+        .trigger('click');
+      expect(w.get('.note.warn[role="status"]').text()).toContain('original signature');
+    } finally {
+      close();
+    }
+  });
+
   it('offers at most three relevant actions and only checks signed documents', async () => {
     const { tab, w, close } = documentView();
     try {

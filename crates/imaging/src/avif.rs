@@ -432,16 +432,27 @@ fn ten([r, g, b]: [f32; 3], kr: f32, kb: f32) -> [u16; 3] {
     ]
 }
 
-/// Writes a still picture. Every picture is stored with 10 bits; `colour` names what its numbers mean.
+/// Writes a still picture. 16-bit and HDR inputs keep 10-bit depth; 8-bit inputs use 8-bit depth and faster
+/// presets for large photos so encoding finishes quickly within the memory budget.
 pub fn encode(img: &DynamicImage, quality: u8, colour: Option<(u16, u16)>, exif: Option<Vec<u8>>) -> Result<Vec<u8>> {
     use avif_serialize::constants as code;
     use rgb::FromSlice;
     let fail = |e: &dyn std::fmt::Display| FfError::damaged(format!("encoder: {e}"));
     let (w, h) = (img.width() as usize, img.height() as usize);
-    let e = ravif::Encoder::new()
+    let pixels = w.saturating_mul(h);
+    let deep = matches!(img, DynamicImage::ImageRgba16(_));
+    let mut e = ravif::Encoder::new()
         .with_quality(quality as f32)
         .with_alpha_quality(100.0)
-        .with_speed(6);
+        .with_speed(speed_for(pixels));
+    if !deep {
+        e = e.with_bit_depth(ravif::BitDepth::Eight);
+    }
+    if pixels >= 4_000_000 {
+        // Bound tile concurrency on large photos so encoder buffers stay well under the memory budget.
+        let threads = std::thread::available_parallelism().map_or(2, |n| n.get().clamp(1, 4));
+        e = e.with_num_threads(Some(threads));
+    }
     let wide = matches!(colour, Some((9, _)));
     let made = match img {
         DynamicImage::ImageRgba16(i) => {
@@ -460,6 +471,8 @@ pub fn encode(img: &DynamicImage, quality: u8, colour: Option<(u16, u16)>, exif:
             };
             e.encode_raw_planes_10_bit(w, h, planes, alpha, ravif::PixelRange::Full, m)
         }
+        DynamicImage::ImageRgb8(i) => e.encode_rgb(ravif::Img::new(i.as_raw().as_rgb(), w, h)),
+        DynamicImage::ImageRgba8(i) => e.encode_rgba(ravif::Img::new(i.as_raw().as_rgba(), w, h)),
         i => {
             let px = i.to_rgba8();
             e.encode_rgba(ravif::Img::new(px.as_raw().as_rgba(), w, h))
@@ -476,7 +489,6 @@ pub fn encode(img: &DynamicImage, quality: u8, colour: Option<(u16, u16)>, exif:
     let alpha = c.alpha(c.primary).map(|a| c.data(a)).transpose()?;
     let mut out = avif_serialize::Aviffy::new();
     if let Some((primaries, transfer)) = colour {
-        let deep = matches!(img, DynamicImage::ImageRgba16(_));
         let matrix = if wide && deep { 9 } else { 6 };
         rename(&mut data, matrix, primaries as u8, transfer as u8);
         out.set_color_primaries(match primaries {
@@ -499,7 +511,7 @@ pub fn encode(img: &DynamicImage, quality: u8, colour: Option<(u16, u16)>, exif:
     if let Some(e) = exif {
         out.set_exif(e);
     }
-    Ok(out.to_vec(&data, alpha.as_deref(), w as u32, h as u32, 10))
+    Ok(out.to_vec(&data, alpha.as_deref(), w as u32, h as u32, if deep { 10 } else { 8 }))
 }
 
 /// Picture data names its colours too, next to each other and at any bit: primaries, transfer, matrix. Readers that
@@ -516,5 +528,45 @@ fn rename(data: &mut [u8], matrix: u8, primaries: u8, transfer: u8) {
         let (byte, bit) = ((at + i) / 8, 7 - (at + i) % 8);
         let v = (word(primaries, transfer) >> (24 - i) & 1) as u8;
         data[byte] = data[byte] & !(1 << bit) | v << bit;
+    }
+}
+
+/// Chooses encoder speed by pixel count so large photos finish quickly without growing noticeably.
+fn speed_for(pixels: usize) -> u8 {
+    if pixels >= 4_000_000 {
+        9
+    } else if pixels >= 1_000_000 {
+        8
+    } else {
+        6
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::compare;
+
+    #[test]
+    fn large_photos_choose_faster_speed_steps() {
+        assert_eq!(speed_for(640 * 480), 6);
+        assert_eq!(speed_for(1600 * 1200), 8);
+        assert_eq!(speed_for(4000 * 3000), 9);
+    }
+
+    #[test]
+    fn eight_bit_rgb_encodes_cleanly_with_exif_and_low_pixel_difference() {
+        let rgb = ImageBuffer::from_fn(256, 192, |x, y| image::Rgb([(x as u8), (y as u8), ((x + y) / 2) as u8]));
+        let img = DynamicImage::ImageRgb8(rgb);
+        let exif = b"MM\0*\0\0\0\x08\0\0\0\0\0\0".to_vec();
+        let bytes = encode(&img, 85, Some((1, 13)), Some(exif.clone())).unwrap();
+        let decoded = crate::decode::decode(&bytes, None).unwrap();
+        assert_eq!(decoded.size(), (256, 192));
+        assert_eq!(decoded.exif.as_deref(), Some(exif.as_slice()));
+        let mut png = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let orig = crate::decode::decode(png.get_ref(), None).unwrap();
+        let diff = compare::pictures(orig, decoded).unwrap();
+        assert!(diff.mean < 3.0, "unexpected AVIF colour shift: {}", diff.mean);
     }
 }

@@ -72,7 +72,7 @@ test('a designated owner PR must still have its exact approved head, base and su
     assert(!ready({}, {}, {}, checks));
 });
 
-test('the README and public site must account for all six downloads', () => {
+test('the README and public site must account for every download', () => {
   const metadata = JSON.parse(readFileSync('docs/.vitepress/release-assets.json'));
   const readme = readFileSync('README.md', 'utf8');
   assert.equal(sizes(readme, metadata), readme);
@@ -87,4 +87,43 @@ test('the README and public site must account for all six downloads', () => {
   assert(onSite(html, metadata));
   assert(!onSite(html.replace('.dmg"', '.old"'), metadata));
   assert(!onSite(html.replace(metadata.tag, 'obsolete'), metadata));
+});
+
+test('the README gets a row for the Standard Windows installer as soon as a release has one', () => {
+  const metadata = JSON.parse(readFileSync('docs/.vitepress/release-assets.json'));
+  const standard = 'QuireHut-windows-x64-standard-setup.exe';
+  const row = (line) => line.includes('/latest/download/' + standard + ')');
+  // The published page may have the row already.
+  const readme = readFileSync('README.md', 'utf8')
+    .split('\n')
+    .filter((line) => !row(line))
+    .join('\n');
+  delete metadata.assets[standard];
+  const before = sizes(readme, metadata);
+  assert(!before.includes(standard));
+
+  metadata.assets[standard] = { filename: standard, bytes: 170_000_000, size: '170 MB' };
+  const lines = sizes(readme, metadata).split('\n');
+  const at = lines.findIndex(row);
+  assert.equal(
+    lines[at],
+    '| **Windows** · PC with WebView2 | [Standard setup (.exe)](https://github.com/' +
+      repo +
+      '/releases/latest/download/' +
+      standard +
+      ') | 170 MB |',
+  );
+  assert(lines[at + 1].includes('/latest/download/QuireHut-windows-x64-setup.exe)'));
+  assert.equal(lines.filter((_, i) => i !== at).join('\n'), before, 'Nothing else changes');
+
+  // The next release only updates the size.
+  metadata.assets[standard].size = '171 MB';
+  const again = sizes(lines.join('\n'), metadata).split('\n');
+  assert.equal(again.filter(row).length, 1);
+  assert(again[at].endsWith(' 171 MB |'));
+
+  // A download that the README does not show, or that the release does not have, stops the update.
+  assert.throws(() => sizes(readme, { ...metadata, assets: { ...metadata.assets, 'QuireHut-other.exe': { size: '1 MB' } } }));
+  delete metadata.assets[standard];
+  assert.throws(() => sizes(lines.join('\n'), metadata));
 });

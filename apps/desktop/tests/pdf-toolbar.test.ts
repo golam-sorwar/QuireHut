@@ -1,0 +1,261 @@
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { flushPromises, mount } from '@vue/test-utils';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { reactive } from 'vue';
+import AppIcon from '@/components/AppIcon.vue';
+import { icons } from '@/lib/icons';
+import { editors } from '@/lib/carry';
+import { activeId, handovers, modeSetters, tabs, unsaved, type Tab } from '@/lib/store';
+
+vi.mock('@/lib/bridge', async (real) => ({
+  ...(await real<typeof import('@/lib/bridge')>()),
+  call: vi.fn(async (name: string) => {
+    if (name === 'filePlaces') return { id: 'doc-1', status: 'found', places: [], lastPage: null };
+    return null;
+  }),
+  windowDo: () => Promise.resolve(),
+  windowStays: () => Promise.resolve(true),
+  listen: () => Promise.resolve(),
+}));
+
+import PdfEditor from '@/views/PdfEditor.vue';
+
+const MODES = ['Read', 'Edit', 'Comment', 'Fill & Sign', 'Redact', 'Pages'] as const;
+
+function mountEditor(initialMode = 'view') {
+  const info = {
+    type: 'pdf' as const,
+    pages: [
+      { width: 612, height: 792, rotation: 0, label: '1' },
+      { width: 612, height: 792, rotation: 0, label: '2' },
+    ],
+    encrypted: false,
+    signed: false,
+    fonts: [],
+    formFields: 0,
+    attachments: [],
+    outline: [],
+  };
+  const tab = reactive({
+    kind: 'document',
+    id: 'pdf-toolbar-test',
+    title: 'report.pdf',
+    mode: initialMode,
+    session: { session: 's-toolbar', version: 1, bytes: 120_000, info },
+    file: { name: 'report.pdf', handle: 'handle-report' },
+  }) as unknown as Extract<Tab, { kind: 'document' }>;
+
+  tabs.push(tab);
+  activeId.value = tab.id;
+  const w = mount(PdfEditor, {
+    attachTo: document.body,
+    props: { tab },
+    global: { stubs: { PageView: true, TileSurface: true, DocumentPanel: true, EditPanel: true, PdfInspector: true } },
+  });
+
+  return {
+    tab,
+    w,
+    close() {
+      w.unmount();
+      tabs.splice(1);
+      activeId.value = 'home';
+      modeSetters.delete(tab.id);
+      handovers.delete(tab.id);
+      unsaved.delete(tab.id);
+      editors.delete(tab.id);
+    },
+  };
+}
+
+beforeEach(() => {
+  tabs.splice(1);
+});
+
+describe('PDF editor toolbar (ED-2)', () => {
+  it('turns each page even when another key arrives before the scroll event', async () => {
+    const { w, tab, close } = mountEditor();
+    try {
+      if (tab.session.info.type !== 'pdf') throw Error();
+      tab.session.info.pages.push({ ...tab.session.info.pages[0]!, label: '3' });
+      await flushPromises();
+      const pane = w.get<HTMLElement>('.pages.scroll');
+      let top = 0;
+      // The window moves immediately, but the browser can coalesce scroll events.
+      Object.defineProperties(pane.element, {
+        clientHeight: { value: 500 },
+        scrollTop: { get: () => top },
+        scrollTo: { value: (options: ScrollToOptions) => (top = options.top ?? top) },
+      });
+      const turn = async (key: string) => {
+        await pane.trigger('keydown', { key });
+        await flushPromises();
+      };
+      await turn('PageDown');
+      await turn('PageDown');
+      await pane.trigger('scroll');
+      expect(editors.get(tab.id)!.current.value).toBe(2);
+      await turn('PageUp');
+      await turn('PageUp');
+      await pane.trigger('scroll');
+      expect(editors.get(tab.id)!.current.value).toBe(0);
+    } finally {
+      close();
+    }
+  });
+
+  it('shows visible words beside every main mode button at a 1280 px window', async () => {
+    const { w, tab, close } = mountEditor();
+    try {
+      const strip = w.get('.strip[role="toolbar"]');
+      expect(strip.classes()).toContain('fit-900');
+      expect(strip.classes()).not.toContain('fit-1280');
+
+      const modeTabs = w.findAll('.strip .mode-tabs[role="tablist"] [role="tab"]');
+      expect(modeTabs).toHaveLength(MODES.length);
+      expect(modeTabs.map((b) => b.get('.bar-word').text())).toEqual([...MODES]);
+      expect(modeTabs.map((b) => b.attributes('aria-label'))).toEqual([...MODES]);
+      expect(modeTabs[0]!.attributes('aria-selected')).toBe('true');
+
+      // Keyboard navigation and selection on the tablist stay intact.
+      await modeTabs[0]!.trigger('keydown', { key: 'ArrowRight' });
+      expect(document.activeElement).toBe(modeTabs[1]!.element);
+      await modeTabs[1]!.trigger('click');
+      await flushPromises();
+      expect(tab.mode).toBe('edit');
+      expect(modeTabs[1]!.attributes('aria-selected')).toBe('true');
+
+      // The stylesheet does not gate mode words on a 1280 px container (which hides words at a 1280 px window beside the 208 px sidebar).
+      const here = dirname(fileURLToPath(import.meta.url));
+      const editorSource = readFileSync(resolve(here, '../src/views/PdfEditor.vue'), 'utf8');
+      expect(editorSource).not.toContain('fit-1280');
+      expect(editorSource).toContain('@container fit-900 (min-width: 900px)');
+      expect(editorSource).toContain('@container fit-900 not (min-width: 1020px)');
+    } finally {
+      close();
+    }
+  });
+
+  it('uses the speaker icon instead of the music note on Read aloud', async () => {
+    const { w, close } = mountEditor();
+    try {
+      const button = w.get('button[aria-label="Read aloud and reading tools"]');
+      const icon = button.findComponent(AppIcon);
+      expect(icon.props('name')).toBe('speaker');
+      expect(button.get('path').attributes('d')).toBe(icons.speaker);
+      expect(button.get('path').attributes('d')).not.toBe(icons.audio);
+
+      expect(button.attributes('aria-pressed')).toBe('false');
+      await button.trigger('click');
+      await flushPromises();
+      expect(button.attributes('aria-pressed')).toBe('true');
+    } finally {
+      close();
+    }
+  });
+
+  it('places rare document actions including Protect PDF cleanly under More', async () => {
+    const { w, close } = mountEditor();
+    try {
+      // Protect is no longer duplicated as a standalone top-bar button.
+      expect(w.find('.strip button.protect').exists()).toBe(false);
+
+      const moreTrigger = w.get('.strip button[aria-label="More"]');
+      await moreTrigger.trigger('click');
+      await flushPromises();
+
+      const items = w.findAll('.more [role="menu"] [role="menuitem"]');
+      const labels = items.map((item) => item.text().trim());
+      expect(labels).toContain('Compress PDF');
+      expect(labels).toContain('Protect PDF');
+      expect(labels).toContain('Recognise text');
+      expect(labels).toContain('Inspect');
+      expect(labels).toContain('Sign with a certificate');
+      expect(labels).toContain('Check signatures');
+      expect(labels).toContain('Remove hidden data');
+      expect(labels).toContain('Design form');
+
+      // Clicking Protect PDF closes the menu and opens the Protect tool.
+      const protectItem = items.find((item) => item.text().trim() === 'Protect PDF')!;
+      await protectItem.trigger('click');
+      await flushPromises();
+      expect(w.find('.more [role="menu"]').exists()).toBe(false);
+      expect(tabs.some((t) => t.kind === 'tool' && t.tool === 'protect')).toBe(true);
+    } finally {
+      close();
+    }
+  });
+
+  it('exposes every mode with visible words in the compact mode menu for narrow windows', async () => {
+    const { w, tab, close } = mountEditor();
+    try {
+      const trigger = w.get('.strip .mode-picker button.mode-trigger');
+      expect(trigger.attributes('aria-label')).toBe('Mode: Read');
+      expect(trigger.attributes('aria-haspopup')).toBe('menu');
+      expect(trigger.attributes('aria-expanded')).toBe('false');
+      // Uses .mode-word (not .bar-word) so the active mode word remains visible even below 900 px container width.
+      const word = trigger.get('.mode-word');
+      expect(word.text()).toBe('Read');
+      expect(word.classes()).not.toContain('bar-word');
+
+      // Opens with ArrowDown and focuses the checked mode.
+      await trigger.trigger('keydown', { key: 'ArrowDown' });
+      await flushPromises();
+      expect(trigger.attributes('aria-expanded')).toBe('true');
+
+      const items = w.findAll('.mode-picker [role="menu"] [role="menuitemradio"]');
+      expect(items).toHaveLength(MODES.length);
+      expect(items.map((item) => item.text().trim())).toEqual([...MODES]);
+      expect(items[0]!.attributes('aria-checked')).toBe('true');
+      expect(document.activeElement).toBe(items[0]!.element);
+
+      // Keyboard navigation through the menu and Escape back to trigger.
+      await items[0]!.trigger('keydown', { key: 'ArrowDown' });
+      expect(document.activeElement).toBe(items[1]!.element);
+      await items[1]!.trigger('keydown', { key: 'End' });
+      expect(document.activeElement).toBe(items[5]!.element);
+      await items[5]!.trigger('keydown', { key: 'Escape' });
+      await flushPromises();
+      expect(w.find('.mode-picker [role="menu"]').exists()).toBe(false);
+      expect(document.activeElement).toBe(trigger.element);
+
+      // Clicking a mode switches modes and updates the compact trigger label.
+      await trigger.trigger('click');
+      await flushPromises();
+      const fillItem = w
+        .findAll('.mode-picker [role="menu"] [role="menuitemradio"]')
+        .find((item) => item.text().trim() === 'Fill & Sign')!;
+      await fillItem.trigger('click');
+      await flushPromises();
+      expect(tab.mode).toBe('form');
+      expect(trigger.attributes('aria-label')).toBe('Mode: Fill & Sign');
+      expect(trigger.get('.mode-word').text()).toBe('Fill & Sign');
+      expect(w.find('.mode-picker [role="menu"]').exists()).toBe(false);
+
+      // Switching to Redact applies the redact visual cue on the compact trigger too.
+      await trigger.trigger('click');
+      await flushPromises();
+      const redactItem = w
+        .findAll('.mode-picker [role="menu"] [role="menuitemradio"]')
+        .find((item) => item.text().trim() === 'Redact')!;
+      await redactItem.trigger('click');
+      await flushPromises();
+      expect(tab.mode).toBe('redact');
+      expect(trigger.classes()).toContain('redact');
+      expect(trigger.get('.mode-word').text()).toBe('Redact');
+
+      // Opening More closes the compact mode menu so dropdowns never overlap.
+      await trigger.trigger('click');
+      await flushPromises();
+      expect(w.find('.mode-picker [role="menu"]').exists()).toBe(true);
+      await w.get('.strip button[aria-label="More"]').trigger('click');
+      await flushPromises();
+      expect(w.find('.mode-picker [role="menu"]').exists()).toBe(false);
+      expect(w.find('.more [role="menu"]').exists()).toBe(true);
+    } finally {
+      close();
+    }
+  });
+});

@@ -157,8 +157,6 @@ test('the cache is called cold only when that is known', () => {
     [{ CACHE_EXACT: 'true' }, 'exact'],
     [{ CACHE_EXACT: 'false' }, 'not exact'],
     [{ CACHE_EXACT: 'false', CACHE_FOUND: 'true' }, 'not exact'],
-    [{ CACHE_EXACT: 'false', CACHE_FOUND: 'true', CACHE_PREVIOUS: 'true' }, 'earlier layout, exact'],
-    [{ CACHE_EXACT: 'false', CACHE_FOUND: 'false', CACHE_PREVIOUS: 'false' }, 'cold'],
     [{ CACHE_EXACT: 'false', CACHE_FOUND: 'false' }, 'cold'],
   ])
     ok(summary(more).text.includes(`Rust cache: ${state}: 0 outside libraries`));

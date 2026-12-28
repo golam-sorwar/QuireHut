@@ -44,6 +44,15 @@ describe('File and volume checks', () => {
     expect(panel.text()).toContain('Viewer');
     expect(read.mock.calls).toEqual([['careVolumeUse']]);
   });
+  it('says that a file without a known app was only partly checked', async () => {
+    read.mockResolvedValueOnce({ ...example, applications: [], partial: true });
+    const panel = mount(FileUse, { props: { platform: 'macos', busy: false } });
+    await panel.get('[data-testid="sc-file-use"]').trigger('click');
+    await flushPromises();
+    expect(panel.text()).toContain('No app was identified in this check.');
+    expect(panel.text()).toContain('Only part of the list could be checked.');
+    expect(panel.text()).toContain('Other apps may still be using it.');
+  });
   it('distinguishes partial drive checks and does not promise safe ejection', async () => {
     read.mockResolvedValueOnce({ ...example, name: 'Selected drive', applications: [], partial: true, volume: true });
     const panel = mount(FileUse, { props: { platform: 'macos', busy: false } });

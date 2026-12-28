@@ -32,7 +32,7 @@ for (const [file, html] of pages) {
 console.log('Verified', checked, 'internal links and assets on', pages.size, 'pages')
 
 // Keep the guide, its shortcuts and older bookmarks aligned with the desktop picker.
-const catalogue = readFileSync('../apps/desktop/src/lib/devtools.ts', 'utf8').match(/export const DEV_TOOLS\b.*?\n\];/s)?.[0] ?? ''
+const catalogue = readFileSync('../apps/desktop/src/lib/devtools/catalogue.ts', 'utf8').match(/export const DEV_TOOLS\b.*?\n\];/s)?.[0] ?? ''
 const tools = [...catalogue.matchAll(/^\s+title: ['"]([^'"]+)['"]/gm)].map(([, title]) => title)
 const guide = pages.get('developer-tools.html')
 const cards = guide.match(/<ul [^>]*id="other-tools"[^>]*>(.*?)<\/ul>/s)?.[1] ?? ''
@@ -115,6 +115,11 @@ const expectedAssets = [
   'QuireHut-linux-x64.AppImage',
   'QuireHut-linux-x64-setup.tar.gz'
 ]
+// The latest public release may be older than the second Windows installer. A link to it would lead nowhere until then.
+const standard = 'QuireHut-windows-x64-standard-setup.exe'
+if (releaseAssets.assets?.[standard]) expectedAssets.push(standard)
+else if (pages.get('start.html').includes('/latest/download/' + standard)) throw new Error('A link to an installer that is not public yet')
+if (Object.keys(releaseAssets.assets ?? {}).length !== expectedAssets.length) throw new Error('Unexpected file in release-assets.json')
 if (!/^v\d+\.\d+\.\d+$/.test(releaseAssets.tag) || releaseAssets.tag !== 'v' + releaseAssets.version ||
     !/^\d{4}-\d{2}-\d{2}$/.test(releaseAssets.publishedAt)) {
   throw new Error('Invalid version or date in release-assets.json')

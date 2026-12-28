@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import AppIcon from '@/components/AppIcon.vue';
+import QuickLook from '@/components/QuickLook.vue';
 /** Rename, compare, sync, archives and offline transfer. The page keeps grants, never places. */
 import { computed, ref, shallowRef, watch } from 'vue';
 import type { Grant } from '@/bindings/Grant';
@@ -738,6 +739,7 @@ async function reviewOrCopy(apply: boolean) {
         <button type="button" class="btn" @click="chooseFiles">Choose files</button>
         <span class="muted">{{ files.length ? `${files.length} chosen` : 'No files chosen' }}</span>
       </div>
+      <QuickLook v-if="files.length" :files="files" />
       <fieldset>
         <legend>How to rename</legend>
         <label class="field"
@@ -943,6 +945,7 @@ async function reviewOrCopy(apply: boolean) {
           Create archive
         </button>
       </div>
+      <QuickLook v-if="packFiles.length" :files="packFiles" />
     </template>
 
     <template v-else>

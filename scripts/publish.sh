@@ -3,13 +3,15 @@
 # invoked on the exact current main commit for golam-sorwar/QuireHut, the referenced draft workflow
 # run and all its artifacts/jobs match and succeeded, a manual full CI run passed on the exact same
 # commit, the reconstructed SHA256SUMS.txt digest matches PROMOTE_MANIFEST_SHA256, and the draft
-# holds the exact verified 16-file release set. The version tag must not exist yet: GitHub would keep
+# holds the exact verified 18-file release set. The version tag must not exist yet: GitHub would keep
 # it where it is and publish the draft on that commit.
-# publish.sh --check-draft | --check-publish | <folder with the 16 release files>
+# A draft of the release controller uses the same check of CI: --check-ci looks once, --wait-ci until
+# the run is green. Neither writes anything.
+# publish.sh --check-draft | --wait-ci | --check-ci | --check-publish | <folder with the 18 release files>
 set -euo pipefail
 stop() { echo "::error::$*"; exit 1; }
 export LC_ALL=C
-(( $# == 1 )) || stop "Usage: publish.sh --check-draft | --check-publish | <folder>"
+(( $# == 1 )) || stop "Usage: publish.sh --check-draft | --wait-ci | --check-ci | --check-publish | <folder>"
 expected_repo="golam-sorwar/QuireHut"
 version=$(jq -er .version apps/desktop/package.json)
 tag="v$version"
@@ -27,11 +29,98 @@ check_unpublished() {
   [ "$stray" = false ] || stop "The tag $tag already exists. A draft would be published on its commit. Choose a new version."
 }
 
-check_unpublished
+required_ci_jobs=(
+  "CI result"
+  "preflight"
+  "lint (ubuntu-24.04, --features ff-worker/heif)"
+  "lint (windows-2022)"
+  "test (ubuntu-24.04, true, linux-x64)"
+  "test (macos-15, false, macos-apple-silicon)"
+  "test (windows-2022, false)"
+)
+
+# Never substitute a green run from another commit or an untrusted trigger.
+read_ci() {
+  ci_url="repos/$expected_repo/actions/workflows/ci.yml/runs?head_sha=$ci_sha&branch=main&event=workflow_dispatch"
+  runs=$(gh api "$ci_url")
+  state=$(jq -er 'if .total_count == 0 then "missing" else .workflow_runs[0].conclusion // "pending" end' <<< "$runs")
+}
+
+# Stops unless the newest run is complete and every required job passed.
+accept_ci() {
+  local ci_check jobs ci_jobs_total job_name job_state
+  ci_check=$(jq -r --arg sha "$ci_sha" '
+    .workflow_runs[0] |
+    if .path != ".github/workflows/ci.yml" then "wrong workflow (\(.path))"
+    elif .event != "workflow_dispatch" then "wrong event (\(.event))"
+    elif .head_branch != "main" then "wrong branch (\(.head_branch))"
+    elif .head_sha != $sha then "wrong commit (\(.head_sha))"
+    elif .status != "completed" then "status is \(.status)"
+    elif .conclusion != "success" then "conclusion is \(.conclusion)"
+    else "ok"
+    end' <<< "$runs")
+  [ "$ci_check" = ok ] || stop "CI run on $ci_sha rejected: $ci_check."
+  run_id=$(jq -er '.workflow_runs[0].id' <<< "$runs")
+  ci_attempt=$(jq -er '.workflow_runs[0].run_attempt' <<< "$runs")
+  [[ "$run_id" =~ ^[1-9][0-9]*$ && "$ci_attempt" =~ ^[1-9][0-9]*$ ]] || stop "Invalid CI run or attempt."
+  jobs=$(gh api "repos/$expected_repo/actions/runs/$run_id/attempts/$ci_attempt/jobs?per_page=100")
+  ci_jobs_total=$(jq -r '.total_count // (.jobs | length)' <<< "$jobs")
+  (( ci_jobs_total <= 100 )) || stop "CI run $run_id reported more than 100 jobs."
+  for job_name in "${required_ci_jobs[@]}"; do
+    job_state=$(jq -r --arg name "$job_name" '([.jobs[] | select(.name == $name)] | if length == 1 then .[0].conclusion // "pending" elif length == 0 then "missing" else "duplicate" end)' <<< "$jobs")
+    if [[ "$job_state" != success ]]; then
+      stop "Mandatory CI job '$job_name' on $ci_sha is $job_state. Run full manual CI on main before publishing."
+    fi
+  done
+  jq -e '.total_count == (.jobs | length)' <<< "$jobs" >/dev/null || stop "CI run $run_id returned an incomplete job list."
+}
+
+# Polling must stay below GitHub's hourly request limit. The step that writes a draft checks releases itself.
+[[ "$1" == --wait-ci || "$1" == --check-ci ]] || check_unpublished
 [[ "$1" != --check-draft ]] || exit 0
 
 [ "${GITHUB_REPOSITORY:-}" = "$expected_repo" ] || stop "Unexpected repository '${GITHUB_REPOSITORY:-}'. Only $expected_repo is published."
 [ "${GITHUB_REF:-}" = refs/heads/main ] || stop "Only the main branch is published."
+
+if [[ "$1" == --wait-ci || "$1" == --check-ci ]]; then
+  ci_sha="${GITHUB_SHA:-}"
+  [[ "$ci_sha" =~ ^[0-9a-f]{40}$ ]] || stop "GITHUB_SHA must be a full 40-character lowercase hex commit SHA."
+  [[ "${CONTROLLER:-}" =~ ^[1-9][0-9]*$ ]] || stop "CONTROLLER must be the run ID of the release controller."
+  [[ "${CI_RUN:-}" =~ ^[1-9][0-9]*$ ]] || stop "CI_RUN must be the run ID of the CI run the controller chose."
+fi
+
+if [[ "$1" == --check-ci ]]; then
+  node .github/release-authority.mjs || stop "The release controller stopped, main moved or their state could not be read."
+  read_ci
+  # Publication reads the newest run. With a second run, a draft could be stranded or judged by the wrong one.
+  newest=$(jq -r '.workflow_runs[0].id // "none"' <<< "$runs")
+  [ "$newest" = "$CI_RUN" ] || stop "The newest CI run on $ci_sha is $newest and not $CI_RUN."
+  if [[ "$state" != success ]]; then
+    echo "CI run $CI_RUN is not green: $state."
+    exit 75
+  fi
+  accept_ci
+  echo "CI run $run_id, attempt $ci_attempt, is green on $ci_sha."
+  exit 0
+fi
+
+# A failed run may still recover. The controller judges that, and the wait ends when it gives up.
+if [[ "$1" == --wait-ci ]]; then
+  limit=$(( $(date +%s) + 4 * 3600 ))
+  unsure=0
+  while :; do
+    code=0
+    bash "$0" --check-ci || code=$?
+    case "$code" in
+      0) exit 0 ;;
+      75) unsure=0 ;;
+      # One interrupted answer is no verdict, but it is never taken for a green run either.
+      *) (( ++unsure < 3 )) || stop "The CI run could not be confirmed. Nothing was written." ;;
+    esac
+    (( $(date +%s) < limit )) || stop "CI was not green within 4 hours. Nothing was written."
+    sleep 60
+  done
+fi
 
 [[ "${PROMOTE_RUN_ID:-}" =~ ^[1-9][0-9]*$ ]] || stop "PROMOTE_RUN_ID must be a positive integer run ID."
 [[ "${PROMOTE_RUN_ATTEMPT:-}" =~ ^[1-9][0-9]*$ ]] || stop "PROMOTE_RUN_ATTEMPT must be a positive integer attempt number."
@@ -74,6 +163,9 @@ required_draft_jobs=(
   "build (macos-15, macos-apple-silicon)"
   "build-intel (macos-15-intel, macos-intel)"
   "build-windows (windows-2022, windows-x64)"
+  "try-linux (ubuntu-24.04, linux-x64)"
+  "try-windows (windows-2022, windows-x64)"
+  "wait-for-ci"
   "draft"
 )
 draft_jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PROMOTE_RUN_ID/attempts/$PROMOTE_RUN_ATTEMPT/jobs?per_page=100")
@@ -111,47 +203,11 @@ for artifact_name in "${required_artifacts[@]}"; do
   fi
 done
 
-required_ci_jobs=(
-  "CI result"
-  "preflight"
-  "lint (ubuntu-24.04, --features ff-worker/heif)"
-  "lint (windows-2022)"
-  "lint (macos-15)"
-  "test (ubuntu-24.04, true, linux-x64)"
-  "test (macos-15, false, macos-apple-silicon)"
-  "test (windows-2022, false)"
-)
-
-# Never substitute a green run from another commit or an untrusted trigger.
-ci_url="repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$PROMOTE_SHA&branch=main&event=workflow_dispatch"
+ci_sha="$PROMOTE_SHA"
 for ((attempt=0; ; attempt++)); do
-  runs=$(gh api "$ci_url")
-  state=$(jq -er 'if .total_count == 0 then "missing" else .workflow_runs[0].conclusion // "pending" end' <<< "$runs")
+  read_ci
   case "$state" in
-    success)
-      ci_check=$(jq -r --arg sha "$PROMOTE_SHA" '
-        .workflow_runs[0] |
-        if .path != ".github/workflows/ci.yml" then "wrong workflow (\(.path))"
-        elif .event != "workflow_dispatch" then "wrong event (\(.event))"
-        elif .head_branch != "main" then "wrong branch (\(.head_branch))"
-        elif .head_sha != $sha then "wrong commit (\(.head_sha))"
-        elif .status != "completed" then "status is \(.status)"
-        else "ok"
-        end' <<< "$runs")
-      [ "$ci_check" = ok ] || stop "CI run on $PROMOTE_SHA rejected: $ci_check."
-      run_id=$(jq -er '.workflow_runs[0].id' <<< "$runs")
-      ci_attempt=$(jq -er '.workflow_runs[0].run_attempt' <<< "$runs")
-      [[ "$run_id" =~ ^[1-9][0-9]*$ && "$ci_attempt" =~ ^[1-9][0-9]*$ ]] || stop "Invalid CI run or attempt."
-      jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/attempts/$ci_attempt/jobs?per_page=100")
-      ci_jobs_total=$(jq -r '.total_count // (.jobs | length)' <<< "$jobs")
-      (( ci_jobs_total <= 100 )) || stop "CI run $run_id reported more than 100 jobs."
-      for job_name in "${required_ci_jobs[@]}"; do
-        job_state=$(jq -r --arg name "$job_name" '([.jobs[] | select(.name == $name)] | if length == 1 then .[0].conclusion // "pending" elif length == 0 then "missing" else "duplicate" end)' <<< "$jobs")
-        if [[ "$job_state" != success ]]; then
-          stop "Mandatory CI job '$job_name' on $PROMOTE_SHA is $job_state. Run full manual CI on main before publishing."
-        fi
-      done
-      break ;;
+    success) accept_ci; break ;;
     missing) stop "No manual CI run (workflow_dispatch) for $PROMOTE_SHA on main. Run ci.yml manually on main before publishing." ;;
     pending)
       [[ "$1" != --check-publish ]] || exit 0
@@ -179,6 +235,8 @@ expected_files=(
   "QuireHut-media-source.tar"
   "QuireHut-windows-x64-setup.exe"
   "QuireHut-windows-x64-setup.exe.sig"
+  "QuireHut-windows-x64-standard-setup.exe"
+  "QuireHut-windows-x64-standard-setup.exe.sig"
   "SHA256SUMS.txt"
   "latest.json"
 )
@@ -187,7 +245,7 @@ expected_payload_sorted=$(printf '%s\n' "${expected_files[@]}" | grep -vxF 'SHA2
 
 [ -s "$files/QuireHut-macos-intel.dmg" ] || stop "Missing Intel Mac installer QuireHut-macos-intel.dmg."
 actual_files=$(cd "$files" && ls -A | LC_ALL=C sort)
-diff <(printf '%s\n' "$expected_sorted") <(printf '%s\n' "$actual_files") || stop "Release folder does not match the exact expected 16-file set."
+diff <(printf '%s\n' "$expected_sorted") <(printf '%s\n' "$actual_files") || stop "Release folder does not match the exact expected 18-file set."
 for name in "${expected_files[@]}"; do
   [ -f "$files/$name" ] && [ ! -L "$files/$name" ] && [ -s "$files/$name" ] || stop "Release file $name is missing, empty, or not a regular file."
 done
@@ -195,7 +253,7 @@ done
 manifest_sha=$(sha256sum "$files/SHA256SUMS.txt" | awk '{print $1}')
 [ "$manifest_sha" = "$PROMOTE_MANIFEST_SHA256" ] || stop "SHA256SUMS.txt digest ($manifest_sha) does not match PROMOTE_MANIFEST_SHA256 ($PROMOTE_MANIFEST_SHA256)."
 manifest_entries=$(awk '{if (NF != 2) exit 1; sub(/^\*/, "", $2); print $2}' "$files/SHA256SUMS.txt" | LC_ALL=C sort) || stop "SHA256SUMS.txt has a malformed line."
-diff <(printf '%s\n' "$expected_payload_sorted") <(printf '%s\n' "$manifest_entries") || stop "SHA256SUMS.txt does not list the exact expected 15 payload files."
+diff <(printf '%s\n' "$expected_payload_sorted") <(printf '%s\n' "$manifest_entries") || stop "SHA256SUMS.txt does not list the exact expected 17 payload files."
 (cd "$files" && sha256sum --check --quiet SHA256SUMS.txt) || stop "A local file does not match SHA256SUMS.txt."
 
 # Everything is looked up by the accepted ID, never by the tag, which another draft could share.
@@ -221,11 +279,12 @@ check_release() {
 }
 check_release true
 
-got=$(mktemp -d)
-trap 'rm -rf "$got"' EXIT
-gh release download "$tag" --dir "$got"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+got="$tmp/files"
+node .github/download-asset.mjs release "$tag" "$got"
 downloaded_files=$(cd "$got" && ls -A | LC_ALL=C sort)
-diff <(printf '%s\n' "$expected_sorted") <(printf '%s\n' "$downloaded_files") || stop "Downloaded draft files do not match the expected 16-file set."
+diff <(printf '%s\n' "$expected_sorted") <(printf '%s\n' "$downloaded_files") || stop "Downloaded draft files do not match the expected 18-file set."
 cmp "$files/SHA256SUMS.txt" "$got/SHA256SUMS.txt" || stop "The checksums are not those of this build."
 (cd "$got" && sha256sum --check --quiet SHA256SUMS.txt) || stop "A file of the draft is damaged."
 

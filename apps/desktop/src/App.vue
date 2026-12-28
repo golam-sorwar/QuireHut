@@ -1,11 +1,10 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, useTemplateRef, watch } from 'vue';
-import { batchPane, openTool, showRunning, working as busy } from '@/lib/store';
+import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, useTemplateRef, watch } from 'vue';
+import { batchPane, history, openTool, showRunning, working as busy } from '@/lib/store';
 import AmbientBackdrop from '@/components/AmbientBackdrop.vue';
 import AppIcon from '@/components/AppIcon.vue';
 import AuthorCredit from '@/components/AuthorCredit.vue';
 import BrandMark from '@/components/BrandMark.vue';
-import CommandPalette from '@/components/CommandPalette.vue';
 import ModalDialog from '@/components/ModalDialog.vue';
 import PasswordDialog from '@/components/PasswordDialog.vue';
 import type { IconName } from '@/lib/icons';
@@ -36,19 +35,22 @@ import {
   tabs,
   type Tab,
 } from '@/lib/store';
+import { returnTo } from '@/lib/nextSteps';
 import { toolById } from '@/lib/tools';
-import HistoryView from '@/views/HistoryView.vue';
 import HomeView from '@/views/HomeView.vue';
 import TabHost from '@/views/TabHost.vue';
-import SettingsView from '@/views/SettingsView.vue';
-import ToolsView from '@/views/ToolsView.vue';
+// The search field must be ready for the first keystroke after the shortcut.
+import CommandPalette from '@/components/CommandPalette.vue';
+
+const HistoryView = defineAsyncComponent(() => import('@/views/HistoryView.vue'));
+const SettingsView = defineAsyncComponent(() => import('@/views/SettingsView.vue'));
+const ToolsView = defineAsyncComponent(() => import('@/views/ToolsView.vue'));
 
 /** The pieces of the logo: both sides of the roof, the wall and the foot. Places and pinned tools take them in turn. */
 const pieces = ['roof', 'eave', 'wall', 'foot'] as const;
-const nav: { id: 'home' | 'tools' | 'batch' | 'history'; label: string; icon: IconName }[] = [
+const nav: { id: 'home' | 'tools' | 'history'; label: string; icon: IconName }[] = [
   { id: 'home', label: 'Home', icon: 'home' },
   { id: 'tools', label: 'All tools', icon: 'apps' },
-  { id: 'batch', label: 'Batch', icon: 'batch' },
   { id: 'history', label: 'History', icon: 'history' },
 ];
 const pins = computed(() =>
@@ -59,11 +61,22 @@ const pins = computed(() =>
 );
 const narrow = ref(false),
   inCare = computed(() => active.value.kind === 'tool' && active.value.tool === 'system-care'),
-  collapsed = computed(() => inCare.value || settings.sidebarCollapsed || narrow.value);
+  collapsed = computed(() => inCare.value || settings.sidebarCollapsed || narrow.value),
+  showAmbient = computed(() => {
+    const cur = active.value;
+    if (cur.kind === 'home') return true;
+    if (cur.kind === 'history') return history.value.length === 0;
+    if (cur.kind === 'tool') {
+      const dense = ['developer-tools', 'data-studio', 'system-care', 'files', 'capture', 'markdown-studio'];
+      return !cur.files.length && !dense.includes(cur.tool);
+    }
+    return false;
+  });
 const query = matchMedia('(max-width: 1100px)'),
   measure = () => {
     narrow.value = query.matches;
   };
+const previousTab = computed(() => tabs.find((t) => t.id === returnTo.get(active.value)));
 const files = computed(() => tabs.filter((t) => t.kind === 'document' || t.kind === 'tool'));
 const ordinals = computed(() => {
   const groups = new Map<string, string[]>();
@@ -110,6 +123,28 @@ function switchWork(id: string) {
   switched = id;
   activeId.value = id;
 }
+function focusDestination() {
+  const container = main.value;
+  if (!container) return;
+  const heading = [...container.querySelectorAll<HTMLElement>('h1, h2')].find((el) => {
+    if (el.closest('[hidden], [inert], [aria-hidden="true"]')) return false;
+    let cur: HTMLElement | null = el;
+    while (cur && cur !== container) {
+      if (cur.style.display === 'none') return false;
+      cur = cur.parentElement;
+    }
+    return true;
+  });
+  if (heading) {
+    if (!heading.hasAttribute('tabindex')) heading.tabIndex = -1;
+    heading.focus({ preventScroll: true });
+    return;
+  }
+  container.focus({ preventScroll: true });
+}
+function focusIfMain() {
+  if (document.activeElement === main.value) focusDestination();
+}
 watch(activeId, async (id) => {
   const stay = switched === id || target.value === id;
   switched = '';
@@ -119,7 +154,7 @@ watch(activeId, async (id) => {
   row.value?.querySelector('.tab.on')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
   if (stay || modals.open || !main.value) return;
   const now = document.activeElement;
-  if (now === document.body || now === before) main.value.focus({ preventScroll: true });
+  if (now === document.body || now === before) focusDestination();
 });
 function closeWork(id: string, confirmed = false) {
   const index = files.value.findIndex((t) => t.id === id);
@@ -129,7 +164,9 @@ function closeWork(id: string, confirmed = false) {
   void nextTick(() => {
     if (modals.open || activeId.value !== activeAfter) return;
     const buttons = row.value?.querySelectorAll<HTMLButtonElement>('.tab > button:first-child');
-    (buttons?.[index] ?? buttons?.[index - 1] ?? main.value)?.focus();
+    const targetButton = buttons?.[index] ?? buttons?.[index - 1];
+    if (targetButton) targetButton.focus();
+    else focusDestination();
   });
 }
 const reading = computed(() => {
@@ -205,10 +242,15 @@ useShortcuts({
   'capture-pause': () => runCaptureAction('toggle-pause'),
   'capture-mute': () => runCaptureAction('toggle-mic'),
 });
-function openBatch() {
-  if (activeId.value !== 'batch') batchPane.value = busy.value ? 'running' : 'setup';
-  show('batch');
+// The entry for running work comes and goes. While it has the focus it stays, or the focus would be lost.
+const held = ref(false);
+function hold(e: FocusEvent) {
+  // The window can lose the focus too. The entry gets it back with the window.
+  held.value = document.activeElement === e.currentTarget;
 }
+const listed = computed(() => active.value.kind === 'batch' && batchPane.value === 'running');
+const pinOpen = (id: string) =>
+  id === 'batch' ? active.value.kind === 'batch' && !listed.value : active.value.kind === 'tool' && active.value.tool === id;
 </script>
 <template>
   <div class="app" :class="{ collapsed }">
@@ -234,12 +276,11 @@ function openBatch() {
               type="button"
               :class="[pieces[i], { on: activeId === n.id }]"
               :aria-current="activeId === n.id ? 'page' : undefined"
-              :title="collapsed ? (n.id === 'batch' && busy ? `Batch ${busy} running` : n.label) : undefined"
-              :aria-label="n.id === 'batch' && busy ? `Batch ${busy} running` : n.label"
-              @click="n.id === 'batch' ? openBatch() : show(n.id)"
+              :title="collapsed ? n.label : undefined"
+              :aria-label="n.label"
+              @click="show(n.id)"
             >
-              <i class="tile"><AppIcon :name="n.icon" :size="17" /></i><span v-if="!collapsed">{{ n.label }}</span
-              ><strong v-if="n.id === 'batch' && busy" class="count">{{ ` ${busy}` }}</strong>
+              <i class="tile"><AppIcon :name="n.icon" :size="17" /></i><span v-if="!collapsed">{{ n.label }}</span>
             </button>
           </li>
         </ul>
@@ -248,8 +289,8 @@ function openBatch() {
           <li v-for="(tool, i) in pins" :key="tool.id">
             <button
               type="button"
-              :class="[pieces[i % pieces.length], { on: active.kind === 'tool' && active.tool === tool.id }]"
-              :aria-current="active.kind === 'tool' && active.tool === tool.id ? 'page' : undefined"
+              :class="[pieces[i % pieces.length], { on: pinOpen(tool.id) }]"
+              :aria-current="pinOpen(tool.id) ? 'page' : undefined"
               :aria-label="tool.name"
               :title="collapsed ? tool.name : undefined"
               @click="openTool(tool.id)"
@@ -260,6 +301,23 @@ function openBatch() {
         </ul>
       </div>
       <ul class="low">
+        <li v-if="busy || held" class="running">
+          <button
+            type="button"
+            class="foot"
+            :class="{ on: listed }"
+            :aria-current="listed ? 'page' : undefined"
+            :aria-label="busy ? `Running ${busy}` : 'Finished'"
+            :title="hint('jobs')"
+            @click="showRunning()"
+            @focus="hold"
+            @blur="hold"
+          >
+            <i class="tile"><AppIcon name="play" :size="17" /></i
+            ><span v-if="!collapsed">{{ busy ? 'Running' : 'Finished' }}</span
+            ><strong v-if="busy" class="count">{{ ` ${busy}` }}</strong>
+          </button>
+        </li>
         <li>
           <button
             type="button"
@@ -277,8 +335,17 @@ function openBatch() {
       <footer><AuthorCredit :compact="collapsed" /></footer>
     </nav>
     <div class="main">
-      <AmbientBackdrop />
+      <AmbientBackdrop v-if="showAmbient" />
       <nav v-if="files.length" ref="row" class="tabs scroll" aria-label="Open work">
+        <button
+          v-if="previousTab"
+          class="btn quiet back-link"
+          type="button"
+          :aria-label="`Back to ${previousTab.title}`"
+          @click="switchWork(previousTab.id)"
+        >
+          <AppIcon name="left" :size="16" /> Back
+        </button>
         <div
           v-for="t in files"
           :key="t.id"
@@ -318,9 +385,9 @@ function openBatch() {
       </div>
       <main ref="main" id="main" tabindex="-1">
         <HomeView v-if="active.kind === 'home'" />
-        <ToolsView v-else-if="active.kind === 'tools'" />
-        <HistoryView v-else-if="active.kind === 'history'" />
-        <SettingsView v-else-if="active.kind === 'settings'" />
+        <ToolsView v-else-if="active.kind === 'tools'" @vue:mounted="focusIfMain" />
+        <HistoryView v-else-if="active.kind === 'history'" @vue:mounted="focusIfMain" />
+        <SettingsView v-else-if="active.kind === 'settings'" @vue:mounted="focusIfMain" />
         <TabHost v-for="t in kept" v-show="t.id === activeId" :key="t.id" :tab="t" />
       </main>
     </div>
@@ -640,9 +707,20 @@ main {
   flex: 1;
   min-height: 0;
 }
-main:focus-visible,
+main:focus-visible {
+  outline: none;
+}
+main :is(h1, h2):focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 4px;
+  border-radius: var(--r-s);
+}
 .tab > button:first-child:focus-visible {
   outline-offset: -2px;
+}
+/* Work that is over at once would only make the menu flicker. */
+.running {
+  animation: appear 1ms linear 400ms backwards;
 }
 /* Shown only when reading takes long enough to be noticed. */
 .opening {
@@ -674,6 +752,13 @@ main:focus-visible,
   background: var(--sunken);
   border-bottom: 1px solid var(--line);
   overflow-y: hidden;
+}
+.back-link {
+  flex: none;
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: var(--sunken);
 }
 .tab {
   display: flex;

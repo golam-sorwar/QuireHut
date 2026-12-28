@@ -3,18 +3,19 @@
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue';
 import AppIcon from '@/components/AppIcon.vue';
 import WorkspaceSize from '@/components/WorkspaceSize.vue';
-import EmailSandboxView from '@/views/EmailSandboxView.vue';
-import JsonStudio from '@/components/studio/JsonStudio.vue';
-import TextTransformWorkspace, { type TransformKind } from '@/components/devtools/TextTransformWorkspace.vue';
-import UtilitiesWorkspace from '@/components/devtools/UtilitiesWorkspace.vue';
-import DiagnosticsWorkspace from '@/components/devtools/DiagnosticsWorkspace.vue';
-import DesignWorkspace from '@/components/devtools/DesignWorkspace.vue';
-import CodesWorkspace from '@/components/devtools/CodesWorkspace.vue';
+import type JsonStudio from '@/components/studio/JsonStudio.vue';
+import type TextTransformWorkspace from '@/components/devtools/TextTransformWorkspace.vue';
+import type { TransformKind } from '@/components/devtools/TextTransformWorkspace.vue';
+import type UtilitiesWorkspace from '@/components/devtools/UtilitiesWorkspace.vue';
+import type DiagnosticsWorkspace from '@/components/devtools/DiagnosticsWorkspace.vue';
+import type DesignWorkspace from '@/components/devtools/DesignWorkspace.vue';
+import type CodesWorkspace from '@/components/devtools/CodesWorkspace.vue';
 import type { IconName } from '@/lib/icons';
 import { prepareTransfer } from '@/lib/devtools/transfers';
 import { unsaved } from '@/lib/store';
 import { useVisible } from '@/lib/shortcuts';
-import { devToolById, searchDevTools, type DevToolId } from '@/lib/devtools';
+import { devToolById, searchDevTools, type DevToolId } from '@/lib/devtools/catalogue';
+import { loadPart, partOf, ready, type DevPart } from '@/lib/devtools/parts';
 import {
   compatibleDiagnosticsMode,
   compatibleTextUtilitiesMode,
@@ -59,13 +60,72 @@ const diagWorkspace = ref<InstanceType<typeof DiagnosticsWorkspace>>();
 const designWorkspace = ref<InstanceType<typeof DesignWorkspace>>();
 const codesWorkspace = ref<InstanceType<typeof CodesWorkspace>>();
 
-const jsonActive = computed(() => activeToolId.value === 'structured');
-const textActive = computed(() => activeToolId.value === 'text');
-const utilActive = computed(() => activeToolId.value === 'utilities');
-const diagActive = computed(() => activeToolId.value === 'logs-env' || activeToolId.value === 'http-jwt');
-const designActive = computed(() => activeToolId.value === 'design');
-const emailActive = computed(() => activeToolId.value === 'email');
-const codesActive = computed(() => activeToolId.value === 'codes');
+const wanted = computed(() => partOf(activeToolId.value));
+/** The tool drawn last. It stays until the next one is there, so nothing flashes in between. */
+const held = ref<DevPart>();
+const slow = ref(false);
+const failed = ref(false);
+const shown = computed<DevPart | undefined>(() => {
+  if (ready[wanted.value]) return wanted.value;
+  return slow.value || failed.value ? undefined : held.value;
+});
+let patience: ReturnType<typeof setTimeout> | undefined;
+let afterwards: (() => void) | undefined;
+let closed = false;
+
+async function openPart() {
+  const part = wanted.value;
+  clearTimeout(patience);
+  slow.value = failed.value = false;
+  if (!ready[part]) {
+    patience = setTimeout(() => (slow.value = true), 200);
+    const there = await loadPart(part);
+    // Another tool was chosen, or the tab was closed, in the meantime.
+    if (part !== wanted.value || closed) return;
+    clearTimeout(patience);
+    slow.value = false;
+    failed.value = !there;
+    if (!there) return;
+  }
+  held.value = part;
+}
+
+/** Runs something in the chosen tool as soon as it is drawn, also when it has to be loaded first. */
+function whenShown(action: () => void) {
+  afterwards = action;
+  void nextTick(finish);
+}
+function finish() {
+  if (closed || held.value !== wanted.value) return;
+  const action = afterwards;
+  afterwards = undefined;
+  action?.();
+}
+watch(held, finish, { flush: 'post' });
+
+/** The button that was pressed is gone afterwards, so the focus moves into the tool. */
+async function retry() {
+  const next = afterwards;
+  afterwards = () => {
+    panel.value?.querySelector<HTMLButtonElement>('.workspace-size')?.focus();
+    next?.();
+  };
+  await openPart();
+}
+
+onBeforeUnmount(() => {
+  closed = true;
+  clearTimeout(patience);
+});
+
+const jsonActive = computed(() => shown.value === 'json');
+const textActive = computed(() => shown.value === 'text');
+const utilActive = computed(() => shown.value === 'utilities');
+const diagActive = computed(() => shown.value === 'diagnostics');
+const designActive = computed(() => shown.value === 'design');
+const emailActive = computed(() => shown.value === 'email');
+const codesActive = computed(() => shown.value === 'codes');
+watch(wanted, () => void openPart(), { immediate: true, flush: 'sync' });
 
 const dirtyMap = reactive({
   json: false,
@@ -141,7 +201,7 @@ function selectTextUtilitiesMode(mode: TextUtilitiesMode) {
   }
   activeToolId.value = owner;
   expanded.value = expanded.value && (previous === 'text' || previous === 'utilities');
-  void nextTick(() => panel.value?.querySelector<HTMLButtonElement>(`[data-mode-id="${mode}"]`)?.focus());
+  whenShown(() => panel.value?.querySelector<HTMLButtonElement>(`[data-mode-id="${mode}"]`)?.focus());
 }
 
 function selectDiagnosticsMode(mode: DiagnosticsMode) {
@@ -152,7 +212,7 @@ function selectDiagnosticsMode(mode: DiagnosticsMode) {
   const previous = activeToolId.value;
   activeToolId.value = owner;
   expanded.value = expanded.value && (previous === 'logs-env' || previous === 'http-jwt');
-  void nextTick(() => panel.value?.querySelector<HTMLButtonElement>(`[data-mode-id="${mode}"]`)?.focus());
+  whenShown(() => panel.value?.querySelector<HTMLButtonElement>(`[data-mode-id="${mode}"]`)?.focus());
 }
 
 function handleOpenTimestamp(seconds: string) {
@@ -170,14 +230,13 @@ function handleOpenTimestamp(seconds: string) {
   utilMode.value = 'timestamp';
   lastTextUtilMode.utilities = 'timestamp';
   activeToolId.value = 'utilities';
-  void nextTick(() => {
-    if (utilActive.value) utilWorkspace.value?.inspectSeconds(transfer.payload.content);
-  });
+  whenShown(() => utilWorkspace.value?.inspectSeconds(transfer.payload.content));
 }
 
 function selectTool(id: DevToolId) {
   const nextId: DevToolId = id === 'codegen' ? 'structured' : id;
   if (activeToolId.value !== nextId) hideSensitiveReveals();
+  afterwards = undefined;
   expanded.value = false;
   activeToolId.value = nextId;
 
@@ -204,14 +263,14 @@ function selectTool(id: DevToolId) {
   } else if (nextId === 'logs-env' || nextId === 'http-jwt') {
     diagMode.value = compatibleDiagnosticsMode(nextId, lastDiagMode[nextId]);
   } else if (resolved?.kind === 'json') {
-    void nextTick(() => jsonStudio.value?.route(resolved.studioMode));
+    whenShown(() => jsonStudio.value?.route(resolved.studioMode));
   }
 }
 
 watch([() => props.initialTool, () => props.routeSerial], ([next]) => {
   selectTool(next);
   if (next === 'codegen' || next === 'structured') {
-    void nextTick(() => jsonStudio.value?.route(props.studioMode === 'compare' ? 'compare' : next));
+    whenShown(() => jsonStudio.value?.route(props.studioMode === 'compare' ? 'compare' : next));
   }
   if (!filteredTools.value.some((tool) => tool.id === next)) searchQuery.value = '';
 });
@@ -325,7 +384,6 @@ defineExpose({
               <span class="tool-title">{{ tool.title }}</span>
               <span class="tool-cat">{{ tool.category }}</span>
             </span>
-            <span class="tool-code">{{ tool.code }}</span>
           </button>
         </nav>
 
@@ -343,14 +401,15 @@ defineExpose({
         aria-labelledby="devtool-title"
         @keydown.esc="restore"
       >
-        <!-- Protected Email Sandbox topbar & view (unchanged) -->
-        <template v-if="emailActive">
+        <!-- Protected Email Sandbox topbar & view (unchanged). A tool that is not there yet has the same topbar. -->
+        <template v-if="emailActive || slow || failed">
           <div class="tool-topbar fit-760">
             <div class="stack topbar-info">
               <div class="row wrap">
                 <h2 id="devtool-title">{{ activeTool.title }}</h2>
-                <span class="chip subtle">{{ activeTool.code }}</span>
-                <span class="privacy-badge warn" data-testid="email-privacy-badge">Local only — never delivers</span>
+                <span v-if="emailActive" class="privacy-badge warn" data-testid="email-privacy-badge"
+                  >Local only — never delivers</span
+                >
               </div>
               <p class="hint">{{ activeTool.summary }}</p>
             </div>
@@ -358,25 +417,35 @@ defineExpose({
               <WorkspaceSize v-model="expanded" />
             </div>
           </div>
-          <EmailSandboxView />
+          <component :is="ready.email" v-if="emailActive && ready.email" />
+          <div v-else-if="failed" class="stack tool-missing" role="alert">
+            <p>
+              {{ activeTool.title }} didn’t open. What you typed in other tools is still there. If trying again doesn’t help, save
+              your work and restart QuireHut.
+            </p>
+            <button type="button" class="btn" data-testid="tool-retry" @click="retry">Try again</button>
+          </div>
+          <p v-else-if="slow" class="muted" role="status">Opening {{ activeTool.title }}…</p>
         </template>
 
         <!-- Protected JSON Studio (unchanged) -->
         <KeepAlive>
-          <JsonStudio
-            v-if="jsonActive"
+          <component
+            :is="ready.json"
+            v-if="jsonActive && ready.json"
             ref="jsonStudio"
             :initial="props.studioMode === 'compare' ? 'compare' : props.initialTool"
             @dirty="dirtyMap.json = $event"
           >
             <template #size><WorkspaceSize v-model="expanded" /></template>
-          </JsonStudio>
+          </component>
         </KeepAlive>
 
         <!-- Redesigned Text & Utilities -->
         <KeepAlive>
-          <TextTransformWorkspace
-            v-if="textActive"
+          <component
+            :is="ready.text"
+            v-if="textActive && ready.text"
             ref="textWorkspace"
             :active-mode="textMode"
             :requested-transform="requestedTransform"
@@ -385,24 +454,26 @@ defineExpose({
             @dirty="dirtyMap.text = $event"
           >
             <template #size><WorkspaceSize v-model="expanded" /></template>
-          </TextTransformWorkspace>
+          </component>
         </KeepAlive>
         <KeepAlive>
-          <UtilitiesWorkspace
-            v-if="utilActive"
+          <component
+            :is="ready.utilities"
+            v-if="utilActive && ready.utilities"
             ref="utilWorkspace"
             :active-mode="utilMode"
             @select-mode="selectTextUtilitiesMode"
             @dirty="dirtyMap.util = $event"
           >
             <template #size><WorkspaceSize v-model="expanded" /></template>
-          </UtilitiesWorkspace>
+          </component>
         </KeepAlive>
 
         <!-- Redesigned Diagnostics -->
         <KeepAlive>
-          <DiagnosticsWorkspace
-            v-if="diagActive"
+          <component
+            :is="ready.diagnostics"
+            v-if="diagActive && ready.diagnostics"
             ref="diagWorkspace"
             :active-mode="diagMode"
             @select-mode="selectDiagnosticsMode"
@@ -410,21 +481,26 @@ defineExpose({
             @open-timestamp="handleOpenTimestamp"
           >
             <template #size><WorkspaceSize v-model="expanded" /></template>
-          </DiagnosticsWorkspace>
+          </component>
         </KeepAlive>
 
         <!-- Redesigned Design & Web Helpers -->
         <KeepAlive>
-          <DesignWorkspace v-if="designActive" ref="designWorkspace" @dirty="dirtyMap.design = $event">
+          <component
+            :is="ready.design"
+            v-if="designActive && ready.design"
+            ref="designWorkspace"
+            @dirty="dirtyMap.design = $event"
+          >
             <template #size><WorkspaceSize v-model="expanded" /></template>
-          </DesignWorkspace>
+          </component>
         </KeepAlive>
 
         <!-- Redesigned QR & Barcodes -->
         <KeepAlive>
-          <CodesWorkspace v-if="codesActive" ref="codesWorkspace" @dirty="dirtyMap.codes = $event">
+          <component :is="ready.codes" v-if="codesActive && ready.codes" ref="codesWorkspace" @dirty="dirtyMap.codes = $event">
             <template #size><WorkspaceSize v-model="expanded" /></template>
-          </CodesWorkspace>
+          </component>
         </KeepAlive>
       </div>
     </div>
@@ -580,13 +656,6 @@ defineExpose({
   color: var(--muted);
 }
 
-.tool-code {
-  flex: none;
-  font-size: 12px;
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
-}
-
 .empty-search {
   font-size: 12.5px;
   padding: 8px 4px;
@@ -621,6 +690,11 @@ defineExpose({
 
 .tool-topbar > .row {
   flex: none;
+}
+
+.tool-missing {
+  justify-items: start;
+  max-width: 60ch;
 }
 
 .wrap {
