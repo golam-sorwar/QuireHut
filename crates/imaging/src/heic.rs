@@ -70,10 +70,10 @@ fn read(bytes: &[u8], pic: &mut Picture) -> Result<()> {
     };
     pic.icc = h.color_profile_raw().map(|p| p.data);
     // The decoder read the picture, so facts that can't be found here are no reason to refuse it.
-    let container_turned = match crate::bmff::Container::read(bytes) {
+    let decided = match crate::bmff::Container::read(bytes) {
         Ok(c) => {
             describe_colour(&c, pic);
-            has_container_transform(&c)
+            says_which_way(&c)
         }
         Err(_) => {
             if pic.icc.is_none() {
@@ -95,7 +95,7 @@ fn read(bytes: &[u8], pic: &mut Picture) -> Result<()> {
         });
     pic.ppi = pic.exif.as_deref().and_then(metadata::exif_ppi);
     let mut image = image;
-    if !container_turned {
+    if !decided {
         if let Some(turn) = pic.exif.as_deref().and_then(metadata::orientation).filter(|&o| o != 1) {
             image = crate::geometry::upright(&image, turn);
         }
@@ -110,10 +110,13 @@ fn read(bytes: &[u8], pic: &mut Picture) -> Result<()> {
     Ok(())
 }
 
+/// Whether the container says which way is up. It then decides, also when it says that the picture is
+/// upright as stored. Only a file that says nothing is turned by what the camera noted.
 #[cfg(any(feature = "heif", target_os = "macos", windows))]
-fn has_container_transform(c: &crate::bmff::Container) -> bool {
+fn says_which_way(c: &crate::bmff::Container) -> bool {
+    use crate::bmff::Property;
     c.properties(c.primary)
-        .any(|p| matches!(p, crate::bmff::Property::Turn(1..=3) | crate::bmff::Property::Mirror(_)))
+        .any(|p| matches!(p, Property::Turn(_) | Property::Mirror(_)))
 }
 
 /// What the colours mean and what else the file holds, the same for every decoder.
@@ -174,7 +177,7 @@ fn read(bytes: &[u8], pic: &mut Picture) -> Result<()> {
     } else if (image.width(), image.height()) == (w, h) && c.shown(c.primary) != Some((w, h)) {
         // A decoder that hands over the picture as stored leaves the turning to us.
         image = c.arrange(c.primary, image);
-    } else if (image.width(), image.height()) == (w, h) && !has_container_transform(&c) {
+    } else if (image.width(), image.height()) == (w, h) && !says_which_way(&c) {
         if let Some(turn) = pic.exif.as_deref().and_then(metadata::orientation).filter(|&o| o != 1) {
             image = crate::geometry::upright(&image, turn);
         }

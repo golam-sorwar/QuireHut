@@ -324,6 +324,20 @@ fn exif_only_rotated_heic_is_upright_when_decoder_is_available() {
     assert!(mark[0] > 240 && mark[1] < 40, "{mark:?}");
 }
 
+#[test]
+fn a_heic_that_says_it_is_upright_is_not_turned_by_the_camera_note() {
+    if !heic::ready() {
+        return;
+    }
+    let mut bytes = made("phone.heic");
+    let irot_at = bytes.windows(4).position(|w| w == b"irot").unwrap();
+    assert_eq!(bytes[irot_at + 4], 3);
+    bytes[irot_at + 4] = 0;
+    let info = ff_imaging::decode::inspect(&bytes, "edited.heic").unwrap();
+    assert_eq!((info.width, info.height), (800, 600));
+    assert_eq!(decode(&bytes, None).unwrap().size(), (800, 600));
+}
+
 /// Copies the main track's whole stsd box and puts the copy right after it, so the track has two
 /// stsd boxes. Ancestor sizes grow and stco / iloc offsets move by the copied length.
 fn with_second_track_stsd(mut b: Vec<u8>) -> Vec<u8> {
