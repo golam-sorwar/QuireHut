@@ -33,7 +33,8 @@ mod rules;
 mod structure;
 use calculate::Data;
 pub(crate) use structure::{
-    shift_break, shift_cf, shift_condition, shift_formula_changes, shift_rect, shift_validations, shifts, Change,
+    references, shift_break, shift_cf, shift_condition, shift_formula_changes, shift_rect, shift_validations, shifts,
+    Change,
 };
 #[cfg(test)]
 mod advanced_tests;
@@ -1126,6 +1127,10 @@ pub fn shift_entries(entries: &Entries, step: &Value, sheet: &str) -> Result<Ent
     Ok(out)
 }
 
+/// The references of a formula to other sheets, and what stands between them.
+pub fn pieces(formula: &str) -> Result<Vec<String>> {
+    references(formula.trim().strip_prefix('=').unwrap_or(formula))
+}
 /// A formula of this sheet after one of its rows or columns moved.
 pub fn shift_own(formula: &Value, step: &Value, sheet: &str) -> Result<Value> {
     let Some((ch, text)) = step_change(step)?.zip(formula.as_str()) else {

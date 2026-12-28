@@ -75,98 +75,96 @@ enum Way {
     Back,
     Again,
 }
-/// Formulas that a cell can go back to. Each one can have some of its own, for steps of different sheets.
-const KEPT: usize = 400;
-/// The formulas that a formula had before it lost a cell.
+/// Earlier forms of one reference. More steps than this can't be undone, see `undo`.
+const KEPT: usize = 200;
+/// A formula that lost a cell is kept in parts: each reference to another sheet, and what stands between them. A
+/// reference has what it was before each step that took something from it.
 fn take_kept(formula: &mut Value) -> Vec<Value> {
     match formula.as_object_mut().and_then(|f| f.remove("kept")) {
         Some(Value::Array(list)) => list,
         _ => vec![],
     }
 }
-fn count_kept(list: &[Value]) -> usize {
-    let own = |f: &Value| f["kept"].as_array().map_or(0, |l| count_kept(l));
-    list.iter().map(|f| 1 + own(f)).sum()
+fn joined(parts: &[Value]) -> Value {
+    let text: String = parts.iter().filter_map(|p| p["text"].as_str()).collect();
+    format!("={text}").into()
+}
+/// A part of a formula after a step, which is given and taken without the sign in front.
+fn plain(formula: Value) -> Value {
+    match formula.as_str().and_then(|f| f.strip_prefix('=')) {
+        Some(text) => text.into(),
+        None => formula,
+    }
 }
 /// Lets the edits of a sheet follow its own row or column, together with what their formulas were before.
 fn shifted(entries: &Entries, step: &Value, sheet: &str) -> Result<Entries> {
-    fn own(formula: &mut Value, step: &Value, sheet: &str) -> Result<()> {
-        for f in formula
+    let mut next = edit::shift_entries(entries, step, sheet)?;
+    for entry in next.values_mut() {
+        for part in entry
             .get_mut("kept")
             .and_then(Value::as_array_mut)
             .into_iter()
             .flatten()
         {
-            f["value"] = edit::shift_own(&f["value"], step, sheet)?;
-            own(f, step, sheet)?;
+            part["text"] = plain(edit::shift_own(&part["text"], step, sheet)?);
         }
-        Ok(())
-    }
-    let mut next = edit::shift_entries(entries, step, sheet)?;
-    for entry in next.values_mut() {
-        own(entry, step, sheet)?;
     }
     Ok(next)
 }
 impl Movement {
-    /// Lets one formula of another sheet follow. A cell that is deleted leaves #REF!, which nothing but the formula
-    /// before can take back, so it stays with the cell wherever that goes.
+    fn shift(&self, from: &Value, here: &str, back: bool) -> Result<Value> {
+        let mut at = from.clone();
+        for i in 0..self.steps.len() {
+            let step = match back {
+                true => edit::reversed(&self.steps[self.steps.len() - 1 - i]),
+                false => self.steps[i].clone(),
+            };
+            if let Some(next) = edit::shift_foreign(&at, &step, here)? {
+                at = next;
+            }
+        }
+        Ok(at)
+    }
+    /// Lets one formula of another sheet follow. A cell that is deleted leaves #REF!, which nothing but the reference
+    /// before can take back, so that stays with the cell wherever it goes.
     fn lead(&self, formula: &mut Value, here: &str, way: Way) -> Result<()> {
-        let mut kept = take_kept(formula);
-        if let Some(i) = kept.iter().position(|k| k["id"] == self.id) {
-            let mut was = kept.remove(i);
-            formula["value"] = was["value"].take();
-            let own = take_kept(&mut was);
-            if !own.is_empty() {
-                formula["kept"] = own.into();
+        let back = way == Way::Back;
+        let mut parts = take_kept(formula);
+        if parts.is_empty() {
+            let to = self.shift(&formula["value"], here, back)?;
+            if self.shift(&to, here, !back)? == formula["value"] {
+                formula["value"] = to;
+                return Ok(());
             }
-            return Ok(());
+            let text = formula["value"].as_str().ok_or_else(bad)?;
+            parts = edit::pieces(text)?
+                .into_iter()
+                .map(|text| json!({"text":text}))
+                .collect();
         }
-        let undone = way == Way::Back;
-        // What was undone before a new step can't be done again.
-        kept.retain(|k| way != Way::New || k["sheet"] != here || k["back"] != true);
-        let before = kept.clone();
-        let from = formula["value"].clone();
-        let follow = |start: &Value, steps: &mut dyn Iterator<Item = Value>| {
-            let mut at = start.clone();
-            for step in steps {
-                if let Some(next) = edit::shift_foreign(&at, &step, here)? {
-                    at = next;
+        for part in &mut parts {
+            let mut was = match part["was"].take() {
+                Value::Array(list) => list,
+                _ => vec![],
+            };
+            if let Some(i) = was.iter().position(|w| w["id"] == self.id) {
+                part["text"] = was.remove(i)["text"].take();
+            } else {
+                // What was undone before a new step can't be done again.
+                was.retain(|w| way != Way::New || w["sheet"] != here || w["back"] != true);
+                let to = plain(self.shift(&part["text"], here, back)?);
+                if plain(self.shift(&to, here, !back)?) != part["text"] {
+                    was.push(json!({"id":self.id,"sheet":here,"back":back,"text":part["text"]}));
+                    let many = was.len().saturating_sub(KEPT);
+                    was.drain(..many);
                 }
+                part["text"] = to;
             }
-            Ok::<_, FfError>(at)
-        };
-        let mut there = self.steps.iter().cloned();
-        let mut home = self.steps.iter().rev().map(edit::reversed);
-        let (to, again) = if undone {
-            let to = follow(&from, &mut home)?;
-            let again = follow(&to, &mut there)?;
-            (to, again)
-        } else {
-            let to = follow(&from, &mut there)?;
-            let again = follow(&to, &mut home)?;
-            (to, again)
-        };
-        for k in kept.iter_mut().filter(|k| k["sheet"] != here) {
-            self.lead(k, here, way)?;
+            part["was"] = was.into();
         }
-        if again != from {
-            // Steps of one sheet are undone in turn, so the earlier formulas are only needed after this one.
-            kept.retain(|k| k["sheet"] != here || k["back"] != undone);
-            let mut was = json!({"id":self.id,"sheet":here,"back":undone,"value":from});
-            if !before.is_empty() {
-                was["kept"] = before.into();
-            }
-            kept.push(was);
-            if count_kept(&kept) > KEPT {
-                return Err(FfError::invalid(
-                    "A formula on another sheet lost too many cells to take them all back. Save a copy, open it and go on there.",
-                ));
-            }
-        }
-        formula["value"] = to;
-        if !kept.is_empty() {
-            formula["kept"] = kept.into();
+        formula["value"] = joined(&parts);
+        if parts.iter().any(|p| p["was"].as_array().is_some_and(|w| !w.is_empty())) {
+            formula["kept"] = parts.into();
         }
         Ok(())
     }
@@ -285,12 +283,12 @@ impl Layer {
         self.entries.values().any(leads) || self.undo.iter().chain(&self.redo).any(step)
     }
     fn edits(&self) -> Value {
-        let plain = |entry: &Value| {
+        let bare = |entry: &Value| {
             let mut entry = entry.clone();
             take_kept(&mut entry);
             entry
         };
-        Value::Array(self.entries.values().map(plain).collect())
+        Value::Array(self.entries.values().map(bare).collect())
     }
     fn build(
         &self,
@@ -1584,7 +1582,7 @@ impl Book {
             }
             after = step.after.take();
             layer.undo.push_back(step);
-            if layer.undo.len() > 200 {
+            if layer.undo.len() > KEPT {
                 layer.undo.pop_front();
             }
         }
@@ -4423,6 +4421,58 @@ mod tests {
         s.run("table.change", &file, &typed, None).unwrap();
         act(&mut s, "Data", "undo");
         assert_eq!(read(&mut s, 6), "#REF!+Data!C2");
+    }
+    #[test]
+    fn very_many_deleted_rows_of_two_sheets_come_back_into_one_sum() {
+        let dir = tempfile::tempdir().unwrap();
+        let (file, mut s) = shown_book(dir.path(), Some(leading()));
+        let act = |s: &mut Window, sheet: &str, act: &str| {
+            s.run("table.history", &file, &json!({"sheet":sheet,"act":act}), None)
+                .unwrap()
+        };
+        let read = |s: &mut Window| {
+            let cell = s.run("table.cell", &file, &at("Third", 3, 1), None).unwrap();
+            cell["cell"]["formula"].as_str().unwrap().to_owned()
+        };
+        s.run(
+            "table.change",
+            &file,
+            &step("Data", json!({"op":"addSheet","name":"Third"})),
+            None,
+        )
+        .unwrap();
+        let sum = "SUM(Data!A2:A60)+IF(B3=\"Data!A2\",SUM(Other!A2:A60),B4)";
+        s.run(
+            "table.change",
+            &file,
+            &put("Third", 3, 1, "formula", &format!("={sum}")),
+            None,
+        )
+        .unwrap();
+        for _ in 0..25 {
+            for sheet in ["Data", "Other"] {
+                let first = step(sheet, json!({"op":"deleteRow","at":60}));
+                s.run("table.change", &file, &first, None)
+                    .unwrap_or_else(|e| panic!("{e}"));
+                let first = step(sheet, json!({"op":"insertRow","at":2}));
+                s.run("table.change", &file, &first, None).unwrap();
+            }
+        }
+        s.run(
+            "table.change",
+            &file,
+            &step("Third", json!({"op":"insertRow","at":1})),
+            None,
+        )
+        .unwrap();
+        act(&mut s, "Third", "undo");
+        for _ in 0..50 {
+            act(&mut s, "Other", "undo");
+        }
+        for _ in 0..50 {
+            act(&mut s, "Data", "undo");
+        }
+        assert_eq!(read(&mut s), sum);
     }
     #[test]
     fn a_very_large_workbook_saves_and_restores_an_edited_row_that_was_hidden() {

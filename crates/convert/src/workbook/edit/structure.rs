@@ -100,9 +100,7 @@ impl Change {
         if !without_errors(src).contains('!') {
             return if local { self.formula(src) } else { Ok(src.to_owned()) };
         }
-        use std::sync::OnceLock;
-        static TOKENS: OnceLock<std::result::Result<regex::Regex, regex::Error>> = OnceLock::new();
-        let re=TOKENS.get_or_init(||regex::Regex::new(r#""(?:""|[^"])*"|#(?:REF|DIV/0|VALUE|NUM|NULL)!|(?:'(?:''|[^'])+'|[\w.]+)!(?:\$?[A-Za-z]{1,3}\$?[1-9][0-9]*:)?#REF!(?::\$?[A-Za-z]{1,3}\$?[1-9][0-9]*)?|(?P<sheet>'(?:''|[^'])+'|[\w.]+)!(?P<area>\$?[A-Za-z]{1,3}\$?[1-9][0-9]*(?::\$?[A-Za-z]{1,3}\$?[1-9][0-9]*)?|\$?[A-Za-z]{1,3}:\$?[A-Za-z]{1,3}|\$?[1-9][0-9]*:\$?[1-9][0-9]*)"#)).as_ref().map_err(|_|unsupported())?;
+        let re = tokens()?;
         let mut out = String::new();
         let fragment = |t: &str| -> Result<String> {
             if t.contains(['!', '[', ']', '\'']) || t.starts_with(':') || t.ends_with(':') {
@@ -478,6 +476,30 @@ pub(super) fn along(src: &str, rows: isize, columns: isize, round: bool) -> Resu
 fn rects(sqref: &str) -> Vec<[usize; 4]> {
     let list = sqref.split_ascii_whitespace().filter_map(crate::builtin::xlsx::area);
     list.map(|a| a.map(|n| n + 1)).collect()
+}
+/// Texts, errors and references with the name of a sheet.
+fn tokens() -> Result<&'static regex::Regex> {
+    use std::sync::OnceLock;
+    static TOKENS: OnceLock<std::result::Result<regex::Regex, regex::Error>> = OnceLock::new();
+    let made = TOKENS.get_or_init(|| {
+        regex::Regex::new(
+            r#""(?:""|[^"])*"|#(?:REF|DIV/0|VALUE|NUM|NULL)!|(?:'(?:''|[^'])+'|[\w.]+)!(?:\$?[A-Za-z]{1,3}\$?[1-9][0-9]*:)?#REF!(?::\$?[A-Za-z]{1,3}\$?[1-9][0-9]*)?|(?P<sheet>'(?:''|[^'])+'|[\w.]+)!(?P<area>\$?[A-Za-z]{1,3}\$?[1-9][0-9]*(?::\$?[A-Za-z]{1,3}\$?[1-9][0-9]*)?|\$?[A-Za-z]{1,3}:\$?[A-Za-z]{1,3}|\$?[1-9][0-9]*:\$?[1-9][0-9]*)"#,
+        )
+    });
+    made.as_ref().map_err(|_| unsupported())
+}
+/// The references of a formula that name a sheet, and what stands between them.
+pub(crate) fn references(src: &str) -> Result<Vec<String>> {
+    let (mut out, mut last) = (vec![], 0);
+    for token in tokens()?.captures_iter(src) {
+        if let (Some(hit), Some(_)) = (token.get(0), token.name("sheet")) {
+            out.extend([src[last..hit.start()].to_owned(), hit.as_str().to_owned()]);
+            last = hit.end();
+        }
+    }
+    out.push(src[last..].to_owned());
+    out.retain(|t| !t.is_empty());
+    Ok(out)
 }
 /// Errors such as #REF! stand for themselves in a formula. Their sign does not end the name of a sheet.
 const ERRORS: [&str; 5] = ["#REF!", "#DIV/0!", "#VALUE!", "#NUM!", "#NULL!"];
