@@ -41,6 +41,26 @@ export const bytes = (s: string) => new TextEncoder().encode(s).length;
 export function checkSize(text: string) {
   if (text.length > limit || bytes(text) > limit) throw Error('Choose up to 2 MiB of UTF-8 text.');
 }
+/** Maps a 1-based line and column to a UTF-16 character offset, preserving LF, CRLF, and CR line breaks. */
+export function offsetForLineColumn(text: string, line: number, column = 1) {
+  const targetLine = Math.max(1, Math.floor(line) || 1);
+  const targetCol = Math.max(1, Math.floor(column) || 1);
+  let curLine = 1;
+  let i = 0;
+  while (i < text.length && curLine < targetLine) {
+    const ch = text[i]!;
+    if (ch === '\r') {
+      i += text[i + 1] === '\n' ? 2 : 1;
+      curLine++;
+    } else if (ch === '\n') {
+      i++;
+      curLine++;
+    } else {
+      i++;
+    }
+  }
+  return Math.min(text.length, i + targetCol - 1);
+}
 export function parse(text: string) {
   checkSize(text);
   // Reject wide input before allocating a node for every value.

@@ -129,7 +129,7 @@ function apply() {
     emit('edit', text);
     editing.value = false;
   } catch (e) {
-    error.value = String(e);
+    error.value = e instanceof Error ? e.message : String(e);
   }
 }
 watch(
@@ -170,14 +170,16 @@ watch(filtered, () => {
         </button>
       </div>
     </div>
-    <div class="crumb">
-      <button v-for="item in crumbs" :key="item.id" @click="select(item)">{{ item.key || '""' }}</button>
-    </div>
-    <div v-if="!filtered.length" class="bar none">No matching values</div>
+    <nav class="crumb" aria-label="Selected path">
+      <button v-for="item in crumbs" :key="item.id" type="button" @click="select(item)">{{ item.key || '""' }}</button>
+    </nav>
+    <div v-if="!filtered.length" class="bar none" role="status">No matching values</div>
     <div
       v-if="graph"
       ref="canvas"
       class="surface graph"
+      tabindex="0"
+      aria-label="JSON graph"
       @pointerdown="start"
       @pointermove="pan"
       @lostpointercapture="drag = undefined"
@@ -222,7 +224,7 @@ watch(filtered, () => {
         </div>
       </div>
     </div>
-    <div v-else class="surface">
+    <div v-else class="surface" tabindex="0" aria-label="JSON tree">
       <div
         v-for="item in visible"
         :key="item.id"
@@ -258,8 +260,8 @@ watch(filtered, () => {
       <template v-if="editing">
         <input v-if="row.keyStart >= 0" v-model="key" aria-label="Property name" />
         <textarea v-model="draft" aria-label="JSON value" rows="3" />
-        <button class="accent" @click="apply">Apply edit</button><button @click="editing = false">Cancel</button
-        ><span role="alert">{{ error }}</span>
+        <button type="button" class="accent" @click="apply">Apply edit</button
+        ><button type="button" @click="editing = false">Cancel</button><span v-if="error" role="alert">{{ error }}</span>
       </template>
       <template v-else>
         <i :class="row.kind" aria-hidden="true">{{ glyph[row.kind] }}</i><span>{{ row.kind }}</span

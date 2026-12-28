@@ -128,3 +128,54 @@ describe('compareJsonSemantic performs structural comparison', () => {
     }
   });
 });
+
+describe('readJson handles BOM, primitive roots, truncated and deeply nested inputs', () => {
+  it('strips a leading UTF-8 BOM before parsing', () => {
+    const res = readJson('\uFEFF{"a": 1, "b": "ok"}');
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.root.kind).toBe('object');
+    }
+  });
+
+  it('accepts primitive roots without error', () => {
+    for (const [input, kind] of [
+      ['null', 'null'],
+      ['true', 'boolean'],
+      ['false', 'boolean'],
+      ['42', 'number'],
+      ['"hello"', 'string'],
+    ] as const) {
+      const res = readJson(input);
+      expect(res.ok, input).toBe(true);
+      if (res.ok) expect(res.root.kind).toBe(kind);
+    }
+  });
+
+  it('reports exact line and column for truncated and whitespace-only inputs', () => {
+    const cases = [
+      { input: '   \n  ', line: 2, column: 3 },
+      { input: '{"a": 1', line: 1, column: 8 },
+      { input: '[1, 2', line: 1, column: 6 },
+      { input: '{"a": "unterminated', line: 1, column: 20 },
+      { input: '{"a": "\\u12"}', line: 1, column: 12 },
+    ];
+    for (const tc of cases) {
+      const res = readJson(tc.input);
+      expect(res.ok, tc.input).toBe(false);
+      if (!res.ok) {
+        expect(res.line, tc.input).toBe(tc.line);
+        expect(res.column, tc.input).toBe(tc.column);
+      }
+    }
+  });
+
+  it('rejects JSON nested beyond 256 levels without overflowing the stack', () => {
+    const deep = '['.repeat(260) + ']'.repeat(260);
+    const res = readJson(deep);
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.error).toContain('256');
+    }
+  });
+});

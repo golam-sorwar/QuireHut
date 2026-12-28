@@ -721,10 +721,10 @@ defineExpose({
 
         <div v-if="activeMode === 'regex' && regexReplacePreview" class="replace-box selectable">
           <span class="dt-option-note">Replacement preview:</span>
-          <pre class="mono">{{ regexReplacePreview }}</pre>
+          <pre class="mono" tabindex="0">{{ regexReplacePreview }}</pre>
         </div>
 
-        <pre class="dt-textarea selectable result-pre" data-testid="preview-output">{{
+        <pre class="dt-textarea selectable result-pre" data-testid="preview-output" tabindex="0">{{
           previewText || (activeMode === 'regex' && regexSearching ? 'Searching…' : 'Run a utility to preview results.')
         }}</pre>
       </div>
