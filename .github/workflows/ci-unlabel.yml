@@ -1,0 +1,35 @@
+# Remove ci:run as soon as it is applied, even when the expensive CI run is still queued.
+name: ci-unlabel
+on:
+  pull_request:
+    types: [labeled]
+permissions: {}
+concurrency:
+  group: >-
+    ${{
+      github.event.label.name == 'ci:run' && format('ci-unlabel-{0}', github.event.pull_request.number) ||
+      format('ci-unlabel-noop-{0}', github.run_id)
+    }}
+  cancel-in-progress: false
+jobs:
+  unlabel:
+    if: github.event.label.name == 'ci:run'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Remove ci:run so a later commit can request CI again
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          if gh api --method DELETE "repos/$GITHUB_REPOSITORY/issues/$PR/labels/ci%3Arun"; then
+            exit 0
+          fi
+          remaining=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/labels" --jq '.[].name')
+          if grep -Fxq 'ci:run' <<< "$remaining"; then
+            exit 1
+          fi

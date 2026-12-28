@@ -10,9 +10,19 @@ on:
         description: Exact PR head commit to merge after checks and reviews
         type: string
         required: true
+      emergency_override:
+        description: Owner-only release-freeze override. Never skips CI or security checks
+        type: boolean
+        required: false
+        default: false
+      override_reason:
+        description: Required when emergency_override is true
+        type: string
+        required: false
+        default: ''
 permissions: {}
 concurrency:
-  group: merge-owner-${{ inputs.number }}
+  group: merge-main-serial
   cancel-in-progress: false
 jobs:
   merge:
@@ -22,6 +32,7 @@ jobs:
     permissions:
       contents: write
       actions: write
+      checks: read
       pull-requests: write
     runs-on: ubuntu-24.04
     timeout-minutes: 100
@@ -36,3 +47,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR_HEAD: ${{ inputs.head }}
           PR_NUMBER: ${{ inputs.number }}
+          EMERGENCY_OVERRIDE: ${{ inputs.emergency_override }}
+          OVERRIDE_REASON: ${{ inputs.override_reason }}

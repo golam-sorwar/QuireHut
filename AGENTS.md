@@ -20,6 +20,7 @@ QuireHut is a desktop application for PDFs and pictures. Three promises decide e
 - When several people or agents work at once, divide by files. One of them joins shared types, generated bindings and documents, and compares every claim with the change itself.
 - One builder for each target folder, with the same toolchain, profile and features throughout. Never hard-link target folders, remove locks or run `cargo clean` to get past waiting. Look at processor, memory and logs before trying a slow build again.
 - Collect changes to `ff-core` before building; everything depends on it. Use `cargo check --locked -p <crate>` for types, or one `cargo test --locked -p <crate> --test <suite> <filter>`, not both. `node scripts/test-cli.mjs` builds the real worker and tests the command line. A filtered run is no evidence for a release; [ci.yml](.github/workflows/ci.yml) (`.github/workflows/ci.yml`) shows the complete set.
+- Pull requests do not start that full workflow on every push. After local checks, apply the label `ci:run` to a ready pull request. Production CI on `main` stays a manual dispatch.
 
 ## Where things belong
 
