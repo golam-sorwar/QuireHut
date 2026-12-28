@@ -19,24 +19,27 @@ const digest = (f) => createHash('sha256').update(readFileSync(f)).digest('hex')
 const helpers = (app) => {
   const { page } = app;
   const view = () => page.locator('.host:visible');
+  /** Opens a tool through the search box, waiting for its active result instead of sleeping. */
+  const pick = async (name) => {
+    await page.keyboard.press('ControlOrMeta+k');
+    const box = page.getByRole('combobox', { name: 'Search tools' });
+    await box.fill(name);
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    await page.locator('#palette-list [aria-selected="true"]').first().waitFor();
+    await box.press('Enter');
+  };
   return {
     ...app,
     view,
     shot: async (name) => shots && page.screenshot({ path: join(shots, `${name}.png`) }),
     /** The start page of Markdown Studio, or its next tab. */
     studio: async () => {
-      await page.keyboard.press('ControlOrMeta+k');
-      await page.keyboard.type('Markdown Studio');
-      await page.waitForTimeout(150);
-      await page.keyboard.press('Enter');
+      await pick('Markdown Studio');
       await view().getByRole('heading', { level: 1, name: 'Markdown Studio' }).waitFor();
     },
     /** Opens a tool the way a person would: through the search box. */
     tool: async (name, heading = name, level = 1) => {
-      await page.keyboard.press('ControlOrMeta+k');
-      await page.keyboard.type(name);
-      await page.waitForTimeout(150);
-      await page.keyboard.press('Enter');
+      await pick(name);
       await view().getByRole('heading', { level, name: heading }).waitFor();
     },
     /** Batch has no place in the menu. A person finds it in All tools. */
@@ -52,6 +55,12 @@ const helpers = (app) => {
         .click();
     },
     press: (name) => view().getByRole('button', { name, exact: true }).click(),
+    /** Chooses from the menus above a document or spreadsheet: the title, any submenu, then the entry. */
+    menu: async (title, ...entries) => {
+      const bar = view().locator('.studio-head .menu');
+      await bar.locator('.titles').getByRole('button', { name: title, exact: true }).click();
+      for (const name of entries) await bar.locator('.functions').getByRole('button', { name, exact: true }).click();
+    },
     saveAs: async (name) => {
       await view().getByText('Ready to save').waitFor({ timeout: 60000 });
       await app.answer(join(app.out, name));
@@ -5505,12 +5514,23 @@ const apart = (name, port) =>
 // A name used twice would drop the first flow without a word.
 const written = readFileSync(fileURLToPath(import.meta.url), 'utf8').match(/^  async '?[\w-]+'?\(/gm);
 assert.equal(written.length, Object.keys(flows).length, 'two flows have the same name');
+// Each new file exports one workflow. Check before assigning so a file cannot replace an existing test.
+for (const file of readdirSync(new URL('./flows/', import.meta.url)).sort()) {
+  if (!file.endsWith('.mjs')) continue;
+  const name = file.slice(0, -4);
+  assert.match(name, /^[a-z][a-z0-9-]*$/);
+  assert.equal(Object.hasOwn(flows, name), false, 'duplicate flow: ' + name);
+  const { default: flow } = await import('./flows/' + file);
+  assert.equal(typeof flow, 'function', 'missing workflow in ' + file);
+  flows[name] = flow;
+}
 // Every flow there is. One that is lost or renamed, or added without being named here, fails the run.
 const expected = `
   images picture-studio upload wall history damaged-notes document unfinished capture edit onward recovery rebuild columns
   objects trust signing convert scan forms build share batch transfer jobs credit prepare ask foresee collide squeeze
   languages models review reviewing comparing printing assembling tables webpage markdown write outside grids
   studio drawings papers device profiles jam clips access tool-bars small-window json-studio system-care developer-tools text-base64 developer-files data-studio updates reviewed-ledger email-sandbox
+  document-formatting document-letter document-letters document-random document-review document-runs document-search document-writing linked-places linked-table notes-finished notes-import notes-order notes-share old-profile quick-note reminder-restart send-to studio-design studio-starts studios-together weekly-plan workspace-opening
 `
   .trim()
   .split(/\s+/);

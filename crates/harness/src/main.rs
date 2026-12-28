@@ -195,6 +195,10 @@ fn answer(b: &Broker, shell: &Bridge, dist: &Path, url: &str, body: &str) -> Ans
             b.opened(serde_json::from_str(body).unwrap());
             js(Value::Null, 200)
         }
+        "/quick-note" if body == "null" => {
+            shell.emit(Event::QuickNote);
+            js(Value::Null, 200)
+        }
         "/clip" => {
             *shell.clip.lock().unwrap() = serde_json::from_str(body).unwrap();
             js(Value::Null, 200)
