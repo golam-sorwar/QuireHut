@@ -41,8 +41,8 @@ Check this page before an important task. Keep your original and look over the s
 - **Notes & Reminders** imports text and supported pictures. Check the preview for missing items. Rich formatting and some links may change. Undo applies only to the last unchanged import in the open notebook. Notes can open a note from a reminder. It can reopen linked pages and cells while the file is available. If a link no longer works, open the file and link it again. Alerts need QuireHut to be running. Missed reminders appear when you reopen it. A sudden stop can lose the last few letters if they are still being saved. Wait for **Saved** before quitting.
 - **Writing in a note.** Formulas, web page code and very large tables appear as they are written. Headings can't be folded. Pictures from the web are never loaded, and pictures outside the notebook's own picture folder aren't shown. Print and other formats leave them out too.
 - **Links and files in notes.** When you rename a note, links stay as they are if two notes have the same name. A dropped file is linked and not copied. Pictures can be PNG, JPEG or WebP up to 8 MB.
-- **The note list.** Notes can't be sorted by the day they were made. Files that can't be read are counted and left alone.
-- **Tasks in plain words** work in English. Tasks repeat every day, weekday, week or month. There is no end date for a repeat and no early alert.
+- **The note list.** Notes can't be sorted by the day they were made. Files that can't be read are counted and left alone, and so is a second copy of the same note.
+- **Tasks in plain words** work in English. Tasks repeat every day, weekday, week or month. There is no end date for a repeat and no early alert. If you delete a task from its note, its reminder stays until you finish it.
 - [The request editor](developer-tools.md#api-studio) needs your permission to contact another server. The test server and webhook inbox only accept requests on this computer. Imported scripts never run. Check skipped steps and fill in secret fields again.
 
 ## Office files and Markdown
