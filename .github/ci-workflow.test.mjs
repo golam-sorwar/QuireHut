@@ -1018,21 +1018,16 @@ test('Linux and Mac use the page that was tested, and only after comparing its d
   }
 });
 
-test('matrix jobs use the primary runner on the first attempt and the same-architecture fallback afterwards', () => {
+test('only repeated Mac tests use another runner, and installers never do', () => {
   const release = readFileSync('.github/workflows/release.yml', 'utf8');
   const expression = "runs-on: ${{ github.run_attempt == '1' && matrix.os || matrix.fallback_os }}";
   // Linux and Windows stay on their primary label until those fallbacks are qualified.
-  const allowed = {
-    'macos-15': 'macos-26',
-    'macos-15-intel': 'macos-26-intel',
-    'ubuntu-24.04': 'ubuntu-24.04',
-    'windows-2022': 'windows-2022',
-  };
+  // The publication gate knows an installer's system only from the name of its job.
+  const allowed = (file, os) => (file === 'ci' && os === 'macos-15' ? 'macos-26' : os);
   const arch = {
     'macos-15': 'arm64',
     'macos-26': 'arm64',
     'macos-15-intel': 'x64',
-    'macos-26-intel': 'x64',
     'ubuntu-24.04': 'x64',
     'ubuntu-26.04': 'x64',
     'windows-2022': 'x64',
@@ -1042,7 +1037,7 @@ test('matrix jobs use the primary runner on the first attempt and the same-archi
     const pairs = [...source.matchAll(/os: ([\w.-]+), fallback_os: ([\w.-]+)/g)];
     ok(pairs.length > 0, file);
     for (const [, os, fallback] of pairs) {
-      strictEqual(allowed[os], fallback, `${file} ${os}`);
+      strictEqual(fallback, allowed(file, os), `${file} ${os}`);
       strictEqual(arch[os], arch[fallback], `${file} ${os}`);
       ok(!/large|xlarge|macos-14/.test(fallback), fallback);
     }

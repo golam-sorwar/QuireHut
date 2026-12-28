@@ -64,7 +64,7 @@ env:
   EXPECTED_SHA: ${{ inputs.expected_sha }}
   PUBLISH: ${{ inputs.publish }}
   RUSTUP_TOOLCHAIN: 1.100.1
-  # The app supports macOS 12.0 (minimumSystemVersion). A fallback build on macOS 26 must not raise that floor.
+  # The app supports macOS 12.0 (minimumSystemVersion). The tools of the runner must not raise that floor.
   MACOSX_DEPLOYMENT_TARGET: "12.0"
 jobs:
   plan:
@@ -135,10 +135,10 @@ jobs:
           echo "ImageOS=${ImageOS:-unknown}" >> "$GITHUB_ENV"
           {
             echo "### Runner image"
-            echo "- ImageOS: `${ImageOS:-unknown}`"
-            echo "- RUNNER_OS: `${RUNNER_OS:-}`"
-            echo "- RUNNER_ARCH: `${RUNNER_ARCH:-}`"
-            echo "- run_attempt: `${GITHUB_RUN_ATTEMPT}`"
+            echo "- ImageOS: \`${ImageOS:-unknown}\`"
+            echo "- RUNNER_OS: \`${RUNNER_OS:-}\`"
+            echo "- RUNNER_ARCH: \`${RUNNER_ARCH:-}\`"
+            echo "- run_attempt: \`${GITHUB_RUN_ATTEMPT}\`"
           } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 26 }
@@ -188,7 +188,7 @@ jobs:
       matrix:
         include:
           - { os: ubuntu-24.04, fallback_os: ubuntu-24.04, name: linux-x64 }
-          - { os: macos-15, fallback_os: macos-26, name: macos-apple-silicon }
+          - { os: macos-15, fallback_os: macos-15, name: macos-apple-silicon }
     name: build (${{ matrix.os }}, ${{ matrix.name }})
     runs-on: ${{ github.run_attempt == '1' && matrix.os || matrix.fallback_os }}
     timeout-minutes: 120
@@ -207,11 +207,11 @@ jobs:
           echo "ImageOS=${ImageOS:-unknown}" >> "$GITHUB_ENV"
           {
             echo "### Runner image"
-            echo "- ImageOS: `${ImageOS:-unknown}`"
-            echo "- RUNNER_OS: `${RUNNER_OS:-}`"
-            echo "- RUNNER_ARCH: `${RUNNER_ARCH:-}`"
-            echo "- run_attempt: `${GITHUB_RUN_ATTEMPT}`"
-            echo "- matrix.os: `${{ matrix.os }}`"
+            echo "- ImageOS: \`${ImageOS:-unknown}\`"
+            echo "- RUNNER_OS: \`${RUNNER_OS:-}\`"
+            echo "- RUNNER_ARCH: \`${RUNNER_ARCH:-}\`"
+            echo "- run_attempt: \`${GITHUB_RUN_ATTEMPT}\`"
+            echo "- matrix.os: \`${{ matrix.os }}\`"
           } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -509,7 +509,7 @@ jobs:
     strategy:
       matrix:
         include:
-          - { os: macos-15-intel, fallback_os: macos-26-intel, name: macos-intel }
+          - { os: macos-15-intel, fallback_os: macos-15-intel, name: macos-intel }
     name: build-intel (${{ matrix.os }}, ${{ matrix.name }})
     runs-on: ${{ github.run_attempt == '1' && matrix.os || matrix.fallback_os }}
     timeout-minutes: 120
