@@ -45,7 +45,7 @@ export function familyOf(id: string, group: string): Family {
   if (id === 'data-studio' || id === 'tables' || id === 'pdf-to-excel' || id === 'pdf-to-csv') return 'Data';
   if (id === 'files' || id === 'copy-files') return 'Files';
   if (id === 'capture') return 'Capture';
-  if (id === 'developer-tools') return 'Developer';
+  if (id === 'developer-tools' || id === 'browser') return 'Developer';
   if (id === 'system-care') return 'System';
   if (id === 'batch') return 'Batch';
   if (id === 'markdown-studio' || id === 'markdown-to-pdf' || id === 'pdf-to-markdown') return 'Markdown';

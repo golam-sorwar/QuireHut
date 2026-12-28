@@ -1,0 +1,1787 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'; connect-src 'none'; worker-src 'none'">
+  <title>QuireHut Browser</title>
+  <style>
+    :root {
+      color-scheme:light;
+      --bg:#f4f6f5; --card:#ffffff; --ink:#1b263b; --sub:#55665f; --line:#dce3df;
+      --accent:#0d5c36; --on-accent:#ffffff; --soft:#e3f0ea; --warn:#8a5200; --amber:#fdf1dc; --focus:#1a7fd4;
+      --shadow:0 2px 6px rgb(24 40 34 / 0.07),0 10px 28px rgb(24 40 34 / 0.09);
+      --backdrop:rgb(24 40 34 / 0.25);
+      font:14px/1.5 system-ui,sans-serif;
+      color:var(--ink); background:var(--bg);
+    }
+    :root[data-theme="dark"] {
+      color-scheme:dark;
+      --bg:#141917; --card:#1d2622; --ink:#f0f5f2; --sub:#a9b8b1; --line:#2d3934;
+      --accent:#4ed98a; --on-accent:#0b2219; --soft:#20392f; --warn:#f09a00; --amber:#372b17; --focus:#7cc0ff;
+      --shadow:0 2px 6px rgb(0 0 0 / 0.3),0 10px 28px rgb(0 0 0 / 0.35);
+      --backdrop:rgb(0 0 0 / 0.45);
+    }
+    @media(prefers-color-scheme:dark) {
+      :root[data-theme="system"], :root:not([data-theme]) {
+        color-scheme:dark;
+        --bg:#141917; --card:#1d2622; --ink:#f0f5f2; --sub:#a9b8b1; --line:#2d3934;
+        --accent:#4ed98a; --on-accent:#0b2219; --soft:#20392f; --warn:#f09a00; --amber:#372b17; --focus:#7cc0ff;
+        --shadow:0 2px 6px rgb(0 0 0 / 0.3),0 10px 28px rgb(0 0 0 / 0.35);
+        --backdrop:rgb(0 0 0 / 0.45);
+      }
+    }
+    :root[data-theme="contrast"] {
+      color-scheme:light;
+      --bg:#ffffff; --card:#ffffff; --ink:#000000; --sub:#000000; --line:#000000;
+      --accent:#00452f; --on-accent:#ffffff; --soft:#ffffff; --warn:#5a3400; --amber:#ffffff; --focus:#0037da;
+      --shadow:none; --backdrop:rgb(0 0 0 / 0.35);
+    }
+    * { box-sizing:border-box }
+    [hidden] { display:none !important }
+    body,h1,h2,p {margin:0}
+    svg { width:19px; height:19px; flex:none; fill:none; stroke:currentColor; stroke-width:1.75; stroke-linecap:round; stroke-linejoin:round }
+    .symbols { width:0; height:0; position:absolute }
+    button,input,select { font:inherit; border:0; color:inherit; border-radius:9px; background:transparent; min-width:0 }
+    button,select { cursor:pointer; padding:8px 12px; font-weight:600 }
+    button {display:inline-flex; align-items:center; justify-content:center; gap:7px; line-height:1.4}
+    button:hover:not(:disabled),button[aria-pressed=true],select:hover { background:var(--soft); color:var(--accent) }
+    button:disabled {opacity:.45;cursor:default}
+    :focus-visible {outline:2px solid var(--focus);outline-offset:-2px}
+    header { height:112px; overflow:auto; background:var(--card); border-bottom:1px solid var(--line) }
+    nav,section,.row,.tab,.actions,.bar,.buttons,.kicker { display:flex; align-items:center; gap:8px }
+    nav,section { padding:0 16px; height:55px; white-space:nowrap; min-width:500px }
+    nav {background:var(--bg);border-bottom:1px solid var(--line);overflow:auto}
+    nav>strong {display:flex;align-items:center;gap:7px;letter-spacing:-.03em;margin-right:8px}
+    nav>strong svg {width:27px;height:27px;stroke:none}
+    #tabs {display:flex;gap:4px;overflow-x:auto;min-width:88px;scrollbar-width:thin}
+    .tab .label span {overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+    .tab .badge {flex:none;font-size:11px;line-height:1.2;padding:1px 6px;border-radius:999px;background:var(--amber);color:var(--warn);border:1px solid var(--line)}
+    :root[data-theme="contrast"] .tab.active {border:2px solid var(--ink)}
+    #zoom {display:flex;align-items:center;margin-left:auto;border:1px solid var(--line);border-radius:11px}
+    #zoom button {font-size:12px;padding:7px}
+    #zoom svg {width:16px;height:16px}
+    #downloadButton {background:var(--soft);color:var(--accent);font-variant-numeric:tabular-nums;gap:4px}
+    #downloadButton.failed {color:var(--warn);background:var(--amber)}
+    #downloads {margin-top:16px}
+    #downloads h2 {font-size:14px}
+    .transfer {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:4px 12px;border:1px solid var(--line);border-radius:14px;padding:12px 14px;background:var(--card);margin-top:8px;overflow-wrap:anywhere}
+    .transfer button {grid-column:2;grid-row:1/4;border:1px solid var(--line);font-size:13px}
+    .transfer strong {unicode-bidi:isolate}
+    .transfer small {font-size:12px;font-variant-numeric:tabular-nums}
+    .transfer progress {width:100%;height:8px;accent-color:var(--accent)}
+    .transfer p {grid-column:1/-1;font-size:13px}
+    .transfer .failed {color:var(--warn)}
+    @media(max-width:600px) {
+      #downloadButton {font-size:11px;gap:2px}
+      .transfer {padding:10px}
+    }
+    #findButton {border-right:1px solid var(--line);border-radius:9px 0 0 9px}
+    nav.finding>button,nav.finding>#zoom,nav.finding>strong {display:none}
+    #findBar {display:flex;align-items:center;margin-left:auto;gap:2px;flex:0 0 min(68%,415px);min-width:220px}
+    #findBar .bar {background:var(--card);height:36px;margin:0 4px;min-width:95px}
+    #findBar .icon {padding:6px;min-width:30px}
+    #findBar svg {width:17px}
+    #findCount {font-size:12px;color:var(--sub)}
+    #findPrev svg {transform:rotate(90deg)}
+    #findNext svg {transform:rotate(-90deg)}
+    @media(max-width:600px) {
+      nav.finding #tabs {min-width:70px}
+      #findBar {flex-basis:355px}
+    }
+    #another {color:var(--accent);background:var(--soft)}
+    #another span {font-size:13px}
+    #http {background:var(--amber);color:var(--warn);padding:2px 6px;font-size:12px;font-weight:700;border-radius:6px}
+    #localMode {margin:8px 0}
+    #localMode code {font-weight:600;color:var(--ink);overflow-wrap:anywhere}
+    #bookmark[aria-pressed=true] svg {fill:currentColor}
+    #handoffBar {display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;padding:10px 14px;margin-bottom:16px;border:1px solid var(--line);border-radius:12px;background:var(--amber);color:var(--ink)}
+    #handoffBar p {flex:1 1 240px;font-size:13px}
+    #handoffBar label {display:inline-flex;align-items:center;gap:6px;font-size:13px;cursor:pointer}
+    #handoffBar input[type=checkbox] {width:15px;height:15px;accent-color:var(--accent)}
+    #sendStudio {font-size:13px;padding:7px 10px;background:var(--soft);color:var(--accent)}
+    #handoffBar {margin:8px 16px 0}
+    #studioStatus {margin:8px 16px 0;padding:8px 14px;border:1px solid var(--line);border-radius:12px;background:var(--soft);color:var(--ink);font-size:13px}
+    @media(forced-colors:active) {
+      #studioStatus {border:1px solid CanvasText;background:Canvas;color:CanvasText}
+    }
+    @media(forced-colors:active) {
+      #handoffBar,#sendStudio {border:1px solid CanvasText;background:Canvas;color:CanvasText}
+    }
+    #library .bar {margin:20px 0}
+    #library h2 {margin-top:24px}
+    #library .label {flex:1;overflow-wrap:anywhere;justify-content:start;text-align:left}
+    .row .details {flex:1 1 190px;overflow-wrap:anywhere}
+    .row .tools {display:flex;flex-wrap:wrap;gap:6px}
+    .row .tools button {font-size:13px;padding:7px}
+    .row .tools svg {width:16px;height:16px}
+    .reverse svg {transform:rotate(180deg)}
+    .tab { flex:none; max-width:205px; gap:0; border-radius:10px; color:var(--sub); border:1px solid transparent }
+    .tab.active {background:var(--card);border-color:var(--line);color:var(--ink);box-shadow:inset 0 -3px var(--accent)}
+    .tab.open .label svg {color:var(--accent)}
+    .tab.asleep .label { font-style:italic }
+    /* Badges must not push the name out. */
+    .tab:is(.asleep,.split) {max-width:min(270px,60vw)}
+    .tab:is(.asleep,.split) .label span:not(.badge) {min-width:64px}
+    #message:not(:empty) {margin-bottom:16px}
+    .tab button { padding:8px 10px }
+    .tab .close {flex:none;padding:8px;margin-right:2px}
+    .close svg {width:14px;height:14px}
+    #reopen {margin-left:auto}
+    #zoom:not([hidden]) ~ #reopen {margin-left:0}
+    .icon { padding:8px; min-width:34px }
+    section {gap:4px}
+    .bar { flex:1; min-width:110px; height:39px; border:1px solid var(--line); border-radius:12px; background:var(--bg); padding:0 11px; margin:0 5px }
+    .bar:focus-within { border-color:var(--accent); box-shadow:0 0 0 3px var(--soft); background:var(--card) }
+    .bar svg { color:var(--sub); width:17px }
+    input { width:100%; height:100%; border-radius:0 }
+    input:focus-visible { outline:none }
+    input::placeholder { color:var(--sub) }
+    select { font-size:13px; padding:8px 4px; max-width:140px }
+    option {background:var(--card);color:var(--ink)}
+    #engineChoice {position:relative;display:flex;align-items:center}
+    #engineChoice svg {display:none}
+    main { margin:clamp(20px,7vh,65px) auto; max-width:790px; padding:0 32px 32px }
+    h1 { font-size:clamp(26px,4vw,36px); letter-spacing:-.04em; font-weight:650; line-height:1.2; margin:10px 0 12px }
+    h2 { font-size:16px }
+    p,small {color:var(--sub)}
+    .kicker { color:var(--accent); font-size:12px; text-transform:uppercase; font-weight:700; letter-spacing:.12em }
+    .kicker svg { width:18px }
+    #home {max-width:650px;margin:auto;padding-top:clamp(0px,12vh - 56px,90px)}
+    #home h1 {display:flex;align-items:center;justify-content:center;gap:12px;margin:0 0 24px;font-size:clamp(30px,5vw,42px)}
+    #home h1 svg {height:1.35em;width:1.35em;stroke:none}
+    #startBar {height:56px;padding:0 9px 0 19px;margin:0;border-radius:20px;box-shadow:var(--shadow);background:var(--card)}
+    #startBar:focus-within {box-shadow:0 0 0 3px var(--soft),var(--shadow)}
+    #startSearch {font-size:16px}
+    #go {background:var(--accent);border-radius:13px}
+    #go svg {color:var(--card)}
+    #go:hover {filter:brightness(.9)}
+    #go:focus-visible {outline-color:var(--card);outline-offset:-4px}
+    #complete {color:var(--accent);background:var(--soft);font-size:12px;padding:4px 7px;max-width:45%;flex-shrink:0}
+    #complete span,.links button span {overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+    #complete svg,.links button svg {width:15px;height:15px;color:var(--accent)}
+    .startTools {display:flex;justify-content:center;gap:4px;margin-top:12px;flex-wrap:wrap}
+    .startTools button {font-size:13px;color:var(--sub)}
+    .startTools svg {width:16px;height:16px}
+    .links {display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:8px}
+    .links button {justify-content:start;background:var(--card);border:1px solid var(--line);font-size:13px;font-weight:500;max-width:290px}
+    #home h2 {margin:24px 0 8px;font-size:13px;font-weight:600;color:var(--sub)}
+    .preferences {display:flex;flex-wrap:wrap;align-items:center;gap:12px 20px;margin-top:14px;padding:14px 18px;font-size:13px;background:var(--card);border:1px solid var(--line);border-radius:16px}
+    .preferences label {display:flex;align-items:center;gap:8px;font-weight:600}
+    .preferences p {flex-basis:100%}
+    .preferences input[type=checkbox] {width:16px;height:16px;accent-color:var(--accent)}
+    .preferences select,.preferences input[type=number] {background:var(--bg);border:1px solid var(--line);font:inherit;font-weight:500;border-radius:8px;padding:7px;max-width:150px}
+    .preferences input[type=number] {width:8em}
+    .preferences input:focus-visible {outline:2px solid var(--accent)}
+    #panel .kicker {text-transform:none;letter-spacing:normal;font-size:15px}
+    #summary {font-size:25px;display:inline-block;margin:10px 16px 10px 0}
+    #memoryControls {margin-top:8px}
+    #memoryControls summary {cursor:pointer;font-weight:600;color:var(--accent);width:fit-content;border-radius:6px;padding:4px 0}
+    #memoryControls p {margin:0}
+    #tabFilterBar {margin:14px 0 0;background:var(--card)}
+    #list {margin:8px 0}
+    #list .row {padding:8px 0;gap:4px}
+    #list .switch {padding:6px 8px;display:flex;align-items:flex-start;flex-direction:column;gap:1px;width:100%;font-size:14px;text-align:start;border-color:transparent;background:transparent;overflow-wrap:anywhere}
+    #list .switch[aria-current=true],#list .switch:hover {color:var(--accent);background:var(--soft)}
+    #list .switch span {font-weight:500;font-size:12px;color:var(--sub)}
+    #sessionEditor {width:min(410px,94vw)}
+    #sessionEditor label {display:block;margin:18px 0 5px;font-weight:600}
+    #sessionEditor small {display:block;overflow-wrap:anywhere}
+    #sessionEditor input:focus-visible {outline:2px solid var(--accent)}
+    #sessionOrigin {margin-top:4px;font-size:13px}
+    #sessionHelp {margin-top:6px}
+    #sessionError,#resetWait,#reuseNote {color:var(--warn)}
+    #sessionEditor .buttons {justify-content:flex-end}
+    #sessionEditor .reset {display:flex;align-items:center;gap:12px;border-top:1px solid var(--line);margin-top:16px;padding-top:12px}
+    #resetSession {flex:none;color:var(--warn);background:var(--amber)}
+    @media(max-height:360px) {
+      #sessionEditor {padding:12px}
+      #sessionEditor label {margin-top:5px}
+      #sessionEditor .buttons,#sessionEditor .reset {margin-top:6px}
+      #sessionEditor .reset {padding-top:6px}
+    }
+    #question:focus {outline:none}
+    #loadIssue {flex:none;font-size:12px;gap:4px;color:var(--warn);background:var(--amber);padding:4px 6px;border-radius:6px}
+    #issueStatus {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+    #loadIssue svg {display:block;color:currentColor;width:16px;height:16px}
+    @media(max-width:720px) { #loadIssue span {display:none} }
+    nav.explaining>:not(#issueBar) {display:none}
+    #issueBar {display:flex;align-items:center;gap:8px;width:100%}
+    #issueReason {flex:1;min-width:0;max-height:51px;overflow:auto;white-space:normal;overflow-wrap:anywhere;margin:0;font-size:13px;line-height:17px;color:var(--warn)}
+    #issueReview {font-size:13px;color:var(--accent);background:var(--soft)}
+    #splitBar {display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:6px 14px;border-bottom:1px solid var(--line);background:var(--card);font-size:13px}
+    #splitBar p {margin:0;flex:1 1 200px}
+    #splitBar button {border:1px solid var(--line);background:var(--bg);padding:5px 10px;border-radius:8px;font-size:13px}
+    #sessionRestore {border:1px solid var(--line);background:var(--card);border-radius:14px;padding:14px 16px;margin:14px 0;box-shadow:var(--shadow)}
+    #sessionRestore p {margin:0;font-weight:500}
+    #sessionRestore .buttons {margin-top:10px}
+    .tab .tabAction {padding:3px 6px;font-size:11px;border-radius:6px;margin-right:2px;min-height:24px;color:var(--sub)}
+    .tab .tabAction:hover {color:var(--accent);background:var(--soft)}
+    .tab.split {box-shadow:inset 0 -2px 0 var(--accent)}
+    #sitePrefsSection {margin-top:20px}
+    #sitePrefsList .badges {display:flex;gap:6px;flex-wrap:wrap;margin-top:4px}
+    #sitePrefsList .prefBadge {font-size:12px;padding:2px 8px;border-radius:999px;background:var(--soft);color:var(--accent)}
+    #permissionsPosture {font-size:13px;color:var(--sub);margin:6px 0 10px}
+    #memory {font-size:14px;font-weight:600;color:var(--accent)}
+    #resourceNotice {color:var(--warn)}
+    .actions { align-items:stretch; gap:14px; margin:28px 0 20px; flex-wrap:wrap }
+    .actions button { display:block; flex:1 1 152px; padding:19px; text-align:left; border:1px solid var(--line); background:var(--card); border-radius:16px; font-size:16px; box-shadow:var(--shadow) }
+    .actions strong { display:grid; place-items:center; width:38px; height:38px; color:var(--accent); background:var(--soft); border-radius:12px; margin-bottom:16px }
+    .actions strong svg { width:22px; height:22px }
+    .actions button:last-child strong { background:var(--amber);color:var(--warn) }
+    .actions small {display:block;font-size:13px;font-weight:400;margin-top:5px}
+    .row {justify-content:space-between;padding:14px 0;border-bottom:1px solid var(--line);flex-wrap:wrap}
+    .row button,.buttons button { border:1px solid var(--line); background:var(--card) }
+    .buttons { flex-wrap:wrap; margin-top:20px }
+    .buttons .primary {background:var(--accent);color:var(--on-accent);border-color:var(--accent)}
+    .primary:focus-visible {outline-color:var(--on-accent);outline-offset:-4px}
+    #reviewDetails,#moreWays {margin-top:12px}
+    #reviewDetails summary,#moreWays summary {cursor:pointer;font-weight:600;color:var(--accent);width:fit-content;border-radius:6px;padding:4px 0}
+    #reviewDetails > :not(summary) {margin-top:8px}
+    #moreWays .buttons {margin-top:10px}
+    .primary:hover:focus-visible {outline-color:var(--accent)}
+    #message,#warning {color:var(--warn);font-weight:600;overflow-wrap:anywhere}
+    #destination {display:block; white-space:pre-wrap; overflow-wrap:anywhere; border:1px solid var(--line); background:var(--card); padding:18px; border-radius:14px; margin:18px 0; font:500 15px/1.6 ui-monospace,monospace; box-shadow:var(--shadow)}
+    p+p {margin-top:8px}
+    @media(max-width:1060px) {
+      .bar:has(#loadIssue:not([hidden])) ~ #another span {display:none}
+      .bar:has(#loadIssue:not([hidden])) ~ #another {padding:7px}
+    }
+    @media(max-width:880px) { #another span {display:none} #another {padding:7px} nav>strong {display:none} nav {gap:3px} }
+    @media(max-width:720px) { #resources span {display:none} nav,section {padding:0 7px} .tab button {padding:8px 6px} select {max-width:120px} section {gap:1px} .tab {max-width:155px} .icon {padding:6px;min-width:30px} main {padding:0 20px 20px} }
+    @media(max-width:600px) {
+      nav,section {min-width:0}
+      #resources {padding:7px}
+      .bar {padding:0 6px;margin:0 2px}
+      .bar svg {display:none}
+      .tab .label {gap:4px}
+      .tab .label svg {width:15px}
+      #zoom button {padding:6px}
+      .row .tools {gap:4px}
+    }
+    @media(max-width:720px) {
+      #engineChoice svg {display:block;position:absolute;left:8px;pointer-events:none}
+      #engine {width:50px;color:transparent;appearance:none}
+      #engineChoice::after {content:"";width:6px;height:6px;position:absolute;right:9px;top:13px;border-right:2px solid currentColor;border-bottom:2px solid currentColor;transform:rotate(45deg);pointer-events:none}
+      #engineChoice:focus-within {color:var(--accent)}
+      #complete {max-width:40%;padding:4px}
+      #complete svg {display:none}
+      #startBar svg {display:block}
+      #home {padding-top:0}
+      #panel .tools {gap:4px}
+    }
+    /* System colours replace backgrounds and shadows, which are the only signs of a chosen item. */
+    @media(forced-colors:active) {
+      button[aria-pressed=true],.tab.active,#list .switch[aria-current=true] {forced-color-adjust:none;background:Highlight;color:HighlightText;border-color:Highlight}
+      :is(button[aria-pressed=true],.tab.active,#list .switch[aria-current=true]) :is(span,.badge,button) {background:transparent;color:inherit}
+      button[aria-pressed=true]:focus-visible,.tab.active button:focus-visible,#list .switch[aria-current=true]:focus-visible {outline-color:HighlightText}
+      .tab.split {border-style:dashed}
+    }
+    @media(prefers-reduced-motion:no-preference) {
+      button,.bar {transition:background .15s, color .15s, box-shadow .15s, border-color .15s, transform .15s}
+      .actions button:hover { transform:translateY(-2px);border-color:var(--accent) }
+      #loading:not([hidden]) .kicker svg {animation:spin 1.4s linear infinite}
+      @keyframes spin {to{transform:rotate(360deg)}}
+    }
+  </style>
+</head>
+<body>
+<svg class="symbols" aria-hidden="true">
+  <symbol id="globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3C6 8 6 16 12 21C18 16 18 8 12 3Z"/></symbol>
+  <symbol id="shield" viewBox="0 0 24 24"><path d="M12 2l8 3v6q0 7-8 11Q4 18 4 11V5Z M8.5 11.5l2.4 2.4 4.8-5"/></symbol>
+  <symbol id="cap" viewBox="0 0 24 24"><path d="M2 9l10-5 10 5-10 5zM6 11v6q6 5 12 0v-6M22 9v7"/></symbol>
+  <symbol id="book" viewBox="0 0 24 24"><path d="M12 6q-5-3-10-1v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14"/></symbol>
+  <symbol id="cross" viewBox="0 0 24 24"><path d="M6 6l12 12M6 18 18 6"/></symbol>
+  <symbol id="arrow" viewBox="0 0 24 24"><path d="M20 12H4m7-7-7 7 7 7"/></symbol>
+  <symbol id="refresh" viewBox="0 0 24 24"><path d="M20 10a8 8 0 1 0-1 7M20 4v6h-6"/></symbol>
+  <symbol id="open" viewBox="0 0 24 24"><path d="M10 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5M10 14 21 3M14 3h7v7"/></symbol>
+  <symbol id="gauge" viewBox="0 0 24 24"><path d="M4 19a10 10 0 1 1 16 0ZM12 14l5-6"/><circle cx="12" cy="14" r="1"/></symbol>
+  <symbol id="search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></symbol>
+  <symbol id="pen" viewBox="0 0 24 24"><path d="M12 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7M9 15l1-4 9-9 3 3-9 9-4 1Zm8-11 3 3"/></symbol>
+  <symbol id="lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/></symbol>
+  <symbol id="star" viewBox="0 0 24 24"><path d="M12 2l3.1 6.4 7 1-5.1 5 1.2 7-6.2-3.3-6.2 3.3 1.2-7-5.1-5 7-1z"/></symbol>
+  <symbol id="shelf" viewBox="0 0 24 24"><path d="M4 4v16M8 4v16M12 4v16M16 5l5 14"/></symbol>
+  <symbol id="pin" viewBox="0 0 24 24"><path d="m15 3 6 6-3 1-4 5v4l-9-9h4l5-4zM10 14l-7 7"/></symbol>
+  <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="3"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2"/></symbol>
+  <symbol id="plus" viewBox="0 0 24 24"><path d="M4 12h16M12 4v16"/></symbol>
+  <symbol id="minus" viewBox="0 0 24 24"><path d="M4 12h16"/></symbol>
+  <symbol id="restore" viewBox="0 0 24 24"><path d="M4 10a8 8 0 1 1 1 7M4 4v6h6M12 8v5l3 2"/></symbol>
+  <symbol id="speaker" viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4ZM17 9q3 3 0 6M20 6q5 6 0 12"/></symbol>
+  <symbol id="silent" viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4ZM17 10l5 5m0-5-5 5"/></symbol>
+  <symbol id="download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></symbol>
+  <symbol id="brand" viewBox="0 0 1024 1024">
+  <rect x="16" y="16" width="992" height="992" rx="222" fill="white"/>
+  <g transform="translate(-35 -13) scale(.82)">
+    <path fill="#0D5C36" d="M214 467 624 168V405L483 508Q427 550 427 624H214Z"/>
+    <path fill="#4ED98A" d="M656 168 1066 467V624H853Q853 550 797 508L656 405Z"/>
+    <path fill="#4ED98A" opacity=".24" d="M214 467 489 266Q427 324 427 410V467Z"/>
+    <path fill="white" opacity=".24" d="M1066 467 791 266Q853 324 853 410V467Z"/>
+    <path fill="#1B263B" d="M214 656H427V874H624V1088H379A165 165 0 0 1 214 923Z"/>
+    <path fill="white" opacity=".08" d="M214 727Q232 874 379 874H624V1088H379A165 165 0 0 1 214 923Z"/>
+    <path fill="#C77400" d="M656 874H815L878 1022Q766 1088 656 1088Z"/>
+    <path fill="#F09A00" d="M582 742H744Q808 742 853 804V656H1066Q1066 807 968 936L1120 1112H956Q899 1112 863 1068Z"/>
+  </g>
+  </symbol>
+</svg>
+<header>
+<nav aria-label="Browser tabs">
+  <strong><svg aria-hidden="true"><use href="#brand"/></svg>QuireHut</strong>
+  <div id="tabs" role="tablist" aria-label="Open tabs"></div>
+  <button class="icon" data-action="new" aria-label="New tab" title="New tab"><svg aria-hidden="true"><use href="#plus"/></svg></button>
+  <button class="icon" data-action="new-private" aria-label="New private tab" title="New private tab"><svg aria-hidden="true"><use href="#lock"/></svg></button>
+  <div id="zoom" hidden>
+    <button id="downloadButton" hidden data-action="resources" aria-controls="downloads" aria-label="View download in Resources"><svg aria-hidden="true"><use href="#download"/></svg><span></span></button>
+    <button id="findButton" aria-label="Find in page" title="Find in page" aria-controls="findBar" hidden><svg aria-hidden="true"><use href="#search"/></svg></button>
+    <button id="zoomOut" data-action="zoom-out" aria-label="Zoom out" title="Zoom out"><svg aria-hidden="true"><use href="#minus"/></svg></button>
+    <button data-action="zoom-reset" id="scale" title="Reset zoom">100%</button>
+    <button id="zoomIn" data-action="zoom-in" aria-label="Zoom in" title="Zoom in"><svg aria-hidden="true"><use href="#plus"/></svg></button>
+  </div>
+  <button class="icon" id="reopen" data-action="reopen" aria-label="Reopen closed tab" title="Reopen closed tab" hidden><svg aria-hidden="true"><use href="#restore"/></svg></button>
+  <div id="findBar" role="search" aria-label="Find in page" hidden>
+    <label class="bar">
+      <svg aria-hidden="true"><use href="#search"/></svg>
+      <input id="findText" autocomplete="off" spellcheck="false" autocorrect="off" autocapitalize="off" aria-label="Find in page" placeholder="Find in page">
+      <span id="findCount" role="status"></span>
+    </label>
+    <button class="icon" id="findPrev" aria-label="Previous match" title="Previous match (Shift+Enter)"><svg aria-hidden="true"><use href="#arrow"/></svg></button>
+    <button class="icon" id="findNext" aria-label="Next match" title="Next match (Enter)"><svg aria-hidden="true"><use href="#arrow"/></svg></button>
+    <button class="icon" id="findClose" aria-label="Close find" title="Close find (Escape)"><svg aria-hidden="true"><use href="#cross"/></svg></button>
+  </div>
+  <div id="issueBar" role="group" aria-label="Navigation help" hidden>
+    <p id="issueReason" tabindex="0"></p>
+    <button id="issueReview" title="Review the current site before opening it in your default browser" aria-label="Review site for opening in your default browser">Review site…</button>
+    <button class="icon" id="issueClose" aria-label="Close navigation help" title="Close navigation help (Escape)"><svg aria-hidden="true"><use href="#cross"/></svg></button>
+  </div>
+</nav>
+<section aria-label="Navigation">
+  <button class="icon" data-action="back" id="back" aria-label="Back" title="Back" disabled><svg aria-hidden="true"><use href="#arrow"/></svg></button>
+  <button class="icon" data-action="forward" id="forward" aria-label="Forward" title="Forward" disabled><svg aria-hidden="true" style="transform:rotate(180deg)"><use href="#arrow"/></svg></button>
+  <button class="icon" data-action="reload" id="reload" aria-label="Reload" title="Reload" disabled><svg aria-hidden="true"><use href="#refresh"/></svg></button>
+  <button class="icon" data-action="cancel" id="stop" aria-label="Stop loading" title="Stop loading" hidden><svg aria-hidden="true"><use href="#cross"/></svg></button>
+  <div class="bar"><svg id="addressIcon" aria-hidden="true"><use href="#search"/></svg>
+    <span id="http" hidden>HTTP</span>
+    <span id="issueStatus" role="status"></span>
+    <button id="loadIssue" aria-expanded="false" aria-controls="issueBar" aria-describedby="issueReason" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3 2 21h20L12 3Zm0 6v5m0 3v.5"/></svg><span></span></button>
+    <input id="address" dir="ltr" autocomplete="off" spellcheck="false" aria-label="Address or search words" placeholder="Search or enter an address" autocapitalize="off" autocorrect="off">
+    <button id="complete" hidden><span dir="ltr"></span><svg aria-hidden="true" style="transform:rotate(180deg)"><use href="#arrow"/></svg></button>
+  </div>
+  <label id="engineChoice">
+  <svg aria-hidden="true"><use href="#search"/></svg>
+  <select id="engine" title="Search engine" aria-label="Search engine">
+    <option value="duckduckgo">DuckDuckGo</option><option value="google">Google</option><option value="bing">Bing</option>
+  </select>
+  </label>
+  <button id="another" aria-label="Open another session" title="Open another session" hidden><svg aria-hidden="true"><use href="#copy"/></svg><span>Open another session</span></button>
+  <button class="icon" data-action="external" id="external" title="Open in default browser after review" aria-label="Open in default browser after review" hidden><svg aria-hidden="true"><use href="#open"/></svg></button>
+  <button class="icon" id="splitButton" data-action="split-toggle" aria-pressed="false" aria-label="Split view" title="Split view" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/></svg></button>
+  <button class="icon" id="darkenButton" data-action="toggle-darken" aria-pressed="false" aria-label="Darken page" title="Darken page" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg></button>
+  <button id="sendStudio" data-action="send-studio" aria-label="Send to Markdown Studio" title="Send article to Markdown Studio" hidden><svg aria-hidden="true"><use href="#pen"/></svg><span>Send to Studio</span></button>
+  <button class="icon" id="bookmark" data-action="bookmark" aria-pressed="false" aria-label="Bookmark page" title="Bookmark page" hidden><svg aria-hidden="true"><use href="#star"/></svg></button>
+  <button class="icon" id="libraryButton" data-action="library" aria-pressed="false" aria-label="Bookmarks and history" title="Bookmarks and history"><svg aria-hidden="true"><use href="#shelf"/></svg></button>
+  <button class="icon" id="writingButton" aria-label="Writing Assistant" title="Writing Assistant" aria-expanded="false" aria-controls="scratch"><svg aria-hidden="true"><use href="#pen"/></svg></button>
+  <button id="resources" aria-pressed="false" aria-label="Tabs and resources" title="Find tabs and manage resources" data-action="resources"><svg aria-hidden="true"><use href="#gauge"/></svg><span>Resources</span></button>
+</section>
+</header>
+<div id="handoffBar" role="group" aria-label="Default browser handoff" hidden>
+  <p role="status" aria-live="polite"><strong id="handoffReason"></strong> <span>Uses your default browser so sign-ins and cookies stay separate from QuireHut.</span></p>
+  <label id="alwaysExternalLabel"><input id="alwaysExternal" type="checkbox">Always open this site in my browser</label>
+  <button id="handoffOpen" class="primary">Open in default browser</button>
+</div>
+<div id="splitBar" role="group" aria-label="Split view controls" hidden>
+  <p id="splitStatus" role="status" aria-live="polite"></p>
+  <button id="splitSwap" data-action="split-swap" aria-label="Swap split panes" title="Swap split panes">Swap panes</button>
+  <button id="splitClose" data-action="split-close" aria-label="Close split view" title="Close split view">Close split</button>
+</div>
+<p id="studioStatus" role="status" aria-live="polite" hidden></p>
+<main id="browserPanel" role="tabpanel">
+<p role="alert" id="message"></p>
+<div id="sessionRestore" role="region" aria-label="Previous session" hidden>
+  <p id="sessionRestoreText"></p>
+  <div class="buttons">
+    <button id="restoreSessionBtn" class="primary" data-action="restore-session">Restore previous session</button>
+    <button id="dismissSessionBtn" data-action="dismiss-session">Dismiss</button>
+  </div>
+</div>
+<div id="home">
+  <h1><svg aria-hidden="true"><use href="#brand"/></svg>QuireHut</h1>
+  <div id="startBar" class="bar">
+    <svg aria-hidden="true"><use href="#search"/></svg>
+    <input id="startSearch" autocomplete="off" spellcheck="false" aria-label="Search or enter an address" placeholder="Search or enter an address" autocapitalize="off" autocorrect="off">
+    <button id="go" class="icon reverse" aria-label="Review destination" title="Review destination"><svg aria-hidden="true"><use href="#arrow"/></svg></button>
+  </div>
+  <div class="startTools">
+    <button data-action="library"><svg aria-hidden="true"><use href="#shelf"/></svg>Library</button>
+    <button data-action="new-private"><svg aria-hidden="true"><use href="#lock"/></svg>Private tab</button>
+    <button id="customize" aria-expanded="false" aria-controls="preferences"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7h3m5 0h10M3 17h10m5 0h3"/><circle cx="8.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/></svg>Customize</button>
+  </div>
+  <div id="preferences" class="preferences" hidden>
+    <label><input id="showFavorites" type="checkbox">Favorite bookmarks</label>
+    <label><input id="showRecent" type="checkbox">Recent pages</label>
+    <label><input id="reopenTabs" type="checkbox" aria-describedby="reopenHelp">Offer open tabs next time</label>
+    <p>Suggestions use only your bookmarks and recorded history. Enable session history in Library to see recent pages.</p>
+    <p id="reopenHelp">Offering open tabs keeps their addresses on this device after Browser closes. Private tabs, interactive sites and addresses with private details are left out.</p>
+  </div>
+  <div id="favoriteLinks" hidden><h2>Favorites</h2><div class="links"></div></div>
+  <div id="recentLinks" hidden><h2>Recently visited</h2><div class="links"></div></div>
+  <div id="examples"></div>
+</div>
+<template id="fixtures">
+  <div class="actions">
+    <button data-action="Admin"><strong><svg aria-hidden="true"><use href="#shield"/></svg></strong>Open as Admin<small>Manage the sample campus</small></button>
+    <button data-action="Student"><strong><svg aria-hidden="true"><use href="#cap"/></svg></strong>Open as Student<small>Try the same app as a student</small></button>
+    <button data-action="Guide"><strong><svg aria-hidden="true"><use href="#book"/></svg></strong>Read the guide<small>Learn how to unload a tab</small></button>
+  </div>
+  <p>The examples work offline. Test both roles with fictional accounts. Closing a sample tab ends its temporary session.</p>
+</template>
+<div id="privateHome" hidden>
+  <span class="kicker"><svg aria-hidden="true"><use href="#lock"/></svg>Private tab</span>
+  <h1>Browse without adding to history</h1>
+  <p>This tab won’t appear in bookmarks, history or closed tabs. Writing Assistant is unavailable here.</p>
+  <p>Sites and your network may still see your requests. Opening a page in your default browser uses that browser’s own privacy settings.</p>
+</div>
+<div id="review" hidden>
+  <span class="kicker"><svg aria-hidden="true"><use href="#shield"/></svg>Review destination</span>
+  <h1 tabindex="-1" id="question">Open this address?</h1>
+  <code id="destination" dir="ltr"></code>
+  <p id="warning" hidden>HTTP is unencrypted. Others on the network may see or change this traffic.</p>
+  <p id="reviewSummary"></p>
+  <details id="reviewDetails">
+    <summary>Privacy and session details</summary>
+    <div id="localMode" hidden>
+      <p><strong>Linux project preview</strong> runs scripts from this project only. Each tab keeps its own sign-in until you close it. Only this project can receive HTTP and WebSocket requests. Downloads are blocked.</p>
+      <p>To use this preview, your project server must include <code>QuireHut-Project: allow</code> on the first HTML page and each following response, including WebSocket upgrades. Otherwise, use your default browser.</p>
+    </div>
+    <p id="webDisclosure">Opening this address shares your request with the site. For searches, the search engine receives your query and may retain it.</p>
+    <p id="browseMode" hidden>Browse runs scripts and uses cookies in this session. Sites can connect to other services.</p>
+    <p id="linkNote" hidden>The original tab stays open. The new tab starts without its cookies.</p>
+    <p id="reuseNote" hidden>Browsing in this tab keeps your session but may discard unsaved changes. Choose New session to leave the page open with its own sign-in.</p>
+    <p id="mode">Reader Mode shows text without scripts or cookies. Some sites need interactive browsing.</p>
+    <p id="outsideOnly" hidden>This action opens a separate browser window or tab.</p>
+    <p id="signInHelp">For sign-ins or calls that need more access, open in your default browser. Your cookies stay separate.</p>
+  </details>
+  <div class="buttons" id="primaryActions">
+    <button class="primary" id="local" hidden><svg aria-hidden="true"><use href="#shield"/></svg>Open isolated session</button>
+    <button class="primary" id="browse" hidden><svg aria-hidden="true"><use href="#globe"/></svg><span>Browse</span></button>
+    <button class="primary" id="read"><svg aria-hidden="true"><use href="#book"/></svg>Reader Mode</button>
+    <button data-action="cancel" id="cancelReview">Cancel</button>
+  </div>
+  <details id="moreWays" hidden>
+    <summary>More ways to open</summary>
+    <div class="buttons" id="secondaryActions">
+      <button id="fresh" hidden><svg aria-hidden="true"><use href="#copy"/></svg>New session</button>
+      <button id="outside"><svg aria-hidden="true"><use href="#open"/></svg>Open in default browser</button>
+    </div>
+  </details>
+</div>
+<div id="loading" hidden>
+  <span class="kicker"><svg aria-hidden="true"><use href="#refresh"/></svg>Web reader</span>
+  <h1 role="status">Reading the page…</h1>
+  <button data-action="cancel">Cancel</button>
+</div>
+<div id="library" hidden>
+  <span class="kicker"><svg aria-hidden="true"><use href="#shelf"/></svg>Library</span>
+  <h1>Bookmarks and history</h1>
+  <p id="libraryStatus"></p>
+  <label class="bar"><svg aria-hidden="true"><use href="#search"/></svg>
+    <input id="filter" type="search" autocomplete="off" spellcheck="false" placeholder="Filter saved addresses and site preferences" aria-label="Filter saved addresses and site preferences">
+  </label>
+  <h2>Bookmarks</h2>
+  <div id="bookmarks"></div>
+  <h2>History</h2>
+  <div id="history"></div>
+  <div class="buttons">
+    <button id="record"></button>
+    <button id="clear" hidden>Clear history</button>
+    <button data-action="library">Back to browsing</button>
+  </div>
+  <div id="externalSitesSection" hidden>
+    <h2>Sites opened in default browser</h2>
+    <div id="externalSites"></div>
+  </div>
+  <div id="sitePrefsSection">
+    <h2>Site preferences and permissions</h2>
+    <p id="permissionsPosture">Camera, microphone, location, notifications, and clipboard access are blocked for all sites.</p>
+    <div id="sitePrefsList"></div>
+    <div class="buttons">
+      <button id="clearSitePrefs" data-action="clear-site-prefs" hidden>Clear all site preferences</button>
+    </div>
+  </div>
+  <div id="clearReview" hidden>
+    <p>Clear history and recently closed tabs? Your bookmarks will stay.</p>
+    <div class="buttons"><button data-action="clear-history">Clear all history</button><button id="keepHistory">Cancel</button></div>
+  </div>
+</div>
+<div id="panel" hidden>
+  <span class="kicker"><svg aria-hidden="true"><use href="#gauge"/></svg>Tabs and resources</span>
+  <h1 id="summary" aria-live="polite"></h1>
+  <span id="memory" hidden></span>
+  <details id="memoryControls">
+    <summary>Memory settings · <span id="modeName"></span></summary>
+    <div class="preferences">
+    <label>Memory mode
+      <select id="policy" aria-describedby="policyHelp">
+        <option value="balanced">Balanced</option><option value="save">Save memory</option><option value="keep">Keep loaded</option>
+      </select>
+    </label>
+    <label id="idleLabel">Idle suspension (minutes)
+      <input id="idleMinutes" type="number" min="0" max="240" step="1" value="0" aria-describedby="idleHelp">
+    </label>
+    <p id="idleHelp">Use 0 for the memory mode default (15 min Balanced, 3 min Save), or 1–240 minutes to override it. Active, split-view, and private tabs never auto-suspend.</p>
+    <label id="budgetLabel" hidden>Soft budget (MiB)
+      <input id="budget" type="number" min="0" max="4294967295" step="1" required aria-describedby="budgetHelp">
+    </label>
+    <p id="policyHelp"></p>
+    <p id="budgetHelp" hidden>Use 0 for no budget. Only eligible pages can unload to meet this target.</p>
+    <p>Only inactive Reader Mode pages with safe addresses can unload. Reopen to reload. Pinning keeps a tab in place. Keep active protects its contents.</p>
+    </div>
+  </details>
+  <p id="resourceNotice" role="status" hidden></p>
+  <div id="downloads" role="region" aria-labelledby="downloadHeading" hidden>
+    <h2 id="downloadHeading" tabindex="-1">Downloads</h2>
+    <div id="transfers"></div>
+  </div>
+  <label class="bar" id="tabFilterBar"><svg aria-hidden="true"><use href="#search"/></svg>
+    <input id="tabFilter" type="search" autocomplete="off" spellcheck="false" placeholder="Find an open tab" aria-label="Find an open tab">
+  </label>
+  <div id="list"></div>
+  <p id="noTabs" hidden>No matching tabs.</p>
+  <p id="reason"></p>
+  <div class="buttons">
+    <button id="unload" class="primary" data-action="unload" hidden>Unload inactive guide</button>
+    <button data-action="resources">Back to browsing</button>
+  </div>
+</div>
+</main>
+<dialog id="sessionEditor" class="writer" aria-labelledby="sessionTitle" aria-describedby="sessionOrigin">
+  <h2 id="sessionTitle"><svg aria-hidden="true"><use href="#shield"/></svg><span></span></h2>
+  <small id="sessionOrigin" dir="ltr"></small>
+  <label for="sessionName">Session name</label>
+  <input id="sessionName" autocomplete="off" spellcheck="false" dir="auto" aria-describedby="sessionHelp sessionError" autofocus>
+  <small id="sessionHelp">Up to 40 characters. Leave blank for the default name.</small>
+  <small id="sessionError" role="alert"></small>
+  <div class="buttons">
+    <button id="cancelSession">Cancel</button>
+    <button class="primary" id="saveSession">Save name</button>
+  </div>
+  <div class="reset">
+    <div>
+      <small id="resetInfo">Reset ends this tab’s session and clears cookies and site data for all sites in it. Other tabs stay signed in.</small>
+      <small id="resetWait" role="status" hidden>Finish or cancel the download first.</small>
+    </div>
+    <button id="resetSession" aria-describedby="resetInfo resetWait">Reset session…</button>
+  </div>
+</dialog>
+<!--WRITING-->
+<script>
+const byId = id => document.getElementById(id);
+const modKey = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl+';
+const shiftMod = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘⇧' : 'Ctrl+Shift+';
+for (const [selector, hint, key] of [
+  ['[data-action="new"]', 'New tab (' + modKey + 'T)', 'Control+T'],
+  ['[data-action="new-private"]', 'New private tab (' + shiftMod + 'P)', 'Control+Shift+P'],
+  ['#reopen', 'Reopen closed tab (' + shiftMod + 'T)', 'Control+Shift+T'],
+  ['#findButton', 'Find in page (' + modKey + 'F)', 'Control+F'],
+  ['#zoomOut', 'Zoom out (' + modKey + '-)', 'Control+-'],
+  ['#scale', 'Reset zoom (' + modKey + '0)', 'Control+0'],
+  ['#zoomIn', 'Zoom in (' + modKey + '+)', 'Control+='],
+  ['#reload', 'Reload (' + modKey + 'R)', 'Control+R'],
+  ['#address', 'Address or search words (' + modKey + 'L)', 'Control+L'],
+  ['#bookmark', 'Bookmark page (' + modKey + 'D)', 'Control+D'],
+  ['#libraryButton', 'Bookmarks and history (' + modKey + 'H)', 'Control+H'],
+  ['#splitButton', 'Split view (' + shiftMod + 'S)', 'Control+Shift+S'],
+  ['#resources', 'Find tabs and manage resources (' + shiftMod + 'A)', 'Control+Shift+A'],
+]) {
+  const node = document.querySelector(selector);
+  if (node) {
+    node.title = hint;
+    node.setAttribute('aria-keyshortcuts', key);
+  }
+}
+const address = byId('address');
+const startSearch = byId('startSearch');
+const complete = byId('complete');
+const policy = byId('policy');
+const budget = byId('budget');
+const send = action => window.ipc.postMessage(action);
+const findBar = byId('findBar');
+const findText = byId('findText');
+let lastFind = '';
+function openFind() {
+  if (byId('findButton').hidden) return;
+  closeIssue();
+  findBar.hidden = false;
+  findBar.parentElement.classList.add('finding');
+  findText.focus();
+  findText.select();
+}
+function closeFind(explicit = false) {
+  if (findBar.hidden) return;
+  findBar.hidden = true;
+  findBar.parentElement.classList.remove('finding');
+  findText.value = lastFind = byId('findCount').textContent = '';
+  findText.setCustomValidity('');
+  if (explicit) {
+    send('find-close');
+    byId('findButton').focus();
+  }
+}
+function findMatch(previous) {
+  if (findBar.hidden) return;
+  const text = findText.value;
+  if (!text.trim()) return findText.focus();
+  if (/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(text)) findText.setCustomValidity('Find one line at a time.');
+  if (text.length > 1024) findText.setCustomValidity('Find up to 1,024 text units at a time.');
+  if (!findText.reportValidity()) return;
+  if (text === lastFind) send(previous ? 'find-prev' : 'find-next');
+  else {
+    lastFind = text;
+    send('find:' + text);
+  }
+}
+window.findResult = ({id,count}) => {
+  if (findBar.hidden || !lastFind || findText.value !== lastFind ||
+      id !== state?.readers?.find(reader => reader.current)?.id || !Number.isSafeInteger(count) || count < 0) return;
+  byId('findCount').textContent = count === 0 ? 'No matches' : count + (count === 1 ? ' match' : ' matches');
+};
+byId('findButton').onclick = openFind;
+byId('findClose').onclick = () => closeFind(true);
+byId('findPrev').onclick = () => findMatch(true);
+byId('findNext').onclick = () => findMatch(false);
+findText.oninput = () => {
+  findText.setCustomValidity('');
+  byId('findCount').textContent = '';
+};
+findText.onkeydown = event => {
+  if (event.isComposing || event.key !== 'Enter') return;
+  event.preventDefault();
+  findMatch(event.shiftKey);
+};
+findText.onpaste = event => {
+  const value = event.clipboardData?.getData('text/plain');
+  if (value === undefined || /[\r\n\u2028\u2029]/.test(value)) {
+    event.preventDefault();
+    findText.setCustomValidity('Find one line at a time.');
+    findText.reportValidity();
+  }
+};
+const samples = ['Admin','Student','Guide'];
+const engine = byId('engine');
+engine.onchange = () => {
+  engine.title = 'Search engine · ' + engine.selectedOptions[0].textContent;
+  startSearch.placeholder = 'Search ' + engine.selectedOptions[0].textContent + ' or enter an address';
+};
+engine.onchange();
+const fixtures = next => next.examples === true ? samples : [];
+let state;
+function focusAddress(){
+  address.focus();
+  address.select();
+}
+function element(tag, text, className) {
+  const node = document.createElement(tag);
+  if (text) node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
+function control(action, title, symbol, label, className) {
+  const button = element('button', null, className);
+  if (action) button.dataset.action = action;
+  button.title = title;
+  button.setAttribute('aria-label', title);
+  if (symbol) {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    const use = document.createElementNS(svg.namespaceURI, 'use');
+    use.setAttribute('href', '#' + symbol);
+    svg.setAttribute('aria-hidden', 'true');
+    svg.append(use);
+    button.append(svg);
+  }
+  if (label) button.append(element('span', label));
+  return button;
+}
+function addTab(name, icon, select, close, current, loaded, asleep, label = name, extra = {}) {
+  const tab = element('div', null, 'tab');
+  tab.setAttribute('role', 'presentation');
+  tab.classList.toggle('open', loaded);
+  tab.classList.toggle('active', current);
+  tab.classList.toggle('asleep', asleep);
+  tab.classList.toggle('split', Boolean(extra.split));
+  const title = name + (asleep ? ', unloaded' : loaded ? ', loaded' : '') + (extra.split ? ', split pane' : '');
+  const button = control(select, title, icon, label, 'label');
+  button.setAttribute('role', 'tab');
+  button.setAttribute('aria-selected', String(current));
+  button.setAttribute('aria-controls', 'browserPanel');
+  button.setAttribute('tabindex', current ? '0' : '-1');
+  if (asleep) button.append(element('span', 'Unloaded', 'badge'));
+  if (extra.split) button.append(element('span', 'Split', 'badge'));
+  tab.append(button);
+  if (extra.canSuspend && extra.suspendAction) {
+    tab.append(control(extra.suspendAction, 'Suspend ' + name, '', 'Sleep', 'tabAction'));
+  } else if (asleep && extra.wakeAction) {
+    tab.append(control(extra.wakeAction, 'Wake ' + name, '', 'Wake', 'tabAction'));
+  }
+  tab.append(control(close, 'Close ' + name, 'cross', '', 'close'));
+  byId('tabs').append(tab);
+}
+function row(name, status, controls, action, current) {
+  const item = element('div', null, 'row');
+  const details = element('div', null, 'details');
+  const tools = element('div', null, 'tools');
+  const open = control(action,'Switch to ' + name + ' · ' + status,'','', 'switch');
+  open.setAttribute('aria-current',String(current));
+  open.append(element('strong',name),element('span',status));
+  details.append(open);
+  tools.append(...controls);
+  item.append(details, tools);
+  byId('list').append(item);
+}
+const tabFilter = byId('tabFilter');
+function filterTabs() {
+  const match = tabFilter.value.trim().toLowerCase();
+  const items = byId('list').children;
+  let found = false;
+  for (const item of items) {
+    item.hidden = !!match && !item.querySelector('.switch').textContent.toLowerCase().includes(match);
+    if (!item.hidden) found = true;
+  }
+  byId('noTabs').hidden = found;
+}
+tabFilter.oninput = filterTabs;
+tabFilter.onkeydown = event => {
+  if (event.isComposing || !['Enter','ArrowDown'].includes(event.key)) return;
+  event.preventDefault();
+  const first = byId('list').querySelector('.row:not([hidden]) .switch');
+  if (event.key === 'Enter') first?.click();
+  else first?.focus();
+};
+const sessionEditor = byId('sessionEditor');
+const sessionName = byId('sessionName');
+const resetSession = byId('resetSession');
+function sessionVisible(reader, privateTab) {
+  return reader.current || (!privateTab && !reader.private);
+}
+function editableSession(id) {
+  if (!state?.resources) return;
+  const reader = state.readers.find(tab => tab.id === id);
+  if (reader?.loaded && (reader.live || reader.local) &&
+      sessionVisible(reader, state.readers.some(tab => tab.current && tab.private))) return reader;
+}
+function sessionBusy(reader) {
+  return ['choosing','receiving','verifying'].includes(reader.download?.phase);
+}
+function endSessionEdit() {
+  const id = sessionEditor.dataset.id;
+  delete sessionEditor.dataset.id;
+  sessionEditor.close();
+  sessionName.value = sessionName.placeholder = '';
+  byId('resetWait').hidden = true;
+  byId('sessionTitle').querySelector('span').textContent = '';
+  byId('sessionOrigin').textContent = byId('sessionError').textContent = '';
+  byId('list').querySelector('[data-session="' + id + '"]')?.focus({preventScroll:true});
+}
+function syncSession() {
+  if (!sessionEditor.open) return;
+  const reader = editableSession(sessionEditor.dataset.id);
+  if (!reader || byId('sessionOrigin').textContent !== (reader.origin || reader.title)) return endSessionEdit();
+  resetSession.disabled = sessionBusy(reader);
+  byId('resetWait').hidden = !resetSession.disabled;
+}
+function manageSession(id) {
+  const reader = editableSession(id);
+  if (!reader || sessionEditor.open) return;
+  sessionEditor.dataset.id = id;
+  byId('sessionTitle').querySelector('span').textContent = (reader.private ? 'Private' : 'Temporary') + ' session ' + id;
+  byId('sessionOrigin').textContent = reader.origin || reader.title;
+  sessionName.placeholder = 'Session ' + id;
+  sessionName.value = reader.label || '';
+  sessionEditor.showModal();
+  syncSession();
+  sessionName.focus();
+  sessionName.select();
+}
+sessionEditor.oncancel = event => {
+  event.preventDefault();
+  endSessionEdit();
+};
+byId('cancelSession').onclick = endSessionEdit;
+resetSession.onclick = () => {
+  const reader = editableSession(sessionEditor.dataset.id);
+  if (!reader || sessionBusy(reader)) return;
+  endSessionEdit();
+  send('reset-tab:' + reader.id);
+};
+sessionName.oninput = () => byId('sessionError').textContent = '';
+sessionName.onpaste = event => {
+  const value = event.clipboardData?.getData('text/plain');
+  if (value === undefined || /[\r\n]/.test(value)) {
+    event.preventDefault();
+    byId('sessionError').textContent = 'Paste a single line.';
+  }
+};
+sessionName.onkeydown = event => {
+  if (!event.isComposing && event.key === 'Enter') {
+    event.preventDefault();
+    byId('saveSession').click();
+  }
+};
+byId('saveSession').onclick = () => {
+  const reader = editableSession(sessionEditor.dataset.id);
+  if (!reader) return;
+  const label = sessionName.value.trim();
+  if (label.length > 80 || Array.from(label).length > 40 || /[\u0000-\u001f\u007f-\u009f\u061c\u200b\u200e\u200f\u2028-\u202e\u2066-\u206f\ufeff]/.test(sessionName.value)) {
+    byId('sessionError').textContent = 'Use up to 40 characters without hidden controls.';
+    sessionName.focus();
+    return;
+  }
+  endSessionEdit();
+  send('label-tab:' + reader.id + ':' + label);
+};
+function renderTabs(next) {
+  const readers = next.readers ?? [];
+  const previous = document.activeElement?.dataset?.action;
+  const privateTab = readers.some(reader => reader.current && reader.private);
+  const previousGroup = document.activeElement?.closest('#list, #tabs');
+  byId('tabs').replaceChildren();
+  byId('list').replaceChildren();
+  let loaded = next.loaded.length, unloaded = Number(next.unloaded);
+  const icons = {Admin:'shield', Student:'cap', Guide:'book'};
+  for (const name of fixtures(next)) {
+    const guide = name === 'Guide';
+    const asleep = guide && next.unloaded;
+    if (!asleep && !next.loaded.includes(name)) continue;
+    const current = name === next.active;
+    addTab(name, icons[name], name, 'close-' + name, current, !asleep, asleep);
+    if (!next.resources) continue;
+    const status = asleep ? 'Unloaded · reopen to reload' : current ? 'Selected · protected' :
+      !guide ? 'Background · test session' : next.protected ? 'Background · kept active' : 'Background · safe to unload';
+    const controls = [];
+    if (guide && !asleep) {
+      const keep = control('protect', 'Keep guide active', '', 'Keep active');
+      keep.setAttribute('aria-pressed', String(next.protected));
+      controls.push(keep);
+    }
+    controls.push(control('close-' + name, 'Close ' + name, 'cross'));
+    row(name, status, controls, name, current);
+  }
+  readers.forEach((reader, index) => {
+    const {id, blank, current, pinned, keep} = reader;
+    const asleep = !reader.loaded && !blank;
+    if (reader.loaded) loaded++;
+    if (asleep) unloaded++;
+    const hidden = reader.private && !current;
+    const session = reader.loaded && (reader.live || reader.local) && sessionVisible(reader,privateTab);
+    const prefix = (reader.muted ? 'Muted · ' : '') + (reader.private ? 'Private · ' : '');
+    const nickname = session && reader.label;
+    const name = hidden ? 'Private tab ' + id : prefix + (blank ? 'New tab' :
+      reader.live ? (nickname || 'Session ' + id) + ' · ' + (reader.origin || reader.title) :
+      nickname || reader.title);
+    const icon = pinned ? 'pin' : reader.private ? 'lock' : reader.muted ? 'silent' : reader.live || blank || reader.local ? 'globe' : 'book';
+    const label = reader.live && !hidden ? prefix + (nickname || '#' + id) + ' · ' + (reader.origin || reader.title).replace(/^https:\/\//,'') : name;
+    addTab(name, icon, 'select-tab:' + id, 'close-tab:' + id, current, reader.loaded, asleep, label, {
+      split: Boolean(reader.split),
+      canSuspend: Boolean(reader.canSuspend),
+      suspendAction: 'suspend-tab:' + id,
+      wakeAction: 'wake-tab:' + id,
+    });
+    if (!next.resources) return;
+    const canUnload = !reader.live && reader.eligible && reader.loaded && !current && !keep && !reader.private;
+    const status = hidden ? 'Switch to manage' : reader.local ? 'Temporary · protected · ' + reader.origin :
+      reader.live ? (current ? 'Selected' : 'Background') + ' · interactive · protected' :
+      blank ? 'New tab' : asleep ? 'Unloaded · reopen to review' : current ? 'Selected · protected' :
+      keep ? 'Background · kept active' : canUnload ? 'Background · safe to unload' : 'Background · protected';
+    const controls = [];
+    const add = (action, text, icon, label, style) => {
+      const button = control(action + '-tab:' + id, text + ' · ' + name, icon, label, style);
+      controls.push(button);
+      return button;
+    };
+    add('left', 'Move left', 'arrow').disabled = readers[index - 1]?.pinned !== pinned;
+    add('right', 'Move right', 'arrow', '', 'reverse').disabled = readers[index + 1]?.pinned !== pinned;
+    add('pin', pinned ? 'Unpin' : 'Pin', 'pin').setAttribute('aria-pressed', String(pinned));
+    if (session) {
+      const manage = control(null, 'Manage session · ' + name, 'pen', 'Session');
+      manage.dataset.session = id;
+      manage.setAttribute('aria-haspopup','dialog');
+      manage.onclick = () => manageSession(id);
+      controls.push(manage);
+      add('duplicate', 'Open another session', 'copy');
+      if (reader.live) add('mute', reader.muted ? 'Unmute' : 'Mute', reader.muted ? 'silent' : 'speaker');
+    } else if (reader.loaded && !reader.live && !reader.local && !hidden) {
+      add('duplicate', 'Duplicate for review', 'copy');
+      add('keep', 'Keep active', '', 'Keep active').setAttribute('aria-pressed', String(keep));
+      add('unload', 'Unload', '', 'Unload').disabled = !canUnload;
+    }
+    add('close', 'Close', 'cross');
+    row(name, status, controls, 'select-tab:' + id, current);
+  });
+  byId('summary').textContent = loaded + ' loaded · ' + unloaded + ' unloaded';
+  byId('reason').textContent = !next.examples ? '' : next.eligible ? 'Only Guide will be unloaded.' :
+    next.active === 'Guide' ? 'Switch to another tab before unloading the guide.' : '';
+  const showUnload = Boolean(next.examples && next.loaded.includes('Guide'));
+  byId('unload').hidden = !showUnload;
+  byId('unload').disabled = !next.eligible;
+  if (showUnload) {
+    byId('unload').setAttribute('aria-keyshortcuts', 'Alt+U');
+    byId('unload').title = 'Alt+U';
+  } else {
+    byId('unload').removeAttribute('aria-keyshortcuts');
+    byId('unload').removeAttribute('title');
+  }
+  syncSession();
+  if (next.resources) filterTabs();
+  else tabFilter.value = '';
+  if (previous && previousGroup) {
+    const buttons = Array.from(previousGroup.querySelectorAll('button'));
+    const fallbacks = [previous];
+    const toggled = /^(suspend|wake)-tab:(\d+)$/.exec(previous);
+    if (toggled) {
+      const [, op, id] = toggled;
+      fallbacks.push((op === 'suspend' ? 'wake-tab:' : 'suspend-tab:') + id, 'select-tab:' + id);
+    }
+    for (const action of fallbacks) {
+      const target = buttons.find(button => button.dataset.action === action);
+      if (target) {
+        target.focus({preventScroll:true});
+        break;
+      }
+    }
+  }
+  const strip = byId('tabs');
+  if (!strip.querySelector('[role="tab"][tabindex="0"]')) {
+    strip.querySelector('[role="tab"]')?.setAttribute('tabindex', '0');
+  }
+  const active = strip.querySelector('.tab.active');
+  if (active && !next.resources) {
+    // Scroll only the tab strip. Do not shift the address bar or steal focus.
+    const delta = active.getBoundingClientRect().left - strip.getBoundingClientRect().left;
+    if (delta < 0) strip.scrollLeft += delta;
+    else if (delta + active.offsetWidth > strip.clientWidth) strip.scrollLeft += delta + active.offsetWidth - strip.clientWidth;
+  }
+}
+const downloadButton = byId('downloadButton');
+const downloadLabels = {choosing:'Save as…', receiving:'Downloading', verifying:'Verifying', done:'Saved', failed:'Failed', cancelled:'Cancelled'};
+const downloadRows = new Map();
+let displaySize;
+function downloadName(download) {
+  return download.name.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g,'') || 'Download';
+}
+function downloadSize(bytes) {
+  const units = ['B','KiB','MiB','GiB','TiB'];
+  let unit = 0;
+  while (bytes >= 1024 && unit < units.length - 1) {
+    bytes /= 1024;
+    unit++;
+  }
+  displaySize ??= new Intl.NumberFormat(undefined, {maximumFractionDigits:1});
+  return displaySize.format(bytes) + ' ' + units[unit];
+}
+function newDownloadRow(id) {
+  const row = element('div',null,'transfer');
+  const name = element('strong');
+  name.dir = 'auto';
+  const origin = element('small');
+  origin.dir = 'ltr';
+  const phase = element('span');
+  phase.setAttribute('role','status');
+  const size = element('span');
+  const info = element('small');
+  info.append(phase,size);
+  const progress = element('progress');
+  const message = element('p');
+  const action = element('button');
+  row.append(name,origin,info,progress,message,action);
+  byId('transfers').append(row);
+  const parts = {row,name,origin,phase,size,progress,message,action};
+  downloadRows.set(id,parts);
+  return parts;
+}
+// A transfer stays with its originating tab. Reuse its controls on updates
+// so keyboard focus and the user's edits elsewhere in the toolbar survive.
+function renderDownloadButton(active) {
+  const phase = active ? downloadLabels[active.phase] : '';
+  let label = phase;
+  if (active?.phase === 'receiving') {
+    label = active.total > active.bytes ? Math.floor(active.bytes / active.total * 100) + '%' : downloadSize(active.bytes);
+  }
+  downloadButton.hidden = !label;
+  downloadButton.classList.toggle('failed',active?.phase === 'failed');
+  downloadButton.querySelector('span').textContent = label;
+  const detail = phase === label ? phase : phase + ' · ' + label;
+  downloadButton.title = label ? 'View download in Resources · ' + detail + ' · ' + downloadName(active) : '';
+  downloadButton.setAttribute('aria-label',downloadButton.title || 'View download in Resources');
+}
+function renderDownloads(changed) {
+  const current = state.readers?.find(reader => reader.current);
+  if (!changed || changed === current) {
+    renderDownloadButton(current?.live && !byId('zoom').hidden && !state.siteSelection ? current.download : null);
+  }
+  if (!state.resources && !downloadRows.size) return;
+  const visible = new Set();
+  if (state.resources) for (const reader of state.readers ?? []) {
+    const {download, id} = reader;
+    if (!reader.live || !download || !Object.hasOwn(downloadLabels,download.phase)) continue;
+    if ((current?.private || reader.private) && reader !== current) continue;
+    visible.add(id);
+    if (changed && changed !== reader) continue;
+    const ui = downloadRows.get(id) ?? newDownloadRow(id);
+    const {phase,bytes,total} = download;
+    const pending = sessionBusy(reader);
+    const name = downloadName(download);
+    const status = downloadLabels[phase];
+    ui.name.textContent = name;
+    ui.origin.textContent = download.origin;
+    if (ui.phase.textContent !== status) ui.phase.textContent = status;
+    ui.size.textContent = phase === 'choosing' ? '' : ' · ' + downloadSize(bytes) + (total > 0 ? ' of ' + downloadSize(total) : '');
+    ui.progress.hidden = phase !== 'receiving';
+    ui.progress.setAttribute('aria-label','Download progress · ' + name);
+    if (total > 0 && bytes <= total) {
+      ui.progress.max = total;
+      ui.progress.value = bytes;
+    } else ui.progress.removeAttribute('value');
+    ui.message.classList.toggle('failed',phase === 'failed');
+    ui.message.textContent = [download.message, phase === 'failed' ? 'Click the original link again to retry.' : ''].filter(Boolean).join(' ');
+    ui.message.hidden = !ui.message.textContent;
+    ui.action.dataset.action = (pending ? 'cancel-download:' : 'dismiss-download:') + id;
+    ui.action.textContent = pending ? 'Cancel' : 'Dismiss';
+    ui.action.setAttribute('aria-label',ui.action.textContent + ' download · ' + name);
+  }
+  for (const [id,ui] of downloadRows) {
+    if (visible.has(id)) continue;
+    if (document.activeElement === ui.action && state.resources) tabFilter.focus({preventScroll:true});
+    ui.row.remove();
+    downloadRows.delete(id);
+  }
+  byId('downloads').hidden = !visible.size;
+}
+window.downloadChanged = ({id, download}) => {
+  const owner = state?.readers?.find(reader => reader.id === id);
+  if (!owner?.live || (owner.private && !owner.current)) return;
+  owner.download = download;
+  if (sessionEditor.dataset.id === id) syncSession();
+  if (owner.current || state.resources) renderDownloads(owner);
+};
+function renderPolicy(next) {
+  if (!next.resources) return;
+  const mode = next.policy ?? 'balanced';
+  policy.value = mode;
+  byId('modeName').textContent = policy.selectedOptions[0]?.textContent;
+  const help = {
+    keep:'Pages stay loaded until you unload or close them.',
+    balanced:'Aim for 5 loaded tabs. Eligible pages can unload after 15 minutes of inactivity.',
+    save:'Aim for 2 loaded tabs. Eligible pages can unload after 3 minutes of inactivity.'
+  };
+  byId('policyHelp').textContent = help[mode];
+  const idleInput = byId('idleMinutes');
+  byId('idleLabel').hidden = byId('idleHelp').hidden = mode === 'keep';
+  if (document.activeElement !== idleInput) idleInput.value = String(next.idleMinutes ?? 0);
+  byId('budgetLabel').hidden = byId('budgetHelp').hidden = !next.budgetSupported || mode === 'keep';
+  if (document.activeElement !== budget) budget.value = String(next.budget ?? 0);
+  byId('memory').hidden = !next.budgetSupported;
+  byId('memory').textContent = next.memory == null ? 'Memory reading unavailable' :
+    'Browser processes · ' + next.memory + ' MiB (PSS)' +
+    (mode !== 'keep' && next.budget > 0 && next.memory > next.budget ? ' · above soft budget' : '');
+  byId('resourceNotice').hidden = !next.resourceNotice;
+  byId('resourceNotice').textContent = next.resourceNotice ?? '';
+}
+policy.onchange = () => send('policy:' + policy.value);
+budget.onchange = () => {
+  if (!budget.reportValidity()) return;
+  send('budget:' + budget.valueAsNumber);
+};
+budget.onkeydown = event => {
+  if (event.key === 'Enter' && budget.reportValidity()) budget.blur();
+};
+const idleInput = byId('idleMinutes');
+idleInput.onchange = () => {
+  if (!idleInput.reportValidity()) return;
+  const mins = idleInput.value === '' ? 0 : idleInput.valueAsNumber;
+  if (!Number.isInteger(mins) || mins < 0 || mins > 240) return;
+  idleInput.value = String(mins);
+  send('idle:' + mins);
+};
+idleInput.onkeydown = event => {
+  if (event.key === 'Enter' && idleInput.reportValidity()) idleInput.blur();
+};
+// Native pressure and history events may arrive during an edit or a rewrite.
+// Never replay a navigation review or reset input fields on a passive update.
+window.updateResources = next => {
+  if (!state || next.resources !== state.resources || next.active !== state.active) return;
+  const changed = JSON.stringify(next.readers) !== JSON.stringify(state.readers);
+  state.readers = next.readers;
+  if (changed) {
+    renderTabs(state);
+    renderDownloads();
+  }
+  renderPolicy(next);
+};
+// Keep the tab strip and session controls accurate through a background
+// redirect without refreshing the foreground page, review or address field.
+window.updateOrigin = ({id, origin}) => {
+  const page = state?.readers?.find(reader => reader.id === id);
+  if (!page?.live || !origin || origin === page.origin || (page.private && !page.current)) return;
+  page.origin = page.title = origin;
+  renderTabs(state);
+  renderSplit();
+};
+// The two visible tabs by name, left one first.
+function renderSplit() {
+  const readers = state.readers ?? [];
+  const current = readers.find(reader => reader.current);
+  const other = state.split && readers.find(reader => reader.id === state.split);
+  const visible = Boolean(other) && state.active === 'Web' && !state.resources && !state.libraryOpen;
+  byId('splitBar').hidden = !visible;
+  const names = visible ? [current?.title || 'Current tab', other.title || 'Other tab'] : [];
+  if (state.splitLeft === state.split) names.reverse();
+  const text = visible ? 'Split view: ' + names.join(' and ') : '';
+  if (byId('splitStatus').textContent !== text) byId('splitStatus').textContent = text;
+}
+function renderDarken() {
+  const {currentDarkened, currentCanvas} = state.sitePrefs ?? {};
+  const contrast = state.theme === 'contrast';
+  const button = byId('darkenButton');
+  button.disabled = contrast || Boolean(currentCanvas);
+  button.setAttribute('aria-pressed', String(!button.disabled && Boolean(currentDarkened)));
+  button.title = contrast ? 'Darken page is disabled in High Contrast theme' :
+    currentCanvas ? 'Darken page is disabled on canvas apps' : 'Darken page for this site';
+}
+window.updatePage = ({id, nav, saved, sitePrefs}) => {
+  const page = state?.readers?.find(reader => reader.current);
+  if (!page?.live || String(id) !== page.id || state.active !== 'Web' || state.resources || state.libraryOpen || state.siteSelection) return;
+  if (nav.loading && !state.nav.loading) closeFind();
+  state.nav = nav;
+  if (sitePrefs) {
+    state.sitePrefs = sitePrefs;
+    renderDarken();
+  }
+  byId('back').disabled = !nav.back;
+  byId('forward').disabled = !nav.forward;
+  byId('reload').hidden = nav.loading;
+  byId('stop').hidden = !nav.loading;
+  reportPageError(page.local ? null : nav);
+  const origin = nav.current || '';
+  window.updateOrigin({id:page.id, origin});
+  address.title = origin;
+  if (document.activeElement !== address) address.value = origin;
+  showProtocol(origin);
+  updateBookmark(saved);
+};
+function updateBookmark(saved) {
+  byId('bookmark').setAttribute('aria-pressed', String(!!saved));
+  byId('bookmark').title = saved ? 'Remove bookmark' : 'Bookmark page';
+  byId('bookmark').setAttribute('aria-label',byId('bookmark').title);
+}
+// The native page occupies everything below the toolbar. Keep navigation
+// help in the trusted tab row, with the current address still visible.
+const issue = byId('loadIssue');
+const issueBar = byId('issueBar');
+const issueReason = byId('issueReason');
+let issueOrigin;
+function reportPageError(nav) {
+  const message = nav && !nav.loading ? nav.message || '' : '';
+  if (!message || message !== issueReason.textContent || issueOrigin !== nav.current) closeIssue();
+  issueOrigin = message ? nav.current : null;
+  issue.hidden = !message;
+  const label = message ? nav.blocked ? 'Blocked' : 'Load failed' : '';
+  issue.querySelector('span').textContent = label;
+  issue.setAttribute('aria-label', label ? label + ' · Show details' : '');
+  if (issueReason.textContent !== message) {
+    issueReason.textContent = message;
+    byId('issueStatus').textContent = message;
+  }
+}
+function closeIssue(restore = false) {
+  if (issueBar.hidden) return;
+  issueBar.hidden = true;
+  issueBar.parentElement.classList.remove('explaining');
+  issue.setAttribute('aria-expanded','false');
+  if (restore) issue.focus();
+}
+issue.onclick = () => {
+  if (issue.hidden) return;
+  if (!issueBar.hidden) return closeIssue(true);
+  issueBar.hidden = false;
+  issueBar.parentElement.classList.add('explaining');
+  issue.setAttribute('aria-expanded','true');
+  issueReason.focus();
+};
+byId('issueClose').onclick = () => closeIssue(true);
+byId('issueReview').onclick = () => {
+  if (issueBar.hidden || issue.hidden || byId('external').hidden) return;
+  closeIssue();
+  byId('external').click();
+};
+function showProtocol(url) {
+  const http = url?.startsWith('http:') ?? false;
+  byId('http').hidden = !http;
+  byId('http').title = http ? 'Unencrypted HTTP · ' + url : '';
+  byId('addressIcon').toggleAttribute('hidden', http || !issue.hidden);
+}
+function startLinks(id, visible, kind, entries) {
+  const section = byId(id);
+  const links = section.querySelector('.links');
+  links.replaceChildren();
+  section.hidden = !visible || !entries?.length;
+  if (section.hidden) return;
+  // A short shelf, with the full collection always in Library. No favicon fetches.
+  for (const {id, url} of entries.slice(0, 4)) {
+    const label = url.replace(/^https?:\/\//, '').replace(/\/$/, '');
+    const visit = control('visit-' + kind + ':' + id, 'Review ' + url, kind === 'bookmark' ? 'star' : 'restore', label);
+    visit.dir = 'ltr';
+    links.append(visit);
+  }
+}
+function renderStart(next, visible) {
+  const examples = byId('examples');
+  examples.replaceChildren();
+  if (visible && next.examples) examples.append(byId('fixtures').content.cloneNode(true));
+  if (!visible) {
+    byId('preferences').hidden = true;
+    byId('customize').setAttribute('aria-expanded','false');
+  }
+  byId('showFavorites').checked = next.showFavorites !== false;
+  byId('showRecent').checked = !!next.showRecent;
+  byId('reopenTabs').checked = !!next.session?.enabled;
+  startLinks('favoriteLinks', visible && next.showFavorites !== false, 'bookmark', next.library?.bookmarks);
+  startLinks('recentLinks', visible && next.showRecent && next.library?.recording, 'history', next.library?.history);
+}
+byId('customize').onclick = () => {
+  byId('preferences').hidden = !byId('preferences').hidden;
+  byId('customize').setAttribute('aria-expanded',String(!byId('preferences').hidden));
+};
+for (const [id, key] of [['showFavorites','favorites'], ['showRecent','recent'], ['reopenTabs','reopen']]) {
+  byId(id).onchange = () => send(key + (byId(id).checked ? '-on' : '-off'));
+}
+function listAddresses() {
+  const needle = byId('filter').value.trim().toLowerCase();
+  for (const [kind, name] of [['bookmark','bookmarks'], ['history','history']]) {
+    const list = byId(name);
+    list.replaceChildren();
+    if (byId('library').hidden) continue;
+    for (const {id, url} of state.library[name]) {
+      if (!url.toLowerCase().includes(needle)) continue;
+      const item = element('div', null, 'row');
+      const visit = control('visit-' + kind + ':' + id, 'Review ' + url, 'globe', url, 'label');
+      visit.dir = 'ltr';
+      item.append(visit);
+      if (kind === 'bookmark') item.append(control('forget-bookmark:' + id, 'Remove bookmark ' + url, 'cross'));
+      list.append(item);
+    }
+    if (!list.childElementCount) list.append(element('p', needle ? 'No matching addresses.' :
+      kind === 'bookmark' ? 'Use the star on a page to save it here.' : 'No recorded pages.'));
+  }
+}
+byId('filter').oninput = () => {
+  listAddresses();
+  if (state) renderSitePrefsList(state.sitePrefs ?? {});
+};
+byId('clear').onclick = () => {
+  byId('clearReview').hidden = false;
+  byId('keepHistory').focus();
+};
+byId('keepHistory').onclick = () => {
+  byId('clearReview').hidden = true;
+  byId('clear').focus();
+};
+function renderLibrary(next, visible, privateTab, web) {
+  const library = next.library ?? {};
+  const opening = visible && byId('library').hidden;
+  byId('library').hidden = !visible;
+  byId('libraryButton').hidden = privateTab;
+  byId('libraryButton').setAttribute('aria-pressed', String(visible));
+  byId('bookmark').hidden = privateTab || !web;
+  updateBookmark(library.saved);
+  byId('clearReview').hidden = true;
+  if (!visible) byId('filter').value = '';
+  listAddresses();
+  if (!visible) return;
+  byId('libraryStatus').textContent = (library.available ? 'Bookmarks stay on this device. ' : 'Bookmarks are unavailable. ') +
+    (library.recording ? 'Eligible pages stay in memory this session. Stopping or clearing also clears recently closed tabs.' : 'History is off. Recently closed public tabs can still be reopened this session.') +
+    (next.session?.enabled ? ' Addresses of open tabs are kept for next time. Turn this off in Customize on a new tab.' : '');
+  byId('record').textContent = library.recording ? 'Stop and clear history' : 'Record history this session';
+  byId('record').dataset.action = library.recording ? 'history-off' : 'history-on';
+  byId('clear').hidden = !library.history.length && !next.canReopen;
+  byId('clear').textContent = library.history.length ? 'Clear history' : 'Clear recently closed tabs';
+  if (opening) byId('filter').focus();
+}
+function renderSitePrefsList(sp) {
+  const needle = byId('filter').value.trim().toLowerCase();
+  const extHosts = Array.isArray(sp.alwaysExternal) ? sp.alwaysExternal : [];
+  byId('externalSitesSection').hidden = !extHosts.length;
+  const extBox = byId('externalSites');
+  const extButtons = Array.from(extBox.querySelectorAll('button'));
+  const focusedExt = extButtons.indexOf(document.activeElement);
+  extBox.replaceChildren();
+  for (const host of extHosts) {
+    if (needle && !host.toLowerCase().includes(needle)) continue;
+    const row = document.createElement('div');
+    row.className = 'row';
+    const label = document.createElement('span');
+    label.className = 'details';
+    label.dir = 'ltr';
+    label.textContent = host;
+    const remove = document.createElement('button');
+    remove.textContent = 'Remove';
+    remove.setAttribute('aria-label', 'Remove ' + host + ' from default browser list');
+    remove.onclick = () => send('forget-external:' + host);
+    row.append(label, remove);
+    extBox.append(row);
+  }
+  if (focusedExt >= 0 && !extButtons[focusedExt].isConnected && !extBox.contains(document.activeElement)) {
+    const remaining = Array.from(extBox.querySelectorAll('button'));
+    if (remaining.length) remaining[Math.min(focusedExt, remaining.length - 1)].focus();
+    else {
+      const heading = byId('library').querySelector('h1');
+      heading.tabIndex = -1;
+      heading.focus();
+    }
+  }
+
+  // Unified per-site preferences & permissions list with search filter and focus restoration.
+  const sites = Array.isArray(sp.sites)
+    ? sp.sites
+    : Array.from(new Set([...(sp.alwaysExternal ?? []), ...(sp.darkened ?? [])]))
+        .sort()
+        .map(host => ({
+          host,
+          alwaysExternal: (sp.alwaysExternal ?? []).includes(host),
+          darkened: (sp.darkened ?? []).includes(host),
+        }));
+  const prefsBox = byId('sitePrefsList');
+  const clearBtn = byId('clearSitePrefs');
+  const hadClearFocus = document.activeElement === clearBtn;
+  const prevBtns = Array.from(prefsBox.querySelectorAll('button'));
+  const focusedPref = prevBtns.indexOf(document.activeElement);
+  prefsBox.replaceChildren();
+  let matched = 0;
+  for (const entry of sites) {
+    if (needle && !entry.host.toLowerCase().includes(needle)) continue;
+    matched++;
+    const item = element('div', null, 'row');
+    const info = element('div', null, 'details');
+    const hostEl = element('strong', entry.host);
+    hostEl.dir = 'ltr';
+    const badges = element('div', null, 'badges');
+    if (entry.alwaysExternal) badges.append(element('span', 'Always external', 'prefBadge'));
+    if (entry.darkened) badges.append(element('span', 'Darken page', 'prefBadge'));
+    info.append(hostEl, badges);
+    const tools = element('div', null, 'tools');
+    if (entry.darkened) {
+      const unDark = element('button', 'Remove Darken');
+      unDark.setAttribute('aria-label', 'Remove Darken page for ' + entry.host);
+      unDark.onclick = () => send('forget-darken:' + entry.host);
+      tools.append(unDark);
+    }
+    const reset = element('button', 'Reset');
+    reset.setAttribute('aria-label', 'Reset site preferences for ' + entry.host);
+    reset.onclick = () => send('reset-site-prefs:' + entry.host);
+    tools.append(reset);
+    item.append(info, tools);
+    prefsBox.append(item);
+  }
+  if (!matched) {
+    prefsBox.append(element('p', needle ? 'No matching site preferences.' : 'No saved per-site preferences.'));
+  }
+  clearBtn.hidden = !sites.length;
+  if (
+    (focusedPref >= 0 && !prevBtns[focusedPref].isConnected && !prefsBox.contains(document.activeElement)) ||
+    (hadClearFocus && clearBtn.hidden)
+  ) {
+    const remaining = Array.from(prefsBox.querySelectorAll('button'));
+    if (remaining.length) remaining[Math.min(Math.max(focusedPref, 0), remaining.length - 1)].focus();
+    else {
+      const heading = byId('library').querySelector('h1');
+      heading.tabIndex = -1;
+      heading.focus();
+    }
+  }
+}
+function render(next, failed) {
+  const previous = state;
+  document.documentElement.dataset.theme = ['light','dark','contrast','system'].includes(next.theme) ? next.theme : 'system';
+  const nav = next.nav;
+  // A fixture selection temporarily covers its native page during rewrite.
+  // Keep the source role current even if the last reader was private.
+  if (fixtures(next).includes(next.active) && next.readers?.some(reader => reader.current)) {
+    next = {...next, readers:next.readers.map(reader => ({...reader, current:false}))};
+  }
+  const current = next.readers?.find(reader => reader.current);
+  const sameTab = current && current.id === state?.readers?.find(reader => reader.current)?.id;
+  const privateTab = !!current?.private;
+  const library = !!next.libraryOpen && !privateTab;
+  const panel = next.resources || library;
+  const web = next.active === 'Web' && !panel;
+  const review = !panel && !next.active && !nav.loading && !!nav.review;
+  const project = !!current?.local;
+  const localReview = review && !!nav.local && !privateTab && nav.review.startsWith('http:');
+  const live = !!current?.live;
+  const interactive = review && !!nav.interactive && !nav.external && !localReview;
+  const siteSelection = next.siteSelection === true && !privateTab && !panel;
+  const canWrite = !privateTab && !project && !localReview && !live && !siteSelection;
+  const home = !panel && !next.active && !review && !nav.loading;
+  state = next;
+  document.querySelector('main').hidden = !!next.active && !panel;
+  byId('home').hidden = !home || privateTab;
+  byId('privateHome').hidden = !home || !privateTab;
+  byId('review').hidden = !review;
+  byId('loading').hidden = !nav.loading || panel || web;
+  const openingDownloads = document.activeElement === downloadButton;
+  const openedPanel = next.resources && byId('panel').hidden;
+  byId('panel').hidden = !next.resources;
+  if (!sameTab) closeIssue();
+  reportPageError(web && live && !project && !siteSelection ? nav : null);
+  byId('writingButton').hidden = !canWrite;
+  byId('reopen').hidden = !next.canReopen || privateTab;
+  byId('zoom').hidden = !web;
+  byId('findButton').hidden = !web || !(live || project) || siteSelection;
+  if (!sameTab || byId('findButton').hidden) closeFind();
+  byId('zoomIn').disabled = next.zoom >= 300;
+  byId('zoomOut').disabled = next.zoom <= 50;
+  byId('scale').textContent = (next.zoom ?? 100) + '%';
+  byId('scale').setAttribute('aria-label', 'Reset zoom, currently ' + byId('scale').textContent);
+  byId('resources').setAttribute('aria-pressed',String(next.resources));
+  byId('back').disabled = !web || project || !nav.back;
+  byId('forward').disabled = !web || project || !nav.forward;
+  byId('external').hidden = !web || project;
+  const another = byId('another');
+  another.hidden = !web || !(project || live) || siteSelection;
+  if (another.hidden) delete another.dataset.action;
+  else another.dataset.action = 'duplicate-tab:' + current.id;
+  another.title = 'Open another session' + (another.hidden ? '' : ' · ' + (current.label || 'Session ' + current.id));
+  another.setAttribute('aria-label',another.title);
+  showProtocol(web ? project ? current.origin : nav.current : '');
+  byId('reload').hidden = nav.loading;
+  byId('reload').disabled = !next.active || panel || project;
+  byId('stop').hidden = !nav.loading;
+  const noticeText = next.studioNotice || next.sessionNotice || '';
+  byId('message').textContent = failed
+    ? 'This page could not open. Close the window and try again.'
+    : (nav.message || noticeText);
+  if (next.studioNotice) {
+    const dn = byId('draftNotice');
+    if (dn) dn.textContent = next.studioNotice;
+  }
+  // <main> is hidden while a live or Reader page is open, so Studio handoff
+  // and session notices are repeated in a toolbar live region that stays visible.
+  const studioStatus = byId('studioStatus');
+  const showStudio = Boolean(noticeText) && document.querySelector('main').hidden;
+  studioStatus.hidden = !showStudio;
+  studioStatus.textContent = showStudio ? noticeText : '';
+  // Session Restore banner (visible on Home and Library for non-private tabs).
+  const sessionInfo = next.session ?? {};
+  const restoreEl = byId('sessionRestore');
+  const hadRestoreFocus = restoreEl.contains(document.activeElement);
+  const showRestore = !privateTab && Boolean(sessionInfo.canRestore) && (home || library);
+  restoreEl.hidden = !showRestore;
+  if (hadRestoreFocus && !showRestore) {
+    if (library) byId('filter').focus({preventScroll:true});
+    else if (home) startSearch.focus({preventScroll:true});
+  }
+  if (showRestore) {
+    const n = Number(sessionInfo.tabCount) || 0;
+    byId('sessionRestoreText').textContent =
+      n === 1 ? 'You had 1 tab open last time. It loads only when you open it.'
+        : 'You had ' + n + ' tabs open last time. Each one loads only when you open it.';
+  }
+  // Split View controls & live status announcement.
+  const splitTarget = next.split ? (next.readers ?? []).find(r => r.id === next.split) : null;
+  const samePrivacyCount = (next.readers ?? []).filter(r => r.private === privateTab).length;
+  const splitBtn = byId('splitButton');
+  splitBtn.hidden = panel || library || samePrivacyCount < 2;
+  splitBtn.setAttribute('aria-pressed', String(Boolean(splitTarget)));
+  splitBtn.title = (splitTarget ? 'Close split view' : 'Split view') + ' (' + shiftMod + 'S)';
+  splitBtn.setAttribute('aria-label', splitTarget ? 'Close split view' : 'Split view');
+  renderSplit();
+  const sp = next.sitePrefs ?? {};
+  byId('darkenButton').hidden = !web || panel || privateTab;
+  renderDarken();
+  byId('sendStudio').hidden = !next.canSendStudio || panel;
+  const showHandoff = Boolean(sp.currentHost && sp.handoffReason && !panel && !next.libraryOpen);
+  byId('handoffBar').hidden = !showHandoff;
+  if (showHandoff) {
+    byId('handoffReason').textContent = sp.handoffReason;
+    byId('alwaysExternalLabel').hidden = privateTab;
+    byId('alwaysExternal').checked = Boolean(sp.currentAlwaysExternal);
+  }
+  renderSitePrefsList(sp);
+  byId('destination').textContent = review ? nav.review : '';
+  byId('warning').hidden = !review || !nav.review.startsWith('http:');
+  byId('mode').hidden = nav.external || localReview;
+  byId('browse').hidden = byId('browseMode').hidden = !interactive;
+  const newTab = review && nav.newTab === true;
+  byId('linkNote').hidden = !newTab;
+  const reuse = interactive && !newTab && nav.reuse === true;
+  byId('fresh').hidden = byId('reuseNote').hidden = !reuse;
+  byId('browse').querySelector('span').textContent = reuse ? 'Browse in this tab' : newTab ? 'Browse in new tab' : 'Browse';
+  byId('read').classList.toggle('primary',!interactive);
+  byId('localMode').hidden = !localReview;
+  byId('webDisclosure').hidden = localReview || newTab;
+  byId('signInHelp').hidden = newTab;
+  byId('outsideOnly').hidden = !nav.external || localReview;
+  byId('question').textContent = localReview ? 'Open this local project?' :
+      nav.external ? 'Open in your default browser?' : newTab ? privateTab ? 'Open link in a new private tab?' : 'Open link in a new tab?' : 'Open this address?';
+  byId('read').hidden = nav.external || localReview;
+  byId('local').hidden = !localReview;
+  byId('reviewSummary').textContent = localReview
+    ? 'Runs scripts from this local project in an isolated tab with downloads blocked.'
+    : nav.external
+      ? (nav.remembered
+          ? 'You chose to always open this site in your default browser. Cookies stay separate from QuireHut.'
+          : 'Opens this address in your default browser with separate cookies.')
+      : interactive
+        ? 'Browse runs scripts and temporary cookies in this tab. Reader Mode and other options are under More ways to open.'
+        : 'Reader Mode loads text without scripts or cookies. Your request is shared with the site.';
+  const primaryId = localReview ? 'local' : nav.external ? 'outside' : interactive ? 'browse' : 'read';
+  const primaryActions = byId('primaryActions');
+  const cancelReview = byId('cancelReview');
+  const secondaryActions = byId('secondaryActions');
+  for (const id of approvalActions) {
+    const btn = byId(id);
+    const isPrimary = id === primaryId;
+    btn.classList.toggle('primary', isPrimary);
+    if (isPrimary) primaryActions.insertBefore(btn, cancelReview);
+    else secondaryActions.append(btn);
+  }
+  const hasSecondary = approvalActions.some(id => id !== primaryId && !byId(id).hidden);
+  byId('moreWays').hidden = !hasSecondary;
+  if (review && (!previous || previous.nav?.serial !== nav.serial || previous.nav?.review !== nav.review)) {
+    byId('moreWays').open = false;
+    byId('reviewDetails').open = false;
+  }
+  setApproval(review);
+  const editingStart = home && sameTab && !byId('preferences').hidden;
+  if (!editingStart) address.value = next.active === 'Web' ? (project ? current.origin : nav.current) : next.active ? next.active === 'Guide' ? 'qhfixture://localhost/guide' : 'qhfixture://localhost/app' :
+      nav.review || (nav.message && !nav.loading && sameTab ? address.value : '');
+  startSearch.value = home && !privateTab ? address.value : '';
+  suggest('');
+  startSearch.setCustomValidity('');
+  address.title = address.value;
+  address.setCustomValidity('');
+  renderDownloads();
+  renderTabs(next);
+  renderPolicy(next);
+  renderStart(next, home && !privateTab);
+  renderLibrary(next, library, privateTab, web && !project);
+  if (home && !editingStart && (!sameTab || byId('scratch')?.hidden)) focusAddress();
+  window.writingRender?.(canWrite || siteSelection ? next : {...next, writing:false, ollama:false}, (home && canWrite) || siteSelection, !!next.writing && !privateTab);
+  if (review) byId('question').focus();
+  if (openedPanel) (openingDownloads && !byId('downloads').hidden ? byId('downloadHeading') : tabFilter).focus({preventScroll:true});
+  if (failed) {
+    address.setCustomValidity('This page could not open. Close the window and try again.');
+    address.reportValidity();
+  }
+  reportChrome();
+}
+// The native toolbar is only as tall as the fixed header while a page is open.
+// Report the height of any chrome below the header so the toolbar can grow.
+let reportedChrome = 0;
+function reportChrome() {
+  const header = document.querySelector('header');
+  let bottom = header.getBoundingClientRect().bottom;
+  for (const id of ['handoffBar', 'splitBar', 'studioStatus']) {
+    const extra = byId(id);
+    if (extra.hidden) continue;
+    const style = getComputedStyle(extra);
+    bottom = Math.max(bottom, extra.getBoundingClientRect().bottom + (parseFloat(style.marginBottom) || 0));
+  }
+  const height = Math.ceil(bottom - header.getBoundingClientRect().top);
+  if (!(height >= 112) || height === reportedChrome) return;
+  reportedChrome = height;
+  send('chrome-height:' + height);
+}
+window.addEventListener('resize', () => { if (state) reportChrome(); });
+const approvalActions = ['browse','fresh','read','local','outside'];
+function setApproval(allowed) {
+  for (const action of approvalActions) byId(action).disabled = !allowed || byId(action).hidden;
+}
+for (const action of approvalActions) {
+  byId(action).addEventListener('click', () => {
+    const nav = state.nav;
+    if (byId(action).disabled || byId('review').hidden || address.value !== nav.review || !nav.review || nav.loading) return;
+    setApproval(false);
+    send(action + ':' + nav.serial);
+  });
+}
+document.addEventListener('click', event => {
+  const button = event.target.closest('button[data-action]');
+  if (button && !button.disabled && !button.closest('[hidden]')) send(button.dataset.action);
+});
+byId('tabs').addEventListener('keydown', event => {
+  if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
+  const tab = event.target.closest('[role="tab"]');
+  if (!tab) return;
+  const tabs = Array.from(byId('tabs').querySelectorAll('[role="tab"]'));
+  const index = tabs.indexOf(tab);
+  if (index < 0 || !tabs.length) return;
+  let nextIndex = -1;
+  if (event.key === 'ArrowRight') nextIndex = (index + 1) % tabs.length;
+  else if (event.key === 'ArrowLeft') nextIndex = (index - 1 + tabs.length) % tabs.length;
+  else if (event.key === 'Home') nextIndex = 0;
+  else if (event.key === 'End') nextIndex = tabs.length - 1;
+  if (nextIndex < 0) return;
+  event.preventDefault();
+  for (let i = 0; i < tabs.length; i++) tabs[i].setAttribute('tabindex', i === nextIndex ? '0' : '-1');
+  tabs[nextIndex].focus();
+});
+byId('tabs').addEventListener('auxclick', event => {
+  if (event.button !== 1) return;
+  event.preventDefault();
+  event.target.closest('.tab')?.querySelector('.close')?.click();
+});
+function suggest(value) {
+  complete.hidden = true;
+  complete.querySelector('span').textContent = '';
+  complete.title = '';
+  complete.removeAttribute('aria-label');
+  const query = value.toLowerCase();
+  if (query.length < 2 || /\s/.test(query) || !state?.library || state.readers?.some(reader => reader.private && reader.current)) return;
+  const match = ({url}) => url.toLowerCase().startsWith(query) || url.replace(/^https?:\/\//,'').toLowerCase().startsWith(query);
+  const library = state.library;
+  const entry = library.bookmarks.find(match) ?? (library.recording && library.history.find(match));
+  if (!entry || entry.url === value) return;
+  complete.querySelector('span').textContent = entry.url;
+  complete.title = 'Complete with ' + entry.url + ' (Right arrow)';
+  complete.setAttribute('aria-label', complete.title);
+  complete.hidden = false;
+}
+function acceptSuggestion(field) {
+  if (complete.hidden) return;
+  field.value = complete.querySelector('span').textContent;
+  field.dispatchEvent(new Event('input'));
+  field.focus();
+  field.setSelectionRange(field.value.length,field.value.length);
+}
+complete.onclick = () => acceptSuggestion(address);
+// Typing can overlap an in-page navigation. Restore the committed origin
+// when leaving the address field, without interrupting an active edit.
+address.onblur = event => {
+  if (state?.active === 'Web' && state.readers.some(tab => tab.current && tab.live)) {
+    address.value = state.nav.current || '';
+    if (event.relatedTarget !== complete) suggest('');
+  }
+};
+for (const field of [address,startSearch]) {
+  field.addEventListener('input', event => {
+    address.setCustomValidity('');
+    startSearch.setCustomValidity('');
+    if (!byId('home').hidden) address.value = startSearch.value = field.value;
+    suggest(event.isComposing ? '' : field.value);
+    if (!byId('review').hidden) {
+      // Editing an address cannot approve the destination that was on screen.
+      setApproval(false);
+      byId('message').textContent = 'Press Enter to review the edited address.';
+    }
+  });
+  field.addEventListener('paste', event => {
+    const raw = event.clipboardData?.getData('text/plain');
+    if (raw === undefined || /[\r\n\u2028\u2029]/.test(raw)) {
+      event.preventDefault();
+      field.setCustomValidity('Paste one line only. Remove any private details first.');
+      field.reportValidity();
+    }
+  });
+}
+function requestReview(field) {
+  if (!field.reportValidity()) return;
+  const raw = field.value.trim();
+  if (!raw) return field.focus();
+  const input = raw.toLowerCase();
+  const name = state.examples && (samples.find(name => name.toLowerCase() === input)
+    || (input === 'qhfixture://localhost/guide' && 'Guide')
+    || (input === 'qhfixture://localhost/app' && (state.active === 'Student' ? 'Student' : 'Admin')));
+  if (name) return send(name);
+  const command = 'visit:' + byId('engine').value + ':' + raw;
+  if (new TextEncoder().encode(command).length > 8192) {
+    field.setCustomValidity('This address is too long. Shorten it before trying again.');
+    field.reportValidity();
+    return;
+  }
+  send(command);
+}
+byId('go').onclick = () => requestReview(startSearch);
+byId('handoffOpen').onclick = () => {
+  if (!byId('review').hidden && !byId('outside').hidden) byId('outside').click();
+  else send('external');
+};
+byId('alwaysExternal').onchange = () => {
+  const host = state?.sitePrefs?.currentHost;
+  if (!host) return;
+  send((byId('alwaysExternal').checked ? 'always-external-on:' : 'always-external-off:') + host);
+};
+document.addEventListener('keydown', event => {
+  if (event.isComposing || !state || event.defaultPrevented || event.target.closest('dialog')) return;
+  const field = event.target === address || event.target === startSearch ? event.target : null;
+  if (field && event.key === 'Enter') {
+    event.preventDefault();
+    requestReview(field);
+  } else if (field && !complete.hidden && event.key === 'ArrowRight' && !event.shiftKey && !event.altKey &&
+      !event.ctrlKey && !event.metaKey && field.selectionStart === field.value.length) {
+    event.preventDefault();
+    acceptSuggestion(field);
+  } else if (event.altKey && event.key.toLowerCase() === 'u' && state.examples === true && state.resources && state.eligible && !byId('unload').hidden) {
+    event.preventDefault();
+    send('unload');
+  } else if (event.key === 'Escape') {
+    if (!issueBar.hidden) closeIssue(true);
+    else if (!findBar.hidden) closeFind(true);
+    else if (!complete.hidden) suggest('');
+    else if (!byId('preferences').hidden) byId('customize').click();
+    else if (state.libraryOpen && !byId('clearReview').hidden) byId('keepHistory').click();
+    else if (state.libraryOpen) send('library');
+    else if (state.resources) send('resources');
+    else if (state.nav.review || state.nav.loading || state.nav.message) send('cancel');
+    else if (field && state.active === 'Web') {
+      address.value = state.nav.current ?? '';
+      address.select();
+    }
+  } else if ((event.ctrlKey || event.metaKey) && !event.altKey) {
+    const current = state.readers?.find(reader => reader.current);
+    const key = event.key.toLowerCase();
+    if (/^[1-9]$/.test(key) && !event.shiftKey) {
+      const tabs = byId('tabs').querySelectorAll('.label');
+      tabs[key === '9' ? tabs.length - 1 : Number(key) - 1]?.click();
+    } else if (key === 'tab') {
+      const labels = Array.from(document.querySelectorAll('#tabs .label'));
+      const index = labels.findIndex(button => button.getAttribute('aria-selected') === 'true');
+      if (labels.length) labels[(index + (event.shiftKey ? -1 : 1) + labels.length) % labels.length].click();
+    } else if (['=', '+', '-', '0'].includes(key) && !byId('zoom').hidden) {
+      byId(key === '0' ? 'scale' : key === '-' ? 'zoomOut' : 'zoomIn').click();
+    } else if (event.shiftKey) {
+      if (key === 'a') {
+        if (state.resources) tabFilter.focus();
+        else send('resources');
+      } else if (key === 'p') send('new-private');
+      else if (key === 's' && !byId('splitButton').hidden) send('split-toggle');
+      else if (key === 't' && !byId('reopen').hidden) send('reopen');
+      else return;
+    } else switch (key) {
+      case 'f':
+        if (state.resources) tabFilter.focus();
+        else if (state.libraryOpen) byId('filter').focus();
+        else if (!byId('findButton').hidden) openFind();
+        else return;
+        break;
+      case 'l': focusAddress(); break;
+      case 't': send('new'); break;
+      case 'h': if (!current?.private) send('library'); break;
+      case 'd': if (!byId('bookmark').hidden) send('bookmark'); break;
+      case 'r': if (!byId('reload').disabled && !byId('reload').hidden) send('reload'); break;
+      case 'w':
+        if (current) send('close-tab:' + current.id);
+        else if (fixtures(state).includes(state.active)) send('close-' + state.active);
+        break;
+      default: return;
+    }
+    event.preventDefault();
+  }
+});
+// The window calls this for keys it received while a page had the focus, and
+// for its menu. An open dialog keeps its keys, as it does for real ones.
+window.pressKey = (key, shiftKey) => {
+  const target = document.querySelector('dialog[open]') ?? document.activeElement ?? document.body;
+  const event = new KeyboardEvent('keydown', {key, shiftKey, ctrlKey: true, bubbles: true, cancelable: true});
+  if (target.dispatchEvent(event) && key === 'z') document.execCommand(shiftKey ? 'redo' : 'undo');
+};
+send('ready');
+</script>
+</body>
+</html>

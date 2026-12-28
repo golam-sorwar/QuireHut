@@ -1,9 +1,9 @@
 /** What a search box finds: tools by name or need, places, and plain requests typed as words. */
 import { understand, type Command } from './commands';
 import { directAction } from './navigate';
-import { findTools, toolById, type Tool } from './tools';
+import { findTools, tools, toolById, type Tool } from './tools';
 
-export type Place = 'settings' | 'updates' | 'history';
+export type Place = 'settings' | 'updates' | 'history' | 'features';
 export type SearchRow =
   | { key: string; tool: Tool }
   | { key: string; command: Command; option: number }
@@ -112,6 +112,7 @@ const places: [RegExp, Place, string, string][] = [
     'Settings',
     'Appearance, privacy and shortcuts',
   ],
+  [/^(?:manage features|set up writing assistant)$/, 'features', 'Manage Features', 'Choose which optional tools to use'],
   [/^(?:updates?|check(?: for)? updates?)$/, 'updates', 'Updates', 'See whether a newer version is out'],
   [/^(?:history|recent(?: files)?)$/, 'history', 'History', 'Files you opened and saved'],
 ];
@@ -311,7 +312,7 @@ function closest(query: string): Tool[] {
     const known = lead(named);
     if (known.length) return suggest(...known);
   }
-  index ??= findTools('').map((tool) => ({
+  index ??= tools.map((tool) => ({
     tool,
     words: [...new Set(terms([tool.name, tool.aliases, needs[tool.id] ?? ''].join(' ')))],
   }));

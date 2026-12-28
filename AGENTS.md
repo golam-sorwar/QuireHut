@@ -41,9 +41,9 @@ QuireHut is a desktop application for PDFs and pictures. Three promises decide e
 | `crates/harness` | Serves the real page to a browser for tests | Be packaged |
 | `apps/desktop/src` | The page: `views` are screens, `editor` the PDF editor, `markdown` the Markdown workspace, `lib` logic without markup | Hold paths, or reach files or the network |
 | `apps/desktop/src/bindings` | Types generated from Rust | Be edited by hand |
-| `apps/desktop/src-tauri` | The window, menus and packaging | Have document logic |
+| `apps/desktop/src-tauri` | The window, menus, packaging and a separately launched Browser with reviewed destinations | Have document logic |
 | `tests/ui` | Complete workflows in a browser | |
-| `scripts` | `setup`, `dev`, `test`, `package`, `notices`, `languages`, `models`, `mail-support`, `spam-rules`, `measure`, `growth`, `rules`, `size-guard`, `tesseract`, `ffmpeg`, `ffmpeg-recipe`, `build-log`, `installer-art`, `collect`, `release-meta`, `updates`, `download`, `installer-download`, `try-package`, `mac-build-tools`; checks: `platform-clippy`, `test-cli`, `test-linux-setup`, `test-offline`, `test-publish`, `check-agent-docs` | |
+| `scripts` | `setup`, `dev`, `test`, `package`, `notices`, `languages`, `models`, `mail-support`, `spam-rules`, `measure`, `measure-browser`, `browser-fixture`, `growth`, `rules`, `size-guard`, `tesseract`, `ffmpeg`, `ffmpeg-recipe`, `build-log`, `installer-art`, `collect`, `release-meta`, `updates`, `download`, `installer-download`, `try-package`, `mac-build-tools`; checks: `platform-clippy`, `test-cli`, `test-linux-setup`, `test-offline`, `test-publish`, `check-agent-docs` | |
 
 Do not add a crate, a top-level folder or a dependency when an existing one will do. A new dependency needs a permissive licence, must work offline, and is followed by `node scripts/notices.mjs`.
 

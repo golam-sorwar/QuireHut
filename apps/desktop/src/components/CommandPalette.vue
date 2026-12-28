@@ -8,6 +8,7 @@ import {
   capabilities,
   offeredFiles,
   openCommand,
+  manageFeatures,
   openSearched,
   palette,
   settings,
@@ -100,7 +101,7 @@ function go(r?: Row) {
   if ('action' in r) r.action.run();
   else if ('tool' in r) openSearched(asked, r.tool.id);
   else if ('studio' in r) openSearched(r.studio.phrase ?? r.studio.name, r.studio.tool);
-  else if ('place' in r) r.place === 'updates' ? openUpdates() : show(r.place);
+  else if ('place' in r) r.place === 'features' ? manageFeatures() : r.place === 'updates' ? openUpdates() : show(r.place);
   else openCommand(asked, r.option, files);
   if (!('action' in r))
     void nextTick(() => {

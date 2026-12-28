@@ -1,0 +1,564 @@
+<style>
+  #scratch,.writer { color:var(--ink); background:var(--card); border:1px solid var(--line); border-radius:17px; box-shadow:var(--shadow); padding:18px; margin-bottom:22px }
+  .writer { margin:auto; width:min(480px,95vw); max-height:94vh; overflow:auto; box-shadow:var(--shadow) }
+  .writer::backdrop { background:var(--backdrop, rgb(24 40 34 / 0.25)) }
+  #draftMenu { position:fixed; margin:0; width:194px; padding:6px; border-radius:13px }
+  #draftMenu::backdrop { background:transparent }
+  #draftMenu button { width:100%; justify-content:flex-start }
+  .writeLine {display:flex;align-items:center;justify-content:space-between;gap:7px;flex-wrap:wrap}
+  #scratch .buttons,.writer .buttons {margin-top:11px;gap:6px}
+  .writer textarea,#draft,.writer input,.writer select {width:100%;padding:9px 11px;font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:10px;display:block;max-width:none;height:auto}
+  .writer select {width:auto;flex:1 1 152px;min-width:0}
+  .writer .buttons {display:flex;flex-wrap:wrap}
+  #rewritePopup .buttons {position:sticky;bottom:-18px;background:var(--card);border-top:1px solid var(--line);padding:10px 0;margin-bottom:-10px}
+  #rewritePopup h2 {font-size:17px}
+  #rewritePopup #originalText {color:var(--sub)}
+  #rewritePopup #suggestion {background:var(--card);border-color:var(--accent)}
+  #rewritePopup #basicWarning,#rewritePopup #localWarning {color:var(--sub);font-size:12px}
+  #rewritePopup .writeLine select {font-size:13px;font-weight:600}
+  #rewritePopup .buttons #cancelRewrite {margin-left:auto}
+  #writerNotice:empty {display:none}
+  #changedDetails {font-size:12px;overflow-wrap:anywhere}
+  .engineRow {display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;color:var(--sub);margin:6px 0}
+  .engineBadge {display:inline-flex;align-items:center;padding:2px 8px;border-radius:999px;font-weight:600;background:var(--soft);color:var(--accent);border:1px solid var(--line)}
+  .wordDiff {padding:8px 10px;border-radius:10px;border:1px solid var(--line);background:var(--bg);font-size:13px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere;margin-top:6px;max-height:10em;overflow:auto}
+  .wordDiff del {background:var(--amber);color:var(--warn);text-decoration:line-through;border-radius:4px;padding:0 2px}
+  .wordDiff ins {background:var(--soft);color:var(--accent);text-decoration:underline;text-underline-offset:2px;border-radius:4px;padding:0 2px;font-weight:600}
+  @media(forced-colors:active) {
+    .engineBadge,.wordDiff {border:1px solid CanvasText;background:Canvas;color:CanvasText}
+    .wordDiff del {text-decoration:line-through;border:1px solid CanvasText}
+    .wordDiff ins {text-decoration:underline;border:1px solid CanvasText}
+  }
+  #changedDetails mark {border-radius:4px;padding:2px 4px;color:var(--warn);background:var(--amber)}
+  #changedDetails p {margin:5px 0}
+  #changedDetails summary {cursor:pointer;color:var(--sub)}
+  .writer textarea,#draft {resize:vertical;min-height:62px;line-height:1.55}
+  .writer label,#scratch p,.writer p {display:block;font-size:13px;margin:9px 0}
+  .writer label {font-weight:600}
+  .writer textarea,.writer input {font-weight:400;margin-top:4px}
+  .writer h2 {display:flex;align-items:center;gap:8px}
+  .writer h2 svg {color:var(--accent)}
+  #writerNotice,#draftNotice {color:var(--warn)}
+  .writer button {font-size:13px;padding:8px 11px}
+  @media(prefers-reduced-motion:no-preference) {
+    .writer[open] {animation:appear .12s ease-out}
+    @keyframes appear {from{opacity:0;transform:translateY(4px)}}
+  }
+</style>
+<aside id="scratch" aria-label="Browser writing draft" hidden>
+  <div class="writeLine">
+    <strong class="kicker"><svg aria-hidden="true"><use href="#pen"/></svg>Writing Assistant</strong>
+    <button class="icon" id="hideDraft" aria-label="Hide draft"><svg aria-hidden="true"><use href="#cross"/></svg></button>
+  </div>
+  <p id="enableWriting">Enable Writing Assistant in Settings → Manage Features to use it here.</p>
+  <div id="draftPanel" hidden>
+    <p>Select words, then right-click or choose Rewrite. Copy your draft before closing Browser. It stays here only while the window is open.</p>
+    <textarea id="draft" rows="3" aria-label="Temporary draft" autocomplete="off" spellcheck="false" dir="auto" placeholder="Type or paste a draft, then select a passage…"></textarea>
+    <div class="buttons">
+      <button id="reviewDraft" class="primary"><svg aria-hidden="true"><use href="#pen"/></svg>Rewrite</button>
+      <button id="undoDraft" disabled>Undo rewrite</button>
+      <button id="copyDraft">Copy draft</button>
+      <button id="sendDraftStudio">Send to Markdown Studio</button>
+    </div>
+    <p id="draftNotice" role="status"></p>
+  </div>
+</aside>
+<dialog id="closeDraft" class="writer" aria-labelledby="closeDraftTitle" aria-describedby="closeDraftMessage">
+  <h2 id="closeDraftTitle">Discard your Browser draft?</h2>
+  <p id="closeDraftMessage"></p>
+  <div class="buttons">
+    <button class="primary" id="keepDraft" autofocus>Keep open</button>
+    <button id="discardDraft">Discard and close</button>
+  </div>
+</dialog>
+<dialog id="draftMenu" class="writer" role="menu" aria-label="Selected text">
+  <button id="phrase" role="menuitem"><svg aria-hidden="true"><use href="#pen"/></svg>Rephrase</button>
+  <button id="shorten" role="menuitem"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 5h16M4 12h12M4 19h8"/></svg>Shorten</button>
+  <button id="copySelection" role="menuitem"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 5V3H3v13h2"/></svg>Copy</button>
+</dialog>
+<dialog class="writer" id="rewritePopup" aria-labelledby="writerTitle">
+  <div class="writeLine">
+    <h2 id="writerTitle"><svg aria-hidden="true"><use href="#pen"/></svg>Writing Assistant</h2>
+    <button class="icon" id="closeRewrite" aria-label="Close writing suggestion"><svg aria-hidden="true"><use href="#cross"/></svg></button>
+  </div>
+  <label>Original selection<textarea id="originalText" rows="2" readonly spellcheck="false" dir="auto"></textarea></label>
+  <div class="writeLine">
+    <select id="rewriteAction" aria-label="Writing action">
+      <option value="rewrite">Rephrase</option><option value="shorten">Shorten</option>
+      <optgroup label="With Local Ollama" id="modelActions">
+        <option value="grammar">Fix grammar</option>
+        <option value="professional">Professional</option>
+        <option value="friendly">Friendly</option>
+        <option value="expand">Expand</option>
+        <option value="translate">Translate</option>
+        <option value="custom">Custom instruction</option>
+      </optgroup>
+    </select>
+    <select id="provider" aria-label="Writing provider"><option value="basic">Basic edits</option><option id="localOption" value="local">Local Ollama</option></select>
+  </div>
+  <label id="languageField" hidden>Translate into
+    <input id="targetLanguage" list="languageNames" autocomplete="off" spellcheck="false" dir="auto" placeholder="Language name">
+    <datalist id="languageNames"><option>Arabic</option><option>Bangla</option><option>Chinese</option><option>English</option><option>French</option><option>German</option><option>Hindi</option><option>Japanese</option><option>Spanish</option></datalist>
+  </label>
+  <label id="instructionField" hidden>Editing instruction
+    <textarea id="customInstruction" rows="2" autocomplete="off" spellcheck="false" dir="auto" placeholder="For example, make this sound warmer."></textarea>
+  </label>
+  <label id="modelField" hidden>Installed model name<input id="modelName" autocomplete="off" spellcheck="false" placeholder="Enter your model name"></label>
+  <p id="localWarning" hidden>Generate sends this selection and instruction to Ollama at 127.0.0.1:11434. Use only a trusted local model. A service can forward data. Remove private details first.</p>
+  <div class="engineRow"><span id="engineBadge" class="engineBadge">Offline Rules</span><span id="engineNote">Stays on this device</span></div>
+  <p id="basicWarning">Basic edits use simple English rules on this device. <span id="modelHint">Choose Local Ollama for more actions.</span></p>
+  <label id="suggestionField" hidden>Suggestion · edit before using<textarea id="suggestion" rows="3" autocomplete="off" spellcheck="false" dir="auto"></textarea></label>
+  <div id="wordDiff" class="wordDiff" role="region" aria-label="Word-level diff" hidden></div>
+  <p role="status" id="writerNotice"></p>
+  <button id="fallbackRules" hidden>Use Offline Rules instead</button>
+  <details id="changedDetails" hidden>
+    <summary>Compare key details</summary>
+    <p>Original <mark id="oldDetails" dir="auto"></mark></p>
+    <p>Suggestion <mark id="newDetails" dir="auto"></mark></p>
+  </details>
+  <div class="buttons">
+    <button id="generate" class="primary">Generate</button>
+    <button id="replaceText" hidden>Replace</button>
+    <button id="copySuggestion" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 5V3H3v13h2"/></svg>Copy</button>
+    <button id="cancelRewrite">Cancel</button>
+  </div>
+</dialog>
+<script>
+(() => {
+  const get = id => document.getElementById(id);
+  const emit = msg => window.ipc.postMessage(msg);
+  const scratch = get('scratch'), draft = get('draft'), menu = get('draftMenu'), popup = get('rewritePopup');
+  const original = get('originalText'), result = get('suggestion'), provider = get('provider'), action = get('rewriteAction');
+  const notice = get('writerNotice'), model = get('modelName'), draftNotice = get('draftNotice');
+  const language = get('targetLanguage'), instruction = get('customInstruction');
+  const modelOptions = get('modelActions').querySelectorAll('option');
+  get('sendDraftStudio').onclick = () => {
+    const text = draft.value.trim();
+    if (!text) {
+      draftNotice.textContent = 'Type or paste a draft first.';
+      return;
+    }
+    emit('send-draft-studio:' + text);
+    draftNotice.textContent = 'Sending draft to Markdown Studio…';
+  };
+  function updateEngineBadge() {
+    const badge = get('engineBadge');
+    const note = get('engineNote');
+    if (provider.value === 'local') {
+      const m = model.value.trim();
+      badge.textContent = m ? 'Local Ollama · ' + m : 'Local Ollama';
+      note.textContent = 'Sent to 127.0.0.1:11434 when you choose Generate';
+    } else {
+      badge.textContent = 'Offline Rules';
+      note.textContent = 'Zero network · stays on this device';
+    }
+  }
+  function renderWordDiff(before, after) {
+    const box = get('wordDiff');
+    box.replaceChildren();
+    if (!after || before === after || before.length + after.length > 16384) {
+      box.hidden = true;
+      return;
+    }
+    const a = before.split(/(\s+)/), b = after.split(/(\s+)/);
+    const n = a.length, m = b.length;
+    if (n * m > 120000) {
+      const del = document.createElement('del'); del.textContent = before;
+      const ins = document.createElement('ins'); ins.textContent = after;
+      box.append(del, document.createTextNode(' '), ins);
+      box.hidden = false;
+      return;
+    }
+    const dp = Array.from({length: n + 1}, () => new Uint16Array(m + 1));
+    for (let i = n - 1; i >= 0; i--)
+      for (let j = m - 1; j >= 0; j--)
+        dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+    let i = 0, j = 0;
+    while (i < n || j < m) {
+      if (i < n && j < m && a[i] === b[j]) {
+        box.append(document.createTextNode(a[i]));
+        i++; j++;
+      } else if (j < m && (i === n || dp[i][j + 1] >= dp[i + 1][j])) {
+        const ins = document.createElement('ins'); ins.textContent = b[j++];
+        box.append(ins);
+      } else {
+        const del = document.createElement('del'); del.textContent = a[i++];
+        box.append(del);
+      }
+    }
+    box.hidden = false;
+  }
+  let enabled = false, local = false, home = false, opening = false;
+  let revision = 0, target = null, undo = null, pending = false;
+  get('home').before(scratch);
+  const closeDraft = get('closeDraft');
+  window.checkDraft = (mode = 'window', session = '') => {
+    if (closeDraft.open) return;
+    if (mode === 'window' && !draft.value.length) return emit('discard-draft');
+    const project = mode === 'project' || mode === 'projects';
+    const reload = mode === 'reload' || mode === 'reload-site';
+    const closingWindow = mode === 'window' || mode === 'all';
+    get('closeDraftTitle').textContent = closingWindow ? 'Discard unsaved writing?' : 'Discard changes to your reply?';
+    const affected = mode === 'window' ? 'your Browser draft' :
+      draft.value.length ? 'your Browser draft and changes to replies' : 'changes to replies';
+    get('closeDraftMessage').textContent = closingWindow ?
+      'Closing Browser will discard ' + affected + '. Keep the window open to copy your text first.' :
+      (reload ? 'Reloading' : 'Closing') + ' this tab will reset the reply. Copy your changes first if you need them.';
+    if (project) {
+      get('closeDraftTitle').textContent = mode === 'projects' ? 'Close Browser and end all project sessions?' : 'End this project session?';
+      get('closeDraftMessage').textContent = mode === 'projects' ?
+        'Any unsaved changes, temporary sign-ins and drafts will be lost. Keep Browser open to save your work.' :
+        'Your temporary sign-in and any unsaved changes in this tab will be lost.';
+    }
+    if (mode === 'site' || mode === 'sites' || mode === 'reload-site') {
+      get('closeDraftTitle').textContent = reload ? 'Reload this page?' : mode === 'sites' ? 'Close Browser?' : 'Close this tab?';
+      get('closeDraftMessage').textContent = reload ? 'Reloading may discard unsaved changes. Save your work first.' :
+        mode === 'sites' ? 'All temporary sessions will end. Save unsaved work and copy any drafts before closing.' :
+        'This temporary session will end. Save any unsaved changes before closing.';
+    }
+    const downloading = mode === 'download' || mode === 'downloads';
+    if (downloading) {
+      get('closeDraftTitle').textContent = mode === 'downloads' ? 'Stop downloads and close Browser?' : 'Stop this download and close the tab?';
+      get('closeDraftMessage').textContent = 'Unfinished files and unsaved work will be lost. Keep open to finish saving.';
+    }
+    get('keepDraft').textContent = reload ? 'Keep editing' : 'Keep open';
+    get('discardDraft').textContent = downloading ? 'Stop and close' : reload ? 'Discard and reload' : 'Discard and close';
+    if (mode === 'reset-session') {
+      get('closeDraftTitle').textContent = 'Reset this session?';
+      get('closeDraftMessage').textContent = session + ' will return to a blank tab. This ends sign-ins and clears cookies, site data and unsaved changes for every site in this tab. Other tabs and saved files stay intact.';
+      get('keepDraft').textContent = 'Keep session';
+      get('discardDraft').textContent = 'Reset session';
+    }
+    // Escape should keep the draft, even if the previous prompt was discarded.
+    closeDraft.returnValue = '';
+    closeDraft.showModal();
+  };
+  get('keepDraft').onclick = () => closeDraft.close();
+  closeDraft.onclose = () => emit(closeDraft.returnValue === 'discard' ? 'discard-draft' : 'keep-draft');
+  get('discardDraft').onclick = () => closeDraft.close('discard');
+
+  function showDraft(show) {
+    scratch.hidden = !show;
+    get('writingButton').setAttribute('aria-expanded',String(show));
+    if (show && enabled) draft.focus();
+  }
+  get('writingButton').onclick = () => {
+    if (home) showDraft(scratch.hidden);
+    else {
+      opening = true;
+      emit('new');
+    }
+  };
+  get('hideDraft').onclick = () => showDraft(false);
+
+  function setBusy(busy) {
+    pending = busy;
+    for (const control of [provider,action,model,language,instruction,get('generate')]) control.disabled = busy || !!target?.stale;
+    get('replaceText').disabled = get('copySuggestion').disabled = busy;
+    result.readOnly = busy;
+    get('replaceText').classList.toggle('primary',!get('suggestionField').hidden);
+    get('generate').classList.toggle('primary',get('suggestionField').hidden);
+    get('generate').textContent = busy ? (target?.applying ? 'Replacing…' : 'Generating…') : get('suggestionField').hidden ? 'Generate' : 'Regenerate';
+  }
+  function resetResult() {
+    const connected = local && provider.value === 'local';
+    for (const option of modelOptions) option.disabled = !connected;
+    if (!connected && !['rewrite','shorten'].includes(action.value)) action.value = 'rewrite';
+    get('modelActions').hidden = get('modelHint').hidden = !local;
+    get('localWarning').hidden = get('modelField').hidden = !connected;
+    get('basicWarning').hidden = connected;
+    get('languageField').hidden = action.value !== 'translate';
+    get('instructionField').hidden = action.value !== 'custom';
+    get('suggestionField').hidden = get('replaceText').hidden = get('copySuggestion').hidden = true;
+    result.value = '';
+    get('changedDetails').hidden = true;
+    get('oldDetails').textContent = get('newDetails').textContent = '';
+    const diff = get('wordDiff');
+    diff.replaceChildren();
+    diff.hidden = true;
+    notice.textContent = '';
+    setBusy(false);
+  }
+  provider.onchange = action.onchange = model.oninput = language.oninput = instruction.oninput = resetResult;
+  function clearPopup() {
+    if (popup.open) popup.close();
+    if (menu.open) menu.close();
+    target = null;
+    original.value = language.value = instruction.value = '';
+    resetResult();
+  }
+  window.closeWriting = () => {
+    clearPopup();
+    showDraft(false);
+  };
+  window.writingRender = (next, isHome, keepPreferences = !!next.writing) => {
+    home = isHome;
+    enabled = !!next.writing;
+    local = enabled && !!next.ollama;
+    get('localOption').disabled = get('localOption').hidden = !local;
+    get('enableWriting').hidden = enabled;
+    get('draftPanel').hidden = !enabled;
+    if (!enabled || !home) {
+      window.closeWriting();
+      if (!keepPreferences) {model.value = ''; provider.value = 'basic';}
+    }
+    if (opening && home) showDraft(true);
+    opening = false;
+  };
+  function dismiss() {
+    const external = target?.external;
+    clearPopup();
+    emit(external ? 'dismiss' : 'cancel-writing');
+    if (!external) draft.focus();
+  }
+  get('cancelRewrite').onclick = get('closeRewrite').onclick = dismiss;
+  popup.oncancel = event => {
+    event.preventDefault();
+    dismiss();
+  };
+  function selected() {
+    const start = draft.selectionStart, end = draft.selectionEnd;
+    return {start,end,revision,text:draft.value.slice(start,end),editable:true,external:false};
+  }
+  function current() {
+    return target && !target.stale && (target.external || (revision === target.revision && draft.selectionStart === target.start &&
+      draft.selectionEnd === target.end && draft.value.slice(target.start,target.end) === target.text));
+  }
+  function issue(text) {
+    if (!text.trim()) return 'Select some words first.';
+    if (text.length > 16384) return 'Select a shorter passage. Up to 16,384 text units fit at once.';
+    if (/\b(?:password|bearer|auth[_ -]?token|api[_ -]?key|passcode|otp|card number)(?:\s*[:=]\s*|\s+)\S+/i.test(text))
+      return 'This looks like a private credential. Remove it before continuing.';
+    return '';
+  }
+  function openPopup(selection, mode) {
+    if (!enabled || pending || popup.open) return;
+    if (menu.open) menu.close();
+    target = selection;
+    action.value = mode;
+    resetResult();
+    original.value = selection.text;
+    const warning = issue(selection.text);
+    notice.textContent = warning;
+    get('generate').disabled = !!warning;
+    updateEngineBadge();
+    popup.showModal();
+  }
+  window.rewriteSelection = ({text,editable,site}) => {
+    if (!enabled || typeof text !== 'string') return;
+    openPopup({text,editable:!!editable,external:true,site:!!site},'rewrite');
+  };
+  // Native editors recheck the document and selection before replacing.
+  // Keep the suggestion here until they confirm the undoable edit.
+  window.rewriteApplied = () => {
+    if (target?.site && target.applying) clearPopup();
+  };
+  window.rewriteStale = () => {
+    if (!target?.site || !popup.open) return;
+    target.stale = true;
+    target.editable = target.applying = false;
+    setBusy(false);
+    checkResult();
+  };
+  draft.oncontextmenu = event => {
+    if (event.shiftKey || draft.disabled || draft.readOnly) return;
+    const selection = selected();
+    if (!enabled || !selection.text.trim() || menu.open || popup.open) return;
+    event.preventDefault();
+    target = selection;
+    menu.showModal();
+    const box = draft.getBoundingClientRect();
+    menu.style.left = Math.max(4,Math.min(event.clientX || box.left, innerWidth-menu.offsetWidth-5)) + 'px';
+    menu.style.top = Math.max(4,Math.min(event.clientY || box.top, innerHeight-menu.offsetHeight-5)) + 'px';
+    menu.querySelector('[role="menuitem"]')?.focus();
+  };
+  menu.onkeydown = event => {
+    if (event.isComposing) return;
+    const items = Array.from(menu.querySelectorAll('[role="menuitem"]'));
+    if (!items.length) return;
+    const index = items.indexOf(document.activeElement);
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      items[(index + 1 + items.length) % items.length].focus();
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      items[(index - 1 + items.length) % items.length].focus();
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      items[0].focus();
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      items[items.length - 1].focus();
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      menu.close();
+    }
+  };
+  menu.onclick = event => {
+    if (event.target === menu) menu.close();
+  };
+  menu.onclose = () => {
+    if (!popup.open) {
+      target = null;
+      draft.focus();
+    }
+  };
+  get('phrase').onclick = () => openPopup(target,'rewrite');
+  get('shorten').onclick = () => openPopup(target,'shorten');
+  get('reviewDraft').onclick = () => {
+    const selection = selected();
+    draftNotice.textContent = issue(selection.text);
+    if (!draftNotice.textContent) openPopup(selection,'rewrite');
+  };
+  function copy(field, status) {
+    field.focus();
+    field.select();
+    let copied = false;
+    try { copied = document.execCommand('copy'); } catch {}
+    status.textContent = copied ? 'Copied.' : 'Use your system copy shortcut for the selected text.';
+  }
+  get('copyDraft').onclick = () => copy(draft,draftNotice);
+  get('copySelection').onclick = () => {
+    menu.close();
+    draft.focus();
+    let copied = false;
+    try { copied = document.execCommand('copy'); } catch {}
+    draftNotice.textContent = copied ? 'Copied.' : 'Use your system copy shortcut for the selected text.';
+  };
+  get('copySuggestion').onclick = () => copy(result,notice);
+
+  get('generate').onclick = () => {
+    if (!enabled || pending || !popup.open || !current()) {
+      notice.textContent = 'The selection changed. Cancel and select the words again.';
+      return;
+    }
+    const warning = issue(target.text);
+    if (warning) {notice.textContent = warning; return;}
+    const useModel = provider.value === 'local';
+    const name = useModel ? model.value.trim() : '';
+    if (useModel && (!local || name.length > 128 || /cloud|\.\./i.test(name) || !/^[A-Za-z0-9][A-Za-z0-9._-]*(?::[A-Za-z0-9][A-Za-z0-9._-]*)?$/.test(name))) {
+      notice.textContent = 'Enter a local model name with an optional tag. Cloud models and slashes are unavailable.';
+      return;
+    }
+    const request = {text:target.text,action:action.value,model:name};
+    if (!useModel && !['rewrite','shorten'].includes(request.action)) {
+      notice.textContent = 'Choose Local Ollama to use this action.';
+      return;
+    }
+    if (request.action === 'translate') {
+      const value = language.value.trim();
+      if (value.length > 64 || !/\p{L}/u.test(value) || !/^[\p{L}\p{M} ()'’-]+$/u.test(value)) {
+        notice.textContent = 'Enter a language name of up to 64 text units.';
+        language.focus();
+        return;
+      }
+      request.language = value;
+    }
+    if (request.action === 'custom') {
+      const value = instruction.value.trim();
+      const problem = value && issue(value);
+      if (!value || value.length > 1024 || problem) {
+        notice.textContent = problem || 'Enter an instruction of up to 1,024 text units.';
+        instruction.focus();
+        return;
+      }
+      request.instruction = value;
+    }
+    setBusy(true);
+    notice.textContent = '';
+    emit('rewrite:' + JSON.stringify(request));
+  };
+  function checkResult() {
+    const stale = !current();
+    const valid = !!result.value.trim() && result.value.length <= 32768;
+    get('replaceText').hidden = !target?.editable || stale;
+    get('replaceText').disabled = !valid;
+    get('copySuggestion').disabled = !result.value;
+    // Compare potentially meaningful tokens, including non-Latin numerals.
+    // These are hints, never a guarantee. Keep model output in text nodes.
+    const details = text => (text.match(/`[^`\r\n]+`|\S+/g) || [])
+      .filter(token => /[\p{N}\p{Sc}\p{Lu}@_`]|:\/\//u.test(token) ||
+        /^(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b/i.test(token)).join(' · ');
+    const before = details(original.value), after = details(result.value);
+    get('changedDetails').hidden = !valid || before === after;
+    renderWordDiff(original.value, result.value);
+    updateEngineBadge();
+    get('oldDetails').textContent = before || '—';
+    get('newDetails').textContent = after || '—';
+    notice.textContent = stale ? 'The selection changed. Copy the suggestion instead.' :
+      !valid ? 'Use a nonempty suggestion of up to 32,768 text units.' :
+      before !== after ? 'Check any changed names, dates, links, numbers and code before replacing.' :
+      result.value === original.value ? 'The wording is unchanged. You can edit it here.' : '';
+  }
+  result.oninput = checkResult;
+  provider.addEventListener('change', () => {
+    get('fallbackRules').hidden = true;
+    updateEngineBadge();
+  });
+  model.addEventListener('input', updateEngineBadge);
+  get('fallbackRules').onclick = () => {
+    provider.value = 'basic';
+    if (action.value !== 'rewrite' && action.value !== 'shorten') action.value = 'rewrite';
+    get('fallbackRules').hidden = true;
+    provider.dispatchEvent(new Event('change'));
+    get('generate').focus();
+    get('generate').click();
+  };
+  window.rewriteResult = ({text,error}) => {
+    if (!popup.open || !pending || !target || target.applying || !enabled) return;
+    if (error || typeof text !== 'string' || !text.trim() || text.length > 32768) {
+      setBusy(false);
+      notice.textContent = error || 'No usable suggestion was returned. Try a shorter selection.';
+      get('fallbackRules').hidden = provider.value !== 'local';
+      return;
+    }
+    get('fallbackRules').hidden = true;
+    result.value = text;
+    get('suggestionField').hidden = get('copySuggestion').hidden = false;
+    setBusy(false);
+    checkResult();
+  };
+
+  draft.oninput = () => {
+    revision++;
+    undo = null;
+    get('undoDraft').disabled = true;
+    draftNotice.textContent = '';
+  };
+  get('replaceText').onclick = () => {
+    if (!current() || !target.editable || pending || !result.value.trim() || result.value.length > 32768) return;
+    const replacement = result.value;
+    if (target.external) {
+      if (target.site) {
+        target.applying = true;
+        setBusy(true);
+      } else {
+        clearPopup();
+      }
+      emit('replace:' + replacement);
+      return;
+    }
+    const {start,end,text} = target;
+    clearPopup();
+    draft.focus();
+    draft.setRangeText(replacement,start,end,'select');
+    undo = {start,text,replacement,revision:++revision};
+    get('undoDraft').disabled = false;
+    draftNotice.textContent = 'Selection replaced. You can undo this edit.';
+  };
+  function undoRewrite() {
+    if (!undo || revision !== undo.revision) return;
+    const {start,text,replacement} = undo;
+    draft.setRangeText(text,start,start+replacement.length,'select');
+    draft.oninput();
+    draft.focus();
+  }
+  get('undoDraft').onclick = undoRewrite;
+  draft.onkeydown = event => {
+    if (undo && !event.isComposing && (event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === 'z') {
+      event.preventDefault();
+      undoRewrite();
+    }
+  };
+})();
+</script>

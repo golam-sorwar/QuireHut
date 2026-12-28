@@ -120,3 +120,11 @@ Nothing else needs to be installed. If a file can't be saved in the format you c
 | Convert and extract audio | MP3, WAV, FLAC, AIFF, AAC, M4A, OGG, Opus | Convert an audio file or extract sound from a video |
 
 Developers and IT can read about [video encoders on each system](limitations-reference.md#video-encoders).
+
+## Browser preview
+
+Reader Mode accepts public HTTPS pages and plain text in UTF-8. It displays text and links without running site scripts. The [Linux development preview](help.md#test-a-local-project-on-linux) also opens interactive HTTPS pages and local web projects that allow access.
+
+In interactive HTTPS tabs on Linux, the new-tab menu accepts ordinary public HTTPS links. You can review the destination and open it with a separate sign-in or in Reader Mode.
+
+Writing Assistant works with plain text in a Browser draft. The Linux preview also offers rewriting in some website text boxes. Markdown Studio uses offline edits. For rich text, check the formatting after pasting a suggestion.

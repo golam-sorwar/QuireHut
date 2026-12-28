@@ -96,3 +96,31 @@ The command line depends on the broker for read-only QuireHut Computer Care quer
 - The RSA implementation is not constant-time in every step. Someone would need to measure precisely on the same computer during the moment of signing. Moving to system keychains would remove the risk.
 - Windows workers are not cut off from the network by the system.
 - PDFs vary without limit. The test files are synthetic, so real documents will show cases these tests do not.
+
+## Browser process and writing
+
+The desktop loads per-user feature choices before exposing launch actions. Only the main window can call the feature commands. The native registry replaces a versioned record atomically. Browser and Writing Assistant are bundled and independently disabled. Only the optional guide payload can be removed and restored offline. An exact match on the old guide upgrades its contents without changing a previous removal or enable choice.
+
+Browser launches the installed executable with a separate entry point before Tauri or the document broker starts. Private pipes carry readiness, focus, writing availability and shutdown. Only the trusted toolbar receives IPC. Reader Mode uses its own HTTPS client and a script-free native view. Rebuilt pages come from the private `qharticle` protocol, which every system engine can load and which carries the content policy as a header. The optional browser-fixtures build enables the two practice roles for regression tests. Production navigation has no practice tabs.
+
+Native tab state owns the views, zoom, Back and Forward lists and pinned positions. Private tabs bypass history, bookmarks, rewriting and the recently closed list. One event-loop deadline drives review of inactive Reader pages, with a delay after each release. An optional Linux memory target uses process-tree proportional memory. Reopening an unloaded page requires destination review. Live views stay protected because the engine cannot prove that a page has no unsaved work or active connection.
+
+A split keeps two tab identifiers and which of them is on the left. Selecting either pane never moves it. `session.rs` writes the open Reader tabs only while the person has opted in, and restores them unloaded. `site_prefs.rs` holds choices for each site. An article goes to Markdown Studio as Markdown through the private pipe. `menu.rs` gives the helper its menu bar on macOS and `keys_gtk.rs` forwards a fixed list of keys on Linux. Both end in the same handler in the toolbar.
+
+### Native Linux preview
+
+The optional project-preview build uses one sandboxed, temporary WebKitGTK context per interactive tab. The trusted address display follows the committed origin. Native loading and Find events update the relevant controls. Closing a tab drops its view and cancels its relay. The helper owns no persistent background service.
+
+An address submitted from a live HTTPS tab can reuse that tab’s ephemeral WebKit context after review. The pending action is tied to the tab ID and review serial. Choosing a fresh session creates another context. A local project cannot become a public session. Reset retires the tab ID after confirmation, drops the entire view and store, and leaves a blank tab. The replacement keeps its position, zoom and tab preferences. Late callbacks cannot address it by the old ID.
+
+The native link menu uses WebKit’s hit-test address. Ctrl+click and middle-click require both a recent native press and a matching WebKit link action. Only the public preview creates these handlers. Source tab and page revision checks drop stale proposals. A trusted review is bound to the source tab and a single approval serial. Browse and Reader Mode create a fresh tab only on approval, retaining the source tab’s privacy setting. Escape returns focus to the original view. The page receives no window handle.
+
+In a public session, WebKit handles a direct attachment on the existing connection. A native chooser supplies the destination. Verification runs off the UI thread in bounded chunks. Cancellation revokes the pending save before publication. Only a verified descriptor can be linked to a new name. A tab owns its current transfer and releases it on close. See the [security boundary](security.md#browser-and-writing-boundary).
+
+The right-click writing action reads supported plain controls in an isolated WebKit world. The trusted toolbar reviews the selected text and owns provider choice. The original field and value stay in the renderer for revision checks. The edit rechecks focus, URL, selection and field contents before inserting plain text with native Undo. A changed target keeps the suggestion available to copy. Markdown uses its own offline editor transaction.
+
+### Engine compatibility
+
+Keep Reader Mode and reviewed external opening on all systems. Probe WKWebView on both Mac architectures and WebView2 on Windows before enabling interactive browsing there. Each needs independent website data stores, private-service routing controls for subrequests and sockets, sandbox and lifecycle tests, and packaged permission checks. Do not share the main application webview or bundle another runtime.
+
+Use an installed browser for identity providers that reject embedded views, passkeys, meetings or capture. It owns its own session. Never export cookies, intercept a login or change the browser identity. Keeping the signed-in session inside QuireHut would require a separately verified engine and profile implementation. A generic webview cannot guarantee service compatibility.

@@ -1,0 +1,471 @@
+//! Normal reader tabs only. Store cleaned addresses, never site content.
+//! A lookup can propose a destination for review, but cannot open it.
+use super::{address, reader};
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::collections::HashSet;
+use std::fs::{self, File, Metadata};
+use std::io::{ErrorKind, Read, Seek, Write};
+use std::path::{Component, Path, PathBuf};
+use tauri::Url;
+
+// The toolbar receives a complete list. Bound both untrusted disk input
+// and the memory needed to build a single toolbar update.
+const FILE: &str = "bookmarks-v1.txt";
+const MAX_BYTES: usize = 256 * 1024;
+const RECENT: usize = 100;
+const UNAVAILABLE: &str = "Bookmarks are unavailable. Check your Browser data folder and reopen Browser.";
+const CHANGED: &str = "Bookmarks changed elsewhere. Reopen Browser before saving.";
+const FULL: &str = "The bookmark list is too large to save. Remove an unused bookmark first.";
+const PRIVATE: &str = "Only public HTTPS addresses without private details can be bookmarked.";
+const STALE: &str = "This item is no longer available. Choose another address.";
+
+type Result<T> = std::result::Result<T, &'static str>;
+
+// Restrict saved paths more than ordinary navigation. Encoded segments,
+// invitation links and opaque identifiers may carry access to a private page.
+pub(super) fn opaque(segment: &str) -> bool {
+    let lower = segment.to_ascii_lowercase();
+    segment.len() > 48
+        || !segment
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~'))
+        || lower.split(['.', '-', '_', '~']).any(|word| {
+            matches!(
+                word,
+                "invite"
+                    | "invitation"
+                    | "reset"
+                    | "recovery"
+                    | "signin"
+                    | "login"
+                    | "oauth"
+                    | "verify"
+                    | "activation"
+                    | "magic"
+                    | "ticket"
+                    | "code"
+                    | "key"
+                    | "nonce"
+                    | "access"
+                    | "sid"
+            ) || word.len() >= 24
+                || (word.len() >= 12 && word.bytes().all(|c| c.is_ascii_hexdigit()))
+                || word.bytes().filter(u8::is_ascii_digit).count() >= 6
+        })
+        || (segment.len() >= 16
+            && segment.bytes().any(|c| c.is_ascii_digit())
+            && (segment.contains('_') || segment.bytes().any(|c| c.is_ascii_uppercase())))
+}
+
+pub(super) fn clean(url: &Url) -> Option<Url> {
+    if !reader::allowed(url) {
+        return None;
+    }
+    let mut address = url.clone();
+    address.set_query(None);
+    address.set_fragment(None);
+    if address.domain()?.split('.').any(opaque)
+        || address.path_segments()?.any(opaque)
+        || !matches!(address::classify(address.as_str(), ""), address::Intent::Read(_))
+    {
+        return None;
+    }
+    Some(address)
+}
+
+#[derive(Clone, Serialize)]
+struct Entry {
+    id: String,
+    url: String,
+}
+
+pub(super) struct Library {
+    root: Option<PathBuf>,
+    bookmarks: Vec<Entry>,
+    history: Vec<Entry>,
+    recording: bool,
+    serial: u64,
+}
+
+impl Library {
+    pub(super) fn new(root: Option<PathBuf>) -> Self {
+        let mut library = Self {
+            root: None,
+            bookmarks: Vec::new(),
+            history: Vec::new(),
+            recording: false,
+            serial: 0,
+        };
+        if let Some(dir) = root {
+            if let Ok(urls) = load(&dir) {
+                library.root = Some(dir);
+                for url in urls {
+                    let entry = library.entry(url);
+                    library.bookmarks.push(entry);
+                }
+            }
+        }
+        library
+    }
+
+    fn entry(&mut self, url: String) -> Entry {
+        // Never reuse an index after removing or moving a row.
+        self.serial += 1;
+        Entry {
+            id: self.serial.to_string(),
+            url,
+        }
+    }
+
+    pub(super) fn saved(&self, current: Option<&Url>) -> bool {
+        current
+            .and_then(clean)
+            .is_some_and(|url| self.bookmarks.iter().any(|b| b.url == url.as_str()))
+    }
+    pub(super) fn snapshot(&self, current: Option<&Url>) -> Value {
+        let saved = self.saved(current);
+        json!({
+            "bookmarks": self.bookmarks,
+            "history": self.history,
+            "saved": saved,
+            "recording": self.recording,
+            "available": self.root.is_some(),
+        })
+    }
+
+    /// The caller records successful ordinary loads only. Private tabs, failed
+    /// requests, pending destinations and samples must never call this method.
+    pub(super) fn visit(&mut self, url: &Url) {
+        if !self.recording {
+            return;
+        }
+        if let Some(url) = clean(url).map(String::from) {
+            self.history.retain(|entry| entry.url != url);
+            let entry = self.entry(url);
+            self.history.insert(0, entry);
+            self.history.truncate(RECENT);
+        }
+    }
+
+    pub(super) fn handle(&mut self, command: &str, current: Option<&Url>) -> Result<Option<Url>> {
+        match command {
+            "history-on" => self.recording = true,
+            "history-off" => {
+                self.recording = false;
+                self.history.clear();
+            }
+            "clear-history" => self.history.clear(),
+            "bookmark" => {
+                let url = current.and_then(clean).map(String::from).ok_or(PRIVATE)?;
+                let mut next = self.bookmarks.clone();
+                if let Some(index) = next.iter().position(|b| b.url == url) {
+                    next.remove(index);
+                } else {
+                    next.insert(0, self.entry(url));
+                }
+                self.save(next)?;
+            }
+            _ => {
+                let (action, id) = command.split_once(':').ok_or(STALE)?;
+                match action {
+                    "forget-bookmark" => {
+                        let mut next = self.bookmarks.clone();
+                        let index = next.iter().position(|b| b.id == id).ok_or(STALE)?;
+                        next.remove(index);
+                        self.save(next)?;
+                    }
+                    "visit-bookmark" | "visit-history" => {
+                        let list = if action == "visit-history" {
+                            &self.history
+                        } else {
+                            &self.bookmarks
+                        };
+                        let entry = list.iter().find(|e| e.id == id).ok_or(STALE)?;
+                        return Url::parse(&entry.url).map(Some).map_err(|_| STALE);
+                    }
+                    _ => return Err(STALE),
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    fn save(&mut self, next: Vec<Entry>) -> Result<()> {
+        let dir = self.root.as_deref().ok_or(UNAVAILABLE)?;
+        let mut bytes = Vec::new();
+        for entry in &next {
+            bytes.extend_from_slice(entry.url.as_bytes());
+            bytes.push(b'\n');
+            if bytes.len() > MAX_BYTES {
+                return Err(FULL);
+            }
+        }
+        directory(dir, true)?;
+        let mut stage = tempfile::NamedTempFile::new_in(dir).map_err(|_| UNAVAILABLE)?;
+        let mut copy = Vec::new();
+        stage
+            .write_all(&bytes)
+            .and_then(|()| stage.as_file().sync_all())
+            .and_then(|()| stage.rewind())
+            .and_then(|()| stage.as_file().take(bytes.len() as u64 + 1).read_to_end(&mut copy))
+            .map_err(|_| UNAVAILABLE)?;
+        if copy != bytes {
+            return Err(UNAVAILABLE);
+        }
+        // Refuse to overwrite a file modified or replaced since this window opened.
+        if load(dir)?.iter().ne(self.bookmarks.iter().map(|b| &b.url)) {
+            return Err(CHANGED);
+        }
+        stage.persist(dir.join(FILE)).map_err(|_| UNAVAILABLE)?;
+        self.bookmarks = next;
+        Ok(())
+    }
+}
+
+pub(super) fn linked(meta: &Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            return true;
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.is_file() && meta.nlink() != 1 {
+            return true;
+        }
+    }
+    meta.is_symlink()
+}
+
+// The shell chooses this absolute directory. Only the last component may
+// be absent. Reading an empty library should not create anything on disk.
+pub(super) fn directory(dir: &Path, create: bool) -> Result<bool> {
+    if !dir.is_absolute() || dir.file_name().is_none() || dir.components().any(|c| c == Component::ParentDir) {
+        return Err(UNAVAILABLE);
+    }
+    // Validate parents first so a linked parent cannot redirect the leaf lookup.
+    for path in dir.ancestors().collect::<Vec<_>>().into_iter().rev() {
+        match fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_dir() && !linked(&meta) => (),
+            Err(e) if path == dir && e.kind() == ErrorKind::NotFound => {
+                if !create {
+                    return Ok(false);
+                }
+                let mut builder = fs::DirBuilder::new();
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::DirBuilderExt;
+                    builder.mode(0o700);
+                }
+                builder.create(dir).map_err(|_| UNAVAILABLE)?;
+            }
+            _ => return Err(UNAVAILABLE),
+        }
+    }
+    Ok(true)
+}
+
+fn load(dir: &Path) -> Result<Vec<String>> {
+    if !directory(dir, false)? {
+        return Ok(Vec::new());
+    }
+    let path = dir.join(FILE);
+    match fs::symlink_metadata(&path) {
+        Ok(meta) if meta.is_file() && !linked(&meta) && meta.len() <= MAX_BYTES as u64 => (),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        _ => return Err(UNAVAILABLE),
+    }
+    let mut options = File::options();
+    options.read(true);
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let mut text = String::new();
+    options
+        .open(&path)
+        .and_then(|f| f.take(MAX_BYTES as u64 + 1).read_to_string(&mut text))
+        .map_err(|_| UNAVAILABLE)?;
+    if text.len() > MAX_BYTES || (!text.is_empty() && !text.ends_with('\n')) {
+        return Err(UNAVAILABLE);
+    }
+    let mut seen = HashSet::new();
+    let mut urls = Vec::new();
+    for line in text.split_terminator('\n') {
+        if line.len() > 4096 || !seen.insert(line) {
+            return Err(UNAVAILABLE);
+        }
+        let url = Url::parse(line).map_err(|_| UNAVAILABLE)?;
+        if clean(&url).is_none_or(|u| u.as_str() != line) {
+            return Err(UNAVAILABLE);
+        }
+        urls.push(line.to_owned());
+    }
+    Ok(urls)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn root() -> (tempfile::TempDir, PathBuf) {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().canonicalize().unwrap().join("Browser বাংলা");
+        (home, dir)
+    }
+
+    fn url(text: &str) -> Url {
+        Url::parse(text).unwrap()
+    }
+
+    #[test]
+    fn only_a_clean_address_survives_restart_and_a_remove_stays_removed() {
+        let (_home, dir) = root();
+        let mut library = Library::new(Some(dir.clone()));
+        let page = url("https://Example.org/docs/start?filter=personal#private");
+        assert_eq!(library.snapshot(Some(&page))["saved"], false);
+        assert!(library.handle("bookmark", None).is_err());
+        assert!(!dir.exists());
+        library.handle("bookmark", Some(&page)).unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.join(FILE)).unwrap(),
+            "https://example.org/docs/start\n"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for path in [dir.clone(), dir.join(FILE)] {
+                assert_eq!(fs::metadata(path).unwrap().permissions().mode() & 0o077, 0);
+            }
+        }
+        let mut reopened = Library::new(Some(dir.clone()));
+        let view = reopened.snapshot(Some(&page));
+        assert_eq!(view["saved"], true);
+        let id = view["bookmarks"][0]["id"].as_str().unwrap();
+        assert_eq!(
+            reopened.handle(&format!("visit-bookmark:{id}"), None).unwrap(),
+            Some(url("https://example.org/docs/start"))
+        );
+        reopened.handle(&format!("forget-bookmark:{id}"), None).unwrap();
+        assert!(reopened.handle(&format!("visit-bookmark:{id}"), None).is_err());
+        assert!(Library::new(Some(dir.clone())).bookmarks.is_empty());
+        reopened.handle("bookmark", Some(&page)).unwrap();
+        reopened.handle("bookmark", Some(&page)).unwrap();
+        assert!(Library::new(Some(dir)).bookmarks.is_empty());
+    }
+
+    #[test]
+    fn history_must_be_enabled_and_is_never_written_or_reused() {
+        let (_home, dir) = root();
+        let mut library = Library::new(Some(dir.clone()));
+        let first = url("https://example.org/help?a=personal");
+        library.visit(&first);
+        assert!(library.history.is_empty());
+        library.handle("history-on", None).unwrap();
+        library.visit(&first);
+        let id = library.history[0].id.clone();
+        let visit = format!("visit-history:{id}");
+        assert_eq!(library.handle(&visit, None), Ok(Some(url("https://example.org/help"))));
+        assert!(library.handle(&format!("visit-bookmark:{id}"), None).is_err());
+        library.visit(&url("https://example.org/guides"));
+        library.visit(&url("https://example.org/help?q=private"));
+        assert_eq!(library.history.len(), 2);
+        assert!(library.handle(&visit, None).is_err());
+        assert_eq!(library.history[0].url, "https://example.org/help");
+        library.handle("clear-history", None).unwrap();
+        assert!(library.history.is_empty() && library.recording);
+        library.visit(&first);
+        library.handle("history-off", None).unwrap();
+        assert!(library.history.is_empty() && !library.recording);
+        assert!(!dir.exists());
+        assert!(!Library::new(Some(dir)).recording);
+    }
+
+    #[test]
+    fn unsafe_addresses_and_command_supplied_paths_cannot_enter_the_library() {
+        let (_home, dir) = root();
+        let mut library = Library::new(Some(dir.clone()));
+        library.handle("history-on", None).unwrap();
+        for address in [
+            "http://example.org/",
+            "https://127.0.0.1/",
+            "https://test.local/",
+            "file:///tmp/secret.txt",
+            "https://person:key@example.org/",
+            "https://example.org/verify/value",
+            "https://example.org/%74oken",
+            "https://example.org/auth/user",
+            "https://example.org/?token=secret",
+            "https://example.org/invite/abc",
+            "https://example.org/4af061ed-1877-4e31-bb11-4628b22a1003",
+            "https://example.org/0123456789abcdef",
+            "https://example.org/abcdefghijklmnopqrstuvwxy",
+        ] {
+            let item = url(address);
+            assert!(clean(&item).is_none(), "{address}");
+            assert_eq!(library.handle("bookmark", Some(&item)), Err(PRIVATE));
+            library.visit(&item);
+        }
+        for command in [
+            "visit-history:../../other",
+            "bookmark:https://example.org/",
+            "visit-bookmark:0",
+        ] {
+            assert!(library.handle(command, None).is_err());
+        }
+        assert!(library.history.is_empty() && !dir.exists());
+    }
+
+    #[test]
+    fn corrupt_changed_or_oversized_storage_is_never_overwritten() {
+        let (_home, dir) = root();
+        fs::create_dir(&dir).unwrap();
+        let file = dir.join(FILE);
+        let mut stale = Library::new(Some(dir.clone()));
+        let page = url("https://example.org/one");
+        let another = "https://example.org/two\n";
+        fs::write(&file, another).unwrap();
+        assert_eq!(stale.handle("bookmark", Some(&page)), Err(CHANGED));
+        assert_eq!(fs::read_to_string(&file).unwrap(), another);
+        assert!(stale.bookmarks.is_empty());
+        for malformed in [
+            "https://example.org/incomplete".to_owned(),
+            "https://example.org/path?private=yes\n".to_owned(),
+            another.repeat(2),
+            "x".repeat(MAX_BYTES + 1),
+        ] {
+            fs::write(&file, &malformed).unwrap();
+            let mut reopened = Library::new(Some(dir.clone()));
+            assert_eq!(reopened.snapshot(None)["available"], false);
+            assert!(reopened.handle("bookmark", Some(&page)).is_err());
+            assert!(stale.handle("bookmark", Some(&page)).is_err());
+            assert_eq!(fs::read_to_string(&file).unwrap(), malformed);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuse_linked_storage_even_when_changed_after_launch() {
+        use std::os::unix::fs::symlink;
+        let (home, dir) = root();
+        let mut library = Library::new(Some(dir.clone()));
+        let outside = home.path().join("other");
+        fs::create_dir(&outside).unwrap();
+        symlink(&outside, &dir).unwrap();
+        let page = url("https://example.org/");
+        assert!(library.handle("bookmark", Some(&page)).is_err());
+        assert!(!outside.join(FILE).exists());
+        fs::remove_file(&dir).unwrap();
+        fs::create_dir(&dir).unwrap();
+        fs::write(outside.join(FILE), "").unwrap();
+        symlink(outside.join(FILE), dir.join(FILE)).unwrap();
+        assert!(library.handle("bookmark", Some(&page)).is_err());
+        assert!(dir.join(FILE).is_symlink());
+        assert_eq!(fs::read_to_string(outside.join(FILE)).unwrap(), "");
+    }
+}

@@ -104,3 +104,15 @@ A **Largest file allowed** that you set is never exceeded. If a picture can't be
 | Markdown document | 32 MB | Divide it into chapters |
 
 If a file still doesn't open, see [troubleshooting](troubleshooting.md) or [what QuireHut can't do yet](limitations.md).
+
+## Browser preview
+
+Reader Mode reads up to 1,048,576 bytes per web page and rejects unusually complex pages. Open larger pages in your usual browser. For writing, select up to 16,384 text units at a time. Some characters use two units. Suggestions can contain twice as many units. Choose a smaller passage if the limit is reached. These checks protect memory and keep editing responsive.
+
+The optional Linux project preview accepts local HTTP addresses with an explicit port of 1024 or higher. Some ports and routes are reserved for private services. If a server responds slowly or needs unsupported features, use your usual browser.
+
+The Linux preview handles one download at a time per interactive tab. Finish or cancel it before starting another in that tab. The link must return an attachment within 30 seconds of the click. This protects against stale requests. The transfer itself has no countdown.
+
+**Offer open tabs next time** keeps up to 32 tabs.
+
+Browser memory targets are preferences. They never cap the number of open tabs. Only inactive reading pages with a safe address can unload. Live sites and development sessions can keep using memory above the target. For a very large text field, copy a shorter selection to the temporary draft.

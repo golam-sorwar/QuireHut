@@ -144,3 +144,138 @@ On Apple silicon with four build jobs and four test threads, 1,502 Rust tests to
 The two-package experiment missed the restoration test’s 60-second deadline on Linux with the optional models installed. CI now keeps imaging at level 2, runs that test on its own and uses level 1 only for resizing. The two-package compile times above do not measure this configuration.
 
 With the revised settings on Apple silicon, four nextest threads ran all 1,502 enabled tests in 157.7 seconds. This run used the local translation and restoration models and the media engine. The model installation and use test took 7.1 seconds. These times exclude compilation.
+
+## Browser preview on Linux
+
+### Earlier Home and practice tab measurements
+
+This is a development check on x86-64 Linux 6.18.64 with WebKitGTK 2.52.6, Xvfb at 100% scaling, an isolated profile and external networking blocked. The debug builds used embedded desktop assets, no debug symbols and no incremental compilation. The original executable at fa7e3b3 was 91,205,120 bytes and the preview was 94,108,168 bytes. These numbers exclude other installer files.
+
+| Three runs per build | Median window appearance, range in ms | Median process tree PSS, range in MiB |
+| --- | --- | --- |
+| Original Home | 1,079 (737–1,113) | 230.14 (228.23–233.00) |
+| Preview Home with Browser closed | 614 (607–796) | 233.21 (229.79–234.00) |
+
+Home used the same display and profile settings. Window appearance means a visible window, without checking readiness. The memory reading followed a 14-second settling period. Each run had three one-second CPU samples, too few for the idle target. Runs were sequential with varying machine load. Neither a startup improvement nor a regression follows from those timings.
+
+To repeat the older three-run helper workload, build with the `browser-fixtures` feature and run `python3 scripts/measure-browser.py target/debug/QuireHut --fixtures --cycles 3` on an isolated Linux X11 display with xdotool. The process tree includes the helper, view and network processes. Median time to the controls signal was 971 ms (812–1,244). Median total PSS was 170.56 MiB blank, 294.03 MiB with the two roles and Guide, 258.37 MiB after unloading Guide and 296.63 MiB after restoring it. The restored view was created in 46 ms (21–50). These checks measure view creation, not the first usable paint. The helper figures are standalone totals. They do not measure incremental cost with the editor open.
+
+An earlier prototype completed 30 cycles, including checks at 5, 30 and 60 seconds after final close with no helper descendants left. The later writing build needs the full packaged test on every platform before a release comparison. No competitor or hardware savings are inferred.
+
+### Linux project sessions
+
+Build with `cargo build --locked -p quirehut-desktop --features tauri/custom-protocol,project-preview` after the desktop frontend build. On an isolated X11 display at 100% scale with xdotool and loopback available, run `python3 scripts/measure-browser.py target/debug/QuireHut --project --cycles 3`. This starts the packaged-code helper entry point from the debug binary and a temporary synthetic server. It verifies the initial guest, two separate sign-ins, each reload and independent logout. The server stops before sampling the two loaded pages.
+
+Three earlier Linux x86-64 debug trials with WebKitGTK 2.52.6 and external networking disabled returned the following standalone helper process-tree measurements.
+
+| Measurement | Median | Range |
+| --- | ---: | ---: |
+| Controls ready | 1,018 ms | 857–1,259 ms |
+| Blank PSS | 172.68 MiB | 172.04–173.51 MiB |
+| Two local sessions PSS | 274.36 MiB | 273.09–275.26 MiB |
+
+The server reported eight matching role checks per cycle and no requests to the second test origin. No tracked descendants remained at 5, 30 or 60 seconds after the last exit. GLib logged a D-Bus name release warning at shutdown. One CPU sample per stage cannot establish steady idle use. These runs do not cover production packages, arbitrary sites, the main window or other platforms.
+
+### Browser helper with the standard tab controls
+
+The restart and CPU checks use the standalone Linux debug executable with the practice tabs hidden. Its size was 95,784,552 bytes and its SHA-256 was `9d8bb73a2b8a749dfd78b9fa1fe938e57753e06857041192a5b35fccb64546a3`. Both runs use the same snapshot in a Debian 13 x86-64 VM, Linux 6.18.64, WebKitGTK 2.52.6 and Xvfb at 100% scale. The VM reported a Xeon Platinum 8573C with a quota equivalent to four logical cores and 16 GiB of memory. Other development work ran on the machine. External networking was disabled.
+
+Run on an isolated X11 display with xdotool installed. Each command creates a separate temporary profile.
+
+```sh
+python3 scripts/measure-browser.py target/debug/QuireHut --cycles 30 --after 5 30 60
+python3 scripts/measure-browser.py target/debug/QuireHut --samples 60 --after 5
+```
+
+Each cycle launches a new helper, checks Library, opens a private tab, switches between it and the original tab, then opens and closes a third tab. It checks that closing restores the private neighbour, returns to the ordinary tab, opens and dismisses Resources and requests shutdown. Both tabs are blank and no website is loaded. The controls signal comes from the helper. Tab timings include keyboard input and detection of a changed native window title. They cannot establish first paint or website readiness. PSS sums proportional memory across the helper and its descendants. The main QuireHut window, Home, installer and incremental cost above an open editor were outside these runs.
+
+| Standard controls, 30 launches | Median | p95 | Range |
+| --- | ---: | ---: | ---: |
+| Helper readiness | 1,286 ms | 2,638 ms | 850–3,198 ms |
+| First visible tab title | 1,311.5 ms | 2,767 ms | 858–3,256 ms |
+| New private tab | 68.5 ms | 169 ms | 45–487 ms |
+| Switch to ordinary tab | 56.5 ms | 138 ms | 32–310 ms |
+| Switch to private tab | 57 ms | 163 ms | 31–261 ms |
+| Return to neighbour on close | 43.5 ms | 267 ms | 33–738 ms |
+| Helper process exit | 34.5 ms | 215 ms | 15–225 ms |
+| One blank tab, total PSS | 173.1 MiB | 174.5 MiB | 119.3–176.2 MiB |
+| Two blank tabs, total PSS | 183.0 MiB | 184.2 MiB | 127.0–186.9 MiB |
+
+All 30 cycles completed. The p95 is the 29th observation in ascending order. Excluding the first launch, 21 of 29 restarts missed the provisional one-second readiness goal, with a median of 1,217 ms. The median blank PSS for the first five and last five launches was 173.1 and 173.7 MiB respectively. Shared page attribution varies with machine load. Restarting each cycle cannot rule out memory growth in a continuously open browser.
+
+The process tracker found no remaining descendants after any of the 29 intermediate exits or at 5, 30 and 60 seconds after the final exit. The executable digest was unchanged. Some cycles logged accessibility bus connection warnings. Screen reader access remains unverified.
+
+The separate CPU trial took 60 samples per stage, at least one second apart, with the window focused. It used the whole tracked process tree and treated 100% as one logical core. One blank tab missed the provisional 0.5% target. The helper and WebKit content process each had a median of 0.91%, while the network process recorded no measurable CPU ticks. These readings include the first seconds after opening or switching tabs.
+
+| One sustained trial | Median CPU | p95 CPU | Peak CPU | PSS at end of stage |
+| --- | ---: | ---: | ---: | ---: |
+| One blank tab | 1.821% | 4.537% | 7.405% | 175.8 MiB |
+| Two blank tabs | 1.733% | 7.154% | 11.493% | 186.2 MiB |
+
+### Local development and hot reload
+
+A separate Linux debug build with SHA-256 `110d651a02ab607a39e9b056b7034aa79b48dc8b1952c9caed69208c957a9f9e` opened a synthetic Vite 8.4.5 application at an approved loopback origin. The test server opted in with `QuireHut-Project: allow` on HTTP responses and the WebSocket upgrade. It observed one request for `/class`, a WebSocket connection and a second load of `/main.js` after the module changed. The page reported `START-DRAFT` before the edit and `MODIFIED-DRAFT` afterwards. The text field retained its value without a second page load. The server checked both HTTP and upgrade requests for proxy credentials and found none.
+
+A separate controlled page received a same-origin WebSocket update while HTTP and WebSocket attempts to two other loopback ports failed. Neither test listener received a request. These are functional checks of the tested development server and local route. They do not measure update latency or establish compatibility with every Vite configuration.
+
+### Direct downloads in the Linux preview
+
+These checks used a Linux x86-64 debug build with WebKitGTK 2.52.6 and Xvfb. The executable SHA-256 was `814f1667a57d42ef0496469d1aa96662818300574cfead3e8bea97931dd8a0e2`. The HTTPS fixture in `scripts/browser-fixture.py` ran in a disposable network namespace with only loopback and a test certificate trusted inside that environment.
+
+- Saving a direct attachment produced the exact 28 fixture bytes with owner-only read and write access. The source attribute contained only the HTTPS origin. An existing 24-byte file retained its original digest. Retrying with a different filename succeeded.
+- A response that ended after 8 of 28 bytes showed **Failed**. Cancelling at the chooser, cancelling in Resources and stopping the helper during a transfer left no final file or partial directory in the test folder. Neither the scripted request nor the embedded frame opened a save dialog.
+- A 917,504-byte transfer completed in a background tab and matched every byte of the fixture. A second transfer continued across a tab switch. Its details stayed out of a private tab's Resources panel. Closing the source tab prompted first. Escape left the transfer running.
+
+In a separate single run of `python3 scripts/measure-browser.py target/debug/QuireHut --project --cycles 1 --samples 3 --after 1 5 30 60`, the standalone helper signalled readiness after 1,484 ms. The blank process tree used 176.5 MiB PSS. Two local sessions used 278.5 MiB PSS. The three one-second CPU readings as percentages of one logical core were 0, 0 and 0.86 for blank and 0, 0.867 and 0 for two sessions. Shutdown took 20 ms. No tracked descendants remained at any of the four checks. This short sample cannot establish sustained idle use, packaged performance or the cost of an active transfer.
+
+### Temporary session navigation and reset
+
+On the isolated Linux x86-64 display with WebKitGTK 2.52.6, the previous preview at `fb5d1c8` opened a second, signed-out tab when the address bar was used to revisit the same HTTPS page. The debug executable with SHA-256 `aff1b9fe5ff7fca13dda8bd782e293a5c342ea0637eedc5659f29d6f0d205072` kept the synthetic sign-in in one tab. **New session** opened a separate guest session. Resetting that tab after a second sign-in returned it to Guest on the next visit. The first tab retained its sign-in. Cookies, local storage, IndexedDB and a request to the server agreed. The HTTPS fixture also verified that **Open another session** proposed the current path after navigation from `/class` to `/downloads`.
+
+For the local project regression, run `python3 scripts/measure-browser.py target/debug/QuireHut --project --reset-session --after 1` on an isolated X11 display with external networking disabled. Cancelling preserved the second sign-in. Confirming cleared it and left the first signed in. These synthetic checks do not establish compatibility with external identity providers.
+
+Three standalone runs used `--project --cycles 3 --samples 3 --after 1 5 30 60` without reset. The first run overlapped other tests. Memory covers the tracked process tree. Readiness measures the native handshake.
+
+| Measure | Median | Range |
+| --- | ---: | ---: |
+| Ready | 1,054 ms | 1,024–1,995 ms |
+| Blank tab PSS | 174.8 MiB | 174.2–178.3 MiB |
+| Two local sessions PSS | 276.5 MiB | 276.1–279.5 MiB |
+| Helper shutdown | 33 ms | 33–65 ms |
+
+Across nine one-second samples per stage, median CPU use was 1.585% of one core with the blank tab and 0% with two local sessions. Peaks were 3.517% and 2.733%. The blank tab missed both the provisional readiness and CPU goals. These samples are too short to assess sustained idle behavior.
+After the last shutdown no tracked descendants remained at 1, 5, 30 or 60 seconds.
+
+### Navigation with an unsaved draft
+
+Run `python3 scripts/measure-browser.py target/debug/QuireHut --draft --cycles 3 --samples 3 --after 1 5 30 60` with the Linux project preview on an isolated X11 display. The local fixture registers a navigation warning after typing. In three runs on Linux x86-64 with WebKitGTK 2.52.6, Enter on Stay and Escape kept the draft page open. Only Leave requested the next page. The new page reported matching Guest state in all four checks.
+
+| Debug helper measurement | Median | Range |
+| --- | ---: | ---: |
+| Readiness handshake | 1,029 ms | 845–1,744 ms |
+| Blank tab process tree PSS | 177.9 MiB | 177.2–181.0 MiB |
+| After leaving the draft, one local page open | 233.6 MiB | 232.3–236.5 MiB |
+| Helper shutdown | 32 ms | 32–64 ms |
+
+Across nine one-second samples for each stage, median CPU use was 1.742% of one core on the blank tab and 0% after leaving the draft. Peaks were 6.051% and 0.910%. The blank tab exceeded the provisional CPU and readiness goals. A short sample just after startup cannot establish sustained idle cost. No tracked descendants remained after one second in any run or at 5, 30 and 60 seconds after the last run. These figures cover a standalone debug helper before a final toolbar spacing and tooltip adjustment. They do not measure packaged startup or memory added to an open desktop.
+
+### Opening links in separate sessions
+
+On an isolated Linux X11 display at 100% scale, start the HTTPS server as described in `scripts/browser-fixture.py`. Redirect its output to a new `fixture.jsonl` and run the following from the same loopback-only namespace with the test certificate trusted only there.
+
+```sh
+python3 scripts/measure-browser.py target/debug/QuireHut --links fixture.jsonl --cycles 3 --samples 3 --after 1 5 30 60
+```
+
+Each run rejected a restricted link, cancelled the native link menu’s review and opened an approved link using Ctrl+click. The second tab started as Guest. After a Student sign-in there, the first tab still reported Admin on reload. A middle-click in a private Student tab opened a fresh private session. The fixture checked the cookie, local storage, IndexedDB and server value, using fictional roles. No unexpected request reached the fixture.
+
+| Linux x86-64 debug helper with WebKitGTK 2.52.6 | Median | Range |
+| --- | ---: | ---: |
+| Readiness handshake | 919 ms | 814–1,334 ms |
+| Blank tab process tree PSS | 177.4 MiB | 176.6–179.9 MiB |
+| Four interactive sessions PSS | 366.6 MiB | 366.4–369.3 MiB |
+| Helper shutdown | 19 ms | 16–32 ms |
+
+The nine one-second CPU readings per stage had medians of 3.234% of one logical core at startup and 11.266% just after opening the fourth tab. Peaks were 9.316% and 20.689%. These initial samples include work immediately following a transition. They cannot establish sustained idle usage or a comparison with other browsers.
+
+A separate run with `--samples 15 --after 1 5` averaged 0.716% of one core over the final ten one-second samples with four tabs. The blank window averaged 2.188% over its final ten samples, still above the provisional 0.5% goal. These are short observations on a virtual display. No tracked descendants remained at the one-second checks or at 5, 30 and 60 seconds following the last shutdown of the three-run series.

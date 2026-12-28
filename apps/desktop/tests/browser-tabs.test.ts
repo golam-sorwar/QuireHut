@@ -1,0 +1,1598 @@
+// @vitest-environment node
+import { Window, type HTMLElement, type HTMLInputElement, type HTMLTextAreaElement } from 'happy-dom';
+import { describe, expect, it, onTestFinished } from 'vitest';
+import toolbar from '../src-tauri/src/browser/controls.html?raw';
+import writing from '../src-tauri/src/browser/writing.html?raw';
+
+function setup() {
+  const block = (): never => {
+    throw new Error('The toolbar cannot fetch content');
+  };
+  const dom = new Window({
+    url: 'qhcontrols://localhost/browser',
+    settings: {
+      disableJavaScriptFileLoading: true,
+      fetch: { interceptor: { beforeAsyncRequest: block, beforeSyncRequest: block } },
+    },
+  }) as Window & {
+    render(snapshot: object, failed: boolean): void;
+    updateResources(snapshot: object): void;
+    updatePage(snapshot: object): void;
+    updateOrigin(snapshot: object): void;
+    downloadChanged(event: { id: string; download: object | null }): void;
+    pressKey(key: string, shift: boolean): void;
+    findResult(result: { id: string; count: number }): void;
+    rewriteResult(value: { text: string; error: string }): void;
+  };
+  onTestFinished(() => dom.close());
+  const sent: string[] = [];
+  Object.assign(dom, { ipc: { postMessage: (command: string) => sent.push(command) } });
+  dom.document.write(toolbar.replace('<!--WRITING-->', () => writing));
+  for (const script of dom.document.querySelectorAll('script')) dom.eval(script.textContent);
+  const el = (selector: string) => dom.document.querySelector<HTMLElement>(selector)!;
+  const click = (selector: string) => el(selector).click();
+  const action = (name: string) => '[data-action="' + name + '"]';
+  const address = el('#address') as HTMLInputElement;
+  const key = (key: string, ctrlKey = true, shiftKey = false) =>
+    address.dispatchEvent(new dom.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ctrlKey, shiftKey }));
+  const reader = {
+    id: '47',
+    title: 'example.org',
+    current: true,
+    private: false,
+    pinned: false,
+    loaded: true,
+    keep: false,
+    eligible: true,
+    blank: false,
+  };
+  const readers = [reader, { ...reader, id: '52', current: false, title: 'example.net' }];
+  const library = {
+    available: true,
+    saved: false,
+    recording: false,
+    bookmarks: [{ id: '25', url: 'https://example.net/docs' }],
+    history: [],
+  };
+  const nav = {
+    current: 'https://example.org/',
+    serial: 1,
+    loading: false,
+    message: '',
+    review: null,
+    external: false,
+    back: false,
+    forward: false,
+  };
+  const base = {
+    nav,
+    active: 'Web',
+    examples: false,
+    readers,
+    library,
+    writing: true,
+    ollama: true,
+    unloaded: false,
+    loaded: [],
+    resources: false,
+    libraryOpen: false,
+    canReopen: false,
+  };
+  const render = (overrides: object = {}) => dom.render({ ...base, ...overrides }, false);
+  render();
+  expect(sent).toEqual(['ready']);
+  sent.length = 0;
+  return { dom, sent, click, el, action, key, address, reader, readers, nav, library, render };
+}
+
+describe('Temporary browser sessions', () => {
+  it('distinguishes unnamed sessions and keeps names separate from trusted addresses when navigating', () => {
+    const { dom, el, nav, sent, click, render, readers, address } = setup();
+    const tabs = readers.map((r) => ({ ...r, live: true, origin: 'https://example.org', title: 'https://example.org' }));
+    render({ readers: tabs });
+    const names = Array.from(dom.document.querySelectorAll('#tabs .label'), (tab) => tab.textContent);
+    expect(names).toHaveLength(2);
+    expect(new Set(names).size).toBe(2);
+    expect(names[0]).toContain('example.org');
+    render({ readers: [{ ...tabs[0], label: '<b>Desk</b>' }, tabs[1]] });
+    expect(el('#another').hidden).toBe(false);
+    expect(el('#another').title).toContain('Desk');
+    click('#another');
+    expect(sent).toEqual(['duplicate-tab:47']);
+    address.focus();
+    address.value = 'pending query';
+    dom.updatePage({ id: '47', nav: { ...nav, current: 'https://next.example.org' }, saved: false });
+    expect(address.value).toBe('pending query');
+    address.blur();
+    expect(address.value).toBe('https://next.example.org');
+    expect(el('#tabs .label').textContent).toContain('<b>Desk</b>');
+    expect(el('#tabs .label').title).toContain('https://next.example.org');
+    expect(dom.document.querySelector('#tabs b')).toBeNull();
+  });
+
+  it('updates redirected background origins without interrupting the foreground address', () => {
+    const { dom, readers, address, el, render, click, sent } = setup();
+    const tabs = readers.map((r) => ({ ...r, live: true, origin: 'https://example.org' }));
+    render({ readers: tabs });
+    address.focus();
+    address.value = 'still typing';
+    dom.updateOrigin({ id: '52', origin: 'https://next.example.org' });
+    expect(address.value).toBe('still typing');
+    expect(el('#tabs').textContent).toContain('next.example.org');
+    render({ readers: tabs, resources: true });
+    click('[data-session="52"]');
+    expect(el('#sessionEditor').hasAttribute('open')).toBe(true);
+    dom.updateOrigin({ id: '52', origin: 'https://third.example.org' });
+    expect(el('#sessionEditor').hasAttribute('open')).toBe(false);
+    expect(el('#list').textContent).toContain('third.example.org');
+    dom.updateOrigin({ id: '777', origin: 'https://gone.example.org' });
+    expect(el('#tabs').textContent).not.toContain('gone.example.org');
+    expect(sent).toEqual([]);
+  });
+
+  it.each(['local', 'live'])('edits a %s session name without losing typing to memory updates', (kind) => {
+    const { dom, el, reader, render, click, sent } = setup();
+    const page = {
+      ...reader,
+      [kind]: true,
+      origin: kind === 'live' ? 'https://example.org' : 'http://localhost:3000',
+      label: 'Work',
+    };
+    const options = { resources: true, active: 'Web', readers: [page] };
+    render(options);
+    click('[data-session="47"]');
+    const name = el('#sessionName') as HTMLInputElement;
+    expect(name.value).toBe('Work');
+    expect(dom.document.activeElement === name).toBe(true);
+    name.value = 'New: 🥭';
+    dom.updateResources({ ...options, readers: [{ ...page, pinned: true }] });
+    expect(name.value).toBe('New: 🥭');
+    name.dispatchEvent(new dom.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    expect(sent).toEqual(['label-tab:47:New: 🥭']);
+    expect(name.value).toBe('');
+    click('[data-session="47"]');
+    name.value = ' ';
+    click('#saveSession');
+    expect(sent[1]).toBe('label-tab:47:');
+  });
+
+  it('rejects invalid names without truncating, checks the active transfer and never resets an obsolete tab', () => {
+    const { dom, reader, render, click, el, sent } = setup();
+    const page = { ...reader, live: true, origin: 'https://example.org' };
+    render({ resources: true, readers: [page] });
+    click('[data-session="47"]');
+    const name = el('#sessionName') as HTMLInputElement;
+    for (const invalid of ['x'.repeat(41), 'po\u202Ertal', 'bo\u200Bok']) {
+      name.value = invalid;
+      click('#saveSession');
+      expect(sent).toEqual([]);
+    }
+    name.value = '🌤'.repeat(40);
+    click('#saveSession');
+    expect(sent).toEqual(['label-tab:47:' + '🌤'.repeat(40)]);
+    click('[data-session="47"]');
+    dom.downloadChanged({ id: '47', download: { phase: 'receiving', bytes: 3, name: 'copy.pdf' } });
+    expect(el('#resetSession').hasAttribute('disabled')).toBe(true);
+    click('#resetSession');
+    dom.downloadChanged({ id: '47', download: null });
+    expect(el('#resetSession').hasAttribute('disabled')).toBe(false);
+    click('#resetSession');
+    expect(sent.slice(1)).toEqual(['reset-tab:47']);
+    click('[data-session="47"]');
+    render({ resources: true, readers: [{ ...page, id: '49' }] });
+    expect(el('#sessionEditor').hasAttribute('open')).toBe(false);
+    click('#resetSession');
+    expect(sent).toHaveLength(2);
+  });
+
+  it('discloses a private session name, origin and controls only on that tab', () => {
+    const { dom, reader, render, el, click, sent } = setup();
+    const page = { ...reader, live: true, origin: 'https://example.org', label: 'Regular' };
+    const hidden = {
+      ...page,
+      id: '55',
+      private: true,
+      current: false,
+      label: 'Private name',
+      origin: 'https://secret.org',
+      title: 'https://secret.org',
+    };
+    render({ resources: true, readers: [page, hidden] });
+    for (const id of ['#tabs', '#list']) {
+      expect(el(id).textContent).not.toContain('Private name');
+      expect(el(id).textContent).not.toContain('secret.org');
+    }
+    expect(dom.document.querySelector('[data-session="55"], [data-action="duplicate-tab:55"]')).toBeNull();
+    render({
+      resources: true,
+      readers: [
+        { ...page, current: false },
+        { ...hidden, current: true },
+      ],
+    });
+    expect(dom.document.querySelector('[data-session="47"]')).toBeNull();
+    click('[data-session="55"]');
+    expect((el('#sessionName') as HTMLInputElement).value).toBe('Private name');
+    render({ resources: true, readers: [page, hidden] });
+    expect((el('#sessionName') as HTMLInputElement).value).toBe('');
+    expect(el('#sessionEditor').textContent).not.toContain('secret.org');
+    expect(sent).toEqual([]);
+  });
+
+  it('requires an unchanged review for choosing the current or a new session', () => {
+    const { dom, nav, render, click, el, address, sent } = setup();
+    const review = { ...nav, review: 'https://example.org/', interactive: true, reuse: true, serial: 50 };
+    render({ active: null, nav: review });
+    expect(el('#browse').textContent).toContain('Browse in this tab');
+    expect(el('#reuseNote').textContent).toContain('unsaved');
+    expect(el('#fresh').hidden).toBe(false);
+    address.value = 'edited';
+    address.dispatchEvent(new dom.Event('input'));
+    click('#fresh');
+    expect(sent).toEqual([]);
+    render({ active: null, nav: review });
+    click('#fresh');
+    click('#browse');
+    expect(sent).toEqual(['fresh:50']);
+    render({ active: null, nav: { ...review, reuse: false } });
+    expect(el('#fresh').hidden).toBe(true);
+    expect(el('#reuseNote').hidden).toBe(true);
+    expect(el('#browse').textContent).toBe('Browse');
+    click('#fresh');
+    expect(sent).toHaveLength(1);
+  });
+});
+
+describe('Native Browser downloads', () => {
+  const transfer = {
+    phase: 'receiving',
+    name: 'report.pdf',
+    origin: 'https://files.example.org',
+    bytes: 1024,
+    total: 4096,
+    message: '',
+  };
+
+  it('updates the live tab in place and shows a saved state only after native verification', () => {
+    const { dom, reader, render, el, address, click, sent } = setup();
+    const update = (download: object | null) => dom.downloadChanged({ id: reader.id, download });
+    update(transfer);
+    expect(el('#downloadButton').hidden).toBe(true);
+    render({ readers: [{ ...reader, live: true }] });
+    expect(el('#downloadButton').hidden).toBe(true);
+    address.focus();
+    address.value = 'my draft';
+    address.setSelectionRange(1, 3);
+    update({ ...transfer, phase: 'choosing' });
+    expect(el('#downloadButton').textContent).toContain('Save as');
+    update(transfer);
+    expect(el('#downloadButton').textContent).toBe('25%');
+    expect(el('#downloadButton').getAttribute('aria-label')).toContain('Downloading');
+    expect(dom.document.activeElement === address).toBe(true);
+    expect(address.value).toBe('my draft');
+    expect(address.selectionStart).toBe(1);
+    expect(address.selectionEnd).toBe(3);
+    update({ ...transfer, total: null });
+    expect(el('#downloadButton').textContent).toBe('1 KiB');
+    update({ ...transfer, bytes: 4096 });
+    expect(el('#downloadButton').textContent).not.toContain('Saved');
+    update({ ...transfer, phase: 'verifying' });
+    expect(el('#downloadButton').textContent).toBe('Verifying');
+    update({ ...transfer, phase: 'done' });
+    expect(el('#downloadButton').textContent).toBe('Saved');
+    expect(sent).toEqual([]);
+    click('#downloadButton');
+    expect(sent).toEqual(['resources']);
+    update(null);
+    expect(el('#downloadButton').hidden).toBe(true);
+  });
+
+  it('keeps focus and addresses the original tab while a background download progresses', () => {
+    const { dom, readers, render, el, click, sent, action } = setup();
+    const update = (download: object | null) => dom.downloadChanged({ id: '52', download });
+    const tabs = readers.map((r) => ({ ...r, live: true }));
+    render({ readers: tabs });
+    update(transfer);
+    expect(el('#downloadButton').hidden).toBe(true);
+    render({ resources: true, readers: tabs.map((r) => ({ ...r, download: r.current ? null : transfer })) });
+    expect(el('#downloads').hidden).toBe(false);
+    expect(el('#downloads').textContent).toContain('1 KiB of 4 KiB');
+    expect(el('#downloads').textContent).toContain(transfer.origin);
+    const cancel = el(action('cancel-download:52'));
+    cancel.focus();
+    update({ ...transfer, bytes: 2048, total: null });
+    expect(dom.document.activeElement === cancel).toBe(true);
+    expect(el('#downloads progress').hasAttribute('value')).toBe(false);
+    update({ ...transfer, phase: 'verifying' });
+    expect(el('#downloads progress').hidden).toBe(true);
+    expect(el('#downloads').textContent).toContain('Verifying');
+    expect(dom.document.activeElement === cancel).toBe(true);
+    cancel.click();
+    expect(sent).toEqual(['cancel-download:52']);
+    update({ ...transfer, phase: 'cancelled' });
+    expect(el('#downloads').textContent).toContain('Cancelled');
+    click(action('dismiss-download:52'));
+    expect(sent).toEqual(['cancel-download:52', 'dismiss-download:52']);
+    update(null);
+    expect(el('#downloads').hidden).toBe(true);
+    expect(el('#transfers').childElementCount).toBe(0);
+    update(null);
+    expect(sent).toHaveLength(2);
+  });
+
+  it('keeps names and errors inert and offers manual recovery without retrying or launching files', () => {
+    const { dom, reader, render, el, click, sent, action } = setup();
+    const download = {
+      ...transfer,
+      phase: 'failed',
+      name: '<img src=x> report\u202Efdp.exe',
+      message: '<a href="file:///tmp">Denied</a>',
+    };
+    render({ resources: true, readers: [{ ...reader, live: true, download }] });
+    expect(el('#downloads').textContent).toContain('<img src=x> reportfdp.exe');
+    expect(el('#downloads').textContent).toContain(download.message);
+    expect(el('#downloads').textContent).toContain('original link');
+    expect(dom.document.querySelector('#downloads img, #downloads a')).toBeNull();
+    expect(dom.document.querySelector(action('cancel-download:47'))).toBeNull();
+    expect(sent).toEqual([]);
+    click(action('dismiss-download:47'));
+    expect(sent).toEqual(['dismiss-download:47']);
+    render({ readers: [{ ...reader, id: '90', live: true }] });
+    dom.downloadChanged({ id: '47', download });
+    expect(el('#downloadButton').hidden).toBe(true);
+    expect(el('#downloads').textContent).not.toContain('report');
+  });
+
+  it('never shows another private tab’s download or mixes public and private transfers', () => {
+    const { dom, reader, render, el, sent } = setup();
+    const tabs = [reader, { ...reader, private: true, id: '51' }, { ...reader, private: true, id: '53' }];
+    const show = (current: string, resources = true) =>
+      render({
+        resources,
+        readers: tabs.map((r) => ({
+          ...r,
+          current: r.id === current,
+          live: true,
+          download: { ...transfer, name: r.id + '.pdf', origin: 'https://files' + r.id + '.example.org' },
+        })),
+      });
+    for (const id of ['51', '47', '53']) {
+      show(id);
+      expect(el('#downloads').textContent).toContain(id + '.pdf');
+      for (const other of tabs.filter((r) => r.id !== id)) {
+        dom.downloadChanged({ id: other.id, download: { ...transfer, name: 'background-secret.pdf' } });
+        expect(el('#downloads').textContent).not.toContain(other.id + '.pdf');
+        expect(el('#downloads').textContent).not.toContain('files' + other.id + '.example.org');
+        expect(el('#downloads').textContent).not.toContain('background-secret');
+      }
+    }
+    show('47', false);
+    expect(el('#transfers').childElementCount).toBe(0);
+    expect(sent).toEqual([]);
+  });
+});
+
+describe('Browser tabs and library', () => {
+  it('starts on a local new tab without demonstration content and handles ordinary search terms', () => {
+    const { dom, el, address, key, reader, nav, sent, click, render, action } = setup();
+    const blank = { active: null, nav: { ...nav, current: null }, readers: [{ ...reader, blank: true, loaded: false }] };
+    render(blank);
+    expect(el('#home').textContent).not.toContain('Admin');
+    expect(dom.document.querySelector(action('Guide'))).toBeNull();
+    expect(dom.document.activeElement === address).toBe(true);
+    const start = el('#startSearch') as HTMLInputElement;
+    address.value = 'Admin';
+    address.dispatchEvent(new dom.Event('input'));
+    expect(start.value).toBe('Admin');
+    expect(sent).toEqual([]);
+    key('Enter', false);
+    start.value = 'Laravel setup';
+    start.dispatchEvent(new dom.Event('input'));
+    expect(address.value).toBe('Laravel setup');
+    click('#go');
+    expect(sent).toEqual(['visit:duckduckgo:Admin', 'visit:duckduckgo:Laravel setup']);
+    render({ ...blank, examples: true });
+    click(action('Guide'));
+    expect(sent.at(-1)).toBe('Guide');
+  });
+
+  it('shows local favorites and opt-in session recents, with no silent navigation or private hints', () => {
+    const { dom, el, address, key, reader, library, nav, sent, click, render, action } = setup();
+    const blank = {
+      active: null,
+      nav: { ...nav, current: null },
+      readers: [{ ...reader, blank: true, loaded: false }],
+      library: { ...library, recording: true, history: [{ id: '37', url: 'https://example.edu/school' }] },
+    };
+    render(blank);
+    expect(el('#favoriteLinks').textContent).toContain('example.net/docs');
+    expect(el('#recentLinks').hidden).toBe(true);
+    address.value = 'exa';
+    address.dispatchEvent(new dom.Event('input'));
+    expect(el('#complete').textContent).toContain('example.net/docs');
+    expect(address.value).toBe('exa');
+    address.setSelectionRange(3, 3);
+    key('ArrowRight', false);
+    expect(address.value).toBe('https://example.net/docs');
+    expect(sent).toEqual([]);
+    click('#favoriteLinks ' + action('visit-bookmark:25'));
+    click('#customize');
+    click('#showFavorites');
+    click('#showRecent');
+    render({ ...blank, showFavorites: false, showRecent: true });
+    expect(el('#favoriteLinks').hidden).toBe(true);
+    expect(el('#recentLinks').textContent).toContain('example.edu/school');
+    click('#recentLinks ' + action('visit-history:37'));
+    expect(sent).toEqual(['visit-bookmark:25', 'favorites-off', 'recent-on', 'visit-history:37']);
+    render({ ...blank, readers: [{ ...blank.readers[0], private: true }], showRecent: true });
+    expect(el('#home').textContent).not.toContain('example.edu');
+    address.value = 'exa';
+    address.dispatchEvent(new dom.Event('input'));
+    expect(el('#complete').hidden).toBe(true);
+    expect(el('#complete').textContent).toBe('');
+  });
+
+  it('offers interactive browsing only after native permission and retains Reader Mode as an alternative', () => {
+    const { dom, el, address, nav, sent, click, render } = setup();
+    const pending = { ...nav, review: 'https://example.org/', serial: 2 };
+    render({ active: null, nav: pending });
+    expect(el('#browse').hidden).toBe(true);
+    click('#browse');
+    render({ active: null, nav: { ...pending, interactive: true, external: true } });
+    expect(el('#browse').hidden).toBe(true);
+    render({ active: null, nav: { ...pending, interactive: true } });
+    expect(el('#browse').hidden).toBe(false);
+    expect(el('#read').hidden).toBe(false);
+    expect(el('#browse').classList.contains('primary')).toBe(true);
+    address.value = 'example.edu';
+    address.dispatchEvent(new dom.Event('input'));
+    click('#browse');
+    expect(sent).toEqual([]);
+    render({ active: null, nav: { ...pending, interactive: true, serial: 3 } });
+    click('#browse');
+    click('#browse');
+    click('#read');
+    expect(sent).toEqual(['browse:3']);
+  });
+
+  it('reviews links without reusing the original sign-in or starting a request on display', () => {
+    const { el, reader, nav, sent, click, render, key } = setup();
+    const review = 'https://other.example.org/class';
+    const proposal = { ...nav, interactive: true, review, serial: 21, newTab: true };
+    const source = { ...reader, live: true };
+    render({ active: null, readers: [source], nav: proposal });
+    expect(el('#question').textContent).toBe('Open link in a new tab?');
+    expect(el('#destination').textContent).toBe(review);
+    expect(el('#browse').textContent).toContain('Browse in new tab');
+    expect(el('#linkNote').hidden).toBe(false);
+    expect(el('#reuseNote').hidden).toBe(true);
+    expect(el('#fresh').hidden).toBe(true);
+    expect(sent).toEqual([]);
+    key('Escape', false);
+    expect(sent).toEqual(['cancel']);
+    render({ active: null, readers: [{ ...source, private: true }], nav: { ...proposal, serial: 23 } });
+    expect(el('#question').textContent).toBe('Open link in a new private tab?');
+    click('#browse');
+    click('#browse');
+    click('#outside');
+    expect(sent).toEqual(['cancel', 'browse:23']);
+    render({ active: 'Web', readers: [source], nav });
+    expect(el('#linkNote').hidden).toBe(true);
+    expect(el('#destination').textContent).toBe('');
+  });
+
+  it('explains a blocked link without sending a query, exposing page markup or opening anything', () => {
+    const { dom, reader, render, nav, address, sent, el, click, key } = setup();
+    const live = { ...reader, live: true };
+    const blocked = { ...nav, blocked: true, message: 'Blocked <a>content</a>. Review the current site.' };
+    render({ readers: [live] });
+    address.focus();
+    address.value = 'unfinished search';
+    address.setSelectionRange(2, 5);
+    dom.updatePage({ id: '47', nav: blocked, saved: false });
+    expect(address.value).toBe('unfinished search');
+    expect(address.selectionStart).toBe(2);
+    expect(address.selectionEnd).toBe(5);
+    expect(el('#issueStatus').textContent).toBe(blocked.message);
+    expect(el('#loadIssue').tagName).toBe('BUTTON');
+    expect(el('#loadIssue').textContent).toContain('Blocked');
+    expect(el('#loadIssue').getAttribute('aria-expanded')).toBe('false');
+    click('#loadIssue');
+    expect(el('#issueBar').hidden).toBe(false);
+    expect(el('#issueReason').textContent).toBe(blocked.message);
+    expect(dom.document.querySelector('#issueReason a')).toBeNull();
+    expect(el('#loadIssue').getAttribute('aria-expanded')).toBe('true');
+    expect(dom.document.activeElement === el('#issueReason')).toBe(true);
+    key('Escape', false);
+    expect(el('#issueBar').hidden).toBe(true);
+    expect(dom.document.activeElement === el('#loadIssue')).toBe(true);
+    click('#issueReview');
+    expect(sent).toEqual([]);
+    click('#loadIssue');
+    click('#issueReview');
+    expect(sent).toEqual(['external']);
+    expect(el('#issueBar').hidden).toBe(true);
+    render({ active: null, readers: [live], nav: { ...nav, review: nav.current, external: true, serial: 24 } });
+    expect(el('#destination').textContent).toBe(nav.current);
+    expect(el('#loadIssue').hidden).toBe(true);
+    expect(sent).toEqual(['external']);
+    click('#outside');
+    expect(sent).toEqual(['external', 'outside:24']);
+  });
+
+  it('retires failure details when navigating, switching tabs or entering another tool', () => {
+    const { dom, reader, render, nav, sent, el, click } = setup();
+    const live = { ...reader, live: true };
+    const failure = { ...nav, message: 'Page could not load.' };
+    const failed = { readers: [live], nav: failure };
+    render(failed);
+    expect(el('#loadIssue').textContent).toContain('Load failed');
+    click('#findButton');
+    const find = el('#findText') as HTMLInputElement;
+    find.value = 'search in progress';
+    click('#loadIssue');
+    click('#issueClose');
+    expect(el('#findBar').hidden).toBe(false);
+    expect(find.value).toBe('search in progress');
+    click('#loadIssue');
+    dom.updatePage({ id: '52', nav, saved: false });
+    expect(el('#issueBar').hidden).toBe(false);
+    dom.updatePage({ id: '47', nav: { ...nav, loading: true }, saved: false });
+    expect(el('#issueBar').hidden).toBe(true);
+    expect(el('#issueReason').textContent).toBe('');
+    expect(el('#issueStatus').textContent).toBe('');
+    expect(find.value).toBe('');
+    render(failed);
+    click('#loadIssue');
+    render({ ...failed, readers: [{ ...live, id: '52', private: true }] });
+    expect(el('#issueBar').hidden).toBe(true);
+    click('#issueReview');
+    for (const mode of [
+      { resources: true },
+      { libraryOpen: true },
+      { siteSelection: true },
+      { readers: [reader] },
+      { readers: [{ ...reader, local: true }] },
+    ]) {
+      render({ ...failed, ...mode });
+      expect(el('#loadIssue').hidden).toBe(true);
+      expect(el('#issueReason').textContent).toBe('');
+      click('#loadIssue');
+      click('#issueReview');
+    }
+    expect(sent).toEqual([]);
+  });
+
+  it('keeps interactive navigation and mute isolated to the active tab and protects the address draft', () => {
+    const { dom, el, address, reader, nav, sent, click, render, action } = setup();
+    const live = { ...reader, live: true, muted: false };
+    render({ readers: [live], nav: { ...nav, current: 'https://example.org', loading: true } });
+    expect(el('main').hidden).toBe(true);
+    expect(el('#writingButton').hidden).toBe(true);
+    expect(el('#stop').hidden).toBe(false);
+    click('#stop');
+    dom.updatePage({ id: '52', nav: { ...nav, current: 'https://example.net' }, saved: true });
+    expect(address.value).toBe('https://example.org');
+    address.focus();
+    address.value = 'my draft';
+    address.setSelectionRange(3, 5);
+    dom.updatePage({ id: '47', nav: { ...nav, current: 'https://example.edu', back: true, forward: true }, saved: true });
+    expect(address.value).toBe('my draft');
+    expect(address.selectionStart).toBe(3);
+    expect(address.selectionEnd).toBe(5);
+    expect(address.title).toBe('https://example.edu');
+    expect(el('#bookmark').getAttribute('aria-pressed')).toBe('true');
+    click('#back');
+    click('#forward');
+    click('#reload');
+    render({
+      resources: true,
+      readers: [
+        { ...live, current: false },
+        { ...reader, id: '52' },
+      ],
+    });
+    expect(dom.document.querySelector(action('unload-tab:47'))).toBeNull();
+    expect(el('#list').textContent).toContain('interactive');
+    click(action('mute-tab:47'));
+    expect(sent).toEqual(['cancel', 'back', 'forward', 'reload', 'mute-tab:47']);
+  });
+
+  it('shows measured memory only where supported and preserves edits when a reader unloads', () => {
+    const { dom, el, readers, render, sent, action } = setup();
+    const options = {
+      active: 'Web',
+      resources: true,
+      budgetSupported: true,
+      policy: 'balanced',
+      budget: 500,
+      memory: 451,
+      readers,
+    };
+    render(options);
+    expect(el('#memory').textContent).toContain('451 MiB');
+    const policy = el('#policy') as HTMLInputElement;
+    policy.value = 'save';
+    policy.dispatchEvent(new dom.Event('change'));
+    const budget = el('#budget') as HTMLInputElement;
+    budget.focus();
+    budget.value = '321';
+    dom.updateResources({ ...options, policy: 'save', memory: 537, readers: [readers[0], { ...readers[1], loaded: false }] });
+    expect(el('#memory').textContent).toContain('above soft budget');
+    expect(el('#summary').textContent).toContain('1 unloaded');
+    expect(el(action('select-tab:52')).getAttribute('aria-label')).toContain('unloaded');
+    expect(dom.document.activeElement === budget).toBe(true);
+    expect(budget.value).toBe('321');
+    budget.dispatchEvent(new dom.Event('change'));
+    expect(sent).toEqual(['policy:save', 'budget:321']);
+    render({ resources: true, budgetSupported: false, policy: 'keep' });
+    expect(el('#budgetLabel').hidden).toBe(true);
+    expect(el('#memory').hidden).toBe(true);
+  });
+
+  it('filters open tabs and activates the matching item from the keyboard', () => {
+    const { dom, el, key, render, sent } = setup();
+    key('a', true, true);
+    render({ resources: true });
+    const filter = el('#tabFilter') as HTMLInputElement;
+    expect(dom.document.activeElement === filter).toBe(true);
+    filter.value = 'example.net';
+    filter.dispatchEvent(new dom.Event('input'));
+    filter.dispatchEvent(new dom.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    expect(sent).toEqual(['resources', 'select-tab:52']);
+    filter.value = 'example.gov';
+    filter.dispatchEvent(new dom.Event('input'));
+    expect(el('#noTabs').hidden).toBe(false);
+    filter.dispatchEvent(new dom.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    expect(sent).toHaveLength(2);
+  });
+
+  it('allows native selection review only outside private browsing and panels', () => {
+    const { dom, el, reader, render } = setup();
+    const seen: boolean[] = [];
+    Object.assign(dom, { writingRender: (state: { writing: boolean }, active: boolean) => seen.push(active && state.writing) });
+    const live = { ...reader, live: true };
+    render({ readers: [live] });
+    render({ readers: [live], siteSelection: true });
+    expect(el('#writingButton').hidden).toBe(true);
+    render({ readers: [live], siteSelection: true, resources: true });
+    render({ readers: [{ ...live, private: true }], siteSelection: true });
+    expect(seen).toEqual([false, true, false, false]);
+  });
+
+  it.each(['live', 'local'])('finds text only on request in a %s tab and clears the query on switch', (kind) => {
+    const { dom, el, key, render, sent, reader, click } = setup();
+    const page = { ...reader, [kind]: true, origin: kind === 'live' ? 'https://example.org' : 'http://localhost:8000' };
+    expect(el('#findButton').hidden).toBe(true);
+    render({ readers: [page] });
+    key('f');
+    const field = el('#findText') as HTMLInputElement;
+    expect(dom.document.activeElement === field).toBe(true);
+    field.value = '例: 🌿';
+    field.dispatchEvent(new dom.Event('input'));
+    expect(sent).toEqual([]);
+    const enter = (shiftKey = false) =>
+      field.dispatchEvent(new dom.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, shiftKey }));
+    enter();
+    expect(sent).toEqual(['find:例: 🌿']);
+    dom.findResult({ id: '52', count: 4 });
+    expect(el('#findCount').textContent).toBe('');
+    dom.findResult({ id: '47', count: 3 });
+    expect(el('#findCount').textContent).toBe('3 matches');
+    enter();
+    enter(true);
+    click('#findClose');
+    expect(sent).toEqual(['find:例: 🌿', 'find-next', 'find-prev', 'find-close']);
+    expect(field.value).toBe('');
+    click('#findButton');
+    field.value = 'private phrase';
+    render({ readers: [{ ...page, id: '52' }] });
+    expect(el('#findBar').hidden).toBe(true);
+    expect(field.value).toBe('');
+    expect(sent).toHaveLength(4);
+  });
+
+  it('never sends a partial find query or forwards it as an address', () => {
+    const { dom, el, key, render, sent, reader } = setup();
+    render({ readers: [{ ...reader, live: true }] });
+    key('f');
+    const field = el('#findText') as HTMLInputElement;
+    const paste = new dom.Event('paste', { cancelable: true });
+    Object.assign(paste, { clipboardData: { getData: () => 'first\nsecond' } });
+    field.dispatchEvent(paste);
+    expect(paste.defaultPrevented).toBe(true);
+    field.value = '🌿'.repeat(513);
+    field.dispatchEvent(new dom.Event('input'));
+    field.dispatchEvent(new dom.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    expect(sent).toEqual([]);
+    key('Escape', false);
+    expect(sent).toEqual(['find-close']);
+  });
+
+  it('switches and closes only the addressed reader and keeps shortcuts in the trusted toolbar', () => {
+    const { el, click, action, sent, key, render } = setup();
+    expect(el(action('select-tab:47')).getAttribute('aria-selected')).toBe('true');
+    click(action('select-tab:52'));
+    click(action('close-tab:52'));
+    key('w');
+    key('t');
+    key('p', true, true);
+    key('t', true, true);
+    render({ canReopen: true });
+    key('t', true, true);
+    expect(sent).toEqual(['select-tab:52', 'close-tab:52', 'close-tab:47', 'new', 'new-private', 'reopen']);
+  });
+
+  it('opens a local project only from an explicit, unchanged native review', () => {
+    const { dom, el, sent, render, nav, click, address, key } = setup();
+    const review = 'http://localhost:8000/dashboard';
+    const pending = { ...nav, external: true, local: true, review, serial: 15 };
+    address.value = review;
+    address.dispatchEvent(new dom.Event('input'));
+    expect(sent).toEqual([]);
+    key('Enter', false);
+    expect(sent).toEqual(['visit:duckduckgo:' + review]);
+    render({ active: null, nav: pending });
+    expect(el('#question').textContent).toContain('project');
+    expect(el('#destination').textContent).toBe(review);
+    expect(el('#warning').hidden).toBe(false);
+    expect(el('#localMode').hidden).toBe(false);
+    expect(el('#localMode').textContent).toContain('Linux project preview');
+    expect(el('#localMode').textContent).toContain('QuireHut-Project: allow');
+    expect(el('#read').hidden).toBe(true);
+    expect(el('#outsideOnly').hidden).toBe(true);
+    expect(el('#writingButton').hidden).toBe(true);
+    expect(el('#local').hidden).toBe(false);
+    expect(el('#local').textContent).toContain('Open isolated session');
+    expect(sent).toHaveLength(1);
+    address.value = 'http://localhost:8001/';
+    address.dispatchEvent(new dom.Event('input'));
+    click('#local');
+    click('#outside');
+    expect(sent).toHaveLength(1);
+    render({ active: null, nav: { ...pending, serial: 16 } });
+    click('#read');
+    click('#local');
+    click('#local');
+    click('#outside');
+    expect(sent).toEqual(['visit:duckduckgo:' + review, 'local:16']);
+    render({ active: null, nav: { ...pending, serial: 17 } });
+    click('#outside');
+    expect(sent.at(-1)).toBe('outside:17');
+  });
+
+  it('keeps localhost external when isolation is unavailable or this tab is private', () => {
+    const { el, sent, render, nav, click, reader } = setup();
+    const pending = { ...nav, external: true, review: 'http://localhost:8000/' };
+    render({ active: null, nav: pending });
+    expect(el('#outsideOnly').hidden).toBe(false);
+    expect(el('#local').hidden).toBe(true);
+    click('#local');
+    render({ active: null, nav: { ...pending, local: true }, readers: [{ ...reader, private: true }] });
+    expect(el('#local').hidden).toBe(true);
+    expect(el('#localMode').hidden).toBe(true);
+    expect(el('#writingButton').hidden).toBe(true);
+    expect(el('.tab.active').textContent).toContain('Private');
+    click('#local');
+    expect(sent).toEqual([]);
+  });
+
+  it('shows the trusted local origin and opens another session by tab ID, never by page text', () => {
+    const { dom, el, sent, render, nav, click, reader, address, key, action } = setup();
+    const origin = 'http://127.0.0.1:8000';
+    const local = { ...reader, local: true, origin, title: 'Session 1' };
+    const state = { readers: [local], nav: { ...nav, current: origin, back: true, forward: true } };
+    render(state);
+    expect(address.value).toBe(origin);
+    expect(dom.document.querySelectorAll('#http')).toHaveLength(1);
+    expect(el('#http').hidden).toBe(false);
+    expect(el('#addressIcon').hasAttribute('hidden')).toBe(true);
+    for (const name of ['back', 'forward', 'reload']) expect(el('#' + name).hasAttribute('disabled')).toBe(true);
+    key('r');
+    expect(el('#http').textContent).toContain('HTTP');
+    expect(el('.tab.active').textContent).toContain('Session 1');
+    expect(el('#bookmark').hidden).toBe(true);
+    expect(el('#external').hidden).toBe(true);
+    expect(el('#writingButton').hidden).toBe(true);
+    expect(el('#another').hidden).toBe(false);
+    key('d');
+    expect(sent).toEqual([]);
+    click('#another');
+    expect(sent).toEqual(['duplicate-tab:47']);
+    render({
+      resources: true,
+      readers: [
+        { ...local, current: false },
+        { ...reader, id: '52' },
+      ],
+    });
+    expect(el('#list').textContent).toContain(origin);
+    expect(el('#list').textContent).toContain('Temporary');
+    expect(el('#list').textContent).toContain('protected');
+    expect(dom.document.querySelector('#list ' + action('unload-tab:47'))).toBeNull();
+    expect(dom.document.querySelector('#list ' + action('keep-tab:47'))).toBeNull();
+    const duplicate = '#list ' + action('duplicate-tab:47');
+    expect(el(duplicate).getAttribute('aria-label')).toContain('Open another session');
+    click(duplicate);
+    render();
+    expect(el('#another').hidden).toBe(true);
+    expect(el('#http').hidden).toBe(true);
+    expect(el('#addressIcon').hasAttribute('hidden')).toBe(false);
+    expect(el('#bookmark').hidden).toBe(false);
+    expect(el('#writingButton').hidden).toBe(false);
+    click('#another');
+    expect(sent).toEqual(['duplicate-tab:47', 'duplicate-tab:47']);
+  });
+
+  it('keeps private browsing out of writing, bookmarking, history and reopen actions', () => {
+    const { render, reader, el, key, sent } = setup();
+    render({ readers: [{ ...reader, private: true }], canReopen: true });
+    expect(el('#bookmark').hidden).toBe(true);
+    expect(el('#libraryButton').hidden).toBe(true);
+    expect(el('#writingButton').hidden).toBe(true);
+    expect(el('.tab.active').textContent).toContain('Private');
+    key('d');
+    key('h');
+    key('t', true, true);
+    expect(sent).toEqual([]);
+  });
+
+  it('dismisses the rewrite preview and ignores late replies while keeping a normal draft intact', () => {
+    const { dom, render, click, el, nav, sent, reader } = setup();
+    const blank = { active: null, nav: { ...nav, current: null }, readers: [{ ...reader, blank: true, loaded: false }] };
+    render(blank);
+    click('#writingButton');
+    const draft = el('#draft') as HTMLTextAreaElement;
+    draft.value = 'First line. Keep this line.';
+    draft.setSelectionRange(0, 11);
+    click('#reviewDraft');
+    click('#generate');
+    expect(sent[0]).toContain('First line.');
+    expect(sent[0]).not.toContain('Keep this line.');
+    render({ ...blank, readers: [{ ...blank.readers[0], id: '53', private: true }] });
+    dom.rewriteResult({ text: 'Late reply', error: '' });
+    expect(el('#scratch').hidden).toBe(true);
+    expect(el('#rewritePopup').hasAttribute('open')).toBe(false);
+    expect((el('#originalText') as HTMLTextAreaElement).value).toBe('');
+    expect((el('#suggestion') as HTMLTextAreaElement).value).toBe('');
+    expect(el('#home').hidden).toBe(true);
+    expect(el('#privateHome').hidden).toBe(false);
+    render(blank);
+    expect(el('#scratch').hidden).toBe(true);
+    click('#writingButton');
+    expect(draft.value).toBe('First line. Keep this line.');
+  });
+
+  it('scopes zoom to visible web pages and keyboard navigation to open tabs', () => {
+    const { render, el, key, sent } = setup();
+    render({ zoom: 130 });
+    expect(el('#scale').textContent).toBe('130%');
+    key('+', true, true);
+    key('-');
+    key('0');
+    render({ zoom: 300 });
+    key('+', true, true);
+    render({ zoom: 50 });
+    key('-');
+    render({ resources: true });
+    key('0');
+    key('Tab');
+    key('Tab', true, true);
+    key('1');
+    key('9');
+    expect(sent).toEqual([
+      'zoom-in',
+      'zoom-out',
+      'zoom-reset',
+      'select-tab:52',
+      'select-tab:52',
+      'select-tab:47',
+      'select-tab:52',
+    ]);
+  });
+
+  it('keeps sample sessions available alongside a blank tab and preserves guide protection', () => {
+    const { render, reader, el, click, key, sent, action } = setup();
+    const state = {
+      active: 'Admin',
+      examples: true,
+      loaded: ['Admin', 'Guide'],
+      readers: [{ ...reader, blank: true, loaded: false, current: false }],
+      resources: true,
+      protected: true,
+      eligible: false,
+    };
+    render(state);
+    expect(el('#summary').textContent).toContain('2 loaded');
+    expect(el(action('Admin')).getAttribute('aria-selected')).toBe('true');
+    expect(el('#unload').hasAttribute('disabled')).toBe(true);
+    click(action('protect'));
+    render({ ...state, protected: false, eligible: true });
+    click('#unload');
+    key('Escape', false);
+    key('w');
+    expect(sent).toEqual(['protect', 'unload', 'resources', 'close-Admin']);
+  });
+
+  it('filters locally and asks before clearing history', () => {
+    const { dom, render, library, click, el, key, sent, action } = setup();
+    render({
+      libraryOpen: true,
+      library: { ...library, recording: true, history: [{ id: '18', url: 'https://example.org/faq' }] },
+    });
+    const filter = el('#filter') as HTMLInputElement;
+    filter.value = 'faq';
+    filter.dispatchEvent(new dom.Event('input'));
+    expect(el('#bookmarks').textContent).toContain('No matching');
+    expect(el(action('visit-history:18')).textContent).toContain('faq');
+    click('#clear');
+    key('Escape', false);
+    expect(el('#clearReview').hidden).toBe(true);
+    expect(sent).toEqual([]);
+    click('#clear');
+    click(action('clear-history'));
+    click(action('history-off'));
+    expect(sent).toEqual(['clear-history', 'history-off']);
+  });
+
+  it('only offers unloading a loaded, unprotected background page', () => {
+    const { render, reader, readers, el, action, click, sent, dom } = setup();
+    render({
+      resources: true,
+      readers: [
+        ...readers,
+        { ...reader, id: '90', current: false, keep: true },
+        { ...reader, id: '91', current: false, private: true },
+        { ...reader, id: '92', current: false, eligible: false },
+        { ...reader, id: '99', current: false, loaded: false },
+      ],
+    });
+    const unloads = Array.from(dom.document.querySelectorAll('#list [data-action^="unload-tab:"]'));
+    expect(
+      unloads.filter((button) => !button.hasAttribute('disabled')).map((button) => button.getAttribute('data-action')),
+    ).toEqual(['unload-tab:52']);
+    expect(el('#summary').textContent).toContain('5 loaded');
+    expect(el('#summary').textContent).toContain('1 unloaded');
+    for (const command of ['unload-tab:52', 'pin-tab:52', 'left-tab:52', 'keep-tab:47', 'duplicate-tab:47'])
+      click('#list ' + action(command));
+    expect(sent).toEqual(['unload-tab:52', 'pin-tab:52', 'left-tab:52', 'keep-tab:47', 'duplicate-tab:47']);
+  });
+
+  it('passes opaque identifiers for library actions, with no background requests', () => {
+    const { render, library, el, click, action, sent, dom } = setup();
+    click('#bookmark');
+    click('#libraryButton');
+    const url = 'https://example.org/<img src=x>';
+    render({ libraryOpen: true, library: { ...library, bookmarks: [{ id: '12', url }] } });
+    expect(el(action('visit-bookmark:12')).textContent).toContain(url);
+    expect(dom.document.querySelector('#library img')).toBeNull();
+    click(action('visit-bookmark:12'));
+    click(action('forget-bookmark:12'));
+    click(action('history-on'));
+    expect(sent).toEqual(['bookmark', 'library', 'visit-bookmark:12', 'forget-bookmark:12', 'history-on']);
+    render();
+    expect(el('#library').textContent).not.toContain(url);
+  });
+
+  it('leaves a changed destination unapproved and never submits a partial paste', () => {
+    const { render, nav, dom, address, sent, click, key, el } = setup();
+    render({ active: null, nav: { ...nav, review: 'https://example.org/', serial: 41 } });
+    address.value = 'example.net';
+    address.dispatchEvent(new dom.Event('input'));
+    expect(el('#read').hasAttribute('disabled')).toBe(true);
+    click('#read');
+    expect(sent).toEqual([]);
+    key('Enter', false);
+    expect(sent).toEqual(['visit:duckduckgo:example.net']);
+    render({ active: null, nav: { ...nav, review: 'https://example.net/', serial: 42 } });
+    click('#read');
+    expect(sent.at(-1)).toBe('read:42');
+    const paste = new dom.Event('paste', { cancelable: true });
+    Object.assign(paste, { clipboardData: { getData: () => 'first line\napi key' } });
+    address.dispatchEvent(paste);
+    expect(paste.defaultPrevented).toBe(true);
+  });
+});
+
+describe('Browser chrome Slice 1 theme, a11y, fixture gating, and streamlined review', () => {
+  it('syncs QuireHut data-theme tokens including light, dark, contrast, and system fallback', () => {
+    const { dom, render } = setup();
+    expect(dom.document.documentElement.dataset.theme).toBe('system');
+    render({ theme: 'dark' });
+    expect(dom.document.documentElement.dataset.theme).toBe('dark');
+    render({ theme: 'contrast' });
+    expect(dom.document.documentElement.dataset.theme).toBe('contrast');
+    render({ theme: 'light' });
+    expect(dom.document.documentElement.dataset.theme).toBe('light');
+    render({ theme: 'invalid-theme' });
+    expect(dom.document.documentElement.dataset.theme).toBe('system');
+  });
+
+  it('uses ARIA tablist/tab with roving tabindex, arrow-key navigation, and visible Unloaded badge', () => {
+    const { dom, el, render, reader } = setup();
+    const asleepTab = { ...reader, id: '60', current: false, loaded: false, title: 'archived.example' };
+    render({ readers: [reader, { ...reader, id: '52', current: false, title: 'example.net' }, asleepTab] });
+    const tablist = el('#tabs');
+    expect(tablist.getAttribute('role')).toBe('tablist');
+    const tabButtons = Array.from(tablist.querySelectorAll<HTMLElement>('[role="tab"]'));
+    expect(tabButtons).toHaveLength(3);
+    const [first, second, third] = tabButtons as [HTMLElement, HTMLElement, HTMLElement];
+    expect(el('#browserPanel').getAttribute('role')).toBe('tabpanel');
+    expect(first.getAttribute('aria-selected')).toBe('true');
+    expect(first.getAttribute('aria-controls')).toBe('browserPanel');
+    expect(first.getAttribute('tabindex')).toBe('0');
+    expect(second.getAttribute('aria-selected')).toBe('false');
+    expect(second.getAttribute('tabindex')).toBe('-1');
+    expect(third.querySelector('.badge')?.textContent).toBe('Unloaded');
+
+    first.focus();
+    first.dispatchEvent(new dom.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+    expect(dom.document.activeElement).toBe(second);
+    expect(second.getAttribute('tabindex')).toBe('0');
+    expect(first.getAttribute('tabindex')).toBe('-1');
+
+    second.dispatchEvent(new dom.KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }));
+    expect(dom.document.activeElement).toBe(third);
+
+    third.dispatchEvent(new dom.KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }));
+    expect(dom.document.activeElement).toBe(first);
+
+    first.dispatchEvent(new dom.KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }));
+    expect(dom.document.activeElement).toBe(third);
+
+    // When no tab is currently selected, first tab still receives tabindex="0" fallback
+    render({
+      active: null,
+      readers: [
+        { ...reader, id: '47', current: false },
+        { ...reader, id: '52', current: false, title: 'example.net' },
+      ],
+    });
+    const unselectedTabs = Array.from(tablist.querySelectorAll<HTMLElement>('[role="tab"]'));
+    expect(unselectedTabs[0]?.getAttribute('tabindex')).toBe('0');
+    expect(unselectedTabs[1]?.getAttribute('tabindex')).toBe('-1');
+  });
+
+  it('hides fixture-only Unload guide button and disables Alt+U outside fixture builds', () => {
+    const { dom, el, sent, render } = setup();
+    render({ examples: false, resources: true, eligible: true, loaded: ['Guide'] });
+    expect(el('#unload').hidden).toBe(true);
+    expect(el('#unload').hasAttribute('aria-keyshortcuts')).toBe(false);
+    dom.document.dispatchEvent(new dom.KeyboardEvent('keydown', { key: 'u', altKey: true, bubbles: true, cancelable: true }));
+    expect(sent).toEqual([]);
+  });
+
+  it('streamlines #review with one primary action, collapsed More ways to open, and on-demand details', () => {
+    const { el, nav, render } = setup();
+    render({
+      active: null,
+      nav: { ...nav, review: 'https://example.org/docs', interactive: true, external: false, serial: 5 },
+    });
+    expect(el('#review').hidden).toBe(false);
+    expect(el('#reviewSummary').textContent).toContain('Browse runs scripts');
+    expect((el('#reviewDetails') as unknown as { open: boolean }).open).toBe(false);
+    expect((el('#moreWays') as unknown as { open: boolean }).open).toBe(false);
+    expect(el('#moreWays').hidden).toBe(false);
+    expect(el('#primaryActions').querySelectorAll('button:not([hidden]):not([data-action="cancel"])')).toHaveLength(1);
+    expect(el('#primaryActions').contains(el('#browse'))).toBe(true);
+    expect(el('#secondaryActions').contains(el('#read'))).toBe(true);
+    expect(el('#secondaryActions').contains(el('#outside'))).toBe(true);
+
+    render({
+      active: null,
+      nav: { ...nav, review: 'https://accounts.google.com/', interactive: false, external: true, serial: 6 },
+    });
+    expect(el('#primaryActions').contains(el('#outside'))).toBe(true);
+    expect(el('#moreWays').hidden).toBe(true);
+  });
+
+  it('reserves Mod+K for the main app, uses Mod+L for address focus, and exposes toolbar shortcut hints', () => {
+    const { dom, el, address } = setup();
+    const resourcesBtn = el('#resources');
+    resourcesBtn.focus();
+    const kEvent = new dom.KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true, cancelable: true });
+    resourcesBtn.dispatchEvent(kEvent);
+    expect(kEvent.defaultPrevented).toBe(false);
+    expect(dom.document.activeElement).toBe(resourcesBtn);
+
+    const lEvent = new dom.KeyboardEvent('keydown', { key: 'l', ctrlKey: true, bubbles: true, cancelable: true });
+    resourcesBtn.dispatchEvent(lEvent);
+    expect(lEvent.defaultPrevented).toBe(true);
+    expect(dom.document.activeElement).toBe(address);
+
+    expect(el('[data-action="new"]').title).toMatch(/\((?:Ctrl\+|⌘)T\)/);
+    expect(el('#libraryButton').title).toMatch(/\((?:Ctrl\+|⌘)H\)/);
+    expect(el('#resources').title).toMatch(/\((?:Ctrl\+Shift\+|⌘⇧)A\)/);
+    expect(address.getAttribute('aria-keyshortcuts')).toBe('Control+L');
+  });
+
+  it('acts on keys the window passes on, undoes in the focused field, and leaves an open dialog alone', () => {
+    const { dom, el, sent, address, render } = setup();
+    render();
+    const edits: string[] = [];
+    Object.assign(dom.document, { execCommand: (command: string) => edits.push(command) });
+    el('#resources').focus();
+    dom.pressKey('l', false);
+    expect(dom.document.activeElement).toBe(address);
+    dom.pressKey('p', true);
+    dom.pressKey('w', false);
+    expect(sent.slice(-2)).toEqual(['new-private', 'close-tab:47']);
+    dom.pressKey('z', false);
+    dom.pressKey('z', true);
+    expect(edits).toEqual(['undo', 'redo']);
+
+    const before = sent.length;
+    el('#closeDraft').setAttribute('open', '');
+    dom.pressKey('w', false);
+    expect(sent.length).toBe(before);
+  });
+
+  it('shows inline handoff bar outside main with remember toggle, Library host removal, per-site darken, studioNotice, and remembered review copy', () => {
+    const { dom, el, sent, nav, render } = setup();
+    const readers = [{ id: 1, title: 'Google', current: true, pinned: false, private: false, loaded: true, eligible: false }];
+    render({
+      active: 'Web',
+      readers,
+      canSendStudio: true,
+      theme: 'light',
+      studioNotice: 'Sent to Markdown Studio.',
+      sitePrefs: {
+        currentHost: 'accounts.google.com',
+        handoffReason: 'Google sign-in requires your default browser.',
+        currentAlwaysExternal: false,
+        currentDarkened: false,
+        currentCanvas: false,
+        alwaysExternal: ['mail.google.com'],
+        darkened: [],
+        available: true,
+      },
+      nav: { ...nav, current: 'https://accounts.google.com/signin', external: false },
+    });
+
+    // Handoff bar sits outside <main> so it remains visible above live pages
+    expect(el('#browserPanel').contains(el('#handoffBar'))).toBe(false);
+    expect(el('#handoffBar').hidden).toBe(false);
+    // The live region is the reason text, not the container holding the buttons.
+    expect(el('#handoffBar').getAttribute('role')).toBe('group');
+    expect(el('#handoffBar').querySelector('[role="status"]')?.contains(el('#handoffReason'))).toBe(true);
+    expect(el('#handoffBar [role="status"]').querySelector('button,input')).toBeNull();
+    expect(el('#handoffReason').textContent).toContain('Google sign-in');
+    expect(el('#message').textContent).toBe('Sent to Markdown Studio.');
+
+    // Handoff CTA triggers direct external IPC
+    el('#handoffOpen').click();
+    expect(sent.at(-1)).toBe('external');
+
+    const remember = el('#alwaysExternal') as unknown as HTMLInputElement;
+    remember.checked = true;
+    remember.dispatchEvent(new dom.Event('change'));
+    expect(sent.at(-1)).toBe('always-external-on:accounts.google.com');
+
+    expect(el('#sendStudio').hidden).toBe(false);
+    el('#sendStudio').click();
+    expect(sent.at(-1)).toBe('send-studio');
+
+    expect(el('#darkenButton').hidden).toBe(false);
+    expect(el('#darkenButton').getAttribute('aria-pressed')).toBe('false');
+    el('#darkenButton').click();
+    expect(sent.at(-1)).toBe('toggle-darken');
+
+    // High Contrast and canvas apps disable per-site darken
+    render({
+      active: 'Web',
+      readers,
+      canSendStudio: false,
+      theme: 'contrast',
+      sitePrefs: {
+        currentHost: 'figma.com',
+        handoffReason: null,
+        currentAlwaysExternal: false,
+        currentDarkened: true,
+        currentCanvas: true,
+        alwaysExternal: ['mail.google.com'],
+        darkened: ['figma.com'],
+        available: true,
+      },
+      nav: { ...nav, current: 'https://figma.com/file/1' },
+    });
+    expect((el('#darkenButton') as unknown as HTMLButtonElement).disabled).toBe(true);
+    expect(el('#darkenButton').getAttribute('aria-pressed')).toBe('false');
+    expect(el('#sendStudio').hidden).toBe(true);
+
+    // Library lists remembered external hosts with accessible Remove <host> action
+    expect(el('#externalSitesSection').hidden).toBe(false);
+    const removeBtn = el('#externalSites').querySelector('button') as unknown as HTMLButtonElement;
+    expect(removeBtn.getAttribute('aria-label')).toContain('mail.google.com');
+    removeBtn.click();
+    expect(sent.at(-1)).toBe('forget-external:mail.google.com');
+
+    // Remembered-site external review preserves the remembered reason
+    render({
+      active: null,
+      readers,
+      nav: { ...nav, review: 'https://mail.google.com/', external: true, remembered: true, serial: 9 },
+    });
+    expect(el('#reviewSummary').textContent).toContain('always open this site in your default browser');
+  });
+
+  it('shows Studio handoff results in the toolbar while a Reader page hides main', () => {
+    const { el, nav, render } = setup();
+    const readers = [{ id: 1, title: 'Guide', current: true, pinned: false, private: false, loaded: true, eligible: false }];
+    render({
+      active: 'Web',
+      readers,
+      canSendStudio: true,
+      studioNotice: 'Sent to Markdown Studio.',
+      nav: { ...nav, current: 'https://example.org/guide' },
+    });
+    expect(el('#browserPanel').hidden).toBe(true);
+    const status = el('#studioStatus');
+    expect(status.hidden).toBe(false);
+    expect(status.getAttribute('role')).toBe('status');
+    expect(status.textContent).toBe('Sent to Markdown Studio.');
+    expect(el('#browserPanel').contains(status)).toBe(false);
+    expect(status.closest('header')).toBeNull();
+
+    render({
+      active: 'Web',
+      readers,
+      canSendStudio: true,
+      studioNotice: 'Could not send to Markdown Studio.',
+      nav: { ...nav, current: 'https://example.org/guide' },
+    });
+    expect(el('#studioStatus').textContent).toBe('Could not send to Markdown Studio.');
+
+    // Without a notice, and when <main> is visible, the toolbar status stays hidden.
+    render({ active: 'Web', readers, nav: { ...nav, current: 'https://example.org/guide' } });
+    expect(el('#studioStatus').hidden).toBe(true);
+    render({ active: null, readers: [], studioNotice: 'Sent to Markdown Studio.', nav });
+    expect(el('#browserPanel').hidden).toBe(false);
+    expect(el('#studioStatus').hidden).toBe(true);
+    expect(el('#message').textContent).toBe('Sent to Markdown Studio.');
+  });
+
+  it('reports the toolbar chrome height when the handoff bar is shown or hidden', () => {
+    const { el, nav, sent, render } = setup();
+    const readers = [{ id: 1, title: 'Google', current: true, pinned: false, private: false, loaded: true, eligible: false }];
+    const rect = (top: number, bottom: number) => () =>
+      ({
+        top,
+        bottom,
+        height: bottom - top,
+        left: 0,
+        right: 800,
+        width: 800,
+        x: 0,
+        y: top,
+        toJSON: () => ({}),
+      }) as unknown as DOMRect;
+    Object.defineProperty(el('header'), 'getBoundingClientRect', { value: rect(0, 112) });
+    Object.defineProperty(el('#handoffBar'), 'getBoundingClientRect', { value: rect(120, 168) });
+    render({
+      active: 'Web',
+      readers,
+      sitePrefs: { currentHost: 'accounts.google.com', handoffReason: 'Google sign-in requires your default browser.' },
+      nav: { ...nav, current: 'https://accounts.google.com/signin' },
+    });
+    expect(el('#handoffBar').hidden).toBe(false);
+    expect(sent.filter((command) => command.startsWith('chrome-height:'))).toEqual(['chrome-height:168']);
+
+    render({ active: 'Web', readers, sitePrefs: { currentHost: 'example.org', handoffReason: null }, nav });
+    expect(el('#handoffBar').hidden).toBe(true);
+    expect(sent.filter((command) => command.startsWith('chrome-height:'))).toEqual(['chrome-height:168', 'chrome-height:112']);
+  });
+
+  it('keeps focus in the remembered-site list after removing a site', () => {
+    const { el, nav, render } = setup();
+    const library = (alwaysExternal: string[]) => render({ active: null, libraryOpen: true, sitePrefs: { alwaysExternal }, nav });
+    library(['a.example', 'b.example', 'c.example']);
+    const buttons = () => Array.from(el('#externalSites').querySelectorAll<HTMLElement>('button'));
+    const button = (index: number) => buttons()[index]!;
+    const active = () => el('#externalSites').ownerDocument.activeElement;
+    button(1).focus();
+    button(1).click();
+    library(['a.example', 'c.example']);
+    expect(button(1).getAttribute('aria-label')).toContain('c.example');
+    expect(active()).toBe(button(1));
+
+    button(1).focus();
+    button(1).click();
+    library(['a.example']);
+    expect(active()).toBe(button(0));
+
+    button(0).focus();
+    button(0).click();
+    library([]);
+    expect(el('#externalSitesSection').hidden).toBe(true);
+    expect(active()).toBe(el('#library h1'));
+  });
+
+  it('supports manual tab suspend/wake from the tab strip and configurable idle minutes', () => {
+    const { dom, el, nav, sent, render, reader } = setup();
+    render({
+      active: 'Web',
+      resources: true,
+      policy: 'balanced',
+      idleMinutes: 10,
+      readers: [
+        { ...reader, id: '1', title: 'docs.example.org', current: true, loaded: true, canSuspend: false },
+        { ...reader, id: '2', title: 'wiki.example.org', current: false, loaded: true, canSuspend: true },
+        { ...reader, id: '3', title: 'notes.example.org', current: false, loaded: false, suspended: true, blank: false },
+      ],
+      nav: { ...nav, current: 'https://docs.example.org/' },
+    });
+
+    const sleepBtn = dom.document.querySelector('#tabs [data-action="suspend-tab:2"]') as HTMLButtonElement | null;
+    const wakeBtn = dom.document.querySelector('#tabs [data-action="wake-tab:3"]') as HTMLButtonElement | null;
+    expect(sleepBtn).not.toBeNull();
+    expect(sleepBtn!.getAttribute('aria-label')).toContain('Suspend');
+    expect(wakeBtn).not.toBeNull();
+    expect(wakeBtn!.getAttribute('aria-label')).toContain('Wake');
+
+    sleepBtn!.click();
+    wakeBtn!.click();
+
+    const idleInput = el('#idleMinutes') as unknown as HTMLInputElement;
+    expect(idleInput.value).toBe('10');
+    idleInput.value = '5';
+    idleInput.dispatchEvent(new dom.window.Event('change'));
+
+    expect(sent).toContain('suspend-tab:2');
+    expect(sent).toContain('wake-tab:3');
+    expect(sent).toContain('idle:5');
+  });
+
+  it('offers session restore on non-private Home/Library and hides it in private tabs', () => {
+    const { el, nav, sent, render, reader } = setup();
+    render({
+      active: null,
+      readers: [{ ...reader, id: '1', current: true, loaded: false, blank: true }],
+      session: { canRestore: true, tabCount: 3, restored: false, available: true },
+      nav,
+    });
+    expect(el('#sessionRestore').hidden).toBe(false);
+    expect(el('#sessionRestoreText').textContent).toContain('3 tabs');
+    el('#restoreSessionBtn').click();
+    el('#dismissSessionBtn').click();
+    expect(sent).toContain('restore-session');
+    expect(sent).toContain('dismiss-session');
+
+    // Private tabs never surface saved sessions.
+    render({
+      active: null,
+      readers: [{ ...reader, id: '2', current: true, private: true, loaded: false, blank: true }],
+      session: { canRestore: true, tabCount: 3, restored: false, available: true },
+      nav,
+    });
+    expect(el('#sessionRestore').hidden).toBe(true);
+
+    // Session notice is announced in toolbar status when a live page hides <main>.
+    render({
+      active: 'Web',
+      readers: [{ ...reader, id: '1', title: 'docs.example.org', current: true, loaded: true }],
+      sessionNotice: 'Restored 3 tabs. Each one loads when you open it.',
+      nav: { ...nav, current: 'https://docs.example.org/' },
+    });
+    expect(el('#studioStatus').hidden).toBe(false);
+    expect(el('#studioStatus').textContent).toContain('Restored 3 tabs');
+  });
+
+  it('renders split view controls, keyboard shortcut, badge, and dynamic toolbar height', () => {
+    const { dom, el, nav, sent, render, reader } = setup();
+    const rect = (top: number, bottom: number) => () =>
+      ({
+        top,
+        bottom,
+        height: bottom - top,
+        left: 0,
+        right: 800,
+        width: 800,
+        x: 0,
+        y: top,
+        toJSON: () => ({}),
+      }) as unknown as DOMRect;
+    Object.defineProperty(el('header'), 'getBoundingClientRect', { value: rect(0, 112) });
+    Object.defineProperty(el('#splitBar'), 'getBoundingClientRect', { value: rect(112, 156) });
+
+    render({
+      active: 'Web',
+      split: '2',
+      splitLeft: '1',
+      readers: [
+        { ...reader, id: '1', title: 'docs.example.org', current: true, loaded: true },
+        { ...reader, id: '2', title: 'wiki.example.org', current: false, split: true, loaded: true },
+      ],
+      nav: { ...nav, current: 'https://docs.example.org/' },
+    });
+
+    expect(el('#splitButton').hidden).toBe(false);
+    expect(el('#splitButton').getAttribute('aria-pressed')).toBe('true');
+    expect(el('#splitBar').hidden).toBe(false);
+    expect(el('#splitStatus').textContent).toContain('docs.example.org');
+    expect(el('#splitStatus').textContent).toContain('wiki.example.org');
+    expect(sent).toContain('chrome-height:156');
+    expect(el('#splitStatus').textContent).toBe('Split view: docs.example.org and wiki.example.org');
+
+    const tabs = dom.document.querySelectorAll('#tabs .tab');
+    expect(tabs[1]!.classList.contains('split')).toBe(true);
+    expect(tabs[1]!.textContent).toContain('Split');
+
+    el('#splitSwap').click();
+    el('#splitClose').click();
+    dom.document.body.dispatchEvent(
+      new dom.window.KeyboardEvent('keydown', { key: 'S', ctrlKey: true, shiftKey: true, bubbles: true }),
+    );
+    expect(sent).toContain('split-swap');
+    expect(sent).toContain('split-close');
+    expect(sent).toContain('split-toggle');
+  });
+
+  it('names split panes from left to right and follows a site that moves on', () => {
+    const { dom, el, render, reader, nav } = setup();
+    const readers = [
+      { ...reader, id: '1', title: 'https://docs.example.org', live: true, current: true },
+      { ...reader, id: '2', title: 'https://wiki.example.org', live: true, current: false, split: true },
+    ];
+    render({ split: '2', splitLeft: '2', readers, nav });
+    expect(el('#splitStatus').textContent).toBe('Split view: https://wiki.example.org and https://docs.example.org');
+    dom.updateOrigin({ id: '2', origin: 'https://login.example.net' });
+    expect(el('#splitStatus').textContent).toBe('Split view: https://login.example.net and https://docs.example.org');
+    // The start page covers both panes, so nothing is side by side.
+    render({ active: null, split: '2', splitLeft: '2', readers, nav });
+    expect(el('#splitBar').hidden).toBe(true);
+  });
+
+  it('shows whether the page is darkened after a live tab moves to another site', () => {
+    const { dom, el, render, reader, nav } = setup();
+    const site = (currentHost: string, currentDarkened: boolean) => ({ currentHost, currentDarkened });
+    render({ readers: [{ ...reader, live: true }], sitePrefs: site('example.org', true), nav });
+    expect(el('#darkenButton').getAttribute('aria-pressed')).toBe('true');
+    dom.updatePage({ id: '47', nav, saved: false, sitePrefs: site('example.net', false) });
+    expect(el('#darkenButton').getAttribute('aria-pressed')).toBe('false');
+  });
+
+  it('keeps open tabs for next time only after a choice that says so', () => {
+    const { el, render, reader, sent, nav, library } = setup();
+    const readers = [{ ...reader, loaded: false, blank: true }];
+    render({ active: null, readers, session: { enabled: false }, nav });
+    const box = el('#reopenTabs') as HTMLInputElement;
+    expect(box.checked).toBe(false);
+    expect(el('#' + box.getAttribute('aria-describedby')!).textContent).toContain('on this device');
+    box.click();
+    expect(sent.at(-1)).toBe('reopen-on');
+    render({ active: null, readers, session: { enabled: true }, nav, library, libraryOpen: true });
+    expect(box.checked).toBe(true);
+    expect(el('#libraryStatus').textContent).toContain('Addresses of open tabs are kept');
+  });
+
+  it('filters site preferences in Library, shows default-deny permissions, and restores focus on reset/clear', () => {
+    const { dom, el, nav, sent, render } = setup();
+    const openLibrary = (sites: Array<{ host: string; alwaysExternal: boolean; darkened: boolean }>) =>
+      render({
+        active: null,
+        libraryOpen: true,
+        sitePrefs: {
+          alwaysExternal: sites.filter((s) => s.alwaysExternal).map((s) => s.host),
+          darkened: sites.filter((s) => s.darkened).map((s) => s.host),
+          sites,
+        },
+        nav,
+      });
+
+    openLibrary([
+      { host: 'docs.example.org', alwaysExternal: false, darkened: true },
+      { host: 'mail.example.org', alwaysExternal: true, darkened: true },
+    ]);
+
+    expect(el('#permissionsPosture').textContent).toContain('blocked for all sites');
+    expect(el('#sitePrefsList').textContent).toContain('docs.example.org');
+    expect(el('#sitePrefsList').textContent).toContain('Always external');
+    expect(el('#sitePrefsList').textContent).toContain('Darken page');
+    expect(el('#clearSitePrefs').hidden).toBe(false);
+
+    // Filter narrows the site preferences list.
+    const filter = el('#filter') as unknown as HTMLInputElement;
+    filter.value = 'mail';
+    filter.dispatchEvent(new dom.window.Event('input'));
+    expect(el('#sitePrefsList').textContent).toContain('mail.example.org');
+    expect(el('#sitePrefsList').textContent).not.toContain('docs.example.org');
+    filter.value = '';
+    filter.dispatchEvent(new dom.window.Event('input'));
+
+    // Resetting one host sends reset-site-prefs and keeps focus in the list.
+    const resetBtn = el('#sitePrefsList').querySelector(
+      'button[aria-label*="Reset site preferences for docs.example.org"]',
+    ) as unknown as HTMLButtonElement;
+    resetBtn.focus();
+    resetBtn.click();
+    expect(sent).toContain('reset-site-prefs:docs.example.org');
+    openLibrary([{ host: 'mail.example.org', alwaysExternal: true, darkened: true }]);
+    expect(el('#sitePrefsList').contains(dom.document.activeElement)).toBe(true);
+
+    // Clearing all sends clear-site-prefs and restores focus to #library h1.
+    el('#clearSitePrefs').focus();
+    el('#clearSitePrefs').click();
+    expect(sent).toContain('clear-site-prefs');
+    openLibrary([]);
+    expect(el('#clearSitePrefs').hidden).toBe(true);
+    expect(dom.document.activeElement).toBe(el('#library h1'));
+  });
+
+  it('keeps keyboard focus on the tab strip after Sleep and Wake and guards cleared idleMinutes', () => {
+    const { dom, el, nav, sent, render, reader } = setup();
+    const baseReaders = [
+      { ...reader, id: '1', title: 'docs.example.org', current: true, loaded: true, canSuspend: false },
+      { ...reader, id: '2', title: 'wiki.example.org', current: false, loaded: true, canSuspend: true },
+    ];
+    render({ active: 'Web', resources: false, readers: baseReaders, nav: { ...nav, current: 'https://docs.example.org/' } });
+
+    // Focus Sleep on tab 2, click it, then re-render tab 2 as suspended -> focus lands on Wake for tab 2.
+    const sleepBtn = dom.document.querySelector('#tabs [data-action="suspend-tab:2"]') as unknown as HTMLButtonElement;
+    sleepBtn.focus();
+    sleepBtn.click();
+    render({
+      active: 'Web',
+      resources: false,
+      readers: [
+        baseReaders[0]!,
+        {
+          ...reader,
+          id: '2',
+          title: 'wiki.example.org',
+          current: false,
+          loaded: false,
+          suspended: true,
+          blank: false,
+          canSuspend: false,
+        },
+      ],
+      nav: { ...nav, current: 'https://docs.example.org/' },
+    });
+    const wakeBtn = dom.document.querySelector('#tabs [data-action="wake-tab:2"]') as unknown as HTMLButtonElement;
+    expect(dom.document.activeElement).toBe(wakeBtn);
+
+    // Click Wake on tab 2, then re-render tab 2 as active -> focus lands on tab 2's main tab button.
+    wakeBtn.click();
+    render({
+      active: 'Web',
+      resources: false,
+      readers: [
+        { ...reader, id: '1', title: 'docs.example.org', current: false, loaded: true, canSuspend: true },
+        { ...reader, id: '2', title: 'wiki.example.org', current: true, loaded: true, suspended: false, canSuspend: false },
+      ],
+      nav: { ...nav, current: 'https://wiki.example.org/' },
+    });
+    const tabBtn = dom.document.querySelector('#tabs [data-action="select-tab:2"]') as unknown as HTMLButtonElement;
+    expect(dom.document.activeElement).toBe(tabBtn);
+
+    // Clearing #idleMinutes sends idle:0 instead of idle:NaN.
+    render({ active: null, resources: true, policy: 'balanced', idleMinutes: 10, readers: baseReaders, nav });
+    const idleInput = el('#idleMinutes') as unknown as HTMLInputElement;
+    idleInput.value = '';
+    idleInput.dispatchEvent(new dom.window.Event('change'));
+    expect(sent).not.toContain('idle:NaN');
+    expect(sent).toContain('idle:0');
+  });
+
+  it('restores focus to Library filter when dismissing the previous session banner in Library', () => {
+    const { dom, el, nav, render, reader } = setup();
+    render({
+      active: null,
+      libraryOpen: true,
+      readers: [{ ...reader, id: '1', current: true, loaded: false, blank: true }],
+      session: { canRestore: true, tabCount: 2, restored: false, available: true },
+      nav,
+    });
+    el('#dismissSessionBtn').focus();
+    el('#dismissSessionBtn').click();
+    render({
+      active: null,
+      libraryOpen: true,
+      readers: [{ ...reader, id: '1', current: true, loaded: false, blank: true }],
+      session: { canRestore: false, tabCount: 0, restored: false, available: true },
+      nav,
+    });
+    expect(el('#sessionRestore').hidden).toBe(true);
+    expect(dom.document.activeElement).toBe(el('#filter'));
+  });
+});
