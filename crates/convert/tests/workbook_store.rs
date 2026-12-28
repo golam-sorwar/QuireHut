@@ -124,6 +124,18 @@ fn streaming_excel_keeps_styles_sparse_positions_and_saved_results() {
 }
 
 #[test]
+fn a_shared_formula_moves_its_cells_and_leaves_names_and_sheets() {
+    let first = "Rate2*A2+Other1!B2+LOG10(A2)+$A$2+_x1+Größe3+A2:B3";
+    let rows = format!(
+        r#"<row r="2"><c r="C2"><f t="shared" si="0" ref="C2:C3">{first}</f><v>0</v></c></row>
+    <row r="3"><c r="C3"><f t="shared" si="0"/><v>0</v></c></row>"#
+    );
+    let s = open(&example(false, &rows), "orders.xlsx");
+    let next = s.details(2, 2).formula.unwrap();
+    assert_eq!(next, "Rate2*A3+Other1!B3+LOG10(A3)+$A$2+_x1+Größe3+A3:B4");
+}
+
+#[test]
 fn malformed_excel_addresses_packages_and_nested_markup_are_refused() {
     for rows in [
         "<row r='1048577'/>",
@@ -164,6 +176,14 @@ fn a_ragged_csv_keeps_line_numbers_headings_encoding_and_field_boundaries() {
     assert_eq!(s.source_row(5), 7);
     assert_eq!(s.raw(5, 2), "");
     assert!(!s.summary().notices.is_empty());
+}
+
+#[test]
+fn text_after_a_closing_quote_stays_in_its_field() {
+    let source = "Size,Note\n\"5\" tall,\"a \"\"b\"\"\" c\n\"x\",y\n";
+    let s = Store::open(Cursor::new(source.as_bytes()), "sizes.csv", "", &Default::default()).unwrap();
+    assert_eq!((s.raw(1, 0), s.raw(1, 1)), ("5 tall", "a \"b\" c"));
+    assert_eq!((s.raw(2, 0), s.raw(2, 1)), ("x", "y"));
 }
 
 #[test]

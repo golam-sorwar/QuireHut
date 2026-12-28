@@ -6,7 +6,7 @@ use crate::builtin::pack::{tree, El, Step};
 use crate::ooxml::{column, x};
 use ff_core::{FfError, Result};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::Path;
@@ -226,34 +226,51 @@ fn rewrite_merges(merges: &[[usize; 4]]) -> String {
     format!(r#"<mergeCells count="{}">{items}</mergeCells>"#, merges.len())
 }
 
-fn rewrite_sqref_block(raw: &str, tag: &str, shifts: &[edit::Change], sheet_name: &str) -> Result<String> {
-    let mut now = raw.to_owned();
-    for &change in shifts {
-        if now.is_empty() {
-            break;
-        }
+/// Changes what comes after the cells of a sheet. `head` is everything from the start tag up to the first row.
+fn rewrite_tail(head: &str, tail: &str, layout: &RowLayout, sheet_name: &str, fills: &mut Fills) -> Result<String> {
+    let head = format!("{head}</sheetData>");
+    let mut now = format!("{head}{tail}");
+    for &change in &layout.row_shifts {
         let doc = tree(&now)?;
-        let root = doc.root_element();
-        now = if tag == "dataValidations" {
-            edit::shift_validations(&now, root, change, sheet_name)?
-        } else {
-            edit::shift_cf(&now, root, change, sheet_name)?
-        };
+        let mut changes = Vec::new();
+        for part in doc.root_element().children() {
+            let next = if part.is("dataValidations") {
+                edit::shift_validations(&now, part, change, sheet_name)?
+            } else if part.is("conditionalFormatting") {
+                edit::shift_cf(&now, part, change, sheet_name)?
+            } else {
+                continue;
+            };
+            changes.push((part.range(), next));
+        }
+        now = patch_str(&now, changes)?;
     }
-    Ok(now)
+    if let Some(merges) = &layout.merges {
+        now = edit::put_merges(&now, &rewrite_merges(merges))?;
+    }
+    now = edit::put_rules(&now, &layout.rules, fills)?;
+    now.strip_prefix(&head).map(str::to_owned).ok_or_else(unsupported)
 }
+/// The places in the style sheet of the colours that rules give, in the order of the rules.
+type Fills = std::vec::IntoIter<usize>;
 
 struct RowLayout {
     row_shifts: Vec<edit::Change>,
     hidden_changes: HashMap<usize, bool>,
+    /// The rows that the file hides are shown, except for those above.
+    all_shown: bool,
     freeze: Option<(usize, usize)>,
     merges: Option<Vec<[usize; 4]>>,
+    /// Dropdown lists and colour rules.
+    rules: Vec<Value>,
 }
 
 impl RowLayout {
     fn from_steps(steps: &[Value], store: &Store) -> Result<Self> {
         let mut row_shifts = Vec::new();
         let mut hidden_changes = HashMap::new();
+        let mut all_shown = false;
+        let mut rules = Vec::new();
         let mut freeze = None;
         let mut merges_changed = false;
         let mut row_count = if store.layout_steps().is_empty() {
@@ -298,9 +315,8 @@ impl RowLayout {
                     if let Some(at) = step.get("at").and_then(Value::as_u64) {
                         hidden_changes.insert(at as usize, false);
                     } else {
-                        for &hr in store.hidden_rows() {
-                            hidden_changes.insert(hr, false);
-                        }
+                        hidden_changes.clear();
+                        all_shown = true;
                     }
                 }
                 "freeze" => {
@@ -314,7 +330,8 @@ impl RowLayout {
                 "merge" | "unmerge" => {
                     merges_changed = true;
                 }
-                "choiceList" | "colourRule" | "bulkPaste" | "bulkFill" | "bulkReplace" => {}
+                "choiceList" | "colourRule" => rules.push(step.clone()),
+                "bulkPaste" | "bulkFill" | "bulkReplace" => {}
                 _ => return Err(unsupported()),
             }
         }
@@ -342,12 +359,22 @@ impl RowLayout {
         Ok(Self {
             row_shifts,
             hidden_changes,
+            all_shown,
             freeze,
             merges,
+            rules,
         })
     }
     fn has_any(&self) -> bool {
-        !self.row_shifts.is_empty() || !self.hidden_changes.is_empty() || self.freeze.is_some() || self.merges.is_some()
+        !self.hidden_changes.is_empty() || self.all_shown || self.freeze.is_some() || self.changes_tail()
+    }
+    /// Whether something after the cells changes.
+    fn changes_tail(&self) -> bool {
+        !self.row_shifts.is_empty() || self.merges.is_some() || !self.rules.is_empty()
+    }
+    fn hides(&self, row: usize) -> Option<bool> {
+        let own = self.hidden_changes.get(&row).copied();
+        own.or(self.all_shown.then_some(false))
     }
 }
 
@@ -369,7 +396,7 @@ impl Rows<'_> {
     ) -> Result<()> {
         let footer = "</sheetData></worksheet>";
         let Some(items) = self.edits.remove(&row_num) else {
-            let hidden = self.layout.hidden_changes.get(&row_num).copied();
+            let hidden = self.layout.hides(row_num);
             if hidden == Some(true) {
                 write!(out, r#"<row r="{row_num}" hidden="1"/>"#)?;
             } else {
@@ -377,7 +404,7 @@ impl Rows<'_> {
             }
             return Ok(());
         };
-        let hidden = self.layout.hidden_changes.get(&row_num).copied();
+        let hidden = self.layout.hides(row_num);
         let xml = format!(r#"{header}<row r="{row_num}"></row>{footer}"#);
         let patched = edit::update_rows(&xml, &Value::Array(items), self.store, styles)?;
         let inner = patched
@@ -391,13 +418,22 @@ impl Rows<'_> {
         }
         Ok(())
     }
-    fn out(&mut self, source: impl Read, mut out: impl Write, styles: &mut edit::styles::Styles) -> Result<()> {
+    fn out(
+        &mut self,
+        source: impl Read,
+        mut out: impl Write,
+        styles: &mut edit::styles::Styles,
+        fills: &mut Fills,
+    ) -> Result<()> {
         let mut input = BufReader::with_capacity(128 << 10, source);
         let mut token = Vec::new();
         let mut header = String::new();
         let mut row_xml = Vec::new();
-        let mut block_xml = Vec::new();
-        let mut block_tag: &'static str = "";
+        let mut views_xml = Vec::new();
+        let mut in_views = false;
+        // What comes after the cells is small. It is changed as a whole, so that each part gets its place.
+        let changes_tail = self.layout.changes_tail();
+        let mut tail = Vec::new();
         let mut target_orig = 0usize;
         let mut target_new = 0usize;
         let mut skip_deleted = false;
@@ -406,7 +442,6 @@ impl Rows<'_> {
         let mut previous = 0usize;
         let mut last_emitted = 0usize;
         let mut saw_sheet_views = false;
-        let mut saw_merges = false;
         let inserted_rows: Vec<usize> = self
             .layout
             .row_shifts
@@ -442,6 +477,10 @@ impl Rows<'_> {
             }
         }
         let has_row_shifts = !self.layout.row_shifts.is_empty();
+        // Every row that has to be written although the file may not have it.
+        let hidden = self.layout.hidden_changes.iter().filter(|(_, &on)| on).map(|(&r, _)| r);
+        let mut due: BTreeSet<usize> = self.edits.keys().copied().chain(hidden).collect();
+        due.extend(inserted_set);
         loop {
             token.clear();
             let size = (&mut input).take((MAX_ROW + 1) as u64).read_until(b'>', &mut token)?;
@@ -455,7 +494,11 @@ impl Rows<'_> {
                 if !closed || !token.iter().all(u8::is_ascii_whitespace) {
                     return Err(unsupported());
                 }
-                out.write_all(&token)?;
+                if changes_tail {
+                    tail.extend_from_slice(&token);
+                } else {
+                    out.write_all(&token)?;
+                }
                 continue;
             };
             let tag = &token[start + 1..];
@@ -470,41 +513,40 @@ impl Rows<'_> {
             if name.ends_with(b":sheetProtection") || name.starts_with(b"sheetProtection") {
                 return Err(unsupported());
             }
-            if !block_tag.is_empty() {
-                block_xml.extend_from_slice(&token);
-                if block_xml.len() > MAX_ROW {
-                    return Err(unsupported());
-                }
-                let closing = match block_tag {
-                    "sheetViews" => name == b"/sheetViews" || (name == b"sheetViews" && tag.ends_with(b"/>")),
-                    "mergeCells" => name == b"/mergeCells" || (name == b"mergeCells" && tag.ends_with(b"/>")),
-                    "dataValidations" => {
-                        name == b"/dataValidations" || (name == b"dataValidations" && tag.ends_with(b"/>"))
+            if closed {
+                if changes_tail {
+                    tail.extend_from_slice(&token);
+                    if tail.len() > MAX_ROW {
+                        return Err(unsupported());
                     }
-                    "conditionalFormatting" => {
-                        name == b"/conditionalFormatting" || (name == b"conditionalFormatting" && tag.ends_with(b"/>"))
-                    }
-                    _ => false,
-                };
-                if closing {
-                    let raw = std::str::from_utf8(&block_xml).map_err(|_| unsupported())?;
-                    let replaced = match block_tag {
-                        "sheetViews" => {
-                            saw_sheet_views = true;
-                            let (r, c) = self.layout.freeze.ok_or_else(unsupported)?;
-                            rewrite_sheet_views(raw, r, c)?
-                        }
-                        "mergeCells" => {
-                            saw_merges = true;
-                            rewrite_merges(self.layout.merges.as_deref().unwrap_or(&[]))
-                        }
-                        _ => rewrite_sqref_block(raw, block_tag, &self.layout.row_shifts, self.store.name())?,
-                    };
-                    out.write_all(replaced.as_bytes())?;
-                    block_xml.clear();
-                    block_tag = "";
+                } else {
+                    out.write_all(&token)?;
                 }
                 continue;
+            }
+            if in_views {
+                views_xml.extend_from_slice(&token);
+                if views_xml.len() > MAX_ROW {
+                    return Err(unsupported());
+                }
+                if name == b"/sheetViews" {
+                    let raw = std::str::from_utf8(&views_xml).map_err(|_| unsupported())?;
+                    let (r, c) = self.layout.freeze.ok_or_else(unsupported)?;
+                    out.write_all(rewrite_sheet_views(raw, r, c)?.as_bytes())?;
+                    in_views = false;
+                }
+                continue;
+            }
+            // The view stands before the sizes and columns.
+            if !saw_sheet_views && matches!(name, b"sheetFormatPr" | b"cols" | b"sheetData") {
+                saw_sheet_views = true;
+                if let Some((r, c)) = self.layout.freeze.filter(|&at| at != (0, 0)) {
+                    let pane = freeze_xml(r, c);
+                    write!(
+                        out,
+                        r#"<sheetViews><sheetView workbookViewId="0">{pane}</sheetView></sheetViews>"#
+                    )?;
+                }
             }
             if name == b"worksheet" {
                 if !header.is_empty() {
@@ -525,63 +567,22 @@ impl Rows<'_> {
                 continue;
             } else if name == b"sheetViews" && self.layout.freeze.is_some() && !inside {
                 out.write_all(&token[..start])?;
-                block_xml.extend_from_slice(&token[start..]);
+                saw_sheet_views = true;
                 if tag.ends_with(b"/>") {
-                    saw_sheet_views = true;
                     let (r, c) = self.layout.freeze.ok_or_else(unsupported)?;
                     let pane = freeze_xml(r, c);
                     write!(
                         out,
                         r#"<sheetViews><sheetView workbookViewId="0">{pane}</sheetView></sheetViews>"#
                     )?;
-                    block_xml.clear();
                 } else {
-                    block_tag = "sheetViews";
-                }
-                continue;
-            } else if name == b"mergeCells" && self.layout.merges.is_some() && closed {
-                out.write_all(&token[..start])?;
-                if tag.ends_with(b"/>") {
-                    saw_merges = true;
-                    out.write_all(rewrite_merges(self.layout.merges.as_deref().unwrap_or(&[])).as_bytes())?;
-                } else {
-                    block_xml.extend_from_slice(&token[start..]);
-                    block_tag = "mergeCells";
-                }
-                continue;
-            } else if name == b"dataValidations" && has_row_shifts && closed {
-                out.write_all(&token[..start])?;
-                if !tag.ends_with(b"/>") {
-                    block_xml.extend_from_slice(&token[start..]);
-                    block_tag = "dataValidations";
-                }
-                continue;
-            } else if name == b"conditionalFormatting" && has_row_shifts && closed {
-                out.write_all(&token[..start])?;
-                if !tag.ends_with(b"/>") {
-                    block_xml.extend_from_slice(&token[start..]);
-                    block_tag = "conditionalFormatting";
+                    views_xml.extend_from_slice(&token[start..]);
+                    in_views = true;
                 }
                 continue;
             } else if name == b"sheetData" {
                 if header.is_empty() || inside || closed {
                     return Err(unsupported());
-                }
-                if !saw_sheet_views {
-                    if let Some((r, c)) = self.layout.freeze {
-                        if r > 0 || c > 0 {
-                            out.write_all(&token[..start])?;
-                            let pane = freeze_xml(r, c);
-                            write!(
-                                out,
-                                r#"<sheetViews><sheetView workbookViewId="0">{pane}</sheetView></sheetViews>"#
-                            )?;
-                            out.write_all(&token[start..])?;
-                            saw_sheet_views = true;
-                            inside = true;
-                            continue;
-                        }
-                    }
                 }
                 inside = true;
             } else if name == b"/sheetData" {
@@ -589,15 +590,7 @@ impl Rows<'_> {
                     return Err(unsupported());
                 }
                 // Flush any remaining edits or blank inserted rows past the last original row.
-                let trailing: Vec<usize> = self
-                    .edits
-                    .keys()
-                    .copied()
-                    .chain(inserted_set.iter().copied())
-                    .filter(|&r| r > last_emitted)
-                    .collect::<std::collections::BTreeSet<_>>()
-                    .into_iter()
-                    .collect();
+                let trailing: Vec<usize> = due.range(last_emitted + 1..).copied().collect();
                 if !trailing.is_empty() {
                     out.write_all(&token[..start])?;
                     for r in trailing {
@@ -610,16 +603,6 @@ impl Rows<'_> {
                 }
                 inside = false;
                 closed = true;
-            } else if name == b"/worksheet" && !saw_merges {
-                if let Some(merges) = &self.layout.merges {
-                    if !merges.is_empty() {
-                        out.write_all(&token[..start])?;
-                        out.write_all(rewrite_merges(merges).as_bytes())?;
-                        out.write_all(&token[start..])?;
-                        saw_merges = true;
-                        continue;
-                    }
-                }
             } else if inside && name == b"row" {
                 if target_orig != 0 || skip_deleted {
                     return Err(unsupported());
@@ -649,15 +632,10 @@ impl Rows<'_> {
                     continue;
                 };
                 // Flush any inserted or newly edited rows strictly before new_r.
-                let pending_before: Vec<usize> = self
-                    .edits
-                    .keys()
-                    .copied()
-                    .chain(inserted_set.iter().copied())
-                    .filter(|&r| r > last_emitted && r < new_r)
-                    .collect::<std::collections::BTreeSet<_>>()
-                    .into_iter()
-                    .collect();
+                if new_r <= last_emitted {
+                    return Err(unsupported());
+                }
+                let pending_before: Vec<usize> = due.range(last_emitted + 1..new_r).copied().collect();
                 if !pending_before.is_empty() {
                     out.write_all(&token[..start])?;
                     for &r in &pending_before {
@@ -667,6 +645,7 @@ impl Rows<'_> {
                 let needs_patch = new_r != number
                     || self.edits.contains_key(&new_r)
                     || self.layout.hidden_changes.contains_key(&new_r)
+                    || self.layout.all_shown && raw.contains(" hidden=")
                     || has_row_shifts;
                 if needs_patch {
                     target_orig = number;
@@ -700,7 +679,7 @@ impl Rows<'_> {
             } else if name == b"/row" || name == b"row" && tag.ends_with(b"/>") {
                 let footer = "</sheetData></worksheet>";
                 let raw = std::str::from_utf8(&row_xml).map_err(|_| unsupported())?;
-                let hidden_override = self.layout.hidden_changes.get(&target_new).copied();
+                let hidden_override = self.layout.hides(target_new);
                 let items = self.edits.remove(&target_new);
                 // A row that is hidden after an edit is still shown while its cells are written.
                 let hide = items.is_some() && hidden_override == Some(true);
@@ -742,8 +721,13 @@ impl Rows<'_> {
                 target_new = 0;
             }
         }
-        if !closed || !self.edits.is_empty() || !block_tag.is_empty() || skip_deleted {
+        if !closed || !self.edits.is_empty() || skip_deleted {
             return Err(unsupported());
+        }
+        if changes_tail {
+            let tail = std::str::from_utf8(&tail).map_err(|_| unsupported())?;
+            let tail = rewrite_tail(&header, tail, &self.layout, self.store.name(), fills)?;
+            out.write_all(tail.as_bytes())?;
         }
         Ok(())
     }
@@ -901,6 +885,14 @@ pub fn export_sheets(
         .as_deref()
         .map(|name| small(&mut zip, name))
         .transpose()?;
+    let steps = sheets.iter().filter_map(|s| s["steps"].as_array()).flatten();
+    let (style_source, mut fills) = match style_source {
+        Some(src) => {
+            let (src, fills) = edit::rule_fills(src, steps)?;
+            (Some(src), fills.into_iter())
+        }
+        None => (None, vec![].into_iter()),
+    };
     let mut styles = edit::styles::Styles::new(style_source.as_deref())?;
     let file = BufWriter::new(File::create(path)?);
     let mut writer = ZipWriter::new(file);
@@ -942,6 +934,7 @@ pub fn export_sheets(
                 zip.by_name(&sheet.path).map_err(|_| unsupported())?,
                 &mut sink,
                 &mut styles,
+                &mut fills,
             )?;
             sink.flush()?;
             expected.insert(sheet.path.clone(), (sink.len, sink.crc.finalize()));
@@ -1124,5 +1117,51 @@ mod tests {
         assert_eq!(reopened2.raw(0, 0), "10");
         assert_eq!(reopened2.raw(1, 0), "30");
         assert_eq!(reopened2.details(2, 0).formula.as_deref(), Some("SUM(A1:A2)"));
+    }
+    #[test]
+    fn new_parts_of_a_sheet_stand_in_the_order_that_excel_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("input.xlsx");
+        let target = dir.path().join("copy.xlsx");
+        let mut writer = ZipWriter::new(File::create(&source).unwrap());
+        for (name, bytes) in super::super::save::parts() {
+            writer.start_file(name, SimpleFileOptions::default()).unwrap();
+            writer.write_all(bytes.as_bytes()).unwrap();
+        }
+        let part = "xl/worksheets/sheet1.xml";
+        writer.start_file(part, SimpleFileOptions::default()).unwrap();
+        write!(
+            writer,
+            r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetFormatPr defaultRowHeight="15"/><cols><col min="1" max="1" width="12"/></cols><sheetData><row r="1"><c r="A1"><v>10</v></c><c r="C1"/></row><row r="3"><c r="A3"><v>11</v></c></row></sheetData><conditionalFormatting sqref="B1"><cfRule type="expression" priority="1"><formula>B1=9</formula></cfRule></conditionalFormatting><pageMargins left="1" right="1" top="1" bottom="1" header="0" footer="0"/></worksheet>"#
+        )
+        .unwrap();
+        writer.finish().unwrap();
+        let steps = vec![
+            json!({"op":"freeze","rows":1,"columns":0}),
+            json!({"op":"choiceList","firstRow":1,"lastRow":1,"firstColumn":3,"lastColumn":3,"values":["Yes"]}),
+            json!({"op":"merge","firstRow":2,"lastRow":2,"firstColumn":1,"lastColumn":2}),
+            json!({"op":"colourRule","firstRow":1,"lastRow":1,"firstColumn":1,"lastColumn":1,"kind":"less","value":"20","fill":"#ff0000"}),
+        ];
+        let mut store = Store::open(File::open(&source).unwrap(), "input.xlsx", "", &Default::default()).unwrap();
+        store.apply_layout(&steps).unwrap();
+        let sheets = [json!({"sheet":store.name(),"edits":[],"steps":steps})];
+        export_sheets(&source, &target, &store, &sheets, |_| Err(unsupported())).unwrap();
+        let xml = small(&mut ZipArchive::new(File::open(&target).unwrap()).unwrap(), part).unwrap();
+        let doc = tree(&xml).unwrap();
+        let names: Vec<_> = doc.root_element().children().map(|c| c.tag_name().name()).collect();
+        assert_eq!(
+            names,
+            [
+                "sheetViews",
+                "sheetFormatPr",
+                "cols",
+                "sheetData",
+                "mergeCells",
+                "conditionalFormatting",
+                "conditionalFormatting",
+                "dataValidations",
+                "pageMargins",
+            ]
+        );
     }
 }
