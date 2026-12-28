@@ -214,7 +214,8 @@ export function locateJsonError(input: string): JsonSyntaxError | null {
   return null;
 }
 
-export function readJson(input: string): JsonRead {
+export function readJson(rawInput: string): JsonRead {
+  const input = stripBom(rawInput);
   try {
     // Only for the check and its message. The values are taken from the text itself.
     JSON.parse(input);

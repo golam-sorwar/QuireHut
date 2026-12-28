@@ -32,7 +32,11 @@ export function session(code: boolean) {
     result.value = empty();
     stale.value = !manual && !live.value && !!text;
     if (stale.value || !text) return;
-    if (text.length > limit || (mode.value === 'Compare' && secondary.value.length > limit)) {
+    if (
+      text.length > limit ||
+      bytes(text) > limit ||
+      (mode.value === 'Compare' && (secondary.value.length > limit || bytes(secondary.value) > limit))
+    ) {
       result.value = { ...empty(), error: 'Choose up to 2 MiB of UTF-8 text.' };
       return;
     }
