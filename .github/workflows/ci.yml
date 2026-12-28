@@ -207,7 +207,7 @@ jobs:
           echo "### Preflight (${{ job.status }})" >> "$GITHUB_STEP_SUMMARY"
           echo "- Commit: \`${{ github.sha }}\`" >> "$GITHUB_STEP_SUMMARY"
           echo "- Event: \`${{ github.event_name }}\`" >> "$GITHUB_STEP_SUMMARY"
-  # The Mac runs its lints at the end of its test job. Two Macs at once often have to be waited for.
+  # The Mac runs its lints in its test job, before the build and the tests. Two Macs at once often have to be waited for.
   # Linux keeps no libraries here: it ends well before the tests without, and space is scarce.
   lint:
     if: needs.scope.outputs.route == 'full' && needs.scope.outputs.app == 'true'
@@ -632,6 +632,11 @@ jobs:
           rm -f /mingw64/bin/pdftotext.exe /ucrt64/bin/pdftotext.exe
           # Each of these packages stops working for a while when its download is replaced.
           retry choco install -y libreoffice-still || retry choco install -y libreoffice-fresh
+      # The lints take minutes and the tests most of an hour, so a lint that fails stops the job here. A build
+      # that fails later still fails the job, and so does a failed test.
+      - name: Clippy
+        if: runner.os == 'macOS' && needs.scope.outputs.route == 'full'
+        run: node .github/ci-report.mjs run Clippy -- cargo clippy --locked --workspace --all-targets -- -D warnings
       # Built on its own first, as it is released: the tests turn on features that would hide a mistake here.
       - name: Build the programs
         id: programs
@@ -713,10 +718,6 @@ jobs:
           key: ${{ steps.browser.outputs.cache-primary-key }}
       - run: node scripts/notices.mjs --check
         if: runner.os == 'Linux'
-      # Also after a failed test, so that one run shows everything. Either failure fails the job.
-      - name: Clippy
-        if: runner.os == 'macOS' && needs.scope.outputs.route == 'full' && steps.programs.outcome == 'success' && !cancelled()
-        run: node .github/ci-report.mjs run Clippy -- cargo clippy --locked --workspace --all-targets -- -D warnings
       - *times
       - name: Write summary
         if: always()

@@ -43,7 +43,7 @@ QuireHut is a desktop application for PDFs and pictures. Three promises decide e
 | `apps/desktop/src/bindings` | Types generated from Rust | Be edited by hand |
 | `apps/desktop/src-tauri` | The window, menus and packaging | Have document logic |
 | `tests/ui` | Complete workflows in a browser | |
-| `scripts` | `setup`, `dev`, `test`, `package`, `notices`, `languages`, `models`, `mail-support`, `spam-rules`, `measure`, `growth`, `rules`, `size-guard`, `tesseract`, `ffmpeg`, `build-log`, `installer-art`, `collect`, `release-meta`, `updates`, `download`, `installer-download`, `try-package`, `mac-build-tools`; checks: `test-cli`, `test-linux-setup`, `test-offline`, `test-publish`, `check-agent-docs` | |
+| `scripts` | `setup`, `dev`, `test`, `package`, `notices`, `languages`, `models`, `mail-support`, `spam-rules`, `measure`, `growth`, `rules`, `size-guard`, `tesseract`, `ffmpeg`, `build-log`, `installer-art`, `collect`, `release-meta`, `updates`, `download`, `installer-download`, `try-package`, `mac-build-tools`; checks: `platform-clippy`, `test-cli`, `test-linux-setup`, `test-offline`, `test-publish`, `check-agent-docs` | |
 
 Do not add a crate, a top-level folder or a dependency when an existing one will do. A new dependency needs a permissive licence, must work offline, and is followed by `node scripts/notices.mjs`.
 
@@ -100,12 +100,15 @@ This is the most delicate part. An edit may change only what the person chose.
 ```sh
 cargo fmt --check
 cargo check-all                                      # lints, warnings are errors
+node scripts/platform-clippy.mjs                     # lints for this and other systems, before the tests
 scripts/test.sh                                      # builds, then every Rust and page test
 (cd apps/desktop && pnpm format:check && pnpm build)
 node tests/ui/run.mjs                                # after a change to the page or an operation
 node scripts/notices.mjs --check                     # after a change to dependencies
 node scripts/rules.mjs                               # the rules in this file that a program can check
 ```
+
+`scripts/platform-clippy.mjs` lints the whole workspace on this system and the five portable crates written only in Rust (`ff-core`, `ff-resize`, `ff-translate`, `ff-export`, `ff-jobs`) for `aarch64-apple-darwin`, `x86_64-apple-darwin` and `x86_64-pc-windows-msvc`. Install the missing targets with `rustup target add aarch64-apple-darwin x86_64-apple-darwin x86_64-pc-windows-msvc`; a missing target fails the check. It keeps its build in `target/platform-clippy` of this checkout, so another checkout cannot supply old results. It does not replace the Clippy checks that CI runs natively on each system for crates with C or Objective-C code.
 
 Report what you ran and what happened. If something failed or was not run, say so. Passing on Linux says nothing about macOS or Windows; only the **ci** and **release** workflows do.
 

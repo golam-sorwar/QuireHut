@@ -114,7 +114,7 @@ test('every job that builds Rust restores its libraries, only main saves them, a
   deepStrictEqual(without, ['lint ubuntu-24.04']);
 });
 
-test('one Mac runs the tests and then the complete lints, also when a test failed', () => {
+test('one Mac runs the complete lints before it builds and tests', () => {
   const { lint, test: tests, ...others } = jobsOf(workflow);
   deepStrictEqual(
     [...lint.matchAll(/^ +- \{ os: ([\w.-]+),/gm)].map((m) => m[1]),
@@ -130,21 +130,28 @@ test('one Mac runs the tests and then the complete lints, also when a test faile
   strictEqual(command(clippy), command(stepsOf(lint).find(command)));
   match(command(clippy), / -- cargo clippy --locked --workspace --all-targets -- -D warnings$/);
   ok(!/continue-on-error/.test(clippy));
-  // After everything that only a Mac tests.
-  ok(steps.findLastIndex((step) => /if: runner\.os == 'macOS'\n/.test(step)) < at);
-  ok(steps.findIndex((step) => /nextest run/.test(step)) < at);
+  // Before the build and the tests, which take most of an hour on the Mac. A lint that fails stops the job there,
+  // and nothing that follows forgives it.
+  strictEqual(steps.filter(command).length, 1);
+  match(clippy, /^      - name: Clippy\n/);
+  match(steps[at + 1], /^      - name: Build the programs\n/);
+  strictEqual(valueOf(clippy, 'if'), "runner.os == 'macOS' && needs.scope.outputs.route == 'full'");
+  const before = (pattern) => {
+    const index = steps.findIndex((step) => pattern.test(step));
+    ok(index > at, String(pattern));
+  };
+  before(/cargo build /);
+  before(/cargo test .*--no-run/);
+  before(/nextest run/);
+  before(/cargo test .*--doc/);
+  // The page that the Rust build reads is there by then.
+  ok(steps.findIndex((step) => step.includes('test -s apps/desktop/dist/index.html')) < at);
+  ok(steps.findIndex((step) => step.includes('pnpm build')) < at);
 
-  const runs = (step, { os = 'macOS', route = 'full', programs = 'success', cancelled = false } = {}) =>
-    new Function('runner', 'needs', 'steps', 'cancelled', `return ${valueOf(step, 'if')}`)(
-      { os },
-      { scope: { outputs: { route } } },
-      { programs: { outcome: programs } },
-      () => cancelled,
-    );
-  // Without a status function GitHub adds success(), and a failed test would skip the lints.
-  match(valueOf(clippy, 'if'), /!cancelled\(\)/);
+  const runs = (step, { os = 'macOS', route = 'full' } = {}) =>
+    new Function('runner', 'needs', `return ${valueOf(step, 'if')}`)({ os }, { scope: { outputs: { route } } });
   strictEqual(runs(clippy), true);
-  for (const more of [{ os: 'Linux' }, { os: 'Windows' }, { route: 'mac' }, { cancelled: true }, { programs: 'skipped' }])
+  for (const more of [{ os: 'Linux' }, { os: 'Windows' }, { route: 'mac' }])
     strictEqual(runs(clippy, more), false, JSON.stringify(more));
   match(tests, /id: programs\n        run: node .* cargo build /);
 
