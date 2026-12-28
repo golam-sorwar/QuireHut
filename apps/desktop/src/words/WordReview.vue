@@ -862,6 +862,13 @@ function toggleReview() {
   </section>
 </template>
 <style scoped>
+/* On a smaller window the tools to insert something need this room more than the words beside two icons. */
+@media (max-width: 1500px) {
+  .writer :deep(.tool-row .send span),
+  .writer .tool-row .wide {
+    display: none;
+  }
+}
 .writer {
   display: flex;
   flex-direction: column;
