@@ -10,7 +10,7 @@ use ff_core::{
     DataCellType, DataImportOptions, DataRow, FfError, Result, SheetCell, SheetContent, SheetInfo, SheetKind,
     SheetLook, WorkbookSummary,
 };
-pub use fill::{BulkStep, Fill};
+pub use fill::{block, BulkStep, Fill};
 use serde_json::Value;
 use std::{
     borrow::Cow,
@@ -752,7 +752,9 @@ impl Store {
                             info.hidden = false;
                         }
                     }
-                    "choiceList" | "colourRule" | "fill" | "bulkPaste" | "bulkFill" | "bulkReplace" => {}
+                    "dataCheck" | "clearRules" | "name" | "columnWidths" | "pageSetup" | "protect" => {}
+                    "choiceList" | "colourRule" | "link" | "note" | "chart" | "fill" | "bulkPaste" | "bulkFill"
+                    | "bulkReplace" => {}
                     _ => return Err(FfError::invalid("Unsupported layout action.")),
                 }
             }
@@ -878,6 +880,41 @@ impl Store {
         } else {
             cell.text.clone()
         })
+    }
+    /// The web address or the place, after `#`, that a cell leads to.
+    pub fn link(&self, row: usize, col: usize) -> Option<&str> {
+        let (r, c) = match &self.layout {
+            Some(lv) => lv.orig_cell(row, col)?,
+            None => (row, col),
+        };
+        let links = &self.excel.as_ref()?.links;
+        links
+            .iter()
+            .find(|([a, b, d, e], _)| (*a..=*d).contains(&r) && (*b..=*e).contains(&c))
+            .map(|(_, to)| to.as_str())
+    }
+    /// Where a cell on the screen is in the file, or nothing for one that was added since.
+    pub(super) fn in_file(&self, row: usize, col: usize) -> Option<(usize, usize)> {
+        match &self.layout {
+            Some(lv) => lv.orig_cell(row, col),
+            None => Some((row, col)),
+        }
+    }
+    pub(super) fn moved(&self) -> bool {
+        self.layout.as_ref().is_some_and(|lv| !lv.all_shifts.is_empty())
+    }
+    /// Each row that is in the file with its place on the screen.
+    pub(super) fn view_rows(&self) -> Vec<(usize, usize)> {
+        let at = |r: usize| Some((self.layout.as_ref().map_or(Some(r), |lv| lv.orig_row_index(r))?, r));
+        (0..self.rows()).filter_map(at).collect()
+    }
+    pub(super) fn view_columns(&self) -> Vec<(usize, usize)> {
+        let at = |c: usize| Some((self.layout.as_ref().map_or(Some(c), |lv| lv.orig_col_index(c))?, c));
+        (0..self.columns()).filter_map(at).collect()
+    }
+    /// The charts of the sheet in the file, written as the steps that would make them.
+    pub fn charts(&self) -> &[Value] {
+        self.excel.as_ref().map_or(&[], |e| &e.charts)
     }
     pub fn comment(&self, row: usize, col: usize) -> Option<&str> {
         let (r, c) = match &self.layout {

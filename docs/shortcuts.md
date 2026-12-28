@@ -31,12 +31,15 @@ Undo affects the open document. To check a file on disk, [find the saved copy](h
 | Action | macOS | Windows and Linux |
 | --- | --- | --- |
 | Find in a sheet or document preview | ⌘F | Ctrl+F |
+| Jump to the end of the filled cells in a sheet | ⌘ with an arrow | Ctrl with an arrow |
 | Select the current spreadsheet row with the grid in focus | Shift+Space | Shift+Space |
 | Check the selection before printing | ⌘P | Ctrl+P |
 | Bold, italic or underline in selected cells or Word text | ⌘B, ⌘I, ⌘U | Ctrl+B, Ctrl+I, Ctrl+U |
 | Edit the selected cell | F2 | F2 |
 | Fill the selected cells down | ⌘D | Ctrl+D |
 | Clear the selected cells | Delete | Delete |
+| Link in a cell of an Excel file | ⌘K | Ctrl+K |
+| Comment on a cell of an Excel file | Shift+F2 | Shift+F2 |
 | Undo in a sheet or Word copy | ⌘Z | Ctrl+Z |
 | Redo in a sheet or Word copy | ⌘⇧Z | Ctrl+Shift+Z or Ctrl+Y |
 | Add a link to selected Word text | ⌘K | Ctrl+K |

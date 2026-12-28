@@ -504,18 +504,9 @@ fn formula_matrix_matches_excel_across_all_supported_functions() {
     let ts_path =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/desktop/src/spreadsheet/functions.ts");
     let ts = std::fs::read_to_string(&ts_path).expect("read functions.ts");
-    let joined: String = ts
-        .split(".split(' ')")
-        .next()
-        .expect("list")
-        .lines()
-        .filter_map(|line| {
-            let a = line.find('\'')?;
-            let b = line.rfind('\'')?;
-            (b > a).then(|| &line[a + 1..b])
-        })
-        .collect();
-    let fn_names: Vec<&str> = joined.split_whitespace().collect();
+    let list = ts.split('`').nth(1).expect("list");
+    let fn_names: Vec<&str> = list.lines().filter_map(|line| Some(line.split_once('|')?.0)).collect();
+    assert!(fn_names.len() > 100, "{fn_names:?}");
     let missing: Vec<&&str> = fn_names
         .iter()
         .filter(|name| {

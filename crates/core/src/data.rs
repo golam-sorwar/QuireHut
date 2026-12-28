@@ -623,6 +623,11 @@ pub struct SheetLook {
     pub underline: bool,
     pub strike: bool,
     pub valign: String,
+    pub wrap: bool,
+    /// Degrees the text turns to the left. 255 stands for letters under one another.
+    pub turn: i32,
+    /// The lines at the top, right, bottom and left, such as `thin #000000`.
+    pub edges: [Option<String>; 4],
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

@@ -7,6 +7,7 @@ import type { OpenedFile } from '@/bindings/OpenedFile';
 import HighlightCells from './HighlightCells.vue';
 import SheetToolbar from './SheetToolbar.vue';
 import { nameOf, sheetMenus, styleOf, type CommandId, type Handler, type Handlers } from './commands';
+import type { StyleOf } from './borders';
 import { drawn } from './highlight';
 import { useEditing } from './useEditing';
 import WorkGrid from '@/components/grid/WorkGrid.vue';
@@ -154,7 +155,7 @@ const formatting = computed(() =>
         look: look.value,
         text: cell(props.view.selection.firstRow, props.view.selection.firstColumn),
         disabled: busy.value || !!draft.value,
-        apply: (style: ReturnType<typeof editor.value.appearance>) => void format(style),
+        apply: (style: StyleOf) => void format(style),
         insert: (name: string) => begin('=' + name + '('),
       }
     : undefined,
@@ -370,7 +371,7 @@ function style(r: number, c: number) {
     alignContent: look.place,
     whiteSpace: look.wrap ? 'pre-wrap' : undefined,
     overflowWrap: look.wrap ? 'anywhere' : undefined,
-    boxShadow: look.border ? 'inset 0 0 0 1px currentColor' : undefined,
+    ...look.images,
     fontStyle: look?.italic ? 'italic' : undefined,
     fontFamily: look?.font && /^[\p{L}\p{N} -]{1,80}$/u.test(look.font) ? look.font : undefined,
     fontSize: look.pixels ? Math.max(8, Math.min(128, Math.round((look.pixels * view.zoom) / 100))) + 'px' : undefined,

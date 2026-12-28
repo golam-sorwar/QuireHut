@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import SendTo from '@/components/work/SendTo.vue';
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
+import AppIcon from '@/components/AppIcon.vue';
 import SidePanel from '@/components/work/SidePanel.vue';
 import { copyText } from '@/lib/clipboard';
 import { gridText } from '@/components/grid/grid';
@@ -10,11 +11,16 @@ import { rememberOrigin } from '@/lib/sendTo/route';
 import type { DataTable } from '@/lib/data';
 import { readFailure } from './read';
 import {
+  MOST_VALUES,
   SUMMARY_DEFAULT_WIDTH,
   SUMMARY_MIN_WIDTH,
+  calcs,
   clampSummaryWidth,
+  percent,
   suggest,
+  together,
   type Aggregate,
+  type Calc,
   type Config,
   type Detail,
 } from './summary';
@@ -116,6 +122,7 @@ onBeforeUnmount(() => {
 });
 const config = ref<Config>({ ...(props.initial ?? suggest(props.headings)) });
 const result = shallowRef<Aggregate>();
+const others = shallowRef<Aggregate[]>([]);
 const formulaName = ref(config.value.calculated?.name ?? 'Total');
 const expression = ref(config.value.calculated?.expression ?? '');
 const dirty = computed(
@@ -151,7 +158,6 @@ const error = ref(''),
   first = ref(0);
 let turn = 0;
 const page = 20;
-const rows = computed(() => result.value?.rows.slice(first.value, first.value + page) ?? []);
 const label = (i: number) =>
   i === 0 ? 'All rows' : i === -1 ? (config.value.calculated?.name ?? 'Calculation') : (props.headings[i - 1] ?? '');
 const title = computed(
@@ -161,24 +167,62 @@ const title = computed(
     label(config.value.rows) +
     (config.value.columns ? ' and ' + label(config.value.columns) : ''),
 );
+const more = computed(() => config.value.more ?? []);
+const called = (values: number, calc: Calc) =>
+  calc === 'count' ? 'Count' : (percent(calc) ? '% ' : calcs.find((c) => c.id === calc)!.label + ' of ') + label(values);
+const figures = computed(() => {
+  const answer = result.value;
+  if (!answer) return;
+  const all = [{ values: config.value.values, calc: config.value.calc, answer }];
+  others.value.forEach((a, i) => all.push({ ...more.value[i]!, answer: a }));
+  return together(
+    all.map((m) => ({ name: called(m.values, m.calc), calc: m.calc, answer: m.answer })),
+    !!config.value.columns,
+  );
+});
+const rows = computed(() => figures.value?.rows.slice(first.value, first.value + page) ?? []);
+function addValue() {
+  const c = config.value;
+  const used = c.calc === 'count' && !more.value.length ? 'sum' : 'average';
+  config.value = { ...c, more: [...more.value, { values: Math.max(1, c.values), calc: used }] };
+}
+function setValue(i: number, next: { values?: number; calc?: Calc }) {
+  config.value = { ...config.value, more: more.value.map((m, j) => (j === i ? { ...m, ...next } : m)) };
+}
+function dropValue(i: number) {
+  config.value = { ...config.value, more: more.value.filter((_, j) => j !== i) };
+}
 const formatted = new Intl.NumberFormat(undefined, { maximumFractionDigits: 4 });
-function display(n: number | null) {
+function display(n: number | null, calc: Calc = config.value.calc) {
   if (n == null) return '—';
-  return formatted.format(n) + (config.value.calc === 'share' ? '%' : '');
+  return formatted.format(n) + (percent(calc) ? '%' : '');
 }
 watch(
   [() => ({ ...config.value }), () => props.scope] as const,
   async ([c]) => {
     const id = ++turn;
     result.value = undefined;
+    others.value = [];
     first.value = 0;
     error.value = copied.value = '';
     emit('change', c);
     try {
       saved.value = '';
       if (c.values === -1 && (!c.calculated || dirty.value || c.calc === 'count')) return;
-      const answer = c.values === -1 && props.compute && c.calculated ? await props.compute(c, c.calculated) : await props.run(c);
-      if (id === turn) result.value = answer;
+      const { more, ...main } = c;
+      const answer =
+        c.values === -1 && props.compute && c.calculated ? await props.compute(main, c.calculated) : await props.run(main);
+      const rest: Aggregate[] = [];
+      // One after the other, so a very large file is read by one of them at a time.
+      for (const m of more ?? []) {
+        if (id !== turn || !answer) return;
+        const next = await props.run({ ...main, calculated: undefined, ...m });
+        if (!next) return;
+        rest.push(next);
+      }
+      if (id !== turn) return;
+      others.value = rest;
+      result.value = answer;
     } catch (e) {
       if (id === turn) error.value = e instanceof Error && e.message.startsWith('Filter the rows') ? e.message : readFailure(e);
     }
@@ -188,28 +232,35 @@ watch(
 onBeforeUnmount(() => ++turn);
 function detail(row: string | null, column: string | null) {
   if (!config.value.rows) row = null;
-  emit('detail', { config: { ...config.value }, row, column });
+  const { more: _, ...main } = config.value;
+  emit('detail', { config: main, row, column });
+}
+/** What a number stands for, for a person who cannot see its row and column. */
+function shows(row: string | null, j: number, n: number) {
+  const head = figures.value!.heads[j]!;
+  const parts = [row == null ? 'Total' : row || 'empty'];
+  if (head.column != null || more.value.length) parts.push(head.text === '(Empty)' ? 'empty' : head.text);
+  return 'Show rows for ' + [...parts, display(n, head.calc)].join(', ');
 }
 function summaryRows() {
-  const p = result.value;
+  const p = figures.value;
   if (!p) return;
-  const cross = !!config.value.columns;
+  const line = (name: string, cells: (number | null)[]) => [name, ...cells.map((n, i) => display(n, p.heads[i]!.calc))];
   return [
-    [label(config.value.rows), ...(cross ? p.columns : []), 'Total'],
-    ...p.rows.map((r) => [r.label, ...(cross ? r.values.map(display) : []), display(r.total)]),
-    ['Total', ...(cross ? p.totals.map(display) : []), display(p.total)],
+    [label(config.value.rows), ...p.heads.map((h) => h.text)],
+    ...p.rows.map((r) => line(r.label, r.cells)),
+    line('Total', p.totals),
   ];
 }
 function asSheet(event: MouseEvent) {
-  const p = result.value;
+  const p = figures.value;
   if (!p) return;
-  const cross = !!config.value.columns;
-  const headers = [label(config.value.rows), ...(cross ? p.columns : []), 'Total'];
+  const headers = [label(config.value.rows), ...p.heads.map((h) => h.text)];
   // Keep the underlying numbers instead of parsing rounded, localised labels.
-  const text = (value: number | null) => (value == null ? '' : String(value) + (config.value.calc === 'share' ? '%' : ''));
-  const rows = [...p.rows, { label: 'Total', values: p.totals, total: p.total }].map((r, i) => ({
+  const text = (value: number | null, i: number) => (value == null ? '' : String(value) + (percent(p.heads[i]!.calc) ? '%' : ''));
+  const rows = [...p.rows, { label: 'Total', cells: p.totals }].map((r, i) => ({
     sourceRow: i + 2,
-    cells: [r.label, ...(cross ? r.values.map(text) : []), text(r.total)],
+    cells: [r.label, ...r.cells.map(text)],
   }));
   const table: DataTable = {
     sourceKind: 'clipboard',
@@ -227,7 +278,7 @@ function asSheet(event: MouseEvent) {
       return {
         name,
         index,
-        inferred: index && config.value.calc !== 'share' ? 'decimal' : 'text',
+        inferred: index && !percent(p.heads[index - 1]!.calc) ? 'decimal' : 'text',
         emptyCount: values.filter((v) => !v).length,
         hasLeadingZeros: values.some((v) => /^0\d/.test(v)),
         hasLongDigits: values.some((v) => /^\d{16,}$/.test(v)),
@@ -293,12 +344,9 @@ function swap(field: (typeof fields)[number]) {
       </label>
       <div class="pair">
         <select aria-label="Calculation" v-model="config.calc" class="select">
-          <option value="sum">Sum</option>
-          <option value="count" :disabled="config.values === -1">Count rows</option>
-          <option value="average">Average</option>
-          <option value="smallest">Smallest</option>
-          <option value="largest">Largest</option>
-          <option value="share">Share of sum</option>
+          <option v-for="c of calcs" :key="c.id" :value="c.id" :disabled="c.id === 'count' && config.values === -1">
+            {{ c.label }}
+          </option>
         </select>
         <select aria-label="Group row dates" v-model="config.period" class="select">
           <option value="display">As shown</option>
@@ -307,6 +355,33 @@ function swap(field: (typeof fields)[number]) {
           <option value="year">By year</option>
         </select>
       </div>
+      <template v-if="props.title === 'Summary'">
+        <div v-for="(m, i) of more" :key="i" class="pair" role="group" :aria-label="'Value ' + (i + 2)">
+          <select
+            class="select"
+            :aria-label="'Calculation of value ' + (i + 2)"
+            :value="m.calc"
+            @change="setValue(i, { calc: ($event.target as HTMLSelectElement).value as Calc })"
+          >
+            <option v-for="c of calcs" :key="c.id" :value="c.id">{{ c.label }}</option>
+          </select>
+          <select
+            class="select"
+            :aria-label="'Column of value ' + (i + 2)"
+            :value="m.values"
+            :disabled="m.calc === 'count'"
+            @change="setValue(i, { values: Number(($event.target as HTMLSelectElement).value) })"
+          >
+            <option v-for="(h, j) of headings" :key="j" :value="j + 1">{{ h }}</option>
+          </select>
+          <button class="btn quiet icon" :aria-label="'Remove value ' + (i + 2)" title="Remove" @click="dropValue(i)">
+            <AppIcon name="close" :size="15" />
+          </button>
+        </div>
+        <button v-if="more.length + 1 < MOST_VALUES" class="btn quiet add" @click="addValue">
+          <AppIcon name="plus" :size="15" /> Add a value
+        </button>
+      </template>
     </div>
     <form class="stack calculation" v-if="compute && config.values === -1" @submit.prevent="applyFormula">
       <label>New column name<input class="input" v-model="formulaName" required maxlength="64" :disabled="saving" /></label>
@@ -337,70 +412,50 @@ function swap(field: (typeof fields)[number]) {
     <template v-else>
       <p role="status" v-if="result.skipped">{{ result.skipped.toLocaleString() }} blank or non-numeric values left out.</p>
       <template v-if="props.title === 'Summary'">
-        <SendTo v-if="result.rows.length <= 98 && result.columns.length <= 14" :title="title" :table="summaryRows" />
+        <SendTo v-if="figures!.rows.length <= 98 && figures!.heads.length <= 15" :title="title" :table="summaryRows" />
         <div class="matrix scroll">
           <table>
             <thead>
               <tr>
                 <th :title="label(config.rows)">{{ label(config.rows) }}</th>
-                <template v-if="config.columns"
-                  ><th v-for="col of result.columns" :key="col" :title="col || '(Empty)'">{{ col || '(Empty)' }}</th></template
-                >
-                <th>Total</th>
+                <th v-for="(head, j) of figures!.heads" :key="j" :title="head.text">{{ head.text }}</th>
               </tr>
             </thead>
             <tbody>
               <tr v-for="row of rows" :key="row.label">
                 <th :title="row.label || '(Empty)'">{{ row.label || '(Empty)' }}</th>
-                <template v-if="config.columns">
-                  <td v-for="(n, j) of row.values" :key="j">
-                    <button
-                      v-if="n != null"
-                      :title="String(n)"
-                      :aria-label="
-                        'Show rows for ' + (row.label || 'empty') + ', ' + (result.columns[j] || 'empty') + ', ' + display(n)
-                      "
-                      @click="detail(row.label, result.columns[j]!)"
-                    >
-                      {{ display(n) }}
-                    </button>
-                    <span v-else>—</span>
-                  </td>
-                </template>
-                <td>
+                <td v-for="(n, j) of row.cells" :key="j">
                   <button
-                    v-if="row.total != null"
-                    :title="String(row.total)"
-                    :aria-label="'Show rows for ' + (row.label || 'empty') + ', ' + display(row.total)"
-                    @click="detail(row.label, null)"
+                    v-if="n != null"
+                    :title="String(n)"
+                    :aria-label="shows(row.label, j, n)"
+                    @click="detail(row.label, figures!.heads[j]!.column)"
                   >
-                    {{ display(row.total) }}</button><span v-else>—</span>
+                    {{ display(n, figures!.heads[j]!.calc) }}</button><span v-else>—</span>
                 </td>
               </tr>
             </tbody>
             <tfoot>
               <tr>
                 <th>Total</th>
-                <template v-if="config.columns"
-                  ><td v-for="(n, j) of result.totals" :key="j">
-                    <button
-                      v-if="n != null"
-                      :title="String(n)"
-                      :aria-label="'Show rows for Total, ' + (result.columns[j] || 'empty') + ', ' + display(n)"
-                      @click="detail(null, result.columns[j]!)"
-                    >
-                      {{ display(n) }}</button><span v-else>—</span>
-                  </td></template
-                >
-                <td :title="String(result.total ?? '')">{{ display(result.total) }}</td>
+                <td v-for="(n, j) of figures!.totals" :key="j" :title="String(n ?? '')">
+                  <button
+                    v-if="n != null && figures!.heads[j]!.column != null"
+                    :aria-label="shows(null, j, n)"
+                    @click="detail(null, figures!.heads[j]!.column)"
+                  >
+                    {{ display(n, figures!.heads[j]!.calc) }}</button><template v-else>{{
+                    display(n, figures!.heads[j]!.calc)
+                  }}</template>
+                </td>
               </tr>
             </tfoot>
           </table>
         </div>
-        <div v-if="result.rows.length > page" class="row">
+        <div v-if="figures!.rows.length > page" class="row">
           <button class="btn quiet" :disabled="!first" @click="first -= page">Previous</button
-          ><span>{{ first + 1 }}–{{ first + rows.length }} of {{ result.rows.length }}</span
-          ><button class="btn quiet" :disabled="first + page >= result.rows.length" @click="first += page">Next</button>
+          ><span>{{ first + 1 }}–{{ first + rows.length }} of {{ figures!.rows.length }}</span
+          ><button class="btn quiet" :disabled="first + page >= figures!.rows.length" @click="first += page">Next</button>
         </div>
         <p class="muted">{{ result.count.toLocaleString() }} rows. Click a number to see its rows.</p>
       </template>
@@ -522,6 +577,12 @@ select option {
   padding: 4px 8px;
   min-height: 30px;
   font-size: 13px;
+}
+.pair .btn {
+  flex: none;
+}
+.add {
+  justify-self: start;
 }
 .matrix {
   width: 100%;

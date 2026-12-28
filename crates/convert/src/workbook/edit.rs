@@ -15,10 +15,18 @@ use std::{
     path::Path,
 };
 use zip::{write::SimpleFileOptions, ZipArchive, ZipWriter};
+mod attach;
+pub use attach::checked as link_checked;
+pub use metadata::Count as StepCount;
 mod calculate;
 mod chart;
+mod figure;
 pub use chart::chart;
+pub(crate) use figure::listed as charts_of;
+pub use figure::{chart_checked, Figure, POINTS, SERIES};
 mod metadata;
+mod page;
+pub use page::name_checked;
 mod rename;
 pub use rename::rename_sheets;
 mod rules;
@@ -27,6 +35,8 @@ use calculate::Data;
 pub(crate) use structure::{shift_formula_changes, shift_rect, shift_sqref, Change};
 #[cfg(test)]
 mod advanced_tests;
+#[cfg(test)]
+mod rules_tests;
 mod statistics;
 pub(crate) mod styles;
 #[cfg(test)]
@@ -56,6 +66,9 @@ fn invalid() -> FfError {
 }
 fn unsupported() -> FfError {
     FfError::invalid("This workbook has protected or unsupported parts. Keep the original and export a table instead.")
+}
+pub fn protected() -> FfError {
+    FfError::invalid("This sheet is protected. Turn off its protection in the Data menu to change it.")
 }
 fn large() -> FfError {
     FfError::invalid("Choose a smaller workbook or change fewer cells at once.")
@@ -247,12 +260,12 @@ fn update_sheet(
     let doc = tree(src)?;
     let root = doc.root_element();
     let data = root.kid("sheetData").ok_or_else(unsupported)?;
-    if root.tag_name().namespace() != Some(NS)
-        || data.lookup_namespace_uri(None) != Some(NS)
-        || root.kid("sheetProtection").is_some()
-    {
+    if root.tag_name().namespace() != Some(NS) || data.lookup_namespace_uri(None) != Some(NS) {
         return Err(unsupported());
     }
+    let locked = root
+        .kid("sheetProtection")
+        .is_some_and(|p| p.at("sheet").is_some_and(crate::builtin::pack::on));
     // A caller can supply physical coordinates even when the grid omits
     // hidden or merged cells. Check every target against the original XML.
     let mut checks = 2_000_000usize;
@@ -325,6 +338,16 @@ fn update_sheet(
             let mut fill = String::new();
             for e in items {
                 let c = cells.get(&e.column).copied();
+                if locked {
+                    let style = c
+                        .and_then(|c| c.at("s"))
+                        .unwrap_or("0")
+                        .parse()
+                        .map_err(|_| invalid())?;
+                    if e.style.is_some() || !styles.unlocked(style) {
+                        return Err(protected());
+                    }
+                }
                 let text = cell_xml(src, c, e, results.get(&(n, e.column)), styles)?;
                 if let Some(node) = c {
                     changes.push((node.range(), text));
@@ -348,6 +371,9 @@ fn update_sheet(
                 }
             }
         } else {
+            if locked {
+                return Err(protected());
+            }
             let mut line = format!(r#"<row r="{n}">"#);
             for e in items {
                 line.push_str(&cell_xml(src, None, e, results.get(&(n, e.column)), styles)?);
@@ -573,7 +599,14 @@ fn collect_edits(raw: &Value) -> Result<BTreeMap<Coord, Edit>> {
     }
     Ok(by_cell)
 }
-fn prepare(bytes: &[u8], name: &str, params: &Value, out: Option<&Path>) -> Result<Value> {
+/// `block` has the cells of a large paste, which are more than a list of edits may have.
+fn prepare(
+    bytes: &[u8],
+    name: &str,
+    params: &Value,
+    block: Option<BTreeMap<Coord, Edit>>,
+    out: Option<&Path>,
+) -> Result<Value> {
     let kind = super::kind(bytes, name)?;
     let parse_edits = |item: &Value| {
         if (out.is_none() || params["sheets"].is_array() || item["steps"].as_array().is_some_and(|s| !s.is_empty()))
@@ -596,6 +629,8 @@ fn prepare(bytes: &[u8], name: &str, params: &Value, out: Option<&Path>) -> Resu
             }
         }
         BTreeMap::new()
+    } else if let Some(block) = block {
+        block
     } else {
         parse_edits(params)?
     };
@@ -663,19 +698,25 @@ fn prepare(bytes: &[u8], name: &str, params: &Value, out: Option<&Path>) -> Resu
         .values()
         .find(|r| !r.outside && r.kind == "styles")
         .map(|r| r.target.clone());
-    let style_src = if sheets
+    let restyled = sheets
         .values()
         .flat_map(|m| m.values())
-        .any(|e| e.style.is_some() || e.kind.as_deref() == Some("formula"))
-    {
-        style_path
-            .as_deref()
-            .map(|p| changed.get(p).cloned().map_or_else(|| read_text(&mut book, p), Ok))
-            .transpose()?
+        .any(|e| e.style.is_some() || e.kind.as_deref() == Some("formula"));
+    let style_src = style_path
+        .as_deref()
+        .map(|p| changed.get(p).cloned().map_or_else(|| read_text(&mut book, p), Ok))
+        .transpose();
+    // Values alone never change the formats. These only tell then which cells of a protected sheet are open.
+    let style_src = if restyled {
+        style_src?
     } else {
-        None
+        style_src.unwrap_or_default()
     };
-    let mut styles = styles::Styles::new(style_src.as_deref())?;
+    let mut styles = if restyled {
+        styles::Styles::new(style_src.as_deref())?
+    } else {
+        styles::Styles::known(style_src.as_deref())
+    };
     let mut reply = Value::Null;
     let mut replies = Vec::new();
     let mut expected_saved: Vec<SavedSheet> = Vec::new();
@@ -766,7 +807,36 @@ pub fn run(source: &Path, name: &str, params: &Value, out: Option<&Path>) -> Res
     if data.len() > SIZE || serde_json::to_vec(params).map_err(|_| invalid())?.len() > 900_000 {
         return Err(large());
     }
-    prepare(&data, name, params, out)
+    prepare(&data, name, params, None, out)
+}
+/// Writes the cells of a large pasted block into a copy of an Excel file. They were read by `store::block`.
+pub fn paste(
+    source: &Path,
+    name: &str,
+    sheet: &str,
+    cells: Vec<(usize, usize, &'static str, String)>,
+    out: &Path,
+) -> Result<Value> {
+    let mut data = vec![];
+    File::open(source)?.take((SIZE + 1) as u64).read_to_end(&mut data)?;
+    if data.len() > SIZE {
+        return Err(large());
+    }
+    let block = cells
+        .into_iter()
+        .map(|(row, column, kind, value)| {
+            let edit = Edit {
+                row,
+                column,
+                kind: Some(kind.to_owned()),
+                value,
+                ..Default::default()
+            };
+            ((row, column), edit)
+        })
+        .collect();
+    let params = json!({"sheet":sheet,"editsAfterLayout":true});
+    prepare(&data, name, &params, Some(block), Some(out))
 }
 
 pub fn calculate_store(store: &super::store::Store, edits: &Value) -> Result<Value> {
@@ -1081,7 +1151,7 @@ pub fn shift_foreign_entries(entries: &Entries, step: &Value, target_sheet: &str
 
 /// Keep an earlier overlay step (hide, merge, freeze, rule, list, fill) at the
 /// coordinates the user sees now after a row/column movement step.
-pub fn shift_overlay_step(overlay: &Value, step: &Value) -> Result<Option<Value>> {
+pub fn shift_overlay_step(overlay: &Value, step: &Value, sheet: &str) -> Result<Option<Value>> {
     let Some(ch) = step_change(step)? else {
         return Ok(Some(overlay.clone()));
     };
@@ -1103,7 +1173,7 @@ pub fn shift_overlay_step(overlay: &Value, step: &Value) -> Result<Option<Value>
                 }
             }
         }
-        Some("merge" | "unmerge" | "choiceList" | "colourRule") => {
+        Some("merge" | "unmerge" | "choiceList" | "colourRule" | "dataCheck" | "clearRules" | "link" | "note") => {
             let (k1, k2) = if ch.row {
                 ("firstRow", "lastRow")
             } else {
@@ -1127,7 +1197,11 @@ pub fn shift_overlay_step(overlay: &Value, step: &Value) -> Result<Option<Value>
             }
             next[k1] = json!(nlo);
             next[k2] = json!(nhi);
+            if let Some(place) = overlay["address"].as_str().and_then(|a| a.strip_prefix('#')) {
+                next["address"] = json!(format!("#{}", ch.scoped(place, sheet, false)?));
+            }
         }
+        Some("chart") => return figure::follow(overlay, ch),
         Some("freeze") => {
             let key = if ch.row { "rows" } else { "columns" };
             let count = overlay[key].as_u64().unwrap_or(0) as usize;

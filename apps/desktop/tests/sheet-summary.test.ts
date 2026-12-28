@@ -2,6 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils';
 import { afterEach, expect, it, vi } from 'vitest';
 import LargeWorkbook from '@/spreadsheet/LargeWorkbook.vue';
 import SummaryPanel from '@/spreadsheet/SummaryPanel.vue';
+import type { Config } from '@/spreadsheet/summary';
 const call = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/bridge', async (real) => ({ ...(await real<typeof import('@/lib/bridge')>()), call }));
 const pivot = {
@@ -103,6 +104,49 @@ it('recalculates after an option changes, ignoring the previous response', async
   await flushPromises();
   expect(w.get('tfoot').text()).toContain('55');
   expect(w.get('tfoot').text()).not.toContain('160');
+});
+
+it('shows several values side by side, also groups that only one of them has', async () => {
+  const run = vi.fn(async (c: Config) => {
+    if (c.calc === 'sum') return pivot;
+    const rows = [
+      { label: 'Limerick', values: [75, 25], total: 100 },
+      { label: 'Kerry', values: [null, 100], total: 100 },
+    ];
+    return { ...pivot, columns: ['paid', 'open'], rows, totals: [81.25, 18.75], total: 100 };
+  });
+  const w = mount(SummaryPanel, { props: { title: 'Summary', headings: ['campus', 'status', 'total'], run } });
+  clear.push(() => w.unmount());
+  await flushPromises();
+  await w.get('.add').trigger('click');
+  await w.get('[aria-label="Calculation of value 2"]').setValue('shareRow');
+  await flushPromises();
+  expect(run.mock.lastCall?.[0]).toMatchObject({ rows: 1, columns: 2, values: 3, calc: 'shareRow' });
+  expect(run.mock.lastCall?.[0].more).toBeUndefined();
+  const heads = w.findAll('thead th').map((t) => t.text());
+  expect(heads).toEqual([
+    'campus',
+    'paid · Sum of total',
+    'paid · % total',
+    'open · Sum of total',
+    'open · % total',
+    'Total · Sum of total',
+    'Total · % total',
+  ]);
+  const lines = w.findAll('tbody tr').map((t) => t.findAll('th, td').map((c) => c.text()));
+  expect(lines).toEqual([
+    ['Cork', '100', '—', '20', '—', '120', '—'],
+    ['Limerick', '30', '75%', '10', '25%', '40', '100%'],
+    ['Kerry', '—', '—', '—', '100%', '—', '100%'],
+  ]);
+  expect(w.get('tfoot').text()).toContain('81.25%');
+  await w.get('button[aria-label="Show rows for Limerick, paid · % total, 75%"]').trigger('click');
+  expect(w.emitted('detail')?.[0]).toEqual([
+    { config: { rows: 1, columns: 2, values: 3, calc: 'sum', period: 'display' }, row: 'Limerick', column: 'paid' },
+  ]);
+  await w.get('[aria-label="Remove value 2"]').trigger('click');
+  await flushPromises();
+  expect(w.findAll('thead th').map((t) => t.text())).toEqual(['campus', 'paid', 'open', 'Total']);
 });
 
 it('projects only filtered visible fields from a pasted table and restores it after drill down', async () => {

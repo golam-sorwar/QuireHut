@@ -268,6 +268,7 @@ pub(super) fn carry(book: &mut Book, changed: &mut HashMap<String, String>, old:
     let sheets: Vec<String> = book.sheets.iter().map(|(_, path)| path.clone()).collect();
     let known: HashSet<String> = sheets.iter().map(|s| s.to_lowercase()).collect();
     let mut formulas = sheets;
+    let mut charts = Vec::new();
     let mut budget = 256usize << 20;
     for path in book.pack.names() {
         let path = path.to_lowercase();
@@ -301,6 +302,18 @@ pub(super) fn carry(book: &mut Book, changed: &mut HashMap<String, String>, old:
         }
         let text = metadata::part(book, changed, &path)?;
         budget = budget.checked_sub(text.len()).ok_or_else(large)?;
+        if path.starts_with("xl/charts/chart") {
+            // A chart names its cells in formulas. One that uses the sheet in another way is not guessed at.
+            // The new name can contain the old one, so another name stands in for it while the rest is checked.
+            let rest = sheet(&text, old, "\u{e000}")?;
+            let next = sheet(&text, old, new)?;
+            if !uses(rest.as_ref().unwrap_or(&text), old) {
+                if let Some(next) = next {
+                    charts.push((path, next));
+                }
+                continue;
+            }
+        }
         if uses(&text, old) {
             return Err(refuse(if path.starts_with("xl/chart") {
                 "a chart that uses this sheet"
@@ -318,5 +331,6 @@ pub(super) fn carry(book: &mut Book, changed: &mut HashMap<String, String>, old:
             changed.insert(path, next);
         }
     }
+    changed.extend(charts);
     Ok(())
 }

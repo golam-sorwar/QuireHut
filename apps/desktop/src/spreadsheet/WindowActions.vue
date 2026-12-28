@@ -6,9 +6,7 @@ import type { GridRange } from '@/components/grid/grid';
 import type { DataTable } from '@/bindings/DataTable';
 import { AppError, call } from '@/lib/bridge';
 import { invokeDataCommand, defaultImportOptions, type TransformStep } from '@/lib/data';
-import ModalDialog from '@/components/ModalDialog.vue';
 import SidePanel from '@/components/work/SidePanel.vue';
-import { printRows } from './find/selection';
 import { readFailure } from './read';
 import { tables } from './open';
 import type { windowEditor } from './windowEditor';
@@ -36,10 +34,7 @@ const column = ref(1),
   preview = ref<{ count: number; examples: { row: number; value: string }[] }>(),
   saved = ref<TransformStep[]>([]);
 const all = ref(false),
-  format = ref('xlsx'),
-  repeatHeading = ref(false),
-  pageRows = ref(0);
-const height = computed(() => props.range.lastRow - props.range.firstRow + 1);
+  format = ref('xlsx');
 const width = computed(() => props.range.lastColumn - props.range.firstColumn + 1);
 const selected = computed(() => Math.max(0, props.range.lastRow - Math.max(props.range.firstRow - 1, props.heading)));
 watch(
@@ -88,21 +83,6 @@ async function read(r: number, c: number, h: number, w: number) {
     }
   }
   return rows;
-}
-function print() {
-  void perform(async () => {
-    const area = { ...props.range },
-      title = props.file.name + ' · ' + props.sheet,
-      h = height.value,
-      w = width.value;
-    const rows = await read(area.firstRow, area.firstColumn, h, w);
-    const headings = repeatHeading.value ? props.headings.slice(area.firstColumn - 1, area.lastColumn) : undefined;
-    const limit = Number(pageRows.value);
-    if (!Number.isInteger(limit) || limit < 0 || limit > 10000)
-      throw Error('Choose a whole number of rows between 0 and 10,000.');
-    await printRows(title, h, w, (r, c) => rows[r]!.values[c]!, headings, limit);
-    emit('close');
-  });
 }
 function exportCopy() {
   void perform(async () => {
@@ -199,23 +179,7 @@ function repeat() {
 }
 </script>
 <template>
-  <ModalDialog v-if="panel === 'Print'" title="Print selection" @close="emit('close')">
-    <form class="stack" @submit.prevent="print">
-      <strong>{{ sheet }} · {{ address }}</strong>
-      <p>
-        {{ height.toLocaleString() }} visible {{ height === 1 ? 'row' : 'rows' }} · {{ width.toLocaleString() }}
-        {{ width === 1 ? 'column' : 'columns' }}.
-      </p>
-      <label><input v-model="repeatHeading" type="checkbox" /> Repeat heading on every page</label>
-      <label>Rows per page (0 for automatic)<input class="input" type="number" v-model="pageRows" min="0" max="10000" /></label>
-      <p v-if="error" role="alert">{{ error }}</p>
-      <div class="row">
-        <button class="btn" type="button" @click="emit('close')">Cancel</button>
-        <button class="btn primary" type="submit" autofocus :disabled="busy">Print</button>
-      </div>
-    </form>
-  </ModalDialog>
-  <SidePanel v-else-if="['Compare', 'Save a copy', 'Clean'].includes(panel)" :title="panel" @close="emit('close')">
+  <SidePanel v-if="['Compare', 'Save a copy', 'Clean'].includes(panel)" :title="panel" @close="emit('close')">
     <div class="stack">
       <form v-if="panel === 'Save a copy'" class="stack" @submit.prevent="exportCopy">
         <label

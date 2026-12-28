@@ -1,0 +1,555 @@
+//! What a sheet says besides its cells: colour rules, checks for what is typed, the page for printing and protection.
+//! It is read from the file and never guessed. A rule that can't be judged here stays in the file and is not shown.
+use super::store::Store;
+use crate::builtin::{
+    conditions::{judge, Effect},
+    ink::{Rgb, Rule as Line},
+    numbers,
+    pack::{on, tree, El, Step},
+    xlsx::{area, cell_at, iso, Formats},
+};
+use ff_core::{FfError, Result, SheetKind};
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashMap};
+
+/// The parts of a worksheet that are kept while it is read. All of them together are small in an honest file.
+const PARTS: [&str; 10] = [
+    "sheetPr",
+    "sheetProtection",
+    "conditionalFormatting",
+    "dataValidations",
+    "printOptions",
+    "pageMargins",
+    "pageSetup",
+    "headerFooter",
+    "rowBreaks",
+    "colBreaks",
+];
+const MOST: usize = 2 << 20;
+/// Cells that all rules of a sheet may look at together. More would make each change slow.
+const CELLS: usize = 1_000_000;
+
+/// Puts the wanted parts of a sheet together again while its tags pass by.
+#[derive(Default)]
+pub(super) struct Kept {
+    xml: String,
+    depth: usize,
+    /// Extensions name spaces of their own and are left out.
+    skipped: usize,
+    full: bool,
+}
+impl Kept {
+    pub fn see(&mut self, tag: &str, open: bool, attrs: &str, body: &str) {
+        if self.depth == 0 && (!open || !PARTS.contains(&tag)) || self.full {
+            return;
+        }
+        if self.skipped > 0 || tag == "extLst" {
+            if open {
+                self.skipped += 1;
+            } else {
+                self.skipped -= 1;
+            }
+            return;
+        }
+        if open {
+            self.depth += 1;
+            self.xml.push('<');
+            self.xml.push_str(tag);
+            for (name, value) in attributes(attrs) {
+                self.xml.push(' ');
+                self.xml.push_str(name);
+                self.xml.push('=');
+                self.xml.push_str(value);
+            }
+            self.xml.push('>');
+        } else {
+            self.xml.push_str(body);
+            self.xml.push_str("</");
+            self.xml.push_str(tag);
+            self.xml.push('>');
+            self.depth -= 1;
+        }
+        self.full = self.xml.len() > MOST;
+    }
+}
+/// The attributes without a name space, each with its quotes.
+fn attributes(tag: &str) -> Vec<(&str, &str)> {
+    let mut rest = tag.split_once(char::is_whitespace).map_or("", |(_, r)| r);
+    let mut out = vec![];
+    while let Some((name, after)) = rest.split_once('=') {
+        let after = after.trim_start();
+        let Some(quote) = after.chars().next().filter(|c| matches!(c, '"' | '\'')) else {
+            break;
+        };
+        let Some(end) = after[1..].find(quote) else { break };
+        let name = name.trim();
+        if !name.contains(':') && name != "xmlns" {
+            out.push((name, &after[..end + 2]));
+        }
+        rest = &after[end + 2..];
+    }
+    out
+}
+
+#[derive(Serialize, Clone, Default, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Tone {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fill: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub colour: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bold: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub italic: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub underline: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub strike: Option<bool>,
+    /// The part of the cell that is filled, its colour, and whether the number is hidden.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bar: Option<(f64, String, bool)>,
+}
+fn hex([r, g, b]: Rgb) -> String {
+    format!("#{r:02x}{g:02x}{b:02x}")
+}
+
+pub(super) struct Rule {
+    areas: Vec<[usize; 4]>,
+    xml: String,
+}
+#[derive(Debug, Clone)]
+struct Check {
+    areas: Vec<[usize; 4]>,
+    kind: String,
+    how: String,
+    first: String,
+    second: String,
+    title: String,
+    message: String,
+    hint: String,
+    stops: bool,
+    blank: bool,
+}
+#[derive(Default)]
+pub(super) struct Aside {
+    rules: Vec<Rule>,
+    /// What the colours of the rules mean in this workbook.
+    colours: HashMap<String, Rgb>,
+    looks: Vec<Tone>,
+    checks: Vec<Check>,
+    page: Value,
+    /// Set when the sheet is protected, and whether a password is needed to change that.
+    protected: Option<bool>,
+    /// Cell formats that may be changed on a protected sheet.
+    unlocked: Vec<bool>,
+    /// Names with what they stand for, as the workbook writes them.
+    pub names: Vec<(String, String)>,
+}
+fn key(e: El) -> String {
+    e.attributes().map(|a| format!("{}={} ", a.name(), a.value())).collect()
+}
+fn areas(e: El) -> Vec<[usize; 4]> {
+    let list = e.at("sqref").unwrap_or("").split_whitespace();
+    list.take(5000).filter_map(area).collect()
+}
+impl Aside {
+    pub fn read(kept: Kept, formats: &Formats, styles: Option<&str>, names: Vec<(String, String)>) -> Self {
+        let mut out = Self::default();
+        let (print, names) = names.into_iter().partition(|(n, _)| n.starts_with("_xlnm."));
+        out.names = names;
+        if kept.full {
+            return out;
+        }
+        let text = format!("<sheet>{}</sheet>", kept.xml);
+        let Ok(doc) = tree(&text) else { return out };
+        let root = doc.root_element();
+        let mut rules: Vec<(i64, Rule)> = vec![];
+        for group in root.kids("conditionalFormatting") {
+            for r in group.kids("cfRule").take(1000) {
+                if rules.len() < 1000 {
+                    let xml = text[r.range()].to_owned();
+                    let areas = areas(group);
+                    rules.push((r.whole("priority").unwrap_or(0), Rule { areas, xml }));
+                }
+                for c in r.descendants().filter(|n| n.is("color")) {
+                    if let Some(rgb) = formats.colour(c) {
+                        out.colours.insert(key(c), rgb);
+                    }
+                }
+            }
+        }
+        rules.sort_by_key(|r| r.0);
+        out.rules = rules.into_iter().map(|r| r.1).collect();
+        out.looks = formats.tones();
+        let list = root.kid("dataValidations").into_iter();
+        for c in list.flat_map(|l| l.kids("dataValidation")).take(5000) {
+            let say = |k: &str| c.at(k).unwrap_or("").to_owned();
+            let formula = |k: &str| c.kid(k).map(|f| f.words()).unwrap_or_default();
+            out.checks.push(Check {
+                areas: areas(c),
+                kind: say("type"),
+                how: c.at("operator").unwrap_or("between").to_owned(),
+                first: formula("formula1"),
+                second: formula("formula2"),
+                title: say("errorTitle"),
+                message: say("error"),
+                hint: if c.at("showInputMessage").is_some_and(on) {
+                    say("prompt")
+                } else {
+                    String::new()
+                },
+                stops: c.at("showErrorMessage").is_some_and(on) && c.at("errorStyle").is_none_or(|s| s == "stop"),
+                blank: c.at("allowBlank").is_some_and(on),
+            });
+        }
+        out.page = page(root, print);
+        out.protected = root
+            .kid("sheetProtection")
+            .filter(|p| p.at("sheet").is_some_and(on))
+            .map(|p| p.at("password").is_some() || p.at("hashValue").is_some());
+        if let Some(doc) = styles.and_then(|s| tree(s).ok()) {
+            let list = doc.root_element().kid("cellXfs").into_iter();
+            let open = |x: El| x.kid("protection").and_then(|p| p.at("locked")).is_some_and(|v| !on(v));
+            out.unlocked = list.flat_map(|l| l.kids("xf")).take(70_000).map(open).collect();
+        }
+        out
+    }
+    pub fn summary(&self) -> Value {
+        let areas = |list: &[[usize; 4]]| list.iter().take(20).map(|a| a.map(|n| n + 1)).collect::<Vec<_>>();
+        json!({
+            "protected": self.protected.is_some(),
+            "password": self.protected == Some(true),
+            "page": self.page,
+            "names": self.names.iter().take(500).collect::<Vec<_>>(),
+            "rules": self.rules.iter().take(100).map(|r| areas(&r.areas)).collect::<Vec<_>>(),
+            "checks": self.checks.iter().take(100).map(|c| areas(&c.areas)).collect::<Vec<_>>(),
+        })
+    }
+}
+/// Millimetres of an inch, as pages are set in most of the world.
+const INCH: f64 = 25.4;
+fn mm(inches: f64) -> f64 {
+    (inches * INCH * 10.).round() / 10.
+}
+pub(crate) const PAPERS: [(&str, i64); 6] = [
+    ("letter", 1),
+    ("legal", 5),
+    ("a3", 8),
+    ("a4", 9),
+    ("a5", 11),
+    ("tabloid", 3),
+];
+fn page(root: El, print: Vec<(String, String)>) -> Value {
+    let (mut print_area, mut rows, mut columns) = (None, None, None);
+    for (name, target) in &print {
+        for part in target.split(',') {
+            let cells = part.rsplit('!').next().unwrap_or("").replace('$', "");
+            let Some((a, b)) = cells.split_once(':') else { continue };
+            if name.ends_with("Area") {
+                print_area = area(&cells).map(|a| a.map(|n| n + 1));
+            } else if let (Ok(a), Ok(b)) = (a.parse::<usize>(), b.parse::<usize>()) {
+                rows = Some([a, b]);
+            } else if let (Some(a), Some(b)) = (cell_at(&format!("{a}1")), cell_at(&format!("{b}1"))) {
+                columns = Some([a.1 + 1, b.1 + 1]);
+            }
+        }
+    }
+    let setup = root.kid("pageSetup");
+    let at = |k: &str| setup.and_then(|p| p.whole(k));
+    let size = at("paperSize");
+    let paper = PAPERS.iter().find(|(_, n)| Some(*n) == size).map(|p| p.0);
+    let fits = root
+        .path("sheetPr/pageSetUpPr")
+        .and_then(|p| p.at("fitToPage"))
+        .is_some_and(on);
+    let margins = root.kid("pageMargins");
+    let margin = |k: &str, d: f64| mm(margins.and_then(|m| m.number(k)).unwrap_or(d).clamp(0., 10.));
+    let options = root.kid("printOptions");
+    let yes = |k: &str| options.and_then(|o| o.at(k)).is_some_and(on);
+    let texts = root.kid("headerFooter");
+    let text = |k: &str| texts.and_then(|t| t.kid(k)).map(|t| t.words()).unwrap_or_default();
+    let breaks = |k: &str| -> Vec<i64> {
+        let list = root.kid(k).into_iter().flat_map(|b| b.kids("brk"));
+        list.take(1000).filter_map(|b| b.whole("id")).collect()
+    };
+    json!({
+        "paper": paper,
+        "landscape": setup.and_then(|p| p.at("orientation")) == Some("landscape"),
+        "scale": at("scale").unwrap_or(100).clamp(10, 400),
+        "fit": fits.then(|| [at("fitToWidth").unwrap_or(1), at("fitToHeight").unwrap_or(1)]),
+        "margins": [margin("top", 0.75), margin("right", 0.7), margin("bottom", 0.75), margin("left", 0.7)],
+        "grid": yes("gridLines"),
+        "headings": yes("headings"),
+        "centre": [yes("horizontalCentered"), yes("verticalCentered")],
+        "across": setup.and_then(|p| p.at("pageOrder")) == Some("overThenDown"),
+        "first": setup.filter(|p| p.at("useFirstPageNumber").is_some_and(on)).and_then(|p| p.whole("firstPageNumber")),
+        "header": sections(&text("oddHeader")),
+        "footer": sections(&text("oddFooter")),
+        "breaks": breaks("rowBreaks"),
+        "columnBreaks": breaks("colBreaks"),
+        "area": print_area,
+        "titleRows": rows,
+        "titleColumns": columns,
+    })
+}
+/// The left, middle and right text of a header. Nothing when it has fonts or pictures, which can't be shown here.
+fn sections(text: &str) -> Option<[String; 3]> {
+    let mut out = [String::new(), String::new(), String::new()];
+    let mut now = 1;
+    let mut rest = text.chars();
+    while let Some(c) = rest.next() {
+        if c != '&' {
+            out[now].push(c);
+            continue;
+        }
+        match rest.next()?.to_ascii_uppercase() {
+            'L' => now = 0,
+            'C' => now = 1,
+            'R' => now = 2,
+            '&' => out[now].push('&'),
+            c => out[now].push_str(FIELDS.iter().find(|f| f.0 == c)?.1),
+        }
+    }
+    Some(out)
+}
+pub(crate) const FIELDS: [(char, &str); 6] = [
+    ('P', "{page}"),
+    ('N', "{pages}"),
+    ('A', "{sheet}"),
+    ('F', "{file}"),
+    ('D', "{date}"),
+    ('T', "{time}"),
+];
+
+/// How a typed value compares with the bounds of a check.
+fn compared(how: &str, v: f64, a: f64, b: Option<f64>) -> Option<bool> {
+    Some(match how {
+        "between" => v >= a && v <= b?,
+        "notBetween" => v < a || v > b?,
+        "equal" => v == a,
+        "notEqual" => v != a,
+        "greaterThan" => v > a,
+        "lessThan" => v < a,
+        "greaterThanOrEqual" => v >= a,
+        "lessThanOrEqual" => v <= a,
+        _ => return None,
+    })
+}
+impl Store {
+    fn aside(&self) -> Option<&Aside> {
+        self.excel.as_ref().map(|e| &e.aside)
+    }
+    pub fn aside_summary(&self) -> Value {
+        self.aside().map_or(Value::Null, Aside::summary)
+    }
+    pub fn protected(&self) -> bool {
+        self.aside().is_some_and(|a| a.protected.is_some())
+    }
+    /// Whether a cell of a protected sheet may be changed all the same.
+    pub fn unlocked(&self, row: usize, col: usize) -> bool {
+        let Some((r, c)) = self.in_file(row, col) else {
+            return false;
+        };
+        let Some(excel) = &self.excel else { return true };
+        excel.aside.unlocked.get(excel.style_at(r, c)).copied().unwrap_or(false)
+    }
+    fn check_of(&self, row: usize, col: usize) -> Option<&Check> {
+        let (r, c) = self.in_file(row, col)?;
+        let inside = |a: &[usize; 4]| (a[0]..=a[2]).contains(&r) && (a[1]..=a[3]).contains(&c);
+        self.aside()?.checks.iter().find(|k| k.areas.iter().any(inside))
+    }
+    /// The values a cell can be given: the words of a list, or the cells of this sheet it names.
+    fn choices(&self, check: &Check) -> Option<Vec<String>> {
+        if check.kind != "list" {
+            return None;
+        }
+        let from = check.first.trim();
+        if let Some(words) = from.strip_prefix('"').and_then(|f| f.strip_suffix('"')) {
+            return Some(words.split(',').map(|w| w.trim().to_owned()).collect());
+        }
+        let own = from.rsplit_once('!').is_none_or(|(sheet, _)| {
+            let sheet = sheet
+                .strip_prefix('\'')
+                .and_then(|s| s.strip_suffix('\''))
+                .unwrap_or(sheet);
+            sheet.replace("''", "'") == self.source_name()
+        });
+        let [a, b, c, d] = area(&from.rsplit('!').next()?.replace('$', "")).filter(|_| own)?;
+        let last = c.min(self.rows().saturating_sub(1));
+        if self.moved() || (last + 1).saturating_sub(a).saturating_mul(d + 1 - b) > 1000 {
+            return None;
+        }
+        let cells = (a..=last).flat_map(|r| (b..=d).map(move |c| (r, c)));
+        Some(
+            cells
+                .map(|(r, c)| self.value(r, c).into_owned())
+                .filter(|v| !v.is_empty())
+                .collect(),
+        )
+    }
+    /// What the screen shows about the check of a cell.
+    pub fn check_shown(&self, row: usize, col: usize) -> Value {
+        let Some(check) = self.check_of(row, col) else {
+            return Value::Null;
+        };
+        json!({"kind":check.kind,"how":check.how,"from":check.first,"to":check.second,"title":check.title,
+            "message":check.message,"hint":check.hint,"choices":self.choices(check)})
+    }
+    /// Refuses a value that the check of its cell does not allow. A check that can't be judged here lets it pass.
+    pub fn check_typed(&self, row: usize, col: usize, kind: &str, value: &str) -> Result<()> {
+        let Some(check) = self.check_of(row, col).filter(|c| c.stops) else {
+            return Ok(());
+        };
+        // The result of a formula is checked by Excel neither.
+        if kind == "clear" || kind == "formula" || value.trim().is_empty() && check.blank {
+            return Ok(());
+        }
+        let number = value.trim().parse::<f64>().ok().filter(|v| v.is_finite());
+        let day = || match kind {
+            "date" => iso(value, self.late()),
+            "number" => number,
+            _ => None,
+        };
+        let bound = |f: &str| f.trim().parse::<f64>().ok();
+        let judge = |v: Option<f64>| match (v, bound(&check.first)) {
+            (_, None) => None,
+            (None, _) => Some(false),
+            (Some(v), Some(a)) => compared(&check.how, v, a, bound(&check.second)),
+        };
+        let fits = match check.kind.as_str() {
+            "list" => self.choices(check).map(|list| list.iter().any(|v| v == value)),
+            "whole" => judge(number.filter(|v| v.fract() == 0. && kind == "number")),
+            "decimal" => judge(number.filter(|_| kind == "number")),
+            "textLength" => judge(Some(value.encode_utf16().count() as f64)),
+            "date" => judge(day()),
+            _ => None,
+        };
+        if fits != Some(false) {
+            return Ok(());
+        }
+        let own = [check.title.trim(), check.message.trim()];
+        let own: Vec<&str> = own.into_iter().filter(|s| !s.is_empty()).collect();
+        Err(FfError::invalid(if own.is_empty() {
+            self.expected(check)
+        } else {
+            own.join(": ")
+        }))
+    }
+    fn expected(&self, check: &Check) -> String {
+        let show = |f: &str| match f.trim().parse::<f64>() {
+            Ok(n) if check.kind == "date" => numbers::show(n, "yyyy-mm-dd", self.late()).text,
+            _ => f.trim().to_owned(),
+        };
+        let what = match check.kind.as_str() {
+            "list" => return "Choose a value from the list for this cell.".into(),
+            "whole" => "a whole number",
+            "decimal" => "a number",
+            "date" => "a date",
+            _ => "text with a length",
+        };
+        let (a, b) = (show(&check.first), show(&check.second));
+        let how = match check.how.as_str() {
+            "notBetween" => format!("outside {a} to {b}"),
+            "equal" => format!("of {a}"),
+            "notEqual" => format!("other than {a}"),
+            "greaterThan" => format!("above {a}"),
+            "lessThan" => format!("below {a}"),
+            "greaterThanOrEqual" => format!("of at least {a}"),
+            "lessThanOrEqual" => format!("of at most {a}"),
+            _ => format!("from {a} to {b}"),
+        };
+        format!("This cell takes {what} {how}.")
+    }
+    /// The colours that the rules of this sheet give to its cells now.
+    pub fn tones(&self) -> BTreeMap<(usize, usize), Tone> {
+        let mut out: BTreeMap<(usize, usize), (Tone, bool)> = BTreeMap::new();
+        let Some(aside) = self.aside().filter(|a| !a.rules.is_empty()) else {
+            return BTreeMap::new();
+        };
+        let rows = self.view_rows();
+        let cols = self.view_columns();
+        let mut budget = CELLS;
+        for rule in &aside.rules {
+            let mut at = vec![];
+            for a in &rule.areas {
+                let r = rows.iter().filter(|(r, _)| (a[0]..=a[2]).contains(r));
+                let c: Vec<usize> = cols
+                    .iter()
+                    .filter(|(c, _)| (a[1]..=a[3]).contains(c))
+                    .map(|c| c.1)
+                    .collect();
+                for &(_, r) in r {
+                    at.extend(c.iter().map(|&c| (r, c)));
+                    if at.len() > budget {
+                        break;
+                    }
+                }
+            }
+            let Some(rest) = budget.checked_sub(at.len()) else {
+                break;
+            };
+            budget = rest;
+            let Ok(doc) = tree(&rule.xml) else { continue };
+            let number = |&(r, c): &(usize, usize)| {
+                let raw = self.raw(r, c).trim();
+                let first = raw.as_bytes().first()?;
+                // Most cells are told apart without copying them.
+                if !first.is_ascii_digit() && !b"-.+".contains(first) {
+                    return None;
+                }
+                let value = raw.parse::<f64>().ok().or_else(|| iso(raw, self.late()));
+                value
+                    .filter(|v| v.is_finite() && matches!(self.details(r, c).kind, SheetKind::Number | SheetKind::Date))
+            };
+            let words = |&(r, c): &(usize, usize)| self.value(r, c).into_owned();
+            let colour = |e: El| aside.colours.get(&key(e)).copied();
+            let Ok(judged) = judge(doc.root_element(), &at, number, words, colour) else {
+                continue;
+            };
+            let look = judged.style.and_then(|i| aside.looks.get(i));
+            for (p, effect) in judged.effects {
+                let (tone, done) = out.entry(p).or_default();
+                if *done {
+                    continue;
+                }
+                match effect {
+                    Effect::Fill(c) => {
+                        tone.fill.get_or_insert_with(|| hex(c));
+                    }
+                    Effect::Bar { share, colour, bare } => {
+                        tone.bar.get_or_insert((share.clamp(0., 1.), hex(colour), bare));
+                    }
+                    Effect::Look => {
+                        if let Some(l) = look {
+                            tone.fill = tone.fill.take().or_else(|| l.fill.clone());
+                            tone.colour = tone.colour.take().or_else(|| l.colour.clone());
+                            tone.bold = tone.bold.or(l.bold);
+                            tone.italic = tone.italic.or(l.italic);
+                            tone.underline = tone.underline.or(l.underline);
+                            tone.strike = tone.strike.or(l.strike);
+                        }
+                        *done = judged.stop;
+                    }
+                }
+            }
+        }
+        out.into_iter().map(|(p, (tone, _))| (p, tone)).collect()
+    }
+}
+impl Formats {
+    /// The looks that rules can give, without lines and shades.
+    fn tones(&self) -> Vec<Tone> {
+        let looks = self.changed_looks().map(|(set, look, fill)| Tone {
+            fill: fill.map(hex),
+            colour: set[4].then(|| hex(look.colour)),
+            bold: set[0].then_some(look.bold),
+            italic: set[1].then_some(look.italic),
+            underline: set[2].then_some(look.under != Line::None),
+            strike: set[3].then_some(look.strike != Line::None),
+            bar: None,
+        });
+        looks.collect()
+    }
+}

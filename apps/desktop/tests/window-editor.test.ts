@@ -23,7 +23,8 @@ function start() {
   let revision = 0,
     release = () => {};
   const asked: string[] = [];
-  const held = { next: false };
+  const held = { next: false },
+    reopened: string[] = [];
   const ask = vi.fn(async (name: string) => {
     asked.push(name);
     if (name === 'draft') return { edits: [{ row: 1, column: 1, value: 'a' }] };
@@ -48,6 +49,7 @@ function start() {
           message: ref(''),
           allowed: () => true,
           refresh: async () => {},
+          reopen: async (name: string) => void reopened.push(name),
           replaced: () => {},
         } as Parameters<typeof windowEditor>[0]);
         return () => h('div');
@@ -55,7 +57,7 @@ function start() {
     }),
   );
   const edit = () => editor.run(() => editor.change([{ row: 1, column: 1, value: 'a' }]));
-  return { w, editor, asked, edit, held, ask, release: () => release() };
+  return { w, editor, asked, reopened, edit, held, ask, release: () => release() };
 }
 beforeEach(() => {
   settings.keepUnsaved = true;
@@ -140,4 +142,27 @@ it('saves once when Save is pressed while an edit finishes', async () => {
   expect([await first, await again]).toEqual([true, false]);
   expect(s.asked.filter((n) => n === 'save')).toHaveLength(1);
   s.w.unmount();
+});
+it('shows a new sheet at once and keeps one recovery copy for the whole workbook', async () => {
+  vi.useFakeTimers();
+  const s = start();
+  await s.edit();
+  await vi.advanceTimersByTimeAsync(2000);
+  const drafts = () =>
+    call.mock.calls.filter(([, a]) => a?.kind === 'sheet.draft').map(([, a]) => [a.params.act, a.params.sheet]);
+  expect(drafts()).toContainEqual(['save', 'List']);
+  s.ask.mockImplementationOnce(async () => ({ revision: 9, reopen: 'New' }) as never);
+  await s.editor.layout({ op: 'addSheet', name: 'New' });
+  expect(s.reopened).toEqual(['New']);
+  expect(s.editor.state.value?.revision).toBe(9);
+  s.editor.state.value = { ...s.editor.state.value!, stages: 1, dirty: true };
+  s.ask.mockImplementationOnce(async () => ({ edits: [], steps: [{ op: 'book', stages: [], sheets: [] }] }) as never);
+  await s.editor.checkpoint();
+  await vi.advanceTimersByTimeAsync(10);
+  expect(drafts().slice(-2)).toEqual([
+    ['save', '*'],
+    ['clear', 'List'],
+  ]);
+  s.w.unmount();
+  vi.useRealTimers();
 });

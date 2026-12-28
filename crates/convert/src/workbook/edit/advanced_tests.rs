@@ -257,6 +257,7 @@ fn names_and_saved_unknown_values_survive_changes_to_two_sheets() {
             {"sheet":"Data","edits":[{"row":2,"column":1,"kind":"formula","value":"=Tax+5"}]},
             {"sheet":"Rates","edits":[{"row":1,"column":1,"kind":"number","value":"8"}]}
         ]}),
+        None,
         Some(&dest),
     )
     .unwrap();
@@ -274,13 +275,14 @@ fn names_and_saved_unknown_values_survive_changes_to_two_sheets() {
         .contains("<v>8</v>"));
 }
 
-fn steps(file: &[u8], sheet: &str, steps: Value) -> Result<Vec<u8>> {
+pub(super) fn steps(file: &[u8], sheet: &str, steps: Value) -> Result<Vec<u8>> {
     let dir = tempfile::tempdir()?;
     let out = dir.path().join("copy.xlsx");
     prepare(
         file,
         "test.xlsx",
         &json!({"sheet":sheet,"steps":steps,"edits":[]}),
+        None,
         Some(&out),
     )?;
     Ok(std::fs::read(out)?)
@@ -477,12 +479,34 @@ fn renaming_a_sheet_updates_formulas_names_rules_and_links_and_nothing_else() {
     assert_eq!(s.raw(0, 0), "5");
 }
 #[test]
+fn a_chart_follows_the_new_name_of_its_sheet() {
+    let chart = "<c><t>Data</t><f>data!$A$1</f><f>&#68;ata!$B$1</f><f>Other!$A$1</f></c>";
+    let file = two_sheets(NUMBER, NUMBER, "", &[("xl/charts/chart1.xml", chart)]);
+    for (name, written) in [("Budget", "Budget"), ("My Data", "'My Data'")] {
+        let out = steps(&file, "Data", json!([{"op":"renameSheet","name":name}])).unwrap();
+        let mut book = Book::open(&out).unwrap();
+        assert_eq!(
+            read_text(&mut book, "xl/charts/chart1.xml").unwrap(),
+            format!("<c><t>Data</t><f>{written}!$A$1</f><f>{written}!$B$1</f><f>Other!$A$1</f></c>")
+        );
+    }
+}
+#[test]
 fn a_sheet_keeps_its_name_when_something_else_uses_it() {
     let formula = |f: &str| format!(r#"<sheetData><row r="1"><c r="A1"><f>{f}</f><v>1</v></c></row></sheetData>"#);
     let with = |path: &str, text: &str| two_sheets(NUMBER, NUMBER, "", &[(path, text)]);
     for (file, reason) in [
-        (with("xl/charts/chart1.xml", "<c><f>data!$A$1</f></c>"), "a chart"),
-        (with("xl/charts/chart1.xml", "<c><f>&#68;ata!$A$1</f></c>"), "a chart"),
+        (
+            with(
+                "xl/charts/chart1.xml",
+                r#"<c><f>data!$A$1</f><s from="Data!$A$1"/></c>"#,
+            ),
+            "a chart",
+        ),
+        (
+            with("xl/charts/chart1.xml", r#"<c><s from="&#68;ata!$A$1"/></c>"#),
+            "a chart",
+        ),
         (
             with("xl/pivotCache/pivotCacheDefinition1.xml", r#"<s sheet="Data"/>"#),
             "a pivot table",
@@ -715,12 +739,13 @@ fn the_windowed_editor_resolves_names_and_local_qualified_whole_columns() {
     assert_eq!(v["results"][0]["value"], 12.);
     assert_eq!(v["updated"][0]["value"], 6.);
     assert_eq!(v["pending"], 0);
-    let unchanged = prepare(&file, "t.xlsx", &json!({"sheet":"Data","edits":[]}), None).unwrap();
+    let unchanged = prepare(&file, "t.xlsx", &json!({"sheet":"Data","edits":[]}), None, None).unwrap();
     assert_eq!(unchanged["recalculated"], 1);
     assert!(prepare(
         &file,
         "t.xlsx",
         &json!({"sheet":"Data","edits":[]}),
+        None,
         Some(&tempfile::tempdir().unwrap().path().join("not-used.xlsx"))
     )
     .is_err());
@@ -922,4 +947,330 @@ fn bulk_paste_fill_and_replace_over_ten_thousand_cells_store_as_one_step() {
     assert_eq!(fill_step.cell_count(), 11_999);
     s.set_bulk(vec![fill_step]);
     assert_eq!(s.raw(12_000, 1), "11999");
+}
+
+pub(super) fn parts_of(bytes: &[u8]) -> HashMap<String, String> {
+    let mut zip = ZipArchive::new(Cursor::new(bytes.to_vec())).unwrap();
+    (0..zip.len())
+        .map(|i| {
+            let mut file = zip.by_index(i).unwrap();
+            let name = file.name().unwrap().into_owned();
+            let mut text = String::new();
+            file.read_to_string(&mut text).unwrap();
+            (name, text)
+        })
+        .collect()
+}
+fn at(op: &str, row: usize, column: usize, key: &str, text: &str) -> Value {
+    json!({"op":op,"firstRow":row,"lastRow":row,"firstColumn":column,"lastColumn":column,key:text})
+}
+#[test]
+fn links_and_comments_are_added_changed_moved_and_removed() {
+    let open = |bytes: &[u8]| {
+        super::super::store::Store::open(Cursor::new(bytes.to_vec()), "a.xlsx", "Data", &Default::default()).unwrap()
+    };
+    let source = from_text(SOURCE, "csv", &Default::default()).unwrap();
+    let first = steps(
+        &source,
+        "Data",
+        json!([
+            at("link", 2, 1, "address", "https://example.com/a?b=1&c=2"),
+            at("link", 3, 1, "address", "#Data!A5"),
+            at("note", 2, 2, "text", "Ask <Kim> & check\nthe sum"),
+            at("note", 4, 1, "text", "Second")
+        ]),
+    )
+    .unwrap();
+    let store = open(&first);
+    assert_eq!(store.link(1, 0), Some("https://example.com/a?b=1&c=2"));
+    assert_eq!(store.link(2, 0), Some("#Data!A5"));
+    assert_eq!(store.link(3, 0), None);
+    assert_eq!(store.comment(1, 1), Some("Ask <Kim> & check\nthe sum"));
+    assert_eq!(store.comment(3, 0), Some("Second"));
+    let parts = parts_of(&first);
+    assert_eq!(parts["xl/drawings/vmlDrawing1.vml"].matches("<v:shape ").count(), 2);
+    assert_eq!(parts["[Content_Types].xml"].matches("Extension=\"vml\"").count(), 1);
+    // A row above takes both along, and so does the place a link leads to.
+    let moved = steps(&first, "Data", json!([{"op":"insertRow","at":2}])).unwrap();
+    let store = open(&moved);
+    assert_eq!(store.link(1, 0), None);
+    assert_eq!(store.link(2, 0), Some("https://example.com/a?b=1&c=2"));
+    assert_eq!(store.link(3, 0), Some("#Data!A6"));
+    assert_eq!(store.comment(2, 1), Some("Ask <Kim> & check\nthe sum"));
+    let drawing = &parts_of(&moved)["xl/drawings/vmlDrawing1.vml"];
+    assert!(drawing.contains("<x:Row>2</x:Row>") && drawing.contains("<x:Row>4</x:Row>"));
+    let gone = steps(&moved, "Data", json!([{"op":"deleteRow","at":3}])).unwrap();
+    let store = open(&gone);
+    assert_eq!((store.link(2, 0), store.comment(2, 1)), (Some("#Data!A5"), None));
+    assert_eq!(
+        parts_of(&gone)["xl/drawings/vmlDrawing1.vml"]
+            .matches("<v:shape ")
+            .count(),
+        1
+    );
+    // Other words keep the same comment, and an empty one takes it away.
+    let last = steps(
+        &first,
+        "Data",
+        json!([
+            at("note", 2, 2, "text", "Done"),
+            at("note", 4, 1, "text", ""),
+            at("link", 2, 1, "address", "")
+        ]),
+    )
+    .unwrap();
+    let store = open(&last);
+    assert_eq!((store.comment(1, 1), store.comment(3, 0)), (Some("Done"), None));
+    assert_eq!((store.link(1, 0), store.link(2, 0)), (None, Some("#Data!A5")));
+    assert_eq!(
+        parts_of(&last)["xl/drawings/vmlDrawing1.vml"]
+            .matches("<v:shape ")
+            .count(),
+        1
+    );
+    for bad in [
+        "javascript:alert(1)",
+        "file:///etc/passwd",
+        "https://",
+        "http://a b",
+        "#",
+        "\\\\server\\x",
+    ] {
+        assert!(
+            steps(&source, "Data", json!([at("link", 2, 1, "address", bad)])).is_err(),
+            "{bad}"
+        );
+    }
+}
+#[test]
+fn a_border_changes_only_the_sides_that_were_chosen_and_text_turns() {
+    let source = from_text(SOURCE, "csv", &Default::default()).unwrap();
+    let look = |bytes: &[u8]| {
+        let store =
+            super::super::store::Store::open(Cursor::new(bytes.to_vec()), "a.xlsx", "Data", &Default::default())
+                .unwrap();
+        let cell = store.details(1, 0);
+        store.looks()[cell.look].clone()
+    };
+    let style = |bytes: &[u8], style: Value| {
+        super::tests::save(bytes, "a.xlsx", "Data", json!([{"row":2,"column":1,"style":style}]))
+            .unwrap()
+            .1
+    };
+    let first = style(
+        &source,
+        json!({"borderTop":"thick #aa0000","borderLeft":"dashed #0000ff","turn":-45,"wrap":true,"bold":true}),
+    );
+    let seen = look(&first);
+    let line = |s: &str| Some(s.to_owned());
+    assert_eq!(seen.edges, [line("thick #aa0000"), None, None, line("dashed #0000ff")]);
+    assert_eq!((seen.turn, seen.wrap, seen.bold), (-45, true, true));
+    let second = look(&style(
+        &first,
+        json!({"borderTop":"none","borderBottom":"double #00aa00","turn":255}),
+    ));
+    assert_eq!(
+        second.edges,
+        [None, None, line("double #00aa00"), line("dashed #0000ff")]
+    );
+    assert_eq!((second.turn, second.wrap), (255, true));
+    // Unfinished work from an earlier version still says yes or no for all sides.
+    assert_eq!(
+        look(&style(&first, json!({"border":true}))).edges,
+        [(); 4].map(|()| line("thin #000000"))
+    );
+    assert_eq!(
+        look(&style(&first, json!({"border":false}))).edges,
+        [None, None, None, None]
+    );
+    for bad in [
+        json!({"borderTop":"wavy"}),
+        json!({"borderTop":"thin red"}),
+        json!({"turn":100}),
+    ] {
+        assert!(super::tests::save(&first, "a.xlsx", "Data", json!([{"row":2,"column":1,"style":bad}])).is_err());
+    }
+}
+
+#[test]
+fn a_chart_is_written_read_changed_moved_with_its_cells_and_removed() {
+    let open = |bytes: &[u8]| {
+        let store =
+            super::super::store::Store::open(Cursor::new(bytes.to_vec()), "a.xlsx", "Data", &Default::default());
+        store.unwrap().charts().to_vec()
+    };
+    let source = from_text(
+        b"Month,Sales,Costs\nJan,10,5\nFeb,20,8\nMar,15,9\n",
+        "csv",
+        &Default::default(),
+    )
+    .unwrap();
+    let look = json!({"kind":"Column","title":"Sales & <costs>","firstRow":1,"lastRow":4,"firstColumn":1,"lastColumn":3,
+        "across":false,"names":true,"labels":true,"colours":["#12704d","#d89627"],"values":true,"legend":true,"trend":true,
+        "xTitle":"Month","yTitle":"Euro","min":0.0,"max":40.5});
+    let place = json!({"row":2,"column":5,"x":12.0,"y":3.0,"width":480.0,"height":288.0});
+    let chart = |id: usize, place: &Value, look: &Value| json!({"op":"chart","id":id,"place":place,"look":look});
+    let first = steps(&source, "Data", json!([chart(1, &place, &look)])).unwrap();
+    let list = open(&first);
+    assert_eq!(list.len(), 1);
+    assert_eq!(
+        (&list[0]["look"], &list[0]["place"], &list[0]["own"]),
+        (&look, &place, &json!(true))
+    );
+    let parts = parts_of(&first);
+    let xml = &parts["xl/charts/chart1.xml"];
+    assert!(xml.contains("<c:f>&apos;Data&apos;!$B$2:$B$4</c:f>") || xml.contains("<c:f>'Data'!$B$2:$B$4</c:f>"));
+    assert!(parts["[Content_Types].xml"].contains("drawingml.chart+xml"));
+    // Every kind is read as it was written, also with a series in each row.
+    for kind in ["Bar", "Column", "Stacked", "Line", "Area", "Pie", "Scatter"] {
+        for across in [false, true] {
+            let mut next = look.clone();
+            next["kind"] = json!(kind);
+            next["across"] = json!(across);
+            next["trend"] = json!(kind == "Line");
+            if kind == "Pie" {
+                next[if across { "lastRow" } else { "lastColumn" }] = json!(2);
+                for key in ["min", "max"] {
+                    next[key] = json!(null);
+                }
+                next["xTitle"] = json!("");
+                next["yTitle"] = json!("");
+            }
+            let made = steps(&source, "Data", json!([chart(7, &place, &next)])).unwrap();
+            let read = open(&made);
+            assert_eq!(
+                (&read[0]["look"], &read[0]["own"]),
+                (&next, &json!(true)),
+                "{kind} {across}"
+            );
+        }
+    }
+    // Rows and columns take the chart and its cells along.
+    let moved = steps(
+        &first,
+        "Data",
+        json!([{"op":"insertRow","at":1},{"op":"insertRow","at":4},{"op":"insertColumn","at":2}]),
+    )
+    .unwrap();
+    let list = open(&moved);
+    let mut want = look.clone();
+    (want["firstRow"], want["lastRow"], want["lastColumn"]) = (json!(2), json!(6), json!(4));
+    assert_eq!(
+        (&list[0]["place"]["row"], &list[0]["place"]["column"]),
+        (&json!(3), &json!(6))
+    );
+    assert_eq!((&list[0]["look"], &list[0]["own"]), (&want, &json!(true)));
+    let rows = steps(
+        &first,
+        "Data",
+        json!([{"op":"insertRow","at":1},{"op":"deleteRow","at":3}]),
+    )
+    .unwrap();
+    let list = open(&rows);
+    assert_eq!(list[0]["look"]["lastRow"], 4);
+    assert_eq!(list[0]["own"], true);
+    // A second chart, another look for the first and a new place for it.
+    let mut line = look.clone();
+    line["kind"] = json!("Line");
+    let wide = json!({"row":9,"column":1,"x":0.0,"y":0.0,"width":600.0,"height":200.0});
+    let both = steps(
+        &first,
+        "Data",
+        json!([chart(1, &wide, &line), chart(2, &place, &look), {"op":"insertRow","at":1}]),
+    )
+    .unwrap();
+    let list = open(&both);
+    assert_eq!(list.len(), 2);
+    assert_eq!(
+        (&list[0]["look"]["kind"], &list[0]["place"]["row"]),
+        (&json!("Line"), &json!(10))
+    );
+    let last = steps(&both, "Data", json!([{"op":"chart","id":1}])).unwrap();
+    assert_eq!(open(&last).len(), 1);
+    let parts = parts_of(&last);
+    assert!(!parts.contains_key("xl/charts/chart1.xml") && parts.contains_key("xl/charts/chart2.xml"));
+    assert!(!parts["[Content_Types].xml"].contains("/xl/charts/chart1.xml"));
+    // A new name of the sheet goes to its charts.
+    let named = steps(&first, "Data", json!([{"op":"renameSheet","name":"It's new"}])).unwrap();
+    let store =
+        super::super::store::Store::open(Cursor::new(named), "a.xlsx", "It's new", &Default::default()).unwrap();
+    assert_eq!(
+        (&store.charts()[0]["look"], &store.charts()[0]["own"]),
+        (&look, &json!(true))
+    );
+    for (key, value) in [
+        ("kind", json!("Radar")),
+        ("lastRow", json!(5000)),
+        ("lastColumn", json!(40)),
+        ("firstRow", json!(0)),
+        ("colours", json!(["red"])),
+        ("min", json!(50)),
+        ("title", json!("a\u{1}")),
+    ] {
+        let mut wrong = look.clone();
+        wrong[key] = value;
+        assert!(
+            steps(&source, "Data", json!([chart(1, &place, &wrong)])).is_err(),
+            "{key}"
+        );
+    }
+}
+#[test]
+fn a_chart_of_another_program_can_be_moved_and_removed_but_not_written_again() {
+    let source = from_text(b"Month,Sales\nJan,10\nFeb,20\n", "csv", &Default::default()).unwrap();
+    let look = json!({"kind":"Column","title":"Sales","firstRow":1,"lastRow":3,"firstColumn":1,"lastColumn":2,"names":true,"labels":true});
+    let place = json!({"row":2,"column":5,"width":480,"height":288});
+    let made = steps(
+        &source,
+        "Data",
+        json!([{"op":"chart","id":1,"place":place,"look":look}]),
+    )
+    .unwrap();
+    let foreign: Vec<(String, Vec<u8>)> = parts_of(&made)
+        .into_iter()
+        .map(|(name, text)| {
+            let text = match name.as_str() {
+                "xl/charts/chart1.xml" => text.replace(r#"<c:gapWidth val="60"/>"#, r#"<c:gapWidth val="219"/>"#),
+                "xl/drawings/drawing1.xml" => {
+                    let (a, rest) = text.split_once("<xdr:ext ").unwrap();
+                    let (_, b) = rest.split_once("/>").unwrap();
+                    let to = "<xdr:to><xdr:col>9</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>16</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>";
+                    format!("{a}{to}{b}").replace("oneCellAnchor", "twoCellAnchor")
+                }
+                _ => text,
+            };
+            (name, text.into_bytes())
+        })
+        .collect();
+    let foreign = package(&foreign).unwrap();
+    let open = |bytes: &[u8]| {
+        let store =
+            super::super::store::Store::open(Cursor::new(bytes.to_vec()), "a.xlsx", "Data", &Default::default());
+        store.unwrap().charts().to_vec()
+    };
+    let list = open(&foreign);
+    assert_eq!(
+        (&list[0]["own"], &list[0]["look"]["kind"]),
+        (&json!(false), &json!("Column"))
+    );
+    assert!(list[0]["place"]["width"].as_f64().unwrap() > 200. && list[0]["place"]["height"] == 300.0);
+    let said = steps(&foreign, "Data", json!([{"op":"chart","id":1,"look":look}])).unwrap_err();
+    assert!(said.to_string().contains("another program"));
+    let to = json!({"row":6,"column":2,"x":4.0,"y":0.0,"width":500.0,"height":300.0});
+    let moved = steps(
+        &foreign,
+        "Data",
+        json!([{"op":"chart","id":1,"place":to},{"op":"insertRow","at":1}]),
+    )
+    .unwrap();
+    assert_eq!(open(&moved)[0]["place"]["row"], 7);
+    assert_eq!(open(&moved)[0]["place"]["width"], 500.0);
+    assert!(parts_of(&moved)["xl/charts/chart1.xml"].contains(r#"gapWidth val="219""#));
+    // The far corner moves too.
+    let shifted = steps(&foreign, "Data", json!([{"op":"insertRow","at":1}])).unwrap();
+    assert!(parts_of(&shifted)["xl/drawings/drawing1.xml"].contains("<xdr:row>17</xdr:row>"));
+    assert_eq!(
+        open(&steps(&foreign, "Data", json!([{"op":"chart","id":1}])).unwrap()).len(),
+        0
+    );
 }

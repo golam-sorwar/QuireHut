@@ -122,10 +122,10 @@ async function sheetTabs({ page, home, out, post, answer, view, shot }) {
   await pane.getByRole('tab', { name: 'Spring visits', exact: true, selected: true }).waitFor();
   await options('Spring visits', 'Duplicate…');
   await page.getByRole('dialog', { name: 'Duplicate this sheet' }).getByRole('button', { name: 'Duplicate', exact: true }).click();
-  await pane.getByRole('tab', { name: 'Spring visits copy, New', exact: true }).waitFor();
+  await pane.getByRole('tab', { name: 'Spring visits copy', exact: true, selected: true }).waitFor();
   await button('New sheet').click();
   await page.getByRole('dialog', { name: 'New sheet' }).getByRole('button', { name: 'Add sheet', exact: true }).click();
-  await pane.getByRole('tab', { name: 'Sheet1, New', exact: true }).waitFor();
+  await pane.getByRole('tab', { name: 'Sheet1', exact: true, selected: true }).waitFor();
   await shot('workbook-tabs');
   await answer(target);
   await button('Save a copy').click();

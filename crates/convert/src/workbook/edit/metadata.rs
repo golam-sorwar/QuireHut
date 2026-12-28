@@ -1,7 +1,7 @@
 //! Change only the requested worksheet layout or sheet list. Relationships
 //! attached to complex sheets are never detached or copied by approximation.
 use super::*;
-use crate::ooxml::{HEAD, REL};
+use crate::ooxml::REL;
 use structure::Change;
 const TYPES: &str = "[Content_Types].xml";
 const RELS: &str = "xl/_rels/workbook.xml.rels";
@@ -28,8 +28,83 @@ pub(super) enum Operation {
         first_column: usize,
         last_column: usize,
         kind: String,
+        #[serde(default)]
         value: String,
+        /// The upper end, for values between two numbers.
+        #[serde(default)]
+        other: String,
+        #[serde(default)]
         fill: String,
+        /// From the smallest to the largest value.
+        #[serde(default)]
+        colours: Vec<String>,
+    },
+    DataCheck {
+        first_row: usize,
+        last_row: usize,
+        first_column: usize,
+        last_column: usize,
+        kind: String,
+        #[serde(default)]
+        how: String,
+        #[serde(default)]
+        from: String,
+        #[serde(default)]
+        to: String,
+        #[serde(default)]
+        title: String,
+        #[serde(default)]
+        message: String,
+    },
+    /// Takes the colour rules and the checks of these cells away.
+    ClearRules {
+        first_row: usize,
+        last_row: usize,
+        first_column: usize,
+        last_column: usize,
+        /// "colours", "checks", or both when nothing is said.
+        #[serde(default)]
+        what: String,
+    },
+    /// Without cells the name goes.
+    Name {
+        name: String,
+        #[serde(default)]
+        area: Option<[usize; 4]>,
+    },
+    /// How wide columns are, in pixels, starting with this one.
+    ColumnWidths {
+        at: usize,
+        widths: Vec<f64>,
+    },
+    PageSetup {
+        page: Box<page::Page>,
+    },
+    Protect {
+        on: bool,
+    },
+    /// Only the first cell is used. A block says where it goes when rows or columns move.
+    Link {
+        first_row: usize,
+        last_row: usize,
+        first_column: usize,
+        last_column: usize,
+        address: String,
+    },
+    Note {
+        first_row: usize,
+        last_row: usize,
+        first_column: usize,
+        last_column: usize,
+        text: String,
+    },
+    /// Without a place and a look the chart goes.
+    Chart {
+        id: usize,
+        #[serde(default)]
+        place: Option<figure::Place>,
+        #[serde(default)]
+        look: Option<Box<figure::Figure>>,
     },
     Freeze {
         rows: usize,
@@ -142,7 +217,35 @@ fn rebase(actions: &mut [Operation]) -> Result<()> {
                     last_column,
                     ..
                 }
+                | Link {
+                    first_row,
+                    last_row,
+                    first_column,
+                    last_column,
+                    ..
+                }
+                | Note {
+                    first_row,
+                    last_row,
+                    first_column,
+                    last_column,
+                    ..
+                }
                 | ColourRule {
+                    first_row,
+                    last_row,
+                    first_column,
+                    last_column,
+                    ..
+                }
+                | DataCheck {
+                    first_row,
+                    last_row,
+                    first_column,
+                    last_column,
+                    ..
+                }
+                | ClearRules {
                     first_row,
                     last_row,
                     first_column,
@@ -169,6 +272,7 @@ fn rebase(actions: &mut [Operation]) -> Result<()> {
                         return Err(ambiguous());
                     }
                 }
+                Chart { .. } | Name { .. } | PageSetup { .. } | ColumnWidths { .. } => return Err(ambiguous()),
                 _ => {}
             }
         }
@@ -232,7 +336,10 @@ pub(super) fn split_plan(plan: Plan) -> (Plan, Plan) {
         let mut mv = Vec::new();
         let mut ov = Vec::new();
         for op in ops {
-            if is_movement(&op) {
+            // A sheet has to be open before its cells can change, and is closed after that.
+            if matches!(op, Operation::Protect { on: false }) {
+                mv.insert(0, op);
+            } else if is_movement(&op) {
                 mv.push(op);
             } else {
                 ov.push(op);
@@ -258,9 +365,32 @@ pub(super) fn new_name(steps: &[Operation]) -> Option<&str> {
         _ => None,
     })
 }
+/// How many changes of the layout one copy can take. They are asked for while a person works, so nobody finds out
+/// only when saving.
+#[derive(Default)]
+pub struct Count {
+    small: usize,
+    other: usize,
+}
+impl Count {
+    pub fn add(&mut self, step: &Value) -> Result<()> {
+        let (seen, most) = if matches!(step["op"].as_str(), Some("link" | "note")) {
+            (&mut self.small, 512)
+        } else {
+            (&mut self.other, 128)
+        };
+        *seen += 1;
+        if *seen > most {
+            return Err(FfError::invalid(
+                "This copy has as many changes as it can take. Save it and open the saved copy to go on.",
+            ));
+        }
+        Ok(())
+    }
+}
 pub(super) fn plan(params: &Value, default: &str, live: bool) -> Result<Plan> {
     let mut list = Vec::new();
-    let mut count = 0;
+    let mut count = Count::default();
     for item in params["sheets"]
         .as_array()
         .map(Vec::as_slice)
@@ -273,9 +403,8 @@ pub(super) fn plan(params: &Value, default: &str, live: bool) -> Result<Plan> {
         if actions.is_empty() {
             continue;
         }
-        count += actions.len();
-        if count > 128 {
-            return Err(large());
+        for step in item["steps"].as_array().into_iter().flatten() {
+            count.add(step)?;
         }
         if actions.iter().any(|op| matches!(op, Operation::DeleteSheet))
             && (actions.len() > 1 || item["edits"].as_array().is_some_and(|a| !a.is_empty()))
@@ -358,9 +487,10 @@ fn hide_row(src: &str, root: El, at: usize) -> Result<String> {
     }
     patch(src, vec![(data.range(), append_to(src, data, &new, &[])?)])
 }
-fn hide_col(src: &str, root: El, at: usize) -> Result<String> {
+fn set_col(src: &str, root: El, at: usize, set: &[(&str, &str)]) -> Result<String> {
     check(at, false)?;
-    let new = format!(r#"<col min="{at}" max="{at}" hidden="1"/>"#);
+    let said: String = set.iter().map(|(k, v)| format!(r#" {k}="{v}""#)).collect();
+    let new = format!(r#"<col min="{at}" max="{at}"{said}/>"#);
     let Some(cols) = root.kid("cols") else {
         let pos = root.kid("sheetData").ok_or_else(unsupported)?.range().start;
         return patch(src, vec![(pos..pos, format!("<cols>{new}</cols>"))]);
@@ -390,10 +520,10 @@ fn hide_col(src: &str, root: El, at: usize) -> Result<String> {
             found = true;
         }
         if (min..=max).contains(&at) {
-            let span = |a: usize, b: usize, hidden: bool| {
+            let span = |a: usize, b: usize, here: bool| {
                 let mut attrs = vec![("min", Some(a.to_string())), ("max", Some(b.to_string()))];
-                if hidden {
-                    attrs.push(("hidden", Some("1".into())))
+                if here {
+                    attrs.extend(set.iter().map(|&(k, v)| (k, Some(v.to_owned()))));
                 }
                 append_to(src, col, "", &attrs)
             };
@@ -611,15 +741,19 @@ fn layout(src: &str, op: &Operation, sheet: &str) -> Result<Option<(String, Hash
     use Operation::*;
     let d = tree(src)?;
     let root = d.root_element();
-    if root.lookup_namespace_uri(None) != Some(NS) || root.kid("sheetProtection").is_some() {
+    if root.lookup_namespace_uri(None) != Some(NS) {
         return Err(unsupported());
+    }
+    // Names and the printed page can change on a protected sheet, as in Excel.
+    if root.kid("sheetProtection").is_some() && !matches!(op, Protect { .. } | PageSetup { .. } | Name { .. }) {
+        return Err(protected());
     }
     let result = match *op {
         Freeze { rows, columns } => (freeze(src, root, rows, columns)?, HashSet::new()),
         Unfreeze => (freeze(src, root, 0, 0)?, HashSet::new()),
         HideRow { at } => (hide_row(src, root, at)?, HashSet::new()),
         UnhideRow { at } => (unhide_row(src, root, at)?, HashSet::new()),
-        HideColumn { at } => (hide_col(src, root, at)?, HashSet::new()),
+        HideColumn { at } => (set_col(src, root, at, &[("hidden", "1")])?, HashSet::new()),
         UnhideColumn { at } => (unhide_col(src, root, at)?, HashSet::new()),
         Merge {
             first_row,
@@ -676,12 +810,12 @@ fn available(name: &str, tabs: &[Tab]) -> Result<()> {
 pub(super) fn part(book: &mut Book, changed: &HashMap<String, String>, path: &str) -> Result<String> {
     changed.get(path).cloned().map_or_else(|| read_text(book, path), Ok)
 }
-fn add_item(src: &str, element: &str) -> Result<String> {
+pub(super) fn add_item(src: &str, element: &str) -> Result<String> {
     let d = tree(src)?;
     let root = d.root_element();
     patch(src, vec![(root.range(), append_to(src, root, element, &[])?)])
 }
-fn remove_item(src: &str, key: &str, value: &str) -> Result<String> {
+pub(super) fn remove_item(src: &str, key: &str, value: &str) -> Result<String> {
     let d = tree(src)?;
     let root = d.root_element();
     let mut found = root.children().filter(|n| n.is_element() && n.at(key) == Some(value));
@@ -800,6 +934,7 @@ pub(super) fn apply(
     });
     let mut checked = false;
     let mut reorder = false;
+    let mut defined: Vec<(String, String, bool, Option<String>)> = Vec::new();
     let mut names = Vec::new();
     for node in root.kid("definedNames").into_iter().flat_map(|n| n.kids("definedName")) {
         names.push((node, node.words()));
@@ -829,7 +964,8 @@ pub(super) fn apply(
             );
             if structure && expand_links {
                 if files.iter().any(|s| {
-                    s.starts_with("xl/charts/")
+                    // Only the usual kind of chart says where its cells are in a way that is known here.
+                    s.contains("chartex")
                         || s.starts_with("xl/pivot")
                         || s.starts_with("xl/tables/")
                         || s.ends_with(".bin")
@@ -838,6 +974,7 @@ pub(super) fn apply(
                     return Err(unsupported());
                 }
                 let change = movement(&action)?.ok_or_else(unsupported)?;
+                figure::retarget(book, changed, &sheet, change)?;
                 let index = changed.get(INDEX).ok_or_else(unsupported)?;
                 if let Some((new, _)) = structure::linked(index, change, &sheet, false)? {
                     changed.insert(INDEX.into(), new);
@@ -859,12 +996,15 @@ pub(super) fn apply(
                 guard(book, changed, &files, root, &action)?;
                 checked = true;
             }
-            if related && (structure || matches!(action, DeleteSheet | CopySheet { .. } | Merge { .. })) {
+            if related && matches!(action, DeleteSheet | CopySheet { .. })
+                || (related && (structure || matches!(action, Merge { .. })) && !attach::movable(book, changed, &path)?)
+            {
                 return Err(unsupported());
             }
             if let Some((result, coords)) = layout(&src, &action, &sheet)? {
                 changed.insert(path.clone(), result);
                 if let Some(ch) = movement(&action)? {
+                    attach::shift(book, changed, &path, ch)?;
                     if let Some(existing) = rewritten.remove(&sheet) {
                         let mut remapped = HashSet::new();
                         for (r, c) in existing {
@@ -887,6 +1027,36 @@ pub(super) fn apply(
                 continue;
             }
             match &action {
+                Link {
+                    first_row,
+                    first_column,
+                    address,
+                    ..
+                } => {
+                    check(*first_row, true)?;
+                    check(*first_column, false)?;
+                    attach::link(book, changed, &path, (*first_row, *first_column), address)?;
+                    continue;
+                }
+                Note {
+                    first_row,
+                    first_column,
+                    text,
+                    ..
+                } => {
+                    check(*first_row, true)?;
+                    check(*first_column, false)?;
+                    attach::note(book, changed, &path, (*first_row, *first_column), text)?;
+                    continue;
+                }
+                Chart { id, place, look } => {
+                    let gone = figure::put(book, changed, (&sheet, &path), *id, place.as_ref(), look.as_deref())?;
+                    removed.extend(gone);
+                    if look.is_some() {
+                        files.insert("xl/charts/".into());
+                    }
+                    continue;
+                }
                 ChoiceList {
                     first_row,
                     last_row,
@@ -905,9 +1075,15 @@ pub(super) fn apply(
                     last_column,
                     kind,
                     value,
+                    other,
                     fill,
+                    colours,
                 } => {
                     let range = rules::range((*first_row, *first_column), (*last_row, *last_column))?;
+                    if let Some(scale) = rules::scale(kind, fill, colours)? {
+                        changed.insert(path.clone(), rules::graded(&src, &range, &scale)?);
+                        continue;
+                    }
                     let key = book
                         .rels
                         .values()
@@ -917,7 +1093,93 @@ pub(super) fn apply(
                         .clone();
                     let (styles, id) = rules::differential(&part(book, changed, &key)?, fill)?;
                     changed.insert(key, styles);
-                    changed.insert(path.clone(), rules::colour(&src, &range, kind, value, id)?);
+                    changed.insert(path.clone(), rules::colour(&src, &range, kind, [value, other], id)?);
+                    continue;
+                }
+                DataCheck {
+                    first_row,
+                    last_row,
+                    first_column,
+                    last_column,
+                    kind,
+                    how,
+                    from,
+                    to,
+                    title,
+                    message,
+                } => {
+                    let check = rules::Check {
+                        kind,
+                        how,
+                        from,
+                        to,
+                        title,
+                        message,
+                    };
+                    let range = rules::range((*first_row, *first_column), (*last_row, *last_column))?;
+                    let clean = rules::without(&src, &range, false, true)?;
+                    changed.insert(path.clone(), rules::checked(&clean, &range, &check, book.late)?);
+                    continue;
+                }
+                ClearRules {
+                    first_row,
+                    last_row,
+                    first_column,
+                    last_column,
+                    what,
+                } => {
+                    let range = rules::range((*first_row, *first_column), (*last_row, *last_column))?;
+                    changed.insert(
+                        path.clone(),
+                        rules::without(&src, &range, what != "checks", what != "colours")?,
+                    );
+                    continue;
+                }
+                Name { name, area } => {
+                    page::name_checked(name)?;
+                    if area.is_none() {
+                        page::unused(book, changed, name)?;
+                    }
+                    let target = area
+                        .map(|[a, b, c, d]| {
+                            rules::range((a, b), (c, d))?;
+                            Ok::<_, FfError>((page::fixed((a, b)), page::fixed((c, d))))
+                        })
+                        .transpose()?;
+                    defined.push((
+                        sheet.clone(),
+                        name.clone(),
+                        false,
+                        target.map(|(a, b)| format!("{a}:{b}")),
+                    ));
+                    continue;
+                }
+                ColumnWidths { at, widths } => {
+                    let mut next = src.to_string();
+                    for (i, pixels) in widths.iter().enumerate() {
+                        if !(8. ..=1800.).contains(pixels) {
+                            return Err(invalid());
+                        }
+                        // Excel counts in digits of 7 points with 5 points beside them.
+                        let digits = (((pixels - 5.) / 7.) * 256.).round() / 256.;
+                        let doc = tree(&next)?;
+                        let set = [("width", &*digits.to_string()), ("customWidth", "1")];
+                        let done = set_col(&next, doc.root_element(), at + i, &set)?;
+                        next = done;
+                    }
+                    changed.insert(path.clone(), next);
+                    continue;
+                }
+                PageSetup { page } => {
+                    changed.insert(path.clone(), page.put(&src)?);
+                    // The name of the sheet is put in front when it is final.
+                    for (name, target) in page.names("") {
+                        defined.push((sheet.clone(), name.to_owned(), true, target));
+                    }
+                    continue;
+                }
+                Protect { on } => {
+                    changed.insert(path.clone(), page::protect(&src, *on)?);
                     continue;
                 }
                 _ => {}
@@ -996,7 +1258,8 @@ pub(super) fn apply(
                         }
                         src
                     } else {
-                        format!(r#"{HEAD}<worksheet xmlns="{NS}"><sheetData/></worksheet>"#)
+                        // The same empty grid as in a new workbook, so there are cells to write in.
+                        save::blank_sheet()
                     };
                     let mut rels = part(book, changed, RELS)?;
                     let (part_name, rid) = loop {
@@ -1046,6 +1309,7 @@ pub(super) fn apply(
             reorder = true;
         }
     }
+    let titles: HashMap<String, String> = tabs.iter().map(|t| (t.source.clone(), t.name.clone())).collect();
     if reorder {
         let mut changes = Vec::new();
         if let Some(views) = root.kid("bookViews") {
@@ -1083,6 +1347,23 @@ pub(super) fn apply(
         listed.push_str("</sheets>");
         changes.push((group.range(), listed));
         changed.insert(INDEX.into(), patch(&index, changes)?);
+    }
+    if !defined.is_empty() {
+        let list: Vec<_> = defined
+            .into_iter()
+            .filter_map(|(sheet, name, local, target)| {
+                let title = titles.get(&sheet)?;
+                let quoted = page::quoted(title);
+                let target = target.map(|t| match local {
+                    true => t.replace("''!", &format!("{quoted}!")),
+                    false => format!("{quoted}!{t}"),
+                });
+                let sheet = local.then(|| title.clone());
+                Some(page::Name { name, sheet, target })
+            })
+            .collect();
+        let index = changed.get(INDEX).ok_or_else(unsupported)?;
+        changed.insert(INDEX.into(), page::define(index, &list)?);
     }
     Ok((removed, rewritten))
 }

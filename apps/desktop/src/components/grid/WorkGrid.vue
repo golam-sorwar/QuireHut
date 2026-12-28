@@ -15,11 +15,14 @@ import {
   measureTextWidth,
   rowWindow,
   type GridRange,
+  type Spot,
 } from './grid';
 
 const props = withDefaults(
   defineProps<{
     editable?: boolean;
+    /** Whether the lines beside the headings can be dragged to freeze rows and columns. */
+    freezable?: boolean;
     rows: number;
     columns: number;
     cell: (row: number, column: number) => string;
@@ -32,11 +35,18 @@ const props = withDefaults(
     frozenRows?: number;
     frozenColumns?: number;
     zoom?: number;
+    /** What lies on the cells. The grid scrolls far enough to reach all of it. */
+    floats?: readonly (Spot & { width: number; height: number })[];
     menu?: readonly { label: string; run: () => void }[];
   }>(),
   { label: 'Table', rowLabel: String, columnLabel: columnName, zoom: 100, frozenRows: 0, frozenColumns: 0 },
 );
-const emit = defineEmits<{ fill: []; copy: [event: Event]; viewport: [rows: number[], columns: number[]] }>();
+const emit = defineEmits<{
+  freeze: [rows: number, columns: number];
+  fill: [];
+  copy: [event: Event];
+  viewport: [rows: number[], columns: number[]];
+}>();
 const selection = defineModel<GridRange>('selection');
 const id = useId();
 const grid = ref<HTMLElement>();
@@ -47,7 +57,15 @@ const width = ref(640),
 const scale = computed(() => clamp(props.zoom, 50, 300) / 100);
 const fontSize = computed(() => Math.max(12, Math.round(13 * scale.value)));
 const line = computed(() => Math.max(24, Math.round(28 * scale.value)));
-const vertical = computed(() => rowWindow(props.rows, line.value, height.value, top.value, props.frozenRows));
+/** The width of a column that is only there because something lies past the last one. */
+const blank = computed(() => Math.round(120 * scale.value));
+const deep = computed(() =>
+  Math.max(props.rows, ...(props.floats ?? []).map((f) => f.row + Math.ceil(((f.y + f.height) * scale.value) / line.value))),
+);
+const vertical = computed(() => {
+  const all = rowWindow(deep.value, line.value, height.value, top.value, props.frozenRows);
+  return { ...all, rows: all.rows.filter((r) => r <= props.rows) };
+});
 const sizes = ref<Record<number, number>>({});
 let measureCtx: CanvasRenderingContext2D | null | undefined;
 function getMeasureCtx() {
@@ -100,8 +118,16 @@ const edges = computed(() => {
   }
   return offsets;
 });
-const fullWidth = computed(() => edges.value[props.columns]!);
-const start = (c: number) => (c ? edges.value[c - 1]! : 0);
+const start = (c: number) => {
+  const past = c - 1 - props.columns;
+  return c < 1 ? 0 : past > 0 ? edges.value[props.columns]! + past * blank.value : edges.value[c - 1]!;
+};
+const fullWidth = computed(() =>
+  Math.max(
+    edges.value[props.columns]!,
+    ...(props.floats ?? []).map((f) => Math.round(start(f.column) + (f.x + f.width) * scale.value) + 16),
+  ),
+);
 const size = (c: number) => edges.value[c]! - start(c);
 const horizontal = computed(() => {
   const offset = clamp(left.value, 0, fullWidth.value - width.value);
@@ -119,6 +145,12 @@ watch(
 );
 const xOf = (c: number) => start(c) - (c <= horizontal.value.fixed ? 0 : horizontal.value.offset);
 const yOf = (r: number) => r * line.value - (r <= vertical.value.fixed ? 0 : vertical.value.top);
+/** The empty paper below the last row has its lines where the columns end. */
+const lines = computed(() => {
+  const stops = horizontal.value.cols.map((c) => xOf(c) + size(c)).sort((a, b) => a - b);
+  const line = (x: number) => `transparent ${x - 1}px, var(--line) ${x - 1}px ${x}px, transparent ${x}px`;
+  return `linear-gradient(to right, transparent 0, ${stops.map(line).join(', ')})`;
+});
 const visibleCells = computed(() => {
   const map = new Map<string, { raw: string; text: string; overflowed: boolean }>();
   const px = fontSize.value;
@@ -216,6 +248,44 @@ function selected(r: number, c: number) {
     (c === 0 || (c >= area.firstColumn && c <= area.lastColumn))
   );
 }
+/** The cell under the corner of something that lies on the grid, also past the last row or column. */
+function cellAt(x: number, y: number): Spot {
+  const right = Math.max(edges.value[0]!, x),
+    low = Math.max(line.value, y);
+  const over = right + (right < edges.value[horizontal.value.fixed]! ? 0 : horizontal.value.offset) - edges.value[props.columns]!;
+  const c =
+    over < 0
+      ? Math.max(1, columnAt(edges.value, over + edges.value[props.columns]!))
+      : props.columns + 1 + Math.floor(over / blank.value);
+  const above = low < (vertical.value.fixed + 1) * line.value ? 0 : vertical.value.top;
+  const r = Math.max(1, Math.floor((low + above) / line.value));
+  return {
+    row: r,
+    column: c,
+    x: Math.max(0, Math.round((right - xOf(c)) / scale.value)),
+    y: Math.max(0, Math.round((low - yOf(r)) / scale.value)),
+  };
+}
+/** Scrolls until something of this size at a cell is in view, or as much of it as fits. */
+function bring(row: number, column: number, wide: number, high: number) {
+  const el = grid.value;
+  if (!el || !populated.value) return;
+  measure();
+  const [r, c] = [row, column];
+  const v = vertical.value,
+    h = horizontal.value;
+  const x = xOf(c),
+    y = yOf(r);
+  const across =
+      Math.max(0, Math.min(x - edges.value[h.fixed]!, x + wide * scale.value - width.value + 12)) +
+      Math.min(0, x - edges.value[h.fixed]!),
+    down =
+      Math.max(0, Math.min(y - (v.fixed + 1) * line.value, y + high * scale.value - height.value + 12)) +
+      Math.min(0, y - (v.fixed + 1) * line.value);
+  if (across) el.scrollLeft = Math.max(0, Math.round(h.offset + across));
+  if (down) el.scrollTop = Math.max(0, Math.round((v.top + down) / v.ratio));
+  measure();
+}
 function focus() {
   grid.value?.focus({ preventScroll: true });
 }
@@ -290,7 +360,7 @@ function requestCopy() {
   emit('copy', event);
   if (!event.defaultPrevented) void copy();
 }
-defineExpose({ focus, select, copy, reveal });
+defineExpose({ focus, select, copy, reveal, bring });
 function resize(c: number, w: number) {
   sizes.value[c] = clamp(Math.round(w), 44, 1200);
 }
@@ -336,12 +406,19 @@ function key(event: KeyboardEvent) {
         void jump(key.slice(5).toLowerCase(), shiftKey);
         return;
       }
+      const filled = props.cell(r, c) !== '';
+      let inside: boolean | undefined;
       do {
         const next = point(r + dr, c + dc);
         if (next.r === r && next.c === c) break;
+        const here = !ctrl || props.cell(next.r, next.c) !== '';
+        // From inside a filled block to its end, and otherwise to the next filled cell.
+        inside ??= ctrl && filled && here;
+        if (inside && !here) break;
         r = next.r;
         c = next.c;
-      } while (ctrl && props.cell(r, c) === '');
+        if (here && !inside) break;
+      } while (ctrl);
     } else if (key === 'Home' || key === 'End') {
       c = key === 'Home' ? 1 : props.columns;
       if (ctrl) {
@@ -408,6 +485,42 @@ function menuKey(event: KeyboardEvent) {
 
 let drag: { column: number; start: number; width: number } | undefined;
 let filling = false;
+/** The line that is being dragged, and the last row or column before it. */
+const freezing = ref<{ rows: boolean; at: number }>();
+function startFreeze(e: PointerEvent, rows: boolean) {
+  if (e.button !== 0) return;
+  freezing.value = { rows, at: rows ? vertical.value.fixed : horizontal.value.fixed };
+  (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+}
+function moveFreeze(e: PointerEvent) {
+  const now = freezing.value;
+  if (!now || !e.buttons) return;
+  const box = grid.value!.getBoundingClientRect();
+  if (now.rows) {
+    const y = e.clientY - box.top;
+    const past = y < (vertical.value.fixed + 1) * line.value ? 0 : vertical.value.top;
+    // At least three rows below the line keep scrolling.
+    now.at = clamp(Math.round((y + past) / line.value) - 1, 0, Math.min(props.rows, Math.floor(height.value / line.value) - 4));
+  } else {
+    const x = e.clientX - box.left;
+    const at = x + (x < edges.value[horizontal.value.fixed]! ? 0 : horizontal.value.offset);
+    const c = columnAt(edges.value, at);
+    const near = at - start(c) < size(c) / 2 ? c - 1 : c;
+    now.at = clamp(near, 0, Math.max(0, columnAt(edges.value, width.value - 120) - 1));
+  }
+}
+function endFreeze() {
+  const now = freezing.value;
+  freezing.value = undefined;
+  if (!now || now.at === (now.rows ? vertical.value.fixed : horizontal.value.fixed)) return;
+  emit('freeze', now.rows ? now.at : props.frozenRows, now.rows ? props.frozenColumns : now.at);
+}
+const freezeLine = (rows: boolean) => {
+  const at = freezing.value?.rows === rows ? freezing.value.at : undefined;
+  return rows
+    ? { top: (at === undefined ? (vertical.value.fixed + 1) * line.value : yOf(at) + line.value) - 4 + 'px' }
+    : { left: (at === undefined ? edges.value[horizontal.value.fixed]! : xOf(at) + size(at)) + 'px' };
+};
 function startFill(e: PointerEvent) {
   if (e.button !== 0) return;
   focus();
@@ -481,8 +594,9 @@ function move(e: PointerEvent) {
           fontSize: fontSize + 'px',
           '--line-height': line + 'px',
           '--offset': (-vertical.top % line) + 'px',
-          '--end': fullWidth - horizontal.offset + 'px',
-          '--empty': Math.round(120 * scale) + 'px',
+          '--end': edges[columns]! - horizontal.offset + 'px',
+          '--empty': blank + 'px',
+          '--edges': lines,
         }"
       >
         <div
@@ -547,6 +661,37 @@ function move(e: PointerEvent) {
           </div>
         </div>
         <div
+          v-if="$slots.float && populated"
+          class="floats"
+          role="presentation"
+          :style="{
+            left: edges[horizontal.fixed] + 'px',
+            top: (vertical.fixed + 1) * line + 'px',
+          }"
+        >
+          <div
+            role="presentation"
+            :style="{ transform: `translate(${-edges[horizontal.fixed]!}px, ${-(vertical.fixed + 1) * line}px)` }"
+          >
+            <slot name="float" :left="xOf" :top="yOf" :cell-at="cellAt" :scale="scale" />
+          </div>
+        </div>
+        <template v-if="freezable && populated">
+          <div
+            v-for="rows in [true, false]"
+            :key="String(rows)"
+            aria-hidden="true"
+            class="freeze-line"
+            :class="{ rows, moving: freezing?.rows === rows }"
+            :style="freezeLine(rows)"
+            :title="rows ? 'Drag down to freeze rows' : 'Drag right to freeze columns'"
+            @pointerdown.stop.prevent="startFreeze($event, rows)"
+            @pointermove.stop="moveFreeze"
+            @pointerup.stop="endFreeze"
+            @lostpointercapture.stop="freezing = undefined"
+          />
+        </template>
+        <div
           v-if="menuAt"
           ref="menuBox"
           role="menu"
@@ -589,7 +734,6 @@ function move(e: PointerEvent) {
   cursor: crosshair;
   background: var(--action);
   border: 1px solid var(--panel);
-  z-index: 3;
   touch-action: none;
 }
 .work-grid {
@@ -608,14 +752,17 @@ function move(e: PointerEvent) {
 }
 .window {
   background-image:
-    linear-gradient(to bottom, transparent calc(100% - 1px), var(--line) 0),
-    linear-gradient(to right, transparent calc(100% - 1px), var(--line) 0);
+    linear-gradient(to bottom, transparent calc(100% - 1px), var(--line) 0), var(--edges),
+    repeating-linear-gradient(to right, transparent 0 calc(var(--empty) - 1px), var(--line) 0 var(--empty));
   background-size:
     100% var(--line-height),
-    var(--empty) 100%;
+    100% 100%,
+    100% 100%;
   background-position:
     0 var(--offset),
+    0 0,
     var(--end) 0;
+  background-repeat: repeat, no-repeat, no-repeat;
   position: sticky;
   top: 0;
   left: 0;
@@ -630,6 +777,43 @@ function move(e: PointerEvent) {
 }
 .grid-row {
   z-index: 0;
+}
+/* What lies on the cells is cut off where rows and columns are frozen. */
+.floats {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+/* Only the part beside the headings takes the pointer, so that no cell is covered. */
+.freeze-line {
+  position: absolute;
+  z-index: 2;
+  top: 0;
+  width: 6px;
+  height: var(--line-height);
+  cursor: col-resize;
+  touch-action: none;
+}
+.freeze-line.rows {
+  left: 0;
+  width: 44px;
+  height: 6px;
+  cursor: row-resize;
+}
+.freeze-line:hover,
+.freeze-line.moving {
+  background: var(--action);
+}
+.freeze-line.moving {
+  height: 100%;
+  width: 3px;
+}
+.freeze-line.rows.moving {
+  height: 3px;
+  width: 100%;
 }
 .fixed {
   z-index: 1;

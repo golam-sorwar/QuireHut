@@ -110,29 +110,40 @@ pub(super) fn differential(src: &str, fill: &str) -> Result<(String, usize)> {
         ))
     }
 }
-pub(super) fn colour(src: &str, target: &str, kind: &str, value: &str, style: usize) -> Result<String> {
+pub(super) fn colour(
+    src: &str,
+    target: &str,
+    kind: &str,
+    [value, other]: [&String; 2],
+    style: usize,
+) -> Result<String> {
     let doc = tree(src)?;
     let root = doc.root_element();
-    let priority = root
-        .kids("conditionalFormatting")
-        .flat_map(|f| f.kids("cfRule"))
-        .filter_map(|r| r.at("priority")?.parse::<u32>().ok())
-        .max()
-        .unwrap_or_default()
-        .checked_add(1)
-        .ok_or_else(large)?;
-    let (definition, formula) = match kind {
-        "less" | "greater" => {
-            let op = if kind == "less" { "lessThan" } else { "greaterThan" };
-            (
-                format!(r#"type="cellIs" operator="{op}""#),
-                formula::number(value)?.to_string(),
-            )
+    let mut changes = make_room(root)?;
+    let start = target.split_once(':').ok_or_else(invalid)?.0;
+    let bound = |v: &str| -> Result<String> { Ok(format!("<formula>{}</formula>", formula::number(v)?)) };
+    let (definition, formulas) = match kind {
+        "less" => (r#"type="cellIs" operator="lessThan""#.into(), bound(value)?),
+        "greater" => (r#"type="cellIs" operator="greaterThan""#.into(), bound(value)?),
+        "equal" => (r#"type="cellIs" operator="equal""#.into(), bound(value)?),
+        "between" => (
+            r#"type="cellIs" operator="between""#.into(),
+            bound(value)? + &bound(other)?,
+        ),
+        "duplicate" => (r#"type="duplicateValues""#.into(), String::new()),
+        "top" | "bottom" => {
+            let n: u32 = value.trim().parse().map_err(|_| invalid())?;
+            if !(1..=1000).contains(&n) {
+                return Err(FfError::invalid("Choose a number from 1 to 1,000."));
+            }
+            let low = if kind == "bottom" { r#" bottom="1""# } else { "" };
+            (format!(r#"type="top10"{low} rank="{n}""#), String::new())
         }
+        "above" => (r#"type="aboveAverage""#.into(), String::new()),
+        "below" => (r#"type="aboveAverage" aboveAverage="0""#.into(), String::new()),
         "contains"
             if !value.is_empty() && value.encode_utf16().count() <= 255 && !value.chars().any(char::is_control) =>
         {
-            let start = target.split_once(':').ok_or_else(invalid)?.0;
             let term = value
                 .replace('~', "~~")
                 .replace('*', "~*")
@@ -140,14 +151,273 @@ pub(super) fn colour(src: &str, target: &str, kind: &str, value: &str, style: us
                 .replace('"', "\"\"");
             (
                 format!(r#"type="containsText" operator="containsText" text="{}""#, x(value)),
-                format!(r#"NOT(ISERROR(SEARCH("{}",{start})))"#, x(&term)),
+                format!(r#"<formula>NOT(ISERROR(SEARCH("{}",{start})))</formula>"#, x(&term)),
             )
         }
         _ => return Err(invalid()),
     };
     let item = format!(
-        r#"<conditionalFormatting sqref="{target}"><cfRule {definition} dxfId="{style}" priority="{priority}"><formula>{formula}</formula></cfRule></conditionalFormatting>"#
+        r#"<conditionalFormatting sqref="{target}"><cfRule {definition} dxfId="{style}" priority="1">{formulas}</cfRule></conditionalFormatting>"#
     );
     let at = position(root)?;
-    patch(src, vec![(at..at, item)])
+    changes.push((at..at, item));
+    patch(src, changes)
+}
+/// Colours that depend on how large a value is: from the smallest to the largest, or bars.
+pub(super) enum Scale {
+    Colours(Vec<String>),
+    Bars(String),
+}
+fn hex(colour: &str) -> Result<String> {
+    colour
+        .strip_prefix('#')
+        .filter(|s| s.len() == 6 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        .map(str::to_ascii_uppercase)
+        .ok_or_else(invalid)
+}
+pub(super) fn scale(kind: &str, fill: &str, colours: &[String]) -> Result<Option<Scale>> {
+    Ok(match kind {
+        "scale" if (2..=3).contains(&colours.len()) => {
+            Some(Scale::Colours(colours.iter().map(|c| hex(c)).collect::<Result<_>>()?))
+        }
+        "scale" => return Err(invalid()),
+        "bars" => Some(Scale::Bars(hex(fill)?)),
+        _ => None,
+    })
+}
+/// The newest rule comes first, as in Excel. Otherwise an older one could hide what was just added.
+fn make_room(root: El) -> Result<Vec<(std::ops::Range<usize>, String)>> {
+    let mut changes = Vec::new();
+    for rule in root.kids("conditionalFormatting").flat_map(|f| f.kids("cfRule")) {
+        if let Some(old) = rule.attribute_node("priority") {
+            let next = old.value().parse::<i32>().map_err(|_| unsupported())?;
+            let next = next.checked_add(1).ok_or_else(large)?;
+            changes.push((old.range(), format!(r#"priority="{next}""#)));
+        }
+    }
+    Ok(changes)
+}
+pub(super) fn graded(src: &str, target: &str, scale: &Scale) -> Result<String> {
+    let doc = tree(src)?;
+    let root = doc.root_element();
+    let mut changes = make_room(root)?;
+    let edge = |kind: &str| format!(r#"<cfvo type="{kind}"/>"#);
+    let rgb = |c: &String| format!(r#"<color rgb="FF{c}"/>"#);
+    let (kind, body) = match scale {
+        Scale::Colours(list) => {
+            let middle = if list.len() == 3 {
+                r#"<cfvo type="percentile" val="50"/>"#
+            } else {
+                ""
+            };
+            let colours: String = list.iter().map(rgb).collect();
+            let body = format!(
+                "<colorScale>{}{middle}{}{colours}</colorScale>",
+                edge("min"),
+                edge("max")
+            );
+            ("colorScale", body)
+        }
+        Scale::Bars(colour) => {
+            let body = format!("<dataBar>{}{}{}</dataBar>", edge("min"), edge("max"), rgb(colour));
+            ("dataBar", body)
+        }
+    };
+    let item = format!(
+        r#"<conditionalFormatting sqref="{target}"><cfRule type="{kind}" priority="1">{body}</cfRule></conditionalFormatting>"#
+    );
+    let at = position(root)?;
+    changes.push((at..at, item));
+    patch(src, changes)
+}
+
+/// What may be typed into cells. Dates come as year, month and day.
+pub(super) struct Check<'a> {
+    pub kind: &'a str,
+    pub how: &'a str,
+    pub from: &'a str,
+    pub to: &'a str,
+    pub title: &'a str,
+    pub message: &'a str,
+}
+pub(super) fn checked(src: &str, target: &str, check: &Check, late: bool) -> Result<String> {
+    let wrong = || FfError::invalid("Check the values of this rule.");
+    let bound = |text: &str| -> Result<String> {
+        let n = match check.kind {
+            "date" => crate::builtin::xlsx::iso(text, late).ok_or_else(wrong)?,
+            _ => text.trim().parse::<f64>().map_err(|_| wrong())?,
+        };
+        let whole = matches!(check.kind, "whole" | "textLength");
+        if !n.is_finite() || whole && n.fract() != 0. || check.kind == "textLength" && n < 0. {
+            return Err(wrong());
+        }
+        Ok(n.to_string())
+    };
+    let mut attrs = String::new();
+    let body = match check.kind {
+        "words" => {
+            let words: Vec<&str> = check.from.lines().map(str::trim).filter(|w| !w.is_empty()).collect();
+            let joined = words.join(",");
+            if words.is_empty() || words.iter().any(|w| w.contains([',', '"'])) || joined.encode_utf16().count() > 255 {
+                return Err(FfError::invalid(
+                    "Use up to 255 characters for the list, without commas and quotation marks.",
+                ));
+            }
+            format!("<formula1>\"{}\"</formula1>", x(&joined))
+        }
+        "list" => {
+            let cells = check.from.replace('$', "");
+            let [a, b, c, d] = crate::builtin::xlsx::area(&cells).ok_or_else(wrong)?;
+            range((a + 1, b + 1), (c + 1, d + 1))?;
+            format!(
+                "<formula1>{}:{}</formula1>",
+                page::fixed((a + 1, b + 1)),
+                page::fixed((c + 1, d + 1))
+            )
+        }
+        "whole" | "decimal" | "date" | "textLength" => {
+            let two = matches!(check.how, "between" | "notBetween");
+            let one = matches!(
+                check.how,
+                "equal" | "notEqual" | "greaterThan" | "lessThan" | "greaterThanOrEqual" | "lessThanOrEqual"
+            );
+            if !two && !one {
+                return Err(wrong());
+            }
+            attrs = format!(r#" operator="{}""#, check.how);
+            let a = bound(check.from)?;
+            if two {
+                let b = bound(check.to)?;
+                if a.parse::<f64>().ok() > b.parse::<f64>().ok() {
+                    return Err(FfError::invalid("The first value has to be the smaller one."));
+                }
+                format!("<formula1>{a}</formula1><formula2>{b}</formula2>")
+            } else {
+                format!("<formula1>{a}</formula1>")
+            }
+        }
+        _ => return Err(wrong()),
+    };
+    // Excel refuses a file with longer texts.
+    for (text, most) in [(check.title, 32), (check.message, 225)] {
+        if text.encode_utf16().count() > most || text.chars().any(char::is_control) {
+            return Err(FfError::invalid(format!(
+                "Use up to {most} characters for this message."
+            )));
+        }
+    }
+    for (key, text) in [("errorTitle", check.title), ("error", check.message)] {
+        if !text.trim().is_empty() {
+            attrs.push_str(&format!(r#" {key}="{}""#, x(text.trim())));
+        }
+    }
+    let kind = if check.kind == "words" { "list" } else { check.kind };
+    let item = format!(
+        r#"<dataValidation type="{kind}"{attrs} allowBlank="1" showErrorMessage="1" sqref="{target}">{body}</dataValidation>"#
+    );
+    let doc = tree(src)?;
+    let root = doc.root_element();
+    if let Some(list) = root.kid("dataValidations") {
+        let count = (list.kids("dataValidation").count() + 1).to_string();
+        let next = append_to(src, list, &item, &[("count", Some(count))])?;
+        return patch(src, vec![(list.range(), next)]);
+    }
+    attach::place(
+        src,
+        root,
+        "dataValidations",
+        format!(r#"<dataValidations count="1">{item}</dataValidations>"#),
+    )
+}
+/// The parts of an area that lie outside another one.
+fn cut(area: [usize; 4], hole: [usize; 4]) -> Vec<[usize; 4]> {
+    let [a, b, c, d] = area;
+    let [e, f, g, h] = hole;
+    if e > c || g < a || f > d || h < b {
+        return vec![area];
+    }
+    let (top, end) = (a.max(e), c.min(g));
+    let mut out = vec![];
+    if a < e {
+        out.push([a, b, e - 1, d]);
+    }
+    if c > g {
+        out.push([g + 1, b, c, d]);
+    }
+    if b < f {
+        out.push([top, b, end, f - 1]);
+    }
+    if d > h {
+        out.push([top, h + 1, end, d]);
+    }
+    out
+}
+/// Whether a condition reads the same from every cell: a number, a text or cells that do not move along.
+fn still(formula: &str) -> bool {
+    let f = formula.trim();
+    let quoted = |f: &str| f.len() > 1 && f.starts_with('"') && f.ends_with('"') && f.matches('"').count() == 2;
+    let cells = f.rsplit('!').next().unwrap_or(f);
+    let fixed = cells.split(':').all(|c| c.matches('$').count() == 2);
+    f.parse::<f64>().is_ok() || quoted(f) || fixed && crate::builtin::xlsx::area(&cells.replace('$', "")).is_some()
+}
+/// The sheet without the colour rules or the checks of these cells.
+pub(super) fn without(src: &str, target: &str, colours: bool, checks: bool) -> Result<String> {
+    let hole = crate::builtin::xlsx::area(target).ok_or_else(invalid)?;
+    let doc = tree(src)?;
+    let root = doc.root_element();
+    let mut changes = vec![];
+    // Nothing means that the item goes.
+    let rest = |item: El, formulas: &[El]| -> Result<Option<String>> {
+        let list = item.at("sqref").ok_or_else(unsupported)?;
+        let mut left = vec![];
+        for area in list.split_ascii_whitespace() {
+            let area = crate::builtin::xlsx::area(area).ok_or_else(unsupported)?;
+            left.extend(cut(area, hole));
+        }
+        let name = |[a, b, c, d]: [usize; 4]| {
+            let (first, last) = (address((a + 1, b + 1)), address((c + 1, d + 1)));
+            if first == last {
+                first
+            } else {
+                format!("{first}:{last}")
+            }
+        };
+        let next = left.into_iter().map(name).collect::<Vec<_>>().join(" ");
+        let corner = |s: &str| s.split([' ', ':']).next().map(str::to_owned);
+        if !next.is_empty() && corner(&next) != corner(list) && !formulas.iter().all(|f| still(&f.words())) {
+            return Err(FfError::invalid(
+                "This rule counts from its first cell. Select all of its cells to change it.",
+            ));
+        }
+        Ok((!next.is_empty()).then_some(next))
+    };
+    if let Some(list) = root.kid("dataValidations").filter(|_| checks) {
+        let mut count = 0;
+        let mut body = String::new();
+        for item in list.kids("dataValidation") {
+            let formulas: Vec<El> = item.kids("formula1").chain(item.kids("formula2")).collect();
+            if let Some(next) = rest(item, &formulas)? {
+                count += 1;
+                body.push_str(&append_to(src, item, "", &[("sqref", Some(next))])?);
+            }
+        }
+        let next = if count == 0 {
+            String::new()
+        } else {
+            let open = opening(src, list, &[("count", Some(count.to_string()))])?;
+            format!("{open}{body}</dataValidations>")
+        };
+        changes.push((list.range(), next));
+    }
+    if colours {
+        for group in root.kids("conditionalFormatting") {
+            let formulas: Vec<El> = group.kids("cfRule").flat_map(|r| r.kids("formula")).collect();
+            let next = match rest(group, &formulas)? {
+                Some(next) => append_to(src, group, "", &[("sqref", Some(next))])?,
+                None => String::new(),
+            };
+            changes.push((group.range(), next));
+        }
+    }
+    patch(src, changes)
 }

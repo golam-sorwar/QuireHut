@@ -27,7 +27,7 @@ fn bounded(v: Value) -> Result<Value> {
     Ok(v)
 }
 #[derive(Default)]
-pub(crate) struct Window(Option<Active>, changes::Book);
+pub(crate) struct Window(Option<Active>, changes::Book, PathBuf);
 struct Active {
     source: PathBuf,
     preview: bool,
@@ -38,7 +38,10 @@ struct Active {
     order: Vec<u32>,
     cols: Vec<usize>,
     heading: usize,
+    /// The colours of the rules, for one revision of the workbook.
+    tones: std::sync::Mutex<Option<(u64, Tones)>>,
 }
+type Tones = BTreeMap<(usize, usize), ff_convert::workbook::Tone>;
 #[derive(Default, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 struct Query {
@@ -97,9 +100,13 @@ impl Window {
         } else {
             serde_json::from_value(p["options"].clone()).map_err(|_| bad())?
         };
-        if self.0.as_ref().is_some_and(|a| a.source != input.path) {
+        if self.2 != input.path {
+            self.0 = None;
             self.1 = changes::Book::default();
+            self.2.clone_from(&input.path);
         }
+        // Edits come after a new sheet, so everything reads the working copy that has it.
+        let input = &self.1.input(input);
         self.1.guard(p)?;
         if self
             .0
@@ -125,6 +132,7 @@ impl Window {
                 cols,
                 query: None,
                 heading: 0,
+                tones: Default::default(),
             });
             if let Err(err) = self.1.load(self.0.as_mut().ok_or_else(bad)?, input) {
                 self.0 = None;
@@ -308,7 +316,7 @@ impl Active {
                     json!({"rows":rows,"usedRows":used,"columns":columns,"heading":heading,"name":s.name(),"book":book,"headings":headings,
         "widths":self.cols.iter().map(|&c|s.widths().get(c).copied().unwrap_or_default()).collect::<Vec<_>>(),
         "sourceColumns":self.cols.iter().map(|&c|c+1).collect::<Vec<_>>(),"frozen":s.frozen_columns(),"frozenRows":s.frozen_rows(),
-        "notices":s.sheet().notices,"looks":s.looks().iter().take(256).collect::<Vec<_>>() }),
+        "aside":s.aside_summary(),"notices":s.sheet().notices,"looks":s.looks().iter().take(256).collect::<Vec<_>>() }),
                 )
             }
             "table.chart" => ff_convert::workbook::edit::chart(&p["chart"], out.ok_or_else(bad)?),
@@ -433,13 +441,22 @@ impl Active {
                     return Err(bad());
                 }
                 let copy = p["copy"] == true;
+                let full = p["full"] == true;
                 let mut data = Vec::with_capacity(rr.len());
                 let mut bytes = 0;
+                let mut known = self.tones.lock().unwrap_or_else(|e| e.into_inner());
+                let (_, tones) = match &mut *known {
+                    Some(old) if old.0 == book.revision() => old,
+                    slot => slot.insert((book.revision(), s.tones())),
+                };
                 for i in rr {
                     let r = row(i)?;
+                    let mut toned = BTreeMap::new();
+                    let mut cells = vec![];
                     let mut values = Vec::with_capacity(cc.len());
                     let mut styles = Vec::with_capacity(cc.len());
                     let mut extra = BTreeMap::new();
+                    let mut notes = Vec::new();
                     for &j in &cc {
                         let c = col(j)?;
                         let cell = s.details(r, c);
@@ -449,6 +466,11 @@ impl Active {
                             text.push('…');
                         }
                         bytes += text.len();
+                        if full {
+                            let raw = cell.raw;
+                            bytes += raw.len() + cell.formula.as_ref().map_or(0, String::len);
+                            cells.push(json!([cell.kind, raw, cell.formula]));
+                        }
                         if bytes >= MAX_REPLY {
                             return Err(FfError::invalid("Select a smaller part of the sheet."));
                         }
@@ -456,17 +478,38 @@ impl Active {
                         if let Some(appearance) = book.style(s, r, c) {
                             extra.insert(j, appearance);
                         }
+                        if let Some(tone) = tones.get(&(r, c)) {
+                            toned.insert(j, tone);
+                        }
+                        if book
+                            .attached(s, "note", r, c)
+                            .or(s.comment(r, c))
+                            .is_some_and(|t| !t.is_empty())
+                        {
+                            notes.push(j);
+                        }
                         styles.push((cell.kind, cell.look, cell.doubtful && cell.formula.is_some()));
                     }
-                    data.push(json!({"row":i,"source":s.source_row(r),"values":values,"styles":styles,"extra":extra}));
+                    data.push(json!({"row":i,"source":s.source_row(r),"values":values,"styles":styles,"extra":extra,"notes":notes,"tones":toned,"cells":cells}));
                 }
-                Ok(json!({"data":data}))
+                let mut reply = json!({"data":data});
+                if !p["suggest"].is_null() {
+                    reply["suggested"] = book.suggest(self, &p["suggest"])?;
+                }
+                if p["charts"] == true {
+                    reply["charts"] = book.charts(self)?;
+                }
+                Ok(reply)
             }
             "table.cell" => {
                 let r = row(index("row")?)?;
                 let c = col(index("column")?)?;
                 Ok(
-                    json!({"source":s.source_row(r),"cell":s.details(r,c),"style":book.style(s,r,c),"comment":s.comment(r,c)}),
+                    json!({"source":s.source_row(r),"cell":s.details(r,c),"style":book.style(s,r,c),
+                        "comment":book.attached(s,"note",r,c).or(s.comment(r,c)),
+                        "link":book.attached(s,"link",r,c).or(s.link(r,c)),
+                        "check":s.check_shown(r,c),"loose":s.unlocked(r,c),
+                        "open":!s.protected()||s.unlocked(r,c)}),
                 )
             }
             "table.position" if !p["direction"].is_null() => {
@@ -474,6 +517,10 @@ impl Active {
                 let (mut r, mut c) = (index("row")?, index("column")?);
                 row(r)?;
                 col(c)?;
+                let filled = |r: usize, c: usize| Ok::<_, FfError>(!s.value(row(r)?, col(c)?).is_empty());
+                let (from, mut before) = (filled(r, c)?, (r, c));
+                // From inside a filled block to its end, and otherwise to the next filled cell.
+                let mut inside = None;
                 loop {
                     match direction {
                         "up" if r > 1 => r -= 1,
@@ -483,11 +530,29 @@ impl Active {
                         "up" | "down" | "left" | "right" => break,
                         _ => return Err(bad()),
                     }
-                    if !s.value(row(r)?, col(c)?).is_empty() {
+                    let here = filled(r, c)?;
+                    if *inside.get_or_insert(from && here) {
+                        if !here {
+                            (r, c) = before;
+                            break;
+                        }
+                    } else if here {
                         break;
                     }
+                    before = (r, c);
                 }
                 Ok(json!({"row":r,"column":c}))
+            }
+            // The last row and column with something in them. What is printed ends there.
+            "table.position" if p["end"] == true => {
+                let last = |&r: &u32| self.cols.iter().rposition(|&c| !s.raw(r as usize, c).is_empty());
+                let end = self.order.iter().rposition(|r| last(r).is_some()).map_or(0, |i| i + 1);
+                let column = if end > 50_000 {
+                    columns
+                } else {
+                    self.order[..end].iter().filter_map(last).max().map_or(0, |i| i + 1)
+                };
+                Ok(json!({"row":end,"column":column}))
             }
             "table.position" => {
                 let source = index("source")?;
@@ -869,6 +934,28 @@ mod tests {
         assert!(session.run("table.summary", &file, &p, None).is_err());
     }
     #[test]
+    fn the_end_of_a_sheet_is_its_last_filled_row_and_column() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = Input {
+            path: dir.path().join("new.xlsx"),
+            name: "new.xlsx".into(),
+            password: Default::default(),
+        };
+        ff_convert::workbook::save::blank(File::create(&file.path).unwrap()).unwrap();
+        let mut session = Window::default();
+        let mut run = |kind: &str, p: Value| session.run(kind, &file, &p, None).unwrap();
+        let end = |run: &mut dyn FnMut(&str, Value) -> Value| {
+            let reply = run("table.position", json!({"end":true}));
+            [reply["row"].clone(), reply["column"].clone()]
+        };
+        assert_eq!(end(&mut run), [0, 0]);
+        for (row, column) in [(9, 2), (4, 5)] {
+            let edit = json!({"edits":[{"row":row,"column":column,"kind":"text","value":"x"}]});
+            run("table.change", edit);
+        }
+        assert_eq!(end(&mut run), [9, 5]);
+    }
+    #[test]
     fn directed_jumps_use_filtered_positions_and_stop_at_sheet_edges() {
         let dir = tempfile::tempdir().unwrap();
         let file = Input {
@@ -892,6 +979,10 @@ mod tests {
         assert_eq!(jump(4, 2, "up").unwrap()["row"], 1);
         assert_eq!(jump(2, 1, "right").unwrap()["column"], 3);
         assert_eq!(jump(2, 3, "left").unwrap()["column"], 1);
+        assert_eq!(jump(1, 1, "down").unwrap()["row"], 5);
+        assert_eq!(jump(1, 1, "right").unwrap()["column"], 3);
+        assert_eq!(jump(3, 3, "left").unwrap()["column"], 1);
+        assert_eq!(jump(4, 3, "up").unwrap()["row"], 1);
         assert!(jump(0, 2, "up").is_err());
         assert!(jump(1, 2, "sideways").is_err());
     }

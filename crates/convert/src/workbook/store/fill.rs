@@ -376,6 +376,63 @@ fn check_target_editable(store: &Store, row: usize, col: usize) -> Result<()> {
     Ok(())
 }
 
+/// The cells of a large pasted block, with the row and column in the file counted from 1. It may go beyond the used
+/// part of the sheet.
+pub fn block(
+    store: &Store,
+    row: usize,
+    col: usize,
+    text: &str,
+    formulas: bool,
+) -> Result<Vec<(usize, usize, &'static str, String)>> {
+    let matrix = parse_tsv_matrix(text)?;
+    let width = matrix.iter().map(Vec::len).max().unwrap_or(0);
+    let total = matrix.len().checked_mul(width).ok_or_else(bulk_limit)?;
+    if total == 0 || total > MAX_BULK_CELLS {
+        return Err(bulk_limit());
+    }
+    let first = if row < store.rows() {
+        store.source_row(row)
+    } else {
+        row + 1
+    };
+    if first + matrix.len() - 1 > 1_048_576 || col + width > 16_384 {
+        return Err(FfError::invalid(
+            "These cells do not fit. Start further up or to the left.",
+        ));
+    }
+    let mut cells = Vec::with_capacity(total);
+    let mut bytes = 0;
+    for (i, line) in matrix.into_iter().enumerate() {
+        for (j, field) in line
+            .into_iter()
+            .chain(std::iter::repeat(String::new()))
+            .take(width)
+            .enumerate()
+        {
+            if row + i < store.rows() && col + j < store.columns() {
+                check_target_editable(store, row + i, col + j)?;
+            }
+            bytes += field.len();
+            if bytes > MAX_BULK_BYTES {
+                return Err(bulk_limit());
+            }
+            let formula = formulas && field.starts_with('=');
+            let (kind, value) = classify_text(&field, formulas);
+            let kind = match kind {
+                _ if formula => "formula",
+                _ if value.is_empty() => "clear",
+                NUMBER => "number",
+                BOOLEAN => "boolean",
+                DATE => "date",
+                _ => "text",
+            };
+            cells.push((first + i, col + j + 1, kind, value.into_owned()));
+        }
+    }
+    Ok(cells)
+}
+
 impl BulkStep {
     /// Parse and store a TSV clipboard block (including >10,000 cells) as one step.
     pub fn paste(store: &Store, start_row: usize, start_col: usize, text: &str, allow_formulas: bool) -> Result<Self> {

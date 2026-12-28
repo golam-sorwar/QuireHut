@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { windowEditor, type State } from './windowEditor';
-import { contrast, drawn, highlightRange, points, type Highlight } from './highlight';
+import { turnStyle, type StyleOf } from './borders';
+import { contrast, drawn, fromFile, highlightRange, points, type Highlight } from './highlight';
 import { nameOf, sheetMenus, styleOf, type CommandId, type Handler, type Handlers } from './commands';
 import { freeName, sheetTabs, type SheetStep, type SheetTab } from './tabs';
 import SheetToolbar from './SheetToolbar.vue';
@@ -15,7 +16,21 @@ import { fit, numeric as looksNumeric, rememberSample } from './presentation';
 import { openTool, pickAndOpen, settings } from '@/lib/store';
 const fitted = ref<number[]>([]);
 import FormulaHints from './FormulaHints.vue';
+import { areasOf, explained } from './functions';
+import RulesPanel from './RulesPanel.vue';
+import ChecksPanel from './ChecksPanel.vue';
+import NamesPanel from './NamesPanel.vue';
+import TidyPanel from './TidyPanel.vue';
+import PrintSheet from './PrintSheet.vue';
+import PasteSpecial from './PasteSpecial.vue';
+import { tint, type Aside, type Check, type Page, type Tone } from './aside';
+import type { PrintData } from './pages';
+import { bare, special, type Copied, type Part } from './special';
 import HighlightCells from './HighlightCells.vue';
+import CellExtra from './CellExtra.vue';
+import ChartPanel from './ChartPanel.vue';
+import SheetCharts from './SheetCharts.vue';
+import type { ChartPlace, Look, SheetChart } from './figure';
 import ModalDialog from '@/components/ModalDialog.vue';
 import SendTo from '@/components/work/SendTo.vue';
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
@@ -32,7 +47,7 @@ import AppIcon from '@/components/AppIcon.vue';
 import AddToNote from '@/notes/links/AddToNote.vue';
 import { usePlace, backToNote } from '@/notes/jump';
 import type { Place } from '@/notes/links/place';
-import { columnName, gridText } from '@/components/grid/grid';
+import { columnName, gridText, type Spot } from '@/components/grid/grid';
 import { copyText } from '@/lib/clipboard';
 import { call } from '@/lib/bridge';
 import { readFailure } from './read';
@@ -50,6 +65,7 @@ interface Meta {
   looks: SheetLook[];
   frozen: number;
   frozenRows?: number;
+  aside?: Aside | null;
   notices: string[];
   sourceColumns: number[];
   headings?: string[];
@@ -71,8 +87,14 @@ interface Row {
   values: string[];
   styles: [string, number, boolean?][];
   extra?: Record<number, Style>;
+  /** The columns with a comment. */
+  notes?: number[];
+  /** The colours that rules give to the columns. */
+  tones?: Record<number, Tone>;
+  /** The kind, the value and the formula of each cell, when they were asked for. */
+  cells?: [string, string, string | null][];
 }
-type Data = { data: Row[] };
+type Data = { data: Row[]; charts?: SheetChart[] };
 const props = defineProps<{ id?: string; embedded?: boolean; file: OpenedFile }>();
 const emit = defineEmits<{
   replaced: [file: OpenedFile];
@@ -124,7 +146,19 @@ watch([panel, () => range.value.firstColumn, partial], async ([current, column],
 });
 const filters = ref<Filter[]>([]),
   sort = ref<Sort[]>([]);
-const detail = shallowRef<{ source: number; cell: SheetCell; style?: Style; comment?: string }>(),
+interface Seen {
+  source: number;
+  cell: SheetCell;
+  style?: Style;
+  comment?: string | null;
+  link?: string | null;
+  check?: Check | null;
+  /** Whether a protected sheet lets this cell change. */
+  open?: boolean;
+  /** Whether it was left open for that. */
+  loose?: boolean;
+}
+const detail = shallowRef<Seen>(),
   stats = shallowRef<{ count: number; sum: number | null; average: number | null }>();
 const config = shallowRef<Config>();
 const beforeDrill = shallowRef<Filter[]>();
@@ -137,6 +171,8 @@ const opened = ref('');
 const original = shallowRef<WorkbookSummary['sheets']>([]);
 const sheetChanges = shallowRef<ReadonlyMap<string, readonly SheetStep[]>>(new Map());
 const tabs = computed(() => sheetTabs(original.value, sheetChanges.value));
+/** Panels in which one change often follows another. */
+const staying = ['Colour rules', 'Checks', 'Names'];
 const editor = windowEditor({
   id: props.id,
   file: props.file,
@@ -150,6 +186,19 @@ const editor = windowEditor({
   sheet: () => opened.value,
   allowed: () => !!meta.value && !partial.value && !original.value.some((s) => s.hidden && s.name === opened.value),
   replaced: (file) => emit('replaced', file),
+  reopen: async (name) => {
+    // The names in the working copy are the new ones, and it has no changes of its own yet.
+    const here = name === opened.value ? snapshot() : undefined,
+      beside = panel.value;
+    positions.clear();
+    // A change of this sheet itself leaves the person where they were.
+    if (here) positions.set(name, here);
+    sheetChanges.value = new Map();
+    original.value = [];
+    await present(name);
+    if (here && staying.includes(beside)) panel.value = beside;
+    if (settings.keepUnsaved) void editor.checkpoint();
+  },
   refresh: async (data) => {
     if (!meta.value) return;
     ++version;
@@ -175,6 +224,7 @@ const editor = windowEditor({
       ...(data.frozenRows !== undefined ? { frozenRows: data.frozenRows } : {}),
       ...(data.name !== undefined ? { name: data.name } : {}),
       ...(data.book !== undefined ? { book: data.book } : {}),
+      ...(data.aside !== undefined ? { aside: data.aside } : {}),
     };
     await nextTick();
     await Promise.all([refreshCells(), showSelection()]);
@@ -220,9 +270,9 @@ function currentLayoutCoords() {
   const lastC = meta.value?.sourceColumns[range.value.lastColumn - 1] ?? c;
   return { r, c, lastR, lastC };
 }
-const currentStyle = computed<Style>(() => {
-  const design = meta.value?.looks[detail.value?.cell?.look ?? -1];
-  const local = detail.value?.style;
+const currentStyle = computed<Style>(() => styleOfCell(detail.value?.cell?.look, detail.value?.style));
+function styleOfCell(look: number | undefined, local?: Style): Style {
+  const design = meta.value?.looks[look ?? -1];
   if (!design || local?.reset) return { ...local };
   const style: Style = {
     bold: design.bold,
@@ -240,25 +290,17 @@ const currentStyle = computed<Style>(() => {
   }
   if (['left', 'center', 'right'].includes(design.align)) style.align = design.align as Style['align'];
   if (design.valign === 'top' || design.valign === 'center') style.valign = design.valign;
+  Object.assign(style, fromFile(design));
   return { ...style, ...local };
-});
+}
 const fresh = computed(() => props.file.name === 'Untitled.xlsx');
-async function format(style: Style) {
+async function format(style: StyleOf) {
   await editor.format(style);
   grid.value?.focus();
 }
 const painting = ref(false);
 function rememberLook() {
-  // What the first cell does not have is said too, so the other cells lose it.
-  copyLook.value = {
-    bold: false,
-    italic: false,
-    underline: false,
-    strike: false,
-    fill: 'none',
-    colour: 'auto',
-    ...currentStyle.value,
-  };
+  copyLook.value = { ...bare, ...currentStyle.value };
 }
 function paint() {
   if (painting.value) {
@@ -284,6 +326,10 @@ function gridKey(e: KeyboardEvent) {
       painting.value = false;
       message.value = '';
     }
+  } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k' && commands.value.link) {
+    if (!commands.value.link.disabled) askExtra('link');
+  } else if (e.shiftKey && e.key === 'F2' && commands.value.comment) {
+    if (!commands.value.comment.disabled) askExtra('comment');
   } else if (style && formatting.value && !formatting.value.disabled) void format({ [style]: !currentStyle.value[style] });
   else return editor.key(e);
   e.preventDefault();
@@ -348,6 +394,50 @@ let version = 0,
   readId = 0;
 let want = { rows: [] as number[], columns: [] as number[] };
 let fetching = false;
+const charts = shallowRef<SheetChart[]>([]),
+  chosen = ref<number>(),
+  layer = shallowRef<InstanceType<typeof SheetCharts>>();
+let chartsOf = '';
+const floats = computed(() => charts.value.map(({ row, column, place }) => ({ ...place, row, column })));
+const chart = computed(() => charts.value.find((c) => c.id === chosen.value));
+async function insertChart() {
+  let made: { id: number; place: ChartPlace; look: Look } | undefined;
+  const done = await editor.run(
+    async () => {
+      const reply = await ask<{ suggested: typeof made }>('window', { rows: [], columns: [], suggest: range.value });
+      made = reply?.suggested;
+      if (made) await editor.update('change', { operation: 'layout', step: { op: 'chart', ...made } });
+    },
+    false,
+    true,
+  );
+  if (!done || !made) return;
+  editChart(made.id);
+  await nextTick();
+  const at = chart.value;
+  if (at) grid.value?.bring(at.row, at.column, at.place.width, at.place.height);
+}
+async function placeChart(c: SheetChart, spot: Spot, width: number, height: number) {
+  // Past the last row or column the numbers simply go on.
+  const near = Math.max(0, ...[...(screen.value?.rows.keys() ?? [])].filter((r) => r <= spot.row)),
+    row = near ? Number(rowLabel(near)) + spot.row - near : 0,
+    list = meta.value?.sourceColumns ?? [],
+    column = list[spot.column - 1] ?? (list.at(-1) ?? 0) + spot.column - list.length;
+  const place = { row, column, x: spot.x, y: spot.y, width, height };
+  if (row && column) await editor.layout({ op: 'chart', id: c.id, place });
+  // A place that was refused goes back to the one before.
+  layer.value?.settled();
+}
+async function removeChart(id: number) {
+  if (panel.value === 'Chart settings') panel.value = '';
+  await editor.layout({ op: 'chart', id });
+  chosen.value = undefined;
+  grid.value?.focus();
+}
+function editChart(id: number) {
+  chosen.value = id;
+  panel.value = 'Chart settings';
+}
 let pending: Place | undefined;
 let timer: ReturnType<typeof setTimeout>;
 function fail(e: unknown) {
@@ -390,7 +480,14 @@ async function refreshCells() {
   try {
     const { rows, columns } = want;
     if (!rows.length || !columns.length) return;
-    const result = await ask<Data>('window', { rows, columns });
+    // The numbers of the charts change only with the sheet, not while it is scrolled.
+    const now = excelFile.value && !partial.value ? [opened.value, state.value?.revision].join() : '';
+    const result = await ask<Data>('window', { rows, columns, ...(now && now !== chartsOf ? { charts: true } : {}) });
+    if (result?.charts && now) {
+      chartsOf = now;
+      charts.value = result.charts;
+      layer.value?.settled();
+    }
     if (result && id === windowId) store(result, columns);
   } catch (e) {
     if (serial === version && alive) fail(e);
@@ -434,7 +531,8 @@ function layoutRule(op: string, r: number, c: number) {
   const row = Number(rowLabel(r)),
     column = meta.value?.sourceColumns[c - 1];
   if (!column || !row) return;
-  return state.value?.steps?.find(
+  // The newest one counts.
+  return state.value?.steps?.findLast(
     (s) =>
       s.op === op &&
       row >= (s.firstRow ?? 0) &&
@@ -443,7 +541,9 @@ function layoutRule(op: string, r: number, c: number) {
       column <= (s.lastColumn ?? 0),
   );
 }
-const dropdown = computed(() => layoutRule('choiceList', range.value.firstRow, range.value.firstColumn)?.values);
+const dropdown = computed(
+  () => layoutRule('choiceList', range.value.firstRow, range.value.firstColumn)?.values ?? detail.value?.check?.choices,
+);
 function chooseItem(event: Event) {
   const value = (event.target as HTMLSelectElement).value;
   void editor.run(() => editor.change([{ row: range.value.firstRow, column: range.value.firstColumn, kind: 'text', value }]));
@@ -452,11 +552,17 @@ function unverified(r: number, c: number) {
   const i = screen.value?.index.get(c);
   return i != null && screen.value?.rows.get(r)?.styles[i]?.[2];
 }
+function turnOf(r: number, c: number) {
+  const row = screen.value?.rows.get(r),
+    i = screen.value?.index.get(c);
+  const local = row?.extra?.[c];
+  return turnStyle(local?.turn ?? (local?.reset || i == null ? 0 : meta.value?.looks[row?.styles[i]?.[1] ?? -1]?.turn));
+}
 function look(r: number, c: number) {
   const i = screen.value?.index.get(c);
   const style = i == null ? undefined : screen.value?.rows.get(r)?.styles[i];
   const local = screen.value?.rows.get(r)?.extra?.[c];
-  const design = drawn(style && meta.value?.looks[style[1]], local);
+  const design = tint(drawn(style && meta.value?.looks[style[1]], local), screen.value?.rows.get(r)?.tones?.[c]);
   const rule = layoutRule('colourRule', r, c);
   if (rule?.fill && rule.value) {
     const text = cell(r, c),
@@ -487,13 +593,14 @@ function look(r: number, c: number) {
     fontSize: pixels ? Math.max(8, Math.min(128, Math.round((pixels * zoom.value) / 100))) + 'px' : undefined,
     fontFamily: font ? '"' + font.replace(/["\\]/g, '') + '", sans-serif' : undefined,
     whiteSpace: design.wrap ? 'pre-wrap' : undefined,
-    boxShadow: design.border ? 'inset 0 0 0 1px currentColor' : undefined,
+    ...design.images,
     textDecorationLine: design.line,
     alignContent: design.place,
     fontWeight: design?.bold || r === meta.value?.heading ? 600 : 400,
     fontStyle: design?.italic ? 'italic' : 'normal',
     backgroundColor: design?.fill ?? undefined,
     color: design?.colour ?? (design?.fill ? '#1b263b' : undefined),
+    boxShadow: marked(r, c),
   } as const;
 }
 const address = computed(() => {
@@ -509,6 +616,23 @@ const formula = computed(() =>
     ? '=' + detail.value.cell.formula.replace(/^=/, '')
     : (detail.value?.cell?.text ?? cell(range.value.firstRow, selected.value)),
 );
+/** The cells that the formula being written uses. */
+const named = computed(() => (draft.value ? areasOf(draft.value.text, meta.value?.name ?? '') : []));
+function marked(r: number, c: number): string | undefined {
+  if (!named.value.length) return;
+  const row = Number(rowLabel(r)),
+    column = meta.value?.sourceColumns[c - 1];
+  if (!row || !column) return;
+  const hit = named.value.find(({ area: [a, b, d, e] }) => row >= a && row <= d && column >= b && column <= e);
+  if (!hit) return;
+  const [a, b, d, e] = hit.area,
+    ink = `var(--ref-${hit.colour})`;
+  // One line around the whole range, and a light shade inside.
+  const edges = [row === a && `inset 0 2px ${ink}`, row === d && `inset 0 -2px ${ink}`];
+  edges.push(column === b && `inset 2px 0 ${ink}`, column === e && `inset -2px 0 ${ink}`);
+  return [...edges, `inset 0 0 0 99px color-mix(in srgb, ${ink} 14%, transparent)`].filter(Boolean).join(', ');
+}
+const trouble = computed(() => (draft.value ? undefined : explained(detail.value?.cell?.text ?? '')));
 const lines = computed(() => formula.value.split(/\r\n?|\n/, 3).length);
 const noResult = computed(() => {
   const cell = detail.value?.cell;
@@ -522,7 +646,7 @@ async function showSelection() {
   if (!meta.value?.rows || busy.value) return;
   const a = range.value;
   try {
-    const info = await ask<{ source: number; cell: SheetCell; style?: Style; comment?: string }>('cell', {
+    const info = await ask<Seen>('cell', {
       row: a.firstRow,
       column: a.firstColumn,
     });
@@ -565,6 +689,9 @@ async function open(name = '') {
   if (changing.value || draft.value || recovered.value) return;
   if (state.value?.dirty) await editor.checkpoint();
   if (meta.value && !partial.value) positions.set(opened.value, snapshot());
+  await present(name);
+}
+async function present(name: string) {
   painting.value = false;
   const saved = positions.get(name);
   ++windowId;
@@ -584,6 +711,9 @@ async function open(name = '') {
   meta.value = undefined;
   screen.value = undefined;
   detail.value = undefined;
+  charts.value = [];
+  chosen.value = undefined;
+  chartsOf = '';
   panel.value = '';
   filters.value = [];
   sort.value = [];
@@ -829,9 +959,36 @@ async function copy(event?: Event) {
     if (!data) return;
     const text = gridText(a, (r, c) => data.data[r - a.firstRow]!.values[c - a.firstColumn]!);
     if (text == null || !(await copyText(text))) error.value = 'Could not copy the selected cells.';
+    else await remember(a);
   } catch (e) {
     fail(e);
   }
+}
+/** Keeps formulas and looks of the copied cells for Paste special. */
+async function remember(a: typeof range.value) {
+  copied.value = undefined;
+  const h = a.lastRow - a.firstRow + 1,
+    w = a.lastColumn - a.firstColumn + 1;
+  if (h * w > 10000 || !editable.value) return;
+  const from = { address: address.value, ...currentLayoutCoords() };
+  const columns = sequence(a.firstColumn, w);
+  const data = await ask<Data>('window', { copy: true, full: true, rows: sequence(a.firstRow, h), columns }).catch(
+    () => undefined,
+  );
+  if (!data) return;
+  copied.value = {
+    address: from.address,
+    row: from.r,
+    column: from.c,
+    widths: columns.map((c) => resolvedWidths.value[c - 1] || 120),
+    rows: data.data.map((row) => ({
+      source: row.source,
+      cells: columns.map((c, i) => {
+        const [kind, raw, formula] = row.cells?.[i] ?? ['text', row.values[i] ?? '', null];
+        return { kind, raw, formula, style: styleOfCell(row.styles[i]?.[1], row.extra?.[c]) };
+      }),
+    })),
+  };
 }
 function save() {
   void action('Saving visible rows…', async () => {
@@ -858,6 +1015,143 @@ function openFind() {
 }
 function openPrint() {
   if (!draft.value && !locked.value) panel.value = 'Print';
+}
+const sequence = (from: number, n: number) => Array.from({ length: n }, (_, i) => from + i);
+/** Reads the cells to print with their looks, in blocks that the worker answers quickly. */
+async function readPages(scope: 'selection' | 'sheet' | 'area'): Promise<PrintData> {
+  const m = meta.value!;
+  const a = scope === 'area' ? m.aside?.page?.area : undefined;
+  const end = scope === 'selection' ? undefined : await ask<{ row: number; column: number }>('position', { end: true });
+  if (end && !end.row) throw Error('This sheet is empty.');
+  const whole = { firstRow: 1, firstColumn: 1, lastRow: end?.row ?? m.rows, lastColumn: end?.column ?? m.columns };
+  // Rows that are hidden are left out, so a row never stands further down than its own number.
+  const area =
+    scope === 'selection' ? { ...range.value } : a ? { ...whole, lastRow: Math.min(m.rows, a[2]), lastColumn: m.columns } : whole;
+  const columns = sequence(area.firstColumn, area.lastColumn - area.firstColumn + 1).filter(
+    (c) => !a || (m.sourceColumns[c - 1]! >= a[1] && m.sourceColumns[c - 1]! <= a[3]),
+  );
+  const count = area.lastRow - area.firstRow + 1;
+  if (!columns.length || columns.length > 256 || count * columns.length > 50000)
+    throw Error('Choose a smaller selection with up to 50,000 cells and 256 columns.');
+  const rows: Row[] = [];
+  const get = async (list: number[]) => {
+    const block = await ask<Data>('window', { copy: true, rows: list, columns });
+    if (block?.data.length !== list.length) throw Error('The cells changed meanwhile. Try again.');
+    return block.data;
+  };
+  const size = Math.max(1, Math.min(256, Math.floor(8192 / columns.length)));
+  // The heading comes first, also when the selection starts below it.
+  const titles: Row[] = [];
+  const saved = m.aside?.page?.titleRows;
+  const wanted = saved
+    ? sequence(saved[0], Math.min(20, saved[1] - saved[0] + 1))
+    : m.heading
+      ? [Number(rowLabel(m.heading)) || m.heading]
+      : [];
+  const above = wanted.length ? Math.min(area.firstRow - 1, Math.max(...wanted), 512) : 0;
+  if (above > 0) for (const row of await get(sequence(1, above))) if (wanted.includes(row.source)) titles.push(row);
+  let bytes = 0;
+  for (let i = 0; i < count; i += size)
+    for (const row of await get(sequence(area.firstRow + i, Math.min(size, count - i)))) {
+      if (a && (row.source < a[0] || row.source > a[2])) continue;
+      for (const text of row.values) bytes += text.length;
+      if (bytes > 4_000_000) throw Error('Choose a smaller selection.');
+      rows.push(row);
+    }
+  const all = [...titles, ...rows];
+  return {
+    file: props.file.name,
+    sheet: m.name,
+    most: 0,
+    rows: all.map((row) => ({
+      source: row.source,
+      cells: columns.map((c, i) => ({ text: row.values[i] ?? '', style: paperLook(row, i, c) })),
+    })),
+    columns: columns.map((c) => ({ source: m.sourceColumns[c - 1]!, width: resolvedWidths.value[c - 1] || 120 })),
+    titleRows: all.flatMap((row, i) => (wanted.includes(row.source) ? [i] : [])),
+    titleColumns: [],
+  };
+}
+/** The look of a cell on white paper. */
+function paperLook(row: Row, i: number, c: number) {
+  const [kind, index] = row.styles[i] ?? ['text', -1];
+  const design = tint(drawn(meta.value?.looks[index], row.extra?.[c]), row.tones?.[c]);
+  const { align } = design;
+  return {
+    textAlign: align === 'left' || align === 'right' || align === 'center' ? align : kind === 'number' ? 'right' : 'left',
+    ...(design.pixels && !fresh.value ? { fontSize: design.pixels + 'px', lineHeight: '1.35' } : {}),
+    ...(design.font && !fresh.value ? { fontFamily: '"' + design.font.replace(/["\\]/g, '') + '", sans-serif' } : {}),
+    ...(design.bold || row.source === Number(rowLabel(meta.value?.heading ?? 0)) ? { fontWeight: '600' } : {}),
+    ...(design.italic ? { fontStyle: 'italic' } : {}),
+    ...(design.line ? { textDecorationLine: design.line } : {}),
+    ...(design.fill ? { backgroundColor: design.fill } : {}),
+    ...(design.colour ? { color: design.colour } : {}),
+    ...(design.place ? { verticalAlign: design.place === 'start' ? 'top' : 'bottom' } : {}),
+    ...design.images,
+  } as Partial<Record<string, string>>;
+}
+const keepPage = (page: Page) => editor.layout({ op: 'pageSetup', page });
+/** The cells that were copied last, as they were at that moment. */
+const copied = shallowRef<Copied>();
+const pasting = ref(false);
+async function pasteSpecial(part: Part, turned: boolean) {
+  const from = copied.value,
+    to = currentLayoutCoords();
+  pasting.value = false;
+  if (!from) return;
+  if (part === 'widths') await editor.layout({ op: 'columnWidths', at: to.c, widths: from.widths });
+  else
+    await editor.run(async () => {
+      const at = { row: range.value.firstRow, column: range.value.firstColumn, source: to };
+      const edits = special(from, at, part, turned);
+      const last = edits.at(-1);
+      if (last && (last.row > (meta.value?.rows ?? 0) || last.column > (meta.value?.columns ?? 0)))
+        throw Error('The cells do not fit here. Add rows or columns first.');
+      if (edits.length) await editor.update('change', { view: true, edits });
+    });
+  grid.value?.focus();
+}
+const areaStep = () => {
+  const { r, c, lastR, lastC } = currentLayoutCoords();
+  return { firstRow: r, lastRow: lastR, firstColumn: c, lastColumn: lastC };
+};
+const hasRule = computed(() => {
+  const { r, c, lastR, lastC } = currentLayoutCoords();
+  const over = ([a, b, d, e]: number[]) => a! <= lastR && d! >= r && b! <= lastC && e! >= c;
+  return (
+    !!meta.value?.aside?.rules.some((areas) => areas.some(over)) ||
+    !!state.value?.steps?.some((s) => s.op === 'colourRule' && over([s.firstRow!, s.firstColumn!, s.lastRow!, s.lastColumn!]))
+  );
+});
+/** The kinds, values and formulas of up to 10,000 cells. Columns past the last one are empty. */
+async function readCells(row: number, column: number, rows: number, wide: number) {
+  const there = Math.max(0, Math.min(wide, (meta.value?.columns ?? 0) - column + 1));
+  const out: [string, string, string | null][][] = [];
+  const size = Math.max(1, Math.min(256, Math.floor(8192 / Math.max(1, there))));
+  for (let i = 0; i < rows; i += size) {
+    const list = sequence(row + i, Math.min(size, rows - i));
+    const block = await ask<Data>('window', { copy: true, full: true, rows: list, columns: sequence(column, there) });
+    if (block?.data.length !== list.length) throw Error('The cells changed meanwhile. Try again.');
+    const rest = Array.from({ length: wide - there }, (): [string, string, null] => ['text', '', null]);
+    for (const line of block.data) out.push([...(line.cells ?? []), ...rest]);
+  }
+  return out;
+}
+const lockedHere = computed(() => detail.value?.style?.locked ?? !detail.value?.loose);
+const addName = (name: string) => {
+  const { firstRow, firstColumn, lastRow, lastColumn } = areaStep();
+  void editor.layout({ op: 'name', name, area: [firstRow, firstColumn, lastRow, lastColumn] });
+};
+/** Goes to the cells a name stands for. */
+function goTo(target: string) {
+  const [, quoted, bare, cells] = /^(?:'((?:[^']|'')+)'|([^'!]+))!(\$?[A-Z]+\$?\d+(?::\$?[A-Z]+\$?\d+)?)$/i.exec(target) ?? [];
+  const name = (quoted?.replaceAll("''", "'") ?? bare ?? '').toLowerCase();
+  const tab = tabs.value.find((t) => t.name.toLowerCase() === name);
+  if (!cells || !tab?.source) {
+    error.value = 'This name does not stand for cells of a sheet here.';
+    return;
+  }
+  void navigate({ key: '', id: '', name: '', cells: cells.replaceAll('$', '').toUpperCase(), sheet: tab.source });
 }
 useShortcuts({ find: openFind, print: openPrint });
 const giveBack = shallowRef<InstanceType<typeof GiveBack>>();
@@ -890,7 +1184,7 @@ const formatting = computed(() =>
         look: currentStyle.value,
         text: detail.value?.cell?.text ?? cell(range.value.firstRow, selected.value),
         disabled: locked.value || !!draft.value,
-        apply: (style: Style) => void format(style),
+        apply: (style: StyleOf) => void format(style),
         insert: (name: string) => void insertFunction(name),
       }
     : undefined,
@@ -910,6 +1204,7 @@ const commands = computed<Handlers>(() => {
   });
   const area = { firstRow: r, lastRow: lastR, firstColumn: c, lastColumn: lastC };
   const open = (name: string, disabled: boolean): Handler => ({ run: () => show(name), disabled, on: panel.value === name });
+  const shown = (name: string) => ({ run: () => show(name), on: panel.value === name });
   const analysis = !ready || !meta.value?.columns || !!busy.value;
   return {
     new: { run: () => void newSpreadsheet() },
@@ -928,6 +1223,7 @@ const commands = computed<Handlers>(() => {
     edit: { run: () => void editor.begin(), disabled: fixed },
     copy: { run: () => void copy(), disabled: !ready },
     pasteFormulas: open('Paste formulas', fixed),
+    pasteSpecial: { run: () => (pasting.value = true), disabled: fixed || !copied.value },
     fill: { run: () => void editor.fill(), disabled: fixed },
     series: { run: () => void editor.fill(true), disabled: fixed },
     clear: { run: () => void editor.clear(), disabled: fixed },
@@ -940,6 +1236,8 @@ const commands = computed<Handlers>(() => {
       ? { back: { run: () => apply(beforeDrill.value!, sort.value, () => (panel.value = 'Summary')), disabled: !!busy.value } }
       : {}),
     clean: open('Clean', fixed),
+    split: open('Split text', fixed),
+    dedupe: open('Remove duplicates', fixed || hasFilterOrSort.value),
     compare: open('Compare', locked.value || !ready),
     summary: open('Summary', analysis),
     chart: open('Chart', analysis),
@@ -972,8 +1270,30 @@ const commands = computed<Handlers>(() => {
           columnRight: small({ op: 'insertColumn', at: lastC + 1 }, !!lastC),
           deleteColumn: small({ op: 'deleteColumn', at: c }, !!c),
           addSheet: { ...small({}), run: () => askName('addSheet') },
+          insertChart: {
+            run: () => void insertChart(),
+            disabled: fixed || isStreaming.value || !meta.value?.rows,
+            ...(isStreaming.value ? { note: 'smaller files only' } : {}),
+          },
           choices: { run: () => showLayout('choiceList'), disabled: !canQuickLayout.value },
-          colourRule: { run: () => showLayout('colourRule'), disabled: !canQuickLayout.value },
+          colourRule: { ...small({}, !!r && !!c), ...shown('Colour rules') },
+          checks: { ...small({}, !!r && !!c), ...shown('Checks') },
+          names: { ...small({}, !!r && !!c), ...shown('Names') },
+          ...(meta.value?.aside?.protected
+            ? {
+                unprotect: {
+                  ...small({ op: 'protect', on: false }, !meta.value.aside.password),
+                  ...(meta.value.aside.password ? { note: 'it has a password' } : {}),
+                },
+              }
+            : {
+                protect: small({ op: 'protect', on: true }),
+                ...(!lockedHere.value
+                  ? { lock: { run: () => void format({ locked: true }), disabled: fixed } }
+                  : { unlock: { run: () => void format({ locked: false }), disabled: fixed } }),
+              }),
+          link: { ...small({}, !!r && !!c), run: () => askExtra('link') },
+          comment: { ...small({}, !!r && !!c), run: () => askExtra('comment') },
           merge: quick({ op: 'merge', ...area }, !!r && !!c && (r !== lastR || c !== lastC)),
           unmerge: quick({ op: 'unmerge', ...area }, !!r && !!c),
         }
@@ -1002,10 +1322,59 @@ const contextMenu = computed(() => {
       const command = commands.value[id];
       return command && !command.disabled ? [{ label: nameOf(id), run: command.run }] : [];
     }),
-    { label: 'Print selection', run: openPrint },
+    { label: 'Print…', run: openPrint },
     { label: 'Filter this column', run: () => show('Filter') },
   ];
 });
+
+const extra = ref<{ kind: 'link' | 'comment'; value: string; row: number; column: number; address: string }>();
+/** The first selected cell gets the link or the comment, also when the selection changes meanwhile. */
+function askExtra(kind: 'link' | 'comment') {
+  const { r, c } = currentLayoutCoords();
+  if (!detail.value || !r || !c) return;
+  const value = (kind === 'link' ? detail.value.link : detail.value.comment) ?? '';
+  extra.value = { kind, value, row: r, column: c, address: columnName(c) + r };
+}
+async function saveExtra(text: string) {
+  const chosen = extra.value;
+  if (!chosen) return;
+  extra.value = undefined;
+  if (text !== chosen.value) {
+    const { kind, row, column } = chosen;
+    const place = { firstRow: row, lastRow: row, firstColumn: column, lastColumn: column };
+    if (kind === 'comment') await editor.layout({ op: 'note', ...place, text });
+    else {
+      const at = { row: range.value.firstRow, column: range.value.firstColumn };
+      const style: Style = text ? { underline: true, colour: '#0563c1' } : { underline: false, colour: 'auto' };
+      const empty = !!text && !detail.value?.cell?.text;
+      await editor.layout({ op: 'link', ...place, address: text }, [
+        { ...at, style, ...(empty ? { kind: 'text' as const, value: text.replace(/^(mailto:|#)/i, '') } : {}) },
+      ]);
+    }
+  }
+  grid.value?.focus();
+}
+/** A place in this workbook opens here. The address of a web page can be copied; nothing is opened by itself. */
+function follow() {
+  const to = detail.value?.link;
+  if (!to) return;
+  const place = /^#(?:(?:'((?:[^']|'')+)'|([^!']+))!)?(\$?[A-Z]+\$?\d+(?::\$?[A-Z]+\$?\d+)?)$/i.exec(to);
+  if (!to.startsWith('#')) {
+    void copyText(to).then((done) => (message.value = done ? 'The address was copied.' : 'Copying did not work.'));
+  } else if (place) {
+    const name = (place[1]?.replace(/''/g, "'") ?? place[2] ?? '').toLowerCase();
+    const tab = tabs.value.find((t) => t.name.toLowerCase() === name);
+    if (name && !tab?.source) error.value = 'The sheet of this link is not in the workbook.';
+    else
+      void navigate({
+        key: '',
+        id: '',
+        name: '',
+        cells: place[3]!.replace(/\$/g, '').toUpperCase(),
+        sheet: tab?.source ?? opened.value,
+      });
+  } else error.value = 'This link leads to a named place. Find it in Excel.';
+}
 
 const naming = ref<{ op: 'addSheet' | 'copySheet' | 'renameSheet'; name: string }>();
 const namings = {
@@ -1023,8 +1392,7 @@ async function nameSheet() {
   const chosen = naming.value;
   if (!chosen?.name.trim()) return;
   naming.value = undefined;
-  if (!(await editor.layout({ op: chosen.op, name: chosen.name.trim() })) || error.value) return;
-  if (chosen.op !== 'renameSheet') message.value = 'Sheet added. Save a copy and open it to work on the new sheet.';
+  await editor.layout({ op: chosen.op, name: chosen.name.trim() });
 }
 const tabItems = computed<MenuEntry[]>(() => {
   const at = tabs.value.findIndex((t) => t.source === opened.value),
@@ -1063,8 +1431,7 @@ const tabItems = computed<MenuEntry[]>(() => {
   ];
 });
 function openTab(tab: SheetTab) {
-  if (!tab.source) message.value = 'This sheet is new. Save a copy and open it to work on it.';
-  else if (tab.source !== opened.value) void open(tab.source);
+  if (tab.source && tab.source !== opened.value) void open(tab.source);
 }
 function shortcut(e: KeyboardEvent) {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
@@ -1101,7 +1468,7 @@ void open(pending?.sheet);
             :sheet="opened"
             :cells="address"
             :rows="selectionRows"
-            :can-link-table="!sort.length && !filters.length"
+            :can-link-table="!sort.length && !filters.length && !state?.stages"
           />
           <AddToNote
             ref="addToNote"
@@ -1109,7 +1476,7 @@ void open(pending?.sheet);
             :file="file"
             :sheet="opened"
             :cells="address"
-            :can-link-table="!sort.length && !filters.length"
+            :can-link-table="!sort.length && !filters.length && !state?.stages"
           />
           <GiveBack ref="giveBack" :file="file" :ask="ask" :selection="range" :disabled="partial || locked || !!draft" />
         </SheetToolbar>
@@ -1156,7 +1523,19 @@ void open(pending?.sheet);
           ><button class="btn primary" :disabled="locked" @click="editor.commit()">Apply</button
           ><button class="btn" :disabled="locked" @click="editor.cancel">Cancel</button></template
         >
-        <span v-if="detail?.comment" class="clip">{{ detail.comment }}</span>
+        <button v-if="detail?.link && !draft" class="btn quiet follow" :title="detail.link" @click="follow">
+          <AppIcon name="link" :size="16" />{{ detail.link.startsWith('#') ? 'Go to' : 'Copy address' }}
+        </button>
+        <button
+          v-if="detail?.comment && !draft"
+          class="btn quiet remark"
+          :title="detail.comment"
+          :aria-label="'Comment: ' + detail.comment"
+          :disabled="!commands.comment || commands.comment.disabled"
+          @click="askExtra('comment')"
+        >
+          <AppIcon name="note" :size="16" /><span class="clip">{{ detail.comment }}</span>
+        </button>
       </div>
       <FormulaHints
         v-if="draft"
@@ -1177,6 +1556,7 @@ void open(pending?.sheet);
         Saving creates an Excel copy of this sheet’s values and your edits. Other sheets and original formulas and formatting stay
         in the ODS file.
       </div>
+      <div v-if="trouble" class="info" role="status">{{ trouble }}</div>
       <div v-if="noResult" class="info" role="status">This formula has no saved result.</div>
       <div v-else-if="detail?.cell?.formula != null && detail.cell.doubtful" class="info" role="status">
         Showing the saved result. Check this formula in Excel.
@@ -1200,6 +1580,8 @@ void open(pending?.sheet);
           :frozen-columns="pinned?.columns ?? meta.frozen"
           v-model:selection="range"
           :editable="editable"
+          :freezable="canQuickLayout"
+          :floats="floats"
           :menu="contextMenu"
           :inert="!!draft || changing"
           :class="{ painting }"
@@ -1208,6 +1590,7 @@ void open(pending?.sheet);
           @dblclick="($event.target as HTMLElement).closest('[role=gridcell]') && editor.begin()"
           @paste="editor.paste"
           @fill="editor.fill()"
+          @freeze="(rows, columns) => editor.layout(rows || columns ? { op: 'freeze', rows, columns } : { op: 'unfreeze' })"
           @viewport="viewport"
           @copy="copy"
         >
@@ -1215,7 +1598,11 @@ void open(pending?.sheet);
             ><span
               class="entry clip"
               :title="unverified(row, column) ? 'Check this formula in Excel. ' + raw : raw"
-              :class="{ waiting: !screen?.rows.has(row), unverified: unverified(row, column) }"
+              :class="{
+                waiting: !screen?.rows.has(row),
+                unverified: unverified(row, column),
+                noted: screen?.rows.get(row)?.notes?.includes(column),
+              }"
               :style="look(row, column)"
             >
               <button
@@ -1231,9 +1618,25 @@ void open(pending?.sheet);
                 "
               >
                 <AppIcon name="chevron-down" :size="14" /></button
-              >{{ text }}
-            </span></template
+              ><span v-if="turnOf(row, column)" :style="turnOf(row, column)">{{ text }}</span
+              ><template v-else>{{ text }}</template></span
+            ></template
           >
+          <template v-if="charts.length" #float="{ left, top, cellAt, scale }">
+            <SheetCharts
+              ref="layer"
+              v-model:chosen="chosen"
+              :charts="charts"
+              :left="left"
+              :top="top"
+              :cell-at="cellAt"
+              :scale="scale"
+              :editable="editable && !locked && !draft && !isStreaming"
+              @place="placeChart"
+              @edit="editChart"
+              @remove="removeChart"
+            />
+          </template>
         </WorkGrid>
         <p v-else class="info">This sheet is empty.</p>
         <SummaryPanel
@@ -1249,6 +1652,67 @@ void open(pending?.sheet);
           @change="config = $event"
           @detail="detailRows"
           @close="panel = ''"
+        />
+        <ChartPanel
+          v-else-if="panel === 'Chart settings' && chart"
+          :chart="chart"
+          :busy="locked"
+          @change="(look) => editor.layout({ op: 'chart', id: chart!.id, look })"
+          @remove="removeChart(chart.id)"
+          @close="closeTools"
+        />
+        <RulesPanel
+          v-else-if="panel === 'Colour rules'"
+          :address="address"
+          :busy="!canQuickLayout"
+          :has="hasRule"
+          @rule="(rule) => editor.layout({ op: 'colourRule', ...areaStep(), ...rule })"
+          @clear="editor.layout({ op: 'clearRules', ...areaStep(), what: 'colours' })"
+          @close="closeTools"
+        />
+        <ChecksPanel
+          v-else-if="panel === 'Checks'"
+          :address="address"
+          :busy="!canQuickLayout"
+          :check="detail?.check"
+          @check="(check) => editor.layout({ op: 'dataCheck', ...areaStep(), ...check })"
+          @clear="editor.layout({ op: 'clearRules', ...areaStep(), what: 'checks' })"
+          @close="closeTools"
+        />
+        <TidyPanel
+          v-else-if="panel === 'Split text' || panel === 'Remove duplicates'"
+          :mode="panel"
+          :address="address"
+          :rows="range.lastRow - range.firstRow + 1"
+          :columns="range.lastColumn - range.firstColumn + 1"
+          :at="{ row: range.firstRow, column: range.firstColumn }"
+          :heading="meta.heading"
+          :names="headings.slice(range.firstColumn - 1, range.lastColumn)"
+          :busy="locked || !!draft"
+          :read="readCells"
+          :put="editor.putParts"
+          :change="(edits) => editor.run(() => editor.change(edits))"
+          @close="closeTools"
+        />
+        <NamesPanel
+          v-else-if="panel === 'Names'"
+          :address="address"
+          :busy="!canQuickLayout"
+          :names="meta.aside?.names ?? []"
+          @add="addName"
+          @remove="(name) => editor.layout({ op: 'name', name })"
+          @go="goTo"
+          @close="closeTools"
+        />
+        <PrintSheet
+          v-else-if="panel === 'Print'"
+          :page="meta.aside?.page"
+          :address="address"
+          :keeps="canQuickLayout && !isStreaming"
+          :busy="locked"
+          :read="readPages"
+          :keep="keepPage"
+          @close="closeTools"
         />
         <HighlightCells
           v-else-if="panel === 'Highlight'"
@@ -1275,7 +1739,7 @@ void open(pending?.sheet);
           @close="closeTools"
         />
         <WindowActions
-          v-else-if="['Compare', 'Print', 'Save a copy', 'Clean'].includes(panel)"
+          v-else-if="['Compare', 'Save a copy', 'Clean'].includes(panel)"
           :panel="panel"
           :file="file"
           :sheet="meta.name"
@@ -1354,16 +1818,6 @@ void open(pending?.sheet);
         </SidePanel>
       </div>
       <StatusBar v-model:zoom="zoom" class="sheets">
-        <button
-          v-if="commands.addSheet"
-          class="btn quiet"
-          title="New sheet"
-          aria-label="New sheet"
-          :disabled="commands.addSheet.disabled"
-          @click="commands.addSheet.run()"
-        >
-          <AppIcon name="plus" :size="16" />
-        </button>
         <template v-for="t of tabs" :key="(t.source ?? 'new') + t.name">
           <button
             :disabled="locked || !!draft"
@@ -1385,6 +1839,16 @@ void open(pending?.sheet);
             :items="tabItems"
           />
         </template>
+        <button
+          v-if="commands.addSheet"
+          class="btn quiet add"
+          title="New sheet"
+          aria-label="New sheet"
+          :disabled="commands.addSheet.disabled"
+          @click="commands.addSheet.run()"
+        >
+          <AppIcon name="plus" :size="16" />
+        </button>
         <template #right>
           <span
             >{{ (meta.usedRows ?? Math.max(meta.rows - meta.heading, 0)).toLocaleString()
@@ -1404,6 +1868,23 @@ void open(pending?.sheet);
         <button class="btn" :disabled="locked" @click="editor.clearRecovery">Discard recovery copy</button>
       </div>
     </ModalDialog>
+    <PasteSpecial
+      v-if="pasting && copied"
+      :from="copied.address"
+      :to="address.split(':')[0]!"
+      :widths="canQuickLayout && !isStreaming"
+      @close="pasting = false"
+      @paste="pasteSpecial"
+    />
+    <CellExtra
+      v-if="extra"
+      :kind="extra.kind"
+      :address="extra.address"
+      :value="extra.value"
+      :busy="changing"
+      @save="saveExtra"
+      @close="extra = undefined"
+    />
     <ModalDialog v-if="naming" :title="namings[naming.op].title" @close="naming = undefined">
       <form class="stack" @submit.prevent="nameSheet">
         <label>Sheet name<input v-model="naming.name" class="input" maxlength="31" required aria-label="Sheet name" /></label>
@@ -1427,6 +1908,27 @@ void open(pending?.sheet);
   </section>
 </template>
 <style scoped>
+.book {
+  --ref-0: #1556b9;
+  --ref-1: #8e3398;
+  --ref-2: #086641;
+  --ref-3: #a33626;
+  --ref-4: #915909;
+}
+[data-theme='dark'] .book {
+  --ref-0: #9fc1ff;
+  --ref-1: #efb4ff;
+  --ref-2: #8ee4c0;
+  --ref-3: #ffb7ab;
+  --ref-4: #ffd69c;
+}
+[data-theme='contrast'] .book {
+  --ref-0: var(--ink);
+  --ref-1: var(--ink);
+  --ref-2: var(--ink);
+  --ref-3: var(--ink);
+  --ref-4: var(--ink);
+}
 .book {
   display: flex;
   flex-direction: column;
@@ -1455,11 +1957,15 @@ void open(pending?.sheet);
   padding: 0;
 }
 .filter-heading {
-  float: right;
+  position: absolute;
+  inset: 0 4px 0 auto;
   color: inherit;
-  height: 100%;
+}
+.entry:has(.filter-heading) {
+  padding-right: 20px;
 }
 .entry {
+  position: relative;
   padding: 0 8px;
   height: 100%;
   align-content: center;
@@ -1475,6 +1981,17 @@ footer .removed {
 .unverified {
   box-shadow: inset 0 -2px var(--warn);
   background-image: linear-gradient(225deg, var(--warn) 5px, transparent 6px);
+}
+/* The corner that says a cell has a comment. */
+.noted::after {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto auto;
+  border: 3px solid;
+  border-color: var(--action) var(--action) transparent transparent;
+}
+.formula .remark {
+  max-width: 220px;
 }
 .waiting {
   background: var(--sunken);
@@ -1526,6 +2043,12 @@ footer .removed {
   gap: var(--gap-1);
   overflow-x: auto;
   scrollbar-width: thin;
+}
+/* Always in reach, also behind more sheets than fit. */
+.sheets .add {
+  position: sticky;
+  right: 0;
+  background: var(--panel);
 }
 .sheets :deep(.facts .btn) {
   flex: none;
