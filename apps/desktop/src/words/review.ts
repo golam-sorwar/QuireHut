@@ -1,3 +1,4 @@
+import { words } from './clean';
 import { typed, type Piece } from './runs';
 import type { Appearance, Grid, Picture } from './layout';
 export interface Paper {
@@ -10,11 +11,14 @@ export interface Paper {
 }
 export interface Block {
   source?: number;
+  /** The paragraph of the file whose style and settings this new one has. */
+  like?: number;
   origin?: number;
   runs?: Piece[];
   beforeRuns?: Piece[];
   section?: Paper;
-  list?: { kind: 'number' | 'bullet'; level: number };
+  /** `id` is the list of the file. Lines with the same one are counted together. */
+  list?: { kind: 'number' | 'bullet'; level: number; id?: number };
   /** New-document settings live on block zero to share undo and preview snapshots. */
   paper?: Paper;
   text: string;
@@ -50,6 +54,8 @@ export interface Look {
   highlight?: string;
   shading?: string;
   align?: 'left' | 'right' | 'center' | 'both' | string;
+  /** The paragraph runs from right to left. */
+  rtl?: boolean;
   lineHeight?: string;
   spaceBeforePt?: number;
   spaceAfterPt?: number;
@@ -90,6 +96,8 @@ export interface PageLook {
 export interface Visuals {
   page?: PageLook;
   normal?: Look;
+  /** The headings that have a style in this document. */
+  headings?: Record<number, Look>;
   blocks?: (BlockLook | null)[];
 }
 export interface Review {
@@ -101,6 +109,7 @@ export interface Review {
   styles?: Visuals;
 }
 export function edit(block: Block, text: string, suggest: boolean, author = 'Reviewer'): Block {
+  text = words(text);
   if (block.locked || block.table || block.picture || block.text === text) return block;
   return track(block, typed(block, text), suggest, author);
 }

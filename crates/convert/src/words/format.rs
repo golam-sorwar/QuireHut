@@ -256,11 +256,32 @@ fn attributes(para: Option<Node<'_, '_>>, name: &str, gone: &[&str], added: &str
     }
 }
 
+pub(super) fn heading(n: Node<'_, '_>) -> Option<u8> {
+    props(n, true)?
+        .children()
+        .find(|n| n.has_tag_name((W, "pStyle")))?
+        .attribute((W, "val"))?
+        .strip_prefix("Heading")?
+        .parse()
+        .ok()
+        .filter(|level| (1..=9).contains(level))
+}
+/// Whether the first letter belongs to a script that is written from right to left.
+pub(super) fn from_right(text: &str) -> bool {
+    text.chars()
+        .find(|c| c.is_alphabetic())
+        .is_some_and(ff_pdf::bidi::is_rtl)
+}
+/// Whether words begin from the right side now, and did not in the part of the file they stand for.
+pub(super) fn turns(block: &Block, before: Option<Node<'_, '_>>) -> bool {
+    from_right(&block.text) && !before.is_some_and(|n| from_right(&super::contents::words(n)))
+}
 pub(super) fn properties(
     block: &Block,
     original: Option<Node<'_, '_>>,
     src: &str,
     numbering: Option<String>,
+    turned: bool,
 ) -> Result<(String, String)> {
     let old = original.and_then(read).unwrap_or_default();
     let look = block.format.clone().unwrap_or_default();
@@ -281,12 +302,11 @@ pub(super) fn properties(
     let mut run = vec![];
     let para_old = original.and_then(|p| props(p, true));
     let run_old = original.and_then(|p| props(p, false));
-    let old_heading = para_old
-        .and_then(|p| p.children().find(|n| n.has_tag_name((W, "pStyle"))))
-        .and_then(|p| p.attribute((W, "val")))
-        .and_then(|v| v.strip_prefix("Heading"))
-        .and_then(|v| v.parse::<u8>().ok());
-    if old_heading != block.heading {
+    if turned {
+        para.push(("bidi", "<w:bidi/>".to_owned()));
+        run.push(("rtl", "<w:rtl/>".to_owned()));
+    }
+    if original.and_then(heading) != block.heading {
         para.push((
             "pStyle",
             block
@@ -344,7 +364,7 @@ pub(super) fn properties(
             look.align.map(|v| format!("<w:jc w:val=\"{v}\"/>")).unwrap_or_default(),
         ));
     }
-    if old_heading != block.heading {
+    if original.and_then(heading) != block.heading {
         para.push((
             "outlineLvl",
             block

@@ -1240,8 +1240,8 @@ impl<'b> Reader<'_, 'b> {
         let mut p = Para {
             align: match form.align.as_deref() {
                 Some("center") => Align::Centre,
-                Some("right" | "end") if !rtl || form.align.as_deref() == Some("end") => Align::End,
-                Some("left") if rtl => Align::End,
+                // Word turns these round where text runs from the right: "right" is the end of a line there.
+                Some("right" | "end") => Align::End,
                 Some("both" | "lowKashida" | "mediumKashida" | "highKashida") => Align::Justify,
                 Some("distribute" | "thaiDistribute") => Align::Spread,
                 _ => Align::Start,

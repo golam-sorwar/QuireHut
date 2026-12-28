@@ -330,15 +330,58 @@ impl Extras {
 pub(super) struct Writer<'a, 'b> {
     pub extras: Extras,
     pub origins: HashMap<usize, Node<'a, 'b>>,
+    /// Paragraphs of the file that can give a new one their style and settings.
+    pub likes: HashMap<usize, Node<'a, 'b>>,
     pub comments: String,
     pub track: bool,
     pub id: u64,
+    /// The next number for a mark that stands around some words only.
+    pub mark: u64,
 }
 
 impl Writer<'_, '_> {
-    pub fn pieces(&mut self, block: &Block, src: &str, style: &str, original: Option<Node<'_, '_>>) -> Result<String> {
+    fn around(&mut self, change: Option<(&str, &str)>, inside: &str) -> String {
+        let Some((tag, who)) = change else {
+            return inside.to_owned();
+        };
+        self.mark += 1;
+        format!(r#"<w:{tag} w:id="{}" {who}>{inside}</w:{tag}>"#, self.mark)
+    }
+    /// The target of a link, with what else the original says about it, such as a place inside the page.
+    fn link(&mut self, link: &str, old: Option<Node<'_, '_>>) -> Result<String> {
+        let same = old
+            .and_then(|r| r.parent())
+            .filter(|n| n.has_tag_name((W, "hyperlink")))
+            .filter(|n| {
+                let target = n.attribute((REL, "id")).and_then(|id| self.extras.links.get(id));
+                target.is_some_and(|t| t == link)
+            });
+        let id = self.extras.relationship(link)?;
+        let mut out = format!(r#"<w:hyperlink xmlns:r="{REL}" r:id="{id}""#);
+        for a in same.iter().flat_map(|n| n.attributes()) {
+            if a.namespace() == Some(W) {
+                out.push_str(&format!(r#" w:{}="{}""#, a.name(), x(a.value())));
+            }
+        }
+        out.push('>');
+        Ok(out)
+    }
+    /// The words of a paragraph. `change` is the mark of a suggestion, `ins` or `del`, and who made it.
+    /// Word wants that mark inside a link and not around it.
+    pub fn pieces(
+        &mut self,
+        block: &Block,
+        src: &str,
+        style: &str,
+        original: Option<Node<'_, '_>>,
+        change: Option<(&str, &str)>,
+    ) -> Result<String> {
+        let deleted = change.is_some_and(|c| c.0 == "del");
         if block.runs.is_empty() {
-            return Ok(run(&block.text, style, false));
+            if change.is_some() && block.text.is_empty() {
+                return Ok(String::new());
+            }
+            return Ok(self.around(change, &run(&block.text, style, deleted)));
         }
         let mut out = String::new();
         if block.runs.len() > 10000 || !block.runs.iter().flat_map(|p| p.text.bytes()).eq(block.text.bytes()) {
@@ -351,15 +394,18 @@ impl Writer<'_, '_> {
                 .transpose()?;
             let scratch = Block {
                 format: p.format.clone(),
+                text: p.text.clone(),
                 ..Default::default()
             };
-            let (_, rpr) = format::properties(&scratch, old, src, None)?;
-            let mut r = run(&p.text, &rpr, false);
+            let (_, rpr) = format::properties(&scratch, old, src, None, format::turns(&scratch, old))?;
+            let r = self.around(change, &run(&p.text, &rpr, deleted));
             if let Some(link) = &p.link {
-                let id = self.extras.relationship(link)?;
-                r = format!(r#"<w:hyperlink xmlns:r="{REL}" r:id="{id}">{r}</w:hyperlink>"#);
+                out.push_str(&self.link(link, old)?);
+                out.push_str(&r);
+                out.push_str("</w:hyperlink>");
+            } else {
+                out.push_str(&r);
             }
-            out.push_str(&r);
             if let Some(note) = &p.footnote {
                 let id = match old
                     .zip(original)
@@ -368,9 +414,10 @@ impl Writer<'_, '_> {
                     Some(id) => id,
                     None => self.extras.note(note)?,
                 };
-                out.push_str(&format!(
+                let sign = format!(
                     r#"<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:footnoteReference w:id="{id}"/></w:r>"#
-                ));
+                );
+                out.push_str(&self.around(change, &sign));
             }
             if out.len() > 12 << 20 {
                 return Err(large());

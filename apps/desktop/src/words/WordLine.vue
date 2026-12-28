@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
 import type { Block, BlockLook, Look } from './review';
-import { directToLook, display, lookCss, mergeLook } from './layout';
+import { directToLook, display, fromRight, lookCss, mergeLook } from './layout';
 import { pieces, type Span } from './runs';
 import { place, selection } from './selection';
 
@@ -59,12 +59,13 @@ function input() {
 <template>
   <div
     ref="line"
-    dir="auto"
+    :dir="fromRight(block, blockLook?.para) ? 'rtl' : 'ltr'"
     :class="['para', { editing: active }]"
     :data-at="index"
     :role="active ? 'textbox' : 'button'"
     :aria-multiline="active || undefined"
-    :contenteditable="active && !disabled ? 'true' : 'false'"
+    :contenteditable="active ? 'true' : 'false'"
+    @beforeinput="disabled && $event.preventDefault()"
     :aria-disabled="disabled"
     :aria-label="(active ? 'Paragraph ' : 'Edit paragraph ') + (index + 1)"
     :style="display(block, baseLook)"
@@ -99,6 +100,10 @@ function input() {
   color: #0563c1;
   vertical-align: super;
   font-size: 0.72em;
+}
+/* A press finds its place in the words before the paragraph is open for writing. */
+.para {
+  user-select: text;
 }
 .editing {
   caret-color: #0563c1;

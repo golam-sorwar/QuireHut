@@ -3,7 +3,7 @@ import { paragraph } from './layout';
 import { valid, type Span } from './runs';
 
 /** The letter under the pointer, counted from the start of its paragraph. */
-function letterAt(el: HTMLElement, x: number, y: number): number {
+export function letterAt(el: HTMLElement, x: number, y: number): number {
   const length = el instanceof HTMLTextAreaElement ? el.value.length : (el.textContent?.length ?? 0);
   const doc = el.ownerDocument as Document & { caretRangeFromPoint?: (x: number, y: number) => Range | null };
   const position = doc.caretPositionFromPoint?.(x, y);
@@ -31,6 +31,8 @@ export function dragSelection(editor: WordEditor) {
     return el && paragraph(blocks.value[i]) ? { el, i, at: letterAt(el, e.clientX, e.clientY) } : undefined;
   };
   function down(e: MouseEvent) {
+    // Pressing somewhere else ends a selection of several paragraphs, as the next key would replace all of them.
+    if (!e.button && !e.shiftKey && span.value && span.value.start !== span.value.end) span.value = undefined;
     from = e.button || e.shiftKey || busy.value || draft.value.trim() ? undefined : line(e);
   }
   function move(e: MouseEvent) {

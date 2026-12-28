@@ -2,7 +2,10 @@
 //! The places it points to stand between the paragraphs, which therefore keep every byte.
 use super::{bad, run, x, Block, Node, Result, W};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+};
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]
 pub struct Contents {
@@ -12,16 +15,117 @@ pub struct Contents {
 }
 const TAG: &str = "quirehut-contents-";
 const PLACE: &str = "_TocQuire";
-/// Far above the numbers other programs give, and below the largest that Word accepts.
-const FIRST: usize = 1_900_000_000;
+/// All that a list written here is made of. With anything else in it, it is somebody's own work.
+const KNOWN: [&str; 23] = [
+    "b",
+    "bCs",
+    "docPartGallery",
+    "docPartObj",
+    "docPartUnique",
+    "fldChar",
+    "hyperlink",
+    "id",
+    "ind",
+    "instrText",
+    "lang",
+    "p",
+    "pPr",
+    "r",
+    "rPr",
+    "sdtContent",
+    "sdtPr",
+    "spacing",
+    "sz",
+    "t",
+    "tab",
+    "tabs",
+    "tag",
+];
 
 pub(super) fn is_place(n: &Node<'_, '_>) -> bool {
     n.has_tag_name((W, "bookmarkStart")) || n.has_tag_name((W, "bookmarkEnd"))
 }
-fn ours(n: &Node<'_, '_>) -> bool {
-    n.attribute((W, "id"))
-        .and_then(|v| v.parse::<usize>().ok())
-        .is_some_and(|v| (FIRST..FIRST + 20000).contains(&v))
+/// The places in a document that a list points to.
+pub(super) struct Places {
+    /// Those of an earlier list, in the order of the document.
+    old: Vec<Range<usize>>,
+    name: u64,
+    id: u64,
+}
+impl Places {
+    /// `id` is the first number that no other mark of the document has.
+    pub(super) fn read(body: Node<'_, '_>, id: u64) -> Result<Self> {
+        let of = |n: Node<'_, '_>| n.attribute((W, "id")).map(str::to_owned);
+        // Only the places of a list that can be written anew are given up. Those that anything else leads to stay.
+        let list = body.children().find(|n| read(*n).is_some()).map(|n| n.range());
+        let mut used = HashSet::new();
+        for n in body.descendants() {
+            if list.as_ref().is_some_and(|l| l.contains(&n.range().start)) {
+                continue;
+            }
+            let code = n.text().filter(|_| n.has_tag_name((W, "instrText")));
+            for words in n.attribute((W, "anchor")).into_iter().chain(code) {
+                for rest in words.split(PLACE).skip(1) {
+                    let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+                    used.extend(rest[..digits].parse::<u32>());
+                }
+            }
+        }
+        let mut starts: HashMap<_, usize> = HashMap::new();
+        for n in body.descendants().filter(|n| n.has_tag_name((W, "bookmarkStart"))) {
+            *starts.entry(of(n)).or_default() += 1;
+        }
+        let ends: HashMap<_, _> = body
+            .children()
+            .filter(|n| n.has_tag_name((W, "bookmarkEnd")))
+            .map(|n| (of(n), n.range()))
+            .collect();
+        let mut out = Self {
+            old: vec![],
+            name: 0,
+            id,
+        };
+        for n in body.descendants().filter(|n| n.has_tag_name((W, "bookmarkStart"))) {
+            let number = n
+                .attribute((W, "name"))
+                .and_then(|v| v.strip_prefix(PLACE)?.parse::<u32>().ok());
+            let Some(number) = number else { continue };
+            let end = ends.get(&of(n)).filter(|_| starts.get(&of(n)) == Some(&1));
+            let free = list.is_some() && !used.contains(&number) && n.parent() == Some(body);
+            match end.filter(|_| free) {
+                Some(end) => out.old.extend([n.range(), end.clone()]),
+                // It is still needed, or another program moved it into a paragraph. Its name stays taken.
+                None => out.name = out.name.max(u64::from(number) + 1),
+            }
+        }
+        if out.old.len() > 40_000 {
+            return Err(bad());
+        }
+        out.old.sort_by_key(|r| r.start);
+        Ok(out)
+    }
+    fn called(&self, i: usize) -> String {
+        format!("{PLACE}{}", self.name + i as u64)
+    }
+    pub(super) fn mark(&self, i: usize) -> String {
+        format!(
+            r#"<w:bookmarkStart w:id="{0}" w:name="{1}"/><w:bookmarkEnd w:id="{0}"/>"#,
+            self.id + i as u64,
+            self.called(i)
+        )
+    }
+    /// Text between two paragraphs, without the places an earlier list used.
+    pub(super) fn between(&self, src: &str, start: usize, end: usize) -> Option<String> {
+        let mut out = String::new();
+        let mut at = start;
+        let first = self.old.partition_point(|r| r.start < start);
+        for range in self.old[first..].iter().take_while(|r| r.end <= end) {
+            out.push_str(src.get(at..range.start)?);
+            at = range.end;
+        }
+        out.push_str(src.get(at..end)?);
+        Some(out)
+    }
 }
 impl Contents {
     fn check(&self) -> Result<()> {
@@ -47,7 +151,7 @@ pub(super) fn wanted(list: &Contents, blocks: &[Block]) -> Vec<(u8, String)> {
         .map(|b| (b.heading.unwrap_or(1), line(&b.text)))
         .collect()
 }
-/// A list written here. One by Word itself stays a protected part of the document.
+/// A list written here. One by Word itself, or one that somebody wrote in, stays a protected part of the document.
 pub(super) fn read(n: Node<'_, '_>) -> Option<Contents> {
     if !n.has_tag_name((W, "sdt")) {
         return None;
@@ -64,56 +168,72 @@ pub(super) fn read(n: Node<'_, '_>) -> Option<Contents> {
         levels,
     };
     list.check().ok()?;
-    Some(list)
+    let known = n.descendants().filter(Node::is_element).skip(1).all(|c| {
+        let name = c.tag_name();
+        let code = c.text().unwrap_or_default().trim_start();
+        name.namespace() == Some(W)
+            && KNOWN.contains(&name.name())
+            && (name.name() != "instrText" || code.starts_with("TOC ") || code.starts_with("PAGEREF "))
+    });
+    let mut whole = list.title.clone();
+    for line in shown(n) {
+        whole.push_str(&line.text);
+        whole.push_str(&line.page);
+    }
+    (known && whole == words(n)).then_some(list)
 }
-fn words(p: Node<'_, '_>) -> String {
+pub(super) fn words(p: Node<'_, '_>) -> String {
     p.descendants()
         .filter(|n| n.has_tag_name((W, "t")))
         .filter_map(|n| n.text())
         .collect()
 }
+/// One line of the list in the file.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(super) struct Line {
+    pub level: u8,
+    pub text: String,
+    pub page: String,
+    pub place: String,
+}
 /// What the list in the file shows now.
-pub(super) fn shown(n: Node<'_, '_>) -> Vec<(u8, String)> {
+pub(super) fn shown(n: Node<'_, '_>) -> Vec<Line> {
     n.descendants()
         .filter(|c| c.has_tag_name((W, "hyperlink")))
         .map(|link| {
-            let level = link
+            let left = link
                 .parent()
                 .and_then(|p| p.children().find(|c| c.has_tag_name((W, "pPr"))))
                 .and_then(|p| p.children().find(|c| c.has_tag_name((W, "ind"))))
                 .and_then(|i| i.attribute((W, "left"))?.parse::<u16>().ok())
-                .map_or(1, |v| (v / 220) as u8 + 1);
-            let mut text = String::new();
-            for r in link.children().filter(|r| r.has_tag_name((W, "r"))) {
-                if r.children().any(|c| c.has_tag_name((W, "tab"))) {
-                    break;
+                .unwrap_or(0);
+            let mut line = Line {
+                level: (left / 220 + 1).min(9) as u8,
+                place: link.attribute((W, "anchor")).unwrap_or_default().to_owned(),
+                ..Default::default()
+            };
+            let mut tab = false;
+            for c in link.descendants() {
+                tab |= c.has_tag_name((W, "tab"));
+                if c.has_tag_name((W, "t")) {
+                    let to = if tab { &mut line.page } else { &mut line.text };
+                    to.push_str(c.text().unwrap_or_default());
                 }
-                text.extend(r.children().filter_map(|t| t.has_tag_name((W, "t")).then(|| t.text())?));
             }
-            (level, text)
+            line
         })
         .collect()
 }
-pub(super) fn place(i: usize) -> String {
-    format!(
-        r#"<w:bookmarkStart w:id="{0}" w:name="{PLACE}{i}"/><w:bookmarkEnd w:id="{0}"/>"#,
-        FIRST + i
-    )
-}
-/// Text between two paragraphs, without the places an earlier list used.
-pub(super) fn between(src: &str, start: usize, end: usize, body: Node<'_, '_>) -> Option<String> {
-    let mut out = String::new();
-    let mut at = start;
-    for n in body.children().filter(|n| is_place(n) && ours(n)) {
-        let range = n.range();
-        if range.start < at || range.end > end {
-            continue;
-        }
-        out.push_str(src.get(at..range.start)?);
-        at = range.end;
-    }
-    out.push_str(src.get(at..end)?);
-    Some(out)
+/// The page of every line, from the pages where the places were found.
+pub(super) fn numbers(lines: &[Line], found: &HashMap<String, usize>) -> Vec<usize> {
+    let page = |l: &Line| {
+        found
+            .get(&l.place)
+            .copied()
+            .or_else(|| l.page.parse().ok())
+            .unwrap_or(1)
+    };
+    lines.iter().map(page).collect()
 }
 fn field(code: &str, result: &str) -> String {
     format!(
@@ -125,7 +245,8 @@ pub(super) fn write(
     list: &Contents,
     headings: &[(u8, String)],
     width: u32,
-    pages: Option<&HashMap<String, usize>>,
+    pages: Option<&[usize]>,
+    places: &Places,
 ) -> Result<String> {
     list.check()?;
     let mut out = format!(
@@ -143,8 +264,8 @@ pub(super) fn write(
         out.push_str(&format!("<w:p>{open}{close}</w:p>"));
     }
     for (i, (level, text)) in headings.iter().enumerate() {
-        let name = format!("{PLACE}{i}");
-        let number = pages.and_then(|p| p.get(&name)).copied().unwrap_or(1);
+        let name = places.called(i);
+        let number = pages.and_then(|p| p.get(i)).copied().unwrap_or(1);
         let page = field(&format!(r"PAGEREF {name} \h"), &run(&number.to_string(), "", false));
         out.push_str(&format!(
             r#"<w:p><w:pPr><w:tabs><w:tab w:val="right" w:leader="dot" w:pos="{width}"/></w:tabs><w:spacing w:after="60"/><w:ind w:left="{}"/></w:pPr>{}<w:hyperlink w:anchor="{name}" w:history="1"><w:r><w:t xml:space="preserve">{}</w:t></w:r><w:r><w:tab/></w:r>{page}</w:hyperlink>{}</w:p>"#,

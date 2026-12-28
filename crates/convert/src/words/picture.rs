@@ -9,7 +9,8 @@ pub struct Picture {
     pub width: u32,
     pub description: String,
 }
-pub(super) fn add(parts: &mut Parts, picture: &Picture, id: u64) -> Result<String> {
+/// The picture itself, written again so that nothing else travels with it, and its size.
+fn checked(picture: &Picture) -> Result<(Vec<u8>, u32, u32)> {
     if picture.data.len() > 1_398_104 || picture.description.len() > 1024 || !(48..=600).contains(&picture.width) {
         return Err(large());
     }
@@ -28,6 +29,32 @@ pub(super) fn add(parts: &mut Parts, picture: &Picture, id: u64) -> Result<Strin
     if clean.position() > 4 << 20 {
         return Err(large());
     }
+    Ok((clean.into_inner(), width, height))
+}
+/// A picture in a copy without pages. A web page can hold it, and the others say what it shows.
+pub(super) fn text(out: &mut String, picture: &Picture, format: &str) -> Result<()> {
+    let said = picture.description.trim();
+    match format {
+        "html" => {
+            let (clean, ..) = checked(picture)?;
+            out.push_str(&format!(
+                "<p><img src=\"data:image/png;base64,{}\" width=\"{}\" alt=\"{}\"></p>\n",
+                STANDARD.encode(clean),
+                picture.width,
+                x(said)
+            ));
+        }
+        _ if said.is_empty() => out.push_str("(Picture)\n\n"),
+        "md" => out.push_str(&format!(
+            "(Picture: {})\n\n",
+            super::plain_words(&said.replace('\n', " "))
+        )),
+        _ => out.push_str(&format!("(Picture: {said})\n\n")),
+    }
+    Ok(())
+}
+pub(super) fn add(parts: &mut Parts, picture: &Picture, id: u64) -> Result<String> {
+    let (clean, width, height) = checked(picture)?;
     let cx = u64::from(picture.width) * 9525;
     let cy = cx * u64::from(height) / u64::from(width);
     if cy > 9_500_000 {
@@ -58,7 +85,7 @@ pub(super) fn add(parts: &mut Parts, picture: &Picture, id: u64) -> Result<Strin
         "Relationships",
         &format!("<Relationship Id=\"{rid}\" Type=\"{REL}/image\" Target=\"{target}\"/>"),
     )?;
-    parts.push((format!("word/{target}"), clean.into_inner()));
+    parts.push((format!("word/{target}"), clean));
     let desc = x(&picture.description);
     Ok(format!(
         r#"<w:p><w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" xmlns:r="{REL}"><wp:extent cx="{cx}" cy="{cy}"/><wp:docPr id="{id}" name="Picture {id}" descr="{desc}"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="{id}" name="Picture {id}" descr="{desc}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="{rid}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#

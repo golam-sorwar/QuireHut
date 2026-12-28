@@ -1,11 +1,47 @@
+import { nextTick } from 'vue';
 import type { WordEditor } from './editor';
+import type { Block } from './review';
 import { paragraph } from './layout';
 import { cut, spliceText, split } from './runs';
+import { letterAt } from './drag';
+import { caretBox } from './selection';
 
+/** The next paragraph in this direction. Tables and pictures have keys of their own. */
+function near(blocks: readonly Block[], from: number, step: 1 | -1): number | undefined {
+  for (let i = from + step; i >= 0 && i < blocks.length; i += step) if (paragraph(blocks[i])) return i;
+}
+/** Keys that move the caret end a selection at its beginning or its end. */
+const sides: Record<string, -1 | 1 | undefined> = {
+  arrowleft: -1,
+  arrowup: -1,
+  home: -1,
+  pageup: -1,
+  arrowright: 1,
+  arrowdown: 1,
+  end: 1,
+  pagedown: 1,
+};
 /** Keys that Word users expect in a paragraph. Everything else is left to the browser. */
 export function wordKeys(editor: WordEditor, link: () => void) {
   const { blocks, index, span, busy, draft, selected } = editor;
-  const { change, replace, undo, focus, capture, current, blocked, listStyle, extend, toggle } = editor;
+  const { change, replace, undo, focus, capture, current, blocked, untracked, enter, moving, listStyle, extend, toggle } = editor;
+  /** Up from the first line and down from the last one lead into the next paragraph, at the same place across. */
+  function cross(el: HTMLElement, at: number, step: 1 | -1): boolean {
+    const box = el.getBoundingClientRect(),
+      caret = caretBox(el, at),
+      line = caret.bottom - caret.top;
+    if (step < 0 ? caret.top - box.top > line * 0.8 : box.bottom - caret.bottom > line * 0.8) return false;
+    const i = near(blocks.value, index.value, step);
+    if (i === undefined) return false;
+    focus(i, step < 0 ? undefined : 0);
+    void nextTick(() => {
+      const to = editor.element(i);
+      if (!to || index.value !== i) return;
+      const lines = to.getBoundingClientRect();
+      if (lines.height) focus(i, letterAt(to, caret.left, step < 0 ? lines.bottom - line / 2 - 3 : lines.top + line / 2 + 3));
+    });
+    return true;
+  }
   return function (e: KeyboardEvent) {
     if (e.isComposing || busy.value || !(e.target instanceof HTMLElement)) return;
     const cmd = e.ctrlKey || e.metaKey,
@@ -45,11 +81,31 @@ export function wordKeys(editor: WordEditor, link: () => void) {
       return;
     }
     if (e.shiftKey && (key === 'arrowdown' || key === 'arrowup')) {
-      const i = key === 'arrowdown' ? s.end + 1 : s.start - 1;
+      const i = moving() + (key === 'arrowdown' ? 1 : -1);
       if (paragraph(blocks.value[i])) {
         stop();
         extend(i);
       }
+      return;
+    }
+    if (cmd && !e.shiftKey && (key === 'home' || key === 'end')) {
+      const i = key === 'home' ? near(blocks.value, -1, 1) : near(blocks.value, blocks.value.length, -1);
+      if (i === undefined) return;
+      stop();
+      focus(i, key === 'home' ? 0 : undefined);
+      return;
+    }
+    const side = e.shiftKey ? undefined : sides[key];
+    if (multi && side) {
+      stop();
+      // A comment that is not added yet keeps its paragraph.
+      const i = draft.value.trim() ? index.value : side < 0 ? s.start : s.end;
+      focus(i, i === s.start ? s.from : i === s.end ? s.to : undefined);
+      return;
+    }
+    if (!cmd && !e.altKey && !e.shiftKey && (key === 'arrowup' || key === 'arrowdown')) {
+      const step = key === 'arrowup' ? -1 : 1;
+      if (cross(e.target, step < 0 ? s.from : s.to, step)) stop();
       return;
     }
     if (key === 'tab' && b.list) {
@@ -64,6 +120,7 @@ export function wordKeys(editor: WordEditor, link: () => void) {
     }
     if (multi && !cmd && (key === 'backspace' || key === 'delete' || key === 'enter' || e.key.length === 1)) {
       stop();
+      if (untracked()) return;
       const next = cut(blocks.value, s);
       if (!next) return blocked();
       const added = e.key.length === 1 ? e.key : '';
@@ -85,21 +142,20 @@ export function wordKeys(editor: WordEditor, link: () => void) {
         listStyle('less');
         return;
       }
+      if (draft.value.trim()) return blocked();
+      if (s.from === s.to && s.from === b.text.length) return enter(s.start, s.from);
+      if (untracked()) return;
       const next = cut(blocks.value, s);
-      if (!next || draft.value.trim()) return blocked();
+      if (!next) return blocked();
       const halves = split(next[s.start]!, s.from);
       if (!halves[1].text && b.heading) {
         delete halves[1].heading;
         delete halves[1].format;
+        delete halves[1].like;
       }
       next.splice(s.start, 1, ...halves);
       change(next);
       focus(s.start + 1, 0);
-      return;
-    }
-    if ((key === 'home' || key === 'end') && !cmd && !e.shiftKey) {
-      stop();
-      focus(index.value, key === 'home' ? 0 : b.text.length);
       return;
     }
     if (s.from !== s.to || e.shiftKey) return;
@@ -113,6 +169,7 @@ export function wordKeys(editor: WordEditor, link: () => void) {
       focus(neighbour, backwards ? undefined : 0);
       return;
     }
+    if (untracked()) return;
     const first = Math.min(s.start, neighbour),
       length = blocks.value[first]!.text.length;
     const next = cut(blocks.value, { start: first, end: first + 1, from: length, to: 0 });

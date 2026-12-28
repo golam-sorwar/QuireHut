@@ -74,4 +74,7 @@ fn previews_a_thousand_and_never_treats_data_as_template_markup() {
     let parts = unpack(&bytes).unwrap();
     let doc = xml(&parts, MAIN).unwrap();
     assert!(doc.contains("<w:tbl>") && doc.contains("{{Code}} &lt;John&gt;"));
+    // Every line stands close to the next one, so a row keeps the height of its label.
+    let close = r#"<w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/>"#;
+    assert_eq!(doc.matches("<w:p>").count(), doc.matches(close).count());
 }

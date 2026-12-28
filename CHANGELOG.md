@@ -11,7 +11,10 @@
 - A contents list follows the headings while you write. The saved file has the right page numbers, and Word can update the list too.
 - Undo takes back typed words one at a time instead of letters. Drag the corner of a picture to resize it. The status line shows the number of pages. **View → Focus on writing** hides the tools.
 - Start a document from a letter, report, minutes, CV or invoice.
-- HTML and Markdown exports of a Word copy keep lists, links, bold, italic and other marks.
+- HTML and Markdown exports of a Word copy keep lists, links, bold, italic, line breaks and footnotes. What cannot be in them is named.
+- New Word documents bring their own styles, so Word shows them as the page does. Every numbered list starts at 1.
+- Splitting a paragraph of a Word file keeps its style and settings. Refusing a suggestion brings its bold words, links and notes back.
+- Paragraphs written from right to left stand on the right side in Document Studio.
 - Notes and its task views use icons in the toolbar, with words where an icon alone is not clear. The note list shows the first line after the title instead of the title again.
 - Save now waits for a spreadsheet edit that is still finishing. Before, pressing it at that moment did nothing. The recovery copy no longer reports a fault when an edit overtakes it.
 - Find spreadsheet commands in the **File**, **Edit**, **View**, **Insert**, **Format** and **Data** menus, with icons and shortcuts. **Find a function** searches them by name.

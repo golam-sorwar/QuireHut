@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue';
 import AppIcon from '@/components/AppIcon.vue';
+import { useVisible } from '@/lib/shortcuts';
 import type { WordEditor } from './editor';
 import { textStyles } from './formatting';
 
@@ -8,6 +9,7 @@ import { textStyles } from './formatting';
 const props = defineProps<{ editor: WordEditor; page?: HTMLElement; comments: boolean }>();
 const emit = defineEmits<{ link: []; comment: [] }>();
 const { span, activeFormat, mark, canFormat } = props.editor;
+const visible = useVisible();
 const bar = useTemplateRef<HTMLElement>('bar'),
   on = ref(false),
   spot = ref({ left: '0px', top: '0px' });
@@ -71,7 +73,15 @@ onBeforeUnmount(() => {
 </script>
 <template>
   <Teleport to="body">
-    <div v-if="on" ref="bar" class="selection-bar" role="group" aria-label="Selected text" :style="spot" @mousedown.prevent>
+    <div
+      v-if="on && visible"
+      ref="bar"
+      class="selection-bar"
+      role="group"
+      aria-label="Selected text"
+      :style="spot"
+      @mousedown.prevent
+    >
       <button
         v-for="[key, name] of textStyles"
         :key="key"

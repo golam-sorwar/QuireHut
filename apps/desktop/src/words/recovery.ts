@@ -86,20 +86,17 @@ export function useWordRecovery<T>(
     const data = snapshot();
     if (data) enqueue('save', JSON.parse(JSON.stringify(data)) as T);
   }
-  watch(
-    snapshot,
-    (value) => {
-      if (!value) {
-        clearTimeout(timer);
-        timer = undefined;
-        return;
-      }
-      if (!settings.keepUnsaved || available.value || timer !== undefined) return;
-      // Throttle rather than debounce so uninterrupted typing is checkpointed.
-      timer = setTimeout(checkpoint, 1500);
-    },
-    { deep: true },
-  );
+  // Every change makes a new list of paragraphs, so there is no need to look into all of them.
+  watch(snapshot, (value) => {
+    if (!value) {
+      clearTimeout(timer);
+      timer = undefined;
+      return;
+    }
+    if (!settings.keepUnsaved || available.value || timer !== undefined) return;
+    // Throttle rather than debounce so uninterrupted typing is checkpointed.
+    timer = setTimeout(checkpoint, 1500);
+  });
   onBeforeUnmount(() => {
     alive = false;
     clearTimeout(timer);

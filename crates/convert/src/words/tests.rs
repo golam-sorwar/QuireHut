@@ -772,9 +772,13 @@ fn a_contents_list_follows_the_headings_and_leaves_paragraphs_alone() {
     assert_eq!(again.blocks.len(), 5);
     let doc = tree(main).unwrap();
     let sdt = doc.descendants().find(|n| n.has_tag_name((W, "sdt"))).unwrap();
+    let lines = contents::shown(sdt);
     assert_eq!(
-        contents::shown(sdt),
-        [(1, "First & last".to_owned()), (2, "Second part".to_owned())]
+        lines
+            .iter()
+            .map(|l| (l.level, l.text.as_str(), l.page.as_str()))
+            .collect::<Vec<_>>(),
+        [(1, "First & last", "1"), (2, "Second part", "2")]
     );
     let numbers: Vec<_> = sdt
         .descendants()
@@ -826,6 +830,7 @@ fn exports_keep_lists_links_and_the_looks_of_words() {
         list: Some(lists::List {
             kind: kind.into(),
             level,
+            id: None,
         }),
         ..plain(text)
     };
@@ -859,4 +864,388 @@ fn exports_keep_lists_links_and_the_looks_of_words() {
         "{md}"
     );
     assert!(md.contains("- One\n    1. Inside\n- Two\n1. First\n\nEnd"), "{md}");
+}
+
+#[test]
+fn a_list_of_a_style_stays_when_the_line_becomes_a_heading() {
+    let body = r#"<w:p><w:pPr><w:pStyle w:val="ListBullet"/></w:pPr><w:r><w:t>Tools</w:t></w:r></w:p><w:p><w:pPr><w:pStyle w:val="ListBullet"/></w:pPr><w:r><w:t>Seeds</w:t></w:r></w:p>"#;
+    let source = with_body(body);
+    let mut state = read(Some(&source)).unwrap();
+    assert_eq!(state.blocks[0].list.as_ref().unwrap().kind, "bullet");
+    state.blocks[0].heading = Some(2);
+    state.blocks[1].heading = Some(2);
+    state.blocks[1].list = None;
+    let copy = write(Some(&source), &state, true).unwrap();
+    let again = read(Some(&copy)).unwrap();
+    assert_eq!(again.blocks[0].heading, Some(2));
+    let kept = again.blocks[0].list.as_ref().map(|l| (l.kind.as_str(), l.level));
+    assert_eq!(kept, Some(("bullet", 0)));
+    assert_eq!(again.blocks[1].list, None);
+}
+
+fn main_of(file: &[u8]) -> String {
+    xml(&unpack(file).unwrap(), MAIN).unwrap().to_owned()
+}
+fn breaks(text: &str) -> Block {
+    Block {
+        format: Some(serde_json::from_value(serde_json::json!({"pageBreak":true})).unwrap()),
+        ..plain(text)
+    }
+}
+#[test]
+fn the_page_numbers_of_a_contents_list_follow_text_that_was_added() {
+    let mut state = read(None).unwrap();
+    let list = contents::Contents {
+        title: "Contents".into(),
+        levels: 3,
+    };
+    state.blocks = vec![
+        Block {
+            contents: Some(list.clone()),
+            ..Default::default()
+        },
+        titled("Early", 1),
+        titled("Late", 1),
+    ];
+    let first = write(None, &state, true).unwrap();
+    let mut again = read(Some(&first)).unwrap();
+    assert_eq!(again.blocks[0].contents, Some(list));
+    again.blocks.insert(2, breaks("A new page"));
+    let second = write(Some(&first), &again, true).unwrap();
+    let main = main_of(&second);
+    let doc = tree(&main).unwrap();
+    let sdt = doc.descendants().find(|n| n.has_tag_name((W, "sdt"))).unwrap();
+    let pages: Vec<_> = contents::shown(sdt).into_iter().map(|l| l.page).collect();
+    assert_eq!(pages, ["1", "2"]);
+    assert_eq!(main.matches("<w:bookmarkStart").count(), 2);
+}
+#[test]
+fn a_contents_list_that_somebody_wrote_in_is_kept_and_other_marks_too() {
+    let mut state = read(None).unwrap();
+    state.blocks = vec![
+        Block {
+            contents: Some(contents::Contents {
+                title: "Contents".into(),
+                levels: 3,
+            }),
+            ..Default::default()
+        },
+        titled("Early", 1),
+    ];
+    let file = write(None, &state, true).unwrap();
+    let change = |from: &str, to: &str| {
+        let mut parts = unpack(&file).unwrap();
+        let main = xml(&parts, MAIN).unwrap();
+        assert!(main.contains(from), "{from} in {main}");
+        let main = main.replacen(from, to, 1);
+        set(&mut parts, MAIN, main);
+        package(&parts).unwrap()
+    };
+    let own = change(
+        "</w:sdtContent>",
+        "<w:p><w:r><w:t>My own line</w:t></w:r></w:p></w:sdtContent>",
+    );
+    let mut state = read(Some(&own)).unwrap();
+    assert!(state.blocks[0].locked && state.blocks[0].contents.is_none());
+    state.blocks[1].text = "Later".into();
+    let saved = main_of(&write(Some(&own), &state, true).unwrap());
+    // Its lines still lead somewhere.
+    assert!(
+        saved.contains("My own line") && saved.contains("w:name=\"_TocQuire0\""),
+        "{saved}"
+    );
+    // Word gives marks other numbers, and another program may use the ones this once used.
+    let other = r#"<w:bookmarkStart w:id="1900000000" w:name="mine"/><w:bookmarkEnd w:id="1900000000"/>"#;
+    let main = main_of(&file);
+    let start = main.find("<w:bookmarkStart w:id=\"").unwrap() + 23;
+    let id = &main[start..start + main[start..].find('"').unwrap()];
+    let place = |id: &str| format!(r#"<w:bookmarkStart w:id="{id}" w:name="_TocQuire0"/><w:bookmarkEnd w:id="{id}"/>"#);
+    let file = change(&place(id), &format!("{other}{}", place("7")));
+    let mut state = read(Some(&file)).unwrap();
+    state.blocks[1].text = "Later".into();
+    let main = main_of(&write(Some(&file), &state, true).unwrap());
+    assert!(main.contains(other), "{main}");
+    assert_eq!(main.matches("w:name=\"_TocQuire0\"").count(), 1);
+}
+#[test]
+fn every_list_starts_at_one_and_a_list_of_the_file_goes_on() {
+    let number = |text: &str| Block {
+        list: Some(lists::List {
+            kind: "number".into(),
+            level: 0,
+            id: None,
+        }),
+        ..plain(text)
+    };
+    let mut state = read(None).unwrap();
+    state.blocks = vec![number("One"), number("Two"), plain("Between"), number("One again")];
+    assert!(text(&state, "md")
+        .unwrap()
+        .contains("1. One\n2. Two\n\nBetween\n\n1. One again"));
+    let file = write(None, &state, true).unwrap();
+    let mut state = read(Some(&file)).unwrap();
+    let ids: Vec<_> = state
+        .blocks
+        .iter()
+        .map(|b| b.list.as_ref().and_then(|l| l.id))
+        .collect();
+    assert!(
+        ids[0].is_some() && ids[0] == ids[1] && ids[3].is_some() && ids[3] != ids[0],
+        "{ids:?}"
+    );
+    // A line split off the first list belongs to it, wherever it stands.
+    let mut third = number("Three");
+    third.list = state.blocks[1].list.clone();
+    third.like = Some(1);
+    state.blocks.insert(3, third);
+    state.blocks.push(number("Two again"));
+    assert!(text(&state, "html")
+        .unwrap()
+        .contains("<p>Between</p>\n<ol start=\"3\"><li>Three</li>"));
+    let again = read(Some(&write(Some(&file), &state, true).unwrap())).unwrap();
+    let after: Vec<_> = again
+        .blocks
+        .iter()
+        .map(|b| b.list.as_ref().and_then(|l| l.id))
+        .collect();
+    assert_eq!(after, [ids[0], ids[0], None, ids[0], ids[3], ids[3]]);
+}
+#[test]
+fn a_paragraph_split_off_keeps_the_settings_of_the_one_it_came_from() {
+    let look = r#"<w:pStyle w:val="Quote"/><w:shd w:val="clear" w:fill="EEEEEE"/><w:tabs><w:tab w:val="left" w:pos="900"/></w:tabs><w:bidi/><w:spacing w:line="300" w:lineRule="exact"/>"#;
+    let file = with_body(&format!(
+        "<w:p><w:pPr>{look}</w:pPr><w:r><w:t>One two</w:t></w:r></w:p>"
+    ));
+    let mut state = read(Some(&file)).unwrap();
+    // A place where tabs stop is not a tab.
+    assert_eq!(state.blocks[0].text, "One two");
+    state.blocks[0].text = "One".into();
+    let half = Block {
+        format: state.blocks[0].format.clone(),
+        like: Some(0),
+        origin: state.blocks[0].origin,
+        ..plain("two")
+    };
+    state.blocks.push(half);
+    let main = main_of(&write(Some(&file), &state, true).unwrap());
+    assert_eq!(main.matches(look).count(), 2, "{main}");
+    state.blocks[1].like = Some(9);
+    assert!(write(Some(&file), &state, true).is_err());
+}
+#[test]
+fn copies_without_pages_keep_line_breaks_notes_and_plain_signs() {
+    let mut state = read(None).unwrap();
+    let mut noted = plain("Half a word");
+    noted.runs = serde_json::from_value(serde_json::json!([
+        {"text":"Ha","format":{"bold":true},"origin":1},
+        {"text":"lf","format":{"bold":true},"origin":2,"footnote":"See <there>"},
+        {"text":" a w"},
+        {"text":"or","format":{"italic":true}},
+        {"text":"d"}
+    ]))
+    .unwrap();
+    let cells = vec![vec!["a\nb".to_owned()]];
+    state.blocks = vec![
+        titled("Learn C #", 2),
+        Block {
+            list: Some(lists::List {
+                kind: "bullet".into(),
+                level: 0,
+                id: None,
+            }),
+            ..plain("    set in")
+        },
+        plain("# no heading\n- no list\n12. no number\n&amp; ~~no~~"),
+        noted,
+        Block {
+            text: table::plain(&cells),
+            table: Some(serde_json::from_value(serde_json::json!({"rows":cells,"header":false})).unwrap()),
+            ..Default::default()
+        },
+    ];
+    let page = text(&state, "html").unwrap();
+    for part in [
+        "<p># no heading<br>- no list<br>12. no number<br>&amp;amp; ~~no~~</p>",
+        "<strong>Half</strong><sup><a id=\"from1\" href=\"#note1\">1</a></sup> a w<em>or</em>d",
+        "<td>a<br>b</td>",
+        "<li id=\"note1\">See &lt;there&gt; ",
+    ] {
+        assert!(page.contains(part), "{part} in {page}");
+    }
+    let md = text(&state, "md").unwrap();
+    for part in [
+        "\\# no heading  \n\\- no list  \n12\\. no number  \n\\&amp; \\~\\~no\\~\\~",
+        "[^1] a w<em>or</em>d",
+        "[^1]: See \\<there\\>",
+        "## Learn C \\#\n",
+        "- set in\n",
+    ] {
+        assert!(md.contains(part), "{part} in {md}");
+    }
+    assert!(md.contains("Half") && !md.contains("****"), "{md}");
+    assert!(text(&state, "txt").unwrap().ends_with("[1] See <there>\n"));
+}
+#[test]
+fn a_new_picture_is_in_a_web_page_and_named_in_the_others() {
+    let mut png = Cursor::new(vec![]);
+    image::DynamicImage::new_rgb8(4, 4)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let mut state = read(None).unwrap();
+    state.blocks.push(Block {
+        picture: Some(picture::Picture {
+            description: "A \"red\" roof".into(),
+            ..picture::prepare(png.get_ref()).unwrap()
+        }),
+        ..Default::default()
+    });
+    let page = text(&state, "html").unwrap();
+    assert!(
+        page.contains("<img src=\"data:image/png;base64,") && page.contains("A &quot;red&quot; roof"),
+        "{page}"
+    );
+    assert!(left_out(&state, "html").is_empty());
+    assert!(text(&state, "md").unwrap().contains("(Picture: A \"red\" roof)"));
+    assert_eq!(left_out(&state, "md").len(), 1);
+}
+#[test]
+fn a_refused_suggestion_brings_looks_links_and_notes_back() {
+    let link = r#"<w:hyperlink r:id="rL" w:anchor="part" w:tooltip="Go there"><w:r><w:rPr><w:b/></w:rPr><w:t>there</w:t></w:r></w:hyperlink>"#;
+    let raw = format!(
+        r#"<w:p><w:r><w:t xml:space="preserve">Look </w:t></w:r>{link}<w:r><w:rPr><w:i/></w:rPr><w:t xml:space="preserve"> now</w:t></w:r></w:p>"#
+    );
+    let mut parts = unpack(&with_body(&raw)).unwrap();
+    set(&mut parts, RELS, rels(&[("rL", "hyperlink", "https://example.com/a")]));
+    let main = xml(&parts, MAIN)
+        .unwrap()
+        .replace("<w:document ", &format!("<w:document xmlns:r=\"{REL}\" "));
+    let main = if main.matches("xmlns:r=").count() > 1 {
+        xml(&parts, MAIN).unwrap().to_owned()
+    } else {
+        main
+    };
+    set(&mut parts, MAIN, main);
+    let file = package(&parts).unwrap();
+    let mut state = read(Some(&file)).unwrap();
+    assert_eq!(state.blocks[0].runs.len(), 3);
+    let old = state.blocks[0].text.clone();
+    state.blocks[0].runs[2].text = " later".into();
+    state.blocks[0].text = "Look there later".into();
+    // The place inside the page and the tip of a link stay when the words around it change.
+    let plain_edit = main_of(&write(Some(&file), &state, true).unwrap());
+    assert!(
+        plain_edit.contains("w:anchor=\"part\" w:tooltip=\"Go there\""),
+        "{plain_edit}"
+    );
+    state.blocks[0].before = Some(old.clone());
+    let suggested = write(Some(&file), &state, true).unwrap();
+    let mut again = read(Some(&suggested)).unwrap();
+    assert_eq!(again.blocks[0].before.as_ref(), Some(&old));
+    assert_eq!(again.blocks[0].text, "Look there later");
+    again.blocks[0].text = old.clone();
+    again.blocks[0].before = None;
+    let refused = read(Some(&write(Some(&suggested), &again, true).unwrap())).unwrap();
+    assert_eq!(refused.blocks[0].text, old);
+    let looks = |b: &Block| -> Vec<_> {
+        let runs = b.runs.iter().filter(|r| !r.text.is_empty());
+        runs.map(|r| (r.text.clone(), r.format.clone(), r.link.clone()))
+            .collect()
+    };
+    let first = read(Some(&file)).unwrap();
+    assert_eq!(looks(&refused.blocks[0]), looks(&first.blocks[0]));
+}
+#[test]
+fn a_new_document_says_how_it_looks_and_which_way_it_runs() {
+    let mut state = read(None).unwrap();
+    let styles = state.styles.as_ref().unwrap();
+    assert_eq!(styles.normal.as_ref().unwrap().font.as_deref(), Some("Calibri"));
+    assert_eq!(styles.headings[&1].size_pt, Some(20.0));
+    assert_eq!(styles.headings.len(), 6);
+    state.blocks = vec![titled("Title", 1), plain("שלום world"), plain("world שלום")];
+    let file = write(None, &state, true).unwrap();
+    let main = main_of(&file);
+    assert_eq!(main.matches("<w:bidi/>").count(), 1);
+    assert_eq!(main.matches("<w:rtl/>").count(), 1);
+    let looks = read(Some(&file)).unwrap().styles.unwrap().blocks;
+    let rtl: Vec<_> = looks
+        .iter()
+        .map(|b| b.as_ref().unwrap().para.as_ref().unwrap().rtl)
+        .collect();
+    assert_eq!(rtl, [None, Some(true), None]);
+}
+#[test]
+fn a_style_named_like_a_heading_beyond_the_ninth_is_kept() {
+    let file = with_body(r#"<w:p><w:pPr><w:pStyle w:val="Heading10"/></w:pPr><w:r><w:t>Deep</w:t></w:r></w:p>"#);
+    let mut state = read(Some(&file)).unwrap();
+    assert_eq!(state.blocks[0].heading, None);
+    state.blocks[0].text = "Deeper".into();
+    assert!(main_of(&write(Some(&file), &state, true).unwrap()).contains("Heading10"));
+}
+#[test]
+fn lists_that_share_a_definition_are_counted_together_unless_one_starts_anew() {
+    let item = |id: u32, text: &str| {
+        format!(
+            r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="{id}"/></w:numPr></w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>"#
+        )
+    };
+    let body = format!(
+        "{}{}<w:p><w:r><w:t>Between</w:t></w:r></w:p>{}{}",
+        item(1, "A"),
+        item(1, "B"),
+        item(2, "C"),
+        item(3, "D")
+    );
+    let mut parts = unpack(&with_body(&body)).unwrap();
+    let numbering = format!(
+        r#"{HEAD}<w:numbering xmlns:w="{W}"><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num><w:num w:numId="2"><w:abstractNumId w:val="0"/></w:num><w:num w:numId="3"><w:abstractNumId w:val="0"/><w:lvlOverride w:ilvl="0"><w:startOverride w:val="1"/></w:lvlOverride></w:num></w:numbering>"#
+    );
+    set(&mut parts, "word/numbering.xml", numbering);
+    let file = package(&parts).unwrap();
+    let mut state = read(Some(&file)).unwrap();
+    assert_eq!(lists::numbers(&state.blocks), [1, 2, 1, 3, 1]);
+    // Words that change keep the list the file has.
+    state.blocks[3].text = "Changed".into();
+    state.blocks[3].runs.clear();
+    let main = main_of(&write(Some(&file), &state, true).unwrap());
+    assert!(main.contains("<w:numId w:val=\"2\"/>"), "{main}");
+}
+#[test]
+fn words_from_the_right_turn_a_paragraph_that_held_none() {
+    let file = with_body("<w:p/><w:p><w:r><w:t>English</w:t></w:r></w:p><w:p><w:r><w:t>שלום</w:t></w:r></w:p>");
+    let mut state = read(Some(&file)).unwrap();
+    state.blocks[0].text = "שלום".into();
+    state.blocks[2].text = "שלום לך".into();
+    state.blocks[2].runs.clear();
+    let mut next = plain("שלום");
+    next.like = Some(1);
+    state.blocks.insert(2, next);
+    let saved = write(Some(&file), &state, true).unwrap();
+    assert_eq!(main_of(&saved).matches("<w:bidi/>").count(), 2);
+    let looks = read(Some(&saved)).unwrap().styles.unwrap().blocks;
+    let rtl: Vec<_> = looks
+        .iter()
+        .map(|b| b.as_ref().and_then(|b| b.para.as_ref()?.rtl) == Some(true))
+        .collect();
+    // The last one runs from the left in the file, and somebody may want it that way.
+    assert_eq!(rtl, [true, false, true, false]);
+}
+#[test]
+fn a_link_goes_with_the_last_of_its_words() {
+    let who = r#"w:id="1" w:author="Kim""#;
+    let link = format!(
+        r#"<w:hyperlink w:anchor="a"><w:del {who}><w:r><w:delText>gone</w:delText></w:r></w:del></w:hyperlink><w:hyperlink w:anchor="b"><w:ins {who}><w:r><w:t>new</w:t></w:r></w:ins></w:hyperlink>"#
+    );
+    let raw = format!(r#"<w:p><w:r><w:t xml:space="preserve">Look </w:t></w:r>{link}</w:p>"#);
+    let file = with_body(&raw);
+    for (words, stays, goes) in [("Look new", "\"b\"", "\"a\""), ("Look gone", "\"a\"", "\"b\"")] {
+        let mut state = read(Some(&file)).unwrap();
+        state.blocks[0].text = words.into();
+        state.blocks[0].before = None;
+        let main = main_of(&write(Some(&file), &state, true).unwrap());
+        assert!(main.contains(stays) && !main.contains(goes), "{main}");
+        assert_eq!(
+            read(Some(&write(Some(&file), &state, true).unwrap())).unwrap().blocks[0].text,
+            words
+        );
+    }
 }

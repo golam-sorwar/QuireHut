@@ -15,6 +15,9 @@ pub struct Visuals {
     pub page: Option<PageLook>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub normal: Option<Look>,
+    /// The headings that have a style in this document. The others need their looks written with the words.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub headings: BTreeMap<u8, Look>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub blocks: Vec<Option<BlockLook>>,
 }
@@ -66,6 +69,9 @@ pub struct Look {
     pub shading: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub align: Option<String>,
+    /// The paragraph runs from right to left. Its "left" is then the side where the lines start.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rtl: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub line_height: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -152,6 +158,7 @@ impl Look {
             highlight,
             shading,
             align,
+            rtl,
             line_height,
             space_before_pt,
             space_after_pt,
@@ -484,6 +491,7 @@ fn read_ppr(n: Option<Node<'_, '_>>, theme: &Theme) -> Look {
                     };
                 }
             }
+            "bidi" => look.rtl = Some(enabled(c.attribute((W, "val")))),
             "spacing" => {
                 if let Some(v) = c.attribute((W, "before")).and_then(twips_pt) {
                     look.space_before_pt = Some(v.clamp(0.0, 200.0));
@@ -1024,5 +1032,17 @@ pub(super) fn read(parts: &Parts, body: Node<'_, '_>, doc_root: Node<'_, '_>, hi
         .take(10000)
         .map(|n| block_look(n, &sheet, &theme, hidden))
         .collect();
-    Visuals { page, normal, blocks }
+    let headings = (1..=9)
+        .filter_map(|level| {
+            let id = format!("Heading{level}");
+            let known = sheet.styles.contains_key(&id);
+            known.then(|| (level, sheet.resolve_para(Some(&id))))
+        })
+        .collect();
+    Visuals {
+        page,
+        normal,
+        headings,
+        blocks,
+    }
 }

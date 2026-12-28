@@ -14,7 +14,7 @@ const props = defineProps<{
   tableLook?: TableLook;
   normal?: Look;
 }>();
-const emit = defineEmits<{ change: [block: Block]; select: [] }>();
+const emit = defineEmits<{ change: [block: Block, typed?: { place: string; before: string; after: string }]; select: [] }>();
 const place = computed(() => linkOf(props.grid));
 const column = ref(0),
   row = ref(0),
@@ -62,15 +62,19 @@ function patch(fn: (g: Grid) => void) {
   fn(grid);
   emit('change', tableBlock(grid));
 }
+
 function select(i: number, j: number) {
   row.value = i;
   column.value = j;
   emit('select');
 }
 function cell(i: number, j: number, e: Event) {
-  patch((g) => {
-    g.rows[i]![j] = (e.target as HTMLTextAreaElement).value;
-  });
+  if (props.locked || props.disabled) return;
+  const before = props.grid.rows[i]![j]!,
+    after = (e.target as HTMLTextAreaElement).value;
+  const rows = props.grid.rows.map((r) => [...r]);
+  rows[i]![j] = after;
+  emit('change', tableBlock({ ...props.grid, rows }), { place: i + ':' + j, before, after });
 }
 function merge() {
   patch((g) => {

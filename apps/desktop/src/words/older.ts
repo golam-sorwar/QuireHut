@@ -24,7 +24,10 @@ function renumber(blocks: Block[], file: readonly Block[]): Block[] | undefined 
   // What nobody could change has to be in the same place. Otherwise the numbers mean something else.
   const fits = next.every((b) => {
     const first = b.source === undefined ? undefined : file[b.source];
-    return b.source === undefined || (first && (!b.locked || first.locked) && (!first.locked || first.text === b.text));
+    return (
+      b.source === undefined ||
+      (first && (!b.locked || first.locked) && (!first.locked || first.text === b.text || first.before === b.text))
+    );
   });
   return fits ? next : undefined;
 }
@@ -39,6 +42,9 @@ export function refill(old: Block[], file: readonly Block[]): Block[] | undefine
   return blocks.map((b) => {
     const first = b.source === undefined ? undefined : paragraphs.get(b.source);
     const next = first ? { ...b, format: fill(b.format, first.format) } : b;
+    // It did not know which list of the file a line belongs to either.
+    if (next.list && first?.list?.id !== undefined && next.list.kind === first.list.kind && next.list.id === undefined)
+      next.list = { ...next.list, id: first.list.id };
     if (!b.runs?.length) return next;
     return {
       ...next,

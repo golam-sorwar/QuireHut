@@ -62,15 +62,20 @@ pub(super) fn notes(parts: &Parts, body: Node<'_, '_>, styles: &super::privacy::
 fn change(n: &Node<'_, '_>) -> bool {
     n.has_tag_name((W, "ins")) || n.has_tag_name((W, "del"))
 }
+/// A change stands in the paragraph itself or in one of its links.
+fn within(node: Node<'_, '_>, p: Node<'_, '_>) -> bool {
+    let link = node.parent().filter(|n| n.has_tag_name((W, "hyperlink")));
+    link.unwrap_or(node).parent() == Some(p)
+}
 pub(super) fn recognize(n: Node<'_, '_>, src: &str, block: &mut Block) {
-    if !n.has_tag_name((W, "p")) || !n.children().any(|c| change(&c)) {
+    if !n.has_tag_name((W, "p")) || !n.descendants().any(|c| change(&c)) {
         return;
     }
     let mut author = None;
     let mut date = None;
     let mut budget = 0;
     for node in n.descendants().filter(change) {
-        if node.parent() != Some(n) || !src[node.range()].starts_with("<w:") {
+        if !within(node, n) || !src[node.range()].starts_with("<w:") {
             return;
         }
         if node.children().filter(Node::is_element).any(|run| {
@@ -79,6 +84,7 @@ pub(super) fn recognize(n: Node<'_, '_>, src: &str, block: &mut Block) {
                     !(t.has_tag_name((W, "rPr"))
                         || t.has_tag_name((W, "tab"))
                         || t.has_tag_name((W, "br"))
+                        || t.has_tag_name((W, "footnoteReference"))
                         || if node.has_tag_name((W, "ins")) {
                             t.has_tag_name((W, "t"))
                         } else {
@@ -132,9 +138,25 @@ pub(super) fn recognize(n: Node<'_, '_>, src: &str, block: &mut Block) {
 pub(super) fn resolve(n: Node<'_, '_>, src: &str, accept: bool) -> Result<String> {
     let mut out = String::new();
     let mut at = n.range().start;
-    for change in n.children().filter(change) {
+    let stays = |c: &Node<'_, '_>| accept == c.has_tag_name((W, "ins")) && c.children().any(|r| r.is_element());
+    for change in n.descendants().filter(change) {
+        if change.range().start < at {
+            continue;
+        }
+        // A link goes together with the last of its words.
+        let link = change.parent().filter(|p| {
+            p.has_tag_name((W, "hyperlink"))
+                && p.children()
+                    .filter(Node::is_element)
+                    .all(|c| self::change(&c) && !stays(&c))
+        });
+        if let Some(link) = link {
+            out.push_str(&src[at..link.range().start]);
+            at = link.range().end;
+            continue;
+        }
         out.push_str(&src[at..change.range().start]);
-        if accept == change.has_tag_name((W, "ins")) {
+        if stays(&change) {
             for child in change.children().filter(Node::is_element) {
                 let mut last = child.range().start;
                 for t in child.descendants().filter(|t| t.has_tag_name((W, "delText"))) {

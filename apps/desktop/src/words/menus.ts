@@ -149,12 +149,6 @@ export function wordMenus(editor: WordEditor, a: Actions) {
               run: () => mark({ ...copied.value }),
               disabled: !copied.value || f.disabled,
             },
-            {
-              label: 'Clear formatting',
-              icon: 'clear-format',
-              run: () => format({ ...f.block, format: undefined }),
-              disabled: f.disabled,
-            },
           ]
         : [],
       Tools: [

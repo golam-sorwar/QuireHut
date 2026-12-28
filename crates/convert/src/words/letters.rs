@@ -203,11 +203,16 @@ pub fn prepare(bytes: &[u8], name: &str, options: &Options, doc: &Review) -> Res
     Ok(plan)
 }
 
-fn paragraphs(out: &mut String, draft: &Draft, new_page: bool) {
+/// An address on a label has no room between its lines.
+const TIGHT: &str = r#"<w:pPr><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/></w:pPr>"#;
+fn paragraphs(out: &mut String, draft: &Draft, new_page: bool, tight: bool) {
     for (i, line) in draft.lines.iter().enumerate() {
         out.push_str("<w:p>");
         if new_page && i == 0 {
             out.push_str("<w:pPr><w:pageBreakBefore/></w:pPr>")
+        }
+        if tight {
+            out.push_str(TIGHT)
         }
         out.push_str(&run(line, "", false));
         out.push_str("</w:p>");
@@ -223,18 +228,18 @@ fn document(drafts: &[Draft], layout: &str) -> Result<Vec<u8>> {
             for i in 0..2 {
                 body.push_str("<w:tc><w:tcPr><w:tcW w:w=\"4500\" w:type=\"dxa\"/></w:tcPr>");
                 if let Some(person) = pair.get(i) {
-                    paragraphs(&mut body, person, false)
+                    paragraphs(&mut body, person, false, true)
                 } else {
-                    body.push_str("<w:p/>")
+                    body.push_str(&format!("<w:p>{TIGHT}</w:p>"))
                 }
                 body.push_str("</w:tc>");
             }
             body.push_str("</w:tr>");
         }
-        body.push_str("</w:tbl><w:p/>");
+        body.push_str(&format!("</w:tbl><w:p>{TIGHT}</w:p>"));
     } else {
         for (i, d) in drafts.iter().enumerate() {
-            paragraphs(&mut body, d, i > 0)
+            paragraphs(&mut body, d, i > 0, false)
         }
     }
     body.push_str("</w:body></w:document>");

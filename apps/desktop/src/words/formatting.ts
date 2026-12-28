@@ -1,6 +1,6 @@
 import type { MenuEntry } from '@/components/work/action';
 import { label as keys } from '@/lib/shortcuts';
-import { heading, headingSize, type Appearance } from './layout';
+import { headingSize, type Appearance } from './layout';
 import type { Block } from './review';
 
 export const fonts = ['Arial', 'Calibri', 'Cambria', 'Courier New', 'Georgia', 'Inter', 'Times New Roman', 'Verdana'];
@@ -24,7 +24,8 @@ export interface Formatting {
   disabled: boolean;
   /** For the selected words, or the paragraph. */
   apply: (look: Appearance) => void;
-  change: (block: Block) => void;
+  /** The heading it becomes. 0 is normal text. */
+  change: (level: number) => void;
 }
 export const lookOf = (f: Formatting): Appearance => f.block.format ?? {};
 
@@ -34,7 +35,7 @@ export const styleItems = (f: Formatting): MenuEntry[] =>
     disabled: f.disabled,
     checked: (f.block.heading ?? 0) === level,
     look: level ? 'font-weight:600;font-size:' + Math.max(13, headingSize(level)) + 'px' : undefined,
-    run: () => f.change(heading(f.block, level)),
+    run: () => f.change(level),
   }));
 const on = (f: Formatting, label: string, look: Appearance): MenuEntry => {
   const [key, value] = Object.entries(look)[0] as [keyof Appearance, never];

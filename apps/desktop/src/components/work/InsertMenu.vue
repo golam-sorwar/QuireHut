@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, useId, useTemplateRef, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, useId, useTemplateRef, watch } from 'vue';
 import AppIcon from '@/components/AppIcon.vue';
 import type { WorkAction } from './action';
 
@@ -57,11 +57,28 @@ function key(e: KeyboardEvent): boolean {
   void nextTick(() => box.value?.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: 'nearest' }));
   return true;
 }
+/** The keyboard stays in the text, so the text has to tell a screen reader which choice is meant. */
+let field: Element | null = null;
+const names = ['aria-controls', 'aria-activedescendant', 'aria-autocomplete'] as const;
+watch(
+  [found, at],
+  () => {
+    field ??= document.activeElement;
+    if (!field?.matches('textarea,input,[role=textbox]')) return;
+    if (!found.value.length) return away();
+    field.setAttribute('aria-controls', id);
+    field.setAttribute('aria-autocomplete', 'list');
+    field.setAttribute('aria-activedescendant', id + '-' + at.value);
+  },
+  { immediate: true, flush: 'post' },
+);
+const away = () => names.forEach((name) => field?.removeAttribute(name));
+onBeforeUnmount(away);
 defineExpose({ key });
 </script>
 <template>
   <Teleport to="body">
-    <div v-if="found.length" ref="box" class="insert-menu scroll" role="listbox" aria-label="Insert" :style="spot">
+    <div v-if="found.length" :id="id" ref="box" class="insert-menu scroll" role="listbox" aria-label="Insert" :style="spot">
       <div
         v-for="(item, i) of found"
         :id="id + '-' + i"

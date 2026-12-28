@@ -1,5 +1,6 @@
 import { clipboardLooks } from './clipboard';
-import { paragraph, parts, tableBlock, type Appearance } from './layout';
+import { heading, paragraph, parts, tableBlock, type Appearance } from './layout';
+import { words } from './clean';
 import type { Block } from './review';
 
 export interface Piece {
@@ -107,20 +108,36 @@ export function applyStyle(b: Block, from: number, to: number, mark: Mark): Bloc
   });
   return assemble(b, [...portion(b, 0, from), ...marked, ...portion(b, to)]);
 }
-export function split(b: Block, at: number): [Block, Block] {
-  const right: Block = {
-    text: b.text.slice(at),
+/** A new paragraph with the style, list and settings of this one, and without words. */
+function beside(b: Block): Block {
+  const like = b.source ?? b.like;
+  return {
+    text: '',
     locked: false,
-    format: { ...b.format, pageBreak: undefined },
+    format: { ...b.format },
     list: b.list,
     heading: b.heading,
     origin: b.origin,
+    ...(like === undefined ? {} : { like }),
   };
+}
+/** The half with the words stays the paragraph of the file. */
+export function split(b: Block, at: number): [Block, Block] {
+  const other = beside(b);
+  if (!at && b.text) {
+    const kept = { ...b, format: { ...b.format, pageBreak: undefined } };
+    delete kept.paper;
+    delete kept.section;
+    return [b.runs?.length ? assemble(other, []) : other, kept];
+  }
+  const right = { ...other, text: b.text.slice(at), format: { ...b.format, pageBreak: undefined } };
   if (!b.runs?.length) return [{ ...b, text: b.text.slice(0, at) }, right];
   return [assemble(b, portion(b, 0, at)), assemble(right, portion(b, at))];
 }
+/** Without words of its own, a paragraph gives way to the other one and its look. */
 export function merge(left: Block, right: Block): Block {
   if (!right.text) return left;
+  if (!left.text) return right;
   if (!left.runs?.length && !right.runs?.length && same(pieces(left)[0]!, pieces(right)[0]!))
     return { ...left, text: left.text + right.text };
   return assemble(left, [...pieces(left), ...pieces(right)]);
@@ -145,6 +162,23 @@ export function cut(blocks: Block[], s: Span): Block[] | undefined {
   );
   return next;
 }
+/** Pasted lines take the look of the paragraph they come into, as in Word. A heading is only one line long. */
+export function pasteLines(target: Block, at: number, items: Block[]): Block[] {
+  const [left, right] = split(target, at);
+  const dress = (base: Block, item: Block) => (item.runs?.length ? assemble(base, item.runs) : { ...base, text: item.text });
+  const plain = beside(target);
+  delete plain.format!.pageBreak;
+  if (plain.heading) {
+    delete plain.like;
+    Object.assign(plain, { ...heading(plain, 0), heading: undefined });
+  }
+  const last = items.length - 1;
+  return items.map((item, i) => {
+    if (!i) return left.text ? merge(left, item) : dress(left, item);
+    if (i < last || !right.text) return dress(plain, item);
+    return item.text ? merge(dress({ ...right, runs: undefined }, item), right) : right;
+  });
+}
 export function rangeStyle(blocks: Block[], s: Span, style: Mark): Block[] | undefined {
   if (!valid(blocks, s)) return;
   const next = blocks.slice();
@@ -162,7 +196,7 @@ export function rangeStyle(blocks: Block[], s: Span, style: Mark): Block[] | und
 }
 export function pasteBlocks(text: string, html = ''): Block[] {
   if (text.length > 2_000_000) return [];
-  const rows = text.replace(/\r\n?/g, '\n').split('\n');
+  const rows = text.replace(/\r\n?/g, '\n').split('\n').map(words);
   if (rows.length > 1 && rows.at(-1) === '') rows.pop();
   if (rows.length > 10000) return [];
   if (rows[0]?.includes('\t') && rows.length <= 100) {
@@ -174,17 +208,23 @@ export function pasteBlocks(text: string, html = ''): Block[] {
   const plain = rows.map((text) => ({ text, locked: false }));
   return clipboardLooks(plain, html);
 }
+/** Counted as the Word file does it: by the list a line belongs to, or by its neighbours when it is new. */
 export function markers(blocks: Block[]): string[] {
-  const counts = Array<number>(9).fill(0);
+  let open: { kind: string; counts: number[] }[] = [];
+  const known = new Map<number, number[]>();
   return blocks.map((b) => {
     if (!b.list) {
-      counts.fill(0);
+      open = [];
       return '';
     }
-    const { level, kind } = b.list;
+    const { level, kind, id } = b.list;
+    const running = open[level]?.kind === kind ? open[level]!.counts : undefined;
+    const counts = (id === undefined ? running : known.get(id)) ?? Array<number>(9).fill(0);
+    if (id !== undefined) known.set(id, counts);
+    open.length = Math.min(open.length, level);
+    open[level] = { kind, counts };
     counts.fill(0, level + 1);
-    if (kind === 'bullet') return ['•', '◦', '▪'][level % 3]!;
-    counts[level] = (counts[level] ?? 0) + 1;
-    return counts[level] + '.';
+    counts[level]!++;
+    return kind === 'bullet' ? ['•', '◦', '▪'][level % 3]! : counts[level] + '.';
   });
 }

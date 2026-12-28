@@ -51,18 +51,38 @@ export function tableBlock(grid: Grid, place?: Place): Block {
 export function paragraph(b?: Block): b is Block {
   return !!b && !b.locked && !b.table && !b.picture && !b.contents;
 }
-export function heading(block: Block, level: number): Block {
-  const next = { ...block, format: { ...block.format } };
-  if (level) {
-    next.heading = level;
-    next.format.bold = true;
-    next.format.size = headingSize(level);
-  } else {
-    delete next.heading;
-    delete next.format.bold;
-    delete next.format.size;
+/** `styled` says that the document has a style for this heading. Without one its look is written with the words. */
+export function heading(block: Block, level: number, styled = false): Block {
+  const old = block.heading;
+  const own = (f?: Appearance) => !!old && f?.bold === true && f.size === headingSize(old);
+  const change = (f: Appearance | undefined): Appearance => {
+    const next = { ...f };
+    if (level || own(f)) {
+      delete next.bold;
+      delete next.size;
+    }
+    if (level && !styled) Object.assign(next, { bold: true, size: headingSize(level) });
+    return next;
+  };
+  const next: Block = { ...block, format: change(block.format) };
+  if (block.runs?.length) {
+    next.format = parts(block.format)[0];
+    next.runs = block.runs.map((r) => ({ ...r, format: change(r.format) }));
   }
+  if (level) next.heading = level;
+  else delete next.heading;
   return next;
+}
+const RIGHT = /^[^\p{L}]*[\p{Script=Arabic}\p{Script=Hebrew}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Nko}]/u;
+export const startsRight = (text: string): boolean => RIGHT.test(text);
+/** A paragraph of a file runs the way the file says. A new one follows its first letter. */
+export function fromRight(b: Block, base?: Look): boolean {
+  return b.source === undefined && b.like === undefined ? RIGHT.test(b.text) : !!base?.rtl;
+}
+/** Word calls the side where the lines start "left", also where that is the right side of the paper. It works both ways. */
+export function turned<T extends { align?: string }>(look: T, rtl: boolean): T {
+  const other = { left: 'right', right: 'left' }[look.align ?? ''];
+  return rtl && other ? { ...look, align: other } : look;
 }
 const HIGHLIGHT_COLORS: Record<string, string> = {
   yellow: '#FFFF00',
@@ -194,13 +214,14 @@ export function lookCss(look?: Look, mode: 'block' | 'inline' = 'inline'): CSSPr
   return result;
 }
 export function display(b: Block, base?: Look): CSSProperties {
-  const merged = mergeLook(base, directToLook(b.format));
+  const merged = turned(mergeLook(base, directToLook(b.format)), fromRight(b, base));
   return lookCss(merged, 'inline');
 }
 export function blockStyle(b: Block, base?: Look): CSSProperties {
-  const merged = mergeLook(base, directToLook(b.format));
+  const rtl = fromRight(b, base);
+  const merged = turned(mergeLook(base, directToLook(b.format)), rtl);
   const css = lookCss(merged, 'block');
-  const out: CSSProperties = {};
+  const out: CSSProperties = { direction: rtl ? 'rtl' : 'ltr' };
   for (const key of [
     'marginTop',
     'marginBottom',

@@ -40,6 +40,9 @@ type Parts = Vec<(String, Vec<u8>)>;
 pub struct Block {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<usize>,
+    /// A new paragraph that was split off one of the file keeps the style and settings of that one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub like: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<usize>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -97,7 +100,11 @@ fn blank() -> Parts {
     vec![
         (
             TYPES.into(),
-            types(&[("/word/document.xml".into(), "wordprocessingml.document.main")]).into_bytes(),
+            types(&[
+                ("/word/document.xml".into(), "wordprocessingml.document.main"),
+                ("/word/styles.xml".into(), "wordprocessingml.styles"),
+            ])
+            .into_bytes(),
         ),
         (
             "_rels/.rels".into(),
@@ -107,7 +114,29 @@ fn blank() -> Parts {
             MAIN.into(),
             format!("{HEAD}<w:document xmlns:w=\"{W}\"><w:body><w:p/></w:body></w:document>").into_bytes(),
         ),
+        (RELS.into(), rels(&[("rStyles", "styles", "styles.xml")]).into_bytes()),
+        ("word/styles.xml".into(), sheet().into_bytes()),
     ]
+}
+/// The looks of a new document. Without them Word takes Times New Roman, and the page would show something else.
+fn sheet() -> String {
+    let font = r#"<w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:cs="Calibri" w:eastAsia="Calibri"/>"#;
+    let mut out = format!(
+        r#"{HEAD}<w:styles xmlns:w="{W}"><w:docDefaults><w:rPrDefault><w:rPr>{font}<w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="160" w:line="276" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style>"#
+    );
+    for level in 1..=6 {
+        let (size, before) = match level {
+            1 => (40, 240),
+            2 => (32, 200),
+            _ => (26, 160),
+        };
+        out.push_str(&format!(
+            r#"<w:style w:type="paragraph" w:styleId="Heading{level}"><w:name w:val="heading {level}"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:pPr><w:keepNext/><w:keepLines/><w:spacing w:before="{before}" w:after="80"/><w:outlineLvl w:val="{}"/></w:pPr><w:rPr><w:b/><w:bCs/><w:sz w:val="{size}"/><w:szCs w:val="{size}"/></w:rPr></w:style>"#,
+            level - 1
+        ));
+    }
+    out.push_str("</w:styles>");
+    out
 }
 fn unpack(b: &[u8]) -> Result<Parts> {
     let mut z = zip::ZipArchive::new(Cursor::new(b)).map_err(|_| bad())?;
@@ -183,15 +212,7 @@ fn scan(n: Node<'_, '_>, src: &str, hidden: &privacy::Hidden, extras: &rich::Ext
         locked: true,
         ..Default::default()
     };
-    if let Some(p) = n.children().find(|c| c.has_tag_name((W, "pPr"))) {
-        b.heading = p
-            .children()
-            .find(|p| p.has_tag_name((W, "pStyle")))
-            .and_then(|p| p.attribute((W, "val")))
-            .and_then(|v| v.strip_prefix("Heading"))
-            .and_then(|v| v.parse().ok())
-            .filter(|v| (1..=9).contains(v));
-    }
+    b.heading = format::heading(n);
     for t in n.descendants() {
         if hidden.contains(t) {
             b.locked = true;
@@ -202,7 +223,9 @@ fn scan(n: Node<'_, '_>, src: &str, hidden: &privacy::Hidden, extras: &rich::Ext
             b.text.push_str(t.text().unwrap_or_default());
         } else if t.has_tag_name((W, "br")) {
             b.text.push('\n');
-        } else if t.has_tag_name((W, "tab")) || t.has_tag_name((W, "tc")) && !b.text.is_empty() {
+        } else if t.has_tag_name((W, "tab")) && !t.parent().is_some_and(|p| p.has_tag_name((W, "tabs")))
+            || t.has_tag_name((W, "tc")) && !b.text.is_empty()
+        {
             b.text.push('\t');
         } else if t.has_tag_name((W, "p")) && !b.text.is_empty() {
             b.text.push('\n');
@@ -262,14 +285,19 @@ pub fn read(source: Option<&[u8]>) -> Result<Review> {
         return Err(large());
     }
     let root_body = body(&doc)?;
-    let visuals = source.map(|_| visuals::read(&parts, root_body, doc.root_element(), &hidden));
+    let mut visuals = visuals::read(&parts, root_body, doc.root_element(), &hidden);
+    if source.is_none() {
+        // The page of a new document comes from its own settings.
+        visuals.page = None;
+        visuals.blocks.clear();
+    }
     Ok(Review {
         setup: page::read(&parts, root_body, &styles),
         revision: identify(source),
         blocks,
         notes: review::notes(&parts, root_body, &styles)?,
         comments: !has(&parts, COMMENTS) && !src.contains("commentReference"),
-        styles: visuals,
+        styles: Some(visuals),
     })
 }
 fn run(text: &str, style: &str, deleted: bool) -> String {
@@ -286,7 +314,13 @@ fn run(text: &str, style: &str, deleted: bool) -> String {
         .join("<w:br/>");
     format!("<w:r>{style}{txt}</w:r>")
 }
-fn render(b: &Block, original: Option<Node<'_, '_>>, src: &str, writer: &mut rich::Writer<'_, '_>) -> Result<String> {
+fn render(
+    b: &Block,
+    source: Option<(Node<'_, '_>, &Block)>,
+    src: &str,
+    writer: &mut rich::Writer<'_, '_>,
+) -> Result<String> {
+    let original = source.map(|s| s.0);
     let (track, id) = (writer.track, writer.id);
     let mut out = String::from("<w:p>");
     if let Some(grid) = &b.table {
@@ -298,6 +332,7 @@ fn render(b: &Block, original: Option<Node<'_, '_>>, src: &str, writer: &mut ric
         {
             return Err(bad());
         }
+        writer.extras.lists.pass(None);
         return table::write(grid, original, src);
     }
     if let Some(n) = original {
@@ -305,15 +340,21 @@ fn render(b: &Block, original: Option<Node<'_, '_>>, src: &str, writer: &mut ric
         let open = &raw[..raw.find('>').ok_or_else(bad)?];
         out = format!("{}>", open.trim_end_matches('/'));
     }
-    let numbering = writer.extras.lists.change(original, b.list.as_ref())?;
-    let (paragraph, mut style) = format::properties(b, original, src, numbering)?;
+    let like = match (original, b.like) {
+        (None, Some(i)) => Some(writer.likes.get(&i).copied().ok_or_else(bad)?),
+        _ => original,
+    };
+    let restyled = like.is_some_and(|n| format::heading(n) != b.heading);
+    let numbering = writer.extras.lists.change(like, b.list.as_ref(), restyled)?;
+    let turned = format::turns(b, like);
+    let (paragraph, mut style) = format::properties(b, like, src, numbering, turned)?;
     if original.is_none() && b.runs.is_empty() {
-        if let Some(origin) = b.origin {
-            let donor = writer.origins.get(&origin).copied().ok_or_else(bad)?;
-            style = format::properties(b, Some(donor), src, None)?.1;
-        }
+        let donor = b
+            .origin
+            .map(|i| writer.origins.get(&i).copied().ok_or_else(bad))
+            .transpose()?;
+        style = format::properties(b, donor, src, None, format::turns(b, donor))?.1;
     }
-    let pieces = writer.pieces(b, src, &style, original)?;
     out.push_str(&paragraph);
     let style = style.as_str();
     let mut who = format!("w:author=\"{}\"", x(b.author.as_deref().unwrap_or("Reviewer")));
@@ -327,17 +368,23 @@ fn render(b: &Block, original: Option<Node<'_, '_>>, src: &str, writer: &mut ric
         out.push_str(&format!("<w:commentRangeStart w:id=\"{id}\"/>"))
     }
     if let Some(before) = b.before.as_ref().filter(|_| track) {
-        if !before.is_empty() {
-            out.push_str(&format!(
-                "<w:del w:id=\"{id}\" {who}>{}</w:del>",
-                run(before, style, true)
-            ))
+        // The words of the file keep their looks, links and notes, so refusing the change brings all of it back.
+        match source.filter(|(_, old)| old.text == *before) {
+            Some((n, old)) => {
+                let (_, looks) = format::properties(old, original, src, None, false)?;
+                out.push_str(&writer.pieces(old, src, &looks, Some(n), Some(("del", &who)))?);
+            }
+            None => {
+                let old = Block {
+                    text: before.clone(),
+                    ..Default::default()
+                };
+                out.push_str(&writer.pieces(&old, src, style, None, Some(("del", &who)))?);
+            }
         }
-        if !b.text.is_empty() {
-            out.push_str(&format!("<w:ins w:id=\"{}\" {who}>{}</w:ins>", id + 1, pieces))
-        }
+        out.push_str(&writer.pieces(b, src, style, original, Some(("ins", &who)))?);
     } else {
-        out.push_str(&pieces)
+        out.push_str(&writer.pieces(b, src, style, original, None)?);
     }
     if let Some(comment) = b.comment.as_ref().filter(|_| track) {
         out.push_str(&format!(
@@ -383,22 +430,24 @@ fn add_comments(parts: &mut Parts, notes: String) -> Result<()> {
 
 pub fn write(source: Option<&[u8]>, review: &Review, track: bool) -> Result<Vec<u8>> {
     let copy = compose(source, review, track, None)?;
+    // The page numbers of a list in the copy, in the order of its lines, once the pages are known.
+    let numbers = |places: &HashMap<String, usize>| -> Result<Vec<usize>> {
+        let parts = unpack(&copy)?;
+        let doc = tree(xml(&parts, MAIN)?)?;
+        let list = body(&doc)?.children().find(|n| contents::read(*n).is_some());
+        Ok(contents::numbers(&contents::shown(list.ok_or_else(bad)?), places))
+    };
     // A PDF works its page numbers out by itself. A Word file keeps the last ones, so they have to be right.
     if !track || review.blocks.iter().all(|b| b.contents.is_none()) || source == Some(copy.as_slice()) {
         return Ok(copy);
     }
     match crate::builtin::places(&copy) {
-        Ok(pages) => compose(source, review, track, Some(&pages)),
+        Ok(places) => compose(source, review, track, Some(&numbers(&places)?)),
         Err(_) => Ok(copy),
     }
 }
 /// `pages` tells where the headings of a contents list are. Without it Word is asked to work them out.
-fn compose(
-    source: Option<&[u8]>,
-    review: &Review,
-    track: bool,
-    pages: Option<&HashMap<String, usize>>,
-) -> Result<Vec<u8>> {
+fn compose(source: Option<&[u8]>, review: &Review, track: bool, pages: Option<&[usize]>) -> Result<Vec<u8>> {
     if identify(source) != review.revision {
         return Err(FfError::invalid(
             "The original changed. Reopen it before making a copy.",
@@ -443,7 +492,11 @@ fn compose(
         id,
         comments: String::new(),
         origins: Default::default(),
+        likes: Default::default(),
+        // Every paragraph takes two numbers, and the places of a contents list come after those.
+        mark: id + 2 * review.blocks.len() as u64 + 20_000,
     };
+    let places = contents::Places::read(body, id + 2 * review.blocks.len() as u64 + 3)?;
     writer.extras.check_budget(body)?;
     let original: Vec<_> = body
         .children()
@@ -451,7 +504,8 @@ fn compose(
         .enumerate()
         .map(|(i, n)| {
             let original = scan(n, src, &hidden, &writer.extras, Some(i));
-            if !original.locked && original.table.is_none() {
+            if !original.locked && original.table.is_none() && original.contents.is_none() {
+                writer.likes.insert(i, n);
                 for r in n.descendants().filter(|n| n.has_tag_name((W, "r"))) {
                     writer.origins.insert(r.range().start, r);
                 }
@@ -479,13 +533,21 @@ fn compose(
     // A list that already says the right thing stays as it is, with the page numbers it has.
     let fresh = list.is_some_and(|b| {
         let old = b.source.and_then(|i| original.get(i));
-        old.is_some_and(|(n, block)| block.contents == b.contents && contents::shown(*n) == headings)
+        old.is_some_and(|(n, block)| {
+            let lines = contents::shown(*n);
+            block.contents == b.contents
+                && lines
+                    .iter()
+                    .map(|l| (l.level, &l.text))
+                    .eq(headings.iter().map(|h| (h.0, &h.1)))
+                && pages.is_none_or(|p| lines.iter().map(|l| l.page.parse().ok()).eq(p.iter().map(|n| Some(*n))))
+        })
     });
     let between = |start: usize, end: usize| -> Result<String> {
         if fresh {
             src.get(start..end).map(str::to_owned).ok_or_else(bad)
         } else {
-            contents::between(src, start, end, body).ok_or_else(bad)
+            places.between(src, start, end).ok_or_else(bad)
         }
     };
     let (mut slot, mut listed) = (None, 0);
@@ -507,7 +569,7 @@ fn compose(
         writer.id += 2;
         let mut mark = String::new();
         if !fresh && list.and_then(|l| l.contents.as_ref()).is_some_and(|c| c.lists(b)) {
-            mark = contents::place(listed);
+            mark = places.mark(listed);
             listed += 1;
         }
         if b.contents.is_some()
@@ -532,12 +594,14 @@ fn compose(
             at = insert;
             if let Some(pic) = &b.picture {
                 pictures += 1;
+                writer.extras.lists.pass(None);
                 if pictures > 8 || !b.text.is_empty() || b.table.is_some() || b.comment.is_some() || b.before.is_some()
                 {
                     return Err(bad());
                 }
                 output.push_str(&picture::add(&mut parts, pic, writer.id)?);
             } else if b.contents.is_some() {
+                writer.extras.lists.pass(None);
                 slot = Some(output.len());
             } else {
                 output.push_str(&render(b, None, src, &mut writer)?);
@@ -566,13 +630,16 @@ fn compose(
             {
                 return Err(bad());
             }
+            writer.extras.lists.pass(b.list.as_ref());
             output.push_str(&review::resolve(*n, src, requested.text == current.text)?);
         } else if requested.contents.is_some() && !fresh {
             if current.locked || current.table.is_some() {
                 return Err(bad());
             }
+            writer.extras.lists.pass(None);
             slot = Some(output.len());
         } else if *current == requested {
+            writer.extras.lists.pass(b.list.as_ref());
             output.push_str(&src[n.range()]);
         } else {
             if current.locked
@@ -584,7 +651,7 @@ fn compose(
             {
                 return Err(bad());
             }
-            output.push_str(&render(&requested, Some(*n), src, &mut writer)?);
+            output.push_str(&render(&requested, Some((*n, current)), src, &mut writer)?);
         }
     }
     for (n, block) in &original[next..] {
@@ -614,7 +681,7 @@ fn compose(
         }
     }
     if let Some((at, list)) = slot.zip(list.and_then(|b| b.contents.as_ref())) {
-        output.insert_str(at, &contents::write(list, &headings, width, pages)?);
+        output.insert_str(at, &contents::write(list, &headings, width, pages, &places)?);
     }
     output.push_str(&src[after..]);
     let comments = writer.comments;
@@ -647,65 +714,179 @@ fn compose(
     Ok(copy)
 }
 
+/// Words of a web page. A new line inside a paragraph stays a new line.
+fn page_words(text: &str) -> String {
+    text.split('\n').map(x).collect::<Vec<_>>().join("<br>")
+}
+/// Words that Markdown shows as they are, wherever a line of them starts.
+fn plain_words(text: &str) -> String {
+    let line = |s: &str| {
+        let words = s.trim_start_matches([' ', '\t']);
+        let safe = crate::text::md(words).replace('~', "\\~").replace('&', "\\&");
+        let digits = words.len() - words.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        let counts = digits > 0 && words[digits..].starts_with(['.', ')']);
+        let safe = if counts {
+            format!("{}\\{}", &safe[..digits], &safe[digits..])
+        } else if words.starts_with('=') {
+            format!("\\{safe}")
+        } else {
+            safe
+        };
+        // Signs at the end of a heading would be read as its end.
+        let mut safe = safe;
+        let end = safe.trim_end().len();
+        if safe[..end].ends_with('#') && !safe[..end].ends_with("\\#") {
+            safe.insert(end - 1, '\\');
+        }
+        format!("{}{safe}", &s[..s.len() - words.len()])
+    };
+    text.split('\n').map(line).collect::<Vec<_>>().join("\n")
+}
 /// The words of a paragraph with the marks that a web page or Markdown has for them.
-fn marked(b: &Block, format: &str) -> String {
-    let one = [rich::Piece {
+fn marked(b: &Block, format: &str, notes: &mut Vec<String>) -> String {
+    let (html, md) = (format == "html", format == "md");
+    // What reads the same is one piece, or Markdown would end and start a mark in the middle of a word.
+    let mut pieces: Vec<rich::Piece> = vec![];
+    let whole = rich::Piece {
         text: b.text.clone(),
         format: b.format.clone(),
         ..Default::default()
-    }];
-    let pieces = if b.runs.is_empty() { &one[..] } else { &b.runs[..] };
-    let html = format == "html";
-    let mut out = String::new();
-    for p in pieces {
-        let plain = if html {
-            x(&p.text)
-        } else if format == "md" {
-            crate::text::md(&p.text)
-        } else {
-            p.text.clone()
-        };
-        let inside = plain.trim();
-        if format == "txt" || inside.is_empty() {
-            out.push_str(&plain);
-            continue;
-        }
+    };
+    for p in if b.runs.is_empty() {
+        std::slice::from_ref(&whole)
+    } else {
+        &b.runs[..]
+    } {
         let look = p.format.clone().unwrap_or_default();
-        let mut words = inside.to_owned();
-        let mut wrap = |on: bool, tag: &str, sign: &str| {
-            if on && (html || sign.is_empty()) {
-                words = format!("<{tag}>{words}</{tag}>");
-            } else if on {
-                words = format!("{sign}{words}{sign}");
-            }
+        let seen = format::Appearance {
+            bold: look.bold.filter(|on| *on && b.heading.is_none()),
+            italic: look.italic.filter(|on| *on),
+            strike: look.strike.filter(|on| *on),
+            underline: look.underline.filter(|on| *on && html),
+            position: look.position,
+            ..Default::default()
         };
-        // A heading is strong by itself.
-        wrap(look.bold == Some(true) && b.heading.is_none(), "strong", "**");
-        wrap(look.italic == Some(true), "em", "*");
-        wrap(look.strike == Some(true), "s", "~~");
-        wrap(html && look.underline == Some(true), "u", "");
-        wrap(look.position.as_deref() == Some("superscript"), "sup", "");
-        wrap(look.position.as_deref() == Some("subscript"), "sub", "");
-        if let Some(link) = &p.link {
-            words = if html {
-                format!("<a href=\"{}\">{words}</a>", x(link))
-            } else {
-                format!("[{words}](<{}>)", link.replace(['<', '>', '\n'], ""))
-            };
+        match pieces.last_mut() {
+            Some(last) if last.footnote.is_none() && last.format.as_ref() == Some(&seen) && last.link == p.link => {
+                last.text.push_str(&p.text);
+                last.footnote.clone_from(&p.footnote);
+            }
+            _ => pieces.push(rich::Piece {
+                format: Some(seen),
+                origin: None,
+                ..p.clone()
+            }),
         }
-        let lead = plain.len() - plain.trim_start().len();
-        let tail = plain.trim_end().len();
-        out.push_str(&plain[..lead]);
-        out.push_str(&words);
-        out.push_str(&plain[tail..]);
     }
-    if html {
-        out = out.replace('\n', "<br>");
+    let mut out = String::new();
+    for (i, p) in pieces.iter().enumerate() {
+        let inside = p.text.trim();
+        let say = |s: &str| match format {
+            "html" => page_words(s),
+            "md" => plain_words(s),
+            _ => s.to_owned(),
+        };
+        if inside.is_empty() || !(html || md) {
+            out.push_str(&say(&p.text));
+        } else {
+            let lead = p.text.len() - p.text.trim_start().len();
+            let tail = p.text.trim_end().len();
+            let after = p.text[tail..]
+                .chars()
+                .next()
+                .or_else(|| pieces.get(i + 1)?.text.chars().next())
+                .filter(|_| p.footnote.is_none() || tail < p.text.len());
+            // Markdown sees its signs only at the edge of a word. Everywhere else the tags of a page say it.
+            let open = |c: Option<char>| c.is_none_or(|c| c.is_whitespace() || ".,;:!?".contains(c));
+            let edge = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+            let before = p.text[..lead].chars().last().or_else(|| out.chars().last());
+            let signs = md
+                && before.is_none_or(char::is_whitespace)
+                && open(after)
+                && edge(inside.chars().next())
+                && edge(inside.chars().last());
+            let look = p.format.clone().unwrap_or_default();
+            let mut words = say(inside);
+            let mut wrap = |on: bool, tag: &str, sign: &str| {
+                if on && (sign.is_empty() || !signs) {
+                    words = format!("<{tag}>{words}</{tag}>");
+                } else if on {
+                    words = format!("{sign}{words}{sign}");
+                }
+            };
+            wrap(look.bold.is_some(), "strong", "**");
+            wrap(look.italic.is_some(), "em", "*");
+            wrap(look.strike.is_some(), "s", "~~");
+            wrap(look.underline.is_some(), "u", "");
+            wrap(look.position.as_deref() == Some("superscript"), "sup", "");
+            wrap(look.position.as_deref() == Some("subscript"), "sub", "");
+            if let Some(link) = &p.link {
+                words = if html {
+                    format!("<a href=\"{}\">{words}</a>", x(link))
+                } else {
+                    format!("[{words}](<{}>)", link.replace(['<', '>', '\n'], ""))
+                };
+            }
+            out.push_str(&say(&p.text[..lead]));
+            out.push_str(&words);
+            out.push_str(&say(&p.text[tail..]));
+        }
+        if let Some(note) = &p.footnote {
+            notes.push(note.clone());
+            let n = notes.len();
+            out.push_str(&match format {
+                "html" => format!("<sup><a id=\"from{n}\" href=\"#note{n}\">{n}</a></sup>"),
+                "md" => format!("[^{n}]"),
+                _ => format!("[{n}]"),
+            });
+        }
+    }
+    out
+}
+/// The notes at the end of a copy without pages.
+fn footnotes(notes: &[String], format: &str) -> String {
+    let lines = notes.iter().enumerate().map(|(i, note)| {
+        let n = i + 1;
+        match format {
+            "html" => format!(
+                "<li id=\"note{n}\">{} <a href=\"#from{n}\">↩</a></li>\n",
+                page_words(note)
+            ),
+            "md" => format!("[^{n}]: {}\n", plain_words(note).replace('\n', " ")),
+            _ => format!("[{n}] {note}\n"),
+        }
+    });
+    let lines: String = lines.collect();
+    if format == "html" && !notes.is_empty() {
+        format!("<hr><ol>\n{lines}</ol>\n")
+    } else {
+        lines
+    }
+}
+/// What a copy without pages cannot show, so that nobody finds it missing later.
+pub fn left_out(review: &Review, format: &str) -> Vec<ff_core::Warning> {
+    let mut out = vec![];
+    let locked = review
+        .blocks
+        .iter()
+        .filter(|b| b.locked && !b.hidden && b.before.is_none())
+        .count();
+    if locked > 0 {
+        out.push(ff_core::Warning::new(
+            "words.protected",
+            "Pictures and other protected parts are not in this copy. Only their words are.",
+        ));
+    }
+    if format != "html" && review.blocks.iter().any(|b| b.picture.is_some()) {
+        out.push(ff_core::Warning::new(
+            "words.pictures",
+            "New pictures are not in this copy. Only their descriptions are.",
+        ));
     }
     out
 }
 /// Closes and opens lists until the wanted one is open.
-fn shut(out: &mut String, open: &mut Vec<String>, want: Option<&(String, usize)>) {
+fn shut(out: &mut String, open: &mut Vec<String>, want: Option<&(String, usize)>, number: usize) {
     let depth = want.map_or(0, |w| w.1);
     let other = |open: &[String]| open.len() == depth && open.last() != want.map(|w| &w.0);
     let (had, mut closed) = (open.len(), false);
@@ -723,8 +904,14 @@ fn shut(out: &mut String, open: &mut Vec<String>, want: Option<&(String, usize)>
             out.push_str("</li>\n");
         }
         while open.len() < depth {
-            out.push_str(if kind == "bullet" { "<ul>" } else { "<ol>" });
             open.push(kind.clone());
+            if kind == "bullet" {
+                out.push_str("<ul>");
+            } else if number > 1 && open.len() == depth {
+                out.push_str(&format!("<ol start=\"{number}\">"));
+            } else {
+                out.push_str("<ol>");
+            }
             if open.len() < depth {
                 out.push_str("<li>");
             }
@@ -734,13 +921,19 @@ fn shut(out: &mut String, open: &mut Vec<String>, want: Option<&(String, usize)>
 pub fn text(review: &Review, format: &str) -> Result<String> {
     let mut out = String::new();
     let mut open: Vec<String> = vec![];
+    let mut notes: Vec<String> = vec![];
+    let counts = lists::numbers(&review.blocks);
     let following = |i: usize| review.blocks.get(i + 1);
     if format == "html" {
         out.push_str("<!doctype html><meta charset=\"utf-8\"><title>Document</title><article>")
     }
     for (i, b) in review.blocks.iter().enumerate() {
-        if b.contents.is_some() || b.table.is_some() {
-            shut(&mut out, &mut open, None);
+        if b.contents.is_some() || b.table.is_some() || b.picture.is_some() {
+            shut(&mut out, &mut open, None, 1);
+        }
+        if let Some(picture) = &b.picture {
+            picture::text(&mut out, picture, format)?;
+            continue;
         }
         if let Some(list) = &b.contents {
             out.push_str(&contents::text(list, &review.blocks, format));
@@ -753,7 +946,7 @@ pub fn text(review: &Review, format: &str) -> Result<String> {
                     let tag = if grid.header && i == 0 { "th" } else { "td" };
                     out.push_str("<tr>");
                     for cell in row {
-                        out.push_str(&format!("<{tag}>{}</{tag}>", x(cell).replace('\n', "<br>")))
+                        out.push_str(&format!("<{tag}>{}</{tag}>", page_words(cell)))
                     }
                     out.push_str("</tr>");
                 }
@@ -765,7 +958,7 @@ pub fn text(review: &Review, format: &str) -> Result<String> {
                     out.push_str("| ");
                     out.push_str(
                         &row.iter()
-                            .map(|v| crate::text::md(&v.replace('\n', " ")))
+                            .map(|v| plain_words(&v.replace('\n', " ")))
                             .collect::<Vec<_>>()
                             .join(" | "),
                     );
@@ -778,14 +971,14 @@ pub fn text(review: &Review, format: &str) -> Result<String> {
                 continue;
             }
         }
-        let words = marked(b, format);
+        let words = marked(b, format, &mut notes);
         let level = b.list.as_ref().map_or(0, |l| usize::from(l.level.min(8)));
         match format {
             "html" => {
                 let tag = b.heading.map_or_else(|| "p".to_owned(), |h| format!("h{}", h.min(6)));
                 let item = b.list.as_ref().filter(|_| b.heading.is_none());
                 let want = item.map(|l| (l.kind.clone(), level + 1));
-                shut(&mut out, &mut open, want.as_ref());
+                shut(&mut out, &mut open, want.as_ref(), counts[i]);
                 if want.is_some() {
                     out.push_str(&format!("<li>{words}"));
                 } else {
@@ -801,16 +994,21 @@ pub fn text(review: &Review, format: &str) -> Result<String> {
                     ));
                 } else if let Some(list) = &b.list {
                     let step = "    ".repeat(level);
-                    let sign = if list.kind == "bullet" { "-" } else { "1." };
+                    let sign = if list.kind == "bullet" {
+                        "-".to_owned()
+                    } else {
+                        format!("{}.", counts[i])
+                    };
                     out.push_str(&format!(
                         "{step}{sign} {}\n",
-                        words.replace('\n', &format!("  \n{step}    "))
+                        words.trim_start().replace('\n', &format!("  \n{step}    "))
                     ));
                     if following(i).is_none_or(|n| n.list.is_none()) {
                         out.push('\n')
                     }
                 } else {
-                    out.push_str(&words.replace('\n', "  \n"));
+                    // Four spaces at the start would turn the words into code.
+                    out.push_str(&words.trim_start().replace('\n', "  \n"));
                     out.push_str("\n\n")
                 }
             }
@@ -822,7 +1020,10 @@ pub fn text(review: &Review, format: &str) -> Result<String> {
         }
     }
     if format == "html" {
-        shut(&mut out, &mut open, None);
+        shut(&mut out, &mut open, None, 1);
+    }
+    out.push_str(&footnotes(&notes, format));
+    if format == "html" {
         out.push_str("</article>")
     }
     Ok(out)

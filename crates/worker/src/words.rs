@@ -88,7 +88,10 @@ pub fn run(kind: &str, inputs: &[Input], params: &Value, out: Option<&Path>) -> 
             ff_pdf::Doc::open(&pdf, None)?;
             pdf
         }
-        "txt" | "md" | "html" => words::text(&review, format)?.into_bytes(),
+        "txt" | "md" | "html" => {
+            warnings = words::left_out(&review, format);
+            words::text(&review, format)?.into_bytes()
+        }
         _ => return Err(invalid()),
     };
     checked_write(path, &bytes)?;

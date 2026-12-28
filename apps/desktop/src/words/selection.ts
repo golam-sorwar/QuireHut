@@ -61,10 +61,11 @@ export function caretBox(el: HTMLElement, at: number): { left: number; top: numb
     width: el.offsetWidth + 'px',
   });
   twin.textContent = el.value.slice(0, at);
-  mark.textContent = '\u200b';
+  // The rest of the word goes to the next line together with the caret before it.
+  mark.textContent = /^\S+/.exec(el.value.slice(at))?.[0] ?? '\u200b';
   twin.append(mark);
   el.parentElement!.append(twin);
-  const rect = mark.getBoundingClientRect();
+  const rect = mark.getClientRects()[0] ?? mark.getBoundingClientRect();
   twin.remove();
   return { left: rect.left, top: rect.top - el.scrollTop, bottom: rect.bottom - el.scrollTop };
 }

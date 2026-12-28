@@ -118,8 +118,13 @@ it('navigates to paragraph boundaries without jumping to the next item while sel
   box.element.setSelectionRange(13, 13);
   await box.trigger('keydown', { key: 'ArrowRight', shiftKey: true });
   expect(ui.find('[aria-label="Paragraph 1"]').exists()).toBe(true);
-  await box.trigger('keydown', { key: 'Home' });
-  expect(box.element.selectionStart).toBe(0);
+  // Home belongs to the line and is left to the text field. With Ctrl it goes to the start of the document.
+  const home = new KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true });
+  box.element.dispatchEvent(home);
+  expect(home.defaultPrevented).toBe(false);
+  await box.trigger('keydown', { key: 'Home', ctrlKey: true });
+  await flushPromises();
+  expect(ui.get<HTMLTextAreaElement>('[aria-label="Paragraph 1"]').element.selectionStart).toBe(0);
   ui.unmount();
 });
 it('restores the selected paragraph and caret when undoing a join', async () => {

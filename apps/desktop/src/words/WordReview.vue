@@ -4,7 +4,7 @@ import type { OpenedFile } from '@/bindings/OpenedFile';
 import type { Warning } from '@/bindings/Warning';
 import { call, asError } from '@/lib/bridge';
 import { explain, note } from '@/lib/format';
-import { useShortcuts } from '@/lib/shortcuts';
+import { modals, useShortcuts, useVisible } from '@/lib/shortcuts';
 import { refreshHistory, savers, unsaved, settings } from '@/lib/store';
 import StatusBar from '@/components/work/StatusBar.vue';
 import ToolButton from '@/components/work/ToolButton.vue';
@@ -16,7 +16,9 @@ import ModalDialog from '@/components/ModalDialog.vue';
 import AppIcon from '@/components/AppIcon.vue';
 import Letters from './Letters.vue';
 import type { WordInput } from './inbox';
-import { blockStyle, display, fromInput, heading, mergeLook, pageStyle, paragraph, tableBlock, type Picture } from './layout';
+import { blockStyle, display, fromInput, fromRight, mergeLook, pageStyle, paragraph, tableBlock, type Picture } from './layout';
+import { clean } from './clean';
+import { rowKeys } from './rows';
 import WordTable from './WordTable.vue';
 import ContentsList from './ContentsList.vue';
 import { pageCount } from './pageCount';
@@ -40,7 +42,7 @@ import OutlinePanel from './OutlinePanel.vue';
 import ReviewMargin from './ReviewMargin.vue';
 import { wordMenus } from './menus';
 import { allowedLink } from './clipboard';
-import { compare, edit, resolve, type Block, type BlockLook, type Look, type Review } from './review';
+import { compare, edit, resolve, type Block, type Look, type Review } from './review';
 
 const props = defineProps<{ id: string; file?: OpenedFile; input?: WordInput }>();
 const emit = defineEmits<{ close: []; refuse: [reason: string] }>();
@@ -108,7 +110,9 @@ const editor = wordEditor({
 const { blocks, saved, loaded, index, span, message, busy, draft, mode, back, forward } = editor;
 const { selected, ready, canFormat, activeFormat } = editor;
 const { change, replace, input, undo, focus, append, capture, activeRange, mark, format, listStyle, indent, clear } = editor;
-const { choose, insertItems, clipboard, paste } = editor;
+const { choose, insertItems, clipboard, paste, looks, typeInto, settle, pageBreak, untracked } = editor;
+const visible = useVisible(),
+  keyOf = rowKeys(blocks);
 const typeKeys = wordKeys(editor, () => openAnnotation('Link'));
 const slash = slashMenu(editor, () => page.value),
   slashOpen = slash.open,
@@ -123,9 +127,15 @@ function keys(e: KeyboardEvent) {
     return;
   }
   typeKeys(e);
-  if (e.key === 'Escape' && quiet.value && !e.defaultPrevented) quiet.value = false;
 }
 const quiet = ref(false);
+/** The way back has to work wherever the keyboard is, also right after the menu closed. */
+function leaveQuiet(e: KeyboardEvent) {
+  if (e.key === 'Escape' && quiet.value && visible.value && !e.defaultPrevented && !modals.open) quiet.value = false;
+}
+onMounted(() => window.addEventListener('keydown', leaveQuiet));
+onBeforeUnmount(() => window.removeEventListener('keydown', leaveQuiet));
+watch(quiet, () => settle(), { flush: 'post' });
 const drag = dragSelection(editor),
   several = computed(() => !!span.value && span.value.start !== span.value.end),
   exact = ref(false);
@@ -144,12 +154,7 @@ watch(several, async (on) => {
   page.value?.querySelector<HTMLElement>('[data-at="' + index.value + '"]')?.focus({ preventScroll: true });
 });
 const slashItems = computed<WorkAction[]>(() => {
-  const b = selected.value;
-  const style = (level: number, label: string): WorkAction => ({
-    label,
-    icon: 'heading',
-    run: () => format(heading(b ?? { text: '', locked: false }, level)),
-  });
+  const style = (level: number, label: string): WorkAction => ({ label, icon: 'heading', run: () => format(level) });
   return [
     style(1, 'Heading 1'),
     style(2, 'Heading 2'),
@@ -159,7 +164,7 @@ const slashItems = computed<WorkAction[]>(() => {
     { label: 'Numbered list', icon: 'numbers', run: () => listStyle('number') },
     { label: 'Table', icon: 'table', run: insertTable, disabled: !canInsert.value },
     { label: 'Picture', icon: 'image', run: () => void insertPicture(), disabled: !canInsert.value },
-    { label: 'Page break', icon: 'page-break', run: () => mark({ pageBreak: true }) },
+    { label: 'Page break', icon: 'page-break', run: pageBreak },
     { label: 'Contents list', icon: 'numbers', run: contents, disabled: !canInsert.value },
     { label: 'Date', icon: 'calendar', run: () => insertWords(new Date().toLocaleDateString([], { dateStyle: 'long' })) },
   ];
@@ -242,7 +247,7 @@ onMounted(async () => {
     saved.value = doc.blocks;
     // The margin opens by itself only for a file that has something in it.
     if (doc.notes?.length || doc.blocks.some((b) => b.before !== undefined || b.comment)) panels.set('review', true, false);
-    blocks.value = props.input ? fromInput(props.input) : doc.blocks;
+    blocks.value = props.input ? fromInput(props.input).map(clean) : doc.blocks;
     if (props.input?.lettersFrom) letters.value = true;
     index.value = Math.max(0, blocks.value.findIndex(paragraph));
     busy.value = false;
@@ -261,9 +266,7 @@ const normalLook = computed<Look | undefined>(() => loaded.value?.styles?.normal
 const paperStyle = computed(() => pageStyle(loaded.value?.styles?.page, currentSetup.value, normalLook.value));
 /** Another paper can be wider than the one before. */
 watch(() => String(paperStyle.value.width), narrow, { flush: 'post' });
-function blockLookOf(b: Block): BlockLook | undefined {
-  return b.source !== undefined ? (loaded.value?.styles?.blocks?.[b.source] ?? undefined) : undefined;
-}
+const blockLookOf = looks.of;
 function paraLookOf(b: Block): Look {
   const bl = blockLookOf(b);
   const run = !b.runs?.length && b.origin !== undefined ? bl?.runs?.[b.origin] : undefined;
@@ -286,6 +289,7 @@ function goTo(i: number) {
   void nextTick(() => page.value?.querySelector(`[data-at="${i}"]`)?.scrollIntoView({ block: 'center' }));
 }
 function drop(i: number) {
+  if (untracked()) return;
   const next = blocks.value.filter((_, j) => j !== i);
   change(next.length ? next : [{ text: '', locked: false }]);
   focus(Math.min(i, blocks.value.length - 1));
@@ -307,8 +311,16 @@ const validAnnotation = computed(() => adding.value !== 'Link' || !annotation.va
 function annotate() {
   if (!validAnnotation.value) return;
   const value = annotation.value.trim() || undefined;
-  mark(adding.value === 'Link' ? { link: value } : { footnote: value });
+  const look = adding.value === 'Link' ? { link: value } : { footnote: value };
+  void closeAnnotation(() => mark(look));
+}
+/** The words were selected before the dialog opened, and the keyboard goes back to them. */
+async function closeAnnotation(then = settle) {
+  const kept = span.value;
   adding.value = undefined;
+  await nextTick();
+  span.value = kept;
+  then();
 }
 function insertTable() {
   object(tableBlock({ header: true, rows: Array.from({ length: 3 }, () => ['', '', '']) }));
@@ -544,7 +556,7 @@ function toggleReview() {
             />
           </ToolGroup>
           <div class="grow" />
-          <ToolGroup :line="false">
+          <ToolGroup :rank="1" :line="false">
             <ToolButton name="Find and replace" icon="search" combo="Mod+F" @click="find" />
             <ToolButton
               name="Show pages"
@@ -554,12 +566,20 @@ function toggleReview() {
               :disabled="!ready"
               @click="showPages(!pages)"
             />
+          </ToolGroup>
+          <ToolGroup :line="false">
             <select v-model="mode" aria-label="Writing mode">
               <option value="edit">Editing</option>
               <option value="suggest">Suggesting</option>
             </select>
-            <button class="btn quiet" title="Changes and comments" :aria-pressed="panel && !pages" @click="toggleReview">
-              <AppIcon name="note" :size="18" />Review ({{ remarks }})
+            <button
+              class="btn quiet"
+              title="Changes and comments"
+              :aria-label="'Review (' + remarks + ')'"
+              :aria-pressed="panel && !pages"
+              @click="toggleReview"
+            >
+              <AppIcon name="note" :size="18" /><span class="wide">Review</span> ({{ remarks }})
             </button>
           </ToolGroup>
         </ToolRow>
@@ -575,7 +595,7 @@ function toggleReview() {
       <div ref="canvas" class="canvas scroll">
         <article
           ref="page"
-          class="paper-sheet"
+          :class="['paper-sheet', { several }]"
           :style="[paperStyle, { zoom: zoom / 100 }]"
           @copy="clipboard"
           @cut="clipboard"
@@ -597,7 +617,7 @@ function toggleReview() {
           </p>
           <div
             v-for="(b, i) of blocks"
-            :key="i"
+            :key="keyOf[i]"
             class="block"
             :class="{
               heading: b.heading,
@@ -620,14 +640,17 @@ function toggleReview() {
               :disabled="busy || !!draft.trim()"
               :active="index === i"
               @select="tableFocus(i)"
-              @change="(next) => replace(i, next)"
+              @change="(next, typed) => (typed ? typeInto(i, next, typed.before, typed.after, typed.place) : replace(i, next))"
             />
             <WordPicture
               v-else-if="b.picture"
               :picture="b.picture"
               :data-at="i"
               :disabled="busy"
-              @change="(picture) => replace(i, { ...b, picture })"
+              @change="
+                (picture, typed) =>
+                  typed ? typeInto(i, { ...b, picture }, typed.before, typed.after, typed.place) : replace(i, { ...b, picture })
+              "
             />
             <ContentsList
               v-else-if="b.contents"
@@ -653,10 +676,10 @@ function toggleReview() {
             <textarea
               v-else-if="index === i && !b.runs?.length && !several"
               :data-at="i"
-              :disabled="busy"
+              :readonly="busy"
               :value="b.text"
               :style="display(b, paraLookOf(b))"
-              dir="auto"
+              :dir="fromRight(b, paraLookOf(b)) ? 'rtl' : 'ltr'"
               spellcheck="true"
               :rows="
                 Math.min(
@@ -742,7 +765,7 @@ function toggleReview() {
       @comment="startComment"
     />
     <InsertMenu
-      v-if="slashOpen"
+      v-if="slashOpen && visible"
       ref="slashList"
       :items="slashItems"
       :query="slashQuery"
@@ -756,7 +779,7 @@ function toggleReview() {
         ><button class="btn primary" @click="resume">Recover changes</button>
       </div>
     </ModalDialog>
-    <ModalDialog v-if="adding" :title="adding" @close="adding = undefined">
+    <ModalDialog v-if="adding" :title="adding" @close="closeAnnotation()">
       <form class="annotation" @submit.prevent="annotate">
         <label
           >{{ adding === 'Link' ? 'Web or email address' : 'Footnote text'
@@ -769,7 +792,7 @@ function toggleReview() {
         <p v-if="!validAnnotation">Use https://, http:// or mailto: without sign-in details.</p>
         <p v-else-if="adding === 'Link'">The address is saved in the copy. Nothing is opened.</p>
         <div class="row">
-          <button type="button" class="btn" @click="adding = undefined">Cancel</button
+          <button type="button" class="btn" @click="closeAnnotation()">Cancel</button
           ><button type="submit" class="btn primary" :disabled="!validAnnotation">
             {{ annotation.trim() ? 'Apply' : 'Remove' }}
           </button>
@@ -913,12 +936,17 @@ article.paper-sheet {
   position: relative;
   margin-bottom: 8pt;
 }
+@container (max-width: 720px) {
+  .wide {
+    display: none;
+  }
+}
 .marker {
   position: absolute;
-  inset-inline-start: 0;
+  inset-inline-end: 100%;
   top: 0;
-  transform: translateX(-100%);
-  padding: 2px 6px 0 0;
+  padding: 2px 0 0;
+  padding-inline-end: 6px;
   font-variant-numeric: tabular-nums;
 }
 .footnote {
@@ -930,6 +958,10 @@ article.paper-sheet {
 .quiet :deep(.commands),
 .quiet :deep(.menu) {
   display: none;
+}
+/* All lines of a longer selection get one colour, also the one the browser marks by itself. */
+.several :deep(::selection) {
+  background: transparent;
 }
 .multiselected {
   background: rgb(5 99 193 / 14%);
@@ -958,7 +990,7 @@ article.paper-sheet {
   overflow-wrap: anywhere;
   display: block;
   width: 100%;
-  text-align: left;
+  text-align: start;
   background: none;
   color: inherit;
   padding: 2px 3px;

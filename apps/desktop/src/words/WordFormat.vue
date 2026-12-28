@@ -9,7 +9,7 @@ import type { Appearance } from './layout';
 import type { Block } from './review';
 import { alignItems, fonts, gapItems, shades, spacingItems, styleItems, textStyles, type Formatting } from './formatting';
 const props = defineProps<{ block: Block; disabled: boolean }>();
-const emit = defineEmits<{ change: [block: Block]; apply: [updates: Appearance] }>();
+const emit = defineEmits<{ change: [level: number]; apply: [updates: Appearance] }>();
 const look = computed(() => props.block.format ?? {});
 const names = computed(() => [...new Set([...fonts, ...(look.value.font ? [look.value.font] : [])])]);
 const palette = shades.map(([, name, colour]) => [name, colour] as const);
@@ -27,7 +27,7 @@ const formatting = computed<Formatting>(() => ({
   block: props.block,
   disabled: props.disabled,
   apply,
-  change: (block) => emit('change', block),
+  change: (level) => emit('change', level),
 }));
 const side = computed(
   () =>

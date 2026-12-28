@@ -2,7 +2,7 @@
 import { ref } from 'vue';
 import type { Picture } from './layout';
 const props = defineProps<{ picture: Picture; disabled: boolean }>();
-const emit = defineEmits<{ change: [picture: Picture] }>();
+const emit = defineEmits<{ change: [picture: Picture, typed?: { place: string; before: string; after: string }] }>();
 const least = 48,
   most = 600;
 const pulled = ref<number>();
@@ -22,6 +22,9 @@ function drop() {
   start = undefined;
   pulled.value = undefined;
   if (width && width !== props.picture.width) emit('change', { ...props.picture, width });
+}
+function describe(after: string) {
+  emit('change', { ...props.picture, description: after }, { place: 'description', before: props.picture.description, after });
 }
 function cancel() {
   start = undefined;
@@ -67,7 +70,7 @@ function cancel() {
           maxlength="240"
           :disabled="disabled"
           :value="picture.description"
-          @input="emit('change', { ...picture, description: ($event.target as HTMLInputElement).value })"
+          @input="describe(($event.target as HTMLInputElement).value)"
       /></label>
     </details>
   </figure>

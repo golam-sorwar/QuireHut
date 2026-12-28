@@ -1,8 +1,10 @@
 import { computed, nextTick, ref, shallowRef } from 'vue';
 import { settings } from '@/lib/store';
 import { STEP } from './formatting';
-import { heading, paragraph } from './layout';
-import { cut, merge, pasteAt, pasteBlocks, pieceAt, rangeStyle, split, valid, type Mark, type Span } from './runs';
+import { fromRight, heading, headingSize, paragraph, turned } from './layout';
+import { clean } from './clean';
+import { styleLooks } from './looks';
+import { cut, pasteAt, pasteBlocks, pasteLines, pieceAt, rangeStyle, split, valid, type Mark, type Span } from './runs';
 import { place, selection } from './selection';
 import { edit, track, type Block, type Review } from './review';
 
@@ -41,16 +43,22 @@ export function wordEditor(o: Options) {
   const selected = computed(() => blocks.value[index.value]);
   const ready = computed(() => !!loaded.value && !busy.value);
   const canFormat = computed(() => ready.value && paragraph(selected.value));
+  const looks = styleLooks(loaded);
+  const rtl = (b: Block) => fromRight(b, looks.of(b)?.para);
+  /** What the tools show. "Left" is the left side of the paper here, whichever way the paragraph runs. */
   const activeFormat = computed(() => {
     const b = selected.value;
-    if (!b?.runs?.length) return b;
-    const at = span.value?.from ?? 0;
-    return { ...b, format: { ...b.format, ...pieceAt(b, at).format } };
+    if (!b) return b;
+    const words = b.runs?.length ? pieceAt(b, span.value?.from ?? 0).format : undefined;
+    return { ...b, format: turned({ ...b.format, ...words }, rtl(b)) };
   });
   /** Letters typed in one go are taken back in one go. A new word or a pause starts a new step. */
-  let typing: { blocks: Block[]; index: number; at: number; space: boolean } | undefined;
-  function change(next: Block[], join = false) {
+  let typing: { blocks: Block[]; index: number; at: number; space: boolean; place?: string } | undefined;
+  /** Where a selection of several paragraphs began, and the paragraph its other end is in. */
+  let ends: { span: Span; pivot: { i: number; at: number }; moving: number } | undefined;
+  function change(list: Block[], join = false) {
     if (busy.value) return;
+    const next = list.map(clean);
     if (next.length > 10000) {
       message.value = 'Keep this document under 10,000 paragraphs and objects.';
       return;
@@ -71,25 +79,28 @@ export function wordEditor(o: Options) {
     next[i] = { ...b, source: blocks.value[i]?.source };
     change(next, join);
   }
+  /** `place` names a field inside an object, such as one cell of a table. */
+  function typeInto(i: number, next: Block, before: string, after: string, place?: string) {
+    const one = Math.abs(after.length - before.length) === 1,
+      added = after.length > before.length;
+    const space = added && /\s$/.test(typedPart(before, after)),
+      now = Date.now();
+    const join =
+      one &&
+      !!typing &&
+      typing.blocks === blocks.value &&
+      typing.index === i &&
+      typing.place === place &&
+      now - typing.at < 1200 &&
+      !(typing.space && !space);
+    replace(i, next, join);
+    typing = one ? { blocks: blocks.value, index: i, at: now, space, place } : undefined;
+  }
   function input(text: string) {
     const block = selected.value;
     if (!block || busy.value) return;
     const next = edit(block, text, mode.value === 'suggest', settings.author);
-    if (next !== block) {
-      const one = Math.abs(text.length - block.text.length) === 1,
-        added = text.length > block.text.length;
-      const space = added && /\s$/.test(typedPart(block.text, text)),
-        now = Date.now();
-      const join =
-        one &&
-        !!typing &&
-        typing.blocks === blocks.value &&
-        typing.index === index.value &&
-        now - typing.at < 1200 &&
-        !(typing.space && !space);
-      replace(index.value, next, join);
-      typing = one ? { blocks: blocks.value, index: index.value, at: now, space } : undefined;
-    }
+    if (next !== block) typeInto(index.value, next, block.text, text);
     if (next.before !== undefined) o.suggested();
   }
   function undo(redo = false) {
@@ -102,6 +113,8 @@ export function wordEditor(o: Options) {
       o.review();
       return;
     }
+    // The line with the keyboard may be one that goes away now.
+    const writing = !!document.activeElement?.closest('[data-at]');
     to.value = [...to.value, historyEntry()];
     blocks.value = entry.blocks;
     from.value = from.value.slice(0, -1);
@@ -114,7 +127,7 @@ export function wordEditor(o: Options) {
         if (index.value !== indexBefore) return;
         const target = o.page()?.querySelector<HTMLElement>('[data-at="' + indexBefore + '"]');
         if (!target) return;
-        if (document.activeElement?.closest('[data-at]')) target.focus();
+        if (writing) target.focus();
         place(target, sel.from, sel.to);
       });
     }
@@ -126,11 +139,15 @@ export function wordEditor(o: Options) {
     }
     index.value = i;
     const at = offset ?? blocks.value[i]?.text.length ?? 0;
-    span.value = { start: i, end: i, from: at, to: end ?? at };
+    const wanted = { start: i, end: i, from: at, to: end ?? at },
+      shown = blocks.value;
+    span.value = wanted;
     void nextTick(() => {
       const target = o.page()?.querySelector<HTMLElement>('[data-at="' + i + '"]');
       target?.focus();
       if (target) place(target, at, end ?? at);
+      // Taking the keyboard reports the caret the browser put there first.
+      if (index.value === i && blocks.value === shown) span.value = wanted;
       target?.scrollIntoView?.({ block: 'nearest' });
     });
   }
@@ -162,33 +179,40 @@ export function wordEditor(o: Options) {
   function blocked() {
     message.value = 'Choose editable paragraphs without comments or pending suggestions.';
   }
+  /** A suggestion belongs to the words of one paragraph. Anything larger would change the text without a trace. */
+  function untracked() {
+    if (mode.value !== 'suggest') return false;
+    message.value = 'Suggestions stay inside one paragraph. Switch to Editing to split, join or remove paragraphs.';
+    return true;
+  }
+  /** After a tool was used, writing goes on where it was. A field of the toolbar keeps the keyboard. */
+  function settle() {
+    const active = document.activeElement;
+    if (active?.matches('input,select') && !active.closest('[data-at]')) return;
+    const s = current();
+    if (s.start === s.end) return focus(s.start, s.from, s.to);
+    void nextTick(() =>
+      o
+        .page()
+        ?.querySelector<HTMLElement>('[data-at="' + index.value + '"]')
+        ?.focus({ preventScroll: true }),
+    );
+  }
   function mark(style: Mark) {
     const range = activeRange();
     const next = rangeStyle(blocks.value, range, style);
     if (!next) return blocked();
+    if (style.align) for (let i = range.start; i <= range.end; i++) next[i] = turnedBlock(next[i]!);
     change(next);
-    const s = current();
-    if (s.start === s.end && document.activeElement?.closest('.writer [data-at]')) focus(s.start, s.from, s.to);
+    settle();
   }
-  function format(b: Block) {
+  const turnedBlock = (b: Block): Block => (rtl(b) ? { ...b, format: turned({ ...b.format }, true) } : b);
+  /** Gives the paragraphs the style of a heading. 0 is normal text. */
+  function format(level: number) {
     const s = activeRange();
     if (!valid(blocks.value, s)) return blocked();
-    const next = blocks.value.slice();
-    for (let i = s.start; i <= s.end; i++) {
-      const block = next[i]!;
-      if (!b.format) {
-        next[i] = { ...block, format: undefined, runs: block.runs?.map((p) => ({ ...p, format: undefined })) };
-      } else {
-        const { size, bold } = b.format;
-        next[i] = {
-          ...block,
-          heading: b.heading,
-          format: { ...block.format, size, bold },
-          runs: block.runs?.map((p) => ({ ...p, format: { ...p.format, size, bold } })),
-        };
-      }
-    }
-    change(next);
+    change(blocks.value.map((b, i) => (i < s.start || i > s.end ? b : heading(b, level, looks.styled(level)))));
+    settle();
   }
   function listStyle(kind: 'bullet' | 'number' | 'deeper' | 'less') {
     const s = activeRange();
@@ -203,11 +227,12 @@ export function wordEditor(o: Options) {
             list:
               kind === 'less' && !level
                 ? undefined
-                : { kind: b.list?.kind ?? 'bullet', level: Math.min(8, level + (kind === 'deeper' ? 1 : -1)) },
+                : { kind: 'bullet' as const, ...b.list, level: Math.min(8, level + (kind === 'deeper' ? 1 : -1)) },
           };
         return { ...b, list: b.list?.kind === kind ? undefined : { kind, level } };
       }),
     );
+    settle();
   }
   /** One step in or out. A list item goes a level deeper instead. */
   function indent(by: 1 | -1) {
@@ -223,12 +248,44 @@ export function wordEditor(o: Options) {
       plain[key] = undefined;
     const all = s.start !== s.end || (!s.from && s.to === selected.value?.text.length);
     if (all) for (const key of ['align', 'spacing', 'indent', 'before', 'after'] as const) plain[key] = undefined;
-    const next = rangeStyle(blocks.value, s, plain);
+    let next: Block[] | undefined = rangeStyle(blocks.value, s, plain);
     if (!next) return blocked();
-    // The look of a heading is written beside its style, so it has to be put back.
-    for (let i = s.start; i <= s.end; i++) if (next[i]!.heading && all) next[i] = heading(next[i]!, next[i]!.heading!);
+    // A document without a style for this heading has its look beside the words, so it has to be put back.
+    for (let i = s.start; i <= s.end; i++) {
+      const b: Block = next[i]!;
+      if (!b.heading || looks.styled(b.heading) || !b.text) continue;
+      const part: Span = { start: i, end: i, from: i === s.start ? s.from : 0, to: i === s.end ? s.to : b.text.length };
+      next = rangeStyle(next, part, { bold: true, size: headingSize(b.heading) }) ?? next;
+    }
     change(next);
+    settle();
   }
+  /** What follows the cursor begins on a new page. */
+  function pageBreak() {
+    const s = current(),
+      b = selected.value;
+    if (!paragraph(b) || s.start !== s.end) return blocked();
+    if (!s.from) return mark({ pageBreak: true });
+    if (s.from < b.text.length && (untracked() || !valid(blocks.value, s, true)))
+      return mode.value === 'suggest' ? undefined : blocked();
+    enter(s.start, s.from, true);
+  }
+  /** A new paragraph at the cursor. At the end it touches no words, so it may follow a suggestion or a comment too. */
+  function enter(i: number, at: number, page = false) {
+    const next = blocks.value.slice(),
+      b = next[i]!;
+    const [left, right] = split(b, at);
+    if (!right.text && b.heading) {
+      delete right.heading;
+      delete right.format;
+      delete right.like;
+    }
+    if (page) right.format = { ...right.format, pageBreak: true };
+    next.splice(i, 1, at === b.text.length ? b : left, right);
+    change(next);
+    focus(i + 1, 0);
+  }
+  const element = (i: number) => o.page()?.querySelector<HTMLElement>('[data-at="' + i + '"]') ?? undefined;
   function choose(i: number, event: MouseEvent) {
     if (event.shiftKey && paragraph(selected.value)) {
       extend(i);
@@ -238,15 +295,28 @@ export function wordEditor(o: Options) {
     const range = selection(el, i);
     focus(i, range?.from, range?.to);
   }
+  /** The paragraph the free end of the selection is in. */
+  function moving() {
+    const s = current();
+    if (ends && ends.span === span.value) return ends.moving;
+    return index.value === s.start ? s.end : s.start;
+  }
+  /** The end where the selection began stays. The other one goes to this paragraph, and also back again. */
   function extend(i: number) {
     const s = current(),
-      anchor = index.value;
+      from = index.value;
+    const pivot =
+      ends && ends.span === span.value
+        ? ends.pivot
+        : { i: from, at: s.start === s.end ? (i < from ? s.to : s.from) : from === s.start ? s.from : s.to };
+    if (i === pivot.i) return focus(i, pivot.at);
     const range: Span =
-      i < anchor
-        ? { start: i, end: anchor, from: 0, to: s.end === anchor ? s.to : s.from }
-        : { start: anchor, end: i, from: s.start === anchor ? s.from : s.to, to: blocks.value[i]?.text.length ?? 0 };
+      i < pivot.i
+        ? { start: i, end: pivot.i, from: 0, to: pivot.at }
+        : { start: pivot.i, end: i, from: pivot.at, to: blocks.value[i]?.text.length ?? 0 };
     if (!valid(blocks.value, range)) return blocked();
     span.value = range;
+    ends = { span: range, pivot, moving: i };
     o.page()
       ?.querySelector('[data-at="' + i + '"]')
       ?.scrollIntoView?.({ block: 'nearest' });
@@ -263,17 +333,10 @@ export function wordEditor(o: Options) {
       const [left] = split(next[s.start]!, s.from),
         [, right] = split(next[s.end]!, s.to);
       const before = !!left.text || !right.text;
-      const sequence = [
-        ...(before ? [left] : []),
-        ...items,
-        ...(right.text
-          ? [before ? right : { ...right, source: next[s.start]!.source, paper: left.paper, section: left.section }]
-          : []),
-      ];
-      if (!before) {
-        delete sequence.at(-1)!.paper;
-        delete sequence.at(-1)!.section;
-      }
+      const divided = left.text && right.text,
+        replaced = s.start !== s.end || s.from !== s.to;
+      if ((divided || replaced) && untracked()) return;
+      const sequence = [...(before ? [left] : []), ...items, ...(right.text ? [right] : [])];
       next.splice(i, s.end - i + 1, ...sequence);
       if (before) i++;
     }
@@ -290,6 +353,7 @@ export function wordEditor(o: Options) {
       .join('\n');
     e.clipboardData.setData('text/plain', data);
     if (e.type === 'cut') {
+      if (untracked()) return;
       const next = cut(blocks.value, s);
       if (!next || draft.value.trim()) return blocked();
       change(next);
@@ -319,15 +383,13 @@ export function wordEditor(o: Options) {
       focus(s.start, s.from + inserted.length);
       return;
     }
+    if (untracked()) return;
     const next = cut(blocks.value, s);
     if (!next) return blocked();
-    const [left, right] = split(next[s.start]!, s.from);
-    items[0] = merge(left, items[0]!);
     const end = items.at(-1)!.text.length;
-    items[items.length - 1] = merge(items.at(-1)!, right);
-    next.splice(s.start, 1, ...items);
+    next.splice(s.start, 1, ...pasteLines(next[s.start]!, s.from, items));
     change(next);
-    focus(s.start + items.length - 1, end);
+    focus(s.start + items.length - 1, items.length > 1 ? end : s.from + end);
   }
   function toggle(key: 'bold' | 'italic' | 'underline') {
     const b = selected.value;
@@ -350,8 +412,10 @@ export function wordEditor(o: Options) {
     ready,
     canFormat,
     activeFormat,
+    looks,
     change,
     replace,
+    typeInto,
     input,
     undo,
     focus,
@@ -360,6 +424,12 @@ export function wordEditor(o: Options) {
     current,
     activeRange,
     blocked,
+    untracked,
+    enter,
+    pageBreak,
+    settle,
+    moving,
+    element,
     mark,
     format,
     listStyle,

@@ -121,6 +121,8 @@ export default async function documentFormatting({ home, out, post, answer, view
       rgb
         .match(/[\d.]+/g)
         .slice(0, 3)
+        // While a colour changes, the browser gives its parts from 0 to 1.
+        .map((n) => (rgb.startsWith('color(') ? n * 255 : +n))
         .map((n) => (n / 255 <= 0.04045 ? n / 255 / 12.92 : ((n / 255 + 0.055) / 1.055) ** 2.4))
         .reduce((sum, n, i) => sum + n * [0.2126, 0.7152, 0.0722][i], 0);
     const [low, high] = [light(edge), light(behind)].sort((a, b) => a - b);
