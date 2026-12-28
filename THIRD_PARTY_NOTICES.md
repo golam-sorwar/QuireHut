@@ -310,6 +310,7 @@ The installers include Tesseract and its language data. QuireHut can use LibreOf
 | [loop9](https://gitlab.com/kornelski/loop9.git) | 0.1.5 | MIT |
 | [lopdf](https://github.com/J-F-Liu/lopdf.git) | 0.48.0 | MIT |
 | [lru](https://github.com/jeromefroe/lru-rs.git) | 0.18.5 | MIT |
+| [mac-notification-sys](https://github.com/h4llow3En/mac-notification-sys) | 0.6.16 | MIT/Apache-2.0 |
 | [maplit](https://github.com/bluss/maplit) | 1.0.2 | MIT/Apache-2.0 |
 | [markup5ever](https://github.com/servo/html5ever) | 0.40.0 | MIT OR Apache-2.0 |
 | [matrixmultiply](https://github.com/bluss/matrixmultiply/) | 0.3.11 | MIT/Apache-2.0 |
@@ -338,6 +339,7 @@ The installers include Tesseract and its language data. QuireHut can use LibreOf
 | [nom](https://github.com/Geal/nom) | 7.1.3 | MIT |
 | [nom](https://github.com/rust-bakery/nom) | 8.0.0 | MIT |
 | [nom-language](https://github.com/rust-bakery/nom) | 0.1.0 | MIT |
+| [notify-rust](https://github.com/hoodie/notify-rust) | 4.19.1 | MIT OR Apache-2.0 |
 | [Noto Sans Bengali](https://github.com/notofonts/bengali) | 2 | OFL-1.1 |
 | [num-bigint](https://github.com/rust-num/num-bigint) | 0.4.8 | MIT OR Apache-2.0 |
 | [num-complex](https://github.com/rust-num/num-complex) | 0.4.6 | MIT OR Apache-2.0 |
@@ -525,12 +527,14 @@ The installers include Tesseract and its language data. QuireHut can use LibreOf
 | [tauri-codegen](https://github.com/tauri-apps/tauri) | 2.8.1 | Apache-2.0 OR MIT |
 | [tauri-plugin-dialog](https://github.com/tauri-apps/plugins-workspace) | 2.9.0 | Apache-2.0 OR MIT |
 | [tauri-plugin-fs](https://github.com/tauri-apps/plugins-workspace) | 2.8.0 | Apache-2.0 OR MIT |
+| [tauri-plugin-notification](https://github.com/tauri-apps/plugins-workspace) | 2.8.1 | Apache-2.0 OR MIT |
 | [tauri-plugin-opener](https://github.com/tauri-apps/plugins-workspace) | 2.7.3 | Apache-2.0 OR MIT |
 | [tauri-plugin-single-instance](https://github.com/tauri-apps/plugins-workspace) | 2.5.5 | Apache-2.0 OR MIT |
 | [tauri-plugin-updater](https://github.com/tauri-apps/plugins-workspace) | 2.14.1 | Apache-2.0 OR MIT |
 | [tauri-runtime](https://github.com/tauri-apps/tauri) | 2.13.1 | Apache-2.0 OR MIT |
 | [tauri-runtime-wry](https://github.com/tauri-apps/tauri) | 2.14.0 | Apache-2.0 OR MIT |
 | [tauri-utils](https://github.com/tauri-apps/tauri) | 2.11.1 | Apache-2.0 OR MIT |
+| [tauri-winrt-notification](https://github.com/tauri-apps/winrt-notification) | 0.8.1 | MIT OR Apache-2.0 |
 | [tempfile](https://github.com/Stebalien/tempfile) | 3.27.0 | MIT OR Apache-2.0 |
 | [tendril](https://github.com/servo/html5ever) | 0.5.1 | MIT OR Apache-2.0 |
 | [termcolor](https://github.com/BurntSushi/termcolor) | 1.4.1 | Unlicense OR MIT |
@@ -646,7 +650,9 @@ The installers include Tesseract and its language data. QuireHut can use LibreOf
 | [y4m](https://github.com/image-rs/y4m.git) | 0.8.0 | MIT |
 | [yoke](https://github.com/unicode-org/icu4x) | 0.8.4 | Unicode-3.0 |
 | [zbus](https://github.com/z-galaxy/zbus/) | 5.19.0 | MIT |
+| [zbus](https://github.com/z-galaxy/zbus/) | 6.9.0 | MIT |
 | [zbus_names](https://github.com/z-galaxy/zbus/) | 4.3.5 | MIT |
+| [zbus_utils](https://github.com/z-galaxy/zbus/) | 6.2.0 | MIT |
 | [zcheapstr](https://github.com/z-galaxy/zcheapstr/) | 1.4.0 | MIT |
 | [zerocopy](https://github.com/google/zerocopy) | 0.7.35 | BSD-2-Clause OR Apache-2.0 OR MIT |
 | [zerocopy](https://github.com/google/zerocopy) | 0.8.66 | BSD-2-Clause OR Apache-2.0 OR MIT |
@@ -658,6 +664,8 @@ The installers include Tesseract and its language data. QuireHut can use LibreOf
 | [zlib](https://github.com/madler/zlib) | 1.3.1 | Zlib |
 | [zlib-rs](https://github.com/trifectatechfoundation/zlib-rs) | 0.6.10 | Zlib |
 | [zmij](https://github.com/dtolnay/zmij) | 1.0.23 | MIT |
+| [zocket](https://github.com/z-galaxy/zocket) | 0.2.2 | MIT |
+| [zruntime](https://github.com/z-galaxy/zruntime) | 0.2.5 | MIT |
 | [zune-core](https://github.com/etemesi254/zune-image) | 0.5.5 | MIT OR Apache-2.0 OR Zlib |
 | [zune-jpeg](https://github.com/etemesi254/zune-image/tree/dev/crates/zune-jpeg) | 0.5.17 | MIT OR Apache-2.0 OR Zlib |
 | [zvariant](https://github.com/z-galaxy/zbus/) | 5.15.1 | MIT |
@@ -688,7 +696,7 @@ The installers include Tesseract and its language data. QuireHut can use LibreOf
 
 ## Licence texts
 
-### @tauri-apps/api 2.13.0, arboard 3.7.0, fdeflate 0.3.7, fearless_simd 1.4.0, field-offset 0.3.7, filtra 0.1.1, filtra_core 0.1.1, filtra_kernels 0.1.1, filtra_types 0.1.1, half 2.7.1, image 0.25.10, image-webp 0.2.5, miniz_oxide 0.8.9, miniz_oxide 0.9.1, num-conv 0.2.2, pin-project-lite 0.2.19, raw-window-handle 0.6.2, resvg 0.51.0, rpassword 7.5.5, rtoolbox 0.0.7, simdutf8 0.1.5, sync_wrapper 1.0.3, tauri 2.13.1, tauri-codegen 2.8.1, tauri-plugin-dialog 2.9.0, tauri-plugin-fs 2.8.0, tauri-plugin-opener 2.7.3, tauri-plugin-single-instance 2.5.5, tauri-plugin-updater 2.14.1, tauri-runtime 2.13.1, tauri-runtime-wry 2.14.0, tauri-utils 2.11.1, time 0.3.55, time-core 0.1.9, usvg 0.51.0
+### @tauri-apps/api 2.13.0, arboard 3.7.0, fdeflate 0.3.7, fearless_simd 1.4.0, field-offset 0.3.7, filtra 0.1.1, filtra_core 0.1.1, filtra_kernels 0.1.1, filtra_types 0.1.1, half 2.7.1, image 0.25.10, image-webp 0.2.5, miniz_oxide 0.8.9, miniz_oxide 0.9.1, num-conv 0.2.2, pin-project-lite 0.2.19, raw-window-handle 0.6.2, resvg 0.51.0, rpassword 7.5.5, rtoolbox 0.0.7, simdutf8 0.1.5, sync_wrapper 1.0.3, tauri 2.13.1, tauri-codegen 2.8.1, tauri-plugin-dialog 2.9.0, tauri-plugin-fs 2.8.0, tauri-plugin-notification 2.8.1, tauri-plugin-opener 2.7.3, tauri-plugin-single-instance 2.5.5, tauri-plugin-updater 2.14.1, tauri-runtime 2.13.1, tauri-runtime-wry 2.14.0, tauri-utils 2.11.1, tauri-winrt-notification 0.8.1, time 0.3.55, time-core 0.1.9, usvg 0.51.0
 
 ~~~text
 Apache License
@@ -869,7 +877,7 @@ Apache License
    END OF TERMS AND CONDITIONS
 ~~~
 
-### @tauri-apps/api 2.13.0, tauri 2.13.1, tauri-codegen 2.8.1, tauri-plugin-dialog 2.9.0, tauri-plugin-fs 2.8.0, tauri-plugin-opener 2.7.3, tauri-plugin-updater 2.14.1, tauri-runtime 2.13.1, tauri-runtime-wry 2.14.0, tauri-utils 2.11.1
+### @tauri-apps/api 2.13.0, tauri 2.13.1, tauri-codegen 2.8.1, tauri-plugin-dialog 2.9.0, tauri-plugin-fs 2.8.0, tauri-plugin-notification 2.8.1, tauri-plugin-opener 2.7.3, tauri-plugin-updater 2.14.1, tauri-runtime 2.13.1, tauri-runtime-wry 2.14.0, tauri-utils 2.11.1, tauri-winrt-notification 0.8.1
 
 ~~~text
 MIT License
@@ -2072,7 +2080,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~
 
-### anstyle 1.0.15, anstyle-parse 1.0.1, anstyle-query 1.1.6, anstyle-wincon 3.0.12, colorchoice 1.0.6, crc32fast 1.5.6, ctor 1.0.15, dpi 0.1.2, fallible-iterator 0.3.0, fallible-streaming-iterator 0.1.9, foreign-types 0.5.0, foreign-types-shared 0.3.1, hex 0.4.3, is_terminal_polyfill 1.70.2, json-patch 5.0.0, no_std_io2 0.9.4, once_cell_polyfill 1.70.2, quick-error 2.0.1, rustfft 6.4.1, strength_reduce 0.2.4, stringprep 0.1.5, tao 0.38.0
+### anstyle 1.0.15, anstyle-parse 1.0.1, anstyle-query 1.1.6, anstyle-wincon 3.0.12, colorchoice 1.0.6, crc32fast 1.5.6, ctor 1.0.15, dpi 0.1.2, fallible-iterator 0.3.0, fallible-streaming-iterator 0.1.9, foreign-types 0.5.0, foreign-types-shared 0.3.1, hex 0.4.3, is_terminal_polyfill 1.70.2, json-patch 5.0.0, no_std_io2 0.9.4, notify-rust 4.19.1, once_cell_polyfill 1.70.2, quick-error 2.0.1, rustfft 6.4.1, strength_reduce 0.2.4, stringprep 0.1.5, tao 0.38.0
 
 ~~~text
 Apache License
@@ -13384,6 +13392,32 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ~~~
 
+### notify-rust 4.19.1
+
+~~~text
+MIT License
+
+Copyright (c) 2017 Hendrik Sollich
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+~~~
+
 ### num-conv 0.2.2
 
 ~~~text
@@ -18840,7 +18874,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~
 
-### tauri-plugin-dialog 2.9.0, tauri-plugin-fs 2.8.0, tauri-plugin-opener 2.7.3, tauri-plugin-single-instance 2.5.5, tauri-plugin-updater 2.14.1
+### tauri-plugin-dialog 2.9.0, tauri-plugin-fs 2.8.0, tauri-plugin-notification 2.8.1, tauri-plugin-opener 2.7.3, tauri-plugin-single-instance 2.5.5, tauri-plugin-updater 2.14.1
 
 ~~~text
 SPDXVersion: SPDX-2.1
@@ -18889,6 +18923,30 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+~~~
+
+### tauri-winrt-notification 0.8.1
+
+~~~text
+SPDXVersion: SPDX-2.1
+DataLicense: CC0-1.0
+PackageName: winrt-notification
+DataFormat: SPDXRef-1
+PackageSupplier: Organization: The Tauri Programme in the Commons Conservancy
+PackageHomePage: https://tauri.app
+PackageLicenseDeclared: Apache-2.0
+PackageLicenseDeclared: MIT
+PackageCopyrightText: 2022-2022, The Tauri Programme in the Commons Conservancy
+PackageSummary: <text>An incomplete wrapper over the WinRT toast api.
+                </text>
+PackageComment: <text>The package includes the following libraries; see
+Relationship information.
+                </text>
+Created: 2019-05-20T09:00:00Z
+PackageDownloadLocation: git://github.com/tauri-apps/winrt-notification
+PackageDownloadLocation: git+https://github.com/tauri-apps/winrt-notification.git
+PackageDownloadLocation: git+ssh://github.com/tauri-apps/winrt-notification.git
+Creator: Person: Daniel Thompson-Yvetot
 ~~~
 
 ### tempfile 3.27.0, xattr 1.7.0
@@ -21231,7 +21289,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~
 
-### zbus 5.19.0, zbus_names 4.3.5, zvariant 5.15.1
+### zbus 5.19.0, zbus 6.9.0, zbus_names 4.3.5, zbus_utils 6.2.0, zvariant 5.15.1
 
 ~~~text
 Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors
@@ -21634,6 +21692,72 @@ freely, subject to the following restrictions:
    misrepresented as being the original software.
 
 3. This notice may not be removed or altered from any source distribution.
+~~~
+
+### zocket 0.2.2
+
+~~~text
+Copyright (c) 2026 Zeeshan Ali Khan & zocket contributors
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+~~~
+
+### zruntime 0.2.5
+
+~~~text
+Copyright (c) 2026 Zeeshan Ali Khan & zruntime contributors
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+The broadcast channel (`src/broadcast.rs`), its tests (`src/tests/broadcast.rs`) and its
+benchmark (`benches/broadcast.rs`) come from the async-broadcast crate
+(https://github.com/smol-rs/async-broadcast), under the license above and this notice:
+
+Copyright (c) 2020 Yoshua Wuyts, Stjepan Glavina & Zeeshan Ali Khan
 ~~~
 
 ### zune-core 0.5.5, zune-jpeg 0.5.17

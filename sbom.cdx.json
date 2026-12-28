@@ -3345,6 +3345,17 @@
   },
   {
    "type": "library",
+   "name": "mac-notification-sys",
+   "version": "0.6.16",
+   "licenses": [
+    {
+     "expression": "MIT OR Apache-2.0"
+    }
+   ],
+   "purl": "pkg:cargo/mac-notification-sys@0.6.16"
+  },
+  {
+   "type": "library",
    "name": "maplit",
    "version": "1.0.2",
    "licenses": [
@@ -3650,6 +3661,17 @@
     }
    ],
    "purl": "pkg:cargo/nom-language@0.1.0"
+  },
+  {
+   "type": "library",
+   "name": "notify-rust",
+   "version": "4.19.1",
+   "licenses": [
+    {
+     "expression": "MIT OR Apache-2.0"
+    }
+   ],
+   "purl": "pkg:cargo/notify-rust@4.19.1"
   },
   {
    "type": "file",
@@ -5704,6 +5726,17 @@
   },
   {
    "type": "library",
+   "name": "tauri-plugin-notification",
+   "version": "2.8.1",
+   "licenses": [
+    {
+     "expression": "Apache-2.0 OR MIT"
+    }
+   ],
+   "purl": "pkg:cargo/tauri-plugin-notification@2.8.1"
+  },
+  {
+   "type": "library",
    "name": "tauri-plugin-opener",
    "version": "2.7.3",
    "licenses": [
@@ -5767,6 +5800,17 @@
     }
    ],
    "purl": "pkg:cargo/tauri-utils@2.11.1"
+  },
+  {
+   "type": "library",
+   "name": "tauri-winrt-notification",
+   "version": "0.8.1",
+   "licenses": [
+    {
+     "expression": "MIT OR Apache-2.0"
+    }
+   ],
+   "purl": "pkg:cargo/tauri-winrt-notification@0.8.1"
   },
   {
    "type": "library",
@@ -7033,6 +7077,17 @@
   },
   {
    "type": "library",
+   "name": "zbus",
+   "version": "6.9.0",
+   "licenses": [
+    {
+     "expression": "MIT"
+    }
+   ],
+   "purl": "pkg:cargo/zbus@6.9.0"
+  },
+  {
+   "type": "library",
    "name": "zbus_names",
    "version": "4.3.5",
    "licenses": [
@@ -7041,6 +7096,17 @@
     }
    ],
    "purl": "pkg:cargo/zbus_names@4.3.5"
+  },
+  {
+   "type": "library",
+   "name": "zbus_utils",
+   "version": "6.2.0",
+   "licenses": [
+    {
+     "expression": "MIT"
+    }
+   ],
+   "purl": "pkg:cargo/zbus_utils@6.2.0"
   },
   {
    "type": "library",
@@ -7161,6 +7227,28 @@
     }
    ],
    "purl": "pkg:cargo/zmij@1.0.23"
+  },
+  {
+   "type": "library",
+   "name": "zocket",
+   "version": "0.2.2",
+   "licenses": [
+    {
+     "expression": "MIT"
+    }
+   ],
+   "purl": "pkg:cargo/zocket@0.2.2"
+  },
+  {
+   "type": "library",
+   "name": "zruntime",
+   "version": "0.2.5",
+   "licenses": [
+    {
+     "expression": "MIT"
+    }
+   ],
+   "purl": "pkg:cargo/zruntime@0.2.5"
   },
   {
    "type": "library",
