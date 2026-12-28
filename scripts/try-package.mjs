@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Installs a finished installer on a throw-away machine and uses it: `node scripts/try-package.mjs windows-x64`.
 // Meant for build servers. It changes the computer it runs on.
+import { duplicateLibraries } from './size-guard.mjs';
 import { measureIdle } from '../tests/fixtures/mac-idle.mjs';
 import { downloadInstaller } from './installer-download.mjs';
 import { checkProfile } from '../tests/fixtures/upgrade.mjs';
@@ -160,6 +161,9 @@ if (platform === 'linux') {
 console.log(readdirSync(dir).filter((f) => /quirehut/i.test(f)));
 assert.equal(execFileSync(cli, ['--version'], { encoding: 'utf8' }).trim(), `quirehut-cli ${expectedVersion}`);
 checkProfile(kept, settings(), visits, history());
+
+const installedRoot = platform === 'linux' ? '/usr/lib/QuireHut' : platform === 'darwin' ? dirname(dir) : dir;
+assert.deepEqual(await duplicateLibraries(installedRoot), [], 'The installation contains duplicate shared libraries');
 
 // The engine, the worker and the fonts must all be found from the installed place.
 const work = mkdtempSync(join(tmpdir(), 'ff-try-'));

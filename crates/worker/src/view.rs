@@ -13,7 +13,10 @@ use ff_core::*;
 use ff_imaging::{decode, geometry, metadata, scan, Picture};
 use ff_pdf::{annot, facts, inspect, outline, pages, reflow, render::View, Doc, Pdfium};
 use image::DynamicImage;
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::Arc,
+};
 
 /// All matches travel to the page in one message, which has to stay below 64 MiB.
 const MOST_HITS: usize = 100_000;
@@ -61,9 +64,87 @@ enum Open {
 #[derive(Default)]
 pub struct Viewer {
     docs: HashMap<String, Open>,
+    sheets: Sheets,
     desks: HashMap<String, Desk>,
     /// Drawings of documents. They live in another worker than the documents, which so stay quick to write in.
     shelves: HashMap<String, figure::Shelf>,
+}
+
+/// PDFium can decode the same large photo once for every tile. Keep a few
+/// interleaved sheets at the requested display scale across the whole viewer.
+#[derive(Default)]
+struct Sheets(VecDeque<Sheet>);
+struct Sheet {
+    session: String,
+    page: usize,
+    scale: f32,
+    image: image::RgbaImage,
+}
+
+impl Sheets {
+    const BYTES: usize = 24 << 20;
+    const PAGES: usize = 3;
+
+    fn tile(
+        &mut self,
+        doc: &PdfDoc,
+        session: &str,
+        page: usize,
+        scale: f32,
+        [x, y, w, h]: [u32; 4],
+    ) -> Option<image::RgbaImage> {
+        let right = x.checked_add(w)?;
+        let bottom = y.checked_add(h)?;
+        if let Some(at) = self
+            .0
+            .iter()
+            .position(|s| s.session == session && s.page == page && s.scale == scale)
+        {
+            let recent = self.0.remove(at)?;
+            self.0.push_front(recent);
+        } else {
+            // Small previews, a missing hint and a failed speculative render
+            // all use the ordinary tile path. Never resize another zoom level.
+            if (x == 0 && y == 0 && w < 512 && h < 512) || !inspect::has_large_image(doc.model.as_ref()?, page) {
+                return None;
+            }
+            let (pw, ph) = doc.view.size(page).ok()?;
+            let width = (pw * scale).round() as u32;
+            let height = (ph * scale).round() as u32;
+            if right > width || bottom > height || (w == width && h == height) || width > 4096 || height > 4096 {
+                return None;
+            }
+            let need = width as usize * height as usize * 4;
+            if need > Self::BYTES {
+                return None;
+            }
+            // Evict before allocating, including when a high-DPI sheet needs the entire budget.
+            while self.0.len() >= Self::PAGES
+                || self.0.iter().map(|s| s.image.as_raw().len()).sum::<usize>() + need > Self::BYTES
+            {
+                self.0.pop_back()?;
+            }
+            let image = doc.view.tile(page, scale, 0, 0, width, height, true).ok()?;
+            self.0.push_front(Sheet {
+                session: session.into(),
+                page,
+                scale,
+                image,
+            });
+        }
+        let image = &self.0.front()?.image;
+        if right > image.width() || bottom > image.height() {
+            return None;
+        }
+        // A tile is contiguous within each row. Copy entire spans instead of
+        // visiting each pixel on the hot path.
+        let mut bytes = Vec::with_capacity(w as usize * h as usize * 4);
+        let rows = image.as_raw().chunks_exact(image.width() as usize * 4);
+        for row in rows.skip(y as usize).take(h as usize) {
+            bytes.extend_from_slice(&row[x as usize * 4..right as usize * 4]);
+        }
+        image::RgbaImage::from_raw(w, h, bytes)
+    }
 }
 
 fn pixels(i: DynamicImage, full: (u32, u32), warnings: Vec<Warning>) -> (Answer, Vec<u8>) {
@@ -615,6 +696,10 @@ impl Viewer {
 
     fn go(&mut self, ask: Ask) -> Result<(Answer, Vec<u8>)> {
         let just = |a| Ok((a, vec![]));
+        // A session id can survive edits and undo, or be reused on reopen.
+        if let Ask::Open { id, .. } | Ask::Close { id } | Ask::Edit { id, .. } | Ask::Goto { id, .. } = &ask {
+            self.sheets.0.retain(|s| s.session != *id);
+        }
         match ask {
             Ask::Tables { input, options } => {
                 let b = pipeline::read(&input)?;
@@ -757,6 +842,11 @@ impl Viewer {
                         Ok(pixels(DynamicImage::ImageRgba8(i), (w, h), vec![]))
                     }
                     Some(Open::Pdf(p)) => {
+                        if !before && !draft {
+                            if let Some(i) = self.sheets.tile(p, &id, page, scale, [x, y, w, h]) {
+                                return Ok(pixels(DynamicImage::ImageRgba8(i), (w, h), vec![]));
+                            }
+                        }
                         let typed = p.draft.as_ref().filter(|_| draft).and_then(|d| {
                             let at = d.pages.iter().position(|n| *n == page)?;
                             Some((d.view.as_ref()?, at))
@@ -1005,6 +1095,63 @@ impl Viewer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scan_tiles_reuse_interleaved_sheets_with_a_shared_budget() {
+        let mut photo = Vec::new();
+        image::RgbImage::new(600, 800)
+            .write_with_encoder(image::codecs::jpeg::JpegEncoder::new(&mut photo))
+            .unwrap();
+        let mut doc = Doc::blank();
+        let page = ff_pdf::images::image_page(&mut doc, &photo, Some([600., 800.]), 0.).unwrap();
+        doc.set_pages(&[page]).unwrap();
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), doc.save().unwrap()).unwrap();
+        let open = |id: &str| Ask::Open {
+            id: id.into(),
+            input: Input {
+                path: file.path().to_path_buf(),
+                name: "scan.pdf".into(),
+                ..Input::default()
+            },
+            edits: vec![],
+            at: 0,
+        };
+        let tile = |id: &str, scale, x, w, h| Ask::Tile {
+            id: id.into(),
+            page: 0,
+            scale,
+            x,
+            y: 0,
+            w,
+            h,
+            draft: false,
+            before: false,
+        };
+        let mut viewer = Viewer::default();
+        for id in ["a", "b"] {
+            viewer.go(open(id)).unwrap();
+            viewer.go(tile(id, 2., 0, 512, 512)).unwrap();
+        }
+        assert_eq!(viewer.sheets.0.len(), 2);
+        let first = viewer.sheets.0[1].image.as_raw().as_ptr();
+        // A thumbnail and a zoom too large to cache leave both sheets intact.
+        viewer.go(tile("a", 0.125, 0, 75, 100)).unwrap();
+        viewer.go(tile("a", 8., 0, 512, 512)).unwrap();
+        assert_eq!(viewer.sheets.0.len(), 2);
+        viewer.go(tile("a", 2., 512, 512, 512)).unwrap();
+        assert_eq!(viewer.sheets.0[0].image.as_raw().as_ptr(), first);
+        // At this zoom only one sheet fits in the shared byte budget.
+        viewer.go(tile("a", 3.25, 0, 512, 512)).unwrap();
+        assert_eq!(viewer.sheets.0.len(), 1);
+        viewer.go(Ask::Close { id: "a".into() }).unwrap();
+        assert!(viewer.sheets.0.is_empty());
+        // A missing model must never block the ordinary renderer.
+        viewer.pdf("b").unwrap().model = None;
+        let (_, data) = viewer.go(tile("b", 2., 0, 512, 512)).unwrap();
+        assert_eq!(data.len(), 512 * 512 * 4);
+        assert!(viewer.sheets.0.is_empty());
+    }
 
     #[test]
     fn a_document_that_cannot_be_converted_here_says_so_when_it_is_chosen() {

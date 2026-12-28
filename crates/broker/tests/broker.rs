@@ -667,6 +667,70 @@ fn locked_notes_are_never_called_damaged_or_deleted() {
     assert!(!notes.exists());
 }
 
+#[test]
+fn scan_tiles_match_direct_rendering_across_zoom_edits_and_undo() {
+    let a = app();
+    let mut doc = ff_pdf::Doc::blank();
+    let page = ff_pdf::images::image_page(&mut doc, &photo(900, 1200), Some([600., 800.]), 0.).unwrap();
+    doc.set_pages(&[page]).unwrap();
+    let f = a.file("scan.pdf", &doc.save().unwrap());
+    let id = a.call(json!({"do":"open","handle":f["handle"]})).unwrap()["session"].clone();
+    let tile = |scale: f32, x, y, before: bool, draft: bool| {
+        a.raw(
+            json!({"do":"tile","session":id,"page":0,"scale":scale,"before":before,"draft":draft,
+            "x":x,"y":y,"w":300,"h":256}),
+        )
+    };
+    for scale in [1_f32, 1.25, 2., 4., 1.] {
+        let w = (600. * scale) as usize;
+        let h = (800. * scale) as usize;
+        // PDFium can interpolate differently at a clip boundary. The reference
+        // for cached pages is the same rectangle in an uncached full render.
+        let full = (scale < 4.).then(|| {
+            a.raw(json!({"do":"tile","session":id,"page":0,"scale":scale,"before":true,
+                "x":0,"y":0,"w":w,"h":h}))
+        });
+        for (x, y) in [(25, 65), (w - 300, h - 256), (300, 544)] {
+            let actual = tile(scale, x, y, false, false);
+            if let Some(full) = &full {
+                let pixels = &full[full.len() - w * h * 4..];
+                let cropped = &actual[actual.len() - 300 * 256 * 4..];
+                let (rows, remainder) = cropped.as_chunks::<{ 300 * 4 }>();
+                assert!(remainder.is_empty());
+                for (i, row) in rows.iter().enumerate() {
+                    let start = ((y + i) * w + x) * 4;
+                    assert!(
+                        row == &pixels[start..start + row.len()],
+                        "scale {scale} at {x},{y} row {i}"
+                    );
+                }
+            } else {
+                assert!(actual == tile(scale, x, y, true, false));
+            }
+        }
+    }
+    let current = || tile(1., 25, 65, false, false);
+    let original = current();
+    a.call(json!({"do":"edit","session":id,"op":{"op":"rotate-pages","pages":"1","degrees":90}}))
+        .unwrap();
+    let turned = current();
+    assert!(turned != original);
+    assert!(tile(1., 25, 65, true, false) == original);
+    assert!(tile(1., 25, 65, false, true) == turned);
+    a.call(json!({"do":"undo","session":id})).unwrap();
+    assert!(current() == original);
+    a.call(json!({"do":"redo","session":id})).unwrap();
+    assert!(current() == turned);
+    a.call(
+        json!({"do":"edit","session":id,"op":{"op":"annotate","page":0,"kind":"highlight",
+        "areas":[{"x":60,"y":120,"w":70,"h":24}],"colour":"#ffee00","contents":"review"}}),
+    )
+    .unwrap();
+    let marked = current();
+    assert!(marked != turned);
+    assert!(tile(1., 25, 65, false, true) == marked);
+}
+
 /// Sessions: edits, undo, redo, saving and surviving a lost worker.
 #[test]
 fn document_sessions() {

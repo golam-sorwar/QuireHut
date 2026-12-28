@@ -187,6 +187,9 @@ The [everyday page](limits.md) lists the limits people meet. This one names ever
 | Letters in a form field | format limit | `crates/pdf/src/forms.rs` `holds at most {n} characters` | Set by the author of the form |
 | Text size: 1 to 1,000 points | safety measure | `crates/pdf/src/draw.rs` `(1.0..=1000.0).contains(&size)` | Larger letters leave the page |
 | Matches of a search: 100,000 | safety measure | `crates/worker/src/view.rs` `const MOST_HITS: usize = 100_000` | They travel in one message. Search for a longer text |
+| Up to three rendered scan pages and 24 MiB of pixels per viewer | display | `crates/worker/src/view.rs` `Sheets` | Larger pages and pages over 4,096 pixels on either side use direct tiles |
+| Up to 96 cached tiles and 64 MiB of pixels | display | `apps/desktop/src/lib/tiles.ts` `budget` | Evict least recently used tiles. Mounted canvases and pending draws can use additional memory |
+| Up to eight offscreen pages and 8,192 records | display | `apps/desktop/src/lib/editor.ts` `trimPages` | Retain mounted pages, the current page and active selections and edits separately |
 | A drawn part of a page: 4,096 pixels | display | `crates/worker/src/view.rs` `w > 4096 \|\| h > 4096` | The page is put together from parts, at any zoom |
 | Steps kept ready for undo: 6 | display | `crates/worker/src/view.rs` `const SNAPSHOTS: usize = 6` | Earlier steps take longer. None is lost |
 

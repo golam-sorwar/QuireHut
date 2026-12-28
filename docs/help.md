@@ -314,6 +314,8 @@ Press **Ctrl+K** (**⌘K**) and type a request, such as "compress below 2 MB" or
 
 ## Edit a PDF
 
+In Read, a scanned page may look soft for a moment while the detail appears. A preview never changes your PDF or the quality of a saved copy. Automatic scrolling pauses when you switch tabs or hide the window.
+
 Pages keep loading while you scroll. Use **Page Up** and **Page Down** to move through a PDF or type a number in **Go to page** and press **Enter**.
 
 For a signed PDF, choose **Check signatures** in **Read** to inspect the signatures. You can start editing straight away. QuireHut saves your changes in a new copy. The digital signature stays with the original.

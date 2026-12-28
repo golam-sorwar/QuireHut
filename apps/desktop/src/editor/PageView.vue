@@ -13,6 +13,7 @@ import OriginalView from './OriginalView.vue';
 import PageRulers from './PageRulers.vue';
 import TextEditor from './TextEditor.vue';
 import { notify, settings } from '@/lib/store';
+import { useVisible } from '@/lib/shortcuts';
 import { areasOf, calloutPlacement, editorKey, fromDisplayPoint, measureLabel, NOTE_LINE, NOTE_TEXT, wordAt } from '@/lib/editor';
 const props = defineProps<{ page: number; zoom: number; root: HTMLElement | null }>();
 const ed = inject(editorKey)!;
@@ -30,8 +31,24 @@ const speech = computed(() => {
   return m?.page === props.page ? m.area : null;
 });
 watch(
-  () => [props.page, ed.tab.session.version],
-  () => void ed.load(props.page),
+  [
+    () => props.page,
+    () => ed.tab.session.version,
+    mode,
+    useVisible(),
+    () => mode.value === 'view' && ed.current.value === props.page,
+  ],
+  ([page, , tool, visible, current], _, cleanup) => {
+    if (!visible || ed.contents.has(page)) return;
+    if (tool !== 'view' || current) {
+      void ed.load(page);
+      return;
+    }
+    // A fast scroll can mount a neighbouring page for just a frame. Cancel
+    // its word and object lookup before dispatch if the page disappears.
+    const timer = window.setTimeout(() => void ed.load(page), 40);
+    cleanup(() => clearTimeout(timer));
+  },
   { immediate: true },
 );
 const at = (a: Area) => ({
@@ -517,6 +534,7 @@ function remark(page: number, index: number, kind: string) {
     <div class="rotor" :style="rotor">
       <TileSurface
         class="page"
+        :reader="mode === 'view'"
         :session="ed.id"
         :version="ed.tab.session.version"
         :draft="state ?? (ed.onward.value?.page === page ? ed.onward.value : null)"

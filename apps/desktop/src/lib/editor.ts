@@ -1,6 +1,6 @@
 /** State and actions of one open PDF, shared by the page views, rail and inspector. */
 import { partsOf, rebuild, type Scan } from './rebuild';
-import { computed, reactive, ref, shallowReactive, shallowRef, watch, type ComputedRef, type InjectionKey } from 'vue';
+import { computed, nextTick, reactive, ref, shallowReactive, shallowRef, watch, type ComputedRef, type InjectionKey } from 'vue';
 import type { AnnotKind } from '@/bindings/AnnotKind';
 import type { Area } from '@/bindings/Area';
 import type { FfError } from '@/bindings/FfError';
@@ -532,6 +532,7 @@ export function createEditor(tab: Extract<Tab, { kind: 'document' }>, first: Mod
   const contents = shallowReactive(new Map<number, PageContent>()),
     loading = new Map<number, Promise<PageContent | null>>();
   const current = ref(0),
+    open = ref(true),
     busy = ref(false),
     failure = ref<FfError | null>(null);
   const selection = ref<Selection | null>(null),
@@ -633,7 +634,41 @@ export function createEditor(tab: Extract<Tab, { kind: 'document' }>, first: Mod
     }
   }
 
+  // Keep the mounted pages and active edits. A small offscreen cache lets a
+  // reader reverse direction without retaining every page visited or scanned.
+  let viewport = new Set<number>();
+  function keepPages(pages: number[]) {
+    viewport = new Set(pages);
+    // Let departing form widgets commit their last entry on unmount.
+    void nextTick(trimPages);
+  }
+  function trimPages() {
+    const active = new Set([
+      current.value,
+      selection.value?.page,
+      picked.value?.page,
+      things.value?.page,
+      text.value?.page,
+      draft.value?.page,
+      cropping.value?.page,
+      typeIn.value?.page,
+    ]);
+    // Also budget the individual records, since a page can contain thousands
+    // of words or drawings. A large page remains fully readable on demand.
+    let pagesLeft = 8,
+      recordsLeft = 8192;
+    for (const [page, content] of [...contents].reverse()) {
+      if (viewport.has(page) || active.has(page)) continue;
+      const records = Object.values(content).reduce((n, items) => n + (Array.isArray(items) ? items.length : 0), 0);
+      if (!pagesLeft || records > recordsLeft) contents.delete(page);
+      else {
+        pagesLeft--;
+        recordsLeft -= records;
+      }
+    }
+  }
   function load(page: number): Promise<PageContent | null> {
+    if (!open.value) return Promise.resolve(null);
     const have = contents.get(page);
     if (have) return Promise.resolve(have);
     const same = loading.get(page);
@@ -648,10 +683,12 @@ export function createEditor(tab: Extract<Tab, { kind: 'document' }>, first: Mod
     const at = tab.session.version;
     try {
       const c = await call('page', { session: id, page });
-      if (at === tab.session.version) contents.set(page, c);
+      if (!open.value || at !== tab.session.version || !c) return null;
+      contents.set(page, c);
+      trimPages();
       return c;
     } catch (e) {
-      failure.value = asError(e);
+      if (open.value && at === tab.session.version) failure.value = asError(e);
       return null;
     }
   }
@@ -1024,6 +1061,7 @@ export function createEditor(tab: Extract<Tab, { kind: 'document' }>, first: Mod
     removeThings,
     style,
     contents,
+    keepPages,
     load,
     current,
     busy,
@@ -1051,7 +1089,7 @@ export function createEditor(tab: Extract<Tab, { kind: 'document' }>, first: Mod
     unplaced,
     askRedaction,
     redactDpi,
-    open: ref(true),
+    open,
     pending,
     pendingText,
     moving,
