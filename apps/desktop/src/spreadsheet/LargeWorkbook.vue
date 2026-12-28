@@ -1354,16 +1354,6 @@ void open(pending?.sheet);
         </SidePanel>
       </div>
       <StatusBar v-model:zoom="zoom" class="sheets">
-        <button
-          v-if="commands.addSheet"
-          class="btn quiet"
-          title="New sheet"
-          aria-label="New sheet"
-          :disabled="commands.addSheet.disabled"
-          @click="commands.addSheet.run()"
-        >
-          <AppIcon name="plus" :size="16" />
-        </button>
         <template v-for="t of tabs" :key="(t.source ?? 'new') + t.name">
           <button
             :disabled="locked || !!draft"
@@ -1385,6 +1375,16 @@ void open(pending?.sheet);
             :items="tabItems"
           />
         </template>
+        <button
+          v-if="commands.addSheet"
+          class="btn quiet add"
+          title="New sheet"
+          aria-label="New sheet"
+          :disabled="commands.addSheet.disabled"
+          @click="commands.addSheet.run()"
+        >
+          <AppIcon name="plus" :size="16" />
+        </button>
         <template #right>
           <span
             >{{ (meta.usedRows ?? Math.max(meta.rows - meta.heading, 0)).toLocaleString()
@@ -1455,11 +1455,15 @@ void open(pending?.sheet);
   padding: 0;
 }
 .filter-heading {
-  float: right;
+  position: absolute;
+  inset: 0 4px 0 auto;
   color: inherit;
-  height: 100%;
+}
+.entry:has(.filter-heading) {
+  padding-right: 20px;
 }
 .entry {
+  position: relative;
   padding: 0 8px;
   height: 100%;
   align-content: center;
@@ -1526,6 +1530,12 @@ footer .removed {
   gap: var(--gap-1);
   overflow-x: auto;
   scrollbar-width: thin;
+}
+/* Always in reach, also behind more sheets than fit. */
+.sheets .add {
+  position: sticky;
+  right: 0;
+  background: var(--panel);
 }
 .sheets :deep(.facts .btn) {
   flex: none;
