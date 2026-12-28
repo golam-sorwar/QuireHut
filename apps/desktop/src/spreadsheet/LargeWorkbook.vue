@@ -34,7 +34,7 @@ import type { ChartPlace, Look, SheetChart } from './figure';
 import ModalDialog from '@/components/ModalDialog.vue';
 import SendTo from '@/components/work/SendTo.vue';
 import { plural } from '@/lib/format';
-import { starting } from './starting';
+import { asWritten, starting } from './starting';
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 import type { DataTable } from '@/bindings/DataTable';
 import type { OpenedFile } from '@/bindings/OpenedFile';
@@ -783,7 +783,7 @@ async function present(name: string) {
       const begin = partial.value ? undefined : starting.get(props.file.handle);
       if (begin) {
         starting.delete(props.file.handle);
-        await editor.putParts(begin);
+        await editor.putParts(begin, asWritten(begin));
       }
       if (meta.value) {
         if (pending && !partial.value) void navigate(pending);

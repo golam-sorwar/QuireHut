@@ -26,7 +26,7 @@ const props = defineProps<{
   canLinkTable?: boolean;
   reading?: import('./place').Place['reading'];
 }>();
-const emit = defineEmits<{ added: [note: NoteFile, key?: string] }>();
+const emit = defineEmits<{ added: [note: NoteFile, key: string | undefined, created: boolean] }>();
 defineExpose({ start });
 const includeTable = ref(false);
 const target = shallowRef<Location>();
@@ -144,7 +144,7 @@ async function submit() {
     saving.value = false;
     close();
     await nextTick();
-    emit('added', saved, link?.key);
+    emit('added', saved, link?.key, !chosen);
     openReminder(saved.id);
   } catch (e) {
     error.value = problem(e);

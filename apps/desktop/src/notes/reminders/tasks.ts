@@ -7,6 +7,9 @@ import { alerts, end, finish, reopen, saveReminder } from './schedule';
 /** An alert that belongs to a line in a note is known by its id. Its title says which line. */
 const sign = 'task-';
 export const ofTask = (r: Reminder) => r.id.startsWith(sign) && !!r.note;
+/** Something to do in another file, which was put into a note that has a name of its own. */
+export const placeSign = 'place-';
+export const ofPlace = (r: Reminder) => r.id.startsWith(placeSign);
 
 export function remindTask(task: Task) {
   return saveReminder({

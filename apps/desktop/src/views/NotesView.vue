@@ -337,7 +337,7 @@ watch(
       reminder = editor.value?.reminder;
     if (!input || busy.value || input.id !== note.value?.id || !reminder) return;
     reminderInput.value = undefined;
-    void reminder.open(input.key);
+    void reminder.open(input.key, input.task);
   },
   { flush: 'post' },
 );

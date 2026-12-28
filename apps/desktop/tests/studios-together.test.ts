@@ -10,10 +10,25 @@ import { destinations, plainText } from '@/lib/sendTo';
 import { reminderInput } from '@/lib/sendTo/route';
 import { activeId, reviewedTables, tabs } from '@/lib/store';
 import { noteTable } from '@/notes/sheet';
-import { openAsNewSheet, starting } from '@/spreadsheet/starting';
+import type { Reminder } from '@/bindings/Reminder';
+import NoteReminder from '@/notes/reminders/NoteReminder.vue';
+import { alerts } from '@/notes/reminders/schedule';
+import { asWritten, openAsNewSheet, starting } from '@/spreadsheet/starting';
 import type { Block } from '@/words/review';
 import { chosenWords } from '@/words/selection';
 
+const reminder: Reminder = {
+  id: 'one',
+  title: 'Shop',
+  date: '2031-03-04',
+  time: null,
+  zone: 'Europe/Dublin',
+  repeat: 'once',
+  note: 'n1',
+  state: 'waiting',
+  shown: [],
+  laterUntil: null,
+};
 const reply = (body: string, mime = 'application/json'): Reply => ({
   status: 200,
   bytes: body.length,
@@ -157,6 +172,62 @@ describe('Send to and Remind me', () => {
     await (w.vm as unknown as { remindMe: () => Promise<void> }).remindMe();
     await flushPromises();
     expect((w.get('[aria-label="Note title"]').element as HTMLInputElement).value).toContain('Plan.xlsx');
+  });
+  it('sets another reminder in a note that has one, with the words that were chosen', async () => {
+    const old = { id: 'n1', title: 'Shop', text: '', modified: 0, revision: 'r', tags: [], pinned: false, links: [] };
+    vi.spyOn(bridge, 'call').mockImplementation(async (name, input) => {
+      if (name === 'linkFile') return 'a'.repeat(32) as never;
+      const ask = (input as { ask: { act: string; note?: object } }).ask;
+      if (ask.act === 'list') return { notes: [old], folder: 'Notes', id: 'b' } as never;
+      return { ...old, ...ask.note } as never;
+    });
+    const w = open({ file, sheet: 'Week', cells: 'B7', rows: () => [['Order flour']] });
+    await (w.vm as unknown as { remindMe: () => Promise<void> }).remindMe();
+    await flushPromises();
+    await w.get('select').setValue('n1');
+    await w.get('form').trigger('submit');
+    await flushPromises();
+    expect(reminderInput.value).toMatchObject({ id: 'n1', task: 'Order flour' });
+
+    const first = { ...reminder, id: 'first', title: 'Shop' };
+    alerts.value = [first];
+    const window = mount(NoteReminder, {
+      props: { note: old, save: async () => true },
+      global: { stubs: { teleport: true, DueList: true } },
+    });
+    await (window.vm as unknown as { open: (key?: string, task?: string) => Promise<void> }).open(undefined, 'Order flour');
+    await flushPromises();
+    expect((window.get('[aria-label="Reminder title"]').element as HTMLInputElement).value).toBe('Order flour');
+    const kept: Reminder[] = [];
+    vi.spyOn(bridge, 'call').mockImplementation(async (_, input) => {
+      const ask = (input as { ask: { act: string; reminder?: Reminder } }).ask;
+      if (ask.act === 'save') kept.push(ask.reminder!);
+      return (ask.reminder ?? []) as never;
+    });
+    await window.get('form').trigger('submit');
+    await flushPromises();
+    expect(kept).toMatchObject([{ title: 'Order flour', note: 'n1', id: expect.stringMatching(/^place-/) }]);
+    // Both are shown, and the reminder of the note itself is still the one that its own button changes.
+    alerts.value = [...kept, first];
+    await flushPromises();
+    expect(window.findAll('.remind button').map((b) => b.text())).toEqual([
+      expect.stringContaining('Once'),
+      expect.stringContaining('Order flour'),
+    ]);
+    alerts.value = [];
+  });
+  it('shows a price with its decimals and does not shorten the name of a version', () => {
+    const read = asWritten([
+      ['Price', 'Version', 'Weight'],
+      ['12.50', '1.9', '1.25'],
+      ['3.00', '1.10', '2.5'],
+      ['007', '2', ''],
+    ]);
+    expect(read('12.50', 0)).toEqual({ kind: 'number', value: '12.50', style: { format: 'number', decimals: 2 } });
+    expect(read('007', 0)).toMatchObject({ kind: 'text' });
+    expect(read('1.10', 1)).toEqual({ kind: 'text', value: '1.10' });
+    expect(read('2', 1)).toMatchObject({ kind: 'number' });
+    expect(read('1.25', 2)).toEqual({ kind: 'number', value: '1.25' });
   });
   it('looks for a table only when the choices are shown, and opens it as a sheet', async () => {
     const findTable = vi.fn(() => noteTable(new Lines('| A | B |\n|---|---|\n| 1 | 02 |'), 0, 'Week'));

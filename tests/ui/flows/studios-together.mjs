@@ -134,7 +134,7 @@ print(json.dumps([r[:wide] for r in rows if any(v is not None for v in r)]))`,
   const grid = pane().getByRole('grid');
   await pane().getByText('1 row', { exact: true }).waitFor();
   await grid.getByRole('gridcell').filter({ hasText: 'Call the bakery' }).first().click();
-  const remind = async (menu, item, title) => {
+  const remind = async (menu, item, title, inNote) => {
     await view()
       .locator('[data-title="' + menu + '"]')
       .click();
@@ -142,6 +142,10 @@ print(json.dumps([r[:wide] for r in rows if any(v is not None for v in r)]))`,
     const add = page.getByRole('dialog', { name: 'Add to note' });
     await add.getByLabel('Note title').waitFor();
     assert.equal(await add.getByLabel('Note title').inputValue(), title);
+    if (inNote) {
+      const known = await add.locator('option').filter({ hasText: inNote }).getAttribute('value');
+      await add.locator('select').selectOption(known);
+    }
     await add.locator('button[type=submit]').click();
     const due = page.getByRole('dialog', { name: 'Remind me' });
     await due.getByLabel('Pick a date').fill('2031-03-04');
@@ -150,6 +154,12 @@ print(json.dumps([r[:wide] for r in rows if any(v is not None for v in r)]))`,
     await due.waitFor({ state: 'detached' });
   };
   await remind('File', 'Remind me…', 'Call the bakery');
+  // The same note can have more than one thing to do.
+  const week = join(home, 'Week.csv');
+  writeFileSync(week, 'Task,Owner\nOrder flour,Tom\n');
+  await post('/open', [week]);
+  await grid.getByRole('gridcell').filter({ hasText: 'Order flour' }).first().click();
+  await remind('File', 'Remind me…', 'Order flour', 'Call the bakery');
 
   const letter = join(home, 'Letter.docx');
   python(
@@ -166,6 +176,7 @@ d=docx.Document(); d.add_paragraph('Dear all,'); d.add_paragraph('Order the badg
   const list = await post('/call', { do: 'reminders', ask: { act: 'list' } });
   assert.deepEqual(list.map((r) => [r.title, r.date]).sort(), [
     ['Call the bakery', '2031-03-04'],
+    ['Order flour', '2031-03-04'],
     ['Order the badges before Friday', '2031-03-04'],
   ]);
   assert.ok(

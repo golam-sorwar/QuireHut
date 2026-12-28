@@ -56,7 +56,8 @@ const title = computed(
     (props.file ? label({ name: props.file.name, page: props.page, sheet: props.sheet, cells: props.cells }) : 'Selection'),
 );
 let owner = '';
-let remind = false;
+let remind = false,
+  task: string | undefined;
 function origin() {
   return { id: owner, focus: trigger.value ?? undefined };
 }
@@ -77,8 +78,9 @@ function step(n: number) {
   if (!items?.length) return;
   items[([...items].indexOf(document.activeElement as HTMLButtonElement) + items.length + n) % items.length]?.focus();
 }
-function added(note: NoteFile, key?: string) {
-  if (remind) reminderInput.value = { id: note.id, key };
+function added(note: NoteFile, key: string | undefined, created: boolean) {
+  // A new note is the task itself. An older one has a name, and perhaps a reminder, of its own.
+  if (remind) reminderInput.value = { id: note.id, key, task: created ? undefined : task || title.value };
   const from = origin();
   void nextTick(() => rememberOrigin(from));
 }
@@ -126,7 +128,7 @@ async function run(target: Destination) {
   const from = origin();
   if (target === 'note' || target === 'reminder') {
     remind = target === 'reminder';
-    const name = remind ? await taskName() : undefined;
+    const name = (task = remind ? await taskName() : undefined);
     shown.value = false;
     await nextTick();
     add.value?.start(name);

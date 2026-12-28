@@ -383,7 +383,7 @@ export function windowEditor(o: Options) {
     );
   }
   /** Writes the parts of split texts from the first selected cell on, also past the last column. */
-  const putParts = (parts: string[][]) =>
+  const putParts = (parts: string[][], read = (value: string, _column: number): Partial<Edit> => typed(value, false)) =>
     run(() => {
       const { firstRow, firstColumn } = o.range.value;
       const from = parts.findIndex((p) => p.length),
@@ -395,9 +395,7 @@ export function windowEditor(o: Options) {
         return update('change', { operation: 'paste', row: firstRow + from, column: firstColumn, text, formulas: false });
       }
       return change(
-        lines.flatMap((l, i) =>
-          l.map((value, j) => ({ row: firstRow + from + i, column: firstColumn + j, ...typed(value, false) })),
-        ),
+        lines.flatMap((l, i) => l.map((value, j) => ({ row: firstRow + from + i, column: firstColumn + j, ...read(value, j) }))),
       );
     });
   const layout = (step: Record<string, unknown>, edits: Edit[] = []) =>
