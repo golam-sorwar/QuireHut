@@ -184,7 +184,7 @@ test('one Mac runs the complete lints before it builds and tests', () => {
   // and nothing that follows forgives it.
   strictEqual(steps.filter(command).length, 1);
   match(clippy, /^      - name: Clippy\n/);
-  match(steps[at + 1], /^      - name: Build the programs\n/);
+  ok(steps.findIndex((step) => /^      - name: Build the programs\n/.test(step)) > at);
   strictEqual(valueOf(clippy, 'if'), "runner.os == 'macOS' && needs.scope.outputs.route == 'full'");
   const before = (pattern) => {
     const index = steps.findIndex((step) => pattern.test(step));
@@ -203,7 +203,7 @@ test('one Mac runs the complete lints before it builds and tests', () => {
   strictEqual(runs(clippy), true);
   for (const more of [{ os: 'Linux' }, { os: 'Windows' }, { route: 'mac' }])
     strictEqual(runs(clippy, more), false, JSON.stringify(more));
-  match(tests, /id: programs\n        run: node .* cargo build /);
+  match(tests, /id: programs\n        env:\n          SELECTION: [^\n]*\n        run: node .* cargo build /);
 
   // Its libraries go where the entry of the tests is taken from, so that the next run finds both.
   ok(!/CARGO_TARGET_DIR|--target-dir/.test(tests));
@@ -272,7 +272,7 @@ test('Mac and Windows install the checkers while Cargo builds, and no test start
   match(steps[first], /choco install -y nasm\n/);
   // Everything after this line may use the checkers. Nothing between them and this line does.
   const wait = at('        wait-all:\n');
-  ok(at('cargo test --config .github/ci-profile.toml --locked --workspace --no-run') < wait);
+  ok(at('cargo test --config .github/ci-profile.toml --locked $SELECTION --no-run') < wait);
   ok(!/continue-on-error|^        if:/m.test(steps[wait]));
   const checks = steps.flatMap((step, i) => (/fixtures\n|run: &fixtures/.test(step) ? [i] : []));
   deepStrictEqual(
@@ -1193,7 +1193,7 @@ test('scope selects only the changes of a pull request when main advances', (t) 
 
   const manual = run(direct, '', 'workflow_dispatch');
   strictEqual(manual.status, 0, manual.stderr);
-  strictEqual(manual.output, 'app=true\nsite=true\npackages=all\nroute=full\n');
+  strictEqual(manual.output, 'app=true\nsite=true\npackages=all\nroute=full\nos_targets=all\nheavy=run\n');
 });
 
 test('CI links with faster linkers in every command that compiles, and no installer ever does', () => {
@@ -1204,7 +1204,8 @@ test('CI links with faster linkers in every command that compiles, and no instal
   // Other settings in one of them would compile every library once more.
   const commands = [...workflow.matchAll(/ -- cargo (?:build|clippy|test) .*/g)].map(([command]) => command);
   strictEqual(commands.length, 6);
-  for (const command of commands) ok(/ --config \.github\/ci-profile\.toml | "\$\{options\[@\]\}" /.test(command), command);
+  for (const command of commands) ok(/ --config \.github\/ci-profile\.toml | "\$\{(?:options|docs)\[@\]\}" /.test(command), command);
+  match(workflow, /docs=\(--config \.github\/ci-profile\.toml --locked \$SELECTION \$FEATURES\)/);
   match(workflow, /options=\(--config \.github\/ci-profile\.toml --locked --workspace \$FEATURES\)/);
   ok(!/RUSTFLAGS/.test(workflow));
   match(workflow, /^  CARGO_INCREMENTAL: "0"$/m);

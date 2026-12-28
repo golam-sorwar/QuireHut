@@ -229,6 +229,28 @@ export async function planRetry(run, jobs, get) {
   return { jobId: job.id, delaySeconds: delays[run.run_attempt - 1], reason };
 }
 
+// How a completed CI run failed, for admission control. The same checks decide whether recovery repeats a run,
+// so the two never disagree: a run that recovery would repeat for a lost runner or a temporary transfer failure
+// is infrastructure, a run with both an infrastructure and a code failure is mixed, and anything else that
+// failed a step is code. A timeout without a failed step is not a verified code failure.
+export async function classifyFailure(run, jobs, get) {
+  if (!Array.isArray(jobs)) return 'unreadable';
+  const failed = jobs.filter((j) => !cleanup.test(j.name) && !['skipped', 'success'].includes(j.conclusion));
+  const notes = [];
+  for (const job of failed) notes.push(...(await annotationsOf(job, get)));
+  const classification = classify(run, jobs, notes);
+  if (classification === 'mixed') return 'mixed';
+  const plan = await planRetry(run, jobs, get);
+  if (plan) return 'infra';
+  if (classification === 'acquisition_timeout' || classification === 'cancelled_queued') return 'infra';
+  const failedSteps = failed.some(
+    (j) => j.name !== 'CI result' && j.steps?.some((step) => ['failure', 'cancelled'].includes(step.conclusion)),
+  );
+  if (run.conclusion === 'timed_out' && !failedSteps) return 'timed_out';
+  if (classification === 'test_failure' || failedSteps) return 'code';
+  return run.conclusion === 'timed_out' ? 'timed_out' : 'code';
+}
+
 // A branch search cannot prove which base was tested. Only use associations bound to the run.
 async function association(trigger, run, get) {
   if (trigger.display_title !== run.display_title) return null;

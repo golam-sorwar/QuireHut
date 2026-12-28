@@ -68,6 +68,11 @@ jobs:
     if: github.event_name != 'pull_request' || (github.event.action == 'labeled' && github.event.label.name == 'ci:run' && github.event.pull_request.draft == false)
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    # Admission control reads the pull request and earlier runs. It never writes.
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
     outputs:
       route: ${{ steps.paths.outputs.route }}
       profile: ${{ steps.profile.outputs.key }}
@@ -76,6 +81,8 @@ jobs:
       app: ${{ steps.paths.outputs.app }}
       site: ${{ steps.paths.outputs.site }}
       packages: ${{ steps.paths.outputs.packages }}
+      os_targets: ${{ steps.paths.outputs.os_targets }}
+      heavy: ${{ steps.paths.outputs.heavy }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -87,6 +94,7 @@ jobs:
         env:
           EXPECTED_SHA: ${{ inputs.expected_sha }}
           BASE: ${{ github.event.pull_request.base.sha }}
+          CI_FULL_LABEL: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:full') }}
         run: |
           set -euo pipefail
           if [[ -n "$EXPECTED_SHA" ]]; then
@@ -100,10 +108,70 @@ jobs:
             else
               git cat-file -e "${BASE}^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$BASE"
             fi
+            # Only plain changes of regular files can narrow the systems. A deletion, a mode change, a symbolic
+            # link, a submodule or anything else keeps every system and every step.
+            CI_DIFF_UNSAFE=true
+            # The raw list is read from a file, because a command substitution would drop its NUL separators.
+            if git diff --no-renames --raw -z "$BASE" HEAD > "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/scope-raw"; then
+              CI_DIFF_UNSAFE=false
+              while IFS= read -r -d '' meta && IFS= read -r -d '' path; do
+                src_mode=${meta%% *}; src_mode=${src_mode#:}; read -r _ dst_mode _ _ status <<< "$meta"
+                if [[ "$status" != A && "$status" != M ]] || [[ "$dst_mode" != 100644 && "$dst_mode" != 100755 ]]; then
+                  CI_DIFF_UNSAFE=true
+                elif [[ "$status" == M && "$src_mode" != "$dst_mode" ]]; then
+                  CI_DIFF_UNSAFE=true
+                fi
+              done < "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/scope-raw"
+            fi
+            CI_FULL=false
+            [[ "${CI_FULL_LABEL:-}" != true ]] || CI_FULL=true
+            export CI_DIFF_UNSAFE CI_FULL
             git diff --no-renames --name-only -z "$BASE" HEAD | node .github/ci-scope.mjs >> "$GITHUB_OUTPUT"
           else
-            printf 'app=true\nsite=true\npackages=all\nroute=full\n' >> "$GITHUB_OUTPUT"
+            printf 'app=true\nsite=true\npackages=all\nroute=full\nos_targets=all\nheavy=run\n' >> "$GITHUB_OUTPUT"
           fi
+      # Admission control reads the pull request and earlier runs. It writes nothing, and the scope job keeps
+      # its read-only access to the contents. Only a first attempt requested by the label ci:run can be refused.
+      - name: Decide pull request admission
+        id: admission
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_ACTION: ${{ github.event.action }}
+          EVENT_LABEL: ${{ github.event.label.name }}
+        run: node .github/ci-admission.mjs
+      - name: Decide pull request admission (declined_same_sha_code_fail)
+        if: steps.admission.outputs.admission_status == 'declined_same_sha_code_fail'
+        run: exit 1
+      - name: Decide pull request admission (declined_dirty)
+        if: steps.admission.outputs.admission_status == 'declined_dirty'
+        run: exit 1
+      - name: Decide pull request admission (declined_mergeability_pending)
+        if: steps.admission.outputs.admission_status == 'declined_mergeability_pending'
+        run: exit 1
+      - name: Decide pull request admission (declined_depends_on)
+        if: steps.admission.outputs.admission_status == 'declined_depends_on'
+        run: exit 1
+      - name: Decide pull request admission (declined_draft)
+        if: steps.admission.outputs.admission_status == 'declined_draft'
+        run: exit 1
+      - name: Decide pull request admission (declined_history_unreadable)
+        if: steps.admission.outputs.admission_status == 'declined_history_unreadable'
+        run: exit 1
+      - name: Stop when the admission decision could not be recorded
+        if: steps.admission.outcome == 'failure' && steps.admission.outputs.admission_status == ''
+        run: exit 1
+      - name: Record the selected checks
+        if: always()
+        env:
+          ROUTE: ${{ steps.paths.outputs.route }}
+          OS_TARGETS: ${{ steps.paths.outputs.os_targets }}
+          PACKAGES: ${{ steps.paths.outputs.packages }}
+          ADMISSION: ${{ steps.admission.outputs.admission_status }}
+        run: |
+          count=0
+          case "$PACKAGES" in all | none | '') count=0 ;; *) read -r -a names <<< "$PACKAGES"; count=${#names[@]} ;; esac
+          printf '{"route":"%s","os_targets":"%s","packages_count":%s,"admission_status":"%s"}\n' "$ROUTE" "$OS_TARGETS" "$count" "${ADMISSION:-admitted}" >> "$GITHUB_STEP_SUMMARY"
       - name: Identify the dependency configuration independently of the app version
         id: profile
         run: |
@@ -587,7 +655,7 @@ jobs:
           ${{ fromJSON(
             needs.scope.outputs.route == 'mac' &&
               '[{"os":"macos-15","fallback_os":"macos-26","heif":false,"media":"macos-apple-silicon"}]' ||
-            needs.scope.outputs.route == 'frontend' &&
+            (needs.scope.outputs.route == 'frontend' || needs.scope.outputs.os_targets == 'linux') &&
               '[{"os":"ubuntu-24.04","fallback_os":"ubuntu-24.04","heif":true,"media":"linux-x64"}]' ||
               '[{"os":"ubuntu-24.04","fallback_os":"ubuntu-24.04","heif":true,"media":"linux-x64"},{"os":"macos-15","fallback_os":"macos-26","heif":false,"media":"macos-apple-silicon"},{"os":"windows-2022","fallback_os":"windows-2022","heif":false}]'
           ) }}
@@ -742,14 +810,14 @@ jobs:
           fi
       - run: node scripts/setup.mjs
       # The engine for Windows is built and tried by the release workflow.
-      - if: matrix.media
+      - if: matrix.media && needs.scope.outputs.heavy != 'skip'
         name: The media engine, unless it was built before
         id: media
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: vendor/ffmpeg
           key: media-${{ matrix.media }}-${{ env.ImageOS || matrix.os }}-${{ hashFiles('packaging/engines.json', 'scripts/ffmpeg-recipe.txt') }}
-      - if: matrix.media
+      - if: matrix.media && needs.scope.outputs.heavy != 'skip'
         run: node scripts/ffmpeg.mjs && echo "FF_NEEDS_MEDIA=1" >> "$GITHUB_ENV"
       - name: Keep the engine build log after a failure
         if: failure()
@@ -794,7 +862,7 @@ jobs:
           pnpm test
           cd ../.. && node --test tests/fixtures/packaging.test.mjs
       - name: Prepare the two local models exercised by integration tests
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && needs.scope.outputs.heavy != 'skip'
         run: |
           node scripts/models.mjs bundle "$RUNNER_TEMP/test-models" en-de restore
           echo "FF_COMPONENT_TESTS=$RUNNER_TEMP/test-models" >> "$GITHUB_ENV"
@@ -847,13 +915,34 @@ jobs:
         if: runner.os == 'macOS' && needs.scope.outputs.route == 'full'
         run: node .github/ci-report.mjs run Clippy -- cargo clippy --config .github/ci-profile.toml --locked --workspace --all-targets -- -D warnings
       # Built on its own first, as it is released: the tests turn on features that would hide a mistake here.
+      # A pull request that reaches only some packages builds those packages and what they depend on.
+      - name: Choose the packages to build
+        id: chosen
+        env:
+          PACKAGES: ${{ needs.scope.outputs.packages }}
+        run: |
+          selection=(--workspace)
+          case "$PACKAGES" in
+            all | none | '') ;;
+            *)
+              [[ "$PACKAGES" =~ ^(ff-[a-z0-9-]+|quirehut-desktop)(\ (ff-[a-z0-9-]+|quirehut-desktop))*$ ]] || exit 1
+              read -r -a names <<< "$PACKAGES"
+              selection=()
+              for name in "${names[@]}"; do selection+=(-p "$name"); done
+              ;;
+          esac
+          printf 'args=%s\\n' "${selection[*]}" >> "$GITHUB_OUTPUT"
       - name: Build the programs
         id: programs
-        run: node .github/ci-report.mjs run "Build the programs" -- cargo build --config .github/ci-profile.toml --locked --workspace --timings $FEATURES
+        env:
+          SELECTION: ${{ steps.chosen.outputs.args }}
+        run: node .github/ci-report.mjs run "Build the programs" -- cargo build --config .github/ci-profile.toml --locked $SELECTION --timings $FEATURES
       # Keep the workspace feature graph intact even when executing a subset of tests.
       - name: Build the tests
         if: needs.scope.outputs.packages != 'none'
-        run: node .github/ci-report.mjs run "Build the tests" -- cargo test --config .github/ci-profile.toml --locked --workspace --no-run $FEATURES
+        env:
+          SELECTION: ${{ steps.chosen.outputs.args }}
+        run: node .github/ci-report.mjs run "Build the tests" -- cargo test --config .github/ci-profile.toml --locked $SELECTION --no-run $FEATURES
       # Fails if an installation failed. It always runs, and has nothing to wait for on Linux.
       - name: Wait for the checkers
         wait-all:
@@ -865,7 +954,9 @@ jobs:
         env:
           # Every package, except in a pull request that cannot reach some of them. See ci-packages.mjs.
           PACKAGES: ${{ needs.scope.outputs.packages }}
+          SELECTION: ${{ steps.chosen.outputs.args }}
         run: |
+          [[ "$SELECTION" == --workspace || "$SELECTION" =~ ^-p\ (ff-[a-z0-9-]+|quirehut-desktop)(\ -p\ (ff-[a-z0-9-]+|quirehut-desktop))*$ ]] || exit 1
           chosen=()
           case "$PACKAGES" in
             all) ;;
@@ -878,15 +969,17 @@ jobs:
               ;;
           esac
           options=(--config .github/ci-profile.toml --locked --workspace $FEATURES)
+          # Doctests of the chosen packages only. Nextest keeps the workspace feature set.
+          docs=(--config .github/ci-profile.toml --locked $SELECTION $FEATURES)
           threads=$(node -e "process.stdout.write(String(Math.min(4, require('node:os').availableParallelism())))")
           result=0
           node .github/ci-report.mjs run "Rust tests" -- "$NEXTEST_BIN" nextest run "${options[@]}" \
             --config-file .github/nextest.toml --test-threads "$threads" --no-fail-fast "${chosen[@]}" || result=1
           # Nextest does not run doctests. Keep Cargo's workspace feature set on Linux.
-          node .github/ci-report.mjs run Doctests -- cargo test "${options[@]}" --doc --no-fail-fast || result=1
+          node .github/ci-report.mjs run Doctests -- cargo test "${docs[@]}" --doc --no-fail-fast || result=1
           exit "$result"
       - name: Mixed-direction PDF rotations and extraction
-        if: needs.scope.outputs.packages != 'none'
+        if: needs.scope.outputs.packages != 'none' && needs.scope.outputs.heavy != 'skip'
         run: |
           for seed in 2 13; do
             # The build above compiles the examples too.
@@ -895,6 +988,7 @@ jobs:
             grep -F 'arabic.pdf: ok 100 refused 0 bad 0 ' <<< "$result"
           done
       - name: Interrupted batch recovery and masked CLI exports
+        if: needs.scope.outputs.heavy != 'skip'
         run: python3 tests/fixtures/check_cli.py
       - name: Viewer memory and restart after 600 open and close cycles
         if: runner.os == 'macOS'
@@ -907,13 +1001,13 @@ jobs:
         run: python3 tests/fixtures/check_ocr.py /System/Library/Fonts/Supplemental/Arial.ttf
       - name: Browser for complete workflows, unless it was kept before
         id: browser
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && needs.scope.outputs.heavy != 'skip'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ env.PLAYWRIGHT_VERSION }}
       - name: Complete workflows in a browser
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && needs.scope.outputs.heavy != 'skip'
         run: |
           npm install --global "playwright@${PLAYWRIGHT_VERSION}"
           playwright install --with-deps chromium
