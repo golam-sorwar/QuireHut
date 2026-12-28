@@ -1,0 +1,295 @@
+use super::advanced_tests::{parts_of, steps};
+use super::*;
+use crate::workbook::store::Store;
+
+fn sheet(text: &str) -> Vec<u8> {
+    from_text(text.as_bytes(), "csv", &Default::default()).unwrap()
+}
+fn store(bytes: &[u8]) -> Store {
+    Store::open(Cursor::new(bytes.to_vec()), "a.xlsx", "Data", &Default::default()).unwrap()
+}
+fn on(op: &str, [a, b, c, d]: [usize; 4], more: Value) -> Value {
+    let mut step = json!({"op":op,"firstRow":a,"firstColumn":b,"lastRow":c,"lastColumn":d});
+    for (k, v) in more.as_object().unwrap() {
+        step[k] = v.clone();
+    }
+    step
+}
+#[test]
+fn every_colour_rule_shows_the_cells_that_excel_would_colour() {
+    let source = sheet("Name,Score\nAnn,10\nBen,20\nAnn,30\nCara,40\n");
+    let filled = |more: Value| -> Vec<(usize, String)> {
+        let area = [2, if more["kind"] == "duplicate" { 1 } else { 2 }, 5, 2];
+        let made = steps(&source, "Data", json!([on("colourRule", area, more)])).unwrap();
+        let tones = store(&made).tones();
+        tones.into_iter().filter_map(|(p, t)| Some((p.0, t.fill?))).collect()
+    };
+    let red = "#f8696b";
+    let rows = |more: Value| -> Vec<usize> {
+        let mut more = more;
+        more["fill"] = json!(red);
+        let found = filled(more);
+        assert!(found.iter().all(|f| f.1 == red));
+        found.into_iter().map(|f| f.0).collect()
+    };
+    assert_eq!(rows(json!({"kind":"greater","value":"20"})), [3, 4]);
+    assert_eq!(rows(json!({"kind":"less","value":"20"})), [1]);
+    assert_eq!(rows(json!({"kind":"equal","value":"20"})), [2]);
+    assert_eq!(rows(json!({"kind":"between","value":"20","other":"30"})), [2, 3]);
+    assert_eq!(rows(json!({"kind":"top","value":"1"})), [4]);
+    assert_eq!(rows(json!({"kind":"bottom","value":"2"})), [1, 2]);
+    assert_eq!(rows(json!({"kind":"above"})), [3, 4]);
+    assert_eq!(rows(json!({"kind":"below"})), [1, 2]);
+    assert_eq!(rows(json!({"kind":"duplicate"})), [1, 3]);
+    let graded = filled(json!({"kind":"scale","colours":["#ffffff","#000000"]}));
+    assert_eq!(graded[0], (1, "#ffffff".into()));
+    assert_eq!(graded[3], (4, "#000000".into()));
+    let bars = on("colourRule", [2, 2, 5, 2], json!({"kind":"bars","fill":"#5b9bd5"}));
+    let tones = store(&steps(&source, "Data", json!([bars])).unwrap()).tones();
+    assert_eq!(tones[&(4, 1)].bar, Some((1., "#5b9bd5".into(), false)));
+    assert_eq!(tones[&(1, 1)].bar.as_ref().unwrap().0, 0.25);
+    for more in [
+        json!({"kind":"top","value":"0","fill":red}),
+        json!({"kind":"scale","colours":["#ffffff"]}),
+        json!({"kind":"bars","fill":"red"}),
+        json!({"kind":"between","value":"1","other":"x","fill":red}),
+        json!({"kind":"icons","fill":red}),
+    ] {
+        assert!(steps(&source, "Data", json!([on("colourRule", [2, 2, 5, 2], more)])).is_err());
+    }
+}
+#[test]
+fn the_newest_colour_rule_comes_first() {
+    let source = sheet("Score\n10\n20\n");
+    let bars = on(
+        "colourRule",
+        [2, 1, 3, 1],
+        json!({"kind":"scale","colours":["#ffffff","#000000"]}),
+    );
+    let made = steps(&source, "Data", json!([bars])).unwrap();
+    let top = |n: &str| on("colourRule", [2, 1, 3, 1], json!({"kind":"top","value":"1","fill":n}));
+    let made = steps(&made, "Data", json!([top("#ff0000")])).unwrap();
+    let fill = |bytes: &[u8]| store(bytes).tones()[&(2, 0)].fill.clone().unwrap();
+    assert_eq!(fill(&made), "#ff0000");
+    let made = steps(&made, "Data", json!([top("#00ff00")])).unwrap();
+    assert_eq!(fill(&made), "#00ff00");
+    let xml = &parts_of(&made)["xl/worksheets/sheet1.xml"];
+    for n in 1..=3 {
+        assert_eq!(xml.matches(&format!(r#"priority="{n}""#)).count(), 1);
+    }
+}
+#[test]
+fn a_part_of_a_rule_can_be_cleared_and_the_rest_stays() {
+    let source = sheet("Score\n10\n20\n30\n40\n50\n");
+    let rule = on("colourRule", [2, 1, 6, 1], json!({"kind":"bars","fill":"#5b9bd5"}));
+    let check = json!({"kind":"whole","how":"between","from":"1","to":"9"});
+    let made = steps(&source, "Data", json!([rule, on("dataCheck", [2, 1, 6, 1], check)])).unwrap();
+    let left = steps(&made, "Data", json!([on("clearRules", [3, 1, 4, 1], json!({}))])).unwrap();
+    let left = store(&left);
+    assert_eq!(left.tones().into_keys().map(|p| p.0).collect::<Vec<_>>(), [1, 4, 5]);
+    assert!(left.check_typed(2, 0, "number", "50").is_ok());
+    assert!(left.check_typed(4, 0, "number", "50").is_err());
+    let none = steps(&made, "Data", json!([on("clearRules", [1, 1, 9, 9], json!({}))])).unwrap();
+    let xml = &parts_of(&none)["xl/worksheets/sheet1.xml"];
+    assert!(!xml.contains("conditionalFormatting") && !xml.contains("dataValidation"));
+    // This one counts from its first cell, so a part of it can't go without a change of its meaning.
+    let words = on(
+        "colourRule",
+        [2, 1, 6, 1],
+        json!({"kind":"contains","value":"a","fill":"#5b9bd5"}),
+    );
+    let made = steps(&source, "Data", json!([words])).unwrap();
+    let clear = |area| steps(&made, "Data", json!([on("clearRules", area, json!({}))]));
+    assert!(clear([2, 1, 3, 1]).is_err());
+    assert!(clear([5, 1, 6, 1]).is_ok());
+}
+#[test]
+fn a_check_refuses_what_does_not_fit_and_says_why() {
+    let source = sheet("Item,Number,Day,Kind\nA,1,2025-01-01,x\nB,2,2025-01-02,y\n");
+    let area = |c: usize| [2, c, 9, c];
+    let made = steps(
+        &source,
+        "Data",
+        json!([
+            on(
+                "dataCheck",
+                area(1),
+                json!({"kind":"textLength","how":"lessThanOrEqual","from":"3"})
+            ),
+            on(
+                "dataCheck",
+                area(2),
+                json!({"kind":"whole","how":"between","from":"1","to":"10",
+                "title":"Number","message":"Use 1 to 10 & nothing else."})
+            ),
+            on(
+                "dataCheck",
+                area(3),
+                json!({"kind":"date","how":"greaterThan","from":"2025-01-01"})
+            ),
+            on("dataCheck", area(4), json!({"kind":"list","from":"$A$2:$A$3"})),
+        ]),
+    )
+    .unwrap();
+    let s = store(&made);
+    let ok = |c: usize, kind: &str, v: &str| s.check_typed(1, c, kind, v);
+    assert!(ok(0, "text", "abc").is_ok());
+    assert!(ok(0, "text", "abcd").unwrap_err().to_string().contains("of at most 3"));
+    assert!(ok(1, "number", "10").is_ok() && ok(1, "clear", "").is_ok());
+    for bad in ["11", "1.5"] {
+        let said = ok(1, "number", bad).unwrap_err().to_string();
+        assert!(said.contains("Number: Use 1 to 10 & nothing else."), "{said}");
+    }
+    assert!(ok(1, "text", "five").is_err());
+    assert!(ok(2, "date", "2025-02-01").is_ok());
+    let said = ok(2, "date", "2024-02-01").unwrap_err().to_string();
+    assert!(said.contains("2025-01-01"), "{said}");
+    assert!(ok(3, "text", "B").is_ok() && ok(3, "text", "C").is_err());
+    assert_eq!(s.check_shown(1, 3)["choices"], json!(["A", "B"]));
+    assert!(s.check_shown(20, 3).is_null());
+    // A new check takes the place of the old one in its cells only.
+    let next = on(
+        "dataCheck",
+        [2, 2, 3, 2],
+        json!({"kind":"decimal","how":"greaterThan","from":"0"}),
+    );
+    let s = store(&steps(&made, "Data", json!([next])).unwrap());
+    assert!(s.check_typed(1, 1, "number", "11.5").is_ok());
+    assert!(s.check_typed(3, 1, "number", "11.5").is_err());
+    for wrong in [
+        json!({"kind":"whole","how":"between","from":"5","to":"1"}),
+        json!({"kind":"whole","how":"equal","from":"1.5"}),
+        json!({"kind":"custom","from":"A1>1"}),
+        json!({"kind":"list","from":"Other!A1"}),
+        json!({"kind":"decimal","how":"equal","from":"1","message":"m".repeat(226)}),
+    ] {
+        assert!(steps(&source, "Data", json!([on("dataCheck", area(2), wrong)])).is_err());
+    }
+}
+#[test]
+fn the_page_is_read_as_it_was_set_and_follows_the_rows() {
+    let source = sheet("Item,Number\nA,1\nB,2\nC,3\nD,4\n");
+    let page = json!({"paper":"a4","landscape":true,"scale":100,"fit":[1,0],"margins":[20.0,15.0,20.0,15.0],
+        "grid":true,"headings":false,"centre":[true,false],"across":false,"first":3,
+        "header":["","Page {page} of {pages}","R&D"],"footer":["2024","",""],"breaks":[3],"columnBreaks":[],
+        "area":[1,1,5,2],"titleRows":[1,1],"titleColumns":null});
+    let made = steps(&source, "Data", json!([{"op":"pageSetup","page":page}])).unwrap();
+    let mut read = store(&made).aside_summary()["page"].clone();
+    // A digit at the start would be read as the size of the letters.
+    assert_eq!(read["footer"][0], " 2024");
+    read["footer"][0] = json!("2024");
+    assert_eq!(read, page);
+    let parts = parts_of(&made);
+    let index = &parts["xl/workbook.xml"];
+    assert!(index.contains(r#"<definedName name="_xlnm.Print_Titles" localSheetId="0">'Data'!$1:$1</definedName>"#));
+    // Rows of one batch are counted as they were before it.
+    let moved = steps(
+        &made,
+        "Data",
+        json!([{"op":"insertRow","at":1},{"op":"insertRow","at":3}]),
+    )
+    .unwrap();
+    let read = store(&moved).aside_summary()["page"].clone();
+    assert_eq!(read["breaks"], json!([5]));
+    assert_eq!(
+        (&read["area"], &read["titleRows"]),
+        (&json!([2, 1, 7, 2]), &json!([2, 2]))
+    );
+    // Everything can be taken back, and nothing is left behind.
+    let plain = json!({"scale":100,"margins":[19.1,17.8,19.1,17.8],"header":["","",""],"footer":["","",""]});
+    let bare = steps(&made, "Data", json!([{"op":"pageSetup","page":plain}])).unwrap();
+    let parts = parts_of(&bare);
+    assert!(!parts["xl/workbook.xml"].contains("definedName"));
+    let xml = &parts["xl/worksheets/sheet1.xml"];
+    assert!(!xml.contains("headerFooter>&") && !xml.contains("rowBreaks") && !xml.contains("gridLines"));
+    for (key, value) in [
+        ("scale", json!(5)),
+        ("paper", json!("wall")),
+        ("fit", json!([0, 0])),
+        ("titleRows", json!([3, 1])),
+        ("margins", json!([-1, 0, 0, 0])),
+        ("header", json!(["", "m".repeat(260), ""])),
+    ] {
+        let mut wrong = page.clone();
+        wrong[key] = value;
+        let said = steps(&source, "Data", json!([{"op":"pageSetup","page":wrong}]));
+        assert!(said.is_err(), "{key}");
+    }
+}
+#[test]
+fn a_header_with_a_font_or_picture_stays_when_the_page_changes() {
+    let source = sheet("Item\nA\n");
+    let parts = parts_of(&source).into_iter().map(|(name, text)| {
+        let text = text.replace(
+            "</worksheet>",
+            r#"<headerFooter differentFirst="1"><oddHeader>&amp;C&amp;"Arial,Bold"Plan</oddHeader><firstFooter>x</firstFooter></headerFooter></worksheet>"#,
+        );
+        (name, text.into_bytes())
+    });
+    let source = package(&parts.collect::<Vec<_>>()).unwrap();
+    let mut page = store(&source).aside_summary()["page"].clone();
+    assert!(page["header"].is_null());
+    page["landscape"] = json!(true);
+    page["footer"] = json!(["", "{page}", ""]);
+    let made = steps(&source, "Data", json!([{"op":"pageSetup","page":page}])).unwrap();
+    let xml = &parts_of(&made)["xl/worksheets/sheet1.xml"];
+    assert!(xml.contains(r#"<oddHeader>&amp;C&amp;"Arial,Bold"Plan</oddHeader><oddFooter>&amp;C&amp;P</oddFooter><firstFooter>x</firstFooter>"#), "{xml}");
+}
+#[test]
+fn a_protected_sheet_takes_only_what_was_left_open() {
+    let source = sheet("Item,Number\nA,1\nB,2\n");
+    let run = |bytes: &[u8], edits: Value, steps: Value| {
+        let dir = tempfile::tempdir().unwrap();
+        let (from, to) = (dir.path().join("a.xlsx"), dir.path().join("b.xlsx"));
+        std::fs::write(&from, bytes).unwrap();
+        let p = json!({"sheet":"Data","edits":edits,"steps":steps,"editsAfterLayout":true});
+        super::run(&from, "a.xlsx", &p, Some(&to)).map(|_| std::fs::read(&to).unwrap())
+    };
+    let open = json!([{"row":2,"column":2,"style":{"locked":false}}]);
+    let made = run(&source, open, json!([{"op":"protect","on":true}])).unwrap();
+    let s = store(&made);
+    assert!(s.protected() && s.unlocked(1, 1) && !s.unlocked(2, 1));
+    let typed = |row: usize| json!([{"row":row,"column":2,"kind":"number","value":"7"}]);
+    assert_eq!(store(&run(&made, typed(2), json!([])).unwrap()).raw(1, 1), "7");
+    let said = run(&made, typed(3), json!([])).unwrap_err().to_string();
+    assert!(said.contains("protected"), "{said}");
+    assert!(run(&made, json!([{"row":2,"column":2,"style":{"bold":true}}]), json!([])).is_err());
+    let back = run(&made, typed(3), json!([{"op":"protect","on":false}])).unwrap();
+    assert!(!store(&back).protected());
+    assert_eq!(store(&back).raw(2, 1), "7");
+    let closed = parts_of(&made).into_iter().map(|(name, text)| {
+        let text = text.replace("<sheetProtection ", r#"<sheetProtection password="CC1A" "#);
+        (name, text.into_bytes())
+    });
+    let closed = package(&closed.collect::<Vec<_>>()).unwrap();
+    assert_eq!(store(&closed).aside_summary()["password"], true);
+    let said = run(&closed, json!([]), json!([{"op":"protect","on":false}])).unwrap_err();
+    assert!(said.to_string().contains("password"));
+}
+#[test]
+fn a_name_stands_for_cells_and_stays_while_a_formula_uses_it() {
+    let source = sheet("Item,Number\nA,1\nB,2\n");
+    let made = steps(&source, "Data", json!([{"op":"name","name":"Sales","area":[2,2,3,2]}])).unwrap();
+    let s = store(&made);
+    assert_eq!(s.aside_summary()["names"], json!([["Sales", "'Data'!$B$2:$B$3"]]));
+    let dir = tempfile::tempdir().unwrap();
+    let (from, to) = (dir.path().join("a.xlsx"), dir.path().join("b.xlsx"));
+    std::fs::write(&from, &made).unwrap();
+    let p = json!({"sheet":"Data","edits":[{"row":4,"column":2,"kind":"formula","value":"=SUM(Sales)"}]});
+    super::run(&from, "a.xlsx", &p, Some(&to)).unwrap();
+    let used = std::fs::read(&to).unwrap();
+    assert_eq!(store(&used).raw(3, 1), "3");
+    let gone = json!([{"op":"name","name":"sales"}]);
+    assert!(steps(&used, "Data", gone.clone())
+        .unwrap_err()
+        .to_string()
+        .contains("uses this name"));
+    let gone = steps(&made, "Data", gone).unwrap();
+    assert!(!parts_of(&gone)["xl/workbook.xml"].contains("definedName"));
+    for wrong in ["A1", "R1C1", "r", "C", "2nd", "two words", "TRUE", "a-b", "", "AB12"] {
+        assert!(name_checked(wrong).is_err(), "{wrong}");
+    }
+    for fine in ["Sales", "_x", "Tax.2024", "Größe", "Quarter1", "Rate"] {
+        assert!(name_checked(fine).is_ok(), "{fine}");
+    }
+}

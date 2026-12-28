@@ -100,7 +100,7 @@ impl Change {
         }
         use std::sync::OnceLock;
         static TOKENS: OnceLock<std::result::Result<regex::Regex, regex::Error>> = OnceLock::new();
-        let re=TOKENS.get_or_init(||regex::Regex::new(r#""(?:""|[^"])*"|(?P<sheet>'(?:''|[^'])+'|[\w.]+)!(?P<area>\$?[A-Za-z]{1,3}\$?[1-9][0-9]*(?::\$?[A-Za-z]{1,3}\$?[1-9][0-9]*)?)"#)).as_ref().map_err(|_|unsupported())?;
+        let re=TOKENS.get_or_init(||regex::Regex::new(r#""(?:""|[^"])*"|(?P<sheet>'(?:''|[^'])+'|[\w.]+)!(?P<area>\$?[A-Za-z]{1,3}\$?[1-9][0-9]*(?::\$?[A-Za-z]{1,3}\$?[1-9][0-9]*)?|\$?[A-Za-z]{1,3}:\$?[A-Za-z]{1,3}|\$?[1-9][0-9]*:\$?[1-9][0-9]*)"#)).as_ref().map_err(|_|unsupported())?;
         let mut out = String::new();
         let fragment = |t: &str| -> Result<String> {
             if t.contains(['!', '[', ']', '\'']) || t.starts_with(':') || t.ends_with(':') {
@@ -552,6 +552,24 @@ fn shift_validations(src: &str, list: El, change: Change) -> Result<String> {
     }
 }
 
+fn shift_links(src: &str, list: El, change: Change, sheet: &str) -> Result<String> {
+    let mut items = String::new();
+    for link in list.kids("hyperlink") {
+        let Some(next) = shift_area(link.at("ref").ok_or_else(unsupported)?, change)? else {
+            continue;
+        };
+        let mut attrs = vec![("ref", Some(next))];
+        if let Some(place) = link.at("location").filter(|_| link.rel("id").is_none()) {
+            attrs.push(("location", Some(change.scoped(place, sheet, false)?)));
+        }
+        items.push_str(&append_to(src, link, "", &attrs)?);
+    }
+    if items.is_empty() {
+        return Ok(items);
+    }
+    Ok(format!("{}{items}</hyperlinks>", opening(src, list, &[])?))
+}
+
 fn shift_cf(src: &str, cf: El, change: Change, sheet: &str) -> Result<String> {
     let sqref = cf.at("sqref").ok_or_else(unsupported)?;
     let Some(next) = shift_sqref(sqref, change)? else {
@@ -612,6 +630,23 @@ pub(super) fn shift(src: &str, change: Change, sheet: &str) -> Result<(String, H
             }
             "conditionalFormatting" => {
                 changes.push((child.range(), shift_cf(src, child, change, sheet)?));
+            }
+            "hyperlinks" => changes.push((child.range(), shift_links(src, child, change, sheet)?)),
+            // Comments, pictures and charts move in their own parts.
+            "legacyDrawing" | "drawing" | "headerFooter" => {}
+            // A page ends after the same row or column as before.
+            "rowBreaks" | "colBreaks" => {
+                if child.is("rowBreaks") == change.row {
+                    for item in child.kids("brk") {
+                        let at = item.at("id").and_then(|v| v.parse::<usize>().ok()).filter(|n| *n > 0);
+                        let at = at.ok_or_else(unsupported)?;
+                        let next = change.remap(at)?.unwrap_or(at.saturating_sub(1)).max(1);
+                        if next != at {
+                            let text = append_to(src, item, "", &[("id", Some(next.to_string()))])?;
+                            changes.push((item.range(), text));
+                        }
+                    }
+                }
             }
             "autoFilter" => {
                 if let Some(area) = child.at("ref") {
@@ -722,8 +757,15 @@ pub(super) fn linked(
     let mut changes = Vec::new();
     let mut rewritten = HashSet::new();
     for n in root.descendants().filter(|n| n.is_element()) {
-        if n.at("location").is_some_and(|s| s.contains('!')) {
-            return Err(unsupported());
+        if let Some(place) = n.at("location").filter(|s| s.contains('!')) {
+            if !n.is("hyperlink") || n.rel("id").is_some() {
+                return Err(unsupported());
+            }
+            let next = change.scoped(place, target, false)?;
+            if next != place {
+                changes.push((n.range(), append_to(src, n, "", &[("location", Some(next))])?));
+            }
+            continue;
         }
         if !matches!(
             n.tag_name().name(),

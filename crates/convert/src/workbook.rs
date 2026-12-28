@@ -2,7 +2,7 @@
 use crate::{
     builtin::{
         ink::{Fill, Ink, Rgb, Rule},
-        lines::Align,
+        lines::{Align, Edge},
         pack::{on, tree, El, Pack, Rels, Step},
         sheet::{Cell, Side, Value},
         xlsx,
@@ -17,6 +17,8 @@ use ff_core::{
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+pub(crate) mod aside;
+pub use aside::Tone;
 mod csv;
 pub mod edit;
 #[path = "workbook/xlsx.rs"]
@@ -535,7 +537,30 @@ fn dimensions(root: El, enforce_limit: bool) -> Result<(usize, usize)> {
     Ok((row, width))
 }
 
-type LookKey = (Rc<str>, u64, [bool; 4], Rgb, Option<Rgb>, &'static str, &'static str);
+type LookKey = (
+    Rc<str>,
+    u64,
+    [bool; 5],
+    Rgb,
+    Option<Rgb>,
+    [&'static str; 2],
+    i32,
+    [Option<String>; 4],
+);
+/// The name Excel has for the line of a cell, and its colour.
+fn edge_name(edge: &Edge) -> String {
+    let [r, g, b] = edge.colour;
+    let line = match (edge.rule, edge.width) {
+        (Rule::Double, _) => "double",
+        (Rule::Dotted, _) => "dotted",
+        (Rule::Dashed, w) if w > 1. => "mediumDashed",
+        (Rule::Dashed, _) => "dashed",
+        (_, w) if w > 2. => "thick",
+        (_, w) if w > 1. => "medium",
+        _ => "thin",
+    };
+    format!("{line} #{r:02x}{g:02x}{b:02x}")
+}
 
 fn look(cell: &Cell, styles: &mut HashMap<LookKey, usize>, looks: &mut Vec<SheetLook>) -> Result<usize> {
     let f = &cell.format;
@@ -557,14 +582,16 @@ fn look(cell: &Cell, styles: &mut HashMap<LookKey, usize>, looks: &mut Vec<Sheet
         _ => "bottom",
     };
     let (underline, strike) = (font.under != Rule::None, font.strike != Rule::None);
+    let edges = f.edges.map(|e| e.as_ref().map(edge_name));
     let key = (
         font.family.clone(),
         font.size.to_bits(),
-        [font.bold, font.italic, underline, strike],
+        [font.bold, font.italic, underline, strike, f.wrap],
         font.colour,
         fill,
-        align,
-        valign,
+        [align, valign],
+        f.turn,
+        edges.clone(),
     );
     if let Some(i) = styles.get(&key) {
         return Ok(*i);
@@ -585,6 +612,9 @@ fn look(cell: &Cell, styles: &mut HashMap<LookKey, usize>, looks: &mut Vec<Sheet
         underline,
         strike,
         valign: valign.into(),
+        wrap: f.wrap,
+        turn: f.turn,
+        edges,
     });
     styles.insert(key, index);
     Ok(index)
@@ -705,6 +735,9 @@ impl Delimited {
             underline: false,
             strike: false,
             valign: "bottom".into(),
+            wrap: false,
+            turn: 0,
+            edges: Default::default(),
         };
         Ok(SheetContent {
             name: name.to_owned(),

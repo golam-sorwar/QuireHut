@@ -61,6 +61,9 @@ pub(super) fn read(
         underline: false,
         strike: false,
         valign: "bottom".into(),
+        wrap: false,
+        turn: 0,
+        edges: Default::default(),
     });
     if !warnings.is_empty() {
         store

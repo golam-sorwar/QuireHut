@@ -331,6 +331,12 @@ fn verify_inner(
     Ok(())
 }
 /// Only the last blank cell is stored. The reader fills in intervening empty rows.
+/// An empty sheet with room to write.
+pub(super) fn blank_sheet() -> String {
+    format!(
+        r#"{HEAD}<worksheet xmlns="{NS}"><dimension ref="A1:AZ1000"/><sheetData><row r="1"><c r="A1"/></row><row r="1000"><c r="AZ1000"/></row></sheetData></worksheet>"#
+    )
+}
 pub fn blank(out: impl Write + Seek) -> Result<()> {
     let mut writer = ZipWriter::new(out);
     let opt = SimpleFileOptions::default();
@@ -340,10 +346,7 @@ pub fn blank(out: impl Write + Seek) -> Result<()> {
         writer.write_all(body.as_bytes())?;
     }
     writer.start_file(SHEET, opt).map_err(failed)?;
-    write!(
-        writer,
-        r#"{HEAD}<worksheet xmlns="{NS}"><dimension ref="A1:AZ1000"/><sheetData><row r="1"><c r="A1"/></row><row r="1000"><c r="AZ1000"/></row></sheetData></worksheet>"#
-    )?;
+    writer.write_all(blank_sheet().as_bytes())?;
     writer.finish().map_err(failed)?.flush()?;
     Ok(())
 }

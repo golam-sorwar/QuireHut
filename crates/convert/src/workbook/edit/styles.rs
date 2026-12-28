@@ -1,7 +1,7 @@
 //! Extend the original style tables without reassigning existing indices.
 use super::*;
 #[derive(Debug, Default, Clone, PartialEq, Eq, Hash, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(crate) struct Style {
     bold: Option<bool>,
     italic: Option<bool>,
@@ -13,9 +13,18 @@ pub(crate) struct Style {
     size: Option<u8>,
     font: Option<String>,
     border: Option<bool>,
+    /// One line each, such as `thin #000000` or `none`. A side that is not named keeps its line.
+    border_top: Option<String>,
+    border_right: Option<String>,
+    border_bottom: Option<String>,
+    border_left: Option<String>,
+    /// Degrees from -90 to 90, or 255 for letters under one another.
+    turn: Option<i32>,
     underline: Option<bool>,
     strike: Option<bool>,
     valign: Option<String>,
+    /// Whether the cell stays closed when the sheet is protected.
+    locked: Option<bool>,
     decimals: Option<u8>,
     symbol: Option<String>,
     /// Start from the workbook's normal style instead of the cell's own.
@@ -93,6 +102,13 @@ pub(crate) struct Styles<'a> {
     made: HashMap<(usize, Style), usize>,
 }
 impl<'a> Styles<'a> {
+    /// Formats that are only looked at. Ones that can't be read leave every cell of a protected sheet locked.
+    pub fn known(src: Option<&'a str>) -> Self {
+        Self {
+            src: None,
+            ..Self::new(src).unwrap_or_default()
+        }
+    }
     pub fn new(src: Option<&'a str>) -> Result<Self> {
         let Some(s) = src else { return Ok(Self::default()) };
         let doc = tree(s)?;
@@ -172,6 +188,58 @@ impl<'a> Styles<'a> {
         xml.push_str("</font>");
         self.fonts.push(xml)
     }
+    /// The border of a cell with other lines on the sides that were chosen.
+    fn border(&mut self, from: usize, s: &Style) -> Result<String> {
+        let orig = self.borders.original.get(from).ok_or_else(unsupported)?;
+        if orig.len() > 8192 {
+            return Err(large());
+        }
+        let doc = tree(orig)?;
+        let root = doc.root_element();
+        let mut xml = String::new();
+        for (name, side) in s.sides() {
+            let line = side.or(s.border.map(|on| if on { "thin" } else { "none" }));
+            let Some(line) = line else {
+                // Some programs name the sides by the direction of writing.
+                let other = match name {
+                    "left" => "start",
+                    "right" => "end",
+                    _ => name,
+                };
+                let old = root.kid(name).or_else(|| root.kid(other));
+                xml.push_str(&old.map_or(format!("<{name}/>"), |n| orig[n.range()].to_owned()));
+                continue;
+            };
+            let (style, colour) = line.split_once(' ').unwrap_or((line, ""));
+            if style == "none" {
+                xml.push_str(&format!("<{name}/>"));
+                continue;
+            }
+            if !matches!(
+                style,
+                "thin" | "medium" | "thick" | "dashed" | "mediumDashed" | "dotted" | "double"
+            ) {
+                return Err(invalid());
+            }
+            let colour = if colour.is_empty() {
+                r#"<color auto="1"/>"#.into()
+            } else {
+                format!(r#"<color rgb="FF{}"/>"#, rgb(colour)?)
+            };
+            xml.push_str(&format!(r#"<{name} style="{style}">{colour}</{name}>"#));
+        }
+        // The slanted lines stay, and so does what a table needs inside.
+        for n in root.children().filter(roxmltree::Node::is_element) {
+            if !matches!(
+                n.tag_name().name(),
+                "left" | "right" | "top" | "bottom" | "start" | "end"
+            ) {
+                xml.push_str(&orig[n.range()]);
+            }
+        }
+        self.borders
+            .push(format!("{}{xml}</border>", opening(orig, root, &[])?))
+    }
     fn number(&mut self, s: &Style, format: &str) -> Result<usize> {
         let code = number_code(format, s.decimals, s.symbol.as_deref())?;
         let known = match (format, s.decimals.unwrap_or(2), s.symbol.as_deref().unwrap_or("$")) {
@@ -231,12 +299,9 @@ impl<'a> Styles<'a> {
             };
             attrs.extend([("fillId", Some(id)), ("applyFill", Some("1".into()))]);
         }
-        if let Some(b) = s.border {
-            let id = if b {
-                self.borders.push(r#"<border><left style="thin"/><right style="thin"/><top style="thin"/><bottom style="thin"/><diagonal/></border>"#.into())?
-            } else {
-                "0".into()
-            };
+        if s.border.is_some() || s.sides().iter().any(|(_, side)| side.is_some()) {
+            let from = root.at("borderId").unwrap_or("0").parse().map_err(|_| invalid())?;
+            let id = self.border(from, s)?;
             attrs.extend([("borderId", Some(id)), ("applyBorder", Some("1".into()))]);
         }
         if let Some(fmt) = &s.format {
@@ -247,7 +312,7 @@ impl<'a> Styles<'a> {
             ]);
         }
         let mut body = String::new();
-        let alignment = s.align.is_some() || s.valign.is_some() || s.wrap.is_some();
+        let alignment = s.align.is_some() || s.valign.is_some() || s.wrap.is_some() || s.turn.is_some();
         if alignment {
             attrs.push(("applyAlignment", Some("1".into())));
             let mut props = vec![];
@@ -266,6 +331,15 @@ impl<'a> Styles<'a> {
             if let Some(v) = s.wrap {
                 props.push(("wrapText", Some(u8::from(v).to_string())));
             }
+            if let Some(turn) = s.turn {
+                // Excel counts turns to the right on from 90.
+                let kept = match turn {
+                    255 | 0..=90 => turn,
+                    -90..=-1 => 90 - turn,
+                    _ => return Err(invalid()),
+                };
+                props.push(("textRotation", (kept != 0).then(|| kept.to_string())));
+            }
             let empty = tree("<alignment/>")?;
             body = if let Some(a) = root.kid("alignment") {
                 opening(&text, a, &props)?
@@ -274,8 +348,21 @@ impl<'a> Styles<'a> {
             };
             body.push_str("</alignment>");
         }
+        if let Some(locked) = s.locked {
+            attrs.push(("applyProtection", Some("1".into())));
+            let hidden = root
+                .kid("protection")
+                .and_then(|p| p.at("hidden"))
+                .is_some_and(crate::builtin::pack::on);
+            let hidden = if hidden { r#" hidden="1""# } else { "" };
+            // It stands behind the alignment, also when that is not changed.
+            if let Some(a) = root.kid("alignment").filter(|_| !alignment) {
+                body.push_str(&text[a.range()]);
+            }
+            body.push_str(&format!(r#"<protection locked="{}"{hidden}/>"#, u8::from(locked)));
+        }
         for n in root.children().filter(roxmltree::Node::is_element) {
-            if !(alignment && n.is("alignment")) {
+            if !((alignment || s.locked.is_some()) && n.is("alignment") || s.locked.is_some() && n.is("protection")) {
                 body.push_str(&text[n.range()]);
             }
         }
@@ -283,6 +370,17 @@ impl<'a> Styles<'a> {
         self.xf.push(format!("{}{body}</xf>", opening(&text, root, &attrs)?))?;
         self.made.insert(key, id);
         Ok(id)
+    }
+    /// Whether a format lets its cells change on a protected sheet.
+    pub fn unlocked(&self, format: usize) -> bool {
+        let added = format.wrapping_sub(self.xf.original.len());
+        let known = self.xf.original.get(format).or_else(|| self.xf.extra.get(added));
+        let open = |xf: &String| {
+            let doc = tree(xf).ok()?;
+            let locked = doc.root_element().kid("protection")?.at("locked")?;
+            Some(!crate::builtin::pack::on(locked))
+        };
+        known.and_then(open) == Some(true)
     }
     pub fn finish(self) -> Result<Option<String>> {
         let Some(src) = self.src else { return Ok(None) };
@@ -322,6 +420,15 @@ impl<'a> Styles<'a> {
 }
 
 impl Style {
+    /// The four sides in the order the file has them.
+    fn sides(&self) -> [(&'static str, Option<&str>); 4] {
+        [
+            ("left", self.border_left.as_deref()),
+            ("right", self.border_right.as_deref()),
+            ("top", self.border_top.as_deref()),
+            ("bottom", self.border_bottom.as_deref()),
+        ]
+    }
     pub(super) fn date() -> Self {
         Self {
             format: Some("date".into()),

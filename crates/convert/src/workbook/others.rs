@@ -97,6 +97,9 @@ impl Store {
             underline: false,
             strike: false,
             valign: "bottom".into(),
+            wrap: false,
+            turn: 0,
+            edges: Default::default(),
         });
         // Existing structured readers sometimes synthesize headings for records numbered from
         // one. Reserve a display row for those headings, preserving gaps between source rows.

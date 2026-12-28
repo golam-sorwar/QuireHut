@@ -1,4 +1,5 @@
 //! Stream one worksheet and the shared string table. Only small metadata parts use a tree.
+use super::aside::{Aside, Kept};
 use super::store::{
     limit, Row, Span, Store, BOOLEAN, DATE, ERROR, MAX_CELL, MAX_COLUMNS, MAX_SPANS, MISSING, NUMBER, PREVIEW, TEXT,
 };
@@ -59,12 +60,18 @@ pub(super) struct Layout {
     pub stream_save: bool,
     pub zeros: bool,
     pub comments: HashMap<(usize, usize), String>,
+    pub links: Vec<([usize; 4], String)>,
+    pub charts: Vec<serde_json::Value>,
+    pub aside: super::aside::Aside,
+    /// The web address behind each link's name in the file.
+    web: HashMap<String, String>,
     formats: Vec<Style>,
     styles: Vec<Vec<Run<usize>>>,
     formulas: Vec<Vec<Run<String>>>,
     // Single-row patches do not see anchors on other rows. Keep only the
     // rectangles, never expand a reference to every cell it covers.
     formula_ranges: Vec<[usize; 4]>,
+    kept: Kept,
     incomplete_ranges: bool,
 }
 impl Layout {
@@ -110,12 +117,11 @@ impl Layout {
         !self.formulas.is_empty()
     }
     pub fn style(&self, row: usize, col: usize) -> &Style {
-        let i = self
-            .styles
-            .get(col)
-            .and_then(|runs| find(runs, row))
-            .map_or(0, |r| r.item);
-        &self.formats[i]
+        &self.formats[self.style_at(row, col)]
+    }
+    pub fn style_at(&self, row: usize, col: usize) -> usize {
+        let runs = self.styles.get(col);
+        runs.and_then(|runs| find(runs, row)).map_or(0, |r| r.item)
     }
     pub fn formula(&self, row: usize, col: usize) -> Option<String> {
         let run = find(self.formulas.get(col)?, row)?;
@@ -301,14 +307,21 @@ pub(super) fn read(mut input: impl Read + Seek, name: &str, kind: &str, sheet: &
     if let Some((_, bytes)) = parts.iter().find(|(name, _)| name == &main) {
         let workbook = tree(std::str::from_utf8(bytes).map_err(|_| damaged())?)?;
         if let Some(names) = workbook.root_element().kid("definedNames") {
+            let here = book.sheets.iter().position(|(info, _)| info.name == s.sheet.name);
             for item in names.kids("definedName").take(10000) {
                 let Some(label) = item.at("name") else { continue };
+                if label.starts_with("_xlnm.Print_") && item.at("localSheetId").and_then(|i| i.parse().ok()) == here {
+                    layout.aside.names.push((label.to_owned(), item.words()));
+                }
                 if label.len() <= 256
                     && item.at("localSheetId").is_none()
                     && !item.at("hidden").is_some_and(on)
                     && item.text().is_some_and(|s| s.len() <= 256)
                 {
                     layout.names.insert(label.to_ascii_uppercase(), item.words());
+                    if !label.starts_with("_xlnm.") {
+                        layout.aside.names.push((label.to_owned(), item.words()));
+                    }
                 }
             }
         }
@@ -338,6 +351,24 @@ pub(super) fn read(mut input: impl Read + Seek, name: &str, kind: &str, sheet: &
             }
         }
     }
+    for (id, rel) in pack.rels(path) {
+        if rel.kind == "hyperlink" && rel.outside && rel.target.len() <= 2048 {
+            layout.web.insert(id, rel.target);
+        }
+    }
+    // A drawing that can't be read stays in the file and is only not shown.
+    let drawing = pack
+        .rels(path)
+        .into_values()
+        .find(|r| r.kind == "drawing" && !r.outside)
+        .and_then(|r| {
+            let src = small(&mut zip, &r.target).ok()?;
+            let rels = relations(&r.target);
+            let list = small(&mut zip, &rels).ok()?;
+            let package = ooxml::package(&[(rels, list)]).ok()?;
+            let rels = Pack::open(&package).ok()?.rels(&r.target);
+            Some((String::from_utf8(src).ok()?, rels))
+        });
     let mut ink = Ink::new();
     let formats = xlsx::formats(&mut pack, &book.rels, &mut ink)?;
     let mut looks = HashMap::new();
@@ -380,32 +411,49 @@ pub(super) fn read(mut input: impl Read + Seek, name: &str, kind: &str, sheet: &
             Ok(true)
         })?;
     }
-    let mut file = zip.by_name(path).map_err(|_| damaged())?;
-    layout.stream_save = large_input || book.sheets.iter().any(|(_, path)| large_parts.contains(path));
-    if preview || file.size() < 4 << 20 {
-        worksheet(file, &mut s, &mut layout, &strings, preview)?;
-    } else {
-        // Overlap decompression and parsing without holding the inflated sheet. Back pressure
-        // limits the queue to two blocks. An invalid token drops the receiver and stops the read.
-        std::thread::scope(|scope| -> Result<()> {
-            let (send, receive) = std::sync::mpsc::sync_channel(2);
-            let parse = std::thread::Builder::new().spawn_scoped(scope, || {
-                worksheet(Blocks(receive), &mut s, &mut layout, &strings, false)
-            })?;
-            loop {
-                let mut block = Vec::with_capacity(BLOCK);
-                let n = file
-                    .by_ref()
-                    .take(BLOCK as u64)
-                    .read_to_end(&mut block)
-                    .map_err(|_| damaged())?;
-                if n == 0 || send.send(block).is_err() {
-                    break;
+    {
+        let mut file = zip.by_name(path).map_err(|_| damaged())?;
+        layout.stream_save = large_input || book.sheets.iter().any(|(_, path)| large_parts.contains(path));
+        if preview || file.size() < 4 << 20 {
+            worksheet(file, &mut s, &mut layout, &strings, preview)?;
+        } else {
+            // Overlap decompression and parsing without holding the inflated sheet. Back pressure
+            // limits the queue to two blocks. An invalid token drops the receiver and stops the read.
+            std::thread::scope(|scope| -> Result<()> {
+                let (send, receive) = std::sync::mpsc::sync_channel(2);
+                let parse = std::thread::Builder::new().spawn_scoped(scope, || {
+                    worksheet(Blocks(receive), &mut s, &mut layout, &strings, false)
+                })?;
+                loop {
+                    let mut block = Vec::with_capacity(BLOCK);
+                    let n = file
+                        .by_ref()
+                        .take(BLOCK as u64)
+                        .read_to_end(&mut block)
+                        .map_err(|_| damaged())?;
+                    if n == 0 || send.send(block).is_err() {
+                        break;
+                    }
                 }
-            }
-            drop(send);
-            parse.join().map_err(|_| damaged())?
-        })?;
+                drop(send);
+                parse.join().map_err(|_| damaged())?
+            })?;
+        }
+    }
+    if let Some((src, rels)) = drawing.filter(|_| !preview) {
+        let mut budget = 16usize << 20;
+        let chart = |name: &str| {
+            let text = String::from_utf8(small(&mut zip, name).ok()?).ok()?;
+            budget = budget.checked_sub(text.len())?;
+            Some(text)
+        };
+        let width = |c: usize| s.sheet.widths.get(c).copied().filter(|w| *w > 0.).unwrap_or(64.);
+        layout.charts = super::edit::charts_of(&src, &rels, &s.sheet.name, chart, width);
+    }
+    if !preview {
+        let styles = layout.style_path.as_deref().and_then(|p| pack.text(p));
+        let names = std::mem::take(&mut layout.aside.names);
+        layout.aside = Aside::read(std::mem::take(&mut layout.kept), &formats, styles.as_deref(), names);
     }
     s.excel = Some(layout);
     Ok(s)
@@ -639,6 +687,7 @@ fn fields(tag: &str) -> Result<(Option<&str>, Option<&str>, usize)> {
 }
 
 fn worksheet(input: impl Read, s: &mut Store, layout: &mut Layout, strings: &[Span], preview: bool) -> Result<()> {
+    let mut kept = Kept::default();
     let mut sheet = false;
     let mut data = false;
     let mut in_row = false;
@@ -659,6 +708,9 @@ fn worksheet(input: impl Read, s: &mut Store, layout: &mut Layout, strings: &[Sp
     scan(input, |tag, open, attrs, body| {
         let at = |key| office::attribute(attrs, key);
         let integer = |key| at(key).map(number).transpose();
+        if !data {
+            kept.see(tag, open, attrs, body);
+        }
         match (tag, open) {
             ("worksheet", true) => sheet = true,
             ("sheetView", true) => layout.zeros = at("showZeros").is_none_or(on),
@@ -694,6 +746,21 @@ fn worksheet(input: impl Read, s: &mut Store, layout: &mut Layout, strings: &[Sp
                 s.sheet.merged.push(range.map(|n| n + 1));
                 merged_rows = merged_rows.max(range[2] + 1);
                 s.columns = s.columns.max(range[3] + 1);
+            }
+            ("hyperlink", true) => {
+                if layout.links.len() < 100_000 {
+                    let name = |s: &str| office::unescape(s);
+                    let place = at("location").map(|l| format!("#{}", name(l)));
+                    let web = at("r:id").and_then(|id| layout.web.get(id)).cloned();
+                    let to = match (web, place) {
+                        (Some(web), Some(place)) => web + &place,
+                        (Some(to), None) | (None, Some(to)) => to,
+                        (None, None) => return Ok(true),
+                    };
+                    if let Some(area) = at("ref").and_then(xlsx::area) {
+                        layout.links.push((area, to));
+                    }
+                }
             }
             ("sheetData", flag) => data = flag,
             ("row", true) if data => {
@@ -842,7 +909,8 @@ fn worksheet(input: impl Read, s: &mut Store, layout: &mut Layout, strings: &[Sp
         return Err(damaged());
     }
     if !preview {
-        fill_rows(s, merged_rows)
+        fill_rows(s, merged_rows);
+        layout.kept = kept;
     }
     s.heading = heading.or(first).unwrap_or_default();
     s.sheet.hidden_columns = widths

@@ -1,5 +1,6 @@
 //! Excel workbooks.
 use super::{
+    conditions::{judge, Effect},
     drawing::{lighter, Frame, Palette, Theme, EMU},
     ink::{hex, Caps, Fill, Ink, Look, Rgb, Rule, Target},
     lines::{Align, Edge},
@@ -10,7 +11,7 @@ use super::{
 };
 use ff_core::{FfError, Result};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap},
     rc::Rc,
 };
 
@@ -590,6 +591,22 @@ impl Formats {
     pub(crate) fn cell_formats(&self) -> impl Iterator<Item = (&Rc<Format>, &str)> {
         self.styles.formats.iter().map(|(format, code)| (format, code.as_ref()))
     }
+    pub(crate) fn colour(&self, e: El) -> Option<Rgb> {
+        self.styles.colour(e)
+    }
+    /// What each look of a conditional rule sets: bold, italic, underlined, struck through and its colour. With a
+    /// shade only the first colour is given.
+    pub(crate) fn changed_looks(&self) -> impl Iterator<Item = ([bool; 5], Look, Option<Rgb>)> + '_ {
+        self.styles.changes.iter().map(|c| {
+            let fill = match &c.fill {
+                Some(Fill::Flat(c, _)) => Some(*c),
+                Some(Fill::Shade { stops, .. }) => stops.first().map(|s| s.1),
+                None => None,
+            };
+            let font = c.font.clone().unwrap_or_default();
+            (font.set, font.look, fill)
+        })
+    }
 
     pub(crate) fn reader<'a, 'b>(&'a self, late: bool, pack: &'a mut Pack<'b>, ink: &'a mut Ink) -> Reader<'a, 'b> {
         Reader {
@@ -1154,64 +1171,19 @@ impl Reader<'_, '_> {
                     .map(|c| c.text.iter().map(|t| t.0.as_str()).collect())
                     .unwrap_or_default()
             };
-            let mut values: Vec<f64> = at.iter().filter_map(number).collect();
-            values.sort_by(f64::total_cmp);
-            let kind = r.at("type").unwrap_or("");
-            let formulas: Vec<String> = r.kids("formula").map(|f| f.words()).collect();
-            // Only plain values; anything else would have to be calculated.
-            let plain: Vec<Option<(Option<f64>, String)>> = formulas
-                .iter()
-                .map(|f| {
-                    let f = f.trim();
-                    if let Ok(v) = f.parse::<f64>() {
-                        return Some((Some(v), String::new()));
-                    }
-                    if let Some(p) = cell_at(f).filter(|_| f.matches('$').count() == 2) {
-                        return Some((number(&p), words(&p)));
-                    }
-                    let q = f.strip_prefix('"')?.strip_suffix('"')?;
-                    Some((None, q.replace("\"\"", "\"")))
-                })
-                .collect();
-            let limit = |c: El| -> Option<f64> {
-                let (lo, hi) = (*values.first()?, *values.last()?);
-                let v = c.number("val");
-                Some(match c.at("type") {
-                    Some("min" | "autoMin") => lo,
-                    Some("max" | "autoMax") => hi,
-                    Some("percent") => lo + (hi - lo) * v? / 100.0,
-                    Some("percentile") => {
-                        let i = v?.clamp(0.0, 100.0) / 100.0 * (values.len() - 1) as f64;
-                        let k = i.floor() as usize;
-                        let next = values[(k + 1).min(values.len() - 1)];
-                        values[k] + (next - values[k]) * i.fract()
-                    }
-                    _ => v?,
-                })
+            let judged = match judge(r, &at, number, words, |c| self.styles.colour(c)) {
+                Ok(judged) => judged,
+                Err(what) => {
+                    self.ink.miss(what);
+                    continue;
+                }
             };
-            match kind {
-                "colorScale" => {
-                    let Some(c) = r.kid("colorScale") else { continue };
-                    let limits: Vec<f64> = c.kids("cfvo").filter_map(limit).collect();
-                    let colours: Vec<Rgb> = c.kids("color").filter_map(|c| self.styles.colour(c)).collect();
-                    if limits.len() < 2 || limits.len() != colours.len() {
-                        continue;
-                    }
-                    let shades: Vec<_> = at
-                        .iter()
-                        .filter_map(|p| {
-                            let v = number(p)?;
-                            let k = limits.iter().rposition(|l| v >= *l).unwrap_or(0).min(limits.len() - 2);
-                            let d = limits[k + 1] - limits[k];
-                            let share = if d > 0.0 {
-                                ((v - limits[k]) / d).clamp(0.0, 1.0)
-                            } else {
-                                0.0
-                            };
-                            Some((*p, mix(colours[k], colours[k + 1], share)))
-                        })
-                        .collect();
-                    for (p, c) in shades {
+            let change = judged.style.and_then(|i| self.styles.changes.get(i)).cloned();
+            let change = change.unwrap_or_default();
+            let stop = judged.stop;
+            for (p, effect) in judged.effects {
+                match effect {
+                    Effect::Fill(c) => {
                         let d = done.entry(p).or_default();
                         if d.1 || d.0[1] {
                             continue;
@@ -1220,131 +1192,25 @@ impl Reader<'_, '_> {
                         if let Some(x) = s.cells.get_mut(&p) {
                             Rc::make_mut(&mut x.format).fill = Some(Fill::Flat(c, 1.0));
                         }
+                        continue;
                     }
-                    continue;
-                }
-                "dataBar" => {
-                    let Some(b) = r.kid("dataBar") else { continue };
-                    let limits: Vec<f64> = b.kids("cfvo").filter_map(limit).collect();
-                    let c = b
-                        .kid("color")
-                        .and_then(|c| self.styles.colour(c))
-                        .unwrap_or([99, 142, 198]);
-                    let [lo, hi] = limits[..] else { continue };
-                    let lo = if lo > 0.0 { 0.0 } else { lo };
-                    let bars: Vec<_> = at.iter().filter_map(|p| Some((*p, number(p)?))).collect();
-                    let fill = Fill::Shade {
-                        stops: vec![(0.0, c), (1.0, mix(c, [255; 3], 0.6))],
-                        angle: Some(0.0),
-                        area: [0.0; 4],
-                        alpha: 1.0,
-                    };
-                    for (p, v) in bars {
+                    Effect::Bar { share, colour, bare } => {
                         if let Some(x) = s.cells.get_mut(&p) {
-                            let share = if hi > lo { (v - lo) / (hi - lo) } else { 0.0 };
-                            x.bar = Some((share, fill.clone()));
-                            if b.at("showValue").is_some_and(|v| !on(v)) {
+                            let fill = Fill::Shade {
+                                stops: vec![(0.0, colour), (1.0, mix(colour, [255; 3], 0.6))],
+                                angle: Some(0.0),
+                                area: [0.0; 4],
+                                alpha: 1.0,
+                            };
+                            x.bar = Some((share, fill));
+                            if bare {
                                 x.text.clear();
                             }
                         }
+                        continue;
                     }
-                    continue;
+                    Effect::Look => {}
                 }
-                "iconSet" => {
-                    self.ink.miss("icons in cells");
-                    continue;
-                }
-                _ => {}
-            }
-            let rank = r.whole("rank").unwrap_or(10).max(0) as usize;
-            let bottom = r.at("bottom").is_some_and(on);
-            let n = if r.at("percent").is_some_and(on) {
-                values.len() * rank / 100
-            } else {
-                rank
-            }
-            .max(1);
-            let edge = if bottom {
-                values.get(n - 1).or(values.last())
-            } else {
-                values.get(values.len().saturating_sub(n))
-            };
-            let edge = edge.copied();
-            let mean = values.iter().sum::<f64>() / values.len().max(1) as f64;
-            let above = r.at("aboveAverage").is_none_or(on);
-            let same = r.at("equalAverage").is_some_and(on);
-            let mut seen: HashMap<String, usize> = HashMap::new();
-            if matches!(kind, "duplicateValues" | "uniqueValues") {
-                for p in &at {
-                    let w = words(p).to_lowercase();
-                    if !w.is_empty() {
-                        *seen.entry(w).or_default() += 1;
-                    }
-                }
-            }
-            let find = r.at("text").unwrap_or("").to_lowercase();
-            let judged = match kind {
-                "cellIs" => !plain.is_empty() && plain.iter().all(Option::is_some),
-                "containsText" | "notContainsText" | "beginsWith" | "endsWith" | "containsBlanks"
-                | "notContainsBlanks" | "containsErrors" | "notContainsErrors" | "duplicateValues" | "uniqueValues"
-                | "top10" | "aboveAverage" => true,
-                _ => false,
-            };
-            if !judged {
-                self.ink.miss("conditional colours that depend on a formula");
-                continue;
-            }
-            let compare = |p: &(usize, usize), i: usize| -> Option<std::cmp::Ordering> {
-                let (n, t) = plain.get(i)?.as_ref()?;
-                match (number(p), n) {
-                    (Some(a), Some(b)) => a.partial_cmp(b),
-                    // Text counts as larger than any number.
-                    (None, Some(_)) => (!words(p).is_empty()).then_some(std::cmp::Ordering::Greater),
-                    (Some(_), None) => Some(std::cmp::Ordering::Less),
-                    _ => Some(words(p).to_lowercase().cmp(&t.to_lowercase())),
-                }
-            };
-            let holds = |p: &(usize, usize)| -> bool {
-                let w = || words(p).to_lowercase();
-                match kind {
-                    "cellIs" => {
-                        let (a, b) = (compare(p, 0), compare(p, 1));
-                        let between = || a.is_some_and(|a| a.is_ge()) && b.is_some_and(|b| b.is_le());
-                        match r.at("operator").unwrap_or("equal") {
-                            "lessThan" => a.is_some_and(|a| a.is_lt()),
-                            "lessThanOrEqual" => a.is_some_and(|a| a.is_le()),
-                            "greaterThan" => a.is_some_and(|a| a.is_gt()),
-                            "greaterThanOrEqual" => a.is_some_and(|a| a.is_ge()),
-                            "notEqual" => a.is_some_and(|a| a.is_ne()),
-                            "between" => between(),
-                            "notBetween" => a.is_some() && !between(),
-                            _ => a.is_some_and(|a| a.is_eq()),
-                        }
-                    }
-                    "containsText" => w().contains(&find),
-                    "notContainsText" => !w().contains(&find),
-                    "beginsWith" => w().starts_with(&find),
-                    "endsWith" => w().ends_with(&find),
-                    "containsBlanks" => w().trim().is_empty(),
-                    "notContainsBlanks" => !w().trim().is_empty(),
-                    "containsErrors" => w().starts_with('#'),
-                    "notContainsErrors" => !w().starts_with('#'),
-                    "duplicateValues" => seen.get(&w()).is_some_and(|n| *n > 1),
-                    "uniqueValues" => seen.get(&w()) == Some(&1),
-                    "top10" => number(p)
-                        .zip(edge)
-                        .is_some_and(|(v, e)| if bottom { v <= e } else { v >= e }),
-                    _ => number(p).is_some_and(|v| same && v == mean || if above { v > mean } else { v < mean }),
-                }
-            };
-            let hits: HashSet<(usize, usize)> = at.iter().filter(|p| holds(p)).copied().collect();
-            let change = r
-                .whole("dxfId")
-                .and_then(|i| self.styles.changes.get(usize::try_from(i).ok()?))
-                .cloned();
-            let change = change.unwrap_or_default();
-            let stop = r.at("stopIfTrue").is_some_and(on);
-            for p in hits {
                 let d = done.entry(p).or_default();
                 if d.1 {
                     continue;

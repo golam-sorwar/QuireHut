@@ -62,6 +62,9 @@ impl Stats {
                 return Err(FfError::invalid("The total is zero. Choose a different calculation."))
             }
             "share" => 100. * self.sum / total,
+            // One row or column without a total has no percentage, and the others still do.
+            "shareRow" | "shareColumn" if total == 0. => return Ok(None),
+            "shareRow" | "shareColumn" => 100. * self.sum / total,
             _ => return Err(invalid()),
         };
         if !n.is_finite() {
@@ -116,7 +119,12 @@ pub fn aggregate_with<'a>(
 ) -> Result<Value> {
     let calc = config["calc"]
         .as_str()
-        .filter(|v| matches!(*v, "sum" | "count" | "average" | "smallest" | "largest" | "share"))
+        .filter(|v| {
+            matches!(
+                *v,
+                "sum" | "count" | "average" | "smallest" | "largest" | "share" | "shareRow" | "shareColumn"
+            )
+        })
         .ok_or_else(invalid)?;
     let period = config["period"]
         .as_str()
@@ -149,20 +157,29 @@ pub fn aggregate_with<'a>(
         total.add(n);
     }
     let columns = labels(cols);
-    let values = |cells: &[Stats; WIDTH]| {
+    let values = |cells: &[Stats; WIDTH], group: &Stats| {
         cells[..columns.len()]
             .iter()
-            .map(|s| s.value(calc, total.sum))
+            .zip(&totals)
+            .map(|(s, column)| {
+                let whole = match calc {
+                    "shareRow" => group,
+                    "shareColumn" => column,
+                    _ => &total,
+                };
+                s.value(calc, whole.sum)
+            })
             .collect::<Result<Vec<_>>>()
     };
     let rows = labels(rows)
         .into_iter()
         .zip(lines)
         .map(|(label, (cells, group))| {
-            Ok(json!({"label":label,"values":values(&cells)?,"total":group.value(calc,total.sum)?}))
+            let whole = if calc == "shareRow" { &group } else { &total };
+            Ok(json!({"label":label,"values":values(&cells, &group)?,"total":group.value(calc, whole.sum)?}))
         })
         .collect::<Result<Vec<_>>>()?;
-    let sums = values(&totals)?;
+    let sums = values(&totals, &total)?;
     Ok(
         json!({"count":count,"skipped":count-total.count,"rows":rows,"columns":columns,"totals":sums,"total":total.value(calc,total.sum)?}),
     )
@@ -200,6 +217,37 @@ mod tests {
                 assert_eq!(answer["skipped"], 1);
             }
         }
+    }
+    #[test]
+    fn percentages_compare_with_the_row_or_the_column() {
+        let rows = [
+            ("Cork", "open", "1"),
+            ("Cork", "paid", "3"),
+            ("Dublin", "paid", "9"),
+            ("Kerry", "open", "0"),
+        ];
+        let ask = |calc: &str| {
+            let p = json!({"rows":1,"columns":2,"values":3,"calc":calc,"period":"display"});
+            let records = rows.iter().map(|&(a, b, c)| (Cow::Borrowed(a), Cow::Borrowed(b), c));
+            aggregate(&p, records, "ymd").unwrap()
+        };
+        let row = ask("shareRow");
+        assert_eq!(
+            row["rows"][0],
+            json!({"label":"Cork","values":[25.0,75.0],"total":100.0})
+        );
+        assert_eq!(
+            row["rows"][2],
+            json!({"label":"Kerry","values":[null,null],"total":null})
+        );
+        assert_eq!(row["totals"], json!([100. * 1. / 13., 100. * 12. / 13.]));
+        let column = ask("shareColumn");
+        assert_eq!(column["rows"][0]["values"], json!([100.0, 25.0]));
+        assert_eq!(column["rows"][1]["total"], 100. * 9. / 13.);
+        assert_eq!(
+            (&column["totals"], &column["total"]),
+            (&json!([100.0, 100.0]), &json!(100.0))
+        );
     }
     #[test]
     fn a_million_rows_need_only_a_small_answer() {
