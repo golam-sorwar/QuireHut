@@ -670,6 +670,32 @@ fn a_condition_counts_from_the_next_cell_when_its_first_one_is_deleted() {
     assert_eq!(after(counted, row("insertRow", 1)).0, "COUNTIF($A:$A,$D$2)=SUM(B:C)");
 }
 #[test]
+fn a_condition_of_several_groups_follows_when_its_first_cell_goes() {
+    let source = sheet("Item,Number\nA,1\nB,2\n");
+    let after = |cells: &str, f: &str, row: usize| {
+        let rule = format!(
+            r#"</sheetData><conditionalFormatting sqref="{cells}"><cfRule type="expression" priority="1"><formula>{f}</formula></cfRule></conditionalFormatting>"#
+        );
+        let made = by_hand(&source, ("</sheetData>", &rule), "");
+        let made = steps(&made, "Data", json!([{"op":"deleteRow","at":row}])).unwrap();
+        let xml = parts_of(&made)["xl/worksheets/sheet1.xml"].clone();
+        let (_, rest) = xml.split_once(r#"sqref=""#).unwrap();
+        let (cells, rest) = rest.split_once('"').unwrap();
+        let (_, rest) = rest.split_once("<formula>").unwrap();
+        (cells.to_owned(), rest.split_once("</").unwrap().0.to_owned())
+    };
+    // Before the first column comes the last one.
+    let left = after("B12 A2:A9", "A12=1", 12);
+    assert_eq!(left, ("A2:A9".into(), "XFD2=1".into()));
+    let left = after("D12 A2:A9", "A12=1", 12);
+    assert_eq!(left, ("A2:A9".into(), "XFB2=1".into()));
+    // Three rows above, which the cells further down still have.
+    let above = after("A5 A2:A9", "A2&gt;0", 5);
+    assert_eq!(above.1, "A1048575&gt;0");
+    let above = after("A1:A9", "A1048576&lt;A1", 4);
+    assert_eq!(above, ("A1:A8".into(), "A1048576&lt;A1".into()));
+}
+#[test]
 fn what_is_not_in_the_file_yet_is_shown_where_the_cells_are_now() {
     let source = sheet("Item,Kind\nA,x\nB,y\nC,z\nD,z\n");
     let mut page = store(&source).aside_summary(&[])["page"].clone();

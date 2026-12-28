@@ -102,7 +102,7 @@ impl Change {
         }
         use std::sync::OnceLock;
         static TOKENS: OnceLock<std::result::Result<regex::Regex, regex::Error>> = OnceLock::new();
-        let re=TOKENS.get_or_init(||regex::Regex::new(r#""(?:""|[^"])*"|#(?:REF|DIV/0|VALUE|NUM|NULL)!|(?P<sheet>'(?:''|[^'])+'|[\w.]+)!(?P<area>\$?[A-Za-z]{1,3}\$?[1-9][0-9]*(?::\$?[A-Za-z]{1,3}\$?[1-9][0-9]*)?|\$?[A-Za-z]{1,3}:\$?[A-Za-z]{1,3}|\$?[1-9][0-9]*:\$?[1-9][0-9]*)"#)).as_ref().map_err(|_|unsupported())?;
+        let re=TOKENS.get_or_init(||regex::Regex::new(r#""(?:""|[^"])*"|#(?:REF|DIV/0|VALUE|NUM|NULL)!|(?:'(?:''|[^'])+'|[\w.]+)!(?:\$?[A-Za-z]{1,3}\$?[1-9][0-9]*:)?#REF!(?::\$?[A-Za-z]{1,3}\$?[1-9][0-9]*)?|(?P<sheet>'(?:''|[^'])+'|[\w.]+)!(?P<area>\$?[A-Za-z]{1,3}\$?[1-9][0-9]*(?::\$?[A-Za-z]{1,3}\$?[1-9][0-9]*)?|\$?[A-Za-z]{1,3}:\$?[A-Za-z]{1,3}|\$?[1-9][0-9]*:\$?[1-9][0-9]*)"#)).as_ref().map_err(|_|unsupported())?;
         let mut out = String::new();
         let fragment = |t: &str| -> Result<String> {
             if t.contains(['!', '[', ']', '\'']) || t.starts_with(':') || t.ends_with(':') {
@@ -117,7 +117,7 @@ impl Change {
         let mut last = 0;
         for token in re.captures_iter(src) {
             let hit = token.get(0).ok_or_else(unsupported)?;
-            if hit.as_str().starts_with('#') && goes_on(&src[hit.end()..]) {
+            if hit.as_str().ends_with('!') && goes_on(&src[hit.end()..]) {
                 return Err(unsupported());
             }
             out.push_str(&fragment(&src[last..hit.start()])?);
@@ -401,11 +401,16 @@ impl Change {
     }
 }
 
-/// A formula as it reads some rows and columns further on. What is fixed with $ stays.
-pub(super) fn along(src: &str, rows: isize, columns: isize) -> Result<String> {
+/// A formula as it reads some rows and columns further on. What is fixed with $ stays. With `round`
+/// it goes on at the start after the end of the sheet, as in Excel.
+pub(super) fn along(src: &str, rows: isize, columns: isize, round: bool) -> Result<String> {
     let next = |locked: bool, n: usize, by: isize, most: usize| {
-        let n = if locked { Some(n) } else { n.checked_add_signed(by) };
-        n.filter(|n| (1..=most).contains(n)).ok_or_else(large)
+        let next = if locked { n as isize } else { n as isize + by };
+        let last = most as isize;
+        if !(1..=most).contains(&n) || !round && !(1..=last).contains(&next) {
+            return Err(large());
+        }
+        Ok(((next - 1).rem_euclid(last) + 1) as usize)
     };
     let bytes = src.as_bytes();
     let (mut out, mut last, mut i) = (String::new(), 0, 0);
@@ -508,34 +513,42 @@ pub(crate) fn shift_condition(formula: &str, areas: &[[usize; 4]], change: Chang
     let [row, column, last_row, last_column] = areas.iter().find_map(stays).unwrap_or([old.0, old.1, old.0, old.1]);
     let broken = |f: &str| f.matches("#REF!").count();
     let by = |new: usize, old: usize| new as isize - old as isize;
+    let there = |further: usize| match change.row {
+        true => (row + further, column),
+        false => (row, column + further),
+    };
+    let read = |(r, c)| along(formula, by(r, old.0), by(c, old.1), true);
     let told = |further: usize| -> Result<String> {
-        let (r, c) = if change.row {
-            (row + further, column)
-        } else {
-            (row, column + further)
-        };
-        let moved = change.scoped(&along(formula, by(r, old.0), by(c, old.1))?, sheet, true)?;
+        let (r, c) = there(further);
+        let moved = change.scoped(&read((r, c))?, sheet, true)?;
         let place = |n: usize| Ok::<_, FfError>(change.remap(n)?.unwrap_or(n) as isize);
         let back = if change.row {
             (place(row)? - place(r)?, 0)
         } else {
             (0, place(column)? - place(c)?)
         };
-        along(&moved, back.0, back.1)
+        along(&moved, back.0, back.1, true)
     };
-    let first = told(0)?;
-    if !change.delete || broken(&first) <= broken(formula) {
-        return Ok(first);
-    }
     let room = if change.row {
         last_row - row
     } else {
         last_column - column
     };
+    // The first cells can look past the edge, which is the far end of the sheet. A cell that looks at its own
+    // neighbours says better how the others go on.
+    let half = if change.row { (524_288, 0) } else { (0, 8_192) };
+    let near = |n: &usize| read(there(*n)).is_ok_and(|f| along(&f, half.0, half.1, false).is_ok());
+    let (mut order, far): (Vec<_>, Vec<_>) = (0..=room.min(5)).partition(near);
+    order.extend(far);
     let whole = |f: &String| broken(f) <= broken(formula);
-    Ok((1..=room.min(5))
-        .find_map(|n| told(n).ok().filter(whole))
-        .unwrap_or(first))
+    let mut some = order.into_iter().filter_map(|n| told(n).ok());
+    let Some(first) = some.next() else {
+        return told(0);
+    };
+    if !change.delete || whole(&first) {
+        return Ok(first);
+    }
+    Ok(some.find(whole).unwrap_or(first))
 }
 /// Where a page ends after rows or columns moved.
 pub(crate) fn shift_break(at: usize, change: Change) -> Result<usize> {
@@ -548,6 +561,17 @@ pub(crate) fn shift_formula_changes(src: &str, changes: &[Change], sheet: &str) 
         out = ch.scoped(&out, sheet, true)?;
     }
     Ok(out)
+}
+
+/// Whether a formula of a sheet can follow when one of its rows moves.
+pub(crate) fn shifts(src: &str) -> bool {
+    let change = Change {
+        row: true,
+        at: 1_048_576,
+        to: None,
+        delete: true,
+    };
+    !src.contains(['!', '[', '\'']) || change.scoped(src, "\u{1}", true).is_ok()
 }
 
 pub(crate) fn shift_area(area_ref: &str, change: Change) -> Result<Option<String>> {

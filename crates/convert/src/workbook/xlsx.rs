@@ -126,6 +126,10 @@ impl Layout {
             .collect()
     }
 
+    pub(super) fn formulas(&self) -> impl Iterator<Item = &str> {
+        self.formulas.iter().flatten().map(|run| run.item.as_str())
+    }
+
     pub(super) fn check_writes(&self, coordinates: impl IntoIterator<Item = (usize, usize)>) -> Result<()> {
         if self.formula_ranges.is_empty() && !self.incomplete_ranges {
             return Ok(());

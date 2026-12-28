@@ -34,7 +34,7 @@ export interface State {
     value?: string;
     values?: string[];
   }[];
-  editedSheets: string[];
+  changedSheets: string[];
   /** How many sheets were added or copied since the file was opened. */
   stages?: number;
   /** The sheet to show next, because the workbook got or lost one. */
@@ -125,15 +125,15 @@ export function windowEditor(o: Options) {
   async function checkpoint() {
     clearTimeout(recovery);
     recovery = undefined;
-    const edited = state.value?.editedSheets ?? [],
+    // Every sheet that differs from the file counts, also when a copy was saved since.
+    const changed = state.value?.changedSheets ?? [],
       // What moved on one sheet counts for the formulas of another, so their changes are kept together.
-      whole = !!state.value?.stages || edited.some((n) => n !== o.sheet()),
-      name = whole ? BOOK : o.sheet(),
+      whole = !!state.value?.stages || changed.some((n) => n !== o.sheet()),
       revision = state.value?.revision,
-      hidden = state.value?.stages ? privateSheets.size > 0 : edited.some((n) => privateSheets.has(n));
-    if (!whole) keep(BOOK);
-    if (!settings.keepUnsaved || hidden || (whole ? !state.value?.dirty : !edited.includes(name))) {
-      keep(name);
+      hidden = state.value?.stages ? privateSheets.size > 0 : changed.some((n) => privateSheets.has(n));
+    if (!settings.keepUnsaved || hidden || !state.value?.dirty) {
+      keep(o.sheet());
+      keep(BOOK);
       return;
     }
     // An edit on its way would make the worker refuse this copy as out of date. It is taken after the edit instead.
@@ -144,13 +144,15 @@ export function windowEditor(o: Options) {
     try {
       const data = await o.ask<Draft>('draft', { whole });
       if (!data || revision !== state.value?.revision || !alive) return;
-      if (data.edits.some((e) => sensitive.test(e.value ?? '')) || (whole && sensitive.test(JSON.stringify(data.steps)))) {
+      const book = (data.steps?.[0] as { op?: string } | undefined)?.op === 'book',
+        name = book ? BOOK : o.sheet();
+      if (data.edits.some((e) => sensitive.test(e.value ?? '')) || (book && sensitive.test(JSON.stringify(data.steps)))) {
         recoveryError.value = 'Recovery is off for private fields. Save a copy regularly.';
         keep(name);
       } else {
         keep(name, data);
-        // The copy of the workbook has the changes of every sheet.
-        if (whole) for (const n of [...attempted]) if (n !== BOOK) keep(n);
+        // The copy of the workbook has the changes of every sheet. It goes once a newer one of a single sheet is there.
+        for (const n of [...attempted]) if (book ? n !== BOOK : n === BOOK) keep(n);
       }
     } catch {
       if (changing.value || revision !== state.value?.revision) return later();

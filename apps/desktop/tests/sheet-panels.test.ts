@@ -224,7 +224,7 @@ describe('a workbook with rules', () => {
     widths: [],
     notices: [],
     looks: [],
-    state: { revision: 0, changes: 0, canUndo: false, canRedo: false, dirty: false, editedSheets: [], rows: 3, heading: 1 },
+    state: { revision: 0, changes: 0, canUndo: false, canRedo: false, dirty: false, changedSheets: [], rows: 3, heading: 1 },
     aside: { protected: false, password: false, page: null, names: [], rules: [], checks: [] },
     ...more,
   });

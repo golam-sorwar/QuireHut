@@ -171,6 +171,17 @@ fn rewrite_row(header: &str, raw: &str, footer: &str, shift: RowShift<'_>) -> Re
         .ok_or_else(unsupported)
 }
 
+fn hidden_row(header: &str, raw: &str, footer: &str, row: usize) -> Result<String> {
+    let hide = RowShift {
+        orig_r: row,
+        new_r: row,
+        shifts: &[],
+        sheet_name: "",
+        hidden_override: Some(true),
+    };
+    rewrite_row(header, raw, footer, hide)
+}
+
 fn freeze_xml(rows: usize, cols: usize) -> String {
     if rows == 0 && cols == 0 {
         return String::new();
@@ -367,18 +378,17 @@ impl Rows<'_> {
             return Ok(());
         };
         let hidden = self.layout.hidden_changes.get(&row_num).copied();
-        let row_open = if hidden == Some(true) {
-            format!(r#"<row r="{row_num}" hidden="1"></row>"#)
-        } else {
-            format!(r#"<row r="{row_num}"></row>"#)
-        };
-        let xml = format!("{header}{row_open}{footer}");
+        let xml = format!(r#"{header}<row r="{row_num}"></row>{footer}"#);
         let patched = edit::update_rows(&xml, &Value::Array(items), self.store, styles)?;
         let inner = patched
             .strip_prefix(header)
             .and_then(|v| v.strip_suffix(footer))
             .ok_or_else(unsupported)?;
-        out.write_all(inner.as_bytes())?;
+        if hidden == Some(true) {
+            out.write_all(hidden_row(header, inner, footer, row_num)?.as_bytes())?;
+        } else {
+            out.write_all(inner.as_bytes())?;
+        }
         Ok(())
     }
     fn out(&mut self, source: impl Read, mut out: impl Write, styles: &mut edit::styles::Styles) -> Result<()> {
@@ -691,6 +701,9 @@ impl Rows<'_> {
                 let footer = "</sheetData></worksheet>";
                 let raw = std::str::from_utf8(&row_xml).map_err(|_| unsupported())?;
                 let hidden_override = self.layout.hidden_changes.get(&target_new).copied();
+                let items = self.edits.remove(&target_new);
+                // A row that is hidden after an edit is still shown while its cells are written.
+                let hide = items.is_some() && hidden_override == Some(true);
                 let shifted_inner = if target_new != target_orig || has_row_shifts || hidden_override.is_some() {
                     rewrite_row(
                         &header,
@@ -701,20 +714,25 @@ impl Rows<'_> {
                             new_r: target_new,
                             shifts: &self.layout.row_shifts,
                             sheet_name: self.store.name(),
-                            hidden_override,
+                            hidden_override: hidden_override.map(|h| h && !hide),
                         },
                     )?
                 } else {
                     raw.to_owned()
                 };
-                if let Some(items) = self.edits.remove(&target_new) {
+                if let Some(items) = items {
                     let xml = format!("{header}{shifted_inner}{footer}");
                     let patched = edit::update_rows(&xml, &Value::Array(items), self.store, styles)?;
                     let inner = patched
                         .strip_prefix(&header)
                         .and_then(|v| v.strip_suffix(footer))
                         .ok_or_else(unsupported)?;
-                    out.write_all(inner.as_bytes())?;
+                    let hidden = if hide {
+                        hidden_row(&header, inner, footer, target_new)?
+                    } else {
+                        inner.to_owned()
+                    };
+                    out.write_all(hidden.as_bytes())?;
                 } else {
                     out.write_all(shifted_inner.as_bytes())?;
                 }
@@ -785,7 +803,7 @@ pub fn movable(source: &Path, store: &Store) -> Result<()> {
         )
     };
     let sheet = store.excel.as_ref().ok_or_else(unsupported)?;
-    if sheet.more {
+    if sheet.more || !sheet.formulas().all(edit::shifts) {
         return Err(refused());
     }
     // The name stands in front of its cells, perhaps in quotes. An apostrophe in it is written twice.
@@ -799,10 +817,11 @@ pub fn movable(source: &Path, store: &Store) -> Result<()> {
         .collect::<Vec<_>>()
         .join(apostrophe);
     // A reference over several sheets, such as Jan:Mar!A1, can go through this one without its name.
+    // A cell comes after the sign, so a text such as "Ready!" and a reference that is already lost are none.
     let several = format!(
         r#"'[^'":<>&!]{{1,31}}:[^'":<>&!]{{1,31}}{apostrophe}!|(?:&apos;|&#39;)[^'":<>&!]{{1,31}}:[^'":<>&!]{{1,31}}{apostrophe}!|[\w.]:[\w.]+!"#
     );
-    let named = regex::bytes::RegexBuilder::new(&format!(r"(?:^|[^\w.]){name}{apostrophe}?!|{several}"))
+    let named = regex::bytes::RegexBuilder::new(&format!(r"(?:(?:^|[^\w.]){name}{apostrophe}?!|{several})[\w$]"))
         .case_insensitive(true)
         .build()
         .map_err(|_| unsupported())?;

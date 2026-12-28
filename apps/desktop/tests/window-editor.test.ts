@@ -13,7 +13,7 @@ const state = (revision: number): State => ({
   canUndo: true,
   canRedo: false,
   dirty: true,
-  editedSheets: ['List'],
+  changedSheets: ['List'],
   rows: 1,
   heading: 1,
 });
@@ -23,10 +23,11 @@ function start() {
   let revision = 0,
     release = () => {};
   const asked: string[] = [];
-  const held = { next: false },
+  const held = { next: false, sheets: [] as unknown[] },
     reopened: string[] = [];
-  const ask = vi.fn(async (name: string) => {
+  const ask = vi.fn(async (name: string, params?: { whole?: boolean }) => {
     asked.push(name);
+    if (name === 'draft' && params?.whole) return { edits: [], steps: [{ op: 'book', stages: [], sheets: held.sheets }] };
     if (name === 'draft') return { edits: [{ row: 1, column: 1, value: 'a' }] };
     if (name === 'save') return { bytes: 9 };
     if (name === 'history') return state(revision);
@@ -161,7 +162,7 @@ it('keeps the changes of several sheets in one recovery copy', async () => {
   await s.editor.checkpoint();
   await flushPromises();
   expect(s.ask).toHaveBeenLastCalledWith('draft', { whole: false });
-  s.editor.state.value = { ...s.editor.state.value!, editedSheets: ['List', 'Other'] };
+  s.editor.state.value = { ...s.editor.state.value!, changedSheets: ['List', 'Other'] };
   await s.editor.checkpoint();
   await flushPromises();
   expect(s.ask).toHaveBeenLastCalledWith('draft', { whole: true });
@@ -170,6 +171,25 @@ it('keeps the changes of several sheets in one recovery copy', async () => {
     ['save', '*'],
     ['clear', 'List'],
   ]);
+  // Back to one sheet: its own copy is there before the other one goes.
+  s.editor.state.value = { ...s.editor.state.value!, changedSheets: ['List'] };
+  await s.editor.checkpoint();
+  await flushPromises();
+  expect(drafts().slice(3)).toEqual([
+    ['save', 'List'],
+    ['clear', '*'],
+  ]);
+  s.w.unmount();
+});
+it('keeps nothing of a sheet with private fields, also after a copy was saved', async () => {
+  const s = start();
+  await s.edit();
+  await s.editor.load({ ...state(1), changedSheets: ['List', 'Private'] }, false);
+  s.held.sheets = [{ sheet: 'Private', edits: [{ row: 1, column: 1, value: 'the password' }], steps: [] }];
+  await s.editor.checkpoint();
+  await flushPromises();
+  expect(call.mock.calls.filter(([, a]) => a?.params?.act === 'save')).toEqual([]);
+  expect(s.editor.recoveryError.value).toContain('private fields');
   s.w.unmount();
 });
 it('shows a new sheet at once and keeps one recovery copy for the whole workbook', async () => {

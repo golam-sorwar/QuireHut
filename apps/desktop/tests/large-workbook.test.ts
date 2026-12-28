@@ -84,7 +84,7 @@ async function openCell(text: string, formula: string | null = null, id?: string
         canUndo: true,
         canRedo: false,
         dirty: true,
-        editedSheets: ['List'],
+        changedSheets: ['List'],
       };
     if (kind === 'table.cell')
       return { version, source: 1, cell: { text, formula, doubtful: stale || (formula !== null && !text) } };
@@ -233,7 +233,7 @@ it('edits the last visible row through one sparse message and restores the exact
       dirty: content !== '000127',
       canUndo: content !== '000127',
       canRedo: revision === 2,
-      editedSheets: ['List'],
+      changedSheets: ['List'],
     });
     if (['table.open', 'table.preview'].includes(kind))
       return {
@@ -474,7 +474,7 @@ it('refreshes layout metadata immediately and exposes insert, delete, hide, and 
           canUndo: false,
           canRedo: false,
           dirty: false,
-          editedSheets: [],
+          changedSheets: [],
           rows: 4,
           heading: 1,
           steps: [],
@@ -488,7 +488,7 @@ it('refreshes layout metadata immediately and exposes insert, delete, hide, and 
         canUndo: true,
         canRedo: false,
         dirty: true,
-        editedSheets: ['List'],
+        changedSheets: ['List'],
         rows: 5,
         columns: 2,
         heading: 2,
@@ -554,7 +554,7 @@ it('disables and explains streaming-blocked layout actions before starting on hu
           canUndo: false,
           canRedo: false,
           dirty: false,
-          editedSheets: [],
+          changedSheets: [],
           rows: 60000,
           heading: 1,
           steps: [],

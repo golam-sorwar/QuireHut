@@ -33,7 +33,7 @@ mod rules;
 mod structure;
 use calculate::Data;
 pub(crate) use structure::{
-    shift_break, shift_cf, shift_condition, shift_formula_changes, shift_rect, shift_validations, Change,
+    shift_break, shift_cf, shift_condition, shift_formula_changes, shift_rect, shift_validations, shifts, Change,
 };
 #[cfg(test)]
 mod advanced_tests;
@@ -1119,17 +1119,21 @@ pub fn shift_entries(entries: &Entries, step: &Value, sheet: &str) -> Result<Ent
         next["row"] = json!(nr);
         next["column"] = json!(nc);
         if next["kind"] == "formula" {
-            if let Some(expr) = next["value"].as_str() {
-                let body = expr.trim().strip_prefix('=').unwrap_or(expr);
-                let shifted = structure::shift_formula_changes(body, &[ch], sheet)?;
-                next["value"] = json!(format!("={shifted}"));
-            }
+            next["value"] = shift_own(&next["value"], step, sheet)?;
         }
         out.insert((nr, nc), next);
     }
     Ok(out)
 }
 
+/// A formula of this sheet after one of its rows or columns moved.
+pub fn shift_own(formula: &Value, step: &Value, sheet: &str) -> Result<Value> {
+    let Some((ch, text)) = step_change(step)?.zip(formula.as_str()) else {
+        return Ok(formula.clone());
+    };
+    let body = text.trim().strip_prefix('=').unwrap_or(text);
+    Ok(json!(format!("={}", shift_formula_changes(body, &[ch], sheet)?)))
+}
 /// The formula of another sheet after a row or column of `sheet` moved, or nothing when it stays as it is.
 pub fn shift_foreign(formula: &Value, step: &Value, sheet: &str) -> Result<Option<Value>> {
     let Some((ch, text)) = step_change(step)?.zip(formula.as_str().filter(|f| f.contains('!'))) else {

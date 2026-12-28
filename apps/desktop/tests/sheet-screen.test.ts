@@ -45,7 +45,7 @@ async function screen() {
     canUndo: revision > 0,
     canRedo: false,
     dirty: revision > 0,
-    editedSheets: [],
+    changedSheets: [],
     rows: 4,
     heading: 1,
     steps: [...steps],

@@ -728,7 +728,7 @@ mod tests {
         let state = run("table.history", json!({"sheet":"Data","act":"redo"}));
         assert_eq!(state["name"], "Budget");
         let state = run("table.open", json!({"sheet":"Other"}))["state"].clone();
-        assert_eq!(state["editedSheets"], json!(["Data", "Other"]));
+        assert_eq!(state["changedSheets"], json!(["Data", "Other"]));
         assert_eq!(run("table.cell", cell)["cell"]["raw"], "after");
         let out = dir.path().join("saved.xlsx");
         session.run("table.save", &file, &json!({}), Some(&out)).unwrap();

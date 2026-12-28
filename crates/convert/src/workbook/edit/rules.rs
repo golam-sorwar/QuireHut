@@ -370,7 +370,7 @@ fn still(formula: &str) -> bool {
     let own = ["ROW(", "COLUMN("]
         .iter()
         .any(|f| formula.to_ascii_uppercase().contains(f));
-    !own && structure::along(formula, 1, 1).is_ok_and(|f| f == formula)
+    !own && structure::along(formula, 1, 1, false).is_ok_and(|f| f == formula)
 }
 /// What an item with these cells says after a part of them is taken out. Nothing means that the item goes.
 fn rest(list: &str, hole: [usize; 4], formulas: &[El]) -> Result<Option<String>> {
