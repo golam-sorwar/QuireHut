@@ -1,5 +1,6 @@
 import { native } from '@/lib/bridge';
 import type { WorkAction } from '@/components/work/action';
+import { label } from '@/lib/shortcuts';
 import type { useDraft } from './notebook';
 import type { Notes } from './list/notes';
 import { templates } from './templates';
@@ -33,7 +34,7 @@ const login = (s: Studio): WorkAction[] => (native ? [{ label: 'Start at loginâ€
 /** The menus above a note. */
 export function noteMenus(
   { note, desk, dirty, change, save, setTags }: ReturnType<typeof useDraft>,
-  { preview, source, switchSource, drawing, format, look, insert, checklist, addItem, insertTable }: Writing,
+  { preview, source, switchSource, drawing, format, look, insert, checklist, tick, addItem, insertTable }: Writing,
   { query, searches, saveSearch }: Notes,
   s: Studio,
   views: WorkAction[],
@@ -69,6 +70,13 @@ export function noteMenus(
     ],
     Insert: [
       { label: 'Checklist', icon: 'checklist', run: checklist, disabled: locked },
+      {
+        label: 'Tick a task or open it again',
+        icon: 'check',
+        keys: label('Mod+Enter'),
+        run: () => void tick(),
+        disabled: locked,
+      },
       { label: 'Add an item', icon: 'plus', run: addItem, disabled: !note.value },
       { label: 'Table', icon: 'table', run: insertTable, disabled: locked },
       { label: 'Picture', icon: 'image', run: s.picture, disabled: locked },
