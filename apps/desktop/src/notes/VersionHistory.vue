@@ -2,7 +2,7 @@
 import { onMounted, ref, shallowRef } from 'vue';
 import type { NoteFile } from '@/bindings/NoteFile';
 import ModalDialog from '@/components/ModalDialog.vue';
-import { nameOf, notebook, problem } from './notebook';
+import { nameOf, notebook, problem, saveNote } from './notebook';
 const props = defineProps<{ note: NoteFile }>();
 const emit = defineEmits<{ close: []; restored: [note: NoteFile] }>();
 const history = shallowRef<{ key: string; modified: number; title: string }[]>([]);
@@ -42,7 +42,7 @@ async function restore() {
   error.value = '';
   try {
     if (props.note.id !== id || props.note.revision !== revision) throw Error();
-    const saved = await notebook<NoteFile>({ act: 'save', note: { ...old, id, revision } });
+    const saved = await saveNote({ ...old, id, revision });
     emit('restored', saved);
   } catch {
     error.value = 'Couldn’t restore this version. Reopen the current note, check for changes and try again.';

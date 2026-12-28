@@ -1,11 +1,17 @@
 import { onBeforeUnmount, onMounted, ref, shallowRef } from 'vue';
 import type { NoteFile } from '@/bindings/NoteFile';
 import { useVisible } from '@/lib/shortcuts';
-import { notebook, problem, type NoteList } from '../notebook';
+import { notebook, problem, saveNote, type NoteList } from '../notebook';
 import { report } from '@/lib/store';
 import { matchTasks } from '../reminders/tasks';
 import { readTasks, update, lineEnd, type Task, type Entry } from './tasks';
 
+interface Way {
+  undoing?: boolean;
+  /** Takes back what was done here, or does it again. */
+  reversed?: boolean;
+  renamed?: { from: string; to: string };
+}
 export function useTasks(listed: (book: NoteList) => void) {
   const tasks = shallowRef<Task[]>([]);
   const notes = shallowRef<NoteFile[]>([]);
@@ -84,7 +90,7 @@ export function useTasks(listed: (book: NoteList) => void) {
   });
 
   /** Gives the saved note. */
-  async function write(id: string, make: (n: NoteFile) => NoteFile, undoing = false, renamed?: { from: string; to: string }) {
+  async function write(id: string, make: (n: NoteFile) => NoteFile, how: Way = {}) {
     if (busy.value) return false;
     sequence++;
     loading.value = false;
@@ -95,15 +101,16 @@ export function useTasks(listed: (book: NoteList) => void) {
         ? await notebook({ act: 'read', id })
         : { id: '', title: '', text: '', revision: '', tags: [], pinned: false, links: [], modified: 0 };
       const output = make(before);
-      const after = await notebook<NoteFile>({ act: 'save', note: output });
-      void matchTasks(after, renamed).catch(report);
+      const after = await saveNote(output);
+      void matchTasks(after, { ...how, before }).catch(report);
       if (!active) return after;
       cached.set(after.id, { revision: after.revision, tasks: readTasks(after) });
       window.clearTimeout(undoTimer);
       restore.value = repeatMove.value = undefined;
-      if (id && id !== after.id) status.value = 'Saved as a new note. The original is unchanged.';
+      if (id && before.id !== after.id && !before.revision.startsWith('import-'))
+        status.value = 'Saved as a new note. The original is unchanged.';
       else if (id) {
-        if (undoing) repeatMove.value = { before, after };
+        if (how.undoing) repeatMove.value = { before, after };
         else {
           restore.value = { before, after };
           undoTimer = window.setTimeout(() => {
@@ -122,7 +129,7 @@ export function useTasks(listed: (book: NoteList) => void) {
   }
   function change(task: Task, changes: Partial<Entry>) {
     const renamed = changes.title === undefined ? undefined : { from: task.title, to: changes.title };
-    return write(task.note, (n) => update(n, task, changes), false, renamed);
+    return write(task.note, (n) => update(n, task, changes), { renamed });
   }
   function append(id: string, title: string, text: string) {
     return write(id, (n) => {
@@ -143,7 +150,7 @@ export function useTasks(listed: (book: NoteList) => void) {
         if (n.revision !== action.after.revision) throw new Error('This note has changed. Open the note to review it.');
         return { ...n, text: action.before.text };
       },
-      undoing,
+      { undoing, reversed: true },
     );
   }
   const undo = () => reverse(restore.value, true),

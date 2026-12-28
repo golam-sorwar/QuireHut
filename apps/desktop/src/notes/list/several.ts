@@ -1,6 +1,6 @@
 import { computed, ref, shallowRef, watch } from 'vue';
 import type { NoteFile } from '@/bindings/NoteFile';
-import { notebook, type NoteList } from '../notebook';
+import { notebook, saveNote, type NoteList } from '../notebook';
 import type { Notes } from './notes';
 
 type Fields = Pick<NoteFile, 'tags' | 'pinned'>;
@@ -69,7 +69,7 @@ export function useSeveral(of: Notes, run: (action: () => Promise<void>) => Prom
         const note = await notebook<NoteFile>({ act: 'read', id }),
           next = { ...note, ...make(note) };
         if (key(next) === key(note)) return;
-        const saved = await notebook<NoteFile>({ act: 'save', note: next });
+        const saved = await saveNote(next);
         before.set(saved.id, { old: { tags: note.tags, pinned: note.pinned }, now: key(saved) });
       },
       () =>
@@ -77,7 +77,7 @@ export function useSeveral(of: Notes, run: (action: () => Promise<void>) => Prom
           const note = await notebook<NoteFile>({ act: 'read', id }),
             { old, now } = before.get(id)!;
           if (key(note) !== now) throw new Error();
-          await notebook<NoteFile>({ act: 'save', note: { ...note, ...old } });
+          await saveNote({ ...note, ...old });
         }),
     );
   }

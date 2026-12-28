@@ -1,13 +1,12 @@
 import type { NoteFile } from '@/bindings/NoteFile';
 import type { Reminder } from '@/bindings/Reminder';
-import { readTasks, update, type Task } from '../board/tasks';
-import { notebook, touched } from '../notebook';
-import { alerts, finish, saveReminder } from './schedule';
+import { following, readTasks, update, type Task } from '../board/tasks';
+import { notebook, saveNote, touched } from '../notebook';
+import { alerts, end, finish, reopen, saveReminder } from './schedule';
 
 /** An alert that belongs to a line in a note is known by its id. Its title says which line. */
 const sign = 'task-';
 export const ofTask = (r: Reminder) => r.id.startsWith(sign) && !!r.note;
-const waiting = (note: string) => alerts.value.filter((r) => ofTask(r) && r.note === note && r.state !== 'done');
 
 export function remindTask(task: Task) {
   return saveReminder({
@@ -23,35 +22,115 @@ export function remindTask(task: Task) {
     shown: [],
   });
 }
-/** After a note was saved its alerts follow the lines they belong to, wherever those were ticked or moved. */
-export async function matchTasks(note: NoteFile, renamed?: { from: string; to: string }) {
-  const own = waiting(note.id);
-  if (!own.length) return;
-  const tasks = readTasks(note);
-  for (const r of own) {
-    const title = renamed?.from.slice(0, 240) === r.title ? renamed.to.trim().slice(0, 240) : r.title;
-    const same = tasks.filter((t) => t.title.slice(0, 240) === title);
-    // Without its line nobody knows what became of the task. An alert too many is better than one too few.
-    if (!same.length) continue;
-    const open = same.filter((t) => t.column !== 'Done' && t.date);
-    if (!open.length) await finish({ ...r, repeat: 'once' });
-    else {
-      const next = open.find((t) => t.date === r.date && t.time === (r.time ?? '')) ?? open[0]!;
-      // A repeated alert goes on by itself. Only a line that says something else moves it.
-      if (title !== r.title || next.date !== r.date || next.time !== (r.time ?? '') || next.repeat !== r.repeat)
-        await saveReminder({ ...r, title, date: next.date, time: next.time || null, repeat: next.repeat });
+interface Change {
+  /** The note as it was, which tells what became of each line. */
+  before?: NoteFile;
+  /** A title that was changed on the board. */
+  renamed?: { from: string; to: string };
+  /** A change was taken back or done again, so lines that are gone or back were meant to be. */
+  reversed?: boolean;
+}
+const short = (title: string) => title.trim().slice(0, 240);
+const place = (t: { title: string; date: string; time?: string | null }) => [short(t.title), t.date, t.time ?? ''].join('\n');
+const isOpen = (t: Task) => t.column !== 'Done';
+/** Which line became which. Those that say the same come first, then those that at least have the same title or time. */
+function followed(old: Task[], now: Task[], renamed: Change['renamed']) {
+  const pairs = new Map<Task, Task>(),
+    free = new Set(now);
+  const by = (key: (t: Task, was: boolean) => string) => {
+    const places = new Map<string, Task[]>();
+    for (const t of free) places.set(key(t, false), [...(places.get(key(t, false)) ?? []), t]);
+    for (const t of old) {
+      const own = pairs.has(t) || !key(t, true) ? undefined : places.get(key(t, true))?.shift();
+      if (own) pairs.set(t, own);
+      if (own) free.delete(own);
     }
+  };
+  by((t) => place(t) + isOpen(t));
+  by(place);
+  by((t, was) => short(was && renamed && short(renamed.from) === short(t.title) ? renamed.to : t.title));
+  by((t) => (t.date && t.time ? t.date + t.time : ''));
+  return pairs;
+}
+let queue: Promise<unknown> = Promise.resolve();
+/** After a note was saved its alerts follow the lines they belong to, wherever those were ticked, moved or opened again. */
+export function matchTasks(note: NoteFile, change: Change = {}): Promise<void> {
+  const result = queue.then(() => match(note, change));
+  queue = result.catch(() => {});
+  return result;
+}
+async function match(note: NoteFile, { before, renamed, reversed }: Change) {
+  const own = alerts.value.filter((r) => ofTask(r) && r.note === note.id);
+  if (!own.length) return;
+  const old = before ? readTasks(before) : [],
+    now = readTasks(note),
+    pairs = followed(old, now, renamed),
+    /** Lines that did not already stand open in the note before. */
+    fresh = new Set(now);
+  for (const [was, is] of pairs) if (isOpen(was)) fresh.delete(is);
+  // A line belongs to one alert, and an alert to one line.
+  const taken = new Set<Task>();
+  const first = (list: Iterable<Task>, fits: (t: Task) => boolean) => {
+    for (const t of list)
+      if (!taken.has(t) && fits(t)) {
+        taken.add(t);
+        return t;
+      }
+  };
+  const loose: { r: Reminder; was?: Task; is?: Task }[] = [],
+    steps: (() => Promise<unknown>)[] = [];
+  const goOn = (r: Reminder, t: Task) => {
+    const title = short(t.title),
+      time = t.time || null;
+    if (r.state !== 'done' && title === r.title && t.date === r.date && (t.time || null) === r.time && t.repeat === r.repeat)
+      return;
+    if (r.state === 'done' && t.date === r.date && time === r.time) steps.push(() => reopen({ ...r, title, repeat: t.repeat }));
+    else steps.push(() => saveReminder({ ...r, title, date: t.date, time, repeat: t.repeat }));
+  };
+  for (const r of own) {
+    const active = r.state !== 'done',
+      was = first(old, (t) => isOpen(t) === active && place(t) === place(r));
+    const is = was
+      ? pairs.get(was)
+      : active || reversed
+        ? (first(now, (t) => isOpen(t) && place(t) === place(r) && (active || fresh.has(t))) ??
+          (active ? now.find((t) => !isOpen(t) && place(t) === place(r)) : undefined))
+        : undefined;
+    if (is && isOpen(is) && is.date) {
+      taken.add(is);
+      goOn(r, is);
+    } else if (!active) continue;
+    else if (is && (!is.date || r.repeat === 'once')) steps.push(() => finish({ ...r, repeat: 'once' }));
+    else loose.push({ r, was, is });
   }
+  for (const { r, was, is } of loose) {
+    const title = short(renamed && short(renamed.from) === r.title ? renamed.to : r.title);
+    const next = first(now, (t) => isOpen(t) && !!t.date && short(t.title) === title && (!before || fresh.has(t)));
+    if (next) goOn(r, next);
+    // The rhythm goes on when only this one was done.
+    else if (is) steps.push(() => saveReminder({ ...r, date: following(is).date }));
+    else if (was && reversed) steps.push(() => end(r));
+    else if (!before && now.some((t) => short(t.title) === title) && !now.some((t) => isOpen(t) && short(t.title) === title))
+      steps.push(() => finish(r));
+    // Without its line nobody knows what became of the task. An alert too many is better than one too few.
+  }
+  for (const step of steps) await step();
 }
 /** Done on an alert ticks its line too, because both are one thing. */
 export async function finishBoth(r: Reminder) {
   if (ofTask(r)) {
     const note = await notebook<NoteFile>({ act: 'read', id: r.note! }).catch(() => undefined);
-    const task = note && readTasks(note).find((t) => t.column !== 'Done' && t.title.slice(0, 240) === r.title);
+    const same = note ? readTasks(note).filter((t) => isOpen(t) && short(t.title) === r.title) : [];
+    // Of several lines with this title only the one with its date and time can be meant.
+    const task = same.find((t) => place(t) === place(r)) ?? (same.length === 1 ? same[0] : undefined);
     if (note && task) {
-      const saved = await notebook<NoteFile>({ act: 'save', note: update(note, task, { column: 'Done' }) });
+      const saved = await saveNote(update(note, task, { column: 'Done' }));
       touched.value++;
-      return matchTasks(saved);
+      await matchTasks(saved, { before: note });
+      // A line with another date than its alert was ticked all the same.
+      const left = alerts.value.find((a) => a.id === r.id);
+      if (left?.state !== 'due') return;
+      r = left;
     }
   }
   return finish(r);

@@ -2,7 +2,7 @@ import { computed, onBeforeUnmount, ref, shallowRef, watch, type Ref } from 'vue
 import type { NoteFile } from '@/bindings/NoteFile';
 import { remembered } from '@/components/work/panels';
 import { alerts } from '../reminders/schedule';
-import { notebook, problem, type NoteList } from '../notebook';
+import { followIds, idNow, notebook, problem, type NoteList } from '../notebook';
 import { factOf, folderOf, glance, groupsOf, inside, ordered, reminderLabel, treeOf, type Order } from '../organize';
 
 export const smart = ['Open tasks', 'Pictures', 'This week'] as const;
@@ -140,13 +140,26 @@ export function useNotes() {
     }, 35);
   }
   watch(query, find);
+  onBeforeUnmount(
+    followIds((from, to) => {
+      const list = books.value;
+      if (!list?.notes.some((n) => n.id === from)) return;
+      const links = (n: NoteFile) => n.links.map((raw) => raw.replaceAll(from, to));
+      const { [from]: fact, ...facts } = list.facts ?? {};
+      books.value = {
+        ...list,
+        facts: list.facts && (fact ? { ...facts, [to]: fact } : facts),
+        notes: list.notes.map((n) => (n.id === from || n.links.length ? { ...n, id: idNow(n.id), links: links(n) } : n)),
+      };
+    }),
+  );
   /** Puts a saved note on top of the list. */
   function saved(n: NoteFile) {
     if (!books.value) return;
     books.value = {
       ...books.value,
       facts: { ...books.value.facts, [n.id]: factOf(n) },
-      notes: [{ ...n, text: glance(n.title, n.text) }, ...books.value.notes.filter((old) => old.id !== n.id)],
+      notes: [{ ...n, text: glance(n.title, n.text) }, ...books.value.notes.filter((old) => idNow(old.id) !== n.id)],
     };
     find();
   }

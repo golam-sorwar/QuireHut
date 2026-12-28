@@ -8,7 +8,7 @@ import { ask, Desk } from '@/lib/markdown/desk';
 import { written } from '@/lib/markdown/drawings';
 import { typed, put } from '@/lib/markdown/text';
 import { unsaved } from '@/lib/store';
-import { notebook, type NoteList } from '../notebook';
+import { notebook, type NoteList, saveNote } from '../notebook';
 import { pastedPicture } from '../pictures';
 import { today } from '../board/tasks';
 import { captureMode, pastedTable, pictureText, screenshot } from './tools';
@@ -107,7 +107,7 @@ async function finish(daily = false) {
         };
     const text = note.text ? note.text + '\n\n' + draft.value : draft.value;
     await desk.value?.flush();
-    const saved = await notebook<NoteFile>({ act: 'save', note: { ...note, text }, session: desk.value?.session });
+    const saved = await saveNote({ ...note, text }, desk.value?.session);
     emit('saved', saved, list);
   } catch {
     failure.value = 'Couldn’t save your note. Check the folder and try again. Your text is still here.';
