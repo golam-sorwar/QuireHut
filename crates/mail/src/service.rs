@@ -1,5 +1,5 @@
 //! Background service lifecycle and high-level operations for the Email Sandbox.
-use crate::mime::parse_mail;
+use crate::mime::{hex, parse_mail};
 use crate::store::{now_ms, NewAttempt, Store};
 use crate::*;
 use ff_core::{FfError, Result};
@@ -43,7 +43,7 @@ fn random_value(seed: &str) -> String {
     let mut h = Sha256::new();
     h.update(seed.as_bytes());
     h.update(format!("{}-{}", now_ms(), std::process::id()).as_bytes());
-    h.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect()
+    hex(&h.finalize()[..8])
 }
 
 fn ensure_credentials(project: &mut MailProject) -> bool {
@@ -244,7 +244,7 @@ impl MailService {
         let stamp = now_ms();
         let mut h = Sha256::new();
         h.update(format!("{name}-{stamp}-{n}").as_bytes());
-        let id = format!("{:x}", h.finalize())[..10].to_string();
+        let id = hex(&h.finalize()[..5]);
         let mut project = MailProject::default_project(&name, &id, smtp, api);
         project.color = color.filter(|c| c.starts_with('#')).unwrap_or_else(|| "#0d5c36".into());
         ensure_credentials(&mut project);

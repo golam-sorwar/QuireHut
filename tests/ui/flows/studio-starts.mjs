@@ -11,9 +11,15 @@ export default async function studioStarts({ page, tool, view, shot, answer }) {
     ['Spreadsheet Studio', "See what's in your sheet", 'sheet'],
     ['Document Studio', 'Read or write anything', 'document'],
     ['Notes & Reminders', "What's on your mind?", 'notes'],
+    ['API Studio', "Test it before it's built", 'api'],
   ]) {
-    await tool(name);
-    const scene = view().locator('.studio-scene-' + kind);
+    if (kind === 'api') {
+      await tool('Developer Tools');
+      const tab = view().getByRole('tab', { name: /API Studio/ });
+      await tab.focus();
+      await page.keyboard.press('Enter');
+    } else await tool(name);
+    const scene = view().locator('.scene.' + kind);
     await scene.getByRole('heading', { name: title, exact: true }).waitFor();
     for (const [width, height] of [
       [900, 600],

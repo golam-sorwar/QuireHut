@@ -4,7 +4,7 @@ outline: 2
 
 # Developer Tools {#developer-tools-and-email-sandbox}
 
-Open **All tools → Developer Tools**. Choose a tool from the list or type a task such as **Base64** or **cron** in **Search tools**. The eight shortcuts below follow the app’s order. The two text shortcuts share one set of tabs. Logs, settings, browser recordings and tokens share another. Switch tabs to return to a draft.
+Open **All tools → Developer Tools**. Choose a tool from the list or type a task such as **Base64** or **cron** in **Search tools**. The shortcuts below follow the app’s order. The two text shortcuts share one set of tabs. Logs, settings, browser recordings and tokens share another. Switch tabs to return to a draft.
 
 If your copy has **Structured Data** and **Code from JSON** as separate tools, those tasks now share [JSON Studio](#json-studio). Check the [release notes](https://github.com/golam-sorwar/QuireHut/releases) for your version.
 
@@ -16,7 +16,7 @@ Try **Load example** before pasting your own data. It replaces the example field
 
 JSON Studio combines **Structured Data** and **Code from JSON**. Choose **Load example** to explore two orders. For your own data, paste into **Input**, drop one UTF-8 file or choose **Open**. Switch views to work on the same data. The original stays on the left until you edit it or choose **Use as input**.
 
-In **Table**, select **Open in Data Studio** to pass the filtered rows and visible columns into a new tab. Text such as `00042` and long numeric identifiers retain their digits. **Create sample data** makes five rows using the table shape. Select **Email Sandbox**, choose a running local project and use **Send sample email** for a generated address. **Show original data** returns to the source.
+In **Table**, select **Open in Spreadsheet Studio** to pass the filtered rows and visible columns into a new tab. Text such as `00042` and long numeric identifiers retain their digits. **Create sample data** makes five rows using the table shape. Select **Email Sandbox**, choose a running local project and use **Send sample email** for a generated address. **Show original data** returns to the source.
 
 ![JSON Studio with the eight tools in the sidebar and an order formatted beside its source](screenshots/json-studio.png)
 
@@ -234,3 +234,53 @@ Use the tabs above the input to move between these utilities and [Text & Encodin
 - **Cron** — Enter `0 9 * * 1-5` for weekday mornings at nine. Check the next runs in your chosen time zone. If you restrict both the day of the month and the weekday, either can match. The preview never schedules a job.
 
 [All Developer Tools](#other-tools)
+
+## API Studio {#api-studio}
+
+Choose **Try an example** for a first answer: it opens three requests and a test server on this computer, ready for **Send**. Or choose **New project**, **Open project** or **Import**. The [command line](cli.md#run-a-local-api-project) can run a saved project against a local server with a row of data per run.
+
+The bar at the left leads to **Requests**, **Environments**, **Mock server**, **Live**, **Sample data** and **History**. Right-click it to hide what you don’t use.
+
+Use **New request** to choose a method and address, or paste a cURL command into the address. Set query fields, headers and a body. A number or dot marks a section that holds something. Open requests in tabs and organise them in folders. A dot on a tab means that request isn’t saved yet. **Undo** brings a removed request back while the project is open.
+
+A pasted command works as in a terminal, also as `curl.exe`. If it skips certificate checks with `-k`, QuireHut says so and still checks certificates.
+
+For a variable named host, write <code v-pre>{{host}}</code>. Type two opening braces to choose from your variables. The ones a request uses stand below the address with their values. Press one to change it under **Environments**. A value can use other variables. If one leads back to itself, the request says so before **Send**. Mark credentials as secret before typing them. Keep them out of plain text.
+
+**Save project** remembers the file you choose. It checks for outside changes before replacing the file and offers a copy if the original changed. An older project opens without changing the source and saves in format 2. Secret fields reopen empty, including after recovering unfinished work. When a project can’t be opened, the message names the line or the request to look at.
+
+### Read an answer
+
+The answer stands beside the request or, with **Response below**, under it. **Body** shows it with colours. **Raw** shows it unchanged, **Table** as rows and **Preview** draws a web page without running or loading anything in it. Search finds text. **Fold** opens a list where you can copy the path or the value of an entry. A path joins names with dots, such as `0.stock.shop`. A name with a dot, space or quote stands in brackets, such as `["a.b"]`. Checks and kept values read the same paths. **Compare** shows what changed since one of the last five answers, or against an example of your mock server. Only the answers you see are kept, until you choose another request.
+
+### Choose a destination
+
+Start with the local example below. To contact another server in the desktop app, open **Environments** and turn on **Allow requests to other servers**. Check the destination before **Send** or Ctrl+Enter. **Not encrypted** means others on the network may read the request. Prefer HTTPS. A custom proxy, certificate authority or client certificate applies to the session. Use PEM files.
+
+Use **Sign-in** for an API key, Basic, Bearer or OAuth 2. A folder can supply sign-in settings. Client credentials use a token endpoint. Browser sign-in opens the provider in your system browser and waits for a local return with PKCE. The provider must allow the return address. Tokens and cookies stay in memory. Mark a sensitive environment as protected to review changes before sending.
+
+A request to another server can follow up to ten redirects. Check the redirect list. A different host, port or scheme loses sign-in details, cookies and request headers. A redirect that would replay a write across this boundary can stop the request. The local HTTP client returns the redirect itself.
+
+### Import and run
+
+1. **Import** a cURL request, Postman 2.1 or Insomnia collection, OpenAPI 3 JSON or YAML description, or HAR recording. Review what will replace the open project. Recognised credentials become empty secret fields. Supported Postman assertions become checks. Other scripts are skipped and never run.
+2. In **Checks**, test the status, time, a header, a field, a count or the shape of the answer. In **Before and after**, keep a returned field such as `id` for the next request in the row.
+3. Choose **Run folder** and select a CSV or sample rows if needed. Review every destination. Requests run in order within a row. Start with one row at a time for writes. A small chart shows how long each answer took. Open a failed request from the results or save a table, HTML or JUnit report.
+4. Use **Open as table** to inspect records. For a large list of records or a CSV answer, choose **Send to → Spreadsheet Studio**. Your secret values and fields such as **password** are covered in both. A short value in an everyday column such as **code** or **state** stays readable, unless it is one of your secret values. Check the columns there and save a copy if you want to keep it. Field checks and combined answer tables need small text answers, up to 2 MiB. Large answers open in sections. Downloads can have known secret values masked, which can change binary files. Verify a download before using it.
+
+**Export** offers OpenAPI, Postman and cURL. **API guide** saves HTML, Markdown or PDF. Check ordinary examples and names before sharing. **History** keeps request summaries, so save any answers you need separately.
+
+For **GraphQL**, choose it as the body type and press **Schema → Read fields from the server**. Search the fields and add one to your request. The server is asked only when you press the button. Some servers don’t answer this question.
+
+### Test two linked tables
+
+1. Open **Sample data → Create linked tables**. Choose **Generate rows** to make 50 customers and 80 orders. Check that the orders refer to customer numbers. Reuse the same starting number to repeat a sample.
+2. In **Mock server**, choose **Add table routes** for customers. Choose **Start server**. A port of zero lets QuireHut find a free one.
+3. In **Requests**, choose **GET → Use server address → Send request**. Check the status, time, size and response headers. For a field check, open **Checks** in the answer and enter `0.id` and the first customer’s number.
+4. Choose **Open as table** for an array of records or **Open in JSON Studio** to explore the result. Return to **Mock server** to **Reset data** or **Stop server**.
+
+Create mock routes from an OpenAPI import or a response. Add conditions on the path, query, headers or body. Put specific rules first because the first match wins. Other programs on this computer can contact a running mock server. Use made-up data. Changes to records last until you reset or stop it.
+
+### Live connections
+
+Choose **Live** in the desktop app to connect to a WebSocket or receive server events. Filter or save messages. Binary messages show their size. For an incoming request, choose **Webhook inbox**, choose a response and start the listener. It accepts requests from this computer only. Preparing a replay creates a draft. Review it before sending. Stop listeners when finished.

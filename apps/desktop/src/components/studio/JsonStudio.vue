@@ -118,7 +118,13 @@ watch([size, wrap, () => o.value.indent], () => {
 function route(id: string) {
   mode.value = id === 'codegen' ? 'Generate Code' : id === 'compare' ? 'Compare' : 'Format';
 }
-defineExpose({ dirty, route });
+function inspectResponse(body: string) {
+  update(body);
+  file.value = undefined;
+  reverse.value = false;
+  mode.value = 'Tree';
+}
+defineExpose({ dirty, route, inspectResponse });
 watch([reverse, formatName], () => {
   o.value.from = reverse.value ? formatName.value : 'json';
   o.value.to = reverse.value ? 'json' : formatName.value;
@@ -252,7 +258,7 @@ async function load(files: OpenedFile[]) {
 }
 async function open() {
   try {
-    await load(await call('pickFiles', { many: false, kinds: ['file'] }));
+    await load(await call('pickFiles', { many: false, kinds: ['file'], only: ['json', 'geojson', 'topojson', 'txt'] }));
   } catch (e) {
     status.value = explain(asError(e)).title;
   }

@@ -1,4 +1,8 @@
 //! Document processing that runs outside the application process.
+mod api;
+mod api_import;
+mod api_project;
+mod api_table;
 mod calendar;
 mod codes;
 pub mod cutout;

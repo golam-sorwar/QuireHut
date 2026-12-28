@@ -18,11 +18,11 @@ ff-pdf = { path = "../pdf" }
 ff-convert = { path = "../convert" }
 serde.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
 image.workspace = true
 # Only the pinned image models use ONNX. Translation runs in ff-translate.
 tract-onnx = { version = "0.23", default-features = false }
 kamadak-exif = "0.6"
 lopdf = { version = "0.48", default-features = false }
-tempfile.workspace = true
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

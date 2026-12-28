@@ -41,6 +41,52 @@ export default async function sendTo({ page, home, post, answer, view, shot }) {
   );
   assert.match(readFileSync(path, 'utf8'), /\| 000127 \| 42 \|/);
 
+  // Only the project identity and request position belong in a note. Opening it
+  // requires confirmation and leaves the server idle until an explicit Send.
+  const project = join(home, 'Visits.api.json');
+  const definition = JSON.stringify({
+    name: 'Visits',
+    environments: [{ name: 'Local', variables: [] }],
+    requests: ['one', 'two'].map((name) => ({
+      name,
+      address: 'http://127.0.0.1:8080/' + name,
+      method: 'GET',
+      body: '',
+      format: 'text',
+      headers: [],
+      query: [],
+    })),
+    samples: { seed: 1, tables: [] },
+    routes: [],
+  });
+  writeFileSync(project, definition);
+  await enter('Link a place');
+  const places = page.getByRole('dialog', { name: 'Link a place' });
+  await answer(project);
+  await enter('Choose a file', places);
+  await places.getByLabel('Link destination').selectOption('request');
+  await places.getByLabel('Request').first().selectOption('2');
+  await enter('Add link', places);
+  await enter('Visits.api.json, request 2');
+  await enter('Open linked request', page.getByRole('dialog', { name: 'Open linked request?' }));
+  const address = view().getByLabel('Address', { exact: true });
+  await address.waitFor();
+  await page.waitForFunction(() => document.querySelector('input[aria-label="Address"]')?.value === 'http://127.0.0.1:8080/two');
+  assert.equal(await address.inputValue(), 'http://127.0.0.1:8080/two');
+  assert.equal(readFileSync(project, 'utf8'), definition);
+  const saved = readFileSync(path, 'utf8');
+  assert.match(saved, /Visits[.]api[.]json/);
+  assert.doesNotMatch(saved, /127[.]0[.]0[.]1|http:/);
+  await enter('Back to Notes & Reminders', page);
+  await view().getByLabel('Search notes').waitFor();
+  await enter('Back to Registrations.csv', page);
+  await grid.waitFor();
+  await view().getByText('A2:B2', { exact: true }).first().waitFor();
+  await choose(/^API Studio/);
+  await view().getByLabel('Run once per row').waitFor();
+  assert.equal(await view().getByLabel('Run once per row').inputValue(), 'sheet');
+  await enter('Review run');
+  await view().getByText('2 requests · Local', { exact: true }).waitFor();
   await enter('Back to Registrations.csv', page);
   await grid.waitFor();
   await view().getByText('A2:B2', { exact: true }).first().waitFor();

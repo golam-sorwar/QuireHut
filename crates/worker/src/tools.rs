@@ -39,6 +39,15 @@ fn checked_profile(profile: Value) -> Result<Value> {
 }
 
 pub fn run(kind: &str, inputs: &[Input], params: &Value, out: Option<&Path>) -> Result<Value> {
+    if kind == "api.table" {
+        let [input] = inputs else {
+            return Err(FfError::PermissionDenied);
+        };
+        let secrets: Vec<String> =
+            serde_json::from_value(params["secrets"].clone()).map_err(|_| FfError::PermissionDenied)?;
+        crate::api_table::write(&input.path, out.ok_or(FfError::PermissionDenied)?, &secrets)?;
+        return Ok(json!(true));
+    }
     if kind == "notes.preview" && out.is_none() {
         let mut batch = ff_convert::notes_import::Batch::default();
         let mut left = 32 << 20;
@@ -68,6 +77,21 @@ pub fn run(kind: &str, inputs: &[Input], params: &Value, out: Option<&Path>) -> 
     }
     if kind.starts_with("sheet.") {
         return crate::sheet::run(kind, inputs, params, out);
+    }
+    if kind == "api.import" && out.is_none() {
+        return crate::api_import::import(inputs, params);
+    }
+    if kind == "api.guide" && inputs.is_empty() {
+        return crate::api_import::guide(
+            params,
+            out.ok_or_else(|| FfError::invalid("Choose a PDF destination."))?,
+        );
+    }
+    if kind == "api.project.open" {
+        return crate::api_project::open(inputs);
+    }
+    if kind.starts_with("api.") {
+        return crate::api::run(kind, inputs, params, out);
     }
     match kind {
         "data.import" => {

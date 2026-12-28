@@ -26,6 +26,40 @@ Search for an action such as **Compress PDF**, **Capture and record** or **Compa
 
 Undo affects the open document. To check a file on disk, [find the saved copy](help.md#save-and-find-a-copy) and reopen it.
 
+## Spreadsheets, document previews and notes
+
+| Action | macOS | Windows and Linux |
+| --- | --- | --- |
+| Find in a sheet or document preview | ⌘F | Ctrl+F |
+| Jump to the end of the filled cells in a sheet | ⌘ with an arrow | Ctrl with an arrow |
+| Select the current spreadsheet row with the grid in focus | Shift+Space | Shift+Space |
+| Check the selection before printing | ⌘P | Ctrl+P |
+| Bold, italic or underline in selected cells or Word text | ⌘B, ⌘I, ⌘U | Ctrl+B, Ctrl+I, Ctrl+U |
+| Edit the selected cell | F2 | F2 |
+| Fill the selected cells down | ⌘D | Ctrl+D |
+| Clear the selected cells | Delete | Delete |
+| Link in a cell of an Excel file | ⌘K | Ctrl+K |
+| Comment on a cell of an Excel file | Shift+F2 | Shift+F2 |
+| Undo in a sheet or Word copy | ⌘Z | Ctrl+Z |
+| Redo in a sheet or Word copy | ⌘⇧Z | Ctrl+Shift+Z or Ctrl+Y |
+| Add a link to selected Word text | ⌘K | Ctrl+K |
+| Insert something while writing in a Word copy | / | / |
+| Search your notebook | ⌘F | Ctrl+F |
+| Save the current note | ⌘S | Ctrl+S |
+| Bold, italic or underline in a note | ⌘B, ⌘I, ⌘U | Ctrl+B, Ctrl+I, Ctrl+U |
+| Strike through or highlight in a note | ⌘⇧X, ⌘⇧H | Ctrl+Shift+X, Ctrl+Shift+H |
+| Tick the task in the current line of a note, or open it again | ⌘Enter | Ctrl+Enter |
+| Move a paragraph or list item of a note | ⌥↑, ⌥↓ | Alt+↑, Alt+↓ |
+| Choose several notes in the list | ⌘ click, ⇧ click | Ctrl+click, Shift+click |
+| Choose all notes while choosing several | ⌘A | Ctrl+A |
+| Stop choosing notes | Escape | Escape |
+
+The shortcuts for cells work while the grid has focus. The menus in both editors show the shortcut beside each command.
+
+In a note, type **/** at the start of a line or list item to insert something and **[[** to link another note.
+
+To start writing from another tool, open search with **⌘K** or **Ctrl+K**, type **New note** and press **Enter**. Choose a notebook folder the first time.
+
 ## Developer Tools
 
 When the [tool list](developer-tools.md) has focus, use the arrow keys to switch tools or Home and End to jump to the first and last. Press Escape to close an open search or options panel, then Escape again to restore an expanded workspace.
@@ -64,6 +98,13 @@ These shortcuts apply only while the separate **QuireHut Browser** window has fo
 | Open or close split view | ⌘⇧S | Ctrl+Shift+S |
 | Zoom in / out / reset | ⌘+ / ⌘- / ⌘0 | Ctrl++ / Ctrl+- / Ctrl+0 |
 | Close panel, find bar, or cancel review | Escape | Escape |
+In [the request editor](developer-tools.md#api-studio), these keys work anywhere in the project.
+
+| Action | macOS | Windows and Linux |
+| --- | --- | --- |
+| Send the request | ⌘Enter | Ctrl+Enter |
+| Save the project | ⌘S | Ctrl+S |
+| Rename the chosen request in the list | F2 | F2 |
 
 ## Change a shortcut
 

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { directAction, familyOf } from '@/lib/navigate';
 import { searchTools } from '@/lib/search';
+import { DEV_TOOLS } from '@/lib/devtools';
 import { activeId, openReminder, openSearched, openTool, settings, tabs } from '@/lib/store';
 import { toolById } from '@/lib/tools';
 
@@ -30,6 +31,11 @@ describe('workspace shortcuts', () => {
       ['Excel to PDF', 'sheets-to-pdf'],
     ] as const)
       expect(searchTools(name)[0]).toMatchObject({ id, view: 'form' });
+  });
+  it('adds API Studio after the eight developer shortcuts', () => {
+    expect(DEV_TOOLS[8]).toMatchObject({ id: 'api', title: 'API Studio' });
+    expect(directAction('api studio')).toEqual({ tool: 'developer-tools', values: { utility: 'api' } });
+    expect(searchTools('API Studio')[0]?.id).toBe('developer-tools');
   });
 });
 

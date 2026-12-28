@@ -286,6 +286,7 @@ interface Results {
   notebook: unknown;
   officePreview: unknown;
   reminders: unknown;
+  apiStudio: unknown;
   runTool: unknown;
   previewRename: RenamePreviewItem[];
   applyRename: RenameUndoManifest;

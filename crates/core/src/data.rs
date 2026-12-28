@@ -706,3 +706,218 @@ pub struct SheetSelection {
     pub include_hidden: bool,
     pub include_filtered: bool,
 }
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export)]
+pub struct SampleDefinition {
+    pub seed: u32,
+    pub tables: Vec<SampleTable>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export)]
+pub struct SampleTable {
+    pub name: String,
+    pub rows: usize,
+    pub fields: Vec<SampleField>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export)]
+pub struct SampleField {
+    pub name: String,
+    pub kind: SampleKind,
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    pub empty: u8,
+    pub unique: bool,
+    pub reference: Option<String>,
+    pub choices: Vec<SampleChoice>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export)]
+pub enum SampleKind {
+    Sequence,
+    Uuid,
+    Code,
+    FirstName,
+    LastName,
+    Company,
+    Email,
+    Phone,
+    Address,
+    Text,
+    Integer,
+    Decimal,
+    Price,
+    Date,
+    After,
+    Boolean,
+    Choice,
+    Link,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export)]
+pub struct SampleChoice {
+    pub value: String,
+    pub weight: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export)]
+pub struct ApiProject {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub format: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub folders: Option<Vec<Vec<String>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub checks: Option<Vec<Vec<ApiCheck>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub groups: Option<Vec<ApiFolder>>,
+    pub name: String,
+    pub environments: Vec<ApiEnvironment>,
+    pub requests: Vec<ApiRequest>,
+    pub samples: SampleDefinition,
+    pub routes: Vec<MockRoute>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export)]
+pub struct ApiEnvironment {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub protected: Option<bool>,
+    pub name: String,
+    pub variables: Vec<ApiField>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export)]
+pub enum ApiField {
+    Plain {
+        name: String,
+        value: String,
+    },
+    /// The value exists only during the current session.
+    Secret {
+        name: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export)]
+pub struct ApiRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub sign_in: Option<ApiSignIn>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub fields: Option<Vec<ApiField>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub variables: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub timeout: Option<u16>,
+    pub name: String,
+    pub method: String,
+    pub address: String,
+    pub query: Vec<ApiField>,
+    pub headers: Vec<ApiField>,
+    pub body: String,
+    pub format: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export)]
+pub struct MockRoute {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub when: Option<Vec<ApiMockRule>>,
+    pub method: String,
+    pub path: String,
+    pub status: u16,
+    pub headers: Vec<ApiField>,
+    pub delay: u32,
+    pub body: String,
+    pub table: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export)]
+pub struct ApiCheck {
+    pub kind: String,
+    pub field: String,
+    pub value: String,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export)]
+pub struct ApiSignIn {
+    pub kind: String,
+    pub slot: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub header: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub username: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub client_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub token_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub authorize_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub scope: Option<String>,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export)]
+pub struct ApiFolder {
+    pub path: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub sign_in: Option<ApiSignIn>,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export)]
+pub struct ApiMockRule {
+    pub source: String,
+    pub field: String,
+    pub equals: String,
+}
+
+#[test]
+fn a_saved_secret_slot_cannot_contain_a_value() {
+    let slot = serde_json::json!({"kind":"secret","name":"token"});
+    let secret = serde_json::from_value::<ApiField>(slot.clone()).unwrap();
+    assert_eq!(serde_json::to_value(secret).unwrap(), slot);
+    let with_value = serde_json::json!({"kind":"secret","name":"token","value":"synthetic"});
+    assert!(serde_json::from_value::<ApiField>(with_value).is_err());
+}

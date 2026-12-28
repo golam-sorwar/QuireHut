@@ -657,7 +657,7 @@ onUnmounted(() => {
           class="link"
           @click="openTool('tables', usable)"
         >
-          Choose tables and columns first · Review in Data Studio
+          Choose tables and columns first · Review in Spreadsheet Studio
         </button>
         <p class="hint centre">{{ need || 'Runs on this computer. Your originals stay unchanged.' }}</p>
       </form>

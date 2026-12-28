@@ -62,7 +62,21 @@ Device details use local OS and processor metadata. The broker omits host names 
 
 File handles travel through the broker. The worker bounds UTF-8 reads and rejects XML document types and external entities. The editor treats text as data. Schema references are refused and generated code and SQL are never run. Copy and save are explicit and can include secrets. CSV export prefixes potential spreadsheet formulas with an apostrophe. Review exported data before opening it elsewhere.
 
+## Documents and notebooks
+
+For editable spreadsheets, the worker accepts a bounded list of cell changes and a numeric formula subset. It cannot follow a reference to another file or run a macro. Workbook copies may still contain macros, external links and hidden data. Imported formulas are protected from direct replacement. Replacement needs the original file grant, revision checks, a verified copy and a separate backup. Drafts are keyed to the source revision and sheet. Private response files are excluded from spreadsheet recovery.
+
+Worker processes read documents and create temporary preview PDFs. A preview is read-only. Exports check the input identity before publication. Linked notes use local file references checked by the broker. Private comments stay separate from the source file. Spreadsheet workers read data without executing macros. The windowed reader exports visible rows as CSV. For CSV and TSV input, a new Excel copy can include a calculation entered by the user. Source text stays data. The worker limits formulas to a restricted arithmetic grammar and checks the new workbook before publication. The notebook keeps Markdown and pictures under a selected folder. It checks revisions before saving edits and keeps deleted notes in that folder. Reminder notifications contain a generic message. Local recovery, version history and reminder files may contain sensitive text.
+
+Workers parse notebook imports before the user approves them. Import writes new notes. Undo checks their revisions before moving them to Deleted. A linked table stores a copy of the selected values in the note. Refresh requires a separate action.
+
+Word review preserves unedited parts of a document, including hidden text. A saved Word copy is not a redacted document. Letters omit a whole paragraph if it contains hidden runs. Check documents for private information before sharing.
+
 ## Developer Tools
+
+API Studio's local HTTP client and command line connect only to loopback. Other local programs can contact a running mock server or webhook inbox. Use synthetic records. The project and recovery formats keep only the names of secret slots. Treat ordinary request data, response downloads and chosen files as sensitive.
+
+The desktop connection gate is the exception for requests to other servers. Permission starts off. Only explicit sends, runs, connections and sign-ins may start traffic. The gate checks the destination against the requested origin, warns before unencrypted HTTP and requires certificate verification for HTTPS. Redirect handling is manual and bounded to ten hops. Changing scheme, host or port drops trust for the rest of the chain. Browser sign-in uses a loopback callback, state and PKCE. The worker imports bounded collections without executing scripts. The page never gains a general network permission.
 
 The desktop masks recognised values in ordinary log and environment reports even during a local reveal. The HAR export uses the full masked recording across filters and pages. Masking can miss private fields. JWT claims are unverified, and exporting them can expose personal information. A Wi-Fi code or its exported text can disclose the password.
 

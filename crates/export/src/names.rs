@@ -174,8 +174,7 @@ pub fn sanitise(name: &str) -> String {
 
 /// A short random token for private working names.
 pub fn unique_token() -> String {
-    use rand::Rng;
-    format!("{:016x}", rand::rng().random::<u64>())
+    format!("{:016x}", rand::random::<u64>())
 }
 
 /// `name (2).ext`, `name (3).ext`, …

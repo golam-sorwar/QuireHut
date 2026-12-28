@@ -22,6 +22,7 @@ describe('developer tools tidy list (DT-1)', () => {
       'codes',
       'design',
       'utilities',
+      'api',
     ]);
   });
 

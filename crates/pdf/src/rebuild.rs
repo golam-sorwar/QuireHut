@@ -373,7 +373,7 @@ fn erase(img: &mut RgbaImage, a: &Area, back: Matrix) -> Result<Option<Seen>> {
     // Pixels per point along the smaller side of the area.
     let m = back.0;
     let dots = (m[0].hypot(m[2]) * img.width() as f64).min(m[1].hypot(m[3]) * img.height() as f64);
-    let stem = (edge > 20.0 && dots > 1.0).then(|| 2.0 * body / edge / dots);
+    let stem = (edge > 20.0 && dots > 1.0).then_some(2.0 * body / edge / dots);
 
     // The soft edge of the letters goes too.
     let reach = (w.min(h) / 24).clamp(1, 6) as isize;

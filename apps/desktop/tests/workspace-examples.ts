@@ -1,32 +1,11 @@
-import type { NoteFile } from '@/bindings/NoteFile';
-import type { Reminder } from '@/bindings/Reminder';
 import type { WorkbookSummary } from '@/bindings/WorkbookSummary';
 import type { SheetContent } from '@/bindings/SheetContent';
 import type { SheetSelection } from '@/bindings/SheetSelection';
-
-export const note: NoteFile = {
-  id: 'n1',
-  title: 'Next meeting',
-  tags: ['work'],
-  pinned: false,
-  links: [],
-  text: 'Bring the forms.',
-  revision: 'r1',
-  modified: 1798329600000,
-};
-
-export const reminder: Reminder = {
-  id: 'r1',
-  title: 'Bring forms',
-  date: '2027-01-31',
-  time: null,
-  zone: 'Europe/Dublin',
-  repeat: 'monthly',
-  note: 'n1',
-  state: 'waiting',
-  laterUntil: null,
-  shown: [],
-};
+import type { OfficePreview } from '@/bindings/OfficePreview';
+import type { NoteFile } from '@/bindings/NoteFile';
+import type { Reminder } from '@/bindings/Reminder';
+import type { ApiProject } from '@/bindings/ApiProject';
+import type { SampleDefinition } from '@/bindings/SampleDefinition';
 
 export const book: WorkbookSummary = {
   name: 'orders.xlsx',
@@ -99,4 +78,80 @@ export const selection: SheetSelection = {
   heading: 3,
   includeHidden: false,
   includeFiltered: false,
+};
+export const preview: OfficePreview = {
+  name: 'letter.docx',
+  kind: 'docx',
+  warnings: [],
+  session: {
+    session: 'session-1',
+    name: 'letter.docx',
+    bytes: 1400,
+    version: 0,
+    undo: null,
+    redo: null,
+    dirty: false,
+    samePages: true,
+    warnings: [],
+    info: {
+      type: 'pdf',
+      pages: [{ width: 600, height: 800, rotation: 0, label: null }],
+      version: '1.7',
+      title: null,
+      author: null,
+      subject: null,
+      keywords: null,
+      language: null,
+      encrypted: false,
+      mayEdit: false,
+      signed: false,
+      tagged: false,
+      formFields: 0,
+      xfa: false,
+      scripts: 0,
+      attachments: [],
+      layers: [],
+      fonts: [],
+      outline: [],
+    },
+  },
+};
+export const note: NoteFile = {
+  id: 'n1',
+  title: 'Next meeting',
+  tags: ['work'],
+  pinned: false,
+  links: [],
+  text: 'Bring the forms.',
+  revision: 'r1',
+  modified: 1798329600000,
+};
+export const reminder: Reminder = {
+  id: 'r1',
+  title: 'Bring forms',
+  date: '2027-01-31',
+  time: null,
+  zone: 'Europe/Dublin',
+  repeat: 'monthly',
+  note: 'n1',
+  state: 'waiting',
+  laterUntil: null,
+  shown: [],
+};
+export const samples: SampleDefinition = {
+  seed: 42,
+  tables: [
+    {
+      name: 'orders',
+      rows: 2,
+      fields: [{ name: 'id', kind: 'sequence', min: 1, max: 100, empty: 0, unique: true, reference: null, choices: [] }],
+    },
+  ],
+};
+export const project: ApiProject = {
+  name: 'Orders',
+  environments: [{ name: 'Local', variables: [{ kind: 'secret', name: 'token' }] }],
+  requests: [],
+  samples,
+  routes: [],
 };

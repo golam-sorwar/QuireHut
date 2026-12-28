@@ -27,7 +27,7 @@ QuireHut is a desktop application for PDFs and pictures. Three promises decide e
 | Place | Holds | Must not |
 | --- | --- | --- |
 | `crates/core` | Operations, page selections, units, warnings, errors, recipes. Plain data | Read files or depend on another crate here |
-| `crates/mail` | Local email sandbox: SMTP capture on loopback, SQLite message store, MIME parsing, validation, simulations and the local REST API | Deliver mail, open external links, use the network beyond loopback, or know about the page |
+| `crates/mail` | Email Sandbox with local SMTP, SQLite, MIME, validation, simulations and REST. API Studio’s user-started loopback mock server and local HTTP client | Deliver mail, open external links, use the network beyond loopback, or know about the page |
 | `crates/pdf` | Reading, drawing, editing and checking PDFs | Know about windows, sessions or paths |
 | `crates/imaging` | Pictures: decoding, geometry, colour, encoding | The same |
 | `crates/resize` | Resampling pictures. Kept apart because it takes long to compile | Depend on other crates here |
@@ -41,9 +41,11 @@ QuireHut is a desktop application for PDFs and pictures. Three promises decide e
 | `crates/harness` | Serves the real page to a browser for tests | Be packaged |
 | `apps/desktop/src` | The page: `views` are screens, `editor` the PDF editor, `markdown` the Markdown workspace, `lib` logic without markup | Hold paths, or reach files or the network |
 | `apps/desktop/src/bindings` | Types generated from Rust | Be edited by hand |
-| `apps/desktop/src-tauri` | The window, menus, packaging and a separately launched Browser with reviewed destinations | Have document logic |
+| `apps/desktop/src-tauri` | The window, menus, packaging the separately launched Browser with reviewed destinations and the API Studio connection gate in `src/api_send.rs` | Have document logic or give the page direct network access |
 | `tests/ui` | Complete workflows in a browser | |
 | `scripts` | `setup`, `dev`, `test`, `package`, `notices`, `languages`, `models`, `mail-support`, `spam-rules`, `measure`, `measure-browser`, `browser-fixture`, `growth`, `rules`, `size-guard`, `tesseract`, `ffmpeg`, `ffmpeg-recipe`, `build-log`, `installer-art`, `collect`, `release-meta`, `updates`, `download`, `installer-download`, `try-package`, `mac-build-tools`; checks: `platform-clippy`, `test-cli`, `test-linux-setup`, `test-offline`, `test-publish`, `check-agent-docs` | |
+
+API Studio is the exception for user-directed requests to other servers. Keep it off by default. Allow only explicit Send, Run, Connect or Sign in actions through the desktop gate. Review destinations, verify certificates and strip credentials across origins. Test with loopback peers only. Keep the command line, mail client, mock server and webhook inbox local. Never run imported scripts or persist secret values.
 
 Do not add a crate, a top-level folder or a dependency when an existing one will do. A new dependency needs a permissive licence, must work offline, and is followed by `node scripts/notices.mjs`.
 

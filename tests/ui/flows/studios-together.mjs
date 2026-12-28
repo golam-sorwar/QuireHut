@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { join } from 'node:path';
 
 /** Each way from one studio to another, up to the file that is saved at its end. Another program reads those files. */
@@ -78,6 +79,53 @@ print(json.dumps([r[:wide] for r in rows if any(v is not None for v in r)]))`,
     ['Rye bread', '012'],
   ]);
   assert.equal(readFileSync(join(folder, 'Shopping.md'), 'utf8'), written);
+
+  // An answer of a server goes to a note without its secrets, and to a sheet.
+  const body = JSON.stringify([
+    { ref: '0042', city: 'Cork', access_token: 'kept-out-4711' },
+    { ref: '0043', city: 'Galway', access_token: 'kept-out-4712' },
+  ]);
+  const server = createServer((_, res) => res.writeHead(200, { 'Content-Type': 'application/json' }).end(body));
+  await new Promise((done) => server.listen(0, '127.0.0.1', done));
+  try {
+    await page.locator('nav').getByRole('button', { name: 'Home', exact: true }).first().click();
+    await tool('Developer Tools');
+    await view()
+      .getByRole('tab', { name: /API Studio/ })
+      .click();
+    await button('New project').click();
+    await view()
+      .getByLabel('Address', { exact: true })
+      .fill('http://127.0.0.1:' + server.address().port + '/visits');
+    await press('Send request');
+    await send('Notes & Reminders');
+    const add = page.getByRole('dialog', { name: 'Add to note' });
+    await add.getByLabel('Note title').fill('Visits from the server');
+    await button('Add to note', add).click();
+    await until(() => notes().some((text) => text.includes('"city": "Galway"')), 'the answer is in a note');
+    const saved = notes().find((text) => text.includes('Galway'));
+    assert.match(saved, /```json\n\[\n {2}\{\n {4}"ref": "0042"/);
+    assert.ok(!notes().some((text) => text.includes('kept-out')), 'no secret reaches a note');
+    await shot('together-answer-note');
+    await button(/^Back to /, page).click();
+    await send(/^Spreadsheet Studio/);
+    await pane()
+      .getByRole('gridcell')
+      .filter({ hasText: /^0042$/ })
+      .first()
+      .waitFor();
+    await saveSheet(join(out, 'Visits.xlsx'), true);
+    assert.deepEqual(
+      cells(join(out, 'Visits.xlsx')).map((row) => row.slice(0, 2)),
+      [
+        ['ref', 'city'],
+        ['0042', 'Cork'],
+        ['0043', 'Galway'],
+      ],
+    );
+  } finally {
+    server.close();
+  }
 
   // A cell and some words of a document become tasks with a date and a way back.
   const plan = join(home, 'Plan.csv');

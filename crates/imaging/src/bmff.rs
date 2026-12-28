@@ -609,8 +609,8 @@ fn track<'a>(file: &'a [u8], mut b: Bytes<'a>) -> Result<Track<'a>> {
 
 /// The visible part in whole pixels. None when the numbers make no sense.
 fn clip(c: &[u32; 8], w: u32, h: u32) -> Option<(u32, u32, u32, u32)> {
-    let part = |n: u32, d: u32| (d != 0).then(|| n as f64 / d as f64);
-    let signed = |n: u32, d: u32| (d != 0).then(|| n as i32 as f64 / d as f64);
+    let part = |n: u32, d: u32| (d != 0).then_some(n as f64 / d as f64);
+    let signed = |n: u32, d: u32| (d != 0).then_some(n as i32 as f64 / d as f64);
     let (cw, ch) = (part(c[0], c[1])?, part(c[2], c[3])?);
     let (ox, oy) = (signed(c[4], c[5])?, signed(c[6], c[7])?);
     let (x, y) = ((w as f64 - cw) / 2.0 + ox, (h as f64 - ch) / 2.0 + oy);

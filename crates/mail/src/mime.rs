@@ -616,6 +616,10 @@ fn extract_links(html: &str, text: &str) -> Vec<ExtractedLink> {
     out
 }
 
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 pub fn parse_mail(raw: &[u8]) -> ParsedMail {
     let (headers, body) = split_headers(raw);
     let mut mail = ParsedMail {
@@ -724,7 +728,7 @@ pub fn parse_mail(raw: &[u8]) -> ParsedMail {
         h.update(a.filename.as_bytes());
         h.update(&a.data);
     }
-    mail.fingerprint = format!("{:x}", h.finalize());
+    mail.fingerprint = hex(&h.finalize());
     mail
 }
 

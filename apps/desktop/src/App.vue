@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { apiFrame } from '@/components/devtools/api/frame';
 import BackToSource from '@/components/work/BackToSource.vue';
 import ReminderClock from '@/notes/reminders/ReminderClock.vue';
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, useTemplateRef, watch } from 'vue';
@@ -66,7 +67,9 @@ const pins = computed(() =>
 const narrow = ref(false),
   inCare = computed(() => active.value.kind === 'tool' && active.value.tool === 'system-care'),
   inStudio = computed(
-    () => active.value.kind === 'tool' && ['document-studio', 'data-studio', 'notes'].includes(active.value.tool),
+    () =>
+      !!apiFrame.value ||
+      (active.value.kind === 'tool' && ['document-studio', 'data-studio', 'notes'].includes(active.value.tool)),
   ),
   collapsed = computed(() => inStudio.value || inCare.value || settings.sidebarCollapsed || narrow.value),
   showAmbient = computed(() => {

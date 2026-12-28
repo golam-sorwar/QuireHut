@@ -167,11 +167,11 @@ fn laptop_charge() -> Option<Battery> {
     let mut status = SYSTEM_POWER_STATUS::default();
     // SAFETY: both structures are initialized writable outputs for the calls.
     // The fallback requires evidence of a laptop, never an attached UPS alone.
-    if !unsafe { GetPwrCapabilities(&mut system) }
-        || !system.LidPresent
-        || !system.SystemBatteriesPresent
-        || system.BatteriesAreShortTerm
-        || system.UpsPresent
+    if unsafe { GetPwrCapabilities(&mut system) } == 0
+        || system.LidPresent == 0
+        || system.SystemBatteriesPresent == 0
+        || system.BatteriesAreShortTerm != 0
+        || system.UpsPresent != 0
         || unsafe { GetSystemPowerStatus(&mut status) } == 0
         || status.BatteryFlag & 128 != 0
         || status.BatteryLifePercent > 100

@@ -1,5 +1,31 @@
 # Local engine checks
 
+## Desktop workspaces on macOS
+
+On an Apple silicon Mac, the page files and the debug desktop, worker and command line executables totalled 271,598,756 bytes before the workspace changes and 278,052,770 bytes afterwards. Compressing each file separately with Node’s default gzip settings gave 72,032,854 and 73,347,545 bytes. The first build used the original Computer Care base. The second includes subsequent changes from that branch. Neither measurement includes installer packaging or signing.
+
+The local Chromium harness reloaded Home five times per build. The median time from navigation to the first visible main heading was 375.8 ms before and 52.6 ms afterwards. These warm reloads depend on cache state and other work on the computer. They do not measure a cold desktop launch.
+
+## Spreadsheet Studio on macOS
+
+A debug run of `node tests/ui/run.mjs workbook-million` used a CSV with a heading and one million data rows in two columns. The first cells appeared after 252 ms and indexing finished after 387 ms. A keyboard edit to the last row took 129 ms, undo 47 ms, redo 24 ms and Excel save with verification 6,875 ms. At those six points the three worker processes together used 101, 120, 114, 81, 81 and 51 MiB of resident memory. These samples include shared pages and exclude the browser and harness. They do not measure peak memory. A separate reader checked each saved row after the timed save.
+
+On 27 December 2026, an 11-core M3 Pro with 18 GiB of memory ran `FF_PROFILE=debug node scripts/measure.mjs --sheets` and the same command with `--long`. Local tests ran in parallel. Each command generated its own CSV with ten columns and one million orders plus headings. The [timings](performance.md#spreadsheet-studio) include local requests through the broker. The search used an eight-digit order code. Sorting used quantity and campus. Totals for the two summaries were 3,000,000 units and 3,750,000 after pricing. The memory sample sums resident sizes of the harness and its direct children after indexing. The extended run created a new workbook with one million formulas, opened it again and indexed a second CSV with five million orders.
+
+In a separate browser run, `FF_MILLION_ROWS=1 node tests/ui/run.mjs spreadsheet-calculate` opened a seven-column CSV with a million orders in 1.884 s. After filtering the list to 500,000 rows, calculation and summary took 2.562 s. Writing and checking the new Excel copy took 9.976 s. An independent reader checked cell types and leading zeros. A second pass checked every formula address and cached amount in the output column. The original CSV hash was unchanged.
+
+The `answer-sheet` workflow with `FF_MILLION_ROWS=1` served a JSON array with a padded identifier and quantity over loopback. The timed interval started after the initial answer arrived and ended when the last rows became visible in the grid. The transfer took 3,432 ms. The largest page response measured for API and table commands was 78,748 bytes.
+
+With workbook editing, Word formatting and the response transfer included, the built page and three debug executables totalled 291,304,682 bytes or 76,061,930 bytes after compressing each file separately. The preceding build measured 288,466,486 bytes and 75,516,029 compressed bytes. The median of five warm Home reloads was 36 ms, compared with 44.8 ms in the preceding run. These measurements exclude the installer. Load on the machine varied.
+
+## API Studio on macOS
+
+With history enabled, a debug build received a 104,857,600-byte binary response over loopback in 44, 130 and 199 ms. The timer covered the private file write and serialising the first 64 KiB for the page. Other builds ran during this test. It used synthetic data without secret patterns and did not time durable storage or a separate download.
+
+On the combined build, five more loopback runs took 103, 54, 99, 34 and 37 ms through the first response window. The median was 54 ms. After timing, the harness requested the last 64 KiB of every file. Both windows matched the original bytes on all five runs.
+
+Using the same size calculation as the desktop workspaces above, the API build measured 283,468,696 bytes or 74,440,692 bytes compressed. Adding the workbook, document and notebook changes brought the combined total to 285,750,280 bytes or 74,935,347 bytes compressed. The median of five warm Home reloads on the combined build was 37.9 ms. These are development builds.
+
 ## Desktop assets
 
 Using the same desktop production build on macOS, the entry script fell from 395.93 to 357.41 kB. The entire built page grew from 8,083,109 to 8,189,791 bytes against `8de35da`. The latter count includes styles, pictures and views loaded on demand. Installer sizes need separate measurements for each system.

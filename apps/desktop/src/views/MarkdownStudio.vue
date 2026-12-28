@@ -37,7 +37,11 @@ async function open(f: OpenedFile) {
 }
 async function pick() {
   try {
-    const [first, ...rest] = await call('pickFiles', { many: true, kinds: ['document'] });
+    const [first, ...rest] = await call('pickFiles', {
+      many: true,
+      kinds: ['document'],
+      only: ['md', 'markdown', 'mdown', 'mkd', 'txt'],
+    });
     for (const f of rest) openTool('markdown-studio', [f]);
     if (first) await open(first);
   } catch (e) {

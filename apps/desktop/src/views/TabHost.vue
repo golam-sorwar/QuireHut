@@ -38,13 +38,13 @@ const asked = props.tab.kind === 'tool' && props.tab.tool === 'command' ? props.
 const command = asked
   ? understand(String(asked.text), capabilities.value?.ocrLanguages ?? [], settings.ocrLanguages).commands[Number(asked.option)]
   : undefined;
-const devIds = new Set(['structured', 'codegen', 'text', 'utilities', 'logs-env', 'http-jwt', 'design', 'codes', 'email']);
+const devIds = new Set(['structured', 'codegen', 'text', 'utilities', 'logs-env', 'http-jwt', 'design', 'codes', 'email', 'api']);
 function devTool(
   tab: Tab,
-): 'structured' | 'codegen' | 'text' | 'utilities' | 'logs-env' | 'http-jwt' | 'design' | 'codes' | 'email' | undefined {
+): 'structured' | 'codegen' | 'text' | 'utilities' | 'logs-env' | 'http-jwt' | 'design' | 'codes' | 'email' | 'api' | undefined {
   const id = tab.kind === 'tool' ? String(tab.values?.utility ?? '') : '';
   return devIds.has(id)
-    ? (id as 'structured' | 'codegen' | 'text' | 'utilities' | 'logs-env' | 'http-jwt' | 'design' | 'codes' | 'email')
+    ? (id as 'structured' | 'codegen' | 'text' | 'utilities' | 'logs-env' | 'http-jwt' | 'design' | 'codes' | 'email' | 'api')
     : undefined;
 }
 const form = computed(() => {

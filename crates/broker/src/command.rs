@@ -980,6 +980,9 @@ pub enum Command {
         #[ts(type = "Record<string, string>")]
         replacements: serde_json::Value,
     },
+    ApiStudio {
+        ask: Box<crate::ApiStudioAsk>,
+    },
     OfficePreview {
         ask: Box<crate::OfficePreviewAsk>,
     },
@@ -1106,4 +1109,20 @@ pub struct RecipeList {
     pub recipes: Vec<SavedRecipe>,
     /** Files that could not be read. */
     pub damaged: Vec<String>,
+}
+
+#[test]
+fn workspace_commands_accept_handles_and_reject_paths() {
+    use serde_json::{from_value, json};
+    for (name, ask) in [
+        ("officePreview", json!({"act":"open", "handle":"office-id"})),
+        ("apiStudio", json!({"act":"open", "handle":"project-id"})),
+        ("notebook", json!({"act":"read", "id":"note-id"})),
+        ("reminders", json!({"act":"list"})),
+    ] {
+        let mut command = json!({"do":name, "ask":ask});
+        assert!(from_value::<Command>(command.clone()).is_ok());
+        command["ask"]["path"] = json!("elsewhere");
+        assert!(from_value::<Command>(command).is_err());
+    }
 }

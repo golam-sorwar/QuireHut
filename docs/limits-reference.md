@@ -27,6 +27,89 @@ The [everyday page](limits.md) lists the limits people meet. This one names ever
 | Six favourites | Any number |
 | 1,000% in a batch | 2,000%, as elsewhere |
 
+## Spreadsheet Studio, notes and API Studio
+
+| Limit | Kind | Source | If you need more |
+| --- | --- | --- | --- |
+| Indexed cell windows up to 512 rows, 256 columns and 16,384 cells | display | `crates/worker/src/table.rs` `rr.len() > 512` | Request another window |
+| 10,000 individual edits and 898,000 bytes of cell edits per sheet | safety measure | `crates/worker/src/table/changes.rs` `self.entries.len() > 10000` and `check_message(&edits, 898_000)` | Save and reopen a copy |
+| 200 undo steps per sheet | display | `crates/worker/src/table/changes.rs` `KEPT: usize = 200` | Save intermediate copies |
+| 128 layout steps and 512 links or comments per workbook save | safety measure | `crates/convert/src/workbook/edit/metadata.rs` `(&mut self.other, 128)` and `(&mut self.small, 512)` | Save intermediate copies |
+| 32 changed sheets per batch | safety measure | `crates/convert/src/workbook/edit.rs` `batch.len() > 32` and `crates/convert/src/workbook/stream_save.rs` `sheets.len() > 32` | Save fewer sheets together |
+| 32 MiB workbook input and 900,000 bytes of parameters for a regular edit | safety measure | `crates/convert/src/workbook/edit.rs` `data.len() > SIZE` and `len() > 900_000` | For large Excel files use streamed cell edits across up to 32 sheets |
+| Streamed Excel row buffer up to 16 MiB | safety measure | `crates/convert/src/workbook/stream_save.rs` `MAX_ROW: usize = 16 << 20` | Split extremely wide rows |
+| Dropdown list up to 255 UTF-16 units including separators | format limit | `crates/convert/src/workbook/edit/rules.rs` `joined.encode_utf16().count() > 255` | Use shorter choices |
+| 1,000,000 cells for all colour rules of a sheet together | display | `crates/convert/src/workbook/aside.rs` `CELLS: usize = 1_000_000` | Later rules are kept in the file and not shown |
+| 50,000 groups of cells for all checks of a sheet | safety measure | `crates/convert/src/workbook/aside.rs` `GROUPS: usize = 50_000` | Use one check for cells that stand together |
+| 1,000 page breaks and 1,000 pages for a fitted print | safety measure | `crates/convert/src/workbook/edit/page.rs` `v.len() <= 1000` and `a <= 1000 && b <= 1000` | Change them in Excel. What was not changed stays as it is |
+| 200 changes to rules, checks, names, protection, pages and new sheets, or 1 GiB of working copies | safety measure | `crates/worker/src/table/changes.rs` `STAGES: usize = 200` and `STAGED: u64 = 1 << 30` | Save a copy and go on there |
+| Up to 50,000 cells and 1,000 pages in one print | safety measure | `apps/desktop/src/spreadsheet/LargeWorkbook.vue` `count * columns.length > 50000` and `apps/desktop/src/spreadsheet/pages.ts` `plan.pages.length > 1000` | Print a smaller part |
+| Paste special for up to 10,000 copied cells | safety measure | `apps/desktop/src/spreadsheet/LargeWorkbook.vue` `h * w > 10000` | Copy a smaller part |
+| Split text and remove duplicates for up to 10,000 cells and 50 parts | safety measure | `apps/desktop/src/spreadsheet/TidyPanel.vue` `rows * props.columns > 10000` and `most > 50` | Choose fewer rows, or use Clean for a text table |
+| 1,024 bytes per formula and up to 24 nested evaluations | safety measure | `crates/convert/src/workbook/edit/calculate.rs` `self.visiting.len() >= 24` and `expr.len() > 1024` | Shorten the expression or split the calculation |
+| Up to 10 decimals in a cell format | safety measure | `crates/convert/src/workbook/edit/styles.rs` `places > 10` | The cell keeps its full value |
+| Up to 10,000 cells in an array result | safety measure | `crates/convert/src/workbook/edit/calculate.rs` `input.items.len() > 10000` | Choose a smaller result range |
+| Up to 1,000 individual formula warnings | display | `crates/convert/src/workbook/edit/calculate.rs` `marked.len() < 1000` | Recalculate the workbook in Excel |
+| One large CSV or TSV formula fill up to worksheet row 1,048,576 and 64 MiB of result text | safety measure | `crates/convert/src/workbook/store/fill.rs` `end >= 1048576` and `self.bytes.len() > 64 << 20` | Split the input and keep original order |
+| Clean copy up to 24 steps and 64 additional files | safety measure | `crates/worker/src/table/shape.rs` `steps.len() > 24` and `files.len() > 64` | Split the operation |
+| Each additional source up to 64 MiB | safety measure | `crates/worker/src/table/shape.rs` `file.metadata()?.len() > 64 << 20` | Split the source |
+| Reshape up to 1,024 columns, 2,100,000 cells and 48 MiB of values | safety measure | `crates/worker/src/table/shape.rs` `names.len() > 1024` and `row.len() > 2_100_000` | Filter before reshaping |
+| Up to 12 groups with totals in a summary chart | display | `apps/desktop/src/spreadsheet/SummaryChart.vue` `slice(0, 12)` | Filter the summary |
+| Excel chart writer up to 1,000 labels and 12 series | safety measure | `crates/convert/src/workbook/edit/chart.rs` `!(1..=1000).contains(&n)` and `!(1..=12).contains(&series)` | Reduce the series or labels |
+| Excel value export up to 1,048,576 rows and 16,384 columns | format limit | `crates/convert/src/workbook/give_back.rs` `self.cols.len() > 16384` and `self.rows.len() > 1048576` | Split the selection |
+| Printable PDF up to 32 columns and 120,000 cells | safety measure | `crates/convert/src/workbook/give_back.rs` `rows.len().saturating_mul(cols.len()) > 120_000` | Export smaller selections |
+| 64 local drafts shared by sheets and Word documents for up to seven days | safety measure | `crates/broker/src/sheet/draft.rs` `count >= 64` and `7 * 86400` | Save or discard earlier drafts |
+| 1 MiB per sheet draft and 8 MiB per Word draft | safety measure | `crates/broker/src/sheet/draft.rs` `8 << 20 } else { 1 << 20` | Save a copy if recovery is unavailable |
+| Tables up to 100 rows, 16 columns, 1,000 cells and 512 KiB of text in a Word copy | safety measure | `crates/convert/src/words/table.rs` `cols * self.rows.len() > 1000` and `sum::<usize>() > 512 << 10` | Split the table |
+| Up to 64 saved searches per notebook | safety measure | `crates/broker/src/notebook/preferences.rs` `searches.len() <= 64` | Remove a saved search |
+| Response to sheet up to 100 MiB, 512 record fields and 50 million cells | safety measure | `crates/worker/src/api_table.rs` `LIMIT: usize = 100 << 20` and `columns.len().saturating_mul(count) > 50_000_000` | Choose fewer records |
+| Indexed CSV and TSV input up to 1 GiB | safety measure | `crates/convert/src/workbook/store.rs` `MAX_BYTES: usize = 1 << 30` | Split the file |
+| Indexed tables up to five million rows | safety measure | `crates/convert/src/workbook/store.rs` `MAX_ROWS: usize = 5_000_000` | Split the input |
+| Private page notes up to 300 characters | safety measure | `crates/broker/src/places.rs` `MAX_NOTE_CHARS: usize = 300` | Link a notebook entry |
+| Calendar files up to 2 MiB | safety measure | `crates/worker/src/calendar.rs` `LIMIT: usize = 2 * 1024 * 1024` | Split the calendar |
+| Standard spreadsheet preview up to 256 MiB | safety measure | `crates/convert/src/workbook.rs` `MAX_BYTES: usize = 256 << 20` | Split the workbook |
+| Five million cells | safety measure | `crates/convert/src/workbook.rs` `MAX_CELLS: usize = 5_000_000` | Split the sheet |
+| Word copy input up to 32 MiB | safety measure | `crates/convert/src/words.rs` `b.len() > 32 << 20` | Split the document |
+| 12 MiB main XML part, 10,000 paragraphs and objects and 2 MiB of block text | safety measure | `crates/convert/src/words.rs` `src.len() > 12 << 20`, `blocks.len() > 10000` and `sum::<usize>() > 2 << 20` | Split the document |
+| Up to 100,000 Word runs and 4 MiB of expanded link and footnote text | safety measure | `crates/convert/src/words/rich.rs` `count > 100_000` and `4usize << 20` | Reduce repeated links and notes |
+| Up to 10,000 runs per rewritten paragraph | safety measure | `crates/convert/src/words/rich.rs` `block.runs.len() > 10000` | Split the paragraph |
+| Links up to 2,048 bytes and footnotes up to 4,096 bytes | safety measure | `crates/convert/src/words/rich.rs` `s.len() > 2048` and `text.len() > 4096` | Shorten the target or note |
+| Nine list levels | format limit | `crates/convert/src/words/lists.rs` `list.level > 8` | Reduce nesting |
+| A4, Letter or Legal with 15–45 mm margins | safety measure | `crates/convert/src/words/page.rs` `!(15..=45).contains(&paper.margin)` | Use a supported size and margin |
+| 120 characters per simple header or footer | safety measure | `crates/convert/src/words/page.rs` `text.chars().count() > 120` | Shorten the wording |
+| Eight pictures added per Word copy | safety measure | `crates/convert/src/words.rs` `pictures > 8` | Open the saved copy to add more |
+| 200 undo steps in the Word editor | display | `apps/desktop/src/words/editor.ts` `back.value.slice(-199)` | Save intermediate copies |
+| Pasted text up to 2,000,000 UTF-16 units and 10,000 rows | safety measure | `apps/desktop/src/words/runs.ts` `text.length > 2_000_000` and `rows.length > 10000` | Paste in parts |
+| Pasted formatting up to 524,288 UTF-16 units of HTML, 10,000 nodes, 48 levels and 4,096 text segments | safety measure | `apps/desktop/src/words/clipboard.ts` `html.length > 512 * 1024` | Larger fragments fall back to plain text |
+| 1,000 letters per list | safety measure | `crates/convert/src/words/letters.rs` `table.rows.len() > 1000` | Use another list |
+| 400 row groups per summary | display | `crates/convert/src/workbook/summary.rs` `convention), 400` | Filter the rows |
+| 24 column groups per summary | display | `crates/convert/src/workbook/summary.rs` `WIDTH: usize = 24` | Choose fewer columns |
+| 32 MiB note import | safety measure | `crates/convert/src/notes_import.rs` `MAX: usize = 32 << 20` | Split the export |
+| 2,000 imported notes | safety measure | `crates/convert/src/notes_import.rs` `COUNT: usize = 2_000` | Import several batches |
+| 50 previous versions per note | safety measure | `crates/broker/src/notebook/versions.rs` `KEEP: usize = 50` | Keep a separate copy |
+| 200 cells per linked table | safety measure | `crates/worker/src/table.rs` `height * width > 200` | Link a smaller selection |
+| 20,000 notes | safety measure | `crates/broker/src/notebook.rs` `NOTES: usize = 20_000` | Archive older notes |
+| Notebook up to 128 MiB | safety measure | `crates/broker/src/notebook.rs` `BOOK_BYTES: u64 = 128 << 20` | Archive older notes |
+| Note body up to 2 MiB | safety measure | `crates/broker/src/notebook.rs` `BODY: usize = 2 << 20` | Split the note |
+| Pasted or dropped picture up to 8 MiB | safety measure | `crates/broker/src/notebook.rs` `PICTURE: usize = 8 << 20` | Scale down first |
+| 10,000 reminders | safety measure | `crates/broker/src/reminders.rs` `reminders.len() >= 10000` | Edit a reminder |
+| An API answer of 100,000 characters in a note | safety measure | `apps/desktop/src/components/devtools/api/answerText.ts` `most = 100_000` | Open it as a sheet or save it as a file |
+| 100,000 sample rows | safety measure | `crates/convert/src/devtools/sample.rs` `MAX_ROWS: usize = 100_000` | Work in batches |
+| Five million sample cells | safety measure | `crates/convert/src/devtools/sample.rs` `MAX_CELLS: usize = 5_000_000` | Use fewer fields |
+| Sample input up to 2 MiB | safety measure | `crates/convert/src/devtools/sample.rs` `SHAPE_BYTES: usize = 2 << 20` | Select a shorter example |
+| Project up to 4 MiB | safety measure | `crates/broker/src/api_studio.rs` `bytes.len() > 4 << 20` | Use smaller example bodies |
+| 200 mock routes | safety measure | `crates/mail/src/mock.rs` `routes.len() > 200` | Split the project |
+| 200 recent requests | display | `crates/mail/src/mock.rs` `activity.truncate(200)` | Check activity as you test |
+| Typed request body up to 1 MiB | safety measure | `crates/mail/src/local_client.rs` `r.body.len() > 1 << 20` | Send a smaller example |
+| Collection import up to 2 MiB | safety measure | `crates/worker/src/api_import.rs` `LIMIT: usize = 2 << 20` | Split the collection |
+| File and response up to 100 MiB each | safety measure | `crates/broker/src/api_transfer.rs` `MAX: u64 = 100 << 20` | Transfer smaller parts |
+| 500 history entries | display | `crates/broker/src/api_history.rs` `LIMIT: usize = 500` | Save a report |
+| 10,000 requests and 50 concurrent rows | safety measure | `apps/desktop/src/components/devtools/api/runner.ts` `runLimit = 10000` | Split the input |
+| Local CLI data file up to 8 MiB and 10,000 requests across all rows | safety measure | `crates/cli/src/api.rs` `input.path.metadata()?.len() > 8 << 20` and `saturating_mul(count) > 10000` | Use smaller batches |
+| Up to 256 CLI data columns, 128 bytes per heading and 1 MiB per cell | safety measure | `crates/cli/src/api.rs` `names.len() > 256` and `cell.len() > 1 << 20` | Keep only needed columns and shorten large values |
+| 10,000 live messages or 32 MiB | display | `apps/desktop/src-tauri/src/api_live.rs` `b.rows.len() > 10000` | Save messages before older ones expire |
+| One live message up to 1 MiB | safety measure | `apps/desktop/src-tauri/src/api_live.rs` `MAX: usize = 1 << 20` | Send smaller messages |
+
 ## Email Sandbox
 
 | Limit | Kind | Where | Why, and what to do |

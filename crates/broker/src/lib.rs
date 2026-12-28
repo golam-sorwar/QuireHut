@@ -86,12 +86,17 @@ pub struct Places {
 }
 mod preview;
 pub use preview::Preview;
-
 mod notebook;
 pub use notebook::NotebookAsk;
 mod reminders;
 pub use reminders::RemindersAsk;
-
 mod office_preview;
 mod word_draft;
 pub use office_preview::OfficePreviewAsk;
+mod api_history;
+mod api_studio;
+pub use api_studio::ApiStudioAsk;
+
+mod api_transfer;
+pub use api_transfer::{ApiBody, ApiOperation, ApiSink, ApiUpload};
+pub use ff_mail::local_client::Redactor as ApiRedactor;

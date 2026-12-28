@@ -38,6 +38,22 @@ You can open JFIF pictures as JPEGs. Icons can contain several sizes. QuireHut o
 
 ## Documents
 
+[Document Studio](help.md#document-studio) can edit selected words in a DOCX copy, including words with different fonts or colours in the same paragraph. Add links, footnotes, nested lists, tables and pictures. You can edit regular Word tables and change page settings in documents with one simple section. A contents list follows the headings and is saved as a Word field with page numbers.
+
+Paste from Word or a web page to keep simple bold, italic and underlined text and supported links. If the formatting cannot be matched to the copied words, QuireHut uses plain text. Paste a block of spreadsheet cells to make a table.
+
+Create letters from a CSV, TSV or XLSX list. Review comments and suggestions travel in Word copies. PDF and text exports use the proposed words.
+
+[Spreadsheet Studio](help.md#data-studio) opens CSV, TSV, XLSX, XLSM and ODS files. Start a blank workbook or edit cells directly. An edited CSV, TSV or single ODS sheet saves as a new XLSX workbook. For ODS, the copy contains the values and your changes. The original keeps its formulas, formatting and other sheets. Formatting you add to cells is saved in the Excel copy. For Excel files, **Save a copy** keeps supported workbook features and can preserve other sheets and charts. A macro workbook stays in XLSM format. QuireHut never runs macros.
+
+**Export** saves the values from all rows and columns, the visible ones or selected cells. Choosing all includes hidden data. Choose CSV, Excel, JSON, Markdown, HTML, SQL or a PDF for printing. You can repeat headings and set page breaks in the PDF. Use **Save a copy** to keep formulas. A summary chart can be saved as an editable chart with its data in a new Excel workbook. Reshaping or joining tables produces a separate CSV copy.
+
+[Document Studio](help.md#document-studio) previews DOCX, PPTX, ODT, RTF, plain text and local HTML. Older Word, PowerPoint and Excel files and ODP presentations need LibreOffice. Save a PDF copy or export plain text or Markdown.
+
+[Notes & Reminders](help.md#notes-and-reminders) uses Markdown files and a separate folder for pictures. A note can be saved as PDF, Word, a web page or Markdown. Import accepts Markdown, Evernote ENEX, Google Keep JSON and ZIP exports of Keep or Notion Markdown. Dated tasks can use calendar files ending in .ics. [The request editor](developer-tools.md#api-studio) uses JSON project files. It can import cURL, Postman 2.1, Insomnia, OpenAPI 3 in JSON or YAML, and HAR. Review skipped items before replacing a project. Sample rows can be saved as JSON, JSON Lines, CSV, Excel or SQL text.
+
+A local request test can use rows from a CSV, TSV or XLSX file. Save the results as a JUnit report in XML. The report lists each row and request by number and leaves out addresses and message contents.
+
 | From | To | How |
 | --- | --- | --- |
 | Word (.docx), Excel (.xlsx), PowerPoint (.pptx), CSV, RTF, OpenDocument text and spreadsheets | PDF | Built in. If LibreOffice is on the computer, it is used instead because it keeps more of the layout |

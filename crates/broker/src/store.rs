@@ -107,6 +107,8 @@ pub struct Broker {
     /// Comparisons and data tools, which may take minutes, so that nothing else waits for them.
     pub(crate) compares: Viewer,
     // A cancelled sheet must not interrupt a document preview or comparison.
+    samples: Viewer,
+    sample_job: Mutex<Option<(String, bool)>>,
     sheets: Viewer,
     /// Held while the reminders are written. Knows the ids that notes had before they got one of their own.
     pub(crate) reminder_write: Mutex<HashMap<String, String>>,
@@ -128,7 +130,11 @@ pub struct Broker {
     /// What a rename cut off by a crash got back at this start, until the window has been told.
     restored: Mutex<ff_export::rename::Restored>,
     pub(crate) watch_state: Mutex<watch::Tracker>,
+    pub(crate) api_files: Mutex<HashMap<String, (PathBuf, Identity)>>,
     pub(crate) api_draft: Mutex<()>,
+    pub(crate) api_history: crate::api_history::ApiHistory,
+    pub(crate) api_transfer: crate::api_transfer::Transfers,
+    pub(crate) mock: Mutex<Option<ff_mail::mock::Mock>>,
     /// The mailbox of the Email Sandbox, once it could be opened. See [`Self::mail`].
     mail: Mutex<Option<Arc<ff_mail::MailService>>>,
     pub(crate) program: Program,
@@ -322,6 +328,7 @@ impl Broker {
         let recovery = Recovery::new(&places.cache, &run);
         if !settings.keep_unsaved {
             recovery.clear_inactive(&work)?;
+            crate::api_studio::clear_draft(&places.config)?;
         }
         crate::sheet::draft::prune(&places.config, !settings.keep_unsaved)?;
         let b = Arc::new(Self {
@@ -335,6 +342,8 @@ impl Broker {
             writer: viewer(&scratch),
             checks: viewer(&scratch),
             compares: viewer(&scratch),
+            samples: viewer(&scratch),
+            sample_job: Mutex::new(None),
             sheets: viewer(&scratch),
             reminder_write: Mutex::default(),
             notebook: Default::default(),
@@ -346,7 +355,11 @@ impl Broker {
             scanned: AtomicU32::new(0),
             restored: Mutex::new(restored),
             watch_state: Mutex::default(),
+            api_files: Mutex::default(),
             api_draft: Mutex::default(),
+            api_history: crate::api_history::ApiHistory::new(&places.config, settings.keep_recents),
+            api_transfer: Default::default(),
+            mock: Mutex::default(),
             mail: Mutex::default(),
             care: Default::default(),
             cleanup: Default::default(),
@@ -392,7 +405,7 @@ impl Broker {
                     for w in b.tables.lock().unwrap_or_else(|e| e.into_inner()).values() {
                         w.tend(idle);
                     }
-                    for v in [&b.thumbs, &b.checks, &b.compares, &b.sheets, &b.reader] {
+                    for v in [&b.thumbs, &b.checks, &b.compares, &b.sheets, &b.samples, &b.reader] {
                         v.tend(if empty { rest } else { idle });
                     }
                 }
@@ -706,6 +719,7 @@ impl Broker {
     pub(crate) fn file(&self, h: &str) -> Result<FileRef> {
         self.lock().files.get(h).cloned().ok_or_else(|| missing("file"))
     }
+    /// The marks of a preview belong to the document it was made from.
     fn file_or_session(&self, h: &str) -> Result<FileRef> {
         let state = self.lock();
         state
@@ -897,23 +911,7 @@ impl Broker {
         })
     }
     fn show(&self, s: &str, a: Answer) -> Result<Reply> {
-        let Answer::Info { info, warnings } = a else {
-            return Err(FfError::WorkerCrashed);
-        };
-        let st = self.lock();
-        let x = st.sessions.get(s).ok_or_else(|| missing("document"))?;
-        to_json(Session {
-            session: s.into(),
-            name: x.file.name.clone(),
-            bytes: x.file.identity.len,
-            info,
-            version: x.version,
-            undo: x.at.checked_sub(1).map(|i| x.edits[i].op.name()),
-            redo: x.edits.get(x.at).map(|e| e.op.name()),
-            dirty: x.at != x.saved_at,
-            same_pages: !x.edits[..x.at].iter().any(|e| e.op.moves_pages()),
-            warnings,
-        })
+        to_json(self.session_info(s, a)?)
     }
     pub(crate) fn session_info(&self, s: &str, a: Answer) -> Result<Session> {
         let Answer::Info { info, warnings } = a else {
@@ -1924,16 +1922,9 @@ impl Broker {
         }
         match c {
             Command::Notebook { ask } => self.notebook(*ask),
-            Command::OfficePreview { ask } => self.office_preview(*ask),
             Command::Reminders { ask } => self.reminders(*ask),
-            Command::RunTool {
-                kind,
-                handles,
-                params,
-                save_grant: None,
-            } if kind == "words.draft" => self.word_draft(&handles, &params),
-            // The answer holds whole notes and pictures. Only the notebook asks for it, and shows a summary.
-            Command::RunTool { kind, .. } if kind == "notes.preview" => Err(FfError::PermissionDenied),
+            Command::OfficePreview { ask } => self.office_preview(*ask),
+            Command::ApiStudio { ask } => self.api_studio(*ask),
             Command::Capabilities => {
                 let (a, _) = self.thumbs.ask(None, Ask::Capabilities)?;
                 let Answer::Capabilities(mut c) = a else {
@@ -2051,9 +2042,15 @@ impl Broker {
                     }
                     return self.blank_sheet();
                 }
+                if kind == "words.draft" {
+                    if save_grant.is_some() {
+                        return Err(FfError::PermissionDenied);
+                    }
+                    return self.word_draft(&handles, &params);
+                }
                 if matches!(kind.as_str(), "table.close" | "table.cancel") {
                     let handle = handles.first().ok_or_else(|| missing("workbook"))?;
-                    if handles.len() > 1 && (kind != "table.shape" || handles.len() > 65) {
+                    if handles.len() != 1 {
                         return Err(missing("workbook"));
                     }
                     if let Some(w) = self.tables.lock().unwrap_or_else(|e| e.into_inner()).remove(handle) {
@@ -2061,6 +2058,68 @@ impl Broker {
                         w.end();
                     }
                     return done();
+                }
+                if kind == "devtools.cancelSheet" || kind == "api.cancel" {
+                    let (jobs, worker) = if kind == "api.cancel" {
+                        (&self.sample_job, &self.samples)
+                    } else {
+                        (&self.sheet_job, &self.sheets)
+                    };
+                    let mut job = jobs.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some((id, cancelled)) = job.as_mut() {
+                        if Some(id.as_str()) == params["job"].as_str() {
+                            *cancelled = true;
+                            worker.cancel();
+                            return Ok(Reply::Json(json!(true)));
+                        }
+                    }
+                    return Ok(Reply::Json(json!(false)));
+                }
+                // The import answer contains whole notes and pictures. Only the
+                // notebook preview may receive this message from the worker.
+                if matches!(kind.as_str(), "notes.preview" | "api.table") {
+                    return Err(FfError::PermissionDenied);
+                }
+                let words = kind.starts_with("words.");
+                if words {
+                    match (kind.as_str(), save_grant.as_ref()) {
+                        ("words.read" | "words.list" | "words.preview" | "words.pages" | "words.picture", None) => {}
+                        ("words.letters", Some(g)) => {
+                            let format = params["format"].as_str().unwrap_or_default();
+                            let ext = if params["layout"] == "separate" { "zip" } else { format };
+                            let Allowed::File(to) = self.allowed(g)? else {
+                                return Err(FfError::PermissionDenied);
+                            };
+                            if !matches!(format, "docx" | "pdf")
+                                || !to.extension().is_some_and(|s| s.eq_ignore_ascii_case(ext))
+                            {
+                                return Err(FfError::invalid("Use the chosen letters format for the copy."));
+                            }
+                        }
+                        ("words.save", Some(g)) => {
+                            let format = params["format"].as_str().unwrap_or_default();
+                            let Allowed::File(to) = self.allowed(g)? else {
+                                return Err(FfError::PermissionDenied);
+                            };
+                            if !matches!(format, "docx" | "txt" | "md" | "pdf" | "html")
+                                || !to.extension().is_some_and(|s| s.eq_ignore_ascii_case(format))
+                            {
+                                return Err(FfError::invalid("Use the chosen document format for the copy."));
+                            }
+                        }
+                        _ => return Err(FfError::PermissionDenied),
+                    }
+                }
+                if kind == "calendar.write" {
+                    let Some(grant) = save_grant.as_ref() else {
+                        return Err(FfError::invalid("Choose a calendar destination."));
+                    };
+                    let Allowed::File(to) = self.allowed(grant)? else {
+                        return Err(FfError::invalid("Choose a calendar destination."));
+                    };
+                    if !to.extension().is_some_and(|s| s.eq_ignore_ascii_case("ics")) {
+                        return Err(FfError::invalid("Use .ics for the calendar file."));
+                    }
                 }
                 if kind == "sheet.draft" {
                     if save_grant.is_some() {
@@ -2070,17 +2129,6 @@ impl Broker {
                 }
                 if matches!(kind.as_str(), "sheet.edit" | "sheet.check" | "table.save") {
                     return self.sheet_edit(&kind, &handles, params, save_grant.as_deref());
-                }
-                if kind == "devtools.cancelSheet" {
-                    let mut job = self.sheet_job.lock().unwrap_or_else(|e| e.into_inner());
-                    if let Some((id, cancelled)) = job.as_mut() {
-                        if Some(id.as_str()) == params["job"].as_str() {
-                            *cancelled = true;
-                            self.sheets.cancel();
-                            return Ok(Reply::Json(json!(true)));
-                        }
-                    }
-                    return Ok(Reply::Json(json!(false)));
                 }
                 let table = if kind.starts_with("table.") {
                     let handle = handles.first().ok_or_else(|| missing("workbook"))?;
@@ -2122,16 +2170,28 @@ impl Broker {
                     refs.iter().map(|f| (f.path.clone(), f.identity.clone())).collect();
                 let staged = save_grant.as_ref().map(|_| self.scratch.join(id()));
                 let log_page = kind == "devtools.logPage";
-                // Words are only read from the file that was opened, and an answer about another one is thrown away.
-                let words = kind.starts_with("words.");
                 if log_page || words {
                     for (path, identity) in &guards {
                         identity.check(path)?;
                     }
                 }
+                let mut params = params;
+                let sample = kind == "api.sample";
                 let sheet = matches!(kind.as_str(), "devtools.sheet" | "words.letters");
                 let worker = if let Some(w) = table.as_deref() {
                     w
+                } else if sample {
+                    let key = params
+                        .as_object_mut()
+                        .and_then(|v| v.remove("job"))
+                        .and_then(|v| v.as_str().map(str::to_owned))
+                        .unwrap_or_else(id);
+                    let mut job = self.sample_job.lock().unwrap_or_else(|e| e.into_inner());
+                    if job.is_some() {
+                        return Err(FfError::invalid("Wait for the current sample or cancel it first."));
+                    }
+                    *job = Some((key, false));
+                    &self.samples
                 } else if sheet {
                     let grant = save_grant
                         .as_ref()
@@ -2171,8 +2231,9 @@ impl Broker {
                         w.mark_loaded();
                     }
                 }
-                if sheet {
-                    let job = self.sheet_job.lock().unwrap_or_else(|e| e.into_inner()).take();
+                if sample || sheet {
+                    let jobs = if sample { &self.sample_job } else { &self.sheet_job };
+                    let job = jobs.lock().unwrap_or_else(|e| e.into_inner()).take();
                     if matches!(job, Some((_, true))) {
                         result = Err(FfError::Cancelled);
                     }
@@ -2192,7 +2253,6 @@ impl Broker {
                     Ok(_) => Err(FfError::WorkerCrashed),
                     Err(e) => Err(e),
                 };
-
                 if let (Ok(val), Some(grant), Some(tmp)) = (&answer, &save_grant, &staged) {
                     let pub_res = (|| -> Result<()> {
                         let Allowed::File(to) = self.allowed(grant)? else {
@@ -2201,7 +2261,11 @@ impl Broker {
                         keep_original(&to, &guards)?;
                         let dir = to.parent().unwrap_or(Path::new("."));
                         let name = to.file_name().unwrap_or_default().to_string_lossy();
-                        let conflict = if new_workbook { Conflict::Ask } else { Conflict::Replace };
+                        let conflict = if sample || new_workbook {
+                            Conflict::Ask
+                        } else {
+                            Conflict::Replace
+                        };
                         publish(tmp, dir, &name, conflict, &guards)?;
                         self.history.add(&[to], Visit::Saved);
                         Ok(())
@@ -2552,11 +2616,21 @@ impl Broker {
                 } else {
                     &self.thumbs
                 };
+                // A plan is made for the film or sound a person opened. Small pictures are also made for
+                // duplicates under review, which nobody opened.
+                let opened = matches!(ask, MediaAsk::Plan { .. })
+                    .then(|| self.file(&handle).ok())
+                    .flatten();
                 match self
                     .briefly(handle, |input| helper.ask(None, Ask::Media { input, look: ask }))?
                     .0
                 {
-                    Answer::Media(v) => Ok(Reply::Json(v)),
+                    Answer::Media(v) => {
+                        if let Some(f) = opened {
+                            self.history.add(&[f.path], Visit::Opened);
+                        }
+                        Ok(Reply::Json(v))
+                    }
                     _ => Err(FfError::WorkerCrashed),
                 }
             }
@@ -3379,7 +3453,8 @@ impl Broker {
                         .keep_notes(settings.keep_unsaved.then(|| self.copies.clone()));
                 }
                 if previous.keep_recents != settings.keep_recents {
-                    if let Err(e) = self.reading.keep(settings.keep_recents) {
+                    let kept = self.reading.keep(settings.keep_recents);
+                    if let Err(e) = kept.and_then(|()| self.api_history.keep(settings.keep_recents)) {
                         write(&self.config().join("settings.json"), &previous)?;
                         return Err(e);
                     }
@@ -3408,8 +3483,12 @@ impl Broker {
                     }
                     state.settings = settings.clone();
                 }
+                if previous.keep_recents && !settings.keep_recents {
+                    self.clear_note_recents()?;
+                }
                 if !settings.keep_unsaved {
                     let _guard = self.api_draft.lock().unwrap_or_else(|e| e.into_inner());
+                    crate::api_studio::clear_draft(self.config())?;
                     crate::sheet::draft::prune(self.config(), true)?;
                 }
                 self.shell.emit(Event::SettingsChanged(Box::new(settings)));
@@ -3475,6 +3554,7 @@ impl Broker {
             }
             Command::ClearHistory => {
                 self.clear_note_recents()?;
+                self.api_history.clear()?;
                 self.history.clear();
                 done()
             }
@@ -3875,6 +3955,7 @@ impl Broker {
                 self.checks.release();
                 self.compares.release();
                 self.sheets.release();
+                self.samples.release();
                 self.reader.release();
                 let edited = {
                     let tables = self.tables.lock().unwrap_or_else(|e| e.into_inner());
@@ -3919,6 +4000,7 @@ impl Broker {
                 self.checks.release();
                 self.compares.release();
                 self.sheets.release();
+                self.samples.release();
                 self.reader.release();
                 for w in self.tables.lock().unwrap_or_else(|e| e.into_inner()).values() {
                     w.tend(Duration::ZERO);
@@ -3947,6 +4029,7 @@ impl Broker {
         self.checks.end();
         self.compares.end();
         self.sheets.end();
+        self.samples.end();
         self.reader.end();
         for d in self.scratches() {
             let _ = fs::remove_dir_all(&d);

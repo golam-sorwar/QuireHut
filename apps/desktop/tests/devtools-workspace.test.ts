@@ -203,6 +203,7 @@ describe('merged navigation mapping', () => {
       'codes',
       'design',
       'utilities',
+      'api',
     ]);
     expect(workspaceGroupForTool('structured')).toBe('json');
     expect(workspaceGroupForTool('codegen')).toBe('json');

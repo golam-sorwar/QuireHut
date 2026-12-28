@@ -1,7 +1,10 @@
 import { flushPromises, mount } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import SendTo from '@/components/work/SendTo.vue';
+import { answerText, fitsNote } from '@/components/devtools/api/answerText';
+import { readReply, type Reply } from '@/components/devtools/api/checks';
 import * as bridge from '@/lib/bridge';
+import { MASKED_SECRET } from '@/lib/devtools';
 import { Lines } from '@/lib/markdown/text';
 import { destinations, plainText } from '@/lib/sendTo';
 import { reminderInput } from '@/lib/sendTo/route';
@@ -27,6 +30,51 @@ const reminder: Reminder = {
   shown: [],
   laterUntil: null,
 };
+const reply = (body: string, mime = 'application/json'): Reply => ({
+  status: 200,
+  bytes: body.length,
+  elapsed: 1,
+  headers: [],
+  mime,
+  body,
+});
+const note = (body: string, secrets: string[] = [], mime?: string) =>
+  answerText(reply(body, mime), readReply(reply(body, mime)), secrets);
+
+describe('an API answer in a note', () => {
+  it('keeps numbers and order as they came', () => {
+    expect(note('{"b":12345678901234567890,"a":[1.10,true,null,{}],"c":[]}')).toBe(
+      '```json\n{\n  "b": 12345678901234567890,\n  "a": [\n    1.10,\n    true,\n    null,\n    {}\n  ],\n  "c": []\n}\n```',
+    );
+  });
+  it('covers secrets, those of this session and those that look like one', () => {
+    const text = note(
+      '{"token":"abc","deep":[{"password":{"now":"x1"}}],"echo":"Bearer hunter2-long","id":7,"none":{"secret":null}}',
+      ['hunter2-long', '', 'x'],
+    );
+    expect(text).not.toMatch(/abc|x1|hunter2/);
+    expect(text).toContain('"id": 7');
+    expect(text).toContain('"secret": null');
+    expect(text.split(MASKED_SECRET).length).toBe(4);
+    const plain = note('hello hunter2-long\npassword=open-sesame-9', ['hunter2-long'], 'text/plain');
+    expect(plain).toMatch(/^```\nhello /);
+    expect(plain).not.toMatch(/hunter2|sesame/);
+  });
+  it('can never end its own block', () => {
+    const text = note('a\n````\n# Not a heading', [], 'text/plain');
+    expect(text.startsWith('`````\n')).toBe(true);
+    expect(text.endsWith('\n`````')).toBe(true);
+  });
+  it('is offered only for an answer a note can hold', () => {
+    expect(fitsNote(reply('{}'))).toBe(true);
+    expect(fitsNote(reply(' '))).toBe(false);
+    expect(fitsNote({ ...reply('{}'), more: true })).toBe(false);
+    expect(fitsNote({ ...reply('{}'), binary: true })).toBe(false);
+    expect(fitsNote(reply('x'.repeat(100_001)))).toBe(false);
+    expect(fitsNote(null)).toBe(false);
+  });
+});
+
 describe('a table of a note as a sheet', () => {
   const text = [
     '---',

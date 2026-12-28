@@ -2,7 +2,7 @@
 import { shallowReactive } from 'vue';
 import type { DevToolId } from './catalogue';
 
-export type DevPart = 'json' | 'text' | 'utilities' | 'diagnostics' | 'design' | 'email' | 'codes';
+export type DevPart = 'json' | 'text' | 'utilities' | 'diagnostics' | 'design' | 'email' | 'codes' | 'api';
 
 const parts: Record<DevToolId, DevPart> = {
   structured: 'json',
@@ -14,6 +14,7 @@ const parts: Record<DevToolId, DevPart> = {
   design: 'design',
   email: 'email',
   codes: 'codes',
+  api: 'api',
 };
 export const partOf = (id: DevToolId): DevPart => parts[id];
 
@@ -25,6 +26,7 @@ export const loaders = {
   design: () => import('@/components/devtools/DesignWorkspace.vue'),
   email: () => import('@/views/EmailSandboxView.vue'),
   codes: () => import('@/components/devtools/CodesWorkspace.vue'),
+  api: () => import('@/components/devtools/api/ApiStudio.vue'),
 };
 type Tools = { [P in DevPart]: Awaited<ReturnType<(typeof loaders)[P]>>['default'] };
 

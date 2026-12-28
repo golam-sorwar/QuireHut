@@ -12,7 +12,7 @@ On **Home**, choose **Open files…**, drop a file on the window or press **Ctrl
 
 Right-click a supported file in your file manager and choose **Open with → QuireHut**. On Mac, you can also Control-click in Finder. If QuireHut is already your default for that kind of file, double-click it. If QuireHut is missing from the menu, use **Open files…**.
 
-PDFs and pictures open in separate tabs. Markdown files open in **Markdown Studio**. To put a picture in a note, drag it onto the Markdown source. Office files, web pages and plain text go to **Documents to PDF**. Video and audio files go to their conversion tools. You can review the files before starting a conversion.
+PDFs and pictures open in separate tabs. Markdown files open in **Markdown Studio**. To put a picture in a note, drop it on the open note or on the Markdown source. CSV, TSV and XLSX files open in [Spreadsheet Studio](#data-studio). Word files, presentations, web pages and plain text open in [Document Studio](#document-studio). Search for **Word to PDF** or **Excel to PDF** to convert directly. Video and audio files go to their conversion tools. You can review the files before starting a conversion.
 
 Check the suggested tool, file, format and size before running. If a word was missed or the results are unexpected, search by tool name or browse **All tools**. For a visible signature, search for “add my signature”. For a digital signature with a certificate, choose **Sign with a certificate**. You can fill existing fields in **Fill & Sign**.
 
@@ -24,7 +24,7 @@ The sidebar is **Home**, **All tools** and **History**, with **Settings** at the
 
 ![QuireHut home and tool shortcuts](screenshots/home-light.webp)
 
-Try **bank statement** in search to reach **PDF to Excel**. For **remove duplicates**, start in **Data Studio**. With history on, you can reopen recent CSV and Excel files there. A tool tab shows the file name or the number of files.
+Try **bank statement** in search to reach **PDF to Excel**. For **remove duplicates**, start in **Spreadsheet Studio**. With history on, you can reopen recent CSV and Excel files there. A tool tab shows the file name or the number of files.
 
 ### Save and find a copy
 
@@ -32,7 +32,7 @@ Try **bank statement** in search to reach **PDF to Excel**. For **remove duplica
 - **Conversion tools** show a result before you save it. Read warnings and choose **Save as…** for a single result or the button showing the number of files for several. Keep the tab open until saving finishes.
 - **After saving**, use the folder icon (**Show in folder**) beside a saved result when available. Otherwise, check the folder you chose or look in **History** if enabled.
 
-When a result offers **Next steps**, choose where to take it. For example, after **PDF to Excel**, choose **Open in Data Studio** to review the table or **Compare** to pick a second table. **Back** returns to the earlier tab. Leave it open until you have saved any results you want to keep.
+When a result offers **Next steps**, choose where to take it. For example, after **PDF to Excel**, choose **Open in Spreadsheet Studio** to review the table or **Compare** to pick a second table. **Back** returns to the earlier tab. Leave it open until you have saved any results you want to keep.
 
 See [keyboard shortcuts](shortcuts.md) and [what stays on disk](privacy.md#what-can-remain-on-disk).
 
@@ -471,7 +471,104 @@ Open **All tools → Batch and recipes** to run the same steps on many files. To
 
 Use **Try one file** to inspect a draft. The trial leaves your destination folder untouched. Choose **Run all** with the file count when you are ready. Filter the results by **Done**, **With a notice** or **Failed**. **Try failed again** leaves successful and cancelled files alone.
 
-## Data Studio
+## The four studios
+
+The studios for spreadsheets, documents, notes and requests have the same places. The name and what is saved stand at the top, then the menus and one row of tools. The last line shows facts about your work and, for spreadsheets and Word copies, the zoom.
+
+- Tools that do not fit wait behind **Show all tools** (•••). Every command is also in a menu. **Find a function** beside the menus searches them by name.
+- Choose **Fit width** in the zoom list to see the whole width of a page.
+- Right-click a note, a request or a sheet tab for its menu. With the keyboard, press Shift + F10.
+- Drag the edge of a side panel to make it wider. It keeps that width. In a narrow window only one panel is open.
+
+## Document Studio
+
+Open a document to read or change it. Press **Ctrl+F** (**⌘F** on Mac) to find a phrase. Fonts and page breaks can differ from the program that made it. See [supported documents](formats.md#documents) if a file needs LibreOffice.
+
+A DOCX file opens ready to write in. Your changes go to a copy, and the original stays as it is. Choose **View → Original pages** to see the file as it was, to add page notes or to print it. For something new, choose **New document** or a ready start such as **Letter** or **Invoice**. Words in square brackets are there to be replaced. Change a paragraph directly or use **Suggesting**. Review the old and new words before choosing **Accept** or **Refuse**. **Tools → Compare with earlier DOCX** works best when the two copies have the same paragraphs in the same order. Save a Word copy to keep comments and suggestions. A PDF uses the proposed wording. Check a printed page before sending a long document.
+
+Select words with the mouse or with **Shift** and the arrow keys, also across paragraphs. Change their font, size, colour, highlight or link from the toolbar, or use the small one beside the selection. The toolbar also has indents, **Clear formatting** and lists for alignment and spacing. Superscript and subscript are under **Format → Text**. Type **/** at the start of a word to insert a heading, list, table, picture, page break or date without leaving the keyboard. Other commands are in the menus. Use **Insert → Page break before** to start a paragraph on a new page. Choose **Find a function**, the magnifier beside the menus, to look for a command by name. Press **Enter** to split a paragraph or **Backspace** at the start to join it to the previous one. While **Suggesting** is on, changes stay inside one paragraph. Use **Insert table** or insert a picture at the cursor. Drag the corner of a picture to resize it. Click inside a supported Word table to change the text in a cell. The tools of a table appear while you work in it. Choose **Show pages** to check the layout.
+
+Choose **Insert → Contents list** for a list of the headings. It follows them while you write and gets its page numbers when you save. A contents list that Word made stays as it is. The status line shows the number of pages of the PDF. Word may break them at other places. **View → Focus on writing** hides the tools. Press **Escape** to bring them back.
+
+Double-click the header or footer, or use **File → Page setup** for paper size, margins, a header, a footer and page numbers. Some documents have several page layouts that must stay as they are. If QuireHut closed unexpectedly, reopen the same file or start a new document for an untitled draft. Check the recovery offer before discarding it.
+
+Choose **Tools → Letters from a list** in the editor. Open a CSV, TSV or XLSX file with column headings. Put the cursor where a name or number belongs and select the column. Choose **Preview letters**, check the recipients and fill any missing values. Save one document, separate letters in a ZIP file or a sheet of labels.
+
+Choose **Add note** to keep a private reminder beside the current page. In that panel, **Add to note** links the page to a notebook entry. Use **Back to note** after following a link. Private page notes stay on this computer when you share the original.
+
+Choose **Edit as PDF** to work on a PDF copy. **Export text** saves the text of every page as plain text or Markdown. Pictures are left out. Renaming changes the original’s name. Choose **Duplicate** to keep both.
+
+## Notes & Reminders {#notes-and-reminders}
+
+Choose a folder for your notebook. Use **New note** on Home or in search and start typing. A title is optional. QuireHut saves after a pause. Wait for **Saved** before quitting. If another program changed the note, compare both versions and choose one, or keep both as two notes. Deleted notes can be restored from **Deleted**.
+
+You write in the finished look. Click a tick, a table cell or a heading and change it. From the keyboard, **Ctrl+Enter** (**⌘Enter** on Mac) ticks the task in the current line. **View → Show source** shows the Markdown signs instead. Type **/** at the start of a line or list item to insert something, or **[[** to link another note. Choose some words to see the tools for them. To move a paragraph, drag the handle beside it.
+
+Drop pictures and other files on the open note. A picture is copied into the notebook. Another file is linked, so keep it where it is.
+
+**Insert** also starts a note from a template, such as a meeting, a shopping list or a visit. To make your own, open a note and choose **Tools → Use as a template**.
+
+Choose **File → Print or save as PDF** to see the pages first. **File → Save as Word, web page or other** makes a separate copy. Your note stays as it is.
+
+Use **File → Open Markdown folder** for an existing notebook. **File → Import notes** previews a Notion Markdown export in a ZIP file, Google Keep notes in a ZIP or JSON file, Evernote ENEX files and individual Markdown files. Check the titles, dates, pictures and skipped items before importing. **Undo import** moves the last unchanged batch to **Deleted** during this session. Pictures stay available for restored notes.
+
+Save a search to use it again in the same notebook. With recent items on, the notebook can reopen your last note. To refer to a request, choose **Link a place**, select the saved project and pick the request number. Check the request after opening the link. You decide when to send it.
+
+Use **File → Version history** to preview an earlier note before restoring it. Folders in the sidebar group notes by tag, and a folder can hold others: write **Home/Garden**. Moving a note between groups leaves its file in the notebook folder.
+
+Sort the list by change or by title with the button above it. To work on several notes, choose **Choose several notes** or hold **Ctrl** (**⌘** on Mac) and click them. You can then move, tag, pin, print or delete them together. If you rename a note, the links to it get the new name when you leave the title.
+
+Choose **Quick note** from the tray or the File menu in Notes. Type a thought and choose **Add to today** to collect it on the daily page. You can also paste a picture or add a drawing.
+
+**Today**, **Board** and **Calendar** use the tasks in your notes. Moving a task or ticking it changes the checklist. Drag a task in the calendar to give it another day.
+
+Write a new task in the line at the top, such as **Call Aoife tomorrow at 3, every week**. What was understood appears below it. Words such as **morning** or **tonight** decide which hour you mean. Choose **No date** if those words belong to the task. Tasks go into the note **Tasks**, unless you choose another place under **Details**. A calendar import lets you review the tasks before adding them to a new note. Export dated tasks to use them in another calendar.
+
+Use **Checklist** and tick items in the note. Choose **Remind me**, pick a date and check the next dates if it repeats. A date without a time means 9 am in the chosen time zone. **Later** gives you another hour, and the arrow beside it offers other times. **Done** completes this occurrence. A task and its reminder belong together, so finishing one finishes the other. Open the task again and the reminder comes back. If you take the date out of a task, its reminder rests until you write another one. A task that repeats gets its next date when you tick it, in the note as well as on the board. For a note with a linked place, choose **Open when due** to return to the page or cell. If the file has changed, check the link before using it again.
+
+QuireHut reminds you while it is running. Missed reminders appear when you open it. If you turn off desktop notifications, check Home or **Due** in Notes. To start quietly when you sign in, open **Tools → Start at login**. This option starts off. You can turn it off again in the same place.
+
+## Spreadsheet Studio {#data-studio}
+
+Search for **Data Studio** to open Spreadsheet Studio. Choose **Compare two files** for a new comparison. Your saved steps and mappings still work.
+
+Choose **New spreadsheet** for a blank grid or **Open spreadsheet** for a CSV, TSV, XLSX, XLSM or ODS file. Only these files can be chosen. Larger files show their first rows while the rest load. Wait for the row count before editing. Use **Add to note** to link a selection to a note.
+
+Type to replace a value, or press **F2** to change it. Press **Enter** to apply or **Escape** to cancel. Begin a formula with `=`, for example `=SUM(B2:B10)`. Start with a single quote to enter literal text. Normal paste keeps formulas as text. Use **Edit → Paste formulas** only for formulas you trust. Select a range and choose **Edit → Fill down** to repeat the first row.
+
+Use the toolbar to format the selected cells. It has number formats, fonts, colours, borders, alignment and wrapping. The currency button follows the region of your computer. Choose **Number format** for dollars, euros, pounds or yen. **Borders** has a line for every side, for the outside of the selection or for the lines between its cells, with its colour and thickness. **Turn text** writes at an angle or upright. To copy a look, select a cell, choose **Paint formatting** and select the cells to change. Press **Escape** to stop. In a narrow window, choose **Show all tools** to see the rest.
+
+Most commands are also in the menus. Fonts and colours are in the toolbar. Choose **Find a function**, the magnifier beside them, and type a word such as “freeze”. **Format → Highlight cells** colours the cells that match now. Those colours stay when the values change. In an Excel file, use **Format → Colour rules** for shades, bars and colours that follow the values. While you write a formula, its parts are explained under it and the cells it uses get a colour. When a cell shows an error such as `#DIV/0!`, the line below the formula says what helps.
+
+In an Excel file, **Data → Check typed values** decides what may be typed into the selected cells: a value from a list or from other cells, a number, a date or a text of some length. Write your own message for a value that does not fit. **Data → Names** gives cells a name for formulas, such as `=SUM(Sales)`. To protect a sheet, first choose **Data → Leave these cells open** for the cells that may change, then **Data → Protect this sheet**. This prevents mistakes. It is not a password. To freeze rows or columns, drag the line under or beside the headings.
+
+**Data → Split text into columns** divides a column at a comma, a space or another character. **Data → Remove duplicates** takes out rows that are in the selection twice. **Preview** shows the parts, or how many rows are repeated, before anything changes. Show hidden columns before you remove duplicates, so that each row stays together.
+
+Copy cells and choose **Edit → Paste special** to paste only their values, formulas, formatting or column widths, or to turn rows into columns. A format that QuireHut can’t choose itself, such as `0.00 kg`, is not pasted. **Insert → Insert chart** puts a chart on the sheet that follows its cells. Drag it to move it, drag its corner for another size and double-click it for its settings.
+
+**File → Print** shows the pages before you print. Choose the paper, the direction, the margins and whether all columns should fit on one page. Fitted pages leave out the page breaks of the file in that direction, as in Excel. Repeat the heading row, and write a header or footer with `{page}` and `{pages}`. In an Excel file, **Keep with the workbook** saves these choices for next time and for Excel. Charts are not printed.
+
+In an Excel file, use **Insert**, **Edit** and **View** to add, delete, hide or freeze rows and columns. **Edit → More workbook changes** has the rest, such as moving a row. Clear filters and restore the original order first. **Insert → Link** (**Ctrl+K**, **⌘K** on Mac) takes a web address, an email address or a place such as `Sheet2!A1`. **Insert → Comment** (**Shift+F2**) keeps a remark with a cell, which gets a small corner. QuireHut opens a place in the workbook, but only copies the address of a web page. Open the menu beside the name of the current sheet to rename, duplicate, move, hide or delete it, or to show a hidden sheet. **New sheet** is the plus button after the last tab. You can write in a new or duplicated sheet at once. Renaming a sheet also changes its name in formulas, named ranges and links. It is refused when a pivot table or a shape uses the sheet, when the workbook has macros, or when a formula names a sheet in text. A sheet can't be moved or deleted when something else may depend on it, such as a chart, a table, a named range or a formula that points to another sheet. The message says what it is. Some of these changes are unavailable in very large files.
+
+**Save a copy** keeps the original row order and can save changes from several sheets together. For an eligible Excel workbook, **File → Replace this file** asks you to confirm and select the original. QuireHut checks the result first and leaves a backup beside the file. Check flagged formulas before relying on them. If recovery is on, reopen the unchanged file and choose **Restore edits** to recover saved changes.
+
+Use **Send to** to choose a destination. **Document with a refreshable table** lets you review changes from the original while the document tab stays open. The saved Word file keeps the displayed values. Choose **Back** to return to the source. When starting letters or a folder run, check the full saved list before continuing.
+
+- **From a note to a sheet:** put the cursor in a table and choose **Send to → Spreadsheet Studio**. Without a cursor in a table, the first one is taken. The note stays as it is.
+- **From the answer to a request to a note:** choose **Send to → Notes & Reminders**. The answer is added as text. Secret values are covered first, also in a table or a spreadsheet you make from the answer.
+- **From a cell or a Word copy to a reminder:** choose **File → Remind me…** in a sheet, or **Tools → Remind me** in a document. The chosen words name the task, and a note can have several. Pick a note and a date, and **Open when due** leads back to the file.
+
+Choose **Summary** and select the fields for rows, columns and values. Pick a calculation, such as a sum, an average or the share of the row or column. **Add a value** shows up to four side by side. Dates can be grouped by month, quarter or year. Select a total to inspect its rows, then choose **Back to summary**. Use **Chart** to preview a chart with your data. Save a picture or choose **Save chart in Excel** for an editable chart and its source values. Choose **Open as sheet** to work with a separate copy of the totals in a new tab.
+
+In a CSV or TSV file with headings in the first row, choose **Summary → Values → Calculate a column**. Name the column and enter a formula such as `=ROUND(C2*D2, 2)`. Use numbers in the same row. Check the sample and totals, then choose **Save as Excel**. This creates a new file with the visible rows and the calculated column.
+
+To keep a table beside a note, select a small range in the original order and choose **Add to note → Include a table I can refresh**. In the note, choose **Refresh**. If the file changed, choose the updated file and check the differences. **Update table** accepts them. Cancel to keep the previous values.
+
+**Ctrl+F** (**⌘F** on Mac) finds a value. Filter from a column heading. **Original order** removes the sort. Choose **Export** for the selected cells, the visible rows or the whole sheet. All rows and columns includes hidden data. Check the selection before sharing. A table export keeps values. Use **Save a copy** to keep workbook formulas and formatting.
+
+In **Clean**, preview changes before applying them. **Combine and reshape** can group similar spellings, turn columns into rows and back, match a column in another table or join files with the same headings. Change a step, move it up or down and choose **Preview steps** to check the result. **Save clean copy** writes a new CSV. **Reuse last steps** asks for any other files again.
+
+To change how a file is read after cleaning, undo the cleaning steps first. Choose **Compare** with a range selected. After checking the second table, use **Back to sheet** to return to the same selection and filters.
 
 In **Transform**, choose **Apply preview** before comparing. **Save steps** keeps one side’s steps as JSON, including search and filter values. It leaves out table rows. A report or a column mapping does not save these steps. Use **Load steps**, check the columns and apply the preview again.
 
@@ -479,8 +576,8 @@ With **Keep unfinished work** on, Home can offer unsaved steps after an unexpect
 
 Finds what differs between two tables, such as a bank export and your own list. A table can be CSV, TSV, Excel, JSON, XML, HTML, Markdown, or cells you paste.
 
-1. **Open** a left and a right table. HTML and Markdown use the first table. If a JSON or XML file has several levels, choose **Records are under** after it opens.
-2. **Match columns.** Mark at least one column as the key that says which rows belong together. Rows are compared exactly unless you open the rules for dates, amounts and phone numbers.
+1. Choose the first and second tables under **Open**. HTML and Markdown use the first table. If a JSON or XML file has several levels, choose **Records are under** after it opens.
+2. **Match columns.** Tick **Identifies a row** for at least one matching pair of columns. Rows are compared exactly unless you open the rules for dates, amounts and phone numbers.
 3. **Review** the rows that changed, are missing or can't be matched for sure. Nothing is decided for you.
 4. Choose **Save results**. Use **Save CSV exceptions** for exceptions only or **Save Excel workbook** for the report. Choose **Save mapping profile** to reuse the column rules.
 
@@ -517,11 +614,13 @@ To copy a card or a drive, use [Copy files safely](#copy-a-card-stick-or-folder-
 
 ## Developer Tools
 
+[The request editor](developer-tools.md#api-studio) creates sample records and tests requests on this computer. To contact another server, choose **Environments → Allow requests to other servers**. Check the destination before sending.
+
 In any Developer Tool, including **Email Sandbox**, choose **Expand workspace** at the top right for more room. Choose **Restore workspace** or press Escape to return.
 
 Open [JSON Studio](developer-tools.md#json-studio) to work on one set of data. Choose **Load example** to try it. Switch between views without losing the input. **Review fixes** shows proposed changes before you accept them. **Save…** writes the result to a file you choose.
 
-In JSON Studio, switch to **Table** and choose **Open in Data Studio** to work with the rows and columns you are showing. **Create sample data** makes five example rows. Choose **Show original data** to switch back. To test email, choose a running Email Sandbox project and press **Send sample email**. The sample stays on this computer.
+In JSON Studio, switch to **Table** and choose **Open in Spreadsheet Studio** to work with the rows and columns you are showing. **Create sample data** makes five example rows. Choose **Show original data** to switch back. To test email, choose a running Email Sandbox project and press **Send sample email**. The sample stays on this computer.
 
 [Text & Encoding](developer-tools.md#text-encoding) shares tabs with [Dev Utilities](developer-tools.md#dev-utilities). Under **Options**, choose how to read or save older text files. Use **Save input as…** to change the encoding alone. [Logs & .env Compare](developer-tools.md#logs-env-compare) and [HAR & JWT Inspector](developer-tools.md#har-jwt-inspector) share another row. Open a large log in sections, then choose **Save all matches…** to include the whole file in the search. Check sensitive details before sharing a result.
 
@@ -549,7 +648,7 @@ Wait for the recording to finish saving before closing the tab. Cancelling disca
 
 ## Your data
 
-Temporary results use a private folder. Recovery copies can outlive a session, depending on the tool and your settings. **Settings** can clear them now. If QuireHut closes unexpectedly, review decisions you had not saved in Data Studio are offered on Home; opening them compares the same data again and applies them. Saving an Excel or JSON report, closing the tab or turning off **Keep unfinished work** removes them. **History** lists the files you opened and saved. You can open them again, remove one, clear the list, or turn it off under **Settings**, **Privacy**. Clearing does not securely erase a disk or backups.
+Temporary results use a private folder. Recovery copies can outlive a session, depending on the tool and your settings. **Settings** can clear them now. If QuireHut closes unexpectedly, review decisions you had not saved in Data Studio are offered on Home; opening them compares the same data again and applies them. Saving an Excel or JSON report, closing the tab or turning off **Keep unfinished work** removes them. **History** lists the files you opened and saved, including spreadsheets, Word documents, videos and recordings. Developer Tools adds ordinary files such as text and JSON, and leaves out settings files such as .env. You can open them again, remove one, clear the list, or turn it off under **Settings**, **Privacy**. Clearing does not securely erase a disk or backups.
 
 ### Recovery and sync safety
 

@@ -1,0 +1,168 @@
+import type { ApiCheck } from '@/bindings/ApiCheck';
+import type { ApiField } from '@/bindings/ApiField';
+import type { ApiEnvironment } from '@/bindings/ApiEnvironment';
+import type { ApiProject } from '@/bindings/ApiProject';
+import { call } from '@/lib/bridge';
+import { isSecretEnvValue, MASKED_SECRET } from '@/lib/devtools';
+import { compactJson } from '@/lib/exact_json';
+import { limit, parse } from '@/lib/studio/document';
+import { validateSchema } from '@/lib/studio/schema';
+import { fieldSteps } from './path';
+import { pastedField, sensitive } from './request';
+import { atPath } from './response';
+import { asWritten } from './variables';
+
+export interface Reply {
+  status: number;
+  bytes: number;
+  elapsed: number;
+  headers: [string, string][];
+  body: string;
+  connect?: number;
+  wait?: number;
+  receive?: number;
+  id?: string;
+  mime?: string;
+  redirects?: string[];
+  binary?: boolean;
+  more?: boolean;
+  next?: number;
+}
+
+export const kinds = {
+  status: 'Status is',
+  time: 'Time in ms is at most',
+  header: 'Header equals',
+  exists: 'Field exists',
+  equals: 'Field equals',
+  contains: 'Field contains',
+  kind: 'Field type is',
+  count: 'Item count is',
+  schema: 'Fits JSON schema',
+  capture: 'Use this value later',
+};
+
+export function checksFor(project: ApiProject, index: number) {
+  project.checks ??= [];
+  while (project.checks.length <= index) project.checks.push([]);
+  return project.checks[index]!;
+}
+
+export function readReply(response: Reply) {
+  if (response.more || response.binary) return null;
+  try {
+    return parse(response.body);
+  } catch {
+    return null;
+  }
+}
+
+const needsBody = (check: ApiCheck) => !['status', 'time', 'header'].includes(check.kind);
+
+// Only assemble JSON when a saved check needs it.
+export async function checkedReply(reply: Reply, checks: ApiCheck[], stopped = () => false): Promise<Reply> {
+  return checks.some(needsBody) ? wholeReply(reply, stopped) : reply;
+}
+
+/** The whole text of an answer that came in parts. Never accept a syntactically
+ * valid prefix as the entire document, even when a page ends after a number. */
+export async function wholeReply(reply: Reply, stopped = () => false): Promise<Reply> {
+  if (!reply.id || !reply.more || reply.binary || reply.bytes > limit) return reply;
+  let { body, next } = reply;
+  let more: boolean = reply.more;
+  while (more) {
+    if (stopped() || !next || next > limit) return reply;
+    const page = (await call('apiStudio', { ask: { act: 'answer', id: reply.id, offset: next, limit: 262144 } })) as Reply;
+    if (page.binary || page.next === undefined || page.next <= next || body.length + page.body.length > limit) return reply;
+    body += page.body;
+    next = page.next;
+    more = !!page.more;
+  }
+  return { ...reply, body, next, more };
+}
+
+export function evaluate(response: Reply, checks: ApiCheck[], doc = checks.some(needsBody) ? readReply(response) : null) {
+  const captured = new Map<string, string>();
+  const root = doc && !doc.repeated.length ? doc.root : undefined;
+  const results = checks.map(({ kind, field, value }, i) => {
+    const node = root && atPath(root, field);
+    const text = () => (node?.kind === 'string' ? node.value : node && compactJson(node));
+    const number = /^\d+$/.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : NaN;
+    function passes() {
+      switch (kind) {
+        case 'status':
+          return response.status === number;
+        case 'time':
+          return response.elapsed <= number;
+        case 'header':
+          return response.headers.some(([k, v]) => k.toLowerCase() === field.trim().toLowerCase() && v === value);
+        case 'exists':
+          return !!node;
+        case 'equals':
+          return text() === value;
+        case 'contains':
+          return !!value && !!text()?.includes(value);
+        case 'kind':
+          return node?.kind === value;
+        case 'count':
+          return node?.kind === 'array' && node.items.length === number;
+        case 'schema':
+          try {
+            return !!node && !validateSchema(node, value).length;
+          } catch {
+            return false;
+          }
+        case 'capture': {
+          // Captures are transient, ordinary scalars. Never turn a credential,
+          // a masked placeholder or an object into a later request parameter.
+          if (!node || !['string', 'number', 'boolean'].includes(node.kind)) return false;
+          const scalar = text();
+          if (
+            !scalar ||
+            scalar.length > 4096 ||
+            scalar === MASKED_SECRET ||
+            /^(?:\*+|\[redacted\])$/i.test(scalar) ||
+            !/^[\w.-]{1,128}$/.test(value) ||
+            sensitive(value) ||
+            fieldSteps(field).some(sensitive) ||
+            isSecretEnvValue(scalar) ||
+            pastedField({ kind: 'plain', name: value, value: scalar })
+          )
+            return false;
+          captured.set(value, scalar);
+          return true;
+        }
+        default:
+          return false;
+      }
+    }
+    const ok = passes();
+    const label = Object.hasOwn(kinds, kind) ? kinds[kind as keyof typeof kinds] : 'Unknown check';
+    const reason =
+      !ok && needsBody({ kind, field, value }) && (response.more || response.binary)
+        ? ' · Choose a complete JSON answer up to 2 MiB.'
+        : '';
+    return {
+      ok,
+      label:
+        i +
+        1 +
+        ' · ' +
+        label +
+        (Number.isFinite(number) && ['status', 'count', 'time'].includes(kind) ? ' ' + value : '') +
+        reason,
+    };
+  });
+  return { results, captured };
+}
+
+export function withCaptured(env: ApiEnvironment, captured: Map<string, string>): ApiEnvironment {
+  const fields = new Map(env.variables.map((v) => [v.name.trim(), v]));
+  for (const [name, value] of captured)
+    if (fields.get(name)?.kind !== 'secret' && !sensitive(name)) {
+      const field: ApiField = { kind: 'plain', name, value };
+      asWritten.add(field);
+      fields.set(name, field);
+    }
+  return { ...env, variables: [...fields.values()] };
+}

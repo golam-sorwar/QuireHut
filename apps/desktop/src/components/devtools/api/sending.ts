@@ -1,0 +1,180 @@
+import { computed, ref, shallowRef } from 'vue';
+import type { ApiRequest } from '@/bindings/ApiRequest';
+import type { OpenedFile } from '@/bindings/OpenedFile';
+import { asError, call } from '@/lib/bridge';
+import { explain } from '@/lib/format';
+import { checkedReply, evaluate, type Reply } from './checks';
+import { cancelApi, displayTarget, sendApi } from './dispatch';
+import { mock, refresh, routeFromAnswer } from './mock';
+import { blankRequest, projectProblem } from './request';
+import type { Other } from './response';
+import { releaseReply } from './runner';
+import type { Session } from './session';
+
+/** Sending the chosen request, its answer, and what can be made from that answer. */
+export function createSending(session: Session, waiting: () => boolean) {
+  const { project, request, environment, environmentId, ready, checks, captures, sending, running, busy, failure } = session;
+  const response = shallowRef<Reply | null>(null),
+    previous = shallowRef<Reply | null>(null),
+    problem = ref('');
+  const sentRequest = shallowRef<ApiRequest>();
+  const operation = ref(''),
+    cancelled = ref(false);
+  // Keep the destination of the in-flight request visible even if the user
+  // starts editing another request while the server is working.
+  const sentTarget = ref('');
+  const serverRevision = ref(0);
+
+  // Only the text shown is kept to compare with. The rest of an earlier answer is let go.
+  const earlier = shallowRef<(Reply & { at: string })[]>([]);
+  let answered = '';
+  const clock = new Intl.DateTimeFormat(undefined, { timeStyle: 'medium' });
+  function keep(reply: Reply | null) {
+    previous.value = reply;
+    if (!reply) return;
+    void releaseReply(reply);
+    if (!reply.more && !reply.binary) earlier.value = [{ ...reply, at: answered }, ...earlier.value].slice(0, 5);
+  }
+  const others = computed<Other[]>(() => [
+    ...earlier.value.map((r) => ({ label: 'Answer from ' + r.at + ' · ' + r.status, status: r.status, body: r.body })),
+    ...project.value.routes
+      .filter((r) => r.method === candidate.value?.method && r.path === candidate.value.path && !r.table && r.body)
+      .map((r) => ({ label: 'Example · ' + r.method + ' ' + r.path + ' · ' + r.status, status: r.status, body: r.body })),
+  ]);
+
+  function reset() {
+    earlier.value = [];
+    if (response.value) void releaseReply(response.value);
+    response.value = null;
+    sentRequest.value = undefined;
+    previous.value = null;
+    problem.value = '';
+  }
+  session.forget.add(reset);
+
+  const blocked = computed(
+    () => busy.value || running.value || !!ready.value.missing.length || !!ready.value.problems.length || waiting(),
+  );
+  async function cancel() {
+    if (!operation.value || cancelled.value) return;
+    cancelled.value = true;
+    try {
+      await cancelApi(operation.value);
+    } catch {
+      if (sending.value) problem.value = 'Could not cancel this request. Wait for the server to respond.';
+    }
+  }
+  async function send() {
+    const target = request.value,
+      env = environment.value;
+    const input = ready.value;
+    if (sending.value || blocked.value) return;
+    const scope = environmentId.value;
+    const template = { ...blankRequest(), address: target.address, method: target.method };
+    operation.value = crypto.randomUUID();
+    cancelled.value = false;
+    const rules = checks.value.map((c) => ({ ...c }));
+    const values = captures.value.get(env) ?? new Map<string, string>();
+    // A failed or cancelled step must not leave the previous result active.
+    for (const rule of rules) if (rule.kind === 'capture') values.delete(rule.value);
+    captures.value.set(env, values);
+    sentTarget.value = displayTarget(input.preview.address);
+    sending.value = true;
+    keep(response.value);
+    response.value = null;
+    problem.value = '';
+    try {
+      const sent = await sendApi(input.request, input.secrets, operation.value, scope, {
+        protected: session.active.value.protected,
+        uploads: session.uploads.value,
+      });
+      const reply = await checkedReply(sent, rules, () => cancelled.value).catch(() => sent);
+      if (!project.value.requests.includes(target) || scope !== environmentId.value || cancelled.value) {
+        void releaseReply(reply);
+        if (cancelled.value) problem.value = 'Request cancelled. Send again when ready.';
+        return;
+      }
+      if (target !== request.value) {
+        void releaseReply(reply);
+        return;
+      }
+      sentRequest.value = template;
+      response.value = reply;
+      answered = clock.format(new Date());
+      const { captured, results } = evaluate(reply, rules);
+      if (
+        results.some((result) => !result.ok) ||
+        (!rules.some((rule) => rule.kind !== 'capture') && (reply.status < 200 || reply.status >= 300))
+      )
+        return;
+
+      // A new list, so that everything that was worked out from the old one is worked out again.
+      captures.value.set(env, new Map([...values, ...captured]));
+    } catch (e) {
+      if (target === request.value && scope === environmentId.value)
+        problem.value = cancelled.value ? 'Request cancelled. Send again when ready.' : explain(asError(e)).title;
+    } finally {
+      operation.value = '';
+      sending.value = false;
+      if (mock.port) void refresh().catch(() => {});
+    }
+  }
+  function openResult(index: number, reply: Reply | null) {
+    session.choose(index);
+    reset();
+    response.value = reply;
+  }
+
+  const candidate = computed(() =>
+    response.value && sentRequest.value ? routeFromAnswer(sentRequest.value, response.value) : null,
+  );
+  function makeRoute() {
+    if (mock.port || mock.busy) {
+      failure.value = 'Stop the mock server before changing its routes.';
+      return;
+    }
+    const route = candidate.value;
+    if (!route) {
+      failure.value = 'Couldn’t create a route. Choose a complete text answer without credentials.';
+      return;
+    }
+    if (project.value.routes.length >= 200) {
+      failure.value = 'Remove a route before adding more. A server can have up to 200 routes.';
+      return;
+    }
+    if (projectProblem({ ...project.value, routes: [route] }, session.known.value)) {
+      failure.value = 'Remove secret values before creating a route.';
+      return;
+    }
+    project.value.routes.push(route);
+    serverRevision.value++;
+    session.area.value = 'server';
+  }
+  const canOpenAnswer = computed(
+    () => !!(response.value?.id && !response.value.binary && /(?:^|\b)(?:csv|json)(?:$|\b)/i.test(response.value.mime ?? '')),
+  );
+  async function sheetAnswer() {
+    const id = response.value?.id;
+    if (!id) throw Error();
+    return (await call('apiStudio', { ask: { act: 'sheet', id, secrets: [...session.known.value] } })) as OpenedFile;
+  }
+  return {
+    response,
+    previous,
+    others,
+    problem,
+    cancelled,
+    sentTarget,
+    serverRevision,
+    blocked,
+    candidate,
+    canOpenAnswer,
+    reset,
+    send,
+    cancel,
+    openResult,
+    makeRoute,
+    sheetAnswer,
+  };
+}
+export type Sending = ReturnType<typeof createSending>;

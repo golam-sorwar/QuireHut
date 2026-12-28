@@ -14,4 +14,4 @@ pub mod sync;
 pub mod transfer;
 pub use folder_diff::sha256_file;
 pub use names::{expand, sanitise, Tokens};
-pub use publish::{find_saved, is_one_of, publish, publish_noted, Identity, Outcome};
+pub use publish::{find_saved, is_one_of, publish, publish_known, publish_noted, Identity, Outcome};

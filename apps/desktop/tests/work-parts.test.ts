@@ -1,5 +1,7 @@
 import { enableAutoUnmount, mount } from '@vue/test-utils';
+import { nextTick } from 'vue';
 import { afterEach, expect, it, vi } from 'vitest';
+import WorkspaceBar from '@/components/work/WorkspaceBar.vue';
 import SidePanel from '@/components/work/SidePanel.vue';
 import EmptyScreen from '@/components/work/EmptyScreen.vue';
 import NoticeLine from '@/components/work/NoticeLine.vue';
@@ -30,6 +32,67 @@ function activate(button: Element) {
   expect(document.activeElement).toBe(target);
   target.click();
 }
+
+it('keeps the main action beside More, returns focus on Escape and unfolds on resize', async () => {
+  let resize!: (width: number) => void;
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      constructor(private callback: () => void) {}
+      observe(el: HTMLElement) {
+        resize = (width) => {
+          Object.defineProperty(el, 'clientWidth', { configurable: true, value: width });
+          this.callback();
+        };
+        resize(380);
+      }
+      disconnect() {}
+    },
+  );
+  const primary = action('Save a copy'),
+    find = action('Find'),
+    filter = action('Filter');
+  const w = mount(WorkspaceBar, {
+    attachTo: narrow(),
+    props: { name, state: 'Read only', primary, actions: [{ ...find, disabled: true }, filter] },
+  });
+  await nextTick();
+  expect(w.get('h1').text()).toBe(name);
+  expect(w.get('[role="status"]').text()).toBe('Read only');
+  expect(w.findAll('button.primary')).toHaveLength(1);
+  activate(w.get('.primary').element);
+  expect(primary.run).toHaveBeenCalledOnce();
+  const more = w.get('[aria-expanded="false"]');
+  activate(more.element);
+  await nextTick();
+  await nextTick();
+  expect(more.attributes('aria-expanded')).toBe('true');
+  expect(document.activeElement?.textContent?.trim()).toBe('Filter');
+  await w.get('button[disabled]').trigger('click');
+  expect(find.run).not.toHaveBeenCalled();
+  await w.get('button[aria-expanded]').trigger('keydown', { key: 'Escape' });
+  expect(document.activeElement).toBe(more.element);
+  expect(more.attributes('aria-expanded')).toBe('false');
+  activate(more.element);
+  await nextTick();
+  await nextTick();
+  activate(document.activeElement!);
+  expect(filter.run).toHaveBeenCalledOnce();
+  expect(document.activeElement).toBe(more.element);
+  await w.setProps({ actions: [{ ...find, disabled: true }] });
+  (w.get('.primary').element as HTMLButtonElement).focus();
+  await more.trigger('click');
+  await nextTick();
+  expect(document.activeElement).toBe(more.element);
+  await more.trigger('keydown', { key: 'Escape' });
+  await w.setProps({ actions: [{ ...find, disabled: true }, filter] });
+  resize(1200);
+  await nextTick();
+  await nextTick();
+  expect(w.find('[aria-expanded]').exists()).toBe(false);
+  expect(w.findAll('button').map((button) => button.text())).toEqual(['Find', 'Filter', 'Save a copy']);
+  expect(document.activeElement?.textContent?.trim()).toBe('Filter');
+});
 
 it('switches the single narrow side panel, respects handled keys and returns to the opener', async () => {
   const box = narrow(),

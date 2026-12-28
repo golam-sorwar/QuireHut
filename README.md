@@ -15,6 +15,10 @@
 
 <a id="install"></a>
 
+### On the development branch
+
+Open CSV, TSV, XLSX, XLSM and ODS files in [Spreadsheet Studio](docs/help.md#data-studio). Edit a budget, calculate formulas, group filtered rows and save editable Excel charts. Send a selection to a note or a Word document. [Document Studio](docs/help.md#document-studio) lets you format selected words, insert pictures and tables, create letters from a list or edit a PDF copy. [Notes & Reminders](docs/help.md#notes-and-reminders) keeps notes, tasks, versions and linked tables in your folder. [API Studio](docs/developer-tools.md#api-studio) tests requests on this computer and can contact other servers with your permission. The [command line](docs/cli.md#run-a-local-api-project) runs saved local requests once per table row.
+
 ## Download
 
 [**Help me choose an installer →**](https://quirehut.golamsorwar.com/start.html) or pick your computer below to download the [latest release](https://github.com/golam-sorwar/QuireHut/releases/latest).

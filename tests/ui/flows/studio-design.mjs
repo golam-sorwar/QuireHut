@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { root } from '../app.mjs';
 
-/** The studios share one frame: the same places and heights, and no tool that is cut off or lost. */
+/** The four studios share one frame: the same places and heights, and no tool that is cut off or lost. */
 export default async function studioDesign({ page, tool, view, post, home, answer, shot }) {
   execFileSync('python3', ['-I', join(root, 'tests/fixtures/features/make.py'), home]);
   const notebook = join(home, 'Design notebook');
@@ -28,6 +28,12 @@ export default async function studioDesign({ page, tool, view, post, home, answe
       await view().locator('.inbox .entry').first().click();
       await view().getByRole('button', { name: 'Bold', exact: true }).waitFor();
     },
+    api: async () => {
+      await tool('Developer Tools');
+      await view().getByRole('tab', { name: /API Studio/ }).click();
+      await press('New project');
+      await view().getByLabel('Address', { exact: true }).waitFor();
+    },
   };
   const chosen = async (menu, name) => {
     await page.getByRole('group', { name: menu, exact: true }).getByRole('button', { name, exact: true }).click();
@@ -47,6 +53,15 @@ export default async function studioDesign({ page, tool, view, post, home, answe
       await page.locator('.context-menu').waitFor();
       await page.keyboard.press('Escape');
       assert.ok(await held.evaluate((el) => el === document.activeElement), 'The focus returns to the note');
+    },
+    api: async () => {
+      const rows = view().locator('[data-request]');
+      await rows.first().click({ button: 'right' });
+      await chosen('Request', 'Duplicate');
+      assert.equal(await rows.count(), 2);
+      await rows.last().click({ button: 'right' });
+      await chosen('Request', 'Remove');
+      assert.equal(await rows.count(), 1);
     },
   };
   // A tool of each rank, so that hiding and showing is seen for all of them.

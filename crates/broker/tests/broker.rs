@@ -1496,6 +1496,102 @@ fn the_history_can_be_seen_opened_and_cleared() {
     assert!(list(&a).is_empty() && !a.path("config/history.json").exists());
 }
 
+#[test]
+fn opened_spreadsheets_and_documents_are_listed_in_the_history() {
+    let a = app();
+    let names = |a: &App| -> Vec<(String, String)> {
+        let l = a.call(json!({"do":"history"})).unwrap();
+        l.as_array()
+            .unwrap()
+            .iter()
+            .map(|h| (h["name"].as_str().unwrap().into(), h["what"].as_str().unwrap().into()))
+            .collect()
+    };
+    let tool = |kind: &str, f: &Value, params: Value| {
+        a.call(json!({"do":"runTool","kind":kind,"handles":[f["handle"]],"params":params}))
+            .unwrap()
+    };
+    // A look at the first rows is not a visit yet.
+    let sheet = a.file("orders.csv", b"id,amount\n1,5\n2,7\n");
+    let view = json!({"sheet":"","query":{"filters":[],"sort":[]},"version":1,"preview":true});
+    tool("table.preview", &sheet, view.clone());
+    assert!(names(&a).is_empty());
+    let mut full = view;
+    full["preview"] = json!(false);
+    tool("table.open", &sheet, full.clone());
+    assert_eq!(names(&a), [("orders.csv".to_owned(), "opened".to_owned())]);
+
+    let pdf = a.file("in.pdf", &document(1));
+    a.job(
+        json!([pdf]),
+        json!([{"op":"pdf-to-docx"}]),
+        json!({"destination":{"grant":a.folder()},"pattern":"letter.docx"}),
+    );
+    a.call(json!({"do":"clearHistory"})).unwrap();
+    let letter = a.pick(&[a.path("out/letter.docx")]);
+    tool("words.read", &letter, json!({}));
+    let json_file = a.file("answer.json", b"{\"a\":1}");
+    tool("devtools.open", &json_file, json!({}));
+    for private in ["keys.env", "server.pem", "contract.p7s", "site.har"] {
+        let f = a.file(private, b"TOKEN=example\n");
+        tool("devtools.open", &f, json!({}));
+    }
+    let table = a.file("figures.TSV", b"id\tamount\n1\t5\n");
+    tool("devtools.open", &table, json!({}));
+    // Opening a sheet again moves it to the top instead of listing it twice.
+    tool("table.open", &sheet, full.clone());
+    tool("table.open", &sheet, full);
+    let opened = |n: &str| (n.to_owned(), "opened".to_owned());
+    assert_eq!(
+        names(&a),
+        [
+            opened("orders.csv"),
+            opened("figures.TSV"),
+            opened("answer.json"),
+            opened("letter.docx")
+        ]
+    );
+}
+
+#[test]
+fn an_opened_recording_is_listed_in_the_history_and_a_look_at_its_sound_is_not() {
+    let tools = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor/ffmpeg");
+    if !tools.join("quirehut-ffmpeg").is_file() || !tools.join("quirehut-ffprobe").is_file() {
+        assert!(
+            std::env::var_os("FF_NEEDS_MEDIA").is_none(),
+            "media tools are required but missing"
+        );
+        eprintln!("opened recording test skipped: media tools are not in vendor/ffmpeg");
+        return;
+    }
+    let a = app();
+    let samples = 8000u32;
+    let mut wave = b"RIFF".to_vec();
+    wave.extend((36 + samples * 2).to_le_bytes());
+    wave.extend(b"WAVEfmt ");
+    wave.extend(16u32.to_le_bytes());
+    wave.extend([1, 0, 1, 0]);
+    wave.extend(8000u32.to_le_bytes());
+    wave.extend(16000u32.to_le_bytes());
+    wave.extend([2, 0, 16, 0]);
+    wave.extend(b"data");
+    wave.extend((samples * 2).to_le_bytes());
+    wave.resize(wave.len() + samples as usize * 2, 0);
+    let song = a.file("song.wav", &wave);
+    let look = |ask: Value| {
+        a.call(json!({"do":"lookAtMedia","handle":song["handle"],"ask":ask}))
+            .unwrap()
+    };
+    look(json!({"look":"wave","points":10}));
+    assert_eq!(a.call(json!({"do":"history"})).unwrap(), json!([]));
+    look(json!({"look":"plan","format":"mp3","settings":{}}));
+    let list = a.call(json!({"do":"history"})).unwrap();
+    assert_eq!(
+        (&list[0]["name"], &list[0]["what"]),
+        (&json!("song.wav"), &json!("opened"))
+    );
+}
+
 /// The files are as version 0.2.0 wrote them, when the application still had another name.
 #[test]
 fn an_update_keeps_settings_recipes_and_the_list_of_files() {

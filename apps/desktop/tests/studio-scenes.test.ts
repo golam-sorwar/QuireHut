@@ -35,6 +35,10 @@ describe('Studio start views', () => {
     const notesCss = styleBlock(readSource('src/views/NotesView.vue'));
     const sheetCss = styleBlock(readSource('src/views/SpreadsheetStudio.vue'));
     const docCss = styleBlock(readSource('src/views/DocumentStudio.vue'));
+    const apiCss = ['ApiStudio', 'ApiWorkspace']
+      .map((name) => styleBlock(readSource('src/components/devtools/api/' + name + '.vue')))
+      .join('\n');
+
     for (const kind of ['sheet', 'document', 'notes', 'api']) {
       expect(sceneCss).toContain('.studio-scene-' + kind);
       expect(sceneCss).not.toMatch(new RegExp(`\\.${kind}(?![a-zA-Z0-9_-])`));
@@ -46,5 +50,6 @@ describe('Studio start views', () => {
     expect(notesCss).toContain('.notes-workspace');
     expect(sheetCss).not.toMatch(/\.sheet(?![a-zA-Z0-9_-])/);
     expect(docCss).not.toMatch(/\.document(?![a-zA-Z0-9_-])/);
+    expect(apiCss).not.toMatch(/\.api(?![a-zA-Z0-9_-])/);
   });
 });

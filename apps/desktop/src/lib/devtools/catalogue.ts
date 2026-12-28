@@ -1,8 +1,9 @@
 /** The list of developer tools. The picker needs only this; what a tool does is loaded when it is opened. */
 
-export type DevToolId = 'structured' | 'codegen' | 'text' | 'utilities' | 'logs-env' | 'http-jwt' | 'design' | 'codes' | 'email';
+export type DevToolId =
+  'structured' | 'codegen' | 'text' | 'utilities' | 'logs-env' | 'http-jwt' | 'design' | 'codes' | 'email' | 'api';
 
-export type DevToolCode = 'U01' | 'U02' | 'U03' | 'U04' | 'U05' | 'U06' | 'U07' | 'U08' | 'U09';
+export type DevToolCode = 'U01' | 'U02' | 'U03' | 'U04' | 'U05' | 'U06' | 'U07' | 'U08' | 'U09' | 'U10';
 
 export interface DevToolExample {
   label: string;
@@ -303,6 +304,15 @@ export const DEV_TOOLS: readonly DevToolSpec[] = [
       input: 'INV-2026-0042 paid\nINV-2026-0043 pending\nINV-2026-0044 paid',
       secondaryInput: 'INV-(\\d{4})-(\\d{4})',
     },
+  },
+  {
+    id: 'api',
+    code: 'U10',
+    title: 'API Studio',
+    category: 'API',
+    summary: 'Test requests locally or allow connections to other servers.',
+    keywords: ['mock server', 'sample data', 'local requests'],
+    example: { label: 'Orders', input: '' },
   },
 ];
 

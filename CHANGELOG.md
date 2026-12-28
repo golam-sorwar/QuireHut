@@ -9,6 +9,75 @@
 - Choose Stay or Leave when a site warns about unsaved changes during navigation in the Linux preview. A blocked link or pop-up can now show a reason and a way to review the current site in your default browser.
 - Save a direct HTTPS attachment in the Linux development preview. Track or cancel the transfer in Resources. Existing files stay intact.
 - Review selected text in a writing popup. Use basic edits or explicitly choose an installed local Ollama model. The Linux preview also supports selected plain website fields. Check a suggestion before replacing text and use Undo to restore it.
+- The four studios share one look: the same places for menus, tools and the status line, one colour for each studio, and tools that fold into **Show all tools** only when they do not fit.
+- Write in Notes & Reminders as you read: headings, lists, ticks, tables and pictures look finished while you type. **View → Show source** brings the signs back. Lines you don't touch stay exactly as they are in the file.
+- Type **/** in a note to insert a heading, list, table, picture or drawing, and **[[** to link another note. Tools appear above chosen words. Drag a paragraph or move it with **Alt** and the arrow keys. Tick a task with **Ctrl+Enter** (**⌘Enter** on Mac).
+- A note made by another program is now changed in its own file. Its first text is kept in **Version history**, and its own properties stay as they are.
+- When a note was changed outside, compare both versions and choose one, or keep both as two notes.
+- Rename a note and the links to it in your other notes follow. Search shows where your words are.
+- Sort and group the note list, see small pictures in it, use folders inside folders, and choose several notes to move, tag, pin, print or delete them together.
+- Add a task in one line, such as **Call Aoife tomorrow at 3, every week**. The date, time, repeat and reminder are filled in. Drag a task to another day. **Tonight at 9** means 21:00. A tick finishes the reminder too, and opening the task again brings it back. A task that repeats gets its next date wherever you tick it. The arrow beside **Later** offers several times.
+- Print a note or save it as PDF, Word, a web page or Markdown, with its pictures. Several chosen notes become one document.
+- Drop pictures and files into a note. New templates: shopping list, lesson and visit. Any note can serve as a template.
+- The board opens much faster in a notebook with thousands of notes.
+- Zoom sits at the bottom right in spreadsheets and Word copies. **Fit width** shows the whole width of a page. A page is made smaller by itself when the window is narrow.
+- API Studio has a slim bar for requests, environments, the mock server, live messages, sample data and history. **Try an example** gives a first answer on this computer. Paste a cURL command into the address to fill in a request.
+- Read an answer in API Studio as text, raw, as a table, as a page or as a list that folds. Search it, copy the path of an entry and compare it with an earlier answer or an example. The answer can stand beside or below the request.
+- API Studio shows the variables a request uses with their values and marks the missing ones before you send. Two opening braces offer your variables. GraphQL requests can list the fields of the server, and a run shows a small chart of its times.
+- When an API project can't be opened, the message names the line or the request to look at. Ctrl+S or ⌘S saves the project, including the field you are typing in.
+- Bring back a removed API request with **Undo**. Use a variable inside the value of another one. Copy the path of an entry whose name has dots or spaces, and use it in a check.
+- The studios work together. Open a table of a note as a spreadsheet, keep an API answer in a note, a table or a spreadsheet with its secret values covered, and make a reminder from a cell or from words in a Word copy.
+- Right-click a note or a request for its menu. Side panels keep their width, and a Word copy opens its review margin only when there is something in it.
+- A Word file opens ready to write in. The first change makes a copy, and the original stays as it is. **View → Original pages** shows the file as it was.
+- Select across paragraphs with the mouse in a Word copy. A small toolbar appears beside the selection. Type **/** to insert a heading, list, table, picture, page break or contents list.
+- Strikethrough, superscript, subscript, indents, space before and after a paragraph, and **Clear formatting** are new in Word copies. The style list shows how each style looks.
+- A contents list follows the headings while you write. The saved file has the right page numbers, and Word can update the list too.
+- Undo takes back typed words one at a time instead of letters. Drag the corner of a picture to resize it. The status line shows the number of pages. **View → Focus on writing** hides the tools.
+- Start a document from a letter, report, minutes, CV or invoice.
+- HTML and Markdown exports of a Word copy keep lists, links, bold, italic, line breaks and footnotes. What cannot be in them is named.
+- New Word documents bring their own styles, so Word shows them as the page does. Every numbered list starts at 1.
+- Splitting a paragraph of a Word file keeps its style and settings. Refusing a suggestion brings its bold words, links and notes back.
+- Paragraphs written from right to left stand on the right side in Document Studio.
+- Notes and its task views use icons in the toolbar, with words where an icon alone is not clear. The note list shows the first line after the title instead of the title again.
+- Save now waits for a spreadsheet edit that is still finishing. Before, pressing it at that moment did nothing. The recovery copy no longer reports a fault when an edit overtakes it.
+- Find spreadsheet commands in the **File**, **Edit**, **View**, **Insert**, **Format** and **Data** menus, with icons and shortcuts. **Find a function** searches them by name.
+- Format cells from the toolbar without opening a side panel. Choose a currency, percentages, decimals, fonts, colours, borders, alignment and wrapping. Copy a look to other cells with **Paint formatting**. Underline and strikethrough are new.
+- Rename, duplicate, move, hide, show or delete a sheet from the menu on its tab. Add one with **New sheet**. A new or duplicated sheet is ready to write in at once, and undo takes it away again.
+- Choose which sides of a cell get a line, how thick it is and its colour. Turn the text of a cell. The lines and turned text of a file are shown.
+- Give a cell of an Excel file a link or a comment, see the ones it has, and change or remove them. They move with their row or column.
+- Put charts on a sheet of an Excel file. They follow their cells, and can be moved, resized and changed. Charts of other programs are shown when QuireHut can draw them.
+- Colour cells by their values with shades, bars and rules in Excel files, and see the rules a file already has.
+- Decide what may be typed into cells, with your own message. Checks of a file now apply while you type.
+- Give cells a name for formulas, and protect a sheet with some cells left open.
+- Split a column of text into several, and remove repeated rows, right in an Excel file.
+- Paste only the values, formulas, formatting or column widths of copied cells, or turn rows into columns.
+- See the pages before you print a sheet. Choose paper, direction, margins, size, a header and a footer, and keep them with the workbook.
+- Freeze rows and columns by dragging the line beside the headings.
+- See what a function takes while you write a formula, the cells it uses in colour, and what an error means.
+- Show up to four values side by side in a summary, and the share of a row or column.
+- Edit Word documents with a toolbar of icons and menus in groups. Pick text colours and highlights from a palette, and alignment and line spacing from short lists. Page setup is under **File**. Letters and comparing are under **Tools**.
+- **History** now also lists the spreadsheets, Word documents, text and JSON files, videos and recordings you open. It updates at once. Settings files such as .env are left out.
+- **Open** in Spreadsheet, Document and Markdown Studio now offers only files that studio can open. Lists, pictures and saved steps are filtered the same way. An ODS spreadsheet no longer opens a second tab in Document Studio.
+- A renamed, hidden or duplicated sheet keeps its unsaved edits, and they can be undone and saved.
+- Rename a sheet in a workbook with formulas. Formulas, named ranges, rules and links that use the sheet get the new name.
+- When a sheet can't be renamed, moved or deleted, the message now says why, such as a chart that uses the sheet.
+
+- Edit cells directly, recover changes and save edits across multiple sheets. Use typed formulas, dropdowns, colour rules, reusable cleanup steps and editable Excel charts. Export a selection, visible rows or the full sheet.
+- Format selected words in mixed paragraphs, edit lists and tables, and recover a Word draft. Set headers, footers, page numbers and paper size in a new document or a supported existing copy.
+- Launch quietly at sign-in by choice. Run a saved API project against local test data from the command line and write a JUnit report.
+- Use **Send to** to move work between tools. Refresh a linked table in an open document after reviewing changes. Open a large answer as a spreadsheet.
+- Save searches in Notes and link a note to a request in a saved project. Opening the link leaves the request ready for review.
+
+- Group filtered rows by two fields, inspect the rows behind a total and export a chart. Apply the same cleaning steps to another file and compare the results.
+- Edit a Word copy, review suggestions and comments, compare corresponding paragraphs and make letters or labels from a list.
+- Preview note imports, undo the last import, restore an earlier version and review changes to a linked table before accepting them.
+- API Studio shows the project on its tab, marks missing body variables and breaks down measured response times on a single bar.
+
+- Open a CSV, TSV, XLSX, XLSM or ODS file in **Spreadsheet Studio**. Larger tables show the first rows while the rest load. Save visible rows as CSV. Find and print a row, filter and sort, preview cleaning steps or compare a selection. Save a separate table of displayed values. Search for **Data Studio** to find your comparisons.
+- Read and search a document in **Document Studio**. Keep private page notes separately and link a page or spreadsheet cell to a note. Rename or duplicate it, save the preview as a PDF, export the text or edit a PDF copy.
+- Keep Markdown files in a folder you choose with **Notes & Reminders**. Search, pin, tick tasks and set reminders. Missed reminders appear on Home when you return. Open a linked page or cell from a reminder, add a quick note to today’s page, and plan checklist items in Today, Board or Calendar.
+- In **Developer Tools → API Studio**, import a collection, organise requests in folders, check answers and run rows from a table. Save a report or open the answers as a spreadsheet. Projects save back to the file you opened and can recover unfinished work.
+- Test local mock routes, catch webhooks and inspect live messages. Requests to other servers start off. You can allow them for the current project session and review where data will go.
 
 ## 1.2.0 · Reading and next steps
 

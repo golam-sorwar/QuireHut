@@ -1,6 +1,7 @@
 <script setup lang="ts">
-/** Developer tools shell: preserves all 8 sidebar shortcuts and protected JSON Studio / Email Sandbox views. */
-import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue';
+/** Developer workspaces share a sidebar and keep their drafts when switching tools. */
+import { defineAsyncComponent, computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue';
+import { apiFrame } from '@/components/devtools/api/frame';
 import AppIcon from '@/components/AppIcon.vue';
 import WorkspaceSize from '@/components/WorkspaceSize.vue';
 import type JsonStudio from '@/components/studio/JsonStudio.vue';
@@ -12,7 +13,7 @@ import type DesignWorkspace from '@/components/devtools/DesignWorkspace.vue';
 import type CodesWorkspace from '@/components/devtools/CodesWorkspace.vue';
 import type { IconName } from '@/lib/icons';
 import { prepareTransfer } from '@/lib/devtools/transfers';
-import { unsaved } from '@/lib/store';
+import { tabs as workTabs, unsaved } from '@/lib/store';
 import { useVisible } from '@/lib/shortcuts';
 import { devToolById, searchDevTools, type DevToolId } from '@/lib/devtools/catalogue';
 import { loadPart, partOf, ready, type DevPart } from '@/lib/devtools/parts';
@@ -39,6 +40,14 @@ const props = withDefaults(
   },
 );
 
+const SampleData = defineAsyncComponent(() => import('@/components/devtools/api/SampleData.vue'));
+const MockServer = defineAsyncComponent(() => import('@/components/devtools/api/MockServer.vue'));
+const ServerStatus = defineAsyncComponent(() => import('@/components/devtools/api/ServerStatus.vue'));
+const SendRequest = defineAsyncComponent(() => import('@/components/devtools/api/SendRequest.vue'));
+function viewResponse(body: string) {
+  selectTool('structured');
+  whenShown(() => jsonStudio.value?.inspectResponse(body));
+}
 const expanded = ref(false);
 const visible = useVisible();
 const panel = ref<HTMLElement>();
@@ -53,6 +62,16 @@ function restore(event: KeyboardEvent) {
 const searchQuery = ref('');
 const activeToolId = ref<DevToolId>(props.initialTool === 'codegen' ? 'structured' : props.initialTool);
 
+const apiTitle = ref('');
+watch(
+  [activeToolId, apiTitle],
+  ([tool, title]) => {
+    const tab = workTabs.find((t) => t.id === props.id);
+    if (tab?.kind === 'tool' && tab.tool === 'developer-tools')
+      tab.title = tool === 'api' ? title || 'API Studio' : 'Developer Tools';
+  },
+  { immediate: true },
+);
 const jsonStudio = ref<InstanceType<typeof JsonStudio>>();
 const textWorkspace = ref<InstanceType<typeof TextTransformWorkspace>>();
 const utilWorkspace = ref<InstanceType<typeof UtilitiesWorkspace>>();
@@ -125,9 +144,23 @@ const diagActive = computed(() => shown.value === 'diagnostics');
 const designActive = computed(() => shown.value === 'design');
 const emailActive = computed(() => shown.value === 'email');
 const codesActive = computed(() => shown.value === 'codes');
+const apiActive = computed(() => shown.value === 'api');
 watch(wanted, () => void openPart(), { immediate: true, flush: 'sync' });
+// The studio takes the whole window, so it does that only once it is there.
+watch(
+  [visible, apiActive],
+  ([seen, api]) => {
+    if (seen && api) apiFrame.value = props.id;
+    else if (apiFrame.value === props.id) apiFrame.value = '';
+  },
+  { immediate: true },
+);
+onBeforeUnmount(() => {
+  if (apiFrame.value === props.id) apiFrame.value = '';
+});
 
 const dirtyMap = reactive({
+  api: false,
   json: false,
   text: false,
   util: false,
@@ -289,6 +322,7 @@ const toolIcons: Record<DevToolId, IconName> = {
   'http-jwt': 'shield',
   design: 'contrast',
   email: 'mail',
+  api: 'code',
   codes: 'grid',
 };
 
@@ -339,7 +373,7 @@ defineExpose({
 </script>
 
 <template>
-  <section class="devtools-shell" aria-label="Developer Tools Workspace">
+  <section class="devtools-shell" :class="{ 'api-focus': activeToolId === 'api' }" aria-label="Developer Tools Workspace">
     <header :inert="expanded" class="devtools-header">
       <div class="row wrap">
         <h1>Developer Tools</h1>
@@ -401,6 +435,22 @@ defineExpose({
         aria-labelledby="devtool-title"
         @keydown.esc="restore"
       >
+        <h2 v-if="apiActive" id="devtool-title" class="sr">API Studio</h2>
+        <WorkspaceSize v-if="apiActive" v-model="expanded" class="api-size" />
+        <KeepAlive
+          ><component
+            :is="ready.api"
+            v-if="apiActive && ready.api"
+            recoverable
+            @project-name="apiTitle = $event"
+            @exit="selectTool('structured')"
+            @dirty="dirtyMap.api = $event"
+          >
+            <template #samples="{ project }"><SampleData :project="project" /></template>
+            <template #server="{ project }"><MockServer :project="project" /></template>
+            <template #serverStatus="{ project }"><ServerStatus :project="project" /></template>
+            <template #send="props"><SendRequest v-bind="props" @json="viewResponse" /></template> </component
+        ></KeepAlive>
         <!-- Protected Email Sandbox topbar & view (unchanged). A tool that is not there yet has the same topbar. -->
         <template v-if="emailActive || slow || failed">
           <div class="tool-topbar fit-760">
@@ -784,5 +834,31 @@ defineExpose({
   .tool-title {
     font-size: 12px;
   }
+}
+.devtools-shell.api-focus {
+  display: block;
+  padding: 0;
+}
+.api-focus .devtools-body,
+.api-focus .devtools-main {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+}
+.api-focus .devtools-main:not(.expanded) {
+  position: relative;
+}
+.api-size {
+  position: absolute;
+  right: 6px;
+  bottom: 2px;
+  z-index: 2;
+}
+.api-focus .devtools-header,
+.api-focus .devtools-sidebar {
+  display: none;
 }
 </style>

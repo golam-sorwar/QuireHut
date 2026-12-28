@@ -1,0 +1,96 @@
+import { ref } from 'vue';
+import type { ApiRequest } from '@/bindings/ApiRequest';
+import { AppError, asError, call, native } from '@/lib/bridge';
+import type { Reply } from './checks';
+
+export const enabled = ref(false);
+type Options = {
+  protected?: boolean;
+  run?: boolean;
+  hosts?: string[];
+  runId?: string;
+  uploads?: { field: string; handle: string }[];
+};
+function address(input: string) {
+  try {
+    if (/[\s\\]/.test(input)) return;
+    const url = new URL(input);
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.hash || url.hostname.includes('{'))
+      return;
+    return url;
+  } catch {
+    return;
+  }
+}
+function local(url: URL) {
+  return /^(localhost|127(?:\.\d+){3}|\[::1\])$/.test(url.hostname);
+}
+export function displayTarget(input: string) {
+  const url = address(input);
+  if (!url) return 'Check the server address';
+  if (local(url)) return 'Sends to this computer';
+  return 'Sends to ' + url.host + (url.protocol === 'http:' ? ' · Not encrypted' : '');
+}
+
+type Setting = { act: 'clear' | 'enable' | 'identity' | 'authority' } | { act: 'proxy'; address: string };
+function refused(detail: string) {
+  return new AppError({ code: 'invalidRequest', detail });
+}
+async function desktop<T>(command: string, args: Record<string, unknown>) {
+  if (!native) throw refused('QuireHut sends requests only to this computer.');
+  const { invoke } = await import('@tauri-apps/api/core');
+  try {
+    return await invoke<T>(command, args);
+  } catch (e) {
+    throw new AppError(asError(e));
+  }
+}
+export async function configure(setting: Setting) {
+  if (setting.act === 'clear') enabled.value = false;
+  if (native || setting.act !== 'clear') await desktop<void>('api_settings', { setting });
+  if (setting.act === 'enable') enabled.value = true;
+}
+export async function sendApi(
+  request: ApiRequest,
+  secrets: string[],
+  operation: string,
+  environment: string,
+  options: Options = {},
+): Promise<Reply> {
+  const url = address(request.address);
+  if (!url || secrets.some((s) => s && url.origin.includes(s)))
+    throw refused('Check the server address. Use secret variables only in fields, headers and the body.');
+  const uploads = options.uploads ?? [];
+  const action = {
+    intent: options.run ? 'run' : 'send',
+    protected: !!options.protected,
+    target: url.origin,
+    runId: options.runId ?? '',
+    hosts: options.hosts ?? [],
+  };
+  const data = { request, secrets, operation, environment, uploads };
+  if (local(url) && url.protocol === 'http:' && !['client', 'pkce'].includes(request.signIn?.kind ?? '')) {
+    if (options.protected && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method)) {
+      if (native) await desktop('api_confirm_local', { action, method: request.method });
+      else if (!window.confirm('Send ' + request.method + ' to this protected environment on this computer?'))
+        throw refused('Request cancelled. Review the environment before sending.');
+    }
+    return (await call('apiStudio', { ask: { act: 'send', ...data } })) as Reply;
+  }
+  if (!local(url) && !enabled.value) throw refused('QuireHut sends requests only to this computer.');
+  return desktop<Reply>('api_send', { exchange: { ...data, action } });
+}
+export async function cancelApi(operation: string) {
+  await call('apiStudio', { ask: { act: 'cancel', operation } });
+}
+export async function signIn(
+  config: import('@/bindings/ApiSignIn').ApiSignIn,
+  secret: string,
+  environment: string,
+  input: string,
+) {
+  const url = address(input);
+  if (!url) throw refused('Enter the resource server address before signing in.');
+  if (!local(url) && !enabled.value) throw refused('Allow requests to other servers before signing in.');
+  await desktop('api_sign_in', { config, secret, environment, resource: url.origin });
+}

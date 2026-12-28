@@ -1,8 +1,8 @@
-/** Navigation mapping between the 8 sidebar shortcuts and the 4 redesigned workspaces (JSON Studio and Email Sandbox stay independent). */
+/** Maps the developer shortcuts to workspaces and modes. */
 import type { DevToolId } from '@/lib/devtools/catalogue';
 import type { IconName } from '@/lib/icons';
 
-export type WorkspaceGroup = 'json' | 'text-utilities' | 'diagnostics' | 'design' | 'email' | 'codes';
+export type WorkspaceGroup = 'json' | 'text-utilities' | 'diagnostics' | 'design' | 'email' | 'codes' | 'api';
 
 export type TextUtilitiesMode = 'transform' | 'lines' | 'regex' | 'uuid' | 'timestamp' | 'cron';
 export type DiagnosticsMode = 'logs' | 'env-compare' | 'har' | 'jwt';
@@ -55,6 +55,8 @@ export function workspaceGroupForTool(id: DevToolId): WorkspaceGroup {
       return 'design';
     case 'email':
       return 'email';
+    case 'api':
+      return 'api';
     case 'codes':
       return 'codes';
   }
