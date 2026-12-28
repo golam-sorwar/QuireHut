@@ -71,13 +71,9 @@ export function wordMenus(editor: WordEditor, a: Actions) {
               },
             ]
           : []),
-        {
-          label: 'Return to ' + (a.file ? 'preview' : 'documents'),
-          icon: 'left',
-          divide: true,
-          run: a.close,
-          disabled: busy.value,
-        },
+        ...(a.file
+          ? []
+          : [{ label: 'Return to documents', icon: 'left' as const, divide: true, run: a.close, disabled: busy.value }]),
       ],
       Edit: [
         { label: 'Undo', icon: 'undo', keys: keyLabel('Mod+Z'), run: () => undo(), disabled: busy.value || !back.value.length },
@@ -94,6 +90,7 @@ export function wordMenus(editor: WordEditor, a: Actions) {
         { label: 'Outline', icon: 'sidebar', checked: rail.value, run: () => (rail.value = !rail.value) },
         { label: 'Show pages', icon: 'book', checked: pages.value, run: () => a.showPages(!pages.value), disabled: !ready.value },
         { label: 'Review', icon: 'note', checked: panel.value && !pages.value, run: a.toggleReview },
+        ...(a.file ? [{ label: 'Original pages', icon: 'doc' as const, divide: true, run: a.close, disabled: busy.value }] : []),
       ],
       Insert: [
         { label: 'Insert picture', icon: 'image', run: a.picture, disabled: !canInsert.value },

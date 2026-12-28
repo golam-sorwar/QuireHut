@@ -32,8 +32,6 @@ book.save(sys.argv[2])
     list = readFileSync(sheet);
   await post('/open', [source]);
   const enter = async (name) => view().getByRole('button', { name, exact: true }).press('Enter');
-  await view().locator('.reading .pages canvas').first().waitFor({ timeout: 60000 });
-  await enter('Edit a copy');
   await view().getByLabel('Paragraph 1', { exact: true }).waitFor();
   await menu('Tools', 'Letters from a list');
   await answer(sheet);

@@ -13,6 +13,9 @@ export default async function linkedPlaces({ page:p,home,post,answer,crash,shot,
   const source=join(home,'letter.docx'),before=readFileSync(source);
   await p.setViewportSize({width:900,height:600});
   await post('/open',[source]);
+  // A Word file opens ready to write in. Its original pages are one step away.
+  await view().locator('[data-title="View"]').click();
+  await view().locator('.functions').getByRole('button', { name: 'Original pages', exact: true }).click();
   const reader=view().locator('.reading');
   await reader.locator('.pages canvas').first().waitFor({timeout:60000});
   await k.press('ControlOrMeta+f');

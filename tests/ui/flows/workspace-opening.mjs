@@ -48,7 +48,7 @@ export default async function workspaceOpening({ page, home, fx, view, post, stu
   await tab('survey.pdf').click();
   await view().locator('.pages canvas').first().waitFor();
   await tab('letter.docx').click();
-  await view().locator('.reading').waitFor({ timeout: 60000 });
+  await view().getByRole('region', { name: 'Word copy' }).getByLabel('Paragraph 1', { exact: true }).waitFor();
   await tab('orders.xlsx').click();
   await view().getByRole('grid', { name: 'Orders' }).waitFor();
   await tab('visits.ods').click();

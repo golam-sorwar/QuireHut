@@ -62,8 +62,6 @@ export default async function documentLetter({ page, tool, view, answer, post, o
     .waitFor();
   const original = readFileSync(first);
   await post('/open', [first]);
-  await view().locator('.reading .pages canvas').first().waitFor({ timeout: 60000 });
-  await enter('Edit a copy');
   await line(1).waitFor();
   await menu('File', 'Page setup');
   const header = dialog.getByLabel('Header', { exact: true });

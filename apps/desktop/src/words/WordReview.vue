@@ -5,7 +5,7 @@ import type { Warning } from '@/bindings/Warning';
 import { call, asError } from '@/lib/bridge';
 import { explain, note } from '@/lib/format';
 import { useShortcuts } from '@/lib/shortcuts';
-import { savers, unsaved, settings } from '@/lib/store';
+import { refreshHistory, savers, unsaved, settings } from '@/lib/store';
 import StatusBar from '@/components/work/StatusBar.vue';
 import ToolButton from '@/components/work/ToolButton.vue';
 import ToolGroup from '@/components/work/ToolGroup.vue';
@@ -34,7 +34,7 @@ import { allowedLink } from './clipboard';
 import { compare, edit, resolve, type Block, type BlockLook, type Look, type Review } from './review';
 
 const props = defineProps<{ id: string; file?: OpenedFile; input?: WordInput }>();
-const emit = defineEmits<{ close: [] }>();
+const emit = defineEmits<{ close: []; refuse: [reason: string] }>();
 const letters = ref(false),
   settingPaper = ref(false);
 const title = computed(
@@ -151,6 +151,7 @@ onMounted(async () => {
   try {
     const doc = await read(props.file);
     if (!alive) return;
+    if (props.file) void refreshHistory();
     loaded.value = doc;
     saved.value = doc.blocks;
     // The margin opens by itself only for a file that has something in it.
@@ -163,6 +164,7 @@ onMounted(async () => {
     if (!props.file) focus(index.value);
   } catch (e) {
     error(e);
+    if (props.file && alive) emit('refuse', message.value);
   } finally {
     busy.value = false;
   }
@@ -341,7 +343,8 @@ onBeforeUnmount(() => {
 });
 function close() {
   if (!busy.value) {
-    if (dirty.value) leave.value = true;
+    // With a file, the original pages take the place on screen and this copy waits as it is.
+    if (dirty.value && !props.file) leave.value = true;
     else emit('close');
   }
 }

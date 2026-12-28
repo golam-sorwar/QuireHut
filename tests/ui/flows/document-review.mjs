@@ -27,8 +27,6 @@ for path,time in zip(sys.argv[1:],('noon','midnight')):
     other = readFileSync(earlier);
   await post('/open', [source]);
   const enter = async (name) => view().getByRole('button', { name, exact: true }).press('Enter');
-  await view().locator('.reading .pages canvas').first().waitFor({ timeout: 60000 });
-  await enter('Edit a copy');
   const editor = view().getByRole('region', { name: 'Word copy' });
   await editor.getByLabel('Paragraph 1', { exact: true }).waitFor();
   await editor.getByLabel('Writing mode').selectOption('suggest');
@@ -76,13 +74,11 @@ with pymupdf.open(sys.argv[2]) as d:
     copy,
     pdf,
   ]);
-  await menu('File', 'Return to preview');
-  await view().locator('.reading .pages canvas').first().waitFor();
+  await menu('View', 'Original pages');
+  await view().locator('.reading .pages canvas').first().waitFor({ timeout: 60000 });
   const accepted = join(out, 'Resolved.docx'),
     reviewed = readFileSync(copy);
   await post('/open', [copy]);
-  await view().getByRole('heading', { name: 'Document Studio · Contract-review.docx', exact: true }).waitFor({ timeout: 60000 });
-  await enter('Edit a copy');
   await editor.getByText('Check with payroll', { exact: true }).waitFor();
   await enter('Accept all');
   await answer(accepted);

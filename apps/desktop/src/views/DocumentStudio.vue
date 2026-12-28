@@ -14,14 +14,41 @@ import { forget } from '@/lib/tiles';
 import { history, notify, openFiles, refreshHistory, reopen, report, settings, type Tab } from '@/lib/store';
 import { documents, isDocument } from '@/documents/kinds';
 import { incoming } from '@/words/inbox';
+import { usePlace } from '@/notes/jump';
+import Shown from '@/words/Shown.vue';
 import { rememberCover, covers } from '@/documents/preview';
 
 const props = defineProps<{ files: OpenedFile[]; id: string }>();
 const WordReview = defineAsyncComponent(() => import('@/words/WordReview.vue'));
 const sent = incoming.get(props.id);
 incoming.delete(props.id);
-const editing = ref(!!sent);
+const source = computed(() => props.files[0]);
+/** A Word file opens ready to write in. Other kinds open in the reader. */
+const word = computed(() => /\.docx$/i.test(source.value?.name ?? ''));
+const editing = ref(!!sent || word.value);
 const useSent = ref(!!sent);
+// A view stays once it was open, so going to the other one keeps the place, the undo steps and unsaved words.
+const written = ref(editing.value);
+const refusal = ref('');
+function write() {
+  refusal.value = '';
+  written.value = editing.value = true;
+}
+/** Back from writing: to the original pages of a file, or to the list of documents. */
+function putAside() {
+  editing.value = false;
+  if (source.value) {
+    if (!result.value) void load();
+    return;
+  }
+  written.value = useSent.value = false;
+  void refreshHistory();
+}
+function refuse(reason: string) {
+  written.value = false;
+  refusal.value = reason;
+  putAside();
+}
 const additions = import.meta.glob<import('vue').Component>('../documents/{organise,export}.vue', {
   import: 'default',
 });
@@ -31,8 +58,7 @@ const slot = (name: string) => {
 };
 const Organise = slot('organise'),
   ExportText = slot('export');
-const source = computed(() => props.files[0]),
-  query = ref(''),
+const query = ref(''),
   saving = ref(false);
 const recent = computed(() =>
   history.value.filter((h) => h.file && isDocument(h.name) && h.name.toLowerCase().includes(query.value.toLowerCase().trim())),
@@ -85,7 +111,12 @@ function stop() {
   problem.value = { title: 'Preview cancelled', next: 'Your file is unchanged. Open the preview again when you’re ready.' };
   void call('officePreview', { ask: { act: 'cancel', handle: source.value.handle } }).catch(report);
 }
-onMounted(() => (source.value ? load() : refreshHistory()));
+onMounted(() => (!source.value ? refreshHistory() : editing.value ? undefined : load()));
+// A link from a note names a page, and only the reader has pages.
+usePlace(
+  () => source.value?.handle,
+  () => editing.value && putAside(),
+);
 onBeforeUnmount(() => {
   alive = false;
   stop();
@@ -138,23 +169,16 @@ const warnings = computed(() => result.value?.warnings ?? []);
 const similar = computed(() => warnings.value.some((w) => w.code === 'fonts-missing'));
 </script>
 <template>
-  <WordReview
-    v-if="editing"
-    :id="id"
-    :file="source"
-    :input="useSent ? sent : undefined"
-    @close="
-      editing = false;
-      useSent = false;
-    "
-  />
+  <Shown v-if="written" :on="editing">
+    <WordReview :id="id" :file="source" :input="useSent ? sent : undefined" @close="putAside" @refuse="refuse" />
+  </Shown>
   <section v-if="!source && !editing" class="library scroll">
     <StudioScene
       kind="document"
       :style="recent.length ? { height: 'max(370px,67%)' } : {}"
       :actions="[
         { label: 'Open document', run: choose },
-        { label: 'New document', run: () => (editing = true) },
+        { label: 'New document', run: write },
         {
           label: 'Recent documents',
           run: () => {
@@ -210,7 +234,7 @@ const similar = computed(() => warnings.value.some((w) => w.code === 'fonts-miss
       </div>
     </div>
   </section>
-  <div v-else-if="source && !reader" class="blank" role="status">
+  <div v-else-if="source && !reader" v-show="!editing" class="blank" role="status">
     <h1>{{ source.name }}</h1>
     <template v-if="problem"
       ><h2>{{ problem.title }}</h2>
@@ -222,35 +246,36 @@ const similar = computed(() => warnings.value.some((w) => w.code === 'fonts-miss
       <button class="btn" type="button" @click="stop">Cancel</button></template
     >
   </div>
-  <div v-else-if="reader && source" v-show="!editing" class="reading">
-    <div v-if="warnings.length" class="notice">
-      <details>
-        <summary>
-          {{
-            similar
-              ? 'This preview uses similar fonts. Lines may break in other places.'
-              : 'Some parts may look different in this preview.'
-          }}
-          <span>Details</span>
-        </summary>
-        <ul>
-          <li v-for="(w, i) in warnings" :key="i">{{ note(w) }}</li>
-        </ul>
-      </details>
+  <Shown v-else-if="reader && source" :on="!editing">
+    <div class="reading">
+      <div v-if="refusal" class="notice" role="status">{{ refusal }}</div>
+      <div v-if="warnings.length" class="notice">
+        <details>
+          <summary>
+            {{
+              similar
+                ? 'This preview uses similar fonts. Lines may break in other places.'
+                : 'Some parts may look different in this preview.'
+            }}
+            <span>Details</span>
+          </summary>
+          <ul>
+            <li v-for="(w, i) in warnings" :key="i">{{ note(w) }}</li>
+          </ul>
+        </details>
+      </div>
+      <div class="paper">
+        <PdfEditor :tab="reader" preview @save-preview="save()">
+          <template #previewActions>
+            <component :is="ExportText" v-if="ExportText" :tab="reader" />
+            <button v-if="word && !refusal" type="button" class="btn write" :disabled="saving" @click="write">Edit a copy</button>
+            <button type="button" class="btn" :disabled="saving" @click="save(true)">Edit as PDF</button>
+            <button type="button" class="btn primary" :disabled="saving" @click="save()">Save as PDF</button>
+          </template>
+        </PdfEditor>
+      </div>
     </div>
-    <div class="paper">
-      <PdfEditor :tab="reader" preview @save-preview="save()">
-        <template #previewActions>
-          <component :is="ExportText" v-if="ExportText" :tab="reader" />
-          <button v-if="/\.docx$/i.test(source.name)" type="button" class="btn" :disabled="saving" @click="editing = true">
-            Edit a copy
-          </button>
-          <button type="button" class="btn" :disabled="saving" @click="save(true)">Edit as PDF</button>
-          <button type="button" class="btn primary" :disabled="saving" @click="save()">Save as PDF</button>
-        </template>
-      </PdfEditor>
-    </div>
-  </div>
+  </Shown>
 </template>
 <style scoped>
 .shelf input {

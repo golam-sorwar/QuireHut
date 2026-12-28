@@ -16,6 +16,9 @@ export default async function documentSearch({ page, home, post, shot, view }) {
 
   // Simulate opening the file from its folder. All interaction in the reader uses the keyboard.
   await post('/open', [source]);
+  // A Word file opens ready to write in. Its original pages are one step away.
+  await view().locator('[data-title="View"]').click();
+  await view().locator('.functions').getByRole('button', { name: 'Original pages', exact: true }).click();
   const reader = view().locator('.reading');
   // Opening the first page includes the full Office conversion.
   await reader.getByRole('heading', { name: 'Document Studio · letter.docx', exact: true }).waitFor({ timeout: 60000 });

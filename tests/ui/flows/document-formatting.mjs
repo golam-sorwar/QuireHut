@@ -28,8 +28,6 @@ export default async function documentFormatting({ home, out, post, answer, view
     pixels = readFileSync(picture);
   await post('/open', [source]);
   const enter = async (name) => view().getByRole('button', { name, exact: true }).press('Enter');
-  await view().locator('.reading .pages canvas').first().waitFor({ timeout: 60000 });
-  await enter('Edit a copy');
   const editor = view().getByRole('region', { name: 'Word copy' });
   await editor.getByLabel('Paragraph 1', { exact: true }).waitFor();
   await editor.getByLabel('Paragraph style').selectOption('2');
@@ -83,8 +81,6 @@ export default async function documentFormatting({ home, out, post, answer, view
     source,
   ]);
   await post('/open', [copy]);
-  await view().getByRole('heading', { name: 'Document Studio · Formatted.docx', exact: true }).waitFor({ timeout: 60000 });
-  await enter('Edit a copy');
   await cell(2, 2).waitFor();
   assert.equal(await cell(2, 2).inputValue(), '0004');
   assert.equal(await cell(3, 2).count(), 0);

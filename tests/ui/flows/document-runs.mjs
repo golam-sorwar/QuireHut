@@ -44,8 +44,6 @@ doc.save(sys.argv[1])
   await post('/open', [source]);
   const button = (name) => view().getByRole('button', { name, exact: true });
   const enter = async (name) => button(name).press('Enter');
-  await view().locator('.reading .pages canvas').first().waitFor({ timeout: 90000 });
-  await enter('Edit a copy');
   const editor = view().getByRole('region', { name: 'Word copy' });
   await enter('Edit paragraph 2');
   const line = editor.getByLabel('Paragraph 2', { exact: true });

@@ -11,14 +11,16 @@ const preview = {
   name: file.name,
   warnings: [],
 };
-function reader() {
+/** Word files open for writing, so the reader is shown with another kind. */
+const odt = { ...file, name: 'Letter.odt' };
+function reader(file = odt) {
   return mount(DocumentStudio, {
     props: { id: 'reader', files: [file] },
     global: {
       stubs: {
         PdfEditor: {
           props: { tab: Object, preview: Boolean },
-          template: '<h1>{{tab.title}} {{preview ? "Preview" : "Editor"}}</h1>',
+          template: '<h1>{{tab.title}} {{preview ? "Preview" : "Editor"}}</h1><slot name="previewActions" />',
         },
       },
     },
@@ -69,7 +71,7 @@ it('uses a read-only PDF reader and releases it on close', async () => {
   call.mockResolvedValueOnce(preview);
   const ui = reader();
   await flushPromises();
-  expect(ui.text()).toContain('Letter.docx Preview');
+  expect(ui.text()).toContain('Letter.odt Preview');
   expect(call).toHaveBeenCalledWith('officePreview', { ask: { act: 'open', handle: 'paper' } });
   ui.unmount();
   expect(call).toHaveBeenCalledWith('close', { session: 'private' });
@@ -92,7 +94,7 @@ it('offers a retry when a preview cannot open', async () => {
   expect(ui.text()).toContain('Try again');
   await ui.get('button').trigger('click');
   await flushPromises();
-  expect(ui.text()).toContain('Letter.docx Preview');
+  expect(ui.text()).toContain('Letter.odt Preview');
   ui.unmount();
 });
 it('offers Batch before opening six tabs and carries all six files', async () => {
@@ -105,4 +107,49 @@ it('offers Batch before opening six tabs and carries all six files', async () =>
   expect(batchFiles.value).toEqual(files);
   expect(tabs.at(-1)).toMatchObject({ kind: 'batch' });
   expect(call).not.toHaveBeenCalled();
+});
+
+const words = {
+  revision: 'r',
+  comments: true,
+  notes: [],
+  blocks: [{ source: 0, text: 'Dear reader,', locked: false }],
+};
+it('opens a Word file ready to write in, and keeps the words while the original pages are shown', async () => {
+  call.mockImplementation(async (name, p) =>
+    name === 'officePreview' && p.ask.act === 'open' ? preview : p?.kind === 'words.read' ? words : null,
+  );
+  const ui = reader(file);
+  await vi.dynamicImportSettled();
+  await flushPromises();
+  expect(call).not.toHaveBeenCalledWith('officePreview', expect.anything());
+  await ui.get('[aria-label="Paragraph 1"]').setValue('Dear reader, hello');
+  const menu = async (title: string, name: string) => {
+    await ui.get('[data-title="' + title + '"]').trigger('click');
+    await ui
+      .get('.functions')
+      .findAll('button')
+      .find((b) => b.text().startsWith(name))!
+      .trigger('click');
+    await flushPromises();
+  };
+  await menu('View', 'Original pages');
+  expect(ui.text()).toContain('Letter.docx Preview');
+  expect(ui.find('[role="dialog"]').exists()).toBe(false);
+  await ui.get('.write').trigger('click');
+  expect((ui.get('[aria-label="Paragraph 1"]').element as HTMLTextAreaElement).value).toBe('Dear reader, hello');
+  ui.unmount();
+});
+it('shows the pages of a Word file that cannot be edited here, and says why', async () => {
+  call.mockImplementation(async (name, p) => {
+    if (p?.kind === 'words.read') throw { code: 'damaged', detail: 'x' };
+    return name === 'officePreview' && p.ask.act === 'open' ? preview : null;
+  });
+  const ui = reader(file);
+  await vi.dynamicImportSettled();
+  await flushPromises();
+  expect(ui.text()).toContain('Letter.docx Preview');
+  expect(ui.get('.notice').text()).toMatch(/\w/);
+  expect(ui.find('.write').exists()).toBe(false);
+  ui.unmount();
 });
