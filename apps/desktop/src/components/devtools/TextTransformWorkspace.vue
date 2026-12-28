@@ -1210,12 +1210,11 @@ defineExpose({
       </div>
     </div>
 
-    <div v-if="!result.ok && result.error && !stale" class="dt-bar dt-alert-bar danger">
+    <div v-if="!result.ok && result.error && !stale" class="dt-bar dt-alert-bar danger" role="alert">
       <AppIcon name="warning" :size="16" />
       <button
         type="button"
         class="dt-btn"
-        role="alert"
         :disabled="result.errorOffset === null"
         :title="result.errorOffset !== null ? 'Jump to this position in the input' : undefined"
         data-testid="transform-error"

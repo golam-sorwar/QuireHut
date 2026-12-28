@@ -422,7 +422,7 @@ impl Active {
                 let mut data = Vec::new();
                 let mut bytes = 0;
                 for i in 0..height {
-                    if s.source_row(start + i) != top + i || s.hidden_rows().contains(&(top + i)) {
+                    if s.source_row(start + i) != top + i || s.hides_row(top + i) {
                         return Err(bad());
                     }
                     let mut line = Vec::new();

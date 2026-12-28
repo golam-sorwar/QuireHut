@@ -429,7 +429,7 @@ const menus = computed(() => {
 });
 const rowMenu = useTemplateRef<InstanceType<typeof ContextMenu>>('rowMenu');
 /** What a right click on a note offers. Each entry opens the note first, so that unsaved words are kept as always. */
-function noteMenu(event: MouseEvent, item: NoteList['notes'][number]) {
+function noteMenu(event: MouseEvent | KeyboardEvent, item: NoteList['notes'][number]) {
   const first = (then: () => void) => async () => {
     if (note.value?.id !== item.id) await open(item.id);
     if (note.value?.id === item.id) then();

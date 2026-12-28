@@ -3359,9 +3359,6 @@ fn system_care_rejects_unreviewed_app_changes_and_cannot_take_a_path_or_command(
     assert!(details.get("osVersion").is_some());
 }
 
-#[path = "office/preview.rs"]
-mod office_preview;
-
 #[test]
 fn opened_csv_and_document_files_reach_recent_history() {
     let a = app();
@@ -3377,3 +3374,78 @@ fn opened_csv_and_document_files_reach_recent_history() {
         .collect();
     assert!(names.contains(&"ledger.csv"), "expected ledger.csv in {names:?}");
 }
+
+/// Asks the way the spreadsheet screen does.
+fn sheet(a: &App, file: &Value, kind: &str, more: Value) -> Result<Value> {
+    let mut params = json!({"sheet":"","query":{"filters":[],"sort":[]},"version":1,"preview":false});
+    for (k, v) in more.as_object().unwrap() {
+        params[k] = v.clone();
+    }
+    a.call(json!({"do":"runTool","kind":kind,"handles":[file["handle"]],"params":params}))
+}
+
+#[test]
+fn an_idle_workbook_keeps_its_unsaved_edits_and_an_unchanged_one_gives_its_memory_back() {
+    let a = app();
+    let files = ["edited.csv", "read.csv"].map(|n| a.file(n, b"Item,Amount\nPaper,4\nInk,6\n"));
+    for f in &files {
+        sheet(&a, f, "table.open", json!({})).unwrap();
+    }
+    let edits = json!([{"row":2,"column":2,"kind":"number","value":"41"}]);
+    let state = sheet(&a, &files[0], "table.change", json!({"revision":0,"edits":edits})).unwrap();
+    // The same call stops a worker that had nothing to do for some minutes.
+    a.call(json!({"do":"releaseMemory"})).unwrap();
+    let amount = |f: &Value, revision: &Value| {
+        let cell = sheet(&a, f, "table.cell", json!({"revision":revision,"row":2,"column":2}));
+        cell.unwrap()["cell"]["text"].clone()
+    };
+    assert_eq!(amount(&files[0], &state["revision"]), "41");
+    assert_eq!(amount(&files[1], &json!(0)), "4");
+    let undone = json!({"revision":state["revision"],"act":"undo"});
+    let state = sheet(&a, &files[0], "table.history", undone).unwrap();
+    a.call(json!({"do":"releaseMemory"})).unwrap();
+    assert_eq!(
+        amount(&files[0], &state["revision"]),
+        "4",
+        "undone steps can still be done again"
+    );
+    assert_eq!(state["canRedo"], true);
+}
+
+#[test]
+fn clearing_the_cache_leaves_the_new_sheet_of_an_open_workbook() {
+    let a = app();
+    let made = a
+        .call(json!({"do":"runTool","kind":"sheet.new","handles":[],"params":{}}))
+        .unwrap();
+    let opened = sheet(&a, &made, "table.open", json!({})).unwrap();
+    let edits = json!([{"row":1,"column":1,"kind":"text","value":"kept"}]);
+    let first = json!({"sheet":opened["name"],"revision":0,"edits":edits});
+    let state = sheet(&a, &made, "table.change", first).unwrap();
+    let step = json!({"op":"addSheet","name":"Second"});
+    let added = json!({"sheet":opened["name"],"revision":state["revision"],"operation":"layout","step":step});
+    let state = sheet(&a, &made, "table.change", added).unwrap();
+    a.call(json!({"do":"clearCache"})).unwrap();
+    let to = a.path("copy.xlsx");
+    *a.shell.save.lock().unwrap() = Some(to.clone());
+    let grant = a.call(json!({"do":"pickSave","name":"copy.xlsx"})).unwrap()["grant"].clone();
+    let params = json!({"sheet":"Second","revision":state["revision"]});
+    a.call(json!({"do":"runTool","kind":"table.save","handles":[made["handle"]],"params":params,"saveGrant":grant}))
+        .unwrap();
+    let saved = a.pick(&[to]);
+    let copy = sheet(&a, &saved, "table.open", json!({})).unwrap();
+    let names = copy["book"]["sheets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["name"].clone());
+    assert_eq!(names.collect::<Vec<_>>(), [opened["name"].clone(), json!("Second")]);
+    assert_eq!(
+        sheet(&a, &saved, "table.cell", json!({"row":1,"column":1})).unwrap()["cell"]["text"],
+        "kept"
+    );
+}
+#[path = "office/preview.rs"]
+mod office_preview;
+#[path = "office/words.rs"]
+mod office_words;

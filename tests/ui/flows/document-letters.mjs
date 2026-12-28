@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { lineEnd } from '../keys.mjs';
 
 export default async function documentLetters({ page, home, out, post, answer, view, shot, menu }) {
   const source = join(home, 'Form.docx'),
@@ -37,7 +38,7 @@ book.save(sys.argv[2])
   await answer(sheet);
   await enter('Choose spreadsheet');
   const dialog = page.getByRole('dialog', { name: 'Letters from a list' });
-  await dialog.getByLabel('Letter paragraph').press('End');
+  await dialog.getByLabel('Letter paragraph').press(lineEnd);
   await enter('Name');
   await enter('Preview letters');
   await dialog.getByText('Dear Learner 1', { exact: true }).waitFor();

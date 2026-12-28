@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { clearedPlaces } from '@/editor/lastPlace';
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
+import { defineAsyncComponent, computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
 import type { PlaceReview } from '@/bindings/PlaceReview';
 import type { ScratchPlace } from '@/bindings/ScratchPlace';
 import type { Settings } from '@/bindings/Settings';
@@ -23,7 +23,17 @@ import { languages, refreshLanguages } from '@/lib/languages';
 import { combo, commands, label, pressed, type CommandName } from '@/lib/shortcuts';
 import { capabilities, notify, refreshHistory, report, saveSettings, settings } from '@/lib/store';
 import { forgetAll } from '@/lib/tiles';
-const sections = ['General', 'Privacy', 'Shortcuts', 'Text recognition', 'Extras', 'Updates', 'About'] as const,
+const ManageFeatures = defineAsyncComponent(() => import('../components/ManageFeatures.vue'));
+const sections = [
+    'General',
+    'Privacy',
+    'Shortcuts',
+    'Text recognition',
+    'Extras',
+    'Manage Features',
+    'Updates',
+    'About',
+  ] as const,
   section = ref<(typeof sections)[number]>('General'),
   languagesOpen = ref(false),
   cache = ref(0),
@@ -34,6 +44,11 @@ const info: Record<(typeof sections)[number], { icon: IconName; summary: string 
   Shortcuts: { icon: 'cursor', summary: 'Change the keys you use most so they fit the way you work.' },
   'Text recognition': { icon: 'scan-text', summary: 'Choose the languages QuireHut reads in scans and pictures.' },
   Extras: { icon: 'layers', summary: 'Optional translation and picture models, and fonts you have added.' },
+  'Manage Features': {
+    icon: 'apps',
+    summary:
+      'Enable or disable built-in optional features (Browser and Writing Assistant), or remove, reinstall, and repair the offline Browser guide.',
+  },
   Updates: { icon: 'updates', summary: 'Check for new versions and choose when to download them.' },
   About: { icon: 'info', summary: 'Version, licence and what this app stands for.' },
 };
@@ -444,7 +459,12 @@ const parts = computed(() => {
             <template v-else-if="section === 'Privacy'">
               <div class="callout">
                 <span class="callout-ic"><AppIcon name="shield" :size="20" /></span>
-                <p>Your files stay on this computer. There is no account, and nothing you open is sent anywhere.</p>
+                <p>
+                  File tools work offline. In Browser, typing stays local. Opening a destination shares your request with the site
+                  or search engine, which may keep it. Interactive sites can also contact other services and set cookies. Markdown
+                  rewrites use offline rules. If you choose Local Ollama in Browser, Generate and Regenerate send the selection
+                  and writing instructions to that local service. Use a trusted service that keeps requests on this device.
+                </p>
               </div>
               <div class="group">
                 <div class="group-name">History and recovery</div>
@@ -594,6 +614,7 @@ const parts = computed(() => {
                 <AddedFonts />
               </div>
             </template>
+            <ManageFeatures v-else-if="section === 'Manage Features'" />
             <UpdatesPanel v-else-if="section === 'Updates'" />
             <template v-else>
               <div class="about-card">

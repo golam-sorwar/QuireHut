@@ -50,9 +50,9 @@ export default async function reminderRestart(a) {
   assert.equal(await p.getByText('Changes that weren’t saved', { exact: true }).count(), 0);
   const due = p.getByRole('region', { name: 'Due reminders' });
   assert.equal(await due.getByText('Classroom').count(), 1);
-  await due.getByRole('button', { name: 'Open', exact: true }).press('Enter');
+  await due.getByRole('button', { name: /^Open / }).press('Enter');
   await p.locator('.notes .due').waitFor();
-  await p.locator('.notes .due').getByRole('button', { name: 'Done', exact: true }).press('Enter');
+  await p.locator('.notes .due').getByRole('button', { name: /^Mark done: / }).press('Enter');
   await p.locator('.notes .due').waitFor({ state: 'hidden' });
   const saved = await a.post('/call', { do: 'reminders', ask: { act: 'list' } });
   assert.equal(saved[0].state, 'done');

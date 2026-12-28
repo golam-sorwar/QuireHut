@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { lineEnd, lineStart } from '../keys.mjs';
 
 const lines = [
   '# Garden plan',
@@ -64,7 +65,7 @@ export default async function notesFinished({ page, view, home, answer, shot, cr
 
   // Every kind of line that is not touched keeps its bytes, whatever is written between them.
   await field.getByText('The end').click();
-  await k.press('End');
+  await k.press(lineEnd);
   await k.type(' of it.');
   await k.press('Enter');
   await k.type('[] milk');
@@ -75,7 +76,7 @@ export default async function notesFinished({ page, view, home, answer, shot, cr
   await field.getByRole('checkbox', { name: 'Order seeds' }).click();
   await until('* [x] Order seeds');
   await field.getByText('12', { exact: true }).click();
-  await k.press('End');
+  await k.press(lineEnd);
   await k.type('3');
   await k.press('Tab');
   await k.type('Peas');
@@ -85,7 +86,7 @@ export default async function notesFinished({ page, view, home, answer, shot, cr
 
   // An input method writes into the page itself. Its word still arrives in the source, once.
   await field.getByText('milk').click();
-  await k.press('End');
+  await k.press(lineEnd);
   const cdp = await page.context().newCDPSession(page);
   await cdp.send('Input.imeSetComposition', { selectionStart: 1, selectionEnd: 1, text: 'に' });
   await cdp.send('Input.imeSetComposition', { selectionStart: 2, selectionEnd: 2, text: 'にほ' });
@@ -95,7 +96,7 @@ export default async function notesFinished({ page, view, home, answer, shot, cr
   assert.equal(await field.getByText('milk日本!').count(), 1);
 
   // Tools at selected words, a menu behind "/" and notes behind "[[".
-  await k.press('Shift+Home');
+  await k.press('Shift+' + lineStart);
   await page.getByRole('group', { name: 'Selected text' }).getByRole('button', { name: 'Selection: Highlight' }).click();
   await until('- [ ] ==milk日本!==');
   await k.press('ArrowRight');
@@ -132,7 +133,7 @@ export default async function notesFinished({ page, view, home, answer, shot, cr
   const other = readFileSync(file, 'utf8') + 'Written elsewhere.\r\n';
   writeFileSync(file, other);
   await field.getByText('Next week').click();
-  await k.press('End');
+  await k.press(lineEnd);
   await k.type(' or later');
   const both = page.getByRole('button', { name: 'Keep both as two notes' });
   await both.waitFor();

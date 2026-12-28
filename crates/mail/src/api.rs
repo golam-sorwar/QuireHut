@@ -191,6 +191,22 @@ fn reason(code: u16) -> &'static str {
     }
 }
 
+fn safe_attachment_content_type(declared: &str) -> String {
+    let base = declared.split(';').next().unwrap_or("").trim();
+    let is_token = |s: &str| {
+        !s.is_empty()
+            && s.len() <= 64
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'+' | b'_'))
+    };
+    if let Some((ty, sub)) = base.split_once('/') {
+        if is_token(ty) && is_token(sub) {
+            return format!("{}/{}", ty.to_ascii_lowercase(), sub.to_ascii_lowercase());
+        }
+    }
+    "application/octet-stream".to_string()
+}
+
 pub(crate) fn respond(stream: &mut TcpStream, code: u16, kind: &str, body: &[u8], extra: &str) {
     let head = format!(
         "HTTP/1.1 {code} {}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; sandbox\r\n{extra}\r\n",
@@ -470,13 +486,23 @@ fn serve_request(
         ("GET", ["api", "messages", id, "attachments", index]) => match (id.parse::<i64>(), index.parse::<u32>()) {
             (Ok(id), Ok(index)) => match service.attachment_bytes(&project.id, id, index) {
                 Ok((name, kind, bytes)) => {
-                    let safe = name.replace(['"', '\r', '\n'], "_");
+                    let safe_name: String = name
+                        .chars()
+                        .map(|c| {
+                            if c.is_control() || matches!(c, '"' | '\\' | '/' | ';') {
+                                '_'
+                            } else {
+                                c
+                            }
+                        })
+                        .collect();
+                    let safe_kind = safe_attachment_content_type(&kind);
                     respond(
                         &mut writer,
                         200,
-                        &kind,
+                        &safe_kind,
                         &bytes,
-                        &format!("Content-Disposition: attachment; filename=\"{safe}\"\r\n"),
+                        &format!("Content-Disposition: attachment; filename=\"{safe_name}\"\r\n"),
                     );
                 }
                 Err(e) => error_reply(&mut writer, 404, &e),
@@ -579,4 +605,25 @@ fn serve_request(
         _ => json_reply(&mut writer, 404, &json!({"error": "not found"})),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn safe_attachment_content_type_rejects_header_injection_and_invalid_values() {
+        assert_eq!(safe_attachment_content_type("text/plain; charset=utf-8"), "text/plain");
+        assert_eq!(safe_attachment_content_type("application/pdf"), "application/pdf");
+        assert_eq!(
+            safe_attachment_content_type("text/plain\r\nX-Injected: 1"),
+            "application/octet-stream"
+        );
+        assert_eq!(
+            safe_attachment_content_type("text/html\nSet-Cookie: a=b"),
+            "application/octet-stream"
+        );
+        assert_eq!(safe_attachment_content_type(""), "application/octet-stream");
+        assert_eq!(safe_attachment_content_type("not-a-mime"), "application/octet-stream");
+    }
 }

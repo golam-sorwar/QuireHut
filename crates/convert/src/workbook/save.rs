@@ -56,11 +56,16 @@ fn limit() -> FfError {
     FfError::invalid("This view is too large for one Excel sheet. Filter the rows or save a CSV copy.")
 }
 
-fn check(store: &Store, order: &[u32], heading: usize, calculated: Option<(&str, &Formula)>) -> Result<Vec<bool>> {
-    if !matches!(store.summary().kind.as_str(), "csv" | "tsv" | "ods")
-        || !store.hidden_rows().is_empty()
-        || !store.hidden_columns().is_empty()
-    {
+fn check(
+    store: &Store,
+    order: &[u32],
+    heading: usize,
+    calculated: Option<(&str, &Formula)>,
+    edited: bool,
+) -> Result<Vec<bool>> {
+    // A copy with edits keeps what is hidden. One of the visible rows can't.
+    let hides = !store.hidden_rows().is_empty() || !store.hidden_columns().is_empty();
+    if !matches!(store.summary().kind.as_str(), "csv" | "tsv" | "ods") || hides && !edited {
         return Err(FfError::invalid("Choose a CSV or TSV file to make an Excel copy."));
     }
     let columns = store.columns() + usize::from(calculated.is_some());
@@ -178,13 +183,26 @@ fn sheet(
     }
     write!(
         buf,
-        r#"{HEAD}<worksheet xmlns="{NS}"><dimension ref="A1:{last}{}"/><sheetData>"#,
+        r#"{HEAD}<worksheet xmlns="{NS}"><dimension ref="A1:{last}{}"/>"#,
         last_row
     )?;
+    if !store.hidden_columns().is_empty() {
+        buf.extend_from_slice(b"<cols>");
+        for c in store.hidden_columns() {
+            write!(buf, r#"<col min="{c}" max="{c}" hidden="1"/>"#)?;
+        }
+        buf.extend_from_slice(b"</cols>");
+    }
+    buf.extend_from_slice(b"<sheetData>");
     for (i, &row) in order.iter().enumerate() {
         let source = row as usize;
         let dest = if preserve_rows { store.source_row(source) } else { i + 1 };
-        write!(buf, r#"<row r="{dest}">"#)?;
+        let hide = if store.hides_row(store.source_row(source)) {
+            r#" hidden="1""#
+        } else {
+            ""
+        };
+        write!(buf, r#"<row r="{dest}"{hide}>"#)?;
         for (c, label) in labels.iter().enumerate() {
             write!(buf, r#"<c r="{label}{dest}""#)?;
             let raw = store.raw(source, c);
@@ -253,7 +271,7 @@ fn export_inner(
     calculated: Option<(&str, &Formula)>,
     changes: Option<&Changes>,
 ) -> Result<()> {
-    let numeric = check(store, order, heading, calculated)?;
+    let numeric = check(store, order, heading, calculated, changes.is_some())?;
     let mut writer = ZipWriter::new(out);
     let opt = SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated)
@@ -295,7 +313,7 @@ fn verify_inner(
     calculated: Option<(&str, &Formula)>,
     changes: Option<&Changes>,
 ) -> Result<()> {
-    let numeric = check(store, order, heading, calculated)?;
+    let numeric = check(store, order, heading, calculated, changes.is_some())?;
     let mut zip = ZipArchive::new(input).map_err(|_| mismatch())?;
     let metadata = changes.map_or_else(parts, Changes::files);
     if zip.len() != metadata.len() + 1 {

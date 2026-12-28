@@ -144,9 +144,36 @@ fn own_input(cmd: &mut Command, path: &Path, format: &str) {
     cmd.args(["-threads", "2", "-i"]).arg(path);
 }
 
-/// Turns HDR into the colours of ordinary screens. The engine reads the original colours from the video itself.
-const STANDARD: &str =
-    "scale=out_primaries=bt709:out_transfer=bt709:out_color_matrix=bt709:out_range=tv:intent=perceptual,format=yuv420p";
+/// Turns HDR into the colours of ordinary screens, with what an engine offers: its help for `scale`
+/// and its list of filters. `colorspace` is no way out, as it refuses the brightness curves of HDR.
+fn standard_from(scale: &str, filters: &str) -> Option<&'static str> {
+    if scale.contains("out_primaries") {
+        // The engine reads the original colours from the video itself.
+        Some("scale=out_primaries=bt709:out_transfer=bt709:out_color_matrix=bt709:out_range=tv:intent=perceptual,format=yuv420p")
+    } else if filters.contains(" zscale ") && filters.contains(" tonemap ") {
+        Some("zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p")
+    } else {
+        None
+    }
+}
+
+/// The bundled engine always can. An older one of the computer may not.
+fn standard_filter() -> Result<&'static str> {
+    static FILTER: OnceLock<Option<&'static str>> = OnceLock::new();
+    FILTER
+        .get_or_init(|| {
+            let ask = |args: &[&str]| {
+                let data = engine("ffmpeg").and_then(|mut c| Ok(c.args(args).output()?));
+                data.map_or_else(|_| String::new(), |d| String::from_utf8_lossy(&d.stdout).into_owned())
+            };
+            standard_from(&ask(&["-h", "filter=scale"]), &ask(&["-filters"]))
+        })
+        .ok_or_else(|| {
+            FfError::invalid(
+                "the FFmpeg on this computer can't turn HDR into ordinary colours. Install a newer one or keep HDR",
+            )
+        })
+}
 
 fn unreadable(source: &Source) -> FfError {
     FfError::invalid(format!(
@@ -521,12 +548,12 @@ impl Plan<'_> {
     }
 
     /// Everything that happens to the picture, from the pad of the source to one called `v`.
-    fn picture(&self, encoder: &str) -> String {
+    fn picture(&self, encoder: &str) -> Result<String> {
         let s = self.settings;
         let g = String::from(if self.join.is_some() { "[jv]" } else { "[0:V:0]" });
         let mut steps = self.kept.video();
         if self.standard() {
-            steps.push(STANDARD.into());
+            steps.push(standard_filter()?.into());
         }
         if !self.key.is_empty() {
             // Pictures with oblong pixels are made square first, so a new background fits.
@@ -608,7 +635,7 @@ impl Plan<'_> {
         if steps.is_empty() {
             steps.push("null".into());
         }
-        g + &steps.join(",") + "[v]"
+        Ok(g + &steps.join(",") + "[v]")
     }
 
     /// Whether the picture depends on nothing but the source, so it can be made again for comparing.
@@ -1032,7 +1059,12 @@ impl Plan<'_> {
         } else {
             (0..self.sounds).map(|n| self.track(n, false)).collect()
         };
-        let graph = self.graph((film && !copy_picture).then(|| self.picture(encoder.name)), &tracks);
+        let graph = self.graph(
+            (film && !copy_picture)
+                .then(|| self.picture(encoder.name))
+                .transpose()?,
+            &tracks,
+        );
         if !graph.is_empty() {
             cmd.arg("-filter_complex").arg(graph);
         }
@@ -1364,6 +1396,19 @@ fn check(source: &Source, s: &Settings, target: &Container, list: &[Choice]) -> 
     }
     if s.captions == "add" && !matches!(target.mux, "mp4" | "mov" | "matroska" | "webm") {
         return Err(FfError::invalid("choose MP4, MOV, MKV or WebM to add subtitles"));
+    }
+    let encodes_audio = !s.copies()
+        && target.mux != "gif"
+        && (!s.sound.is_empty()
+            || list
+                .iter()
+                .any(|c| c.track.kind == Kind::Audio && c.deal == Deal::Convert));
+    if encodes_audio
+        && target.audio == "libopus"
+        && s.sample_rate
+            .is_some_and(|r| !matches!(r, 8000 | 12000 | 16000 | 24000 | 48000))
+    {
+        return Err(FfError::invalid("Opus supports 8, 12, 16, 24 and 48 kHz sample rates"));
     }
     Ok(())
 }
@@ -1964,7 +2009,7 @@ fn merge(
         let d = c.duration;
         if film {
             let colours = if c.hdr && s.hdr == "standard" {
-                format!("{STANDARD},")
+                format!("{},", standard_filter()?)
             } else {
                 String::new()
             };
@@ -2064,6 +2109,112 @@ mod tests {
         assert!(parse(&json!({"start":-2})).is_err());
         assert!(parse(&json!({"maxBytes":200000, "bitrateKbps":100})).is_err());
         assert!(parse(&json!({"quality":25, "bitrateKbps":100})).is_err());
+        assert!(parse(&json!({"preset":"original","channelMode":"mono"})).is_err());
+        assert!(parse(&json!({"codec":"copy","channelMode":"swap"})).is_err());
+        assert!(parse(&json!({"preset":"original","bits":24})).is_err());
+        assert!(parse(&json!({"preset":"original","channelMode":"keep"})).is_ok());
+    }
+
+    #[test]
+    fn hdr_is_only_converted_by_an_engine_that_can() {
+        let old = " TS. colorspace        V->V       Convert between colorspaces.\n";
+        let maps = " .S. tonemap  V->V  Conversion.\n .SC zscale  V->V  Resizing.\n";
+        assert!(standard_from("  out_primaries  <int>", old)
+            .unwrap()
+            .starts_with("scale="));
+        assert!(standard_from("", maps).unwrap().starts_with("zscale="));
+        assert_eq!(standard_from("", old), None);
+        assert_eq!(standard_from("", " .S. tonemap  V->V  Conversion.\n"), None);
+    }
+
+    #[test]
+    fn opus_rejects_unsupported_sample_rates_upfront() {
+        let source = Source {
+            path: PathBuf::from("sample.mkv"),
+            bytes: 1024,
+            duration: 2.0,
+            width: 320,
+            height: 240,
+            fps: 24.0,
+            variable: false,
+            hdr: false,
+            alpha: false,
+            exact: false,
+            tracks: vec![
+                source::Track {
+                    kind: Kind::Video,
+                    index: 0,
+                    nth: 0,
+                    codec: "h264".into(),
+                    language: String::new(),
+                    channels: 0,
+                    rate: 0,
+                    bits: 8,
+                    shape: String::new(),
+                },
+                source::Track {
+                    kind: Kind::Audio,
+                    index: 1,
+                    nth: 0,
+                    codec: "aac".into(),
+                    language: String::new(),
+                    channels: 2,
+                    rate: 44100,
+                    bits: 16,
+                    shape: String::new(),
+                },
+            ],
+            chapters: vec![],
+        };
+        let bad = parse(&json!({"sampleRate": 44100})).unwrap();
+        for ext in ["opus", "webm"] {
+            let target = container(ext).unwrap();
+            let list = streams::choices(&source, &bad, &target);
+            let err = check(&source, &bad, &target, &list).unwrap_err();
+            assert!(err.to_string().contains("Opus"), "unexpected error for {ext}: {err}");
+        }
+        let ok = parse(&json!({"sampleRate": 48000})).unwrap();
+        let opus = container("opus").unwrap();
+        let list = streams::choices(&source, &ok, &opus);
+        assert!(check(&source, &ok, &opus, &list).is_ok());
+
+        // Muted WebM does not encode Opus audio, so sampleRate is harmless.
+        let muted = parse(&json!({"sampleRate": 44100, "mute": true})).unwrap();
+        let webm = container("webm").unwrap();
+        let list = streams::choices(&source, &muted, &webm);
+        assert!(check(&source, &muted, &webm, &list).is_ok());
+
+        let mp3 = container("mp3").unwrap();
+        let list = streams::choices(&source, &bad, &mp3);
+        assert!(check(&source, &bad, &mp3, &list).is_ok());
+    }
+
+    #[test]
+    fn handles_leading_dash_colon_filenames_zero_byte_and_odd_dimensions() {
+        if !ready() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        // Zero-byte file fails cleanly as Damaged.
+        let empty = tmp.path().join("empty.mp4");
+        fs::write(&empty, b"").unwrap();
+        assert!(matches!(Source::read(&empty), Err(FfError::Damaged { .. })));
+
+        // Leading-dash + colon + brackets filename is safely resolved to an absolute path and transcoded.
+        let tricky = clip(tmp.path(), "-leading:colon [1].mkv", (123, 77), 1, 1);
+        let probed = probe(&tricky).unwrap();
+        assert_eq!(probed["width"], 123);
+        assert_eq!(probed["height"], 77);
+
+        let work = work(tmp.path(), &tricky);
+        let item = run(&work, "mp4", &json!({"codec": "h264", "mute": true}), &|_, _, _| {})
+            .unwrap()
+            .remove(0);
+        let out_info = probe(&item.file).unwrap();
+        // Odd 123x77 is padded to even 124x78 for yuv420p H.264.
+        assert_eq!(out_info["width"], 124);
+        assert_eq!(out_info["height"], 78);
+        fs::remove_file(item.file).unwrap();
     }
 
     fn names(list: &[&str]) -> Vec<String> {

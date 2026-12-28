@@ -14,6 +14,8 @@ vi.mock('@/lib/bridge', async (real) => ({
   listen: () => Promise.resolve(),
 }));
 
+import { features } from '@/lib/features';
+import { settingsAt } from '@/lib/components';
 import * as store from '@/lib/store';
 import { settings } from '@/lib/store';
 import HomeView from '@/views/HomeView.vue';
@@ -30,6 +32,31 @@ beforeEach(() => {
 });
 
 describe('Home', () => {
+  it('does not force Browser onto Home unless the user pinned it as a favourite', async () => {
+    features.value = {
+      browser: 'ready',
+      writing: 'setup',
+      guide: 'ready',
+      guideBytes: 42,
+      guideSourceBytes: 42,
+      guideText: 'guide',
+      version: '1.2.0',
+    };
+    try {
+      const unpinned = mount(HomeView);
+      await flushPromises();
+      expect(unpinned.findAll('button.card').some((c) => c.text().includes('Browser'))).toBe(false);
+      unpinned.unmount();
+
+      settings.favourites = [...settings.favourites, 'browser'];
+      const pinned = mount(HomeView);
+      await flushPromises();
+      expect(pinned.findAll('button.card').some((c) => c.text().includes('Browser'))).toBe(true);
+      pinned.unmount();
+    } finally {
+      features.value = undefined;
+    }
+  });
   it('shows a restored review without a misleading zero change count', () => {
     const name = 'Comparison of left and right (no decisions)';
     store.leftovers.value = [{ id: 'run/review', name, changes: 0, when: 1000 }];
@@ -102,6 +129,18 @@ describe('Home', () => {
       .trigger('click');
     expect(second.find('#fav').exists()).toBe(true);
     expect(second.text()).toContain('Split');
+  });
+
+  it('links directly from All tools to Settings → Manage Features', async () => {
+    const w = mount(ToolsView);
+    const manageBtn = w.findAll('button').find((b) => b.text().trim() === 'Manage Features');
+    expect(manageBtn).toBeTruthy();
+    await manageBtn!.trigger('click');
+    await nextTick();
+    expect(store.activeId.value).toBe('settings');
+    expect(settingsAt.value).toBe('Manage Features');
+    settingsAt.value = '';
+    w.unmount();
   });
 
   it('adds and removes a favourite from the All tools card without opening the tool', async () => {

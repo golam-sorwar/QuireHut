@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { lineEnd, lineStart } from '../keys.mjs';
 
 export default async function documentRuns({ page, home, out, post, answer, view, shot }) {
   const source = join(home, 'Field trip.docx'),
@@ -47,10 +48,10 @@ doc.save(sys.argv[1])
   const editor = view().getByRole('region', { name: 'Word copy' });
   await enter('Edit paragraph 2');
   const line = editor.getByLabel('Paragraph 2', { exact: true });
-  await line.press('Home');
+  await line.press(lineStart);
   for (let i = 0; i < 6; i++) await page.keyboard.press('Shift+ArrowRight');
-  await page.keyboard.press('Control+i');
-  await line.press('End');
+  await page.keyboard.press('ControlOrMeta+i');
+  await line.press(lineEnd);
   await page.keyboard.insertText(' বাংলা');
   await page.keyboard.insertText(' العربية');
   assert.match(await line.innerText(), /বাংলা.*العربية/);

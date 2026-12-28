@@ -1530,3 +1530,305 @@ fn a_very_long_message_line_is_answered_after_the_message_and_the_connection_goe
     assert_eq!(read_reply(&mut r).0, 250);
     service.stop_all();
 }
+
+#[test]
+fn non_loopback_hosts_are_rejected_across_all_service_operations() {
+    let (_dir, service, project, _) = start_service();
+    for bad in ["0.0.0.0", "::", "192.168.1.5", "8.8.8.8", "example.com"] {
+        let mut bad_smtp = project.clone();
+        bad_smtp.smtp_host = bad.into();
+        assert!(
+            service.update_project(bad_smtp.clone()).is_err(),
+            "update_project must reject non-loopback smtp_host {bad}"
+        );
+        assert!(
+            ff_mail::smtp::test_connection(&bad_smtp).map(|r| !r.ok).unwrap_or(true),
+            "test_connection must never connect to non-loopback {bad}"
+        );
+        assert!(
+            ff_mail::smtp::send_sample(&bad_smtp, "qa@example.test")
+                .map(|r| !r.accepted)
+                .unwrap_or(true),
+            "send_sample must never deliver to non-loopback {bad}"
+        );
+
+        let mut bad_api = project.clone();
+        bad_api.api_host = bad.into();
+        assert!(
+            service.update_project(bad_api.clone()).is_err(),
+            "update_project must reject non-loopback api_host {bad}"
+        );
+        assert!(
+            ff_mail::api::test_connection(&bad_api, None)
+                .map(|r| !r.ok)
+                .unwrap_or(true),
+            "api::test_connection must never connect to non-loopback {bad}"
+        );
+    }
+    service.stop_all();
+}
+
+#[test]
+fn captured_messages_never_deliver_outbound_or_fetch_external_links() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let (_dir, service, project, _) = start_service();
+
+    // Spin up a local TCP probe listener to prove no link, tracking pixel, or script URL is ever fetched.
+    let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+    let probe_port = probe.local_addr().unwrap().port();
+    probe.set_nonblocking(true).unwrap();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let stop_probe = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let hits_bg = hits.clone();
+    let stop_bg = stop_probe.clone();
+    let probe_thread = std::thread::spawn(move || {
+        while !stop_bg.load(Ordering::Relaxed) {
+            if probe.accept().is_ok() {
+                hits_bg.fetch_add(1, Ordering::Relaxed);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    });
+
+    let raw = format!(
+        "From: Sender <sender@example.com>\r\n\
+To: Alice <alice@gmail.com>, Bob <bob@example.org>\r\n\
+Subject: External link and delivery isolation\r\n\
+MIME-Version: 1.0\r\n\
+Content-Type: text/html; charset=utf-8\r\n\
+\r\n\
+<html><body>\
+<p>Reset: <a href=\"http://127.0.0.1:{probe_port}/reset\">Click</a></p>\
+<img src=\"http://127.0.0.1:{probe_port}/pixel.png\" />\
+<script src=\"http://127.0.0.1:{probe_port}/evil.js\"></script>\
+</body></html>"
+    );
+    let replies = smtp_send(
+        &project,
+        "sender@example.com",
+        &["alice@gmail.com", "bob@example.org"],
+        &raw,
+        false,
+    );
+    assert!(replies.iter().any(|(c, _)| *c == 250));
+
+    let inbox = service.inbox(&project.id, MailInboxQuery::default()).unwrap();
+    assert_eq!(inbox.total, 1);
+    let msg_id = inbox.messages[0].id;
+    let detail = service.message(&project.id, msg_id, true).unwrap();
+    assert!(!detail.links.is_empty());
+    let _ = service.inline_images(&project.id, msg_id).unwrap();
+    let (status, _) = http(project.api_port, "GET", &format!("/api/messages/{msg_id}"));
+    assert_eq!(status, 200);
+
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    stop_probe.store(true, Ordering::Relaxed);
+    probe_thread.join().unwrap();
+    assert_eq!(
+        hits.load(Ordering::Relaxed),
+        0,
+        "Email Sandbox must never open or fetch links/assets from captured mail"
+    );
+    service.stop_all();
+}
+
+#[test]
+fn unopenable_mailbox_paths_fail_deterministically_and_release_lock() {
+    // 1. Mailbox path pointing to an existing regular file must fail deterministically.
+    let parent = tempfile::tempdir().unwrap();
+    let file_path = parent.path().join("not-a-folder");
+    std::fs::write(&file_path, b"plain file").unwrap();
+    let err = MailService::new(&file_path, Arc::new(|_| {})).err().unwrap();
+    assert_eq!(err.code(), "invalidRequest");
+    assert!(err.to_string().contains("Choose a private mail folder"));
+
+    // 2. Lock path that is a directory (not a regular file) fails deterministically.
+    let bad_lock_dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(bad_lock_dir.path().join("email-sandbox.lock")).unwrap();
+    let err = MailService::new(bad_lock_dir.path(), Arc::new(|_| {})).err().unwrap();
+    assert_eq!(err.code(), "invalidRequest");
+    assert!(err.to_string().contains("private regular files"));
+
+    // 3. Database path that is a directory fails deterministically AND immediately releases the lock.
+    let bad_db_dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(bad_db_dir.path().join("email-sandbox.sqlite")).unwrap();
+    let err = MailService::new(bad_db_dir.path(), Arc::new(|_| {})).err().unwrap();
+    assert_eq!(err.code(), "invalidRequest");
+    // Fixing the database path must open cleanly without reporting a stale lock owner.
+    std::fs::remove_dir(bad_db_dir.path().join("email-sandbox.sqlite")).unwrap();
+    let recovered = MailService::new(bad_db_dir.path(), Arc::new(|_| {}));
+    assert!(recovered.is_ok(), "lock must be freed after failed open");
+    drop(recovered);
+
+    // 4. Corrupted database fails with damaged error AND immediately releases the lock.
+    let corrupt_dir = tempfile::tempdir().unwrap();
+    std::fs::write(corrupt_dir.path().join("email-sandbox.sqlite"), b"not a sqlite db").unwrap();
+    let err = MailService::new(corrupt_dir.path(), Arc::new(|_| {})).err().unwrap();
+    assert_eq!(err.code(), "damaged");
+    // Replacing the damaged database must open cleanly immediately.
+    std::fs::remove_file(corrupt_dir.path().join("email-sandbox.sqlite")).unwrap();
+    let recovered = MailService::new(corrupt_dir.path(), Arc::new(|_| {}));
+    assert!(recovered.is_ok(), "lock must be freed after damaged DB open failure");
+
+    // 5. While an owner holds the mailbox, a second opener gets deterministic mailbox-in-use error.
+    let err = MailService::new(corrupt_dir.path(), Arc::new(|_| {})).err().unwrap();
+    assert_eq!(err.code(), "invalidRequest");
+    assert!(err.to_string().contains("already owns this mailbox"));
+    drop(recovered);
+
+    // 6. On Unix, symlinks at lock or database paths are rejected deterministically.
+    #[cfg(unix)]
+    {
+        let sym_dir = tempfile::tempdir().unwrap();
+        let target = sym_dir.path().join("target.txt");
+        std::fs::write(&target, b"x").unwrap();
+        std::os::unix::fs::symlink(&target, sym_dir.path().join("email-sandbox.lock")).unwrap();
+        let err = MailService::new(sym_dir.path(), Arc::new(|_| {})).err().unwrap();
+        assert_eq!(err.code(), "invalidRequest");
+        assert!(err.to_string().contains("private regular files"));
+    }
+}
+
+#[test]
+fn projects_are_strictly_isolated_across_service_and_rest_api() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = MailService::new(dir.path(), Arc::new(|_| {})).unwrap();
+
+    let mut proj_a = service.project("default").unwrap();
+    proj_a.smtp_port = free_port();
+    proj_a.api_port = free_port();
+    proj_a.api_enabled = true;
+    proj_a = service.update_project(proj_a).unwrap().project;
+    service.start_project(&proj_a.id).unwrap();
+
+    let mut proj_b = service
+        .new_project("Project B".into(), Some("#0f766e".into()))
+        .unwrap()
+        .project;
+    proj_b.smtp_port = free_port();
+    proj_b.api_port = free_port();
+    proj_b.api_enabled = true;
+    proj_b = service.update_project(proj_b).unwrap().project;
+    service.start_project(&proj_b.id).unwrap();
+
+    let raw_a = multipart_raw("Secret Alpha");
+    let raw_b = multipart_raw("Secret Beta");
+    assert!(
+        smtp_send(&proj_a, "a@example.test", &["a-dest@example.test"], &raw_a, false)
+            .iter()
+            .any(|(c, _)| *c == 250)
+    );
+    assert!(
+        smtp_send(&proj_b, "b@example.test", &["b-dest@example.test"], &raw_b, false)
+            .iter()
+            .any(|(c, _)| *c == 250)
+    );
+
+    let a_id = service.inbox(&proj_a.id, MailInboxQuery::default()).unwrap().messages[0].id;
+    let b_id = service.inbox(&proj_b.id, MailInboxQuery::default()).unwrap().messages[0].id;
+
+    // Cross-project service reads and mutations must fail or affect zero rows.
+    assert!(service.message(&proj_a.id, b_id, false).is_err());
+    assert!(service.raw_bytes(&proj_a.id, b_id).is_err());
+    assert!(service.attachment_bytes(&proj_a.id, b_id, 0).is_err());
+    assert!(service.attachment_preview(&proj_a.id, b_id, 0).is_err());
+    assert!(service.compare_messages(&proj_a.id, a_id, b_id).is_err());
+    assert_eq!(service.delete_messages(&proj_a.id, &[b_id]).unwrap(), 0);
+
+    // Cross-project REST API requests on Project A's port must return 404 for Project B's message.
+    assert_eq!(http(proj_a.api_port, "GET", &format!("/api/messages/{b_id}")).0, 404);
+    assert_eq!(
+        http(proj_a.api_port, "GET", &format!("/api/messages/{b_id}/raw")).0,
+        404
+    );
+    assert_eq!(
+        http(proj_a.api_port, "GET", &format!("/api/messages/{b_id}/attachments")).0,
+        404
+    );
+    assert_eq!(
+        http(proj_a.api_port, "GET", &format!("/api/messages/{b_id}/attachments/0")).0,
+        404
+    );
+    assert_eq!(
+        http(proj_a.api_port, "GET", &format!("/api/messages/{b_id}/codes")).0,
+        404
+    );
+
+    // Clearing Project A via REST API must leave Project B's messages and attempts intact.
+    assert_eq!(http(proj_a.api_port, "POST", "/api/messages/clear").0, 200);
+    assert_eq!(http(proj_a.api_port, "POST", "/api/attempts/clear").0, 200);
+    assert_eq!(service.inbox(&proj_a.id, MailInboxQuery::default()).unwrap().total, 0);
+    assert_eq!(service.inbox(&proj_b.id, MailInboxQuery::default()).unwrap().total, 1);
+    assert!(!service.attempts(&proj_b.id, 10).unwrap().is_empty());
+
+    // Project B mbox export never contains Project A's subject.
+    let mbox_b = String::from_utf8_lossy(&service.export_mbox(&proj_b.id).unwrap()).into_owned();
+    assert!(mbox_b.contains("Secret Beta"));
+    assert!(!mbox_b.contains("Secret Alpha"));
+
+    service.stop_all();
+}
+
+#[test]
+fn preview_and_rest_responses_stay_sandboxed_against_active_markup_and_header_injection() {
+    let (_dir, service, project, _) = start_service();
+    let xml_svg = b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\" onload=\"alert(1)\"></svg>";
+    let bom_html = b"\xEF\xBB\xBF<!doctype html><html><body><script>alert(1)</script></body></html>";
+    let b64_svg = base64::engine::general_purpose::STANDARD.encode(xml_svg);
+    let b64_html = base64::engine::general_purpose::STANDARD.encode(bom_html);
+    let raw = format!(
+        "From: app@example.test\r\n\
+To: qa@example.test\r\n\
+Subject: Sandboxed preview test\r\n\
+MIME-Version: 1.0\r\n\
+Content-Type: multipart/mixed; boundary=\"sbx\"\r\n\
+\r\n\
+--sbx\r\n\
+Content-Type: text/plain; charset=utf-8\r\n\
+\r\n\
+Body\r\n\
+--sbx\r\n\
+Content-Type: text/plain\r\n\
+Content-Disposition: attachment; filename=\"disguised-svg.txt\"\r\n\
+Content-Transfer-Encoding: base64\r\n\
+\r\n\
+{b64_svg}\r\n\
+--sbx\r\n\
+Content-Type: text/plain\r\n\
+Content-Disposition: attachment; filename=\"bom-html.txt\"\r\n\
+Content-Transfer-Encoding: base64\r\n\
+\r\n\
+{b64_html}\r\n\
+--sbx--\r\n"
+    );
+    let msg = service.import_eml(&project.id, raw.as_bytes(), "test").unwrap();
+
+    let svg_prev = service.attachment_preview(&project.id, msg.id, 0).unwrap();
+    assert_eq!(svg_prev.detected_type, "image/svg+xml");
+    assert_eq!(svg_prev.preview_kind, "none");
+    assert!(svg_prev.data_url.is_none());
+    assert!(svg_prev.text_preview.is_none());
+
+    let html_prev = service.attachment_preview(&project.id, msg.id, 1).unwrap();
+    assert_eq!(html_prev.detected_type, "text/html");
+    assert_eq!(html_prev.preview_kind, "none");
+    assert!(html_prev.data_url.is_none());
+    assert!(html_prev.text_preview.is_none());
+
+    // Verify raw HTTP headers on REST API include strict sandboxing CSP and nosniff.
+    let mut s = TcpStream::connect(("127.0.0.1", project.api_port)).unwrap();
+    let req = format!(
+        "GET /api/messages/{}/attachments/0 HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n",
+        msg.id, project.api_port
+    );
+    s.write_all(req.as_bytes()).unwrap();
+    let mut resp = String::new();
+    s.read_to_string(&mut resp).unwrap();
+    let headers = resp.split("\r\n\r\n").next().unwrap_or("");
+    assert!(headers.contains("Content-Security-Policy: default-src 'none'; sandbox"));
+    assert!(headers.contains("X-Content-Type-Options: nosniff"));
+    assert!(headers.contains("Cache-Control: no-store"));
+    assert!(headers.contains("Content-Disposition: attachment;"));
+
+    service.stop_all();
+}

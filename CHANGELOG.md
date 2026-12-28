@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Open Browser with a customizable new tab, local suggestions, private tabs and keyboard navigation. Resources can release inactive Reader Mode pages while keeping interactive work loaded.
+- Try interactive HTTPS pages and isolated local projects in the Linux development preview. Search inside a page, mute a site or test a live update without reloading the project.
+- Keep your sign-in when you enter another address in an interactive Linux preview tab. Choose a new session to use a second account, give each tab a name and reset one without closing the other.
+- Open a public HTTPS link in a separate tab from the Linux preview’s link menu, with Ctrl+click or with the middle mouse button. Review the address first. A private source opens a private tab.
+- Choose Stay or Leave when a site warns about unsaved changes during navigation in the Linux preview. A blocked link or pop-up can now show a reason and a way to review the current site in your default browser.
+- Save a direct HTTPS attachment in the Linux development preview. Track or cancel the transfer in Resources. Existing files stay intact.
+- Review selected text in a writing popup. Use basic edits or explicitly choose an installed local Ollama model. The Linux preview also supports selected plain website fields. Check a suggestion before replacing text and use Undo to restore it.
 - The four studios share one look: the same places for menus, tools and the status line, one colour for each studio, and tools that fold into **Show all tools** only when they do not fit.
 - Write in Notes & Reminders as you read: headings, lists, ticks, tables and pictures look finished while you type. **View → Show source** brings the signs back. Lines you don't touch stay exactly as they are in the file.
 - Type **/** in a note to insert a heading, list, table, picture or drawing, and **[[** to link another note. Tools appear above chosen words. Drag a paragraph or move it with **Alt** and the arrow keys. Tick a task with **Ctrl+Enter** (**⌘Enter** on Mac).
@@ -334,7 +341,7 @@
 
 - Animated AVIF pictures open with every frame, its time and its soft edges
 - HDR pictures from AVIF, HEIC and PNG stay HDR in PNG and AVIF. In other formats they are brought down to an ordinary screen instead of looking grey, and this is said
-- AVIF is written with 10 bits, wide colours and the camera details you keep. TIFF keeps its colour profile
+- AVIF is written with 8 bits for 8-bit pictures and 10 bits for 16-bit and HDR pictures, with wide colours and the camera details you keep. TIFF keeps its colour profile
 - Before saving you read what a format can't hold: fine colour steps, wide colours, soft edges, more than 256 colours, exact frame times or the print resolution
 - Compare a picture with its finished file behind a divider, side by side at 100, 200 and 400 %, or as their difference. The pixels, soft edges and frame times of both files are measured and shown in numbers
 - A size of your own can hold the format, size limit and photo details a website asks for. An ID photo of 600 × 600 pixels under 200 KB is one choice

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { lineEnd } from '../keys.mjs';
 
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 /** A folder of notes from other programs: finding, moving several, a new title, and a change from outside. */
@@ -22,7 +23,7 @@ export default async function notesOrder({ page, view, home, answer, shot }) {
   };
   const field = view().getByRole('textbox', { name: 'Note text' });
 
-  await page.keyboard.press('Control+k');
+  await page.keyboard.press('ControlOrMeta+k');
   await page.getByRole('combobox', { name: 'Search tools' }).fill('Notes & Reminders');
   await page.waitForTimeout(300);
   await page.keyboard.press('Enter');
@@ -30,7 +31,8 @@ export default async function notesOrder({ page, view, home, answer, shot }) {
   await view().getByRole('button', { name: 'Choose a folder' }).click();
   const list = view().getByRole('region', { name: 'Note list' });
   await list.getByRole('button', { name: 'Trip', exact: true }).waitFor();
-  assert.ok((await list.innerText()).includes('Train at nine.'), 'the first real line, never the header or the title');
+  // The first real line, never the header or the title. It follows the names.
+  await list.getByText('Train at nine.', { exact: true }).waitFor();
   await list.locator('.small-picture img').waitFor();
 
   // Every word is searched, and the list shows where it is.
@@ -43,7 +45,7 @@ export default async function notesOrder({ page, view, home, answer, shot }) {
   // A change to a note of another program stays in its file.
   await button('Trip').click();
   await field.getByText('Train at nine.').click();
-  await page.keyboard.press('End');
+  await page.keyboard.press(lineEnd);
   await page.keyboard.type(' Platform two.');
   await until(() => read('Trip').includes('Platform two.'), 'the change is in the same file');
   assert.match(read('Trip'), /^---\nnote: \{.*\}\ncreated: 2020-01-01\n---\n# Trip\n\nTrain at nine\. Platform two\.\n$/);
@@ -57,8 +59,8 @@ export default async function notesOrder({ page, view, home, answer, shot }) {
   assert.ok(readdirSync(folder).includes('Journey.md'));
 
   // Several notes go into a folder inside of a folder, by keyboard and back again.
-  await button('Bread').click({ modifiers: ['Control'] });
-  await button('Soup').click({ modifiers: ['Control'] });
+  await button('Bread').click({ modifiers: ['ControlOrMeta'] });
+  await button('Soup').click({ modifiers: ['ControlOrMeta'] });
   await list.getByText('2 chosen').waitFor();
   await shot('notes chosen');
   await button('Move to a folder, chosen notes').click();
@@ -79,7 +81,7 @@ export default async function notesOrder({ page, view, home, answer, shot }) {
   // Another program changes the open note while words here wait. Nobody's words are lost.
   await button('Bread').click();
   await field.getByText('Flour').click();
-  await page.keyboard.press('End');
+  await page.keyboard.press(lineEnd);
   await page.keyboard.type(' Mine.');
   const id = JSON.parse(
     await until(() => read('Bread').includes('Mine.'), 'saved').then(() => /note: (.*)/.exec(read('Bread'))[1]),

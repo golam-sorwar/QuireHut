@@ -543,6 +543,18 @@ impl Store {
         self.aside()
             .map_or(Value::Null, |a| a.summary(self.source_name(), self.shifts(), others))
     }
+    /// Whether one of these cells, counted from 1, has a check. The checks of a newer Excel can be anywhere.
+    pub fn has_check(&self, [top, left, bottom, right]: [usize; 4]) -> bool {
+        let now = |a: &[usize; 4]| {
+            let first = Some(a.map(|n| n + 1));
+            self.shifts()
+                .iter()
+                .fold(first, |a, &change| shift_rect(a?, change).ok().flatten())
+        };
+        let over = |[a, b, c, d]: [usize; 4]| a <= bottom && top <= c && b <= right && left <= d;
+        self.aside()
+            .is_some_and(|aside| aside.newer || aside.checks.iter().flat_map(|c| &c.areas).filter_map(now).any(over))
+    }
     /// A bound of a check for the first of its cells, where rows and columns are now.
     fn bound_now(&self, check: &Check, bound: &str) -> String {
         let mut now = bound.to_owned();

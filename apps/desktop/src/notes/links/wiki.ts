@@ -133,7 +133,7 @@ export function useWiki(props: LinkedNote, update: (links: string[]) => void, fo
     const count = matches.value.length;
     if (!count || e.defaultPrevented || e.isComposing || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
     if (e.key === 'Escape') dismissed.value = true;
-    else if (e.key === 'Enter' || e.key === 'Tab') select(matches.value[selected.value] ?? matches.value[0]!);
+    else if (e.key === 'Enter') select(matches.value[selected.value] ?? matches.value[0]!);
     else if (e.key === 'ArrowDown' || e.key === 'ArrowUp')
       selected.value = (selected.value + (e.key === 'ArrowDown' ? 1 : -1) + count) % count;
     else return;

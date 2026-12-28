@@ -31,10 +31,15 @@ const kind = ref<string>('words'),
   from = ref(''),
   to = ref(''),
   message = ref('');
+/** The cells that were selected when the person last changed something here. Nothing of it was sent yet. */
+let typedAt: string | undefined;
+const touch = () => (typedAt = props.address);
 watch(
   () => props.check,
   (now) => {
-    if (!now) return;
+    // What is known about the cells can arrive late. It never takes away what was typed for them meanwhile.
+    if (!now || typedAt === props.address) return;
+    typedAt = undefined;
     const listed = /^"(.*)"$/.exec(now.from);
     kind.value = now.kind === 'list' && listed ? 'words' : kinds.some(([k]) => k === now.kind) ? now.kind : 'words';
     how.value = ways.some(([w]) => w === now.how) ? now.how : 'between';
@@ -54,12 +59,13 @@ function apply() {
     kind.value === 'words' || kind.value === 'list'
       ? { from: kind.value === 'words' ? words.value : cells.value.trim() }
       : { how: how.value, from: String(from.value), ...(two.value ? { to: String(to.value) } : {}) };
+  typedAt = undefined;
   emit('check', { kind: kind.value, ...bounds, message: message.value.trim() });
 }
 </script>
 <template>
   <SidePanel size="sheet" title="Check typed values" @close="emit('close')">
-    <form class="stack" @submit.prevent="apply">
+    <form class="stack" @input="touch" @change="touch" @submit.prevent="apply">
       <strong>{{ address }}</strong>
       <label class="stack"
         >These cells take

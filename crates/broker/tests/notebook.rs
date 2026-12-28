@@ -909,6 +909,44 @@ fn previous_versions_survive_restart_and_require_the_current_revision() {
 }
 
 #[test]
+fn a_long_session_of_writing_keeps_the_version_from_before_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = Book::new(dir.path());
+    app.choose();
+    let mut current = app.save(&draft("Plan")).unwrap();
+    current["text"] = json!("Written yesterday");
+    current = app.save(&current).unwrap();
+    current["text"] = json!("Typed 0");
+    current = app.save(&current).unwrap();
+    // Both snapshots so far are from the day before.
+    let kept = app.folder.join(".versions").join(current["id"].as_str().unwrap());
+    let yesterday = std::time::SystemTime::now() - std::time::Duration::from_secs(24 * 60 * 60);
+    for item in fs::read_dir(&kept).unwrap() {
+        let file = fs::File::options().write(true).open(item.unwrap().path()).unwrap();
+        file.set_modified(yesterday).unwrap();
+    }
+    // A note is saved at every short pause.
+    for i in 1..120 {
+        current["text"] = json!(format!("Typed {i}"));
+        current = app.save(&current).unwrap();
+    }
+    let versions = app.ask(json!({"act":"versions","id":current["id"]})).unwrap();
+    let texts: Vec<_> = versions
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| {
+            app.ask(json!({"act":"readVersion","id":current["id"],"key":v["key"]}))
+                .unwrap()["text"]
+                .clone()
+        })
+        .collect();
+    assert_eq!(texts.len(), 50);
+    assert_eq!(texts[0], "Typed 118");
+    assert!(texts.contains(&json!("Written yesterday")), "{texts:?}");
+}
+
+#[test]
 fn search_tracks_edits_moves_and_explicit_rescans() {
     let t = tempfile::tempdir().unwrap();
     let app = Book::new(t.path());

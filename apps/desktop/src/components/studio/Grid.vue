@@ -126,12 +126,17 @@ defineExpose({ exportCsv });
     <button type="button" :disabled="!address || !project || sending" @click="sendSample">Send sample email</button>
   </div>
   <p v-if="message" role="status" class="hint">{{ message }}</p>
-  <div class="sheet selectable">
+  <div class="sheet selectable" tabindex="0" role="region" aria-label="JSON table">
     <table>
       <thead>
         <tr>
-          <th class="n" aria-label="Row" />
-          <th v-for="i in columns" :key="i" :aria-sort="sort === i ? (descending ? 'descending' : 'ascending') : undefined">
+          <th class="n" scope="col" aria-label="Row" />
+          <th
+            v-for="i in columns"
+            :key="i"
+            scope="col"
+            :aria-sort="sort === i ? (descending ? 'descending' : 'ascending') : undefined"
+          >
             <button
               @click="
                 descending = sort === i && !descending;

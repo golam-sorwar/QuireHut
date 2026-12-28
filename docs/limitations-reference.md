@@ -180,3 +180,27 @@ Native behaviour across macOS, Windows and Linux still needs verification on rea
 - **Printing** on a real printer.
 - **Memory at rest** is 211 MiB on Linux, slightly above the 200 MiB target.
 - **Performance** on the reference Mac and Windows laptop.
+
+## Browser and writing preview
+
+The standard build uses Reader Mode and reviewed external opening. Reader navigation has one pending request. Switching tabs can cancel it. The Linux project-preview build additionally supports independent live WebKitGTK tabs. These retain cookies, local storage and IndexedDB only for the life of each session. The session name and sign-ins are temporary. Reset applies to the whole tab, including all sites visited there. There is no single-site clearing within a tab, persistent login profile, password vault or site permission manager. Open Reader tabs can be offered again after a normal close or a crash when the person opts in. Live tabs, their sign-ins and unsaved text are never restored. A private tab suppresses the local library and writing actions.
+
+| Workflow | Current evidence and restrictions |
+| --- | --- |
+| Local web apps | Linux WebKitGTK only. Explicit HTTP on 127.0.0.1 or localhost with a permitted port. Require a marked HTML response and opt-in on each resource and same-origin WebSocket upgrade. Vite hot reload was tested with an opted-in project. Stop the session before reusing a port. |
+| Open link in new tab | Public HTTPS tabs in the Linux preview only. Requires review and an independent sign-in. Fragment links, encoded or opaque paths, sensitive parameters and script-only buttons are excluded. Ordinary pop-ups remain blocked. |
+| Unsaved edits | The Linux preview can warn when WebKit receives a site's navigation warning after interaction. It cannot detect every draft, stop every in-page change or restore unsaved text after a reset, close or crash. |
+| Public HTTPS | A controlled TLS origin exercised scripts, storage, navigation and profile separation. Use port 443 and ordinary public DNS names. Restricted schemes, credentials, some sensitive query fields and blocked addresses are rejected. Only simple top-level file controls on pages without frames can request a native picker. No drag-and-drop or separate pop-up windows. |
+| Downloads | Linux preview with WebKitGTK 2.40 or later. Direct HTTPS GET links with an attachment response only. Redirects, encoded or partial responses, scripts and frames are excluded. A local folder must support private staging, hard links and origin attributes. Synthetic tests covered an exact saved copy, an interrupted response, cancellation and a name conflict. Resume, crash cleanup and platform download warnings remain unverified. |
+| Gmail, Drive, Docs, Sheets, Calendar | No authorized account trial. Login, compose, attachments, SSO, MFA and passkeys remain unverified. Embedded sign-in can be refused. Browser does not override identity provider policy. |
+| Meet, Teams, WhatsApp Web | Calling is unsupported. WebRTC, microphone, camera, screen sharing and notifications remain blocked. Messaging and account flows are untested. |
+| YouTube, GitHub, AWS and other web apps | No compatibility certification. Playback, protected media, service workers, WebAssembly, pop-ups and account-dependent flows need independent checks. |
+| Writing | Isolated selection in ordinary text inputs and text areas. No rich editor, frame or private-tab support. Local Ollama is opt-in. Markdown uses offline edits. No hosted provider. |
+| Resources | Idle Reader pages can unload. Live tabs stay protected. Engine-confirmed sleeping, native inspector and extensions are unavailable. |
+| Split view | Two tabs with the same privacy, side by side. The start page and a destination review cover both. The current pane follows a click only on Linux, where the engine reports focus. Elsewhere the tab strip selects it. |
+| Reader Mode | No User-Agent header is sent. Some sites, including Wikipedia, answer such a request with 403. Links within the same page become text, and other links lose their fragment. The Reader loads from a private protocol on every system. Rendering was checked with WKWebView and WebKitGTK. WebView2 is untested. |
+| Darken | A colour filter for each saved host. Live tabs on Linux use a user style sheet. Pictures are turned back, so dark marks on a transparent ground can vanish. Off in forced colours and in the contrast theme. |
+| Keyboard | On macOS a native menu bar carries the shortcuts, because child webviews receive no Command keys. WebKitGTK pages pass a fixed list on. WebView2 pages keep the keys, so shortcuts need the toolbar focused. |
+| Distribution | One desktop executable with independent enable choices. The bundled code cannot yet be removed separately. Only the guide has a removable payload. Interactive macOS and Windows backends and packaged operation remain open. |
+
+Use the installed system browser for incompatible workflows. Review the destination first. Signing in there uses that browser's own profile.

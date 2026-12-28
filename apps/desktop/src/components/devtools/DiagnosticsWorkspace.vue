@@ -935,7 +935,7 @@ defineExpose({
             Open time in Unix Time
           </button>
         </div>
-        <pre class="dt-textarea selectable result-pre" data-testid="preview-output">{{
+        <pre class="dt-textarea selectable result-pre" data-testid="preview-output" tabindex="0">{{
           previewText || 'Paste logs or load an example to filter events.'
         }}</pre>
       </div>
@@ -1212,16 +1212,16 @@ defineExpose({
               </p>
             </template>
             <template v-else-if="harDetailTab === 'query'">
-              <pre class="mono">{{
+              <pre class="mono" tabindex="0">{{
                 harSelectedRow.entry.url.split('#')[0]?.split('?').slice(1).join('?').split('&').join('\n') ||
                 'No query parameters recorded.'
               }}</pre>
             </template>
             <template v-else-if="harDetailTab === 'request'">
-              <pre class="mono">{{ harSelectedRow.entry.requestBody ?? 'No request body recorded.' }}</pre>
+              <pre class="mono" tabindex="0">{{ harSelectedRow.entry.requestBody ?? 'No request body recorded.' }}</pre>
             </template>
             <template v-else-if="harDetailTab === 'response'">
-              <pre class="mono">{{ harSelectedRow.entry.responseBody ?? 'No response body recorded.' }}</pre>
+              <pre class="mono" tabindex="0">{{ harSelectedRow.entry.responseBody ?? 'No response body recorded.' }}</pre>
             </template>
             <template v-else>
               <p>Duration {{ harSelectedRow.entry.timeMs === null ? 'unknown' : harSelectedRow.entry.timeMs + ' ms' }}</p>
@@ -1305,7 +1305,7 @@ defineExpose({
             Save…
           </button>
         </div>
-        <pre class="dt-textarea selectable result-pre" data-testid="preview-output">{{
+        <pre class="dt-textarea selectable result-pre" data-testid="preview-output" tabindex="0">{{
           previewText || 'Paste a JWT or load the synthetic example.'
         }}</pre>
       </div>

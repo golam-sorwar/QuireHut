@@ -94,6 +94,8 @@ pub(super) struct Layout {
     /// The sheet has parts besides its cells, rules and page that would have to follow a row.
     pub more: bool,
     pub zeros: bool,
+    /// Why no changed copy of this workbook can be saved.
+    pub closed: Option<&'static str>,
     pub comments: HashMap<(usize, usize), String>,
     pub links: Vec<([usize; 4], String)>,
     pub charts: Vec<serde_json::Value>,
@@ -233,7 +235,15 @@ fn shift(text: &str, offset: usize) -> String {
             while i < b.len() && b[i].is_ascii_digit() {
                 i += 1
             }
-            if b.get(i) != Some(&b'(') {
+            // A name such as Rate2 and a sheet such as Q1! end in digits as well.
+            let word = b[..from]
+                .iter()
+                .rposition(|c| !c.is_ascii_alphabetic())
+                .map_or(0, |n| n + 1);
+            let joined = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'\\') || !c.is_ascii();
+            let alone = word == 0 || !joined(b[word - 1]);
+            let ends = b.get(i).is_none_or(|&c| !joined(c) && !matches!(c, b'(' | b'!'));
+            if alone && ends && crate::builtin::xlsx::cell_at(&text[word..i]).is_some() {
                 if let Ok(n) = text[from..i].parse::<usize>() {
                     out.push_str(&text[start..from]);
                     out.push_str(&n.saturating_add(offset).to_string());
@@ -344,10 +354,21 @@ pub(super) fn read(mut input: impl Read + Seek, name: &str, kind: &str, sheet: &
             .map(|r| r.target.clone()),
         late: book.late,
         zeros: true,
+        closed: names
+            .iter()
+            .any(|n| n.to_ascii_lowercase().contains("signature"))
+            .then_some(
+            "This workbook is signed, and a change would break the signature. Save the visible rows as CSV instead.",
+        ),
         ..Default::default()
     };
     if let Some((_, bytes)) = parts.iter().find(|(name, _)| name == &main) {
         let workbook = tree(std::str::from_utf8(bytes).map_err(|_| damaged())?)?;
+        if super::edit::structure_closed(workbook.root_element()) {
+            layout.closed = Some(
+                "The structure of this workbook is protected. Take the protection off in Excel, or save the visible rows as CSV.",
+            );
+        }
         if let Some(names) = workbook.root_element().kid("definedNames") {
             let here = book.sheets.iter().position(|(info, _)| info.name == s.sheet.name);
             if let Some(here) = here {

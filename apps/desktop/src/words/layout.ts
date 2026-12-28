@@ -123,6 +123,19 @@ function safeHex(value?: string): string | undefined {
   const raw = value.startsWith('#') ? value.slice(1) : value;
   return /^[0-9a-fA-F]{6}$/.test(raw) ? '#' + raw.toUpperCase() : undefined;
 }
+function luminance(hex: string): number {
+  const [r, g, b] = [1, 3, 5].map((i) => {
+    const c = parseInt(hex.slice(i, i + 2), 16) / 255;
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+}
+function contrastInk(bg: string): string {
+  const l = luminance(bg);
+  const darkContrast = (l + 0.05) / (0.008 + 0.05);
+  const lightContrast = 1.05 / (l + 0.05);
+  return lightContrast > darkContrast ? '#ffffff' : '#12171c';
+}
 function highlightColor(value?: string): string | undefined {
   if (!value || value === 'none') return undefined;
   return HIGHLIGHT_COLORS[value] ?? safeHex(value) ?? value;
@@ -183,13 +196,10 @@ export function lookCss(look?: Look, mode: 'block' | 'inline' = 'inline'): CSSPr
   if (ink) result.color = ink;
   const mark = highlightColor(f.highlight);
   const shade = safeHex(f.shading);
-  if (mark) {
-    result.backgroundColor = mark;
-    if (!ink && !['#000000', '#000080', '#800000', '#800080', '#008000', '#008080', '#808000'].includes(mark)) {
-      result.color = '#12171c';
-    }
-  } else if (shade) {
-    result.backgroundColor = shade;
+  const bg = mark ?? shade;
+  if (bg) {
+    result.backgroundColor = bg;
+    if (!ink) result.color = contrastInk(bg);
   }
   if (f.align) result.textAlign = f.align === 'both' ? 'justify' : (f.align as CSSProperties['textAlign']);
   if (f.lineHeight) result.lineHeight = f.lineHeight;

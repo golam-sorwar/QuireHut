@@ -141,6 +141,9 @@ const timed = (day: string, n: number) =>
         :data-priority="task.priority"
         @click="emit('edit', task)"
       >
+        <span v-if="task.priority === 'high' || task.priority === 'low'" class="sr">{{
+          task.priority === 'high' ? 'High priority' : 'Low priority'
+        }}</span>
         <span class="muted">{{
           task.date === now ? task.time || 'Today' : format(task.date, { month: 'short', day: 'numeric' })
         }}</span>

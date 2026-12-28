@@ -5,8 +5,6 @@ import type { DataTable, TransformStep } from '@/lib/data';
 import Clean from '@/spreadsheet/clean.vue';
 import Save from '@/spreadsheet/save.vue';
 import ReadingOptions from '@/spreadsheet/ReadingOptions.vue';
-import { asTable } from '@/components/devtools/api/response';
-import { readJson } from '@/lib/exact_json';
 import { changes, actionSteps } from '@/spreadsheet/clean';
 import { sheetTable } from '@/spreadsheet/save';
 import { plainSheet, sheetView } from '@/spreadsheet/view';
@@ -258,7 +256,22 @@ describe('Spreadsheet cleaning', () => {
     expect(again.table).toBeNull();
   });
   it.each(['cleaned', 'pasted', 'API'])('keeps all %s rows when inspecting the heading', async (kind) => {
-    const table = asTable(readJson('[{"ID":"000127"},{"ID":"000128"}]'))!;
+    const table: DataTable = {
+      sourceKind: 'json',
+      sourceName: 'items.json',
+      sheetName: null,
+      availableSheets: [],
+      delimiter: null,
+      encoding: 'UTF-8',
+      dateConvention: '1900',
+      headers: ['ID'],
+      columns: [{ index: 0, name: 'ID', inferred: 'text', emptyCount: 0, hasLeadingZeros: true, hasLongDigits: false }],
+      rows: [
+        { sourceRow: 2, cells: ['000127'], formulas: [null], doubtful: [] },
+        { sourceRow: 3, cells: ['000128'], formulas: [null], doubtful: [] },
+      ],
+      warnings: [],
+    };
     if (kind === 'pasted') table.sourceKind = 'clipboard';
     const view =
       kind === 'cleaned' ? example() : sheetView('tab', null, book, book.sheets[0]!, plainSheet(table, kind), undefined, table);

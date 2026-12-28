@@ -51,5 +51,8 @@ test('the long measurement uses both checks', () => {
   assert.match(measure, /const cycles = long \? 600 : 30;/);
   assert.equal(measure.match(/\.leaks\)\s+throw Error/g)?.length, 2);
   const ci = readFileSync(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8');
-  assert.match(ci, /run: FF_PROFILE=debug node scripts\/measure\.mjs --long/);
+  // The measurement now runs from the parallel runner, which the test job calls.
+  assert.match(ci, /node \.github\/ci-parallel-runner\.mjs tests/);
+  const parallel = readFileSync(new URL('../../.github/ci-parallel-runner.mjs', import.meta.url), 'utf8');
+  assert.match(parallel, /run\(process\.execPath, \[\s*'scripts\/measure\.mjs',\s*'--long',?\s*\], \{ FF_PROFILE: 'debug' \}\)/);
 });

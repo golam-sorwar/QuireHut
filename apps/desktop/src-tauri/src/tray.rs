@@ -81,7 +81,7 @@ fn build(app: &AppHandle) -> tauri::Result<Tray> {
         stop: item("stop", "Stop all work", false)?,
     };
     let quick = item("quick-note", "Quick note", true)?;
-    let reminders = item("reminders", "Notes & Reminders", true)?;
+    let reminders = item("reminders", "Notes && Reminders", true)?;
     let (open, quit) = (
         item("show", "Show QuireHut", true)?,
         item("quit", "Quit QuireHut", true)?,

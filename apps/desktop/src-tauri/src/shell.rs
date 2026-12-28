@@ -165,6 +165,7 @@ impl Shell for Desktop {
     fn copy_file(&self, path: &Path) -> std::io::Result<()> {
         copy(|c| c.set().file_list(&[path]))
     }
+    /// The words stay general, because a notification can be read by anyone near the screen.
     fn remind(&self) {
         use tauri_plugin_notification::NotificationExt;
         let _ = self

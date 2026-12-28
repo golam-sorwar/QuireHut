@@ -125,6 +125,7 @@ export function windowEditor(o: Options) {
   async function checkpoint() {
     clearTimeout(recovery);
     recovery = undefined;
+    if (recovered.value) return;
     // Every sheet that differs from the file counts, also when a copy was saved since.
     const changed = state.value?.changedSheets ?? [],
       // What moved on one sheet counts for the formulas of another, so their changes are kept together.
@@ -182,6 +183,26 @@ export function windowEditor(o: Options) {
     } catch {
       recoveryError.value = 'Could not check for a recovery copy.';
     }
+  }
+  let losing = false;
+  /** The program that held the changes ended, such as when memory ran out. The file is read again to offer the copy. */
+  async function lost() {
+    if (losing || !state.value) return;
+    losing = true;
+    while (changing.value && alive) await new Promise((resolve) => setTimeout(resolve, 20));
+    clearTimeout(recovery);
+    recovery = undefined;
+    await writes;
+    if (!alive) return;
+    const here = o.sheet(),
+      at = attempted.has(here) || attempted.has(BOOK) ? here : ([...attempted][0] ?? here);
+    // What is being typed can still go into the same cell.
+    if (at !== here) draft.value = undefined;
+    state.value = undefined;
+    checked.clear();
+    await o.reopen(at);
+    losing = false;
+    if (alive && !recovered.value) o.error.value = 'This file had to be read again. Changes without a recovery copy are lost.';
   }
   function clearRecovery() {
     clearTimeout(recovery);
@@ -563,7 +584,7 @@ export function windowEditor(o: Options) {
     clearTimeout(recovery);
     if (o.id && unsaved.get(o.id) === guard) unsaved.delete(o.id);
     if (o.id && savers.get(o.id) === saveTab) savers.delete(o.id);
-    if (!recovered.value) for (const n of attempted) keep(n);
+    if (!recovered.value && !losing) for (const n of attempted) keep(n);
   });
   return {
     embedding,
@@ -583,6 +604,7 @@ export function windowEditor(o: Options) {
     locked,
     label,
     load,
+    lost,
     checkpoint,
     clearRecovery,
     restore,

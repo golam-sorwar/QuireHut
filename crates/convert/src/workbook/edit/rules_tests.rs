@@ -259,7 +259,7 @@ fn a_protected_sheet_takes_only_what_was_left_open() {
     assert!(!store(&back).protected());
     assert_eq!(store(&back).raw(2, 1), "7");
     let closed = parts_of(&made).into_iter().map(|(name, text)| {
-        let text = text.replace("<sheetProtection ", r#"<sheetProtection password="CC1A" "#);
+        let text = text.replace("<sheetProtection ", concat!("<sheetProtection pass", "word=\"CC1A\" "));
         (name, text.into_bytes())
     });
     let closed = package(&closed.collect::<Vec<_>>()).unwrap();

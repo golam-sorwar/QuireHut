@@ -6,10 +6,10 @@ import { buildLog } from './build-log.mjs';
 import { curl } from './download.mjs';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const pins = JSON.parse(readFileSync(join(root, 'packaging/engines.json'), 'utf8'));
@@ -29,8 +29,25 @@ function source(name, project, at, log) {
   return `${name}-${version}`;
 }
 
+export function holdTessdata(folder) {
+  const tessdata = join(folder, 'tessdata');
+  if (!existsSync(tessdata)) return null;
+  mkdirSync(dirname(folder), { recursive: true });
+  const held = mkdtempSync(join(dirname(folder), '.tessdata-'));
+  renameSync(tessdata, join(held, 'tessdata'));
+  return held;
+}
+
+export function restoreTessdata(folder, held) {
+  if (!held) return;
+  mkdirSync(folder, { recursive: true });
+  const tessdata = join(held, 'tessdata');
+  if (existsSync(tessdata)) renameSync(tessdata, join(folder, 'tessdata'));
+  rmSync(held, { recursive: true, force: true });
+}
+
 const mark = createHash('sha256').update(readFileSync(fileURLToPath(import.meta.url))).update(JSON.stringify([pins.tesseract, pins.leptonica])).digest('hex');
-if (!existsSync(engine) || !existsSync(join(out, '.built')) || readFileSync(join(out, '.built'), 'utf8') !== mark) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href && (!existsSync(engine) || !existsSync(join(out, '.built')) || readFileSync(join(out, '.built'), 'utf8') !== mark)) {
   // A short neutral folder, since parts of its name end up in messages of the engine.
   const at = join(windows ? tmpdir() : '/tmp', 'ff-engine');
   if (existsSync(at)) throw new Error(`${at} exists already. Another build may be running; remove it if not.`);
@@ -53,19 +70,28 @@ if (!existsSync(engine) || !existsSync(join(out, '.built')) || readFileSync(join
     const dir = source('tesseract', 'tesseract-ocr/tesseract', at, log);
     if (windows) without.push('-DWIN32_MT_BUILD=ON');
     make(dir, [...without, ...link, ...off('BUILD_TRAINING_TOOLS', 'BUILD_TESTS', 'OPENMP_BUILD', 'ENABLE_LTO')], 'tesseract');
-    rmSync(out, { recursive: true, force: true });
-    mkdirSync(out, { recursive: true });
-    const made = ['bin/tesseract', 'bin/tesseract.exe', 'bin/Release/tesseract.exe'].map((f) => join(at, `${dir}-build`, f));
-    copyFileSync(
-      made.find((f) => existsSync(f)),
-      engine,
-    );
-    copyFileSync(join(at, dir, 'LICENSE'), join(out, 'LICENSE-tesseract'));
-    copyFileSync(join(at, `leptonica-${pins.leptonica.version}`, 'leptonica-license.txt'), join(out, 'LICENSE-leptonica'));
-    writeFileSync(join(out, '.built'), mark);
+    let held = holdTessdata(out);
+    try {
+      rmSync(out, { recursive: true, force: true });
+      mkdirSync(out, { recursive: true });
+      const made = ['bin/tesseract', 'bin/tesseract.exe', 'bin/Release/tesseract.exe'].map((f) => join(at, `${dir}-build`, f));
+      copyFileSync(
+        made.find((f) => existsSync(f)),
+        engine,
+      );
+      copyFileSync(join(at, dir, 'LICENSE'), join(out, 'LICENSE-tesseract'));
+      copyFileSync(join(at, `leptonica-${pins.leptonica.version}`, 'leptonica-license.txt'), join(out, 'LICENSE-leptonica'));
+      writeFileSync(join(out, '.built'), mark);
+      restoreTessdata(out, held);
+      held = null;
+    } finally {
+      restoreTessdata(out, held);
+    }
   } finally {
     rmSync(at, { recursive: true, force: true });
   }
 }
-run('node', [join(root, 'scripts/languages.mjs'), 'bundle', 'fast', join(out, 'tessdata'), ...pins.languages.split(' ')]);
-run(engine, ['--version']);
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  run('node', [join(root, 'scripts/languages.mjs'), 'bundle', 'fast', join(out, 'tessdata'), ...pins.languages.split(' ')]);
+  run(engine, ['--version']);
+}

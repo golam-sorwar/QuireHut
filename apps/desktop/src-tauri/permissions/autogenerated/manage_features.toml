@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-manage-features"
+description = "Enables the manage_features command without any pre-configured scope."
+commands.allow = ["manage_features"]
+
+[[permission]]
+identifier = "deny-manage-features"
+description = "Denies the manage_features command without any pre-configured scope."
+commands.deny = ["manage_features"]

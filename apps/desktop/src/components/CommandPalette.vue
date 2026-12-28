@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { noun, type Command } from '@/lib/commands';
 import { findAnything, type SearchRow } from '@/lib/search';
 import {
@@ -8,12 +8,14 @@ import {
   capabilities,
   offeredFiles,
   openCommand,
+  manageFeatures,
   openSearched,
   palette,
   settings,
   show,
   type Action,
 } from '@/lib/store';
+import { searchStudios, type StudioEntry } from '@/lib/studioSearch';
 import { findTools, suited } from '@/lib/tools';
 import { openUpdates } from '@/lib/updates';
 import AppIcon from './AppIcon.vue';
@@ -21,7 +23,24 @@ import ModalDialog from './ModalDialog.vue';
 const query = ref(''),
   at = ref(0);
 const searched = computed(() => findAnything(query.value, capabilities.value?.ocrLanguages ?? [], settings.ocrLanguages));
-type Row = SearchRow | { key: string; action: Action };
+type Row = SearchRow | { key: string; action: Action } | { key: string; studio: StudioEntry };
+/** Studios come from providers that load on the first search; a newer query cancels the one before it. */
+const studios = ref<StudioEntry[]>([]),
+  studiosFor = ref('');
+let studioSearch: AbortController | undefined;
+watch(
+  query,
+  async (q) => {
+    studioSearch?.abort();
+    const search = (studioSearch = new AbortController());
+    const hits = await searchStudios(q, search.signal);
+    if (search.signal.aborted) return;
+    studios.value = hits;
+    studiosFor.value = q.trim().toLowerCase();
+  },
+  { immediate: true },
+);
+onBeforeUnmount(() => studioSearch?.abort());
 /** A tool whose name is being typed comes first, then what the words ask for. */
 const found = computed<Row[]>(() => {
   const typed = query.value.trim().toLowerCase();
@@ -37,7 +56,15 @@ const found = computed<Row[]>(() => {
     .filter((a) => typed.split(/\s+/).every((w) => `${a.label} ${a.words ?? ''}`.toLowerCase().includes(w)))
     .slice(0, 5)
     .map((action, i) => ({ key: `do-${i}`, action }));
-  return (named ? [...list.slice(0, 1), ...own, ...list.slice(1)] : [...own, ...list]).slice(0, 9);
+  const rows: Row[] = named ? [...list.slice(0, 1), ...own, ...list.slice(1)] : [...own, ...list];
+  // A studio already shown as its own tool is not listed again.
+  const shown = new Set(rows.flatMap((r) => ('tool' in r ? [r.tool.name.toLowerCase()] : [])));
+  const extra: Row[] =
+    studiosFor.value === typed
+      ? studios.value.filter((s) => !shown.has(s.name.toLowerCase())).map((studio) => ({ key: `studio-${studio.id}`, studio }))
+      : [];
+  // Studios follow the best match, so the row Enter opens stays the same.
+  return (rows.length ? [rows[0]!, ...extra, ...rows.slice(1)] : extra).slice(0, 9);
 });
 const missed = computed(() => searched.value.missed);
 /** The document in front is what a request about it means, with its unsaved changes. */
@@ -73,7 +100,8 @@ function go(r?: Row) {
   const trigger = document.activeElement;
   if ('action' in r) r.action.run();
   else if ('tool' in r) openSearched(asked, r.tool.id);
-  else if ('place' in r) r.place === 'updates' ? openUpdates() : show(r.place);
+  else if ('studio' in r) openSearched(r.studio.phrase ?? r.studio.name, r.studio.tool);
+  else if ('place' in r) r.place === 'features' ? manageFeatures() : r.place === 'updates' ? openUpdates() : show(r.place);
   else openCommand(asked, r.option, files);
   if (!('action' in r))
     void nextTick(() => {
@@ -123,6 +151,11 @@ function go(r?: Row) {
           ><AppIcon :name="r.place === 'history' ? 'history' : 'settings'" /><span class="grow"
             ><strong>{{ r.name }}</strong
             ><span class="muted clip">{{ r.summary }}</span></span
+          ></template
+        ><template v-else-if="'studio' in r"
+          ><AppIcon :name="r.studio.icon" /><span class="grow"
+            ><strong>{{ r.studio.name }}</strong
+            ><span class="muted clip">{{ r.studio.summary }}</span></span
           ></template
         ><template v-else-if="'tool' in r"
           ><AppIcon :name="r.tool.icon" /><span class="grow"

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, shallowRef } from 'vue';
+import { computed, nextTick, ref, shallowRef, useTemplateRef, watch } from 'vue';
 import AppIcon from '@/components/AppIcon.vue';
 import DueList from '../reminders/DueList.vue';
 import { groups, shift, type Task, type Entry } from '../board/tasks';
@@ -23,28 +23,59 @@ function drop(name: string) {
   over.value = '';
   if (task && date && task.date !== date) emit('change', task, { date });
 }
+const agenda = useTemplateRef<HTMLElement>('agenda');
+let pendingFocus: { group: string; index: number; action: 'done' | 'later' } | null = null;
+function act(group: string, index: number, task: Task, patch: Partial<Entry>, action: 'done' | 'later') {
+  pendingFocus = { group, index, action };
+  emit('change', task, patch);
+}
+watch(
+  days,
+  async () => {
+    const target = pendingFocus;
+    if (!target) return;
+    pendingFocus = null;
+    await nextTick();
+    const section = agenda.value?.querySelector<HTMLElement>(`section[data-group="${target.group}"]`);
+    const rows = section?.querySelectorAll<HTMLElement>('[data-task-row]');
+    if (rows && rows.length > 0) {
+      const row = rows[Math.min(target.index, rows.length - 1)]!;
+      const btn =
+        row.querySelector<HTMLButtonElement>(`button[data-action="${target.action}"]`) ??
+        row.querySelector<HTMLButtonElement>('button');
+      btn?.focus();
+    } else {
+      const heading = section?.querySelector<HTMLElement>('h2');
+      if (heading) heading.focus();
+      else agenda.value?.focus();
+    }
+  },
+  { flush: 'post' },
+);
 </script>
 <template>
-  <div class="agenda scroll" aria-label="Today">
+  <div ref="agenda" class="agenda scroll" aria-label="Today" tabindex="-1">
     <DueList class="alerts" />
     <section
       v-for="group of days"
       :key="group.name"
       :aria-label="group.name"
+      :data-group="group.name"
       :class="{ over: over === group.name }"
       @dragover="hover($event, group.name)"
       @dragleave.self="over = ''"
       @drop.prevent="drop(group.name)"
     >
-      <h2>
+      <h2 tabindex="-1">
         {{ group.name }} <span class="muted">{{ group.tasks.length }}</span>
       </h2>
       <TransitionGroup name="leave">
         <div
-          v-for="task in group.tasks.slice(0, most)"
+          v-for="(task, index) in group.tasks.slice(0, most)"
           :key="task.key"
           class="row task"
           :data-priority="task.priority"
+          data-task-row
           draggable="true"
           title="Drag to Today or Tomorrow"
           @dragstart="dragged = task"
@@ -53,24 +84,37 @@ function drop(name: string) {
             over = '';
           "
         >
+          <span v-if="task.priority === 'high' || task.priority === 'low'" class="sr">{{
+            task.priority === 'high' ? 'High priority' : 'Low priority'
+          }}</span>
           <button
             type="button"
             class="btn quiet"
+            data-action="done"
             :aria-label="'Done · ' + task.title"
-            @click="emit('change', task, { column: 'Done' })"
+            @click="act(group.name, index, task, { column: 'Done' }, 'done')"
           >
             <AppIcon name="check" :size="16" />Done
           </button>
           <div class="grow">
             <button class="clip name" type="button" @click="emit('edit', task)">{{ task.title }}</button>
-            <button class="clip muted origin" type="button" @click="emit('open', task.note)">{{ task.source }}</button>
+            <button
+              class="clip muted origin"
+              type="button"
+              :aria-label="'Open ' + task.source + ' for ' + task.title"
+              @click="emit('open', task.note)"
+            >
+              {{ task.source }}
+            </button>
           </div>
           <span class="muted">{{ task.date }} {{ task.time }}</span>
           <button
             type="button"
             class="btn"
+            data-action="later"
+            :aria-label="'Later · ' + task.title"
             :title="'Move ' + task.title + ' one day later'"
-            @click="emit('change', task, { date: shift(task.date < now ? now : task.date, 1) })"
+            @click="act(group.name, index, task, { date: shift(task.date < now ? now : task.date, 1) }, 'later')"
           >
             Later
           </button>
@@ -126,7 +170,6 @@ p {
 .task > .grow {
   display: grid;
   min-width: 0;
-  gap: 4px;
 }
 .name,
 .origin {
@@ -134,6 +177,8 @@ p {
   color: inherit;
   padding: 0;
   display: block;
+  /* Two places to press lie over each other, so each is large enough on its own. */
+  min-height: 24px;
 }
 .name {
   font-size: 14px;

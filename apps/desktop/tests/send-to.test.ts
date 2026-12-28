@@ -47,13 +47,14 @@ describe('Send to', () => {
   });
 });
 
-import { afterEach, vi } from 'vitest';
+import { afterEach, onTestFinished, vi } from 'vitest';
 import { mount, flushPromises, enableAutoUnmount } from '@vue/test-utils';
 import { activeId, tabs } from '@/lib/store';
 import { incoming } from '@/words/inbox';
 import { apiInput, goBack, rememberOrigin, returns } from '@/lib/sendTo/route';
 import SendTo from '@/components/work/SendTo.vue';
 import * as bridge from '@/lib/bridge';
+import { DEV_TOOLS } from '@/lib/devtools/catalogue';
 enableAutoUnmount(afterEach);
 afterEach(() => {
   tabs.splice(1);
@@ -109,7 +110,18 @@ it('stores only a link identifier and selected cells when a table is refreshable
   expect(received?.place).toMatchObject({ cells: 'A2:B2', id: 'c'.repeat(32), table: [['000127', '42']] });
   expect(JSON.stringify(received)).not.toContain('opaque');
 });
+it('does not offer API Studio while the application has none', async () => {
+  originate();
+  const w = mount(SendTo, { props: { file: sourceFile, cells: 'A2:B2' }, global: { stubs: { teleport: true } } });
+  await w.get('button[aria-label="Send to"]').trigger('click');
+  const offered = w.findAll('button').map((b) => b.text());
+  expect(offered.some((t) => t.startsWith('Reminder'))).toBe(true);
+  expect(offered.some((t) => t.startsWith('API Studio'))).toBe(false);
+});
 it('offers a sheet as runner input without issuing any network or native request', async () => {
+  const tools = DEV_TOOLS as unknown as { id: string }[];
+  tools.push({ id: 'api' });
+  onTestFinished(() => void tools.pop());
   originate();
   const call = vi.spyOn(bridge, 'call');
   const w = mount(SendTo, { props: { file: sourceFile, cells: 'A2:B2' }, global: { stubs: { teleport: true } } });

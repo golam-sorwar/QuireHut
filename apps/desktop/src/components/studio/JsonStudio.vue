@@ -7,7 +7,7 @@ import Explorer from './Explorer.vue';
 import Grid from './Grid.vue';
 import { modes, type Mode } from '@/lib/studio/engine';
 import { session } from '@/lib/studio/session';
-import { defaults, repair, checkSize, path, type Branch } from '@/lib/studio/document';
+import { defaults, repair, checkSize, offsetForLineColumn, path, type Branch } from '@/lib/studio/document';
 import { languages } from '@/lib/studio/models';
 import { call, asError } from '@/lib/bridge';
 import { bytes, explain, plural } from '@/lib/format';
@@ -18,6 +18,24 @@ import { dropped } from '@/lib/store';
 import { label as keyName, useVisible } from '@/lib/shortcuts';
 import type { OpenedFile } from '@/bindings/OpenedFile';
 const props = defineProps<{ initial: string }>();
+const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const modeNav = ref<HTMLElement>();
+const activeModeIndex = computed(() => Math.max(0, modes.indexOf(mode.value)));
+function onModeKeydown(event: KeyboardEvent, index: number) {
+  let nextIndex: number | null = null;
+  if (event.key === 'ArrowRight') nextIndex = (index + 1) % modes.length;
+  else if (event.key === 'ArrowLeft') nextIndex = (index - 1 + modes.length) % modes.length;
+  else if (event.key === 'Home') nextIndex = 0;
+  else if (event.key === 'End') nextIndex = modes.length - 1;
+  if (nextIndex === null) return;
+  event.preventDefault();
+  const next = modes[nextIndex];
+  if (!next) return;
+  mode.value = next;
+  void nextTick(() => {
+    modeNav.value?.querySelector<HTMLButtonElement>(`#json-mode-tab-${nextIndex}`)?.focus();
+  });
+}
 const { source, secondary, mode, options: o, result: r, busy, live, stale, run, cancel } = session(props.initial === 'codegen');
 if (props.initial === 'compare') mode.value = 'Compare';
 const editor = ref<InstanceType<typeof StudioEditor>>(),
@@ -132,7 +150,7 @@ function update(text: string) {
   try {
     checkSize(text);
   } catch (e) {
-    status.value = String(e);
+    status.value = errorText(e);
     return;
   }
   history.value.unshift({
@@ -151,7 +169,7 @@ function swap() {
   try {
     checkSize(secondary.value);
   } catch (e) {
-    status.value = String(e);
+    status.value = errorText(e);
     return;
   }
   const left = source.value;
@@ -179,7 +197,7 @@ function useOutput() {
   try {
     checkSize(r.value.output);
   } catch (e) {
-    status.value = String(e);
+    status.value = errorText(e);
     return;
   }
   update(r.value.output);
@@ -195,7 +213,7 @@ function fixes() {
   try {
     review.value = repair(source.value);
   } catch (e) {
-    status.value = 'Could not repair safely. ' + String(e);
+    status.value = 'Could not repair safely. ' + errorText(e);
   }
 }
 async function paste() {
@@ -291,14 +309,7 @@ async function save() {
   }
 }
 function errorOffset(n: number, col: number, text: string) {
-  return (
-    text
-      .split(/\r\n?|\n/)
-      .slice(0, n - 1)
-      .reduce((sum, s) => sum + s.length + 1, 0) +
-    col -
-    1
-  );
+  return offsetForLineColumn(text, n, col);
 }
 const other = ref<InstanceType<typeof StudioEditor>>();
 function locate(n: number, col = 1, right = false) {
@@ -406,8 +417,21 @@ function replaceAll() {
       <slot name="size" />
     </div>
     <div class="deck">
-      <nav class="bar modes" aria-label="JSON modes">
-        <button v-for="m in modes" :key="m" :aria-pressed="m === mode" :aria-label="m" :title="m" @click="mode = m">
+      <nav ref="modeNav" class="bar modes" role="tablist" aria-label="JSON modes">
+        <button
+          v-for="(m, index) in modes"
+          :id="'json-mode-tab-' + index"
+          :key="m"
+          type="button"
+          role="tab"
+          :aria-selected="m === mode"
+          aria-controls="json-studio-workspace"
+          :tabindex="m === mode ? 0 : -1"
+          :aria-label="m"
+          :title="m"
+          @click="mode = m"
+          @keydown="onModeKeydown($event, index)"
+        >
           <AppIcon :name="icon[m]" :size="16" /><span class="word">{{ m }}</span>
         </button>
       </nav>
@@ -486,9 +510,11 @@ function replaceAll() {
         </button>
         <button v-else-if="stale || !live" class="accent" @click="run(true)">Process</button>
         <label v-else-if="isFormat"><input v-model="live" class="switch" type="checkbox" /> Live</label>
-        <button :aria-pressed="settings" @click="settings = !settings"><AppIcon name="sliders" :size="15" />Options</button>
+        <button type="button" :aria-expanded="settings" aria-controls="json-studio-options" @click="settings = !settings">
+          <AppIcon name="sliders" :size="15" />Options
+        </button>
       </div>
-      <div v-if="settings" class="bar options">
+      <div v-if="settings" id="json-studio-options" class="bar options">
         <StudioOptions v-model="o" :mode="mode">
           <label
             >Font
@@ -541,11 +567,11 @@ function replaceAll() {
         Apply fixes</button
       ><button @click="review = undefined">Cancel</button>
     </div>
-    <div v-if="r.error" class="bar danger">
+    <div v-if="r.error" class="bar danger" role="alert">
       <AppIcon name="warning" :size="16" />
-      <button role="alert" title="Show it in the text" @click="diagnostic">{{ r.error }}</button>
+      <button type="button" title="Show it in the text" @click="diagnostic">{{ r.error }}</button>
       <span class="grow" />
-      <button v-if="isFormat && !r.valid" class="fix" @click="fixes">Review fixes</button>
+      <button v-if="isFormat && !r.valid" type="button" class="fix" @click="fixes">Review fixes</button>
     </div>
     <div v-if="r.issues.length" class="bar warning">
       <AppIcon name="info" :size="16" />
@@ -563,7 +589,14 @@ function replaceAll() {
         {{ note + 1 }} / {{ r.issues.length }} ›
       </button>
     </div>
-    <div ref="panes" class="panes" :style="{ '--split': split + '%' }">
+    <div
+      id="json-studio-workspace"
+      ref="panes"
+      class="panes"
+      role="tabpanel"
+      :aria-labelledby="'json-mode-tab-' + activeModeIndex"
+      :style="{ '--split': split + '%' }"
+    >
       <div class="pane">
         <div class="bar title">
           <AppIcon :name="file ? 'doc' : 'edit-text'" :size="16" /><strong :title="file?.name">{{ file?.name || 'Input' }}</strong
@@ -709,6 +742,8 @@ function replaceAll() {
           </div>
           <pre
             class="change selectable"
+            tabindex="0"
+            aria-label="Comparison diff output"
             data-testid="preview-output"
           ><template v-if="r.output && changes"><span v-for="(line, n) in changes" :key="n" :class="line.cls">{{ line.text }}
 </span></template><template v-else>{{ r.output || 'Enter both documents to compare.' }}</template></pre>
@@ -741,7 +776,7 @@ function replaceAll() {
         </div>
       </div>
     </div>
-    <footer class="bar status" role="status" data-testid="devtools-status">
+    <footer class="bar status" role="status" aria-live="polite" aria-atomic="true" data-testid="devtools-status">
       <span v-if="status">{{ status }}</span>
       <span v-else-if="busy">Processing…</span><span v-else-if="stale">Preview paused</span>
       <span v-else-if="r.valid && !r.error" class="valid">✓ Valid JSON</span

@@ -540,12 +540,12 @@ defineExpose({ mode, loadExample, clear, copyOutput, saveOutput });
               Normal: {{ contrast.aaaNormal ? 'Pass' : 'Fail' }}</span
             >
           </div>
-          <pre class="dt-textarea selectable result-pre" data-testid="preview-output">{{ outputText }}</pre>
+          <pre class="dt-textarea selectable result-pre" data-testid="preview-output" tabindex="0">{{ outputText }}</pre>
         </template>
 
         <template v-else-if="mode === 'gradient'">
           <div class="grad-swatch" :style="{ backgroundImage: gradCss }" aria-label="CSS gradient preview" />
-          <pre class="dt-textarea selectable result-pre" data-testid="preview-output">{{ outputText }}</pre>
+          <pre class="dt-textarea selectable result-pre" data-testid="preview-output" tabindex="0">{{ outputText }}</pre>
         </template>
 
         <template v-else-if="mode === 'html-render'">
@@ -636,12 +636,18 @@ defineExpose({ mode, loadExample, clear, copyOutput, saveOutput });
               {{ safeCss.blockedImports }} CSS @imports.
             </p>
           </template>
-          <pre v-else-if="htmlView === 'text'" class="dt-textarea selectable result-pre" data-testid="u07-html-text">{{
-            htmlText || 'No visible text found.'
-          }}</pre>
-          <pre v-else-if="htmlView === 'source'" class="dt-textarea selectable result-pre" data-testid="u07-html-source">{{
-            inert.html || 'No sanitized HTML yet.'
-          }}</pre>
+          <pre
+            v-else-if="htmlView === 'text'"
+            class="dt-textarea selectable result-pre"
+            data-testid="u07-html-text"
+            tabindex="0"
+            >{{ htmlText || 'No visible text found.' }}</pre>
+          <pre
+            v-else-if="htmlView === 'source'"
+            class="dt-textarea selectable result-pre"
+            data-testid="u07-html-source"
+            tabindex="0"
+            >{{ inert.html || 'No sanitized HTML yet.' }}</pre>
           <div v-else-if="htmlView === 'check'" class="check-body">
             <ul data-testid="u07-html-check">
               <li v-for="(item, i) in checkReport.issues" :key="i">{{ item }}</li>
@@ -682,7 +688,7 @@ defineExpose({ mode, loadExample, clear, copyOutput, saveOutput });
           </div>
         </template>
 
-        <pre v-else class="dt-textarea selectable result-pre" data-testid="preview-output">{{ outputText }}</pre>
+        <pre v-else class="dt-textarea selectable result-pre" data-testid="preview-output" tabindex="0">{{ outputText }}</pre>
       </div>
     </div>
 

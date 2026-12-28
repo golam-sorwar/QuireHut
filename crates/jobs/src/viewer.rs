@@ -43,6 +43,10 @@ pub struct Viewer {
     late: AtomicBool,
     /// The worker was ended because nobody waits for the answer any more.
     unwanted: AtomicBool,
+    /// The present worker has read its whole file, so asking it for more takes little memory.
+    loaded: AtomicBool,
+    /// The present worker has changes that nothing else knows.
+    changed: AtomicBool,
     used: Mutex<Instant>,
     begun: Instant,
 }
@@ -55,7 +59,14 @@ const LONG: u64 = 30 * 60_000;
 pub fn reads_whole_files(kind: &str) -> bool {
     matches!(
         kind,
-        "sheet.summary"
+        "notes.preview"
+            | "words.pages"
+            | "words.read"
+            | "words.list"
+            | "words.preview"
+            | "words.save"
+            | "words.letters"
+            | "sheet.summary"
             | "sheet.content"
             | "sheet.edit"
             | "sheet.check"
@@ -115,12 +126,29 @@ impl Viewer {
             due: AtomicU64::new(0),
             late: AtomicBool::new(false),
             unwanted: AtomicBool::new(false),
+            loaded: AtomicBool::new(false),
+            changed: AtomicBool::new(false),
             used: Mutex::new(Instant::now()),
             begun: Instant::now(),
         }
     }
     pub fn running(&self) -> bool {
         self.pid.load(SeqCst) != 0
+    }
+    /// Notes that the present worker has read its whole file.
+    pub fn mark_loaded(&self) {
+        self.loaded.store(true, SeqCst);
+    }
+    pub fn loaded(&self) -> bool {
+        self.running() && self.loaded.load(SeqCst)
+    }
+    /// Notes that the present worker has changes that nothing else knows. It is not stopped for being idle, because
+    /// a new one would start without them.
+    fn mark_changed(&self) {
+        self.changed.store(true, SeqCst);
+    }
+    pub fn changed(&self) -> bool {
+        self.running() && self.changed.load(SeqCst)
     }
 
     /// Sends one request. `doc` is reopened first if the current worker does not hold it.
@@ -141,6 +169,11 @@ impl Viewer {
             match self.attempt(&mut live, doc, &ask) {
                 Ok((Answer::Failed(e), _)) => return Err(e),
                 Ok(a) => {
+                    // Record the edit before dropping the lock used by idle cleanup.
+                    if matches!(&ask, Ask::RunTool { kind, .. } if matches!(kind.as_str(), "table.change" | "table.history"))
+                    {
+                        self.mark_changed();
+                    }
                     if let Ok(mut u) = self.used.lock() {
                         *u = Instant::now();
                     }
@@ -179,6 +212,8 @@ impl Viewer {
             let (Some(i), Some(o)) = (w.child.stdin.take(), w.child.stdout.take()) else {
                 return Err(None);
             };
+            self.loaded.store(false, SeqCst);
+            self.changed.store(false, SeqCst);
             self.pid.store(w.child.id(), SeqCst);
             *live = Some(Live {
                 _w: w,
@@ -241,7 +276,8 @@ impl Viewer {
         }
         self.release();
     }
-    /// Called periodically: ends a stuck request and stops a worker that had nothing to do for `idle`.
+    /// Called periodically: ends a stuck request and stops a worker that had nothing to do for `idle`,
+    /// unless it has changes that would be lost.
     pub fn tend(&self, idle: Duration) {
         let due = self.due.load(SeqCst);
         let pid = self.pid.load(SeqCst);
@@ -249,8 +285,12 @@ impl Viewer {
             self.late.store(true, SeqCst);
             stop(pid);
         }
-        if self.running() && due == 0 && self.used.lock().is_ok_and(|u| u.elapsed() > idle) {
-            self.release();
+        if self.running() && due == 0 {
+            let Ok(mut live) = self.live.try_lock() else { return };
+            if !self.changed() && self.used.lock().is_ok_and(|u| u.elapsed() > idle) {
+                *live = None;
+                self.pid.store(0, SeqCst);
+            }
         }
     }
 }

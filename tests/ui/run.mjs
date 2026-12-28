@@ -151,6 +151,12 @@ const flows = {
     const studio = view().getByRole('region', { name: 'JSON Studio' });
     const input = studio.getByLabel('Input JSON', { exact: true });
     const result = studio.getByLabel('Result', { exact: true });
+    // The JSON modes are ARIA tabs in the "JSON modes" tablist, not plain buttons.
+    const mode = async (name) => {
+      const tab = studio.getByRole('tablist', { name: 'JSON modes' }).getByRole('tab', { name, exact: true });
+      await tab.click();
+      await studio.getByRole('tab', { name, exact: true, selected: true }).waitFor();
+    };
     const original = '{"orders":[{"id":9007199254740993,"name":"Atlas"},{"id":1.0,"name":"Luna"}]}';
     const file = join(out, 'orders.json');
     writeFileSync(file, original);
@@ -171,19 +177,19 @@ const flows = {
     for (const control of await navigation.all()) assert.ok(await control.isVisible(), 'Restore brings navigation back');
     assert.equal(await input.inputValue(), original);
     await shot('studio-format');
-    await press('Tree');
+    await mode('Tree');
     await studio.getByRole('button', { name: /orders.*array/ }).click();
     await press('Generate from selection');
     assert.match(await result.inputValue(), /id: number/);
     await press('Dart');
     assert.match(await result.inputValue(), /class InvoiceRecord/);
-    await press('Format');
-    await press('Compare');
+    await mode('Format');
+    await mode('Compare');
     await studio.getByLabel('Compare against JSON').fill(original.replace('1.0', '1'));
     await studio.getByText('No differences.').waitFor();
     await studio.getByLabel('Comparison', { exact: true }).selectOption({ label: 'As written' });
     await studio.getByRole('button', { name: 'Next difference' }).waitFor();
-    await press('Format');
+    await mode('Format');
     await input.fill("{name:'Atlas',}");
     await press('Review fixes');
     await press('Apply fixes');
@@ -191,16 +197,16 @@ const flows = {
     await press('Undo');
     assert.equal(await input.inputValue(), "{name:'Atlas',}");
     await input.fill(original);
-    await press('Convert');
+    await mode('Convert');
     await studio.getByLabel('Other format').selectOption('xml');
     await result.waitFor();
     assert.match(await result.inputValue(), /<id type="number">9007199254740993/);
     await press('Use as input');
     await page.waitForFunction(() => document.querySelector('#studio-result')?.value.includes('"orders"'));
     assert.match(await result.inputValue(), /9007199254740993/);
-    await press('Format');
+    await mode('Format');
     await press('Load example');
-    await press('Table');
+    await mode('Table');
     await studio.getByRole('cell', { name: 'Atlas' }).waitFor();
     await studio.getByLabel('Filter rows').fill('Luna');
     const dest = join(out, 'records.csv');
@@ -210,12 +216,12 @@ const flows = {
     assert.match(readFileSync(dest, 'utf8'), /Luna/);
     assert.doesNotMatch(readFileSync(dest, 'utf8'), /Atlas/);
     assert.equal(readFileSync(file, 'utf8'), original);
-    await press('Graph');
+    await mode('Graph');
     await press('Fit');
     await shot('studio-graph');
     await studio.getByLabel('Search keys and values').fill('Atlas');
     await studio.getByRole('button', { name: /name.*Atlas/ }).click();
-    await press('Tree');
+    await mode('Tree');
     await press('Edit');
     await studio.getByLabel('JSON value', { exact: true }).fill('"Argo"');
     await press('Apply edit');
@@ -223,7 +229,7 @@ const flows = {
     await press('Undo');
     assert.equal(JSON.parse(await input.inputValue())[0].name, 'Atlas');
     await page.setViewportSize({ width: 1024, height: 640 });
-    await press('Format');
+    await mode('Format');
     await reachable(page, 'JSON Studio fits the minimum window');
     await shot('studio-small');
     await press('Options');
@@ -5532,7 +5538,9 @@ const expected = `
   objects trust signing convert scan forms build share batch transfer jobs credit prepare ask foresee collide squeeze
   languages models review reviewing comparing printing assembling tables webpage markdown write outside grids
   studio drawings papers device profiles jam clips access tool-bars small-window json-studio system-care developer-tools text-base64 developer-files data-studio updates reviewed-ledger email-sandbox
-  feature-fixtures studio-design studio-budget workbook-layout workbook-live-layout workbook-fill document-letter weekly-plan api-keyboard document-runs document-writing document-random workbook-million studio-starts answer-sheet document-formatting send-to studios-together workbook-edit sheet-window old-profile spreadsheet-print spreadsheet-rules spreadsheet-tidy spreadsheet-visible spreadsheet-compare workspace-opening document-search document-review document-letters linked-places linked-table reminder-restart notes-import notes-finished notes-order notes-share quick-note spreadsheet-repeat spreadsheet-summary spreadsheet-calculate api-answers api-first api-project api-run api-full-run api-workflow workspace-keys
+  studio-budget workbook-edit workbook-fill workbook-layout workbook-live-layout workbook-million sheet-window spreadsheet-calculate spreadsheet-compare spreadsheet-print spreadsheet-repeat spreadsheet-rules spreadsheet-summary spreadsheet-tidy spreadsheet-visible
+  document-formatting document-letter document-letters document-random document-review document-runs document-search document-writing linked-places linked-table notes-finished notes-import notes-order notes-share old-profile quick-note reminder-restart send-to studio-design studio-starts studios-together weekly-plan workspace-opening
+  feature-fixtures api-keyboard answer-sheet api-answers api-first api-project api-run api-full-run api-workflow workspace-keys
 `
   .trim()
   .split(/\s+/);
@@ -5548,16 +5556,24 @@ const wanted = process.argv.slice(2);
 assert.equal(new Set(wanted).size, wanted.length, 'a flow was requested twice');
 const unknown = wanted.filter((n) => !Object.hasOwn(flows, n));
 assert.deepEqual(unknown, [], 'there are no such flows');
-const list = Object.keys(flows).filter((n) => !wanted.length || wanted.includes(n));
+let list = Object.keys(flows).filter((n) => !wanted.length || wanted.includes(n));
+// CI can split the flows into the ones that may share the runner and the timing-sensitive studio flow.
+// Without the setting, every requested flow still runs, as it does for a local run.
+const partition = process.env.FF_FLOW_PARTITION ?? '';
+assert.ok(['', 'functional', 'studio'].includes(partition), `unknown flow partition ${partition}`);
+if (partition === 'functional') list = list.filter((n) => n !== 'studio');
+if (partition === 'studio') list = list.filter((n) => n === 'studio');
+const workers = process.env.FF_UI_WORKERS === undefined || process.env.FF_UI_WORKERS === '' ? 2 : Number(process.env.FF_UI_WORKERS);
+assert.ok(Number.isInteger(workers) && workers >= 1 && workers <= 8, 'the browser worker count must be an integer from 1 to 8');
 const first = Number(process.env.FF_PORT) || 4820;
 if (process.env.FF_ALONE) {
   assert.equal(list.length, 1, 'an isolated run needs exactly one flow');
   await one([list[0], flows[list[0]]], first);
 } else {
-  // Two at a time keeps timing realistic on small machines.
+  // Two at a time keeps timing realistic on small machines, unless CI sets FF_UI_WORKERS.
   let next = 0;
   await Promise.all(
-    [0, 1].map(async () => {
+    Array.from({ length: Math.min(workers, Math.max(list.length, 1)) }, async () => {
       while (next < list.length) {
         const i = next++;
         // Added after the wait: another loop counts into the same total meanwhile.

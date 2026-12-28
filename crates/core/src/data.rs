@@ -536,6 +536,69 @@ pub struct RenameUndoManifest {
     pub entries: Vec<RenameUndoEntry>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export)]
+pub struct OfficePreview {
+    pub session: crate::Session,
+    pub name: String,
+    pub kind: String,
+    pub warnings: Vec<Warning>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export)]
+pub struct NoteFile {
+    pub id: String,
+    pub title: String,
+    pub tags: Vec<String>,
+    pub pinned: bool,
+    pub links: Vec<String>,
+    pub text: String,
+    pub revision: String,
+    pub modified: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export)]
+pub struct Reminder {
+    pub id: String,
+    pub title: String,
+    pub date: String,
+    pub time: Option<String>,
+    pub zone: String,
+    pub repeat: RepeatRule,
+    pub note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub place: Option<String>,
+    pub state: ReminderState,
+    pub later_until: Option<u64>,
+    pub shown: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export)]
+pub enum ReminderState {
+    Waiting,
+    Due,
+    Done,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export)]
+pub enum RepeatRule {
+    Once,
+    Daily,
+    Weekdays,
+    Weekly,
+    Monthly,
+}
+
 /// Sheet coordinates are one-based, inclusive and refer to source positions.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -642,69 +705,6 @@ pub struct SheetSelection {
     pub heading: usize,
     pub include_hidden: bool,
     pub include_filtered: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-#[ts(export)]
-pub struct OfficePreview {
-    pub session: crate::Session,
-    pub name: String,
-    pub kind: String,
-    pub warnings: Vec<Warning>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-#[ts(export)]
-pub struct NoteFile {
-    pub id: String,
-    pub title: String,
-    pub tags: Vec<String>,
-    pub pinned: bool,
-    pub links: Vec<String>,
-    pub text: String,
-    pub revision: String,
-    pub modified: u64,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-#[ts(export)]
-pub struct Reminder {
-    pub id: String,
-    pub title: String,
-    pub date: String,
-    pub time: Option<String>,
-    pub zone: String,
-    pub repeat: RepeatRule,
-    pub note: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub place: Option<String>,
-    pub state: ReminderState,
-    pub later_until: Option<u64>,
-    pub shown: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-#[ts(export)]
-pub enum ReminderState {
-    Waiting,
-    Due,
-    Done,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-#[ts(export)]
-pub enum RepeatRule {
-    Once,
-    Daily,
-    Weekdays,
-    Weekly,
-    Monthly,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

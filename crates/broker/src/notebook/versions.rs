@@ -12,6 +12,25 @@ pub(super) struct Version {
     modified: u64,
     title: String,
 }
+/// Takes out the versions that go, from a list with the newest first. A note is saved at every short pause, so the
+/// oldest ones can't simply go: a few minutes of writing would push out the version of the day before. The one goes
+/// that leaves the smallest hole for its age, so versions lie close together lately and further apart before.
+fn thin<T>(items: &mut Vec<(SystemTime, String, T)>, now: SystemTime) -> Vec<(SystemTime, String, T)> {
+    let age = |when: SystemTime| now.duration_since(when).unwrap_or_default();
+    let fresh = items.iter().take_while(|item| age(item.0) <= AGE).count();
+    let mut gone = items.split_off(fresh);
+    while items.len() > KEEP {
+        let hole = |i: &usize| {
+            let gap = age(items[i + 1].0).saturating_sub(age(items[i - 1].0));
+            gap.as_secs_f64() / (age(items[*i].0).as_secs_f64() + 1.0)
+        };
+        let Some(at) = (1..items.len() - 1).min_by(|a, b| hole(a).total_cmp(&hole(b))) else {
+            break;
+        };
+        gone.push(items.remove(at));
+    }
+    gone
+}
 impl Book {
     fn history_dir(&self, id: &str, create: bool) -> Result<Option<PathBuf>> {
         if !is_id(id) {
@@ -61,20 +80,15 @@ impl Book {
         }
         items.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
         let first = items.iter().position(|e| e.1 == FIRST).map(|i| items.remove(i));
-        let now = SystemTime::now();
-        for (i, (when, key, identity)) in items.iter().enumerate() {
-            if i >= KEEP || now.duration_since(*when).unwrap_or_default() > AGE {
-                let path = dir.join(format!("snapshot-{key}.md"));
-                check_folder(&dir)?;
-                // Never prune another file placed in this directory.
-                if read_note(&path).is_ok_and(|(_, n)| n.id == id) {
-                    identity.check(&path)?;
-                    fs::remove_file(path)?;
-                }
+        for (_, key, identity) in thin(&mut items, SystemTime::now()) {
+            let path = dir.join(format!("snapshot-{key}.md"));
+            check_folder(&dir)?;
+            // Never prune another file placed in this directory.
+            if read_note(&path).is_ok_and(|(_, n)| n.id == id) {
+                identity.check(&path)?;
+                fs::remove_file(path)?;
             }
         }
-        items.truncate(KEEP);
-        items.retain(|(when, _, _)| now.duration_since(*when).unwrap_or_default() <= AGE);
         items.extend(first);
         Ok(items)
     }

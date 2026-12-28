@@ -20,7 +20,13 @@ import WorkbookScreen from '@/spreadsheet/WorkbookScreen.vue';
 import { summary, content, readFailure } from '@/spreadsheet/read';
 import { sheetView, plainSheet, type SheetView, type Position } from '@/spreadsheet/view';
 
-const props = defineProps<{ id: string; files: OpenedFile[]; initialLeft: DataTable | null; asSheet?: boolean }>();
+const props = defineProps<{
+  id: string;
+  files: OpenedFile[];
+  initialLeft: DataTable | null;
+  asSheet?: boolean;
+  compare?: boolean;
+}>();
 const source = shallowRef(props.files[0] ?? null);
 const view = shallowRef<SheetView>();
 const windowed = ref(false);
@@ -38,7 +44,9 @@ const available = shallowRef<WorkbookSummary>();
 const attempted = ref<string>();
 const alternative = ref('');
 const positions = new Map<string, Position>();
-const comparing = ref((!!props.initialLeft && !props.asSheet) || props.files.length > 1 || recoveredReviews.has(props.id));
+const comparing = ref(
+  !!props.compare || (!!props.initialLeft && !props.asSheet) || props.files.length > 1 || recoveredReviews.has(props.id),
+);
 const loading = ref(''),
   error = ref(''),
   pasting = ref(false),
@@ -63,7 +71,7 @@ function title(name: string) {
     tab.files = source.value ? [source.value] : [];
   }
 }
-async function load(file: OpenedFile, requested?: string, options = defaultImportOptions()) {
+async function load(file: OpenedFile, requested?: string, options = defaultImportOptions(), panel?: 'read') {
   if (view.value?.protectedEdits?.()) {
     notify('Save a copy or finish editing before opening a different sheet.');
     return;
@@ -81,7 +89,7 @@ async function load(file: OpenedFile, requested?: string, options = defaultImpor
   error.value = '';
   if (!requested || source.value !== file) available.value = undefined;
   attempted.value = requested;
-  if (file !== source.value) windowed.value = false;
+  if (file !== source.value || options.headerRow !== null) windowed.value = false;
   source.value = file;
   title(file.name);
   if (large.value) {
@@ -100,7 +108,7 @@ async function load(file: OpenedFile, requested?: string, options = defaultImpor
           : ((await call('runTool', {
               kind: 'sheet.summary',
               handles: [file.handle],
-              params: { options, windowed: true },
+              params: { options, windowed: options.headerRow === null },
             })) as WorkbookSummary & { windowed?: boolean });
     if (current === generation && 'windowed' in book && book.windowed) {
       windowed.value = true;
@@ -134,6 +142,7 @@ async function load(file: OpenedFile, requested?: string, options = defaultImpor
       screen.confirmed = true;
     } else if (!saved && [...book.notices, ...sheet.notices].some((n) => /encoding|quoted field|separator/i.test(n)))
       screen.panel = 'read';
+    if (panel) screen.panel = panel;
     view.value = screen;
   } catch (e) {
     if (current === generation) {
@@ -245,6 +254,7 @@ if (source.value && !comparing.value && !linked.value) void load(source.value);
     v-if="comparing || view?.compare"
     :id="id"
     :files="comparisonFiles"
+    :compare="compare"
     :initial-right="workerPartner?.table ?? view?.partner?.table"
     :initial-left="workerTable ?? view?.compare ?? view?.table ?? initialLeft"
     :embedded="!!view || workerCompare"
@@ -277,6 +287,7 @@ if (source.value && !comparing.value && !linked.value) void load(source.value);
           title(file.name);
         }
       "
+      @read="(name, options) => source && load(source, name, options, 'read')"
     />
     <div v-else-if="!view && !loading && error && alternative && available" class="start scroll">
       <form class="stack" @submit.prevent="source && load(source, alternative)">

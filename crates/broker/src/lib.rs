@@ -91,6 +91,7 @@ pub use notebook::NotebookAsk;
 mod reminders;
 pub use reminders::RemindersAsk;
 mod office_preview;
+mod word_draft;
 pub use office_preview::OfficePreviewAsk;
 mod api_history;
 mod api_studio;

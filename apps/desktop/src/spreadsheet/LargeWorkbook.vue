@@ -38,6 +38,7 @@ import { plural } from '@/lib/format';
 import { asWritten, starting } from './starting';
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 import type { DataTable } from '@/bindings/DataTable';
+import { defaultImportOptions, type DataImportOptions } from '@/lib/data';
 import type { OpenedFile } from '@/bindings/OpenedFile';
 import type { WorkbookSummary } from '@/bindings/WorkbookSummary';
 import type { SheetCell } from '@/bindings/SheetCell';
@@ -52,7 +53,7 @@ import { usePlace, backToNote } from '@/notes/jump';
 import type { Place } from '@/notes/links/place';
 import { columnName, gridText, type Spot } from '@/components/grid/grid';
 import { copyText } from '@/lib/clipboard';
-import { call } from '@/lib/bridge';
+import { asError, call } from '@/lib/bridge';
 import { readFailure } from './read';
 import SummaryPanel from './SummaryPanel.vue';
 import type { Config, Detail, Aggregate } from './summary';
@@ -102,6 +103,8 @@ const props = defineProps<{ id?: string; embedded?: boolean; file: OpenedFile }>
 const emit = defineEmits<{
   replaced: [file: OpenedFile];
   compare: [data?: DataTable, right?: { file: OpenedFile; table: DataTable }];
+  /** Asks for the screen on which the separator, encoding and dates of a text file can be chosen. */
+  read: [sheet: string, options: DataImportOptions];
 }>();
 const meta = shallowRef<Meta>(),
   error = ref(''),
@@ -467,6 +470,10 @@ async function ask<T>(name: string, params: Record<string, unknown> = {}, saveGr
       ...params,
     },
     saveGrant,
+  }).catch((e: unknown) => {
+    const failure = asError(e);
+    if (alive && 'detail' in failure && failure.detail.startsWith('The workbook session changed')) void editor.lost();
+    throw e;
   })) as T & { version: number };
   if (alive && v.version === now && version === now) return v;
 }
@@ -1257,6 +1264,17 @@ const commands = computed<Handlers>(() => {
     addToNote: { run: () => addToNote.value?.start(), disabled: !addToNote.value },
     remind: { run: () => void sendTo.value?.remindMe(), disabled: !sendTo.value },
     csv: { run: save, disabled: locked.value || !ready },
+    ...(/\.[ct]sv$/i.test(props.file.name)
+      ? {
+          reading: {
+            run: () =>
+              emit('read', opened.value, { ...defaultImportOptions(), headerRow: Math.max(0, (meta.value?.heading ?? 1) - 1) }),
+            // The file is read from the start, so changes have to be saved before.
+            disabled: still || !ready || isStreaming.value || !!state.value?.dirty,
+            ...(isStreaming.value ? { note: 'smaller files only' } : state.value?.dirty ? { note: 'save a copy first' } : {}),
+          },
+        }
+      : {}),
     print: { run: openPrint, disabled: still || !ready },
     undo: { run: () => void editor.undo(), disabled: still || !state.value?.canUndo },
     redo: { run: () => void editor.undo(true), disabled: still || !state.value?.canRedo },
@@ -1470,8 +1488,22 @@ const tabItems = computed<MenuEntry[]>(() => {
     },
   ];
 });
-function openTab(tab: SheetTab) {
-  if (tab.source && tab.source !== opened.value) void open(tab.source);
+async function openTab(tab: SheetTab) {
+  if (!tab.source || tab.source === opened.value) return;
+  await open(tab.source);
+  await nextTick();
+  // The tabs are built anew while a sheet opens, which would leave the keyboard nowhere.
+  if (alive && document.activeElement === document.body) grid.value?.focus();
+}
+/** Arrows go along the sheets. Enter or Space opens one, as reading a large sheet can take a moment. */
+function tabKey(e: KeyboardEvent) {
+  const own = e.currentTarget as HTMLElement,
+    all = [...own.parentElement!.querySelectorAll<HTMLElement>('[role=tab]')],
+    at = all.indexOf(own);
+  const to = { ArrowLeft: at - 1, ArrowRight: at + 1, Home: 0, End: all.length - 1 }[e.key];
+  if (to === undefined) return;
+  e.preventDefault();
+  all[(to + all.length) % all.length]?.focus();
 }
 function shortcut(e: KeyboardEvent) {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
@@ -1861,30 +1893,32 @@ void open(pending?.sheet);
         </SidePanel>
       </div>
       <StatusBar v-model:zoom="zoom" class="sheets">
-        <template v-for="t of tabs" :key="(t.source ?? 'new') + t.name">
+        <div role="tablist" aria-label="Sheets" class="tabs">
           <button
+            v-for="(t, i) of tabs"
+            :key="(t.source ?? 'new') + t.name"
             :disabled="locked || !!draft"
             role="tab"
             :aria-label="t.name + (t.hidden ? ', Hidden' : '') + (t.removed ? ', Deleted' : '') + (t.source ? '' : ', New')"
             :aria-selected="t.source === opened"
-            :aria-pressed="t.source === opened"
+            :tabindex="t.source === opened ? 0 : -1"
             class="btn quiet"
             :class="{ removed: t.removed }"
+            :style="{ order: i }"
             @click="openTab(t)"
             @dblclick="t.source === opened && !tabItems[0]?.disabled && askName('renameSheet')"
+            @keydown="tabKey"
           >
             {{ t.name }}{{ t.hidden ? ' · Hidden' : '' }}{{ t.source ? '' : ' · New' }}
           </button>
-          <DropMenu
-            v-if="excelFile && editable && t.source === opened"
-            :label="'Options for ' + t.name"
-            :disabled="locked || !!draft"
-            :items="tabItems"
-          />
-        </template>
+        </div>
+        <div v-if="excelFile && editable && activeTab" :style="{ order: tabs.indexOf(activeTab) }">
+          <DropMenu :label="'Options for ' + activeTab.name" :disabled="locked || !!draft" :items="tabItems" />
+        </div>
         <button
           v-if="commands.addSheet"
           class="btn quiet add"
+          :style="{ order: tabs.length }"
           title="New sheet"
           aria-label="New sheet"
           :disabled="commands.addSheet.disabled"
@@ -1961,6 +1995,15 @@ void open(pending?.sheet);
   --ref-2: #8ee4c0;
   --ref-3: #ffb7ab;
   --ref-4: #ffd69c;
+}
+@media (prefers-color-scheme: dark) {
+  [data-theme='system'] .book {
+    --ref-0: #9fc1ff;
+    --ref-1: #efb4ff;
+    --ref-2: #8ee4c0;
+    --ref-3: #ffb7ab;
+    --ref-4: #ffd69c;
+  }
 }
 [data-theme='contrast'] .book {
   --ref-0: var(--ink);
@@ -2070,7 +2113,11 @@ footer .removed {
   border: none;
   flex: 1;
 }
-.sheets :deep(button[aria-pressed='true']) {
+/* The menu of the open sheet stands beside its tab, but a list of tabs can hold only tabs. */
+.tabs {
+  display: contents;
+}
+.sheets :deep(button[aria-selected='true']) {
   color: var(--accent);
   background: var(--light);
   box-shadow: inset 0 2px var(--accent);

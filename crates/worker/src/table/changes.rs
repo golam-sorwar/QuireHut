@@ -493,7 +493,7 @@ impl Layer {
                     }
                 }
             }
-            let hidden = a.store.hidden_rows().contains(&key.0) || a.store.hidden_columns().contains(&key.1);
+            let hidden = a.store.hides_row(key.0) || a.store.hidden_columns().contains(&key.1);
             if !seen.insert(key) || hidden && !again {
                 return Err(bad());
             }
@@ -547,7 +547,7 @@ fn sync_active_layout(a: &mut Active, steps: &[Value]) -> Result<()> {
         .filter(|c| !a.store.hidden_columns().contains(&(c + 1)))
         .collect();
     a.order = (0..a.store.rows() as u32)
-        .filter(|&r| !a.store.hidden_rows().contains(&(r as usize + 1)))
+        .filter(|&r| !a.store.hides_row(r as usize + 1))
         .collect();
     a.heading = heading_rows(&a.order, a.store.heading());
     Ok(())
@@ -678,11 +678,10 @@ fn suggested(a: &Active, range: &Range) -> Result<Figure> {
 }
 /// The labels and numbers a chart takes from the sheet. Hidden rows and columns are left out, as in Excel.
 fn shown(s: &Store, look: &Figure, budget: &mut usize) -> Value {
-    let (hidden_rows, hidden_columns) = (s.hidden_rows(), s.hidden_columns());
     let cells = |[a, b, c, d]: [usize; 4]| -> Vec<(usize, usize)> {
         (a..=c)
             .flat_map(|r| (b..=d).map(move |c| (r, c)))
-            .filter(|(r, c)| !hidden_rows.contains(r) && !hidden_columns.contains(c))
+            .filter(|(r, c)| !s.hides_row(*r) && !s.hidden_columns().contains(c))
             .collect()
     };
     let text = |(r, c): (usize, usize)| match s.source_index(r) {
@@ -708,6 +707,36 @@ fn shown(s: &Store, look: &Figure, budget: &mut usize) -> Value {
     let list = labels.map(cells).unwrap_or_default();
     let places: Vec<_> = list.iter().map(|&at| number(at)).collect();
     json!({"labels":list.into_iter().map(text).collect::<Vec<_>>(),"places":places,"series":series})
+}
+/// A large workbook is not written before it is saved, so what a merge would cover is looked for here.
+fn only_first_filled(s: &Store, step: &Value) -> Result<()> {
+    let at = |key: &str| index_of(&step[key]);
+    let (top, left, bottom, right) = (at("firstRow")?, at("firstColumn")?, at("lastRow")?, at("lastColumn")?);
+    if bottom < top || right < left || (bottom - top + 1).saturating_mul(right - left + 1) > 100_000 {
+        return Err(FfError::invalid("Merge up to 100,000 cells at a time."));
+    }
+    let (rows, columns) = (s.rows().min(bottom + 1), s.columns().min(right + 1));
+    let filled = |r: usize, c: usize| !s.raw(r, c).is_empty() || s.details(r, c).formula.is_some();
+    if (top..rows).any(|r| (left..columns).any(|c| (r, c) != (top, left) && filled(r, c))) {
+        return Err(FfError::invalid(
+            "Only the first cell of a merged range can contain a value. Move the other values first.",
+        ));
+    }
+    Ok(())
+}
+/// Like the merge above: a large workbook would say only when it is saved that these cells have a check.
+fn no_check_yet(s: &Store, steps: &[Value], step: &Value) -> Result<()> {
+    let area = |step: &Value| -> Result<[usize; 4]> {
+        let at = |key: &str| index_of(&step[key]).map(|n| n + 1);
+        Ok([at("firstRow")?, at("firstColumn")?, at("lastRow")?, at("lastColumn")?])
+    };
+    let [top, left, bottom, right] = area(step)?;
+    let lists = steps.iter().filter(|s| s["op"] == "choiceList").map(area);
+    let over = |[a, b, c, d]: [usize; 4]| a <= bottom && top <= c && b <= right && left <= d;
+    if s.has_check([top, left, bottom, right]) || lists.flatten().any(over) {
+        return Err(FfError::invalid("This range already has a validation rule."));
+    }
+    Ok(())
 }
 fn index_of(n: &Value) -> Result<usize> {
     n.as_u64().and_then(|n| (n as usize).checked_sub(1)).ok_or_else(bad)
@@ -1280,6 +1309,9 @@ impl Book {
         } else {
             p
         };
+        if kind == "table.change" || p["act"] == "restore" {
+            a.store.changeable()?;
+        }
         let mut candidate = None;
         let version = self.revision + 1;
         if op != "continueFill" {
@@ -1377,6 +1409,12 @@ impl Book {
             let is_move = edit::is_movement_step(step);
             if is_move && a.store.needs_stream_save() {
                 ff_convert::workbook::stream_save::movable(&input.path, &a.store)?;
+            }
+            if step["op"] == "merge" && a.store.needs_stream_save() {
+                only_first_filled(&a.store, step)?;
+            }
+            if step["op"] == "choiceList" && a.store.needs_stream_save() {
+                no_check_yet(&a.store, &layer.steps, step)?;
             }
             let mut count = elsewhere;
             for step in layer.steps.iter().chain([step]) {
@@ -4473,6 +4511,132 @@ mod tests {
             act(&mut s, "Data", "undo");
         }
         assert_eq!(read(&mut s), sum);
+    }
+    #[test]
+    fn a_very_large_workbook_saves_lists_colours_merges_and_shown_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = r#"<sheetFormatPr defaultRowHeight="15"/><cols><col min="1" max="1" width="12" customWidth="1"/></cols><sheetData><row r="1"><c r="A1"><v>1</v></c><c r="B1"><v>2</v></c></row><row r="2" hidden="1"><c r="A2"><v>30</v></c></row><row r="5"><c r="A5"><v>4</v></c></row></sheetData><conditionalFormatting sqref="B1"><cfRule type="expression" priority="1"><formula>B1=9</formula></cfRule></conditionalFormatting><dataValidations count="1"><dataValidation type="whole" operator="lessThan" showErrorMessage="1" sqref="A5"><formula1>9</formula1></dataValidation></dataValidations><pageMargins left="1" right="1" top="1" bottom="1" header="0" footer="0"/>"#;
+        let much = " ".repeat(33 << 20);
+        let parts = made_sheets(first.into(), &format!("<sheetData>{much}</sheetData>"), "");
+        let (file, mut s) = shown_book(dir.path(), Some(parts));
+        let over = |op: &str, area: [usize; 4], more: Value| {
+            let [a, b, c, d] = area;
+            let mut one = json!({"op":op,"firstRow":a,"firstColumn":b,"lastRow":c,"lastColumn":d});
+            one.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            step("Data", one)
+        };
+        let words = json!({"values":["Yes","No"]});
+        for p in [
+            over("choiceList", [1, 4, 3, 4], words.clone()),
+            over("merge", [3, 1, 3, 2], json!({})),
+            over(
+                "colourRule",
+                [1, 1, 5, 1],
+                json!({"kind":"greater","value":"20","fill":"#ff0000"}),
+            ),
+            step("Data", json!({"op":"unhideRow"})),
+            step("Data", json!({"op":"hideRow","at":4})),
+            step("Data", json!({"op":"freeze","rows":1,"columns":0})),
+        ] {
+            let state = s.run("table.change", &file, &p, None).unwrap();
+            assert_eq!(state["large"], true);
+        }
+        // What can't be written is refused at once and not when the work is done.
+        for (p, why) in [
+            (
+                over("choiceList", [4, 1, 6, 1], words.clone()),
+                "already has a validation",
+            ),
+            (over("choiceList", [3, 4, 3, 5], words), "already has a validation"),
+            (over("merge", [1, 1, 1, 2], json!({})), "Only the first cell"),
+        ] {
+            let said = s.run("table.change", &file, &p, None).unwrap_err().to_string();
+            assert!(said.contains(why), "{said}");
+        }
+        let out = dir.path().join("out.xlsx");
+        s.run("table.save", &file, &json!({"sheet":"Data"}), Some(&out))
+            .unwrap();
+        let copy = Store::open(File::open(&out).unwrap(), "out.xlsx", "Data", &Default::default()).unwrap();
+        assert_eq!(copy.hidden_rows(), &[4]);
+        assert_eq!(copy.merged(), &[[3, 1, 3, 2]]);
+        assert_eq!((copy.frozen_rows(), copy.raw(1, 0)), (1, "30"));
+        assert_eq!(copy.check_shown(2, 3, &[])["from"], "\"Yes,No\"");
+        assert_eq!(copy.check_shown(4, 0, &[])["kind"], "whole");
+        assert_eq!(copy.tones().into_keys().collect::<Vec<_>>(), [(1, 0)]);
+    }
+    #[test]
+    fn a_workbook_that_cannot_be_saved_refuses_its_first_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let typed = put("Data", 1, 1, "number", "7");
+        for (names, signed, why) in [
+            (r#"<workbookProtection lockStructure="1"/>"#, false, "structure"),
+            ("", true, "signed"),
+        ] {
+            let mut parts = made_book("", "<sheetData/>", names);
+            if signed {
+                // The name of a part is told in two places of the package.
+                let old = b"xl/drawings/drawing1.xml";
+                let new = b"_xmlsignatures/sig12.xml";
+                let places: Vec<_> = (0..parts.len()).filter(|&i| parts[i..].starts_with(old)).collect();
+                assert!(places.len() >= 2);
+                places
+                    .iter()
+                    .for_each(|&i| parts[i..i + old.len()].copy_from_slice(new));
+            }
+            let (file, mut s) = shown_book(dir.path(), Some(parts));
+            let said = s.run("table.change", &file, &typed, None).unwrap_err().to_string();
+            assert!(said.contains(why), "{said}");
+            assert_eq!(
+                s.run("table.open", &file, &json!({}), None).unwrap()["state"]["dirty"],
+                false
+            );
+        }
+    }
+    #[test]
+    fn a_hidden_sheet_is_shown_by_its_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let (file, mut s) = shown_book(dir.path(), Some(made_book("", "<sheetData/>", "")));
+        let out = dir.path().join("out.xlsx");
+        for (op, hidden) in [("hideSheet", true), ("showSheet", false)] {
+            let p = step("Data", json!({"op":op,"name":"More"}));
+            s.run("table.change", &file, &p, None).unwrap();
+            s.run("table.save", &file, &json!({"sheet":"Data"}), Some(&out))
+                .unwrap();
+            let copy = Store::open(File::open(&out).unwrap(), "out.xlsx", "", &Default::default()).unwrap();
+            let sheets = &copy.summary().sheets;
+            assert_eq!((sheets[0].hidden, sheets[1].hidden), (false, hidden), "{op}");
+            std::fs::remove_file(&out).unwrap();
+        }
+    }
+    #[test]
+    fn a_copy_of_an_open_document_sheet_keeps_what_is_hidden() {
+        let dir = tempfile::tempdir().unwrap();
+        let cell = |text: &str| format!("<table-cell><p>{text}</p></table-cell>");
+        let xml = format!(
+            r#"<document-content><body><spreadsheet><table name="Orders"><table-column/><table-column visibility="collapse"/><table-row>{}{}</table-row><table-row visibility="collapse">{}{}</table-row><table-row>{}</table-row></table></spreadsheet></body></document-content>"#,
+            cell("ID"),
+            cell("Cost"),
+            cell("a"),
+            cell("b"),
+            cell("c")
+        );
+        let file = Input {
+            path: dir.path().join("orders.ods"),
+            name: "orders.ods".into(),
+            ..Default::default()
+        };
+        let bytes = ff_convert::ooxml::package(&[("content.xml".into(), xml.into_bytes())]).unwrap();
+        std::fs::write(&file.path, bytes).unwrap();
+        let mut s = Window::default();
+        s.run("table.open", &file, &json!({}), None).unwrap();
+        s.run("table.change", &file, &put("Orders", 3, 1, "text", "new"), None)
+            .unwrap();
+        let out = dir.path().join("out.xlsx");
+        s.run("table.save", &file, &json!({"sheet":"Orders"}), Some(&out))
+            .unwrap();
+        let copy = Store::open(File::open(&out).unwrap(), "out.xlsx", "", &Default::default()).unwrap();
+        assert_eq!((copy.hidden_rows(), copy.hidden_columns()), (&[2][..], &[2][..]));
+        assert_eq!((copy.raw(1, 1), copy.raw(2, 0)), ("b", "new"));
     }
     #[test]
     fn a_very_large_workbook_saves_and_restores_an_edited_row_that_was_hidden() {

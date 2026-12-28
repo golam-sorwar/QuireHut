@@ -1,0 +1,39 @@
+A short tour of the offline preview
+
+Use fictional information throughout this tour. You can try both tools without a website, a server or a model. This copy of the practice notes lives with your local feature settings. You can remove it and put it back even when the computer is offline.
+
+1   Compare two roles
+
+Open Browser. The separate window starts on a blank page. Try the sample application as Admin. Use the other role, Student, to open the very same example. Look at the role names in the tabs before you make a change. The two tabs represent different sessions.
+
+Sign in to the example in one tab. Switch to the other tab and check who is signed in there. Go back to Admin. Try signing out of one role while the other stays signed in. If the second account changes too, stop using the sample and report what you saw. Never enter an actual password in a test.
+
+To read a public page, enter its secure address, review the destination and choose Read here. For sign-ins and local servers, choose Open in default browser. A separate profile there may be useful for testing two accounts at once. Do not copy cookies or login links between profiles.
+
+2   Release an unused page
+
+Open the Guide tab in Browser. This is a separate example from the practice notes in Manage Features. Switch back to a role, then look at the resources for the open tabs. The page you are viewing is in use. The role tabs stay available while you work on the example. The inactive documentation is safe to reload because it has no form, saved draft or sign-in.
+
+Unload the documentation and check that its tab is still listed. Return to it. The page opens again from the local example. Unloading is different from hiding a tab. A hidden page can keep working. An unloaded page has to be created again. The computer may keep shared resources in memory even after a page closes.
+
+Close the Browser window when you finish the test. The session is temporary. Keep important work in your normal browser or editor while you try this preview.
+
+3   Review a rewrite
+
+Enable Writing Assistant in Manage Features. In the Browser sample, select words in Practice reply and right-click to choose Rephrase. Keep the offline example selected for this tour. You can also use a trusted local model if you already have one. For the middle sentence, try “can you please check this payment and let me know before friday”. Select just that sentence before you ask for a change.
+
+Compare the suggestion with your selection. If you like it, replace the selection. Check that the first and last sentences are unchanged. Undo and compare the entire draft with the original. Repeat the test, this time cancelling instead of replacing. Nothing should be submitted.
+
+Look for every name, date, price, number, web address and promise in the original. Does the proposed sentence keep each one? Watch small words like “before” and “after”. A sentence that reads smoothly can still change a deadline or assign work to a different person.
+
+Keep the original if you are unsure. Copying a result gives you the chance to paste it into a separate draft first. Other applications may have access to your clipboard. Leave sensitive text out of these exercises.
+
+4   Keep the tools you use
+
+Go to Manage Features. Disable Browser and check that Writing Assistant still works if you set it up. Enable Browser again when you need the sample. You can also disable Writing Assistant while keeping Browser available. These choices do not affect your document tools.
+
+Disabling a bundled tool leaves its code in the application. This is different from removing the local copy of these practice notes. Try disabling the practice notes first. They disappear from view but still take up the same space. Enable them again to check that they return.
+
+Removing the practice notes discards the installed text. The application still includes the original text so that you can reinstall it offline. The size shown for the installed copy counts the text itself. Your computer allocates space in blocks, so a change in free space may look different.
+
+If the practice notes need repair, restore the verified text from this application. If a change cannot be saved, check that your account can write its settings and that the computer has room for a small temporary copy. Try the change again. Leave your documents and the system web engine where they are.

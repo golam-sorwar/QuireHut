@@ -48,3 +48,23 @@ LibreOffice, Tesseract and veraPDF run only from fixed install locations, inside
 
 - RSA signing uses a pure Rust implementation. Timing attacks on it need precise local measurement, and keys are used only on this computer for a moment. See the [architecture](architecture.md).
 - `ttf-parser`, `rustybuzz`, `paste` and the `zbus` family are marked unmaintained in the RustSec database. Review current advisories against the locked versions before each release.
+
+## Browser and writing boundary
+
+A blank tab and typing are local. Reader Mode uses a fresh HTTPS client with public DNS answers pinned to port 443. It excludes proxies, cookies, automatic redirects and secondary resources. Pages are reconstructed from inert text with approved formatting. Links carry a document revision. The helper ignores navigation from inactive or replaced views. The main window keeps its local content policy.
+
+The optional Linux preview gives each interactive tab a separate ephemeral WebKitGTK store and a dedicated authenticated loopback proxy. A random password is supplied only in response to that proxy's challenge. Proxy credentials do not go to websites. Public sessions tunnel HTTPS to public names on port 443. The proxy checks all returned addresses and connects directly to the approved set. WebKit validates certificates. Websites can run JavaScript, store cookies temporarily and contact other public sites. Pop-ups, automatic downloads, privileged protocols, capture, WebRTC and script clipboard access remain blocked.
+
+In an interactive public tab, the native link menu or a modified mouse click can propose a new tab. The helper checks the public HTTPS address and rejects credentials, fragments, sensitive query fields and opaque paths. A review can still contain ordinary query parameters. Check the destination before continuing. The helper cancels the original modified navigation. On approval it opens the displayed address in an independent session without copying request headers or sign-in cookies. No script can approve a link, create an opener or obtain a reference to the new tab.
+
+When WebKit reports an unsaved edit during navigation in a visible tab, the helper shows its own Stay or Leave question. Page text cannot set the message or buttons. Ordinary JavaScript dialogs remain suppressed. A rejected link or pop-up from a user gesture can set a warning in the trusted toolbar. The warning contains no address supplied by the blocked request. External opening still requires a separate review of the current page and explicit confirmation.
+
+A visible public tab can request a native save dialog for a direct attachment. Browser checks the gesture, main response and exact HTTPS address before accepting the transfer. The destination stays in native code. Browser reads back the private staged file, checks byte counts and file identity, records the source origin and publishes without replacing another file. These checks cannot detect malicious content.
+
+A public page can request a native file picker after recent input on a visible top-level file control without child frames. The chooser displays the site. Only deliberately selected regular files become available to the page. A changed document, hidden tab or closed helper cancels the request. A website may send a selected file elsewhere. Never use confidential data to test this preview.
+
+A project session accepts one reviewed HTTP origin pinned to IPv4 loopback. The server must opt in on HTML, assets and the WebSocket handshake. The first GET precedes header verification. The content policy blocks other origins, frames and workers. File selection stays off. Use a project you control. Close the tab before reusing its port. The header does not authenticate the server or prevent a project from forwarding requests.
+
+Bookmarks and opt-in session history omit queries and fragments. Filtering cannot detect every secret. Review the destination before handing it to the external browser. Its sign-ins stay separate.
+
+Only the trusted writing popup can request generation. Explicit Local Ollama requests send a reviewed selection, instruction and model settings to the fixed loopback endpoint. They exclude the surrounding draft and site address. A local listener can forward data, so use a service you trust. Field screening cannot identify every sensitive value. Check the selection before generating. No site receives a desktop bridge, the model endpoint or the right to submit text automatically.

@@ -9,6 +9,7 @@ import { notebook } from '@/notes/notebook';
 import { call } from '@/lib/bridge';
 import { activeId, openReviewedTable, openTool } from '@/lib/store';
 import type { DataTable } from '@/lib/data';
+import { DEV_TOOLS } from '@/lib/devtools/catalogue';
 import { bounds, readTable } from '@/lib/sendTo/linkedTable';
 import {
   checkedTable,
@@ -43,7 +44,8 @@ const options = computed(() => {
     text: !!props.text,
     picture: !!props.picture,
     letters: sheet && /\.(?:csv|xlsx|tsv)$/i.test(source),
-    api: sheet && /\.(?:csv|xlsx|tsv)$/i.test(source),
+    // Offered only when the tool that takes the rows is part of the application.
+    api: sheet && /\.(?:csv|xlsx|tsv)$/i.test(source) && DEV_TOOLS.some((t: { id: string }) => t.id === 'api'),
     records: !!props.records || !!props.openSheet || !!found.value,
     cells: sheet,
     writing: !!props.writing,

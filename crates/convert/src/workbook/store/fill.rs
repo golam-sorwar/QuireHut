@@ -356,7 +356,7 @@ fn check_target_editable(store: &Store, row: usize, col: usize) -> Result<()> {
     if r1 == 0 || row >= store.rows() || col >= store.columns() {
         return Err(FfError::invalid("These cells do not fit inside the sheet."));
     }
-    if store.hidden_rows().contains(&r1) || store.hidden_columns().contains(&c1) {
+    if store.hides_row(r1) || store.hidden_columns().contains(&c1) {
         return Err(FfError::invalid(
             "Unhide the selected rows or columns before editing them.",
         ));

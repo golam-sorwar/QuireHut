@@ -174,7 +174,7 @@ impl<'a> Page<'a> {
             .map(|e| &e.value)
             .or_else(|| v.formulas.get(&at));
         Ok(
-            hidden && (v.hidden.contains(&at.0) || self.store.is_some_and(|s| s.hidden_rows().contains(&at.0)))
+            hidden && (v.hidden.contains(&at.0) || self.store.is_some_and(|s| s.hides_row(at.0)))
                 || f.is_some_and(|s| s.to_ascii_uppercase().contains("SUBTOTAL(")),
         )
     }

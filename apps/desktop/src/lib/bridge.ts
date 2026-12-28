@@ -198,9 +198,6 @@ interface Results {
   resolvePlaces: FilePlaces;
   savePlaces: FilePlaces;
   setLastPlace: null;
-  linkFile: string;
-  openPlace: OpenedFile;
-  findPlace: FileRefStatus;
   placeStatus: FileRefStatus;
   reviewPlaces: PlaceReview;
   clearPlaces: null;
@@ -283,9 +280,12 @@ interface Results {
   guessLanguage: LanguageGuess;
   /** Depends on what is asked, see `lib/markdown/desk`. */
   markdown: unknown;
+  linkFile: string;
+  openPlace: OpenedFile;
+  findPlace: FileRefStatus;
   notebook: unknown;
-  reminders: unknown;
   officePreview: unknown;
+  reminders: unknown;
   apiStudio: unknown;
   runTool: unknown;
   previewRename: RenamePreviewItem[];
@@ -444,6 +444,17 @@ export function unpack(b: ArrayBuffer): Pixels {
     warnings: JSON.parse(new TextDecoder().decode(new Uint8Array(b, 20, w))) as Warning[],
     data: new Uint8ClampedArray(b, 20 + w),
   };
+}
+
+export interface StudioHandoff {
+  title: string;
+  markdown: string;
+}
+
+export async function listenStudioHandoff(heard: (handoff: StudioHandoff) => void): Promise<void> {
+  if (!native) return;
+  const { listen: on } = await import('@tauri-apps/api/event');
+  await on<StudioHandoff>('browser-studio-handoff', (e) => heard(e.payload));
 }
 
 export async function listen(heard: (e: AppEvent) => void, leaving: () => void): Promise<void> {
@@ -644,6 +655,18 @@ export async function onCaptureState(handler: (state: CaptureSessionSnapshot) =>
   if (!native) return () => undefined;
   const { listen: on } = await import('@tauri-apps/api/event');
   return on<CaptureSessionSnapshot>('capture-state', (e) => handler(e.payload));
+}
+
+/** Only the trusted main window can request these fixed desktop actions. */
+export async function featureRequest(id?: import('./features').Feature, action?: import('./features').Change) {
+  const { invoke } = await import('@tauri-apps/api/core');
+  return invoke<import('./features').FeatureStatus>('manage_features', { id, action });
+}
+
+export async function openBrowser() {
+  const { invoke } = await import('@tauri-apps/api/core');
+  const theme = typeof document !== 'undefined' ? document.documentElement.dataset.theme : undefined;
+  return invoke<void>('open_browser', theme ? { theme } : {});
 }
 
 /** A read has no argument. Only the installed application knows its login item. */

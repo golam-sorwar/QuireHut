@@ -49,14 +49,14 @@ export default async function linkedPlaces({ page:p,home,post,answer,crash,shot,
   const list=p.getByRole('region',{name:'Due reminders'});
   await list.waitFor();
   assert.equal(await list.getByText('Visit',{exact:true}).count(),1);
-  await enter('Open',list);
+  await enter(/^Open /,list);
   // Restarting the app rebuilds the Office preview before it can restore a page.
   await reader.locator('.pages canvas').first().waitFor({timeout:60000});
   await onSecond();
   await shot('reopened-page');
   await enter('Back to note');
   await view().locator('.notes .due').waitFor();
-  await enter('Done',view().locator('.notes .due'));
+  await enter(/^Mark done: /,view().locator('.notes .due'));
   await view().locator('.notes .due').waitFor({state:'hidden'});
   const saved=await post('/call',{do:'reminders',ask:{act:'list'}});
   assert.equal(saved.length,1);

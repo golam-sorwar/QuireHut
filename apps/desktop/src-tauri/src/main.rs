@@ -1,7 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 //! The desktop window. Everything it can do goes through the broker's typed commands.
 mod api_send;
+mod browser;
+mod browser_process;
 mod capture;
+mod features;
 mod preview;
 mod shell;
 mod start_quiet;
@@ -186,6 +189,9 @@ fn main() {
     if !std::path::Path::new("/dev/dri").exists() && std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
         std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
     }
+    if browser_process::dispatch() {
+        return;
+    }
     let files = arguments(std::env::args_os(), std::env::current_dir().unwrap_or_default());
     let builder = initial_state(tauri::Builder::default(), files);
     #[cfg(target_os = "linux")]
@@ -215,6 +221,7 @@ fn main() {
             let paths = app.path();
             let worker =
                 std::env::current_exe()?.with_file_name(format!("quirehut-worker{}", std::env::consts::EXE_SUFFIX));
+            app.manage(Arc::new(browser_process::DesktopFeatures::new(paths.app_config_dir()?)));
             let places = Places {
                 worker,
                 config: paths.app_config_dir()?,
@@ -253,6 +260,8 @@ fn main() {
             _ => {}
         })
         .invoke_handler(tauri::generate_handler![
+            browser_process::manage_features,
+            browser_process::open_browser,
             start_quiet::quiet_start,
             api_send::oauth::api_sign_in,
             api_send::live::api_live,
@@ -298,7 +307,10 @@ fn main() {
                 api.prevent_exit();
             }
         }
-        tauri::RunEvent::Exit => app.state::<Arc<Broker>>().close(),
+        tauri::RunEvent::Exit => {
+            app.state::<Arc<browser_process::DesktopFeatures>>().close();
+            app.state::<Arc<Broker>>().close();
+        }
         _ => {}
     });
 }
@@ -451,4 +463,11 @@ fn the_desktop_executable_matches_the_product_name() {
     assert_eq!(config["mainBinaryName"], env!("CARGO_BIN_NAME"));
     // Settings, history and unsaved work stand in folders of this name. A new name would leave them behind.
     assert_eq!(config["identifier"], "studio.foliofern.desktop");
+}
+
+#[test]
+fn the_clock_of_reminders_runs_in_a_hidden_window() {
+    let config: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+    // macOS stops a hidden page completely unless it is told not to.
+    assert_eq!(config["app"]["windows"][0]["backgroundThrottling"], "throttle");
 }

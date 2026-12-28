@@ -113,6 +113,8 @@ pub struct Broker {
     /// Held while the reminders are written. Knows the ids that notes had before they got one of their own.
     pub(crate) reminder_write: Mutex<HashMap<String, String>>,
     pub(crate) notebook: crate::notebook::Notebook,
+    /// Held while the drafts of Word copies are read or written.
+    pub(crate) word_drafts: Mutex<()>,
     sheet_job: Mutex<Option<(String, bool)>>,
     /// The file being checked, then those whose check was given up before it began.
     checking: Mutex<(String, HashSet<String>)>,
@@ -322,6 +324,7 @@ impl Broker {
         let saved = history.clone();
         queue.on_saved(move |p| saved.add(p, Visit::Saved));
         let viewer = |s: &Path| Viewer::new(program.clone(), s.to_path_buf());
+        crate::word_draft::prune(&places.config, !settings.keep_unsaved)?;
         let recovery = Recovery::new(&places.cache, &run);
         if !settings.keep_unsaved {
             recovery.clear_inactive(&work)?;
@@ -344,6 +347,7 @@ impl Broker {
             sheets: viewer(&scratch),
             reminder_write: Mutex::default(),
             notebook: Default::default(),
+            word_drafts: Mutex::default(),
             sheet_job: Mutex::new(None),
             checking: Mutex::default(),
             reader: viewer(&scratch),
@@ -1723,6 +1727,22 @@ impl Broker {
         }
         r
     }
+    /// A Word copy, letters and a calendar are only written to a file whose ending says what it holds.
+    fn check_ending(&self, kind: &str, params: &Value, grant: &str) -> Result<()> {
+        let format = params["format"].as_str().unwrap_or_default();
+        let ending = match kind {
+            "words.save" if matches!(format, "docx" | "txt" | "md" | "pdf" | "html") => format,
+            "words.letters" if matches!(format, "docx" | "pdf") && params["layout"] == "separate" => "zip",
+            "words.letters" if matches!(format, "docx" | "pdf") => format,
+            "calendar.write" => "ics",
+            _ if kind.starts_with("words.") => return Err(FfError::PermissionDenied),
+            _ => return Ok(()),
+        };
+        match self.allowed(grant)? {
+            Allowed::File(to) if to.extension().is_some_and(|e| e.eq_ignore_ascii_case(ending)) => Ok(()),
+            _ => Err(FfError::invalid(format!("Choose a file ending in .{ending}."))),
+        }
+    }
     fn write_session(&self, s: &str, g: &str, replace: bool) -> Result<Reply> {
         let Allowed::File(to) = self.allowed(g)? else {
             return Err(FfError::invalid("choose a file name"));
@@ -1737,7 +1757,11 @@ impl Broker {
                 .ok_or_else(|| missing("document"))?;
             (own, state.preview_sources.get(s).cloned())
         };
+        // The pages of a preview are a private PDF. Neither it nor the document it shows is ever replaced by a copy.
         if let Some(f) = &original {
+            if !to.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("pdf")) {
+                return Err(FfError::invalid("Choose a file ending in .pdf for the preview."));
+            }
             keep_original(
                 &to,
                 &[
@@ -1887,6 +1911,15 @@ impl Broker {
 
     pub fn run(&self, c: Command) -> Result<Reply> {
         let done = || Ok(Reply::Json(Value::Null));
+        if let Command::RunTool {
+            kind,
+            params,
+            save_grant: Some(grant),
+            ..
+        } = &c
+        {
+            self.check_ending(kind, params, grant)?;
+        }
         match c {
             Command::Notebook { ask } => self.notebook(*ask),
             Command::Reminders { ask } => self.reminders(*ask),
@@ -2017,7 +2050,7 @@ impl Broker {
                 }
                 if matches!(kind.as_str(), "table.close" | "table.cancel") {
                     let handle = handles.first().ok_or_else(|| missing("workbook"))?;
-                    if handles.len() > 1 && (kind != "table.shape" || handles.len() > 65) {
+                    if handles.len() != 1 {
                         return Err(missing("workbook"));
                     }
                     if let Some(w) = self.tables.lock().unwrap_or_else(|e| e.into_inner()).remove(handle) {
@@ -2098,9 +2131,10 @@ impl Broker {
                     return self.sheet_edit(&kind, &handles, params, save_grant.as_deref());
                 }
                 let table = if kind.starts_with("table.") {
-                    let [handle] = handles.as_slice() else {
+                    let handle = handles.first().ok_or_else(|| missing("workbook"))?;
+                    if handles.len() > 1 && (kind != "table.shape" || handles.len() > 65) {
                         return Err(missing("workbook"));
-                    };
+                    }
                     let grant = save_grant.as_ref().map(|g| self.allowed(g)).transpose()?;
                     crate::sheet::validate_job(&kind, grant.as_ref())?;
                     if kind == "table.export" {
@@ -2180,10 +2214,11 @@ impl Broker {
                 // Reading a file to show it is a visit. Developer tools also read settings and secrets, so only
                 // ordinary documents are listed from there.
                 let visit = match kind.as_str() {
-                    "table.open" | "words.read" | "data.import" => Some(false),
+                    "table.open" | "data.import" | "words.read" => Some(false),
                     "devtools.open" => Some(true),
                     _ => None,
                 };
+                let whole = kind != "table.preview" && params["preview"] != true;
                 let ask = Ask::RunTool {
                     kind,
                     inputs,
@@ -2191,6 +2226,11 @@ impl Broker {
                     out: staged.clone(),
                 };
                 let mut result = worker.ask(None, ask);
+                if let (Some(w), Ok(_)) = (table.as_deref(), &result) {
+                    if whole {
+                        w.mark_loaded();
+                    }
+                }
                 if sample || sheet {
                     let jobs = if sample { &self.sample_job } else { &self.sheet_job };
                     let job = jobs.lock().unwrap_or_else(|e| e.into_inner()).take();
@@ -3406,6 +3446,7 @@ impl Broker {
                 if previous.keep_unsaved && !settings.keep_unsaved {
                     self.recovery.clear_inactive(&self.places.cache.join("work"))?;
                     self.batches.end_all();
+                    self.drop_word_drafts()?;
                 }
                 if previous.keep_unsaved != settings.keep_unsaved {
                     self.transfers
@@ -3418,6 +3459,9 @@ impl Broker {
                         return Err(e);
                     }
                     self.history.keep(settings.keep_recents);
+                    if !settings.keep_recents {
+                        self.clear_note_recents()?;
+                    }
                 }
                 {
                     // Invalidate capabilities before publishing a narrower choice. No
@@ -3913,6 +3957,10 @@ impl Broker {
                 self.sheets.release();
                 self.samples.release();
                 self.reader.release();
+                let edited = {
+                    let tables = self.tables.lock().unwrap_or_else(|e| e.into_inner());
+                    tables.values().any(|w| w.changed())
+                };
                 let drafts = self.queue.drafts();
                 let used: Vec<PathBuf> = {
                     let s = self.lock();
@@ -3932,7 +3980,9 @@ impl Broker {
                 let dirs = self.scratches();
                 for e in dirs.iter().filter_map(|d| fs::read_dir(d).ok()).flatten().flatten() {
                     let p = e.path();
-                    if e.file_name() == "lock" || used.iter().any(|u| u.starts_with(&p)) {
+                    // The working copies of an open workbook hold changes that were not saved yet.
+                    let working = edited && e.file_name().to_string_lossy().starts_with("sheet-stage-");
+                    if e.file_name() == "lock" || working || used.iter().any(|u| u.starts_with(&p)) {
                         continue;
                     }
                     let _ = if p.is_dir() {
@@ -3952,6 +4002,9 @@ impl Broker {
                 self.sheets.release();
                 self.samples.release();
                 self.reader.release();
+                for w in self.tables.lock().unwrap_or_else(|e| e.into_inner()).values() {
+                    w.tend(Duration::ZERO);
+                }
                 done()
             }
         }

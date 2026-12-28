@@ -1,5 +1,7 @@
 /** Application state shared by the views. Documents and results stay on the native side. */
 import { isSpreadsheet } from '@/spreadsheet/open';
+import { refreshFeatures } from './features';
+import { settingsAt } from './components';
 import { isDocument } from '@/documents/kinds';
 import { acceptMonitor, background, loadMonitor } from '@/lib/system-care/maintenance/background';
 import type { Capabilities } from '@/bindings/Capabilities';
@@ -15,7 +17,7 @@ import type { Session } from '@/bindings/Session';
 import type { Unsaved } from '@/bindings/Unsaved';
 import type { Settings } from '@/bindings/Settings';
 import { computed, reactive, ref, shallowReactive, shallowRef, toRaw, watch, watchEffect } from 'vue';
-import { asError, call, listen, onVisit, windowDo, windowStays } from './bridge';
+import { asError, call, listen, listenStudioHandoff, openBrowser, onVisit, windowDo, windowStays } from './bridge';
 import { explain, note } from './format';
 import type { IconName } from './icons';
 import { remembered } from './languages';
@@ -292,6 +294,10 @@ export function openTool(tool: string, files: OpenedFile[] = [], values: Values 
   const t = toolById(tool);
   if (!t) return;
   if (locked.value || closing.value) return;
+  if (tool === 'browser') {
+    void openBrowser().catch(() => notify('Browser could not open. Check Manage Features in Settings.'));
+    return;
+  }
   if (tool === 'markdown-to-pdf' && !files.length && openMarkdownExport()) return;
   const documents = tabs.flatMap((tab) => (tab.kind === 'document' ? [docRef(tab)] : []));
   const activeTab = active.value;
@@ -397,6 +403,11 @@ export function openTool(tool: string, files: OpenedFile[] = [], values: Values 
   });
   activeId.value = id;
 }
+export function manageFeatures() {
+  settingsAt.value = 'Manage Features';
+  show('settings');
+}
+
 /** Search that names a panel inside a workspace opens that panel. */
 let routeSerial = 0;
 export function openReminder(noteId: string): void {
@@ -886,6 +897,7 @@ export const scanned = shallowRef<((file: OpenedFile, blank: boolean) => void) |
 export const mailEvents = shallowReactive(new Map<string, number>());
 
 export async function start(): Promise<void> {
+  void refreshFeatures();
   const listening = listen((e) => {
     if (e.type === 'job') {
       const { job, index, item, state, sequence } = e.data,
@@ -941,6 +953,17 @@ export async function start(): Promise<void> {
     const r = document.documentElement;
     r.dataset.theme = settings.theme;
     r.dataset.motion = settings.motion;
+  });
+  void listenStudioHandoff(async ({ title, markdown }) => {
+    while (dialogPending()) await waitForDialog();
+    try {
+      const opened = (await call('markdown', { ask: { act: 'new', name: title, text: markdown } })) as MarkdownOpened;
+      // A question can appear while the document is made. It keeps its place in front.
+      while (dialogPending()) await waitForDialog();
+      openMarkdown(opened);
+    } catch (e) {
+      report(e);
+    }
   });
   onVisit(() => void refreshHistory());
   watch(active, (t) => {

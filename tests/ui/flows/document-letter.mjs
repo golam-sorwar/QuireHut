@@ -2,6 +2,7 @@ import { join } from 'node:path';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
+import { lineEnd, lineStart } from '../keys.mjs';
 
 export default async function documentLetter({ page, tool, view, answer, post, out, crash, shot, menu }) {
   const button = (name, root = view()) => root.getByRole('button', { name, exact: true });
@@ -18,15 +19,15 @@ export default async function documentLetter({ page, tool, view, answer, post, o
   await line(1).pressSequentially('Dear colleagues,');
   await k.press('Enter');
   await line(2).pressSequentially('Thank you for visiting the library.');
-  await line(2).press('Home');
+  await line(2).press(lineStart);
   await line(2).press('Backspace');
   assert.equal(await line(1).inputValue(), 'Dear colleagues,Thank you for visiting the library.');
   await enter('Undo');
-  await line(2).press('End');
+  await line(2).press(lineEnd);
   await k.press('Enter');
   await line(3).pressSequentially('Please bring a library card.');
   await enter('Bulleted list');
-  await line(3).press('End');
+  await line(3).press(lineEnd);
   await line(3).press('Enter');
   await line(4).press('Tab');
   await line(4).pressSequentially('Ask at the front desk.');

@@ -1,3 +1,12 @@
+# How CI compiles the programs and tests. scripts/package.mjs never reads this file, so nothing here reaches an installer.
+
 # The test profile inherits dev. Keep the workspace level for the image restoration kernels.
 [profile.dev.package.ff-resize]
 opt-level = 1
+
+# Faster linkers. .github/ci-linux.sh installs mold, and the other one comes with the pinned compiler.
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-Clink-arg=-fuse-ld=mold"]
+
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld.exe"

@@ -126,45 +126,6 @@ fn request(config: &Path, rev: &str, params: &Value, keep: bool) -> Result<Value
     }
 }
 impl Broker {
-    pub(crate) fn word_draft(&self, handles: &[String], params: &Value) -> Result<Reply> {
-        let rev = match handles {
-            [] => match params["slot"].as_u64().unwrap_or(0) {
-                0 => "word:blank".to_owned(),
-                slot @ 1..=63 => format!("word:blank:{slot}"),
-                _ => return Err(FfError::invalid("Save or close a draft before opening more documents.")),
-            },
-            [handle] => {
-                let file = self.file(handle)?;
-                if file.copy
-                    || !file
-                        .path
-                        .extension()
-                        .is_some_and(|ext| ext.eq_ignore_ascii_case("docx"))
-                {
-                    return Err(FfError::PermissionDenied);
-                }
-                if params["act"] != "clear" {
-                    file.identity.check(&file.path)?;
-                }
-                format!("word:{}", revision(&file.identity))
-            }
-            _ => return Err(FfError::PermissionDenied),
-        };
-        let mut data = json!({"act":params["act"],"sheet":"document"});
-        if params["act"] == "save" {
-            if !params["snapshot"]["blocks"].is_array() {
-                return Err(FfError::PermissionDenied);
-            }
-            data["edits"] = json!([params["snapshot"]]);
-        }
-        let _draft = self.api_draft.lock().unwrap_or_else(|e| e.into_inner());
-        let reply = request(self.config(), &rev, &data, self.keeps_unsaved())?;
-        Ok(Reply::Json(if params["act"] == "read" {
-            reply["edits"][0].clone()
-        } else {
-            reply
-        }))
-    }
     pub(crate) fn sheet_draft(&self, handles: &[String], params: &Value) -> Result<Reply> {
         let [handle] = handles else {
             return Err(FfError::PermissionDenied);

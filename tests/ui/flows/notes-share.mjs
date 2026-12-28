@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { lineEnd } from '../keys.mjs';
 
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 /** Files dropped into a note, a note from a template, and a note as PDF, Word document and web page. */
 export default async function notesShare({ page, view, home, answer, drop, shot }) {
   const folder = join(home, 'Notebook'),
-    out = join(home, 'Out');
+    out = join(home, 'Shared');
   mkdirSync(folder);
   mkdirSync(out);
   writeFileSync(join(folder, 'Garden.md'), 'Beans by the [[Wall|old wall]].\n\n![Outside](../Outside.png)\n');
@@ -22,14 +23,14 @@ export default async function notesShare({ page, view, home, answer, drop, shot 
     assert.ok(test(), words);
   };
   const field = view().getByRole('textbox', { name: 'Note text' });
-  await page.keyboard.press('Control+k');
+  await page.keyboard.press('ControlOrMeta+k');
   await page.getByRole('combobox', { name: 'Search tools' }).fill('Notes & Reminders');
   await page.waitForTimeout(300);
   await page.keyboard.press('Enter');
   await answer(folder);
   await button('Choose a folder').click();
   await field.getByText('Beans by the').click();
-  await page.keyboard.press('End');
+  await page.keyboard.press(lineEnd);
   await page.keyboard.press('Enter');
 
   // A picture comes into the text, another file is linked, and one that cannot be used is named.

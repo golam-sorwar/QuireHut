@@ -145,7 +145,7 @@ it('ticks the line in the note when its alert is done, and can wait for ten minu
   saved = [alert];
   await check();
   const app = mount(DueList, { attachTo: document.body });
-  await button(app, 'Choose when to remind again').trigger('click');
+  await button(app, 'Choose when to remind again: Walk').trigger('click');
   await flushPromises();
   const before = Date.now();
   [...document.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === 'In 10 minutes')!.click();

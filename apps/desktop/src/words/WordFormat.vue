@@ -128,4 +128,8 @@ select {
   width: 72px;
   text-align: left;
 }
+input::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
 </style>

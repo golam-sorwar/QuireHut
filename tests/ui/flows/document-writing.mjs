@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
+import { lineEnd } from '../keys.mjs';
 
 /** Writing by hand: a ready start, undo in steps, "/" and a selection made with the mouse. */
 export default async function documentWriting({ page, home, out, post, answer, view, shot, tool }) {
@@ -35,7 +36,7 @@ d.save(sys.argv[1])`,
 
   // Two words typed in one go are taken back word by word, not letter by letter and not all at once.
   await line(3).click();
-  await line(3).press('End');
+  await line(3).press(lineEnd);
   await keys.type(' sharp today');
   assert.equal(await words(3), 'We leave at nine sharp today');
   await keys.press('ControlOrMeta+z');
@@ -75,7 +76,7 @@ d.save(sys.argv[1])`,
 
   // "/" at the end of a paragraph.
   await line(3).click();
-  await line(3).press('End');
+  await line(3).press(lineEnd);
   await keys.press('Enter');
   await keys.type('Tasks');
   await keys.type(' /');
@@ -88,7 +89,7 @@ d.save(sys.argv[1])`,
   await keys.press('Enter');
   await list.waitFor({ state: 'hidden' });
   assert.equal((await words(4)).trim(), 'Tasks');
-  await line(4).press('End');
+  await line(4).press(lineEnd);
   await keys.press('Enter');
   await keys.type('Either/or stays as it is');
   assert.equal(await list.count(), 0);

@@ -14,7 +14,7 @@ import type { Several } from './several';
 const props = defineProps<{ of: Notes; several: Several; current?: string; busy: boolean }>();
 const emit = defineEmits<{
   open: [id: string];
-  menu: [event: MouseEvent, item: NoteList['notes'][number]];
+  menu: [event: MouseEvent | KeyboardEvent, item: NoteList['notes'][number]];
   organize: [tag: boolean];
   share: [];
 }>();
@@ -54,6 +54,10 @@ function click(e: MouseEvent, id: string) {
 function scrolled() {
   const box = list.value!;
   if (count.value < shown.value.length && box.scrollTop + box.clientHeight * 2 > box.scrollHeight) count.value += 80;
+}
+/** The menu key and Shift+F10 open the same menu as a right click. */
+function menuKey(e: KeyboardEvent, item: NoteList['notes'][number]) {
+  if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) emit('menu', e, item);
 }
 function key(e: KeyboardEvent) {
   const mod = e.ctrlKey || e.metaKey;
@@ -152,6 +156,7 @@ defineExpose({ focus });
           :disabled="busy"
           @click="click($event, item.id)"
           @contextmenu="emit('menu', $event, item)"
+          @keydown="menuKey($event, item)"
         >
           <strong class="row"
             ><span v-if="choosing" class="box"><AppIcon v-if="chosen.has(item.id)" name="check" :size="14" /></span

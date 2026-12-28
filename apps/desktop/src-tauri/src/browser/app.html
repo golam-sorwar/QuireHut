@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'; connect-src 'none'; worker-src 'none'">
+<title>Campus test app</title>
+<style>
+:root { color-scheme:light dark; font:15px/1.5 system-ui,sans-serif; --ink:#1b263b; --sub:#586962; --paper:#fff; --line:#d6e2d9; --accent:#0d5c36; --soft:#daf5e6; background:#f6faf8; color:var(--ink) }
+@media(prefers-color-scheme:dark) { :root {background:#151d23; --ink:#ebf4ef; --sub:#b1c6c3; --paper:#1c282e; --line:#36484e; --accent:#7ae4ab; --soft:#174832} }
+body { margin:0 }
+main { margin:clamp(20px,7vh,65px) auto; max-width:620px; padding:0 28px }
+header,aside,.actions {display:flex; align-items:center; gap:12px; flex-wrap:wrap}
+header {justify-content:space-between}
+article {background:var(--paper); border:1px solid var(--line); border-radius:18px; padding:24px; margin:18px 0}
+h1 { margin:0; letter-spacing:-.04em; font-weight:650; font-size:30px; line-height:1.2 }
+p,small,dt {color:var(--sub)}
+button {cursor:pointer; font:inherit; font-weight:600; background:var(--accent); color:var(--paper); padding:10px 18px; border:0; border-radius:10px}
+button:focus-visible {outline:3px solid var(--accent); outline-offset:3px}
+button:hover {filter:brightness(1.13)}
+button:disabled {opacity:.55; cursor:progress}
+strong {color:var(--accent)}
+dl {display:flex; flex-wrap:wrap; gap:16px; margin:26px 0 0; padding-top:18px; border-top:1px solid var(--line)}
+dl div {flex:1}
+dt {font-size:13px}
+dd {margin:3px 0; font-weight:650}
+span {background:var(--soft); color:var(--accent); font-weight:600; font-size:13px; padding:5px 12px; border-radius:24px}
+#compose {margin-top:16px}
+#compose label {font-size:14px;font-weight:600}
+textarea {box-sizing:border-box;width:100%;margin:6px 0 0;padding:10px 12px;border:1px solid var(--line);border-radius:11px;font:inherit;resize:vertical;color:inherit;background:var(--paper)}
+textarea:focus {outline:2px solid var(--accent)}
+#menu {position:fixed;z-index:1;background:var(--paper);border:1px solid var(--line);border-radius:12px;padding:5px;box-shadow:0 6px 24px #102e2924}
+#menu button,#undo {font-size:14px;background:var(--paper);color:var(--accent);padding:6px 12px}
+#menu button {display:block;width:158px;text-align:left}
+#menu button:hover,#undo:hover {background:var(--soft)}
+</style>
+</head>
+<body>
+<main>
+<header><strong>Campus / Sample app</strong><span>@ROLE@ session</span></header>
+<article>
+  <h1 id="account" role="status">Checking session…</h1>
+  <p id="details">Only fictional account data is used.</p>
+  <div class="actions"><button id="toggle" disabled>Sign in as @ROLE@</button><small>No password required</small></div>
+  <dl aria-label="Stored test account">
+    <div><dt>Cookie</dt><dd id="cookie">Checking…</dd></div>
+    <div><dt>Local storage</dt><dd id="storage">Checking…</dd></div>
+    <div><dt>IndexedDB</dt><dd id="database">Checking…</dd></div>
+  </dl>
+</article>
+<small>Sign in here, open the other role, then reload both pages to compare the values. Unavailable stores cannot be checked on this device.</small>
+<section id="compose" hidden>
+<label for="draft">Practice reply</label>
+<textarea spellcheck="false" autocomplete="off" id="draft" rows="3" dir="auto">Hi Noor,
+can you please check this payment and let me know before friday
+Thanks!</textarea>
+<aside><small id="status" role="status">Select text and right-click to rephrase. This sample resets on reload.</small><button id="undo" hidden>Undo</button></aside>
+<div id="menu" hidden aria-label="Selection actions"><button id="rewrite">✧  Rephrase</button><button id="copy">Copy</button></div>
+</section>
+</main>
+<script>
+const role = '@ROLE@';
+const byId = id => document.getElementById(id);
+const button = byId('toggle');
+let signedIn = false;
+let busy = false;
+let temporary = '';
+const unavailable = 'Unavailable';
+function storage(next) {
+  try {
+    if (next === '') localStorage.removeItem('account');
+    else if (next) localStorage.setItem('account',next);
+    return localStorage.getItem('account') || '';
+  } catch {return unavailable}
+}
+function cookie(next) {
+  try {
+    if (next !== undefined) document.cookie = 'account=' + next + '; Path=/; SameSite=Strict' + (!next ? '; Max-Age=0' : '');
+    const found = document.cookie.split('; ').find(item => item.startsWith('account='));
+    if (!found && (next || !['http:','https:'].includes(location.protocol))) return unavailable;
+    return found ? found.slice(8) : '';
+  } catch {return unavailable}
+}
+async function database(next) {
+  return new Promise((resolve,reject) => {
+    const request = indexedDB.open('campus',1);
+    request.onerror = request.onblocked = () => reject();
+    request.onupgradeneeded = () => request.result.createObjectStore('session');
+    request.onsuccess = () => {
+      const db = request.result;
+      try {
+        const tx = db.transaction('session',next === undefined ? 'readonly' : 'readwrite');
+        tx.onabort = tx.onerror = () => reject();
+        const store = tx.objectStore('session');
+        if (next === '') store.delete('account');
+        else if (next) store.put(next,'account');
+        const read = store.get('account');
+        tx.oncomplete = () => resolve(read.result || '');
+      } catch {reject()}
+      finally {db.close()}
+    };
+  });
+}
+async function update(next) {
+  if (busy) return;
+  busy = true;
+  button.disabled = true;
+  if (next !== undefined) temporary = next;
+  const values = {cookie:cookie(next), storage:storage(next), database:await database(next).catch(() => unavailable)};
+  const stores = Object.values(values).filter(value => value !== unavailable);
+  for (const [id,value] of Object.entries(values)) byId(id).textContent = value || 'Empty';
+  const mismatch = stores.some(value => value && value !== role);
+  signedIn = !mismatch && (stores.length ? stores.includes(role) : !!temporary);
+  byId('account').textContent = mismatch ? 'Unexpected account' : signedIn ? 'Signed in as ' + role : 'Try the ' + role + ' view';
+  byId('details').textContent = mismatch ? 'A store contains another account. Close the window and report this issue.' :
+    (!stores.length ? 'This view uses temporary memory. Reloading will sign you out.' :
+      new Set(stores).size > 1 ? 'The stores disagree. Check the values below.' :
+      !signedIn ? 'Sign in with a fictional account to test session storage.' :
+      role === 'Admin' ? 'Dashboard · 24 students enrolled in Introduction to Design' : 'My courses · Introduction to Design');
+  button.textContent = signedIn ? 'Sign out' : 'Sign in as ' + role;
+  busy = false;
+  button.disabled = mismatch;
+}
+button.addEventListener('click',() => update(signedIn ? '' : role));
+window.addEventListener('focus',() => update());
+update();
+const field = byId('draft'), menu = byId('menu'), note = byId('status'), undo = byId('undo');
+let revision = 0, selection, prior;
+window.setWriting = enabled => {
+  byId('compose').hidden = !enabled;
+  menu.hidden = true;
+  selection = null;
+};
+function dismiss() {
+  menu.hidden = true;
+  field.focus();
+}
+function review(event) {
+  const start = field.selectionStart, end = field.selectionEnd;
+  if (event.shiftKey || event.isComposing || start === end || byId('compose').hidden) return;
+  event.preventDefault();
+  if (end-start > 16384) {
+    note.textContent = 'Select a shorter passage, up to 16,384 text units.';
+    return;
+  }
+  const text = field.value.slice(start,end);
+  if (!text.trim()) return;
+  selection = {start,end,text,revision};
+  menu.hidden = false;
+  const box = field.getBoundingClientRect();
+  menu.style.left = Math.max(6, Math.min(event.clientX || box.left, innerWidth-menu.offsetWidth-8)) + 'px';
+  menu.style.top = Math.max(6, Math.min(event.clientY || box.top, innerHeight-menu.offsetHeight-8)) + 'px';
+  byId('rewrite').focus();
+}
+field.oncontextmenu = review;
+document.addEventListener('pointerdown', e => { if (!menu.contains(e.target)) menu.hidden = true; });
+document.addEventListener('keydown', e => {
+  if (!menu.hidden && e.key === 'Escape') dismiss();
+  if (e.target===field && (e.metaKey||e.ctrlKey) && !e.shiftKey && !e.isComposing && e.key.toLowerCase()==='z' && prior) {
+    e.preventDefault();
+    undo.click();
+  }
+});
+function current() {
+  return selection && revision===selection.revision && !byId('compose').hidden &&
+    field.selectionStart===selection.start && field.selectionEnd===selection.end &&
+    field.value.slice(selection.start,selection.end)===selection.text;
+}
+byId('copy').onclick = () => {
+  dismiss();
+  if (current() && !document.execCommand('copy')) note.textContent='Use your keyboard to copy this selection.';
+};
+byId('rewrite').onclick = () => {
+  dismiss();
+  if (current()) location.href='qh-rewrite://selection/';
+};
+let changed = false;
+function noteChange() {
+  const dirty = field.value !== field.defaultValue;
+  if (dirty === changed) return;
+  changed = dirty;
+  location.href = dirty ? 'qh-rewrite://changed/' : 'qh-rewrite://restored/';
+}
+field.oninput = () => {
+  noteChange();
+  revision++;
+  prior = selection = null;
+  undo.hidden = true;
+  note.textContent = 'Select text and right-click to rephrase. This sample resets on reload.';
+};
+window.selectedDraft = () => current() ? selection.text : '';
+window.finishDraft = text => {
+  if (!current()) {
+    note.textContent='The selection changed. Your reply is untouched.';
+    return;
+  }
+  field.focus();
+  if (text !== null && text.trim()) {
+    const {start,end} = selection;
+    field.setRangeText(text,start,end,'select');
+    noteChange();
+    prior = {start,end:field.selectionEnd,text:selection.text,revision:++revision};
+    undo.hidden = false;
+    note.textContent='Selection replaced. The reply was not submitted.';
+  }
+  selection = null;
+};
+undo.onclick = () => {
+  if (!prior || prior.revision!==revision) return;
+  field.setRangeText(prior.text,prior.start,prior.end,'select');
+  field.oninput();
+  field.focus();
+  note.textContent='Original wording restored.';
+};
+</script>
+</body>
+</html>

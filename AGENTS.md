@@ -20,7 +20,7 @@ QuireHut is a desktop application for PDFs and pictures. Three promises decide e
 - When several people or agents work at once, divide by files. One of them joins shared types, generated bindings and documents, and compares every claim with the change itself.
 - One builder for each target folder, with the same toolchain, profile and features throughout. Never hard-link target folders, remove locks or run `cargo clean` to get past waiting. Look at processor, memory and logs before trying a slow build again.
 - Collect changes to `ff-core` before building; everything depends on it. Use `cargo check --locked -p <crate>` for types, or one `cargo test --locked -p <crate> --test <suite> <filter>`, not both. `node scripts/test-cli.mjs` builds the real worker and tests the command line. A filtered run is no evidence for a release; [ci.yml](.github/workflows/ci.yml) (`.github/workflows/ci.yml`) shows the complete set.
-- Pull requests do not start that full workflow on every push. After local checks, apply the label `ci:run` to a ready pull request. Production CI on `main` stays a manual dispatch.
+- The full workflow belongs to a release. Do not start it for a branch, a pull request or a merge. See [From a change to a release](#from-a-change-to-a-release).
 
 ## Where things belong
 
@@ -41,9 +41,9 @@ QuireHut is a desktop application for PDFs and pictures. Three promises decide e
 | `crates/harness` | Serves the real page to a browser for tests | Be packaged |
 | `apps/desktop/src` | The page: `views` are screens, `editor` the PDF editor, `markdown` the Markdown workspace, `lib` logic without markup | Hold paths, or reach files or the network |
 | `apps/desktop/src/bindings` | Types generated from Rust | Be edited by hand |
-| `apps/desktop/src-tauri` | The window, menus, packaging and the API Studio connection gate in `src/api_send.rs` | Have document logic or give the page direct network access |
+| `apps/desktop/src-tauri` | The window, menus, packaging the separately launched Browser with reviewed destinations and the API Studio connection gate in `src/api_send.rs` | Have document logic or give the page direct network access |
 | `tests/ui` | Complete workflows in a browser | |
-| `scripts` | `setup`, `dev`, `test`, `package`, `notices`, `languages`, `models`, `mail-support`, `spam-rules`, `measure`, `growth`, `rules`, `size-guard`, `tesseract`, `ffmpeg`, `build-log`, `installer-art`, `collect`, `release-meta`, `updates`, `download`, `installer-download`, `try-package`, `mac-build-tools`; checks: `test-cli`, `test-linux-setup`, `test-offline`, `test-publish`, `check-agent-docs` | |
+| `scripts` | `setup`, `dev`, `test`, `package`, `notices`, `languages`, `models`, `mail-support`, `spam-rules`, `measure`, `measure-browser`, `browser-fixture`, `growth`, `rules`, `size-guard`, `tesseract`, `ffmpeg`, `ffmpeg-recipe`, `build-log`, `installer-art`, `collect`, `release-meta`, `updates`, `download`, `installer-download`, `try-package`, `mac-build-tools`; checks: `platform-clippy`, `test-cli`, `test-linux-setup`, `test-offline`, `test-publish`, `check-agent-docs` | |
 
 API Studio is the exception for user-directed requests to other servers. Keep it off by default. Allow only explicit Send, Run, Connect or Sign in actions through the desktop gate. Review destinations, verify certificates and strip credentials across origins. Test with loopback peers only. Keep the command line, mail client, mock server and webhook inbox local. Never run imported scripts or persist secret values.
 
@@ -102,12 +102,15 @@ This is the most delicate part. An edit may change only what the person chose.
 ```sh
 cargo fmt --check
 cargo check-all                                      # lints, warnings are errors
+node scripts/platform-clippy.mjs                     # lints for this and other systems, before the tests
 scripts/test.sh                                      # builds, then every Rust and page test
 (cd apps/desktop && pnpm format:check && pnpm build)
 node tests/ui/run.mjs                                # after a change to the page or an operation
 node scripts/notices.mjs --check                     # after a change to dependencies
 node scripts/rules.mjs                               # the rules in this file that a program can check
 ```
+
+`scripts/platform-clippy.mjs` lints the whole workspace on this system and the five portable crates written only in Rust (`ff-core`, `ff-resize`, `ff-translate`, `ff-export`, `ff-jobs`) for `aarch64-apple-darwin`, `x86_64-apple-darwin` and `x86_64-pc-windows-msvc`. Install the missing targets with `rustup target add aarch64-apple-darwin x86_64-apple-darwin x86_64-pc-windows-msvc`; a missing target fails the check. It keeps its build in `target/platform-clippy` of this checkout, so another checkout cannot supply old results. It does not replace the Clippy checks that CI runs natively on each system for crates with C or Objective-C code.
 
 Report what you ran and what happened. If something failed or was not run, say so. Passing on Linux says nothing about macOS or Windows; only the **ci** and **release** workflows do.
 
@@ -123,6 +126,18 @@ Report what you ran and what happened. If something failed or was not run, say s
 - A push cancels checks that are still running on the same branch. Collect commits and push once, because a cancelled run saves nothing for the next one. A new trial build of the installers replaces the old one, but a build for a draft always finishes. `[skip ci]` is only for documents.
 
 Use a branch and a pull request unless the owner asked for a direct push. Fill in the pull request template.
+
+## From a change to a release
+
+This is the owner's standing way of working. It needs no new question for each step, except those under [Ask the owner first](#ask-the-owner-first).
+
+1. **Divide.** Independent tasks get their own `work/` branches. One person or agent joins them, solves conflicts, and alone pushes, merges and tidies up.
+2. **Check locally.** Run the tests that cover the change, on the systems it touches where they are available. Say what was not run.
+3. **Review.** Someone who did not write the change reviews the exact commit. A new commit needs a new look at what changed.
+4. **Merge in batches.** A pull request needs **Pull request checks** on its exact commit and current `main`. It covers the title, rules, scripts, formatting, page tests and website on one Linux machine. It is not proof that the engine works. Merge with **Merge a designated owner PR**. Never go around a rule of `main`, even when an account could.
+5. **Freeze and prove.** When everything for a version is on `main`, the full **ci** workflow and the installers run on that one commit. A failure is fixed through a new pull request. The new commit then starts again from the beginning.
+6. **Publish** only when the owner has asked for that version, as [Versions](#versions) says. A request covers one version and never the next.
+7. **Tidy up.** Close an issue with the evidence for it. Delete a branch only after checking that nothing in it is missing from `main`.
 
 ## Documents to keep true
 

@@ -97,3 +97,11 @@ The maintainer reviews the private report, may ask for more detail and coordinat
 ## Release automation
 
 Publication requires an explicit owner dispatch on the current main commit. The controller checks the draft identity and signed updater payloads independently. The final publication job checks the release again before making it public. Failure recovery reads GitHub metadata and logs from the trusted workflow without running proposed code or retrying publication. A designated merge requires clean checks and any reviews required by the repository rules. Keep the metadata PR credential separate from the signing keys and limit it to this repository.
+
+## Browser preview
+
+The owner-approved web exception is limited to deliberate browsing and reviewed local writing requests. The main window, file broker and document workers keep their existing restrictions. Reader Mode rebuilds inert text. Interactive browsing in the optional Linux preview uses separate sandboxed WebKitGTK sessions and authenticated per-tab proxies. It does not expose Tauri IPC. An explicitly shared attachment becomes visible to a public page. Local projects have no file picker. The Linux preview can save direct HTTPS attachments after an explicit link click and native destination choice. Report unexpected prompts, file replacement or exposure of a local path to web content.
+
+In the Linux preview, opening a website link in another tab requires a user gesture and a separate destination review. The new session receives no cookies from the original. Report any link that skips review, silently leaves private browsing or opens a privileged address.
+
+Read the [Browser security notes](docs/security.md#browser-and-writing-boundary) for routing and permission limits. Verify behavior on each shipped engine before enabling it. An isolated helper is still a user process. Private pipes cannot protect against a malicious executable running as that user. Report a profile crossover, private-service request, unrequested disclosure, surviving relay or unexpected permission grant privately.
