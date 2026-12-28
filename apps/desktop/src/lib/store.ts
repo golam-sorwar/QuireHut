@@ -884,8 +884,11 @@ export async function start(): Promise<void> {
     r.dataset.motion = settings.motion;
   });
   void listenStudioHandoff(async ({ title, markdown }) => {
+    while (dialogPending()) await waitForDialog();
     try {
       const opened = (await call('markdown', { ask: { act: 'new', name: title, text: markdown } })) as MarkdownOpened;
+      // A question can appear while the document is made. It keeps its place in front.
+      while (dialogPending()) await waitForDialog();
       openMarkdown(opened);
     } catch (e) {
       report(e);

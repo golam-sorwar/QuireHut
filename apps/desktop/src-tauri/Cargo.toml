@@ -57,4 +57,7 @@ tauri-build = { version = "2", features = [] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 flate2 = "1"
+# Already in the desktop dependency graph. Gives the Browser window its menu bar.
+muda = { version = "0.22.3", default-features = false }
+objc2 = "0.6"
 tar = "0.4"

@@ -113,4 +113,6 @@ The optional Linux project preview accepts local HTTP addresses with an explicit
 
 The Linux preview handles one download at a time per interactive tab. Finish or cancel it before starting another in that tab. The link must return an attachment within 30 seconds of the click. This protects against stale requests. The transfer itself has no countdown.
 
+**Offer open tabs next time** keeps up to 32 tabs.
+
 Browser memory targets are preferences. They never cap the number of open tabs. Only inactive reading pages with a safe address can unload. Live sites and development sessions can keep using memory above the target. For a very large text field, copy a shorter selection to the temporary draft.

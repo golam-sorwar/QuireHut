@@ -4,14 +4,17 @@ use crate::features::{Registry, Snapshot};
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{ChildStdin, Command, Stdio};
-use std::sync::{mpsc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 use tauri::Emitter;
 
 const SWITCH: &str = "--offline-browser";
 const HELLO: &[u8] = b"quirehut-browser-v1\n";
 const STUDIO_PREFIX: &str = "studio:";
-pub const MAX_STUDIO_HANDOFF_BYTES: usize = 128 * 1024;
+// A page of 1 MiB at most, with room for Markdown signs and JSON escapes.
+pub const MAX_STUDIO_HANDOFF_BYTES: usize = 8 * 1024 * 1024;
+const NOTHING: &str = "Nothing to send to Markdown Studio.";
+const TOO_LONG: &str = "This is too long for Markdown Studio. Nothing was sent.";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -20,26 +23,22 @@ pub struct StudioHandoff {
     pub markdown: String,
 }
 
-fn clean_text(input: &str, max_len: usize) -> String {
-    let mut out = String::with_capacity(input.len().min(max_len));
-    for ch in input.chars() {
-        if ch.is_control() && !matches!(ch, '\n' | '\t') {
-            continue;
-        }
-        if out.len() + ch.len_utf8() > max_len {
-            break;
-        }
-        out.push(ch);
-    }
-    out
+fn clean_text(input: &str) -> String {
+    let shown = |c: &char| !c.is_control() || matches!(c, '\n' | '\t');
+    input.trim().chars().filter(shown).collect()
 }
 
-pub(crate) fn encode_studio_handoff(title: &str, markdown: &str) -> Option<String> {
-    let md = clean_text(markdown.trim(), MAX_STUDIO_HANDOFF_BYTES - 1024);
+fn clean_title(input: &str) -> String {
+    clean_text(input).replace(['\n', '\t'], " ").chars().take(120).collect()
+}
+
+/// The whole text, or the reason why nothing was sent. Never a part of it.
+pub(crate) fn encode_studio_handoff(title: &str, markdown: &str) -> Result<String, &'static str> {
+    let md = clean_text(markdown);
     if md.is_empty() {
-        return None;
+        return Err(NOTHING);
     }
-    let clean_title = clean_text(title.trim(), 120).replace(['\n', '\t'], " ");
+    let clean_title = clean_title(title);
     let title = if clean_title.is_empty() {
         "Browser article.md".to_owned()
     } else if clean_title.ends_with(".md") {
@@ -47,11 +46,11 @@ pub(crate) fn encode_studio_handoff(title: &str, markdown: &str) -> Option<Strin
     } else {
         format!("{clean_title}.md")
     };
-    let payload = serde_json::to_string(&StudioHandoff { title, markdown: md }).ok()?;
+    let payload = serde_json::to_string(&StudioHandoff { title, markdown: md }).map_err(|_| NOTHING)?;
     if payload.len() + STUDIO_PREFIX.len() + 1 > MAX_STUDIO_HANDOFF_BYTES {
-        return None;
+        return Err(TOO_LONG);
     }
-    Some(format!("{STUDIO_PREFIX}{payload}\n"))
+    Ok(format!("{STUDIO_PREFIX}{payload}\n"))
 }
 
 pub(crate) fn parse_studio_handoff(line: &str) -> Option<StudioHandoff> {
@@ -61,11 +60,11 @@ pub(crate) fn parse_studio_handoff(line: &str) -> Option<StudioHandoff> {
     }
     let json = trimmed.strip_prefix(STUDIO_PREFIX)?;
     let parsed: StudioHandoff = serde_json::from_str(json).ok()?;
-    let markdown = clean_text(parsed.markdown.trim(), MAX_STUDIO_HANDOFF_BYTES);
+    let markdown = clean_text(&parsed.markdown);
     if markdown.is_empty() {
         return None;
     }
-    let title = clean_text(parsed.title.trim(), 120).replace(['\n', '\t'], " ");
+    let title = clean_title(&parsed.title);
     Some(StudioHandoff {
         title: if title.is_empty() {
             "Browser article.md".to_owned()
@@ -91,6 +90,15 @@ pub fn dispatch() -> bool {
     true
 }
 
+type Helper = Arc<Mutex<Starting>>;
+
+/// Waits without keeping the lock, so that a hung helper can still be stopped.
+fn wait_for(child: &Helper) {
+    while child.lock().is_ok_and(|mut c| matches!(c.0.try_wait(), Ok(None))) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 struct Starting(std::process::Child);
 impl Drop for Starting {
     fn drop(&mut self) {
@@ -104,6 +112,7 @@ impl Drop for Starting {
 struct Session {
     input: ChildStdin,
     exited: mpsc::Receiver<()>,
+    child: Helper,
 }
 impl Session {
     fn launch(
@@ -164,7 +173,7 @@ impl Session {
         let mut input = child.0.stdin.take().ok_or(START_ERROR)?;
         let output = child.0.stdout.take().ok_or(START_ERROR)?;
         let (start, ready) = mpsc::sync_channel(1);
-        let (handover, running) = mpsc::sync_channel::<Starting>(1);
+        let (handover, running) = mpsc::sync_channel::<Helper>(1);
         let (end, exited) = mpsc::sync_channel(1);
         // Keep ownership here until the window signals readiness. If the
         // engine stalls, dropping Starting closes the process and its pipes.
@@ -174,7 +183,7 @@ impl Session {
                 let mut reader = BufReader::new(output);
                 let mut answer = [0; 6];
                 if reader.read_exact(&mut answer).is_ok() && &answer == b"ready\n" && start.send(()).is_ok() {
-                    if let Ok(mut child) = running.recv() {
+                    if let Ok(child) = running.recv() {
                         let mut line = String::new();
                         loop {
                             line.clear();
@@ -193,7 +202,7 @@ impl Session {
                                 }
                             }
                         }
-                        let _ = child.0.wait();
+                        wait_for(&child);
                         let _ = end.send(());
                     }
                 }
@@ -201,8 +210,9 @@ impl Session {
             .map_err(|_| START_ERROR)?;
         input.write_all(HELLO).map_err(|_| START_ERROR)?;
         ready.recv_timeout(Duration::from_secs(12)).map_err(|_| START_ERROR)?;
-        handover.send(child).map_err(|_| START_ERROR)?;
-        let mut session = Self { input, exited };
+        let child = Arc::new(Mutex::new(child));
+        handover.send(child.clone()).map_err(|_| START_ERROR)?;
+        let mut session = Self { input, exited, child };
         if let Some(theme) = sanitize_theme(theme) {
             session.set_theme(theme).map_err(|_| START_ERROR)?;
         }
@@ -319,8 +329,14 @@ fn stop(session: &mut Option<Session>) -> Result<(), String> {
             *session = None;
             return Ok(());
         }
+        // A helper that ignores the request hangs, and its window can't be closed by hand either.
         if let Err(mpsc::RecvTimeoutError::Timeout) = live.exited.recv_timeout(Duration::from_secs(3)) {
-            return Err(STOP_ERROR.into());
+            live.child
+                .lock()
+                .map_err(|_| STOP_ERROR)?
+                .0
+                .kill()
+                .map_err(|_| STOP_ERROR)?;
         }
     }
     *session = None;
@@ -366,7 +382,7 @@ mod tests {
 
     #[test]
     fn stop_returns_immediately_for_already_exited_child() {
-        let mut child = Command::new(if cfg!(windows) { "cmd" } else { "/bin/true" })
+        let mut child = Command::new(if cfg!(windows) { "cmd" } else { "true" })
             .args(if cfg!(windows) {
                 &["/C", "exit", "0"][..]
             } else {
@@ -379,9 +395,10 @@ mod tests {
             .unwrap();
         let input = child.stdin.take().unwrap();
         let _ = child.wait();
+        let child = Arc::new(Mutex::new(Starting(child)));
         let (end, exited) = mpsc::sync_channel(1);
         end.send(()).unwrap();
-        let mut session = Some(Session { input, exited });
+        let mut session = Some(Session { input, exited, child });
 
         let started = std::time::Instant::now();
         assert!(stop(&mut session).is_ok());
@@ -395,7 +412,7 @@ mod tests {
 
     #[test]
     fn stop_returns_immediately_when_exit_channel_is_disconnected() {
-        let mut child = Command::new(if cfg!(windows) { "cmd" } else { "/bin/true" })
+        let mut child = Command::new(if cfg!(windows) { "cmd" } else { "true" })
             .args(if cfg!(windows) {
                 &["/C", "exit", "0"][..]
             } else {
@@ -408,14 +425,38 @@ mod tests {
             .unwrap();
         let input = child.stdin.take().unwrap();
         let _ = child.wait();
+        let child = Arc::new(Mutex::new(Starting(child)));
         let (end, exited) = mpsc::sync_channel(1);
         drop(end);
-        let mut session = Some(Session { input, exited });
+        let mut session = Some(Session { input, exited, child });
 
         let started = std::time::Instant::now();
         assert!(stop(&mut session).is_ok());
         assert!(session.is_none());
         assert!(started.elapsed() < Duration::from_millis(500));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_helper_that_ignores_the_request_to_close_is_ended() {
+        let mut child = Command::new("/bin/sleep")
+            .arg("60")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let input = child.stdin.take().unwrap();
+        let child = Arc::new(Mutex::new(Starting(child)));
+        let (end, exited) = mpsc::sync_channel(1);
+        let watched = child.clone();
+        let watcher = std::thread::spawn(move || {
+            wait_for(&watched);
+            let _ = end.send(());
+        });
+        let mut session = Some(Session { input, exited, child });
+        assert!(stop(&mut session).is_ok());
+        assert!(session.is_none());
+        watcher.join().unwrap();
     }
 
     #[test]
@@ -440,7 +481,13 @@ mod tests {
         assert_eq!(parsed.title, "Docs Title.md");
         assert_eq!(parsed.markdown, "# Hello\nWorld");
 
-        assert!(encode_studio_handoff("Empty", "   ").is_none());
+        assert_eq!(encode_studio_handoff("Empty", "   "), Err(NOTHING));
+        // Quotes double in size on the way. Everything still arrives.
+        let long = "\"line\"\n".repeat(200_000);
+        let sent = encode_studio_handoff("Long", &long).unwrap();
+        assert_eq!(parse_studio_handoff(&sent).unwrap().markdown, long.trim());
+        let too_long = "x".repeat(MAX_STUDIO_HANDOFF_BYTES);
+        assert_eq!(encode_studio_handoff("Long", &too_long), Err(TOO_LONG));
         let huge = format!(
             "studio:{{\"title\":\"a.md\",\"markdown\":\"{}\"}}\n",
             "x".repeat(MAX_STUDIO_HANDOFF_BYTES + 10)

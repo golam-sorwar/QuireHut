@@ -6,6 +6,7 @@ use crate::browser::project::{Movement, Status};
 use crate::browser::{
     attachments::Picker,
     downloads::Downloads,
+    keys_gtk,
     leave::Guard,
     link_gtk::{LinkDecision, Links},
     local_proxy::{permitted, LocalProxy},
@@ -22,9 +23,15 @@ use tauri::Url;
 use webkit2gtk::{
     DownloadExt, FileChooserRequestExt, FindControllerExt, NavigationPolicyDecision, NavigationPolicyDecisionExt,
     NetworkProxyMode, NetworkProxySettings, PermissionRequestExt, PolicyDecisionExt, PolicyDecisionType,
-    ResponsePolicyDecision, ResponsePolicyDecisionExt, SettingsExt, URIRequestExt, WebContext, WebContextExt, WebView,
-    WebViewExt, WebsiteDataManagerExt,
+    ResponsePolicyDecision, ResponsePolicyDecisionExt, SettingsExt, URIRequestExt, UserContentInjectedFrames,
+    UserContentManagerExt, UserStyleLevel, UserStyleSheet, WebContext, WebContextExt, WebView, WebViewExt,
+    WebsiteDataManagerExt,
 };
+
+/// Pictures and films are turned back, so they keep their colours.
+const DARK: &str =
+    "@media not (forced-colors:active){html{background:#fff;filter:invert(.9) hue-rotate(180deg)!important}
+img,video{filter:invert(1) hue-rotate(180deg)!important}}";
 
 pub(super) struct LinuxBackend;
 
@@ -111,6 +118,7 @@ pub(super) struct Session {
     visited: Rc<Cell<bool>>,
     origin_changed: Rc<Cell<bool>>,
     pending: Rc<Cell<bool>>,
+    darkened: RefCell<Vec<String>>,
 }
 
 fn within(origin: &Url, uri: &str) -> bool {
@@ -180,31 +188,7 @@ impl Session {
         #[allow(deprecated)]
         settings.set_enable_dns_prefetching(false);
         view.drag_dest_unset();
-        // Only native keystrokes may leave the page. Never forward a script's
-        // KeyboardEvent or arbitrary text from an input.
-        let shortcuts = channel.clone();
-        view.connect_key_press_event(move |page, event| {
-            use gtk::{gdk::ModifierType, glib::Propagation};
-            let mods = event.state();
-            if !mods.contains(ModifierType::CONTROL_MASK)
-                || mods.intersects(ModifierType::MOD1_MASK | ModifierType::SUPER_MASK)
-            {
-                return Propagation::Proceed;
-            }
-            let shift = mods.contains(ModifierType::SHIFT_MASK);
-            let Some(key) = event.keyval().to_lower().to_unicode() else {
-                return Propagation::Proceed;
-            };
-            if key == 'z' {
-                page.execute_editing_command(if shift { "Redo" } else { "Undo" });
-                return Propagation::Stop;
-            }
-            if (if shift { "apt+\t" } else { "tfhlwdr0123456789-=+\t" }).contains(key) {
-                let _ = shortcuts.send_event(Action::Shortcut(id, key, shift));
-                return Propagation::Stop;
-            }
-            Propagation::Proceed
-        });
+        keys_gtk::watch(&view, id, channel.clone());
         let pending = Rc::new(Cell::new(false));
         let queued = pending.clone();
         let events = channel.clone();
@@ -389,6 +373,7 @@ impl Session {
             visited,
             origin_changed,
             pending,
+            darkened: RefCell::default(),
         })
     }
 
@@ -503,6 +488,28 @@ impl NativeSession for Session {
     }
     fn set_zoom(&self, level: f64) {
         Session::zoom(self, level)
+    }
+    fn set_darkened(&self, hosts: &[String]) {
+        if *self.darkened.borrow() == hosts {
+            return;
+        }
+        let Some(manager) = self.view.user_content_manager() else {
+            return;
+        };
+        manager.remove_all_style_sheets();
+        // An empty list of sites would mean every site.
+        if !hosts.is_empty() {
+            let sites: Vec<String> = hosts.iter().map(|host| format!("*://{host}/*")).collect();
+            let sites: Vec<&str> = sites.iter().map(String::as_str).collect();
+            manager.add_style_sheet(&UserStyleSheet::new(
+                DARK,
+                UserContentInjectedFrames::TopFrame,
+                UserStyleLevel::User,
+                &sites,
+                &[],
+            ));
+        }
+        self.darkened.replace(hosts.to_vec());
     }
     fn set_muted(&self, muted: bool) {
         Session::mute(self, muted)

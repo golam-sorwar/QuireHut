@@ -1,7 +1,7 @@
-//! Non-private session persistence and explicit restore.
-//! Only cleaned public HTTPS addresses from non-private tabs are stored;
-//! private tabs, queries, fragments, internal schemes and opaque paths are
-//! never persisted. Restored tabs start suspended so restoring a session
+//! Optional list of open tabs for the next start. Nothing is written until the
+//! person asks for it. Only cleaned public HTTPS addresses from non-private
+//! tabs are stored. Private tabs, queries, fragments, internal schemes and
+//! opaque paths are never persisted. Restored tabs start suspended so restoring a session
 //! makes zero network requests until the user activates a tab.
 use super::{library, Tabs};
 use serde::{Deserialize, Serialize};
@@ -140,31 +140,57 @@ fn read_file(dir: &Path) -> Result<Option<SavedSession>, ()> {
 #[derive(Default)]
 pub(super) struct SessionStore {
     root: Option<PathBuf>,
+    enabled: bool,
     previous: Option<SavedSession>,
+    /// What this window last wrote, so an unchanged list costs no disk write.
+    written: Option<SavedSession>,
+    failed: bool,
     restored: bool,
     notice: Option<String>,
 }
 
 impl SessionStore {
-    pub(super) fn new(root: Option<PathBuf>) -> Self {
-        let mut store = Self::default();
-        if let Some(dir) = root {
-            let dir = dir.join("browser");
-            store.root = Some(dir.clone());
-            if let Ok(saved) = read_file(&dir) {
-                store.previous = saved;
+    pub(super) fn new(root: Option<PathBuf>, enabled: bool) -> Self {
+        let previous = root.as_deref().filter(|_| enabled).and_then(|dir| read_file(dir).ok());
+        Self {
+            root,
+            enabled,
+            previous: previous.flatten(),
+            ..Self::default()
+        }
+    }
+
+    /// Turning this off removes the list at once.
+    pub(super) fn enable(&mut self, enabled: bool) {
+        self.enabled = enabled;
+        if !enabled {
+            self.forget();
+        }
+    }
+
+    /// Drops the saved list. Tabs that are still open are saved again by the
+    /// next change while the choice is on.
+    pub(super) fn forget(&mut self) {
+        self.previous = None;
+        self.written = None;
+        if let Some(dir) = self.root.as_deref() {
+            let path = dir.join(FILE);
+            if fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file() && !library::linked(&meta))
+                && fs::remove_file(&path).is_err()
+            {
+                self.notice =
+                    Some("The saved list of open tabs could not be removed. Check the Browser data folder.".into());
             }
         }
-        store
     }
 
     /// Collects only non-private tabs with clean public HTTPS URLs.
     pub(super) fn collect<V>(tabs: &Tabs<V>) -> Option<SavedSession> {
         let active_id = tabs.readers.active().id;
-        let split_id = tabs.readers.split;
+        let panes = tabs.readers.panes().map(|(left, right)| (left.id, right.id));
         let mut saved_tabs = Vec::new();
         let mut active_idx: Option<usize> = None;
-        let mut split_idx: Option<usize> = None;
+        let mut ids = Vec::new();
         for tab in &tabs.readers.slots {
             if saved_tabs.len() >= MAX_TABS {
                 break;
@@ -186,9 +212,7 @@ impl SessionStore {
             if tab.id == active_id {
                 active_idx = Some(idx);
             }
-            if split_id == Some(tab.id) {
-                split_idx = Some(idx);
-            }
+            ids.push(tab.id);
             let host = clean.host_str().unwrap_or("Page");
             saved_tabs.push(SavedTab {
                 url: clean.to_string(),
@@ -201,7 +225,8 @@ impl SessionStore {
             return None;
         }
         let active = active_idx.unwrap_or(0).min(saved_tabs.len() - 1);
-        let split = split_idx.filter(|&s| s != active).map(|s| (active, s));
+        let place = |id| ids.iter().position(|&saved| saved == id);
+        let split = panes.and_then(|(left, right)| Some((place(left)?, place(right)?)));
         Some(SavedSession {
             tabs: saved_tabs,
             active,
@@ -209,26 +234,33 @@ impl SessionStore {
         })
     }
 
-    pub(super) fn save_from<V>(&mut self, tabs: &Tabs<V>) -> Result<(), ()> {
-        let Some(dir) = self.root.as_deref() else {
-            return Ok(());
-        };
-        let path = dir.join(FILE);
+    pub(super) fn save<V>(&mut self, tabs: &Tabs<V>) {
+        if !self.enabled {
+            return;
+        }
         let Some(session) = Self::collect(tabs) else {
-            // Preserve a prior saved session on disk while it is still pending restore or dismiss.
-            if self.previous.is_some() {
-                return Ok(());
+            // Keep a list that still waits for a choice to reopen or dismiss it.
+            if self.previous.is_none() {
+                self.forget();
             }
-            match fs::symlink_metadata(&path) {
-                Ok(meta) if meta.is_file() && !library::linked(&meta) => {
-                    let _ = fs::remove_file(&path);
-                }
-                _ => {}
-            }
-            return Ok(());
+            return;
         };
-        // A real non-private session now supersedes any un-restored previous session.
+        // Open tabs supersede a list that nobody reopened.
         self.previous = None;
+        if self.written.as_ref() == Some(&session) {
+            return;
+        }
+        if self.write(&session).is_ok() {
+            self.written = Some(session);
+            self.failed = false;
+        } else if !std::mem::replace(&mut self.failed, true) {
+            self.notice = Some("Open tabs could not be saved for next time. Check the Browser data folder.".into());
+        }
+    }
+
+    fn write(&self, session: &SavedSession) -> Result<(), ()> {
+        let dir = self.root.as_deref().ok_or(())?;
+        let path = dir.join(FILE);
         library::directory(dir, true).map_err(|_| ())?;
         match fs::symlink_metadata(&path) {
             Ok(meta) if !meta.is_file() || library::linked(&meta) => return Err(()),
@@ -236,7 +268,7 @@ impl SessionStore {
             Err(e) if e.kind() == ErrorKind::NotFound => {}
             Err(_) => return Err(()),
         }
-        let bytes = serde_json::to_vec(&session).map_err(|_| ())?;
+        let bytes = serde_json::to_vec(session).map_err(|_| ())?;
         if bytes.len() as u64 > MAX_BYTES {
             return Err(());
         }
@@ -268,24 +300,16 @@ impl SessionStore {
         let count = session.tabs.len();
         self.restored = true;
         self.notice = Some(if count == 1 {
-            "Restored 1 tab from your previous session (suspended until opened).".into()
+            "Restored 1 tab. It loads when you open it.".into()
         } else {
-            format!("Restored {count} tabs from your previous session (suspended until opened).")
+            format!("Restored {count} tabs. Each one loads when you open it.")
         });
         Some(session)
     }
 
     pub(super) fn dismiss(&mut self) {
-        self.previous = None;
-        if let Some(dir) = self.root.as_deref() {
-            let path = dir.join(FILE);
-            if let Ok(meta) = fs::symlink_metadata(&path) {
-                if meta.is_file() && !library::linked(&meta) {
-                    let _ = fs::remove_file(&path);
-                }
-            }
-        }
         self.notice = Some("Dismissed previous session.".into());
+        self.forget();
     }
 
     pub(super) fn take_notice(&mut self) -> Option<String> {
@@ -298,6 +322,7 @@ impl SessionStore {
                 "canRestore": false,
                 "tabCount": 0,
                 "restored": false,
+                "enabled": false,
                 "available": false,
             });
         }
@@ -306,6 +331,7 @@ impl SessionStore {
             "canRestore": count > 0,
             "tabCount": count,
             "restored": self.restored,
+            "enabled": self.enabled,
             "available": self.root.is_some(),
         })
     }
@@ -315,9 +341,68 @@ impl SessionStore {
 mod tests {
     use super::*;
 
+    fn root() -> (tempfile::TempDir, PathBuf) {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().canonicalize().unwrap().join("browser");
+        (home, dir)
+    }
+
+    fn reading(address: &str) -> Tabs<()> {
+        let mut tabs = Tabs::default();
+        tabs.readers
+            .active_mut()
+            .commit((), 1, Url::parse(address).unwrap(), None);
+        tabs
+    }
+
+    #[test]
+    fn open_tabs_are_written_only_on_request_and_removed_when_turned_off() {
+        let (_home, dir) = root();
+        let tabs = reading("https://docs.example.org/guide");
+        let mut store = SessionStore::new(Some(dir.clone()), false);
+        store.save(&tabs);
+        assert!(!dir.exists());
+
+        store.enable(true);
+        store.save(&tabs);
+        assert!(dir.join(FILE).is_file());
+        assert_eq!(store.take_notice(), None);
+
+        store.enable(false);
+        store.save(&tabs);
+        assert!(!dir.join(FILE).exists());
+        assert_eq!(SessionStore::new(Some(dir), true).snapshot(false)["canRestore"], false);
+    }
+
+    #[test]
+    fn forgetting_history_drops_addresses_that_are_no_longer_open() {
+        let (_home, dir) = root();
+        let mut store = SessionStore::new(Some(dir.clone()), true);
+        store.save(&reading("https://docs.example.org/closed"));
+        let mut store = SessionStore::new(Some(dir.clone()), true);
+        assert_eq!(store.snapshot(false)["canRestore"], true);
+        store.forget();
+        store.save(&Tabs::<()>::default());
+        assert_eq!(store.snapshot(false)["canRestore"], false);
+        assert!(!dir.join(FILE).exists());
+    }
+
+    #[test]
+    fn an_unchanged_list_is_not_written_again() {
+        let (_home, dir) = root();
+        let tabs = reading("https://docs.example.org/guide");
+        let mut store = SessionStore::new(Some(dir.clone()), true);
+        store.save(&tabs);
+        fs::remove_file(dir.join(FILE)).unwrap();
+        store.save(&tabs);
+        assert!(!dir.join(FILE).exists());
+        store.save(&reading("https://docs.example.org/next"));
+        assert!(dir.join(FILE).is_file());
+    }
+
     #[test]
     fn saves_and_restores_non_private_tabs_with_active_pinned_and_split() {
-        let home = tempfile::tempdir().unwrap();
+        let (_home, dir) = root();
         let mut tabs = Tabs::<()>::default();
         let docs = Url::parse("https://docs.example.org/guide").unwrap();
         let wiki = Url::parse("https://wiki.example.org/home").unwrap();
@@ -327,17 +412,17 @@ mod tests {
         tabs.readers.active_mut().commit((), 2, wiki.clone(), None);
         assert!(tabs.readers.toggle_split());
 
-        let mut store = SessionStore::new(Some(home.path().to_owned()));
-        store.save_from(&tabs).unwrap();
+        let mut store = SessionStore::new(Some(dir.clone()), true);
+        store.save(&tabs);
 
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let meta = fs::metadata(home.path().join("browser").join(FILE)).unwrap();
+            let meta = fs::metadata(dir.join(FILE)).unwrap();
             assert_eq!(meta.permissions().mode() & 0o777, 0o600);
         }
 
-        let mut reopened = SessionStore::new(Some(home.path().to_owned()));
+        let mut reopened = SessionStore::new(Some(dir.clone()), true);
         let snap = reopened.snapshot(false);
         assert_eq!(snap["canRestore"], true);
         assert_eq!(snap["tabCount"], 2);
@@ -356,7 +441,7 @@ mod tests {
 
     #[test]
     fn never_persists_private_tabs_queries_internal_urls_or_opaque_tokens() {
-        let home = tempfile::tempdir().unwrap();
+        let (_home, dir) = root();
         let mut tabs = Tabs::<()>::default();
         // Tab 1: private tab with clean HTTPS URL -> must NEVER persist
         tabs.start(true);
@@ -385,12 +470,11 @@ mod tests {
             .active_mut()
             .commit((), 4, Url::parse("http://example.org/plain").unwrap(), None);
 
-        let mut store = SessionStore::new(Some(home.path().to_owned()));
-        store.save_from(&tabs).unwrap();
-        assert!(!home.path().join("browser").join(FILE).exists());
+        let mut store = SessionStore::new(Some(dir.clone()), true);
+        store.save(&tabs);
+        assert!(!dir.join(FILE).exists());
 
         // Even if a tampered file on disk injects about: or query strings, validate() drops them.
-        let dir = home.path().join("browser");
         fs::create_dir_all(&dir).unwrap();
         fs::write(
             dir.join(FILE),
@@ -406,7 +490,7 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
-        let mut loaded = SessionStore::new(Some(home.path().to_owned()));
+        let mut loaded = SessionStore::new(Some(dir.clone()), true);
         let saved = loaded.take_previous().unwrap();
         assert_eq!(saved.tabs.len(), 1);
         assert_eq!(saved.tabs[0].url, "https://docs.example.org/clean");
@@ -419,10 +503,9 @@ mod tests {
     #[test]
     fn refuses_symlinked_session_file() {
         use std::os::unix::fs::symlink;
-        let home = tempfile::tempdir().unwrap();
-        let dir = home.path().join("browser");
+        let (_home, dir) = root();
         fs::create_dir_all(&dir).unwrap();
-        let outside = home.path().join("outside");
+        let outside = dir.with_file_name("outside");
         fs::write(&outside, b"untouched").unwrap();
         symlink(&outside, dir.join(FILE)).unwrap();
 
@@ -430,34 +513,35 @@ mod tests {
         tabs.readers
             .active_mut()
             .commit((), 1, Url::parse("https://example.org/guide").unwrap(), None);
-        let mut store = SessionStore::new(Some(home.path().to_owned()));
-        assert!(store.save_from(&tabs).is_err());
+        let mut store = SessionStore::new(Some(dir.clone()), true);
+        store.save(&tabs);
+        assert!(store.take_notice().is_some());
         assert_eq!(fs::read(&outside).unwrap(), b"untouched");
     }
 
     #[test]
     fn startup_with_blank_tab_preserves_saved_session_until_dismissed_or_replaced() {
-        let home = tempfile::tempdir().unwrap();
+        let (_home, dir) = root();
         let mut prev_tabs = Tabs::<()>::default();
         prev_tabs
             .readers
             .active_mut()
             .commit((), 1, Url::parse("https://docs.example.org/guide").unwrap(), None);
-        let mut writer = SessionStore::new(Some(home.path().to_owned()));
-        writer.save_from(&prev_tabs).unwrap();
-        let session_file = home.path().join("browser").join(FILE);
+        let mut writer = SessionStore::new(Some(dir.clone()), true);
+        writer.save(&prev_tabs);
+        let session_file = dir.join(FILE);
         assert!(session_file.exists());
 
-        // Simulate fresh startup with a single blank tab and a save_from call.
-        let mut startup = SessionStore::new(Some(home.path().to_owned()));
+        // Simulate fresh startup with a single blank tab and a save.
+        let mut startup = SessionStore::new(Some(dir.clone()), true);
         let blank_tabs = Tabs::<()>::default();
-        startup.save_from(&blank_tabs).unwrap();
+        startup.save(&blank_tabs);
         assert!(session_file.exists());
         assert_eq!(startup.snapshot(false)["canRestore"], true);
         assert_eq!(startup.snapshot(false)["tabCount"], 1);
 
         // Quitting without restoring still leaves the saved session intact for the next launch.
-        let mut next_launch = SessionStore::new(Some(home.path().to_owned()));
+        let mut next_launch = SessionStore::new(Some(dir.clone()), true);
         assert_eq!(next_launch.snapshot(false)["canRestore"], true);
 
         // Explicitly dismissing removes session-v1.json from disk.
@@ -466,17 +550,17 @@ mod tests {
         assert_eq!(next_launch.snapshot(false)["canRestore"], false);
 
         // Opening a real non-private tab replaces a pending previous session cleanly.
-        writer.save_from(&prev_tabs).unwrap();
-        let mut replacing = SessionStore::new(Some(home.path().to_owned()));
+        SessionStore::new(Some(dir.clone()), true).save(&prev_tabs);
+        let mut replacing = SessionStore::new(Some(dir.clone()), true);
         assert_eq!(replacing.snapshot(false)["canRestore"], true);
         let mut live_tabs = Tabs::<()>::default();
         live_tabs
             .readers
             .active_mut()
             .commit((), 2, Url::parse("https://wiki.example.org/new").unwrap(), None);
-        replacing.save_from(&live_tabs).unwrap();
+        replacing.save(&live_tabs);
         assert_eq!(replacing.snapshot(false)["canRestore"], false);
-        let mut after_replace = SessionStore::new(Some(home.path().to_owned()));
+        let mut after_replace = SessionStore::new(Some(dir.clone()), true);
         let saved = after_replace.take_previous().unwrap();
         assert_eq!(saved.tabs[0].url, "https://wiki.example.org/new");
     }

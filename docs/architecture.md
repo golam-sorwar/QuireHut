@@ -101,9 +101,11 @@ The command line depends on the broker for read-only QuireHut Computer Care quer
 
 The desktop loads per-user feature choices before exposing launch actions. Only the main window can call the feature commands. The native registry replaces a versioned record atomically. Browser and Writing Assistant are bundled and independently disabled. Only the optional guide payload can be removed and restored offline. An exact match on the old guide upgrades its contents without changing a previous removal or enable choice.
 
-Browser launches the installed executable with a separate entry point before Tauri or the document broker starts. Private pipes carry readiness, focus, writing availability and shutdown. Only the trusted toolbar receives IPC. Reader Mode uses its own HTTPS client and a script-free native view. The optional browser-fixtures build enables the two practice roles for regression tests. Production navigation has no practice tabs.
+Browser launches the installed executable with a separate entry point before Tauri or the document broker starts. Private pipes carry readiness, focus, writing availability and shutdown. Only the trusted toolbar receives IPC. Reader Mode uses its own HTTPS client and a script-free native view. Rebuilt pages come from the private `qharticle` protocol, which every system engine can load and which carries the content policy as a header. The optional browser-fixtures build enables the two practice roles for regression tests. Production navigation has no practice tabs.
 
 Native tab state owns the views, zoom, Back and Forward lists and pinned positions. Private tabs bypass history, bookmarks, rewriting and the recently closed list. One event-loop deadline drives review of inactive Reader pages, with a delay after each release. An optional Linux memory target uses process-tree proportional memory. Reopening an unloaded page requires destination review. Live views stay protected because the engine cannot prove that a page has no unsaved work or active connection.
+
+A split keeps two tab identifiers and which of them is on the left. Selecting either pane never moves it. `session.rs` writes the open Reader tabs only while the person has opted in, and restores them unloaded. `site_prefs.rs` holds choices for each site. An article goes to Markdown Studio as Markdown through the private pipe. `menu.rs` gives the helper its menu bar on macOS and `keys_gtk.rs` forwards a fixed list of keys on Linux. Both end in the same handler in the toolbar.
 
 ### Native Linux preview
 

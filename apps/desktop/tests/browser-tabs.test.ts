@@ -20,6 +20,7 @@ function setup() {
     updatePage(snapshot: object): void;
     updateOrigin(snapshot: object): void;
     downloadChanged(event: { id: string; download: object | null }): void;
+    pressKey(key: string, shift: boolean): void;
     findResult(result: { id: string; count: number }): void;
     rewriteResult(value: { text: string; error: string }): void;
   };
@@ -1105,6 +1106,27 @@ describe('Browser chrome Slice 1 theme, a11y, fixture gating, and streamlined re
     expect(address.getAttribute('aria-keyshortcuts')).toBe('Control+L');
   });
 
+  it('acts on keys the window passes on, undoes in the focused field, and leaves an open dialog alone', () => {
+    const { dom, el, sent, address, render } = setup();
+    render();
+    const edits: string[] = [];
+    Object.assign(dom.document, { execCommand: (command: string) => edits.push(command) });
+    el('#resources').focus();
+    dom.pressKey('l', false);
+    expect(dom.document.activeElement).toBe(address);
+    dom.pressKey('p', true);
+    dom.pressKey('w', false);
+    expect(sent.slice(-2)).toEqual(['new-private', 'close-tab:47']);
+    dom.pressKey('z', false);
+    dom.pressKey('z', true);
+    expect(edits).toEqual(['undo', 'redo']);
+
+    const before = sent.length;
+    el('#closeDraft').setAttribute('open', '');
+    dom.pressKey('w', false);
+    expect(sent.length).toBe(before);
+  });
+
   it('shows inline handoff bar outside main with remember toggle, Library host removal, per-site darken, studioNotice, and remembered review copy', () => {
     const { dom, el, sent, nav, render } = setup();
     const readers = [{ id: 1, title: 'Google', current: true, pinned: false, private: false, loaded: true, eligible: false }];
@@ -1348,7 +1370,7 @@ describe('Browser chrome Slice 1 theme, a11y, fixture gating, and streamlined re
     render({
       active: 'Web',
       readers: [{ ...reader, id: '1', title: 'docs.example.org', current: true, loaded: true }],
-      sessionNotice: 'Restored 3 tabs from your previous session (suspended until opened).',
+      sessionNotice: 'Restored 3 tabs. Each one loads when you open it.',
       nav: { ...nav, current: 'https://docs.example.org/' },
     });
     expect(el('#studioStatus').hidden).toBe(false);
@@ -1375,6 +1397,7 @@ describe('Browser chrome Slice 1 theme, a11y, fixture gating, and streamlined re
     render({
       active: 'Web',
       split: '2',
+      splitLeft: '1',
       readers: [
         { ...reader, id: '1', title: 'docs.example.org', current: true, loaded: true },
         { ...reader, id: '2', title: 'wiki.example.org', current: false, split: true, loaded: true },
@@ -1388,6 +1411,7 @@ describe('Browser chrome Slice 1 theme, a11y, fixture gating, and streamlined re
     expect(el('#splitStatus').textContent).toContain('docs.example.org');
     expect(el('#splitStatus').textContent).toContain('wiki.example.org');
     expect(sent).toContain('chrome-height:156');
+    expect(el('#splitStatus').textContent).toBe('Split view: docs.example.org and wiki.example.org');
 
     const tabs = dom.document.querySelectorAll('#tabs .tab');
     expect(tabs[1]!.classList.contains('split')).toBe(true);
@@ -1401,6 +1425,44 @@ describe('Browser chrome Slice 1 theme, a11y, fixture gating, and streamlined re
     expect(sent).toContain('split-swap');
     expect(sent).toContain('split-close');
     expect(sent).toContain('split-toggle');
+  });
+
+  it('names split panes from left to right and follows a site that moves on', () => {
+    const { dom, el, render, reader, nav } = setup();
+    const readers = [
+      { ...reader, id: '1', title: 'https://docs.example.org', live: true, current: true },
+      { ...reader, id: '2', title: 'https://wiki.example.org', live: true, current: false, split: true },
+    ];
+    render({ split: '2', splitLeft: '2', readers, nav });
+    expect(el('#splitStatus').textContent).toBe('Split view: https://wiki.example.org and https://docs.example.org');
+    dom.updateOrigin({ id: '2', origin: 'https://login.example.net' });
+    expect(el('#splitStatus').textContent).toBe('Split view: https://login.example.net and https://docs.example.org');
+    // The start page covers both panes, so nothing is side by side.
+    render({ active: null, split: '2', splitLeft: '2', readers, nav });
+    expect(el('#splitBar').hidden).toBe(true);
+  });
+
+  it('shows whether the page is darkened after a live tab moves to another site', () => {
+    const { dom, el, render, reader, nav } = setup();
+    const site = (currentHost: string, currentDarkened: boolean) => ({ currentHost, currentDarkened });
+    render({ readers: [{ ...reader, live: true }], sitePrefs: site('example.org', true), nav });
+    expect(el('#darkenButton').getAttribute('aria-pressed')).toBe('true');
+    dom.updatePage({ id: '47', nav, saved: false, sitePrefs: site('example.net', false) });
+    expect(el('#darkenButton').getAttribute('aria-pressed')).toBe('false');
+  });
+
+  it('keeps open tabs for next time only after a choice that says so', () => {
+    const { el, render, reader, sent, nav, library } = setup();
+    const readers = [{ ...reader, loaded: false, blank: true }];
+    render({ active: null, readers, session: { enabled: false }, nav });
+    const box = el('#reopenTabs') as HTMLInputElement;
+    expect(box.checked).toBe(false);
+    expect(el('#' + box.getAttribute('aria-describedby')!).textContent).toContain('on this device');
+    box.click();
+    expect(sent.at(-1)).toBe('reopen-on');
+    render({ active: null, readers, session: { enabled: true }, nav, library, libraryOpen: true });
+    expect(box.checked).toBe(true);
+    expect(el('#libraryStatus').textContent).toContain('Addresses of open tabs are kept');
   });
 
   it('filters site preferences in Library, shows default-deny permissions, and restores focus on reset/clear', () => {

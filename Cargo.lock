@@ -4907,6 +4907,8 @@ dependencies = [
  "javascriptcore-rs",
  "libc",
  "memmap2",
+ "muda",
+ "objc2",
  "reqwest",
  "rustls",
  "serde",

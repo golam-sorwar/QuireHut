@@ -255,7 +255,18 @@ fn ticket(base: &Url, href: &str) -> Option<String> {
     if href.len() > 4096 || href.trim().is_empty() || href.chars().any(char::is_control) {
         return None;
     }
-    let dest = base.join(href).ok().filter(allowed)?;
+    let mut dest = base.join(href).ok()?;
+    // A place within a page may carry private details, so it is never sent on.
+    // Without it, a link to this same page would lead nowhere.
+    if dest.fragment().is_some() {
+        dest.set_fragment(None);
+        let mut here = base.clone();
+        here.set_fragment(None);
+        if dest == here {
+            return None;
+        }
+    }
+    let dest = Some(dest).filter(allowed)?;
     let mut link = Url::parse("qh-reader://open/").ok()?;
     link.query_pairs_mut().append_pair("url", dest.as_str());
     Some(link.into())
@@ -349,19 +360,33 @@ fn render(base: &Url, text: &str, plain: bool) -> Result<String, &'static str> {
     Ok(out)
 }
 
-/// Title for a Studio handoff: the article's extracted `<h1>` (the first
-/// level-one heading after the `Source:` line), else the leading document
-/// title, else `fallback`.
-pub(super) fn studio_title<'a>(markdown: &'a str, fallback: &'a str) -> &'a str {
-    let heading = |line: &'a str| line.strip_prefix("# ").map(str::trim).filter(|title| !title.is_empty());
+/// The same limits as in the document itself, sent as a header as well.
+pub(super) const POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; object-src 'none'; frame-ancestors 'none'";
+
+/// Title for a Studio handoff in plain words: the article's extracted `<h1>`
+/// (the first level-one heading after the `Source:` line), else the leading
+/// document title, else `fallback`.
+pub(super) fn studio_title(markdown: &str, fallback: &str) -> String {
+    let heading = |line: &str| {
+        let mut title = String::new();
+        let mut signs = line.strip_prefix("# ")?.chars();
+        while let Some(ch) = signs.next() {
+            match ch {
+                '\\' => title.extend(signs.next()),
+                '`' => {}
+                _ => title.push(ch),
+            }
+        }
+        Some(title.trim().to_owned()).filter(|title| !title.is_empty())
+    };
     let mut lines = markdown.lines();
     let leading = lines.next().and_then(heading);
     let extracted = lines.skip_while(|line| !line.starts_with("Source: ")).find_map(heading);
-    extracted.or(leading).unwrap_or(fallback)
+    extracted.or(leading).unwrap_or_else(|| fallback.to_owned())
 }
 
-/// Convert sanitized Reader Mode HTML into bounded plain UTF-8 Markdown for
-/// handoff to QuireHut Markdown Studio (no raw HTML, scripts, or cookies).
+/// Turns the rebuilt text of a page into Markdown for Markdown Studio. Nothing
+/// is left out, and no word of the page becomes markup.
 pub(super) fn html_to_markdown(fallback_title: &str, url: &Url, html: &str) -> String {
     let doc = Document::from(html);
     let main = doc.select_single("main");
@@ -383,60 +408,116 @@ pub(super) fn html_to_markdown(fallback_title: &str, url: &Url, html: &str) -> S
     let mut out = String::new();
     if !page_title.is_empty() {
         out.push_str("# ");
-        out.push_str(&page_title);
+        append_text(&page_title, &mut out);
         out.push_str("\n\n");
     }
     out.push_str("Source: ");
     out.push_str(url.as_str());
     out.push_str("\n\n");
     if let Some(root) = main.nodes().first() {
-        append_markdown(root, &mut out, 0, None);
+        append_children(root, &mut out);
     }
     out.trim().to_owned()
 }
 
-fn append_markdown(node: &NodeRef<'_>, out: &mut String, depth: usize, list_idx: Option<usize>) {
-    if depth > 64 || out.len() > 110 * 1024 {
-        return;
+/// Starts a new block, unless one has just begun.
+fn block(out: &mut String) {
+    out.truncate(out.trim_end_matches(' ').len());
+    if !out.is_empty() && !out.ends_with("\n\n") {
+        out.push_str(if out.ends_with('\n') { "\n" } else { "\n\n" });
     }
-    if node.is_text() {
-        let text = node.text();
-        let compact = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        if !compact.is_empty() {
-            if out.ends_with(|c: char| !c.is_whitespace() && !matches!(c, '(' | '[' | '`' | '|')) {
-                out.push(' ');
-            }
-            out.push_str(&compact);
+}
+
+/// Adds the space between two words, unless a line or a space came before.
+fn space(out: &mut String) {
+    if !out.is_empty() && !out.ends_with(char::is_whitespace) {
+        out.push(' ');
+    }
+}
+
+/// Adds words that must read as they do on the page, with a space only where
+/// the page has one. Signs that Markdown or HTML would act on get a backslash.
+fn append_text(text: &str, out: &mut String) {
+    if text.starts_with(char::is_whitespace) {
+        space(out);
+    }
+    for (n, word) in text.split_whitespace().enumerate() {
+        if n > 0 {
+            out.push(' ');
         }
+        let first = out.is_empty() || out.ends_with('\n');
+        let digits = word.bytes().take_while(u8::is_ascii_digit).count();
+        for (at, ch) in word.char_indices() {
+            let starts = first
+                && (at == 0 && matches!(ch, '#' | '+' | '-' | '=' | '>')
+                    || at == digits && digits > 0 && matches!(ch, '.' | ')'));
+            if starts || matches!(ch, '\\' | '`' | '*' | '_' | '[' | ']' | '<' | '&' | '~' | '|' | '$') {
+                out.push('\\');
+            }
+            out.push(ch);
+        }
+    }
+    if text.ends_with(char::is_whitespace) {
+        space(out);
+    }
+}
+
+/// A run of backticks that the text itself does not contain.
+fn fence(text: &str, least: usize) -> String {
+    let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    "`".repeat(least.max(longest + 1))
+}
+
+/// The content of an element as blocks of its own, each line after the first
+/// behind `indent`.
+fn nested(node: &NodeRef<'_>, indent: &str) -> String {
+    let mut inner = String::new();
+    append_children(node, &mut inner);
+    let mut out = String::new();
+    for (n, line) in inner.trim().lines().enumerate() {
+        if n > 0 {
+            out.push('\n');
+            out.push_str(if line.is_empty() { indent.trim_end() } else { indent });
+        }
+        out.push_str(line);
+    }
+    out
+}
+
+fn append_children(node: &NodeRef<'_>, out: &mut String) {
+    for child in node.children_it(false) {
+        append_markdown(&child, out);
+    }
+}
+
+// `append` has already refused pages that nest too deeply.
+fn append_markdown(node: &NodeRef<'_>, out: &mut String) {
+    if node.is_text() {
+        append_text(&node.text(), out);
         return;
     }
     let Some(name) = node.node_name() else { return };
     match name.as_ref() {
         "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
             let level = name.as_ref()[1..].parse::<usize>().unwrap_or(2).min(6);
-            if !out.ends_with("\n\n") && !out.is_empty() {
+            let title = nested(node, "").replace('\n', " ");
+            if !title.is_empty() {
+                block(out);
+                out.push_str(&"#".repeat(level));
+                out.push(' ');
+                out.push_str(&title);
                 out.push_str("\n\n");
             }
-            for _ in 0..level {
-                out.push('#');
-            }
-            out.push(' ');
-            for child in node.children_it(false) {
-                append_markdown(&child, out, depth + 1, None);
-            }
-            out.push_str("\n\n");
         }
         "p" | "div" => {
-            if !out.ends_with("\n\n") && !out.is_empty() {
-                out.push_str("\n\n");
-            }
-            for child in node.children_it(false) {
-                append_markdown(&child, out, depth + 1, None);
-            }
-            out.push_str("\n\n");
+            block(out);
+            append_children(node, out);
+            block(out);
         }
         "a" => {
-            let label = node.text().split_whitespace().collect::<Vec<_>>().join(" ");
+            let text = node.text();
+            let mut label = String::new();
+            append_text(text.trim(), &mut label);
             let raw_href = node.attr("href").map(|v| v.trim().to_owned()).unwrap_or_default();
             let href = Url::parse(&raw_href)
                 .ok()
@@ -444,65 +525,39 @@ fn append_markdown(node: &NodeRef<'_>, out: &mut String, depth: usize, list_idx:
                 .and_then(|u| u.query_pairs().find(|(k, _)| k == "url").map(|(_, v)| v.into_owned()))
                 .unwrap_or(raw_href);
             if !label.is_empty() && (href.starts_with("https://") || href.starts_with("http://")) {
-                if out.ends_with(|c: char| !c.is_whitespace() && !matches!(c, '(' | '[' | '|')) {
-                    out.push(' ');
+                if text.starts_with(char::is_whitespace) {
+                    space(out);
                 }
-                out.push('[');
-                out.push_str(&label);
-                out.push_str("](");
-                out.push_str(&href);
-                out.push(')');
+                // A bracket in the address would end the link early.
+                let href = href.replace('(', "%28").replace(')', "%29");
+                out.push_str(&format!("[{label}]({href})"));
+                if text.ends_with(char::is_whitespace) {
+                    space(out);
+                }
             } else {
-                for child in node.children_it(false) {
-                    append_markdown(&child, out, depth + 1, None);
-                }
+                append_children(node, out);
             }
         }
-        "ol" => {
-            if !out.ends_with("\n\n") && !out.is_empty() {
-                out.push_str("\n\n");
-            }
-            let mut idx = 1usize;
-            for child in node.children_it(false) {
-                if child.node_name().as_deref() == Some("li") {
-                    append_markdown(&child, out, depth + 1, Some(idx));
-                    idx += 1;
-                }
-            }
-            out.push('\n');
-        }
-        "ul" => {
-            if !out.ends_with("\n\n") && !out.is_empty() {
-                out.push_str("\n\n");
-            }
-            for child in node.children_it(false) {
-                if child.node_name().as_deref() == Some("li") {
-                    append_markdown(&child, out, depth + 1, None);
-                }
-            }
-            out.push('\n');
-        }
-        "li" => {
-            if !out.ends_with('\n') && !out.is_empty() {
+        "ol" | "ul" => {
+            block(out);
+            let items = node.children_it(false);
+            for (n, item) in items.filter(|c| c.node_name().as_deref() == Some("li")).enumerate() {
+                let mark = if name.as_ref() == "ol" {
+                    format!("{}. ", n + 1)
+                } else {
+                    "- ".to_owned()
+                };
+                out.push_str(&mark);
+                out.push_str(&nested(&item, &" ".repeat(mark.len())));
                 out.push('\n');
             }
-            if let Some(n) = list_idx {
-                out.push_str(&format!("{n}. "));
-            } else {
-                out.push_str("- ");
-            }
-            for child in node.children_it(false) {
-                append_markdown(&child, out, depth + 1, None);
-            }
-            out.push('\n');
+            block(out);
         }
         "table" => {
-            if !out.ends_with("\n\n") && !out.is_empty() {
-                out.push_str("\n\n");
-            }
             let mut rows: Vec<Vec<String>> = Vec::new();
             collect_table_rows(node, &mut rows);
             if let Some(first) = rows.first() {
+                block(out);
                 let cols = first.len().max(1);
                 out.push_str("| ");
                 out.push_str(&first.join(" | "));
@@ -518,35 +573,39 @@ fn append_markdown(node: &NodeRef<'_>, out: &mut String, depth: usize, list_idx:
             }
         }
         "blockquote" => {
-            if !out.ends_with("\n\n") && !out.is_empty() {
+            let quote = nested(node, "> ");
+            if !quote.is_empty() {
+                block(out);
+                out.push_str("> ");
+                out.push_str(&quote);
                 out.push_str("\n\n");
             }
-            out.push_str("> ");
-            for child in node.children_it(false) {
-                append_markdown(&child, out, depth + 1, None);
-            }
-            out.push_str("\n\n");
         }
         "pre" => {
-            if !out.ends_with("\n\n") && !out.is_empty() {
-                out.push_str("\n\n");
-            }
-            out.push_str("```\n");
-            out.push_str(node.text().trim());
-            out.push_str("\n```\n\n");
+            let text = node.text();
+            let text = text.trim_matches('\n').trim_end();
+            let fence = fence(text, 3);
+            block(out);
+            out.push_str(&format!("{fence}\n{text}\n{fence}\n\n"));
         }
         "code" => {
-            out.push('`');
-            out.push_str(node.text().trim());
-            out.push('`');
-        }
-        "br" => out.push_str("  \n"),
-        "hr" => out.push_str("\n---\n\n"),
-        _ => {
-            for child in node.children_it(false) {
-                append_markdown(&child, out, depth + 1, None);
+            let text = node.text().split_whitespace().collect::<Vec<_>>().join(" ");
+            if !text.is_empty() {
+                let fence = fence(&text, 1);
+                let gap = if text.starts_with('`') || text.ends_with('`') {
+                    " "
+                } else {
+                    ""
+                };
+                out.push_str(&format!("{fence}{gap}{text}{gap}{fence}"));
             }
         }
+        "br" => out.push_str("  \n"),
+        "hr" => {
+            block(out);
+            out.push_str("---\n\n");
+        }
+        _ => append_children(node, out),
     }
 }
 
@@ -557,12 +616,8 @@ fn collect_table_rows(node: &NodeRef<'_>, rows: &mut Vec<Vec<String>>) {
                 let mut cells = Vec::new();
                 for cell in child.children_it(false) {
                     if matches!(cell.node_name().as_deref(), Some("th" | "td")) {
-                        let text = cell
-                            .text()
-                            .split_whitespace()
-                            .collect::<Vec<_>>()
-                            .join(" ")
-                            .replace('|', "\\|");
+                        let mut text = String::new();
+                        append_text(cell.text().trim(), &mut text);
                         cells.push(text);
                     }
                 }
@@ -681,6 +736,19 @@ mod tests {
     }
 
     #[test]
+    fn a_link_loses_its_place_in_a_page_and_one_to_the_same_page_stays_text() {
+        let text = "<a href=\"#top\">up</a> <a href=\"start#two\">two</a> <a href=\"other#token=abc\">other</a>";
+        let html = render(&base(), text, false).unwrap();
+        let doc = Document::from(html.as_str());
+        let links = doc.select("a");
+        assert_eq!(links.nodes().len(), 1);
+        assert_eq!(&*links.text(), "other");
+        let link = Url::parse(&links.attr("href").unwrap()).unwrap();
+        assert_eq!(link.query_pairs().next().unwrap().1, "https://example.org/docs/other");
+        assert!(html.contains("up") && html.contains("two"));
+    }
+
+    #[test]
     fn attachments_encodings_and_pathological_documents_fail_closed() {
         assert!(render(&base(), "<script>text()</script><div> </div>", false).is_err());
         let mut h = header::HeaderMap::new();
@@ -722,6 +790,69 @@ mod tests {
         assert!(md.contains("| A | 1 |"));
         assert!(!md.contains("alert(1)"));
         assert!(!md.contains("<script"));
+    }
+
+    fn studio(body: &str) -> String {
+        let html = render(&base(), body, false).unwrap();
+        html_to_markdown("example.org", &base(), &html)
+    }
+
+    #[test]
+    fn a_long_article_reaches_the_studio_whole() {
+        let body = format!(
+            "{}<p>the very end</p>",
+            "<p>One more line of text.</p>".repeat(8000 / 2)
+        );
+        let md = studio(&format!("<pre>{}</pre>{body}", "x\n".repeat(150_000)));
+        assert!(md.len() > 300 * 1024);
+        assert!(md.ends_with("the very end"));
+    }
+
+    #[test]
+    fn words_of_a_page_never_become_markup_in_the_studio() {
+        let md = studio(
+            "<p>&lt;b&gt;bold&lt;/b&gt; *star* _under_ [x](y) `tick` &amp;copy; a\\b $x$</p>\
+             <p># no heading</p><p>- no list</p><p>1. no number</p><p>2024 is a year</p>\
+             <p><code>a`b</code></p><pre>  first\n```\nlast</pre>\
+             <table><tr><th>a|b</th></tr><tr><td>&lt;i&gt;</td></tr></table>",
+        );
+        for expected in [
+            r"\<b>bold\</b> \*star\* \_under\_ \[x\](y) \`tick\` \&copy; a\\b \$x\$",
+            r"\# no heading",
+            r"\- no list",
+            r"1\. no number",
+            "\n2024 is a year",
+            "``a`b``",
+            "````\n  first\n```\nlast\n````",
+            r"| a\|b |",
+            r"| \<i> |",
+        ] {
+            assert!(md.contains(expected), "{expected} in\n{md}");
+        }
+    }
+
+    #[test]
+    fn lists_and_quotes_keep_every_paragraph_inside() {
+        let md = studio(
+            "<blockquote><p>One</p><p>Two</p></blockquote>\
+             <ul><li><p>First</p><p>More</p><ul><li>Inner</li></ul></li><li>Second</li></ul><p>After</p>",
+        );
+        assert!(md.contains("> One\n>\n> Two\n\n"), "{md}");
+        assert!(md.contains("- First\n\n  More\n\n  - Inner\n- Second\n\nAfter"), "{md}");
+    }
+
+    #[test]
+    fn spaces_stand_where_the_page_has_them() {
+        let md = studio(
+            "<h1><code>zip_file</code> — Work with archives</h1>\n\
+             <p>Use<b>ful</b> <code>a</code> and <a href=\"/x\">this </a>link, <i>then</i>.</p>\n<p> Next </p>",
+        );
+        assert!(md.contains("# `zip_file` — Work with archives\n\n"), "{md}");
+        assert!(
+            md.contains("Useful `a` and [this](https://example.org/x) link, then.\n\nNext"),
+            "{md}"
+        );
+        assert_eq!(studio_title(&md, ""), "zip_file — Work with archives");
     }
 
     #[test]

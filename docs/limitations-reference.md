@@ -172,7 +172,7 @@ Native behaviour across macOS, Windows and Linux still needs verification on rea
 
 ## Browser and writing preview
 
-The standard build uses Reader Mode and reviewed external opening. Reader navigation has one pending request. Switching tabs can cancel it. The Linux project-preview build additionally supports independent live WebKitGTK tabs. These retain cookies, local storage and IndexedDB only for the life of each session. The session name and sign-ins are temporary. Reset applies to the whole tab, including all sites visited there. There is no single-site clearing within a tab, persistent login profile, password vault, site permission manager or crash restore. A private tab suppresses the local library and writing actions.
+The standard build uses Reader Mode and reviewed external opening. Reader navigation has one pending request. Switching tabs can cancel it. The Linux project-preview build additionally supports independent live WebKitGTK tabs. These retain cookies, local storage and IndexedDB only for the life of each session. The session name and sign-ins are temporary. Reset applies to the whole tab, including all sites visited there. There is no single-site clearing within a tab, persistent login profile, password vault or site permission manager. Open Reader tabs can be offered again after a normal close or a crash when the person opts in. Live tabs, their sign-ins and unsaved text are never restored. A private tab suppresses the local library and writing actions.
 
 | Workflow | Current evidence and restrictions |
 | --- | --- |
@@ -185,7 +185,11 @@ The standard build uses Reader Mode and reviewed external opening. Reader naviga
 | Meet, Teams, WhatsApp Web | Calling is unsupported. WebRTC, microphone, camera, screen sharing and notifications remain blocked. Messaging and account flows are untested. |
 | YouTube, GitHub, AWS and other web apps | No compatibility certification. Playback, protected media, service workers, WebAssembly, pop-ups and account-dependent flows need independent checks. |
 | Writing | Isolated selection in ordinary text inputs and text areas. No rich editor, frame or private-tab support. Local Ollama is opt-in. Markdown uses offline edits. No hosted provider. |
-| Resources | Idle Reader pages can unload. Live tabs stay protected. Engine-confirmed sleeping, split panes, native inspector and extensions are unavailable. |
+| Resources | Idle Reader pages can unload. Live tabs stay protected. Engine-confirmed sleeping, native inspector and extensions are unavailable. |
+| Split view | Two tabs with the same privacy, side by side. The start page and a destination review cover both. The current pane follows a click only on Linux, where the engine reports focus. Elsewhere the tab strip selects it. |
+| Reader Mode | No User-Agent header is sent. Some sites, including Wikipedia, answer such a request with 403. Links within the same page become text, and other links lose their fragment. The Reader loads from a private protocol on every system. Rendering was checked with WKWebView and WebKitGTK. WebView2 is untested. |
+| Darken | A colour filter for each saved host. Live tabs on Linux use a user style sheet. Pictures are turned back, so dark marks on a transparent ground can vanish. Off in forced colours and in the contrast theme. |
+| Keyboard | On macOS a native menu bar carries the shortcuts, because child webviews receive no Command keys. WebKitGTK pages pass a fixed list on. WebView2 pages keep the keys, so shortcuts need the toolbar focused. |
 | Distribution | One desktop executable with independent enable choices. The bundled code cannot yet be removed separately. Only the guide has a removable payload. Interactive macOS and Windows backends and packaged operation remain open. |
 
 Use the installed system browser for incompatible workflows. Review the destination first. Signing in there uses that browser's own profile.

@@ -567,7 +567,7 @@ Open **Browser** from Home or All tools. The separate window starts on a local n
 
 Press Enter and check the destination. Remove private details before continuing.
 
-- **Reader Mode** shows text and links from public HTTPS pages without site scripts, cookies or external images.
+- **Reader Mode** shows text and links from public HTTPS pages without site scripts, cookies or external images. A link to another place on the same page shows as plain text. A link to a place on another page opens that page from the top.
 - **Open in default browser** uses that browser’s own sign-ins and privacy settings. QuireHut does not transfer your cookies. Use this option for unsupported downloads, meetings, sign-ins and complex attachment forms.
 - **Browse** appears for eligible HTTPS sites in the optional Linux preview. It runs JavaScript and uses temporary cookies and site storage in a separate session for each tab. Sites may contact other services. Interactive browsing on macOS and Windows, real account sign-ins and website compatibility remain unverified.
 
@@ -603,7 +603,23 @@ Use the star to bookmark an eligible public address. **Library** searches saved 
 
 On a new tab, choose **Customize** to show or hide favorite bookmarks and recently visited pages. To see recent pages, first turn on **Record history this session** in Library. Hiding shortcuts leaves your bookmarks and history unchanged.
 
-With the Browser toolbar focused, use Command on macOS or Control on Windows and Linux.
+To find your tabs again after closing Browser, choose **Customize** and turn on **Offer open tabs next time**. The next window then offers them, and each one loads only when you open it. Private tabs, interactive sites and addresses with private details are left out. The choice starts off. Turning it off removes the saved list, and so does clearing history.
+
+### Read two tabs side by side
+
+Open two tabs, then choose the split button in the toolbar. Both pages stay in view. **Swap panes** changes their sides and **Close split** returns to one page. The toolbar belongs to the current tab. To use it for the other pane, choose that tab. On Linux you can also click the pane. A private tab can only be paired with another private tab.
+
+### Darken a page
+
+Choose the moon to darken the current site. Browser remembers the choice for that site only. Pictures keep their colours, so a dark logo can be hard to see. The contrast theme leaves pages as they are. Private tabs do not offer this. To remove a saved choice, open **Library** and look under **Site preferences and permissions**.
+
+### Continue in Markdown Studio
+
+In Reader Mode, choose **Send to Studio** to open the whole article as a new Markdown document in the main window, with its address at the top. Browser says so if the article is too long to send. You can also send a draft from Writing Assistant. Private tabs cannot send anything.
+
+### Keyboard shortcuts in Browser
+
+Use Command on macOS or Control on Windows and Linux. On Windows, click the toolbar first. On a Mac, the menu bar lists the same shortcuts.
 
 | Shortcut with Command or Control | Action |
 | --- | --- |
@@ -612,6 +628,7 @@ With the Browser toolbar focused, use Command on macOS or Control on Windows and
 | W or Shift+T | Close the current tab or review an eligible closed address |
 | D or H | Bookmark the page or open Library |
 | Shift+A | Find an open tab in Resources |
+| Shift+S | Open or close the split view |
 | F | Find text in an interactive or local project tab in the Linux preview |
 | 1 through 8 or 9 | Select a numbered tab or the last tab |
 

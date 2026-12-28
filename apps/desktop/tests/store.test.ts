@@ -3,7 +3,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { JobSnapshot } from '@/bindings/JobSnapshot';
 import type { OpenedFile } from '@/bindings/OpenedFile';
 
-const bridge = vi.hoisted(() => ({ reply: {} as Record<string, (a: never) => unknown>, emit: (_: unknown) => {} }));
+const bridge = vi.hoisted(() => ({
+  reply: {} as Record<string, (a: never) => unknown>,
+  emit: (_: unknown) => {},
+  studio: (_: { title: string; markdown: string }) => {},
+}));
 vi.mock('@/lib/bridge', async (real) => ({
   ...(await real<typeof import('@/lib/bridge')>()),
   call: (name: string, args: never) => Promise.resolve(bridge.reply[name]?.(args) ?? null),
@@ -11,6 +15,10 @@ vi.mock('@/lib/bridge', async (real) => ({
   windowStays: () => Promise.resolve(true),
   listen: (f: (e: unknown) => void) => {
     bridge.emit = f;
+    return Promise.resolve();
+  },
+  listenStudioHandoff: (f: typeof bridge.studio) => {
+    bridge.studio = f;
     return Promise.resolve();
   },
 }));
@@ -64,6 +72,19 @@ describe('tabs', () => {
     store.closing.value = null;
     await tick();
     expect(store.tabs[1]?.title).toBe('note.md');
+  });
+  it('keeps an article from Browser while a close question is waiting', async () => {
+    await store.start();
+    const made: unknown[] = [];
+    bridge.reply.markdown = ({ ask }: { ask: { name: string } }) => made.push(ask) && { name: ask.name };
+    store.closing.value = doc('pending', true);
+    bridge.studio({ title: 'Article.md', markdown: '# Article' });
+    await tick();
+    expect(store.tabs).toHaveLength(1);
+    store.closing.value = null;
+    await tick();
+    expect(store.tabs[1]).toMatchObject({ tool: 'markdown-studio', title: 'Article.md' });
+    expect(made).toEqual([{ act: 'new', name: 'Article.md', text: '# Article' }]);
   });
   it('waits for the window close question before asking for a password after inspection', async () => {
     const file = { handle: 'locked', name: 'locked.pdf' } as OpenedFile;

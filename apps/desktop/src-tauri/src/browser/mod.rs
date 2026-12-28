@@ -9,6 +9,8 @@ mod download_file;
 #[cfg(all(target_os = "linux", feature = "project-preview"))]
 mod downloads;
 mod editor;
+#[cfg(target_os = "linux")]
+mod keys_gtk;
 #[cfg(all(target_os = "linux", feature = "project-preview"))]
 mod leave;
 mod library;
@@ -18,6 +20,8 @@ mod link;
 mod link_gtk;
 #[cfg(feature = "project-preview")]
 mod local_proxy;
+#[cfg(any(test, target_os = "macos"))]
+mod menu;
 mod navigation;
 mod project;
 #[cfg(feature = "project-preview")]
@@ -111,8 +115,12 @@ enum Action {
     DownloadChanged(u64),
     #[cfg(feature = "project-preview")]
     Transfer(u64, bool),
-    #[cfg(feature = "project-preview")]
+    #[cfg(target_os = "linux")]
     Shortcut(u64, char, bool),
+    #[cfg(target_os = "linux")]
+    Pane(u64),
+    #[cfg(target_os = "macos")]
+    Menu(&'static str, bool),
     #[cfg(feature = "project-preview")]
     Find(String),
     #[cfg(feature = "project-preview")]
@@ -397,6 +405,49 @@ const FIXTURE: &str = if cfg!(feature = "browser-fixtures") {
 } else {
     ""
 };
+/// Whether an address is one of our own local documents.
+fn local(uri: &str, url: &str) -> bool {
+    // WebView2 maps the local protocol to a synthetic origin.
+    #[cfg(windows)]
+    if url == format!("http://{}", uri.replace("://", ".")) {
+        return true;
+    }
+    uri == url
+}
+
+fn respond(content: Cow<'static, [u8]>, policy: &'static str) -> http::Response<Cow<'static, [u8]>> {
+    let mut response = http::Response::new(content);
+    let headers = response.headers_mut();
+    headers.insert(
+        http::header::CONTENT_TYPE,
+        http::HeaderValue::from_static("text/html; charset=utf-8"),
+    );
+    headers.insert(http::header::CACHE_CONTROL, http::HeaderValue::from_static("no-store"));
+    headers.insert(
+        http::header::CONTENT_SECURITY_POLICY,
+        http::HeaderValue::from_static(policy),
+    );
+    response
+}
+
+fn denied() -> http::Response<Cow<'static, [u8]>> {
+    let mut denied = http::Response::default();
+    *denied.status_mut() = http::StatusCode::FORBIDDEN;
+    denied
+}
+
+/// The rebuilt text of a page. A document that is handed over as a string
+/// arrives under a data address on Windows, which the navigation check refuses,
+/// and may not pass 2 MiB there.
+const ARTICLE: &str = "qharticle://localhost/page";
+
+fn article(html: &str, request: &http::Request<Vec<u8>>) -> http::Response<Cow<'static, [u8]>> {
+    if request.method() != http::Method::GET || request.uri() != ARTICLE {
+        return denied();
+    }
+    respond(Cow::Owned(html.as_bytes().to_vec()), reader::POLICY)
+}
+
 #[derive(Clone, Copy)]
 enum Document {
     Toolbar,
@@ -413,19 +464,12 @@ impl Document {
     }
 
     fn permits(self, url: &str) -> bool {
-        // WebView2 maps the local protocol to a synthetic origin.
-        #[cfg(windows)]
-        if url == format!("http://{}", self.uri().replace("://", ".")) {
-            return true;
-        }
-        self.uri() == url
+        local(self.uri(), url)
     }
 
     fn serve(self, request: &http::Request<Vec<u8>>) -> http::Response<Cow<'static, [u8]>> {
         if request.method() != http::Method::GET || request.uri() != self.uri() {
-            let mut denied = http::Response::default();
-            *denied.status_mut() = http::StatusCode::FORBIDDEN;
-            return denied;
+            return denied();
         }
         let content: Cow<'static, [u8]> = match self {
             Self::Toolbar => Cow::Owned(
@@ -436,17 +480,7 @@ impl Document {
             Self::Fixture(Page::Guide) => Cow::Borrowed(include_bytes!("guide.html")),
             Self::Fixture(role) => Cow::Owned(FIXTURE.replace("@ROLE@", role.name()).into_bytes()),
         };
-        let mut response = http::Response::new(content);
-        let headers = response.headers_mut();
-        headers.insert(
-            http::header::CONTENT_TYPE,
-            http::HeaderValue::from_static("text/html; charset=utf-8"),
-        );
-        headers.insert(http::header::CACHE_CONTROL, http::HeaderValue::from_static("no-store"));
-        headers.insert(http::header::CONTENT_SECURITY_POLICY, http::HeaderValue::from_static(
-            "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'; connect-src 'none'; worker-src 'none'"
-        ));
-        response
+        respond(content, "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'; connect-src 'none'; worker-src 'none'")
     }
 }
 
@@ -510,7 +544,7 @@ impl Host {
         &self,
         document: Document,
         proxy: Option<EventLoopProxy<Action>>,
-        page: Option<(String, u64)>,
+        page: Option<(String, u64, u64)>,
     ) -> Result<WebView> {
         #[cfg(windows)]
         let mut context = {
@@ -577,7 +611,9 @@ impl Host {
             campus(&view, role);
             return Ok(view);
         }
-        if let Some((html, id)) = page {
+        #[cfg(target_os = "linux")]
+        let watched = page.as_ref().map(|(.., tab)| *tab).zip(proxy.clone());
+        if let Some((html, id, _)) = page {
             let channel = proxy.ok_or("Missing navigation channel")?;
             builder = builder
                 .with_javascript_disabled()
@@ -585,9 +621,10 @@ impl Host {
                     if url.starts_with("qh-reader://open/?url=") && url.len() <= 16384 {
                         let _ = channel.send_event(Action::Navigate(Request::Follow(id, url.clone())));
                     }
-                    url == "about:blank"
+                    local(ARTICLE, &url)
                 })
-                .with_html(html);
+                .with_custom_protocol("qharticle".into(), move |_, request| article(&html, &request))
+                .with_url(ARTICLE);
         } else {
             builder = builder
                 .with_navigation_handler(permits)
@@ -605,11 +642,15 @@ impl Host {
         }
         #[cfg(target_os = "linux")]
         {
-            use wry::WebViewBuilderExtUnix;
-            Ok(builder.build_gtk(match document {
+            use wry::{WebViewBuilderExtUnix, WebViewExtUnix};
+            let view = builder.build_gtk(match document {
                 Document::Toolbar => &self.header,
                 Document::Fixture(_) => &self.body,
-            })?)
+            })?;
+            if let Some((tab, events)) = watched {
+                keys_gtk::watch(&view.webview(), tab, events);
+            }
+            Ok(view)
         }
         #[cfg(not(target_os = "linux"))]
         Ok(builder.build_as_child(&self.window)?)
@@ -678,9 +719,9 @@ impl Host {
                         reorder(view.webview().upcast_ref::<gtk::Widget>(), pos);
                     }
                 };
-                place(tabs.readers.active(), 0);
-                if let Some(sec) = tabs.readers.split_tab() {
-                    place(sec, 1);
+                if let Some((left, right)) = tabs.readers.panes() {
+                    place(left, 0);
+                    place(right, 1);
                 }
             }
             self.body.set_visible(current.is_some());
@@ -702,20 +743,14 @@ impl Host {
             let body = bounds(top, body_height);
             if split_active {
                 let (left, right) = split_geometry(size.width, size.height, self.chrome.get());
-                let left_rect = rect(left);
-                let right_rect = rect(right);
-                if let Some(project) = &tabs.readers.active().project {
-                    project.set_bounds(left_rect)?;
-                }
-                if let Some(view) = &tabs.readers.active().view {
-                    view.set_bounds(left_rect)?;
-                }
-                if let Some(sec) = tabs.readers.split_tab() {
-                    if let Some(project) = &sec.project {
-                        project.set_bounds(right_rect)?;
-                    }
-                    if let Some(view) = &sec.view {
-                        view.set_bounds(right_rect)?;
+                if let Some((first, second)) = tabs.readers.panes() {
+                    for (tab, bounds) in [(first, rect(left)), (second, rect(right))] {
+                        if let Some(project) = &tab.project {
+                            project.set_bounds(bounds)?;
+                        }
+                        if let Some(view) = &tab.view {
+                            view.set_bounds(bounds)?;
+                        }
                     }
                 }
             } else {
@@ -762,6 +797,17 @@ fn listen(proxy: EventLoopProxy<Action>) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Gives the toolbar a key that the window received. Keys that lead to one of
+/// its fields take the keyboard along, so the next words arrive there.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn press(toolbar: &WebView, tabs: &Tabs<WebView>, key: &str, shift: bool) {
+    let finds = tabs.library_open || tabs.resources || tabs.readers.active().project.is_some();
+    if matches!(key, "l" | "t" | "p" | "h" | "a") || key == "f" && finds {
+        let _ = toolbar.focus();
+    }
+    let _ = toolbar.evaluate_script(&format!("window.pressKey?.({},{shift})", serde_json::json!(key)));
+}
+
 pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
     let mut events = EventLoopBuilder::<Action>::with_user_event().build();
     let host = Host::new(
@@ -772,10 +818,14 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
             .build(&events)?,
     )?;
     let toolbar = host.view(Document::Toolbar, Some(events.create_proxy()))?;
+    #[cfg(target_os = "macos")]
+    let _menu = menu::install(events.create_proxy())?;
+    #[cfg(target_os = "macos")]
+    let mut _quit = None;
     let mut tabs = Tabs::default();
     tabs.load_resources(root.as_deref());
     let mut site_prefs = site_prefs::SitePrefs::new(root.clone());
-    let mut session_store = session::SessionStore::new(root.clone());
+    let mut session_store = session::SessionStore::new(root.clone(), tabs.reopens());
     let mut studio_notice: Option<&'static str> = None;
     let mut library = library::Library::new(root);
     let mut theme = "system";
@@ -793,7 +843,20 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
         // reload and tab close go through one trusted, cancellable draft prompt.
         let action = match event {
             Event::NewEvents(tao::event::StartCause::ResumeTimeReached { .. }) => Action::ResourceTick,
-            #[cfg(feature = "project-preview")]
+            // A click in the other pane of a split makes that pane current.
+            #[cfg(target_os = "linux")]
+            Event::UserEvent(Action::Pane(id)) => {
+                if tabs.selected != Some(Page::Web)
+                    || !tabs.readers.split_tab().is_some_and(|t| t.id == id)
+                    || tabs.dialog
+                    || tabs.library_open
+                    || tabs.resources
+                {
+                    return;
+                }
+                Action::Reader(readers::Command::Tab("select-tab", id))
+            }
+            #[cfg(target_os = "linux")]
             Event::UserEvent(Action::Shortcut(id, key, shift)) => {
                 if tabs.selected == Some(Page::Web)
                     && tabs.readers.active().id == id
@@ -806,10 +869,21 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                     } else {
                         key.to_string()
                     };
-                    if matches!(key.as_str(), "l" | "f") {
-                        let _ = toolbar.focus();
-                    }
-                    let _=toolbar.evaluate_script(&format!("document.body.dispatchEvent(new KeyboardEvent('keydown',{{bubbles:true,ctrlKey:true,shiftKey:{shift},key:{}}}))",serde_json::json!(key)));
+                    press(&toolbar, &tabs, &key, shift);
+                }
+                return;
+            }
+            #[cfg(target_os = "macos")]
+            Event::UserEvent(Action::Menu("q", _)) if started => Action::Exit,
+            #[cfg(target_os = "macos")]
+            Event::UserEvent(Action::Menu("q", _)) => {
+                *flow = ControlFlow::Exit;
+                return;
+            }
+            #[cfg(target_os = "macos")]
+            Event::UserEvent(Action::Menu(key, shift)) => {
+                if !tabs.dialog {
+                    press(&toolbar, &tabs, key, shift);
                 }
                 return;
             }
@@ -896,7 +970,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                     }
                     return;
                 }
-                let update = serde_json::json!({"id":id.to_string(),"nav":nav.snapshot(&tabs),"saved": !tabs.private() && library.saved(status.url.as_ref())});
+                let update = serde_json::json!({"id":id.to_string(),"nav":nav.snapshot(&tabs),"saved": !tabs.private() && library.saved(status.url.as_ref()),"sitePrefs":site_prefs.snapshot_for(status.url.as_ref(), tabs.private())});
                 let _ = toolbar.evaluate_script(&format!("window.updatePage?.({update})"));
                 return;
             }
@@ -916,6 +990,13 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                 event: WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. },
                 ..
             } => {
+                let _ = host.layout(&toolbar, &tabs);
+                return;
+            }
+            // The toolbar reports its own height after drawing. Drawing it again
+            // here would clear the notice that made it grow.
+            Event::UserEvent(Action::ChromeHeight(height)) => {
+                host.chrome.set(height);
                 let _ = host.layout(&toolbar, &tabs);
                 return;
             }
@@ -1034,8 +1115,11 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
             | Action::Transfer(..)
             | Action::PageChanged(_)
             | Action::Matches(..)
-            | Action::Find(_)
-            | Action::Shortcut(..) => return,
+            | Action::Find(_) => return,
+            #[cfg(target_os = "linux")]
+            Action::Shortcut(..) | Action::Pane(_) => return,
+            #[cfg(target_os = "macos")]
+            Action::Menu(..) => return,
             Action::Writing(editor::Event::Generate(_))
                 if tabs.library_open
                     || (editor.target.is_none() && (tabs.private() || tabs.readers.active().project.is_some())) =>
@@ -1048,31 +1132,19 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                 }
             }
             Action::Navigate(req) => {
+                let tab = tabs.readers.active().id;
                 nav.handle(req, &mut tabs, &mut library, &host, &proxy, |html, id| {
-                    host.build(Document::Fixture(Page::Web), Some(proxy.clone()), Some((html, id)))
+                    host.build(Document::Fixture(Page::Web), Some(proxy.clone()), Some((html, id, tab)))
                 });
-                if let Some(pending) = nav.pending_url() {
-                    if !tabs.private() && site_prefs.is_always_external(pending) {
-                        nav.force_external();
-                    }
-                }
             }
             Action::Reader(readers::Command::Tab("reset-tab", id)) => tabs.reset_session(id),
             Action::Reader(readers::Command::RestoreSession) => {
                 if !tabs.private() {
-                    if let Some(saved) = session_store.take_previous() {
-                        if let Some(url) = tabs.restore_session(saved) {
-                            nav.handle(
-                                Request::Submit(url.to_string(), String::new()),
-                                &mut tabs,
-                                &mut library,
-                                &host,
-                                &proxy,
-                                |html, id| {
-                                    host.build(Document::Fixture(Page::Web), Some(proxy.clone()), Some((html, id)))
-                                },
-                            );
-                        }
+                    if let Some(url) = session_store
+                        .take_previous()
+                        .and_then(|saved| tabs.restore_session(saved))
+                    {
+                        nav.revisit(url, &mut tabs);
                     }
                 }
             }
@@ -1081,7 +1153,15 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                     session_store.dismiss();
                 }
             }
-            Action::Reader(cmd) => nav.controls(cmd, &mut tabs, &mut library),
+            Action::Reader(cmd) => {
+                let forget = !tabs.private()
+                    && matches!(&cmd, readers::Command::Saved(key) if matches!(key.as_str(), "history-off" | "clear-history"));
+                nav.controls(cmd, &mut tabs, &mut library);
+                if forget {
+                    session_store.forget();
+                }
+                session_store.enable(tabs.reopens());
+            }
             Action::Reload if tabs.selected == Some(Page::Web) => nav.reload(&mut tabs),
             Action::Open(p) => {
                 failed = tabs
@@ -1154,30 +1234,36 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                     }
                 }
             }
+            // A private page must not end up in the recovery files of the Studio.
+            Action::SendStudio(_) if tabs.private() => {}
             Action::SendStudio(draft) => {
-                let payload = if let Some(text) = draft {
+                let frame = if let Some(text) = draft {
                     crate::browser_process::encode_studio_handoff("Browser draft", &text)
                 } else {
                     let tab = tabs.readers.active();
                     let fallback = tab.url().and_then(|u| u.host_str()).unwrap_or("Reader article");
-                    tab.markdown.as_deref().and_then(|md| {
-                        crate::browser_process::encode_studio_handoff(reader::studio_title(md, fallback), md)
-                    })
+                    let markdown = tab.markdown.as_deref().unwrap_or_default();
+                    crate::browser_process::encode_studio_handoff(&reader::studio_title(markdown, fallback), markdown)
                 };
-                studio_notice = if let Some(frame) = payload {
-                    use std::io::Write;
-                    let mut out = std::io::stdout().lock();
-                    if out.write_all(frame.as_bytes()).and_then(|()| out.flush()).is_ok() {
-                        Some("Sent to Markdown Studio.")
-                    } else {
-                        Some("Could not send to Markdown Studio.")
+                studio_notice = Some(match frame {
+                    Ok(frame) => {
+                        use std::io::Write;
+                        let mut out = std::io::stdout().lock();
+                        if out.write_all(frame.as_bytes()).and_then(|()| out.flush()).is_ok() {
+                            "Sent to Markdown Studio."
+                        } else {
+                            "Could not send to Markdown Studio."
+                        }
                     }
-                } else {
-                    Some("Nothing to send to Markdown Studio.")
-                };
+                    Err(reason) => reason,
+                });
             }
-            Action::ChromeHeight(height) => host.chrome.set(height),
-            Action::Edited(..) | Action::Ready | Action::Exit | Action::KeepDraft | Action::DiscardDraft => {}
+            Action::ChromeHeight(_) | Action::Edited(..) | Action::Ready | Action::Exit | Action::KeepDraft | Action::DiscardDraft => {}
+        }
+        // The saved choice for a site holds however its review began.
+        if let Some(url) = nav.pending_url() {
+            let external = !tabs.private() && site_prefs.is_always_external(url);
+            nav.remember(external);
         }
         if let Some(project) = &tabs.readers.active().project {
             project.enable_writing(editor.enabled && !tabs.private() && editor.target.is_none() && !tabs.dialog);
@@ -1209,23 +1295,29 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
         } else {
             nav.pending_url().cloned()
         };
-        let darken_active = theme != "contrast"
-            && !tabs.private()
-            && active_web_url.as_ref().is_some_and(|u| site_prefs.is_darkened(u));
         if tabs.selected == Some(Page::Web) {
-            if let Some(view) = &tabs.readers.active().view {
-                let _ = view.evaluate_script(&format!(
-                    "document.documentElement.classList.toggle('qh-darken',{darken_active})"
-                ));
+            for tab in [Some(tabs.readers.active()), tabs.readers.split_tab()].into_iter().flatten() {
+                let allowed = theme != "contrast" && !tab.private;
+                if let Some(project) = &tab.project {
+                    project.darken(if allowed { site_prefs.darkened_hosts() } else { &[] });
+                }
+                if let Some(view) = &tab.view {
+                    let darken = allowed && tab.url().is_some_and(|u| site_prefs.is_darkened(u));
+                    let _ = view.evaluate_script(&format!(
+                        "document.documentElement.classList.toggle('qh-darken',{darken})"
+                    ));
+                }
             }
         }
         if !resource_update && !ready {
-            let _ = session_store.save_from(&tabs);
+            session_store.save(&tabs);
         }
         snapshot["sitePrefs"] = site_prefs.snapshot_for(active_web_url.as_ref(), tabs.private());
         snapshot["session"] = session_store.snapshot(tabs.private());
         snapshot["split"] = tabs.readers.split_tab().map(|t| t.id.to_string()).into();
-        snapshot["canSendStudio"] = (tabs.selected == Some(Page::Web) && tabs.readers.active().markdown.is_some()).into();
+        snapshot["splitLeft"] = tabs.readers.panes().map(|(left, _)| left.id.to_string()).into();
+        snapshot["canSendStudio"] =
+            (tabs.selected == Some(Page::Web) && !tabs.private() && tabs.readers.active().markdown.is_some()).into();
         if let Some(note) = studio_notice.take() {
             snapshot["studioNotice"] = note.into();
         }
@@ -1280,6 +1372,10 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
             }
         } else if !started && ready {
             started = true;
+            #[cfg(target_os = "macos")]
+            {
+                _quit = Some(menu::catch_quit(proxy.clone()));
+            }
             println!("ready");
         }
     });
@@ -1378,6 +1474,27 @@ mod tests {
             .unwrap()
             .contains("connect-src 'none'"));
         assert!(!Document::Toolbar.permits(path));
+
+        let page = http::Request::get(ARTICLE).body(vec![]).unwrap();
+        let response = article("<p>Text</p>", &page);
+        assert_eq!(&response.body()[..], b"<p>Text</p>");
+        assert!(response.headers()[http::header::CONTENT_SECURITY_POLICY]
+            .to_str()
+            .unwrap()
+            .starts_with("default-src 'none'; style-src"));
+        assert!(local(ARTICLE, ARTICLE));
+        for url in [
+            "about:blank",
+            "data:text/html,x",
+            "qharticle://localhost/other",
+            Document::Toolbar.uri(),
+        ] {
+            assert!(!local(ARTICLE, url));
+        }
+        let other = http::Request::get("qharticle://localhost/other").body(vec![]).unwrap();
+        assert_eq!(article("", &other).status(), http::StatusCode::FORBIDDEN);
+        #[cfg(windows)]
+        assert!(local(ARTICLE, "http://qharticle.localhost/page"));
         assert!(!String::from_utf8_lossy(response.body()).contains("ipc"));
         for invalid in ["exit", "open", "focus", "Admin\n", "Admin 2", path, "launch", "file"] {
             assert!(command(invalid).is_none());

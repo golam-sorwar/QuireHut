@@ -34,6 +34,7 @@ pub(super) enum Setting {
     IdleMinutes(u16),
     Favorites(bool),
     Recent(bool),
+    Reopen(bool),
 }
 
 impl Setting {
@@ -46,6 +47,8 @@ impl Setting {
             "favorites-off" => Self::Favorites(false),
             "recent-on" => Self::Recent(true),
             "recent-off" => Self::Recent(false),
+            "reopen-on" => Self::Reopen(true),
+            "reopen-off" => Self::Reopen(false),
             _ => {
                 if let Some(digits) = text.strip_prefix("idle:") {
                     let n = digits.parse::<u16>().ok()?;
@@ -74,6 +77,9 @@ struct Preferences {
     idle_minutes: u16,
     favorites: bool,
     recent: bool,
+    // Session history starts off, so a list of open tabs on disk does too.
+    #[serde(default)]
+    reopen: bool,
 }
 
 impl Default for Preferences {
@@ -84,6 +90,7 @@ impl Default for Preferences {
             idle_minutes: 0,
             favorites: true,
             recent: false,
+            reopen: false,
         }
     }
 }
@@ -242,8 +249,13 @@ impl<V> Tabs<V> {
             Setting::IdleMinutes(mins) => s.prefs.idle_minutes = mins,
             Setting::Favorites(on) => s.prefs.favorites = on,
             Setting::Recent(on) => s.prefs.recent = on,
+            Setting::Reopen(on) => s.prefs.reopen = on,
         }
         s.store.notice = if s.store.save(s.prefs).is_ok() { "" } else { TEMPORARY };
+    }
+
+    pub fn reopens(&self) -> bool {
+        self.readers.scheduler.prefs.reopen
     }
 
     pub fn resource_flow(&self) -> ControlFlow {
@@ -490,6 +502,21 @@ mod tests {
         reopened.load_resources(Some(&dir));
         reopened.resource_snapshot(&mut snap);
         assert_eq!(snap["idleMinutes"], 1);
+    }
+
+    #[test]
+    fn preferences_from_before_the_newer_choices_are_kept() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().canonicalize().unwrap();
+        let old = r#"{"policy":"keep","budget":900,"favorites":false,"recent":true}"#;
+        fs::write(dir.join(FILE), old).unwrap();
+        let mut tabs = Tabs::<()>::default();
+        tabs.load_resources(Some(&dir));
+        assert!(!tabs.reopens());
+        setting(&mut tabs, "reopen-on");
+        let saved = read(&dir).unwrap().unwrap();
+        assert_eq!((saved.policy, saved.budget), (Policy::Keep, 900));
+        assert_eq!((saved.favorites, saved.recent, saved.reopen), (false, true, true));
     }
 
     #[cfg(unix)]

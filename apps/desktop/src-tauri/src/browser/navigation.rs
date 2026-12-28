@@ -75,6 +75,12 @@ struct Review {
     new_tab_from: Option<u64>,
 }
 
+impl Review {
+    fn outside(&self) -> bool {
+        self.external || self.remembered
+    }
+}
+
 #[derive(Default)]
 pub struct Navigation {
     serial: u64,
@@ -112,7 +118,10 @@ impl Navigation {
                 tabs.selected != Some(Page::Web)
                     || tabs.resources
                     || tabs.library_open
-                    || *doc != tabs.readers.active().document
+                    || ![Some(tabs.readers.active()), tabs.readers.split_tab()]
+                        .into_iter()
+                        .flatten()
+                        .any(|tab| tab.document == *doc)
             }
             _ => false,
         }
@@ -222,29 +231,36 @@ impl Navigation {
             }
         };
         if let Some(url) = url {
-            if !tabs.in_reader() || tabs.readers.active().project.is_some() {
-                tabs.start(false);
-            }
-            let t = tabs.readers.active();
-            let index = (t.url() == Some(&url)).then_some(t.index);
-            let intent = if url.scheme() == "http" {
-                Intent::External(url)
-            } else {
-                Intent::Read(url)
-            };
-            self.review(intent, index);
-            tabs.resources = false;
-            tabs.library_open = false;
-            tabs.selected = None;
+            self.revisit(url, tabs);
         }
+    }
+
+    /// Reviews an address that is already known. The tab that holds it keeps
+    /// its place in Back and Forward.
+    pub fn revisit<V>(&mut self, url: Url, tabs: &mut Tabs<V>) {
+        if !tabs.in_reader() || tabs.readers.active().project.is_some() {
+            tabs.start(false);
+        }
+        let t = tabs.readers.active();
+        let index = (t.url() == Some(&url)).then_some(t.index);
+        let intent = if url.scheme() == "http" {
+            Intent::External(url)
+        } else {
+            Intent::Read(url)
+        };
+        self.review(intent, index);
+        tabs.resources = false;
+        tabs.library_open = false;
+        tabs.selected = None;
     }
     pub fn link_review(&self) -> bool {
         self.pending.as_ref().is_some_and(|p| p.new_tab_from.is_some())
     }
-    pub fn force_external(&mut self) {
+    /// Applies the saved choice for the site under review, whichever way the
+    /// review began. Taking the choice back offers the other ways again.
+    pub fn remember(&mut self, always_external: bool) {
         if let Some(pending) = self.pending.as_mut() {
-            pending.external = true;
-            pending.remembered = true;
+            pending.remembered = always_external;
         }
     }
     pub fn pending_url(&self) -> Option<&Url> {
@@ -276,7 +292,7 @@ impl Navigation {
             "message":if status.blocked {"Link or pop-up blocked. You can review the current site for your default browser."} else if status.failed {"Page couldn’t load. Check the site or try Reader Mode."} else {self.message},
             "review":self.pending.as_ref().map(|p|p.url.as_str()),
             "local":self.local_allowed(tabs),
-            "external":self.pending.as_ref().is_some_and(|p|p.external),
+            "external":self.pending.as_ref().is_some_and(Review::outside),
             "remembered":self.pending.as_ref().is_some_and(|p|p.remembered),
             "back":status.back || tabs.in_reader() && t.index>0, "forward":status.forward || tabs.in_reader() && t.index+1<t.history.len()
         })
@@ -296,7 +312,7 @@ impl Navigation {
             && self
                 .pending
                 .as_ref()
-                .is_some_and(|p| !p.external && reader::allowed(&p.url) && super::project::Project::supported(&p.url))
+                .is_some_and(|p| !p.outside() && reader::allowed(&p.url) && super::project::Project::supported(&p.url))
     }
     pub fn local_allowed<V>(&self, tabs: &Tabs<V>) -> bool {
         tabs.selected.is_none()
@@ -368,7 +384,8 @@ impl Navigation {
                     review.new_tab_from = Some(id);
                 }
             }
-            Request::Follow(_, link) => {
+            Request::Follow(document, link) => {
+                tabs.readers.focus_document(document);
                 if let Some(url) = linked(&link) {
                     self.review(Intent::Read(url), None)
                 } else {
@@ -467,7 +484,7 @@ impl Navigation {
                     }
                     return;
                 }
-                if review.external {
+                if review.outside() {
                     return;
                 }
                 let url = review.url.clone();
@@ -574,6 +591,13 @@ mod tests {
         assert!(!nav.stale(&follow, &tabs));
         tabs.library_open = true;
         assert!(nav.stale(&follow, &tabs));
+        // Both panes of a split are in view, so either can propose a link.
+        tabs.start(false);
+        tabs.readers.active_mut().commit((), 6, url.clone(), None);
+        tabs.reveal();
+        assert!(nav.stale(&follow, &tabs));
+        assert!(tabs.readers.toggle_split());
+        assert!(!nav.stale(&follow, &tabs));
         tabs.start(true);
         tabs.readers.active_mut().commit((), 8, url, None);
         tabs.reveal();
@@ -651,12 +675,40 @@ mod tests {
         assert_eq!(nav.snapshot(&tabs)["remembered"], false);
         nav.review(classify("https://mail.google.com/", ""), None);
         assert_eq!(nav.snapshot(&tabs)["remembered"], false);
-        nav.force_external();
+        nav.remember(true);
         let snapshot = nav.snapshot(&tabs);
         assert_eq!(snapshot["external"], true);
         assert_eq!(snapshot["remembered"], true);
+        nav.remember(false);
+        assert_eq!(nav.snapshot(&tabs)["external"], false);
+        nav.review(Intent::External(Url::parse("https://example.org/").unwrap()), None);
+        nav.remember(false);
+        assert_eq!(nav.snapshot(&tabs)["external"], true);
         nav.cancel();
         assert_eq!(nav.snapshot(&tabs)["remembered"], false);
+    }
+
+    #[test]
+    fn a_reopened_address_keeps_its_place_in_the_history_of_its_tab() {
+        let mut tabs = Tabs::<()>::default();
+        let mut nav = Navigation::default();
+        let url = tabs
+            .restore_session(crate::browser::session::SavedSession {
+                tabs: vec![crate::browser::session::SavedTab {
+                    url: "https://example.org/help".into(),
+                    title: "example.org".into(),
+                    pinned: false,
+                    suspended: true,
+                }],
+                active: 0,
+                split: None,
+            })
+            .unwrap();
+        nav.revisit(url.clone(), &mut tabs);
+        let review = nav.pending.take().unwrap();
+        assert_eq!(review.index, Some(0));
+        tabs.readers.active_mut().commit((), 4, review.url, review.index);
+        assert_eq!(tabs.readers.active().history, [url]);
     }
 
     #[test]

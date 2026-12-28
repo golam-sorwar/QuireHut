@@ -140,6 +140,10 @@ impl Project {
         self.session.move_history(step);
     }
 
+    pub fn darken(&self, hosts: &[String]) {
+        self.session.set_darkened(hosts);
+    }
+
     pub fn mute(&self, muted: bool) {
         self.session.set_muted(muted);
     }

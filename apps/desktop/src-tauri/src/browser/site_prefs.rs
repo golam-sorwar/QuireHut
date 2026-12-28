@@ -134,8 +134,7 @@ pub(super) struct SitePrefs {
 }
 
 impl SitePrefs {
-    pub(super) fn new(root: Option<PathBuf>) -> Self {
-        let dir = root.map(|r| r.join("browser"));
+    pub(super) fn new(dir: Option<PathBuf>) -> Self {
         let mut prefs = Self {
             root: dir.clone(),
             always_external: Vec::new(),
@@ -237,6 +236,10 @@ impl SitePrefs {
             return Err(err);
         }
         Ok(())
+    }
+
+    pub(super) fn darkened_hosts(&self) -> &[String] {
+        &self.darkened
     }
 
     pub(super) fn is_darkened(&self, url: &Url) -> bool {
@@ -426,6 +429,7 @@ mod tests {
         let docs = Url::parse("https://example.org/docs").unwrap();
 
         prefs.set_always_external("mail.google.com", true).unwrap();
+        assert!(home.path().join(FILE).is_file());
         assert!(prefs.is_always_external(&gmail));
         assert!(prefs.toggle_darkened("example.org").unwrap());
         assert!(prefs.is_darkened(&docs));
@@ -515,7 +519,7 @@ mod tests {
         fs::write(&target, b"untouched").unwrap();
         symlink(&target, dir.join(FILE)).unwrap();
 
-        let mut prefs = SitePrefs::new(Some(home.path().to_owned()));
+        let mut prefs = SitePrefs::new(Some(dir));
         assert!(prefs.set_always_external("accounts.google.com", true).is_err());
         assert_eq!(fs::read(&target).unwrap(), b"untouched");
     }

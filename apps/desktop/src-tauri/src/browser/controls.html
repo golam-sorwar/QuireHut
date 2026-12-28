@@ -120,6 +120,10 @@
     .tab.active {background:var(--card);border-color:var(--line);color:var(--ink);box-shadow:inset 0 -3px var(--accent)}
     .tab.open .label svg {color:var(--accent)}
     .tab.asleep .label { font-style:italic }
+    /* Badges must not push the name out. */
+    .tab:is(.asleep,.split) {max-width:min(270px,60vw)}
+    .tab:is(.asleep,.split) .label span:not(.badge) {min-width:64px}
+    #message:not(:empty) {margin-bottom:16px}
     .tab button { padding:8px 10px }
     .tab .close {flex:none;padding:8px;margin-right:2px}
     .close svg {width:14px;height:14px}
@@ -133,7 +137,7 @@
     input { width:100%; height:100%; border-radius:0 }
     input:focus-visible { outline:none }
     input::placeholder { color:var(--sub) }
-    select { font-size:13px; padding:8px 4px; max-width:125px }
+    select { font-size:13px; padding:8px 4px; max-width:140px }
     option {background:var(--card);color:var(--ink)}
     #engineChoice {position:relative;display:flex;align-items:center}
     #engineChoice svg {display:none}
@@ -211,13 +215,13 @@
     #sessionRestore {border:1px solid var(--line);background:var(--card);border-radius:14px;padding:14px 16px;margin:14px 0;box-shadow:var(--shadow)}
     #sessionRestore p {margin:0;font-weight:500}
     #sessionRestore .buttons {margin-top:10px}
-    .tab .tabAction {padding:3px 6px;font-size:11px;border-radius:6px;margin-right:2px;color:var(--muted)}
+    .tab .tabAction {padding:3px 6px;font-size:11px;border-radius:6px;margin-right:2px;min-height:24px;color:var(--sub)}
     .tab .tabAction:hover {color:var(--accent);background:var(--soft)}
     .tab.split {box-shadow:inset 0 -2px 0 var(--accent)}
     #sitePrefsSection {margin-top:20px}
     #sitePrefsList .badges {display:flex;gap:6px;flex-wrap:wrap;margin-top:4px}
     #sitePrefsList .prefBadge {font-size:12px;padding:2px 8px;border-radius:999px;background:var(--soft);color:var(--accent)}
-    #permissionsPosture {font-size:13px;color:var(--muted);margin:6px 0 10px}
+    #permissionsPosture {font-size:13px;color:var(--sub);margin:6px 0 10px}
     #memory {font-size:14px;font-weight:600;color:var(--accent)}
     #resourceNotice {color:var(--warn)}
     .actions { align-items:stretch; gap:14px; margin:28px 0 20px; flex-wrap:wrap }
@@ -265,6 +269,13 @@
       #startBar svg {display:block}
       #home {padding-top:0}
       #panel .tools {gap:4px}
+    }
+    /* System colours replace backgrounds and shadows, which are the only signs of a chosen item. */
+    @media(forced-colors:active) {
+      button[aria-pressed=true],.tab.active,#list .switch[aria-current=true] {forced-color-adjust:none;background:Highlight;color:HighlightText;border-color:Highlight}
+      :is(button[aria-pressed=true],.tab.active,#list .switch[aria-current=true]) :is(span,.badge,button) {background:transparent;color:inherit}
+      button[aria-pressed=true]:focus-visible,.tab.active button:focus-visible,#list .switch[aria-current=true]:focus-visible {outline-color:HighlightText}
+      .tab.split {border-style:dashed}
     }
     @media(prefers-reduced-motion:no-preference) {
       button,.bar {transition:background .15s, color .15s, box-shadow .15s, border-color .15s, transform .15s}
@@ -406,7 +417,9 @@
   <div id="preferences" class="preferences" hidden>
     <label><input id="showFavorites" type="checkbox">Favorite bookmarks</label>
     <label><input id="showRecent" type="checkbox">Recent pages</label>
+    <label><input id="reopenTabs" type="checkbox" aria-describedby="reopenHelp">Offer open tabs next time</label>
     <p>Suggestions use only your bookmarks and recorded history. Enable session history in Library to see recent pages.</p>
+    <p id="reopenHelp">Offering open tabs keeps their addresses on this device after Browser closes. Private tabs, interactive sites and addresses with private details are left out.</p>
   </div>
   <div id="favoriteLinks" hidden><h2>Favorites</h2><div class="links"></div></div>
   <div id="recentLinks" hidden><h2>Recently visited</h2><div class="links"></div></div>
@@ -1108,12 +1121,38 @@ window.updateOrigin = ({id, origin}) => {
   if (!page?.live || !origin || origin === page.origin || (page.private && !page.current)) return;
   page.origin = page.title = origin;
   renderTabs(state);
+  renderSplit();
 };
-window.updatePage = ({id, nav, saved}) => {
+// The two visible tabs by name, left one first.
+function renderSplit() {
+  const readers = state.readers ?? [];
+  const current = readers.find(reader => reader.current);
+  const other = state.split && readers.find(reader => reader.id === state.split);
+  const visible = Boolean(other) && state.active === 'Web' && !state.resources && !state.libraryOpen;
+  byId('splitBar').hidden = !visible;
+  const names = visible ? [current?.title || 'Current tab', other.title || 'Other tab'] : [];
+  if (state.splitLeft === state.split) names.reverse();
+  const text = visible ? 'Split view: ' + names.join(' and ') : '';
+  if (byId('splitStatus').textContent !== text) byId('splitStatus').textContent = text;
+}
+function renderDarken() {
+  const {currentDarkened, currentCanvas} = state.sitePrefs ?? {};
+  const contrast = state.theme === 'contrast';
+  const button = byId('darkenButton');
+  button.disabled = contrast || Boolean(currentCanvas);
+  button.setAttribute('aria-pressed', String(!button.disabled && Boolean(currentDarkened)));
+  button.title = contrast ? 'Darken page is disabled in High Contrast theme' :
+    currentCanvas ? 'Darken page is disabled on canvas apps' : 'Darken page for this site';
+}
+window.updatePage = ({id, nav, saved, sitePrefs}) => {
   const page = state?.readers?.find(reader => reader.current);
   if (!page?.live || String(id) !== page.id || state.active !== 'Web' || state.resources || state.libraryOpen || state.siteSelection) return;
   if (nav.loading && !state.nav.loading) closeFind();
   state.nav = nav;
+  if (sitePrefs) {
+    state.sitePrefs = sitePrefs;
+    renderDarken();
+  }
   byId('back').disabled = !nav.back;
   byId('forward').disabled = !nav.forward;
   byId('reload').hidden = nav.loading;
@@ -1201,6 +1240,7 @@ function renderStart(next, visible) {
   }
   byId('showFavorites').checked = next.showFavorites !== false;
   byId('showRecent').checked = !!next.showRecent;
+  byId('reopenTabs').checked = !!next.session?.enabled;
   startLinks('favoriteLinks', visible && next.showFavorites !== false, 'bookmark', next.library?.bookmarks);
   startLinks('recentLinks', visible && next.showRecent && next.library?.recording, 'history', next.library?.history);
 }
@@ -1208,7 +1248,7 @@ byId('customize').onclick = () => {
   byId('preferences').hidden = !byId('preferences').hidden;
   byId('customize').setAttribute('aria-expanded',String(!byId('preferences').hidden));
 };
-for (const [id, key] of [['showFavorites','favorites'], ['showRecent','recent']]) {
+for (const [id, key] of [['showFavorites','favorites'], ['showRecent','recent'], ['reopenTabs','reopen']]) {
   byId(id).onchange = () => send(key + (byId(id).checked ? '-on' : '-off'));
 }
 function listAddresses() {
@@ -1255,7 +1295,8 @@ function renderLibrary(next, visible, privateTab, web) {
   listAddresses();
   if (!visible) return;
   byId('libraryStatus').textContent = (library.available ? 'Bookmarks stay on this device. ' : 'Bookmarks are unavailable. ') +
-    (library.recording ? 'Eligible pages stay in memory this session. Stopping or clearing also clears recently closed tabs.' : 'History is off. Recently closed public tabs can still be reopened this session.');
+    (library.recording ? 'Eligible pages stay in memory this session. Stopping or clearing also clears recently closed tabs.' : 'History is off. Recently closed public tabs can still be reopened this session.') +
+    (next.session?.enabled ? ' Addresses of open tabs are kept for next time. Turn this off in Customize on a new tab.' : '');
   byId('record').textContent = library.recording ? 'Stop and clear history' : 'Record history this session';
   byId('record').dataset.action = library.recording ? 'history-off' : 'history-on';
   byId('clear').hidden = !library.history.length && !next.canReopen;
@@ -1438,7 +1479,8 @@ function render(next, failed) {
   if (showRestore) {
     const n = Number(sessionInfo.tabCount) || 0;
     byId('sessionRestoreText').textContent =
-      'Previous session available (' + n + (n === 1 ? ' tab' : ' tabs') + ', restored suspended until opened).';
+      n === 1 ? 'You had 1 tab open last time. It loads only when you open it.'
+        : 'You had ' + n + ' tabs open last time. Each one loads only when you open it.';
   }
   // Split View controls & live status announcement.
   const splitTarget = next.split ? (next.readers ?? []).find(r => r.id === next.split) : null;
@@ -1448,26 +1490,10 @@ function render(next, failed) {
   splitBtn.setAttribute('aria-pressed', String(Boolean(splitTarget)));
   splitBtn.title = (splitTarget ? 'Close split view' : 'Split view') + ' (' + shiftMod + 'S)';
   splitBtn.setAttribute('aria-label', splitTarget ? 'Close split view' : 'Split view');
-  const showSplitBar = Boolean(splitTarget) && !panel && !library;
-  byId('splitBar').hidden = !showSplitBar;
-  if (showSplitBar) {
-    const leftName = current?.title || 'Primary tab';
-    const rightName = splitTarget.title || 'Secondary tab';
-    byId('splitStatus').textContent = 'Split view: ' + leftName + ' and ' + rightName;
-  } else {
-    byId('splitStatus').textContent = '';
-  }
+  renderSplit();
   const sp = next.sitePrefs ?? {};
-  const highContrast = next.theme === 'contrast';
-  const darkenBtn = byId('darkenButton');
-  darkenBtn.hidden = !web || panel || privateTab;
-  darkenBtn.disabled = highContrast || Boolean(sp.currentCanvas);
-  darkenBtn.setAttribute('aria-pressed', String(Boolean(!highContrast && !sp.currentCanvas && sp.currentDarkened)));
-  darkenBtn.title = highContrast
-    ? 'Darken page is disabled in High Contrast theme'
-    : sp.currentCanvas
-      ? 'Darken page is disabled on canvas apps'
-      : 'Darken page for this site';
+  byId('darkenButton').hidden = !web || panel || privateTab;
+  renderDarken();
   byId('sendStudio').hidden = !next.canSendStudio || panel;
   const showHandoff = Boolean(sp.currentHost && sp.handoffReason && !panel && !next.libraryOpen);
   byId('handoffBar').hidden = !showHandoff;
@@ -1748,6 +1774,13 @@ document.addEventListener('keydown', event => {
     event.preventDefault();
   }
 });
+// The window calls this for keys it received while a page had the focus, and
+// for its menu. An open dialog keeps its keys, as it does for real ones.
+window.pressKey = (key, shiftKey) => {
+  const target = document.querySelector('dialog[open]') ?? document.activeElement ?? document.body;
+  const event = new KeyboardEvent('keydown', {key, shiftKey, ctrlKey: true, bubbles: true, cancelable: true});
+  if (target.dispatchEvent(event) && key === 'z') document.execCommand(shiftKey ? 'redo' : 'undo');
+};
 send('ready');
 </script>
 </body>

@@ -44,7 +44,7 @@ In [JSON Studio](developer-tools.md#json-studio), use these keys while working i
 
 ## Browser
 
-These shortcuts apply only while the separate **QuireHut Browser** window has focus. In the main QuireHut window, ⌘K / Ctrl+K stays reserved for **Find a tool** and ⌘H / Ctrl+H stays reserved for **Markdown: replace**.
+These shortcuts apply only while the separate **QuireHut Browser** window has focus. In the main QuireHut window, ⌘K / Ctrl+K stays reserved for **Find a tool** and ⌘H / Ctrl+H stays reserved for **Markdown: replace**. On Windows, click the Browser toolbar first when a page has the focus. On a Mac, ⌘H opens the Library here, so hide the window from the Dock instead.
 
 | Action | macOS | Windows and Linux |
 | --- | --- | --- |
@@ -61,6 +61,7 @@ These shortcuts apply only while the separate **QuireHut Browser** window has fo
 | Bookmark page | ⌘D | Ctrl+D |
 | Open Library (bookmarks and history) | ⌘H | Ctrl+H |
 | Open Tabs and resources | ⌘⇧A | Ctrl+Shift+A |
+| Open or close split view | ⌘⇧S | Ctrl+Shift+S |
 | Zoom in / out / reset | ⌘+ / ⌘- / ⌘0 | Ctrl++ / Ctrl+- / Ctrl+0 |
 | Close panel, find bar, or cancel review | Escape | Escape |
 

@@ -90,6 +90,8 @@ pub(super) struct Readers<V> {
     pub slots: Vec<Tab<V>>,
     active: u64,
     pub split: Option<u64>,
+    /// The current tab is the right pane of the split.
+    flipped: bool,
     last: u64,
     closed: Vec<Url>,
     pub(super) scheduler: resources::Scheduler,
@@ -101,6 +103,7 @@ impl<V> Default for Readers<V> {
             slots: vec![Tab::blank(1, false)],
             active: 1,
             split: None,
+            flipped: false,
             last: 1,
             closed: vec![],
             scheduler: resources::Scheduler::default(),
@@ -129,6 +132,30 @@ impl<V> Readers<V> {
     pub fn split_tab(&self) -> Option<&Tab<V>> {
         let id = self.split?;
         self.slots.iter().find(|t| t.id == id && t.id != self.active)
+    }
+    /// The two visible tabs, left one first.
+    pub fn panes(&self) -> Option<(&Tab<V>, &Tab<V>)> {
+        let (current, other) = (self.active(), self.split_tab()?);
+        Some(if self.flipped {
+            (other, current)
+        } else {
+            (current, other)
+        })
+    }
+    /// Makes a tab current. A pane that is already visible stays on its side.
+    fn focus(&mut self, id: u64) {
+        if self.split == Some(id) {
+            self.split = Some(self.active);
+            self.flipped = !self.flipped;
+        }
+        self.active = id;
+        self.sanitize_split();
+    }
+    /// Makes the pane that shows this document current.
+    pub fn focus_document(&mut self, document: u64) {
+        if let Some(id) = self.split_tab().filter(|t| t.document == document).map(|t| t.id) {
+            self.focus(id);
+        }
     }
     fn sanitize_split(&mut self) {
         let Some(split_id) = self.split else {
@@ -163,6 +190,7 @@ impl<V> Readers<V> {
             })
             .map(|t| t.id);
         self.split = candidate;
+        self.flipped = false;
         self.split.is_some()
     }
     pub fn set_split(&mut self, id: u64) -> bool {
@@ -171,6 +199,7 @@ impl<V> Readers<V> {
         }
         let active_private = self.active().private;
         if self.slots.iter().any(|t| t.id == id && t.private == active_private) {
+            self.flipped &= self.split.is_some();
             self.split = Some(id);
             true
         } else {
@@ -441,15 +470,10 @@ impl<V> Tabs<V> {
             "suspend-tab" if !current && !split_member && !t.private && t.loaded() && t.restorable().is_some() => {
                 t.suspend();
             }
-            "wake-tab" => {
+            "select-tab" | "wake-tab" => {
                 t.suspended = false;
                 t.inactive_since = None;
-                let old_active = self.readers.active;
-                if self.readers.split == Some(id) {
-                    self.readers.split = Some(old_active);
-                }
-                self.readers.active = id;
-                self.readers.sanitize_split();
+                self.readers.focus(id);
                 self.reveal();
             }
             "split-tab" => {
@@ -473,17 +497,6 @@ impl<V> Tabs<V> {
                 let private = t.private;
                 self.start(private);
                 return Some(url);
-            }
-            "select-tab" => {
-                t.inactive_since = None;
-                t.suspended = false;
-                let old_active = self.readers.active;
-                if self.readers.split == Some(id) {
-                    self.readers.split = Some(old_active);
-                }
-                self.readers.active = id;
-                self.readers.sanitize_split();
-                self.reveal();
             }
             "close-tab" => {
                 if let Some(url) = t.restorable() {
@@ -560,12 +573,14 @@ impl<V> Tabs<V> {
         }
         let active_id = created_ids[saved.active.min(created_ids.len() - 1)];
         self.readers.active = active_id;
+        self.readers.flipped = false;
         self.readers.split = saved.split.and_then(|(a, b)| {
             let left = *created_ids.get(a)?;
             let right = *created_ids.get(b)?;
             if left == active_id && right != active_id {
                 Some(right)
             } else if right == active_id && left != active_id {
+                self.readers.flipped = true;
                 Some(left)
             } else {
                 None
@@ -834,6 +849,42 @@ mod tests {
         assert_eq!(tabs.readers.split, None);
         assert_eq!(tabs.readers.active().id, 1);
         let _ = priv_id;
+    }
+
+    #[test]
+    fn choosing_a_visible_pane_never_moves_it() {
+        let mut tabs = Tabs::<()>::default();
+        tabs.readers
+            .active_mut()
+            .commit((), 11, Url::parse("https://docs.example.org/a").unwrap(), None);
+        tabs.start(false);
+        tabs.readers
+            .active_mut()
+            .commit((), 12, Url::parse("https://wiki.example.org/b").unwrap(), None);
+        tabs.reveal();
+        let sides = |tabs: &Tabs<()>| tabs.readers.panes().map(|(left, right)| (left.id, right.id));
+        assert_eq!(sides(&tabs), None);
+        tabs.readers.toggle_split();
+        assert_eq!(sides(&tabs), Some((2, 1)));
+
+        tabs.readers.focus_document(99);
+        assert_eq!(tabs.readers.active().id, 2);
+        tabs.readers.focus_document(11);
+        assert_eq!(tabs.readers.active().id, 1);
+        assert_eq!(sides(&tabs), Some((2, 1)));
+        tabs.tab("select-tab", 2);
+        assert_eq!(sides(&tabs), Some((2, 1)));
+
+        // Swapping is the one action that moves them.
+        tabs.readers.swap_split();
+        assert_eq!(sides(&tabs), Some((1, 2)));
+
+        // A split that is opened again starts with the current tab on the left.
+        tabs.tab("select-tab", 2);
+        assert_eq!(sides(&tabs), Some((1, 2)));
+        tabs.readers.close_split();
+        tabs.readers.toggle_split();
+        assert_eq!(sides(&tabs), Some((2, 1)));
     }
 
     #[test]

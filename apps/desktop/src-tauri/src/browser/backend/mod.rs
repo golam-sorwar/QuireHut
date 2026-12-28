@@ -212,6 +212,8 @@ pub trait NativeSession {
     #[cfg(not(target_os = "linux"))]
     fn set_bounds(&self, rect: wry::Rect) -> std::result::Result<(), BackendError>;
     fn set_zoom(&self, level: f64);
+    /// Darkens pages of these sites, now and after each navigation.
+    fn set_darkened(&self, hosts: &[String]);
     fn set_muted(&self, muted: bool);
     fn muted(&self) -> bool;
     fn set_writing_enabled(&self, enabled: bool);
