@@ -196,6 +196,8 @@ jobs:
           NODE
       - name: Repository rules and routing tests
         run: |
+          # This job does not install the pinned compiler. Packaging tests use the runner's default compiler.
+          unset RUSTUP_TOOLCHAIN
           node scripts/rules.mjs
           node scripts/check-agent-docs.mjs
           node --test .github/*.test.mjs tests/fixtures/*.test.mjs

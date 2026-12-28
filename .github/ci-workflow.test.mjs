@@ -307,6 +307,37 @@ test('every test of the packages runs in CI, and packaging also on Windows and M
   match(jobsOf(workflow).test, /^    defaults:\n      run:\n        shell: bash\n/m);
 });
 
+test('scope checks use the default compiler and keep the pinned compiler for builds', (t) => {
+  const step = stepsOf(jobsOf(workflow).scope).find((s) => s.startsWith('      - name: Repository rules and routing tests\n'));
+  ok(step);
+  const script = step
+    .split('        run: |\n')[1]
+    .split('\n')
+    .map((line) => line.replace(/^          /, ''))
+    .join('\n');
+  const dir = mkdtempSync(join(tmpdir(), 'scope compiler '));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const log = join(dir, 'calls');
+  writeFileSync(
+    join(dir, 'node'),
+    '#!/bin/bash\nprintf "%s|%s\\n" "${RUSTUP_TOOLCHAIN+set}" "$*" >> "$SCOPE_LOG"\n',
+    { mode: 0o755 },
+  );
+  const result = spawnSync('bash', ['--noprofile', '--norc', '-e', '-o', 'pipefail', '-c', script], {
+    cwd: dir,
+    encoding: 'utf8',
+    env: { ...process.env, PATH: dir + delimiter + process.env.PATH, RUSTUP_TOOLCHAIN: '1.100.1', SCOPE_LOG: log },
+  });
+  strictEqual(result.status, 0, result.stderr);
+  deepStrictEqual(readFileSync(log, 'utf8').trim().split('\n'), [
+    '|scripts/rules.mjs',
+    '|scripts/check-agent-docs.mjs',
+    '|--test .github/*.test.mjs tests/fixtures/*.test.mjs',
+  ]);
+  match(workflow.split('\njobs:\n')[0], /^env:\n(?:(?: .*)?\n)*?  RUSTUP_TOOLCHAIN: 1\.100\.1\n/m);
+  ok(!/RUSTUP_TOOLCHAIN/.test(workflow.replace(step, '').split('\njobs:\n')[1]));
+});
+
 test('nothing in a pull request can save a cache', () => {
   for (const file of ['ci', 'site']) {
     const source = readFileSync(`.github/workflows/${file}.yml`, 'utf8');
