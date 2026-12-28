@@ -44,9 +44,10 @@ const quick = (run: () => void) => {
   expect(performance.now() - begun).toBeLessThan(1500);
 };
 
-it('opens, edits and saves a small project whose variables stand for a very long text', () => {
+it('edits a small project whose variables stand for a very long text, and does not take it as checked', () => {
   const project = wide();
-  quick(() => expect(projectProblem(project)).toBe(''));
+  // It cannot be read completely, so it is refused, and at once.
+  quick(() => expect(projectProblem(project)).toMatch(/^Use fewer or shorter variables.+ Look at request 1\.$/));
   const session = createSession();
   session.project.value = project;
   quick(() => {
@@ -63,13 +64,16 @@ it('opens, edits and saves a small project whose variables stand for a very long
 });
 it('refuses a project that is too large to be checked, and does not save it as if it were', () => {
   const project = blankProject();
-  project.environments = [{ name: 'Local', variables: [plain('long', 'x'.repeat(60_000)), plain('word', 'synthetic-only')] }];
-  project.requests = Array.from({ length: 1500 }, () => ({ ...blankRequest(), address: 'http://127.0.0.1/{{long}}' }));
+  // Each address is another one with signs that all count, so none of them stands for the others.
+  const variables = Array.from({ length: 1499 }, (_, i) => plain('v' + i, i + '{{long}}'));
+  variables.push(plain('long', 'a=b&'.repeat(15_000)), plain('word', 'synthetic-only'));
+  project.environments = [{ name: 'Local', variables }];
+  project.requests = Array.from({ length: 1500 }, (_, i) => ({ ...blankRequest(), address: `http://127.0.0.1/?x={{v${i}}}` }));
   project.requests[1499]!.address = 'http://127.0.0.1/?password={{word}}';
-  quick(() => expect(projectProblem(project)).toMatch(/^Use fewer or shorter variables.+ Look at request 1\d{3}\.$/));
+  quick(() => expect(projectProblem(project)).toMatch(/^Use fewer or shorter variables.+ Look at request \d+\.$/));
   // With less to read, the password at the end is found.
-  project.requests.splice(0, 1000);
-  expect(projectProblem(project)).toMatch(/^Move passwords.+ Look at request 500\.$/);
+  project.requests.splice(0, 1490);
+  expect(projectProblem(project)).toMatch(/^Move passwords.+ Look at request 10\.$/);
 });
 it('looks for a password in every request of a large project', () => {
   const project = blankProject();

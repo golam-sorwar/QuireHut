@@ -4,6 +4,7 @@ import type { ApiRequest } from '@/bindings/ApiRequest';
 import { checkedReply, evaluate, withCaptured, type Reply } from './checks';
 import { sendApi } from './dispatch';
 import { pastedField, prepare, readyRequest, projectProblem, sensitive, type Secrets } from './request';
+import { basicSignIns, readerOf } from './variables';
 
 export function rearrange(project: ApiProject, from: number, to?: number) {
   function move<T>(list: T[] | undefined, blank: () => T) {
@@ -71,6 +72,7 @@ export function reviewRun(project: ApiProject, environment: number, indices: num
   const hosts = new Set<string>(),
     changes = new Set<string>();
   const slots = new Set(env.variables.filter((f) => f.kind === 'secret').map((f) => f.name.trim()));
+  const signIns = basicSignIns(project);
   const reviewed = new Set<Row>();
   for (const record of rows) {
     if (reviewed.has(record)) continue;
@@ -80,10 +82,11 @@ export function reviewRun(project: ApiProject, environment: number, indices: num
       if (!name || slots.has(name) || sensitive(name) || pastedField({ kind: 'plain', name, value }))
         throw Error('A table field may contain a secret. Remove that column and use a secret variable.');
     const scope = withCaptured(env, fields);
+    const reader = readerOf(scope, secrets, signIns);
     const pending = new Set<string>();
     for (const index of indices) {
       const request = readyRequest(project, index);
-      const prepared = prepare(request, scope, secrets);
+      const prepared = prepare(request, scope, secrets, reader());
       if (prepared.missing.some((name) => !pending.has(name)))
         throw Error('A variable is missing. Set it in the chosen environment or add a matching column.');
       if (prepared.problems.length) throw Error(prepared.problems[0]);
@@ -124,15 +127,17 @@ export async function runRows(
   const report: RunResult[] = [];
   let next = 0,
     halted = false;
+  const signIns = basicSignIns(project);
   const done = () => halted || stopped();
   async function lane() {
     while (next < rows.length && !done()) {
       const row = next++;
       const scope = withCaptured(project.environments[environment]!, new Map(Object.entries(rows[row]!)));
+      const reader = readerOf(scope, secrets, signIns);
       for (const index of indices) {
         if (done()) return;
         const request = readyRequest(project, index);
-        const input = prepare(request, scope, secrets);
+        const input = prepare(request, scope, secrets, reader());
         const rules = project.checks?.[index] ?? [];
         for (const rule of rules)
           if (rule.kind === 'capture')
