@@ -7,6 +7,7 @@ use tauri::Url;
 pub(super) struct Tab<V> {
     pub id: u64,
     pub private: bool,
+    label: String,
     pinned: bool,
     keep: bool,
     inactive_since: Option<Instant>,
@@ -23,6 +24,7 @@ impl<V> Tab<V> {
         Self {
             id,
             private,
+            label: String::new(),
             pinned: false,
             keep: false,
             inactive_since: None,
@@ -105,6 +107,21 @@ impl<V> Readers<V> {
         self.active = self.last;
         self.slots.push(Tab::blank(self.last, private));
     }
+    // Give the replacement a fresh identity before dropping the view. Queued
+    // callbacks from the old session must never target its replacement.
+    fn replace_with_blank(&mut self, index: usize) {
+        let old = &self.slots[index];
+        self.last += 1;
+        if self.active == old.id {
+            self.active = self.last;
+        }
+        self.slots[index] = Tab {
+            pinned: old.pinned,
+            keep: old.keep,
+            zoom: old.zoom,
+            ..Tab::blank(self.last, old.private)
+        };
+    }
     pub fn can_reopen(&self) -> bool {
         !self.closed.is_empty()
     }
@@ -135,22 +152,23 @@ impl<V> Readers<V> {
             .iter()
             .map(|t| {
                 let current = focused && self.active == t.id;
-                let origin = t.project.as_ref().map(|p| p.origin());
+                let hidden = t.private && !current;
+                let shared = current || (!private && !t.private);
+                let label = if shared { t.label.as_str() } else { "" };
+                let origin = t.project.as_ref().filter(|_| !hidden).map(|p| p.origin());
                 let live = t.project.as_ref().is_some_and(|p| p.live());
                 let muted = t.project.as_ref().is_some_and(|p| p.muted());
-                let download = if (private || t.private) && !current {
-                    None
-                } else {
-                    t.project.as_ref().map(|p| p.download())
-                };
-                let title = if live {
+                let download = t.project.as_ref().filter(|_| shared).map(|p| p.download());
+                let title = if hidden {
+                    "Private tab".to_owned()
+                } else if live {
                     origin.clone().unwrap_or_else(|| "Website".into())
                 } else if origin.is_some() {
                     format!("Session {}", t.id)
                 } else {
                     t.url().and_then(Url::host_str).unwrap_or("New tab").to_owned()
                 };
-                serde_json::json!({"id":t.id.to_string(),"title":title,"local":origin.is_some()&&!live,"origin":origin,
+                serde_json::json!({"id":t.id.to_string(),"title":title,"label":label,"local":origin.is_some()&&!live,"origin":origin,
                 "live":live,"muted":muted,"download":download,
                 "current":current,"private":t.private,"pinned":t.pinned,"keep":t.keep,
                 "loaded":t.loaded(),"blank":!t.loaded()&&t.url().is_none(),"eligible":t.eligible(current)})
@@ -167,8 +185,34 @@ pub(super) enum Command {
     Resources(resources::Setting),
     Zoom(i32),
     Tab(&'static str, u64),
+    Label(u64, String),
 }
+
+fn identifier(value: &str) -> Option<u64> {
+    let n = value.parse::<u64>().ok()?;
+    (n != 0 && n.to_string() == value).then_some(n)
+}
+
+fn session_label(value: &str) -> Option<&str> {
+    if value.chars().any(|c| {
+        c.is_control()
+            || matches!(c, '\u{061c}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{206f}' | '\u{feff}')
+    }) {
+        return None;
+    }
+    let label = value.trim();
+    (label.chars().count() <= 40).then_some(label)
+}
+
 pub(super) fn parse(text: &str) -> Option<Command> {
+    if let Some(input) = text.strip_prefix("label-tab:") {
+        // A decimal u64, separator and up to 40 four-byte characters.
+        if input.len() > 20 + 1 + 40 * 4 {
+            return None;
+        }
+        let (id, value) = input.split_once(':')?;
+        return Some(Command::Label(identifier(id)?, session_label(value)?.to_owned()));
+    }
     if text.len() > 48 {
         return None;
     }
@@ -186,14 +230,12 @@ pub(super) fn parse(text: &str) -> Option<Command> {
         "zoom-reset" => Command::Zoom(0),
         _ => {
             let (action, id) = text.split_once(':')?;
-            let n = id.parse::<u64>().ok()?;
-            if n == 0 || n.to_string() != id {
-                return None;
-            }
+            let n = identifier(id)?;
             if matches!(action, "visit-bookmark" | "visit-history" | "forget-bookmark") {
                 return Some(Command::Saved(text.into()));
             }
             let op = [
+                "reset-tab",
                 "pin-tab",
                 "mute-tab",
                 "keep-tab",
@@ -235,6 +277,40 @@ impl<V> Tabs<V> {
         self.start(false);
         Some(url)
     }
+    fn session_index(&self, id: u64) -> Option<usize> {
+        if !self.resources || self.dialog || self.library_open {
+            return None;
+        }
+        let active = self.readers.active();
+        self.readers.slots.iter().position(|tab| {
+            tab.id == id
+                && tab.project.is_some()
+                && ((!active.private && !tab.private) || (self.in_reader() && active.id == id))
+        })
+    }
+    pub fn label(&mut self, id: u64, label: String) {
+        if let Some(index) = self.session_index(id) {
+            self.readers.slots[index].label = label;
+        }
+    }
+    fn reset_index(&self, id: u64) -> Option<usize> {
+        let index = self.session_index(id)?;
+        let session = self.readers.slots[index].project.as_ref()?;
+        (!session.downloading()).then_some(index)
+    }
+    pub fn can_reset_session(&self, id: u64) -> bool {
+        self.reset_index(id).is_some()
+    }
+    // Called only on confirmation. Recheck the target and transfer state
+    // before discarding the entire temporary store, including navigation.
+    pub fn reset_session(&mut self, id: u64) {
+        let Some(index) = self.reset_index(id) else { return };
+        let current = self.in_reader() && self.readers.active == id;
+        self.readers.replace_with_blank(index);
+        if current {
+            self.reveal();
+        }
+    }
     // Return a destination to review on duplicate or when waking an unloaded tab.
     pub fn tab(&mut self, op: &str, id: u64) -> Option<Url> {
         let index = self.readers.slots.iter().position(|t| t.id == id)?;
@@ -268,8 +344,11 @@ impl<V> Tabs<V> {
                     slots.swap(index, other);
                 }
             }
-            "duplicate-tab" => {
-                let url = t.project.as_ref().map(|p| &p.start).or_else(|| t.url())?.clone();
+            "duplicate-tab" if current || !t.private => {
+                let url = match &t.project {
+                    Some(project) => project.duplicate_url()?,
+                    None => t.url()?.clone(),
+                };
                 let private = t.private;
                 self.start(private);
                 return Some(url);
@@ -314,6 +393,99 @@ impl<V> Tabs<V> {
 mod tests {
     use super::*;
     use std::rc::Rc;
+
+    #[test]
+    fn session_commands_accept_one_canonical_tab_and_a_short_plain_label() {
+        assert!(matches!(parse("reset-tab:3"), Some(Command::Tab("reset-tab", 3))));
+        assert!(matches!(parse("label-tab:9:  দল: 🪴  "), Some(Command::Label(9, text)) if text == "দল: 🪴"));
+        assert!(matches!(parse("label-tab:9:"), Some(Command::Label(9, text)) if text.is_empty()));
+        let maximum = "🪴".repeat(40);
+        let full = format!("label-tab:{}:{maximum}", u64::MAX);
+        assert!(matches!(parse(&full), Some(Command::Label(u64::MAX, text)) if text == maximum));
+        for bad in [
+            "reset-tab:01",
+            "reset-tab:3:4",
+            "label-tab:0:x",
+            "label-tab:+1:x",
+            "label-tab:01:x",
+            "label-tab:1",
+            "label-tab:1:\n",
+            "label-tab:1:a\u{202e}b",
+            "label-tab:1:a\u{061c}b",
+            "label-tab:1:a\u{2066}b",
+            &format!("label-tab:1:{}", "a".repeat(41)),
+        ] {
+            assert!(parse(bad).is_none());
+        }
+    }
+
+    #[test]
+    fn inactive_private_tabs_never_report_or_duplicate_their_site_or_name() {
+        let mut tabs = Tabs::default();
+        tabs.readers.active_mut().label = "Work".into();
+        tabs.start(true);
+        let url = Url::parse("https://private.example.org/path").unwrap();
+        let private = tabs.readers.active_mut();
+        private.label = "Personal".into();
+        private.commit((), 7, url, None);
+        tabs.reveal();
+        let visible = tabs.readers.describe(true);
+        assert_eq!(visible[0]["label"], "");
+        assert_eq!(visible[1]["label"], "Personal");
+        assert_eq!(visible[1]["title"], "private.example.org");
+        assert_eq!(tabs.readers.describe(false)[1]["label"], "");
+        tabs.tab("select-tab", 1);
+        let hidden = tabs.readers.describe(true);
+        assert_eq!(hidden[0]["label"], "Work");
+        assert_eq!(hidden[1]["label"], "");
+        assert_eq!(hidden[1]["title"], "Private tab");
+        assert!(hidden[1]["origin"].is_null());
+        assert!(tabs.tab("duplicate-tab", 2).is_none());
+        assert_eq!(tabs.readers.slots.len(), 2);
+    }
+
+    #[test]
+    fn reset_is_never_an_alternate_way_to_close_an_ordinary_reader() {
+        let mut tabs = Tabs::default();
+        let url = Url::parse("https://example.org/help").unwrap();
+        tabs.readers.active_mut().commit((), 7, url.clone(), None);
+        tabs.reveal();
+        tabs.resources = true;
+        assert!(!tabs.can_reset_session(1));
+        tabs.reset_session(1);
+        tabs.label(1, "test".into());
+        assert_eq!(tabs.readers.active().id, 1);
+        assert!(tabs.readers.active().label.is_empty());
+        assert_eq!(tabs.readers.active().url(), Some(&url));
+    }
+
+    #[test]
+    fn replacing_a_slot_preserves_only_tab_preferences_and_invalidates_old_events() {
+        let mut tabs = Tabs::default();
+        tabs.start(true);
+        tabs.tab("pin-tab", 2);
+        tabs.tab("keep-tab", 2);
+        let view = Rc::new(1);
+        let weak = Rc::downgrade(&view);
+        let old = tabs.readers.active_mut();
+        old.zoom = 140;
+        old.label = "Temporary".into();
+        old.commit(view, 8, Url::parse("https://example.org").unwrap(), None);
+        tabs.readers.replace_with_blank(0);
+        let new = tabs.readers.active();
+        assert_eq!(new.id, 3);
+        assert!(new.private && new.pinned && new.keep);
+        assert_eq!(new.zoom, 140);
+        assert!(new.label.is_empty() && new.url().is_none() && !new.loaded());
+        assert!(weak.upgrade().is_none());
+        assert!(!tabs.readers.can_reopen());
+        tabs.tab("close-tab", 2);
+        assert_eq!(tabs.readers.slots.len(), 2);
+        tabs.readers.replace_with_blank(1);
+        assert_eq!(tabs.readers.active().id, 3);
+        assert_eq!(tabs.readers.slots[1].id, 4);
+    }
+
     #[test]
     fn only_safe_inactive_tabs_release_and_restore_by_review() {
         let mut tabs = Tabs::default();

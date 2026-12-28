@@ -122,7 +122,7 @@
   let revision = 0, target = null, undo = null, pending = false;
   get('home').before(scratch);
   const closeDraft = get('closeDraft');
-  window.checkDraft = (mode = 'window') => {
+  window.checkDraft = (mode = 'window', session = '') => {
     if (closeDraft.open) return;
     if (mode === 'window' && !draft.value.length) return emit('discard-draft');
     const project = mode === 'project' || mode === 'projects';
@@ -153,6 +153,12 @@
     }
     get('keepDraft').textContent = reload ? 'Keep editing' : 'Keep open';
     get('discardDraft').textContent = downloading ? 'Stop and close' : reload ? 'Discard and reload' : 'Discard and close';
+    if (mode === 'reset-session') {
+      get('closeDraftTitle').textContent = 'Reset this session?';
+      get('closeDraftMessage').textContent = session + ' will return to a blank tab. This ends sign-ins and clears cookies, site data and unsaved changes for every site in this tab. Other tabs and saved files stay intact.';
+      get('keepDraft').textContent = 'Keep session';
+      get('discardDraft').textContent = 'Reset session';
+    }
     // Escape should keep the draft, even if the previous prompt was discarded.
     closeDraft.returnValue = '';
     closeDraft.showModal();

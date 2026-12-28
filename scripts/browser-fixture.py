@@ -23,6 +23,13 @@ reports connections even if a WebSocket handshake or TLS negotiation fails.
 For a stale selection, enable the delayed edit before selecting the sentence.
 Open Rewrite, wait for the page edit, and check that Replace leaves it intact.
 
+Sign in as Admin, enter the same HTTPS address and choose Browse in this tab.
+Expect one tab with Admin in all four fields. Repeat with New session and
+expect Guest. Choose Student. In Resources, name the second session, cancel
+a reset and verify Student remains. Confirm Reset session, then visit the
+same page from the blank tab. Expect Guest. Reload the first tab and check
+that Admin remains. Avoid real credentials and accounts for these checks.
+
 Open Download checks or visit https://sample.example.org/downloads in the
 isolated test network. Save known text and compare all 28 bytes to DOWNLOAD
 below. Try an existing filename, check the original and retry with a new name.

@@ -157,6 +157,9 @@ impl<V> Default for Tabs<V> {
 impl<V> Tabs<V> {
     fn prompt(&self, action: &Action) -> Option<&'static str> {
         match action {
+            Action::Reader(readers::Command::Tab("reset-tab", id)) if self.can_reset_session(*id) => {
+                Some("reset-session")
+            }
             Action::Exit
                 if self
                     .readers
@@ -690,6 +693,8 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                 };
                 let Some(project) = &t.project else { return };
                 let status = project.status();
+                let redirected = project.session.take_origin_change() && project.live();
+                let visible = !t.private || (tabs.in_reader() && tabs.readers.active().id == id);
                 if project.session.changed() && !t.private && !status.failed {
                     if let Some(url) = &status.url {
                         library.visit(url);
@@ -710,6 +715,11 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                     || tabs.library_open
                     || tabs.resources
                 {
+                    if redirected && visible {
+                        let origin = status.url.as_ref().map(|url| url.origin().ascii_serialization());
+                        let update = serde_json::json!({"id":id.to_string(),"origin":origin});
+                        let _ = toolbar.evaluate_script(&format!("window.updateOrigin?.({update})"));
+                    }
                     return;
                 }
                 let update = serde_json::json!({"id":id.to_string(),"nav":nav.snapshot(&tabs),"saved": !tabs.private() && library.saved(status.url.as_ref())});
@@ -771,10 +781,18 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                 return;
             }
             if let Some(mode) = tabs.prompt(&action) {
+                let session = match &action {
+                    Action::Reader(readers::Command::Tab("reset-tab", id)) => {
+                        let Some(tab) = tabs.readers.slots.iter().find(|t| t.id == *id) else { return };
+                        let Some(project) = &tab.project else { return };
+                        format!("Session {id} · {}", project.origin())
+                    }
+                    _ => String::new(),
+                };
                 tabs.dialog = true;
                 if host.layout(&toolbar, &tabs).is_err()
                     || toolbar
-                        .evaluate_script(&format!("window.checkDraft('{mode}')"))
+                        .evaluate_script(&format!("window.checkDraft('{mode}', {})", serde_json::json!(session)))
                         .is_err()
                 {
                     tabs.dialog = false;
@@ -782,6 +800,10 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                 } else {
                     pending = Some(action);
                 }
+                return;
+            }
+            // Only a matching confirmation may reach the destructive handler.
+            if matches!(action, Action::Reader(readers::Command::Tab("reset-tab", _))) {
                 return;
             }
             action
@@ -810,10 +832,10 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
         let interrupts = match &action {
             Action::Reader(readers::Command::Tab(op, id)) => {
                 matches!(*op, "select-tab" | "duplicate-tab")
-                    || (*op == "close-tab" && tabs.in_reader() && tabs.readers.active().id == *id)
+                    || (matches!(*op, "close-tab" | "reset-tab") && tabs.in_reader() && tabs.readers.active().id == *id)
             }
             Action::Close(p) => tabs.selected == Some(*p),
-            Action::Reader(readers::Command::Resources(_)) => false,
+            Action::Reader(readers::Command::Resources(_) | readers::Command::Label(..)) => false,
             Action::Reader(_) | Action::Open(_) | Action::Resources | Action::Reload => true,
             _ => false,
         };
@@ -847,6 +869,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
             Action::Navigate(req) => nav.handle(req, &mut tabs, &mut library, &host, &proxy, |html, id| {
                 host.build(Document::Fixture(Page::Web), Some(proxy.clone()), Some((html, id)))
             }),
+            Action::Reader(readers::Command::Tab("reset-tab", id)) => tabs.reset_session(id),
             Action::Reader(cmd) => nav.controls(cmd, &mut tabs, &mut library),
             Action::Reload if tabs.selected == Some(Page::Web) => nav.reload(&mut tabs),
             Action::Open(p) => {

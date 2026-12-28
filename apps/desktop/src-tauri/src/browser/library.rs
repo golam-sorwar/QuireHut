@@ -24,7 +24,7 @@ type Result<T> = std::result::Result<T, &'static str>;
 
 // Restrict saved paths more than ordinary navigation. Encoded segments,
 // invitation links and opaque identifiers may carry access to a private page.
-fn opaque(segment: &str) -> bool {
+pub(super) fn opaque(segment: &str) -> bool {
     let lower = segment.to_ascii_lowercase();
     segment.len() > 48
         || !segment

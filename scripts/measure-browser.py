@@ -2,7 +2,8 @@
 
 Run with xdotool on PATH and 100% scaling. The default opens the normal
 toolbar and tests lazy tabs without making requests. --project checks two
-synthetic roles against a local server. --fixtures requires browser-fixtures.
+synthetic roles against a local server. Add --reset-session to exercise the
+trusted session reset controls. --fixtures requires browser-fixtures.
 Transition times include X11 input delivery and native window-title observation.
 Neither the readiness handshake nor a title change measures time to first paint.
 Output is JSON lines. A cycle includes a full helper restart. Example:
@@ -157,7 +158,7 @@ def production_check(process, window, cycle, samples):
     report(cycle=cycle, stage="return-to-neighbour", recovered_ms=recovered)
 
 
-def project_check(process, window, cycle):
+def project_check(process, window, cycle, reset):
     """Exercise two live stores through the native UI on an isolated display."""
     def click(left, top):
         x("mousemove", "--window", window, str(left), str(top), "click", "1")
@@ -200,6 +201,27 @@ def project_check(process, window, cycle):
                    view_created_ms=round((monotonic() - begin) * 1000))
             verify("Guest", reload=True)
 
+        def reset_second(confirm):
+            # Two ordinary tabs. Filter by the temporary name, then traverse
+            # Switch, Move left, Pin, Session without relying on row widths.
+            click(950, 84)
+            check_window(process, "Resources", 2)
+            sleep(0.35)
+            x("type", "--delay", "18", "Session 2")
+            x("key", "Down", "Tab", "Tab", "Tab", "Return")
+            sleep(0.25)
+            x("key", "Tab", "Tab", "Tab", "Return")
+            sleep(0.35)
+            if confirm:
+                x("key", "Tab", "Return")
+                check_window(process, "New tab", 1)
+            else:
+                x("key", "Escape")
+                sleep(0.25)
+                click(950, 84)
+                check_window(process, "Project session", 2)
+            sleep(0.25)
+
         try:
             address = receive("ready")["url"]
             click(350, 84)
@@ -228,6 +250,30 @@ def project_check(process, window, cycle):
             sleep(0.25)
             click(488, 224)
             verify("Student", reload=True)
+            if reset:
+                click(350, 84)
+                x("key", "ctrl+1")
+                sleep(0.25)
+                click(92, 224)
+                verify("Admin")
+                click(350, 84)
+                x("key", "ctrl+2")
+                sleep(0.25)
+                reset_second(False)
+                click(488, 224)
+                verify("Student", reload=True)
+                reset_second(True)
+                click(350, 84)
+                x("key", "ctrl+a")
+                x("type", "--delay", "12", address)
+                x("key", "Return")
+                approve(1)
+                click(350, 84)
+                x("key", "ctrl+1")
+                sleep(0.25)
+                click(488, 224)
+                verify("Admin", reload=True)
+                report(cycle=cycle, stage="session-reset", cancelled="Student", reset="Guest", retained="Admin")
             if select.select([server.stdout], [], [], 0.5)[0]:
                 raise RuntimeError("Unexpected traffic after the project check")
             report(cycle=cycle, stage="isolated-project", roles=2, secondary_requests=0)
@@ -261,7 +307,7 @@ def run(options, cycle, home):
         measure(cycle, "blank", options.samples)
 
         if options.project:
-            project_check(process, window, cycle)
+            project_check(process, window, cycle, options.reset_session)
             measure(cycle, "two-project-sessions", options.samples)
         elif options.fixtures:
             def open_tab(page, count):
@@ -328,11 +374,14 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--project", action="store_true", help="Use a Linux project-preview build and two local sign-ins")
     mode.add_argument("--fixtures", action="store_true", help="Exercise the browser-fixtures build's practice tabs")
+    parser.add_argument("--reset-session", action="store_true", help="Test cancellation and reset in --project")
     parser.add_argument("--cycles", type=int, default=1)
     parser.add_argument("--samples", type=int, default=1, help="One-second CPU samples per stage")
     parser.add_argument("--after", nargs="+", type=int, default=[5, 30, 60], help="Seconds after final exit")
     parser.add_argument("--each", action="store_true", help="Use full cooldown after every cycle")
     args = parser.parse_args()
+    if args.reset_session and not args.project:
+        parser.error("--reset-session needs --project")
     args.executable = args.executable.resolve(strict=True)
     if args.cycles < 1 or args.samples < 1 or args.after != sorted(set(args.after)) or args.after[0] < 1:
         parser.error("Use positive counts and increasing cooldown times.")
@@ -345,7 +394,7 @@ def main():
         parser.error("Cannot track adopted helper processes.")
     report(stage="configuration", kernel=platform.release(), machine=platform.machine(),
            executable_bytes=args.executable.stat().st_size, cycles=args.cycles, project=args.project,
-           fixtures=args.fixtures, samples=args.samples, after=args.after, each=args.each)
+           fixtures=args.fixtures, reset=args.reset_session, samples=args.samples, after=args.after, each=args.each)
     with TemporaryDirectory(prefix="qh-benchmark-") as home:
         for cycle in range(1, args.cycles + 1):
             try:

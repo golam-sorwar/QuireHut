@@ -18,6 +18,7 @@ function setup() {
     render(snapshot: object, failed: boolean): void;
     updateResources(snapshot: object): void;
     updatePage(snapshot: object): void;
+    updateOrigin(snapshot: object): void;
     downloadChanged(event: { id: string; download: object | null }): void;
     findResult(result: { id: string; count: number }): void;
     rewriteResult(value: { text: string; error: string }): void;
@@ -82,6 +83,164 @@ function setup() {
   sent.length = 0;
   return { dom, sent, click, el, action, key, address, reader, readers, nav, library, render };
 }
+
+describe('Temporary browser sessions', () => {
+  it('distinguishes unnamed sessions and keeps names separate from trusted addresses when navigating', () => {
+    const { dom, el, nav, sent, click, render, readers, address } = setup();
+    const tabs = readers.map((r) => ({ ...r, live: true, origin: 'https://example.org', title: 'https://example.org' }));
+    render({ readers: tabs });
+    const names = Array.from(dom.document.querySelectorAll('#tabs .label'), (tab) => tab.textContent);
+    expect(names).toHaveLength(2);
+    expect(new Set(names).size).toBe(2);
+    expect(names[0]).toContain('example.org');
+    render({ readers: [{ ...tabs[0], label: '<b>Desk</b>' }, tabs[1]] });
+    expect(el('#another').hidden).toBe(false);
+    expect(el('#another').title).toContain('Desk');
+    click('#another');
+    expect(sent).toEqual(['duplicate-tab:47']);
+    address.focus();
+    address.value = 'pending query';
+    dom.updatePage({ id: '47', nav: { ...nav, current: 'https://next.example.org' }, saved: false });
+    expect(address.value).toBe('pending query');
+    address.blur();
+    expect(address.value).toBe('https://next.example.org');
+    expect(el('#tabs .label').textContent).toContain('<b>Desk</b>');
+    expect(el('#tabs .label').title).toContain('https://next.example.org');
+    expect(dom.document.querySelector('#tabs b')).toBeNull();
+  });
+
+  it('updates redirected background origins without interrupting the foreground address', () => {
+    const { dom, readers, address, el, render, click, sent } = setup();
+    const tabs = readers.map((r) => ({ ...r, live: true, origin: 'https://example.org' }));
+    render({ readers: tabs });
+    address.focus();
+    address.value = 'still typing';
+    dom.updateOrigin({ id: '52', origin: 'https://next.example.org' });
+    expect(address.value).toBe('still typing');
+    expect(el('#tabs').textContent).toContain('next.example.org');
+    render({ readers: tabs, resources: true });
+    click('[data-session="52"]');
+    expect(el('#sessionEditor').hasAttribute('open')).toBe(true);
+    dom.updateOrigin({ id: '52', origin: 'https://third.example.org' });
+    expect(el('#sessionEditor').hasAttribute('open')).toBe(false);
+    expect(el('#list').textContent).toContain('third.example.org');
+    dom.updateOrigin({ id: '777', origin: 'https://gone.example.org' });
+    expect(el('#tabs').textContent).not.toContain('gone.example.org');
+    expect(sent).toEqual([]);
+  });
+
+  it.each(['local', 'live'])('edits a %s session name without losing typing to memory updates', (kind) => {
+    const { dom, el, reader, render, click, sent } = setup();
+    const page = {
+      ...reader,
+      [kind]: true,
+      origin: kind === 'live' ? 'https://example.org' : 'http://localhost:3000',
+      label: 'Work',
+    };
+    const options = { resources: true, active: 'Web', readers: [page] };
+    render(options);
+    click('[data-session="47"]');
+    const name = el('#sessionName') as HTMLInputElement;
+    expect(name.value).toBe('Work');
+    expect(dom.document.activeElement === name).toBe(true);
+    name.value = 'New: 🥭';
+    dom.updateResources({ ...options, readers: [{ ...page, pinned: true }] });
+    expect(name.value).toBe('New: 🥭');
+    name.dispatchEvent(new dom.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    expect(sent).toEqual(['label-tab:47:New: 🥭']);
+    expect(name.value).toBe('');
+    click('[data-session="47"]');
+    name.value = ' ';
+    click('#saveSession');
+    expect(sent[1]).toBe('label-tab:47:');
+  });
+
+  it('rejects invalid names without truncating, checks the active transfer and never resets an obsolete tab', () => {
+    const { dom, reader, render, click, el, sent } = setup();
+    const page = { ...reader, live: true, origin: 'https://example.org' };
+    render({ resources: true, readers: [page] });
+    click('[data-session="47"]');
+    const name = el('#sessionName') as HTMLInputElement;
+    for (const invalid of ['x'.repeat(41), 'po\u202Ertal', 'bo\u200Bok']) {
+      name.value = invalid;
+      click('#saveSession');
+      expect(sent).toEqual([]);
+    }
+    name.value = '🌤'.repeat(40);
+    click('#saveSession');
+    expect(sent).toEqual(['label-tab:47:' + '🌤'.repeat(40)]);
+    click('[data-session="47"]');
+    dom.downloadChanged({ id: '47', download: { phase: 'receiving', bytes: 3, name: 'copy.pdf' } });
+    expect(el('#resetSession').hasAttribute('disabled')).toBe(true);
+    click('#resetSession');
+    dom.downloadChanged({ id: '47', download: null });
+    expect(el('#resetSession').hasAttribute('disabled')).toBe(false);
+    click('#resetSession');
+    expect(sent.slice(1)).toEqual(['reset-tab:47']);
+    click('[data-session="47"]');
+    render({ resources: true, readers: [{ ...page, id: '49' }] });
+    expect(el('#sessionEditor').hasAttribute('open')).toBe(false);
+    click('#resetSession');
+    expect(sent).toHaveLength(2);
+  });
+
+  it('discloses a private session name, origin and controls only on that tab', () => {
+    const { dom, reader, render, el, click, sent } = setup();
+    const page = { ...reader, live: true, origin: 'https://example.org', label: 'Regular' };
+    const hidden = {
+      ...page,
+      id: '55',
+      private: true,
+      current: false,
+      label: 'Private name',
+      origin: 'https://secret.org',
+      title: 'https://secret.org',
+    };
+    render({ resources: true, readers: [page, hidden] });
+    for (const id of ['#tabs', '#list']) {
+      expect(el(id).textContent).not.toContain('Private name');
+      expect(el(id).textContent).not.toContain('secret.org');
+    }
+    expect(dom.document.querySelector('[data-session="55"], [data-action="duplicate-tab:55"]')).toBeNull();
+    render({
+      resources: true,
+      readers: [
+        { ...page, current: false },
+        { ...hidden, current: true },
+      ],
+    });
+    expect(dom.document.querySelector('[data-session="47"]')).toBeNull();
+    click('[data-session="55"]');
+    expect((el('#sessionName') as HTMLInputElement).value).toBe('Private name');
+    render({ resources: true, readers: [page, hidden] });
+    expect((el('#sessionName') as HTMLInputElement).value).toBe('');
+    expect(el('#sessionEditor').textContent).not.toContain('secret.org');
+    expect(sent).toEqual([]);
+  });
+
+  it('requires an unchanged review for choosing the current or a new session', () => {
+    const { dom, nav, render, click, el, address, sent } = setup();
+    const review = { ...nav, review: 'https://example.org/', interactive: true, reuse: true, serial: 50 };
+    render({ active: null, nav: review });
+    expect(el('#browse').textContent).toContain('Browse in this tab');
+    expect(el('#reuseNote').textContent).toContain('unsaved');
+    expect(el('#fresh').hidden).toBe(false);
+    address.value = 'edited';
+    address.dispatchEvent(new dom.Event('input'));
+    click('#fresh');
+    expect(sent).toEqual([]);
+    render({ active: null, nav: review });
+    click('#fresh');
+    click('#browse');
+    expect(sent).toEqual(['fresh:50']);
+    render({ active: null, nav: { ...review, reuse: false } });
+    expect(el('#fresh').hidden).toBe(true);
+    expect(el('#reuseNote').hidden).toBe(true);
+    expect(el('#browse').textContent).toBe('Browse');
+    click('#fresh');
+    expect(sent).toHaveLength(1);
+  });
+});
 
 describe('Native Browser downloads', () => {
   const transfer = {

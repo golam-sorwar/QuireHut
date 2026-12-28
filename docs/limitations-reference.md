@@ -172,7 +172,7 @@ Native behaviour across macOS, Windows and Linux still needs verification on rea
 
 ## Browser and writing preview
 
-The standard build uses Reader Mode and reviewed external opening. Reader navigation has one pending request. Switching tabs can cancel it. The Linux project-preview build additionally supports independent live WebKitGTK tabs. These retain cookies, local storage and IndexedDB only for the life of each session. There is no persistent login profile, password vault, site permission manager or crash restore. A private tab suppresses the local library and writing actions.
+The standard build uses Reader Mode and reviewed external opening. Reader navigation has one pending request. Switching tabs can cancel it. The Linux project-preview build additionally supports independent live WebKitGTK tabs. These retain cookies, local storage and IndexedDB only for the life of each session. The session name and sign-ins are temporary. Reset applies to the whole tab, including all sites visited there. There is no single-site clearing within a tab, persistent login profile, password vault, site permission manager or crash restore. A private tab suppresses the local library and writing actions.
 
 | Workflow | Current evidence and restrictions |
 | --- | --- |

@@ -18,6 +18,7 @@ pub enum Request {
     Confirm(u64, bool),
     Local(u64),
     Browse(u64),
+    Fresh(u64),
     Finished(u64, Result<String, &'static str>),
     External,
     Back,
@@ -37,6 +38,7 @@ pub fn parse(input: &str) -> Option<Request> {
         _ => {
             let (action, body) = input.split_once(':')?;
             match action {
+                "fresh" => Some(Request::Fresh(body.parse().ok()?)),
                 "browse" => Some(Request::Browse(body.parse().ok()?)),
                 "local" => Some(Request::Local(body.parse().ok()?)),
                 "visit" => {
@@ -66,6 +68,7 @@ struct Review {
     url: Url,
     external: bool,
     index: Option<usize>,
+    session: Option<u64>,
 }
 
 #[derive(Default)]
@@ -80,8 +83,12 @@ impl Navigation {
     pub fn stale<V>(&self, req: &Request, tabs: &Tabs<V>) -> bool {
         match req {
             Request::Finished(id, _) => *id != self.serial || self.task.is_none(),
-            Request::Confirm(id, _) | Request::Local(id) | Request::Browse(id) => {
-                *id != self.serial || self.task.is_some() || self.pending.is_none()
+            Request::Confirm(id, _) | Request::Local(id) | Request::Browse(id) | Request::Fresh(id) => {
+                *id != self.serial
+                    || self.task.is_some()
+                    || self.pending.is_none()
+                    || (self.session().is_some() && !self.can_resume(tabs))
+                    || (matches!(req, Request::Fresh(_)) && !self.can_resume(tabs))
             }
             Request::Follow(doc, _) => {
                 tabs.selected != Some(Page::Web)
@@ -111,7 +118,21 @@ impl Navigation {
                 tabs.start(private);
                 None
             }
+            Command::Label(id, name) => {
+                tabs.label(id, name);
+                None
+            }
             Command::Reopen => tabs.reopen(),
+            Command::Tab("duplicate-tab", id) => {
+                let route = tabs.tab("duplicate-tab", id);
+                if route.is_none() {
+                    self.message = "No safe address is available to copy. Wait for the page to load or enter the address manually.";
+                    tabs.selected = None;
+                    tabs.resources = false;
+                    tabs.library_open = false;
+                }
+                route
+            }
             Command::Tab(op, id) => tabs.tab(op, id),
             Command::Zoom(delta) => {
                 if tabs.selected != Some(Page::Web) {
@@ -204,6 +225,7 @@ impl Navigation {
         serde_json::json!({
             "current": project.map(|p|p.origin()).or_else(||tabs.in_reader().then(|| t.url()).flatten().map(ToString::to_string)),
             "interactive": self.interactive_allowed(tabs),
+            "reuse": self.can_resume(tabs),
             "serial":self.serial,
             "loading":self.task.is_some() || status.loading,
             "message":if status.failed {"Page couldn’t load. Check the site or try Reader Mode."} else {self.message},
@@ -214,6 +236,13 @@ impl Navigation {
         })
     }
 
+    fn session(&self) -> Option<u64> {
+        self.pending.as_ref()?.session
+    }
+    fn can_resume<V>(&self, tabs: &Tabs<V>) -> bool {
+        let tab = tabs.readers.active();
+        self.session() == Some(tab.id) && tab.project.as_ref().is_some_and(|p| p.live())
+    }
     fn interactive_allowed<V>(&self, tabs: &Tabs<V>) -> bool {
         tabs.selected.is_none()
             && !tabs.resources
@@ -248,7 +277,12 @@ impl Navigation {
             }
             Intent::Read(url) | Intent::Search(url) | Intent::External(url) => url,
         };
-        self.pending = Some(Review { url, external, index });
+        self.pending = Some(Review {
+            url,
+            external,
+            index,
+            session: None,
+        });
     }
 
     pub fn handle(
@@ -262,10 +296,20 @@ impl Navigation {
     ) {
         match req {
             Request::Submit(input, engine) => {
-                if !tabs.in_reader() || tabs.readers.active().project.is_some() {
+                let intent = super::address::submitted(&input, &engine);
+                let current = tabs.readers.active();
+                // Only an explicit submit from a public engine tab may reuse its store.
+                // Keep the original view alive until the user chooses the destination.
+                let reuse = tabs.in_reader()
+                    && current.project.as_ref().is_some_and(|p| p.live())
+                    && matches!(intent, Intent::Read(_) | Intent::Search(_));
+                if !tabs.in_reader() || (current.project.is_some() && !reuse) {
                     tabs.start(tabs.private());
                 }
-                self.review(super::address::submitted(&input, &engine), None)
+                self.review(intent, None);
+                if let Some(review) = self.pending.as_mut().filter(|_| reuse) {
+                    review.session = Some(tabs.readers.active().id);
+                }
             }
             Request::Follow(_, link) => {
                 if let Some(url) = linked(&link) {
@@ -284,8 +328,12 @@ impl Navigation {
                         Request::Back => project.navigate(Movement::Back),
                         Request::Forward => project.navigate(Movement::Forward),
                         _ => {
-                            if let Some(url) = project.status().url.as_ref().and_then(super::library::clean) {
+                            if let Some(url) = project.duplicate_url().filter(reader::allowed) {
                                 self.review(Intent::External(url), None);
+                                tabs.selected = None;
+                            } else {
+                                self.message =
+                                    "No safe address is available. Enter the site address in your default browser.";
                                 tabs.selected = None;
                             }
                         }
@@ -306,7 +354,7 @@ impl Navigation {
                     self.review(intent, Some(target));
                 }
             }
-            Request::Local(id) | Request::Browse(id) => {
+            Request::Local(id) | Request::Browse(id) | Request::Fresh(id) => {
                 let allowed = if matches!(req, Request::Local(_)) {
                     self.local_allowed(tabs)
                 } else {
@@ -316,6 +364,19 @@ impl Navigation {
                     return;
                 }
                 let Some(review) = self.pending.as_ref() else { return };
+                if self.can_resume(tabs) && matches!(req, Request::Browse(_)) {
+                    if tabs
+                        .readers
+                        .active()
+                        .project
+                        .as_ref()
+                        .is_some_and(|p| p.browse(&review.url))
+                    {
+                        self.cancel();
+                        tabs.reveal();
+                    }
+                    return;
+                }
                 let fresh = tabs.readers.active().loaded() || tabs.readers.active().url().is_some();
                 if fresh {
                     tabs.start(tabs.private());
@@ -328,14 +389,18 @@ impl Navigation {
                 };
                 self.cancel();
 
-                tabs.readers.active_mut().project = Some(project);
+                let tab = tabs.readers.active_mut();
+                if tab.zoom != 100 {
+                    project.zoom(f64::from(tab.zoom) / 100.);
+                }
+                tab.project = Some(project);
                 tabs.reveal();
             }
             Request::Confirm(id, outside) => {
                 if id != self.serial || self.task.is_some() {
                     return;
                 }
-                let Some(review) = self.pending.as_ref() else { return };
+                let Some(review) = self.pending.as_mut() else { return };
                 if outside {
                     let result = tauri_plugin_opener::open_url(review.url.as_str(), None::<&str>);
                     self.cancel();
@@ -349,6 +414,11 @@ impl Navigation {
                     return;
                 }
                 let url = review.url.clone();
+                // Reader Mode owns a separate inert view, never the web session.
+                if tabs.readers.active().project.is_some() {
+                    tabs.start(tabs.private());
+                    review.session = None;
+                }
                 let channel = proxy.clone();
                 self.message = "";
                 // Create the network runtime only on explicit approval.
@@ -426,6 +496,8 @@ mod tests {
         }
         assert!(parse("outside:https://example.org").is_none());
         assert!(parse("browse:https://example.org").is_none());
+        assert!(parse("fresh:https://example.org").is_none());
+        assert!(matches!(parse("fresh:45"), Some(Request::Fresh(45))));
         assert!(matches!(parse("browse:12"), Some(Request::Browse(12))));
     }
     #[test]
@@ -449,6 +521,21 @@ mod tests {
         assert!(nav.stale(&Request::Finished(id, Ok("old".into())), &tabs));
         assert!(nav.stale(&Request::Confirm(id, true), &tabs));
         assert!(nav.stale(&Request::Browse(id), &tabs));
+    }
+
+    #[test]
+    fn approvals_cannot_move_a_browsing_session_to_another_tab() {
+        let mut tabs = Tabs::<()>::default();
+        let mut nav = Navigation::default();
+        nav.review(classify("https://example.org/inbox", ""), None);
+        let id = nav.serial;
+        assert!(nav.stale(&Request::Fresh(id), &tabs));
+        nav.pending.as_mut().unwrap().session = Some(tabs.readers.active().id);
+        tabs.start(true);
+        assert!(nav.stale(&Request::Browse(id), &tabs));
+        assert!(nav.stale(&Request::Fresh(id), &tabs));
+        assert!(nav.stale(&Request::Confirm(id, false), &tabs));
+        assert!(!nav.snapshot(&tabs)["reuse"].as_bool().unwrap());
     }
 
     #[test]

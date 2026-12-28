@@ -227,3 +227,21 @@ These checks used a Linux x86-64 debug build with WebKitGTK 2.52.6 and Xvfb. The
 - A 917,504-byte transfer completed in a background tab and matched every byte of the fixture. A second transfer continued across a tab switch. Its details stayed out of a private tab's Resources panel. Closing the source tab prompted first. Escape left the transfer running.
 
 In a separate single run of `python3 scripts/measure-browser.py target/debug/QuireHut --project --cycles 1 --samples 3 --after 1 5 30 60`, the standalone helper signalled readiness after 1,484 ms. The blank process tree used 176.5 MiB PSS. Two local sessions used 278.5 MiB PSS. The three one-second CPU readings as percentages of one logical core were 0, 0 and 0.86 for blank and 0, 0.867 and 0 for two sessions. Shutdown took 20 ms. No tracked descendants remained at any of the four checks. This short sample cannot establish sustained idle use, packaged performance or the cost of an active transfer.
+
+### Temporary session navigation and reset
+
+On the isolated Linux x86-64 display with WebKitGTK 2.52.6, the previous preview at `fb5d1c8` opened a second, signed-out tab when the address bar was used to revisit the same HTTPS page. The debug executable with SHA-256 `aff1b9fe5ff7fca13dda8bd782e293a5c342ea0637eedc5659f29d6f0d205072` kept the synthetic sign-in in one tab. **New session** opened a separate guest session. Resetting that tab after a second sign-in returned it to Guest on the next visit. The first tab retained its sign-in. Cookies, local storage, IndexedDB and a request to the server agreed. The HTTPS fixture also verified that **Open another session** proposed the current path after navigation from `/class` to `/downloads`.
+
+For the local project regression, run `python3 scripts/measure-browser.py target/debug/QuireHut --project --reset-session --after 1` on an isolated X11 display with external networking disabled. Cancelling preserved the second sign-in. Confirming cleared it and left the first signed in. These synthetic checks do not establish compatibility with external identity providers.
+
+Three standalone runs used `--project --cycles 3 --samples 3 --after 1 5 30 60` without reset. The first run overlapped other tests. Memory covers the tracked process tree. Readiness measures the native handshake.
+
+| Measure | Median | Range |
+| --- | ---: | ---: |
+| Ready | 1,054 ms | 1,024–1,995 ms |
+| Blank tab PSS | 174.8 MiB | 174.2–178.3 MiB |
+| Two local sessions PSS | 276.5 MiB | 276.1–279.5 MiB |
+| Helper shutdown | 33 ms | 33–65 ms |
+
+Across nine one-second samples per stage, median CPU use was 1.585% of one core with the blank tab and 0% with two local sessions. Peaks were 3.517% and 2.733%. The blank tab missed both the provisional readiness and CPU goals. These samples are too short to assess sustained idle behavior.
+After the last shutdown no tracked descendants remained at 1, 5, 30 or 60 seconds.

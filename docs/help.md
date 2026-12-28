@@ -585,6 +585,12 @@ Use **Open in default browser** if no dialog appears. Redirects, generated links
 
 Choose **+** for a new tab or the lock for a **Private tab**. Private tabs skip bookmarks, history, recently closed addresses and Writing Assistant. The site and your network can still see your requests.
 
+In an interactive HTTPS tab in the Linux preview, enter an address or search and choose **Browse in this tab** to keep using its cookies and site storage. Save any unfinished edits first. Choose **New session** to leave that page open and start with separate storage. **Reader Mode** opens a separate reading tab.
+
+To check the current page with another account, choose **Open another session**. Check the proposed address. Browser leaves out the query and fragment. If the path looks private, it may suggest the site’s home page. No sign-in details are copied.
+
+In **Resources**, choose **Session** beside an interactive site or local project. Give it a name to distinguish it from other tabs on the same site. Clear the name to restore the default. **Reset session** returns that tab to a blank page. It ends sign-ins and discards unsaved work and site data for every website in that tab. Finish or cancel its download first. Other tabs, saved files, bookmarks and browsing history are separate.
+
 Use the star to bookmark an eligible public address. **Library** searches saved addresses and offers optional history for this session. Query strings and fragments are left out, so check an address before reopening it. Clearing history also clears recently closed addresses. It leaves the Back and Forward lists of open tabs intact.
 
 On a new tab, choose **Customize** to show or hide favorite bookmarks and recently visited pages. To see recent pages, first turn on **Record history this session** in Library. Hiding shortcuts leaves your bookmarks and history unchanged.

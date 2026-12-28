@@ -30,6 +30,7 @@ pub(in crate::browser) struct Session {
     failed: Rc<Cell<bool>>,
     committed: Rc<RefCell<Option<Url>>>,
     visited: Rc<Cell<bool>>,
+    origin_changed: Rc<Cell<bool>>,
     pending: Rc<Cell<bool>>,
 }
 
@@ -222,6 +223,8 @@ impl Session {
         let committed = Rc::new(RefCell::new(None));
         let visited = Rc::new(Cell::new(false));
         let record = visited.clone();
+        let origin_changed = Rc::new(Cell::new(false));
+        let redirected = origin_changed.clone();
         let ready = committed.clone();
         let changed = notify.clone();
         let active_picker = picker.clone();
@@ -240,7 +243,11 @@ impl Session {
                 webkit2gtk::LoadEvent::Committed => {
                     // Show the origin that owns the visible document. The
                     // provisional URI can already name another site.
-                    ready.replace(current_uri(page));
+                    let next = current_uri(page);
+                    let previous = ready.replace(next.clone());
+                    if previous.as_ref().map(Url::origin) != next.as_ref().map(Url::origin) {
+                        redirected.set(true);
+                    }
                 }
                 webkit2gtk::LoadEvent::Finished if !error.get() => record.set(true),
                 _ => {}
@@ -283,6 +290,7 @@ impl Session {
             failed,
             committed,
             visited,
+            origin_changed,
             pending,
         })
     }
@@ -311,6 +319,9 @@ impl Session {
         }
     }
 
+    pub(in crate::browser) fn take_origin_change(&self) -> bool {
+        self.origin_changed.replace(false)
+    }
     pub(in crate::browser) fn changed(&self) -> bool {
         self.pending.set(false);
         self.visited.replace(false)

@@ -145,6 +145,22 @@
     #list .switch {padding:6px 8px;display:flex;align-items:flex-start;flex-direction:column;gap:1px;width:100%;font-size:14px;text-align:start;border-color:transparent;background:transparent;overflow-wrap:anywhere}
     #list .switch[aria-current=true],#list .switch:hover {color:var(--accent);background:var(--soft)}
     #list .switch span {font-weight:500;font-size:12px;color:var(--sub)}
+    #sessionEditor {width:min(410px,94vw)}
+    #sessionEditor label {display:block;margin:18px 0 5px;font-weight:600}
+    #sessionEditor small {display:block;overflow-wrap:anywhere}
+    #sessionEditor input:focus-visible {outline:2px solid var(--accent)}
+    #sessionOrigin {margin-top:4px;font-size:13px}
+    #sessionHelp {margin-top:6px}
+    #sessionError,#resetWait,#reuseNote {color:var(--warn)}
+    #sessionEditor .buttons {justify-content:flex-end}
+    #sessionEditor .reset {display:flex;align-items:center;gap:12px;border-top:1px solid var(--line);margin-top:16px;padding-top:12px}
+    #resetSession {flex:none;color:var(--warn);background:var(--amber)}
+    @media(max-height:360px) {
+      #sessionEditor {padding:12px}
+      #sessionEditor label {margin-top:5px}
+      #sessionEditor .buttons,#sessionEditor .reset {margin-top:6px}
+      #sessionEditor .reset {padding-top:6px}
+    }
     #question:focus {outline:none}
     #loadIssue {font-size:12px;color:var(--warn);background:var(--amber);padding:3px 6px;border-radius:6px}
     #memory {font-size:14px;font-weight:600;color:var(--accent)}
@@ -331,12 +347,14 @@
   </div>
   <p id="webDisclosure">Opening this address shares your request with the site. For searches, the search engine receives your query and may retain it.</p>
   <p id="browseMode" hidden>Browse runs scripts and uses cookies in this session. Sites can connect to other services.</p>
+  <p id="reuseNote" hidden>Browsing in this tab keeps your session but may discard unsaved changes. Choose New session to leave the page open with its own sign-in.</p>
   <p id="mode">Reader Mode shows text without scripts or cookies. Some sites need interactive browsing.</p>
   <p id="outsideOnly" hidden>This action opens a separate browser window or tab.</p>
   <p>For sign-ins or calls that need more access, open in your default browser. Your cookies stay separate.</p>
   <div class="buttons">
     <button class="primary" id="local" hidden><svg aria-hidden="true"><use href="#shield"/></svg>Open isolated session</button>
-    <button class="primary" id="browse" hidden><svg aria-hidden="true"><use href="#globe"/></svg>Browse</button>
+    <button class="primary" id="browse" hidden><svg aria-hidden="true"><use href="#globe"/></svg><span>Browse</span></button>
+    <button id="fresh" hidden><svg aria-hidden="true"><use href="#copy"/></svg>New session</button>
     <button class="primary" id="read"><svg aria-hidden="true"><use href="#book"/></svg>Reader Mode</button>
     <button id="outside"><svg aria-hidden="true"><use href="#open"/></svg>Open in default browser</button>
     <button data-action="cancel">Cancel</button>
@@ -405,6 +423,25 @@
   </div>
 </div>
 </main>
+<dialog id="sessionEditor" class="writer" aria-labelledby="sessionTitle" aria-describedby="sessionOrigin">
+  <h2 id="sessionTitle"><svg aria-hidden="true"><use href="#shield"/></svg><span></span></h2>
+  <small id="sessionOrigin" dir="ltr"></small>
+  <label for="sessionName">Session name</label>
+  <input id="sessionName" autocomplete="off" spellcheck="false" dir="auto" aria-describedby="sessionHelp sessionError" autofocus>
+  <small id="sessionHelp">Up to 40 characters. Leave blank for the default name.</small>
+  <small id="sessionError" role="alert"></small>
+  <div class="buttons">
+    <button id="cancelSession">Cancel</button>
+    <button class="primary" id="saveSession">Save name</button>
+  </div>
+  <div class="reset">
+    <div>
+      <small id="resetInfo">Reset ends this tab’s session and clears cookies and site data for all sites in it. Other tabs stay signed in.</small>
+      <small id="resetWait" role="status" hidden>Finish or cancel the download first.</small>
+    </div>
+    <button id="resetSession" aria-describedby="resetInfo resetWait">Reset session…</button>
+  </div>
+</dialog>
 <!--WRITING-->
 <script>
 const byId = id => document.getElementById(id);
@@ -495,7 +532,7 @@ function element(tag, text, className) {
 }
 function control(action, title, symbol, label, className) {
   const button = element('button', null, className);
-  button.dataset.action = action;
+  if (action) button.dataset.action = action;
   button.title = title;
   button.setAttribute('aria-label', title);
   if (symbol) {
@@ -509,13 +546,13 @@ function control(action, title, symbol, label, className) {
   if (label) button.append(element('span', label));
   return button;
 }
-function addTab(name, icon, select, close, current, loaded, asleep) {
+function addTab(name, icon, select, close, current, loaded, asleep, label = name) {
   const tab = element('div', null, 'tab');
   tab.classList.toggle('open', loaded);
   tab.classList.toggle('active', current);
   tab.classList.toggle('asleep', asleep);
   const title = name + (asleep ? ', unloaded' : loaded ? ', loaded' : '');
-  const button = control(select, title, icon, name, 'label');
+  const button = control(select, title, icon, label, 'label');
   button.setAttribute('aria-current', String(current));
   tab.append(button, control(close, 'Close ' + name, 'cross', '', 'close'));
   byId('tabs').append(tab);
@@ -551,9 +588,92 @@ tabFilter.onkeydown = event => {
   if (event.key === 'Enter') first?.click();
   else first?.focus();
 };
+const sessionEditor = byId('sessionEditor');
+const sessionName = byId('sessionName');
+const resetSession = byId('resetSession');
+function sessionVisible(reader, privateTab) {
+  return reader.current || (!privateTab && !reader.private);
+}
+function editableSession(id) {
+  if (!state?.resources) return;
+  const reader = state.readers.find(tab => tab.id === id);
+  if (reader?.loaded && (reader.live || reader.local) &&
+      sessionVisible(reader, state.readers.some(tab => tab.current && tab.private))) return reader;
+}
+function sessionBusy(reader) {
+  return ['choosing','receiving','verifying'].includes(reader.download?.phase);
+}
+function endSessionEdit() {
+  const id = sessionEditor.dataset.id;
+  delete sessionEditor.dataset.id;
+  sessionEditor.close();
+  sessionName.value = sessionName.placeholder = '';
+  byId('resetWait').hidden = true;
+  byId('sessionTitle').querySelector('span').textContent = '';
+  byId('sessionOrigin').textContent = byId('sessionError').textContent = '';
+  byId('list').querySelector('[data-session="' + id + '"]')?.focus({preventScroll:true});
+}
+function syncSession() {
+  if (!sessionEditor.open) return;
+  const reader = editableSession(sessionEditor.dataset.id);
+  if (!reader || byId('sessionOrigin').textContent !== (reader.origin || reader.title)) return endSessionEdit();
+  resetSession.disabled = sessionBusy(reader);
+  byId('resetWait').hidden = !resetSession.disabled;
+}
+function manageSession(id) {
+  const reader = editableSession(id);
+  if (!reader || sessionEditor.open) return;
+  sessionEditor.dataset.id = id;
+  byId('sessionTitle').querySelector('span').textContent = (reader.private ? 'Private' : 'Temporary') + ' session ' + id;
+  byId('sessionOrigin').textContent = reader.origin || reader.title;
+  sessionName.placeholder = 'Session ' + id;
+  sessionName.value = reader.label || '';
+  sessionEditor.showModal();
+  syncSession();
+  sessionName.focus();
+  sessionName.select();
+}
+sessionEditor.oncancel = event => {
+  event.preventDefault();
+  endSessionEdit();
+};
+byId('cancelSession').onclick = endSessionEdit;
+resetSession.onclick = () => {
+  const reader = editableSession(sessionEditor.dataset.id);
+  if (!reader || sessionBusy(reader)) return;
+  endSessionEdit();
+  send('reset-tab:' + reader.id);
+};
+sessionName.oninput = () => byId('sessionError').textContent = '';
+sessionName.onpaste = event => {
+  const value = event.clipboardData?.getData('text/plain');
+  if (value === undefined || /[\r\n]/.test(value)) {
+    event.preventDefault();
+    byId('sessionError').textContent = 'Paste a single line.';
+  }
+};
+sessionName.onkeydown = event => {
+  if (!event.isComposing && event.key === 'Enter') {
+    event.preventDefault();
+    byId('saveSession').click();
+  }
+};
+byId('saveSession').onclick = () => {
+  const reader = editableSession(sessionEditor.dataset.id);
+  if (!reader) return;
+  const label = sessionName.value.trim();
+  if (label.length > 80 || Array.from(label).length > 40 || /[\u0000-\u001f\u007f-\u009f\u061c\u200b\u200e\u200f\u2028-\u202e\u2066-\u206f\ufeff]/.test(sessionName.value)) {
+    byId('sessionError').textContent = 'Use up to 40 characters without hidden controls.';
+    sessionName.focus();
+    return;
+  }
+  endSessionEdit();
+  send('label-tab:' + reader.id + ':' + label);
+};
 function renderTabs(next) {
   const readers = next.readers ?? [];
   const previous = document.activeElement?.dataset?.action;
+  const privateTab = readers.some(reader => reader.current && reader.private);
   const previousGroup = document.activeElement?.closest('#list, #tabs');
   byId('tabs').replaceChildren();
   byId('list').replaceChildren();
@@ -582,13 +702,19 @@ function renderTabs(next) {
     const asleep = !reader.loaded && !blank;
     if (reader.loaded) loaded++;
     if (asleep) unloaded++;
-    const name = (reader.muted ? 'Muted · ' : '') + (reader.private ? 'Private · ' : '') + (blank ? 'New tab' : reader.title);
+    const hidden = reader.private && !current;
+    const session = reader.loaded && (reader.live || reader.local) && sessionVisible(reader,privateTab);
+    const prefix = (reader.muted ? 'Muted · ' : '') + (reader.private ? 'Private · ' : '');
+    const nickname = session && reader.label;
+    const name = hidden ? 'Private tab ' + id : prefix + (blank ? 'New tab' :
+      reader.live ? (nickname || 'Session ' + id) + ' · ' + (reader.origin || reader.title) :
+      nickname || reader.title);
     const icon = pinned ? 'pin' : reader.private ? 'lock' : reader.muted ? 'silent' : reader.live || blank || reader.local ? 'globe' : 'book';
-    const label = reader.live ? name.replace('https://','') : name;
-    addTab(label, icon, 'select-tab:' + id, 'close-tab:' + id, current, reader.loaded, asleep);
+    const label = reader.live && !hidden ? prefix + (nickname || '#' + id) + ' · ' + (reader.origin || reader.title).replace(/^https:\/\//,'') : name;
+    addTab(name, icon, 'select-tab:' + id, 'close-tab:' + id, current, reader.loaded, asleep, label);
     if (!next.resources) return;
     const canUnload = !reader.live && reader.eligible && reader.loaded && !current && !keep && !reader.private;
-    const status = reader.local ? 'Temporary · protected · ' + reader.origin :
+    const status = hidden ? 'Switch to manage' : reader.local ? 'Temporary · protected · ' + reader.origin :
       reader.live ? (current ? 'Selected' : 'Background') + ' · interactive · protected' :
       blank ? 'New tab' : asleep ? 'Unloaded · reopen to review' : current ? 'Selected · protected' :
       keep ? 'Background · kept active' : canUnload ? 'Background · safe to unload' : 'Background · protected';
@@ -601,12 +727,15 @@ function renderTabs(next) {
     add('left', 'Move left', 'arrow').disabled = readers[index - 1]?.pinned !== pinned;
     add('right', 'Move right', 'arrow', '', 'reverse').disabled = readers[index + 1]?.pinned !== pinned;
     add('pin', pinned ? 'Unpin' : 'Pin', 'pin').setAttribute('aria-pressed', String(pinned));
-    if (reader.loaded && reader.local) {
-      add('duplicate', 'Open another session', 'copy', 'Open another session');
-    } else if (reader.loaded && reader.live) {
-      add('duplicate', 'Duplicate for review', 'copy');
-      add('mute', reader.muted ? 'Unmute' : 'Mute', reader.muted ? 'silent' : 'speaker', reader.muted ? 'Unmute' : 'Mute');
-    } else if (reader.loaded) {
+    if (session) {
+      const manage = control(null, 'Manage session · ' + name, 'pen', 'Session');
+      manage.dataset.session = id;
+      manage.setAttribute('aria-haspopup','dialog');
+      manage.onclick = () => manageSession(id);
+      controls.push(manage);
+      add('duplicate', 'Open another session', 'copy');
+      if (reader.live) add('mute', reader.muted ? 'Unmute' : 'Mute', reader.muted ? 'silent' : 'speaker');
+    } else if (reader.loaded && !reader.live && !reader.local && !hidden) {
       add('duplicate', 'Duplicate for review', 'copy');
       add('keep', 'Keep active', '', 'Keep active').setAttribute('aria-pressed', String(keep));
       add('unload', 'Unload', '', 'Unload').disabled = !canUnload;
@@ -619,6 +748,7 @@ function renderTabs(next) {
     next.active === 'Guide' ? 'Switch to another tab before unloading the guide.' : '';
   byId('unload').hidden = !next.examples || !next.loaded.includes('Guide');
   byId('unload').disabled = !next.eligible;
+  syncSession();
   if (next.resources) filterTabs();
   else tabFilter.value = '';
   if (previous && previousGroup) Array.from(previousGroup.querySelectorAll('button'))
@@ -699,7 +829,7 @@ function renderDownloads(changed) {
     if (changed && changed !== reader) continue;
     const ui = downloadRows.get(id) ?? newDownloadRow(id);
     const {phase,bytes,total} = download;
-    const pending = ['choosing','receiving','verifying'].includes(phase);
+    const pending = sessionBusy(reader);
     const name = downloadName(download);
     const status = downloadLabels[phase];
     ui.name.textContent = name;
@@ -731,6 +861,7 @@ window.downloadChanged = ({id, download}) => {
   const owner = state?.readers?.find(reader => reader.id === id);
   if (!owner?.live || (owner.private && !owner.current)) return;
   owner.download = download;
+  if (sessionEditor.dataset.id === id) syncSession();
   if (owner.current || state.resources) renderDownloads(owner);
 };
 function renderPolicy(next) {
@@ -773,6 +904,14 @@ window.updateResources = next => {
   }
   renderPolicy(next);
 };
+// Keep the tab strip and session controls accurate through a background
+// redirect without refreshing the foreground page, review or address field.
+window.updateOrigin = ({id, origin}) => {
+  const page = state?.readers?.find(reader => reader.id === id);
+  if (!page?.live || !origin || origin === page.origin || (page.private && !page.current)) return;
+  page.origin = page.title = origin;
+  renderTabs(state);
+};
 window.updatePage = ({id, nav, saved}) => {
   const page = state?.readers?.find(reader => reader.current);
   if (!page?.live || String(id) !== page.id || state.active !== 'Web' || state.resources || state.libraryOpen) return;
@@ -784,10 +923,7 @@ window.updatePage = ({id, nav, saved}) => {
   byId('stop').hidden = !nav.loading;
   reportPageError(nav.message);
   const origin = nav.current || '';
-  if (origin && origin !== page.origin) {
-    page.origin = page.title = origin;
-    renderTabs(state);
-  }
+  window.updateOrigin({id:page.id, origin});
   address.title = origin;
   if (document.activeElement !== address) address.value = origin;
   showProtocol(origin);
@@ -937,9 +1073,12 @@ function render(next, failed) {
   byId('back').disabled = !web || project || !nav.back;
   byId('forward').disabled = !web || project || !nav.forward;
   byId('external').hidden = !web || project;
-  byId('another').hidden = !web || !project;
-  if (web && project) byId('another').dataset.action = 'duplicate-tab:' + current.id;
-  else delete byId('another').dataset.action;
+  const another = byId('another');
+  another.hidden = !web || !(project || live) || siteSelection;
+  if (another.hidden) delete another.dataset.action;
+  else another.dataset.action = 'duplicate-tab:' + current.id;
+  another.title = 'Open another session' + (another.hidden ? '' : ' · ' + (current.label || 'Session ' + current.id));
+  another.setAttribute('aria-label',another.title);
   showProtocol(web ? project ? current.origin : nav.current : '');
   byId('reload').hidden = nav.loading;
   byId('reload').disabled = !next.active || panel || project;
@@ -949,6 +1088,9 @@ function render(next, failed) {
   byId('warning').hidden = !review || !nav.review.startsWith('http:');
   byId('mode').hidden = nav.external || localReview;
   byId('browse').hidden = byId('browseMode').hidden = !interactive;
+  const reuse = interactive && nav.reuse === true;
+  byId('fresh').hidden = byId('reuseNote').hidden = !reuse;
+  byId('browse').querySelector('span').textContent = reuse ? 'Browse in this tab' : 'Browse';
   byId('read').classList.toggle('primary',!interactive);
   byId('localMode').hidden = !localReview;
   byId('webDisclosure').hidden = localReview;
@@ -980,7 +1122,7 @@ function render(next, failed) {
     address.reportValidity();
   }
 }
-const approvalActions = ['browse','read','local','outside'];
+const approvalActions = ['browse','fresh','read','local','outside'];
 function setApproval(allowed) {
   for (const action of approvalActions) byId(action).disabled = !allowed || byId(action).hidden;
 }
@@ -1025,6 +1167,14 @@ function acceptSuggestion(field) {
   field.setSelectionRange(field.value.length,field.value.length);
 }
 complete.onclick = () => acceptSuggestion(address);
+// Typing can overlap an in-page navigation. Restore the committed origin
+// when leaving the address field, without interrupting an active edit.
+address.onblur = event => {
+  if (state?.active === 'Web' && state.readers.some(tab => tab.current && tab.live)) {
+    address.value = state.nav.current || '';
+    if (event.relatedTarget !== complete) suggest('');
+  }
+};
 for (const field of [address,startSearch]) {
   field.addEventListener('input', event => {
     address.setCustomValidity('');

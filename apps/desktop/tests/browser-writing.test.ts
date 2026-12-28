@@ -44,7 +44,9 @@ function setup(writingEnabled = true, local = true) {
         | 'sites'
         | 'reload-site'
         | 'download'
-        | 'downloads',
+        | 'downloads'
+        | 'reset-session',
+      session?: string,
     ): void;
   };
   onTestFinished(() => dom.close());
@@ -121,6 +123,25 @@ describe('Browser Writing Assistant', () => {
     dom.checkDraft();
     expect(el('closeDraft').hasAttribute('open')).toBe(false);
     expect(sent).toEqual(['ready', 'discard-draft']);
+  });
+
+  it('explains the scope of a session reset and defaults to keeping the tab', async () => {
+    const { dom, sent, el, click, draft } = setup();
+    draft.value = original;
+    dom.checkDraft('reset-session', 'Session 4 · <b>work</b>');
+    expect(el('closeDraftTitle').textContent).toContain('Reset');
+    expect(el('closeDraftMessage').textContent).toContain('Session 4 · <b>work</b>');
+    expect(el('closeDraftMessage').querySelector('b')).toBeNull();
+    expect(el('closeDraftMessage').textContent).toMatch(/cookies.*unsaved/i);
+    expect(el('discardDraft').textContent).toBe('Reset session');
+    click('keepDraft');
+    await dom.happyDOM.waitUntilComplete();
+    expect(sent).toEqual(['ready', 'keep-draft']);
+    dom.checkDraft('reset-session', 'Session 4');
+    click('discardDraft');
+    await dom.happyDOM.waitUntilComplete();
+    expect(sent).toEqual(['ready', 'keep-draft', 'discard-draft']);
+    expect(draft.value).toBe(original);
   });
 
   it.each(['download', 'downloads'] as const)(
