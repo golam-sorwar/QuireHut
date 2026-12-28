@@ -34,7 +34,7 @@ The [everyday page](limits.md) lists the limits people meet. This one names ever
 | Indexed cell windows up to 512 rows, 256 columns and 16,384 cells | display | `crates/worker/src/table.rs` `rr.len() > 512` | Request another window |
 | 10,000 individual edits and 898,000 bytes of cell edits per sheet | safety measure | `crates/worker/src/table/changes.rs` `self.entries.len() > 10000` and `check_message(&edits, 898_000)` | Save and reopen a copy |
 | 200 undo steps per sheet | display | `crates/worker/src/table/changes.rs` `layer.undo.len() > 200` | Save intermediate copies |
-| 128 layout steps per workbook save | safety measure | `crates/convert/src/workbook/edit/metadata.rs` `count > 128` | Save intermediate copies |
+| 128 layout steps and 512 links or comments per workbook save | safety measure | `crates/convert/src/workbook/edit/metadata.rs` `(&mut self.other, 128)` and `(&mut self.small, 512)` | Save intermediate copies |
 | 32 changed sheets per batch | safety measure | `crates/convert/src/workbook/edit.rs` `batch.len() > 32` and `crates/convert/src/workbook/stream_save.rs` `sheets.len() > 32` | Save fewer sheets together |
 | 32 MiB workbook input and 900,000 bytes of parameters for a regular edit | safety measure | `crates/convert/src/workbook/edit.rs` `data.len() > SIZE` and `len() > 900_000` | For large Excel files use streamed cell edits across up to 32 sheets |
 | Streamed Excel row buffer up to 16 MiB | safety measure | `crates/convert/src/workbook/stream_save.rs` `MAX_ROW: usize = 16 << 20` | Split extremely wide rows |
@@ -78,7 +78,7 @@ The [everyday page](limits.md) lists the limits people meet. This one names ever
 | A4, Letter or Legal with 15–45 mm margins | safety measure | `crates/convert/src/words/page.rs` `!(15..=45).contains(&paper.margin)` | Use a supported size and margin |
 | 120 characters per simple header or footer | safety measure | `crates/convert/src/words/page.rs` `text.chars().count() > 120` | Shorten the wording |
 | Eight pictures added per Word copy | safety measure | `crates/convert/src/words.rs` `pictures > 8` | Open the saved copy to add more |
-| 200 undo steps in the Word editor | display | `apps/desktop/src/words/WordReview.vue` `back.value.slice(-199)` | Save intermediate copies |
+| 200 undo steps in the Word editor | display | `apps/desktop/src/words/editor.ts` `back.value.slice(-199)` | Save intermediate copies |
 | Pasted text up to 2,000,000 UTF-16 units and 10,000 rows | safety measure | `apps/desktop/src/words/runs.ts` `text.length > 2_000_000` and `rows.length > 10000` | Paste in parts |
 | Pasted formatting up to 524,288 UTF-16 units of HTML, 10,000 nodes, 48 levels and 4,096 text segments | safety measure | `apps/desktop/src/words/clipboard.ts` `html.length > 512 * 1024` | Larger fragments fall back to plain text |
 | 1,000 letters per list | safety measure | `crates/convert/src/words/letters.rs` `table.rows.len() > 1000` | Use another list |
