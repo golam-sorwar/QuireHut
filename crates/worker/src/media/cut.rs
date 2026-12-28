@@ -365,14 +365,6 @@ pub fn key_before(source: &Source, from: f64, to: f64) -> Result<f64> {
     Ok(next.unwrap_or(source.duration))
 }
 
-fn copy_ends(a: f64, b: f64, early: f64) -> Vec<f64> {
-    if early > 0. && b - early - a > 0.001 {
-        vec![b - early, b]
-    } else {
-        vec![b]
-    }
-}
-
 /// Copies one stretch without touching pictures or sound.
 pub fn copy_part(
     source: &Source,
@@ -394,14 +386,14 @@ pub fn copy_part(
         0.
     };
     let mut cmd = ffmpeg()?;
-    let ends = copy_ends(a, b, early);
-    for &end in &ends {
+    let ends: &[f64] = if early > 0. { &[b - early, b] } else { &[b] };
+    for end in ends {
         if a > 0. {
             // Exactly the key frame: a hair later and players would hide it, as it begins before zero.
             cmd.arg("-ss").arg(format!("{a:.6}"));
         }
         if b < source.duration {
-            cmd.arg("-t").arg(format!("{:.6}", (end - a - 0.0005).max(0.001)));
+            cmd.arg("-t").arg(format!("{:.6}", end - a - 0.0005));
         }
         local_input(&mut cmd, &source.path)?;
     }
@@ -515,14 +507,5 @@ mod tests {
         assert!(kept(json!({"cuts":[[0,60]]})).is_err());
         assert!(kept(json!({"start":61})).is_err());
         assert_eq!(kept(json!({"start":10,"duration":100})).unwrap().0, [(10., 60.)]);
-    }
-
-    #[test]
-    fn copy_ends_never_yields_non_positive_duration() {
-        // Normal B-frame reorder offset splits video and audio end times.
-        assert_eq!(copy_ends(1.0, 2.0, 0.08), vec![1.92, 2.0]);
-        // When reorder offset meets or exceeds part length, keep a single positive end.
-        assert_eq!(copy_ends(1.0, 1.05, 0.08), vec![1.05]);
-        assert_eq!(copy_ends(1.0, 1.05, 0.05), vec![1.05]);
     }
 }

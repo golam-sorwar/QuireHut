@@ -262,7 +262,7 @@
 
 - Animated AVIF pictures open with every frame, its time and its soft edges
 - HDR pictures from AVIF, HEIC and PNG stay HDR in PNG and AVIF. In other formats they are brought down to an ordinary screen instead of looking grey, and this is said
-- AVIF is written with 8 bits for 8-bit pictures and 10 bits for 16-bit and HDR pictures, with wide colours and the camera details you keep. TIFF keeps its colour profile
+- AVIF is written with 10 bits, wide colours and the camera details you keep. TIFF keeps its colour profile
 - Before saving you read what a format can't hold: fine colour steps, wide colours, soft edges, more than 256 colours, exact frame times or the print resolution
 - Compare a picture with its finished file behind a divider, side by side at 100, 200 and 400 %, or as their difference. The pixels, soft edges and frame times of both files are measured and shown in numbers
 - A size of your own can hold the format, size limit and photo details a website asks for. An ID photo of 600 × 600 pixels under 200 KB is one choice

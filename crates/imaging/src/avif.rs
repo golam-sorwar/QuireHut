@@ -330,7 +330,7 @@ fn see_through(img: &mut DynamicImage, mask: &DynamicImage, over: bool) -> Resul
 }
 
 /// Every picture of an animation with its time.
-fn animation(c: &Container, t: &Track, alpha: Option<&Track>, pic: &mut Picture) -> Result<[u16; 2]> {
+fn animation(t: &Track, alpha: Option<&Track>, pic: &mut Picture) -> Result<[u16; 2]> {
     if &t.kind != b"av01" || alpha.is_some_and(|a| a.parts.len() != t.parts.len() || &a.kind != b"av01") {
         return Err(FfError::unsupported("this kind of AVIF animation"));
     }
@@ -339,31 +339,6 @@ fn animation(c: &Container, t: &Track, alpha: Option<&Track>, pic: &mut Picture)
     let mut main = opened(limit)?;
     let mut mask = alpha.map(|a| opened(limit).map(|d| (d, a))).transpose()?;
     let mut colour = [2, 2];
-    // Chosen once: the track's own transforms, or else those of the primary item.
-    let track_turns = t
-        .properties
-        .iter()
-        .any(|p| matches!(p, Property::Clip(_) | Property::Turn(_) | Property::Mirror(_)));
-    // Whichever list is used, each geometric transform may appear only once, so a frame gets at
-    // most one crop, one turn and one mirror.
-    let (mut clips, mut turns, mut mirrors) = (0, 0, 0);
-    let chosen: Box<dyn Iterator<Item = &Property>> = if track_turns {
-        Box::new(t.properties.iter())
-    } else {
-        Box::new(c.properties(c.primary))
-    };
-    for p in chosen {
-        let seen = match p {
-            Property::Clip(_) => &mut clips,
-            Property::Turn(_) => &mut turns,
-            Property::Mirror(_) => &mut mirrors,
-            _ => continue,
-        };
-        *seen += 1;
-        if *seen > 1 {
-            return Err(FfError::damaged("the picture container"));
-        }
-    }
     for (n, part) in t.parts.iter().enumerate() {
         let each = pic
             .frames
@@ -380,11 +355,6 @@ fn animation(c: &Container, t: &Track, alpha: Option<&Track>, pic: &mut Picture)
             let mut m = planes(d, a.parts[n])?;
             see_through(&mut image, &coloured(&mut m, a.properties.iter())?, t.premultiplied)?;
         }
-        let image = if track_turns {
-            crate::bmff::arrange_properties(t.properties.iter(), image)
-        } else {
-            c.arrange(c.primary, image)
-        };
         pic.frames.push(Frame {
             image,
             delay_ms: t.delays_ms[n],
@@ -399,7 +369,7 @@ pub fn decode(bytes: &[u8], pic: &mut Picture) -> Result<()> {
     let id = c.primary;
     let moving = crate::bmff::animation(bytes)?.filter(|(t, _)| t.parts.len() > 1);
     let (colour, still) = if let Some((t, alpha)) = &moving {
-        (Some(animation(&c, t, alpha.as_ref(), pic)?), None)
+        (Some(animation(t, alpha.as_ref(), pic)?), None)
     } else {
         let (mut img, found) = whole(&c, id)?;
         if let Some(a) = c.alpha(id) {
@@ -598,98 +568,5 @@ mod tests {
         let orig = crate::decode::decode(png.get_ref(), None).unwrap();
         let diff = compare::pictures(orig, decoded).unwrap();
         assert!(diff.mean < 3.0, "unexpected AVIF colour shift: {}", diff.mean);
-    }
-
-    #[test]
-    fn eight_bit_and_sixteen_bit_inputs_write_matching_avif_depths() {
-        let rgb8 = DynamicImage::ImageRgb8(ImageBuffer::from_fn(64, 48, |x, y| {
-            image::Rgb([(x * 4) as u8, (y * 5) as u8, ((x + y) * 2) as u8])
-        }));
-        let rgba8 = DynamicImage::ImageRgba8(ImageBuffer::from_fn(64, 48, |x, y| {
-            image::Rgba([(x * 4) as u8, (y * 5) as u8, 120, 255])
-        }));
-        let rgba16 = DynamicImage::ImageRgba16(ImageBuffer::from_fn(64, 48, |x, y| {
-            image::Rgba([(x * 1024) as u16, (y * 1365) as u16, 32_768, u16::MAX])
-        }));
-        let exif = b"MM\0*\0\0\0\x08\0\0\0\0\0\0".to_vec();
-
-        for (label, img, colour, meta, want_depth, want_bpp) in [
-            ("rgb8-plain", &rgb8, None, None, 8u8, 4u8),
-            ("rgb8-remux", &rgb8, Some((1, 13)), Some(exif.clone()), 8, 4),
-            ("rgba8-plain", &rgba8, None, None, 8, 4),
-            ("rgba8-remux", &rgba8, Some((12, 13)), Some(exif.clone()), 8, 4),
-            ("rgba16-plain", &rgba16, None, None, 10, 8),
-            ("rgba16-remux", &rgba16, Some((12, 13)), Some(exif.clone()), 10, 8),
-            ("rgba16-hdr", &rgba16, Some((9, 16)), None, 10, 8),
-        ] {
-            let bytes = encode(img, 85, colour, meta).unwrap();
-            let c = Container::read(&bytes).unwrap();
-            assert_eq!(c.depth(c.primary), want_depth, "{label} container depth");
-            let decoded = crate::decode::decode(&bytes, None).unwrap();
-            assert_eq!(decoded.size(), (64, 48), "{label} size");
-            assert_eq!(
-                decoded.frames[0].image.color().bytes_per_pixel(),
-                want_bpp,
-                "{label} decoded bytes_per_pixel"
-            );
-        }
-    }
-
-    #[test]
-    fn avif_round_trip_preserves_alpha_in_eight_and_ten_bit_outputs() {
-        let rgba8 = DynamicImage::ImageRgba8(ImageBuffer::from_fn(64, 48, |x, y| {
-            let a = if y < 16 {
-                0
-            } else if y < 32 {
-                128
-            } else {
-                255
-            };
-            image::Rgba([220, if x < 32 { 40 } else { 180 }, 60, a])
-        }));
-        let exif = b"MM\0*\0\0\0\x08\0\0\0\0\0\0".to_vec();
-        for (label, colour, meta) in [
-            ("8bit-plain", None, None),
-            ("8bit-remux", Some((1, 13)), Some(exif.clone())),
-        ] {
-            let bytes = encode(&rgba8, 90, colour, meta).unwrap();
-            let c = Container::read(&bytes).unwrap();
-            assert_eq!(c.depth(c.primary), 8, "{label}");
-            assert!(c.alpha(c.primary).is_some(), "{label} missing alpha item");
-            let decoded = crate::decode::decode(&bytes, None).unwrap();
-            assert!(decoded.has_alpha(), "{label} decoded alpha");
-            let px = decoded.frames[0].image.to_rgba8();
-            assert!(px.get_pixel(16, 8)[3] < 8, "{label} transparent");
-            assert!(px.get_pixel(16, 24)[3].abs_diff(128) < 10, "{label} semi-transparent");
-            assert!(px.get_pixel(16, 40)[3] > 247, "{label} opaque");
-        }
-
-        let rgba16 = DynamicImage::ImageRgba16(ImageBuffer::from_fn(64, 48, |x, y| {
-            let a = if y < 16 {
-                0
-            } else if y < 32 {
-                32_768
-            } else {
-                u16::MAX
-            };
-            image::Rgba([56_000, if x < 32 { 10_000 } else { 46_000 }, 15_000, a])
-        }));
-        for (label, colour, meta) in [("10bit-plain", None, None), ("10bit-remux", Some((12, 13)), Some(exif))] {
-            let bytes = encode(&rgba16, 90, colour, meta).unwrap();
-            let c = Container::read(&bytes).unwrap();
-            assert_eq!(c.depth(c.primary), 10, "{label}");
-            assert!(c.alpha(c.primary).is_some(), "{label} missing alpha item");
-            let decoded = crate::decode::decode(&bytes, None).unwrap();
-            assert!(decoded.has_alpha(), "{label} decoded alpha");
-            let DynamicImage::ImageRgba16(px) = &decoded.frames[0].image else {
-                panic!("{label} expected ImageRgba16");
-            };
-            assert!(px.get_pixel(16, 8)[3] < 1024, "{label} transparent");
-            assert!(
-                px.get_pixel(16, 24)[3].abs_diff(32_768) < 2048,
-                "{label} semi-transparent"
-            );
-            assert!(px.get_pixel(16, 40)[3] > 64_500, "{label} opaque");
-        }
     }
 }

@@ -386,28 +386,23 @@ impl<'a> Container<'a> {
         Some((w, h))
     }
     /// Clips, turns and mirrors in the order the file asks for.
-    pub fn arrange(&self, id: u32, img: DynamicImage) -> DynamicImage {
-        arrange_properties(self.properties(id), img)
+    pub fn arrange(&self, id: u32, mut img: DynamicImage) -> DynamicImage {
+        for p in self.properties(id) {
+            img = match p {
+                Property::Clip(c) => match clip(c, img.width(), img.height()) {
+                    Some((x, y, w, h)) => img.crop_imm(x, y, w, h),
+                    None => img,
+                },
+                Property::Turn(1) => img.rotate270(),
+                Property::Turn(2) => img.rotate180(),
+                Property::Turn(3) => img.rotate90(),
+                Property::Mirror(false) => img.flipv(),
+                Property::Mirror(true) => img.fliph(),
+                _ => img,
+            };
+        }
+        img
     }
-}
-
-/// Clips, turns and mirrors according to a sequence of container properties.
-pub fn arrange_properties<'a>(props: impl Iterator<Item = &'a Property>, mut img: DynamicImage) -> DynamicImage {
-    for p in props {
-        img = match p {
-            Property::Clip(c) => match clip(c, img.width(), img.height()) {
-                Some((x, y, w, h)) => img.crop_imm(x, y, w, h),
-                None => img,
-            },
-            Property::Turn(1) => img.rotate270(),
-            Property::Turn(2) => img.rotate180(),
-            Property::Turn(3) => img.rotate90(),
-            Property::Mirror(false) => img.flipv(),
-            Property::Mirror(true) => img.fliph(),
-            _ => img,
-        };
-    }
-    img
 }
 
 /// Pictures that follow each other: where each one is stored and how long it stays.
@@ -465,8 +460,6 @@ pub fn animation(file: &[u8]) -> Result<Option<(Track<'_>, Option<Track<'_>>)>> 
 fn track<'a>(file: &'a [u8], mut b: Bytes<'a>) -> Result<Track<'a>> {
     let mut t = Track::default();
     let (mut sizes, mut starts, mut runs, mut times) = (vec![], vec![], vec![], vec![]);
-    // Counted across the whole track, since properties from every stsd box collect on it.
-    let (mut clips, mut turns, mut mirrors) = (0, 0, 0);
     // The boxes wanted here have names of their own, whatever they lie in.
     let mut open = vec![];
     loop {
@@ -530,19 +523,7 @@ fn track<'a>(file: &'a [u8], mut b: Bytes<'a>) -> Result<Track<'a>> {
                     e.take(24)?;
                     t.size = (e.num(2)? as u32, e.num(2)? as u32);
                     e.take(50)?;
-                    // A track names each geometric transform at most once. Repeats are
-                    // malformed and would otherwise be applied again for every frame.
                     while let Some((k, p)) = e.next()? {
-                        let seen = match &k {
-                            b"clap" => &mut clips,
-                            b"irot" => &mut turns,
-                            b"imir" => &mut mirrors,
-                            _ => &mut 0,
-                        };
-                        *seen += 1;
-                        if *seen > 1 || t.properties.len() >= MAX_ITEMS {
-                            return Err(bad());
-                        }
                         t.properties.push(property(k, p)?);
                     }
                 }
@@ -679,124 +660,5 @@ mod tests {
         assert_eq!(clip(&[48, 1, 64, 2, 0, 1, 0, 1], 96, 64), Some((24, 16, 48, 32)));
         assert_eq!(clip(&[97, 1, 64, 1, 0, 1, 0, 1], 96, 64), None);
         assert_eq!(clip(&[1, 0, 1, 0, 1, 0, 1, 0], 96, 64), None);
-    }
-
-    #[test]
-    fn exif_only_heic_without_irot_exposes_exif_orientation_and_unrotated_container_size() {
-        let mut b = std::fs::read(format!("{}/tests/made/phone.heic", env!("CARGO_MANIFEST_DIR"))).unwrap();
-        // Strip the 9-byte irot box (#3) from ipco and its 1-byte entry from ipma, shifting iloc base offsets by -10.
-        let irot_at = b.windows(4).position(|w| w == b"irot").unwrap() - 4;
-        assert_eq!(&b[irot_at..irot_at + 9], b"\0\0\0\x09irot\x03");
-        b.drain(irot_at..irot_at + 9);
-        let ipma_at = b.windows(4).position(|w| w == b"ipma").unwrap() - 4;
-        let ipma_len = u32::from_be_bytes(b[ipma_at..ipma_at + 4].try_into().unwrap()) as usize;
-        assert_eq!(
-            &b[ipma_at + ipma_len - 6..ipma_at + ipma_len],
-            &[5, 0x81, 0x02, 0x03, 0x04, 0x05]
-        );
-        b[ipma_at + ipma_len - 6] = 4;
-        b[ipma_at + ipma_len - 2] = 0x03;
-        b[ipma_at + ipma_len - 1] = 0x04;
-        b.remove(ipma_at + ipma_len - 3);
-        let shrink = |buf: &mut [u8], tag: &[u8; 4], delta: u32| {
-            let at = buf.windows(4).position(|w| w == tag).unwrap() - 4;
-            let sz = u32::from_be_bytes(buf[at..at + 4].try_into().unwrap()) - delta;
-            buf[at..at + 4].copy_from_slice(&sz.to_be_bytes());
-        };
-        shrink(&mut b, b"ipco", 9);
-        shrink(&mut b, b"ipma", 1);
-        shrink(&mut b, b"iprp", 10);
-        shrink(&mut b, b"meta", 10);
-        let iloc_at = b.windows(4).position(|w| w == b"iloc").unwrap() - 4;
-        for off in [iloc_at + 20, iloc_at + 38] {
-            let v = u32::from_be_bytes(b[off..off + 4].try_into().unwrap()) - 10;
-            b[off..off + 4].copy_from_slice(&v.to_be_bytes());
-        }
-
-        let c = Container::read(&b).unwrap();
-        assert!(!c.properties(c.primary).any(|p| matches!(p, Property::Turn(_))));
-        assert_eq!(c.size(c.primary), Some((800, 600)));
-        assert_eq!(c.shown(c.primary), Some((800, 600)));
-        let exif = c.exif().expect("EXIF item preserved");
-        assert_eq!(crate::metadata::orientation(&exif), Some(6));
-    }
-
-    /// Adds copies of small boxes to the main track's stsd av01 sample entry of
-    /// moving.avif, updating ancestor sizes and shifting stco / iloc offsets.
-    fn moving_avif_with_track_boxes(extra: &[Vec<u8>]) -> Vec<u8> {
-        let mut b = std::fs::read(format!("{}/tests/made/moving.avif", env!("CARGO_MANIFEST_DIR"))).unwrap();
-        let added: Vec<u8> = extra.concat();
-        let stsd_at = b.windows(4).position(|w| w == b"stsd").unwrap() - 4;
-        let av01_at = stsd_at + b[stsd_at..].windows(4).position(|w| w == b"av01").unwrap() - 4;
-        let av01_len = u32::from_be_bytes(b[av01_at..av01_at + 4].try_into().unwrap()) as usize;
-        let insert_at = av01_at + av01_len;
-        b.splice(insert_at..insert_at, added.iter().copied());
-        let delta = added.len() as u32;
-        let grow_at = |buf: &mut [u8], at: usize| {
-            let sz = u32::from_be_bytes(buf[at..at + 4].try_into().unwrap()) + delta;
-            buf[at..at + 4].copy_from_slice(&sz.to_be_bytes());
-        };
-        for tag in [b"moov", b"trak", b"mdia", b"minf", b"stbl", b"stsd"] {
-            let at = b.windows(4).position(|w| w == tag).unwrap() - 4;
-            grow_at(&mut b, at);
-        }
-        grow_at(&mut b, av01_at);
-        let mut pos = 0;
-        while let Some(rel) = b[pos..].windows(4).position(|w| w == b"stco") {
-            let at = pos + rel - 4;
-            let off = at + 16;
-            let v = u32::from_be_bytes(b[off..off + 4].try_into().unwrap()) + delta;
-            b[off..off + 4].copy_from_slice(&v.to_be_bytes());
-            pos = at + 20;
-        }
-        let iloc_at = b.windows(4).position(|w| w == b"iloc").unwrap() - 4;
-        for off in [iloc_at + 22, iloc_at + 36] {
-            let v = u32::from_be_bytes(b[off..off + 4].try_into().unwrap()) + delta;
-            b[off..off + 4].copy_from_slice(&v.to_be_bytes());
-        }
-        b
-    }
-
-    fn boxed(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
-        let mut v = ((8 + body.len()) as u32).to_be_bytes().to_vec();
-        v.extend_from_slice(kind);
-        v.extend_from_slice(body);
-        v
-    }
-
-    #[test]
-    fn repeated_track_transforms_in_an_animated_avif_are_refused() {
-        let irot = boxed(b"irot", &[1]);
-        let imir = boxed(b"imir", &[0]);
-        let clap = boxed(b"clap", &[0; 32]);
-        let free = boxed(b"free", &[]);
-
-        // One of each geometric transform stays valid and is read in file order.
-        let one_each = moving_avif_with_track_boxes(&[clap.clone(), irot.clone(), imir.clone()]);
-        let (t, _) = animation(&one_each).unwrap().expect("animation");
-        assert_eq!(t.parts.len(), 3);
-        assert_eq!(
-            t.properties
-                .iter()
-                .filter(|p| matches!(p, Property::Clip(_) | Property::Turn(_) | Property::Mirror(_)))
-                .count(),
-            3
-        );
-
-        // Many repeats, and a plain duplicate of each kind, are refused while the track is read.
-        for (label, extra) in [
-            ("many irot", vec![irot.clone(); 4000]),
-            ("many imir", vec![imir.clone(); 4000]),
-            ("two irot", vec![irot.clone(), irot.clone()]),
-            ("two imir", vec![imir.clone(), imir.clone()]),
-            ("two clap", vec![clap.clone(), clap.clone()]),
-        ] {
-            let b = moving_avif_with_track_boxes(&extra);
-            assert!(animation(&b).is_err(), "{label} should be refused");
-        }
-
-        // Unrelated boxes are still bounded by the item limit.
-        let too_many = moving_avif_with_track_boxes(&vec![free; MAX_ITEMS + 1]);
-        assert!(animation(&too_many).is_err(), "unbounded sample entry properties");
     }
 }

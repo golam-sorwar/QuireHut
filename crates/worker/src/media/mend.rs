@@ -150,7 +150,7 @@ pub fn proxy(source: &Source, s: &Settings, out: &Path, progress: &Progress<'_>)
     local_input(&mut cmd, &source.path)?;
     if film {
         let colours = if source.hdr {
-            format!("{},", super::standard_filter())
+            format!("{},", super::STANDARD)
         } else {
             String::new()
         };
