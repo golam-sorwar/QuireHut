@@ -6,6 +6,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:
 import { cpus, tmpdir, totalmem } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { growth } from './growth.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const home = mkdtempSync(join(tmpdir(), 'ff-measure-'));
@@ -160,18 +161,22 @@ pages[0].save(d + "/long.pdf", save_all=True, append_images=pages[1:], resolutio
       return family(server.pid);
     };
     for (let i = 0; i < 5; i++) await call('close', { session: await first() });
-    const cycles = process.argv.includes('--long') ? 120 : 30;
+    const long = process.argv.includes('--long');
+    const cycles = long ? 600 : 30;
+    const step = long ? 20 : 10;
     const rss = [await settle()];
-    if (cycles === 120 && !viewing()) throw Error('Could not observe the viewer process');
+    if (long && !viewing()) throw Error('Could not observe the viewer process');
     for (let i = 1; i <= cycles; i++) {
       await call('close', { session: await first() });
-      if (i % 10 === 0) rss.push(await settle());
+      if (i % step === 0) rss.push(await settle());
     }
     if (rss.some((value) => !Number.isFinite(value) || value <= 0)) throw Error('Missing resident memory sample');
-    add(`RSS at baseline and every 10 open/close cycles through ${cycles}`, rss.map(mib).join(', '), 'no steady growth');
-    if (cycles === 120) {
-      if (rss.every((value, i) => i === 0 || value > rss[i - 1]))
-        throw Error(`RSS rose at every sample: ${rss.map(mib).join(', ')}`);
+    add(`RSS at baseline and every ${step} open/close cycles through ${cycles}`, rss.map(mib).join(', '), 'no steady growth');
+    if (long) {
+      const { perCycle, leaks } = growth(rss, step);
+      if (leaks)
+        throw Error(`RSS keeps growing by ${Math.round(perCycle)} KiB with every cycle: ${rss.map(mib).join(', ')}`);
+      add('RSS growth for each cycle after it settled', `${perCycle.toFixed(1)} KiB`, 'below 51 KiB');
       const start = performance.now();
       while (viewing() && performance.now() - start < 20000) await sleep(500);
       if (viewing()) throw Error('Viewer still holds memory 20 seconds after the last close');

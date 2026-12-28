@@ -612,7 +612,7 @@ jobs:
           done
       - name: Interrupted batch recovery and masked CLI exports
         run: python3 tests/fixtures/check_cli.py
-      - name: Viewer memory and restart after 120 open and close cycles
+      - name: Viewer memory and restart after 600 open and close cycles
         if: runner.os == 'macOS'
         run: FF_PROFILE=debug node scripts/measure.mjs --long
       - name: Atomic Mac installation and upgrade
