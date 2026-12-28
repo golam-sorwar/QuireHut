@@ -586,13 +586,11 @@ test('a full CI run has exactly the jobs that a release requires, in the test of
   const job = (name) => source.split('\n  ' + name + ':\n')[1].split(/\n  [\w-]+:\n/)[0];
   // GitHub puts the values of the matrix behind the name, in their order, and leaves out empty ones.
   const names = (name, rows) => rows.map((row) => name + ' (' + row.filter((value) => value !== '').join(', ') + ')');
-  const lint = [...job('lint').matchAll(/^ +- \{ os: ([^,]+), fallback_os: [^,]+, features: (.*) \}$/gm)].map(([, os, features]) => [
-    os,
-    features.replace(/^''$/, ''),
-  ]);
+  // Linux and Windows lint in separate jobs, each with the name the publication gate requires.
+  const lint = ['lint-linux', 'lint-windows'].map((name) => [job(name).match(/^    name: (.+)$/m)[1]]);
   // The last list is the one for every route but the two short ones.
   const test = JSON.parse([...job('test').matchAll(/'(\[\{.*\}\])'/g)].at(-1)[1]).map((row) => Object.entries(row).filter(([key]) => key !== 'fallback_os').map(([, value]) => String(value)));
-  const real = [job('result').match(/^    name: (.+)$/m)[1], 'preflight', ...names('lint', lint), ...names('test', test)];
+  const real = [job('result').match(/^    name: (.+)$/m)[1], 'preflight', ...lint.map(([name]) => name), ...names('test', test)];
   ok(job('preflight'));
   deepEqual(requiredJobs('ci').sort(), real.sort());
 
