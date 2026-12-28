@@ -2,7 +2,13 @@ import { mount } from '@vue/test-utils';
 import { describe, expect, it, vi } from 'vitest';
 
 const forget = vi.hoisted(() => vi.fn());
-vi.mock('@/lib/tiles', () => ({ TILE: 512, tile: () => Promise.resolve(null), forget, forgetAll: () => {} }));
+vi.mock('@/lib/tiles', () => ({
+  TILE: 512,
+  pruneTiles: () => {},
+  tile: () => Promise.resolve(null),
+  forget,
+  forgetAll: () => {},
+}));
 vi.mock('@/lib/bridge', async (real) => ({
   ...(await real<typeof import('@/lib/bridge')>()),
   call: () => Promise.resolve(null),

@@ -101,6 +101,8 @@ watch(
 editors.set(props.tab.id, ed);
 unsaved.set(props.tab.id, () => ed.pending.value);
 const visible = useVisible(),
+  windowVisible = ref(!document.hidden),
+  active = computed(() => visible.value && windowVisible.value),
   root = useTemplateRef<HTMLElement>('root'),
   rail = useTemplateRef<HTMLElement>('rail');
 const GAP = 18,
@@ -152,13 +154,17 @@ function row(by: 1 | -1) {
   while (by > 0 && i < pages.value.length && head(i) !== i) i++;
   return Math.min(pages.value.length - 1, Math.max(0, head(Math.max(0, i))));
 }
-const seen = computed(() => {
+const seen = computed<number[]>((previous) => {
   const out: number[] = [],
     lo = view.top - 500,
     hi = view.top + view.h + 500;
   for (let i = head(find(lo)); i < pages.value.length && tops.value[i]! < hi; i++) out.push(i);
+  // This is a contiguous range. Scrolling inside the same range needs no
+  // cache eviction or page list update.
+  if (previous && previous.length === out.length && previous[0] === out[0]) return previous;
   return out;
 });
+watch(seen, ed.keepPages, { immediate: true });
 /** Last page starting at or above a position, by halving. */
 function find(y: number) {
   let a = 0,
@@ -315,7 +321,7 @@ function stopAuto() {
   lastAuto = 0;
 }
 function autoTick(now: number) {
-  if (!auto.value) return;
+  if (!auto.value || !active.value) return;
   const r = root.value;
   if (!r) {
     stopAuto();
@@ -329,11 +335,11 @@ function autoTick(now: number) {
   }
   autoFrame = requestAnimationFrame(autoTick);
 }
-watch(auto, (on) => {
+watch([auto, active], ([on, shown]) => {
   cancelAnimationFrame(autoFrame);
   autoFrame = 0;
   lastAuto = 0;
-  if (!on) return;
+  if (!on || !shown) return;
   const r = root.value;
   if (!r || r.scrollHeight <= r.clientHeight + 1) {
     auto.value = false;
@@ -443,11 +449,34 @@ watch(ed.copyRegion, async (region) => {
     );
   }
 });
-let size: ResizeObserver | null = null,
-  sourceTimer = 0;
-function checkSource() {
-  if (visible.value) void ed.checkSource();
+let size: ResizeObserver | null = null;
+function visibilityChanged() {
+  windowVisible.value = !document.hidden;
 }
+watch(
+  active,
+  (shown, _, cleanup) => {
+    if (!shown) return;
+    let checking = false;
+    async function checkSource() {
+      if (checking || !active.value) return;
+      checking = true;
+      try {
+        await ed.checkSource();
+      } finally {
+        checking = false;
+      }
+    }
+    window.addEventListener('focus', checkSource);
+    const timer = window.setInterval(checkSource, 4000);
+    void checkSource();
+    cleanup(() => {
+      clearInterval(timer);
+      window.removeEventListener('focus', checkSource);
+    });
+  },
+  { immediate: true },
+);
 function reopenSource() {
   void openFiles([props.tab.file], '', true);
   notify('Opened the file on disk again', 'Your changes stay in this tab until you close it.');
@@ -468,9 +497,7 @@ onMounted(() => {
   });
   if (root.value) size.observe(root.value);
   document.addEventListener('copy', copy);
-  window.addEventListener('focus', checkSource);
-  sourceTimer = window.setInterval(checkSource, 4000);
-  checkSource();
+  document.addEventListener('visibilitychange', visibilityChanged);
   void nextTick(() => lastPlace.restore());
 });
 const lastPlace = createLastPlaceTracker({
@@ -506,8 +533,8 @@ onBeforeUnmount(() => {
 onUnmounted(() => {
   stopAuto();
   ed.speechMark.value = null;
-  clearInterval(sourceTimer);
-  window.removeEventListener('focus', checkSource);
+  clearTimeout(wait);
+  document.removeEventListener('visibilitychange', visibilityChanged);
   size?.disconnect();
   document.removeEventListener('copy', copy);
 });
@@ -989,6 +1016,7 @@ useShortcuts({
               height: `${p.height * Math.min(118 / p.width, 150 / p.height)}px`,
             }"
             ><TileSurface
+              thumbnail
               :session="ed.id"
               :version="props.tab.session.version"
               :page="i"

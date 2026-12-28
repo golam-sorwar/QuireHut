@@ -29,6 +29,23 @@ describe('continue reading last place (ED-3)', () => {
     vi.useRealTimers();
   });
 
+  it('does not jump or start a notice timer if the document closed during restore', async () => {
+    stored.lastPage = 6;
+    const jumpTo = vi.fn();
+    const tracker = createLastPlaceTracker({
+      handle: () => 'file-1',
+      pageCount: () => 12,
+      currentPage: () => 0,
+      keepRecents: () => true,
+      jumpTo,
+    });
+    const restore = tracker.restore();
+    tracker.dispose();
+    await restore;
+    expect(jumpTo).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('reopens where the reader stopped, shows Back to page 1, and jumps back on click', async () => {
     stored = { id: 'doc-1', status: 'found', places: [], lastPage: 6 };
     const current = ref(0);

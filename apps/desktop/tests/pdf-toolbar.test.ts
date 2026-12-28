@@ -3,7 +3,9 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { flushPromises, mount } from '@vue/test-utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { reactive } from 'vue';
+import { computed, nextTick, reactive, ref } from 'vue';
+import { call } from '@/lib/bridge';
+import { tabVisible } from '@/lib/shortcuts';
 import AppIcon from '@/components/AppIcon.vue';
 import { icons } from '@/lib/icons';
 import { editors } from '@/lib/carry';
@@ -49,14 +51,19 @@ function mountEditor(initialMode = 'view') {
 
   tabs.push(tab);
   activeId.value = tab.id;
+  const visible = ref(true);
   const w = mount(PdfEditor, {
     attachTo: document.body,
     props: { tab },
-    global: { stubs: { PageView: true, TileSurface: true, DocumentPanel: true, EditPanel: true, PdfInspector: true } },
+    global: {
+      provide: { [tabVisible]: computed(() => visible.value) },
+      stubs: { PageView: true, TileSurface: true, DocumentPanel: true, EditPanel: true, PdfInspector: true },
+    },
   });
 
   return {
     tab,
+    visible,
     w,
     close() {
       w.unmount();
@@ -75,6 +82,68 @@ beforeEach(() => {
 });
 
 describe('PDF editor toolbar (ED-2)', () => {
+  it('suspends source checks in hidden windows and inactive tabs and checks once on return', async () => {
+    vi.useFakeTimers();
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    const checks = () => vi.mocked(call).mock.calls.filter(([name]) => name === 'sourceState').length;
+    const before = checks();
+    const { visible, close } = mountEditor();
+    try {
+      await nextTick();
+      expect(checks() - before).toBe(1);
+      hidden.mockReturnValue(true);
+      document.dispatchEvent(new Event('visibilitychange'));
+      await vi.advanceTimersByTimeAsync(12000);
+      expect(checks() - before).toBe(1);
+      visible.value = false;
+      hidden.mockReturnValue(false);
+      document.dispatchEvent(new Event('visibilitychange'));
+      await vi.advanceTimersByTimeAsync(12000);
+      expect(checks() - before).toBe(1);
+      visible.value = true;
+      await nextTick();
+      expect(checks() - before).toBe(2);
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(checks() - before).toBe(3);
+    } finally {
+      close();
+      hidden.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('pauses auto-scroll in another tab without a jump when reading resumes', async () => {
+    vi.useFakeTimers();
+    const { visible, w, close } = mountEditor();
+    try {
+      const pane = w.get<HTMLElement>('.pages.scroll').element;
+      let top = 0;
+      Object.defineProperties(pane, {
+        clientHeight: { value: 500 },
+        scrollHeight: { value: 4000 },
+        scrollTop: { get: () => top, set: (value: number) => (top = value) },
+      });
+      await w.get('button[aria-label="Read aloud and reading tools"]').trigger('click');
+      await w
+        .findAll('button')
+        .find((b) => b.text() === 'Auto-scroll')!
+        .trigger('click');
+      await vi.advanceTimersByTimeAsync(250);
+      const paused = top;
+      expect(paused).toBeGreaterThan(0);
+      visible.value = false;
+      await vi.advanceTimersByTimeAsync(10000);
+      expect(top).toBe(paused);
+      visible.value = true;
+      await vi.advanceTimersByTimeAsync(250);
+      expect(top).toBeGreaterThan(paused);
+      expect(top - paused).toBeLessThan(12);
+    } finally {
+      close();
+      vi.useRealTimers();
+    }
+  });
+
   it('turns each page even when another key arrives before the scroll event', async () => {
     const { w, tab, close } = mountEditor();
     try {

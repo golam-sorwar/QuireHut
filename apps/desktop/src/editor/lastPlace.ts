@@ -44,6 +44,7 @@ export function createLastPlaceTracker(options: LastPlaceOptions) {
   const noticeMs = options.noticeMs ?? 8000;
 
   let ready = false;
+  let disposed = false;
   let dirty = false;
   let lastSaved: number | null | undefined = undefined;
   let saveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -69,12 +70,14 @@ export function createLastPlaceTracker(options: LastPlaceOptions) {
   }
 
   async function restore(): Promise<void> {
+    if (disposed) return;
     ready = false;
     dirty = false;
     dismiss();
     const page = await loadLastPlace(options.handle(), options.pageCount(), options.keepRecents());
+    if (disposed) return;
     ready = true;
-    if (page === null) return;
+    if (page === null || !options.keepRecents()) return;
     lastSaved = page;
     options.jumpTo(page);
     resumed.value = page;
@@ -117,6 +120,8 @@ export function createLastPlaceTracker(options: LastPlaceOptions) {
   }
 
   function dispose() {
+    disposed = true;
+    ready = false;
     clearSaveTimer();
     clearNoticeTimer();
   }

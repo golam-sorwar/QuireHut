@@ -104,4 +104,22 @@ BT /F 12 Tf 30 770 Td (Delivery receipt) Tj ET''')
     p.add(f'<</Type/Page/Parent {pages} 0 R/MediaBox[0 0 595 842]/Contents {content} 0 R/Annots[{link} 0 R]/Resources<</Font<</F {font} 0 R>>/XObject<</Receipt {receipt} 0 R/Photo {hills} 0 R>>>>>>')
     p.save(out / 'mixed-order.pdf', p.add(f'<</Type/Catalog/Pages {pages} 0 R>>'))
 mixed_order()
+
+# A long scan without 120 copies of a 12 MP photo. Alternate page markings
+# make stale draws visible when changing direction.
+def reader(path, scanned):
+    p = Pdf()
+    resource = p.stream((out / 'hills.jpg').read_bytes(), '/Type/XObject/Subtype/Image/Width 4000/Height 3000/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/DCTDecode') if scanned else p.add('<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>')
+    kind = 'XObject' if scanned else 'Font'
+    pages = len(p.o) + 241
+    kids = []
+    for i in range(120):
+        commands = f'q 570 0 0 800 10 10 cm /R Do Q {i%2} 0 0 rg 10 10 20 800 re f' if scanned else ''.join(f'BT /R 12 Tf 40 {790-n*18} Td (Page {i+1}, line {n+1}. Reading at two display scales.) Tj ET\n' for n in range(38))
+        content = p.stream(commands)
+        kids.append(p.add(f'<</Type/Page/Parent {pages} 0 R/MediaBox[0 0 595 842]/Contents {content} 0 R/Resources<</{kind}<</R {resource} 0 R>>>>>>'))
+    p.add(f'<</Type/Pages/Count {len(kids)}/Kids[{" ".join(f"{k} 0 R" for k in kids)}]>>')
+    p.save(path, p.add(f'<</Type/Catalog/Pages {pages} 0 R>>'))
+
+reader(out / 'reader-text.pdf', False)
+reader(out / 'reader-scan.pdf', True)
 print('\n'.join(sorted(x.name for x in out.iterdir())))

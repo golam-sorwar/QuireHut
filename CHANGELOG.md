@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- See a quick preview while scanned PDF pages sharpen. The reader draws the visible area first and prepares more of the page in the direction you scroll.
+- Keep fewer old pages in memory. Pause automatic scrolling and file checks in hidden readers. Leaving Fill stops the background search for fields, while verification of applied values still checks every page.
+
 ## 1.2.0 · Reading and next steps
 
 - Keep PDF pages in view during continuous scrolling and follow fast Page Up and Page Down presses. Read and edit signed PDFs without repeated banners. Signature controls fit in narrow windows and edits still save to a separate copy.

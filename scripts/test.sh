@@ -6,6 +6,8 @@ cd "$(dirname "$0")/.."
 # Tests that hold a fixed fault in place. A fault can come back unnoticed once its test is gone, so one that is
 # removed, renamed or ignored fails the run. They are looked for in the source, as some run on one system only.
 rust_tests="
+scan_tiles_match_direct_rendering_across_zoom_edits_and_undo
+scan_tiles_reuse_interleaved_sheets_with_a_shared_budget
 the_desktop_executable_matches_the_product_name
 a_name_has_no_loose_mark_where_there_was_nothing_to_say
 only_screen_and_microphone_are_allowed_by_the_window
@@ -101,6 +103,11 @@ a_standard_font_with_its_own_list_of_signs_is_archived_as_it_reads
 a_picture_of_a_page_becomes_a_searchable_document
 "
 page_tests="
+scrolling.test.ts|shares pending draws, reserves visible capacity and prunes obsolete requests
+scrolling.test.ts|shows a temporary preview, then renders ahead in the new direction
+scrolling.test.ts|drops an obsolete preview on edit without painting it on the new revision
+pdf-resources.test.ts|discards distant page data without dropping selections or stopping page scans
+pdf-toolbar.test.ts|suspends source checks in hidden windows and inactive tabs and checks once on return
 capture.test.ts|keeps each control unavailable with a reason when its part is missing
 capture.test.ts|asks each web view for an MP4 that it can really make, and for WebM only without one
 capture.test.ts|says it is recording only once data has really arrived
@@ -239,11 +246,16 @@ found=$(find crates apps/desktop/src-tauri/src -name '*.rs' -exec awk '
   /^[ \t]*\/\// { next }
   { if (test && !off && match($0, /fn [a-z0-9_]+/)) print substr($0, RSTART + 3, RLENGTH - 3); test = off = 0 }
 ' {} +)
-missing=0
-for t in $rust_tests; do
-  printf '%s\n' "$found" | grep -qx "$t" || { echo "expected test is missing: $t" >&2; missing=1; }
-done
-[ "$missing" = 0 ]
+# Read the list once. Early exits from grep can break the writer's pipe.
+printf '%s\n' "$found" | awk -v expected="$rust_tests" '
+  { found[$1] = 1 }
+  END {
+    n = split(expected, names)
+    for (i = 1; i <= n; i++)
+      if (!(names[i] in found)) { print "expected test is missing: " names[i]; missing = 1 }
+    exit missing
+  }
+' >&2
 
 page_names() (
   cd apps/desktop

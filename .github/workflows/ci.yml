@@ -634,6 +634,7 @@ jobs:
           npm install --global "playwright@${PLAYWRIGHT_VERSION}"
           playwright install --with-deps chromium
           FF_REQUIRE_FLOWS=1 NODE_PATH="$(npm root --global)" node tests/ui/run.mjs
+          NODE_PATH="$(npm root --global)" node tests/ui/scrolling.mjs
       - name: Save the browser
         if: runner.os == 'Linux' && github.ref == 'refs/heads/main' && steps.browser.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6

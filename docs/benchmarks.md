@@ -22,6 +22,27 @@ A generated 75-page PDF padded to 200,000,000 bytes was opened twice by the read
 
 This measures file checks and saving reading positions. It excludes drawing pages. The app checks the file size, modification time and file identity before reusing a digest.
 
+## Scanned PDF scrolling on Linux
+
+Run `node tests/ui/scrolling.mjs` after building the web assets, debug harness and worker. If reusing a fixture folder, refresh it with `python3 tests/fixtures/make.py "$FF_FIXTURES"`. The test moves down ten pages and back three at 24 animation frames per page. It checks the full-resolution marker after the reversal. It measures coverage at one point near the centre, excluding gaps between pages.
+
+One Linux x64 comparison used Chromium at 1280 × 800, the production web assets and debug Rust binaries. The CPU was a Xeon Platinum 8573C with a four-core quota. A memory check ran concurrently. Each 120-page scan repeats one 12 MP JPEG with alternating edge marks. The control file has 38 lines of text per page. Each pass had 299 samples. The starting revision was `7d63beb`.
+
+| Document and scale | Missing before | Missing after | Preview only after | p95 frame interval before → after | Final detail wait before → after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Text 1× | 0 | 0 | 0 | 17 → 17 ms | 0 → 0 ms |
+| Text 2× | 0 | 0 | 0 | 33 → 33 ms | 0 → 0 ms |
+| Scan 1× | 135 | 0 | 3 | 17 → 17 ms | 0 → 0 ms |
+| Scan 2× | 269 | 32 | 197 | 17 → 33 ms | 1,102 → 54 ms |
+
+At 2× the longest gap fell from 23 samples to eight. More frames showed content, but most of those showed a preview and the p95 frame interval increased. Under simultaneous compilation a separate pass still missed 106 samples at 1× and 95 at 2×. These results cover a browser harness. Native web views and varied real scans need separate checks.
+
+`FF_PROFILE=debug node scripts/measure.mjs --long` opened a synthetic 100-page scan. The first page took a median 0.11 s in five runs. Over 600 open, draw and close cycles the harness and direct workers rose from 148 to 211 MiB RSS, sampled every 20 cycles. The late growth estimate was 72.6 KiB per cycle, below the 256 KiB alarm. After viewer shutdown RSS fell to 26 MiB and the next open restarted the viewer. This excludes the web view and does not rule out smaller leaks.
+
+## Worker dependencies on Linux
+
+With identical local debug settings and the reader changes, removing unused ONNX attention operators and the optional ZIP encoder reduced the worker from 155,347,712 to 152,672,600 bytes. The earlier reader at `7d63beb` was 155,279,256 bytes. Release installer savings remain unmeasured. The installed library check found no byte-identical shared libraries under the extracted 1.1.0 Debian app directory. It ignores aliases and does not analyse static code inside different binaries.
+
 ## PDF scrolling on macOS
 
 Two generated 75-page PDFs ran in Chromium with the local worker at double pixel density. Each file had five passes before and five after the change. Each pass moved ten pages in 240 animation frames, then jumped to page 75. A point 21 pixels to the right of the centre fell on a page for 230 frames. Gaps between pages were excluded.
