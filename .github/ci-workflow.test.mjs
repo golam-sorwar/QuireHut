@@ -150,9 +150,13 @@ test('one Mac runs the tests and then the complete lints, also when a test faile
   // Its libraries go where the entry of the tests is taken from, so that the next run finds both.
   ok(!/CARGO_TARGET_DIR|--target-dir/.test(tests));
   match(tests, /cache-directories: \|\n +target\/debug\/build\/\*\n/);
+  // The compiler that is installed is the one that every step then uses.
+  const compiler = workflow.match(/^  RUSTUP_TOOLCHAIN: (\d+\.\d+\.\d+)$/m)?.[1];
+  const installs = [...workflow.matchAll(/rustup toolchain install (\S+)/g)].map(([, version]) => version);
+  ok(compiler && installs.length > 0 && installs.every((version) => version === compiler), installs.join());
   match(
     tests,
-    /rustup toolchain install 1\.100\.1 --profile minimal \$\{\{ runner\.os == 'macOS' && '--component clippy' \|\| '' \}\}/,
+    /rustup toolchain install \S+ --profile minimal \$\{\{ runner\.os == 'macOS' && '--component clippy' \|\| '' \}\}/,
   );
 });
 
