@@ -672,6 +672,15 @@ pub enum Command {
         handle: String,
         page: Option<u32>,
     },
+    LinkFile {
+        handle: String,
+    },
+    OpenPlace {
+        id: String,
+    },
+    FindPlace {
+        id: String,
+    },
     PlaceStatus {
         id: String,
     },
@@ -971,6 +980,15 @@ pub enum Command {
         #[ts(type = "Record<string, string>")]
         replacements: serde_json::Value,
     },
+    OfficePreview {
+        ask: Box<crate::OfficePreviewAsk>,
+    },
+    Reminders {
+        ask: Box<crate::RemindersAsk>,
+    },
+    Notebook {
+        ask: Box<crate::NotebookAsk>,
+    },
 }
 
 /// What a comparison under review was made from.
@@ -1030,6 +1048,8 @@ pub enum Reply {
 #[serde(tag = "type", content = "data", rename_all = "camelCase")]
 #[ts(export)]
 pub enum Event {
+    QuickNote,
+    OpenReminders,
     CareOpen(String),
     CareProgress {
         item: String,

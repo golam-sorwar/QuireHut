@@ -37,6 +37,18 @@ pub fn page(src: &str, paper: Option<[f64; 3]>) -> Result<(Doc, Vec<Warning>)> {
     let pages = flow::Press::story(&mut ink, &story)?;
     ink.finish(pages)
 }
+/// The page, counted from 1, of every bookmark in a Word file that was already checked.
+pub fn places(b: &[u8]) -> Result<std::collections::HashMap<String, usize>> {
+    let mut ink = ink::Ink::new();
+    let story = docx::read(b, &mut ink)?;
+    let mut found = std::collections::HashMap::new();
+    for (i, page) in flow::Press::story(&mut ink, &story)?.iter().enumerate() {
+        flow::named(&page.ops, &mut |name| {
+            found.entry(name.to_owned()).or_insert(i + 1);
+        });
+    }
+    Ok(found)
+}
 /// Converts a document whose archive was already checked.
 pub fn to_pdf(b: &[u8], kind: &str, o: &OfficeOptions) -> Result<(Doc, Vec<Warning>)> {
     let mut ink = ink::Ink::new();

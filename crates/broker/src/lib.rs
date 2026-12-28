@@ -73,6 +73,7 @@ pub trait Shell: Send + Sync {
     fn copy_file(&self, _path: &Path) -> std::io::Result<()> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
+    fn remind(&self) {}
     fn emit(&self, event: Event);
 }
 
@@ -85,3 +86,12 @@ pub struct Places {
 }
 mod preview;
 pub use preview::Preview;
+
+mod notebook;
+pub use notebook::NotebookAsk;
+mod reminders;
+pub use reminders::RemindersAsk;
+
+mod office_preview;
+mod word_draft;
+pub use office_preview::OfficePreviewAsk;

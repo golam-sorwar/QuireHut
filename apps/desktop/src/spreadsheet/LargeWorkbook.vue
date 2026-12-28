@@ -33,6 +33,7 @@ import ChartPanel from './ChartPanel.vue';
 import SheetCharts from './SheetCharts.vue';
 import type { ChartPlace, Look, SheetChart } from './figure';
 import ModalDialog from '@/components/ModalDialog.vue';
+import SendTo from '@/components/work/SendTo.vue';
 import { plural } from '@/lib/format';
 import { asWritten, starting } from './starting';
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
@@ -47,6 +48,9 @@ import StatusBar from '@/components/work/StatusBar.vue';
 import SidePanel from '@/components/work/SidePanel.vue';
 import WorkGrid from '@/components/grid/WorkGrid.vue';
 import AppIcon from '@/components/AppIcon.vue';
+import AddToNote from '@/notes/links/AddToNote.vue';
+import { usePlace, backToNote } from '@/notes/jump';
+import type { Place } from '@/notes/links/place';
 import { columnName, gridText, type Spot } from '@/components/grid/grid';
 import { copyText } from '@/lib/clipboard';
 import { asError, call } from '@/lib/bridge';
@@ -447,8 +451,7 @@ function editChart(id: number) {
   chosen.value = id;
   panel.value = 'Chart settings';
 }
-type SheetTarget = { sheet?: string; cells?: string };
-let pending: SheetTarget | undefined;
+let pending: Place | undefined;
 let timer: ReturnType<typeof setTimeout>;
 function fail(e: unknown) {
   error.value = readFailure(e);
@@ -814,7 +817,7 @@ async function present(name: string) {
     }
   }
 }
-async function navigate(place: SheetTarget) {
+async function navigate(place: Place) {
   if (!place.cells) return;
   pending = place;
   if (!meta.value || busy.value) return;
@@ -842,6 +845,10 @@ async function navigate(place: SheetTarget) {
     fail(e);
   }
 }
+const linked = usePlace(
+  () => props.file.handle,
+  (p) => void navigate(p),
+);
 function stop() {
   ++version;
   ++turn;
@@ -956,6 +963,19 @@ function find() {
       after = (result.row - 1) * meta.value!.columns + result.column;
     }
   });
+}
+async function selectionRows() {
+  const a = range.value;
+  const h = a.lastRow - a.firstRow + 1,
+    w = a.lastColumn - a.firstColumn + 1;
+  if (h > 100 || w > 16 || h * w > 1000) return;
+  const data = await ask<Data>('window', {
+    copy: true,
+    rows: first(h).map((i) => a.firstRow + i - 1),
+    columns: first(w).map((i) => a.firstColumn + i - 1),
+  });
+  if (!data || data.data.length !== h) return;
+  return data.data.map((r) => r.values);
 }
 async function copy(event?: Event) {
   event?.preventDefault();
@@ -1177,10 +1197,12 @@ function goTo(target: string) {
     error.value = 'This name does not stand for cells of a sheet here.';
     return;
   }
-  void navigate({ cells: cells.replaceAll('$', '').toUpperCase(), sheet: tab.source });
+  void navigate({ key: '', id: '', name: '', cells: cells.replaceAll('$', '').toUpperCase(), sheet: tab.source });
 }
 useShortcuts({ find: openFind, print: openPrint });
 const giveBack = shallowRef<InstanceType<typeof GiveBack>>();
+const sendTo = shallowRef<InstanceType<typeof SendTo>>();
+const addToNote = shallowRef<InstanceType<typeof AddToNote>>();
 const layoutStart = ref('');
 function showLayout(change = '') {
   layoutStart.value = change;
@@ -1238,6 +1260,9 @@ const commands = computed<Handlers>(() => {
       ? { replace: { run: () => (replaceOriginal.value = true), disabled: locked.value || !state.value?.changes } }
       : {}),
     export: { run: () => giveBack.value?.start(), disabled: still || !ready },
+    sendTo: { run: () => sendTo.value?.start(), disabled: !sendTo.value },
+    addToNote: { run: () => addToNote.value?.start(), disabled: !addToNote.value },
+    remind: { run: () => void sendTo.value?.remindMe(), disabled: !sendTo.value },
     csv: { run: save, disabled: locked.value || !ready },
     ...(/\.[ct]sv$/i.test(props.file.name)
       ? {
@@ -1400,6 +1425,9 @@ function follow() {
     if (name && !tab?.source) error.value = 'The sheet of this link is not in the workbook.';
     else
       void navigate({
+        key: '',
+        id: '',
+        name: '',
         cells: place[3]!.replace(/\$/g, '').toUpperCase(),
         sheet: tab?.source ?? opened.value,
       });
@@ -1498,12 +1526,30 @@ void open(pending?.sheet);
   <section class="book" data-studio="sheet" @keydown="shortcut">
     <StudioHeader kind="sheet" :name="file.name" :state="partial || opening ? 'Opening…' : editor.label.value" :menus="menus">
       <template #actions
+        ><button v-if="linked" class="btn" @click="backToNote(file.handle)">Back to note</button
         ><button class="btn primary" :disabled="locked || partial" @click="showSave">
           <AppIcon name="save" :size="16" />Save a copy
         </button></template
       >
       <template #toolbar>
         <SheetToolbar :commands="commands" :formatting="formatting" :painting="painting" @paint="paint">
+          <SendTo
+            ref="sendTo"
+            v-if="meta && address && !partial"
+            :file="file"
+            :sheet="opened"
+            :cells="address"
+            :rows="selectionRows"
+            :can-link-table="!sort.length && !filters.length && !state?.stages"
+          />
+          <AddToNote
+            ref="addToNote"
+            v-if="meta && address && !partial"
+            :file="file"
+            :sheet="opened"
+            :cells="address"
+            :can-link-table="!sort.length && !filters.length && !state?.stages"
+          />
           <GiveBack ref="giveBack" :file="file" :ask="ask" :selection="range" :disabled="partial || locked || !!draft" />
         </SheetToolbar>
       </template>

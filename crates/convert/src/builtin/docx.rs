@@ -288,6 +288,8 @@ struct Reader<'a, 'b> {
     beside: [Rc<Rels>; 2],
     formats: [String; 2],
     places: usize,
+    /// Bookmarks between two paragraphs. They belong to the next one.
+    ahead: Vec<String>,
 }
 
 pub fn read(b: &[u8], ink: &mut Ink) -> Result<Story> {
@@ -340,6 +342,7 @@ pub fn read(b: &[u8], ink: &mut Ink) -> Result<Story> {
         beside: Default::default(),
         formats: ["decimal".into(), "lowerRoman".into()],
         places: 0,
+        ahead: vec![],
     };
     // A supporting part that is damaged costs its formatting, not the text.
     if let Some(t) = texts.get("theme").and_then(|t| tree(t).ok()) {
@@ -1093,6 +1096,10 @@ impl<'b> Reader<'_, 'b> {
             return Ok(1);
         }
         if e.is("bookmarkStart") {
+            if let Some(n) = e.at("name").filter(|_| self.places < 100_000) {
+                self.places += 1;
+                self.ahead.push(n.to_owned());
+            }
             return Ok(1);
         }
         let frame = |e: El| {
@@ -1123,6 +1130,7 @@ impl<'b> Reader<'_, 'b> {
             out.pop();
         }
         let mut p = self.para(e, place)?;
+        held.extend(self.ahead.drain(..).map(Piece::Place));
         held.append(&mut p.pieces);
         p.pieces = held;
         out.push(Block::Para(Rc::new(p)));
@@ -1232,8 +1240,8 @@ impl<'b> Reader<'_, 'b> {
         let mut p = Para {
             align: match form.align.as_deref() {
                 Some("center") => Align::Centre,
-                Some("right" | "end") if !rtl || form.align.as_deref() == Some("end") => Align::End,
-                Some("left") if rtl => Align::End,
+                // Word turns these round where text runs from the right: "right" is the end of a line there.
+                Some("right" | "end") => Align::End,
                 Some("both" | "lowKashida" | "mediumKashida" | "highKashida") => Align::Justify,
                 Some("distribute" | "thaiDistribute") => Align::Spread,
                 _ => Align::Start,

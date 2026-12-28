@@ -6,6 +6,7 @@ mod capture;
 mod features;
 mod preview;
 mod shell;
+mod start_quiet;
 mod tray;
 mod updates;
 use ff_broker::{Broker, Command, Places, Reply};
@@ -90,8 +91,10 @@ async fn pixels(app: App<'_>, command: serde_json::Value) -> Result<ipc::Respons
 /// The interface is drawn and listening.
 #[tauri::command]
 async fn ready(app: App<'_>, waiting: State<'_, Waiting>, window: WebviewWindow) -> Result<(), FfError> {
-    let _ = window.show();
     let files = waiting.take();
+    if !start_quiet::at_login(window.app_handle(), files.is_empty()) {
+        let _ = window.show();
+    }
     let b = app.inner().clone();
     tauri::async_runtime::spawn_blocking(move || b.opened(files))
         .await
@@ -204,6 +207,7 @@ fn main() {
         .on_menu_event(updates::menu_event)
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(
             // The window shows this application and nothing else, whatever link or script asks for it.
@@ -256,6 +260,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             browser_process::manage_features,
             browser_process::open_browser,
+            start_quiet::quiet_start,
             call,
             pixels,
             take,
@@ -305,6 +310,27 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    /// The tests in a browser reach the commands without the window, so they can't see one that is refused there.
+    #[test]
+    fn the_window_may_use_every_command() {
+        let listed = |text: &str, from: &str| -> Vec<String> {
+            let list = text.split_once(from).unwrap().1.split_once(']').unwrap().0;
+            let words = list.split(',').map(|w| w.trim().trim_matches('"'));
+            words.filter(|w| !w.is_empty()).map(str::to_owned).collect()
+        };
+        let main = include_str!("main.rs");
+        let commands = listed(main, "tauri::generate_handler![");
+        let built = listed(include_str!("../build.rs"), ".commands(&[");
+        let allowed = listed(include_str!("../capabilities/main.json"), "\"permissions\": [");
+        assert!(commands.len() > 20);
+        for command in commands {
+            let name = command.rsplit("::").next().unwrap();
+            assert!(built.iter().any(|b| b == name), "{name} is missing in build.rs");
+            let allow = format!("allow-{}", name.replace('_', "-"));
+            assert!(allowed.contains(&allow), "{allow} is missing in capabilities/main.json");
+        }
+    }
+
     #[test]
     fn a_remote_address_never_becomes_a_file_path() {
         for url in [
@@ -430,4 +456,11 @@ fn the_desktop_executable_matches_the_product_name() {
     assert_eq!(config["mainBinaryName"], env!("CARGO_BIN_NAME"));
     // Settings, history and unsaved work stand in folders of this name. A new name would leave them behind.
     assert_eq!(config["identifier"], "studio.foliofern.desktop");
+}
+
+#[test]
+fn the_clock_of_reminders_runs_in_a_hidden_window() {
+    let config: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+    // macOS stops a hidden page completely unless it is told not to.
+    assert_eq!(config["app"]["windows"][0]["backgroundThrottling"], "throttle");
 }

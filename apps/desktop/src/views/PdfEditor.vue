@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import StudioHeader from '@/components/work/StudioHeader.vue';
+import SendTo from '@/components/work/SendTo.vue';
 import {
   computed,
   nextTick,
@@ -16,6 +18,9 @@ import type { Area } from '@/bindings/Area';
 import AppIcon from '@/components/AppIcon.vue';
 import ModalDialog from '@/components/ModalDialog.vue';
 import TileSurface from '@/components/TileSurface.vue';
+import AddToNote from '@/notes/links/AddToNote.vue';
+import { backToNote, usePlace } from '@/notes/jump';
+import PrivateNotes from '@/documents/privateNotes/PrivateNotes.vue';
 import BookmarkPanel from '@/editor/BookmarkPanel.vue';
 import LinkedCompare from '@/editor/LinkedCompare.vue';
 import MagnifierLens from '@/editor/MagnifierLens.vue';
@@ -48,7 +53,8 @@ import { hint, typing, useShortcuts, useVisible } from '@/lib/shortcuts';
 import { handovers, modeSetters, notify, openFiles, settings, unsaved, type Tab } from '@/lib/store';
 import { paint } from '@/lib/tiles';
 import { toolById, type Mode } from '@/lib/tools';
-const props = defineProps<{ tab: Extract<Tab, { kind: 'document' }> }>();
+const emit = defineEmits<{ savePreview: [] }>();
+const props = defineProps<{ preview?: boolean; tab: Extract<Tab, { kind: 'document' }> }>();
 const modes: { id: Mode; label: string; icon: IconName }[] = [
   { id: 'view', label: 'Read', icon: 'book' },
   { id: 'edit', label: 'Edit', icon: 'pen' },
@@ -86,6 +92,8 @@ const openedMode = (mode: string): Mode =>
     : 'view';
 const ed = createEditor(props.tab, openedMode(props.tab.mode));
 provide(editorKey, ed);
+const privateNotes = useTemplateRef<InstanceType<typeof PrivateNotes>>('privateNotes');
+const privateOpen = ref(false);
 const prefix = useId();
 const modeTab = computed(() => (ed.mode.value === 'add' ? 'edit' : ed.mode.value));
 const activeMode = computed(() => modes.find((m) => m.id === modeTab.value) ?? modes[0]!);
@@ -98,8 +106,11 @@ watch(
   },
   { immediate: true },
 );
-editors.set(props.tab.id, ed);
-unsaved.set(props.tab.id, () => ed.pending.value);
+if (props.preview) modeSetters.delete(props.tab.id);
+else {
+  editors.set(props.tab.id, ed);
+  unsaved.set(props.tab.id, () => ed.pending.value);
+}
 const visible = useVisible(),
   windowVisible = ref(!document.hidden),
   active = computed(() => visible.value && windowVisible.value),
@@ -216,6 +227,15 @@ function goTo(i: number, y = 0) {
   });
 }
 ed.goTo = goTo;
+const linked = usePlace(
+  () => props.tab.file.handle,
+  (place) => {
+    if (!place.page) return;
+    const p = place.page - 1;
+    if (!pages.value[p]) return notify('This page is unavailable', 'Return to the note to check the link.');
+    void nextTick(() => requestAnimationFrame(() => goTo(p)));
+  },
+);
 ed.reveal = jumpTo;
 function stepTrail(by: -1 | 1) {
   const list = trail.value.list.slice();
@@ -347,6 +367,9 @@ watch([auto, active], ([on, shown]) => {
     return;
   }
   autoFrame = requestAnimationFrame(autoTick);
+});
+watch(quiet, (on) => {
+  if (on) privateNotes.value?.close();
 });
 watch(reader, (on) => {
   if (on) panelMounted.value = true;
@@ -509,12 +532,13 @@ const lastPlace = createLastPlaceTracker({
     void jumpTo(page, 0);
   },
 });
-handovers.set(props.tab.id, {
-  unfinished: ed.unfinished,
-  ready: ed.ready,
-  markedOnly: ed.markedOnly,
-  flushPosition: lastPlace.flush,
-});
+if (!props.preview)
+  handovers.set(props.tab.id, {
+    unfinished: ed.unfinished,
+    ready: ed.ready,
+    markedOnly: ed.markedOnly,
+    flushPosition: lastPlace.flush,
+  });
 watch(ed.current, (page) => {
   lastPlace.record(page);
 });
@@ -608,6 +632,20 @@ function closeSearch() {
 
 // Printing and saving
 const printing = ref(false);
+const readerMenus = {
+  File: [
+    { label: 'Save as PDF', run: () => emit('savePreview') },
+    { label: 'Print', run: () => (printing.value = true) },
+  ],
+  View: [
+    { label: 'Show pages and bookmarks', run: () => (railOpen.value = !railOpen.value) },
+    { label: 'Find', run: openSearch },
+  ],
+  Tools: [
+    { label: 'Read aloud and reading tools', run: () => (reader.value = !reader.value) },
+    { label: 'Add note', run: () => privateNotes.value?.open() },
+  ],
+};
 async function present() {
   if (await ed.settle()) presenting.value = true;
 }
@@ -683,6 +721,7 @@ function moveFocus(event: KeyboardEvent) {
 }
 async function save() {
   closeMenus();
+  if (props.preview) return emit('savePreview');
   await ed.save();
 }
 function chooseMode(id: string) {
@@ -748,9 +787,15 @@ useShortcuts({
     printing.value = true;
   },
   find: openSearch,
-  undo: () => void ed.step('undo'),
-  redo: () => void ed.step('redo'),
-  delete: remove,
+  undo: () => {
+    if (!props.preview) void ed.step('undo');
+  },
+  redo: () => {
+    if (!props.preview) void ed.step('redo');
+  },
+  delete: () => {
+    if (!props.preview) remove();
+  },
   'zoom-in': () => manual(zoom.value * 1.2),
   'zoom-out': () => manual(zoom.value / 1.2),
   'zoom-fit': () => fit('page'),
@@ -758,9 +803,67 @@ useShortcuts({
 });
 </script>
 <template>
-  <div class="editor" :class="{ norail: !railOpen || ed.mode.value === 'pages', quiet }" @keydown="keys">
-    <h1 class="sr">PDF editor · {{ props.tab.title }}</h1>
-    <div class="strip fit-900" role="toolbar" aria-label="PDF tools">
+  <div class="editor" :class="{ preview, norail: !railOpen || ed.mode.value === 'pages', quiet }" @keydown="keys">
+    <h1 class="sr">{{ preview ? 'Document Studio' : 'PDF editor' }} · {{ props.tab.title }}</h1>
+    <StudioHeader
+      v-if="preview"
+      v-show="!quiet"
+      class="reader-head"
+      kind="document"
+      :name="tab.title"
+      state="Preview"
+      :menus="readerMenus"
+    >
+      <template #name
+        ><strong class="clip" :title="tab.title">{{ tab.title }}</strong></template
+      >
+      <template #actions><slot name="previewActions" /></template>
+      <template #toolbar>
+        <button
+          type="button"
+          class="btn quiet"
+          aria-label="Show pages and bookmarks"
+          :aria-pressed="railOpen"
+          @click="railOpen = !railOpen"
+        >
+          <AppIcon name="sidebar" :size="16" />Pages
+        </button>
+        <button type="button" class="btn quiet" aria-label="Print" :title="hint('print')" @click="printing = true">
+          <AppIcon name="print" :size="16" />Print
+        </button>
+        <button
+          type="button"
+          class="btn quiet"
+          aria-label="Read aloud and reading tools"
+          :aria-pressed="reader"
+          @click="reader = !reader"
+        >
+          <AppIcon name="audio" :size="16" />Read aloud
+        </button>
+        <button
+          class="btn quiet"
+          type="button"
+          v-if="tab.session.info.type === 'pdf'"
+          aria-label="Add note"
+          :aria-expanded="privateOpen"
+          @click="privateNotes?.open()"
+        >
+          <AppIcon name="book" :size="16" />Add note
+        </button>
+        <button v-if="linked" type="button" class="btn quiet" @click="backToNote(tab.file.handle)">Back to note</button>
+        <SendTo
+          v-if="!privateOpen && tab.session.info.type === 'pdf'"
+          :file="tab.file"
+          :session="tab.session"
+          :page="(ed.selected.value?.page ?? ed.current.value) + 1"
+          :quote="ed.selected.value?.text"
+        />
+        <span class="grow" /><button type="button" class="btn quiet" :title="hint('find')" @click="openSearch">
+          <AppIcon name="search" :size="16" />Find
+        </button>
+      </template>
+    </StudioHeader>
+    <div v-else class="strip fit-900" role="toolbar" aria-label="PDF tools">
       <button
         type="button"
         class="icon-btn"
@@ -843,7 +946,7 @@ useShortcuts({
           <AppIcon :name="m.icon" :size="18" /><span class="sub-word">{{ m.label }}</span>
         </button>
       </div>
-      <div class="more" @focusout="leaveMenu">
+      <div v-if="!preview" class="more" @focusout="leaveMenu">
         <button
           type="button"
           class="btn"
@@ -873,6 +976,32 @@ useShortcuts({
         </div>
       </div>
       <span class="grow" />
+      <button
+        v-if="ed.mode.value === 'view' && tab.session.info.type === 'pdf'"
+        type="button"
+        class="btn quiet private-toggle"
+        aria-label="Add note"
+        title="Add note"
+        :aria-expanded="privateOpen"
+        @click="privateNotes?.open()"
+      >
+        <AppIcon name="book" :size="16" /><span class="bar-word">Add note</span>
+      </button>
+      <button v-if="linked" type="button" class="btn quiet" @click="backToNote(tab.file.handle)">Back to note</button>
+      <SendTo
+        v-if="!privateOpen && ed.mode.value === 'view' && tab.session.info.type === 'pdf'"
+        :file="tab.file"
+        :session="tab.session"
+        :page="(ed.selected.value?.page ?? ed.current.value) + 1"
+        :quote="ed.selected.value?.text"
+      />
+      <AddToNote
+        v-if="!privateOpen && ed.mode.value === 'view' && tab.session.info.type === 'pdf'"
+        :file="tab.file"
+        :session="tab.session"
+        :page="(ed.selected.value?.page ?? ed.current.value) + 1"
+        :quote="ed.selected.value?.text"
+      />
       <button type="button" class="icon-btn" aria-label="Find" :title="hint('find')" @click="openSearch">
         <AppIcon name="search" />
       </button>
@@ -887,6 +1016,7 @@ useShortcuts({
         <AppIcon name="speaker" />
       </button>
       <button
+        v-if="!preview"
         type="button"
         class="icon-btn"
         aria-label="Undo"
@@ -897,6 +1027,7 @@ useShortcuts({
         <AppIcon name="undo" />
       </button>
       <button
+        v-if="!preview"
         type="button"
         class="icon-btn"
         aria-label="Redo"
@@ -907,6 +1038,7 @@ useShortcuts({
         <AppIcon name="redo" />
       </button>
       <button
+        v-if="!preview"
         type="button"
         class="icon-btn"
         aria-label="Compare with the original"
@@ -1035,7 +1167,7 @@ useShortcuts({
         role="tabpanel"
         :aria-labelledby="prefix + 'rail-outline'"
       >
-        <BookmarkPanel v-if="side === 'outline'" />
+        <BookmarkPanel v-if="side === 'outline'" :read-only="preview" />
       </div>
     </nav>
     <div class="centre" :id="prefix + 'canvas'" role="tabpanel" :aria-labelledby="prefix + modeTab">
@@ -1117,7 +1249,7 @@ useShortcuts({
           </section>
         </div>
       </div>
-      <div v-if="imageOnly && ed.mode.value === 'view' && !quiet && !reflow && !compareId" class="ocr-hint note">
+      <div v-if="!preview && imageOnly && ed.mode.value === 'view' && !quiet && !reflow && !compareId" class="ocr-hint note">
         <AppIcon name="scan-text" :size="18" />
         <span
           >This page has no readable text. <button type="button" class="link" @click="recognise">Recognise text</button> to
@@ -1155,7 +1287,16 @@ useShortcuts({
         <div class="progress unknown"><i /></div>
       </div>
     </div>
-    <PdfInspector />
+    <PdfInspector v-if="!preview" :inert="privateOpen" />
+    <PrivateNotes v-if="tab.session.info.type === 'pdf'" ref="privateNotes" @visible="privateOpen = $event">
+      <template #link="{ page }"
+        ><AddToNote
+          :file="tab.file"
+          :session="tab.session"
+          :page="page + 1"
+          :quote="ed.selected.value?.page === page ? ed.selected.value.text : undefined"
+      /></template>
+    </PrivateNotes>
     <div class="status num">
       <form class="jump" @submit.prevent="leap">
         <label
@@ -1815,5 +1956,23 @@ useShortcuts({
     left: auto;
     right: 0;
   }
+}
+.reader-head {
+  grid-column: 1/-1;
+  z-index: 6;
+}
+.reader-head strong {
+  font-size: 17px;
+}
+.editor.preview:not(.quiet) {
+  grid-template: auto minmax(0, 1fr) 36px / 176px minmax(0, 1fr);
+}
+@media (min-width: 1100px) {
+  .editor.preview:has(> .private-notes) .centre {
+    margin-right: 296px;
+  }
+}
+.editor.preview.norail:not(.quiet) {
+  grid-template-columns: minmax(0, 1fr);
 }
 </style>

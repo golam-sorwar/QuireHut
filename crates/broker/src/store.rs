@@ -73,6 +73,8 @@ pub(crate) struct State {
     replacement: Option<(String, TransferRequest, transfer::Prepared)>,
     pub(crate) files: HashMap<String, FileRef>,
     sessions: HashMap<String, Sess>,
+    pub(crate) office_jobs: HashMap<String, String>,
+    pub(crate) preview_sources: HashMap<String, FileRef>,
     grants: HashMap<String, Allowed>,
     settings: Settings,
 }
@@ -82,7 +84,7 @@ pub struct Broker {
     places: Places,
     pub(crate) scratch: PathBuf,
     pub(crate) history: Arc<History>,
-    reading: ReadingStore,
+    pub(crate) reading: ReadingStore,
     pub(crate) recovery: Recovery,
     _lock: fs::File,
     state: Mutex<State>,
@@ -106,6 +108,11 @@ pub struct Broker {
     pub(crate) compares: Viewer,
     // A cancelled sheet must not interrupt a document preview or comparison.
     sheets: Viewer,
+    /// Held while the reminders are written. Knows the ids that notes had before they got one of their own.
+    pub(crate) reminder_write: Mutex<HashMap<String, String>>,
+    pub(crate) notebook: crate::notebook::Notebook,
+    /// Held while the drafts of Word copies are read or written.
+    pub(crate) word_drafts: Mutex<()>,
     sheet_job: Mutex<Option<(String, bool)>>,
     /// The file being checked, then those whose check was given up before it began.
     checking: Mutex<(String, HashSet<String>)>,
@@ -311,6 +318,7 @@ impl Broker {
         let saved = history.clone();
         queue.on_saved(move |p| saved.add(p, Visit::Saved));
         let viewer = |s: &Path| Viewer::new(program.clone(), s.to_path_buf());
+        crate::word_draft::prune(&places.config, !settings.keep_unsaved)?;
         let recovery = Recovery::new(&places.cache, &run);
         if !settings.keep_unsaved {
             recovery.clear_inactive(&work)?;
@@ -328,6 +336,9 @@ impl Broker {
             checks: viewer(&scratch),
             compares: viewer(&scratch),
             sheets: viewer(&scratch),
+            reminder_write: Mutex::default(),
+            notebook: Default::default(),
+            word_drafts: Mutex::default(),
             sheet_job: Mutex::new(None),
             checking: Mutex::default(),
             reader: viewer(&scratch),
@@ -392,7 +403,7 @@ impl Broker {
         Ok(b)
     }
     /// Runs a rename with its folders noted for as long as their records last.
-    fn noting_rename<T>(&self, paths: &[PathBuf], rename: impl FnOnce() -> Result<T>) -> Result<T> {
+    pub(crate) fn noting_rename<T>(&self, paths: &[PathBuf], rename: impl FnOnce() -> Result<T>) -> Result<T> {
         let note = self.config().join(RENAMING);
         let mut folders: Vec<PathBuf> = read(&note).unwrap_or_default();
         folders.extend(paths.iter().filter_map(|p| p.parent()).map(Path::to_path_buf));
@@ -469,6 +480,9 @@ impl Broker {
     }
     pub(crate) fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    pub(crate) fn keep_note_recents(&self) -> bool {
+        self.lock().settings.keep_recents
     }
     pub(crate) fn keeps_unsaved(&self) -> bool {
         self.lock().settings.keep_unsaved
@@ -697,6 +711,7 @@ impl Broker {
         state
             .files
             .get(h)
+            .or_else(|| state.preview_sources.get(h))
             .cloned()
             .or_else(|| state.sessions.get(h).map(|s| s.file.clone()))
             .ok_or_else(|| missing("file"))
@@ -900,6 +915,25 @@ impl Broker {
             warnings,
         })
     }
+    pub(crate) fn session_info(&self, s: &str, a: Answer) -> Result<Session> {
+        let Answer::Info { info, warnings } = a else {
+            return Err(FfError::WorkerCrashed);
+        };
+        let st = self.lock();
+        let x = st.sessions.get(s).ok_or_else(|| missing("document"))?;
+        Ok(Session {
+            session: s.into(),
+            name: x.file.name.clone(),
+            bytes: x.file.identity.len,
+            info,
+            version: x.version,
+            undo: x.at.checked_sub(1).map(|i| x.edits[i].op.name()),
+            redo: x.edits.get(x.at).map(|e| e.op.name()),
+            dirty: x.at != x.saved_at,
+            same_pages: !x.edits[..x.at].iter().any(|e| e.op.moves_pages()),
+            warnings,
+        })
+    }
     fn open(&self, handle: &str, edits: Vec<Edit>, at: usize) -> Result<(String, Answer)> {
         let f = self.file(handle)?;
         let path = f.path.clone();
@@ -907,7 +941,13 @@ impl Broker {
         self.history.add(&[path], Visit::Opened);
         Ok(opened)
     }
-    fn open_file(&self, f: FileRef, edits: Vec<Edit>, at: usize, saved_at: usize) -> Result<(String, Answer)> {
+    pub(crate) fn open_file(
+        &self,
+        f: FileRef,
+        edits: Vec<Edit>,
+        at: usize,
+        saved_at: usize,
+    ) -> Result<(String, Answer)> {
         f.identity.check(&f.path)?;
         let s = id();
         let input = Self::input(&f);
@@ -941,6 +981,9 @@ impl Broker {
     }
     /// Opens a file, or a second view of a document as it is now. Tools get the latter from an open document.
     fn open_again(&self, handle: &str) -> Result<(String, Answer)> {
+        if self.lock().preview_sources.contains_key(handle) {
+            return Err(FfError::invalid("Save the preview as a PDF before editing."));
+        }
         let now = self
             .lock()
             .sessions
@@ -956,6 +999,9 @@ impl Broker {
     }
     /// The present state, unless it is being saved and so must not change.
     fn editable(&self, s: &str) -> Result<Doc> {
+        if self.lock().preview_sources.contains_key(s) {
+            return Err(FfError::invalid("Save the preview as a PDF before editing."));
+        }
         if self.lock().sessions.get(s).is_some_and(|x| x.saving) {
             return Err(busy());
         }
@@ -1332,7 +1378,7 @@ impl Broker {
         to_json(json!({ "changed": changed, "missing": missing }))
     }
     /// A job input is either an opened file or the present state of an open document.
-    fn source(&self, i: &JobInput) -> Result<FileRef> {
+    pub(crate) fn source(&self, i: &JobInput) -> Result<FileRef> {
         let edited = self.lock().sessions.get(&i.handle).map(|s| (s.at > 0, s.file.clone()));
         match edited {
             Some((edited, f)) => {
@@ -1683,17 +1729,49 @@ impl Broker {
         }
         r
     }
+    /// A Word copy, letters and a calendar are only written to a file whose ending says what it holds.
+    fn check_ending(&self, kind: &str, params: &Value, grant: &str) -> Result<()> {
+        let format = params["format"].as_str().unwrap_or_default();
+        let ending = match kind {
+            "words.save" if matches!(format, "docx" | "txt" | "md" | "pdf" | "html") => format,
+            "words.letters" if matches!(format, "docx" | "pdf") && params["layout"] == "separate" => "zip",
+            "words.letters" if matches!(format, "docx" | "pdf") => format,
+            "calendar.write" => "ics",
+            _ if kind.starts_with("words.") => return Err(FfError::PermissionDenied),
+            _ => return Ok(()),
+        };
+        match self.allowed(grant)? {
+            Allowed::File(to) if to.extension().is_some_and(|e| e.eq_ignore_ascii_case(ending)) => Ok(()),
+            _ => Err(FfError::invalid(format!("Choose a file ending in .{ending}."))),
+        }
+    }
     fn write_session(&self, s: &str, g: &str, replace: bool) -> Result<Reply> {
         let Allowed::File(to) = self.allowed(g)? else {
             return Err(FfError::invalid("choose a file name"));
         };
         let d = self.doc(s)?;
-        let own = self
-            .lock()
-            .sessions
-            .get(s)
-            .map(|x| x.file.clone())
-            .ok_or_else(|| missing("document"))?;
+        let (own, original) = {
+            let state = self.lock();
+            let own = state
+                .sessions
+                .get(s)
+                .map(|x| x.file.clone())
+                .ok_or_else(|| missing("document"))?;
+            (own, state.preview_sources.get(s).cloned())
+        };
+        // The pages of a preview are a private PDF. Neither it nor the document it shows is ever replaced by a copy.
+        if let Some(f) = &original {
+            if !to.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("pdf")) {
+                return Err(FfError::invalid("Choose a file ending in .pdf for the preview."));
+            }
+            keep_original(
+                &to,
+                &[
+                    (f.path.clone(), f.identity.clone()),
+                    (own.path.clone(), own.identity.clone()),
+                ],
+            )?;
+        }
         let same = Identity::of(&to).is_ok_and(|i| i.same_file(&own.identity)) || to == own.path;
         let (a, _) = self.viewer.ask(Some(&d), Ask::Goto { id: s.into(), at: d.at })?;
         if same {
@@ -1732,11 +1810,14 @@ impl Broker {
             to.parent().unwrap_or(Path::new(".")).to_path_buf(),
             to.file_name().unwrap_or_default().to_string_lossy().into_owned(),
         );
-        let guards: Vec<_> = if same || !changed {
+        let mut guards: Vec<_> = if same || !changed {
             vec![(own.path.clone(), own.identity.clone())]
         } else {
             vec![]
         };
+        if let Some(f) = original {
+            guards.push((f.path, f.identity));
+        }
         let digest = std::cell::Cell::new(None);
         let remember = |_: &Path, hash: &str| digest.set(Some(hash.to_owned()));
         let r = ff_export::publish_noted(
@@ -1832,7 +1913,27 @@ impl Broker {
 
     pub fn run(&self, c: Command) -> Result<Reply> {
         let done = || Ok(Reply::Json(Value::Null));
+        if let Command::RunTool {
+            kind,
+            params,
+            save_grant: Some(grant),
+            ..
+        } = &c
+        {
+            self.check_ending(kind, params, grant)?;
+        }
         match c {
+            Command::Notebook { ask } => self.notebook(*ask),
+            Command::OfficePreview { ask } => self.office_preview(*ask),
+            Command::Reminders { ask } => self.reminders(*ask),
+            Command::RunTool {
+                kind,
+                handles,
+                params,
+                save_grant: None,
+            } if kind == "words.draft" => self.word_draft(&handles, &params),
+            // The answer holds whole notes and pictures. Only the notebook asks for it, and shows a summary.
+            Command::RunTool { kind, .. } if kind == "notes.preview" => Err(FfError::PermissionDenied),
             Command::Capabilities => {
                 let (a, _) = self.thumbs.ask(None, Ask::Capabilities)?;
                 let Answer::Capabilities(mut c) = a else {
@@ -2021,12 +2122,14 @@ impl Broker {
                     refs.iter().map(|f| (f.path.clone(), f.identity.clone())).collect();
                 let staged = save_grant.as_ref().map(|_| self.scratch.join(id()));
                 let log_page = kind == "devtools.logPage";
-                if log_page {
+                // Words are only read from the file that was opened, and an answer about another one is thrown away.
+                let words = kind.starts_with("words.");
+                if log_page || words {
                     for (path, identity) in &guards {
                         identity.check(path)?;
                     }
                 }
-                let sheet = kind == "devtools.sheet";
+                let sheet = matches!(kind.as_str(), "devtools.sheet" | "words.letters");
                 let worker = if let Some(w) = table.as_deref() {
                     w
                 } else if sheet {
@@ -2035,7 +2138,7 @@ impl Broker {
                         .ok_or_else(|| FfError::invalid("Choose a PDF destination."))?;
                     let mut job = self.sheet_job.lock().unwrap_or_else(|e| e.into_inner());
                     if job.is_some() {
-                        return Err(FfError::invalid("Wait for the current label PDF to finish."));
+                        return Err(FfError::invalid("Wait for the current letters or labels to finish."));
                     }
                     *job = Some((grant.clone(), false));
                     &self.sheets
@@ -2051,7 +2154,7 @@ impl Broker {
                 // Reading a file to show it is a visit. Developer tools also read settings and secrets, so only
                 // ordinary documents are listed from there.
                 let visit = match kind.as_str() {
-                    "table.open" | "data.import" => Some(false),
+                    "table.open" | "data.import" | "words.read" => Some(false),
                     "devtools.open" => Some(true),
                     _ => None,
                 };
@@ -2074,7 +2177,8 @@ impl Broker {
                         result = Err(FfError::Cancelled);
                     }
                 }
-                if (log_page || table.is_some()) && guards.iter().any(|(path, identity)| identity.check(path).is_err())
+                if (log_page || words || table.is_some())
+                    && guards.iter().any(|(path, identity)| identity.check(path).is_err())
                 {
                     result = Err(FfError::InputChanged);
                 }
@@ -2198,12 +2302,13 @@ impl Broker {
             }
             Command::Close { session } => {
                 self.recovery.drop(&session);
-                let closed = {
+                let (closed, preview) = {
                     let mut state = self.lock();
-                    state.sessions.remove(&session).map(|s| {
+                    let closed = state.sessions.remove(&session).map(|s| {
                         let last = !state.sessions.values().any(|other| other.file.path == s.file.path);
                         (s.file.path, last)
-                    })
+                    });
+                    (closed, state.preview_sources.remove(&session))
                 };
                 if let Some((path, last)) = closed {
                     if last {
@@ -2211,6 +2316,9 @@ impl Broker {
                     }
                     if self.viewer.running() {
                         let _ = self.viewer.ask(None, Ask::Close { id: session });
+                    }
+                    if preview.is_some() {
+                        fs::remove_file(path)?;
                     }
                 }
                 done()
@@ -3264,6 +3372,7 @@ impl Broker {
                 if previous.keep_unsaved && !settings.keep_unsaved {
                     self.recovery.clear_inactive(&self.places.cache.join("work"))?;
                     self.batches.end_all();
+                    self.drop_word_drafts()?;
                 }
                 if previous.keep_unsaved != settings.keep_unsaved {
                     self.transfers
@@ -3275,6 +3384,9 @@ impl Broker {
                         return Err(e);
                     }
                     self.history.keep(settings.keep_recents);
+                    if !settings.keep_recents {
+                        self.clear_note_recents()?;
+                    }
                 }
                 {
                     // Invalidate capabilities before publishing a narrower choice. No
@@ -3362,6 +3474,7 @@ impl Broker {
                 done()
             }
             Command::ClearHistory => {
+                self.clear_note_recents()?;
                 self.history.clear();
                 done()
             }
@@ -3399,6 +3512,7 @@ impl Broker {
                         earlier: None,
                     });
                 }
+                f.identity.check(&f.path)?;
                 to_json(self.reading.set_places(&f.path, places)?)
             }
             Command::SetLastPlace { handle, page } => {
@@ -3408,6 +3522,30 @@ impl Broker {
                     self.reading.set_last_page(&f.path, page)?;
                 }
                 done()
+            }
+            Command::LinkFile { handle } => {
+                let f = self.file(&handle)?;
+                if f.copy {
+                    return Err(FfError::invalid("Save the file before linking it."));
+                }
+                f.identity.check(&f.path)?;
+                to_json(self.reading.link(&f.path)?)
+            }
+            Command::OpenPlace { id } => {
+                let path = self.reading.linked(&id)?;
+                let file = self.add(vec![path.clone()]).pop().ok_or(FfError::InputChanged)?;
+                let f = self.file(&file.handle)?;
+                if f.path != path || self.reading.linked(&id)? != path {
+                    return Err(FfError::InputChanged);
+                }
+                f.identity.check(&path)?;
+                to_json(file)
+            }
+            Command::FindPlace { id } => {
+                let Some(path) = self.shell.pick_files(false, &[]).into_iter().next() else {
+                    return to_json(self.reading.status(&id));
+                };
+                to_json(self.reading.locate(&id, &path)?)
             }
             Command::PlaceStatus { id } => to_json(self.reading.status(&id)),
             Command::ReviewPlaces => to_json(self.reading.review()?),

@@ -3349,3 +3349,7 @@ fn clearing_the_cache_leaves_the_new_sheet_of_an_open_workbook() {
         "kept"
     );
 }
+#[path = "office/preview.rs"]
+mod office_preview;
+#[path = "office/words.rs"]
+mod office_words;

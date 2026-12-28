@@ -1,0 +1,170 @@
+import { describe, it, expect } from 'vitest';
+import { tableText, destinations, checkedTable, picturePayload } from '@/lib/sendTo';
+
+describe('Send to', () => {
+  it('shows only compatible destinations and keeps unsupported selections inert', () => {
+    expect(destinations({})).toEqual([]);
+    expect(destinations({ markdown: true })).toEqual(['document']);
+    expect(destinations({ text: true })).toEqual(['note', 'document']);
+    expect(destinations({ place: true })).toEqual(['note', 'reminder']);
+    expect(destinations({ table: true, linked: true, letters: true, api: true })).toEqual([
+      'note',
+      'document',
+      'linked',
+      'letters',
+      'api',
+    ]);
+    expect(destinations({ records: true })).toEqual(['spreadsheet']);
+  });
+  it('limits static transfers to small rectangular text tables without changing identifiers', () => {
+    const rows = [
+      ['Product', 'Count'],
+      ['000102', '3'],
+    ];
+    expect(checkedTable(rows)).toEqual(rows);
+    expect(checkedTable([['A'], ['B', 'C']])).toBeUndefined();
+    expect(checkedTable([])).toBeUndefined();
+    expect(checkedTable(Array.from({ length: 101 }, () => ['x']))).toBeUndefined();
+    expect(checkedTable([Array(17).fill('wide')])).toBeUndefined();
+    expect(checkedTable(Array.from({ length: 100 }, () => Array(12).fill('x')))).toBeUndefined();
+    expect(checkedTable([['x'.repeat(1 << 20)]])).toBeUndefined();
+  });
+  it('escapes Markdown table cells and handles a one-row selection without losing data', () => {
+    expect(
+      tableText([
+        ['Name', 'ID'],
+        ['A|B', '0002'],
+      ]),
+    ).toBe('| Name | ID |\n| --- | --- |\n| A\\|B | 0002 |');
+    expect(tableText([['Line\nbreak']])).toBe('| Line break |\n| --- |');
+    expect(tableText([['![x](photo.png)']])).not.toContain('![x](');
+  });
+  it('limits chart pictures to small embedded PNG files', () => {
+    expect(picturePayload('https://example.invalid')).toBeUndefined();
+    expect(picturePayload('data:image/svg+xml;base64,dGVzdA==')).toBeUndefined();
+    expect(picturePayload('data:image/png;base64,dGVzdA==')).toBeUndefined();
+    expect(picturePayload('data:image/png;base64,iVBORw0KGgo=')).toBeDefined();
+  });
+});
+
+import { afterEach, onTestFinished, vi } from 'vitest';
+import { mount, flushPromises, enableAutoUnmount } from '@vue/test-utils';
+import { activeId, tabs } from '@/lib/store';
+import { incoming } from '@/words/inbox';
+import { apiInput, goBack, rememberOrigin, returns } from '@/lib/sendTo/route';
+import SendTo from '@/components/work/SendTo.vue';
+import * as bridge from '@/lib/bridge';
+import { DEV_TOOLS } from '@/lib/devtools/catalogue';
+enableAutoUnmount(afterEach);
+afterEach(() => {
+  tabs.splice(1);
+  activeId.value = 'home';
+  incoming.clear();
+  returns.clear();
+  apiInput.value = undefined;
+  vi.restoreAllMocks();
+});
+const sourceFile = { name: 'Tickets.csv', handle: 'opaque', revision: 'rev', bytes: 12, error: null, info: null };
+function originate() {
+  tabs.push({ id: 's', kind: 'tool', title: 'Tickets.csv', tool: 'data-studio', files: [sourceFile] });
+  activeId.value = 's';
+}
+it('preserves selected values, uses a fresh Word tab, and returns to the original tab', async () => {
+  originate();
+  const w = mount(SendTo, {
+    props: { file: sourceFile, cells: 'B7:C7', rows: () => [['000101', '6']] },
+    attachTo: document.body,
+    global: { stubs: { teleport: true } },
+  });
+  await w.get('button[aria-label="Send to"]').trigger('click');
+  await w
+    .findAll('button')
+    .find((b) => b.text().startsWith('Document Studio'))!
+    .trigger('click');
+  await flushPromises();
+  expect(incoming.get(activeId.value)).toEqual({ name: 'Tickets.csv, B7:C7', rows: [['000101', '6']] });
+  expect(tabs.at(-1)).toMatchObject({ kind: 'tool', tool: 'document-studio' });
+  goBack();
+  expect(activeId.value).toBe('s');
+  expect(returns.size).toBe(0);
+});
+it('stores only a link identifier and selected cells when a table is refreshable', async () => {
+  originate();
+  const call = vi.spyOn(bridge, 'call').mockImplementation((async (name: string, args: any) => {
+    if (name === 'linkFile') return 'c'.repeat(32);
+    if (args.kind === 'table.link') return { rows: [['000127', '42']] };
+    throw Error();
+  }) as typeof bridge.call);
+  const w = mount(SendTo, {
+    props: { file: sourceFile, cells: 'A2:B2', canLinkTable: true },
+    global: { stubs: { teleport: true } },
+  });
+  await w.get('button[aria-label="Send to"]').trigger('click');
+  expect(call).not.toHaveBeenCalled();
+  await w
+    .findAll('button')
+    .find((b) => b.text().includes('refreshable'))!
+    .trigger('click');
+  await flushPromises();
+  const received = incoming.get(activeId.value);
+  expect(received?.place).toMatchObject({ cells: 'A2:B2', id: 'c'.repeat(32), table: [['000127', '42']] });
+  expect(JSON.stringify(received)).not.toContain('opaque');
+});
+it('does not offer API Studio while the application has none', async () => {
+  originate();
+  const w = mount(SendTo, { props: { file: sourceFile, cells: 'A2:B2' }, global: { stubs: { teleport: true } } });
+  await w.get('button[aria-label="Send to"]').trigger('click');
+  const offered = w.findAll('button').map((b) => b.text());
+  expect(offered.some((t) => t.startsWith('Reminder'))).toBe(true);
+  expect(offered.some((t) => t.startsWith('API Studio'))).toBe(false);
+});
+it('offers a sheet as runner input without issuing any network or native request', async () => {
+  const tools = DEV_TOOLS as unknown as { id: string }[];
+  tools.push({ id: 'api' });
+  onTestFinished(() => void tools.pop());
+  originate();
+  const call = vi.spyOn(bridge, 'call');
+  const w = mount(SendTo, { props: { file: sourceFile, cells: 'A2:B2' }, global: { stubs: { teleport: true } } });
+  await w.get('button[aria-label="Send to"]').trigger('click');
+  await w
+    .findAll('button')
+    .find((b) => b.text().startsWith('API Studio'))!
+    .trigger('click');
+  expect(apiInput.value?.file.handle).toBe('opaque');
+  expect(call).not.toHaveBeenCalled();
+  expect(tabs.at(-1)).toMatchObject({ tool: 'developer-tools', values: { utility: 'api' } });
+  activeId.value = 's';
+  rememberOrigin({ id: tabs.at(-1)!.id });
+  expect(returns.size).toBe(0);
+});
+
+import { decodeLink, label } from '@/notes/links/place';
+import { openLinked } from '@/notes/jump';
+import { apiLink } from '@/lib/sendTo/route';
+it('uses a CSV file name once in table labels while retaining real sheet names', () => {
+  expect(label({ name: 'Visits.csv', sheet: 'Visits.csv', cells: 'A1:B3' })).toBe('Visits.csv, A1:B3');
+  expect(label({ name: 'Visits.xlsx', sheet: 'Tickets', cells: 'A1:B3' })).toBe('Visits.xlsx, Tickets, A1:B3');
+});
+it('opens a numbered request on explicit action without putting a URL or credentials in the note', async () => {
+  originate();
+  const link = { version: 1, key: crypto.randomUUID(), id: 'a'.repeat(32), name: 'Example.api.json', request: 2 };
+  const read = (patch = {}) => decodeLink(JSON.stringify({ ...link, ...patch }));
+  expect(label(read()!)).toBe('Example.api.json, request 2');
+  for (const patch of [
+    { request: 0 },
+    { request: -1 },
+    { request: 0.5 },
+    { name: 'list.csv' },
+    { cells: 'B7' },
+    { page: 1 },
+    { address: 'https://example.invalid' },
+    { quote: 'secret' },
+  ])
+    expect(read(patch)).toBeUndefined();
+  const call = vi.spyOn(bridge, 'call').mockResolvedValue({ ...sourceFile, name: link.name });
+  await openLinked(read()!, 'note');
+  expect(call.mock.calls).toEqual([['openPlace', { id: link.id }]]);
+  expect(apiLink.value?.request).toBe(2);
+  expect(apiLink.value?.file.name).toBe(link.name);
+  apiLink.value = undefined;
+});

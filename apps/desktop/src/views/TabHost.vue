@@ -23,6 +23,8 @@ const FilesView = defineAsyncComponent(() => import('./FilesView.vue'));
 const SystemCareView = defineAsyncComponent(() => import('./SystemCareView.vue'));
 const DevToolsView = defineAsyncComponent(() => import('./DevToolsView.vue'));
 const MarkdownStudio = defineAsyncComponent(() => import('./MarkdownStudio.vue'));
+const DocumentStudio = defineAsyncComponent(() => import('./DocumentStudio.vue'));
+const NotesView = defineAsyncComponent(() => import('./NotesView.vue'));
 const ReviewText = defineAsyncComponent(() => import('./ReviewText.vue'));
 const ImageStudio = defineAsyncComponent(() => import('./ImageStudio.vue')),
   PdfEditor = defineAsyncComponent(() => import('./PdfEditor.vue')),
@@ -78,7 +80,16 @@ const form = computed(() => {
         :id="tab.id" /><MarkdownStudio
         v-else-if="tab.tool === 'markdown-studio'"
         :id="tab.id"
-        :files="tab.files" /><SpreadsheetStudio
+        :files="tab.files" /><DocumentStudio
+        v-else-if="tab.tool === 'document-studio'"
+        :id="tab.id"
+        :files="tab.files" /><NotesView
+        v-else-if="tab.tool === 'notes'"
+        :id="tab.id"
+        :quick="tab.values?.action === 'quick'"
+        :new-note="tab.values?.action === 'new'"
+        :note-id="String(tab.values?.noteId ?? '')"
+        :route-serial="Number(tab.values?.routeSerial ?? 0)" /><SpreadsheetStudio
         v-else-if="tab.tool === 'data-studio'"
         :id="tab.id"
         :files="tab.files"

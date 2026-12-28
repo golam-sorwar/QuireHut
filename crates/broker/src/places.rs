@@ -82,6 +82,15 @@ struct Record {
     last_page: Option<u32>,
     #[serde(default)]
     updated_at: u64,
+    /// A note leads to this file, so the record stays although it has no marks.
+    #[serde(default)]
+    linked: bool,
+}
+
+impl Record {
+    fn unused(&self) -> bool {
+        !self.linked && self.places.is_empty()
+    }
 }
 
 enum Saved {
@@ -206,11 +215,11 @@ impl ReadingStore {
 
     fn save(&self, records: &mut Vec<Record>) -> Result<()> {
         records.sort_by_key(|r| std::cmp::Reverse(r.updated_at));
-        // Never evict a person's notes to remember another reading position.
+        // Never evict a person's notes or links to remember another reading position.
         while records.len() > MAX_REFS {
             let i = records
                 .iter()
-                .rposition(|r| r.places.is_empty())
+                .rposition(Record::unused)
                 .ok_or_else(|| FfError::invalid("too many saved places"))?;
             records.remove(i);
         }
@@ -345,6 +354,17 @@ impl ReadingStore {
             return Err(FfError::InputChanged);
         }
         let mut old = records.remove(i);
+        if old.linked {
+            // The marks may move to the new version. A link still means the file it was made for.
+            let id = ff_jobs::id();
+            records.push(Record {
+                places: vec![],
+                last_page: None,
+                ..old.clone()
+            });
+            old.id = id;
+            old.linked = false;
+        }
         if keep {
             if let Some(i) = Self::find_index(&records, &canon, &hash) {
                 Self::join_marks(&mut records[i], old)?;
@@ -381,13 +401,27 @@ impl ReadingStore {
             return Ok(());
         };
         let mut current = records.remove(i);
+        let mut other = None;
         if let Some(j) = Self::find_index(&records, &path, &hash) {
-            Self::join_marks(&mut current, records.remove(j))?;
+            let mut same = records.remove(j);
+            let twin = same.linked && current.linked;
+            if same.linked && !current.linked {
+                (current.id, current.linked) = (same.id.clone(), true);
+            }
+            Self::join_marks(&mut current, same.clone())?;
+            if twin {
+                // Each of the two links keeps its own record. The marks are together in the newer one.
+                same.places.clear();
+                same.last_page = None;
+                other = Some(same);
+            }
         }
         current.sha256 = hash;
         current.bytes = bytes;
         current.updated_at = now_secs();
         records.push(current);
+        // Behind the one with the marks, also when both were used in the same second.
+        records.extend(other);
         self.save_notes(&mut records)
     }
 
@@ -410,7 +444,7 @@ impl ReadingStore {
         }
         let mut records = self.load()?;
         if let Some(i) = Self::find_index(&records, &canon, &hash) {
-            if cleaned.is_empty() && records[i].last_page.is_none() {
+            if cleaned.is_empty() && records[i].last_page.is_none() && !records[i].linked {
                 records.remove(i);
             } else {
                 records[i].places = cleaned;
@@ -425,6 +459,7 @@ impl ReadingStore {
                 places: cleaned,
                 last_page: None,
                 updated_at: now_secs(),
+                linked: false,
             });
         }
         self.save_notes(&mut records)?;
@@ -449,7 +484,7 @@ impl ReadingStore {
             records[i].bytes = bytes;
             records[i].last_page = page;
             records[i].updated_at = at;
-            if records[i].places.is_empty() && records[i].last_page.is_none() {
+            if records[i].unused() && records[i].last_page.is_none() {
                 records.remove(i);
             }
         } else if let Some(p) = page {
@@ -461,11 +496,87 @@ impl ReadingStore {
                 places: vec![],
                 last_page: Some(p),
                 updated_at: at,
+                linked: false,
             });
         } else {
             return Ok(());
         }
         self.save(&mut records)
+    }
+
+    /// Assign an opaque reference without inventing a page mark. A replacement at
+    /// the same path must never inherit the old file's links.
+    pub fn link(&self, path: &Path) -> Result<String> {
+        if !self.on.load(Ordering::Relaxed) || self.is_scratch(path) {
+            return Err(FfError::invalid(
+                "Turn on recent files to remember a place in a saved file.",
+            ));
+        }
+        let (path, sha256, bytes) = self.fingerprint(path)?;
+        let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
+        let mut records = self.load()?;
+        let id = if let Some(i) = Self::find_index(&records, &path, &sha256) {
+            let r = &mut records[i];
+            r.linked = true;
+            r.updated_at = now_secs();
+            r.id.clone()
+        } else {
+            let id = ff_jobs::id();
+            records.push(Record {
+                id: id.clone(),
+                sha256,
+                bytes,
+                path,
+                places: vec![],
+                last_page: None,
+                updated_at: now_secs(),
+                linked: true,
+            });
+            id
+        };
+        self.save(&mut records)?;
+        Ok(id)
+    }
+
+    /// The file a link leads to, while it is the same file at the same place.
+    pub fn linked(&self, id: &str) -> Result<PathBuf> {
+        let missing = || FfError::invalid("The linked file was moved or deleted.");
+        if !self.on.load(Ordering::Relaxed) {
+            return Err(missing());
+        }
+        let records = {
+            let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
+            self.load()?
+        };
+        let r = records.into_iter().find(|r| r.id == id).ok_or_else(missing)?;
+        if !r.path.is_file() || self.is_scratch(&r.path) {
+            return Err(missing());
+        }
+        let (path, hash, size) = self.fingerprint(&r.path)?;
+        if path != r.path || hash != r.sha256 || size != r.bytes {
+            return Err(FfError::InputChanged);
+        }
+        Ok(path)
+    }
+
+    /// Lets a link lead to the file a person chose, if it has the same content.
+    pub fn locate(&self, id: &str, selected: &Path) -> Result<FileRefStatus> {
+        if !self.on.load(Ordering::Relaxed) || self.is_scratch(selected) {
+            return Ok(FileRefStatus::Missing);
+        }
+        let (path, hash, size) = self.fingerprint(selected)?;
+        let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
+        let mut records = self.load()?;
+        let Some(record) = records.iter_mut().find(|r| r.id == id) else {
+            return Ok(FileRefStatus::Missing);
+        };
+        if hash != record.sha256 || size != record.bytes {
+            return Ok(FileRefStatus::Changed);
+        }
+        record.path = path;
+        record.updated_at = now_secs();
+        self.save_notes(&mut records)?;
+        Ok(FileRefStatus::Found)
     }
 
     /// Checks whether a stored file reference can be found again after a restart.
@@ -583,6 +694,89 @@ impl ReadingStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn places(pages: &[u32]) -> Vec<ReadingPlace> {
+        let place = |page: &u32| ReadingPlace {
+            page: *page,
+            note: String::new(),
+        };
+        pages.iter().map(place).collect()
+    }
+
+    #[test]
+    fn links_survive_removing_the_last_mark_and_reject_a_namesake() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("report.pdf");
+        let other = dir.path().join("moved.pdf");
+        let config = dir.path().join("config");
+        let scratch = dir.path().join("scratch");
+        fs::write(&original, b"one").unwrap();
+        let store = ReadingStore::new(&config, &scratch, true);
+        let id = store.link(&original).unwrap();
+        assert_eq!(id, store.link(&original).unwrap());
+        store.set_places(&original, vec![]).unwrap();
+        store.set_last_page(&original, None).unwrap();
+        let store = ReadingStore::new(&config, &scratch, true);
+        assert_eq!(store.linked(&id).unwrap(), canonical(&original));
+        fs::rename(&original, &other).unwrap();
+        assert!(store.linked(&id).is_err());
+        fs::write(&original, b"two").unwrap();
+        assert!(store.linked(&id).is_err());
+        assert_eq!(store.locate(&id, &original).unwrap(), FileRefStatus::Changed);
+        assert!(store.linked(&id).is_err());
+        let next = store.link(&original).unwrap();
+        assert_ne!(id, next);
+        assert_eq!(store.locate(&id, &other).unwrap(), FileRefStatus::Found);
+        assert_eq!(store.linked(&id).unwrap(), canonical(&other));
+        assert_eq!(store.linked(&next).unwrap(), canonical(&original));
+        store.keep(false).unwrap();
+        assert!(store.link(&original).is_err());
+        assert!(store.linked(&id).is_err());
+    }
+
+    #[test]
+    fn marks_that_move_to_a_new_version_leave_the_link_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("report.pdf");
+        let store = ReadingStore::new(&dir.path().join("cfg"), &dir.path().join("scratch"), true);
+        for keep in [true, false] {
+            fs::write(&file, b"one").unwrap();
+            let id = store.link(&file).unwrap();
+            store.set_places(&file, places(&[1, 4])).unwrap();
+            fs::write(&file, b"another version").unwrap();
+            let old = store.earlier(&file).unwrap();
+            let now = store.resolve(&file, &old.id, keep).unwrap();
+            assert_eq!(now.places, if keep { places(&[1, 4]) } else { vec![] });
+            assert_ne!(now.id, id);
+            assert_eq!(store.status(&id), FileRefStatus::Changed);
+            fs::write(&file, b"one").unwrap();
+            assert_eq!(store.linked(&id).unwrap(), canonical(&file));
+            fs::write(&file, b"another version").unwrap();
+            store.set_places(&file, vec![]).unwrap();
+        }
+    }
+
+    #[test]
+    fn links_follow_a_file_that_quirehut_saves_also_when_two_meet() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("report.pdf");
+        let store = ReadingStore::new(&dir.path().join("cfg"), &dir.path().join("scratch"), true);
+        fs::write(&file, b"two").unwrap();
+        let later = store.link(&file).unwrap();
+        store.set_places(&file, places(&[7])).unwrap();
+        fs::write(&file, b"one").unwrap();
+        let id = store.link(&file).unwrap();
+        store.set_places(&file, places(&[1])).unwrap();
+        assert_eq!(store.before_replace(&file, &file), Some(id.clone()));
+        fs::write(&file, b"two").unwrap();
+        store
+            .replaced(&file, &id, ff_export::sha256_file(&file).unwrap(), 3)
+            .unwrap();
+        for link in [&id, &later] {
+            assert_eq!(store.linked(link).unwrap(), canonical(&file));
+        }
+        assert_eq!(store.for_path(&file).unwrap().places, places(&[1, 7]));
+    }
 
     #[test]
     fn fifty_page_turns_read_the_open_file_only_once() {

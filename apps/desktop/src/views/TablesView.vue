@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import SendTo from '@/components/work/SendTo.vue';
 /** Marks tables on the page, moves their column and row lines and shows every cell before it is exported. */
 import { computed, onUnmounted, reactive, ref, shallowRef, watch } from 'vue';
 import type { Area } from '@/bindings/Area';
@@ -66,6 +67,10 @@ const saved = computed(() => {
 });
 unsaved.set(props.id, () => changed.value && !saved.value);
 running.set(props.id, () => underWay(job.value));
+function sheetData() {
+  if (!file.value || !table.value || busy.value || !sourceReady(file.value)) throw Error();
+  return tableFromPdf(table.value, file.value.name);
+}
 function toStudio() {
   const found = table.value;
   const source = file.value;
@@ -560,6 +565,7 @@ onUnmounted(() => {
           Create Excel file
         </button>
         <button type="button" class="btn wide" :disabled="!!busy || !found.length" @click="save('csv')">Create CSV</button>
+        <SendTo v-if="file && table && !busy" :title="file.name" :records="sheetData" />
         <button type="button" class="btn wide" :disabled="!!busy || !table" @click="toStudio">Open in Spreadsheet Studio</button>
       </div>
     </aside>

@@ -59,7 +59,14 @@ const LONG: u64 = 30 * 60_000;
 pub fn reads_whole_files(kind: &str) -> bool {
     matches!(
         kind,
-        "sheet.summary"
+        "notes.preview"
+            | "words.pages"
+            | "words.read"
+            | "words.list"
+            | "words.preview"
+            | "words.save"
+            | "words.letters"
+            | "sheet.summary"
             | "sheet.content"
             | "sheet.edit"
             | "sheet.check"

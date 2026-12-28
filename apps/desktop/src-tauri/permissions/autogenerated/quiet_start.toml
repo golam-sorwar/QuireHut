@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-quiet-start"
+description = "Enables the quiet_start command without any pre-configured scope."
+commands.allow = ["quiet_start"]
+
+[[permission]]
+identifier = "deny-quiet-start"
+description = "Denies the quiet_start command without any pre-configured scope."
+commands.deny = ["quiet_start"]

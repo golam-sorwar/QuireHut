@@ -778,12 +778,30 @@ input::-webkit-inner-spin-button {
   }
 }
 
-/* One colour for each studio, for the chosen item and small accents. */
+/* One colour for each studio, for the chosen item and small accents. Docs: architecture.md, "Studio design". */
 [data-studio] {
   --start: #1fa06b;
   --end: #0c6645;
   --light: #e3f0ea;
   --accent: #0d553e;
+}
+[data-studio='notes'] {
+  --start: #e98a2b;
+  --end: #a84d10;
+  --light: #fdf1dc;
+  --accent: #8a5200;
+}
+[data-studio='document'] {
+  --start: #4b82f5;
+  --end: #2350bd;
+  --light: #e6edff;
+  --accent: #2350bd;
+}
+[data-studio='api'] {
+  --start: #9270f4;
+  --end: #5d3bc4;
+  --light: #efeafd;
+  --accent: #42289c;
 }
 :root[data-theme='dark'] [data-studio] {
   --accent: color-mix(in srgb, var(--start), white 55%);
@@ -799,4 +817,9 @@ input::-webkit-inner-spin-button {
 :root[data-theme='contrast'] [data-studio] {
   --accent: var(--ink);
   --light: var(--tint);
+}
+
+/* A selection over several paragraphs of a Word copy. Only the window can paint it letter for letter. */
+::highlight(word-selection) {
+  background-color: rgb(5 99 193 / 28%);
 }

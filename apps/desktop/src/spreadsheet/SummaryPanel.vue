@@ -1,11 +1,13 @@
 <script setup lang="ts">
+import SendTo from '@/components/work/SendTo.vue';
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
 import AppIcon from '@/components/AppIcon.vue';
 import SidePanel from '@/components/work/SidePanel.vue';
 import { copyText } from '@/lib/clipboard';
 import { gridText } from '@/components/grid/grid';
 import { call } from '@/lib/bridge';
-import { openReviewedTable } from '@/lib/store';
+import { activeId, openReviewedTable } from '@/lib/store';
+import { rememberOrigin } from '@/lib/sendTo/route';
 import type { DataTable } from '@/lib/data';
 import { readFailure } from './read';
 import {
@@ -250,7 +252,7 @@ function summaryRows() {
     line('Total', p.totals),
   ];
 }
-function asSheet() {
+function asSheet(event: MouseEvent) {
   const p = figures.value;
   if (!p) return;
   const headers = [label(config.value.rows), ...p.heads.map((h) => h.text)];
@@ -283,7 +285,9 @@ function asSheet() {
       };
     }),
   };
+  const id = activeId.value;
   openReviewedTable(table, undefined, true);
+  rememberOrigin({ id, focus: event.currentTarget instanceof HTMLElement ? event.currentTarget : undefined });
 }
 async function copy() {
   const matrix = summaryRows();
@@ -408,6 +412,7 @@ function swap(field: (typeof fields)[number]) {
     <template v-else>
       <p role="status" v-if="result.skipped">{{ result.skipped.toLocaleString() }} blank or non-numeric values left out.</p>
       <template v-if="props.title === 'Summary'">
+        <SendTo v-if="figures!.rows.length <= 98 && figures!.heads.length <= 15" :title="title" :table="summaryRows" />
         <div class="matrix scroll">
           <table>
             <thead>

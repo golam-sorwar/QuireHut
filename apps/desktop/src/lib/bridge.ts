@@ -280,6 +280,12 @@ interface Results {
   guessLanguage: LanguageGuess;
   /** Depends on what is asked, see `lib/markdown/desk`. */
   markdown: unknown;
+  linkFile: string;
+  openPlace: OpenedFile;
+  findPlace: FileRefStatus;
+  notebook: unknown;
+  officePreview: unknown;
+  reminders: unknown;
   runTool: unknown;
   previewRename: RenamePreviewItem[];
   applyRename: RenameUndoManifest;
@@ -387,6 +393,18 @@ const chosenNothing: Partial<Record<Command['do'], unknown>> = {
 };
 let choosing = false;
 
+/** Tool requests that read a whole file to show it. Scrolling and looking up cells are not on this list. */
+const opens = ['table.open', 'words.read', 'data.import', 'devtools.open'];
+function visits(c: Command): boolean {
+  if (c.do === 'runTool') return !!c.saveGrant || (opens.includes(c.kind) && c.handles.length > 0);
+  return c.do === 'saveSession' || c.do === 'saveDrafts' || c.do === 'zipDrafts';
+}
+let visited = () => {};
+/** Calls back after a request that opened or saved a file, so lists of these files can follow. */
+export function onVisit(f: () => void): void {
+  visited = f;
+}
+
 export async function call<K extends Exclude<Command['do'], Drawn>>(
   name: K,
   ...args: object extends Args<K> ? [Args<K>?] : [Args<K>]
@@ -395,6 +413,7 @@ export async function call<K extends Exclude<Command['do'], Drawn>>(
     const command = { do: name, ...args[0] } as Command;
     const result = (await send(command, false)) as Results[K];
     recordChange(command, result);
+    if (visits(command)) visited();
     return result;
   }
   // A second click while the window is on its way must not put another one behind it.
@@ -647,4 +666,11 @@ export async function openBrowser() {
   const { invoke } = await import('@tauri-apps/api/core');
   const theme = typeof document !== 'undefined' ? document.documentElement.dataset.theme : undefined;
   return invoke<void>('open_browser', theme ? { theme } : {});
+}
+
+/** A read has no argument. Only the installed application knows its login item. */
+export async function quietStart(enabled?: boolean): Promise<{ enabled: boolean; available: boolean }> {
+  if (!native) return { enabled: false, available: false };
+  const { invoke } = await import('@tauri-apps/api/core');
+  return invoke('quiet_start', { enabled: enabled ?? null });
 }

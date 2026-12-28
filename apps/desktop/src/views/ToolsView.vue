@@ -22,6 +22,8 @@ const families = [
   'Media',
   'Markdown',
   'Spreadsheets',
+  'Documents',
+  'Productivity',
   'Files',
   'Capture',
   'Developer',

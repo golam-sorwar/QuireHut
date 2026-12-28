@@ -1998,7 +1998,7 @@ fn short(t: &str) -> String {
     }
     s
 }
-fn named(ops: &[Op], f: &mut dyn FnMut(&str)) {
+pub(super) fn named(ops: &[Op], f: &mut dyn FnMut(&str)) {
     for o in ops {
         match o {
             Op::Place { name, .. } => f(name),

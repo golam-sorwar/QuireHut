@@ -2,6 +2,7 @@
 import { isSpreadsheet } from '@/spreadsheet/open';
 import { refreshFeatures } from './features';
 import { settingsAt } from './components';
+import { isDocument } from '@/documents/kinds';
 import { acceptMonitor, background, loadMonitor } from '@/lib/system-care/maintenance/background';
 import type { Capabilities } from '@/bindings/Capabilities';
 import type { FfError } from '@/bindings/FfError';
@@ -16,7 +17,7 @@ import type { Session } from '@/bindings/Session';
 import type { Unsaved } from '@/bindings/Unsaved';
 import type { Settings } from '@/bindings/Settings';
 import { computed, reactive, ref, shallowReactive, shallowRef, toRaw, watch, watchEffect } from 'vue';
-import { asError, call, listen, listenStudioHandoff, openBrowser, windowDo, windowStays } from './bridge';
+import { asError, call, listen, listenStudioHandoff, openBrowser, onVisit, windowDo, windowStays } from './bridge';
 import { explain, note } from './format';
 import type { IconName } from './icons';
 import { remembered } from './languages';
@@ -379,7 +380,12 @@ export function openTool(tool: string, files: OpenedFile[] = [], values: Values 
   const open = tabs.find((x) => x.kind === 'tool' && x.tool === tool && !chosen.length);
   if (
     open?.kind === 'tool' &&
-    (tool === 'files' || tool === 'developer-tools' || tool === 'data-studio' || tool === 'capture' || tool === 'system-care')
+    (tool === 'notes' ||
+      tool === 'files' ||
+      tool === 'developer-tools' ||
+      tool === 'data-studio' ||
+      tool === 'capture' ||
+      tool === 'system-care')
   ) {
     if (Object.keys(values).length) open.values = { ...open.values, ...values };
     activeId.value = open.id;
@@ -404,6 +410,9 @@ export function manageFeatures() {
 
 /** Search that names a panel inside a workspace opens that panel. */
 let routeSerial = 0;
+export function openReminder(noteId: string): void {
+  openTool('notes', [], { action: 'read', noteId, routeSerial: ++routeSerial });
+}
 export function openSearched(query: string, toolId?: string): void {
   if (toolId === 'batch' && runningRequest(query)) return showRunning();
   if (toolId === 'add-content' && visualRequest(query)) return openTool(toolId, [], { visualSignature: true });
@@ -527,7 +536,7 @@ export async function whileOpening(key: string, name: string, work: () => Promis
 
 /** A system request can arrive while a different file is asking for a password or permission to close. */
 function dialogPending(): boolean {
-  return !!(locked.value || closing.value || leaving.value);
+  return !!(locked.value || closing.value || leaving.value || several.value);
 }
 function waitForDialog(): Promise<void> {
   return new Promise((resolve) => {
@@ -539,7 +548,23 @@ function waitForDialog(): Promise<void> {
   });
 }
 
+export const several = shallowRef<{ count: number; done: (choice: 'all' | 'batch' | 'cancel') => void } | null>(null);
+export const batchFiles = shallowRef<OpenedFile[]>([]);
 export async function openFiles(files: OpenedFile[], mode = '', again = false, visual = false): Promise<void> {
+  if (files.length > 5) {
+    while (dialogPending()) await waitForDialog();
+    const choice = await new Promise<'all' | 'batch' | 'cancel'>((done) => {
+      several.value = { count: files.length, done };
+    });
+    several.value = null;
+    if (choice === 'cancel') return;
+    if (choice === 'batch') {
+      batchPane.value = 'setup';
+      batchFiles.value = files;
+      show('batch');
+      return;
+    }
+  }
   const documents: OpenedFile[] = [],
     video: OpenedFile[] = [],
     audio: OpenedFile[] = [];
@@ -549,7 +574,10 @@ export async function openFiles(files: OpenedFile[], mode = '', again = false, v
       // The same handle is the document already open, including unsaved edits.
       // `again` is the explicit "open the file on disk" action.
       if (!again && raw.handle) {
-        const opened = tabs.find((t) => t.kind === 'tool' && t.tool === 'data-studio' && t.files[0]?.handle === raw.handle);
+        const opened = tabs.find(
+          (t) =>
+            t.kind === 'tool' && (t.tool === 'document-studio' || t.tool === 'data-studio') && t.files[0]?.handle === raw.handle,
+        );
         if (opened) {
           activeId.value = opened.id;
           continue;
@@ -586,15 +614,16 @@ export async function openFiles(files: OpenedFile[], mode = '', again = false, v
       report(e);
     }
   }
-  // Office and text files have no editor here; the useful next step is a PDF.
+  // Only direct conversion commands open a conversion form for a readable document.
   while (dialogPending()) await waitForDialog();
   if (video.length) openTool('convert-video', video);
   if (audio.length) openTool('convert-audio', audio);
   const markdown = (f: OpenedFile) => f.info?.type === 'document' && f.info.format === 'md',
     office = documents.filter((f) => !markdown(f));
   for (const f of documents.filter(markdown)) openTool('markdown-studio', [f]);
+  for (const f of office.filter((f) => isDocument(f.name))) openTool('document-studio', [f]);
   for (const f of office.filter((f) => isSpreadsheet(f.name))) openTool('data-studio', [f]);
-  const other = office.filter((f) => !isSpreadsheet(f.name));
+  const other = office.filter((f) => !isDocument(f.name) && !isSpreadsheet(f.name));
   if (other.length) openTool('office-to-pdf', other);
   if (video.length || audio.length || office.length) void refreshHistory();
 }
@@ -740,9 +769,24 @@ export function openTransfer(id: string): void {
 
 /** Files that were opened and saved, from the newest. */
 export const history = ref<HistoryItem[]>([]);
-export async function refreshHistory(): Promise<void> {
-  history.value = settings.keepRecents ? await call('history').catch(() => []) : [];
+let reading: Promise<void> | null = null,
+  stale = false;
+/** Reads the list again. Requests that arrive meanwhile share one more reading, so an older answer never wins. */
+export function refreshHistory(): Promise<void> {
+  stale = true;
+  return (reading ??= readHistory());
 }
+async function readHistory(): Promise<void> {
+  while (stale) {
+    stale = false;
+    const list = await (settings.keepRecents ? call('history').catch(() => []) : []);
+    // The setting may have been turned off while the answer was on its way.
+    if (!stale) history.value = settings.keepRecents ? list : [];
+  }
+  reading = null;
+}
+/** Studios whose start page lists recent files. The page stays in memory while another tab is in front. */
+const startPages = ['data-studio', 'document-studio', 'markdown-studio'];
 /** Shows a file of the history: here when there is an editor for it, otherwise in the computer's own program. */
 export async function reopen(h: HistoryItem): Promise<void> {
   if (!h.file) return;
@@ -750,12 +794,19 @@ export async function reopen(h: HistoryItem): Promise<void> {
   if (/\.xls$/i.test(h.name)) return openTool('data-studio', [h.file]);
   if (
     isSpreadsheet(h.name) ||
+    isDocument(h.name) ||
     /\.(pdf|jpe?g|jfif|png|webp|avif|hei[cf]|tiff?|bmp|gif|ico|svg|psd|md|markdown|mdown|mkd)$/i.test(h.name)
   )
     await openFiles([h.file]);
   else {
-    const handle = h.file.handle;
-    await whileOpening(handle, h.name, async () => void (await call('openFile', { handle }))).catch(report);
+    const f = h.file;
+    try {
+      await whileOpening(f.handle, h.name, async () => void (await call('openFile', { handle: f.handle })));
+    } catch (e) {
+      // Only some kinds may be handed to another program. The others open here.
+      if (asError(e).code === 'unsupportedFormat') await openFiles([f]);
+      else report(e);
+    }
   }
 }
 
@@ -857,6 +908,8 @@ export async function start(): Promise<void> {
       if (ended(state)) {
         waiting.get(job)?.forEach((f) => f());
         waiting.delete(job);
+        // Other screens read the list when they come to the front.
+        if (active.value.kind === 'history' || active.value.kind === 'home') void refreshHistory();
       }
     } else if (e.type === 'opened' || e.type === 'dropped') {
       if (e.type === 'dropped' && dropped.value) dropped.value(e.data);
@@ -865,6 +918,8 @@ export async function start(): Promise<void> {
     else if (e.type === 'markdown') outside.set(e.data.session, e.data.change);
     else if (e.type === 'transfer') transfers.set(e.data.id, e.data);
     else if (e.type === 'careProgress') careProgress.value = e.data;
+    else if (e.type === 'quickNote') openTool('notes', [], { action: 'quick', routeSerial: ++routeSerial });
+    else if (e.type === 'openReminders') openTool('notes');
     else if (e.type === 'careOpen') {
       if (['cleanup', 'maintenance', 'storage', 'performance'].includes(e.data))
         openTool('system-care', [], { section: e.data, routeSerial: ++routeSerial });
@@ -909,6 +964,10 @@ export async function start(): Promise<void> {
     } catch (e) {
       report(e);
     }
+  });
+  onVisit(() => void refreshHistory());
+  watch(active, (t) => {
+    if (t.kind === 'tool' && startPages.includes(t.tool) && !t.files.length) void refreshHistory();
   });
   await listening;
   void loadMonitor();
