@@ -273,7 +273,6 @@ jobs:
             vendor/tesseract/LICENSE-*
           key: ocr-${{ matrix.os }}-${{ steps.pins.outputs.ocr }}-${{ hashFiles('scripts/tesseract.mjs') }}
       - name: Restore shared language and model files
-        if: steps.ocr.outputs.cache-hit == 'true'
         id: data
         uses: actions/cache/restore@v6
         with:
