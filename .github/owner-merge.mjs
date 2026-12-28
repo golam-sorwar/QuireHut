@@ -6,6 +6,8 @@ import { pathToFileURL } from 'node:url';
 
 export const repo = 'golam-sorwar/QuireHut';
 export const owner = 'golam-sorwar';
+// Full CI belongs to a release. scripts/publish.sh asks for it on the exact commit of main.
+const checks = { path: '.github/workflows/pull-request.yml', name: 'Pull request checks' };
 const live = new Set(['queued', 'in_progress', 'waiting', 'pending', 'requested']);
 const blocked = new Set(['skipped', 'pending', 'cancelled', 'neutral', 'failure', 'timed_out', 'action_required', 'stale']);
 
@@ -79,7 +81,7 @@ export function releaseFrozen({
 export function currentCiResult(checkRuns, sha) {
   assert.match(sha, /^[a-f0-9]{40}$/);
   const found = [...checkRuns]
-    .filter((check) => check.name === 'CI result' && check.head_sha === sha)
+    .filter((check) => check.name === checks.name && check.head_sha === sha)
     .sort((a, b) => (b.id ?? 0) - (a.id ?? 0));
   if (found.length === 0) return false;
   const latest = found[0];
@@ -92,31 +94,17 @@ export function matchingCiRun(run, sha, base, number) {
   assert.match(sha, /^[a-f0-9]{40}$/);
   assert.match(base, /^[a-f0-9]{40}$/);
   return (
-    run?.path === '.github/workflows/ci.yml' &&
+    run?.path === checks.path &&
     run.event === 'pull_request' &&
     run.head_sha === sha &&
     run.display_title === 'PR #' + number + ' against ' + base
   );
 }
 
-export function preservationRun(jobs) {
-  const scope = (jobs ?? []).filter((job) => job.name === 'scope');
-  return scope.length === 1 && scope[0].conclusion === 'skipped';
-}
-
-export function newestRealCi(runs, sha, base, number, jobsOf) {
-  const ordered = [...(runs ?? [])].sort((a, b) => (b.id ?? 0) - (a.id ?? 0));
-  for (const run of ordered) {
-    if (!matchingCiRun(run, sha, base, number)) continue;
-    const jobs = jobsOf(run);
-    if (preservationRun(jobs)) continue;
-    return { run, jobs };
-  }
-  return undefined;
-}
-
-export function selectCiRun(runs, sha, base, number) {
-  return (runs ?? []).find((run) => matchingCiRun(run, sha, base, number) && run.conclusion !== 'skipped');
+export function newestCiRun(runs, sha, base, number) {
+  return [...(runs ?? [])]
+    .sort((a, b) => (b.id ?? 0) - (a.id ?? 0))
+    .find((run) => matchingCiRun(run, sha, base, number));
 }
 
 export function eligible(pr, sha, base, decision, run, jobs) {
@@ -139,7 +127,7 @@ export function eligible(pr, sha, base, decision, run, jobs) {
   // GitHub returns an explicit null when no review is required. A missing field must stop the merge.
   if (decision.reviewDecision !== 'APPROVED' && decision.reviewDecision !== null) return false;
   if (
-    run?.path !== '.github/workflows/ci.yml' ||
+    run?.path !== checks.path ||
     run.head_repository.full_name !== repo ||
     run.display_title !== 'PR #' + pr.number + ' against ' + base ||
     run.status !== 'completed' ||
@@ -149,21 +137,16 @@ export function eligible(pr, sha, base, decision, run, jobs) {
     run.conclusion !== 'success'
   )
     return false;
-  const checks = jobs.filter((j) => j.name === 'CI result');
-  if (
-    checks.length !== 1 ||
-    checks[0].run_id !== run.id ||
-    checks[0].run_attempt !== run.run_attempt ||
-    checks[0].head_sha !== sha ||
-    checks[0].conclusion !== 'success'
-  )
-    return false;
-  if (checks[0].status && checks[0].status !== 'completed') return false;
-  return jobs.every((job) => {
-    if (job.name === 'CI result') return job.conclusion === 'success';
-    if (job.status && job.status !== 'completed') return false;
-    return !blocked.has(job.conclusion) || job.conclusion === 'skipped';
-  });
+  const [job] = jobs;
+  return (
+    jobs.length === 1 &&
+    job.name === checks.name &&
+    job.run_id === run.id &&
+    job.run_attempt === run.run_attempt &&
+    job.head_sha === sha &&
+    job.conclusion === 'success' &&
+    (!job.status || job.status === 'completed')
+  );
 }
 
 // GitHub normally appends the PR number after the checked subject. Supply
@@ -176,6 +159,21 @@ export function squashTitle(title, number) {
     'Choose a plain PR title of at most 72 characters before merging.');
   const suffix = ' (#' + number + ')';
   return subject.endsWith(suffix) || subject.length + suffix.length > 72 ? subject : subject + suffix;
+}
+
+/** Lines that tools add about themselves. */
+export const trace =
+  /^\s*(co-authored-by:|[a-z-]+-(session|thread-id):|.*generated (with|by) \[?(claude|copilot|cursor|codex|gemini|chatgpt|aider)\b).*$/i;
+
+// GitHub would otherwise join the messages of all commits as they are, with such lines.
+export function squashMessage(messages) {
+  assert(Array.isArray(messages) && messages.length > 0 && messages.every((m) => typeof m === 'string' && m.trim()));
+  const clean = messages.map((message) => {
+    const lines = message.split(/\r?\n/).filter((line) => !trace.test(line));
+    return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  });
+  if (clean.length === 1) return clean[0].split('\n').slice(1).join('\n').trim();
+  return clean.filter(Boolean).map((message) => '* ' + message).join('\n\n');
 }
 
 function workflowRuns(workflow) {
@@ -222,16 +220,11 @@ export async function merge(number, sha, base, auto = true, polls = 120, options
         'query=query($pr:Int!){repository(owner:"golam-sorwar",name:"QuireHut"){pullRequest(number:$pr){headRefOid baseRefOid mergeStateStatus reviewDecision}}}',
       ),
     ).data.repository.pullRequest;
-    const runs = api('actions/workflows/ci.yml/runs?event=pull_request&head_sha=' + sha + '&per_page=10').workflow_runs;
-    const chosen = newestRealCi(runs, sha, base, Number(number), (candidate) => {
-      const page = api('actions/runs/' + candidate.id + '/attempts/' + candidate.run_attempt + '/jobs?per_page=100');
-      assert.equal(page.jobs.length, page.total_count);
-      return page.jobs;
-    });
-    if (!chosen) continue;
-    const { run, jobs } = chosen;
-    if (run.conclusion !== 'success') continue;
-    if (!jobs.some((job) => job.name === 'scope' && job.conclusion === 'success')) continue;
+    const runs = api('actions/workflows/pull-request.yml/runs?event=pull_request&head_sha=' + sha + '&per_page=10').workflow_runs;
+    const run = newestCiRun(runs, sha, base, Number(number));
+    if (run?.conclusion !== 'success') continue;
+    const { jobs, total_count } = api('actions/runs/' + run.id + '/attempts/' + run.run_attempt + '/jobs?per_page=100');
+    assert.equal(jobs.length, total_count);
     if (!eligible(pr, sha, base, decision, run, jobs)) continue;
     const checkRuns = api('commits/' + sha + '/check-runs?per_page=100').check_runs;
     if (!currentCiResult(checkRuns, sha)) continue;
@@ -247,7 +240,8 @@ export async function merge(number, sha, base, auto = true, polls = 120, options
     assert.equal(latest.head.sha, sha);
     assert.equal(latest.base.sha, base);
     const commit_title = squashTitle(pr.title, pr.number);
-    const result = api(path + '/merge', { sha, merge_method: 'squash', commit_title }, 'PUT');
+    const commit_message = squashMessage(commits.map((c) => c.commit.message));
+    const result = api(path + '/merge', { sha, merge_method: 'squash', commit_title, commit_message }, 'PUT');
     assert.equal(result.merged, true);
     assert.equal(api(path).merge_commit_sha, result.sha);
     return result.sha;
@@ -257,6 +251,10 @@ export async function merge(number, sha, base, auto = true, polls = 120, options
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const env = process.env;
+  if (process.argv[2] === '--title') {
+    squashTitle(env.PR_TITLE, Number(env.PR_NUMBER));
+    process.exit();
+  }
   assert.equal(env.GITHUB_ACTOR, owner);
   assert.equal(env.GITHUB_TRIGGERING_ACTOR, owner);
   assert.equal(env.GITHUB_REPOSITORY, repo);

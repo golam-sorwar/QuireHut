@@ -4,6 +4,7 @@
 // Only free licences without the GPL, no network code, and only the formats the application offers or reads.
 // Needs a C and C++ compiler, make, CMake, Meson, NASM and pkg-config. The Windows programs are built on Linux with MinGW-w64.
 // `node scripts/ffmpeg.mjs --sources <folder>` collects the exact sources, which are published beside the installers.
+// `node scripts/ffmpeg.mjs --recipe` prints the digest that belongs in scripts/ffmpeg-recipe.txt.
 import { buildLog } from './build-log.mjs';
 import { curl } from './download.mjs';
 import { createHash } from 'node:crypto';
@@ -24,6 +25,20 @@ const system = `${windows ? 'windows' : mac ? 'macos' : 'linux'}-${arm ? 'arm64'
 const exe = windows ? '.exe' : '';
 const out = join(root, 'vendor/ffmpeg');
 const jobs = process.env.FF_JOBS ?? String(availableParallelism());
+
+/**
+ * The digest of the lines below that decide what is built, from the list of the parts to the text about them. A change
+ * to a comment, a message or the download leaves a finished engine valid. CI names its stored engines after the copy of
+ * this digest in ffmpeg-recipe.txt, and a test compares the two.
+ */
+function recipe() {
+  const text = readFileSync(fileURLToPath(import.meta.url), 'utf8');
+  const [from, to] = ['\nconst used = ', "\nif (args[0] === '--sources')"].map((mark) => text.indexOf(mark));
+  if (from < 0 || to < from) throw new Error('The build steps of the media engine were not found.');
+  const silent = /^\s*(?:\/\/|\/?\*|$)|\blog\.part\(|\bbuildLog\(/;
+  const lines = text.slice(from, to).split(/\r?\n/).filter((line) => !silent.test(line));
+  return createHash('sha256').update(lines.join('\n')).digest('hex');
+}
 
 /** Fetches a source archive and keeps it only when it is exactly the recorded one. */
 function download(name, to) {
@@ -295,8 +310,10 @@ if (args[0] === '--sources') {
   copyFileSync(join(root, 'scripts', 'download.mjs'), join(to, 'download.mjs'));
   copyFileSync(join(root, 'scripts', 'build-log.mjs'), join(to, 'build-log.mjs'));
   copyFileSync(join(root, 'packaging/engines.json'), join(to, 'engines.json'));
+} else if (args[0] === '--recipe') {
+  console.log(recipe());
 } else {
-  const digest = createHash('sha256').update(readFileSync(fileURLToPath(import.meta.url))).update(JSON.stringify([pins, engines.mediaOptions])).digest('hex');
+  const digest = createHash('sha256').update(recipe()).update(JSON.stringify([pins, engines.mediaOptions])).digest('hex');
   const mark = `${system} ${digest}`;
   const built = join(out, '.built');
   if (!existsSync(built) || readFileSync(built, 'utf8') !== mark) {

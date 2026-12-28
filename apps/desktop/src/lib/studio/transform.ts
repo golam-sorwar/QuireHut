@@ -128,7 +128,7 @@ export function jsonLines(text: string, o: Options) {
       try {
         parse(s);
       } catch (e) {
-        throw Error('Record ' + (i + 1) + ' · ' + String(e));
+        throw Error('Record ' + (i + 1) + ' · ' + (e instanceof Error ? e.message : String(e)));
       }
     return format(parse('[' + lines.join(',') + ']'), o);
   }

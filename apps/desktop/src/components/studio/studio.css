@@ -127,6 +127,7 @@
 .studio :deep(button:focus-visible),
 .studio :deep(select:focus-visible),
 .studio :deep(input:focus-visible),
+.studio :deep([tabindex='0']:focus-visible),
 .divider:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: -1px;
@@ -219,11 +220,11 @@ h2 {
   color: var(--ink);
   background-color: transparent;
 }
-.studio .modes button[aria-pressed='true'] {
+.studio .modes button[aria-selected='true'] {
   color: var(--action);
   background-color: transparent;
 }
-.studio .modes button[aria-pressed='true']::after {
+.studio .modes button[aria-selected='true']::after {
   content: '';
   position: absolute;
   inset: auto 8px -1px;
@@ -497,7 +498,7 @@ pre.change .less {
   .studio .modes button {
     padding-inline: 10px;
   }
-  .modes button[aria-pressed='false'] .word,
+  .modes button[aria-selected='false'] .word,
   .name p {
     display: none;
   }

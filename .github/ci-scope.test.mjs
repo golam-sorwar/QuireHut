@@ -50,7 +50,7 @@ for (const [paths, app, site, packages = 'all', route = 'full'] of [
       input: paths.join('\0') + '\0',
       encoding: 'utf8',
     });
-    strictEqual(output, `app=${app}\nsite=${site}\npackages=${packages}\nroute=${route}\n`);
+    strictEqual(output, `app=${app}\nsite=${site}\npackages=${packages}\nroute=${route}\nos_targets=all\nheavy=run\n`);
   });
 }
 
@@ -61,5 +61,5 @@ test('missing Cargo metadata cannot hide a Rust fixture', () => {
     encoding: 'utf8',
     stdio: 'pipe',
   });
-  strictEqual(output, 'app=true\nsite=true\npackages=all\nroute=full\n');
+  strictEqual(output, 'app=true\nsite=true\npackages=all\nroute=full\nos_targets=all\nheavy=run\n');
 });
