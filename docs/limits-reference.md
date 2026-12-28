@@ -33,7 +33,7 @@ The [everyday page](limits.md) lists the limits people meet. This one names ever
 | --- | --- | --- | --- |
 | Indexed cell windows up to 512 rows, 256 columns and 16,384 cells | display | `crates/worker/src/table.rs` `rr.len() > 512` | Request another window |
 | 10,000 individual edits and 898,000 bytes of cell edits per sheet | safety measure | `crates/worker/src/table/changes.rs` `self.entries.len() > 10000` and `check_message(&edits, 898_000)` | Save and reopen a copy |
-| 200 undo steps per sheet | display | `crates/worker/src/table/changes.rs` `layer.undo.len() > 200` | Save intermediate copies |
+| 200 undo steps per sheet | display | `crates/worker/src/table/changes.rs` `KEPT: usize = 200` | Save intermediate copies |
 | 128 layout steps and 512 links or comments per workbook save | safety measure | `crates/convert/src/workbook/edit/metadata.rs` `(&mut self.other, 128)` and `(&mut self.small, 512)` | Save intermediate copies |
 | 32 changed sheets per batch | safety measure | `crates/convert/src/workbook/edit.rs` `batch.len() > 32` and `crates/convert/src/workbook/stream_save.rs` `sheets.len() > 32` | Save fewer sheets together |
 | 32 MiB workbook input and 900,000 bytes of parameters for a regular edit | safety measure | `crates/convert/src/workbook/edit.rs` `data.len() > SIZE` and `len() > 900_000` | For large Excel files use streamed cell edits across up to 32 sheets |
