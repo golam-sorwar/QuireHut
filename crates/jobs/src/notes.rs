@@ -134,7 +134,7 @@ fn started(pid: u32) -> Option<u64> {
     let n = unsafe { libc::proc_pidinfo(pid as i32, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size) };
     // 5 is SZOMB: the process has ended and only waits to be collected.
     (n == size && info.pbi_pid == pid && info.pbi_status != 5)
-        .then(|| (info.pbi_start_tvsec << 20) | info.pbi_start_tvusec)
+        .then_some((info.pbi_start_tvsec << 20) | info.pbi_start_tvusec)
 }
 
 #[cfg(windows)]
@@ -155,7 +155,7 @@ fn started(pid: u32) -> Option<u64> {
         let known = GetExitCodeProcess(handle, &mut code) != 0;
         CloseHandle(handle);
         (timed && known && code == STILL_ACTIVE as u32)
-            .then(|| u64::from(start.dwHighDateTime) << 32 | u64::from(start.dwLowDateTime))
+            .then_some(u64::from(start.dwHighDateTime) << 32 | u64::from(start.dwLowDateTime))
     }
 }
 
