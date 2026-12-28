@@ -691,7 +691,8 @@ test('pull requests start CI only when ci:run is applied to a ready change', () 
   const unlabel = readFileSync('.github/workflows/ci-unlabel.yml', 'utf8');
   match(unlabel, /types: \[labeled\]/);
   match(unlabel, /github\.event\.label\.name == 'ci:run'/);
-  match(unlabel, /group: ci-unlabel-\$\{\{ github\.event\.pull_request\.number \}\}/);
+  match(unlabel, /github\.event\.label\.name == 'ci:run' && format\('ci-unlabel-\{0\}', github\.event\.pull_request\.number\)/);
+  match(unlabel, /format\('ci-unlabel-noop-\{0\}', github\.run_id\)/);
   match(unlabel, /cancel-in-progress: false/);
   match(unlabel, /pull-requests: write/);
   match(unlabel, /labels\/ci%3Arun/);
@@ -738,6 +739,57 @@ test('another label keeps a previous green CI result only for the same ready com
   ok(!ready({ checkRuns: [{ ...checks[0], conclusion: 'failure' }] }));
   ok(!ready({ checkRuns: [] }));
   ok(!ready({ runs: [{ ...run, id: 12 }] }));
+});
+
+test('a newer failed ci:run blocks preservation, and a second unrelated label still keeps a green result', () => {
+  const sha = 'a'.repeat(40);
+  const base = 'b'.repeat(40);
+  const green = {
+    id: 9,
+    path: '.github/workflows/ci.yml',
+    event: 'pull_request',
+    head_sha: sha,
+    display_title: 'PR #7 against ' + base,
+    status: 'completed',
+    conclusion: 'success',
+  };
+  const failed = { ...green, id: 11, conclusion: 'failure' };
+  const firstLabel = { ...green, id: 12 };
+  const secondLabel = { ...green, id: 13 };
+  const realJobs = [
+    { name: 'scope', conclusion: 'success' },
+    { name: 'CI result', conclusion: 'success', head_sha: sha },
+  ];
+  const failedJobs = [
+    { name: 'scope', conclusion: 'success' },
+    { name: 'CI result', conclusion: 'failure', head_sha: sha },
+  ];
+  const preserveJobs = [
+    { name: 'scope', conclusion: 'skipped' },
+    { name: 'CI result', conclusion: 'failure', head_sha: sha },
+  ];
+  const checks = [{ name: 'CI result', head_sha: sha, status: 'completed', conclusion: 'success' }];
+  const preserve = (runs, jobsByRun, currentRunId, checkRuns = checks) =>
+    priorGreenCi({
+      draft: false,
+      label: 'documentation',
+      sha,
+      base,
+      number: 7,
+      currentRunId,
+      runs,
+      jobsByRun,
+      checkRuns,
+    });
+  ok(
+    !preserve(
+      [secondLabel, failed, green],
+      { 9: realJobs, 11: failedJobs, 13: preserveJobs },
+      13,
+      [{ name: 'CI result', head_sha: sha, status: 'completed', conclusion: 'failure' }],
+    ),
+  );
+  ok(preserve([secondLabel, firstLabel, green], { 9: realJobs, 12: preserveJobs, 13: preserveJobs }, 13));
 });
 
 test('the scope job runs installer download and upgrade checks together', () => {

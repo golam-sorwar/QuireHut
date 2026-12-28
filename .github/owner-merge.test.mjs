@@ -8,12 +8,12 @@ import {
   eligible,
   emergencyOverride,
   metadataBranch,
+  newestRealCi,
   releaseFrozen,
   repo,
   owner,
   selectCiRun,
   squashTitle,
-  workflowHistory,
 } from './owner-merge.mjs';
 import { onSite, sizes } from './release-site.mjs';
 
@@ -100,6 +100,31 @@ test('merge looks past skipped CI runs and still requires a green result on the 
   assert(!/per_page=1'/.test(source));
 });
 
+test('the newest real ci:run decides the merge even when an older run is green', () => {
+  const greenJobs = [
+    { name: 'scope', conclusion: 'success' },
+    { name: 'CI result', conclusion: 'success', head_sha: sha },
+  ];
+  const failedJobs = [
+    { name: 'scope', conclusion: 'success' },
+    { name: 'CI result', conclusion: 'failure', head_sha: sha },
+  ];
+  const preserveJobs = [
+    { name: 'scope', conclusion: 'skipped' },
+    { name: 'CI result', conclusion: 'success', head_sha: sha },
+  ];
+  const green = { ...run, id: 9, conclusion: 'success' };
+  const failed = { ...run, id: 11, conclusion: 'failure' };
+  const preserve = { ...run, id: 12, conclusion: 'success' };
+  const jobsOf = (candidate) => ({ 9: greenJobs, 11: failedJobs, 12: preserveJobs })[candidate.id];
+  assert.equal(newestRealCi([preserve, failed, green], sha, base, 7, jobsOf).run, failed);
+  assert.equal(newestRealCi([preserve, green], sha, base, 7, jobsOf).run, green);
+  assert.equal(newestRealCi([{ ...failed, status: 'in_progress', conclusion: null }, green], sha, base, 7, jobsOf).run.id, 11);
+  const source = readFileSync('.github/owner-merge.mjs', 'utf8');
+  assert.match(source, /newestRealCi\(/);
+  assert(!/if \(candidate\.conclusion !== 'success'\) continue;/.test(source));
+});
+
 test('a skipped, pending or missing CI result never counts as a successful required check', () => {
   const ready = { id: 3, name: 'CI result', head_sha: sha, status: 'completed', conclusion: 'success' };
   assert(currentCiResult([ready], sha));
@@ -141,19 +166,47 @@ test('a truncated freeze page or a full release list stops the merge', () => {
   assert.deepEqual(completeRuns({ workflow_runs: [{ id: 1 }], total_count: 1 }), [{ id: 1 }]);
   assert.throws(() => completeRuns({ workflow_runs: [{ id: 1 }], total_count: 2 }));
   assert.throws(() => completeRuns({ workflow_runs: [], total_count: 1 }));
-  assert.deepEqual(workflowHistory({ workflow_runs: [{ id: 1, status: 'completed' }], total_count: 1 }), [
-    { id: 1, status: 'completed' },
-  ]);
-  assert.throws(() => workflowHistory({ workflow_runs: [{ id: 1, status: 'completed' }], total_count: 101 }));
-  assert.deepEqual(workflowHistory({ workflow_runs: [{ id: 1, status: 'in_progress' }], total_count: 101 }), [
-    { id: 1, status: 'in_progress' },
-  ]);
+  assert.throws(() =>
+    completeRuns({
+      workflow_runs: Array.from({ length: 100 }, (_, id) => ({ id, status: 'in_progress' })),
+      total_count: 100,
+    }),
+  );
   assert.equal(completeReleases(Array.from({ length: 99 }, () => ({ draft: false }))).length, 99);
   assert.throws(() => completeReleases(Array.from({ length: 100 }, () => ({ draft: false }))));
   const source = readFileSync('.github/owner-merge.mjs', 'utf8');
-  assert.match(source, /actions\/workflows\/' \+ workflow \+ '\/runs\?per_page=100'/);
-  assert(!/status=' \+ status/.test(source));
+  assert.match(source, /actions\/workflows\/' \+ workflow \+ '\/runs\?status=' \+ status \+ '&per_page=100'/);
+  assert(!/workflowHistory/.test(source));
   assert.match(source, /releases\?per_page=100/);
+});
+
+test('more than 100 completed release runs do not freeze a merge', () => {
+  const completed = Array.from({ length: 101 }, (_, id) => ({
+    id,
+    status: 'completed',
+    conclusion: 'success',
+    display_title: 'Prepare private draft',
+  }));
+  assert(!releaseFrozen({ prepareRuns: [], releaseRuns: [], releases: [] }));
+  assert(!releaseFrozen({ releaseRuns: completed.filter((run) => run.status !== 'completed') }));
+  const source = readFileSync('.github/owner-merge.mjs', 'utf8');
+  for (const status of ['in_progress', 'queued', 'waiting', 'pending', 'requested'])
+    assert.match(source, new RegExp("'" + status + "'"));
+});
+
+test('truncated active runs fail closed even when the visible run is the allowed release', () => {
+  const allowed = {
+    id: 44,
+    status: 'in_progress',
+    path: '.github/workflows/prepare-release.yml',
+  };
+  assert.throws(() => completeRuns({ workflow_runs: [allowed], total_count: 2 }));
+  assert.throws(() =>
+    completeRuns({
+      workflow_runs: [allowed, ...Array.from({ length: 99 }, (_, id) => ({ id: id + 100, status: 'in_progress' }))],
+      total_count: 100,
+    }),
+  );
 });
 
 test('only the active release metadata pull request may ignore its own prepare-release run', () => {

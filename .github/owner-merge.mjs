@@ -42,21 +42,7 @@ export function metadataBranch(ref) {
 export function completeRuns(page) {
   assert(Array.isArray(page?.workflow_runs));
   assert(Number.isSafeInteger(page.total_count) && page.total_count <= page.workflow_runs.length, 'Incomplete workflow runs');
-  return page.workflow_runs;
-}
-
-export function workflowHistory(page) {
-  assert(Array.isArray(page?.workflow_runs));
-  assert(
-    Number.isSafeInteger(page.total_count) && page.total_count >= page.workflow_runs.length,
-    'Incomplete workflow runs',
-  );
-  // Newest first. A hidden older run can still be live, so stop unless a live run is already visible.
-  if (page.total_count > page.workflow_runs.length)
-    assert(
-      page.workflow_runs.some((run) => live.has(run.status)),
-      'Incomplete workflow runs',
-    );
+  assert(page.workflow_runs.length < 100, 'Incomplete workflow runs');
   return page.workflow_runs;
 }
 
@@ -102,18 +88,35 @@ export function currentCiResult(checkRuns, sha) {
   return true;
 }
 
-export function selectCiRun(runs, sha, base, number) {
+export function matchingCiRun(run, sha, base, number) {
   assert.match(sha, /^[a-f0-9]{40}$/);
   assert.match(base, /^[a-f0-9]{40}$/);
-  const title = 'PR #' + number + ' against ' + base;
-  return runs.find(
-    (run) =>
-      run.conclusion !== 'skipped' &&
-      run.path === '.github/workflows/ci.yml' &&
-      run.event === 'pull_request' &&
-      run.head_sha === sha &&
-      run.display_title === title,
+  return (
+    run?.path === '.github/workflows/ci.yml' &&
+    run.event === 'pull_request' &&
+    run.head_sha === sha &&
+    run.display_title === 'PR #' + number + ' against ' + base
   );
+}
+
+export function preservationRun(jobs) {
+  const scope = (jobs ?? []).filter((job) => job.name === 'scope');
+  return scope.length === 1 && scope[0].conclusion === 'skipped';
+}
+
+export function newestRealCi(runs, sha, base, number, jobsOf) {
+  const ordered = [...(runs ?? [])].sort((a, b) => (b.id ?? 0) - (a.id ?? 0));
+  for (const run of ordered) {
+    if (!matchingCiRun(run, sha, base, number)) continue;
+    const jobs = jobsOf(run);
+    if (preservationRun(jobs)) continue;
+    return { run, jobs };
+  }
+  return undefined;
+}
+
+export function selectCiRun(runs, sha, base, number) {
+  return (runs ?? []).find((run) => matchingCiRun(run, sha, base, number) && run.conclusion !== 'skipped');
 }
 
 export function eligible(pr, sha, base, decision, run, jobs) {
@@ -176,7 +179,13 @@ export function squashTitle(title, number) {
 }
 
 function workflowRuns(workflow) {
-  return workflowHistory(api('actions/workflows/' + workflow + '/runs?per_page=100'));
+  const runs = [];
+  for (const status of live) {
+    runs.push(
+      ...completeRuns(api('actions/workflows/' + workflow + '/runs?status=' + status + '&per_page=100')),
+    );
+  }
+  return runs;
 }
 
 export function currentFreeze({ allowReleaseRunId, headRef } = {}) {
@@ -214,20 +223,16 @@ export async function merge(number, sha, base, auto = true, polls = 120, options
       ),
     ).data.repository.pullRequest;
     const runs = api('actions/workflows/ci.yml/runs?event=pull_request&head_sha=' + sha + '&per_page=10').workflow_runs;
-    const candidates = runs.filter((candidate) => selectCiRun([candidate], sha, base, Number(number)));
-    let run;
-    let jobs;
-    for (const candidate of candidates) {
-      if (candidate.conclusion !== 'success') continue;
+    const chosen = newestRealCi(runs, sha, base, Number(number), (candidate) => {
       const page = api('actions/runs/' + candidate.id + '/attempts/' + candidate.run_attempt + '/jobs?per_page=100');
       assert.equal(page.jobs.length, page.total_count);
-      if (!page.jobs.some((job) => job.name === 'scope' && job.conclusion === 'success')) continue;
-      if (!eligible(pr, sha, base, decision, candidate, page.jobs)) continue;
-      run = candidate;
-      jobs = page.jobs;
-      break;
-    }
-    if (!run) continue;
+      return page.jobs;
+    });
+    if (!chosen) continue;
+    const { run, jobs } = chosen;
+    if (run.conclusion !== 'success') continue;
+    if (!jobs.some((job) => job.name === 'scope' && job.conclusion === 'success')) continue;
+    if (!eligible(pr, sha, base, decision, run, jobs)) continue;
     const checkRuns = api('commits/' + sha + '/check-runs?per_page=100').check_runs;
     if (!currentCiResult(checkRuns, sha)) continue;
     const commits = api(path + '/commits?per_page=100');

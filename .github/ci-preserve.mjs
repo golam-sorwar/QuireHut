@@ -15,27 +15,46 @@ function api(path) {
   return output && JSON.parse(output);
 }
 
-export function priorGreenCi({ draft, label, sha, base, number, currentRunId, runs, jobs, checkRuns }) {
+function matchingCiRun(run, sha, base, number) {
+  return (
+    run?.path === '.github/workflows/ci.yml' &&
+    run.event === 'pull_request' &&
+    run.head_sha === sha &&
+    run.display_title === 'PR #' + number + ' against ' + base
+  );
+}
+
+function preservationRun(jobs) {
+  const scope = (jobs ?? []).filter((job) => job.name === 'scope');
+  return scope.length === 1 && scope[0].conclusion === 'skipped';
+}
+
+function newestRealCi(runs, sha, base, number, jobsOf) {
+  const ordered = [...(runs ?? [])].sort((a, b) => (b.id ?? 0) - (a.id ?? 0));
+  for (const run of ordered) {
+    if (!matchingCiRun(run, sha, base, number)) continue;
+    const jobs = jobsOf(run);
+    if (preservationRun(jobs)) continue;
+    return { run, jobs };
+  }
+  return undefined;
+}
+
+export function priorGreenCi({ draft, label, sha, base, number, currentRunId, runs, jobs, jobsByRun, checkRuns }) {
   if (draft === true || draft === 'true') return false;
   if (label === 'ci:run') return false;
   assert.match(sha, /^[a-f0-9]{40}$/);
   assert.match(base, /^[a-f0-9]{40}$/);
   assert.match(String(number), /^[1-9]\d*$/);
-  const title = 'PR #' + number + ' against ' + base;
-  const prior = (runs ?? []).find(
-    (run) =>
-      String(run.id) !== String(currentRunId) &&
-      run.path === '.github/workflows/ci.yml' &&
-      run.event === 'pull_request' &&
-      run.head_sha === sha &&
-      run.display_title === title &&
-      run.status === 'completed' &&
-      run.conclusion === 'success',
-  );
-  if (!prior) return false;
-  const list = jobs ?? [];
-  const scope = list.filter((job) => job.name === 'scope');
-  const result = list.filter((job) => job.name === 'CI result');
+  const chosen = newestRealCi(runs, sha, base, number, (run) => {
+    if (jobsByRun && Object.hasOwn(jobsByRun, run.id)) return jobsByRun[run.id];
+    if (jobsByRun && Object.hasOwn(jobsByRun, String(run.id))) return jobsByRun[String(run.id)];
+    return jobs;
+  });
+  if (!chosen || String(chosen.run.id) === String(currentRunId)) return false;
+  if (chosen.run.status !== 'completed' || chosen.run.conclusion !== 'success') return false;
+  const scope = chosen.jobs.filter((job) => job.name === 'scope');
+  const result = chosen.jobs.filter((job) => job.name === 'CI result');
   if (scope.length !== 1 || scope[0].conclusion !== 'success') return false;
   if (result.length !== 1 || result[0].conclusion !== 'success' || result[0].head_sha !== sha) return false;
   const checks = (checkRuns ?? []).filter((check) => check.name === 'CI result' && check.head_sha === sha);
@@ -50,19 +69,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const runs = api(
       'actions/workflows/ci.yml/runs?event=pull_request&head_sha=' + env.SHA + '&per_page=10',
     ).workflow_runs;
-    const prior = runs.find(
-      (run) =>
-        String(run.id) !== String(env.GITHUB_RUN_ID) &&
-        run.path === '.github/workflows/ci.yml' &&
-        run.event === 'pull_request' &&
-        run.display_title === 'PR #' + env.PR + ' against ' + env.BASE &&
-        run.head_sha === env.SHA &&
-        run.status === 'completed' &&
-        run.conclusion === 'success',
-    );
-    if (!prior) process.exit(1);
-    const jobs = api('actions/runs/' + prior.id + '/attempts/' + prior.run_attempt + '/jobs?per_page=100');
-    assert.equal(jobs.jobs.length, jobs.total_count);
+    const jobsByRun = {};
+    const chosen = newestRealCi(runs, env.SHA, env.BASE, env.PR, (run) => {
+      const page = api('actions/runs/' + run.id + '/attempts/' + run.run_attempt + '/jobs?per_page=100');
+      assert.equal(page.jobs.length, page.total_count);
+      jobsByRun[run.id] = page.jobs;
+      return page.jobs;
+    });
+    if (!chosen) process.exit(1);
     const checks = api('commits/' + env.SHA + '/check-runs?per_page=100');
     assert.equal(checks.check_runs.length, checks.total_count);
     process.exit(
@@ -74,7 +88,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         number: env.PR,
         currentRunId: env.GITHUB_RUN_ID,
         runs,
-        jobs: jobs.jobs,
+        jobsByRun,
         checkRuns: checks.check_runs,
       })
         ? 0

@@ -5,7 +5,11 @@ on:
     types: [labeled]
 permissions: {}
 concurrency:
-  group: ci-unlabel-${{ github.event.pull_request.number }}
+  group: >-
+    ${{
+      github.event.label.name == 'ci:run' && format('ci-unlabel-{0}', github.event.pull_request.number) ||
+      format('ci-unlabel-noop-{0}', github.run_id)
+    }}
   cancel-in-progress: false
 jobs:
   unlabel:
