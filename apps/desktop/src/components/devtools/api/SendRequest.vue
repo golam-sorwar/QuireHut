@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import type { ApiCheck } from '@/bindings/ApiCheck';
+import EmptyScreen from '@/components/work/EmptyScreen.vue';
 import AppIcon from '@/components/AppIcon.vue';
 import { call } from '@/lib/bridge';
 import AnswerViewer from './AnswerViewer.vue';
@@ -380,10 +381,8 @@ async function copy(text: string) {
         </template>
       </section>
     </template>
-    <div class="empty" v-else role="status">
-      <AppIcon name="code" :size="30" />
-      <p>{{ busy ? 'Sending…' : 'Send a request to a local server to see its response here.' }}</p>
-    </div>
+    <EmptyScreen v-else-if="busy" kind="loading" sentence="Sending…" />
+    <EmptyScreen v-else sentence="Send a request to see its response here." />
     <div v-if="response" class="summary">
       <div role="status" class="tools">
         <strong>{{ passed }} of {{ quick.length + checks.length }} checks passed</strong>
@@ -531,17 +530,6 @@ pre,
   user-select: none;
   padding-right: 10px;
   border-right: 1px solid var(--line);
-}
-.empty {
-  display: grid;
-  place-items: center;
-  align-content: center;
-  gap: 12px;
-  margin: auto;
-  text-align: center;
-  padding: 20px;
-  max-width: 290px;
-  color: var(--muted);
 }
 .good {
   color: var(--tint-ink);

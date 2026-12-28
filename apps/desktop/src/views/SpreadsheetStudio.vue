@@ -250,7 +250,13 @@ if (source.value && !comparing.value && !linked.value) void load(source.value);
     :embedded="!!view || workerCompare"
     @back="back"
   />
-  <section v-show="!(comparing || view?.compare)" class="spreadsheet" aria-label="Spreadsheet Studio" :aria-busy="!!loading">
+  <section
+    v-show="!(comparing || view?.compare)"
+    class="spreadsheet"
+    data-studio="sheet"
+    aria-label="Spreadsheet Studio"
+    :aria-busy="!!loading"
+  >
     <LargeWorkbook
       v-if="large && source && (!comparing || workerCompare)"
       :id="id"

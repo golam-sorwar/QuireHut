@@ -8,6 +8,11 @@ import { label as keyLabel, useShortcuts } from '@/lib/shortcuts';
 import type { MenuEntry } from '@/components/work/action';
 import { alignItems, highlightItems, spacingItems, styleItems, textItems, type Formatting } from './formatting';
 import { savers, unsaved, settings } from '@/lib/store';
+import StatusBar from '@/components/work/StatusBar.vue';
+import ToolButton from '@/components/work/ToolButton.vue';
+import ToolGroup from '@/components/work/ToolGroup.vue';
+import ToolRow from '@/components/work/ToolRow.vue';
+import { remembered, usePanels } from '@/components/work/panels';
 import StudioHeader from '@/components/work/StudioHeader.vue';
 import ModalDialog from '@/components/ModalDialog.vue';
 import AppIcon from '@/components/AppIcon.vue';
@@ -74,11 +79,21 @@ const pages = ref(false),
 const copied = shallowRef<Appearance>();
 const mode = ref('edit'),
   index = ref(0),
-  rail = ref(true),
-  panel = ref(true),
   message = ref(''),
   busy = ref(false),
   leave = ref(false);
+const panels = usePanels('document', ['outline', 'review']);
+const rail = computed({ get: () => panels.state.outline.value, set: (on) => panels.set('outline', on) });
+const panel = computed({ get: () => panels.state.review.value, set: (on) => panels.set('review', on) });
+const zoom = remembered<number>('document.zoom', 100);
+const canvas = ref<HTMLElement>();
+function fitWidth() {
+  const sheet = page.value,
+    room = canvas.value;
+  if (!sheet || !room) return;
+  const natural = (sheet.getBoundingClientRect().width * 100) / zoom.value;
+  if (natural) zoom.value = Math.max(50, Math.min(200, Math.floor(((room.clientWidth - 48) * 100) / natural)));
+}
 const draft = ref(''),
   query = ref(''),
   page = ref<HTMLElement>(),
@@ -156,6 +171,8 @@ onMounted(async () => {
     if (!alive) return;
     loaded.value = doc;
     saved.value = doc.blocks;
+    // The margin opens by itself only for a file that has something in it.
+    panel.value = !!doc.notes?.length || doc.blocks.some((b) => b.before !== undefined || b.comment);
     blocks.value = props.input ? fromInput(props.input) : doc.blocks;
     if (props.input?.lettersFrom) letters.value = true;
     index.value = Math.max(0, blocks.value.findIndex(paragraph));
@@ -911,110 +928,75 @@ function toggleReview() {
 }
 </script>
 <template>
-  <section ref="shell" class="writer" aria-label="Word copy" @keydown="keys">
+  <section ref="shell" class="writer" data-studio="document" aria-label="Word copy" @keydown="keys">
     <StudioHeader kind="document" :name="title" :state="status" :menus="menus">
       <template #actions>
         <button class="btn" :disabled="!ready" @click="save('pdf')"><AppIcon name="doc" :size="17" />Save as PDF</button>
         <button class="btn primary" :disabled="!ready" @click="save()"><AppIcon name="save" :size="17" />Save copy</button>
       </template>
       <template #toolbar>
-        <button class="btn quiet" title="Outline" aria-label="Outline" :aria-pressed="rail" @click="rail = !rail">
-          <AppIcon name="sidebar" :size="18" />
-        </button>
-        <button
-          class="btn quiet"
-          :title="`Undo (${keyLabel('Mod+Z')})`"
-          aria-label="Undo"
-          :disabled="busy || !back.length"
-          @click="undo()"
-        >
-          <AppIcon name="undo" :size="18" />
-        </button>
-        <button
-          class="btn quiet"
-          :title="`Redo (${keyLabel('Mod+Shift+Z')})`"
-          aria-label="Redo"
-          :disabled="busy || !forward.length"
-          @click="undo(true)"
-        >
-          <AppIcon name="redo" :size="18" />
-        </button>
-        <span class="separator" />
-        <WordFormat v-if="activeFormat" :block="activeFormat" :disabled="!canFormat" @change="format" @apply="mark" />
-        <button
-          class="btn quiet"
-          :aria-pressed="selected?.list?.kind === 'bullet'"
-          aria-label="Bulleted list"
-          title="Bulleted list · Tab to nest"
-          :disabled="!canFormat"
-          @click="listStyle('bullet')"
-        >
-          <AppIcon name="bullets" :size="18" />
-        </button>
-        <button
-          class="btn quiet"
-          :aria-pressed="selected?.list?.kind === 'number'"
-          aria-label="Numbered list"
-          title="Numbered list · Tab to nest"
-          :disabled="!canFormat"
-          @click="listStyle('number')"
-        >
-          <AppIcon name="numbers" :size="18" />
-        </button>
-        <span class="separator" />
-        <button
-          class="btn quiet"
-          aria-label="Insert link"
-          :title="`Insert link (${keyLabel('Mod+K')})`"
-          :disabled="!canFormat"
-          @click="openAnnotation('Link')"
-        >
-          <AppIcon name="link" :size="18" />
-        </button>
-        <button
-          class="btn quiet"
-          title="Insert a reduced PNG or JPEG copy without camera metadata"
-          aria-label="Insert picture"
-          :disabled="!canInsert"
-          @click="insertPicture"
-        >
-          <AppIcon name="image" :size="18" />
-        </button>
-        <button
-          class="btn quiet"
-          title="Insert table at the cursor"
-          aria-label="Insert table"
-          :disabled="!canInsert"
-          @click="insertTable"
-        >
-          <AppIcon name="table" :size="18" />
-        </button>
-        <span class="separator" />
-        <button
-          class="btn quiet"
-          aria-label="Show pages"
-          title="Preview the current PDF layout"
-          :aria-pressed="pages"
-          :disabled="!ready"
-          @click="showPages(!pages)"
-        >
-          <AppIcon name="book" :size="18" />
-        </button>
-        <button class="btn quiet" aria-label="Find and replace" :title="`Find and replace (${keyLabel('Mod+F')})`" @click="find">
-          <AppIcon name="search" :size="18" />
-        </button>
-        <select v-model="mode" class="input" aria-label="Writing mode">
-          <option value="edit">Editing</option>
-          <option value="suggest">Suggesting</option>
-        </select>
-        <button
-          class="btn quiet review-toggle"
-          title="Changes and comments"
-          :aria-pressed="panel && !pages"
-          @click="toggleReview"
-        >
-          <AppIcon name="note" :size="17" />Review ({{ changes.length + (loaded?.notes?.length ?? 0) }})
-        </button>
+        <ToolRow>
+          <ToolGroup :line="false">
+            <ToolButton name="Outline" icon="sidebar" :on="rail" @click="rail = !rail" />
+            <ToolButton name="Undo" icon="undo" combo="Mod+Z" :disabled="busy || !back.length" @click="undo()" />
+            <ToolButton name="Redo" icon="redo" combo="Mod+Shift+Z" :disabled="busy || !forward.length" @click="undo(true)" />
+          </ToolGroup>
+          <WordFormat v-if="activeFormat" :block="activeFormat" :disabled="!canFormat" @change="format" @apply="mark" />
+          <ToolGroup :rank="2" :line="false">
+            <ToolButton
+              name="Bulleted list"
+              hint="Bulleted list · Tab to nest"
+              icon="bullets"
+              :on="selected?.list?.kind === 'bullet'"
+              :disabled="!canFormat"
+              @click="listStyle('bullet')"
+            />
+            <ToolButton
+              name="Numbered list"
+              hint="Numbered list · Tab to nest"
+              icon="numbers"
+              :on="selected?.list?.kind === 'number'"
+              :disabled="!canFormat"
+              @click="listStyle('number')"
+            />
+          </ToolGroup>
+          <ToolGroup :rank="3">
+            <ToolButton name="Insert link" icon="link" combo="Mod+K" :disabled="!canFormat" @click="openAnnotation('Link')" />
+            <ToolButton
+              name="Insert picture"
+              hint="Insert a reduced PNG or JPEG copy without camera metadata"
+              icon="image"
+              :disabled="!canInsert"
+              @click="insertPicture"
+            />
+            <ToolButton
+              name="Insert table"
+              hint="Insert table at the cursor"
+              icon="table"
+              :disabled="!canInsert"
+              @click="insertTable"
+            />
+          </ToolGroup>
+          <div class="grow" />
+          <ToolGroup :line="false">
+            <ToolButton name="Find and replace" icon="search" combo="Mod+F" @click="find" />
+            <ToolButton
+              name="Show pages"
+              hint="Preview the current PDF layout"
+              icon="book"
+              :on="pages"
+              :disabled="!ready"
+              @click="showPages(!pages)"
+            />
+            <select v-model="mode" aria-label="Writing mode">
+              <option value="edit">Editing</option>
+              <option value="suggest">Suggesting</option>
+            </select>
+            <button class="btn quiet" title="Changes and comments" :aria-pressed="panel && !pages" @click="toggleReview">
+              <AppIcon name="note" :size="18" />Review ({{ changes.length + (loaded?.notes?.length ?? 0) }})
+            </button>
+          </ToolGroup>
+        </ToolRow>
       </template>
     </StudioHeader>
     <div v-if="issue" class="status" role="status">{{ issue }}</div>
@@ -1040,8 +1022,8 @@ function toggleReview() {
         </button>
         <span v-if="!list.length && query" class="muted">No matches.</span>
       </aside>
-      <div class="canvas scroll">
-        <article ref="page" class="paper-sheet" :style="paperStyle" @copy="clipboard" @cut="clipboard">
+      <div ref="canvas" class="canvas scroll">
+        <article ref="page" class="paper-sheet" :style="[paperStyle, { zoom: zoom / 100 }]" @copy="clipboard" @cut="clipboard">
           <header v-if="currentSetup?.header" class="paper-header" aria-label="Document header">{{ currentSetup.header }}</header>
           <p v-if="!loaded" class="paper-status">
             {{ busy ? 'Opening the copy…' : 'Return to the preview to read this document.' }}
@@ -1219,10 +1201,11 @@ function toggleReview() {
         </section>
       </aside>
     </div>
-    <footer>
-      {{ words.toLocaleString() }} words · {{ blocks.length }} paragraphs and objects · Select words to format · Shift + ↓ to
-      extend
-    </footer>
+    <StatusBar v-model:zoom="zoom" :fit="fitWidth">
+      <span>{{ words.toLocaleString() }} {{ words === 1 ? 'word' : 'words' }}</span>
+      <span>{{ blocks.length.toLocaleString() }} {{ blocks.length === 1 ? 'paragraph' : 'paragraphs' }}</span>
+      <template #right><span class="clip">Shift + ↓ selects more paragraphs</span></template>
+    </StatusBar>
     <ModalDialog v-if="available && loaded" title="Recover unsaved changes?" @close="resume">
       <p>An earlier editing session left a copy on this computer. The original stays unchanged.</p>
       <div class="row">
@@ -1311,28 +1294,6 @@ function toggleReview() {
   --blue: #2456b8;
   --green: #116b48;
   --red: #a63843;
-}
-.writer select[aria-label='Writing mode'] {
-  width: auto;
-  min-width: 102px;
-  color: var(--blue);
-  background: var(--panel);
-  border-color: transparent;
-  box-shadow: var(--shadow-1);
-  font-weight: 550;
-  flex: none;
-}
-.writer .studio-head .quiet {
-  gap: 5px;
-  padding: 5px 8px;
-  border-color: transparent;
-}
-.writer .studio-head .quiet[aria-pressed='true'] {
-  color: var(--blue);
-  background: var(--panel);
-}
-.review-toggle {
-  margin-left: auto;
 }
 textarea {
   resize: none;
@@ -1628,27 +1589,15 @@ article.paper-sheet {
   flex-wrap: wrap;
   margin-top: 8px;
 }
-.status,
-footer {
+.status {
   padding: 8px 16px;
   font-size: 12px;
   border-top: 1px solid var(--line);
-  color: var(--muted);
-}
-.status {
   color: var(--ink);
   max-height: 100px;
   overflow: auto;
 }
 @container (max-width:980px) {
-  .writer .studio-head .quiet {
-    padding-inline: 5px;
-    gap: 2px;
-  }
-  article {
-    padding: 30px;
-  }
-
   aside {
     width: 150px;
     padding: 12px;
@@ -1687,43 +1636,5 @@ footer {
   font-size: 11px;
   color: #5c6675;
   margin: 14px 0;
-}
-.writer .studio-head .quiet {
-  padding-inline: 6px;
-}
-.writer .studio-head :deep(.commands) {
-  position: relative;
-  gap: 2px;
-}
-@container (max-width:1320px) {
-  .writer .studio-head .quiet {
-    padding-inline: 4px;
-  }
-}
-@container (max-width:1130px) {
-  .writer .studio-head :deep(.commands button) {
-    padding-inline: 3px;
-  }
-  .writer .studio-head :deep(.commands .separator) {
-    margin-inline: 2px;
-  }
-  .writer .studio-head :deep(.commands) {
-    gap: 1px;
-  }
-  .writer .studio-head :deep(.commands select[aria-label='Font']) {
-    width: 70px;
-  }
-  .writer .studio-head :deep(.commands .points) {
-    width: 42px;
-  }
-  .writer .studio-head :deep(.commands [title='Compare']),
-  .writer .studio-head :deep(.commands [title='Letters from a list']) {
-    display: none;
-  }
-}
-@container (max-width:980px) {
-  .writer .studio-head :deep(.commands [aria-label='Insert link']) {
-    display: none;
-  }
 }
 </style>

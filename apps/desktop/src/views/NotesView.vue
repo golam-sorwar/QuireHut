@@ -6,7 +6,14 @@ import SendTo from '@/components/work/SendTo.vue';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch, type Component } from 'vue';
 import type { NoteFile } from '@/bindings/NoteFile';
 import type { MdCommand } from '@/bindings/MdCommand';
-import type { WorkAction } from '@/components/work/action';
+import type { MenuEntry, WorkAction } from '@/components/work/action';
+import StatusBar from '@/components/work/StatusBar.vue';
+import ToolButton from '@/components/work/ToolButton.vue';
+import ToolGroup from '@/components/work/ToolGroup.vue';
+import ToolRow from '@/components/work/ToolRow.vue';
+import DropMenu from '@/components/work/DropMenu.vue';
+import ContextMenu from '@/components/work/ContextMenu.vue';
+import EmptyScreen from '@/components/work/EmptyScreen.vue';
 import StudioHeader from '@/components/work/StudioHeader.vue';
 import Planner from '@/notes/board/Planner.vue';
 import { today } from '@/notes/board/tasks';
@@ -149,71 +156,77 @@ const menus = computed((): Record<string, WorkAction[]> => {
   if (view.value !== 'Notes')
     return {
       File: [
-        { label: 'New task', run: () => create() },
-        { label: 'Import calendar…', run: () => planner.value?.importCalendar() },
-        { label: 'Export calendar…', run: () => planner.value?.exportCalendar() },
+        { label: 'New task', icon: 'plus', run: () => create() },
+        { label: 'Import calendar…', icon: 'import', run: () => planner.value?.importCalendar() },
+        { label: 'Export calendar…', icon: 'export', run: () => planner.value?.exportCalendar() },
       ],
       Edit: [
-        { label: 'Undo task change', run: () => planner.value?.undo(), disabled: !planner.value?.restore },
-        { label: 'Redo task change', run: () => planner.value?.redo(), disabled: !planner.value?.repeatMove },
+        { label: 'Undo task change', icon: 'undo', run: () => planner.value?.undo(), disabled: !planner.value?.restore },
+        { label: 'Redo task change', icon: 'redo', run: () => planner.value?.redo(), disabled: !planner.value?.repeatMove },
       ],
       View: choices,
-      Tools: [{ label: 'Refresh tasks', run: () => planner.value?.refresh() }, ...loginActions],
+      Tools: [{ label: 'Refresh tasks', icon: 'retry', run: () => planner.value?.refresh() }, ...loginActions],
     };
   const locked = !note.value || preview.value;
   return {
     File: [
-      { label: 'New note', run: () => create() },
-      { label: 'Quick note', run: quickNote },
-      { label: 'Version history', run: history, disabled: !note.value?.id },
-      { label: 'Open Markdown folder…', run: switchFolder },
-      { label: 'Import notes…', run: () => organizer.value?.open() },
+      { label: 'New note', icon: 'plus', run: () => create() },
+      { label: 'Quick note', icon: 'note', run: quickNote },
+      { label: 'Version history', icon: 'history', run: history, disabled: !note.value?.id },
+      { label: 'Open Markdown folder…', icon: 'open', run: switchFolder },
+      { label: 'Import notes…', icon: 'import', run: () => organizer.value?.open() },
       ...(organizer.value?.batch ? [{ label: 'Undo import', run: () => organizer.value?.open(true) }] : []),
-      { label: 'Save note', run: () => save(), disabled: !dirty.value },
+      { label: 'Save note', icon: 'save', run: () => save(), disabled: !dirty.value },
     ],
     Edit: [
-      { label: 'Undo', run: () => desk.value?.undo(), disabled: !desk.value?.undoable.value },
-      { label: 'Redo', run: () => desk.value?.redo(), disabled: !desk.value?.redoable.value },
-      { label: 'Search notes', run: focusSearch },
+      { label: 'Undo', icon: 'undo', run: () => desk.value?.undo(), disabled: !desk.value?.undoable.value },
+      { label: 'Redo', icon: 'redo', run: () => desk.value?.redo(), disabled: !desk.value?.redoable.value },
+      { label: 'Search notes', icon: 'search', run: focusSearch },
     ],
     View: choices,
     Insert: [
-      { label: 'Checklist', run: checklist, disabled: locked },
-      { label: 'Add an item', run: addItem, disabled: !note.value },
-      { label: 'Table', run: insertTable, disabled: locked },
-      { label: 'Picture', run: () => pictureInput.value?.click(), disabled: locked },
-      { label: 'Drawing', run: () => (drawing.value = true), disabled: locked },
-      { label: 'Formula', run: () => insert('$x = y$'), disabled: locked },
+      { label: 'Checklist', icon: 'checklist', run: checklist, disabled: locked },
+      { label: 'Add an item', icon: 'plus', run: addItem, disabled: !note.value },
+      { label: 'Table', icon: 'table', run: insertTable, disabled: locked },
+      { label: 'Picture', icon: 'image', run: () => pictureInput.value?.click(), disabled: locked },
+      { label: 'Drawing', icon: 'pen', run: () => (drawing.value = true), disabled: locked },
+      { label: 'Formula', icon: 'sigma', run: () => insert('$x = y$'), disabled: locked },
       {
         label: 'Link a place',
+        icon: 'link',
         run: () => (linkOpen.value = true),
         disabled: locked || (!!note.value && note.value.links.length >= 100),
       },
-      { label: 'Link a note', run: () => insert('[['), disabled: locked },
+      { label: 'Link a note', icon: 'note', run: () => insert('[['), disabled: locked },
       { label: 'Meeting note', run: () => template('Meeting', '## Agenda\n\n## Decisions\n\n## Actions\n\n- [ ] ') },
       { label: 'Project plan', run: () => template('Project plan', '## Goal\n\n## Steps\n\n- [ ] ') },
-      { label: 'Daily page', run: daily },
+      { label: 'Daily page', icon: 'calendar', run: daily },
     ],
     Format: [
-      { label: 'Bullet list', run: () => format({ do: 'bullets' }), disabled: locked },
-      { label: 'Numbered list', run: () => format({ do: 'numbers' }), disabled: locked },
-      { label: 'Code', run: () => format({ do: 'code' }), disabled: locked },
-      { label: 'Heading', run: () => format({ do: 'heading', level: 2 }), disabled: locked },
-      { label: 'Bold', run: () => format({ do: 'strong' }), disabled: locked },
-      { label: 'Italic', run: () => format({ do: 'emphasis' }), disabled: locked },
-      { label: 'Strike through', run: () => format({ do: 'strike' }), disabled: locked },
+      { label: 'Bullet list', icon: 'bullets', run: () => format({ do: 'bullets' }), disabled: locked },
+      { label: 'Numbered list', icon: 'numbers', run: () => format({ do: 'numbers' }), disabled: locked },
+      { label: 'Code', icon: 'code', run: () => format({ do: 'code' }), disabled: locked },
+      { label: 'Heading', icon: 'heading', run: () => format({ do: 'heading', level: 2 }), disabled: locked },
+      { label: 'Bold', icon: 'bold', run: () => format({ do: 'strong' }), disabled: locked },
+      { label: 'Italic', icon: 'italic', run: () => format({ do: 'emphasis' }), disabled: locked },
+      { label: 'Strike through', icon: 'strike', run: () => format({ do: 'strike' }), disabled: locked },
     ],
     Tools: [
-      { label: 'Organize note', run: organizeNote, disabled: !note.value },
-      { label: 'Save search', run: saveSearch, disabled: !query.value.trim() || searches.value.includes(query.value.trim()) },
-      { label: 'Remind me', run: () => reminder.value?.open(), disabled: !note.value },
+      { label: 'Organize note', icon: 'folder', run: organizeNote, disabled: !note.value },
+      {
+        label: 'Save search',
+        icon: 'search',
+        run: saveSearch,
+        disabled: !query.value.trim() || searches.value.includes(query.value.trim()),
+      },
+      { label: 'Remind me', icon: 'bell', run: () => reminder.value?.open(), disabled: !note.value },
       {
         label: note.value?.pinned ? 'Unpin note' : 'Pin note',
         disabled: !note.value,
         run: () => change({ pinned: !note.value?.pinned }),
       },
       ...loginActions,
-      { label: 'Move to Deleted', disabled: !note.value?.id, run: remove },
+      { label: 'Move to Deleted', icon: 'trash', disabled: !note.value?.id, run: remove },
     ],
   };
 });
@@ -381,7 +394,7 @@ const categories = computed(() => [
   { label: 'Pinned', icon: 'pin' as const },
   ...(reminders
     ? [
-        { label: 'Due', icon: 'history' as const },
+        { label: 'Due', icon: 'bell' as const },
         { label: 'Done', icon: 'check' as const },
       ]
     : []),
@@ -510,7 +523,7 @@ async function show(id?: string) {
   }
 }
 function open(id?: string, titleFirst = false) {
-  void run(async () => {
+  return run(async () => {
     await show(id);
     view.value = 'Notes';
     if (!id) resetList();
@@ -567,6 +580,33 @@ function editorKey(e: KeyboardEvent) {
     e.preventDefault();
     mode.value?.focus();
   }
+}
+const headingItems = computed<MenuEntry[]>(() => [
+  ...[1, 2, 3].map((level) => ({ label: 'Heading ' + level, run: () => format({ do: 'heading', level }) })),
+  { label: 'Plain text', divide: true, run: () => format({ do: 'heading', level: 0 }) },
+]);
+const rowMenu = useTemplateRef<InstanceType<typeof ContextMenu>>('rowMenu');
+/** What a right click on a note offers. Each entry opens the note first, so that unsaved words are kept as always. */
+function noteMenu(event: MouseEvent, item: NoteList['notes'][number]) {
+  const first = (then: () => void) => async () => {
+    if (note.value?.id !== item.id) await open(item.id);
+    if (note.value?.id === item.id) then();
+  };
+  const entries: MenuEntry[] = books.value?.deleted.some((n) => n.id === item.id)
+    ? [{ label: 'Open', icon: 'note', run: () => void open(item.id) }]
+    : [
+        { label: 'Open', icon: 'note', run: () => void open(item.id) },
+        {
+          label: item.pinned ? 'Unpin' : 'Pin',
+          icon: 'pin',
+          divide: true,
+          run: first(() => change({ pinned: !item.pinned })),
+        },
+        { label: 'Move to a folder…', icon: 'folder', run: first(organizeNote) },
+        { label: 'Remind me…', icon: 'bell', run: first(() => void nextTick(() => reminder.value?.open())) },
+        { label: 'Move to Deleted', icon: 'trash', divide: true, run: first(() => void remove()) },
+      ];
+  void rowMenu.value?.show(event, entries);
 }
 async function switchMode() {
   preview.value = !preview.value;
@@ -642,7 +682,7 @@ onBeforeUnmount(() => {
 });
 </script>
 <template>
-  <section class="notes notes-workspace" aria-label="Notes &amp; Reminders">
+  <section class="notes notes-workspace" data-studio="notes" aria-label="Notes &amp; Reminders">
     <QuietStart v-if="startup" @close="startup = false" />
     <QuickNote
       v-if="quickOpen"
@@ -674,7 +714,7 @@ onBeforeUnmount(() => {
         Your notes are normal files. Choose where to keep them. Try a folder called <strong>QuireHut Notes</strong> in Documents.
       </p>
     </StudioScene>
-    <p v-else-if="!books && busy" class="welcome" role="status">Opening notes…</p>
+    <EmptyScreen v-else-if="!books && busy" kind="loading" sentence="Opening notes…" />
     <template v-else-if="books">
       <VersionHistory v-if="versions && note" :note="note" @close="versions = false" @restored="restored" />
       <PasteTable v-if="pasteText" :text="pasteText" @close="pasteText = ''" @words="putPaste(pasteText)" @table="putTable" />
@@ -748,7 +788,7 @@ onBeforeUnmount(() => {
             >
               <AppIcon
                 :size="16"
-                :name="name === 'Notes' ? 'note' : name === 'Today' ? 'check' : name === 'Board' ? 'grid' : 'table'"
+                :name="name === 'Notes' ? 'note' : name === 'Today' ? 'check' : name === 'Board' ? 'grid' : 'calendar'"
               />{{ name }}
             </button>
           </div>
@@ -782,7 +822,7 @@ onBeforeUnmount(() => {
           </button>
         </template>
         <template #toolbar>
-          <template v-if="view === 'Notes'">
+          <ToolRow v-if="view === 'Notes'">
             <button
               v-if="region !== 'menu'"
               type="button"
@@ -790,177 +830,127 @@ onBeforeUnmount(() => {
               :aria-label="region === 'editor' ? 'Back to note list' : 'Back to folders and tags'"
               @click="back"
             >
-              <AppIcon name="left" />Back
+              <AppIcon name="left" :size="18" />Back
             </button>
             <template v-if="note">
-              <button
-                type="button"
-                class="icon-btn"
-                title="Undo"
-                aria-label="Undo"
-                :disabled="!desk?.undoable.value"
-                @click="desk?.undo()"
-              >
-                <AppIcon name="undo" :size="16" />
-              </button>
-              <button
-                type="button"
-                class="icon-btn"
-                title="Redo"
-                aria-label="Redo"
-                :disabled="!desk?.redoable.value"
-                @click="desk?.redo()"
-              >
-                <AppIcon name="redo" :size="16" />
-              </button>
+              <ToolGroup :line="false">
+                <ToolButton name="Undo" icon="undo" combo="Mod+Z" :disabled="!desk?.undoable.value" @click="desk?.undo()" />
+                <ToolButton name="Redo" icon="redo" combo="Mod+Shift+Z" :disabled="!desk?.redoable.value" @click="desk?.redo()" />
+              </ToolGroup>
               <template v-if="!preview">
-                <span class="separator" />
-                <button type="button" class="btn quiet" @click="format({ do: 'heading', level: 2 })">Heading</button>
-                <button type="button" class="icon-btn" title="Bold" aria-label="Bold" @click="format({ do: 'strong' })">
-                  <b>B</b>
-                </button>
-                <button type="button" class="icon-btn" title="Italic" aria-label="Italic" @click="format({ do: 'emphasis' })">
-                  <i>I</i>
-                </button>
-                <button
-                  type="button"
-                  class="icon-btn"
-                  title="Strike through"
-                  aria-label="Strike through"
-                  @click="format({ do: 'strike' })"
-                >
-                  <s>S</s>
-                </button>
-                <span class="separator" />
-                <button
-                  type="button"
-                  class="icon-btn"
-                  title="Bullet list"
-                  aria-label="Bullet list"
-                  @click="format({ do: 'bullets' })"
-                >
-                  ☰
-                </button>
-                <button type="button" class="icon-btn" title="Checklist" aria-label="Checklist" @click="checklist">
-                  <AppIcon name="checklist" :size="17" />
-                </button>
-                <button type="button" class="icon-btn" title="Insert table" aria-label="Insert table" @click="insertTable">
-                  <AppIcon name="table" :size="17" />
-                </button>
-                <button type="button" class="icon-btn" title="Code" aria-label="Code" @click="format({ do: 'code' })">
-                  <AppIcon name="code" :size="17" />
-                </button>
-                <button
-                  type="button"
-                  class="icon-btn"
-                  title="Insert picture"
-                  aria-label="Insert picture"
-                  @click="pictureInput?.click()"
-                >
-                  <AppIcon name="image" :size="17" />
-                </button>
-                <span class="separator" />
-                <button
-                  type="button"
-                  class="btn quiet"
-                  :disabled="note.links.length >= 100"
-                  aria-label="Link a place"
-                  title="Link a place"
-                  @click="linkOpen = true"
-                >
-                  <AppIcon name="link" :size="16" /><span class="long">Link a place</span>
-                </button>
+                <ToolGroup :rank="1">
+                  <DropMenu label="Heading" icon="heading" :items="headingItems" />
+                  <ToolButton name="Bold" icon="bold" combo="Mod+B" @click="format({ do: 'strong' })" />
+                  <ToolButton name="Italic" icon="italic" combo="Mod+I" @click="format({ do: 'emphasis' })" />
+                  <ToolButton name="Strike through" icon="strike" combo="Mod+Shift+X" @click="format({ do: 'strike' })" />
+                </ToolGroup>
+                <ToolGroup :rank="2">
+                  <ToolButton name="Bullet list" icon="bullets" @click="format({ do: 'bullets' })" />
+                  <ToolButton name="Numbered list" icon="numbers" @click="format({ do: 'numbers' })" />
+                  <ToolButton name="Checklist" icon="checklist" @click="checklist" />
+                </ToolGroup>
+                <ToolGroup :rank="3">
+                  <ToolButton name="Link a place" icon="link" :disabled="note.links.length >= 100" @click="linkOpen = true" />
+                  <ToolButton name="Insert picture" icon="image" @click="pictureInput?.click()" />
+                  <ToolButton name="Insert table" icon="table" @click="insertTable" />
+                  <ToolButton name="Code" icon="code" combo="Mod+E" @click="format({ do: 'code' })" />
+                </ToolGroup>
               </template>
-              <SendTo v-if="desk" :title="nameOf(note)" :markdown="() => desk?.lines.all() ?? ''" />
-              <button ref="mode" class="btn" :aria-pressed="preview" @click="switchMode">
-                <AppIcon :name="preview ? 'pen' : 'page'" :size="17" />{{ preview ? 'Edit' : 'Preview' }}
-              </button>
-              <button
-                class="btn quiet"
-                aria-label="Remind me"
-                title="Remind me"
-                :disabled="!note.id && !note.title && !dirty"
-                @click="reminder?.open()"
-              >
-                <AppIcon name="history" :size="16" /><span class="long">Remind me</span>
-              </button>
+              <ToolGroup>
+                <ToolButton
+                  name="Remind me"
+                  icon="bell"
+                  :disabled="!note.id && !note.title && !dirty"
+                  @click="reminder?.open()"
+                />
+                <SendTo v-if="desk" :title="nameOf(note)" :markdown="() => desk?.lines.all() ?? ''" />
+              </ToolGroup>
               <div class="grow" />
-              <button type="button" class="icon-btn" title="Organize note" aria-label="Organize note" @click="organizeNote">
-                <AppIcon name="folder" :size="17" />
-              </button>
+              <ToolGroup :rank="4" :line="false">
+                <ToolButton name="Organize note" icon="folder" @click="organizeNote" />
+                <ToolButton
+                  :name="note.pinned ? 'Unpin note' : 'Pin note'"
+                  icon="pin"
+                  :on="note.pinned"
+                  @click="change({ pinned: !note.pinned })"
+                />
+                <ToolButton
+                  name="Delete note"
+                  hint="Move to Deleted"
+                  icon="trash"
+                  :disabled="!note.id && !dirty"
+                  @click="remove"
+                />
+              </ToolGroup>
+              <ToolButton name="Save" hint="Save now" icon="save" combo="Mod+S" :disabled="saving || !dirty" @click="save()" />
               <button
-                class="icon-btn"
-                :aria-pressed="note.pinned"
-                :aria-label="note.pinned ? 'Unpin note' : 'Pin note'"
-                :title="note.pinned ? 'Unpin note' : 'Pin note'"
-                @click="change({ pinned: !note.pinned })"
+                ref="mode"
+                class="btn quiet"
+                :aria-label="preview ? 'Edit' : 'Preview'"
+                :title="preview ? 'Go on writing' : 'See the finished note'"
+                :aria-pressed="preview"
+                @click="switchMode"
               >
-                <AppIcon name="pin" />
+                <AppIcon :name="preview ? 'pen' : 'page'" :size="18" /><span>{{ preview ? 'Edit' : 'Preview' }}</span>
               </button>
-              <button
-                class="icon-btn"
-                aria-label="Delete note"
-                title="Move to Deleted"
-                :disabled="!note.id && !dirty"
-                @click="remove"
-              >
-                <AppIcon name="trash" />
-              </button>
-              <button class="btn" :disabled="saving || !dirty" @click="save()">Save</button>
             </template>
             <template v-else-if="deleted"
               ><span class="grow">Deleted · Read only</span
               ><button class="btn" @click="restore"><AppIcon name="undo" />Restore</button></template
             >
             <span v-else class="hint muted">Choose a note or start a new one.</span>
-          </template>
-          <template v-else>
-            <button
-              class="icon-btn"
-              title="Undo task change"
-              aria-label="Undo"
-              :disabled="!planner?.restore"
-              @click="planner?.undo()"
-            >
-              <AppIcon name="undo" :size="16" />
-            </button>
+          </ToolRow>
+          <ToolRow v-else>
+            <ToolButton name="Undo" hint="Undo task change" icon="undo" :disabled="!planner?.restore" @click="planner?.undo()" />
+            <ToolButton name="Redo task change" icon="redo" :disabled="!planner?.repeatMove" @click="planner?.redo()" />
             <span class="separator" />
-            <button
-              type="button"
-              class="icon-btn"
-              title="Redo task change"
-              aria-label="Redo task change"
-              :disabled="!planner?.repeatMove"
-              @click="planner?.redo()"
-            >
-              <AppIcon name="redo" :size="16" />
-            </button>
-            <select class="input priorities" aria-label="Task folder" v-model="taskFolder">
-              <option value="">All folders</option>
-              <option v-for="[name] in groups.folders" :key="name">{{ name }}</option>
-            </select>
-            <select class="input priorities" aria-label="Task tag" v-model="taskTag">
-              <option value="">All tags</option>
-              <option v-for="[name] in groups.tags" :key="name">{{ name }}</option>
-            </select>
-            <select class="input priorities" v-model="priority" aria-label="Task priority">
-              <option value="">All priorities</option>
-              <option value="high">High</option>
-              <option value="normal">Normal</option>
-              <option value="low">Low</option>
-            </select>
-            <button class="btn quiet" v-if="view === 'Board'" :aria-pressed="beside" @click="beside = !beside">
-              <AppIcon name="table" :size="16" />Calendar beside
-            </button>
+            <label class="pick" :class="{ set: taskFolder }" title="Folder"
+              ><AppIcon name="folder" :size="18" />
+              <select aria-label="Task folder" v-model="taskFolder">
+                <option value="">All folders</option>
+                <option v-for="[name] in groups.folders" :key="name">{{ name }}</option>
+              </select>
+            </label>
+            <label class="pick" :class="{ set: taskTag }" title="Tag"
+              ><AppIcon name="tag" :size="18" />
+              <select aria-label="Task tag" v-model="taskTag">
+                <option value="">All tags</option>
+                <option v-for="[name] in groups.tags" :key="name">{{ name }}</option>
+              </select>
+            </label>
+            <label class="pick" :class="{ set: priority }" title="Priority"
+              ><AppIcon name="flag" :size="18" />
+              <select v-model="priority" aria-label="Task priority">
+                <option value="">All priorities</option>
+                <option value="high">High</option>
+                <option value="normal">Normal</option>
+                <option value="low">Low</option>
+              </select>
+            </label>
+            <span v-if="view !== 'Today'" class="separator" />
+            <ToolButton
+              v-if="view === 'Board'"
+              name="Calendar beside"
+              hint="Show the calendar beside the board"
+              icon="calendar"
+              :on="beside"
+              @click="beside = !beside"
+            />
             <template v-else-if="view === 'Calendar'">
-              <button class="btn quiet" :aria-pressed="period === 'Month'" @click="period = 'Month'">Month</button>
-              <button class="btn quiet" :aria-pressed="period === 'Week'" @click="period = 'Week'">Week</button>
+              <button class="btn quiet" :aria-pressed="period === 'Month'" @click="period = 'Month'">
+                <AppIcon name="calendar" :size="18" />Month
+              </button>
+              <button class="btn quiet" :aria-pressed="period === 'Week'" @click="period = 'Week'">
+                <AppIcon name="week" :size="18" />Week
+              </button>
             </template>
             <span class="grow" />
-            <button class="btn quiet" @click="planner?.refresh()">Refresh</button>
-            <button class="btn quiet" @click="planner?.importCalendar()">Import calendar</button>
-            <button class="btn quiet" @click="planner?.exportCalendar()">Export calendar</button>
-          </template>
+            <ToolGroup :rank="1" :line="false">
+              <ToolButton name="Refresh" hint="Read the notes again" icon="retry" @click="planner?.refresh()" />
+              <ToolButton name="Import calendar" icon="import" @click="planner?.importCalendar()" />
+              <ToolButton name="Export calendar" icon="export" @click="planner?.exportCalendar()" />
+            </ToolGroup>
+          </ToolRow>
         </template>
       </StudioHeader>
       <Planner
@@ -1067,6 +1057,7 @@ onBeforeUnmount(() => {
           </h2>
           <p v-if="searchMessage" class="hint" role="status">{{ searchMessage }}</p>
           <NoticeLine v-if="searchError" tone="failed" :message="searchError" :action="{ label: 'Search again', run: find }" />
+          <ContextMenu ref="rowMenu" label="Note" />
           <div ref="list" class="scroll" aria-label="Notes">
             <button
               v-for="item in shown.slice(0, count)"
@@ -1077,6 +1068,7 @@ onBeforeUnmount(() => {
               :aria-description="[item.pinned ? 'Pinned' : '', times.get(item.id), item.text].filter(Boolean).join('. ')"
               :disabled="busy"
               @click="open(item.id)"
+              @contextmenu="noteMenu($event, item)"
             >
               <strong class="row"
                 ><AppIcon v-if="item.pinned" name="pin" :size="14" /><span class="clip">{{ nameOf(item) }}</span></strong
@@ -1175,7 +1167,7 @@ onBeforeUnmount(() => {
             <h2>{{ nameOf(deleted) }}</h2>
             <p>{{ deleted.text }}</p>
           </div>
-          <p v-else class="welcome muted">Open a note or choose New note to start writing.</p>
+          <EmptyScreen v-else sentence="Open a note or choose New note to start writing." />
           <component
             :is="links"
             ref="linkPicker"
@@ -1190,16 +1182,16 @@ onBeforeUnmount(() => {
           />
         </article>
       </div>
-      <footer>
+      <StatusBar>
         <span v-if="view === 'Notes'" class="row"
           ><span role="status" v-if="note">{{
             failure ? 'Could not save' : saving ? 'Saving…' : dirty ? 'Unsaved' : note.id ? 'Saved' : 'New note'
           }}</span>
-          <span class="clip notebook-status">Markdown files in {{ books.folderName || 'your notebook' }}</span></span
+          <span class="clip notebook-status">Markdown files in {{ books?.folderName || 'your notebook' }}</span></span
         >
         <span v-else>Tasks come from your notes. A tick here is a tick there.</span>
-        <span>QuireHut reminds you while it is running.</span>
-      </footer>
+        <template #right><span class="clip">QuireHut reminds you while it is running.</span></template>
+      </StatusBar>
     </template>
   </section>
 </template>
@@ -1238,11 +1230,6 @@ nav button {
   align-items: center;
   font-size: 12px;
   gap: 4px;
-}
-@container (max-width:1130px) {
-  .long {
-    display: none;
-  }
 }
 .welcome {
   margin: auto;
@@ -1411,23 +1398,23 @@ input::placeholder {
   min-width: 0;
   width: clamp(128px, 16vw, 230px);
 }
-.priorities {
-  width: auto;
-  min-width: 124px;
+.pick {
+  display: inline-flex;
   flex: none;
-  background: none;
-  border: none;
-  font-size: 13px;
+  align-items: center;
+  height: 32px;
+  padding-left: 6px;
+  border-radius: var(--r-s);
 }
-footer {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  font-size: 12px;
-  color: var(--muted);
-  padding: 8px 16px;
-  border-top: 1px solid var(--line);
+.pick:hover,
+.pick.set {
   background: var(--panel);
+}
+.pick.set {
+  color: var(--accent);
+}
+.pick select {
+  max-width: 128px;
 }
 article > :deep(.remind) {
   padding: 8px 24px;
@@ -1476,14 +1463,19 @@ article:has(.linked) > :deep(.source) {
     width: 128px;
   }
 }
+@container (max-width:1040px) {
+  .pick:not(.set):not(:focus-within) {
+    position: relative;
+    width: 32px;
+  }
+  .pick:not(.set):not(:focus-within) select {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    opacity: 0;
+  }
+}
 @container (max-width:900px) {
-  .notes-workspace :deep(.commands .btn) {
-    padding-inline: 6px;
-  }
-  .notes-workspace :deep(.commands .icon-btn) {
-    width: 28px;
-    min-width: 28px;
-  }
   .modes {
     gap: 0;
   }
@@ -1492,9 +1484,6 @@ article:has(.linked) > :deep(.source) {
   }
   .filter {
     width: 128px;
-  }
-  footer > span + span {
-    display: none;
   }
 }
 @container (max-width:960px) {

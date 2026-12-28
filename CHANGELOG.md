@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The four studios share one look: the same places for menus, tools and the status line, one colour for each studio, and tools that fold into **Show all tools** only when they do not fit.
+- Zoom sits at the bottom right in spreadsheets and Word copies. **Fit width** shows a whole page of a Word copy.
+- Right-click a note or a request for its menu. Side panels keep their width, and a Word copy opens its review margin only when there is something in it.
+- Notes and its task views use icons in the toolbar, with words where an icon alone is not clear. The note list shows the first line after the title instead of the title again.
+- Save now waits for a spreadsheet edit that is still finishing. Before, pressing it at that moment did nothing. The recovery copy no longer reports a fault when an edit overtakes it.
 - Find spreadsheet commands in the **File**, **Edit**, **View**, **Insert**, **Format** and **Data** menus, with icons and shortcuts. **Find a function** searches them by name.
 - Format cells from the toolbar without opening a side panel. Choose a currency, percentages, decimals, fonts, colours, borders, alignment and wrapping. Copy a look to other cells with **Paint formatting**. Underline and strikethrough are new.
 - Rename, duplicate, move, hide, show or delete a sheet from the menu on its tab. Add one with **New sheet**. Save a copy and open it to work on a new or duplicated sheet.

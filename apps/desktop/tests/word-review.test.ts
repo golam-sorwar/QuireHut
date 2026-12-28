@@ -103,6 +103,9 @@ it('protects a draft comment from moving to an earlier paragraph through undo', 
   const { ui, action } = await setup();
   await action('Insert');
   await action('Add paragraph');
+  // The margin stays closed until something is in it or a person asks for it.
+  expect(ui.find('textarea[aria-label="Comment"]').exists()).toBe(false);
+  await ui.get('button[title="Changes and comments"]').trigger('click');
   await ui.get('textarea[aria-label="Comment"]').setValue('Only for paragraph three');
   await action('Undo');
   expect(ui.find('[aria-label="Paragraph 3"]').exists()).toBe(true);

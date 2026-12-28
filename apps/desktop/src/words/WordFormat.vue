@@ -2,6 +2,7 @@
 import { computed } from 'vue';
 import AppIcon from '@/components/AppIcon.vue';
 import ColourMenu from '@/components/work/ColourMenu.vue';
+import ToolGroup from '@/components/work/ToolGroup.vue';
 import DropMenu from '@/components/work/DropMenu.vue';
 import { label as keys } from '@/lib/shortcuts';
 import type { Appearance } from './layout';
@@ -37,103 +38,85 @@ const side = computed(
 );
 </script>
 <template>
-  <select
-    class="style"
-    aria-label="Paragraph style"
-    title="Paragraph style"
-    :value="block.heading ?? 0"
-    :disabled="disabled"
-    @change="emit('change', heading(block, Number(($event.target as HTMLSelectElement).value)))"
-  >
-    <option value="0">Normal</option>
-    <option v-for="i in 6" :key="i" :value="i">Heading {{ i }}</option>
-  </select>
-  <select
-    aria-label="Font"
-    title="Font"
-    :value="look.font ?? ''"
-    :disabled="disabled"
-    @change="apply({ font: ($event.target as HTMLSelectElement).value || undefined })"
-  >
-    <option value="">Font</option>
-    <option v-for="name of names" :key="name" :value="name">{{ name }}</option>
-  </select>
-  <input
-    class="points"
-    type="number"
-    min="6"
-    max="96"
-    step="1"
-    :disabled="disabled"
-    aria-label="Font size"
-    title="Size in points"
-    :value="look.size ?? ''"
-    placeholder="pt"
-    @change="resize(($event.target as HTMLInputElement).valueAsNumber)"
-  />
-  <span class="separator" />
-  <button
-    v-for="[key, name, combo] in textStyles"
-    :key="key"
-    class="btn quiet"
-    :title="`${name} (${keys(combo)})`"
-    :aria-label="name"
-    :aria-pressed="!!look[key]"
-    :disabled="disabled"
-    @click="apply({ [key]: !look[key] })"
-  >
-    <AppIcon :name="key" :size="18" />
-  </button>
-  <ColourMenu
-    label="Text colour"
-    icon="text-colour"
-    none="Automatic"
-    :value="look.color ? '#' + look.color : '#000000'"
-    :disabled="disabled"
-    @pick="apply({ color: $event.slice(1) || undefined })"
-  />
-  <ColourMenu
-    label="Highlight"
-    icon="highlight"
-    none="No highlight"
-    :only="palette"
-    :value="highlight"
-    :disabled="disabled"
-    @pick="mark"
-  />
-  <span class="separator" />
-  <DropMenu label="Alignment" :icon="side" :disabled="disabled" :items="alignItems(formatting)" />
-  <DropMenu label="Line spacing" icon="line-space" :disabled="disabled" :items="spacingItems(formatting)" />
+  <ToolGroup>
+    <select
+      class="style"
+      aria-label="Paragraph style"
+      title="Paragraph style"
+      :value="block.heading ?? 0"
+      :disabled="disabled"
+      @change="emit('change', heading(block, Number(($event.target as HTMLSelectElement).value)))"
+    >
+      <option value="0">Normal</option>
+      <option v-for="i in 6" :key="i" :value="i">Heading {{ i }}</option>
+    </select>
+  </ToolGroup>
+  <ToolGroup :rank="1" :line="false">
+    <select
+      aria-label="Font"
+      title="Font"
+      :value="look.font ?? ''"
+      :disabled="disabled"
+      @change="apply({ font: ($event.target as HTMLSelectElement).value || undefined })"
+    >
+      <option value="">Font</option>
+      <option v-for="name of names" :key="name" :value="name">{{ name }}</option>
+    </select>
+    <input
+      class="points"
+      type="number"
+      min="6"
+      max="96"
+      step="1"
+      :disabled="disabled"
+      aria-label="Font size"
+      title="Size in points"
+      :value="look.size ?? ''"
+      placeholder="pt"
+      @change="resize(($event.target as HTMLInputElement).valueAsNumber)"
+    />
+  </ToolGroup>
+  <ToolGroup>
+    <button
+      v-for="[key, name, combo] in textStyles"
+      :key="key"
+      class="btn quiet"
+      :title="`${name} (${keys(combo)})`"
+      :aria-label="name"
+      :aria-pressed="!!look[key]"
+      :disabled="disabled"
+      @click="apply({ [key]: !look[key] })"
+    >
+      <AppIcon :name="key" :size="18" />
+    </button>
+    <ColourMenu
+      label="Text colour"
+      icon="text-colour"
+      none="Automatic"
+      :value="look.color ? '#' + look.color : '#000000'"
+      :disabled="disabled"
+      @pick="apply({ color: $event.slice(1) || undefined })"
+    />
+    <ColourMenu
+      label="Highlight"
+      icon="highlight"
+      none="No highlight"
+      :only="palette"
+      :value="highlight"
+      :disabled="disabled"
+      @pick="mark"
+    />
+  </ToolGroup>
+  <ToolGroup :rank="2">
+    <DropMenu label="Alignment" :icon="side" :disabled="disabled" :items="alignItems(formatting)" />
+    <DropMenu label="Line spacing" icon="line-space" :disabled="disabled" :items="spacingItems(formatting)" />
+  </ToolGroup>
 </template>
 <style scoped>
-select,
-.points {
-  background: transparent;
-  color: inherit;
+select {
   width: 85px;
-  height: 31px;
-  border: none;
-  padding: 0 3px;
-  border-radius: 6px;
-  flex: none;
-  font: 13px var(--font);
 }
 .style {
   width: 98px;
-}
-.points {
-  width: 47px;
-}
-select:hover,
-.points:hover {
-  background: var(--panel);
-}
-select:disabled,
-.points:disabled {
-  opacity: 0.45;
-}
-.btn.quiet {
-  padding: 4px 6px;
-  border-color: transparent;
 }
 </style>

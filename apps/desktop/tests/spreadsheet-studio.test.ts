@@ -293,7 +293,7 @@ describe('Spreadsheet Studio', () => {
       .mockResolvedValueOnce({ ...plain, delimiter: ',', rows: [plain.rows[0], { ...plain.rows[1], row: 2 }, plain.rows[2]] });
     const { w } = screen([{ ...opened, name: 'campus.csv' }]);
     await flushPromises();
-    expect(w.get('.status').text()).toContain('2 rows');
+    expect(w.get('.status-bar').text()).toContain('2 rows');
     expect(w.findAll('[role=rowheader]').map((header) => header.text())).toEqual(['1', '2', '4']);
   });
   it('rejects late replies from a previous sheet', async () => {

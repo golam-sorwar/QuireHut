@@ -25,6 +25,7 @@ import type { WorkbookSummary } from '@/bindings/WorkbookSummary';
 import type { SheetCell } from '@/bindings/SheetCell';
 import type { SheetLook } from '@/bindings/SheetLook';
 import StudioHeader from '@/components/work/StudioHeader.vue';
+import StatusBar from '@/components/work/StatusBar.vue';
 import SidePanel from '@/components/work/SidePanel.vue';
 import WorkGrid from '@/components/grid/WorkGrid.vue';
 import AppIcon from '@/components/AppIcon.vue';
@@ -1083,7 +1084,7 @@ watch(
 void open(pending?.sheet);
 </script>
 <template>
-  <section class="book" @keydown="shortcut">
+  <section class="book" data-studio="sheet" @keydown="shortcut">
     <StudioHeader kind="sheet" :name="file.name" :state="partial ? 'Opening…' : editor.label.value" :menus="menus">
       <template #actions
         ><button v-if="linked" class="btn" @click="backToNote(file.handle)">Back to note</button
@@ -1092,7 +1093,7 @@ void open(pending?.sheet);
         </button></template
       >
       <template #toolbar>
-        <SheetToolbar v-model:zoom="zoom" :commands="commands" :formatting="formatting" :painting="painting" @paint="paint">
+        <SheetToolbar :commands="commands" :formatting="formatting" :painting="painting" @paint="paint">
           <SendTo
             ref="sendTo"
             v-if="meta && address && !partial"
@@ -1291,7 +1292,7 @@ void open(pending?.sheet);
           @close="closeTools"
           @compare="toCompare"
         />
-        <SidePanel v-else-if="panel" :title="panel" @close="closeTools">
+        <SidePanel v-else-if="panel" size="sheet" :title="panel" @close="closeTools">
           <form v-if="panel === 'Paste formulas'" class="stack" @submit.prevent="pasteFormulas">
             <label
               >Formulas and values<textarea
@@ -1352,7 +1353,7 @@ void open(pending?.sheet);
           </div>
         </SidePanel>
       </div>
-      <footer class="row">
+      <StatusBar v-model:zoom="zoom" class="sheets">
         <button
           v-if="commands.addSheet"
           class="btn quiet"
@@ -1384,16 +1385,17 @@ void open(pending?.sheet);
             :items="tabItems"
           />
         </template>
-        <div class="grow" />
-        <span
-          >{{ (meta.usedRows ?? Math.max(meta.rows - meta.heading, 0)).toLocaleString()
-          }}{{ filters.length ? ' of ' + totalRows.toLocaleString() : '' }} rows</span
-        ><template v-if="stats"
-          ><span v-if="stats.sum != null"
-            >Sum {{ stats.sum.toLocaleString() }} · Average {{ stats.average?.toLocaleString() }}</span
-          ><span>Count {{ stats.count }}</span></template
-        >
-      </footer>
+        <template #right>
+          <span
+            >{{ (meta.usedRows ?? Math.max(meta.rows - meta.heading, 0)).toLocaleString()
+            }}{{ filters.length ? ' of ' + totalRows.toLocaleString() : '' }} rows</span
+          ><template v-if="stats"
+            ><span v-if="stats.sum != null"
+              >Sum {{ stats.sum.toLocaleString() }} · Average {{ stats.average?.toLocaleString() }}</span
+            ><span>Count {{ stats.count }}</span></template
+          >
+        </template>
+      </StatusBar>
     </template>
     <ModalDialog v-if="recovered" title="Restore workbook edits?" @close="() => {}">
       <p>Restore the local recovery copy for {{ meta?.name }}? Your file has not changed.</p>
@@ -1481,7 +1483,6 @@ footer .removed {
   max-width: 70%;
 }
 .formula,
-footer,
 .info {
   font-size: 13px;
   border-bottom: 1px solid var(--line);
@@ -1512,16 +1513,22 @@ footer,
   border: none;
   flex: 1;
 }
-footer button[aria-pressed='true'] {
-  color: var(--tint-ink);
-  background: var(--tint);
-  box-shadow: inset 0 2px var(--action);
+.sheets :deep(button[aria-pressed='true']) {
+  color: var(--accent);
+  background: var(--light);
+  box-shadow: inset 0 2px var(--accent);
   border-radius: 0;
 }
-footer {
+.sheets {
+  padding-left: var(--gap-2);
+}
+.sheets :deep(.facts) {
+  gap: var(--gap-1);
   overflow-x: auto;
-  border-top: 1px solid var(--line);
-  white-space: nowrap;
-  gap: 14px;
+  scrollbar-width: thin;
+}
+.sheets :deep(.facts .btn) {
+  flex: none;
+  font-size: var(--text);
 }
 </style>

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import SendTo from '@/components/work/SendTo.vue';
-import { computed, nextTick, onBeforeUnmount, reactive, ref, shallowRef, useSlots, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, reactive, ref, shallowRef, useSlots, useTemplateRef, watch } from 'vue';
 import type { ApiProject } from '@/bindings/ApiProject';
 import AppIcon from '@/components/AppIcon.vue';
 import StudioScene from '@/components/work/StudioScene.vue';
@@ -9,6 +9,10 @@ import type { ApiUpload } from '@/bindings/ApiUpload';
 import BodyEditor from './BodyEditor.vue';
 import ApiAccess from './ApiAccess.vue';
 import { configure, sendApi, cancelApi, displayTarget } from './dispatch';
+import type { MenuEntry } from '@/components/work/action';
+import { label } from '@/lib/shortcuts';
+import ContextMenu from '@/components/work/ContextMenu.vue';
+import StatusBar from '@/components/work/StatusBar.vue';
 import StudioHeader from '@/components/work/StudioHeader.vue';
 import type { ApiRequest } from '@/bindings/ApiRequest';
 import { native, asError } from '@/lib/bridge';
@@ -461,6 +465,30 @@ function rowKeys(event: KeyboardEvent, row: TreeRow) {
   else return;
   event.preventDefault();
 }
+const rowMenu = useTemplateRef<InstanceType<typeof ContextMenu>>('rowMenu');
+function treeMenu(event: MouseEvent, row: TreeRow) {
+  const at = row.index,
+    last = project.value.requests.length - 1;
+  const chosen = (run: () => void) => () => {
+    choose(at);
+    if (selected.value === at) run();
+  };
+  const entries: MenuEntry[] =
+    at < 0
+      ? [
+          { label: 'Rename folder…', icon: 'pen', keys: 'F2', run: () => folderDialog(row) },
+          { label: 'New folder…', icon: 'folder', run: () => folderDialog() },
+        ]
+      : [
+          { label: 'Open', icon: 'code', run: () => choose(at) },
+          { label: 'Rename…', icon: 'pen', keys: 'F2', divide: true, run: chosen(edit) },
+          { label: 'Duplicate', icon: 'copy', keys: label('Mod+D'), run: () => duplicate(at) },
+          { label: 'Move up', icon: 'up', disabled: !at, run: chosen(() => move(-1)) },
+          { label: 'Move down', icon: 'down', disabled: at === last, run: chosen(() => move(1)) },
+          { label: 'Remove', icon: 'trash', divide: true, disabled: !last, run: chosen(removeRequest) },
+        ];
+  void rowMenu.value?.show(event, entries);
+}
 async function copyServer() {
   if (mock.port)
     status.value = (await copyToClipboard('http://127.0.0.1:' + mock.port, true)).ok
@@ -707,6 +735,7 @@ onBeforeUnmount(() => {
   <section
     v-else
     class="api-studio"
+    data-studio="api"
     aria-label="API project"
     @keydown.ctrl.enter.prevent.stop="area === 'requests' && !exchange && !discard && !rename && send()"
     @keydown.meta.enter.prevent.stop="area === 'requests' && !exchange && !discard && !rename && send()"
@@ -914,6 +943,7 @@ onBeforeUnmount(() => {
           "
         />
         <p v-if="!groups.length" class="hint">No matching requests.</p>
+        <ContextMenu ref="rowMenu" label="Request" />
         <template v-for="row in groups" :key="row.path">
           <button
             type="button"
@@ -927,6 +957,7 @@ onBeforeUnmount(() => {
             @dragover.prevent
             @drop.prevent="drop(row)"
             @dblclick="folderDialog(row)"
+            @contextmenu="treeMenu($event, row)"
             @keydown="rowKeys($event, row)"
             :aria-expanded="!hidden.has(row.path)"
             :style="{ paddingLeft: 8 + Math.min(8, row.depth) * 12 + 'px' }"
@@ -950,6 +981,7 @@ onBeforeUnmount(() => {
             @dragover.prevent
             @drop.prevent="drop(row)"
             @dblclick="edit"
+            @contextmenu="treeMenu($event, row)"
             @keydown="rowKeys($event, row)"
             :aria-pressed="selected === row.index && area === 'requests'"
             :style="{ paddingLeft: 8 + Math.min(8, row.depth) * 12 + 'px' }"
@@ -1294,7 +1326,7 @@ onBeforeUnmount(() => {
         @replay="replay"
       />
     </div>
-    <footer>
+    <StatusBar class="room">
       <span class="dot" :class="{ on: mock.port }"></span>
       <span v-if="mock.port">Mock server running</span>
       <slot name="serverStatus" :key="generation" :project="project" />
@@ -1308,10 +1340,12 @@ onBeforeUnmount(() => {
       >
         <AppIcon name="copy" :size="15" />
       </button>
-      <span class="local" :class="{ outside: destination !== 'Sends to this computer' }"
-        ><AppIcon name="shield" :size="16" />{{ destination }}</span
-      >
-    </footer>
+      <template #right>
+        <span class="local" :class="{ outside: destination !== 'Sends to this computer' }"
+          ><AppIcon name="shield" :size="16" />{{ destination }}</span
+        >
+      </template>
+    </StatusBar>
     <ModalDialog v-if="pendingFormat" title="Change body type?" @close="pendingFormat = ''">
       <p>Changing this type clears the current body, variables and attachments. It leaves files on your computer untouched.</p>
       <div class="actions">
@@ -1890,21 +1924,9 @@ code {
   flex: 1;
   min-width: 0;
 }
-footer {
-  padding: 0 44px 0 16px;
-  min-height: 36px;
-  border-top: 1px solid var(--line);
-  gap: 10px;
-  font-size: 12px;
-}
-footer :deep(.btn) {
-  background: none;
-  border: none;
-  color: var(--tint-ink);
-  padding: 2px 4px;
-  font-size: 12px;
-  font-weight: 600;
-  min-height: 28px;
+/* The full screen button of Developer Tools lies over this corner. */
+.room {
+  padding-right: 44px;
 }
 .dot {
   width: 8px;

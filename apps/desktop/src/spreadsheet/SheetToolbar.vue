@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed } from 'vue';
 import AppIcon from '@/components/AppIcon.vue';
 import ColourMenu from '@/components/work/ColourMenu.vue';
 import DropMenu from '@/components/work/DropMenu.vue';
+import ToolGroup from '@/components/work/ToolGroup.vue';
+import ToolRow from '@/components/work/ToolRow.vue';
 import { label as keys } from '@/lib/shortcuts';
 import {
   alignItems,
@@ -25,8 +27,6 @@ import {
 import type { Style } from './edit';
 const props = defineProps<{ commands: Handlers; formatting?: Formatting; painting?: boolean }>();
 const emit = defineEmits<{ paint: [] }>();
-const zoom = defineModel<number>('zoom', { required: true });
-const all = ref(false);
 const home = homeCurrency();
 const has = (...ids: CommandId[]) => ids.filter((id) => props.commands[id]);
 const first = computed(() => has('undo', 'redo', 'print'));
@@ -48,7 +48,7 @@ const place = computed(() => props.formatting?.look.valign ?? 'bottom');
 const apply = (style: Style) => props.formatting?.apply(style);
 </script>
 <template>
-  <div class="tools" :class="{ all }">
+  <ToolRow class="tools">
     <button
       v-for="id in first"
       :key="id"
@@ -73,13 +73,8 @@ const apply = (style: Style) => props.formatting?.apply(style);
     >
       <AppIcon name="roller" :size="18" />
     </button>
-    <select v-model.number="zoom" class="zoom" aria-label="Zoom" title="Zoom">
-      <option v-if="![70, 80, 90, 100, 120, 150, 200].includes(zoom)" :value="zoom">{{ zoom }}%</option>
-      <option v-for="n in [70, 80, 90, 100, 120, 150, 200]" :key="n" :value="n">{{ n }}%</option>
-    </select>
     <template v-if="formatting">
-      <span class="group third">
-        <span class="separator" />
+      <ToolGroup :rank="3">
         <button
           type="button"
           class="btn quiet glyph"
@@ -98,7 +93,7 @@ const apply = (style: Style) => props.formatting?.apply(style);
           :disabled="formatting.disabled"
           @click="apply(percent)"
         >
-          <AppIcon name="percent" :size="17" />
+          <AppIcon name="percent" :size="18" />
         </button>
         <button
           type="button"
@@ -108,7 +103,7 @@ const apply = (style: Style) => props.formatting?.apply(style);
           :disabled="formatting.disabled"
           @click="apply(decimals(formatting.look, formatting.text, -1))"
         >
-          <AppIcon name="decimal-less" :size="19" />
+          <AppIcon name="decimal-less" :size="18" />
         </button>
         <button
           type="button"
@@ -118,14 +113,13 @@ const apply = (style: Style) => props.formatting?.apply(style);
           :disabled="formatting.disabled"
           @click="apply(decimals(formatting.look, formatting.text, 1))"
         >
-          <AppIcon name="decimal-more" :size="19" />
+          <AppIcon name="decimal-more" :size="18" />
         </button>
         <DropMenu label="Number format" :disabled="formatting.disabled" :items="numberItems(formatting)">
           <template #trigger><span class="glyph">123</span></template>
         </DropMenu>
-      </span>
-      <span class="group second">
-        <span class="separator" />
+      </ToolGroup>
+      <ToolGroup :rank="1">
         <select
           class="font"
           aria-label="Font"
@@ -145,7 +139,7 @@ const apply = (style: Style) => props.formatting?.apply(style);
           :disabled="formatting.disabled || size <= 6"
           @click="resize(size - 1)"
         >
-          <AppIcon name="minus" :size="15" />
+          <AppIcon name="minus" :size="18" />
         </button>
         <input
           class="size"
@@ -167,11 +161,10 @@ const apply = (style: Style) => props.formatting?.apply(style);
           :disabled="formatting.disabled || size >= 96"
           @click="resize(size + 1)"
         >
-          <AppIcon name="plus" :size="15" />
+          <AppIcon name="plus" :size="18" />
         </button>
-      </span>
-      <span class="group">
-        <span class="separator" />
+      </ToolGroup>
+      <ToolGroup>
         <button
           v-for="[key, name, combo] in textStyles"
           :key="key"
@@ -201,8 +194,8 @@ const apply = (style: Style) => props.formatting?.apply(style);
           :disabled="formatting.disabled"
           @pick="apply({ fill: $event || 'none' })"
         />
-      </span>
-      <span class="group fourth">
+      </ToolGroup>
+      <ToolGroup :rank="2" :line="false">
         <button
           type="button"
           class="btn quiet"
@@ -224,9 +217,8 @@ const apply = (style: Style) => props.formatting?.apply(style);
             { label: nameOf('unmerge'), icon: iconOf('unmerge'), ...commands.unmerge },
           ]"
         />
-      </span>
-      <span class="group fourth">
-        <span class="separator" />
+      </ToolGroup>
+      <ToolGroup :rank="2">
         <DropMenu
           label="Align across"
           :icon="side === 'center' ? 'align-centre' : side === 'right' ? 'align-right' : 'align-left'"
@@ -250,7 +242,7 @@ const apply = (style: Style) => props.formatting?.apply(style);
         >
           <AppIcon name="wrap-text" :size="18" />
         </button>
-      </span>
+      </ToolGroup>
     </template>
     <span class="separator" />
     <DropMenu
@@ -273,7 +265,7 @@ const apply = (style: Style) => props.formatting?.apply(style);
     >
       <AppIcon :name="iconOf(id)" :size="18" />
     </button>
-    <span class="group fifth">
+    <ToolGroup :rank="4" :line="false">
       <button
         v-for="id in work"
         :key="id"
@@ -288,7 +280,7 @@ const apply = (style: Style) => props.formatting?.apply(style);
         <AppIcon :name="iconOf(id)" :size="18" />
       </button>
       <slot />
-    </span>
+    </ToolGroup>
     <button
       v-for="id in has('back', 'original')"
       :key="id"
@@ -299,119 +291,18 @@ const apply = (style: Style) => props.formatting?.apply(style);
     >
       <AppIcon :name="iconOf(id)" :size="16" />{{ nameOf(id) }}
     </button>
-    <button
-      type="button"
-      class="btn quiet more"
-      :title="all ? 'Show fewer tools' : 'Show all tools'"
-      :aria-label="all ? 'Show fewer tools' : 'Show all tools'"
-      :aria-expanded="all"
-      @click="all = !all"
-    >
-      <AppIcon :name="all ? 'up' : 'more'" :size="18" />
-    </button>
-  </div>
+  </ToolRow>
 </template>
 <style scoped>
-.tools,
-.group {
-  display: flex;
-  align-items: center;
-  gap: 1px;
-}
-.tools {
-  flex: 1;
-  min-width: 0;
-}
-.tools.all {
-  flex-wrap: wrap;
-  row-gap: 4px;
-}
-.tools :deep(.btn.quiet) {
-  min-width: 28px;
-  padding: 0 5px;
-}
-.tools :deep(.btn.drop) {
-  padding: 0 4px;
-}
+/* What a slot brings shows its icon only. The tooltip has the name. */
 .tools :deep(:is(.export-caption, .note-caption, .send span)) {
   display: none;
 }
-.tools :deep(.btn) {
-  color: inherit;
-  background: transparent;
-  border-color: transparent;
-  box-shadow: none;
-}
-.tools :deep(.btn:hover:enabled),
-.tools :deep(.btn[aria-expanded='true']) {
-  background: var(--panel);
-}
-.tools :deep(.separator) {
-  margin: 0 3px;
-}
 .glyph {
-  font-size: 14px;
+  font-size: var(--text-m);
   font-weight: 500;
-}
-select,
-.size {
-  flex: none;
-  height: 30px;
-  padding: 0 4px;
-  color: inherit;
-  background: transparent;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  font: 13px var(--font);
-}
-select:hover:enabled {
-  background: var(--panel);
-}
-.zoom {
-  width: 64px;
 }
 .font {
   width: 96px;
-}
-.size {
-  width: 40px;
-  padding: 0 2px;
-  border-color: var(--line-strong);
-  text-align: center;
-  appearance: textfield;
-}
-.size::-webkit-inner-spin-button {
-  display: none;
-}
-select:disabled,
-.size:disabled {
-  opacity: 0.45;
-}
-.more {
-  display: none;
-  margin-left: auto;
-}
-@container (max-width: 1375px) {
-  .tools:not(.all) .fifth {
-    display: none;
-  }
-  .more {
-    display: inline-flex;
-  }
-}
-@container (max-width: 1265px) {
-  .tools:not(.all) .third {
-    display: none;
-  }
-}
-@container (max-width: 1100px) {
-  .tools:not(.all) .fourth {
-    display: none;
-  }
-}
-@container (max-width: 895px) {
-  .tools:not(.all) .second {
-    display: none;
-  }
 }
 </style>

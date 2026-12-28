@@ -12,6 +12,7 @@ import { useEditing } from './useEditing';
 import WorkGrid from '@/components/grid/WorkGrid.vue';
 import { columnName } from '@/components/grid/grid';
 import AppIcon from '@/components/AppIcon.vue';
+import StatusBar from '@/components/work/StatusBar.vue';
 import StudioHeader from '@/components/work/StudioHeader.vue';
 import SummaryPanel from './SummaryPanel.vue';
 import { project, type Config, type Detail } from './summary';
@@ -407,7 +408,7 @@ function sheetKey(e: KeyboardEvent, index: number) {
       <button class="btn primary" :disabled="busy" @click="openSave"><AppIcon name="save" :size="16" />Save a copy</button>
     </template>
     <template #toolbar>
-      <SheetToolbar v-model:zoom="view.zoom" :commands="commands" :formatting="formatting" />
+      <SheetToolbar :commands="commands" :formatting="formatting" />
     </template>
   </StudioHeader>
   <div class="line">
@@ -656,12 +657,14 @@ function sheetKey(e: KeyboardEvent, index: number) {
         {{ sheet.name }}<span v-if="sheet.hidden">Hidden</span>
       </button>
     </nav>
-    <footer class="status">
+    <StatusBar v-model:zoom="view.zoom">
       <span>{{ count }}</span>
-      <span v-if="stats.sum">Sum {{ stats.sum }}</span>
-      <span v-if="stats.average">Average {{ stats.average }}</span>
-      <span>Count {{ stats.count.toLocaleString() }}</span>
-    </footer>
+      <template #right>
+        <span v-if="stats.sum">Sum {{ stats.sum }}</span>
+        <span v-if="stats.average">Average {{ stats.average }}</span>
+        <span>Count {{ stats.count.toLocaleString() }}</span>
+      </template>
+    </StatusBar>
   </div>
   <ModalDialog v-if="recovered" title="Restore workbook edits?" @close="() => {}">
     <p>
@@ -808,9 +811,9 @@ function sheetKey(e: KeyboardEvent, index: number) {
   background: var(--canvas);
 }
 .sheet-tabs button[aria-selected='true'] {
-  color: var(--tint-ink);
-  background: var(--tint);
-  box-shadow: inset 0 2px var(--action);
+  color: var(--accent);
+  background: var(--light);
+  box-shadow: inset 0 2px var(--accent);
   border-radius: 0;
 }
 .sheet-tabs span {
