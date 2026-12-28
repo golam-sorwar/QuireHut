@@ -28,7 +28,6 @@ const props = defineProps<{
   others?: readonly Other[];
   busy: boolean;
   problem: string;
-  /** Values that must not reach a file. */
   /** Every form of a secret that must not reach a note. */
   secrets?: readonly string[];
   curl: string;
