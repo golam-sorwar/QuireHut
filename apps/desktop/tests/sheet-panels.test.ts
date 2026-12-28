@@ -142,6 +142,23 @@ describe('print preview', () => {
     expect(w.text()).toContain('Kept with the workbook');
     w.unmount();
   });
+  it('tells of a print area and repeated rows that it can’t show', async () => {
+    const keep = vi.fn().mockResolvedValue(true);
+    const page = { ...plainPage(), areaOther: true as const, titlesOther: true as const };
+    const w = open({ page, keep });
+    await flushPromises();
+    expect(w.text()).toContain("has a print area that can't be shown here. It stays in the file.");
+    expect(w.text()).toContain("repeats rows in a way that can't be shown here");
+    const repeat = w.findAll('label').find((l) => l.text().includes('Repeat the heading'))!;
+    expect(repeat.get('input').attributes('disabled')).toBeDefined();
+    expect(w.findAll('option').map((o) => o.attributes('value'))).not.toContain('area');
+    await w
+      .findAll('button')
+      .find((b) => b.text().includes('Keep with'))!
+      .trigger('click');
+    expect(keep).toHaveBeenCalledWith(page);
+    w.unmount();
+  });
   it('puts all columns on one page when the file asks for nothing else and they stay readable', async () => {
     const wide = (n: number) => async () => ({
       ...data(3),

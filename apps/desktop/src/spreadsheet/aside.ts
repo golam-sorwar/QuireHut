@@ -21,6 +21,10 @@ export interface Page {
   area: Area | null;
   titleRows: [number, number] | null;
   titleColumns: [number, number] | null;
+  /** The file has these in a form that is not shown here. They stay as they are. */
+  areaOther?: true;
+  titlesOther?: true;
+  breaksOther?: true;
 }
 type Texts = [string, string, string];
 /** First row, first column, last row and last column. */

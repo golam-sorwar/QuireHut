@@ -1,5 +1,5 @@
 //! Stream one worksheet and the shared string table. Only small metadata parts use a tree.
-use super::aside::{Aside, Kept};
+use super::aside::{print_names, Aside, Kept};
 use super::store::{
     limit, Row, Span, Store, BOOLEAN, DATE, ERROR, MAX_CELL, MAX_COLUMNS, MAX_SPANS, MISSING, NUMBER, PREVIEW, TEXT,
 };
@@ -308,11 +308,11 @@ pub(super) fn read(mut input: impl Read + Seek, name: &str, kind: &str, sheet: &
         let workbook = tree(std::str::from_utf8(bytes).map_err(|_| damaged())?)?;
         if let Some(names) = workbook.root_element().kid("definedNames") {
             let here = book.sheets.iter().position(|(info, _)| info.name == s.sheet.name);
+            if let Some(here) = here {
+                layout.aside.names = print_names(workbook.root_element(), here);
+            }
             for item in names.kids("definedName").take(10000) {
                 let Some(label) = item.at("name") else { continue };
-                if label.starts_with("_xlnm.Print_") && item.at("localSheetId").and_then(|i| i.parse().ok()) == here {
-                    layout.aside.names.push((label.to_owned(), item.words()));
-                }
                 if label.len() <= 256
                     && item.at("localSheetId").is_none()
                     && !item.at("hidden").is_some_and(on)

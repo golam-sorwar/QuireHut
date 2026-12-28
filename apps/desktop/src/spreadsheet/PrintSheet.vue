@@ -154,6 +154,9 @@ async function save() {
             <option v-if="props.page?.area" value="area">The print area of this workbook</option>
           </select>
         </label>
+        <p v-if="props.page?.areaOther" class="hint">
+          This workbook has a print area that can't be shown here. It stays in the file.
+        </p>
         <div class="pair">
           <label class="stack"
             >Paper
@@ -195,7 +198,13 @@ async function save() {
             >{{ side }} (mm)<input class="input" type="number" min="0" max="250" step="any" v-model.number="page.margins[i]" />
           </label>
         </div>
-        <label class="row"><input type="checkbox" v-model="repeat" /> Repeat the heading row on every page</label>
+        <label class="row"
+          ><input type="checkbox" v-model="repeat" :disabled="props.page?.titlesOther" /> Repeat the heading row on every
+          page</label
+        >
+        <p v-if="props.page?.titlesOther" class="hint">
+          This workbook repeats rows in a way that can't be shown here. That stays in the file.
+        </p>
         <label class="row"><input type="checkbox" v-model="page.grid" /> Lines between cells</label>
         <label class="row"><input type="checkbox" v-model="page.headings" /> Row and column names</label>
         <label class="row"><input type="checkbox" v-model="page.centre[0]" /> In the middle of the page</label>

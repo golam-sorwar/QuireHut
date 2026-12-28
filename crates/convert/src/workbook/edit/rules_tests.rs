@@ -293,3 +293,119 @@ fn a_name_stands_for_cells_and_stays_while_a_formula_uses_it() {
         assert!(name_checked(fine).is_ok(), "{fine}");
     }
 }
+/// The workbook with a part of its sheet and of its list of names changed by hand.
+fn by_hand(source: &[u8], (from, to): (&str, &str), names: &str) -> Vec<u8> {
+    let parts = parts_of(source).into_iter().map(|(name, text)| {
+        let text = match name.as_str() {
+            "xl/worksheets/sheet1.xml" => {
+                assert!(text.contains(from), "{text}");
+                text.replacen(from, to, 1)
+            }
+            "xl/workbook.xml" if !names.is_empty() => {
+                text.replace("</sheets>", &format!("</sheets><definedNames>{names}</definedNames>"))
+            }
+            _ => text,
+        };
+        (name, text.into_bytes())
+    });
+    package(&parts.collect::<Vec<_>>()).unwrap()
+}
+fn page_of(bytes: &[u8]) -> Value {
+    store(bytes).aside_summary()["page"].clone()
+}
+#[test]
+fn a_page_keeps_what_the_person_did_not_change() {
+    let source = sheet("Item,Number\nA,1\nB,2\n");
+    let end = "</worksheet>";
+    let breaks: String = (1..=1200).map(|n| format!(r#"<brk id="{n}" man="1"/>"#)).collect();
+    let print = |name: &str, target: &str| {
+        format!(r#"<definedName name="_xlnm.Print_{name}" localSheetId="0">{target}</definedName>"#)
+    };
+    let kept = [
+        r#"<pageMargins left="0.7012" right="0.123456" top="0.75" bottom="0.333333" header="0.3" footer="0.3"/>"#,
+        r#"<pageSetup paperSize="43" scale="5" fitToWidth="0" fitToHeight="0" firstPageNumber="0" useFirstPageNumber="1"/>"#,
+        "<headerFooter><oddHeader>&amp;LOne\nTwo&amp;R2024</oddHeader></headerFooter>",
+        &format!(r#"<rowBreaks count="1200" manualBreakCount="1200">{breaks}</rowBreaks>"#),
+        r#"<colBreaks count="1" manualBreakCount="1"><brk id="2" max="7" man="1"/></colBreaks>"#,
+    ];
+    let areas = [
+        "Data!$A$1:$B$2,Data!$A$3:$B$3",
+        "Data!$A:$B",
+        "Data!$A$1",
+        "OFFSET(Data!$A$1,0,0,2,2)",
+        "'a,b'!$A$1:$B$2",
+    ];
+    for area in areas {
+        let names = print("Area", area) + &print("Titles", "Data!$A:$A,Data!$1:$1");
+        let bytes = by_hand(&source, (end, &format!("{}{end}", kept.concat())), &names);
+        let fit = by_hand(&bytes, ("<worksheet ", "<worksheet "), "");
+        assert_eq!(page_of(&fit)["titleColumns"], json!([1, 1]));
+        let mut page = page_of(&fit);
+        page["grid"] = json!(true);
+        let made = steps(&fit, "Data", json!([{"op":"pageSetup","page":page}])).unwrap();
+        let parts = parts_of(&made);
+        for part in &kept {
+            assert!(parts["xl/worksheets/sheet1.xml"].contains(part), "{part}");
+        }
+        assert!(
+            parts["xl/workbook.xml"].contains(&names),
+            "{}",
+            parts["xl/workbook.xml"]
+        );
+        assert!(page_of(&made)["grid"] == true);
+        // Only what is changed is written, and a new area takes the place of the old one.
+        page["margins"][0] = json!(30.);
+        page["header"][2] = json!("End");
+        page["area"] = json!([1, 1, 2, 1]);
+        let made = parts_of(&steps(&fit, "Data", json!([{"op":"pageSetup","page":page}])).unwrap());
+        let xml = &made["xl/worksheets/sheet1.xml"];
+        for side in [
+            r#"left="0.7012""#,
+            r#"right="0.123456""#,
+            r#"top="1.181""#,
+            r#"bottom="0.333333""#,
+        ] {
+            assert!(xml.contains(side), "{side}");
+        }
+        assert!(xml.contains("<oddHeader>&amp;LOne\nTwo&amp;REnd</oddHeader>"), "{xml}");
+        assert!(made["xl/workbook.xml"].contains("'Data'!$A$1:$A$2</definedName>"));
+        page["breaks"] = json!([1]);
+        let said = steps(&fit, "Data", json!([{"op":"pageSetup","page":page}])).unwrap_err();
+        assert!(said.to_string().contains("page breaks"), "{said}");
+    }
+}
+#[test]
+fn a_print_area_that_cannot_be_shown_is_told_of() {
+    let source = sheet("Item,Number\nA,1\nB,2\n");
+    let with = |name: &str, target: &str| {
+        let item = format!(r#"<definedName name="_xlnm.Print_{name}" localSheetId="0">{target}</definedName>"#);
+        let made = by_hand(&source, ("<worksheet ", "<worksheet "), &item);
+        (page_of(&made), made)
+    };
+    let one = with("Area", "Data!$B$2").0;
+    assert_eq!((&one["area"], one.get("areaOther")), (&json!([2, 2, 2, 2]), None));
+    for other in ["Data!$A$1:$A$2,Data!$B$1:$B$2", "Data!$A:$B", "#REF!"] {
+        let page = with("Area", other).0;
+        assert!(page["area"].is_null() && page["areaOther"] == true, "{other}");
+    }
+    let (mut page, made) = with("Titles", "Data!$1:$1,Data!$3:$3");
+    assert!(page["titleRows"].is_null() && page["titlesOther"] == true);
+    page["titleRows"] = json!([1, 1]);
+    let said = steps(&made, "Data", json!([{"op":"pageSetup","page":page}])).unwrap_err();
+    assert!(said.to_string().contains("repeated rows"), "{said}");
+}
+#[test]
+fn very_many_rules_do_not_hide_the_page_and_the_protection() {
+    let source = sheet("Item,Number\nA,1\nB,2\n");
+    let rule = r#"<conditionalFormatting sqref="A1"><cfRule type="expression" priority="1"><formula>A1="xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"</formula></cfRule></conditionalFormatting>"#;
+    let more = format!(
+        r#"</sheetData><sheetProtection sheet="1"/>{}<pageSetup orientation="landscape"/>"#,
+        rule.repeat(14_000)
+    );
+    let made = by_hand(&source, ("</sheetData>", &more), "");
+    let said = store(&made).aside_summary();
+    assert_eq!(
+        (&said["protected"], &said["page"]["landscape"]),
+        (&json!(true), &json!(true))
+    );
+}

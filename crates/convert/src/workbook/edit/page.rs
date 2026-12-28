@@ -1,6 +1,6 @@
 //! The page for printing, protection and names. Everything that a file says besides is kept as it is.
 use super::{metadata::part, *};
-use crate::workbook::aside::{FIELDS, PAPERS};
+use crate::workbook::aside::{page, AREA, FIELDS, PAPERS, TITLES};
 
 /// The page as the screen shows it. A header with fonts or pictures can't be shown and is left alone.
 #[derive(Deserialize, Debug, Clone, Default)]
@@ -24,35 +24,56 @@ pub(super) struct Page {
     /// Rows and columns that end a page.
     breaks: Vec<usize>,
     column_breaks: Vec<usize>,
-    pub area: Option<[usize; 4]>,
-    pub title_rows: Option<[usize; 2]>,
-    pub title_columns: Option<[usize; 2]>,
+    area: Option<[usize; 4]>,
+    title_rows: Option<[usize; 2]>,
+    title_columns: Option<[usize; 2]>,
+    /// The file has these in a form that is not shown. They stay as they are.
+    area_other: bool,
+    titles_other: bool,
+    breaks_other: bool,
 }
 fn wrong() -> FfError {
     FfError::invalid("Check the page settings.")
 }
 impl Page {
-    fn check(&self) -> Result<()> {
-        let within = |v: &[usize], most: usize| v.iter().all(|n| (1..=most).contains(n));
+    /// The page that the file has now, as the screen was told.
+    fn read(root: El, names: &[(String, String)]) -> Result<Self> {
+        serde_json::from_value(page(root, names)).map_err(|_| unsupported())
+    }
+    /// Only what differs from the file has to be in order. The rest is the choice of the program that wrote it.
+    fn check(&self, was: &Self) -> Result<()> {
+        let within = |v: &[usize], most: usize| v.len() <= 1000 && v.iter().all(|n| (1..=most).contains(n));
         let span = |v: Option<[usize; 2]>, most: usize| v.is_none_or(|[a, b]| a >= 1 && a <= b && b <= most);
-        let fits = (10..=400).contains(&self.scale)
-            && self.fit.is_none_or(|[a, b]| a <= 1000 && b <= 1000 && a + b > 0)
-            && self.margins.iter().all(|m| (0. ..=250.).contains(m))
-            && self.first.is_none_or(|n| (1..=32_767).contains(&n))
-            && self.breaks.len() <= 1000
-            && self.column_breaks.len() <= 1000
-            && within(&self.breaks, 1_048_575)
-            && within(&self.column_breaks, 16_383)
+        let fits = (self.scale == was.scale || (10..=400).contains(&self.scale))
+            && (self.fit == was.fit || self.fit.is_none_or(|[a, b]| a <= 1000 && b <= 1000 && a + b > 0))
+            && self.margins.iter().all(|m| (0. ..=254.).contains(m))
+            && (self.first == was.first || self.first.is_none_or(|n| n <= 32_767))
+            && (self.breaks == was.breaks || within(&self.breaks, 1_048_575))
+            && (self.column_breaks == was.column_breaks || within(&self.column_breaks, 16_383))
             && span(self.title_rows, 1_048_576)
             && span(self.title_columns, 16_384)
             && self
                 .area
                 .is_none_or(|[a, b, c, d]| a >= 1 && b >= 1 && a <= c && b <= d && c <= 1_048_576 && d <= 16_384);
-        fits.then_some(()).ok_or_else(wrong)
+        if !fits {
+            return Err(wrong());
+        }
+        if was.titles_other && (self.title_rows, self.title_columns) != (None, None) {
+            return Err(FfError::invalid(
+                "The repeated rows of this sheet are kept in a way that can't be changed here. They stay as they are.",
+            ));
+        }
+        if was.breaks_other && (self.breaks != was.breaks || self.column_breaks != was.column_breaks) {
+            return Err(FfError::invalid(
+                "This sheet has more page breaks than can be changed here.",
+            ));
+        }
+        Ok(())
     }
-    /// The worksheet with this page.
-    pub(super) fn put(&self, src: &str) -> Result<String> {
-        self.check()?;
+    /// The worksheet with this page and the names to write. What the person did not change stays as the file says it.
+    pub(super) fn put(&self, src: &str, names: &[(String, String)]) -> Result<(String, Vec<PrintName>)> {
+        let was = Self::read(tree(src)?.root_element(), names)?;
+        self.check(&was)?;
         let mut out = src.to_owned();
         let mut set = |name: &str, make: &dyn Fn(&str, El) -> Result<String>| -> Result<()> {
             let next = {
@@ -73,148 +94,180 @@ impl Page {
                 append_to(&fresh, doc.root_element(), "", attrs)
             }
         };
-        set("sheetPr", &|src, root| {
-            let fit = ("fitToPage", flag(self.fit.is_some()));
-            let Some(old) = root.kid("sheetPr") else {
-                return Ok(match self.fit {
-                    Some(_) => r#"<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>"#.into(),
-                    None => String::new(),
-                });
-            };
-            match old.kid("pageSetUpPr") {
-                Some(inner) => {
-                    let at = old.range().start;
-                    let next = append_to(src, inner, "", &[fit])?;
-                    let span = inner.range();
-                    patch(&src[old.range()], vec![(span.start - at..span.end - at, next)])
-                }
-                None if self.fit.is_some() => append_to(src, old, r#"<pageSetUpPr fitToPage="1"/>"#, &[]),
-                None => Ok(src[old.range()].to_owned()),
-            }
-        })?;
-        set("printOptions", &|src, root| {
-            let attrs = [
-                ("gridLines", flag(self.grid)),
-                ("headings", flag(self.headings)),
-                ("horizontalCentered", flag(self.centre[0])),
-                ("verticalCentered", flag(self.centre[1])),
-            ];
-            if root.kid("printOptions").is_none() && attrs.iter().all(|a| a.1.is_none()) {
-                return Ok(String::new());
-            }
-            with(src, root, "printOptions", &attrs)
-        })?;
-        set("pageMargins", &|src, root| {
-            let old = root.kid("pageMargins");
-            let inches = |v: f64| Some(format!("{}", (v / 25.4 * 1000.).round() / 1000.));
-            let [top, right, bottom, left] = self.margins;
-            let mut attrs = vec![
-                ("left", inches(left)),
-                ("right", inches(right)),
-                ("top", inches(top)),
-                ("bottom", inches(bottom)),
-            ];
-            for key in ["header", "footer"] {
-                if old.and_then(|o| o.at(key)).is_none() {
-                    attrs.push((key, Some("0.3".into())));
-                }
-            }
-            with(src, root, "pageMargins", &attrs)
-        })?;
-        set("pageSetup", &|src, root| {
-            let size = self.paper.as_ref().map(|p| {
-                let known = PAPERS.iter().find(|(name, _)| name == p);
-                known.map(|k| k.1.to_string()).ok_or_else(wrong)
-            });
-            let count = |i: usize| self.fit.map(|f| f[i].to_string());
-            let mut attrs = vec![
-                (
-                    "orientation",
-                    Some(if self.landscape { "landscape" } else { "portrait" }.to_owned()),
-                ),
-                (
-                    "scale",
-                    (self.fit.is_none() && self.scale != 100).then(|| self.scale.to_string()),
-                ),
-                ("fitToWidth", count(0)),
-                ("fitToHeight", count(1)),
-                ("pageOrder", self.across.then(|| "overThenDown".to_owned())),
-                ("firstPageNumber", self.first.map(|n| n.to_string())),
-                ("useFirstPageNumber", flag(self.first.is_some())),
-            ];
-            if let Some(size) = size {
-                attrs.push(("paperSize", Some(size?)));
-            }
-            with(src, root, "pageSetup", &attrs)
-        })?;
-        set("headerFooter", &|src, root| {
-            let old = root.kid("headerFooter");
-            let mut body = String::new();
-            let mut changes = vec![];
-            for (name, text) in [("oddHeader", &self.header), ("oddFooter", &self.footer)] {
-                let next = match text {
-                    None => old.and_then(|o| o.kid(name)).map_or("", |n| &src[n.range()]).to_owned(),
-                    Some(t) if t.iter().all(String::is_empty) => String::new(),
-                    Some(t) => format!("<{name}>{}</{name}>", x(&written(t)?)),
+        if self.fit.is_some() != was.fit.is_some() {
+            set("sheetPr", &|src, root| {
+                let fit = ("fitToPage", flag(self.fit.is_some()));
+                let Some(old) = root.kid("sheetPr") else {
+                    return Ok(match self.fit {
+                        Some(_) => r#"<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>"#.into(),
+                        None => String::new(),
+                    });
                 };
-                changes.push(next);
+                match old.kid("pageSetUpPr") {
+                    Some(inner) => {
+                        let at = old.range().start;
+                        let next = append_to(src, inner, "", &[fit])?;
+                        let span = inner.range();
+                        patch(&src[old.range()], vec![(span.start - at..span.end - at, next)])
+                    }
+                    None if self.fit.is_some() => append_to(src, old, r#"<pageSetUpPr fitToPage="1"/>"#, &[]),
+                    None => Ok(src[old.range()].to_owned()),
+                }
+            })?;
+        }
+        let options: Vec<_> = [
+            ("gridLines", self.grid, was.grid),
+            ("headings", self.headings, was.headings),
+            ("horizontalCentered", self.centre[0], was.centre[0]),
+            ("verticalCentered", self.centre[1], was.centre[1]),
+        ]
+        .into_iter()
+        .filter(|o| o.1 != o.2)
+        .map(|o| (o.0, flag(o.1)))
+        .collect();
+        if !options.is_empty() {
+            set("printOptions", &|src, root| with(src, root, "printOptions", &options))?;
+        }
+        // The screen shows tenths of a millimetre, so a smaller difference is not a change.
+        let moved = |i: usize| (self.margins[i] - was.margins[i]).abs() > 0.051;
+        if (0..4).any(moved) {
+            set("pageMargins", &|src, root| {
+                let old = root.kid("pageMargins");
+                let inches = |v: f64| Some(format!("{}", (v / 25.4 * 1000.).round() / 1000.));
+                let mut attrs = vec![];
+                for (i, key) in [(3, "left"), (1, "right"), (0, "top"), (2, "bottom")] {
+                    if moved(i) || old.and_then(|o| o.at(key)).is_none() {
+                        attrs.push((key, inches(self.margins[i])));
+                    }
+                }
+                for key in ["header", "footer"] {
+                    if old.and_then(|o| o.at(key)).is_none() {
+                        attrs.push((key, Some("0.3".into())));
+                    }
+                }
+                with(src, root, "pageMargins", &attrs)
+            })?;
+        }
+        let mut attrs = vec![];
+        if let Some(paper) = self.paper.as_ref().filter(|_| self.paper != was.paper) {
+            let known = PAPERS.iter().find(|(name, _)| name == paper).ok_or_else(wrong)?;
+            attrs.push(("paperSize", Some(known.1.to_string())));
+        }
+        if self.landscape != was.landscape {
+            let way = if self.landscape { "landscape" } else { "portrait" };
+            attrs.push(("orientation", Some(way.to_owned())));
+        }
+        if self.scale != was.scale {
+            attrs.push(("scale", (self.scale != 100).then(|| self.scale.to_string())));
+        }
+        if self.fit != was.fit {
+            for (i, key) in ["fitToWidth", "fitToHeight"].into_iter().enumerate() {
+                attrs.push((key, self.fit.map(|f| f[i].to_string())));
             }
-            // The two come first, in this order.
-            body.push_str(&changes.concat());
-            let Some(old) = old else {
-                return Ok(if body.is_empty() {
-                    body
-                } else {
-                    format!("<headerFooter>{body}</headerFooter>")
-                });
-            };
-            let rest = old.children().filter(|n| n.is_element());
-            for n in rest.filter(|n| !n.is("oddHeader") && !n.is("oddFooter")) {
-                body.push_str(&src[n.range()]);
-            }
-            Ok(format!("{}{body}</headerFooter>", opening(src, old, &[])?))
-        })?;
-        for (name, list, most) in [
-            ("rowBreaks", &self.breaks, 16_383),
-            ("colBreaks", &self.column_breaks, 1_048_575),
+        }
+        if self.across != was.across {
+            attrs.push(("pageOrder", self.across.then(|| "overThenDown".to_owned())));
+        }
+        if self.first != was.first {
+            attrs.push(("firstPageNumber", self.first.map(|n| n.to_string())));
+            attrs.push(("useFirstPageNumber", flag(self.first.is_some())));
+        }
+        if !attrs.is_empty() {
+            set("pageSetup", &|src, root| with(src, root, "pageSetup", &attrs))?;
+        }
+        // Nothing is said about a text that can't be shown.
+        let header = self.header.as_ref().filter(|_| self.header != was.header);
+        let footer = self.footer.as_ref().filter(|_| self.footer != was.footer);
+        if header.is_some() || footer.is_some() {
+            set("headerFooter", &|src, root| {
+                let old = root.kid("headerFooter");
+                // The two come first, in this order.
+                let mut body = String::new();
+                for (name, text) in [("oddHeader", header), ("oddFooter", footer)] {
+                    match text {
+                        None => body.push_str(old.and_then(|o| o.kid(name)).map_or("", |n| &src[n.range()])),
+                        Some(t) if t.iter().all(String::is_empty) => {}
+                        Some(t) => body.push_str(&format!("<{name}>{}</{name}>", lines(&written(t)?))),
+                    }
+                }
+                let Some(old) = old else {
+                    return Ok(if body.is_empty() {
+                        body
+                    } else {
+                        format!("<headerFooter>{body}</headerFooter>")
+                    });
+                };
+                let rest = old.children().filter(|n| n.is_element());
+                for n in rest.filter(|n| !n.is("oddHeader") && !n.is("oddFooter")) {
+                    body.push_str(&src[n.range()]);
+                }
+                Ok(format!("{}{body}</headerFooter>", opening(src, old, &[])?))
+            })?;
+        }
+        for (name, list, before, most) in [
+            ("rowBreaks", &self.breaks, &was.breaks, 16_383),
+            ("colBreaks", &self.column_breaks, &was.column_breaks, 1_048_575),
         ] {
-            let list: std::collections::BTreeSet<_> = list.iter().collect();
-            set(name, &|_, _| {
-                if list.is_empty() {
+            if list == before {
+                continue;
+            }
+            set(name, &|src, root| {
+                // A break that stays keeps how far it goes and who set it.
+                let mut all: std::collections::BTreeMap<usize, String> = list
+                    .iter()
+                    .map(|n| (*n, format!(r#"<brk id="{n}" max="{most}" man="1"/>"#)))
+                    .collect();
+                for old in root.kid(name).into_iter().flat_map(|b| b.kids("brk")) {
+                    let own = old.whole("id").and_then(|n| usize::try_from(n).ok());
+                    if let Some(text) = own.and_then(|n| all.get_mut(&n)) {
+                        src[old.range()].clone_into(text);
+                    }
+                }
+                if all.is_empty() {
                     return Ok(String::new());
                 }
-                let one = |n: &&usize| format!(r#"<brk id="{n}" max="{most}" man="1"/>"#);
-                let all: String = list.iter().map(one).collect();
-                let count = list.len();
+                let set = all.values().filter(|b| b.contains(r#"man="1""#)).count();
                 Ok(format!(
-                    r#"<{name} count="{count}" manualBreakCount="{count}">{all}</{name}>"#
+                    r#"<{name} count="{}" manualBreakCount="{set}">{}</{name}>"#,
+                    all.len(),
+                    all.into_values().collect::<String>()
                 ))
             })?;
         }
-        Ok(out)
+        Ok((out, self.names(&was)))
     }
-    /// The names Excel keeps the repeated rows and the printed cells under.
-    pub(super) fn names(&self, sheet: &str) -> Vec<(&'static str, Option<String>)> {
-        let sheet = quoted(sheet);
-        let area = self
-            .area
-            .map(|[a, b, c, d]| format!("{sheet}!{}:{}", fixed((a, b)), fixed((c, d))));
-        let rows = self.title_rows.map(|[a, b]| format!("{sheet}!${a}:${b}"));
-        let columns = self
-            .title_columns
-            .map(|[a, b]| format!("{sheet}!${}:${}", column(a - 1), column(b - 1)));
-        let titles: Vec<String> = columns.into_iter().chain(rows).collect();
-        vec![
-            ("_xlnm.Print_Area", area),
-            ("_xlnm.Print_Titles", (!titles.is_empty()).then(|| titles.join(","))),
-        ]
+    /// The names Excel keeps the repeated rows and the printed cells under, where they change.
+    /// The name of the sheet is put in front when it is final.
+    fn names(&self, was: &Self) -> Vec<PrintName> {
+        let mut out = vec![];
+        if self.area != was.area {
+            let area = self
+                .area
+                .map(|[a, b, c, d]| format!("''!{}:{}", fixed((a, b)), fixed((c, d))));
+            out.push((AREA, area));
+        }
+        if (self.title_rows, self.title_columns) != (was.title_rows, was.title_columns) {
+            let rows = self.title_rows.map(|[a, b]| format!("''!${a}:${b}"));
+            let columns = self
+                .title_columns
+                .map(|[a, b]| format!("''!${}:${}", column(a - 1), column(b - 1)));
+            let titles: Vec<String> = columns.into_iter().chain(rows).collect();
+            out.push((TITLES, (!titles.is_empty()).then(|| titles.join(","))));
+        }
+        out
     }
 }
+/// The name of what is printed or repeated, and what it stands for now.
+type PrintName = (&'static str, Option<String>);
 pub(super) fn quoted(sheet: &str) -> String {
     format!("'{}'", sheet.replace('\'', "''"))
 }
 pub(super) fn fixed((r, c): Coord) -> String {
     format!("${}${r}", column(c - 1))
+}
+/// Text with its line breaks, which a header can have.
+fn lines(text: &str) -> String {
+    text.split('\n').map(x).collect::<Vec<_>>().join("\n")
 }
 /// The code of a header for its left, middle and right text.
 fn written(texts: &[String; 3]) -> Result<String> {
@@ -223,7 +276,7 @@ fn written(texts: &[String; 3]) -> Result<String> {
         if text.is_empty() {
             continue;
         }
-        if text.chars().any(char::is_control) {
+        if text.chars().any(|c| c.is_control() && c != '\n') {
             return Err(wrong());
         }
         let mut code = text.replace('&', "&&");

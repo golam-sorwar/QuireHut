@@ -30,20 +30,19 @@ const MOST: usize = 2 << 20;
 /// Cells that all rules of a sheet may look at together. More would make each change slow.
 const CELLS: usize = 1_000_000;
 
-/// Puts the wanted parts of a sheet together again while its tags pass by.
+/// Puts the wanted parts of a sheet together again while its tags pass by. Rules and checks are apart from the page,
+/// so that very many of them don't hide how the sheet is printed and protected.
 #[derive(Default)]
 pub(super) struct Kept {
-    xml: String,
+    xml: [String; 2],
+    /// Which of the two the open part goes to.
+    now: usize,
     depth: usize,
     /// Extensions name spaces of their own and are left out.
     skipped: usize,
-    full: bool,
 }
 impl Kept {
     pub fn see(&mut self, tag: &str, open: bool, attrs: &str, body: &str) {
-        if self.depth == 0 && (!open || !PARTS.contains(&tag)) || self.full {
-            return;
-        }
         if self.skipped > 0 || tag == "extLst" {
             if open {
                 self.skipped += 1;
@@ -52,25 +51,43 @@ impl Kept {
             }
             return;
         }
+        if self.depth == 0 {
+            if !open || !PARTS.contains(&tag) {
+                return;
+            }
+            self.now = usize::from(!matches!(tag, "conditionalFormatting" | "dataValidations"));
+        }
+        let xml = &mut self.xml[self.now];
+        let full = xml.len() > MOST;
         if open {
             self.depth += 1;
-            self.xml.push('<');
-            self.xml.push_str(tag);
-            for (name, value) in attributes(attrs) {
-                self.xml.push(' ');
-                self.xml.push_str(name);
-                self.xml.push('=');
-                self.xml.push_str(value);
+            if full {
+                return;
             }
-            self.xml.push('>');
+            xml.push('<');
+            xml.push_str(tag);
+            for (name, value) in attributes(attrs) {
+                xml.push(' ');
+                xml.push_str(name);
+                xml.push('=');
+                xml.push_str(value);
+            }
+            xml.push('>');
         } else {
-            self.xml.push_str(body);
-            self.xml.push_str("</");
-            self.xml.push_str(tag);
-            self.xml.push('>');
             self.depth -= 1;
+            if full {
+                return;
+            }
+            xml.push_str(body);
+            xml.push_str("</");
+            xml.push_str(tag);
+            xml.push('>');
         }
-        self.full = self.xml.len() > MOST;
+    }
+    /// All that was kept, without a side that was too large.
+    fn text(&self) -> String {
+        let whole = self.xml.iter().filter(|x| x.len() <= MOST);
+        format!("<sheet>{}</sheet>", whole.map(String::as_str).collect::<String>())
     }
 }
 /// The attributes without a name space, each with its quotes.
@@ -159,10 +176,7 @@ impl Aside {
         let mut out = Self::default();
         let (print, names) = names.into_iter().partition(|(n, _)| n.starts_with("_xlnm."));
         out.names = names;
-        if kept.full {
-            return out;
-        }
-        let text = format!("<sheet>{}</sheet>", kept.xml);
+        let text = kept.text();
         let Ok(doc) = tree(&text) else { return out };
         let root = doc.root_element();
         let mut rules: Vec<(i64, Rule)> = vec![];
@@ -204,7 +218,7 @@ impl Aside {
                 blank: c.at("allowBlank").is_some_and(on),
             });
         }
-        out.page = page(root, print);
+        out.page = page(root, &print);
         out.protected = root
             .kid("sheetProtection")
             .filter(|p| p.at("sheet").is_some_and(on))
@@ -241,20 +255,53 @@ pub(crate) const PAPERS: [(&str, i64); 6] = [
     ("a5", 11),
     ("tabloid", 3),
 ];
-fn page(root: El, print: Vec<(String, String)>) -> Value {
+pub(crate) const AREA: &str = "_xlnm.Print_Area";
+pub(crate) const TITLES: &str = "_xlnm.Print_Titles";
+/// The names for printing that belong to the sheet at this place of the workbook, with what they stand for.
+pub(crate) fn print_names(workbook: El, at: usize) -> Vec<(String, String)> {
+    let list = workbook.kid("definedNames").into_iter();
+    list.flat_map(|l| l.kids("definedName"))
+        .filter(|n| n.at("localSheetId").and_then(|i| i.parse().ok()) == Some(at))
+        .filter_map(|n| Some((n.at("name").filter(|l| [AREA, TITLES].contains(l))?, n)))
+        .map(|(label, n)| (label.to_owned(), n.words()))
+        .collect()
+}
+/// The parts of a list of cells, without the name of their sheet. A name can have a comma or a quote in it.
+fn parts(target: &str) -> Vec<&str> {
+    let mut quoted = false;
+    let list = target.split(move |c| {
+        quoted ^= c == '\'';
+        c == ',' && !quoted
+    });
+    list.map(|p| p.rsplit('!').next().unwrap_or(p).trim()).collect()
+}
+/// How the page is set. Forms that can't be shown are only told of, so that they are never written over.
+pub(crate) fn page(root: El, print: &[(String, String)]) -> Value {
     let (mut print_area, mut rows, mut columns) = (None, None, None);
-    for (name, target) in &print {
-        for part in target.split(',') {
-            let cells = part.rsplit('!').next().unwrap_or("").replace('$', "");
-            let Some((a, b)) = cells.split_once(':') else { continue };
-            if name.ends_with("Area") {
-                print_area = area(&cells).map(|a| a.map(|n| n + 1));
-            } else if let (Ok(a), Ok(b)) = (a.parse::<usize>(), b.parse::<usize>()) {
-                rows = Some([a, b]);
-            } else if let (Some(a), Some(b)) = (cell_at(&format!("{a}1")), cell_at(&format!("{b}1"))) {
-                columns = Some([a.1 + 1, b.1 + 1]);
+    let (mut area_other, mut titles_other) = (false, false);
+    for (name, target) in print {
+        let list = parts(target);
+        if name == AREA {
+            match list.as_slice() {
+                [one] if area(one).is_some() => print_area = area(one).map(|a| a.map(|n| n + 1)),
+                _ => area_other = true,
+            }
+            continue;
+        }
+        for part in list {
+            let cells = part.replace('$', "");
+            let (a, b) = cells.split_once(':').unwrap_or_default();
+            if let (Some(a), Some(b), None) = (row_of(a), row_of(b), rows) {
+                rows = Some([a.min(b), a.max(b)]);
+            } else if let (Some(a), Some(b), None) = (column_of(a), column_of(b), columns) {
+                columns = Some([a.min(b), a.max(b)]);
+            } else {
+                titles_other = true;
             }
         }
+    }
+    if titles_other {
+        (rows, columns) = (None, None);
     }
     let setup = root.kid("pageSetup");
     let at = |k: &str| setup.and_then(|p| p.whole(k));
@@ -270,29 +317,55 @@ fn page(root: El, print: Vec<(String, String)>) -> Value {
     let yes = |k: &str| options.and_then(|o| o.at(k)).is_some_and(on);
     let texts = root.kid("headerFooter");
     let text = |k: &str| texts.and_then(|t| t.kid(k)).map(|t| t.words()).unwrap_or_default();
-    let breaks = |k: &str| -> Vec<i64> {
+    let breaks = |k: &str, most: i64| -> (Vec<i64>, bool) {
         let list = root.kid(k).into_iter().flat_map(|b| b.kids("brk"));
-        list.take(1000).filter_map(|b| b.whole("id")).collect()
+        let mut all: Vec<_> = list.take(1001).map(|b| b.whole("id").unwrap_or(0)).collect();
+        let other = all.len() > 1000 || all.iter().any(|n| !(1..=most).contains(n));
+        all.retain(|n| (1..=most).contains(n));
+        all.truncate(1000);
+        (all, other)
     };
-    json!({
+    let (row_breaks, more_rows) = breaks("rowBreaks", 1_048_575);
+    let (column_breaks, more_columns) = breaks("colBreaks", 16_383);
+    let first = setup
+        .filter(|p| p.at("useFirstPageNumber").is_some_and(on))
+        .and_then(|p| p.whole("firstPageNumber"));
+    let pages = |k: &str| at(k).unwrap_or(1).clamp(0, 32_767);
+    let mut out = json!({
         "paper": paper,
         "landscape": setup.and_then(|p| p.at("orientation")) == Some("landscape"),
         "scale": at("scale").unwrap_or(100).clamp(10, 400),
-        "fit": fits.then(|| [at("fitToWidth").unwrap_or(1), at("fitToHeight").unwrap_or(1)]),
+        "fit": fits.then(|| [pages("fitToWidth"), pages("fitToHeight")]),
         "margins": [margin("top", 0.75), margin("right", 0.7), margin("bottom", 0.75), margin("left", 0.7)],
         "grid": yes("gridLines"),
         "headings": yes("headings"),
         "centre": [yes("horizontalCentered"), yes("verticalCentered")],
         "across": setup.and_then(|p| p.at("pageOrder")) == Some("overThenDown"),
-        "first": setup.filter(|p| p.at("useFirstPageNumber").is_some_and(on)).and_then(|p| p.whole("firstPageNumber")),
+        "first": first.filter(|n| u32::try_from(*n).is_ok()),
         "header": sections(&text("oddHeader")),
         "footer": sections(&text("oddFooter")),
-        "breaks": breaks("rowBreaks"),
-        "columnBreaks": breaks("colBreaks"),
+        "breaks": row_breaks,
+        "columnBreaks": column_breaks,
         "area": print_area,
         "titleRows": rows,
         "titleColumns": columns,
-    })
+    });
+    let others = [
+        ("areaOther", area_other),
+        ("titlesOther", titles_other),
+        ("breaksOther", more_rows || more_columns),
+    ];
+    for (key, _) in others.into_iter().filter(|o| o.1) {
+        out[key] = json!(true);
+    }
+    out
+}
+fn row_of(s: &str) -> Option<usize> {
+    s.parse().ok().filter(|n| (1..=1_048_576).contains(n))
+}
+fn column_of(s: &str) -> Option<usize> {
+    let letters = !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphabetic());
+    cell_at(&format!("{s}1")).filter(|_| letters).map(|c| c.1 + 1)
 }
 /// The left, middle and right text of a header. Nothing when it has fonts or pictures, which can't be shown here.
 fn sections(text: &str) -> Option<[String; 3]> {
