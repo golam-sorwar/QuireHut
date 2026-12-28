@@ -81,6 +81,48 @@ fn a_command_copied_from_a_browser_is_read_without_its_cookies() {
 }
 
 #[test]
+fn a_command_keeps_what_a_shell_would_keep() {
+    let request = |text: &str| read(text)["project"]["requests"][0].clone();
+    // A backslash between double quotes only escapes a few characters.
+    let r = request(r#"curl "http://localhost/a?x=2#part" -H "X-Path: C:\data\n" -d "{\"re\":\"\\\\d \$1\"}""#);
+    assert_eq!(r["headers"][0]["value"], r"C:\data\n");
+    assert_eq!(r["body"], r#"{"re":"\\d $1"}"#);
+    assert_eq!(r["address"], "http://localhost/a");
+    assert_eq!(r["query"], json!([{"kind":"plain","name":"x","value":"2"}]));
+    assert_eq!(
+        request("curl 'http://localhost/a#top'")["address"],
+        "http://localhost/a"
+    );
+    let r = request(r"curl.exe -sSLXPUT http://localhost/a -HX-Name:x --data-raw $'it\'s \u0021 caf\xc3\xa9\n'");
+    assert_eq!(r["method"], "PUT");
+    assert_eq!(r["headers"][0]["value"], "x");
+    assert_eq!(r["body"], "it's ! café\n");
+    // A value that looks like joined options stays a value.
+    assert_eq!(request("curl -X POST -d -sSL http://localhost/a")["body"], "-sSL");
+    for text in [
+        "curl -sZ http://localhost/",
+        r"curl $'http://localhost/\x00'",
+        "curl $'http://localhost/",
+        "curling http://localhost/",
+    ] {
+        refused(text)
+    }
+}
+
+#[test]
+fn a_command_that_skips_certificate_checks_says_that_they_stay() {
+    for option in ["-k", "--insecure", "-skL"] {
+        let result = read(&format!("curl {option} https://localhost/a"));
+        assert_eq!(
+            result["warnings"],
+            json!(["The option -k was left out. Certificates are still checked."])
+        );
+        assert!(!result["project"].to_string().contains("insecure"));
+    }
+    assert_eq!(read("curl https://localhost/a")["warnings"], json!([]));
+}
+
+#[test]
 fn openapi_json_and_bounded_yaml_are_read_without_resolving_references() {
     let p = read(
         r#"{"openapi":"3.1.0","paths":{"/books/{id}":{"get":{"summary":"Get book","tags":["Books"],"parameters":[{"in":"query","name":"limit","example":20}]}}}}"#,
