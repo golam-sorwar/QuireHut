@@ -10,14 +10,15 @@ import {
   isPaused,
   isTrustedLogin,
   owner,
-  pauseVariable,
+  readPauseVariable,
+  refreshPause,
   repo,
   squashFits,
   squashMessage,
   squashTitle,
 } from './automation-policy.mjs';
 
-export { owner, repo, squashMessage, squashTitle };
+export { owner, repo, readPauseVariable, refreshPause, squashMessage, squashTitle };
 export function gh(...args) {
   return execFileSync('gh', args, { encoding: 'utf8', timeout: 60000, maxBuffer: 8 << 20, stdio: ['pipe', 'pipe', 'inherit'] });
 }
@@ -32,43 +33,6 @@ export function api(path, body, method = body ? 'POST' : 'GET') {
     stdio: ['pipe', 'pipe', 'inherit'],
   });
   return output && JSON.parse(output);
-}
-
-function pauseToken(env = process.env) {
-  return env.QUIREHUT_VARIABLES_TOKEN || env.GH_TOKEN || env.GITHUB_TOKEN || '';
-}
-
-export function readPauseVariable(env = process.env) {
-  const token = pauseToken(env);
-  assert(token, 'The pause switch could not be read');
-  try {
-    const output = execFileSync('gh', ['api', 'repos/' + repo + '/actions/variables/' + pauseVariable], {
-      encoding: 'utf8',
-      timeout: 60000,
-      maxBuffer: 8 << 20,
-      env: { ...process.env, GH_TOKEN: token, GITHUB_TOKEN: token },
-      stdio: ['pipe', 'pipe', 'pipe'],
-    });
-    const variable = JSON.parse(output);
-    assert.equal(typeof variable?.value, 'string');
-    return variable.value;
-  } catch (error) {
-    const text = String(error.stderr ?? '') + String(error.stdout ?? '') + String(error.message ?? '');
-    if (/\b404\b/.test(text) || /Not Found/i.test(text)) return '';
-    throw new Error('The pause switch could not be read');
-  }
-}
-
-export function refreshPause(env = process.env, read = readPauseVariable) {
-  if (isOwnerLogin(env.GITHUB_ACTOR)) return env;
-  try {
-    env[pauseVariable] = read(env);
-    delete env.QUIREHUT_PAUSE_UNREADABLE;
-  } catch {
-    env.QUIREHUT_PAUSE_UNREADABLE = 'true';
-  }
-  if (isPaused(env)) throw new Error('Automation is paused');
-  return env;
 }
 
 export function eligible(pr, sha, base, decision, run, jobs, env = process.env) {

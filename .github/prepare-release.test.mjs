@@ -832,7 +832,8 @@ test('waiting for CI holds no write access and does not block another release', 
   match(gate, /if: \$\{\{ inputs.draft && !inputs.publish \}\}/);
   match(gate, /scripts\/publish.sh --wait-ci/);
   match(gate, /permissions:\n      contents: read\n      actions: read\n    steps:/);
-  ok(!/write|concurrency|secrets\./.test(gate));
+  ok(!/contents: write|actions: write|concurrency/.test(gate));
+  match(gate, /QUIREHUT_VARIABLES_TOKEN: \$\{\{ secrets\.QUIREHUT_VARIABLES_TOKEN \}\}/);
   match(section('draft'), /needs: \[media, build, build-intel, build-windows, try-linux, try-windows, wait-for-ci\]/);
   const minutes = Number(gate.match(/timeout-minutes: (\d+)/)[1]);
   const script = Number(readFileSync('scripts/publish.sh', 'utf8').match(/date \+%s\) \+ (\d+) \* 3600/)[1]) * 60;

@@ -3,9 +3,18 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { currentPolicyRevision, isOwnerLogin, isPaused, isTrustedLogin, owner, repo } from './automation-policy.mjs';
+import {
+  currentPolicyRevision,
+  isOwnerLogin,
+  isPaused,
+  isTrustedLogin,
+  owner,
+  readPauseVariable,
+  refreshPause,
+  repo,
+} from './automation-policy.mjs';
 
-export function authorize(env, version, get) {
+export function authorize(env, version, get, readPause = readPauseVariable) {
   const sha = env.GITHUB_SHA;
   assert.equal(env.GITHUB_REPOSITORY, repo);
   assert.match(sha, /^[a-f0-9]{40}$/);
@@ -16,6 +25,7 @@ export function authorize(env, version, get) {
     assert(isTrustedLogin(env.GITHUB_ACTOR, env));
     const retry = ['2', '3', '4'].includes(env.GITHUB_RUN_ATTEMPT) && env.GITHUB_TRIGGERING_ACTOR === 'github-actions[bot]';
     assert(env.GITHUB_TRIGGERING_ACTOR === env.GITHUB_ACTOR || retry);
+    refreshPause(env, readPause, env.GITHUB_ACTOR);
     if (!isOwnerLogin(env.GITHUB_ACTOR)) assert(!isPaused(env), 'Automation is paused');
     assert(!env.CONTROLLER && !env.EXPECTED_SHA && !env.CI_RUN);
     assert.match(env.GITHUB_REF, /^refs\/heads\/(?:main|work\/[\w-][\w.-]*(?:\/[\w-][\w.-]*)*)$/);
@@ -48,6 +58,7 @@ export function authorize(env, version, get) {
   assert.equal(run.status, 'in_progress');
   assert.equal(run.head_branch, 'main');
   assert.equal(run.head_sha, sha);
+  refreshPause(env, readPause, run.actor.login);
   if (!isOwnerLogin(run.actor.login)) assert(!isPaused(env), 'Automation is paused');
   const prefix = 'Prepare v' + version + ' / publish ';
   if (env.PUBLISH === 'true') assert.equal(run.display_title, prefix + 'true');

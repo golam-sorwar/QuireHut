@@ -47,22 +47,25 @@ test('manual promotion is owner-only and automation must have explicit live auth
   authorize(env, version, get);
   env.QUIREHUT_SERVICE_IDENTITY = service;
   env.GITHUB_ACTOR = env.GITHUB_TRIGGERING_ACTOR = 'github-actions[bot]';
-  authorize(
-    env,
-    version,
-    (path) =>
-      path === 'actions/runs/9' ? { ...controller, actor: { login: service }, triggering_actor: { login: service } } : get(path),
+  const serviceRun = (path) =>
+    path === 'actions/runs/9' ? { ...controller, actor: { login: service }, triggering_actor: { login: service } } : get(path);
+  authorize(env, version, serviceRun, () => 'false');
+  env.QUIREHUT_AUTOMATION_PAUSED = 'false';
+  assert.throws(() => authorize(env, version, serviceRun, () => 'true'), /paused/);
+  assert.throws(
+    () =>
+      authorize(env, version, serviceRun, () => {
+        throw new Error('unreadable');
+      }),
+    /paused/,
   );
   env.QUIREHUT_AUTOMATION_PAUSED = 'true';
-  assert.throws(() =>
-    authorize(
-      env,
-      version,
-      (path) =>
-        path === 'actions/runs/9' ? { ...controller, actor: { login: service }, triggering_actor: { login: service } } : get(path),
-    ),
-  );
+  assert.throws(() => authorize(env, version, serviceRun, () => 'true'), /paused/);
   delete env.QUIREHUT_AUTOMATION_PAUSED;
+  delete env.QUIREHUT_PAUSE_UNREADABLE;
+  authorize(env, version, get, () => {
+    throw new Error('owner emergency path');
+  });
   delete env.QUIREHUT_SERVICE_IDENTITY;
   for (const change of [
     { status: 'completed' },

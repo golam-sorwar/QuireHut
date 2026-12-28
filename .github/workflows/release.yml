@@ -104,6 +104,7 @@ jobs:
       - name: Verify the trusted identity and selected commit
         env:
           GH_TOKEN: ${{ github.token }}
+          QUIREHUT_VARIABLES_TOKEN: ${{ secrets.QUIREHUT_VARIABLES_TOKEN }}
           QUIREHUT_AUTOMATION_PAUSED: ${{ vars.QUIREHUT_AUTOMATION_PAUSED }}
           QUIREHUT_SERVICE_IDENTITY: ${{ vars.QUIREHUT_SERVICE_IDENTITY }}
           QUIREHUT_POLICY_REVISION: ${{ vars.QUIREHUT_POLICY_REVISION }}
@@ -115,6 +116,10 @@ jobs:
         run: scripts/publish.sh ${{ inputs.publish && '--check-publish' || '--check-draft' }}
         env:
           GH_TOKEN: ${{ github.token }}
+          QUIREHUT_VARIABLES_TOKEN: ${{ secrets.QUIREHUT_VARIABLES_TOKEN }}
+          QUIREHUT_AUTOMATION_PAUSED: ${{ vars.QUIREHUT_AUTOMATION_PAUSED }}
+          QUIREHUT_SERVICE_IDENTITY: ${{ vars.QUIREHUT_SERVICE_IDENTITY }}
+          QUIREHUT_POLICY_REVISION: ${{ vars.QUIREHUT_POLICY_REVISION }}
           PROMOTE_RUN_ID: ${{ inputs.promote_run_id }}
           PROMOTE_RUN_ATTEMPT: ${{ inputs.promote_run_attempt }}
           PROMOTE_SHA: ${{ inputs.promote_sha }}
@@ -645,6 +650,10 @@ jobs:
         run: scripts/publish.sh --wait-ci
         env:
           GH_TOKEN: ${{ github.token }}
+          QUIREHUT_VARIABLES_TOKEN: ${{ secrets.QUIREHUT_VARIABLES_TOKEN }}
+          QUIREHUT_AUTOMATION_PAUSED: ${{ vars.QUIREHUT_AUTOMATION_PAUSED }}
+          QUIREHUT_SERVICE_IDENTITY: ${{ vars.QUIREHUT_SERVICE_IDENTITY }}
+          QUIREHUT_POLICY_REVISION: ${{ vars.QUIREHUT_POLICY_REVISION }}
       - name: Leave the CI check of a manual draft to its publication
         if: inputs.controller == ''
         run: echo "This draft was started by hand. Its CI run is checked before publication." >> "$GITHUB_STEP_SUMMARY"
@@ -692,6 +701,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
         env:
           GH_TOKEN: ${{ github.token }}
+          QUIREHUT_VARIABLES_TOKEN: ${{ secrets.QUIREHUT_VARIABLES_TOKEN }}
           QUIREHUT_AUTOMATION_PAUSED: ${{ vars.QUIREHUT_AUTOMATION_PAUSED }}
           QUIREHUT_SERVICE_IDENTITY: ${{ vars.QUIREHUT_SERVICE_IDENTITY }}
           QUIREHUT_POLICY_REVISION: ${{ vars.QUIREHUT_POLICY_REVISION }}
@@ -831,6 +841,7 @@ jobs:
       - name: Verify draft contents and promote without rebuilding
         env:
           GH_TOKEN: ${{ github.token }}
+          QUIREHUT_VARIABLES_TOKEN: ${{ secrets.QUIREHUT_VARIABLES_TOKEN }}
           QUIREHUT_AUTOMATION_PAUSED: ${{ vars.QUIREHUT_AUTOMATION_PAUSED }}
           QUIREHUT_SERVICE_IDENTITY: ${{ vars.QUIREHUT_SERVICE_IDENTITY }}
           QUIREHUT_POLICY_REVISION: ${{ vars.QUIREHUT_POLICY_REVISION }}

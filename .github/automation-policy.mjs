@@ -1,6 +1,7 @@
 // Trusted identities, pause state and policy revision come from repository variables or this
 // default-branch module. A feature pull request cannot change those variables.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
 export const repo = 'golam-sorwar/QuireHut';
@@ -50,6 +51,43 @@ export function isPaused(env = process.env) {
   const value = String(raw).trim().toLowerCase();
   if (value.startsWith('${{')) return true;
   return !unpaused.has(value);
+}
+
+function pauseToken(env = process.env) {
+  return env.QUIREHUT_VARIABLES_TOKEN || env.GH_TOKEN || env.GITHUB_TOKEN || '';
+}
+
+export function readPauseVariable(env = process.env) {
+  const token = pauseToken(env);
+  assert(token, 'The pause switch could not be read');
+  try {
+    const output = execFileSync('gh', ['api', 'repos/' + repo + '/actions/variables/' + pauseVariable], {
+      encoding: 'utf8',
+      timeout: 60000,
+      maxBuffer: 8 << 20,
+      env: { ...process.env, GH_TOKEN: token, GITHUB_TOKEN: token },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    const variable = JSON.parse(output);
+    assert.equal(typeof variable?.value, 'string');
+    return variable.value;
+  } catch (error) {
+    const text = String(error.stderr ?? '') + String(error.stdout ?? '') + String(error.message ?? '');
+    if (/\b404\b/.test(text) || /Not Found/i.test(text)) return '';
+    throw new Error('The pause switch could not be read');
+  }
+}
+
+export function refreshPause(env = process.env, read = readPauseVariable, actor = env.GITHUB_ACTOR) {
+  if (isOwnerLogin(actor)) return env;
+  try {
+    env[pauseVariable] = read(env);
+    delete env.QUIREHUT_PAUSE_UNREADABLE;
+  } catch {
+    env.QUIREHUT_PAUSE_UNREADABLE = 'true';
+  }
+  if (isPaused(env)) throw new Error('Automation is paused');
+  return env;
 }
 
 export function currentPolicyRevision(env = process.env) {
