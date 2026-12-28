@@ -5,10 +5,10 @@ use serde_json::{json, Value};
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
-struct Folder(PathBuf);
+struct Folder(PathBuf, Arc<Mutex<Vec<Event>>>);
 impl Shell for Folder {
     fn pick_folder(&self) -> Option<PathBuf> {
         Some(self.0.clone())
@@ -31,12 +31,15 @@ impl Shell for Folder {
     fn open_website(&self) -> std::io::Result<()> {
         unreachable!()
     }
-    fn emit(&self, _: Event) {}
+    fn emit(&self, event: Event) {
+        self.1.lock().unwrap().push(event);
+    }
 }
 
 struct Book {
     broker: Arc<Broker>,
     folder: PathBuf,
+    events: Arc<Mutex<Vec<Event>>>,
 }
 impl Book {
     fn new(dir: &Path) -> Self {
@@ -48,8 +51,10 @@ impl Book {
             cache: dir.join("cache"),
             version: "test".into(),
         };
-        let broker = Broker::new(Arc::new(Folder(folder.clone())), places).unwrap();
-        Self { broker, folder }
+        let events = Arc::default();
+        let shell = Folder(folder.clone(), Arc::clone(&events));
+        let broker = Broker::new(Arc::new(shell), places).unwrap();
+        Self { broker, folder, events }
     }
     fn ask(&self, ask: Value) -> Result<Value> {
         let command = serde_json::from_value(json!({"do":"notebook","ask":ask})).unwrap();
@@ -211,6 +216,47 @@ fn only_generated_picture_references_work() {
     assert!(!dir.path().join("Outside.md").exists());
 }
 
+#[test]
+fn a_dropped_picture_is_copied_and_anything_else_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = Book::new(dir.path());
+    app.choose();
+    let drop = |name: &str, bytes: &[u8]| {
+        fs::write(dir.path().join(name), bytes).unwrap();
+        app.broker.dropped(vec![dir.path().join(name)]);
+        let last = serde_json::to_value(app.events.lock().unwrap().last().unwrap()).unwrap();
+        let handle = find(&last, "handle").unwrap();
+        (json!({"act":"keepPicture","handle":handle}), dir.path().join(name))
+    };
+    let png = b"\x89PNG\r\n\x1a\nrest";
+    let (ask, from) = drop("Bed.png", png);
+    let kept = app.ask(ask).unwrap();
+    assert!(kept.as_str().unwrap().starts_with("assets/"));
+    assert_eq!(fs::read(app.folder.join(kept.as_str().unwrap())).unwrap(), png);
+    assert_eq!(fs::read(from).unwrap(), png);
+    assert!(app.ask(drop("Words.png", b"<svg onload='x'/>").0).is_err());
+    let mut large = png.to_vec();
+    large.resize((8 << 20) + 1, 0);
+    assert!(app.ask(drop("Large.png", &large).0).is_err());
+    // A file that became another one since it was dropped is not taken.
+    let (ask, from) = drop("Changed.png", png);
+    fs::write(&from, b"\x89PNG\r\n\x1a\nother words").unwrap();
+    assert!(app.ask(ask).is_err());
+    assert!(app.ask(json!({"act":"keepPicture","handle":"/etc/hostname"})).is_err());
+    assert_eq!(fs::read_dir(app.folder.join("assets")).unwrap().count(), 1);
+}
+
+fn find(value: &Value, key: &str) -> Option<Value> {
+    match value {
+        Value::Object(map) => map
+            .get(key)
+            .cloned()
+            .or_else(|| map.values().find_map(|v| find(v, key))),
+        Value::Array(list) => list.iter().find_map(|v| find(v, key)),
+        _ => None,
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn symlinks_and_read_only_folders_are_never_written_through() {
@@ -263,7 +309,7 @@ fn an_interrupted_replace_keeps_both_the_staged_text_and_the_original() {
 }
 
 #[test]
-fn editing_imported_markdown_preserves_the_original_and_marks_the_copy_with_an_open_header() {
+fn a_change_to_a_note_of_another_program_stays_in_its_file_and_keeps_the_first_text() {
     let dir = tempfile::tempdir().unwrap();
     let app = Book::new(dir.path());
     let original = "---\ntitle: Rain\n---\n\n**Very wet**";
@@ -271,16 +317,224 @@ fn editing_imported_markdown_preserves_the_original_and_marks_the_copy_with_an_o
     fs::write(&path, original).unwrap();
     let mut note = app.read(&app.choose()["notes"][0]).unwrap();
     assert_eq!(note["text"], original);
-    note["text"] = json!("On Monday");
-    let changed = app.save(&note).unwrap();
-    assert_ne!(changed["id"], note["id"]);
-    assert_eq!(app.read(&note).unwrap()["text"], original);
-    assert_eq!(fs::read_to_string(path).unwrap(), original);
-    let source = fs::read_to_string(app.folder.join("Weather (2).md")).unwrap();
+    let id = note["id"].clone();
+    for i in 0..60 {
+        note["text"] = json!(format!("---\ntitle: Rain\n---\n\nOn day {i}"));
+        note = app.save(&note).unwrap();
+        assert_eq!(note["id"], id);
+    }
+    // Our line stands among those of the other program, which still finds its own.
+    let source = fs::read_to_string(&path).unwrap();
     assert!(!source.to_ascii_lowercase().contains("quirehut"));
-    assert!(source.starts_with("---\nnote: {"));
-    assert!(source.contains(changed["id"].as_str().unwrap()));
-    assert_eq!(app.read(&changed).unwrap()["text"], "On Monday");
+    assert!(source.starts_with("---\nnote: {\"id\":"));
+    assert!(source.ends_with("}\ntitle: Rain\n---\n\nOn day 59"));
+    let left = || {
+        fs::read_dir(&app.folder)
+            .unwrap()
+            .filter(|f| f.as_ref().unwrap().path().extension().is_some())
+            .count()
+    };
+    assert_eq!(left(), 1);
+    // Many later versions never push out the text from before the first change.
+    let versions = app.ask(json!({"act":"versions","id":id})).unwrap();
+    let first = versions.as_array().unwrap().last().unwrap()["key"].clone();
+    let mut old = app.ask(json!({"act":"readVersion","id":id,"key":first})).unwrap();
+    assert_eq!(old["text"], original);
+    old["revision"] = note["revision"].clone();
+    assert_eq!(app.save(&old).unwrap()["text"], original);
+    assert_eq!(left(), 1);
+}
+
+#[test]
+fn a_thousand_foreign_notes_stay_a_thousand_files_with_their_words() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = Book::new(dir.path());
+    let text = |i: usize| match i % 5 {
+        0 => format!("# Note {i}\r\n\r\nWords\r\n"),
+        1 => format!("---\r\ntags: [a]\r\n---\r\nWords {i}"),
+        2 => format!("---\n---\nWords {i}\n"),
+        3 => format!("---\nnote: mine\n---\nWords {i}\n"),
+        _ => format!("\u{feff}Words {i}"),
+    };
+    for i in 0..1000 {
+        fs::write(app.folder.join(format!("Note {i}.md")), text(i)).unwrap();
+    }
+    for item in app.choose()["notes"].as_array().unwrap() {
+        let mut note = app.read(item).unwrap();
+        note["text"] = json!(format!("{}!", note["text"].as_str().unwrap()));
+        let saved = app.save(&note).unwrap();
+        assert_eq!((&saved["id"], &saved["text"]), (&note["id"], &note["text"]));
+    }
+    let files = fs::read_dir(&app.folder)
+        .unwrap()
+        .filter(|f| f.as_ref().unwrap().file_type().unwrap().is_file());
+    assert_eq!(files.count(), 1000);
+    let again = Book::new(dir.path());
+    for item in again.ask(json!({"act":"list"})).unwrap()["notes"].as_array().unwrap() {
+        let i = item["title"].as_str().unwrap()["Note ".len()..].parse().unwrap();
+        assert_eq!(again.read(item).unwrap()["text"], format!("{}!", text(i)));
+        let source = fs::read_to_string(again.folder.join(format!("Note {i}.md"))).unwrap();
+        assert_eq!(source.contains("\r\n"), i % 5 < 2);
+        assert_eq!(
+            source.replace("\r\n", "").contains('\n'),
+            i % 5 > 1,
+            "one kind of line end"
+        );
+    }
+}
+
+#[test]
+fn one_file_that_cannot_be_read_does_not_hide_the_others() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = Book::new(dir.path());
+    app.choose();
+    let note = app.save(&draft("Cart")).unwrap();
+    fs::copy(app.folder.join("Cart.md"), app.folder.join("A.md")).unwrap();
+    fs::write(app.folder.join("Broken.md"), [0xff, 0xfe, 0]).unwrap();
+    fs::write(app.folder.join("Fine.md"), "Words").unwrap();
+    let list = app.ask(json!({"act":"list"})).unwrap();
+    assert_eq!(list["unread"], 2);
+    assert_eq!(list["notes"].as_array().unwrap().len(), 2);
+    // The note that was there first is still the one that is written, never its copy.
+    assert_eq!(app.save(&note).unwrap()["id"], note["id"]);
+    assert_eq!(list["facts"][note["id"].as_str().unwrap()], json!({"open":1,"done":1}));
+}
+
+#[test]
+fn a_changed_file_is_read_again_and_an_unchanged_one_is_not_needed() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = Book::new(dir.path());
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+    let write = |name: &str, text: &str, back: u64| {
+        fs::write(app.folder.join(name), text).unwrap();
+        let file = fs::File::options().write(true).open(app.folder.join(name)).unwrap();
+        file.set_modified(old - std::time::Duration::from_secs(back)).unwrap();
+    };
+    write("One.md", "first", 0);
+    write("Two.md", "other", 0);
+    app.choose();
+    write("One.md", "again", 1);
+    let find = |q: &str| app.ask(json!({"act":"search","query":q})).unwrap()["notes"].clone();
+    app.ask(json!({"act":"list"})).unwrap();
+    assert_eq!(find("again")[0]["title"], "One");
+    assert_eq!(find("first"), json!([]));
+    assert_eq!(find("other")[0]["title"], "Two");
+    fs::remove_file(app.folder.join("Two.md")).unwrap();
+    app.ask(json!({"act":"list"})).unwrap();
+    assert_eq!(find("other"), json!([]));
+}
+
+#[test]
+fn a_new_title_keeps_the_links_to_a_note_and_only_those() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = Book::new(dir.path());
+    app.choose();
+    let make = |title: &str, text: &str, links: Value| {
+        let mut n = draft(title);
+        n["text"] = json!(text);
+        n["links"] = links;
+        app.save(&n).unwrap()
+    };
+    let to = |note: &Value, alias: &str| json!(json!({"version":1,"note":note["id"],"alias":alias}).to_string());
+    let mut plan = make("Plan", "Words", json!([]));
+    let free = make("Free", "See [[plan]] and [[Plan|this]]", json!([]));
+    let known = make("Known", "See [[Plan#Day]]", json!([to(&plan, "Plan#Day"), "other"]));
+    let other = make("Other", "x", json!([]));
+    let elsewhere = make("Elsewhere", "[[Plan]]", json!([to(&other, "Plan")]));
+    plan["title"] = json!("Big plan");
+    plan = app.save(&plan).unwrap();
+    let relink = |from: &str, to: &str| {
+        app.ask(json!({"act":"relink","id":plan["id"],"from":from,"to":to}))
+            .unwrap()
+    };
+    let done = relink("Plan", "Big plan");
+    assert_eq!(
+        (done["changed"].as_array().unwrap().len(), &done["failed"]),
+        (2, &json!(0))
+    );
+    assert_eq!(
+        app.read(&free).unwrap()["text"],
+        "See [[Big plan]] and [[Big plan|this]]"
+    );
+    let known = app.read(&known).unwrap();
+    assert_eq!(known["text"], "See [[Big plan#Day]]");
+    assert_eq!(known["links"][0], to(&plan, "Big plan#Day"));
+    assert_eq!(known["links"][1], "other");
+    assert_eq!(app.read(&elsewhere).unwrap()["text"], "[[Plan]]");
+    // The earlier words are in the history like after any change.
+    let versions = app.ask(json!({"act":"versions","id":known["id"]})).unwrap();
+    assert_eq!(versions.as_array().unwrap().len(), 1);
+    // With two notes of one title nobody can say which one a link means.
+    make("Big plan", "y", json!([]));
+    assert_eq!(relink("Big plan", "Bad ]] name")["changed"], json!([]));
+    assert_eq!(relink("Big plan", "Small plan")["changed"], json!([known["id"]]));
+    assert_eq!(
+        app.read(&free).unwrap()["text"],
+        "See [[Big plan]] and [[Big plan|this]]"
+    );
+}
+
+#[test]
+fn several_notes_come_in_one_answer_of_a_limited_size() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = Book::new(dir.path());
+    app.choose();
+    let mut ids = vec![];
+    for i in 0..6 {
+        let mut n = draft(&format!("{i}"));
+        n["text"] = json!("x".repeat(1 << 20));
+        ids.push(app.save(&n).unwrap()["id"].clone());
+    }
+    let many = |ids: &[Value]| app.ask(json!({"act":"readMany","ids":ids}));
+    let first = many(&ids).unwrap().as_array().unwrap().len();
+    assert!((4..6).contains(&first));
+    assert_eq!(many(&ids[first..]).unwrap()[0]["id"], ids[first]);
+    assert!(many(&[json!("../x")]).is_err());
+}
+
+/// The system stops every write past a size, as a full disk does in the middle of a file.
+#[cfg(unix)]
+#[test]
+fn a_full_disk_keeps_the_note_its_versions_and_leaves_no_rest() {
+    const CHILD: &str = "QUIREHUT_TEST_FULL_DISK";
+    if let Some(dir) = std::env::var_os(CHILD) {
+        let app = Book::new(Path::new(&dir));
+        let mut note = app.ask(json!({"act":"list"})).unwrap()["notes"][0].clone();
+        note = app.read(&note).unwrap();
+        for add in ["new words ".repeat(20_000), "y".repeat(1 << 20)] {
+            note["text"] = json!(add);
+            assert!(app.save(&note).is_err());
+        }
+        assert!(app
+            .save(
+                &json!({"title":"More","id":"","revision":"","text":"z".repeat(1 << 20),"modified":0,
+            "tags":[],"pinned":false,"links":[]})
+            )
+            .is_err());
+        note["text"] = json!("short");
+        assert_eq!(app.save(&note).unwrap()["text"], "short");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let app = Book::new(dir.path());
+    app.choose();
+    let note = app.save(&draft("Kitchen")).unwrap();
+    let out = std::process::Command::new("sh")
+        .args(["-c", "trap '' XFSZ; ulimit -f 64; exec \"$0\" \"$@\""])
+        .arg(std::env::current_exe().unwrap())
+        .args(["--exact", "a_full_disk_keeps_the_note_its_versions_and_leaves_no_rest"])
+        .env(CHILD, dir.path())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+    let names: Vec<_> = fs::read_dir(&app.folder)
+        .unwrap()
+        .map(|f| f.unwrap().file_name().into_string().unwrap())
+        .filter(|n| n != ".versions")
+        .collect();
+    assert_eq!(names, ["Kitchen.md"]);
+    let versions = fs::read_dir(app.folder.join(".versions").join(note["id"].as_str().unwrap())).unwrap();
+    assert_eq!(versions.count(), 1, "only the text that was replaced");
 }
 
 #[test]

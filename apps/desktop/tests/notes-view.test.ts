@@ -40,6 +40,8 @@ const saves: NoteFile[] = [];
 let list: NoteFile[], deleted: NoteFile[];
 const cleanup: (() => void)[] = [];
 beforeEach(() => {
+  // These tests write into the source. What the finished look does is in notes-finished.test.ts.
+  localStorage.setItem('quirehut-studio-layout', JSON.stringify({ 'notes.source': true }));
   list = [note];
   deleted = [];
   saves.length = 0;
@@ -91,6 +93,24 @@ async function setup(extra = {}) {
   return { wrapper, click };
 }
 describe('the notebook', () => {
+  it('leaves a menu open that was opened while a new note was still being made', async () => {
+    const { wrapper } = await setup();
+    let go = () => {};
+    send.mockImplementation(async (name, { ask }) => {
+      if (name === 'markdown' && ask.act === 'new') await new Promise<void>((ok) => (go = ok));
+      return name === 'markdown' ? markdown(ask) : book(ask);
+    });
+    const title = wrapper.get<HTMLElement>('[data-title="View"]');
+    await wrapper.get('.main-actions .primary').trigger('click');
+    title.element.focus();
+    await title.trigger('click');
+    await vi.waitFor(() => expect(send.mock.lastCall![1].ask.act).toBe('new'));
+    go();
+    await flushPromises();
+    expect(wrapper.get('[aria-label="Title"]').element).toHaveProperty('value', '');
+    expect(title.attributes('aria-expanded')).toBe('true');
+    expect(document.activeElement?.closest('.menu')).toBeTruthy();
+  });
   it('lets the user choose a folder, then puts the cursor in a new note without asking for a title', async () => {
     book.mockReturnValueOnce(null);
     const { wrapper, click } = await setup({ newNote: true });

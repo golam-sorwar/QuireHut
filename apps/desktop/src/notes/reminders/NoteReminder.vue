@@ -8,6 +8,7 @@ import { localDate, scheduled } from '../dates';
 import { alerts, saveReminder, due, upcomingDates } from './schedule';
 import { decodeLink, label, type Place } from '../links/place';
 import { reminderLabel } from '../organize';
+import { ofTask } from './tasks';
 import DueList from './DueList.vue';
 const props = defineProps<{ note: NoteFile | null; save: () => Promise<boolean> }>();
 const emit = defineEmits<{ due: [ids: string[]]; done: [ids: string[]] }>();
@@ -26,7 +27,9 @@ watch(
   { immediate: true },
 );
 const places = computed(() => props.note?.links.map(decodeLink).filter((p): p is Place => !!p) ?? []);
-const current = computed(() => alerts.value.find((r) => r.note === props.note?.id && r.state !== 'done'));
+const own = computed(() => alerts.value.filter((r) => r.note === props.note?.id && r.state !== 'done'));
+/** A line in a note can have its own alert. The one of the whole note comes first. */
+const current = computed(() => own.value.find((r) => !ofTask(r)));
 const draft = ref<Reminder | null>(null),
   busy = ref(false);
 function choice(day: number) {
@@ -35,6 +38,9 @@ function choice(day: number) {
   const today = localDate(Date.now(), r.zone);
   r.date = new Date(Date.parse(today + 'T00:00:00Z') + day * 86400000).toISOString().slice(0, 10);
   r.time = day === 0 ? '15:00' : null;
+}
+async function change(r: Reminder) {
+  if (await props.save()) draft.value = { ...r };
 }
 async function open(key?: string) {
   if (!props.note || !(await props.save())) return;
@@ -91,9 +97,12 @@ async function submit() {
 defineExpose({ open });
 </script>
 <template>
-  <div v-if="note && current" class="remind">
-    <button type="button" class="btn quiet" :disabled="!note.id && !note.title && !note.text" @click="open()">
+  <div v-if="note && own.length" class="remind">
+    <button v-if="current" type="button" class="btn quiet" :disabled="!note.id && !note.title && !note.text" @click="open()">
       {{ reminderLabel(current) }} · {{ current.repeat.charAt(0).toUpperCase() + current.repeat.slice(1) }}
+    </button>
+    <button v-for="r in own.filter(ofTask)" :key="r.id" type="button" class="btn quiet clip" @click="change(r)">
+      {{ reminderLabel(r) }} · {{ r.title }}
     </button>
     <DueList v-if="note.id" :note="note.id" />
   </div>

@@ -130,7 +130,7 @@ A **Largest file allowed** that you set is never exceeded. If a picture can't be
 | Task calendars | 2,097,152 bytes per file | Split the calendar |
 | Notebook | 20,000 notes and 134,217,728 bytes | Move older notes to another folder |
 | One note | 2,097,152 bytes of text | Split the note |
-| Pasted picture | 8,388,608 bytes | Reduce the picture first |
+| Pasted or dropped picture | 8,388,608 bytes | Reduce the picture first |
 | Reminders | 10,000 | Reuse an existing reminder |
 | Spreadsheet used to fill forms | 64 MB, about a million rows | Split the file |
 | Long numbers in Excel | 15 digits | Longer ones are kept as text, so no digit is lost |

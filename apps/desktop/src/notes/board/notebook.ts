@@ -2,6 +2,8 @@ import { onBeforeUnmount, onMounted, ref, shallowRef } from 'vue';
 import type { NoteFile } from '@/bindings/NoteFile';
 import { useVisible } from '@/lib/shortcuts';
 import { notebook, problem, type NoteList } from '../notebook';
+import { report } from '@/lib/store';
+import { matchTasks } from '../reminders/tasks';
 import { readTasks, update, lineEnd, type Task, type Entry } from './tasks';
 
 export function useTasks(listed: (book: NoteList) => void) {
@@ -28,24 +30,36 @@ export function useTasks(listed: (book: NoteList) => void) {
     try {
       const book = await notebook<NoteList>({ act: 'list' });
       const fresh = new Map<string, { revision: string; tasks: Task[] }>();
+      const wanted: string[] = [];
+      for (const n of book.notes) {
+        const item = cached.get(n.id),
+          fact = book.facts?.[n.id];
+        if (item?.revision === n.revision) fresh.set(n.id, item);
+        // The list knows which notes have tasks. Only those are read.
+        else if (!book.facts || fact?.open || fact?.done) wanted.push(n.id);
+      }
+      const known = (n: NoteFile) => fresh.set(n.id, { revision: n.revision, tasks: readTasks(n) });
       let cursor = 0;
       async function load() {
         while (active && mine === sequence) {
-          const n = book.notes[cursor++];
-          if (!n) return;
-          let item = cached.get(n.id);
-          if (item?.revision !== n.revision) {
-            const full = await notebook<NoteFile>({ act: 'read', id: n.id });
-            item = { revision: full.revision, tasks: readTasks(full) };
-          }
-          fresh.set(n.id, item);
+          const id = wanted[cursor++];
+          if (id === undefined) return;
+          known(await notebook<NoteFile>({ act: 'read', id }));
         }
       }
-      await Promise.all(Array.from({ length: Math.min(4, book.notes.length) }, load));
+      if (!book.facts) await Promise.all(Array.from({ length: Math.min(4, wanted.length) }, load));
+      else
+        while (cursor < wanted.length && active && mine === sequence) {
+          // An answer has a limited size, so it can end before the last note that was asked for.
+          const some = await notebook<NoteFile[]>({ act: 'readMany', ids: wanted.slice(cursor, cursor + 200) });
+          if (!some.length) break;
+          some.forEach(known);
+          cursor += some.length;
+        }
       if (!active || mine !== sequence) return;
       cached = fresh;
       notes.value = book.notes;
-      tasks.value = notes.value.flatMap((n) => cached.get(n.id)?.tasks ?? []);
+      tasks.value = notes.value.flatMap((n) => fresh.get(n.id)?.tasks ?? []);
       listed(book);
     } catch (e) {
       if (mine === sequence) error.value = problem(e);
@@ -69,7 +83,8 @@ export function useTasks(listed: (book: NoteList) => void) {
     window.removeEventListener('focus', external);
   });
 
-  async function write(id: string, make: (n: NoteFile) => NoteFile, undoing = false) {
+  /** Gives the saved note. */
+  async function write(id: string, make: (n: NoteFile) => NoteFile, undoing = false, renamed?: { from: string; to: string }) {
     if (busy.value) return false;
     sequence++;
     loading.value = false;
@@ -81,7 +96,8 @@ export function useTasks(listed: (book: NoteList) => void) {
         : { id: '', title: '', text: '', revision: '', tags: [], pinned: false, links: [], modified: 0 };
       const output = make(before);
       const after = await notebook<NoteFile>({ act: 'save', note: output });
-      if (!active) return true;
+      void matchTasks(after, renamed).catch(report);
+      if (!active) return after;
       cached.set(after.id, { revision: after.revision, tasks: readTasks(after) });
       window.clearTimeout(undoTimer);
       restore.value = repeatMove.value = undefined;
@@ -95,7 +111,7 @@ export function useTasks(listed: (book: NoteList) => void) {
           }, 5000);
         }
       }
-      return true;
+      return after;
     } catch (e) {
       error.value = e instanceof Error ? e.message : problem(e);
       return false;
@@ -105,7 +121,8 @@ export function useTasks(listed: (book: NoteList) => void) {
     }
   }
   function change(task: Task, changes: Partial<Entry>) {
-    return write(task.note, (n) => update(n, task, changes));
+    const renamed = changes.title === undefined ? undefined : { from: task.title, to: changes.title };
+    return write(task.note, (n) => update(n, task, changes), false, renamed);
   }
   function append(id: string, title: string, text: string) {
     return write(id, (n) => {

@@ -1,19 +1,58 @@
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, ref, shallowRef } from 'vue';
 import AppIcon from '@/components/AppIcon.vue';
+import DueList from '../reminders/DueList.vue';
 import { groups, shift, type Task, type Entry } from '../board/tasks';
 const props = defineProps<{ tasks: Task[]; now: string }>();
 const emit = defineEmits<{ change: [Task, Partial<Entry>]; open: [string]; edit: [Task] }>();
 const days = computed(() => groups(props.tasks, props.now));
+/** Very long groups come in parts, so that thousands of tasks open as fast as ten. */
+const most = ref(100);
+const dragged = shallowRef<Task>(),
+  over = ref('');
+const dateOf = (name: string) => (name === 'Today' ? props.now : name === 'Tomorrow' ? shift(props.now, 1) : '');
+function hover(e: DragEvent, name: string) {
+  if (!dragged.value || !dateOf(name)) return;
+  e.preventDefault();
+  over.value = name;
+}
+function drop(name: string) {
+  const task = dragged.value,
+    date = dateOf(name);
+  dragged.value = undefined;
+  over.value = '';
+  if (task && date && task.date !== date) emit('change', task, { date });
+}
 </script>
 <template>
   <div class="agenda scroll" aria-label="Today">
-    <section v-for="group of days" :key="group.name">
+    <DueList class="alerts" />
+    <section
+      v-for="group of days"
+      :key="group.name"
+      :aria-label="group.name"
+      :class="{ over: over === group.name }"
+      @dragover="hover($event, group.name)"
+      @dragleave.self="over = ''"
+      @drop.prevent="drop(group.name)"
+    >
       <h2>
         {{ group.name }} <span class="muted">{{ group.tasks.length }}</span>
       </h2>
       <TransitionGroup name="leave">
-        <div v-for="task in group.tasks" :key="task.key" class="row task" :data-priority="task.priority">
+        <div
+          v-for="task in group.tasks.slice(0, most)"
+          :key="task.key"
+          class="row task"
+          :data-priority="task.priority"
+          draggable="true"
+          title="Drag to Today or Tomorrow"
+          @dragstart="dragged = task"
+          @dragend="
+            dragged = undefined;
+            over = '';
+          "
+        >
           <button
             type="button"
             class="btn quiet"
@@ -37,6 +76,7 @@ const days = computed(() => groups(props.tasks, props.now));
           </button>
         </div>
       </TransitionGroup>
+      <button v-if="group.tasks.length > most" type="button" class="btn wide" @click="most += 200">Show more tasks</button>
       <p v-if="!group.tasks.length" class="muted">{{ group.name === 'Overdue' ? 'Nothing overdue.' : 'No tasks scheduled.' }}</p>
     </section>
   </div>
@@ -51,6 +91,15 @@ const days = computed(() => groups(props.tasks, props.now));
 section {
   width: min(820px, 100%);
   margin: 0 auto 24px;
+}
+.alerts {
+  width: min(820px, 100%);
+  margin: 0 auto 24px;
+}
+.over {
+  outline: 2px dashed var(--warn);
+  outline-offset: 8px;
+  border-radius: var(--r);
 }
 h2 {
   display: flex;

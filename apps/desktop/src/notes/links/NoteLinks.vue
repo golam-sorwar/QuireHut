@@ -9,14 +9,14 @@ import { decodeLink, label, type Place } from './place';
 import LinkedTable from './LinkedTable.vue';
 import { picture } from './previews';
 
-const props = defineProps<LinkedNote>();
+const props = defineProps<LinkedNote & { /** Notes are offered at the cursor instead. */ quiet?: boolean }>();
 const emit = defineEmits<{ links: [links: string[]]; focus: []; open: [id: string] }>();
-const { targets, sources, matches, selected, select, key } = useWiki(
+const { targets, sources, matches, selected, select, key, pick } = useWiki(
   props,
   (links) => emit('links', links),
   () => emit('focus'),
 );
-defineExpose({ key });
+defineExpose({ key, pick });
 const places = computed(() =>
   props.note.links.flatMap((raw, index) => {
     const place = decodeLink(raw);
@@ -84,7 +84,7 @@ function remove(index: number, raw: string) {
 }
 </script>
 <template>
-  <section v-if="matches.length" class="linked choices" aria-label="Link to another note">
+  <section v-if="matches.length && !quiet" class="linked choices" aria-label="Link to another note">
     <h3>Link to another note</h3>
     <button
       v-for="(item, i) in matches"

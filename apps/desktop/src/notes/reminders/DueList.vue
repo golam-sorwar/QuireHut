@@ -1,5 +1,8 @@
 <script setup lang="ts">
-import { due, finish, later } from './schedule';
+import DropMenu from '@/components/work/DropMenu.vue';
+import AppIcon from '@/components/AppIcon.vue';
+import { due, later, tomorrow } from './schedule';
+import { finishBoth } from './tasks';
 import { openReminder, report } from '@/lib/store';
 import type { Reminder } from '@/bindings/Reminder';
 import type { NoteFile } from '@/bindings/NoteFile';
@@ -7,6 +10,11 @@ import { call } from '@/lib/bridge';
 import { decodeLink } from '../links/place';
 import { openLinked } from '../jump';
 defineProps<{ note?: string }>();
+const times = (r: Reminder) => [
+  { label: 'In 10 minutes', run: () => void later(r, Date.now(), 10).catch(report) },
+  { label: 'In 1 hour', run: () => void later(r).catch(report) },
+  { label: 'Tomorrow at ' + (r.time ?? '09:00'), run: () => void tomorrow(r).catch(report) },
+];
 async function follow(r: Reminder) {
   if (!r.note) return;
   if (r.place) {
@@ -29,7 +37,10 @@ async function follow(r: Reminder) {
       <span class="muted">{{ r.shown.at(-1) }} · {{ r.time ?? '09:00' }}</span>
       <button v-if="r.note" type="button" class="btn quiet" @click="follow(r)">Open</button>
       <button type="button" class="btn quiet" title="Remind me in one hour" @click="later(r).catch(report)">Later</button>
-      <button type="button" class="btn" @click="finish(r).catch(report)">Done</button>
+      <DropMenu label="Choose when to remind again" :items="times(r)"
+        ><template #trigger><AppIcon name="chevron-down" :size="14" /></template
+      ></DropMenu>
+      <button type="button" class="btn" @click="finishBoth(r).catch(report)">Done</button>
     </div>
   </section>
 </template>

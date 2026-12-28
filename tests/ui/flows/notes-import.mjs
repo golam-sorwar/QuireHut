@@ -40,6 +40,10 @@ with zipfile.ZipFile(sys.argv[1], 'x') as out:
   await answer(notebook);
   await enter('Choose a folder');
   await enter('New note');
+  // The menu offers this only once the note is open.
+  await view().getByRole('textbox', { name: 'Note text' }).waitFor();
+  await enter('View');
+  await enter('Show source');
   await body.fill('First draft');
   await keys.press('ControlOrMeta+s');
   await saved();

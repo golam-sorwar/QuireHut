@@ -7,15 +7,29 @@ import { explain } from '@/lib/format';
 import { ask, Desk } from '@/lib/markdown/desk';
 import { unsaved } from '@/lib/store';
 
+/** What a list knows about a note without opening it. */
+export interface Fact {
+  /** The first picture that is kept in the notebook. */
+  picture?: string;
+  open?: number;
+  done?: number;
+  /** The words around what was searched for. */
+  hit?: string;
+}
 export interface NoteList {
+  facts?: Record<string, Fact>;
+  /** Files that cannot be shown. */
+  unread?: number;
   folderName?: string;
   notes: NoteFile[];
   deleted: NoteFile[];
 }
 
 export const notebook = <T>(ask: NotebookAsk) => call('notebook', { ask }) as Promise<T>;
+/** Counts changes that were made to notes outside of the studio, so that an open note can look again. */
+export const touched = ref(0);
 export const problem = (e: unknown) => explain(asError(e)).title;
-export const nameOf = (note: NoteFile) => note.title.trim() || 'Untitled';
+export const nameOf = (note: Pick<NoteFile, 'title'>) => note.title.trim() || 'Untitled';
 
 export function useDraft(tab: string, saved: (note: NoteFile) => void) {
   const note = shallowRef<NoteFile>();
@@ -25,6 +39,16 @@ export function useDraft(tab: string, saved: (note: NoteFile) => void) {
   const saving = ref(false);
   const failure = ref('');
   const copied = ref(false);
+  /** What the file says after another program changed it while words here were not saved. */
+  const theirs = shallowRef<NoteFile>();
+  /** The note as it was last read or written, to tell a real change of the file from a touched one. */
+  let base: NoteFile | undefined;
+  const same = (a: NoteFile, b: NoteFile) =>
+    a.text === b.text &&
+    a.title === b.title &&
+    a.pinned === b.pinned &&
+    a.tags.join('\n') === b.tags.join('\n') &&
+    a.links.join('\n') === b.links.join('\n');
   const hasChanges = () => dirty.value || saving.value;
   unsaved.set(tab, hasChanges);
   let pending: Promise<boolean> | undefined;
@@ -61,6 +85,7 @@ export function useDraft(tab: string, saved: (note: NoteFile) => void) {
       void old.flush().finally(() => old.close());
     }
     copied.value = false;
+    theirs.value = base = undefined;
     note.value = undefined;
     desk.value = undefined;
     failure.value = '';
@@ -74,7 +99,7 @@ export function useDraft(tab: string, saved: (note: NoteFile) => void) {
     if (stopped) return editor.close();
     close();
     desk.value = editor;
-    note.value = next;
+    note.value = base = next;
     tags.value = next.tags.join(', ');
     editor.heard.add(() => change());
   }
@@ -92,8 +117,20 @@ export function useDraft(tab: string, saved: (note: NoteFile) => void) {
         const snapshot: NoteFile = { ...note.value, text: desk.value.lines.all() };
         if (copy) Object.assign(snapshot, { id: '', revision: '', modified: 0 });
         dirty.value = false;
-        const result = await notebook<NoteFile>({ act: 'save', note: snapshot, session: desk.value.session });
+        let result: NoteFile;
+        try {
+          result = await notebook<NoteFile>({ act: 'save', note: snapshot, session: desk.value.session });
+        } catch (e) {
+          if (stopped || copy || !snapshot.id || asError(e).code !== 'inputChanged' || !(await met(snapshot))) throw e;
+          if (theirs.value) {
+            dirty.value = true;
+            return false;
+          }
+          continue;
+        }
         if (stopped) return true;
+        base = result;
+        theirs.value = undefined;
         copy = false;
         const { id, revision, modified } = result;
         if (note.value.id && note.value.id !== id) copied.value = true;
@@ -110,6 +147,45 @@ export function useDraft(tab: string, saved: (note: NoteFile) => void) {
       saving.value = false;
     }
   }
+  /** Looks at the file that could not be replaced. Says whether it is known now what to do. */
+  async function met(mine: NoteFile) {
+    const file = await notebook<NoteFile>({ act: 'read', id: mine.id }).catch(() => undefined);
+    if (!file || !note.value || note.value.id !== mine.id || file.revision === mine.revision) return false;
+    if ((base && same(file, base)) || same(file, mine)) {
+      // Only its time or place on the disk changed. The words here go on from there.
+      note.value = { ...note.value, revision: file.revision };
+      dirty.value = true;
+    } else if (theirs.value?.revision !== file.revision) theirs.value = file;
+    return true;
+  }
+  /** Goes on with one of two versions. The other one is in the history afterwards, or in a note of its own. */
+  async function settle(which: 'mine' | 'theirs' | 'both') {
+    const file = theirs.value;
+    if (!file || !note.value) return false;
+    if (which === 'both') {
+      theirs.value = undefined;
+      dirty.value = true;
+      return save(true);
+    }
+    note.value = { ...note.value, revision: file.revision };
+    dirty.value = true;
+    if (!(await save())) return false;
+    theirs.value = undefined;
+    if (which === 'mine' || !note.value) return true;
+    const back = await notebook<NoteFile>({ act: 'save', note: { ...file, revision: note.value.revision } });
+    saved(back);
+    await edit(back);
+    return true;
+  }
+  /** Shows what another program wrote into the open note, as long as nothing here waits to be saved. */
+  async function look() {
+    const own = note.value;
+    if (!own?.id || hasChanges() || theirs.value) return;
+    const file = await notebook<NoteFile>({ act: 'read', id: own.id }).catch(() => undefined);
+    if (!file || note.value !== own || hasChanges() || file.revision === own.revision) return;
+    if (same(file, own)) note.value = base = { ...own, revision: file.revision, modified: file.modified };
+    else await edit(file);
+  }
   function save(copy = false): Promise<boolean> {
     pending ??= write(copy).finally(() => {
       pending = undefined;
@@ -121,5 +197,5 @@ export function useDraft(tab: string, saved: (note: NoteFile) => void) {
     close();
     if (unsaved.get(tab) === hasChanges) unsaved.delete(tab);
   });
-  return { note, desk, edit, close, change, save, saving, dirty, failure, copied, tags, setTags };
+  return { theirs, settle, look, note, desk, edit, close, change, save, saving, dirty, failure, copied, tags, setTags };
 }

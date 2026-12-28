@@ -3,6 +3,16 @@
 ## Unreleased
 
 - The four studios share one look: the same places for menus, tools and the status line, one colour for each studio, and tools that fold into **Show all tools** only when they do not fit.
+- Write in Notes & Reminders as you read: headings, lists, ticks, tables and pictures look finished while you type. **View → Show source** brings the signs back. Lines you don't touch stay exactly as they are in the file.
+- Type **/** in a note to insert a heading, list, table, picture or drawing, and **[[** to link another note. Tools appear above chosen words. Drag a paragraph or move it with **Alt** and the arrow keys.
+- A note made by another program is now changed in its own file. Its first text is kept in **Version history**.
+- When a note was changed outside, compare both versions and choose one, or keep both as two notes.
+- Rename a note and the links to it in your other notes follow. Search shows where your words are.
+- Sort and group the note list, see small pictures in it, use folders inside folders, and choose several notes to move, tag, pin, print or delete them together.
+- Add a task in one line, such as **Call Aoife tomorrow at 3, every week**. The date, time, repeat and reminder are filled in. Drag a task to another day. A tick finishes the reminder too, and the arrow beside **Later** offers several times.
+- Print a note or save it as PDF, Word, a web page or Markdown, with its pictures. Several chosen notes become one document.
+- Drop pictures and files into a note. New templates: shopping list, lesson and visit. Any note can serve as a template.
+- The board opens much faster in a notebook with thousands of notes.
 - Zoom sits at the bottom right in spreadsheets and Word copies. **Fit width** shows the whole width of a page. A page is made smaller by itself when the window is narrow.
 - API Studio has a slim bar for requests, environments, the mock server, live messages, sample data and history. **Try an example** gives a first answer on this computer. Paste a cURL command into the address to fill in a request.
 - Read an answer in API Studio as text, raw, as a table, as a page or as a list that folds. Search it, copy the path of an entry and compare it with an earlier answer or an example. The answer can stand beside or below the request.

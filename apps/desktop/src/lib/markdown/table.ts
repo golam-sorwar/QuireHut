@@ -63,7 +63,9 @@ export function around(l: Lines, line: number): Table | null {
       if (cells(l.text[i - 1]!).length === count && (count > 1 || l.text[i]!.includes('|'))) head = i - 1;
       break;
     }
-  if (head < 0 && divider(l.text[line + 1] ?? '') && cells(l.text[line]!).length === cells(l.text[line + 1]!).length) head = line;
+  // Without any pipe a line of dashes is an empty item or the line below a heading.
+  const next = l.text[line + 1] ?? '';
+  if (head < 0 && next.includes('|') && divider(next) && cells(l.text[line]!).length === cells(next).length) head = line;
   if (head < 0) return null;
   let to = head + 1;
   while (to + 1 < l.count && to - head < MOST_ROWS && rowLike(l.text[to + 1], lead)) to++;
