@@ -65,40 +65,77 @@ fn versions(sheets: &Layers) -> BTreeMap<String, u64> {
 }
 #[derive(Clone)]
 struct Movement {
-    step: Value,
+    /// One step, or all those of a recovery copy.
+    steps: Vec<Value>,
     /// Formulas of other sheets that changed: the sheet, the cell, and the formula before and after.
     formulas: Vec<(String, Key, Value, Value)>,
 }
 impl Movement {
+    /// The formulas that are kept for later stand elsewhere, or lead elsewhere, after a step of another sheet.
+    fn moved(&mut self, step: &Value, here: &str) -> Result<()> {
+        let mut next = vec![];
+        for (name, at, before, after) in std::mem::take(&mut self.formulas) {
+            if name != here {
+                let led = |f: Value| Ok::<_, FfError>(edit::shift_foreign(&f, step, here)?.unwrap_or(f));
+                next.push((name, at, led(before)?, led(after)?));
+                continue;
+            }
+            let put = |f: Value| {
+                let entry = json!({"row":at.0,"column":at.1,"kind":"formula","value":f});
+                let there = edit::shift_entries(&Entries::from([(at, entry)]), step, here)?;
+                let one = there.into_iter().next();
+                Ok::<_, FfError>(one.map(|(at, mut entry)| (at, entry["value"].take())))
+            };
+            if let Some(((at, before), (_, after))) = put(before)?.zip(put(after)?) {
+                next.push((name, at, before, after));
+            }
+        }
+        self.formulas = next;
+        Ok(())
+    }
     /// Lets every formula of the other sheets follow, also in what they can undo and do again. Gives back the
     /// sheets as they were, in case the change is refused.
     fn follow(&mut self, sheets: &mut Layers, here: &str, back: bool) -> Result<Vec<(String, Layer)>> {
-        let step = if back {
-            edit::reversed(&self.step)
+        let steps: Vec<Value> = if back {
+            self.steps.iter().rev().map(edit::reversed).collect()
         } else {
-            self.step.clone()
+            self.steps.clone()
         };
         let mut before = vec![];
         let mut formulas = vec![];
         let result = (|| {
             for (name, layer) in sheets.iter_mut().filter(|(name, _)| *name != here) {
-                if !layer.leads_away() {
+                let known = layer.undo.iter().chain(&layer.redo).any(|d| d.movement.is_some());
+                if !known && !layer.leads_away() {
                     continue;
                 }
                 before.push((name.clone(), layer.clone()));
-                layer.each(&mut |at, value| {
-                    // A cell that was deleted leaves #REF!, which nothing but the old formula can take back.
-                    let known = self
-                        .formulas
-                        .iter()
-                        .find(|f| f.0 == *name && f.1 == at && f.3 == *value);
-                    if let Some(known) = known.filter(|_| back) {
-                        *value = known.2.clone();
-                    } else if let Some(next) = edit::shift_foreign(value, &step, here)? {
-                        if !back {
-                            formulas.push((name.clone(), at, value.clone(), next.clone()));
+                for delta in layer.undo.iter_mut().chain(&mut layer.redo) {
+                    if let Some(movement) = &mut delta.movement {
+                        for step in &steps {
+                            movement.moved(step, here)?;
                         }
-                        *value = next;
+                    }
+                }
+                layer.each(&mut |at, value| {
+                    // A cell that is deleted leaves #REF!, which nothing but the other formula can take back.
+                    let mut known = self.formulas.iter().filter(|f| f.0 == *name && f.1 == at);
+                    let known = known.find_map(|(_, _, before, after)| {
+                        let (from, to) = if back { (after, before) } else { (before, after) };
+                        (from == value).then(|| to.clone())
+                    });
+                    let mut next = known;
+                    if next.is_none() {
+                        for step in &steps {
+                            if let Some(moved) = edit::shift_foreign(next.as_ref().unwrap_or(value), step, here)? {
+                                next = Some(moved);
+                            }
+                        }
+                    }
+                    if let Some(next) = next {
+                        let old = std::mem::replace(value, next.clone());
+                        let (before, after) = if back { (next, old) } else { (old, next) };
+                        formulas.push((name.clone(), at, before, after));
                     }
                     Ok(())
                 })?;
@@ -109,9 +146,7 @@ impl Movement {
             sheets.extend(before);
             return Err(e);
         }
-        if !back {
-            self.formulas = formulas;
-        }
+        self.formulas = formulas;
         Ok(before)
     }
 }
@@ -653,6 +688,9 @@ fn streams(step: &Value) -> bool {
         _ => false,
     }
 }
+fn streamed(sheet: &Value) -> bool {
+    sheet["steps"].as_array().is_some_and(|list| list.iter().all(streams))
+}
 fn request(sheets: &[Value]) -> Value {
     if let [one] = sheets {
         let mut one = one.clone();
@@ -779,7 +817,7 @@ impl Book {
         self.revision += 1;
     }
     /// Makes every step of a recovery copy again. It is checked like any other change.
-    fn restore(&mut self, input: &Input, book: &Value) -> Result<Value> {
+    fn restore(&mut self, a: &Active, input: &Input, book: &Value) -> Result<Value> {
         if !self.stages.is_empty() || !self.changed().is_empty() {
             return Err(FfError::invalid(
                 "Undo or save the changes before restoring the recovery copy.",
@@ -793,7 +831,7 @@ impl Book {
             revision: self.revision,
             ..Default::default()
         };
-        let mut reopen = String::new();
+        let mut reopen = a.store.source_name().to_owned();
         for list in lists {
             let applied = list.as_array().filter(|l| !l.is_empty()).ok_or_else(bad)?;
             if let Some(name) = applied
@@ -829,7 +867,10 @@ impl Book {
         }
         // The changes since the last new sheet have to fit too, before the recovery copy counts as restored.
         let rest = next.changed();
-        if !rest.is_empty() {
+        if !rest.is_empty() && next.stages.is_empty() && a.store.needs_stream_save() {
+            let trial = tempfile::NamedTempFile::new()?;
+            next.stream(a, input, &rest, trial.path(), true)?;
+        } else if !rest.is_empty() {
             let at = next.input(input);
             edit::run(&at.path, &at.name, &request(&rest), None)?;
         }
@@ -837,6 +878,27 @@ impl Book {
         let revision = next.revision;
         *self = next;
         Ok(json!({"revision":revision,"reopen":reopen}))
+    }
+    /// Writes the changes of a workbook that is only read once.
+    fn stream(&self, a: &Active, input: &Input, sheets: &[Value], path: &Path, again: bool) -> Result<Value> {
+        if sheets.len() > 32 || !sheets.iter().all(streamed) {
+            return Err(size());
+        }
+        ff_convert::data::reconcile::check_message(&sheets, 900_000).map_err(|_| size())?;
+        let open = |name: &str| {
+            let mut store = Store::open(File::open(&input.path)?, &input.name, name, &a.options)?;
+            if let Some(layer) = self.sheets.get(name) {
+                if layer.steps.iter().any(|s| s["op"] != "fill") {
+                    store.apply_live_layout(&layer.steps)?;
+                }
+                layer.rebuild(&mut store, None, input, &[])?;
+            }
+            Ok(store)
+        };
+        // The open sheet has its changes already, unless they come from a recovery copy.
+        let fresh = if again { Some(open(a.store.name())?) } else { None };
+        let shown = fresh.as_ref().unwrap_or(&a.store);
+        ff_convert::workbook::stream_save::export_sheets(&input.path, path, shown, sheets, open)
     }
     pub(super) fn guard(&self, p: &Value) -> Result<()> {
         if p.get("revision").is_some_and(|x| x.as_u64() != Some(self.revision)) {
@@ -1076,26 +1138,8 @@ impl Book {
                 }
                 return Err(FfError::invalid("Make an edit before saving a workbook."));
             }
-            let stream_ok = |steps: &Value| steps.as_array().is_some_and(|list| list.iter().all(streams));
-            if a.store.needs_stream_save() && sheets.iter().all(|s| stream_ok(&s["steps"])) {
-                if sheets.len() > 32 {
-                    return Err(size());
-                }
-                ff_convert::data::reconcile::check_message(&sheets, 900_000).map_err(|_| size())?;
-                return ff_convert::workbook::stream_save::export_sheets(
-                    &input.path,
-                    path,
-                    &a.store,
-                    &sheets,
-                    |name| {
-                        let mut store = Store::open(File::open(&input.path)?, &input.name, name, &a.options)?;
-                        self.sheets
-                            .get(name)
-                            .ok_or_else(bad)?
-                            .rebuild(&mut store, None, input, &[])?;
-                        Ok(store)
-                    },
-                );
+            if a.store.needs_stream_save() && sheets.iter().all(streamed) {
+                return self.stream(a, input, &sheets, path, false);
             }
             if matches!(a.store.summary().kind.as_str(), "csv" | "tsv" | "ods") {
                 if sheets.len() != 1 || sheets[0]["sheet"] != a.store.source_name() {
@@ -1114,12 +1158,14 @@ impl Book {
             self.saved_stages = self.stages.len();
             return Ok(self.status(a));
         }
-        if kind == "table.draft" && !self.stages.is_empty() {
+        // One copy for the whole workbook, as the formulas of one sheet can count on what moved on another.
+        let several = p["whole"] == true || self.changed().iter().any(|s| s["sheet"] != a.store.source_name());
+        if kind == "table.draft" && (several || !self.stages.is_empty()) {
             let stages: Vec<_> = self.stages.iter().map(|s| &s.applied).collect();
             return Ok(json!({"edits":[],"steps":[{"op":"book","stages":stages,"sheets":self.changed()}]}));
         }
         if kind == "table.history" && p["act"] == "restore" && p["steps"][0]["op"] == "book" {
-            return self.restore(input, &p["steps"][0]);
+            return self.restore(a, input, &p["steps"][0]);
         }
         if kind == "table.history"
             && p["act"] == "undo"
@@ -1367,19 +1413,31 @@ impl Book {
             }
             if is_move {
                 delta.movement = Some(Movement {
-                    step: step.clone(),
+                    steps: vec![step.clone()],
                     formulas: vec![],
                 });
             }
             delta
         } else if kind == "table.history" && p["act"] == "restore" {
             let steps = p["steps"].as_array().cloned().unwrap_or_default();
+            let moves: Vec<_> = steps.iter().filter(|s| edit::is_movement_step(s)).cloned().collect();
             let mut step = layer.with_steps(steps, version)?;
+            if !moves.is_empty() {
+                // This copy was made while no other sheet had changes, so what is there now does not know the moves.
+                step.movement = Some(Movement {
+                    steps: moves,
+                    formulas: vec![],
+                });
+            }
             if p["edits"].as_array().is_some_and(|v| !v.is_empty()) {
-                // The edits are where the cells are after these steps.
+                // The edits are where the cells are after these steps. Formulas that were calculated again for other
+                // sheets are still where they were before.
+                let shown = a.store.changes(HashMap::new());
                 let merged = sync_active_layout(a, step.steps.as_deref().unwrap_or(&[]))
                     .and_then(|()| layer.merge(a, p, version, true));
-                sync_active_layout(a, &layer.steps)?;
+                let back = sync_active_layout(a, &layer.steps);
+                a.store.changes(shown);
+                back?;
                 step.replacements = merged?.replacements;
             }
             step
@@ -3980,6 +4038,183 @@ mod tests {
         assert_eq!(read(&mut s, 3, 2), (json!("7"), json!("Data!C5+1")));
         assert_eq!(read(&mut s, 3, 1).0, "777");
         assert!(read(&mut s, 2, 4).1.as_str().unwrap().contains("#REF!"));
+        // The old formula is found again although it stands elsewhere now.
+        s.run(
+            "table.change",
+            &file,
+            &step("Other", json!({"op":"insertRow","at":1})),
+            None,
+        )
+        .unwrap();
+        act(&mut s, "Data", "undo");
+        assert_eq!(read(&mut s, 3, 4), (json!("4"), json!("Data!C2*2")));
+    }
+    #[test]
+    fn doing_a_row_again_brings_back_the_formulas_that_lost_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (file, mut s) = shown_book(dir.path(), Some(leading()));
+        let act = |s: &mut Window, sheet: &str, act: &str| {
+            s.run("table.history", &file, &json!({"sheet":sheet,"act":act}), None)
+        };
+        let insert = |at: usize| step("Data", json!({"op":"insertRow","at":at}));
+        let read = |s: &mut Window| {
+            let cell = s.run("table.cell", &file, &at("Other", 2, 4), None).unwrap();
+            cell["cell"]["formula"].as_str().unwrap().to_owned()
+        };
+        s.run("table.change", &file, &insert(2), None).unwrap();
+        s.run(
+            "table.change",
+            &file,
+            &put("Other", 2, 4, "formula", "=Data!C2+1"),
+            None,
+        )
+        .unwrap();
+        for _ in 0..2 {
+            act(&mut s, "Data", "undo").unwrap();
+            assert_eq!(read(&mut s), "#REF!+1");
+            act(&mut s, "Data", "redo").unwrap();
+            assert_eq!(read(&mut s), "Data!C2+1");
+        }
+        // A formula that lost its cell and waits to be done again stops nobody else.
+        act(&mut s, "Data", "undo").unwrap();
+        act(&mut s, "Other", "undo").unwrap();
+        s.run("table.change", &file, &insert(1), None).unwrap();
+        act(&mut s, "Other", "redo").unwrap();
+        assert_eq!(read(&mut s), "#REF!+1");
+        let out = dir.path().join("out.xlsx");
+        s.run("table.save", &file, &json!({"sheet":"Data"}), Some(&out))
+            .unwrap();
+    }
+    #[test]
+    fn a_row_moves_on_a_sheet_whose_formulas_lost_a_cell_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let (file, mut s) = shown_book(dir.path(), Some(leading()));
+        s.run(
+            "table.change",
+            &file,
+            &put("Other", 6, 6, "formula", "=Data!C5*2+B2"),
+            None,
+        )
+        .unwrap();
+        s.run(
+            "table.change",
+            &file,
+            &step("Other", json!({"op":"insertRow","at":2})),
+            None,
+        )
+        .unwrap();
+        s.run(
+            "table.change",
+            &file,
+            &step("Data", json!({"op":"deleteRow","at":5})),
+            None,
+        )
+        .unwrap();
+        let out = dir.path().join("out.xlsx");
+        s.run("table.save", &file, &json!({"sheet":"Data"}), Some(&out))
+            .unwrap();
+        let next = Input {
+            path: out,
+            name: "out.xlsx".into(),
+            ..Default::default()
+        };
+        let mut s = Window::default();
+        s.run("table.open", &next, &json!({"sheet":"Other"}), None).unwrap();
+        s.run(
+            "table.change",
+            &next,
+            &step("Other", json!({"op":"insertRow","at":1})),
+            None,
+        )
+        .unwrap();
+        let cell = s.run("table.cell", &next, &at("Other", 8, 6), None).unwrap();
+        assert_eq!(cell["cell"]["formula"], "#REF!*2+B4");
+        let last = dir.path().join("last.xlsx");
+        s.run("table.save", &next, &json!({"sheet":"Other"}), Some(&last))
+            .unwrap();
+    }
+    #[test]
+    fn a_recovery_copy_of_two_sheets_restores_both_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let empty = |row: usize| format!(r#"<row r="{row}"/>{}"#, " ".repeat(1 << 20));
+        let much: String = (5..38).map(empty).collect();
+        let large = made_book(
+            "",
+            &format!(
+                r#"<sheetData><row r="1"><c r="A1"><v>7</v></c><c r="D1"><f>1+1</f><v>2</v></c></row>{much}</sheetData>"#
+            ),
+            "",
+        );
+        for (bytes, other, large) in [(leading(), "Other", false), (large, "More", true)] {
+            let (file, mut s) = shown_book(dir.path(), Some(bytes));
+            let leads = put(other, 1, 1, "formula", "=Data!A2");
+            if !large {
+                s.run("table.change", &file, &leads, None).unwrap();
+            }
+            for p in [
+                put("Data", 2, 1, "number", "4711"),
+                step("Data", json!({"op":"insertRow","at":1})),
+                step(other, json!({"op":"insertRow","at":1})),
+                put(other, 1, 4, "number", "5"),
+            ] {
+                s.run("table.change", &file, &p, None).unwrap();
+            }
+            let draft = s.run("table.draft", &file, &json!({"sheet":other}), None).unwrap();
+            assert_eq!(draft["steps"][0]["op"], "book");
+            let mut fresh = Window::default();
+            fresh.run("table.open", &file, &json!({"sheet":"Data"}), None).unwrap();
+            let p = json!({"sheet":"Data","act":"restore","edits":[],"steps":draft["steps"]});
+            assert_eq!(fresh.run("table.history", &file, &p, None).unwrap()["reopen"], "Data");
+            let open = fresh.run("table.open", &file, &json!({"sheet":"Data"}), None).unwrap();
+            assert_eq!(
+                (&open["state"]["dirty"], &open["state"]["canUndo"]),
+                (&json!(true), &json!(false))
+            );
+            assert_eq!(open["state"]["large"], large);
+            let mut saved = vec![];
+            for (s, name) in [(&mut s, "one.xlsx"), (&mut fresh, "two.xlsx")] {
+                let out = dir.path().join(name);
+                s.run("table.save", &file, &json!({"sheet":"Data"}), Some(&out))
+                    .unwrap();
+                let read =
+                    |sheet: &str| Store::open(File::open(&out).unwrap(), name, sheet, &Default::default()).unwrap();
+                let (data, more) = (read("Data"), read(other));
+                assert_eq!((data.raw(2, 0), more.raw(0, 3)), ("4711", "5"));
+                saved.push((more.details(1, 0).formula, more.details(1, 3).formula));
+            }
+            assert_eq!(saved[0], saved[1]);
+            if !large {
+                assert_eq!(saved[0].0.as_deref(), Some("Data!A3"));
+            }
+        }
+    }
+    #[test]
+    fn undoing_a_recovery_copy_takes_later_formulas_of_other_sheets_back_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let (file, mut s) = shown_book(dir.path(), Some(leading()));
+        s.run(
+            "table.change",
+            &file,
+            &step("Data", json!({"op":"insertRow","at":1})),
+            None,
+        )
+        .unwrap();
+        let draft = s.run("table.draft", &file, &json!({"sheet":"Data"}), None).unwrap();
+        let mut s = Window::default();
+        s.run("table.open", &file, &json!({"sheet":"Other"}), None).unwrap();
+        let read = |s: &mut Window, row: usize| {
+            s.run("table.cell", &file, &at("Other", row, 4), None).unwrap()["cell"]["formula"].clone()
+        };
+        s.run("table.change", &file, &put("Other", 2, 4, "formula", "=Data!C4"), None)
+            .unwrap();
+        let p = json!({"sheet":"Data","act":"restore","edits":draft["edits"],"steps":draft["steps"]});
+        s.run("table.history", &file, &p, None).unwrap();
+        assert_eq!(read(&mut s, 2), "Data!C5");
+        s.run("table.change", &file, &put("Other", 3, 4, "formula", "=Data!C6"), None)
+            .unwrap();
+        s.run("table.history", &file, &json!({"sheet":"Data","act":"undo"}), None)
+            .unwrap();
+        assert_eq!((read(&mut s, 2), read(&mut s, 3)), (json!("Data!C4"), json!("Data!C5")));
     }
     #[test]
     fn what_can_be_done_again_follows_a_row_of_another_sheet() {
@@ -4055,6 +4290,8 @@ mod tests {
             ("<extLst/>", "", ""),
             ("", rule("Data!A1=1").as_str(), ""),
             ("", "", named),
+            ("", rule("SUM(Another:Last!A1)&gt;1").as_str(), ""),
+            ("", rule("SUM('An other:La st'!A1)&gt;1").as_str(), ""),
         ] {
             let (file, mut s) = shown_book(dir.path(), Some(parts(first, second, names)));
             let said = s.run("table.change", &file, &insert, None).unwrap_err().to_string();

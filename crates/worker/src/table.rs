@@ -156,6 +156,10 @@ impl Window {
         if kind == "table.open" {
             reply["state"] = self.1.status(a);
         }
+        if reply["reopen"].is_string() {
+            // The sheets are other ones now, also when a recovery copy left the file itself where it was.
+            self.0 = None;
+        }
         // A draft keeps the names in the file, because it is restored before the sheets are renamed again.
         if kind != "table.draft" {
             self.1.show_names(&mut reply);

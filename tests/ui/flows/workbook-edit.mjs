@@ -112,7 +112,10 @@ async function sheetTabs({ page, home, out, post, answer, view, shot }) {
   await pane.getByText('Saved', { exact: true }).waitFor();
   const options = async (tab, entry) => {
     await button('Options for ' + tab).click();
-    await page.getByRole('group', { name: 'Options for ' + tab }).getByRole('button', { name: entry, exact: true }).click();
+    await page
+      .getByRole('group', { name: 'Options for ' + tab })
+      .getByRole('button', { name: entry, exact: true })
+      .click();
   };
   await options('January', 'Rename…');
   const rename = page.getByRole('dialog', { name: 'Rename this sheet' });
@@ -121,7 +124,10 @@ async function sheetTabs({ page, home, out, post, answer, view, shot }) {
   await rename.getByRole('button', { name: 'Rename', exact: true }).click();
   await pane.getByRole('tab', { name: 'Spring visits', exact: true, selected: true }).waitFor();
   await options('Spring visits', 'Duplicate…');
-  await page.getByRole('dialog', { name: 'Duplicate this sheet' }).getByRole('button', { name: 'Duplicate', exact: true }).click();
+  await page
+    .getByRole('dialog', { name: 'Duplicate this sheet' })
+    .getByRole('button', { name: 'Duplicate', exact: true })
+    .click();
   await pane.getByRole('tab', { name: 'Spring visits copy', exact: true, selected: true }).waitFor();
   await button('New sheet').click();
   await page.getByRole('dialog', { name: 'New sheet' }).getByRole('button', { name: 'Add sheet', exact: true }).click();
@@ -281,5 +287,60 @@ export default async function workbookEdit({ page, home, out, post, answer, view
     '-c',
     'import sys,openpyxl;assert openpyxl.load_workbook(sys.argv[1]).active["A2"].value=="000118"',
     dest,
+  ]);
+
+  // Two sheets that lead to each other come back together.
+  const two = join(home, 'Two sheets.xlsx');
+  execFileSync('python3', [
+    '-I',
+    '-c',
+    `import sys,openpyxl
+book=openpyxl.Workbook(); one=book.active; one.title='Plan'; more=book.create_sheet('Sum')
+for r in range(1,5): one.append([r*10])
+more['A1']='=Plan!A2'; more['A3']='End'; book.save(sys.argv[1])`,
+    two,
+  ]);
+  await post('/open', [two]);
+  const both = view().getByRole('region', { name: 'Spreadsheet Studio' });
+  const cells = (name) => both.getByRole('grid', { name, exact: true });
+  const ready = () => both.locator('[role=grid]:not([inert])').waitFor();
+  const type = async (name, text) => {
+    await cells(name).waitFor();
+    await ready();
+    await cells(name).focus();
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.type(text);
+    await page.keyboard.press('Enter');
+    await cells(name).getByText(text, { exact: true }).waitFor();
+  };
+  const kept = (what) =>
+    page.waitForResponse(
+      (r) => r.url().endsWith('/call') && [what, 'sheet.draft', '"save"'].every((w) => r.request().postData()?.includes(w)),
+    );
+  await type('Plan', '4711');
+  await menu('Insert', 'Insert row above');
+  await cells('Plan').getByText('4711', { exact: true }).waitFor();
+  await both.getByRole('tab', { name: 'Sum', exact: true }).click();
+  await type('Sum', '99');
+  // The copy is taken a moment after the last change.
+  assert.equal((await kept('"book"')).status(), 200);
+  await crash();
+  await post('/open', [two]);
+  await page.getByRole('button', { name: 'Restore edits' }).click();
+  await cells('Plan').getByText('4711', { exact: true }).waitFor();
+  await both.getByRole('tab', { name: 'Sum', exact: true }).click();
+  await cells('Sum').getByText('99', { exact: true }).waitFor();
+  const last = join(out, 'Two sheets.xlsx');
+  await answer(last);
+  await both.getByRole('button', { name: 'Save a copy' }).click();
+  await both.getByText('Saved a checked workbook copy.', { exact: false }).waitFor();
+  execFileSync('python3', [
+    '-I',
+    '-c',
+    `import sys,openpyxl
+book=openpyxl.load_workbook(sys.argv[1]); at=[r for r in range(1,6) if book['Plan'].cell(r,1).value==4711]
+assert at and book['Sum']['A1'].value==f"=Plan!A{at[0]}", (at,book['Sum']['A1'].value)
+assert book['Sum']['A2'].value==99`,
+    last,
   ]);
 }

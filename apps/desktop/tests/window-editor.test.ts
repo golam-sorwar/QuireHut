@@ -114,6 +114,16 @@ it('writes a typed cell once when Save follows at once', async () => {
   s.w.unmount();
 });
 
+it('opens a cell although the view changed while it was read', async () => {
+  const s = start();
+  s.ask
+    .mockImplementationOnce(async () => undefined as never)
+    .mockImplementationOnce(async () => ({ cell: { text: '00001', raw: '00001', kind: 'text' }, source: 1 }) as never);
+  await s.editor.begin();
+  expect(s.editor.draft.value?.text).toBe('00001');
+  s.w.unmount();
+});
+
 it('writes a typed cell once when Enter is pressed twice', async () => {
   const s = start();
   s.editor.draft.value = { row: 1, column: 1, initial: '', text: 'typed' };
@@ -141,6 +151,25 @@ it('saves once when Save is pressed while an edit finishes', async () => {
   await second;
   expect([await first, await again]).toEqual([true, false]);
   expect(s.asked.filter((n) => n === 'save')).toHaveLength(1);
+  s.w.unmount();
+});
+it('keeps the changes of several sheets in one recovery copy', async () => {
+  const s = start();
+  await s.edit();
+  const drafts = () =>
+    call.mock.calls.filter(([, a]) => a?.kind === 'sheet.draft').map(([, a]) => [a.params.act, a.params.sheet]);
+  await s.editor.checkpoint();
+  await flushPromises();
+  expect(s.ask).toHaveBeenLastCalledWith('draft', { whole: false });
+  s.editor.state.value = { ...s.editor.state.value!, editedSheets: ['List', 'Other'] };
+  await s.editor.checkpoint();
+  await flushPromises();
+  expect(s.ask).toHaveBeenLastCalledWith('draft', { whole: true });
+  expect(drafts()).toEqual([
+    ['save', 'List'],
+    ['save', '*'],
+    ['clear', 'List'],
+  ]);
   s.w.unmount();
 });
 it('shows a new sheet at once and keeps one recovery copy for the whole workbook', async () => {

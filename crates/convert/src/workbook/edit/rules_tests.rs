@@ -645,6 +645,9 @@ fn a_condition_counts_from_the_next_cell_when_its_first_one_is_deleted() {
         ("COUNTIF($A$2:$A$4,A2)=1", "COUNTIF($A$2:$A$3,A2)=1"),
         ("INDIRECT(A2)", "INDIRECT(A2)"),
         ("Q1!B2+B$1", "Q1!B3+B$1"),
+        // A comparison with the row above goes on for the cells that still have one.
+        ("B3&gt;B2", "B3&gt;B2"),
+        ("ISERROR(#REF!)+#N/A+B2", "ISERROR(#REF!)+#N/A+B2"),
     ] {
         assert_eq!(after(before, row("deleteRow", 2)), (now.into(), now.into()), "{before}");
     }

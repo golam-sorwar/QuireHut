@@ -750,17 +750,7 @@ fn rows_for<'a>(store: &'a Store, changes: &Value, steps: &[Value]) -> Result<Ro
     for e in changes.as_array().ok_or_else(unsupported)? {
         let r = e["row"].as_u64().ok_or_else(unsupported)? as usize;
         let c = e["column"].as_u64().ok_or_else(unsupported)? as usize;
-        if r == 0
-            || r > store.rows()
-            || c == 0
-            || c > store.columns()
-            || store.hidden_rows().contains(&r)
-            || store.hidden_columns().contains(&c)
-            || store
-                .merged()
-                .iter()
-                .any(|&[a, b, d, f]| (a..=d).contains(&r) && (b..=f).contains(&c))
-        {
+        if r == 0 || r > store.rows() || c == 0 || c > store.columns() {
             return Err(unsupported());
         }
         if !e["kind"].is_null() {
@@ -808,7 +798,11 @@ pub fn movable(source: &Path, store: &Store) -> Result<()> {
         .map(regex::escape)
         .collect::<Vec<_>>()
         .join(apostrophe);
-    let named = regex::bytes::RegexBuilder::new(&format!(r"(?:^|[^\w.]){name}{apostrophe}?!"))
+    // A reference over several sheets, such as Jan:Mar!A1, can go through this one without its name.
+    let several = format!(
+        r#"'[^'":<>&!]{{1,31}}:[^'":<>&!]{{1,31}}{apostrophe}!|(?:&apos;|&#39;)[^'":<>&!]{{1,31}}:[^'":<>&!]{{1,31}}{apostrophe}!|[\w.]:[\w.]+!"#
+    );
+    let named = regex::bytes::RegexBuilder::new(&format!(r"(?:^|[^\w.]){name}{apostrophe}?!|{several}"))
         .case_insensitive(true)
         .build()
         .map_err(|_| unsupported())?;

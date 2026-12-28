@@ -272,6 +272,11 @@ pub(super) fn checked(src: &str, target: &str, check: &Check, late: bool) -> Res
             }
             format!("<formula1>\"{}\"</formula1>", x(&joined))
         }
+        "list" if check.from.contains('!') => {
+            return Err(FfError::invalid(
+                "The values have to be on this sheet. Copy them here, or type them as a list.",
+            ));
+        }
         "list" => {
             let cells = check.from.replace('$', "");
             let [a, b, c, d] = crate::builtin::xlsx::area(&cells).ok_or_else(wrong)?;

@@ -97,12 +97,12 @@ impl Change {
     /// Rebase only A1 tokens whose sheet is being edited. A quoted label
     /// that happens to look like a reference stays a literal.
     pub(crate) fn scoped(self, src: &str, target: &str, local: bool) -> Result<String> {
-        if !src.contains('!') {
+        if !without_errors(src).contains('!') {
             return if local { self.formula(src) } else { Ok(src.to_owned()) };
         }
         use std::sync::OnceLock;
         static TOKENS: OnceLock<std::result::Result<regex::Regex, regex::Error>> = OnceLock::new();
-        let re=TOKENS.get_or_init(||regex::Regex::new(r#""(?:""|[^"])*"|(?P<sheet>'(?:''|[^'])+'|[\w.]+)!(?P<area>\$?[A-Za-z]{1,3}\$?[1-9][0-9]*(?::\$?[A-Za-z]{1,3}\$?[1-9][0-9]*)?|\$?[A-Za-z]{1,3}:\$?[A-Za-z]{1,3}|\$?[1-9][0-9]*:\$?[1-9][0-9]*)"#)).as_ref().map_err(|_|unsupported())?;
+        let re=TOKENS.get_or_init(||regex::Regex::new(r#""(?:""|[^"])*"|#(?:REF|DIV/0|VALUE|NUM|NULL)!|(?P<sheet>'(?:''|[^'])+'|[\w.]+)!(?P<area>\$?[A-Za-z]{1,3}\$?[1-9][0-9]*(?::\$?[A-Za-z]{1,3}\$?[1-9][0-9]*)?|\$?[A-Za-z]{1,3}:\$?[A-Za-z]{1,3}|\$?[1-9][0-9]*:\$?[1-9][0-9]*)"#)).as_ref().map_err(|_|unsupported())?;
         let mut out = String::new();
         let fragment = |t: &str| -> Result<String> {
             if t.contains(['!', '[', ']', '\'']) || t.starts_with(':') || t.ends_with(':') {
@@ -117,9 +117,12 @@ impl Change {
         let mut last = 0;
         for token in re.captures_iter(src) {
             let hit = token.get(0).ok_or_else(unsupported)?;
+            if hit.as_str().starts_with('#') && goes_on(&src[hit.end()..]) {
+                return Err(unsupported());
+            }
             out.push_str(&fragment(&src[last..hit.start()])?);
             if let (Some(sheet), Some(area)) = (token.name("sheet"), token.name("area")) {
-                if src[area.end()..].starts_with(|c: char| c.is_alphanumeric() || matches!(c, '_' | '$' | '.')) {
+                if goes_on(&src[area.end()..]) {
                     return Err(unsupported());
                 }
                 let name = sheet.as_str().trim_matches('\'').replace("''", "'");
@@ -225,7 +228,11 @@ impl Change {
     }
     fn formula(self, src: &str) -> Result<String> {
         // What stands in a text is only words. Every second part between the quotes is one.
-        if src.split('"').step_by(2).any(|t| t.contains(['[', ']', '!', '\''])) {
+        if src
+            .split('"')
+            .step_by(2)
+            .any(|t| without_errors(t).contains(['[', ']', '!', '\'']))
+        {
             return Err(unsupported());
         }
         let bytes = src.as_bytes();
@@ -395,10 +402,10 @@ impl Change {
 }
 
 /// A formula as it reads some rows and columns further on. What is fixed with $ stays.
-pub(super) fn along(src: &str, rows: usize, columns: usize) -> Result<String> {
-    let next = |locked: bool, n: usize, by: usize, most: usize| {
-        let n = if locked { n } else { n + by };
-        (n <= most).then_some(n).ok_or_else(large)
+pub(super) fn along(src: &str, rows: isize, columns: isize) -> Result<String> {
+    let next = |locked: bool, n: usize, by: isize, most: usize| {
+        let n = if locked { Some(n) } else { n.checked_add_signed(by) };
+        n.filter(|n| (1..=most).contains(n)).ok_or_else(large)
     };
     let bytes = src.as_bytes();
     let (mut out, mut last, mut i) = (String::new(), 0, 0);
@@ -467,24 +474,68 @@ fn rects(sqref: &str) -> Vec<[usize; 4]> {
     let list = sqref.split_ascii_whitespace().filter_map(crate::builtin::xlsx::area);
     list.map(|a| a.map(|n| n + 1)).collect()
 }
+/// Errors such as #REF! stand for themselves in a formula. Their sign does not end the name of a sheet.
+const ERRORS: [&str; 5] = ["#REF!", "#DIV/0!", "#VALUE!", "#NUM!", "#NULL!"];
+/// The words of a formula without its errors. One that leads to a cell, such as #REF!A1, stays.
+fn without_errors(src: &str) -> std::borrow::Cow<'_, str> {
+    let mut out = std::borrow::Cow::Borrowed(src);
+    for error in ERRORS {
+        if out.contains(error) {
+            let parts: Vec<&str> = out.split(error).collect();
+            if !parts.iter().skip(1).any(|t| goes_on(t)) {
+                out = std::borrow::Cow::Owned(parts.join(" "));
+            }
+        }
+    }
+    out
+}
+fn goes_on(rest: &str) -> bool {
+    rest.starts_with(|c: char| c.is_alphanumeric() || matches!(c, '_' | '$' | '.'))
+}
 /// The formula of a rule or a check, which counts from the first of its cells. When that cell is deleted, the
-/// formula is told for the next one that stays.
+/// formula is told for the next one that stays. The same when only the first cells look at the one that is deleted,
+/// as in a comparison with the row above.
 pub(crate) fn shift_condition(formula: &str, areas: &[[usize; 4]], change: Change, sheet: &str) -> Result<String> {
-    let old = areas.first().map(|a| (a[0], a[1])).unwrap_or_default();
+    let old = areas.first().map_or((1, 1), |a| (a[0], a[1]));
     let stays = |&[a, b, c, d]: &[usize; 4]| {
         let gone = change.at;
         match (change.delete, change.row) {
-            (true, true) if a == gone => (a < c).then_some((a + 1, b)),
-            (true, false) if b == gone => (b < d).then_some((a, b + 1)),
-            _ => Some((a, b)),
+            (true, true) if a == gone => (a < c).then_some([a + 1, b, c, d]),
+            (true, false) if b == gone => (b < d).then_some([a, b + 1, c, d]),
+            _ => Some([a, b, c, d]),
         }
     };
-    let new = areas.iter().find_map(stays).unwrap_or(old);
-    let formula = match (new.0.checked_sub(old.0), new.1.checked_sub(old.1)) {
-        (Some(rows), Some(columns)) if new != old => &along(formula, rows, columns)?,
-        _ => formula,
+    let [row, column, last_row, last_column] = areas.iter().find_map(stays).unwrap_or([old.0, old.1, old.0, old.1]);
+    let broken = |f: &str| f.matches("#REF!").count();
+    let by = |new: usize, old: usize| new as isize - old as isize;
+    let told = |further: usize| -> Result<String> {
+        let (r, c) = if change.row {
+            (row + further, column)
+        } else {
+            (row, column + further)
+        };
+        let moved = change.scoped(&along(formula, by(r, old.0), by(c, old.1))?, sheet, true)?;
+        let place = |n: usize| Ok::<_, FfError>(change.remap(n)?.unwrap_or(n) as isize);
+        let back = if change.row {
+            (place(row)? - place(r)?, 0)
+        } else {
+            (0, place(column)? - place(c)?)
+        };
+        along(&moved, back.0, back.1)
     };
-    change.scoped(formula, sheet, true)
+    let first = told(0)?;
+    if !change.delete || broken(&first) <= broken(formula) {
+        return Ok(first);
+    }
+    let room = if change.row {
+        last_row - row
+    } else {
+        last_column - column
+    };
+    let whole = |f: &String| broken(f) <= broken(formula);
+    Ok((1..=room.min(5))
+        .find_map(|n| told(n).ok().filter(whole))
+        .unwrap_or(first))
 }
 /// Where a page ends after rows or columns moved.
 pub(crate) fn shift_break(at: usize, change: Change) -> Result<usize> {

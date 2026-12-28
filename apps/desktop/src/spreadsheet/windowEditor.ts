@@ -125,14 +125,14 @@ export function windowEditor(o: Options) {
   async function checkpoint() {
     clearTimeout(recovery);
     recovery = undefined;
-    const whole = !!state.value?.stages,
+    const edited = state.value?.editedSheets ?? [],
+      // What moved on one sheet counts for the formulas of another, so their changes are kept together.
+      whole = !!state.value?.stages || edited.some((n) => n !== o.sheet()),
       name = whole ? BOOK : o.sheet(),
-      revision = state.value?.revision;
+      revision = state.value?.revision,
+      hidden = state.value?.stages ? privateSheets.size > 0 : edited.some((n) => privateSheets.has(n));
     if (!whole) keep(BOOK);
-    if (
-      !settings.keepUnsaved ||
-      (whole ? privateSheets.size || !state.value?.dirty : privateSheets.has(name) || !state.value?.editedSheets.includes(name))
-    ) {
+    if (!settings.keepUnsaved || hidden || (whole ? !state.value?.dirty : !edited.includes(name))) {
       keep(name);
       return;
     }
@@ -142,7 +142,7 @@ export function windowEditor(o: Options) {
     };
     if (changing.value) return later();
     try {
-      const data = await o.ask<Draft>('draft');
+      const data = await o.ask<Draft>('draft', { whole });
       if (!data || revision !== state.value?.revision || !alive) return;
       if (data.edits.some((e) => sensitive.test(e.value ?? '')) || (whole && sensitive.test(JSON.stringify(data.steps)))) {
         recoveryError.value = 'Recovery is off for private fields. Save a copy regularly.';
@@ -275,7 +275,10 @@ export function windowEditor(o: Options) {
     }
     const id = ++ticket;
     try {
-      const data = o.detail.value ?? (await o.ask<Field>('cell', { row, column }));
+      const read = async () => o.detail.value ?? (await o.ask<Field>('cell', { row, column }));
+      let data = await read();
+      // The view changed while the cell was read, such as right after opening. The key still counts.
+      if (!data && id === ticket && alive) data = await read();
       if (
         id !== ticket ||
         !data?.cell ||
