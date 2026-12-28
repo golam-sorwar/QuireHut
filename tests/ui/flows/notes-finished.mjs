@@ -33,7 +33,7 @@ export default async function notesFinished({ page, view, home, answer, shot, cr
   const k = page.keyboard;
   const enter = (name) => view().getByRole('button', { name, exact: true }).filter({ visible: true }).first().press('Enter');
   const field = view().getByRole('textbox', { name: 'Note text' });
-  const body = () => readFileSync(file, 'utf8').replace(/^---\n[\s\S]*?\n---\n/, '');
+  const body = () => readFileSync(file, 'utf8').replace(/^---\r?\n[^]*?\n---\r?\n/, '');
   const until = async (words) => {
     for (let i = 0; i < 80 && !body().includes(words); i++) await page.waitForTimeout(100);
     assert.ok(body().includes(words), words + ' is not in:\n' + body());
@@ -134,10 +134,11 @@ export default async function notesFinished({ page, view, home, answer, shot, cr
   await field.getByText('Next week').click();
   await k.press('End');
   await k.type(' or later');
-  await view().getByRole('button', { name: 'Save as new note' }).waitFor();
+  const both = page.getByRole('button', { name: 'Keep both as two notes' });
+  await both.waitFor();
   assert.equal(readFileSync(file, 'utf8'), other);
   assert.ok((await field.textContent()).includes('Next week or later'));
-  await enter('Save as new note');
+  await both.click();
   await view().getByText('Saved', { exact: true }).first().waitFor();
   assert.equal(readFileSync(file, 'utf8'), other);
   const copy = readdirSync(folder).find((f) => f !== 'Garden plan.md' && f.startsWith('Garden plan'));

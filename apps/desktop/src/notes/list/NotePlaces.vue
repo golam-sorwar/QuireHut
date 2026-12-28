@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { useTemplateRef } from 'vue';
 import AppIcon from '@/components/AppIcon.vue';
-import type { Notes } from './notes';
+import { smart, type Notes } from './notes';
 /** Folders, tags and saved searches beside the list. */
 const props = defineProps<{ of: Notes }>();
 const emit = defineEmits<{ chosen: []; searched: [] }>();
-const { groups, folder, tag, filter, searches, notebookKey, writingSearch, query, countFor, updateSearches } = props.of;
+const { groups, tree, folder, tag, filter, searches, notebookKey, writingSearch, query, countFor, updateSearches } = props.of;
 const box = useTemplateRef<HTMLElement>('box');
 const places = [
   { label: 'All', icon: 'book' },
@@ -42,17 +42,33 @@ defineExpose({ focus: () => box.value?.querySelector<HTMLButtonElement>('button[
     </button>
     <h3 class="muted">Folders</h3>
     <button
-      v-for="[item, total] of groups.folders"
-      :key="item"
+      v-for="item of tree"
+      :key="item.path"
       class="row"
-      :aria-current="folder === item"
-      @click="choose('All', '', item)"
+      :title="item.path"
+      :aria-label="item.path"
+      :aria-current="folder === item.path"
+      :style="{ paddingLeft: 8 + Math.min(item.depth, 5) * 16 + 'px' }"
+      @click="choose('All', '', item.path)"
     >
-      <AppIcon name="folder" :size="17" /><span class="clip grow">{{ item }}</span
-      ><span>{{ total }}</span>
+      <AppIcon name="folder" :size="17" /><span class="clip grow">{{ item.name }}</span
+      ><span>{{ item.count }}</span>
     </button>
     <button class="row" :aria-current="filter === 'Daily pages'" @click="choose('Daily pages')">
       <AppIcon name="folder" :size="17" /><span class="clip grow">Daily pages</span><span>{{ countFor('Daily pages') }}</span>
+    </button>
+    <h3 class="muted">Smart folders</h3>
+    <button
+      v-for="name in smart"
+      :key="name"
+      class="row"
+      :aria-current="!folder && !tag && filter === name"
+      @click="choose(name)"
+    >
+      <AppIcon :name="name === 'Pictures' ? 'image' : name === 'Open tasks' ? 'checklist' : 'history'" :size="17" /><span
+        class="clip grow"
+        >{{ name }}</span
+      ><span>{{ countFor(name) }}</span>
     </button>
     <h3 v-if="groups.tags.size" class="muted">Tags</h3>
     <button

@@ -147,8 +147,8 @@ struct Listing {
     notes: Vec<NoteFile>,
     deleted: Vec<NoteFile>,
     /// What else the list shows, by the note's id.
-    #[serde(skip_serializing_if = "HashMap::is_empty")]
-    facts: HashMap<String, Fact>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    facts: Option<HashMap<String, Fact>>,
     /// Files that cannot be shown, for example because they are no text or a copy with the same id.
     #[serde(skip_serializing_if = "none")]
     unread: usize,
@@ -158,8 +158,10 @@ fn none(n: &usize) -> bool {
 }
 impl Listing {
     fn add(&mut self, entry: &Entry) {
+        // A page that finds no facts at all cannot know whether there are none, so notes always come with them.
+        let facts = self.facts.get_or_insert_default();
         if let Some(fact) = &entry.fact {
-            self.facts.insert(entry.preview.id.clone(), fact.clone());
+            facts.insert(entry.preview.id.clone(), fact.clone());
         }
         let group = if entry.deleted {
             &mut self.deleted
@@ -530,7 +532,8 @@ impl Book {
             }
             left -= size;
             if let Some(words) = read_note(path).ok().and_then(|(_, n)| hit(&n.text, query)) {
-                results.facts.entry(note.id.clone()).or_default().hit = Some(words);
+                let facts = results.facts.get_or_insert_default();
+                facts.entry(note.id.clone()).or_default().hit = Some(words);
             }
         }
     }
@@ -674,7 +677,7 @@ impl Book {
         }
         let Some((path, identity, old)) = previous else {
             let path = write_file(&self.folder, &name, &bytes, None)?;
-            return self.remember(path);
+            return self.written(path, &note);
         };
         let prior = path
             .file_name()
@@ -685,7 +688,16 @@ impl Book {
         if (note.title != old.title || recovery_id(&path, identity.len).is_some()) && name != prior {
             saved = place_file(&saved, &self.folder, &name, Conflict::Number)?;
         }
-        self.remember(saved)
+        self.written(saved, &note)
+    }
+
+    /// Another program can write right after this one. Its words must not pass for the ones that were saved.
+    fn written(&mut self, path: PathBuf, note: &NoteFile) -> Result<NoteFile> {
+        let saved = self.remember(path)?;
+        if saved.id != note.id || saved.text != note.text || saved.title != note.title || saved.tags != note.tags {
+            return Err(FfError::InputChanged);
+        }
+        Ok(saved)
     }
 
     fn move_note(&mut self, id: &str, delete_revision: Option<&str>) -> Result<NoteFile> {

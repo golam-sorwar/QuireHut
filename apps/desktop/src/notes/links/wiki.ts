@@ -33,6 +33,8 @@ function reference(raw: string): Reference | undefined {
   }
 }
 const normalize = (s: string) => s.trim().toLowerCase();
+/** The title in a link, without the heading or the other words it can have. */
+const titleIn = (link: string) => link.split(/[|#]/)[0]!.trim();
 function complete(desk?: Desk) {
   if (!desk || desk.extras.value.length) return;
   const { start, end } = desk.selection.value;
@@ -87,14 +89,14 @@ export function useWiki(props: LinkedNote, update: (links: string[]) => void, fo
   function sync(desk: Desk) {
     const aliases = new Map<string, string>();
     for (const hit of desk.lines.all().matchAll(/\[\[([^\[\]\r\n]{1,240})\]\]/gu)) {
-      const name = hit[1]!.trim();
+      const name = titleIn(hit[1]!);
       if (name) aliases.set(normalize(name), name);
       if (aliases.size === 100) break;
     }
     const links = props.note.links.filter((raw) => {
       const r = reference(raw);
       if (!r) return true;
-      return aliases.delete(normalize(r.alias));
+      return aliases.delete(normalize(titleIn(r.alias)));
     });
     if (aliases.size) {
       const named = new Map<string, NoteFile | null>();

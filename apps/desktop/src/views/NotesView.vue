@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, shallowRef, useTemplateRef, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch } from 'vue';
 import type { NoteFile } from '@/bindings/NoteFile';
 import AppIcon from '@/components/AppIcon.vue';
 import type { MenuEntry, WorkAction } from '@/components/work/action';
@@ -25,8 +25,10 @@ import { useLinkTarget } from '@/notes/links/target';
 import NoteEntries from '@/notes/list/NoteList.vue';
 import NotePlaces from '@/notes/list/NotePlaces.vue';
 import { useNotes } from '@/notes/list/notes';
+import { useSeveral } from '@/notes/list/several';
 import { noteMenus, taskMenus, type Studio } from '@/notes/menus';
 import { nameOf, notebook, problem, useDraft, type NoteList } from '@/notes/notebook';
+import OtherVersion from '@/notes/OtherVersion.vue';
 import OrganizeNote from '@/notes/OrganizeNote.vue';
 import { folderOf } from '@/notes/organize';
 import QuietStart from '@/notes/QuietStart.vue';
@@ -38,7 +40,9 @@ import { useWriting } from '@/notes/write/writing';
 const props = defineProps<{ id: string; routeSerial?: number; quick?: boolean; newNote?: boolean; noteId?: string }>();
 const of = useNotes();
 const { books, due, done, query, groups, find, saved, reset } = of;
-const draft = useDraft(props.id, saved);
+const draft = useDraft(props.id, (n) => {
+  saved(n);
+});
 const { note, desk, edit, close, change, save, saving, dirty, failure, tags } = draft;
 useLinkTarget(save, (list, added) => {
   books.value = list;
@@ -61,6 +65,7 @@ async function run(action: () => Promise<void>, focus = false) {
       region.value = 'editor';
       return;
     }
+    await relinking;
     await action();
   } catch (e) {
     error.value = problem(e);
@@ -74,6 +79,57 @@ async function run(action: () => Promise<void>, focus = false) {
       await nextTick();
       writing.focus();
     }
+  }
+}
+/** After a new title the notes that name this one get it too, before anything else is opened. */
+let relinking = Promise.resolve();
+const relinked = ref('');
+function renamed(from: string, to: string) {
+  const own = note.value;
+  if (!own || !from.trim() || !to.trim() || from.trim() === to.trim()) return;
+  relinking = (async () => {
+    if (!(await save()) || !note.value?.id) return;
+    const { changed, failed } = await notebook<{ changed: string[]; failed: number }>({
+      act: 'relink',
+      id: note.value.id,
+      from,
+      to,
+    });
+    const count = (n: number) => (n === 1 ? '1 note' : n + ' notes');
+    relinked.value =
+      (changed.length ? 'Links in ' + count(changed.length) + ' have the new title.' : '') +
+      (failed ? ' ' + count(failed) + ' could not be changed and still have the old title.' : '');
+    if (changed.length) books.value = await notebook<NoteList>({ act: 'list' });
+  })().catch((e) => {
+    error.value = problem(e);
+    retry = () => renamed(from, to);
+  });
+}
+const several = useSeveral(of, run, async () => {
+  if (note.value?.id && !books.value?.notes.some((n) => n.id === note.value?.id)) close();
+  await draft.look();
+});
+const comparing = ref(true);
+watch(draft.theirs, () => (comparing.value = true));
+const organizing = ref<'folder' | 'tag'>();
+function organizeSeveral(name: string) {
+  const kind = organizing.value;
+  organizing.value = undefined;
+  void (kind === 'tag' ? several.addTag(name) : several.move(name));
+}
+/** Another program may have worked in the folder while this window was not in front. */
+let looking = false;
+async function lookAgain() {
+  if (looking || busy.value || view.value !== 'Notes' || !books.value || document.hidden) return;
+  looking = true;
+  try {
+    await draft.look();
+    const list = await notebook<NoteList>({ act: 'list' });
+    if (!busy.value && !draft.dirty.value && !draft.saving.value) books.value = list;
+  } catch {
+    // The next save or click says what is wrong.
+  } finally {
+    looking = false;
   }
 }
 const writing = useWriting({
@@ -357,6 +413,7 @@ function noteMenu(event: MouseEvent, item: NoteList['notes'][number]) {
           divide: true,
           run: first(() => change({ pinned: !item.pinned })),
         },
+        { label: 'Choose several', icon: 'checklist', run: () => several.start(item.id) },
         { label: 'Move to a folder…', icon: 'folder', run: first(studio.organize) },
         { label: 'Remind me…', icon: 'bell', run: first(() => void nextTick(remind)) },
         { label: 'Move to Deleted', icon: 'trash', divide: true, run: first(remove) },
@@ -368,8 +425,13 @@ useShortcuts({ save: () => void save(), find: focusSearch });
 watch(() => props.routeSerial, route);
 watch(useVisible(), (on) => {
   if (!on) void save();
+  else void lookAgain();
 });
-onMounted(() => start());
+onMounted(() => {
+  start();
+  window.addEventListener('focus', lookAgain);
+});
+onBeforeUnmount(() => window.removeEventListener('focus', lookAgain));
 </script>
 <template>
   <section class="notes notes-workspace" data-studio="notes" aria-label="Notes &amp; Reminders">
@@ -391,6 +453,13 @@ onMounted(() => start());
       :message="error"
       :action="{ label: 'Try again', run: () => retry(), disabled: busy }"
     />
+    <NoticeLine
+      v-if="draft.theirs.value"
+      tone="check"
+      message="This note was changed in another program. Your words here are not saved yet."
+      :action="{ label: 'Compare', run: () => (comparing = true) }"
+    />
+    <NoticeLine v-if="relinked" tone="info" :message="relinked" :action="{ label: 'Dismiss', run: () => (relinked = '') }" />
     <StudioScene
       v-if="books === null || (!books && error)"
       kind="notes"
@@ -450,6 +519,23 @@ onMounted(() => start());
         :folders="groups.folders.keys()"
         @close="organize = false"
         @apply="applyFolder"
+      />
+      <OrganizeNote
+        v-if="organizing"
+        folder=""
+        :tag="organizing === 'tag'"
+        :several="several.ids.value.length"
+        :folders="organizing === 'tag' ? groups.tags.keys() : groups.folders.keys()"
+        @close="organizing = undefined"
+        @apply="organizeSeveral"
+      />
+      <OtherVersion
+        v-if="draft.theirs.value && comparing && note && desk"
+        :mine="{ title: note.title, text: desk.lines.all() }"
+        :theirs="draft.theirs.value"
+        :busy="saving"
+        @close="comparing = false"
+        @keep="draft.settle($event).then(() => writing.focus())"
       />
       <ContextMenu ref="rowMenu" label="Note" />
       <StudioHeader kind="notes" name="Notes &amp; Reminders" :state="countLabel" :menus="menus">
@@ -564,10 +650,12 @@ onMounted(() => start());
           ref="entries"
           class="entries"
           :of="of"
+          :several="several"
           :current="(note || deleted)?.id"
           :busy="busy"
           @open="open"
           @menu="noteMenu"
+          @organize="organizing = $event ? 'tag' : 'folder'"
         />
         <NoteEditor
           ref="editor"
@@ -581,6 +669,7 @@ onMounted(() => start());
           @picture="pictureInput?.click()"
           @place="linkOpen = true"
           @remind="remind"
+          @renamed="renamed"
           @leave="tools?.focus()"
           @due="due = $event"
           @done="done = $event"
@@ -589,7 +678,15 @@ onMounted(() => start());
       <StatusBar>
         <span v-if="view === 'Notes'" class="row"
           ><span role="status" v-if="note">{{
-            failure ? 'Could not save' : saving ? 'Saving…' : dirty ? 'Unsaved' : note.id ? 'Saved' : 'New note'
+            failure || draft.theirs.value
+              ? 'Could not save'
+              : saving
+                ? 'Saving…'
+                : dirty
+                  ? 'Unsaved'
+                  : note.id
+                    ? 'Saved'
+                    : 'New note'
           }}</span>
           <span class="clip notebook-status">Markdown files in {{ books?.folderName || 'your notebook' }}</span></span
         >

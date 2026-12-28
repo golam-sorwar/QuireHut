@@ -1,9 +1,12 @@
-import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
+import { computed, onBeforeUnmount, ref, shallowRef, watch, type Ref } from 'vue';
 import type { NoteFile } from '@/bindings/NoteFile';
+import { remembered } from '@/components/work/panels';
 import { alerts } from '../reminders/schedule';
 import { notebook, problem, type NoteList } from '../notebook';
-import { folderOf, glance, groupsOf, reminderLabel } from '../organize';
+import { factOf, folderOf, glance, groupsOf, inside, ordered, reminderLabel, treeOf, type Order } from '../organize';
 
+export const smart = ['Open tasks', 'Pictures', 'Changed this week'] as const;
+const isSmart = (label: string) => (smart as readonly string[]).includes(label);
 const isDaily = (n: NoteFile) => /^\d{4}-\d{2}-\d{2}$/.test(n.title);
 
 /** The notes of the open folder: what is chosen on the left, what is searched for, and what the list shows. */
@@ -20,6 +23,16 @@ export function useNotes() {
   const finding = ref(false),
     searchError = ref('');
   const groups = computed(() => groupsOf(books.value?.notes ?? []));
+  const tree = computed(() => treeOf(groups.value.folders));
+  const order: Ref<Order> = remembered('notes.order', 'Last changed');
+  const facts = computed(() => (query.value.trim() ? matches.value?.facts : books.value?.facts) ?? {});
+  /** A folder that fills itself. */
+  function fits(label: string, n: NoteFile) {
+    const fact = books.value?.facts?.[n.id];
+    if (label === 'Open tasks') return !!fact?.open;
+    if (label === 'Pictures') return !!fact?.picture;
+    return n.modified > Date.now() - 7 * 86400000;
+  }
   const times = computed(
     () => new Map(alerts.value.filter((r) => r.note && r.state !== 'done').map((r) => [r.note, reminderLabel(r)])),
   );
@@ -86,22 +99,25 @@ export function useNotes() {
     if (label === 'Pinned') return b.notes.filter((n) => n.pinned).length;
     if (label === 'Deleted') return b.deleted.length;
     if (label === 'Daily pages') return b.notes.filter(isDaily).length;
+    if (isSmart(label)) return b.notes.filter((n) => fits(label, n)).length;
     return (label === 'Due' ? due : done).value.length;
   }
-  const shown = computed(() => {
+  const shown = computed(() => ordered(some(), order.value));
+  function some() {
     const book = query.value.trim() ? matches.value : books.value;
     if (!book) return [];
-    if (folder.value) return book.notes.filter((n) => folderOf(n) === folder.value);
+    if (folder.value) return book.notes.filter((n) => inside(folderOf(n), folder.value));
     if (filter.value === 'Daily pages') return book.notes.filter(isDaily);
     if (tag.value) return book.notes.filter((n) => n.tags.includes(tag.value));
     if (filter.value === 'Deleted') return book.deleted;
+    if (isSmart(filter.value)) return book.notes.filter((n) => fits(filter.value, n));
     if (filter.value === 'Pinned') return book.notes.filter((n) => n.pinned);
     if (filter.value === 'Due' || filter.value === 'Done') {
       const ids = new Set(filter.value === 'Due' ? due.value : done.value);
       return book.notes.filter((n) => ids.has(n.id));
     }
     return book.notes;
-  });
+  }
   let searchTimer: ReturnType<typeof setTimeout>;
   let serial = 0;
   function find() {
@@ -129,6 +145,7 @@ export function useNotes() {
     if (!books.value) return;
     books.value = {
       ...books.value,
+      facts: { ...books.value.facts, [n.id]: factOf(n) },
       notes: [{ ...n, text: glance(n.title, n.text) }, ...books.value.notes.filter((old) => old.id !== n.id)],
     };
     find();
@@ -158,6 +175,9 @@ export function useNotes() {
     finding,
     searchError,
     groups,
+    tree,
+    order,
+    facts,
     times,
     searches,
     searchMessage,
