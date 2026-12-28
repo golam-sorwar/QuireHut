@@ -10,7 +10,7 @@ import ToolButton from '@/components/work/ToolButton.vue';
 import ToolGroup from '@/components/work/ToolGroup.vue';
 import ToolRow from '@/components/work/ToolRow.vue';
 import { remembered } from '@/components/work/panels';
-import { call, native } from '@/lib/bridge';
+import { asError, call, native } from '@/lib/bridge';
 import { copyToClipboard } from '@/lib/devtools';
 import { apiInput, apiLink, chooseServer, type RunInput } from '@/lib/sendTo/route';
 import { history, refreshHistory, settings } from '@/lib/store';
@@ -31,7 +31,7 @@ import { configure, displayTarget } from './dispatch';
 import { exampleProject } from './example';
 import { mock, start } from './mock';
 import { projectFile } from './project';
-import { blankProject, blankRequest, projectProblem, serializable, snippets } from './request';
+import { blankProject, blankRequest, secretProblem, serializable, snippets } from './request';
 import { createSending } from './sending';
 import { createSession, sections, sessionKey } from './session';
 
@@ -179,9 +179,12 @@ async function apply(action: Change, recent?: OpenedFile) {
         failure.value = 'This request is not in the saved project.';
         return;
       }
-      if (projectProblem(source)) {
+      const secret = secretProblem(source);
+      if (secret) {
         await call('apiStudio', { ask: { act: 'closeProject', handle: picked.handle } });
-        failure.value = 'This project contains a secret. Remove the value from the file before opening it.';
+        failure.value =
+          'This project contains a secret. Remove the value from the file before opening it.' +
+          (secret.place ? ' Look at ' + secret.place + '.' : '');
         return;
       }
       next = serializable(source);
@@ -226,8 +229,11 @@ async function apply(action: Change, recent?: OpenedFile) {
             : 'New project ready.';
     if (action === 'example' && !mock.port) failure.value = 'Could not start the mock server. Open Mock server and try again.';
     incoming = undefined;
-  } catch {
-    failure.value = 'Could not open this project. Check the file and try again.';
+  } catch (e) {
+    // The reader says which line or field is wrong. It never quotes the file.
+    const error = asError(e);
+    failure.value =
+      'Could not open this project. ' + (error.code === 'invalidRequest' ? error.detail : 'Check the file and try again.');
   } finally {
     busy.value = false;
   }

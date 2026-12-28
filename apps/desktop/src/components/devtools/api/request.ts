@@ -1,6 +1,7 @@
 import { readJson, type JsonNode } from '@/lib/exact_json';
 import type { MockRoute } from '@/bindings/MockRoute';
 import type { ApiSignIn } from '@/bindings/ApiSignIn';
+import type { ApiCheck } from '@/bindings/ApiCheck';
 import type { ApiProject } from '@/bindings/ApiProject';
 import type { ApiEnvironment } from '@/bindings/ApiEnvironment';
 import type { ApiRequest } from '@/bindings/ApiRequest';
@@ -176,13 +177,18 @@ export function unsafeRoute(route: MockRoute) {
   );
 }
 
-/** Keep credentials in temporary fields even when pasted directly into a request. */
-export function inlineCredential(request: ApiRequest): boolean {
-  if (request.fields?.some(pastedField) || pasted(request.variables ?? '') || pasted(request.description ?? '')) return true;
-  if (request.headers.some(pastedField) || request.query.some(pastedField) || addressCredential(request.address)) return true;
-  if (request.format === 'form') return params(request.body);
-  return pasted(request.body);
+/** The part of a request that holds a credential itself, or nothing. */
+function credentialPart(request: ApiRequest): string {
+  if (addressCredential(request.address)) return 'address';
+  if (request.query.some(pastedField)) return 'query';
+  if (request.headers.some(pastedField)) return 'headers';
+  if (request.fields?.some(pastedField) || (request.format === 'form' ? params(request.body) : pasted(request.body)))
+    return 'body';
+  if (pasted(request.variables ?? '')) return 'GraphQL variables';
+  return pasted(request.description ?? '') ? 'notes' : '';
 }
+/** Keep credentials in temporary fields even when pasted directly into a request. */
+export const inlineCredential = (request: ApiRequest) => !!credentialPart(request);
 
 /** Request settings win. An explicit “none” also stops inheritance. */
 export function readyRequest(project: ApiProject, index: number): ApiRequest {
@@ -209,49 +215,68 @@ function unsafeSignIn(signIn: ApiSignIn) {
 }
 /** Save and open cover every environment, including ones hidden in the editor. */
 export function projectProblem(project: ApiProject, values: Secrets = new Map()): string {
+  const { text = '', place = '' } = secretProblem(project, values) ?? {};
+  return text && place ? text + ' Look at ' + place + '.' : text;
+}
+/** What keeps a project from being saved or opened, and its place. A name can hold the secret, so a place is a number. */
+export function secretProblem(project: ApiProject, values: Secrets = new Map()): { text: string; place: string } | undefined {
   const snapshot = serializable(project);
   const known = [...values.values()].filter(Boolean);
   function unsafe(value: unknown): boolean {
     if (typeof value === 'string') return known.some((v) => value === v || (v.length >= 4 && value.includes(v)));
     return !!value && typeof value === 'object' && Object.values(value).some(unsafe);
   }
-  if (known.length && unsafe(snapshot)) return 'Move passwords and tokens into a secret variable before saving.';
-  const signIn = [...project.requests, ...(project.groups ?? [])]
-    .map((item) => item.signIn)
-    .filter((s): s is ApiSignIn => !!s && s.kind !== 'none');
-  const slots = new Set(signIn.map((s) => s.slot.trim()).filter(Boolean));
-  if (
-    signIn.some(unsafeSignIn) ||
-    project.environments.some((env) => env.variables.some((f) => f.kind === 'plain' && !!f.value && slots.has(f.name.trim())))
-  )
-    return 'Use a secret variable for sign-in. Remove credentials from the server address.';
-  const names = [
-    project.name,
-    ...project.requests.map((r) => r.name),
-    ...project.environments.map((e) => e.name),
-    ...(project.folders ?? []).flat(),
-    ...(project.groups ?? []).flatMap((g) => g.path),
-  ];
-  if (
-    names.some(pasted) ||
-    (project.checks ?? [])
-      .flat()
-      .some(
-        ({ kind, field, value }) =>
-          [kind, field, value].some(pasted) ||
-          (kind !== 'capture' && literal(field.split('.').at(-1) ?? field, value)) ||
-          (kind === 'capture' && (sensitive(value) || field.split('.').some(sensitive))),
-      )
-  )
-    return 'Remove secret values from names, folders and checks.';
-  if (project.routes.some(unsafeRoute)) return 'Remove secrets from mock paths, headers and responses.';
+  const move = 'Move passwords and tokens into a secret variable before saving.';
+  const nth = (name: string, at: number) => (at < 0 ? '' : name + ' ' + (at + 1));
+  if (known.length && unsafe(snapshot)) {
+    const place =
+      nth('request', snapshot.requests.findIndex(unsafe)) ||
+      nth('environment', snapshot.environments.findIndex(unsafe)) ||
+      nth('mock route', snapshot.routes.findIndex(unsafe));
+    return { text: move, place };
+  }
+  const signs = (list: { signIn?: ApiSignIn }[]) => list.map((item) => item.signIn).filter((s) => s && s.kind !== 'none');
+  const slots = new Set([...signs(project.requests), ...signs(project.groups ?? [])].map((s) => s!.slot.trim()).filter(Boolean));
+  const open = (item: { signIn?: ApiSignIn }) => !!item.signIn && unsafeSignIn(item.signIn);
+  const sign =
+    nth('request', project.requests.findIndex(open)) ||
+    nth('folder', project.groups?.findIndex(open) ?? -1) ||
+    nth(
+      'environment',
+      project.environments.findIndex((env) =>
+        env.variables.some((f) => f.kind === 'plain' && !!f.value && slots.has(f.name.trim())),
+      ),
+    );
+  if (sign) return { text: 'Use a secret variable for sign-in. Remove credentials from the server address.', place: sign };
+  const unsafeCheck = ({ kind, field, value }: ApiCheck) =>
+    [kind, field, value].some(pasted) ||
+    (kind !== 'capture' && literal(field.split('.').at(-1) ?? field, value)) ||
+    (kind === 'capture' && (sensitive(value) || field.split('.').some(sensitive)));
+  const named =
+    (pasted(project.name) && 'the project name') ||
+    nth(
+      'request',
+      project.requests.findIndex(
+        (r, i) => pasted(r.name) || project.folders?.[i]?.some(pasted) || project.checks?.[i]?.some(unsafeCheck),
+      ),
+    ) ||
+    nth(
+      'environment',
+      project.environments.findIndex((e) => pasted(e.name)),
+    ) ||
+    nth('folder', project.groups?.findIndex((g) => g.path.some(pasted)) ?? -1);
+  if (named) return { text: 'Remove secret values from names, folders and checks.', place: named };
+  const route = project.routes.findIndex(unsafeRoute);
+  if (route >= 0) return { text: 'Remove secrets from mock paths, headers and responses.', place: nth('mock route', route) };
+  const environment = project.environments.findIndex((env) => env.variables.some(pastedField));
+  if (environment >= 0) return { text: move, place: nth('environment', environment) };
   const variables = project.environments.filter((env) => env.variables.some((field) => field.kind === 'plain'));
-  const check = (request: ApiRequest) =>
-    inlineCredential(request) ||
-    (JSON.stringify(request).includes('{{') && variables.some((env) => prepare(request, env, new Map()).blocked));
-  if (project.environments.some((env) => env.variables.some(pastedField)) || project.requests.some(check))
-    return 'Move passwords and tokens into a secret variable before saving.';
-  return '';
+  for (const [i, request] of project.requests.entries()) {
+    const part = credentialPart(request);
+    if (part) return { text: move, place: nth('request', i) + ', ' + part };
+    if (JSON.stringify(request).includes('{{') && variables.some((env) => prepare(request, env, new Map()).blocked))
+      return { text: move, place: nth('request', i) };
+  }
 }
 
 export function prepare(input: ApiRequest, environment: ApiEnvironment, values: Secrets) {
