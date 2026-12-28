@@ -1,23 +1,30 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, provide, ref, shallowRef, useSlots, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, provide, ref, shallowRef, useSlots, useTemplateRef, watch } from 'vue';
 import type { ApiProject } from '@/bindings/ApiProject';
 import type { OpenedFile } from '@/bindings/OpenedFile';
 import AppIcon from '@/components/AppIcon.vue';
-import SendTo from '@/components/work/SendTo.vue';
 import StatusBar from '@/components/work/StatusBar.vue';
 import StudioHeader from '@/components/work/StudioHeader.vue';
 import StudioScene from '@/components/work/StudioScene.vue';
+import ToolButton from '@/components/work/ToolButton.vue';
+import ToolGroup from '@/components/work/ToolGroup.vue';
+import ToolRow from '@/components/work/ToolRow.vue';
+import { remembered } from '@/components/work/panels';
 import { call, native } from '@/lib/bridge';
 import { copyToClipboard } from '@/lib/devtools';
 import { apiInput, apiLink, chooseServer, type RunInput } from '@/lib/sendTo/route';
-import { history, openReviewedTable, refreshHistory, settings } from '@/lib/store';
+import { history, refreshHistory, settings } from '@/lib/store';
 import ApiHistory from './ApiHistory.vue';
 import ExchangeDialog from './ExchangeDialog.vue';
+import EnvironmentEditor from './EnvironmentEditor.vue';
+import EnvironmentPeek from './EnvironmentPeek.vue';
 import FolderRun from './FolderRun.vue';
 import Live from './Live.vue';
 import ProjectDialogs from './ProjectDialogs.vue';
 import RequestEditor from './RequestEditor.vue';
+import ProjectBar from './ProjectBar.vue';
 import RequestList from './RequestList.vue';
+import SplitLine from './SplitLine.vue';
 import type { Collection } from './collection';
 import { projectCovers, rememberMethods } from './covers';
 import { configure, displayTarget } from './dispatch';
@@ -30,7 +37,6 @@ import { createSession, sections, sessionKey } from './session';
 const props = defineProps<{ recoverable?: boolean }>();
 const emit = defineEmits<{ dirty: [value: boolean]; projectName: [value: string]; exit: [] }>();
 const slots = useSlots();
-const modes = { requests: 'Requests', samples: 'Sample data', server: 'Mock server' } as const;
 const session = createSession();
 provide(sessionKey, session);
 const {
@@ -57,6 +63,7 @@ const {
   hidden,
   rename,
   sidebar,
+  list,
   checks,
   inbox,
   addRequest,
@@ -65,9 +72,10 @@ const {
   move,
   edit,
   find,
+  openList,
+  toggleList,
   folderDialog,
   section,
-  show,
   livePage,
   replay,
 } = session;
@@ -120,7 +128,7 @@ const answer = createSending(
     !!changed.value ||
     !!recovery.value,
 );
-const { response, previous, problem, cancelled, blocked, candidate, table, canOpenAnswer, serverRevision } = answer;
+const { response, previous, problem, cancelled, blocked, candidate, canOpenAnswer, serverRevision } = answer;
 const { send, cancel, makeRoute, openResult, sheetAnswer } = answer;
 let incoming: Collection | undefined;
 function load(data: Collection) {
@@ -236,16 +244,27 @@ async function copyServer() {
       ? 'Copied server address.'
       : 'Select the address to copy it.';
 }
-const split = ref(50),
-  workspace = ref<HTMLElement>();
-function resize(value: number) {
-  split.value = Math.max(36, Math.min(64, value));
-}
-function resizeByPointer(event: PointerEvent) {
-  if (!(event.currentTarget as HTMLElement).hasPointerCapture(event.pointerId)) return;
-  const rect = workspace.value!.getBoundingClientRect();
-  resize((100 * (event.clientX - rect.left)) / rect.width);
-}
+// The answer sits beside the request, or below it when a person prefers that or there is too little room.
+const split = remembered('api.split', 50),
+  preferBelow = remembered<boolean>('api.below', false),
+  room = ref(1280);
+const workspace = useTemplateRef<HTMLElement>('workspace');
+const below = computed(() => preferBelow.value || room.value < 760);
+let watcher: ResizeObserver | undefined;
+watch(
+  workspace,
+  (el) => {
+    watcher?.disconnect();
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    watcher = new ResizeObserver(() => {
+      if (el.clientWidth) room.value = el.clientWidth;
+    });
+    watcher.observe(el);
+  },
+  { flush: 'post' },
+);
+onBeforeUnmount(() => watcher?.disconnect());
+const percent = () => ((below.value ? workspace.value?.clientHeight : workspace.value?.clientWidth) || 100) / 100;
 const liveDestination = ref('Sends to this computer');
 const destination = computed(() =>
   sending.value
@@ -274,16 +293,20 @@ const menus = computed(() => ({
   ],
   View: [
     { label: 'Find requests', run: find },
+    { label: 'Show requests', run: openList },
     {
-      label: 'Show requests',
-      run: () => {
-        area.value = 'requests';
-        sidebar.value = true;
-      },
+      label: 'Response below the request',
+      checked: below.value,
+      disabled: room.value < 760,
+      run: () => (preferBelow.value = !preferBelow.value),
     },
     { label: 'History', run: () => (area.value = 'history') },
   ],
-  Request: [{ label: 'New request', run: addRequest }, ...sections.map((name) => ({ label: name, run: () => section(name) }))],
+  Request: [
+    { label: 'New request', run: addRequest },
+    ...sections.map((name) => ({ label: name, run: () => section(name) })),
+    { label: 'Variables', run: () => (area.value = 'environments') },
+  ],
   Run: [
     { label: 'Run folder', run: () => (area.value = 'run') },
     {
@@ -409,102 +432,50 @@ onBeforeUnmount(() => {
           <AppIcon name="save" :size="17" /><span class="long">Save project</span>
         </button>
         <button class="btn" type="button" aria-label="Export project" title="Export project" :disabled="busy" @click="save(true)">
-          <AppIcon name="extract" :size="17" /><span>Export<span class="sr"> project</span></span>
+          <AppIcon name="extract" :size="17" /><span class="long">Export<span class="sr"> project</span></span>
         </button>
-        <button class="btn" type="button" @click="addRequest"><AppIcon name="plus" :size="16" />New request</button>
+        <EnvironmentPeek />
       </template>
       <template #toolbar>
-        <button
-          class="btn quiet narrow"
-          type="button"
-          aria-label="Show request list"
-          title="Show request list"
-          @click="sidebar = !sidebar"
-        >
-          <AppIcon name="sidebar" :size="16" />
-        </button>
-        <label class="inline"
-          ><span class="long">Environment</span>
-          <select v-model="environment" class="select" aria-label="Environment">
-            <option v-for="(item, index) in project.environments" :key="index" :value="index">
-              {{ item.name || 'Untitled' }}
-            </option>
-          </select>
-        </label>
-        <button
-          class="btn quiet"
-          type="button"
-          aria-label="Variables"
-          title="Variables"
-          :aria-pressed="area === 'requests' && tab === 'Variables'"
-          @click="section('Variables')"
-        >
-          <AppIcon name="braces" :size="16" /><span class="sr">Variables</span>
-        </button>
-        <div class="separator"></div>
-        <button type="button" class="btn quiet" :aria-pressed="area === 'run'" @click="area = 'run'">
-          <AppIcon name="play" :size="16" />Run folder
-        </button>
-        <button title="Checks" aria-label="Checks" type="button" class="btn quiet" @click="section('Checks')">
-          <AppIcon name="checklist" :size="16" /><span class="long">Checks</span>
-        </button>
-        <div class="areas" role="tablist" aria-label="Project tools">
-          <button
-            v-for="(label, id) of modes"
-            :key="id"
-            class="btn quiet"
-            type="button"
-            role="tab"
-            :aria-selected="area === id"
-            :aria-pressed="area === id"
-            @click="show(id)"
-          >
-            <AppIcon :name="id === 'requests' ? 'code' : id === 'samples' ? 'table' : 'desktop'" :size="16" />{{ label }}
-          </button>
-        </div>
-        <div class="separator"></div>
-        <button
-          v-if="native"
-          type="button"
-          class="btn quiet"
-          title="Live"
-          aria-label="Live"
-          :aria-pressed="area === 'live'"
-          @click="livePage()"
-        >
-          <AppIcon name="link" :size="16" /><span class="long">Live</span>
-        </button>
-        <button title="Import" aria-label="Import" class="btn quiet" type="button" @click="exchange = 'import'">
-          <AppIcon name="open" :size="16" /><span class="long">Import</span>
-        </button>
-        <button title="Copy as code" aria-label="Copy as code" class="btn quiet" type="button" @click="section('Code')">
-          <AppIcon name="code" :size="16" /><span class="long">Copy as code</span>
-        </button>
-        <button title="API guide" aria-label="API guide" class="btn quiet" type="button" @click="exchange = 'guide'">
-          <AppIcon name="book" :size="16" /><span class="long">API guide</span>
-        </button>
-        <SendTo
-          v-if="table || canOpenAnswer"
-          title="API response"
-          :records="table ? () => table! : undefined"
-          :open-sheet="!table && canOpenAnswer ? sheetAnswer : undefined"
-        />
-        <button
-          title="Open as table"
-          aria-label="Open as table"
-          class="btn quiet"
-          type="button"
-          v-if="table"
-          @click="openReviewedTable(table, undefined, true)"
-        >
-          <AppIcon name="table" :size="16" /><span class="long">Open as table</span>
-        </button>
-        <button title="Find requests" class="btn quiet" type="button" aria-label="Find requests" @click="find">
-          <AppIcon name="search" :size="16" /><span class="long">Find</span>
-        </button>
-        <button title="History" aria-label="History" class="btn quiet" type="button" @click="area = 'history'">
-          <AppIcon name="history" :size="16" /><span class="long">History</span>
-        </button>
+        <ToolRow>
+          <ToolButton
+            v-if="area === 'requests'"
+            name="Show request list"
+            icon="sidebar"
+            :on="sidebar || list"
+            @click="toggleList"
+          />
+          <ToolGroup :line="area === 'requests'">
+            <ToolButton name="New request" icon="plus" @click="addRequest">New request</ToolButton>
+            <ToolButton name="Import" hint="Import requests" icon="import" @click="exchange = 'import'">Import</ToolButton>
+          </ToolGroup>
+          <ToolGroup>
+            <ToolButton
+              name="Run folder"
+              hint="Send a folder of requests in order"
+              icon="play"
+              :on="area === 'run'"
+              @click="area = 'run'"
+              >Run folder</ToolButton
+            >
+          </ToolGroup>
+          <ToolGroup :rank="1">
+            <ToolButton name="Find requests" icon="search" @click="find" />
+            <ToolButton name="Duplicate request" icon="copy" @click="duplicate()" />
+            <ToolButton name="API guide" hint="Write a guide to these requests" icon="book" @click="exchange = 'guide'" />
+          </ToolGroup>
+          <span class="grow" />
+          <ToolGroup v-if="area === 'requests' && room >= 760" :line="false" :rank="2">
+            <ToolButton
+              name="Response below"
+              hint="Response below the request"
+              icon="sidebar"
+              class="bottom"
+              :on="below"
+              @click="preferBelow = !preferBelow"
+            />
+          </ToolGroup>
+        </ToolRow>
       </template>
     </StudioHeader>
     <div v-if="failure || status" class="message line" :class="{ problem: failure }" :role="failure ? 'alert' : 'status'">
@@ -522,8 +493,9 @@ onBeforeUnmount(() => {
       </button>
     </div>
     <div :key="generation" class="surface">
-      <RequestList v-if="area !== 'run'" />
-      <div v-show="area === 'requests'" class="workspace" ref="workspace" :style="{ '--split': split + '%' }">
+      <ProjectBar :inert="running" />
+      <RequestList v-if="area === 'requests'" />
+      <div v-show="area === 'requests'" class="workspace" :class="{ below }" ref="workspace" :style="{ '--split': split + '%' }">
         <RequestEditor
           v-model:format="pendingFormat"
           :blocked="blocked"
@@ -532,25 +504,20 @@ onBeforeUnmount(() => {
           @send="send"
           @cancel="cancel"
         />
-        <div
-          class="divider"
-          role="separator"
-          aria-label="Request width"
-          tabindex="0"
-          aria-orientation="vertical"
-          aria-valuemin="36"
-          aria-valuemax="64"
-          :aria-valuenow="Math.round(split)"
-          @pointerdown="($event.currentTarget as HTMLElement).setPointerCapture($event.pointerId)"
-          @pointermove="resizeByPointer"
-          @keydown.left.prevent="resize(split - 2)"
-          @keydown.right.prevent="resize(split + 2)"
-          @dblclick="split = 50"
-        ></div>
-        <aside class="result" :class="{ withTabs: opened.length > 1 }" aria-label="Send and check">
+        <SplitLine
+          v-model="split"
+          :label="below ? 'Request height' : 'Request width'"
+          :flat="below"
+          :least="25"
+          :most="75"
+          :start="50"
+          :unit="percent"
+        />
+        <aside class="result" aria-label="Send and check">
           <slot
             name="send"
             :create-mock="candidate ? makeRoute : undefined"
+            :open-sheet="canOpenAnswer ? sheetAnswer : undefined"
             :key="selected"
             :response="response"
             :environment="environmentId"
@@ -562,6 +529,7 @@ onBeforeUnmount(() => {
           />
         </aside>
       </div>
+      <EnvironmentEditor v-if="area === 'environments'" />
       <section v-if="slots.samples" v-show="area === 'samples'" class="sub scroll" aria-label="Sample data">
         <slot name="samples" :project="project" />
       </section>
@@ -720,35 +688,18 @@ onBeforeUnmount(() => {
   padding: 0;
   letter-spacing: -0.35px;
 }
-.areas,
 .local {
   display: flex;
   align-items: center;
   min-width: 0;
   gap: 8px;
 }
-.areas {
-  gap: 2px;
-  flex: none;
-}
-.api-studio :deep(.commands) .inline {
-  flex: none;
-  padding-left: 4px;
-  gap: 4px;
-}
-.api-studio :deep(.commands) .select {
-  width: auto;
-  max-width: 130px;
-  padding: 4px 26px 4px 3px;
-  border-color: transparent;
-  background-color: transparent;
-  font-size: 13px;
-}
-.api-studio :deep(.commands) .btn {
-  padding-inline: 9px;
-}
 .api-studio :deep(.main-actions) .quiet {
   padding-inline: 6px;
+}
+/* The sidebar icon on its side: a part at the bottom. */
+.bottom :deep(svg) {
+  rotate: -90deg;
 }
 .message {
   background: var(--sunken);
@@ -776,38 +727,16 @@ onBeforeUnmount(() => {
   grid-template-columns: minmax(0, calc(var(--split) - 1px)) 1px minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
 }
+/* In a very low window both parts keep a useful height and the two scroll together. */
+.workspace.below {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(164px, calc(var(--split) - 1px)) 1px minmax(128px, 1fr);
+  overflow-y: auto;
+}
 .result {
   min-width: 0;
   min-height: 0;
 }
-.divider {
-  position: relative;
-  background: var(--line);
-  cursor: col-resize;
-  touch-action: none;
-  z-index: 1;
-}
-.divider:after {
-  content: '';
-  position: absolute;
-  inset: 0 -4px;
-}
-.divider:hover,
-.divider:focus-visible {
-  background: var(--api-accent);
-}
-@media (min-width: 1100px) {
-  .result.withTabs {
-    padding-top: 33px;
-  }
-  .result.withTabs:before {
-    display: block;
-    content: '';
-    border-bottom: 1px solid var(--line);
-    margin-top: -1px;
-  }
-}
-
 .sub {
   padding: 16px;
   flex: 1;
@@ -830,53 +759,9 @@ onBeforeUnmount(() => {
 .local {
   margin-left: auto;
 }
-.api-studio .narrow {
-  display: none;
-}
 @media (max-width: 1099px) {
-  .workspace {
-    display: flex;
-    flex-direction: column;
-    overflow: auto;
-  }
-  .divider {
-    display: none;
-  }
-  .result {
-    border-top: 1px solid var(--line);
-    min-height: 402px;
-    flex: 1;
-  }
   .long {
     display: none;
-  }
-  .api-studio :deep(.commands) .btn {
-    padding-inline: 6px;
-  }
-  .api-studio :deep(.main-actions) .btn {
-    padding-inline: 6px;
-  }
-}
-@media (min-width: 1100px) and (max-width: 1399px) {
-  .api-studio :deep(.commands) .long {
-    display: none;
-  }
-}
-@media (min-width: 1400px) and (max-width: 1559px) {
-  .api-studio :deep(.commands) .btn {
-    padding-inline: 5px;
-  }
-  .api-studio :deep(.commands) [aria-label='History'] .long,
-  .api-studio :deep(.commands) [aria-label='Find requests'] .long {
-    display: none;
-  }
-}
-@media (max-width: 959px) {
-  .areas :deep(svg) {
-    display: none;
-  }
-  .api-studio :deep(.commands) {
-    gap: 2px;
   }
 }
 .outside {

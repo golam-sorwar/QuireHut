@@ -82,7 +82,9 @@ async function add() {
   </div>
   <div class="row wrap">
     <button class="btn" type="button" @click="add"><AppIcon name="plus" :size="16" />Add {{ label.toLowerCase() }}</button>
-    <p class="hint">Secret values stay in this session and are omitted from copies.</p>
+    <p v-if="fields.some((f) => f.kind === 'secret')" class="hint">
+      Secret values stay in this session and are omitted from copies.
+    </p>
   </div>
 </template>
 <style scoped>

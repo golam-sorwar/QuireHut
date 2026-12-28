@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import type { ApiCheck } from '@/bindings/ApiCheck';
+import type { OpenedFile } from '@/bindings/OpenedFile';
+import SendTo from '@/components/work/SendTo.vue';
 import EmptyScreen from '@/components/work/EmptyScreen.vue';
 import AppIcon from '@/components/AppIcon.vue';
 import { call } from '@/lib/bridge';
 import AnswerViewer from './AnswerViewer.vue';
 import { bytes } from '@/lib/format';
-import { notify } from '@/lib/store';
+import { notify, openReviewedTable } from '@/lib/store';
 import { copyToClipboard } from '@/lib/devtools';
 import { defaults, format, indexDocument } from '@/lib/studio/document';
 import { asTable, checkField } from './response';
@@ -15,6 +17,7 @@ const props = defineProps<{
   response: Reply | null;
   environment: string;
   createMock?: () => void;
+  openSheet?: () => Promise<OpenedFile>;
   previous: Reply | null;
   busy: boolean;
   problem: string;
@@ -200,67 +203,75 @@ async function copy(text: string) {
 </script>
 <template>
   <div class="reply">
-    <div class="headline">
+    <div v-if="response" class="headline">
       <strong>Response</strong>
-      <template v-if="response">
-        <strong class="status" :data-code="Math.floor(response.status / 100)"
-          >{{ response.status }} {{ words[response.status] }}</strong
-        >
-        <span class="hint">{{ response.elapsed }} ms · {{ bytes(response.bytes) }}</span>
-        <button
-          v-if="createMock"
-          type="button"
-          class="btn quiet"
-          aria-label="Create mock route"
-          title="Create mock route"
-          @click="createMock"
-        >
-          <AppIcon name="desktop" :size="16" />
-        </button>
-        <button
-          type="button"
-          v-if="doc && rows.length"
-          class="btn quiet copy"
-          @click="
-            tree = !tree;
-            tab = 'Body';
-          "
-          :aria-label="tree ? 'Show text' : 'Find or fold'"
-          :title="tree ? 'Show text' : 'Find or fold'"
-        >
-          <AppIcon :name="tree ? 'code' : 'tree'" :size="16" />
-        </button>
-        <button
-          type="button"
-          v-if="doc"
-          class="btn quiet"
-          aria-label="Open in JSON Studio"
-          title="Open in JSON Studio"
-          @click="emit('json', response.body)"
-        >
-          <AppIcon name="braces" :size="16" />
-        </button>
-        <button
-          v-if="doc && response.id"
-          type="button"
-          class="btn quiet"
-          title="Download"
-          aria-label="Download"
-          @click="download"
-        >
-          <AppIcon name="save" :size="16" />
-        </button>
-        <button
-          v-if="!response.binary && !response.more"
-          class="btn quiet"
-          type="button"
-          aria-label="Copy response"
-          title="Copy response"
-          @click="copy(response.body)"
-        >
-          <AppIcon name="copy" :size="16" />
-        </button>
-      </template>
+      <strong class="status" :data-code="Math.floor(response.status / 100)"
+        >{{ response.status }} {{ words[response.status] }}</strong
+      >
+      <span class="hint">{{ response.elapsed }} ms · {{ bytes(response.bytes) }}</span>
+      <span class="grow" />
+      <SendTo
+        v-if="table || openSheet"
+        title="API response"
+        :records="table ? () => table! : undefined"
+        :open-sheet="!table ? openSheet : undefined"
+      />
+      <button
+        v-if="table"
+        type="button"
+        class="btn quiet"
+        aria-label="Open as table"
+        title="Open as table"
+        @click="openReviewedTable(table, undefined, true)"
+      >
+        <AppIcon name="table" :size="18" />
+      </button>
+      <button
+        v-if="createMock"
+        type="button"
+        class="btn quiet"
+        aria-label="Create mock route"
+        title="Create mock route"
+        @click="createMock"
+      >
+        <AppIcon name="desktop" :size="16" />
+      </button>
+      <button
+        type="button"
+        v-if="doc && rows.length"
+        class="btn quiet"
+        @click="
+          tree = !tree;
+          tab = 'Body';
+        "
+        :aria-label="tree ? 'Show text' : 'Find or fold'"
+        :title="tree ? 'Show text' : 'Find or fold'"
+      >
+        <AppIcon :name="tree ? 'code' : 'tree'" :size="16" />
+      </button>
+      <button
+        type="button"
+        v-if="doc"
+        class="btn quiet"
+        aria-label="Open in JSON Studio"
+        title="Open in JSON Studio"
+        @click="emit('json', response.body)"
+      >
+        <AppIcon name="braces" :size="16" />
+      </button>
+      <button v-if="doc && response.id" type="button" class="btn quiet" title="Download" aria-label="Download" @click="download">
+        <AppIcon name="save" :size="16" />
+      </button>
+      <button
+        v-if="!response.binary && !response.more"
+        class="btn quiet"
+        type="button"
+        aria-label="Copy response"
+        title="Copy response"
+        @click="copy(response.body)"
+      >
+        <AppIcon name="copy" :size="16" />
+      </button>
     </div>
     <div v-if="downloadProblem" role="alert" class="problem">{{ downloadProblem }}</div>
     <div v-if="problem" role="alert" class="problem">
@@ -299,7 +310,7 @@ async function copy(text: string) {
             </div>
             <p v-if="!filtered.length" class="hint">No matching fields.</p>
             <div
-              class="branch"
+              class="leaf"
               v-for="row in filtered.slice(page * 200, (page + 1) * 200)"
               :key="row.id"
               :style="{ paddingLeft: Math.min(12, row.depth) * 14 + 'px' }"
@@ -374,7 +385,12 @@ async function copy(text: string) {
           </div>
         </template>
         <template v-if="tab === 'Checks'"
-          ><p v-if="!checks.length" class="hint">Add checks in the request editor.</p>
+          ><div v-if="!checks.length" class="quick">
+            <label>Expected status<input type="number" min="100" max="599" class="input" v-model.number="expected" /></label>
+            <label>Field<input class="input" placeholder="0.id" v-model="field" /></label>
+            <label>Expected value<input class="input" v-model="value" /></label>
+          </div>
+          <p v-if="!checks.length" class="hint">These try one value now. Add checks to the request to keep them.</p>
           <p v-for="(item, i) in checks" :key="i" :class="item.ok ? 'good' : 'bad'">
             {{ item.ok ? 'Passed' : 'Failed' }} · {{ item.label }}
           </p>
@@ -394,11 +410,6 @@ async function copy(text: string) {
       </div>
       <div v-for="(result, i) in checks" :key="i" class="saved-check">
         <AppIcon :name="result.ok ? 'check' : 'warning'" :class="result.ok ? 'good' : 'bad'" :size="16" />{{ describe(i) }}
-      </div>
-      <div v-if="!checks.length" class="quick">
-        <label>Expected status<input type="number" min="100" max="599" class="input" v-model.number="expected" /></label>
-        <label>Field<input class="input" placeholder="0.id" v-model="field" /></label>
-        <label>Expected value<input class="input" v-model="value" /></label>
       </div>
     </div>
   </div>
@@ -424,22 +435,21 @@ async function copy(text: string) {
   flex-wrap: wrap;
 }
 .headline {
-  min-height: 56px;
-  padding: 4px 14px;
+  min-height: 52px;
+  padding: 4px 12px;
+  gap: 2px 4px;
+}
+.headline > .hint,
+.headline > .status {
+  margin-left: 4px;
 }
 .headline > strong:first-child {
   font-size: 15px;
 }
-.copy {
-  margin-left: auto;
-}
 .headline .btn {
-  width: 28px;
-  padding: 3px;
-  min-height: 28px;
-}
-.headline .btn + .btn {
-  margin-left: -4px;
+  min-width: 28px;
+  min-height: 32px;
+  padding: 0 5px;
 }
 .timing {
   display: flex;
@@ -519,7 +529,7 @@ async function copy(text: string) {
   min-width: max-content;
 }
 pre,
-.branch {
+.leaf {
   white-space: pre;
   margin: 0;
   font: 13px/1.65 var(--mono);
@@ -572,7 +582,7 @@ dd {
 }
 
 pre,
-.branch {
+.leaf {
   font:
     13px/1.65 ui-monospace,
     SFMono-Regular,

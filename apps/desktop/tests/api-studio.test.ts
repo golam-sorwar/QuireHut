@@ -288,14 +288,14 @@ describe('credentials in templates and mock routes', () => {
     const press = async (label: string) => {
       await w
         .findAll('button')
-        .find((b) => b.text().trim() === label)!
+        .find((b) => b.text().trim() === label || b.attributes('aria-label') === label)!
         .trigger('click');
       await flushPromises();
     };
     await w.get('[aria-label="Method"]').setValue('POST');
     await press('Body');
     await w.get('[aria-label="Request body"]').setValue('{"password":"{{profile}}"}');
-    await press('Variables');
+    await press('Environments');
     await press('Add variable');
     await w.get('[aria-label="Variable 1 name"]').setValue('profile');
     await w.get('[aria-label="Variable 1 value"]').setValue(value);

@@ -47,6 +47,15 @@ function persisted(field: ApiField): ApiField {
   return { kind: 'plain', name, value: field.value };
 }
 
+export function storedRequest(request: ApiRequest): ApiRequest {
+  return {
+    ...request,
+    fields: request.fields?.map(persisted),
+    headers: request.headers.map(persisted),
+    query: request.query.map(persisted),
+  };
+}
+
 /** Copy only stored fields. Runtime substitutions and the secret map never belong to this object. */
 export function serializable(project: ApiProject): ApiProject {
   return {
@@ -60,12 +69,7 @@ export function serializable(project: ApiProject): ApiProject {
       protected: e.protected,
       variables: e.variables.map(persisted),
     })),
-    requests: project.requests.map((r) => ({
-      ...r,
-      fields: r.fields?.map(persisted),
-      headers: r.headers.map(persisted),
-      query: r.query.map(persisted),
-    })),
+    requests: project.requests.map(storedRequest),
     routes: project.routes.map((r) => ({ ...r, headers: r.headers.map(persisted) })),
     samples: project.samples,
   };

@@ -55,6 +55,7 @@ export default async function apiWorkflow({ page, view, tool, press, shot }) {
   assert.equal(orders.length, 80);
   assert.ok(orders.every((row) => ids.has(row.customer_id)));
   assert.equal(String(orders[0].customer_id), first[1]);
+  await view().getByRole('group', { name: 'Response sections' }).getByRole('button', { name: 'Checks', exact: true }).click();
   await field('Field').fill('0.missing');
   await view().getByText('Check the field').waitFor();
   await field('Expected value').fill(first[1]);

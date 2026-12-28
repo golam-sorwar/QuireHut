@@ -29,6 +29,7 @@ it('creates nested folders and captures a response for the next local request wi
       await flushPromises();
     };
     const get = (name: string) => w.get('[aria-label="' + name + '"]');
+    await press('Notes');
     await get('Folder path').setValue('Users / New');
     await press('Before and after');
     await press('Use this value later');
@@ -88,10 +89,13 @@ it('sends from the keyboard, resizes and finds or duplicates a request by name',
     await w.get('[aria-label="Address"]').trigger('keydown', { key: 'Enter', ctrlKey: true });
     await flushPromises();
     expect(call).toHaveBeenCalledWith('apiStudio', expect.objectContaining({ ask: expect.objectContaining({ act: 'send' }) }));
-    const splitter = w.get('[role="separator"]');
+    const splitter = w.get('[aria-label="Request width"]');
     await splitter.trigger('keydown', { key: 'ArrowRight' });
     expect(Number(splitter.attributes('aria-valuenow'))).toBeGreaterThan(50);
+    await w.get('[data-request="0"]').trigger('keydown', { key: 'F2' });
+    await flushPromises();
     await w.get('[aria-label="Request name"]').setValue('Students');
+    await w.get('[aria-label="Request name"]').trigger('keydown', { key: 'Enter' });
     await w.get('[aria-label="Find requests"]').trigger('click');
     await w.get('[aria-label="Search requests"]').setValue('stud');
     const row = w.get('[data-request="0"]');

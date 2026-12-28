@@ -1,16 +1,21 @@
 import { computed, inject, nextTick, reactive, ref, watch, type InjectionKey } from 'vue';
+import type { ApiProject } from '@/bindings/ApiProject';
 import type { ApiRequest } from '@/bindings/ApiRequest';
 import type { ApiUpload } from '@/bindings/ApiUpload';
+import { remembered } from '@/components/work/panels';
 import { native } from '@/lib/bridge';
 import { withCaptured } from './checks';
 import { mock } from './mock';
-import { blankProject, blankRequest, prepare, readyRequest, serializable, type Secrets } from './request';
+import { blankProject, blankRequest, prepare, readyRequest, serializable, storedRequest, type Secrets } from './request';
 import { rearrange } from './runner';
 import { assignFolder, duplicateRequest, relocate, treeRows, type TreeRow } from './tree';
 
-export type Area = 'requests' | 'samples' | 'server' | 'run' | 'history' | 'live';
-export const sections = ['Query', 'Headers', 'Body', 'Sign-in', 'Before and after', 'Checks', 'Variables', 'Code'] as const;
+export type Area = 'requests' | 'environments' | 'samples' | 'server' | 'run' | 'history' | 'live';
+export const sections = ['Query', 'Headers', 'Body', 'Sign-in', 'Checks', 'Before and after', 'Code', 'Notes'] as const;
 export type Section = (typeof sections)[number];
+
+/** Below this width the list opens over the work. */
+const narrow = () => window.innerWidth < 960;
 
 /** The open project and what is chosen in it. Every part of the studio shares this one state. */
 export function createSession() {
@@ -61,9 +66,21 @@ export function createSession() {
     { flush: 'sync' },
   );
 
+  // What the file holds for each request, so that a tab can say that its request is not saved yet.
+  const stored = computed(() => {
+    if (!baseline.value) return [];
+    const saved = JSON.parse(baseline.value) as ApiProject;
+    return saved.requests.map((_, i) => piece(saved, i));
+  });
+  const piece = (from: ApiProject, i: number) =>
+    JSON.stringify([storedRequest(from.requests[i]!), from.folders?.[i] ?? [], from.checks?.[i] ?? []]);
+  const unsaved = (i: number) => dirty.value && !!project.value.requests[i] && !kept.value.has(piece(project.value, i));
+  const kept = computed(() => new Set(stored.value));
+
   const opened = ref([0]),
+    /** In a narrow window the list lies over the work until something is chosen in it. */
     sidebar = ref(false),
-    editing = ref(false),
+    list = remembered<boolean>('api.list', true),
     hidden = ref(new Set<string>()),
     query = ref(''),
     searching = ref(false);
@@ -113,27 +130,38 @@ export function createSession() {
     for (const field of [...request.value.headers, ...request.value.query, ...(request.value.fields ?? [])])
       credentials.delete(field);
     const old = selected.value;
-
     opened.value = opened.value.filter((i) => i !== old).map((i) => (i > old ? i - 1 : i));
-    selected.value = Math.max(0, old - 1);
     left();
     rearrange(project.value, old);
+    // The next request takes the place of the removed one.
+    selected.value = Math.min(old, project.value.requests.length - 1);
     choose(selected.value);
+    void nextTick(() => landing.value++);
   }
   function duplicate(index = selected.value) {
     choose(duplicateRequest(project.value, index));
     query.value = '';
   }
-  /** Asks the list to show the name of the chosen request for editing. */
-  const naming = ref(0);
+  /** Asks for the keyboard focus on the chosen request, after the focused one went away. */
+  const landing = ref(0);
+  /** The request whose name is being changed in the list. */
+  const editing = ref(-1);
+  function openList() {
+    area.value = 'requests';
+    if (narrow()) sidebar.value = true;
+    else list.value = true;
+  }
+  function toggleList() {
+    if (narrow()) sidebar.value = !sidebar.value;
+    else list.value = !list.value;
+  }
   function edit() {
-    editing.value = true;
-    sidebar.value = true;
-    void nextTick(() => naming.value++);
+    openList();
+    editing.value = selected.value;
   }
   const finding = ref(0);
   function find() {
-    sidebar.value = true;
+    openList();
     searching.value = true;
     void nextTick(() => finding.value++);
   }
@@ -180,10 +208,10 @@ export function createSession() {
   }
 
   function addEnvironment() {
-    const list = project.value.environments;
-    list.push({ name: 'Environment ' + (list.length + 1), variables: [] });
-    environment.value = list.length - 1;
-    tab.value = 'Variables';
+    const all = project.value.environments;
+    all.push({ name: 'Environment ' + (all.length + 1), variables: [] });
+    environment.value = all.length - 1;
+    show('environments');
   }
   function removeEnvironment() {
     if (project.value.environments.length < 2) return;
@@ -240,8 +268,10 @@ export function createSession() {
     file,
     baseline,
     dirty,
+    unsaved,
     opened,
     sidebar,
+    list,
     editing,
     hidden,
     query,
@@ -252,7 +282,7 @@ export function createSession() {
     folder,
     groups,
     forget,
-    naming,
+    landing,
     finding,
     inbox,
     choose,
@@ -263,6 +293,8 @@ export function createSession() {
     duplicate,
     edit,
     find,
+    openList,
+    toggleList,
     setFolder,
     folderDialog,
     renameFolder,

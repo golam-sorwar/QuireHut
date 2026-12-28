@@ -94,7 +94,7 @@ export default async function apiFullRun({ page, view, tool, press, shot, answer
     await press('New project');
 
     // Request 1: POST /orders inside folder "Orders", captures order_id.
-    await press('Request details');
+    await section('Notes');
     await field('Request name').fill('Create order');
     await field('Folder path').fill('Orders');
     await field('Folder path').press('Enter');

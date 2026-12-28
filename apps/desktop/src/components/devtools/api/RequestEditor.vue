@@ -1,16 +1,16 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, nextTick, ref, useTemplateRef, watch } from 'vue';
 import AppIcon from '@/components/AppIcon.vue';
 import ModalDialog from '@/components/ModalDialog.vue';
 import { copyToClipboard } from '@/lib/devtools';
+import { label } from '@/lib/shortcuts';
 import BodyEditor from './BodyEditor.vue';
 import CheckEditor from './CheckEditor.vue';
-import EnvironmentEditor from './EnvironmentEditor.vue';
 import FieldList from './FieldList.vue';
 import SignIn from './SignIn.vue';
 import { mock } from './mock';
-import { languages, methods, snippets, type Language } from './request';
-import { sections, useSession } from './session';
+import { languages, methods, readyRequest, snippets, type Language } from './request';
+import { sections, useSession, type Section } from './session';
 /** One request: its address and everything that is sent with it. */
 defineProps<{ blocked: boolean; cancelled: boolean; destination: string }>();
 const emit = defineEmits<{ send: []; cancel: [] }>();
@@ -20,6 +20,7 @@ const {
   request,
   selected,
   active,
+  folder,
   environmentId,
   credentials,
   uploads,
@@ -27,11 +28,14 @@ const {
   checks,
   tab,
   opened,
+  unsaved,
+  list,
+  landing,
   sending,
   status,
   choose,
   closeTab,
-  section,
+  setFolder,
   useServer,
 } = useSession();
 const language = ref<Language>('cURL');
@@ -39,7 +43,35 @@ const examples = computed(() => snippets(ready.value.preview));
 const canCopy = computed(() => !ready.value.blocked);
 const focused = ref(false);
 const addressParts = computed(() => request.value.address.split(/(\{\{[^{}]+\}\})/g));
-const capture = computed(() => checks.value.find((c) => c.kind === 'capture'));
+const address = useTemplateRef<HTMLInputElement>('address');
+watch(landing, () => {
+  if (!list.value || window.innerWidth < 960) address.value?.focus();
+});
+/** What each section holds: a number, a dot for something that has no number, or nothing. */
+const marks = computed<Partial<Record<Section, string>>>(() => {
+  const r = request.value,
+    kept = checks.value.filter((c) => c.kind === 'capture').length;
+  const number = (n: number) => (n ? String(n) : undefined);
+  const dot = (on: unknown) => (on ? '' : undefined);
+  const sign = readyRequest(project.value, selected.value).signIn;
+  return {
+    Query: number(r.query.length),
+    Headers: number(r.headers.length),
+    Body: dot(r.body || r.fields?.length || uploads.value.length),
+    'Sign-in': dot(sign && sign.kind !== 'none'),
+    Checks: number(checks.value.length - kept),
+    'Before and after': number(kept),
+    Notes: dot(r.description),
+  };
+});
+const tabs = useTemplateRef<HTMLElement>('tabs');
+watch(
+  () => [selected.value, opened.value.length],
+  () =>
+    void nextTick(() =>
+      tabs.value?.querySelector('[aria-pressed="true"]')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' }),
+    ),
+);
 function changeFormat(event: Event) {
   const input = event.target as HTMLSelectElement;
   const target = input.value;
@@ -72,12 +104,28 @@ async function copyCode() {
 </script>
 <template>
   <section class="request-editor" aria-label="Request editor">
-    <div v-if="opened.length > 1" class="opened scroll">
-      <div v-for="index in opened" :key="index" class="inline">
-        <button type="button" class="btn quiet" :aria-pressed="selected === index" @click="choose(index)">
-          <span class="clip">{{ project.requests[index]?.name || 'Untitled' }}</span>
+    <div v-if="opened.length > 1" ref="tabs" class="opened" role="group" aria-label="Open requests">
+      <div v-for="index in opened" :key="index" class="tab" :class="{ on: selected === index }">
+        <button
+          type="button"
+          class="btn quiet"
+          :aria-pressed="selected === index"
+          :title="(project.requests[index]?.name || 'Untitled') + (unsaved(index) ? ' · Not saved' : '')"
+          @click="choose(index)"
+          @click.middle="closeTab(index)"
+        >
+          <b :data-method="project.requests[index]?.method">{{ project.requests[index]?.method }}</b><span class="clip">{{
+            project.requests[index]?.name || 'Untitled'
+          }}</span
+          ><i v-if="unsaved(index)" class="unsaved" role="img" aria-label="Not saved" />
         </button>
-        <button type="button" class="btn quiet" :aria-label="'Close request ' + (index + 1)" @click="closeTab(index)">
+        <button
+          type="button"
+          class="btn quiet"
+          title="Close request"
+          :aria-label="'Close request ' + (index + 1)"
+          @click="closeTab(index)"
+        >
           <AppIcon name="close" :size="14" />
         </button>
       </div>
@@ -88,6 +136,7 @@ async function copyCode() {
       </select>
       <div class="address-entry" :class="{ decorated: !focused && addressParts.length > 1 && !ready.blocked }">
         <input
+          ref="address"
           class="input"
           v-model="request.address"
           aria-label="Address"
@@ -120,7 +169,7 @@ async function copyCode() {
         type="button"
         class="btn primary"
         :aria-label="sending ? 'Cancel request' : 'Send request'"
-        :title="sending ? 'Cancel request' : destination + ' · Ctrl+Enter'"
+        :title="sending ? 'Cancel request' : destination + ' · ' + label('Mod+Enter')"
         :disabled="sending ? cancelled : blocked"
         @click="sending ? emit('cancel') : emit('send')"
       >
@@ -135,9 +184,12 @@ async function copyCode() {
     <div class="section-tabs" role="group" aria-label="Request sections">
       <button
         type="button"
-        v-for="part in sections.filter((x) => x !== 'Variables')"
+        v-for="part in sections"
         :key="part"
         class="btn quiet"
+        :data-count="marks[part]"
+        :aria-label="part"
+        :title="marks[part] ? part + ' · ' + marks[part] : part"
         :aria-pressed="tab === part"
         @click="tab = part"
       >
@@ -181,7 +233,6 @@ async function copyCode() {
         :credentials="credentials"
         :uploads="uploads"
       />
-      <EnvironmentEditor v-if="tab === 'Variables'" />
       <template v-if="tab === 'Code'">
         <div class="line">
           <select class="select" aria-label="Code language" v-model="language">
@@ -194,21 +245,31 @@ async function copyCode() {
         </div>
         <pre v-if="canCopy" class="selectable scroll"><code>{{examples[language]}}</code></pre>
       </template>
-      <p v-if="!['Body', 'Checks', 'Before and after', 'Code', 'Sign-in'].includes(tab)" class="hint">
+      <div v-if="tab === 'Notes'" class="notes">
+        <label>Request name<input v-model="request.name" class="input" autocomplete="off" /></label>
+        <label
+          >Folder path<input
+            :value="folder.join(' / ')"
+            class="input"
+            aria-label="Folder path"
+            placeholder="Users / New"
+            autocomplete="off"
+            @change="setFolder"
+        /></label>
+        <label class="wide"
+          >Notes<textarea
+            v-model="request.description"
+            class="input"
+            aria-label="Request description"
+            placeholder="What this request is for"
+            maxlength="16384"
+            rows="6"
+          ></textarea>
+        </label>
+      </div>
+      <p v-if="(tab === 'Query' && !request.query.length) || (tab === 'Headers' && !request.headers.length)" class="hint">
         Use <code v-pre>{{ name }}</code> for a variable. Keep passwords and tokens in secret variables.
       </p>
-    </div>
-    <div v-if="tab !== 'Before and after'" class="after">
-      <strong>After the answer</strong>
-      <button class="btn quiet" type="button" @click="section('Before and after')">
-        <template v-if="capture"
-          >Keep <code>{{ capture.field }}</code> as <code>&#123;&#123;{{ capture.value }}&#125;&#125;</code> for the next
-          requests</template
-        >
-        <template v-else>Keep a value for the next requests</template>
-        <AppIcon name="plus" :size="15" />
-      </button>
-      <span class="hint"><AppIcon name="lock" :size="14" />Secret values are never saved in the project.</span>
     </div>
   </section>
   <ModalDialog v-if="pendingFormat" title="Change body type?" @close="pendingFormat = ''">
@@ -222,8 +283,7 @@ async function copyCode() {
 <style scoped src="./parts.css"></style>
 <style scoped>
 .address,
-.opened,
-.after span {
+.opened {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -233,23 +293,75 @@ async function copyCode() {
   min-width: 0;
   display: flex;
   flex-direction: column;
+  min-height: 0;
   container: editor / inline-size;
-  overflow: auto;
 }
 .opened {
   flex: none;
-  border-bottom: 1px solid var(--line);
-  gap: 2px;
-}
-.opened .inline {
-  flex: none;
   gap: 0;
-  max-width: 210px;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--line);
+  overflow-x: auto;
+  scrollbar-width: thin;
 }
-.opened .btn {
-  border: none;
+.tab {
+  display: flex;
+  flex: none;
+  align-items: center;
+  max-width: 220px;
+  border-bottom: 2px solid transparent;
+}
+.tab.on {
+  border-color: var(--api-accent);
+}
+.tab .btn {
   min-width: 0;
-  padding: 4px 8px;
+  min-height: 36px;
+  padding: 0 6px;
+  color: var(--muted);
+  background: none;
+  border: 0;
+}
+.tab .btn:first-child {
+  gap: 8px;
+}
+.tab.on .btn:first-child {
+  color: var(--ink);
+  font-weight: 600;
+}
+.tab b {
+  font-size: 12px;
+}
+.unsaved {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  background: var(--warn);
+  border-radius: 50%;
+}
+.notes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+}
+.notes label {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+.notes .input {
+  width: 100%;
+  color: var(--ink);
+}
+.notes .wide {
+  grid-column: 1 / -1;
+}
+.notes textarea {
+  min-height: 88px;
+  line-height: 1.5;
+  resize: vertical;
 }
 .address {
   flex: none;
@@ -355,7 +467,9 @@ async function copyCode() {
   flex-direction: column;
   gap: 12px;
   min-width: 0;
+  min-height: 0;
   padding: 12px 16px;
+  overflow: auto;
 }
 .edit-body .inline .select {
   flex: none;
@@ -371,44 +485,9 @@ async function copyCode() {
   margin: 0;
   flex: 1;
 }
-.after {
-  border-top: 1px solid var(--line);
-  padding: 12px 16px;
-  display: grid;
-  gap: 5px;
-  font-size: 12px;
-  color: var(--muted);
-}
-.after .btn {
-  justify-content: flex-start;
-  padding: 3px 0;
-  color: var(--ink);
-  white-space: normal;
-  flex-wrap: wrap;
-  text-align: left;
-}
-.after .btn svg {
-  margin-left: auto;
-}
-@media (max-width: 1099px) {
-  .request-editor {
-    flex: 0 0 auto;
-    min-height: 240px;
-    overflow: visible;
-  }
-  .edit-body {
-    min-height: 90px;
-  }
-  .after {
-    padding: 8px 14px;
-  }
-  .edit-body.raw .body-code {
-    min-height: 154px;
-  }
-}
 @container editor (max-width: 420px) {
   .address .select {
-    width: 83px;
+    width: 84px;
   }
   .address .btn {
     min-width: 60px;
