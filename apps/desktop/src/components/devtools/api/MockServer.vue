@@ -91,7 +91,9 @@ function duplicate() {
   active.value = props.project.routes.indexOf(current) + 1;
 }
 function condition() {
-  if (route.value) (route.value.when ??= []).push({ source: 'query', field: '', equals: '' });
+  if (!route.value) return;
+  route.value.when ??= [];
+  route.value.when.push({ source: 'query', field: '', equals: '' });
 }
 function changeField(index: number, event: Event) {
   const rule = route.value?.when?.[index];

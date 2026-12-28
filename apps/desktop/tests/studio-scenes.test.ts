@@ -35,7 +35,9 @@ describe('Studio start views', () => {
     const notesCss = styleBlock(readSource('src/views/NotesView.vue'));
     const sheetCss = styleBlock(readSource('src/views/SpreadsheetStudio.vue'));
     const docCss = styleBlock(readSource('src/views/DocumentStudio.vue'));
-    const apiCss = styleBlock(readSource('src/components/devtools/api/ApiStudio.vue'));
+    const apiCss = ['ApiStudio', 'ApiWorkspace']
+      .map((name) => styleBlock(readSource('src/components/devtools/api/' + name + '.vue')))
+      .join('\n');
 
     for (const kind of ['sheet', 'document', 'notes', 'api']) {
       expect(sceneCss).toContain('.studio-scene-' + kind);

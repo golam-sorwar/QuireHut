@@ -2,7 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as bridge from '@/lib/bridge';
 import type { ApiProject } from '@/bindings/ApiProject';
-import ApiStudio from '@/components/devtools/api/ApiStudio.vue';
+import ApiStudio from '@/components/devtools/api/ApiWorkspace.vue';
 import { blankProject, prepare, snippets, serializable, type Secrets } from '@/components/devtools/api/request';
 
 const value = 'synth-key-tangerine';

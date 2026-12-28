@@ -322,7 +322,6 @@ async function copyCode() {
     </div>
   </ModalDialog>
 </template>
-<style scoped src="./parts.css"></style>
 <style scoped>
 .address,
 .opened {

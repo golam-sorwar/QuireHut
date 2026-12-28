@@ -43,7 +43,9 @@ export default async function projectFile({ page, view, tool, answer, press, cra
   assert.ok(!read(project).includes('synthetic-api-credential'));
   await title.fill('Second change');
   await press('Save project');
-  await until(() => JSON.parse(read(project)).name === 'Second change');
+  // The file is there a moment before the page knows that it was saved.
+  await view().getByText('Project ready', { exact: false }).waitFor();
+  assert.equal(JSON.parse(read(project)).name, 'Second change');
   writeFileSync(project, 'Outside changes');
   await title.fill('Recover after crash');
   await press('Save project');
@@ -53,14 +55,28 @@ export default async function projectFile({ page, view, tool, answer, press, cra
   assert.ok(!read(draft).includes('synthetic-api-credential'));
   await crash();
   await openStudio();
-  await page.getByRole('button', { name: 'Recover project', exact: true }).press('Enter');
+  const recover = page.getByRole('button', { name: 'Recover project', exact: true });
+  await recover.waitFor();
+  const recovered = join(out, 'Recovered.api.json');
+  await answer(recovered);
+  // Nothing is saved over the unsaved work while the question about it is open.
+  await page.keyboard.press('ControlOrMeta+s');
+  await page.waitForTimeout(600);
+  assert.ok(!existsSync(recovered));
+  assert.equal(JSON.parse(read(draft)).name, 'Recover after crash');
+  await recover.press('Enter');
   assert.equal(await title.inputValue(), 'Recover after crash');
   await press('Headers');
   assert.equal(await field('Header 1 value').inputValue(), '');
-  const recovered = join(out, 'Recovered.api.json');
-  await answer(recovered);
   await press('Save project');
   await until(() => existsSync(recovered) && !existsSync(draft));
   assert.equal(read(project), 'Outside changes');
   assert.equal(JSON.parse(read(recovered)).name, 'Recover after crash');
+
+  // The first folder of a project, still being typed, is in the file as well.
+  await view().getByRole('group', { name: 'Request sections' }).getByRole('button', { name: 'Notes', exact: true }).click();
+  await field('Folder path').fill('Campus / New');
+  await page.keyboard.press('ControlOrMeta+s');
+  await until(() => JSON.parse(read(recovered)).folders?.length, 'The folder was not saved');
+  assert.deepEqual(JSON.parse(read(recovered)).folders, [['Campus', 'New']]);
 }

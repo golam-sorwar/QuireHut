@@ -1,7 +1,7 @@
 import { flushPromises, mount } from '@vue/test-utils';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { FfError } from '@/bindings/FfError';
-import ApiStudio from '@/components/devtools/api/ApiStudio.vue';
+import ApiStudio from '@/components/devtools/api/ApiWorkspace.vue';
 import { blankProject, projectProblem } from '@/components/devtools/api/request';
 import * as bridge from '@/lib/bridge';
 

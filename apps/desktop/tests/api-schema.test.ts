@@ -1,6 +1,6 @@
 import { flushPromises, mount } from '@vue/test-utils';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import ApiStudio from '@/components/devtools/api/ApiStudio.vue';
+import ApiStudio from '@/components/devtools/api/ApiWorkspace.vue';
 import RunChart from '@/components/devtools/api/RunChart.vue';
 import { question, readSchema } from '@/components/devtools/api/schema';
 import * as bridge from '@/lib/bridge';

@@ -62,7 +62,6 @@ onMounted(() => {
     </div>
   </section>
 </template>
-<style scoped src="./parts.css"></style>
 <style scoped>
 .environments {
   display: flex;

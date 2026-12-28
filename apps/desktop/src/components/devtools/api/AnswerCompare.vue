@@ -60,7 +60,6 @@ const short = (text: string) => (text.length > 600 ? text.slice(0, 600) + '…' 
     <div v-if="change.after !== undefined" class="after"><span class="sr">Now </span>+ {{ short(change.after) }}</div>
   </div>
 </template>
-<style scoped src="./parts.css"></style>
 <style scoped>
 label {
   display: flex;

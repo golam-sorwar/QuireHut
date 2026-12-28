@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
 import * as bridge from '@/lib/bridge';
 import * as dispatch from '@/components/devtools/api/dispatch';
-import ApiStudio from '@/components/devtools/api/ApiStudio.vue';
+import ApiStudio from '@/components/devtools/api/ApiWorkspace.vue';
 import type { ApiProject } from '@/bindings/ApiProject';
 const marker = 'only-during-the-test';
 afterEach(() => vi.restoreAllMocks());

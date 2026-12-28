@@ -113,7 +113,10 @@ async function apply(connect = false) {
   }
   if (!scope.value) request.value.signIn = next;
   else if (folder.value) folder.value.signIn = next;
-  else if (next) (props.project.groups ??= []).push({ path: [...path.value], signIn: next });
+  else if (next) {
+    props.project.groups ??= [];
+    props.project.groups.push({ path: [...path.value], signIn: next });
+  }
   message.value = 'Sign-in settings updated. Secret values stay in this session.';
   const value = secret.value;
   secret.value = '';

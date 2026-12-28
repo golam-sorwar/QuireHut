@@ -137,7 +137,6 @@ async function ask() {
     </template>
   </section>
 </template>
-<style scoped src="./parts.css"></style>
 <style scoped>
 .schema {
   display: flex;

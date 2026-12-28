@@ -1,14 +1,13 @@
-import { onMounted, onBeforeUnmount, ref, watch, type Ref } from 'vue';
+import { onBeforeUnmount, ref, watch, type Ref } from 'vue';
 import type { ApiProject } from '@/bindings/ApiProject';
 import { call } from '@/lib/bridge';
 import { settings, refreshHistory } from '@/lib/store';
 import { rememberMethods } from './covers';
+import { readDraft, writeDraft } from './draft';
 import { projectProblem, serializable, type Secrets } from './request';
 
 type Saved = { name?: string; handle?: string; changed?: boolean };
 
-// A single writer also orders the last pending edit before a subsequent clear.
-let drafts = Promise.resolve();
 export function projectFile(
   project: Ref<ApiProject>,
   file: Readonly<Ref<string>>,
@@ -32,17 +31,14 @@ export function projectFile(
   function draft(snapshot: ApiProject | null) {
     clearTimeout(timer);
     timer = undefined;
-    if (!recoverable) return drafts;
-    drafts = drafts
-      .then(async () => {
-        await call('apiStudio', { ask: { act: 'draft', project: snapshot } });
-      })
-      .catch(() => {
-        if (!closed) failure.value = 'Could not update recovery. Save your project to a file.';
-      });
-    return drafts;
+    if (!recoverable) return Promise.resolve();
+    return writeDraft(snapshot, () => {
+      if (!closed) failure.value = 'Could not update recovery. Save your project to a file.';
+    });
   }
   function flush() {
+    // Also called when the project is left. The timer must not write once more after that.
+    clearTimeout(timer);
     timer = undefined;
     if (!ready || recovery.value) return;
     if (file.value === baseline.value) {
@@ -57,11 +53,11 @@ export function projectFile(
     if (ready && !recovery.value) timer = setTimeout(flush, 250);
   }
   watch([file, baseline], schedule, { flush: 'sync' });
-  onMounted(async () => {
-    if (!recoverable) return;
+  /** `then` runs once it is known that there is nothing to recover. */
+  async function start(then?: () => void) {
+    if (!recoverable) return then?.();
     try {
-      await drafts;
-      const source = (await call('apiStudio', { ask: { act: 'recover' } })) as ApiProject | null;
+      const source = await readDraft();
       if (closed) return;
       if (source) {
         if (projectProblem(source)) throw new Error();
@@ -72,7 +68,8 @@ export function projectFile(
     } catch {
       failure.value = 'Could not load recovery. Open a saved project or start a new one.';
     }
-  });
+    if (!recovery.value && !closed) then?.();
+  }
   onBeforeUnmount(() => {
     if (timer !== undefined) flush();
     closed = true;
@@ -99,6 +96,8 @@ export function projectFile(
   let saving = false,
     again = false;
   async function save(copy = false, another = false) {
+    // While one of these questions is open, the page does not hold what the file or the recovery should become.
+    if (recovery.value || (changed.value && !another)) return;
     if (busy.value) {
       // Typing goes on while a file is written. A save pressed in that time must keep the newer text too.
       if (saving && !copy && !another) again = true;
@@ -153,5 +152,5 @@ export function projectFile(
       if (more) void save();
     }
   }
-  return { changed, recovery, recover, save, selectFile };
+  return { changed, recovery, start, recover, save, selectFile };
 }

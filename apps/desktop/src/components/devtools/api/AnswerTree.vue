@@ -130,7 +130,6 @@ watch(finding, (on) => on && void nextTick(() => input.value?.focus()), { immedi
   </div>
   <ContextMenu ref="menu" label="Answer entry" />
 </template>
-<style scoped src="./parts.css"></style>
 <style scoped>
 .tools,
 .path {

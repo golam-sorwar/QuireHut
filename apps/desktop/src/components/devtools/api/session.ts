@@ -1,10 +1,12 @@
-import { computed, inject, nextTick, reactive, ref, toRaw, watch, type ComputedRef, type InjectionKey } from 'vue';
+import { computed, inject, nextTick, reactive, ref, shallowRef, toRaw, watch, type ComputedRef, type InjectionKey } from 'vue';
+import type { ApiCheck } from '@/bindings/ApiCheck';
+import type { ApiField } from '@/bindings/ApiField';
 import type { ApiProject } from '@/bindings/ApiProject';
 import type { ApiRequest } from '@/bindings/ApiRequest';
 import type { ApiUpload } from '@/bindings/ApiUpload';
 import { remembered } from '@/components/work/panels';
 import { native } from '@/lib/bridge';
-import { withCaptured } from './checks';
+import { checksFor, withCaptured } from './checks';
 import { mock } from './mock';
 import {
   blankProject,
@@ -145,17 +147,54 @@ export function createSession() {
     tab.value = 'Query';
     edit();
   }
+  type Removed = {
+    request: ApiRequest;
+    index: number;
+    folder: string[];
+    checks: ApiCheck[];
+    secrets: [ApiField, string][];
+    message: string;
+  };
+  /** The requests that were removed since this project was opened. Their secret values stay in memory only. */
+  const removed = shallowRef<Removed[]>([]);
+  watch(project, () => (removed.value = []), { flush: 'sync' });
   function removeRequest() {
     if (project.value.requests.length < 2) return;
-    for (const field of [...request.value.headers, ...request.value.query, ...(request.value.fields ?? [])])
+    const old = selected.value,
+      item = toRaw(request.value);
+    const secrets: [ApiField, string][] = [];
+    for (const field of [...item.headers, ...item.query, ...(item.fields ?? [])]) {
+      const value = credentials.get(field);
+      if (value) secrets.push([field, value]);
       credentials.delete(field);
-    const old = selected.value;
+    }
+    const kept = { request: item, index: old, folder: [...folder.value], checks: [...checks.value], secrets };
     opened.value = opened.value.filter((i) => i !== old).map((i) => (i > old ? i - 1 : i));
     left();
     rearrange(project.value, old);
     // The next request takes the place of the removed one.
     selected.value = Math.min(old, project.value.requests.length - 1);
     choose(selected.value);
+    status.value = 'Removed ' + (item.name.trim() || 'the request') + '.';
+    removed.value = [...removed.value, { ...kept, message: status.value }];
+    void nextTick(() => landing.value++);
+  }
+  /** Puts the request that was removed last back where it was, with everything that belongs to it. */
+  function restoreRequest() {
+    const item = removed.value.at(-1);
+    if (!item || running.value) return;
+    removed.value = removed.value.slice(0, -1);
+    const last = project.value.requests.push(item.request) - 1,
+      index = Math.min(item.index, last);
+    if (project.value.folders || item.folder.length) assignFolder(project.value, last, item.folder);
+    if (item.checks.length) checksFor(project.value, last).push(...item.checks);
+    rearrange(project.value, last, index);
+    for (const [field, value] of item.secrets) credentials.set(field, value);
+    left();
+    opened.value = opened.value.map((i) => (i >= index ? i + 1 : i));
+    selected.value = index;
+    choose(index);
+    status.value = item.message.replace('Removed', 'Brought back');
     void nextTick(() => landing.value++);
   }
   function duplicate(index = selected.value) {
@@ -186,13 +225,12 @@ export function createSession() {
     void nextTick(() => finding.value++);
   }
   function setFolder(event: Event) {
-    const paths = (project.value.folders ??= []);
-    while (paths.length < project.value.requests.length) paths.push([]);
-    paths[selected.value] = (event.target as HTMLInputElement).value
+    const path = (event.target as HTMLInputElement).value
       .split('/')
       .map((x) => x.trim())
       .filter(Boolean)
       .slice(0, 32);
+    if (path.length || folder.value.length) assignFolder(project.value, selected.value, path);
   }
   function folderDialog(row?: TreeRow) {
     rename.value = row ?? { name: '', index: -1, depth: 0, path: '', parts: [], count: 0 };
@@ -208,7 +246,8 @@ export function createSession() {
         .map((s) => s.trim())
         .filter(Boolean);
       if (!path.length || path.length > 32 || groups.value.some((row) => row.path === JSON.stringify(path))) return;
-      (project.value.groups ??= []).push({ path });
+      project.value.groups ??= [];
+      project.value.groups.push({ path });
     } else if (!relocate(project.value, current.parts, target)) return;
     rename.value = undefined;
     hidden.value.clear();
@@ -328,6 +367,8 @@ export function createSession() {
     move,
     addRequest,
     removeRequest,
+    removed,
+    restoreRequest,
     duplicate,
     edit,
     find,

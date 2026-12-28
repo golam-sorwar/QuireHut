@@ -221,7 +221,6 @@ function treeMenu(event: MouseEvent, row: TreeRow) {
     <SplitLine v-model="width" class="edge" label="List width" :least="180" :most="420" :start="236" :step="16" />
   </aside>
 </template>
-<style scoped src="./parts.css"></style>
 <style scoped>
 .rail {
   position: relative;

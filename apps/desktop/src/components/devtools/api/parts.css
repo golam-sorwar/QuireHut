@@ -1,57 +1,57 @@
-/* Shared by the parts of API Studio. Each part imports it into its own scope. */
-.btn {
+/* Shared by the parts of API Studio. */
+.api-studio .btn:where(:not(.drop)) {
   gap: 6px;
   min-height: 32px;
   font-size: 13px;
 }
-.line,
-.inline {
+.api-studio .line,
+.api-studio .inline {
   display: flex;
   align-items: center;
   min-width: 0;
   gap: 8px;
 }
-.line {
+.api-studio .line {
   flex-wrap: wrap;
 }
-.grow {
+.api-studio .grow {
   flex: 1;
   min-width: 0;
 }
-.problem {
+.api-studio .problem {
   padding: 6px 12px;
   font-size: 13px;
   color: var(--warn);
   background: var(--warn-tint);
 }
-.count {
+.api-studio .count {
   color: var(--muted);
   margin-left: auto;
   font-variant-numeric: tabular-nums;
   font-size: 12px;
 }
-.narrow {
+.api-studio .narrow {
   display: none;
 }
 @media (max-width: 959px) {
-  .narrow {
+  .api-studio .narrow {
     display: flex;
   }
 }
-[data-method='GET'] {
+.api-studio [data-method='GET'] {
   color: var(--tint-ink);
 }
-[data-method='POST'] {
+.api-studio [data-method='POST'] {
   color: var(--warn);
 }
-[data-method='PUT'],
-[data-method='PATCH'] {
+.api-studio [data-method='PUT'],
+.api-studio [data-method='PATCH'] {
   color: var(--api-blue);
 }
-[data-method='DELETE'] {
+.api-studio [data-method='DELETE'] {
   color: var(--danger);
 }
-code {
+.api-studio code {
   font: 13px/1.5 var(--mono);
   padding: 2px 6px;
   background: var(--api-soft);
@@ -59,7 +59,7 @@ code {
   border-radius: 5px;
 }
 
-.section-tabs {
+.api-studio .section-tabs {
   display: flex;
   flex: none;
   flex-wrap: wrap;
@@ -67,7 +67,7 @@ code {
   padding: 0 14px;
   border-bottom: 1px solid var(--line);
 }
-.section-tabs .btn {
+.api-studio .section-tabs .btn {
   flex: none;
   padding: 6px 1px 9px;
   border: 0;
@@ -77,15 +77,15 @@ code {
   font-size: 13px;
   background: none;
 }
-.section-tabs .btn[aria-pressed='true'] {
+.api-studio .section-tabs .btn[aria-pressed='true'] {
   color: var(--ink);
   border-color: var(--api-accent);
   font-weight: 600;
 }
-.section-tabs .btn:hover {
+.api-studio .section-tabs .btn:hover {
   color: var(--ink);
 }
-.section-tabs .btn[data-count]::after {
+.api-studio .section-tabs .btn[data-count]::after {
   min-width: 18px;
   padding: 0 5px;
   color: var(--api-ink);
@@ -97,14 +97,14 @@ code {
   line-height: 18px;
   text-align: center;
 }
-.section-tabs .btn[data-count='']::after {
+.api-studio .section-tabs .btn[data-count='']::after {
   width: 6px;
   min-width: 0;
   height: 6px;
   padding: 0;
   background: var(--api-accent);
 }
-.branch {
+.api-studio .branch {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -119,14 +119,14 @@ code {
   text-align: left;
   cursor: pointer;
 }
-.branch:hover {
+.api-studio .branch:hover {
   background: var(--sunken);
 }
-.branch[aria-pressed='true'] {
+.api-studio .branch[aria-pressed='true'] {
   color: var(--api-ink);
   background: var(--api-soft);
   font-weight: 600;
 }
-.branch svg {
+.api-studio .branch svg {
   flex: none;
 }

@@ -10,7 +10,7 @@ const response = {
 };
 const check = (kind: string, field = '', value = '') => ({ kind, field, value });
 import { flushPromises, mount } from '@vue/test-utils';
-import ApiStudio from '@/components/devtools/api/ApiStudio.vue';
+import ApiStudio from '@/components/devtools/api/ApiWorkspace.vue';
 import * as bridge from '@/lib/bridge';
 it('creates nested folders and captures a response for the next local request without saving it', async () => {
   const calls: any[] = [];

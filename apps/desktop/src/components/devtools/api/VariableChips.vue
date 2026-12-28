@@ -41,7 +41,6 @@ const others = computed(() => ready.value.missing.filter((name) => !chips.value.
     </button>
   </div>
 </template>
-<style scoped src="./parts.css"></style>
 <style scoped>
 .list {
   display: flex;
