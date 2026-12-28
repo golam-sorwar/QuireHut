@@ -148,7 +148,13 @@ function read(s: string, from: number, cell: boolean, deep: number): Leaf[] {
         words = words.slice(1, -1);
         [open, close] = [fence + ' ', ' ' + fence];
       }
-      add(words, i + open.length, { marks: [{ look: 'code', open, close }] });
+      const marks: Mark[] = [{ look: 'code', open, close }];
+      let from = i + open.length;
+      // In a cell a pipe has its backslash even inside of code. It is one letter there too.
+      for (const bit of cell ? words.split(/(\\\|)/).filter(Boolean) : [words]) {
+        add(bit, from, bit === '\\|' && cell ? { text: '|', kind: 'sign', marks } : { marks });
+        from += bit.length;
+      }
       past(m[0].length);
     } else if (c === '!' && s[i + 1] === '[' && (m = at(picture, s, i))) {
       flush();

@@ -43,6 +43,8 @@ export function moveTo(t: Text, block: Block, before: number): Result | null {
   let at = Math.max(0, Math.min(before, l.count));
   // An item goes behind everything inside of the one above it, not between an item and its own words.
   if (own.kind === 'item') while (at < l.count && !blank(l, at) && shapeOf(t, at).room > own.room) at++;
+  // A heading and the line that underlines it are one thing.
+  if (at < l.count && shapeOf(t, at).kind === 'under') at++;
   const inside = at < l.count ? boxAt(t, at) : null;
   if (inside && at > inside.from) at = inside.to + 1;
   if (at >= from && at <= to + 1) return null;

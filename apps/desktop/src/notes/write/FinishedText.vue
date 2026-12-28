@@ -10,12 +10,12 @@ import { computed, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, 
 import type { MdChange } from '@/bindings/MdChange';
 import type { Desk } from '@/lib/markdown/desk';
 import type { Leaf, Look } from '@/lib/markdown/inline';
-import * as lists from '@/lib/markdown/lists';
 import type { Span, Touched } from '@/lib/markdown/text';
 import { combo, mac, pressed } from '@/lib/shortcuts';
 import { isGap, nodeAt, placeOf, plan, type Plan, type Unit } from './draw';
 import * as edits from './edits';
 import { step } from './move';
+import { tickTasks } from './ticks';
 import { boxAt, noteText, regionAt, shapeOf, tableAt, type Text as Note } from './shapes';
 
 const props = defineProps<{ desk: Desk; picture: (box: HTMLElement, address: string, alt: string) => void }>();
@@ -513,7 +513,7 @@ function copy(e: ClipboardEvent, cut: boolean) {
   const s = d.selection.value;
   e.preventDefault();
   if (s.start === s.end) return;
-  e.clipboardData?.setData('text/plain', l.slice(s.start, s.end));
+  e.clipboardData?.setData('text/plain', edits.copied(text(), s));
   if (cut && !locked()) apply(edits.typeText(text(), s, ''));
 }
 
@@ -558,7 +558,7 @@ function click(e: MouseEvent) {
   if (target instanceof HTMLInputElement) {
     const u = units.find((x) => x.el.contains(target));
     const start = u ? l.start(u.from) : 0,
-      c = u && !locked() ? lists.tick(l, start, start) : null;
+      c = u && !locked() ? tickTasks(l, start) : null;
     e.preventDefault();
     if (!c) return;
     const s = d.selection.value;

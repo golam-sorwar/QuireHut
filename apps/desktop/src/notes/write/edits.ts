@@ -10,7 +10,7 @@ import { cut, parse, text as plainLeaf, write, type Leaf, type Look, type Mark }
 import * as lists from '@/lib/markdown/lists';
 import * as tables from '@/lib/markdown/table';
 import { change, Lines, moved, put, type Span } from '@/lib/markdown/text';
-import { boxAt, noteText, regionAt, shapeOf, tableAt, type Box, type Region, type Shape, type Text } from './shapes';
+import { boxAt, noteText, regionAt, shapeOf, tableAt, underlines, type Box, type Region, type Shape, type Text } from './shapes';
 
 /** What the next letter will look like when the text around it can't say so. */
 export interface Pending {
@@ -155,10 +155,17 @@ function relinked(left: Leaf[], right: Leaf[], marks: Mark[]): Mark[] {
   if (right[0] && looksOf(right[0].marks) === want) return right[0].marks;
   return marks.map((m) => ({ ...m }));
 }
+/** Words of code in a cell. Even there a pipe would divide the cell, but nothing else gets a sign. */
+const codeLeaves = (words: string, marks: Mark[]): Leaf[] =>
+  words
+    .split(/(\|)/)
+    .filter(Boolean)
+    .map((s) => (s === '|' ? { ...plainLeaf('\\|', marks), text: s, kind: 'sign' } : plainLeaf(s, marks)));
 /** Text for a cell. A line inside of it is written as `<br>`, and a pipe would divide the cell. */
 function leaves(words: string, marks: Mark[], cell: boolean): Leaf[] {
   if (!words) return [];
   if (!cell) return [plainLeaf(words, marks)];
+  if (marks.some((m) => m.look === 'code') && !/[\r\n]/.test(words)) return codeLeaves(words, marks);
   return words
     .split(/(\r\n|\n|\r|\||\\(?=$|\|))/)
     .filter(Boolean)
@@ -312,6 +319,21 @@ function joinedLines(
 export function typeText(t: Text, s: Span, words: string, pending?: Pending): Result {
   const a = regionAt(t, s.start),
     b = regionAt(t, s.end);
+  if (same(a, b) && a.plain && closes(t, a.line)) {
+    // Words on the line that closes code or a formula would open it over everything below.
+    if (!words) return { change: change([], s.start, s.end) };
+    const end = lineEnd(t.l, a.line),
+      next = t.l.text[a.line + 1]?.trim() ? t.end : '';
+    return composed(t, [
+      () => ({ change: put(end, end, t.end + next, end + t.end.length) }),
+      (n, at) => typeText(n, { start: at, end: at }, words, pending),
+    ]);
+  }
+  if (s.start === s.end && !a.plain && words.trim() && underlines(t, a.line))
+    return composed(t, [
+      () => ({ change: put(s.start, s.start, t.end + t.l.text[a.line]!.slice(0, a.from).trimEnd(), s.start) }),
+      (n, at) => typeText(n, { start: at, end: at }, words, pending),
+    ]);
   if (/[\r\n]/.test(words) && !a.table) return pasted(t, s, words);
   if (!same(a, b)) return across(t, s, words, pending);
   const base = t.l.start(a.line);
@@ -328,6 +350,15 @@ export function typeText(t: Text, s: Span, words: string, pending?: Pending): Re
   }
   // Nobody sees the signs before the first word, so writing starts behind them.
   return inside(t, a, { start: Math.max(s.start, base + a.from), end: Math.max(s.end, base + a.from) }, words, pending);
+}
+/** Whether a line is the last sign of code, a formula, properties or a heading, behind which other words begin. */
+function closes(t: Text, line: number): boolean {
+  const { kind } = shapeOf(t, line);
+  if (kind === 'under') return true;
+  if (kind !== 'fence' && kind !== 'maths' && kind !== 'meta') return false;
+  const box = boxAt(t, line);
+  if (!box || box.to !== line || box.from === line) return false;
+  return kind !== 'maths' || /\$\$\s*$/.test(t.l.text[line]!);
 }
 /** Whether words in an empty line would become a part of the item, table or paragraph above it, which nobody can see. */
 function belongs(t: Text, line: number): boolean {
@@ -749,7 +780,7 @@ export function format(t: Text, s: Span, look: Look, pending?: Pending, to?: str
     const [head, rest] = cut(all, r.start - r.from),
       [mid, tail] = cut(rest, r.end - r.from);
     if (!mid.length) continue;
-    const now = formatted(head, mid, tail, look, off, to);
+    const now = formatted(head, mid, tail, look, off, !!r.table, to);
     const w = settle({ list: [...head, ...now, ...tail], before: head.length + now.length }, !!r.table);
     if (!w.sure) return null;
     const e = differ(old, w.text, base);
@@ -783,22 +814,22 @@ function again(text: string, cell: boolean, head: Leaf[], mid: Leaf[]): [number,
   }
   return [Math.max(0, a), z];
 }
-function formatted(head: Leaf[], mid: Leaf[], tail: Leaf[], look: Look, off: boolean, to?: string): Leaf[] {
+function formatted(head: Leaf[], mid: Leaf[], tail: Leaf[], look: Look, off: boolean, cell: boolean, to?: string): Leaf[] {
   if (off) {
     if (look !== 'code') return mid.map((l) => ({ ...l, marks: l.marks.filter((m) => m.look !== look) }));
     return mid.map((l) => {
       if (!l.marks.some((m) => m.look === 'code')) return l;
-      const src = l.src.replace(/[\\`*_[\]<~=$]/g, '\\$&');
+      const src = l.kind === 'sign' ? l.src : l.src.replace(/[\\`*_[\]<~=$]/g, '\\$&');
       return { ...l, src, marks: l.marks.filter((m) => m.look !== 'code') };
     });
   }
   const bare = mid.map((l) => ({ ...l, marks: l.marks.filter((m) => m.look !== look) }));
   if (look === 'code')
-    return bare.map((l) =>
-      l.kind === 'picture' || l.kind === 'note' || l.kind === 'break'
-        ? l
-        : { ...l, src: l.text, kind: 'text' as const, marks: [...l.marks, code(bare)] },
-    );
+    return bare.flatMap((l) => {
+      if (l.kind === 'picture' || l.kind === 'note' || l.kind === 'break') return [l];
+      const marks = [...l.marks, code(bare)];
+      return cell ? codeLeaves(l.text, marks) : [{ ...l, src: l.text, kind: 'text' as const, marks }];
+    });
   // Signs that hold all of the selection stay outside. The new ones go inside of them and around everything else.
   let n = 0;
   const outer = bare[0]!.marks;
@@ -886,17 +917,23 @@ export function kindOf(t: Text, s: Span, want: Kind): Result | null {
         : x.kind === 'item' && kinds[want](x);
   const off = want === 0 || own.every((i) => is(i.x)),
     listed = !off && typeof want !== 'number' && want !== 'quote';
-  const out: string[] = [];
+  const out: string[] = [],
+    /** Each line keeps its own end. */
+    ends: string[] = [];
+  const add = (line: string, end = t.end) => {
+    out.push(line);
+    ends.push(end || t.end);
+  };
   let n = 1,
     caret = 0,
     first = -1;
-  const size = () => out.reduce((sum, line) => sum + line.length + t.end.length, 0);
+  const size = () => out.reduce((sum, line, i) => sum + line.length + ends[i]!.length, 0);
   list.forEach((i, k) => {
     const old = l.text[i.line]!,
       next = own.find((o) => o.line > i.line);
     // Paragraphs that become a list stand close together, and items that become paragraphs do not.
     if (i.blank && a !== z && listed && out.length && next && first >= 0) return;
-    if (!own.includes(i)) return void out.push(old);
+    if (!own.includes(i)) return add(old, l.ends[i.line]);
     const quote = old.slice(0, i.x.quote),
       words = old.slice(i.x.lead),
       room = ' '.repeat(i.x.kind === 'item' ? i.x.room : 0);
@@ -910,24 +947,24 @@ export function kindOf(t: Text, s: Span, want: Kind): Result | null {
     else sign = quote + room + (want === 'bullets' ? '- ' : want === 'tasks' ? '- [ ] ' : n++ + '. ');
     const full = (line: number) => line >= 0 && line < l.count && !!l.text[line]!.slice(i.x.quote).trim();
     const apart = off && want !== 'quote' && i.x.kind === 'item';
-    if (apart && (out.length ? !!out.at(-1)!.slice(quote.length).trim() : full(i.line - 1))) out.push(quote.trimEnd());
+    if (apart && (out.length ? !!out.at(-1)!.slice(quote.length).trim() : full(i.line - 1))) add(quote.trimEnd());
     const at = size();
     if (first < 0) first = at + sign.length;
     caret = at + sign.length + clamp(s.end - l.start(i.line) - i.x.lead, 0, words.length);
-    out.push(sign + words);
+    add(sign + words, l.ends[i.line]);
     if (
       k === list.length - 1 &&
       full(i.line + 1) &&
       (apart || (listed && shapeOf(t, i.line + 1).kind === 'text' && i.x.kind !== 'item'))
     )
-      out.push(quote.trimEnd());
+      add(quote.trimEnd());
   });
   // The line below a heading that is written with one goes away together with the look it gives.
   let end = lineEnd(l, z);
   if (list.at(-1)!.x.kind === 'head' && list.at(-1)!.x.lead === list.at(-1)!.x.quote && want !== 'quote' && z + 1 < l.count)
     end = lineEnd(l, z + 1);
   const start = l.start(a),
-    e = differ(l.slice(start, end), out.join(t.end), start);
+    e = differ(l.slice(start, end), out.map((line, i) => line + (i < out.length - 1 ? ends[i] : '')).join(''), start);
   return e ? { change: change([e], start + (s.start === s.end ? caret : first), start + caret) } : null;
 }
 /** What stands directly before or behind the cursor in its line. */
@@ -954,4 +991,24 @@ export function leafAt(t: Text, offset: number): (Leaf & Span) | null {
   if (!mark) return { ...leaf, start: base + leaf.at, end: base + leaf.at + leaf.src.length };
   const own = list.filter((l) => l.marks.includes(mark));
   return { ...leaf, to: mark.to, start: base + own[0]!.at, end: base + own.at(-1)!.at + own.at(-1)!.src.length };
+}
+/** What a selection puts on the clipboard: the source, in which words that were cut out of formatted ones are whole again. */
+export function copied(t: Text, s: Span): string {
+  const { l } = t,
+    a = regionAt(t, s.start),
+    b = regionAt(t, s.end);
+  const [from, to] = [l.start(a.line), l.start(b.line)];
+  const x = s.start - from - a.from,
+    y = s.end - to - b.from;
+  const part = (list: Leaf[]) => write(list).text;
+  const starts = !a.plain && x > 0 && x < a.to - a.from,
+    ends = !b.plain && y > 0 && y < b.to - b.from;
+  if (same(a, b)) {
+    if (!starts && !ends) return l.slice(s.start, s.end);
+    return l.slice(s.start, Math.max(s.start, from + a.from)) + part(cut(cut(inRegion(t, b), y)[0], Math.max(0, x))[1]);
+  }
+  // Only the first and the last words can be cut. All lines between them are copied as they are written.
+  const first = starts ? part(cut(inRegion(t, a), x)[1]) : l.slice(s.start, from + a.to),
+    last = ends ? part(cut(inRegion(t, b), y)[0]) : l.slice(to + b.from, s.end);
+  return first + l.slice(from + a.to, to + b.from) + last;
 }

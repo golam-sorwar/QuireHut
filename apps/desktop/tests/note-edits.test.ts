@@ -3,6 +3,7 @@ import { Lines, type Span } from '@/lib/markdown/text';
 import {
   back,
   block,
+  copied,
   enter,
   format,
   forward,
@@ -13,6 +14,7 @@ import {
   type Pending,
   type Result,
 } from '@/notes/write/edits';
+import * as tables from '@/lib/markdown/table';
 import { noteText, regionAt, shapeOf, type Text } from '@/notes/write/shapes';
 
 /** The cursor in the examples. Two of them hold a selection. */
@@ -248,6 +250,99 @@ describe('lines and blocks', () => {
     examples([['a [b‸ *c*](d.md "t") e', 'a [‸b *c*](<x y> "t") e']], (n) => run(n, (t, s) => relink(t, s.end, 'x y')));
     examples([['a [b‸ *c*](d.md) e', 'a ‸b *c* e']], (n) => run(n, (t, s) => relink(t, s.end, null)));
   });
+});
+
+describe('lines whose signs nobody sees', () => {
+  it('puts words behind the line that closes code, a formula or properties on a line of their own', () => {
+    examples(
+      [
+        ['```\na\n```‸\n\nb', '```\na\n```\nhello‸\n\nb'],
+        ['```\na\n```‸\nb', '```\na\n```\nhello‸\n\nb'],
+        ['```\na\n```‸', '```\na\n```\nhello‸'],
+        ['$$\na\n$$‸\n\nb', '$$\na\n$$\nhello‸\n\nb'],
+        ['$$\na\n‸$$\n\nb', '$$\na\n$$\nhello‸\n\nb'],
+        ['---\na: b\n---‸\nb', '---\na: b\n---\nhello‸\n\nb'],
+        ['> ```\n> a\n> ```‸', '> ```\n> a\n> ```\nhello‸'],
+        ['Low\n---‸\nb', 'Low\n---\nhello‸\n\nb'],
+      ],
+      type('hello'),
+    );
+    // Also when a selection that begins there is replaced, or several lines are pasted.
+    examples([['```\na\n```‸\n\nb‸\nc', '```\na\n```\nx‸\n\nc']], (n) => run(n, (t, s) => typeText(t, s, 'x')));
+    examples([['```\na\n```‸\nb', '```\na\n```\nx\ny‸\n\nb']], (n) => run(n, (t, s) => typeText(t, s, 'x\ny')));
+    // The first line and the words between are written in as ever.
+    examples(
+      [
+        ['```‸\na\n```', '```j‸\na\n```'],
+        ['```\na‸\n```', '```\naj‸\n```'],
+      ],
+      type('j'),
+    );
+  });
+  it('writes above a line across the page without making a heading of the words', () => {
+    examples(
+      [
+        ['‸\n---', 'hi‸\n\n---'],
+        ['a\n\n‸\n---\nb', 'a\n\nhi‸\n\n---\nb'],
+        ['a\n‸\n---', 'a\n\nhi‸\n\n---'],
+        ['> ‸\n> ---', '> hi‸\n>\n> ---'],
+        ['‸\n===', 'hi‸\n\n==='],
+        ['‸\n\n---', 'hi‸\n\n---'],
+        ['A‸\n---', 'Ahi‸\n---'],
+      ],
+      type('hi'),
+    );
+    examples([['‸\n---', 'x\ny‸\n\n---']], (n) => run(n, (t, s) => typeText(t, s, 'x\ny')));
+  });
+  it('keeps the end of every line when a selection with mixed ones becomes a list, a quote or a heading', () => {
+    const source = 'aa\r\nbb\ncc\r\ndd\n';
+    const made = (from: string, want: Parameters<typeof kindOf>[2], ends: string) => {
+      const t = textOf(from, ends);
+      t.l.apply(kindOf(t, { start: 0, end: from.length - 1 }, want)!.change.edits);
+      return t.l.all();
+    };
+    for (const ends of ['\n', '\r\n']) {
+      expect(made(source, 'bullets', ends)).toBe('- aa\r\n- bb\n- cc\r\n- dd\n');
+      expect(made(source, 'quote', ends)).toBe('> aa\r\n> bb\n> cc\r\n> dd\n');
+      expect(made(source, 2, ends)).toBe('## aa\r\n## bb\n## cc\r\n## dd\n');
+      expect(made('- aa\r\n- bb\n- cc', 'quote', ends)).toBe('> - aa\r\n> - bb\n> - cc');
+    }
+  });
+});
+describe('a pipe in code in a table', () => {
+  const row = (s: string) => `| A | B |\n| - | - |\n${s}`;
+  const cells = (n: Note) => tables.cells(n.text.split('\n')[2]!).map((c) => c.text);
+  it('never divides the cell', () => {
+    examples([[row('| ‸c \\| d‸ | last |'), row('| `‸c \\| d‸` | last |')]], (n) => run(n, (t, s) => format(t, s, 'code')));
+    examples([[row('| `‸c \\| d‸` | last |'), row('| ‸c \\| d‸ | last |')]], (n) => run(n, (t, s) => format(t, s, 'code')));
+    examples([[row('| `x‸y` | keep |'), row('| `x\\|‸y` | keep |')]], type('|'));
+    examples([[row('| `x‸y` | keep |'), row('| `x\\a‸y` | keep |')]], type('\\a'));
+  });
+  it('is one letter for the cursor and for deleting', () => {
+    const text = row('| `x \\| y` | keep |');
+    for (let at = text.indexOf('x'); at <= text.indexOf('y'); at++) {
+      const n = type('Q')({ text, start: at, end: at });
+      expect(cells(n), n.text).toHaveLength(2);
+      expect(n.text).toContain('\\|');
+    }
+    examples([[row('| `x \\|‸ y` | keep |'), row('| `x ‸ y` | keep |')]], (n) => run(n, (t, s) => back(t, s)));
+    examples([[row('| `x ‸\\| y` | keep |'), row('| `x ‸ y` | keep |')]], (n) => run(n, (t, s) => forward(t, s)));
+  });
+});
+it('copies words without loose signs, and whole lines as they are written', () => {
+  const copy = (s: string) => {
+    const n = given(s);
+    return copied(textOf(n.text), n);
+  };
+  expect(copy('‸a **bo‸ld** c')).toBe('a **bo**');
+  expect(copy('a **b‸ol‸d** c')).toBe('**ol**');
+  expect(copy('a **bo‸ld** c‸')).toBe('**ld** c');
+  expect(copy('‸- a **bo‸ld**')).toBe('- a **bo**');
+  expect(copy('a [b‸c](x.md) d‸')).toBe('[c](x.md) d');
+  expect(copy('# a `b‸c`\n\n- x\n- *d‸e*')).toBe('`c`\n\n- x\n- *d*');
+  expect(copy('‸| a | **b** |\n| - | - |\n| c | d |‸\n')).toBe('| a | **b** |\n| - | - |\n| c | d |');
+  expect(copy('```\na **b‸c** d‸\n```')).toBe('c** d');
+  expect(copy('‸a __b__  \r\n*c*‸')).toBe('a __b__  \r\n*c*');
 });
 
 /** The same numbers in every run. */
