@@ -24,7 +24,7 @@ async function open() {
     .find((b) => b.text().trim() === 'Open project')!
     .trigger('click');
   await flushPromises();
-  const chip = (name: string) => w.findAll('.chip').find((c) => c.text().includes(name));
+  const chip = (name: string) => w.findAll('.used').find((c) => c.text().includes(name));
   return { w, chip };
 }
 

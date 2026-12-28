@@ -96,7 +96,12 @@ function changeFormat(event: Event) {
     pendingFormat.value = target;
     return;
   }
+  setFormat(target);
+}
+function setFormat(target: string) {
   request.value.format = target;
+  // A GraphQL question travels in the body, which GET does not have.
+  if (target === 'graphql' && request.value.method === 'GET') request.value.method = 'POST';
 }
 function replaceBody() {
   for (const f of request.value.fields ?? []) credentials.delete(f);
@@ -104,10 +109,11 @@ function replaceBody() {
   request.value.variables = undefined;
   request.value.body = '';
   uploads.value.splice(0);
-  request.value.format = pendingFormat.value;
+  setFormat(pendingFormat.value);
   pendingFormat.value = '';
 }
 const schema = ref(false);
+const asking = computed(() => tab.value === 'Body' && request.value.format === 'graphql' && schema.value);
 function insertField(text: string, group: string) {
   const body = editor.value?.querySelector<HTMLTextAreaElement>('textarea#api-body');
   if (!request.value.body.trim() || !body) {
@@ -217,27 +223,29 @@ async function copyCode() {
       >
         {{ part }}
       </button>
-      <button
-        v-if="tab === 'Body' && request.format === 'graphql'"
-        type="button"
-        class="btn quiet schema-toggle"
-        title="Show the fields of this server"
-        :aria-pressed="schema"
-        @click="schema = !schema"
-      >
-        <AppIcon name="book" :size="16" />Schema
-      </button>
-      <select v-if="tab === 'Body'" class="select kind" aria-label="Body type" :value="request.format" @change="changeFormat">
-        <option value="xml">XML</option>
-        <option value="multipart">Multipart</option>
-        <option value="file">File</option>
-        <option value="json">JSON</option>
-        <option value="form">Form</option>
-        <option value="text">Text</option>
-        <option value="graphql">GraphQL</option>
-      </select>
+      <div v-if="tab === 'Body'" class="kinds">
+        <button
+          v-if="request.format === 'graphql'"
+          type="button"
+          class="btn quiet schema-toggle"
+          title="Show the fields of this server"
+          :aria-pressed="schema"
+          @click="schema = !schema"
+        >
+          <AppIcon name="book" :size="16" />Schema
+        </button>
+        <select class="select kind" aria-label="Body type" :value="request.format" @change="changeFormat">
+          <option value="xml">XML</option>
+          <option value="multipart">Multipart</option>
+          <option value="file">File</option>
+          <option value="json">JSON</option>
+          <option value="form">Form</option>
+          <option value="text">Text</option>
+          <option value="graphql">GraphQL</option>
+        </select>
+      </div>
     </div>
-    <div class="edit-body" :class="{ raw: tab === 'Body' }">
+    <div class="edit-body" :class="{ raw: tab === 'Body', asking }">
       <FieldList v-if="tab === 'Query'" :fields="request.query" label="Parameter" :secrets="credentials" />
       <FieldList v-if="tab === 'Headers'" :fields="request.headers" label="Header" :secrets="credentials" />
       <SignIn
@@ -265,12 +273,7 @@ async function copyCode() {
         :credentials="credentials"
         :uploads="uploads"
       />
-      <SchemaHelp
-        v-if="tab === 'Body' && request.format === 'graphql' && schema"
-        :key="selected"
-        :blocked="blocked"
-        @insert="insertField"
-      />
+      <SchemaHelp v-if="asking" :key="selected" :blocked="blocked" @insert="insertField" />
       <template v-if="tab === 'Code'">
         <div class="line">
           <select class="select" aria-label="Code language" v-model="language">
@@ -481,7 +484,28 @@ async function copyCode() {
   padding: 3px 20px 4px 3px;
   border: 0;
   color: var(--tint-ink);
+}
+.kinds {
+  display: flex;
+  align-items: center;
   margin-left: auto;
+}
+@container editor (min-width: 560px) {
+  .edit-body.asking {
+    flex-direction: row;
+    gap: 0;
+    overflow: hidden;
+  }
+  .asking > :deep(*) {
+    flex: 1 1 0;
+    overflow: auto;
+  }
+  .asking > :deep(.schema) {
+    flex: 0 0 45%;
+    max-height: none;
+    border-top: 0;
+    border-left: 1px solid var(--line);
+  }
 }
 .edit-body.raw {
   padding: 0;

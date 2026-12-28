@@ -144,7 +144,6 @@ async function ask() {
   flex: 0 1 auto;
   flex-direction: column;
   gap: 8px;
-  min-height: 52px;
   max-height: 50%;
   padding: 8px 12px;
   border-top: 1px solid var(--line);

@@ -87,6 +87,7 @@ it('asks the server for its fields only after a press and inserts a field', asyn
   };
   await press('Body');
   await w.get('[aria-label="Body type"]').setValue('graphql');
+  expect(w.get<HTMLSelectElement>('[aria-label="Method"]').element.value).toBe('POST');
   await press('Schema');
   expect(sent).toHaveLength(0);
   await press('Read fields from the server');

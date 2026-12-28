@@ -65,8 +65,15 @@ const words = (c: (typeof columns.value)[number]) =>
 </template>
 <style scoped>
 figure {
+  --passed: var(--api-blue);
+  --failed: var(--danger);
   margin: 0;
   max-width: 760px;
+}
+/* Filled shapes need deeper colours than text on a dark ground. */
+[data-theme='dark'] figure {
+  --passed: #5b8def;
+  --failed: #e2594d;
 }
 figcaption {
   display: flex;
@@ -87,7 +94,7 @@ figcaption {
 .key i {
   width: 8px;
   height: 8px;
-  background: var(--api-blue);
+  background: var(--passed);
   border-radius: 2px;
 }
 .plot {
@@ -110,7 +117,7 @@ figcaption {
 .column i {
   width: 100%;
   max-width: 14px;
-  background: var(--api-blue);
+  background: var(--passed);
   border-radius: 4px 4px 0 0;
 }
 .column em {
@@ -119,7 +126,7 @@ figcaption {
 }
 .key.bad i,
 .column.bad i {
-  background: var(--danger);
+  background: var(--failed);
 }
 .column.over {
   background: var(--sunken);

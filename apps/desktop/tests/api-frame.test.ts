@@ -8,6 +8,7 @@ afterEach(() => vi.restoreAllMocks());
 function studio() {
   vi.spyOn(bridge, 'call').mockImplementation((async (name: string, args: any) => {
     if (name === 'pickSave') return { grant: 'out' };
+    if (args?.ask?.act === 'send') return { status: 200, headers: [], bytes: 2, elapsed: 1, mime: 'text/plain', body: 'ok' };
     return ['save', 'update'].includes(args?.ask?.act) ? { name: 'Shop.api.json', handle: 'shop' } : null;
   }) as typeof bridge.call);
   const w = mount(ApiStudio, { attachTo: document.body });
@@ -87,11 +88,15 @@ it('puts the response below the request and remembers it', async () => {
   const { w, press, get } = studio();
   expect(get('Request width').attributes('aria-orientation')).toBe('vertical');
   await press('Response below');
+  // Before the first answer the request has the room, and there is nothing to share out.
+  expect(w.find('[aria-label="Request height"]').exists()).toBe(false);
+  await press('Send request');
   expect(get('Request height').attributes('aria-orientation')).toBe('horizontal');
   await get('Request height').trigger('keydown', { key: 'ArrowDown' });
   expect(get('Request height').attributes('aria-valuenow')).toBe('44');
   w.unmount();
   const again = studio();
+  await again.press('Send request');
   expect(again.get('Request height').attributes('aria-valuenow')).toBe('44');
   again.w.unmount();
 });

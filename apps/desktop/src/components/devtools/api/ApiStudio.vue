@@ -271,6 +271,8 @@ const across = remembered<number>('api.split', 50),
   room = ref(1280);
 const workspace = useTemplateRef<HTMLElement>('workspace');
 const below = computed(() => preferBelow.value || room.value < 760);
+// Until something was sent there is no answer to make room for.
+const idle = computed(() => below.value && !response.value && !problem.value && !sending.value);
 const split = computed({
   get: () => (below.value ? down.value : across.value),
   set: (to: number) => ((below.value ? down : across).value = to),
@@ -528,7 +530,13 @@ onBeforeUnmount(() => {
     <div :key="generation" class="surface">
       <ProjectBar :inert="running" />
       <RequestList v-if="area === 'requests'" />
-      <div v-show="area === 'requests'" class="workspace" :class="{ below }" ref="workspace" :style="{ '--split': split + '%' }">
+      <div
+        v-show="area === 'requests'"
+        class="workspace"
+        :class="{ below, idle }"
+        ref="workspace"
+        :style="{ '--split': split + '%' }"
+      >
         <RequestEditor
           v-model:format="pendingFormat"
           :blocked="blocked"
@@ -538,6 +546,7 @@ onBeforeUnmount(() => {
           @cancel="cancel"
         />
         <SplitLine
+          v-if="!idle"
           v-model="split"
           :label="below ? 'Request height' : 'Request width'"
           :flat="below"
@@ -768,6 +777,12 @@ onBeforeUnmount(() => {
   grid-template-rows: minmax(164px, calc(var(--split) - 1px)) 1px minmax(128px, 1fr);
   overflow-y: auto;
 }
+.workspace.idle {
+  grid-template-rows: minmax(164px, 1fr) 128px;
+}
+.idle .result {
+  border-top: 1px solid var(--line);
+}
 .result {
   min-width: 0;
   min-height: 0;
@@ -802,7 +817,6 @@ onBeforeUnmount(() => {
 .outside {
   color: var(--warn);
   font-weight: 600;
-  max-width: 60%;
   overflow-wrap: anywhere;
 }
 </style>

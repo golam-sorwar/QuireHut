@@ -21,15 +21,16 @@ const chips = computed(() => {
 const others = computed(() => ready.value.missing.filter((name) => !chips.value.some((c) => c.name === name)));
 </script>
 <template>
-  <p v-if="ready.missing.length" class="problem" role="status">
+  <!-- The marked names below say the same to people who see them. -->
+  <p v-if="ready.missing.length" :class="others.length ? 'problem' : 'sr'" role="status">
     Enter {{ ready.missing.join(', ') }} in {{ others.length ? 'Variables or the marked secret fields' : 'Variables' }}.
   </p>
-  <div v-if="chips.length" class="chips" role="group" aria-label="Variables in this request">
+  <div v-if="chips.length" class="list" role="group" aria-label="Variables in this request">
     <button
       v-for="chip in chips"
       :key="chip.name"
       type="button"
-      class="chip"
+      class="used"
       :class="{ missing: !chip.value }"
       :title="chip.value ? chip.name + ' · ' + chip.value : 'Enter a value for ' + chip.name"
       :aria-label="chip.value ? chip.name + ', ' + chip.value : 'Enter a value for ' + chip.name"
@@ -42,12 +43,7 @@ const others = computed(() => ready.value.missing.filter((name) => !chips.value.
 </template>
 <style scoped src="./parts.css"></style>
 <style scoped>
-.problem {
-  flex: none;
-  margin: 0;
-  padding: 0 14px 8px;
-}
-.chips {
+.list {
   display: flex;
   flex: none;
   flex-wrap: wrap;
@@ -56,7 +52,7 @@ const others = computed(() => ready.value.missing.filter((name) => !chips.value.
   padding: 0 14px 8px;
   overflow: auto;
 }
-.chip {
+.used {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -71,19 +67,19 @@ const others = computed(() => ready.value.missing.filter((name) => !chips.value.
   font-size: 12px;
   cursor: pointer;
 }
-.chip b {
+.used b {
   flex: 0 1 auto;
   max-width: 160px;
   color: var(--accent);
   font-weight: 600;
 }
-.chip span {
+.used span {
   max-width: 240px;
 }
-.chip svg {
+.used svg {
   flex: none;
 }
-.chip:hover {
+.used:hover {
   background: var(--sunken);
 }
 .missing,
