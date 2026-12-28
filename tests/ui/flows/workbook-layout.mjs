@@ -69,7 +69,8 @@ b.save(sys.argv[1])`,
   await layout.getByLabel('Columns from the left').fill('1');
   await apply('Freeze');
   await shot('workbook-layout');
-  await pane.getByRole('tab', { name: 'February' }).press('Enter');
+  // The tabs rest until the change before is done, and a key on a resting one does nothing.
+  await pane.getByRole('tab', { name: 'February', disabled: false }).press('Enter');
   await grid.getByText('000007', { exact: true }).waitFor();
   // The first rows show before the sheet can be changed.
   await pane.getByRole('button', { name: 'Save a copy', exact: true, disabled: false }).waitFor();
