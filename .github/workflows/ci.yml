@@ -93,6 +93,13 @@ jobs:
             [[ "$GITHUB_REF" == refs/heads/main && "$GITHUB_SHA" == "$EXPECTED_SHA" ]] || exit 1
           fi
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            # The event can name an older base after main advances. The first parent of the merge is the base
+            # that was actually merged, so only the changes of the pull request are selected.
+            if git rev-parse --verify -q 'HEAD^2' >/dev/null; then
+              BASE='HEAD^1'
+            else
+              git cat-file -e "${BASE}^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$BASE"
+            fi
             git diff --no-renames --name-only -z "$BASE" HEAD | node .github/ci-scope.mjs >> "$GITHUB_OUTPUT"
           else
             printf 'app=true\nsite=true\npackages=all\nroute=full\n' >> "$GITHUB_OUTPUT"

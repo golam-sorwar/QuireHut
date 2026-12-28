@@ -1,10 +1,11 @@
-import { deepStrictEqual, match, ok, strictEqual } from 'node:assert';
+import { deepStrictEqual, match, notStrictEqual, ok, strictEqual } from 'node:assert';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { test } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { readWorkspace } from './ci-packages.mjs';
 import { priorGreenCi } from './ci-preserve.mjs';
 
@@ -1052,4 +1053,107 @@ test('ci, release and recovery pin every action to a full commit', () => {
   const recover = readFileSync('.github/workflows/recover.yml', 'utf8');
   match(recover, /ref: \$\{\{ github\.sha \}\}/);
   match(recover, /run_attempt <= 3/);
+});
+
+test('scope selects only the changes of a pull request when main advances', (t) => {
+  const steps = stepsOf(jobsOf(workflow).scope);
+  const checkout = steps.find((step) => step.includes('actions/checkout@'));
+  strictEqual(valueOf(checkout, 'fetch-depth'), '2');
+  ok(!/ref:/.test(checkout));
+  const step = steps.find((step) => step.includes('- name: Select checks from the complete merge diff'));
+  const script = step
+    .split('        run: |\n')[1]
+    .split('\n')
+    .map((line) => line.replace(/^          /, ''))
+    .join('\n');
+  const dir = mkdtempSync(join(tmpdir(), 'scope merge '));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const origin = join(dir, 'origin');
+  mkdirSync(origin);
+  const env = {
+    ...process.env,
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_AUTHOR_NAME: 'Test',
+    GIT_AUTHOR_EMAIL: 'test@example.invalid',
+    GIT_COMMITTER_NAME: 'Test',
+    GIT_COMMITTER_EMAIL: 'test@example.invalid',
+  };
+  const git = (cwd, ...args) =>
+    execFileSync('git', args, { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  const commit = (file) => {
+    writeFileSync(join(origin, file), file);
+    git(origin, 'add', '-A');
+    git(origin, 'commit', '-qm', 'Change ' + file);
+    return git(origin, 'rev-parse', 'HEAD');
+  };
+  git(origin, 'init', '-q', '-b', 'main');
+  git(origin, 'config', 'uploadpack.allowAnySHA1InWant', 'true');
+  mkdirSync(join(origin, '.github'));
+  writeFileSync(
+    join(origin, '.github/ci-scope.mjs'),
+    "import { readFileSync } from 'node:fs';\nprocess.stdout.write(readFileSync(0, 'utf8').replaceAll('\\0', '\\n'));\n",
+  );
+  const oldBase = commit('initial');
+  git(origin, 'checkout', '-qb', 'change');
+  const head = commit('pull request');
+  git(origin, 'checkout', '-q', 'main');
+  const liveBase = commit('unrelated');
+  git(origin, 'merge', '-q', '--no-ff', 'change', '-m', 'Merge change');
+  const merged = git(origin, 'rev-parse', 'HEAD');
+
+  let count = 0;
+  const shallow = (sha) => {
+    const cwd = join(dir, 'checkout-' + ++count);
+    mkdirSync(cwd);
+    git(cwd, 'init', '-q');
+    git(cwd, 'remote', 'add', 'origin', pathToFileURL(origin).href);
+    git(cwd, 'fetch', '-q', '--no-tags', '--depth=2', 'origin', sha);
+    git(cwd, 'checkout', '-q', '--detach', 'FETCH_HEAD');
+    return cwd;
+  };
+  const run = (cwd, base, event = 'pull_request') => {
+    const output = join(dir, 'output-' + ++count);
+    writeFileSync(output, '');
+    const result = spawnSync('bash', ['-e', '-c', script], {
+      cwd,
+      env: { ...env, BASE: base, EXPECTED_SHA: '', GITHUB_EVENT_NAME: event, GITHUB_OUTPUT: output },
+      encoding: 'utf8',
+    });
+    return { ...result, output: readFileSync(output, 'utf8') };
+  };
+
+  const merge = shallow(merged);
+  strictEqual(git(merge, 'rev-parse', 'HEAD^1'), liveBase);
+  strictEqual(git(merge, 'rev-parse', 'HEAD^2'), head);
+  const missing = spawnSync('git', ['cat-file', '-e', oldBase + '^{commit}'], { cwd: merge, env });
+  notStrictEqual(missing.status, 0);
+  const advanced = run(merge, oldBase);
+  strictEqual(advanced.status, 0, advanced.stderr);
+  strictEqual(advanced.output, 'pull request\n');
+
+  // Even when the older base is present, unrelated changes on main are not part of the pull request.
+  git(merge, 'fetch', '-q', '--no-tags', '--depth=1', 'origin', oldBase);
+  const present = run(merge, oldBase);
+  strictEqual(present.status, 0, present.stderr);
+  strictEqual(present.output, 'pull request\n');
+
+  // A checkout that is not a merge uses the base of the event and fetches it when it is missing.
+  git(origin, 'checkout', '-q', 'change');
+  commit('second change');
+  const later = commit('third change');
+  const direct = shallow(later);
+  const local = run(direct, git(origin, 'rev-parse', 'HEAD^1'));
+  strictEqual(local.status, 0, local.stderr);
+  strictEqual(local.output, 'third change\n');
+  const fetched = run(direct, oldBase);
+  strictEqual(fetched.status, 0, fetched.stderr);
+  deepStrictEqual(fetched.output.trim().split('\n'), ['pull request', 'second change', 'third change']);
+
+  const unavailable = run(direct, '1'.repeat(40));
+  notStrictEqual(unavailable.status, 0);
+
+  const manual = run(direct, '', 'workflow_dispatch');
+  strictEqual(manual.status, 0, manual.stderr);
+  strictEqual(manual.output, 'app=true\nsite=true\npackages=all\nroute=full\n');
 });
