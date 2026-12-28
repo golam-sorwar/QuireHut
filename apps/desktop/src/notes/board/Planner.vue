@@ -207,7 +207,19 @@ async function importTasks() {
   if (await append('', 'Calendar tasks', list.map((item) => taskLine(item)).join('\n'))) imported.value = undefined;
   else issue.value = error.value;
 }
-defineExpose({ redo, repeatMove, create, exportCalendar, importCalendar, refresh, undo: undoTask, restore, count, busy, loading });
+defineExpose({
+  redo,
+  repeatMove,
+  create,
+  exportCalendar,
+  importCalendar,
+  refresh,
+  undo: undoTask,
+  restore,
+  count,
+  busy,
+  loading,
+});
 </script>
 <template>
   <section class="planning" :aria-label="view" :aria-busy="loading || busy" @dragend="dragged = undefined">

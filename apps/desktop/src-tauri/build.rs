@@ -22,6 +22,7 @@ fn main() {
             "capture_controller",
             "capture_window_visibility",
             "capture_native_shot",
+            "quiet_start",
         ])),
     )
     .expect("application manifest");

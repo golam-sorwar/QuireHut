@@ -111,17 +111,17 @@ async function run(target: Destination) {
     } else {
       const name = title.value.slice(0, 240);
       if (target === 'letters') toWord({ name, lettersFrom: props.file });
-    else if (target === 'linked' && props.file) {
-      const { file, cells, sheet, reading } = props;
-      const rows = await selected(true);
-      const id = await call('linkFile', { handle: file.handle });
-      const place = decodeLink(
-        JSON.stringify({ version: 1, key: crypto.randomUUID(), id, name: file.name, cells, sheet, table: rows, reading }),
-      );
-      if (!place) throw Error();
-      toWord({ name, rows, place });
-    } else if (props.picture) toWord({ name, picture: await chart(), markdown: name });
-    else if (hasTable.value) toWord({ name, rows: await selected() });
+      else if (target === 'linked' && props.file) {
+        const { file, cells, sheet, reading } = props;
+        const rows = await selected(true);
+        const id = await call('linkFile', { handle: file.handle });
+        const place = decodeLink(
+          JSON.stringify({ version: 1, key: crypto.randomUUID(), id, name: file.name, cells, sheet, table: rows, reading }),
+        );
+        if (!place) throw Error();
+        toWord({ name, rows, place });
+      } else if (props.picture) toWord({ name, picture: await chart(), markdown: name });
+      else if (hasTable.value) toWord({ name, rows: await selected() });
       else toWord({ name, markdown: props.markdown?.() ?? props.text?.() ?? '' });
     }
     rememberOrigin(from);

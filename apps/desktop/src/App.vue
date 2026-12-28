@@ -70,7 +70,16 @@ const narrow = ref(false),
     if (cur.kind === 'home') return true;
     if (cur.kind === 'history') return history.value.length === 0;
     if (cur.kind === 'tool') {
-      const dense = ['developer-tools', 'data-studio', 'document-studio', 'system-care', 'files', 'capture', 'markdown-studio', 'notes'];
+      const dense = [
+        'developer-tools',
+        'data-studio',
+        'document-studio',
+        'system-care',
+        'files',
+        'capture',
+        'markdown-studio',
+        'notes',
+      ];
       return !cur.files.length && !dense.includes(cur.tool);
     }
     return false;

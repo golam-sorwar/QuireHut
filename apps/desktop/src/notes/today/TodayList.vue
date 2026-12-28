@@ -42,13 +42,7 @@ watch(
         {{ group.name }} <span class="muted">{{ group.tasks.length }}</span>
       </h2>
       <TransitionGroup name="leave">
-        <div
-          v-for="(task, index) in group.tasks"
-          :key="task.key"
-          class="row task"
-          :data-priority="task.priority"
-          data-task-row
-        >
+        <div v-for="(task, index) in group.tasks" :key="task.key" class="row task" :data-priority="task.priority" data-task-row>
           <span v-if="task.priority === 'high' || task.priority === 'low'" class="sr">{{
             task.priority === 'high' ? 'High priority' : 'Low priority'
           }}</span>

@@ -66,13 +66,7 @@ async function act(r: Reminder, index: number, action: 'later' | 'done') {
       >
         Later
       </button>
-      <button
-        type="button"
-        class="btn"
-        data-action="done"
-        :aria-label="'Mark done: ' + r.title"
-        @click="act(r, index, 'done')"
-      >
+      <button type="button" class="btn" data-action="done" :aria-label="'Mark done: ' + r.title" @click="act(r, index, 'done')">
         Done
       </button>
     </div>

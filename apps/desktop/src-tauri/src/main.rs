@@ -3,6 +3,7 @@
 mod capture;
 mod preview;
 mod shell;
+mod start_quiet;
 mod tray;
 mod updates;
 use ff_broker::{Broker, Command, Places, Reply};
@@ -87,8 +88,10 @@ async fn pixels(app: App<'_>, command: serde_json::Value) -> Result<ipc::Respons
 /// The interface is drawn and listening.
 #[tauri::command]
 async fn ready(app: App<'_>, waiting: State<'_, Waiting>, window: WebviewWindow) -> Result<(), FfError> {
-    let _ = window.show();
     let files = waiting.take();
+    if !start_quiet::at_login(window.app_handle(), files.is_empty()) {
+        let _ = window.show();
+    }
     let b = app.inner().clone();
     tauri::async_runtime::spawn_blocking(move || b.opened(files))
         .await
@@ -247,6 +250,7 @@ fn main() {
             _ => {}
         })
         .invoke_handler(tauri::generate_handler![
+            start_quiet::quiet_start,
             call,
             pixels,
             take,

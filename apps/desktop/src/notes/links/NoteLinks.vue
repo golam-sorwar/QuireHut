@@ -88,7 +88,13 @@ function remove(index: number, raw: string) {
 <template>
   <section v-if="matches.length" class="linked choices" :aria-labelledby="listId + '-label'">
     <h3 :id="listId + '-label'">Link to another note</h3>
-    <div :id="listId" role="listbox" :aria-labelledby="listId + '-label'" :aria-activedescendant="activeOptionId" class="choices-list">
+    <div
+      :id="listId"
+      role="listbox"
+      :aria-labelledby="listId + '-label'"
+      :aria-activedescendant="activeOptionId"
+      class="choices-list"
+    >
       <button
         v-for="(item, i) in matches"
         :id="`${listId}-option-${i}`"

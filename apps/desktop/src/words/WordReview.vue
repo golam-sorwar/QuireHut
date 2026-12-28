@@ -797,7 +797,9 @@ function toggleReview() {
             :maxlength="adding === 'Link' ? 2048 : 800"
             :placeholder="adding === 'Link' ? 'https://…' : 'Write a note'"
             :aria-invalid="!validAnnotation"
-            :aria-describedby="!validAnnotation ? 'word-annotation-error' : adding === 'Link' ? 'word-annotation-hint' : undefined"
+            :aria-describedby="
+              !validAnnotation ? 'word-annotation-error' : adding === 'Link' ? 'word-annotation-hint' : undefined
+            "
         /></label>
         <p v-if="!validAnnotation" id="word-annotation-error" role="alert">
           Use https://, http:// or mailto: without sign-in details.

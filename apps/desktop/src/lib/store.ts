@@ -372,7 +372,13 @@ export function openTool(tool: string, files: OpenedFile[] = [], values: Values 
   const open = tabs.find((x) => x.kind === 'tool' && x.tool === tool && !chosen.length);
   if (
     open?.kind === 'tool' &&
-    (tool === 'notes' || tool === 'document-studio' || tool === 'files' || tool === 'developer-tools' || tool === 'data-studio' || tool === 'capture' || tool === 'system-care')
+    (tool === 'notes' ||
+      tool === 'document-studio' ||
+      tool === 'files' ||
+      tool === 'developer-tools' ||
+      tool === 'data-studio' ||
+      tool === 'capture' ||
+      tool === 'system-care')
   ) {
     if (Object.keys(values).length) open.values = { ...open.values, ...values };
     activeId.value = open.id;
@@ -539,9 +545,7 @@ export async function openFiles(files: OpenedFile[], mode = '', again = false, v
       // The same handle is the document already open, including unsaved edits.
       // `again` is the explicit "open the file on disk" action.
       if (!again && raw.handle) {
-        const opened = tabs.find(
-          (t) => t.kind === 'tool' && t.tool === 'document-studio' && t.files[0]?.handle === raw.handle,
-        );
+        const opened = tabs.find((t) => t.kind === 'tool' && t.tool === 'document-studio' && t.files[0]?.handle === raw.handle);
         if (opened) {
           activeId.value = opened.id;
           continue;
