@@ -12,7 +12,7 @@ mod editor;
 #[cfg(all(target_os = "linux", feature = "project-preview"))]
 mod leave;
 mod library;
-#[cfg(any(test, all(target_os = "linux", feature = "project-preview")))]
+#[cfg(any(test, feature = "project-preview"))]
 mod link;
 #[cfg(all(target_os = "linux", feature = "project-preview"))]
 mod link_gtk;
@@ -64,17 +64,17 @@ impl Page {
 }
 
 enum Action {
-    #[cfg(all(target_os = "linux", feature = "project-preview"))]
+    #[cfg(feature = "project-preview")]
     PageChanged(u64),
-    #[cfg(all(target_os = "linux", feature = "project-preview"))]
+    #[cfg(feature = "project-preview")]
     DownloadChanged(u64),
-    #[cfg(all(target_os = "linux", feature = "project-preview"))]
+    #[cfg(feature = "project-preview")]
     Transfer(u64, bool),
-    #[cfg(all(target_os = "linux", feature = "project-preview"))]
+    #[cfg(feature = "project-preview")]
     Shortcut(u64, char, bool),
-    #[cfg(all(target_os = "linux", feature = "project-preview"))]
+    #[cfg(feature = "project-preview")]
     Find(String),
-    #[cfg(all(target_os = "linux", feature = "project-preview"))]
+    #[cfg(feature = "project-preview")]
     Matches(u64, u32),
     Memory(Option<u64>),
     ResourceTick,
@@ -97,14 +97,14 @@ enum Action {
 }
 
 fn command(s: &str) -> Option<Action> {
-    #[cfg(all(target_os = "linux", feature = "project-preview"))]
+    #[cfg(feature = "project-preview")]
     if let Some((op @ ("cancel-download" | "dismiss-download"), id)) = s.split_once(':') {
         return Some(Action::Transfer(id.parse().ok()?, op == "cancel-download"));
     }
     Some(match s {
-        #[cfg(all(target_os = "linux", feature = "project-preview"))]
+        #[cfg(feature = "project-preview")]
         "find-next" | "find-prev" | "find-close" => Action::Find(s.into()),
-        #[cfg(all(target_os = "linux", feature = "project-preview"))]
+        #[cfg(feature = "project-preview")]
         _ if s.starts_with("find:")
             && (6..=4101).contains(&s.len())
             && s[5..].encode_utf16().count() <= 1024
@@ -573,8 +573,14 @@ impl Host {
                 size: LogicalSize::new(size.width.max(1), height).into(),
             };
             toolbar.set_bounds(bounds(0, if current.is_some() { BAR } else { size.height.max(1) }))?;
+            let body = bounds(BAR, size.height.saturating_sub(BAR).max(1));
+            if current == Some(Page::Web) {
+                if let Some(project) = &tabs.readers.active().project {
+                    project.set_bounds(body)?;
+                }
+            }
             if let Some(view) = current.and_then(|page| tabs.view(page)) {
-                view.set_bounds(bounds(BAR, size.height.saturating_sub(BAR).max(1)))?;
+                view.set_bounds(body)?;
             }
         }
         Ok(())
@@ -638,7 +644,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
         // reload and tab close go through one trusted, cancellable draft prompt.
         let action = match event {
             Event::NewEvents(tao::event::StartCause::ResumeTimeReached { .. }) => Action::ResourceTick,
-            #[cfg(all(target_os = "linux", feature = "project-preview"))]
+            #[cfg(feature = "project-preview")]
             Event::UserEvent(Action::Shortcut(id, key, shift)) => {
                 if tabs.selected == Some(Page::Web)
                     && tabs.readers.active().id == id
@@ -658,7 +664,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                 }
                 return;
             }
-            #[cfg(all(target_os = "linux", feature = "project-preview"))]
+            #[cfg(feature = "project-preview")]
             Event::UserEvent(Action::Matches(id, count)) => {
                 if tabs.selected == Some(Page::Web)
                     && tabs.readers.active().id == id
@@ -671,7 +677,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                 }
                 return;
             }
-            #[cfg(all(target_os = "linux", feature = "project-preview"))]
+            #[cfg(feature = "project-preview")]
             Event::UserEvent(Action::Find(cmd)) => {
                 if tabs.selected == Some(Page::Web) && !tabs.dialog && !tabs.library_open && !tabs.resources {
                     if let Some(project) = &tabs.readers.active().project {
@@ -680,7 +686,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                 }
                 return;
             }
-            #[cfg(all(target_os = "linux", feature = "project-preview"))]
+            #[cfg(feature = "project-preview")]
             Event::UserEvent(Action::DownloadChanged(id) | Action::Transfer(id, _)) => {
                 let Some(tab) = tabs.readers.slots.iter().find(|t| t.id == id) else { return };
                 let Some(project) = tab.project.as_ref() else {
@@ -705,7 +711,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                 }
                 return;
             }
-            #[cfg(all(target_os = "linux", feature = "project-preview"))]
+            #[cfg(feature = "project-preview")]
             Event::UserEvent(Action::PageChanged(id)) => {
                 let Some(t) = tabs.readers.slots.iter().find(|t| t.id == id) else {
                     return;
@@ -827,7 +833,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
             }
             action
         };
-        #[cfg(all(target_os = "linux", feature = "project-preview"))]
+        #[cfg(feature = "project-preview")]
         if matches!(&action, Action::Navigate(Request::Link(..))) && editor.target.is_some() {
             return;
         }
@@ -838,12 +844,12 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
         let resource_update = matches!(action, Action::ResourceTick | Action::Memory(_));
         let ready = matches!(action, Action::Ready);
         let restore_focus = matches!(action, Action::Writing(editor::Event::Finish(_)));
-        #[cfg(all(target_os = "linux", feature = "project-preview"))]
+        #[cfg(feature = "project-preview")]
         let restore_focus = restore_focus || matches!(action, Action::Writing(editor::Event::Applied(_, true)))
             || (matches!(action, Action::Navigate(Request::Cancel)) && nav.link_review());
-        #[cfg(all(target_os = "linux", feature = "project-preview"))]
+        #[cfg(feature = "project-preview")]
         let focus_review = matches!(action, Action::Navigate(Request::Link(..)));
-        #[cfg(all(target_os = "linux", feature = "project-preview"))]
+        #[cfg(feature = "project-preview")]
         if editor.source.is_some()
             && (matches!(action, Action::Writing(editor::Event::Enable(false)))
                 || (!resource_update && !matches!(action, Action::Writing(_) | Action::Focus | Action::Ready | Action::Theme(_))))
@@ -874,7 +880,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
         match action {
             Action::ResourceTick => {}
             Action::Memory(value) => tabs.accept_memory(value),
-            #[cfg(all(target_os = "linux", feature = "project-preview"))]
+            #[cfg(feature = "project-preview")]
             Action::DownloadChanged(_)
             | Action::Transfer(..)
             | Action::PageChanged(_)
@@ -948,7 +954,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
         }
         // A link gesture originates in another engine view. Focus the
         // trusted controls before asking the user to review its address.
-        #[cfg(all(target_os = "linux", feature = "project-preview"))]
+        #[cfg(feature = "project-preview")]
         if focus_review {
             let _ = toolbar.focus();
         }
@@ -993,7 +999,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
             let _ = toolbar.focus();
             let _ = toolbar.evaluate_script(&format!("window.rewriteSelection({selection})"));
         } else if restore_focus {
-            #[cfg(all(target_os = "linux", feature = "project-preview"))]
+            #[cfg(feature = "project-preview")]
             if tabs.selected == Some(Page::Web) {
                 if let Some(project) = &tabs.readers.active().project {
                     project.focus_content();

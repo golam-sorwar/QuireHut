@@ -163,6 +163,10 @@ impl Project {
         self.session.show(visible);
     }
 
+    pub fn set_bounds(&self, rect: wry::Rect) -> super::Result<()> {
+        self.session.set_bounds(rect).map_err(Into::into)
+    }
+
     pub fn zoom(&self, level: f64) {
         self.session.set_zoom(level);
     }

@@ -8,8 +8,9 @@
 //!    or notifications).
 //! 3. Expose zero desktop IPC bridges, custom schemes, or document handles to page content.
 use super::{
+    address::{classify, Intent},
     project::{Movement, Status},
-    Action, Host,
+    reader, Action, Host,
 };
 use std::fmt;
 use tao::event_loop::EventLoopProxy;
@@ -116,6 +117,56 @@ pub struct SessionSpec {
     pub isolation: IsolationMode,
 }
 
+fn valid_local_project_path(path: &str) -> bool {
+    path.starts_with('/')
+        && !path.contains(['%', '\\'])
+        && !path.contains("//")
+        && !path.split('/').any(|s| matches!(s, "." | ".."))
+        && !matches!(
+            path[1..]
+                .split('/')
+                .next()
+                .unwrap_or_default()
+                .to_ascii_lowercase()
+                .as_str(),
+            "call" | "take" | "events" | "shell" | "drop" | "log" | "open" | "ffmedia" | "clip"
+        )
+}
+
+impl SessionSpec {
+    /// Centralized fail-closed validation called by every `NativeSessionBackend::open`.
+    pub(crate) fn validate(&self) -> std::result::Result<(), BackendError> {
+        if !self.url.username().is_empty() || self.url.password().is_some() {
+            return Err(BackendError("Session URL must not contain embedded credentials.".into()));
+        }
+        if let IsolationMode::IsolatedPersistent(id) = self.isolation {
+            if id == [0; 16] {
+                return Err(BackendError("Persistent profile id must be non-zero.".into()));
+            }
+        }
+        match self.mode {
+            SessionMode::LocalProject => {
+                let ok = self.url.scheme() == "http"
+                    && matches!(self.url.host_str(), Some("127.0.0.1" | "localhost"))
+                    && matches!(self.url.port(), Some(p) if p >= 1024 && p != 4801)
+                    && valid_local_project_path(self.url.path())
+                    && matches!(classify(self.url.as_str(), ""), Intent::External(_));
+                if !ok {
+                    return Err(BackendError("URL is not a permitted local project origin.".into()));
+                }
+            }
+            SessionMode::PublicBrowse => {
+                let ok = reader::allowed(&self.url)
+                    && matches!(classify(self.url.as_str(), ""), Intent::Read(_) | Intent::Search(_));
+                if !ok {
+                    return Err(BackendError("URL is not a permitted public HTTPS destination.".into()));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 /// UI-thread-bound (`!Send`, `?Sync`) native browser engine backend.
 pub trait NativeSessionBackend {
     fn probe(&self, url: &Url) -> ProbeResult;
@@ -140,6 +191,7 @@ pub trait NativeSession {
     fn navigate(&self, url: &Url) -> bool;
     fn move_history(&self, step: Movement);
     fn show(&self, visible: bool);
+    fn set_bounds(&self, rect: wry::Rect) -> std::result::Result<(), BackendError>;
     fn set_zoom(&self, level: f64);
     fn set_muted(&self, muted: bool);
     fn muted(&self) -> bool;
@@ -193,11 +245,89 @@ mod tests {
     }
 
     #[test]
+    fn session_spec_validate_enforces_mode_and_url_invariants() {
+        let valid_local = SessionSpec {
+            tab_id: 1,
+            url: Url::parse("http://localhost:3000/app").unwrap(),
+            mode: SessionMode::LocalProject,
+            isolation: IsolationMode::Ephemeral,
+        };
+        assert!(valid_local.validate().is_ok());
+
+        let valid_public = SessionSpec {
+            tab_id: 2,
+            url: Url::parse("https://example.org/docs").unwrap(),
+            mode: SessionMode::PublicBrowse,
+            isolation: IsolationMode::Ephemeral,
+        };
+        assert!(valid_public.validate().is_ok());
+
+        // Mismatched mode/URL
+        assert!(SessionSpec {
+            mode: SessionMode::LocalProject,
+            ..valid_public
+        }
+        .validate()
+        .is_err());
+        assert!(SessionSpec {
+            mode: SessionMode::PublicBrowse,
+            ..valid_local
+        }
+        .validate()
+        .is_err());
+
+        // Non-promotable URLs and credentials
+        for bad in [
+            ("http://localhost:4801/", SessionMode::LocalProject),
+            ("http://localhost:3000/call/run", SessionMode::LocalProject),
+            ("http://localhost:3000/%2e%2e/secret", SessionMode::LocalProject),
+            ("http://example.org/", SessionMode::PublicBrowse),
+            ("https://127.0.0.1:8443/", SessionMode::PublicBrowse),
+            ("https://user:pass@example.org/", SessionMode::PublicBrowse),
+            ("file:///etc/passwd", SessionMode::PublicBrowse),
+        ] {
+            let spec = SessionSpec {
+                tab_id: 3,
+                url: Url::parse(bad.0).unwrap(),
+                mode: bad.1,
+                isolation: IsolationMode::Ephemeral,
+            };
+            assert!(spec.validate().is_err(), "expected validation failure for {}", bad.0);
+        }
+
+        // Zero persistent profile id is rejected
+        let zero_profile = SessionSpec {
+            tab_id: 4,
+            url: Url::parse("https://example.org/").unwrap(),
+            mode: SessionMode::PublicBrowse,
+            isolation: IsolationMode::IsolatedPersistent([0; 16]),
+        };
+        assert!(zero_profile.validate().is_err());
+    }
+
+    #[test]
     fn stub_backend_probes_unsupported_and_refuses_open() {
         let url = Url::parse("https://example.org/").unwrap();
         assert_eq!(
             stub::StubBackend.probe(&url),
             ProbeResult::Unsupported(UnsupportedReason::PlatformUnsupported)
         );
+        let valid = SessionSpec {
+            tab_id: 1,
+            url,
+            mode: SessionMode::PublicBrowse,
+            isolation: IsolationMode::Ephemeral,
+        };
+        let err = stub::StubBackend.refuse_open(&valid).err().unwrap();
+        assert!(err.to_string().contains("unavailable"));
+
+        let invalid = SessionSpec {
+            tab_id: 2,
+            url: Url::parse("http://localhost:3000/").unwrap(),
+            mode: SessionMode::PublicBrowse,
+            isolation: IsolationMode::Ephemeral,
+        };
+        let invalid_err = stub::StubBackend.refuse_open(&invalid).err().unwrap();
+        assert!(invalid_err.to_string().contains("not a permitted"));
     }
 }

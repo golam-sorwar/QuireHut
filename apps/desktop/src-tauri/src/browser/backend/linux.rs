@@ -83,6 +83,7 @@ impl NativeSessionBackend for LinuxBackend {
         spec: SessionSpec,
         proxy: EventLoopProxy<Action>,
     ) -> std::result::Result<Box<dyn NativeSession>, BackendError> {
+        spec.validate()?;
         if spec.isolation != IsolationMode::Ephemeral {
             return Err(BackendError(
                 "Persistent isolated profiles are not yet enabled on Linux.".into(),
@@ -507,6 +508,10 @@ impl NativeSession for Session {
     }
     fn show(&self, visible: bool) {
         Session::show(self, visible)
+    }
+    fn set_bounds(&self, _rect: wry::Rect) -> std::result::Result<(), BackendError> {
+        // GTK manages child allocation inside Host::body.
+        Ok(())
     }
     fn set_zoom(&self, level: f64) {
         Session::zoom(self, level)

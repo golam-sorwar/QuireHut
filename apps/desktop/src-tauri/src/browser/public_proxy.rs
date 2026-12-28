@@ -198,6 +198,9 @@ impl PublicProxy {
     pub(super) fn address(&self) -> String {
         format!("http://{}", self.address)
     }
+    pub(crate) fn credentials(&self) -> (&str, &str) {
+        ("tab", &self.password)
+    }
 
     #[cfg(all(target_os = "linux", feature = "project-preview"))]
     pub(super) fn install_auth(&self, view: &WebView) {
@@ -306,6 +309,14 @@ where
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn public_proxy_credentials_expose_tab_username_and_password() {
+        let proxy = super::PublicProxy::start().unwrap();
+        let (user, pass) = proxy.credentials();
+        assert_eq!(user, "tab");
+        assert!(!pass.is_empty());
+        assert!(super::authorization(pass).starts_with("Basic "));
+    }
     use super::*;
     use std::{
         io::{BufRead, BufReader, Read, Write},

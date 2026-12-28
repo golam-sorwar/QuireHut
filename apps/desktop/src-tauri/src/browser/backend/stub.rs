@@ -8,6 +8,16 @@ use tauri::Url;
 
 pub(super) struct StubBackend;
 
+impl StubBackend {
+    pub(super) fn refuse_open(
+        &self,
+        spec: &SessionSpec,
+    ) -> std::result::Result<Box<dyn NativeSession>, BackendError> {
+        spec.validate()?;
+        Err(BackendError("Project sessions are unavailable on this build.".into()))
+    }
+}
+
 impl NativeSessionBackend for StubBackend {
     fn probe(&self, _url: &Url) -> ProbeResult {
         ProbeResult::Unsupported(UnsupportedReason::PlatformUnsupported)
@@ -16,9 +26,9 @@ impl NativeSessionBackend for StubBackend {
     fn open(
         &self,
         _host: &Host,
-        _spec: SessionSpec,
+        spec: SessionSpec,
         _proxy: EventLoopProxy<Action>,
     ) -> std::result::Result<Box<dyn NativeSession>, BackendError> {
-        Err(BackendError("Project sessions are unavailable on this build.".into()))
+        self.refuse_open(&spec)
     }
 }

@@ -7,9 +7,9 @@ use wry::WebView;
 pub(super) enum Event {
     Enable(bool),
     Loaded(Page),
-    #[cfg(all(target_os = "linux", feature = "project-preview"))]
+    #[cfg(feature = "project-preview")]
     Site(u64),
-    #[cfg(all(target_os = "linux", feature = "project-preview"))]
+    #[cfg(feature = "project-preview")]
     Applied(u64, bool),
     Review(Page),
     Selected(Page, u64, String),
@@ -40,7 +40,7 @@ pub(super) struct Editor {
     pub selection: Option<serde_json::Value>,
     serial: u64,
     pub target: Option<Page>,
-    #[cfg(all(target_os = "linux", feature = "project-preview"))]
+    #[cfg(feature = "project-preview")]
     pub source: Option<tauri::Url>,
     task: Option<tokio::task::JoinHandle<()>>,
 }
@@ -56,7 +56,7 @@ impl Editor {
     pub fn reset(&mut self, toolbar: &WebView) {
         self.cancel();
         self.target = None;
-        #[cfg(all(target_os = "linux", feature = "project-preview"))]
+        #[cfg(feature = "project-preview")]
         {
             self.source = None;
         }
@@ -100,7 +100,7 @@ impl Editor {
             }
             Event::Loaded(page) => self.set_enabled(page, tabs),
             _ if !self.enabled => (),
-            #[cfg(all(target_os = "linux", feature = "project-preview"))]
+            #[cfg(feature = "project-preview")]
             Event::Site(tab)
                 if !tabs.private()
                     && !tabs.library_open
@@ -119,7 +119,7 @@ impl Editor {
                 self.source = status.url;
                 project.read_site_selection(self.serial, proxy.clone());
             }
-            #[cfg(all(target_os = "linux", feature = "project-preview"))]
+            #[cfg(feature = "project-preview")]
             Event::Applied(id, ok) if self.serial == id && self.target == Some(Page::Web) => {
                 if !ok {
                     let _ = toolbar.evaluate_script("window.rewriteStale()");
@@ -144,7 +144,7 @@ impl Editor {
                     }
                 });
             }
-            #[cfg(all(target_os = "linux", feature = "project-preview"))]
+            #[cfg(feature = "project-preview")]
             Event::Selected(Page::Web, id, text)
                 if id == self.serial && (text.trim().is_empty() || text.encode_utf16().count() > 16_384) =>
             {
@@ -160,7 +160,7 @@ impl Editor {
                     && !text.trim().is_empty()
                     && text.encode_utf16().count() <= 16_384 =>
             {
-                #[cfg(all(target_os = "linux", feature = "project-preview"))]
+                #[cfg(feature = "project-preview")]
                 if page == Page::Web
                     && (self.source.is_none()
                         || self.source != tabs.readers.active().project.as_ref().and_then(|p| p.status().url))
@@ -191,7 +191,7 @@ impl Editor {
             }
             Event::Finish(replacement) => {
                 self.cancel();
-                #[cfg(all(target_os = "linux", feature = "project-preview"))]
+                #[cfg(feature = "project-preview")]
                 if self.target == Some(Page::Web) {
                     let Some(project) = &tabs.readers.active().project else {
                         return false;

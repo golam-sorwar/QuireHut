@@ -116,6 +116,9 @@ impl LocalProxy {
     pub(super) fn address(&self) -> String {
         format!("http://{}", self.address)
     }
+    pub(crate) fn credentials(&self) -> (&str, &str) {
+        ("tab", &self.password)
+    }
     #[cfg(all(target_os = "linux", feature = "project-preview"))]
     pub(super) fn install_auth(&self, view: &webkit2gtk::WebView) {
         auth::install_auth(view, self.address.port(), &self.password);
@@ -519,6 +522,14 @@ impl Grant {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn credentials_expose_tab_username_and_matching_password() {
+        let proxy = super::LocalProxy::start(&tauri::Url::parse("http://127.0.0.1:45123/").unwrap()).unwrap();
+        let (user, pass) = proxy.credentials();
+        assert_eq!(user, "tab");
+        assert!(!pass.is_empty());
+        assert!(super::auth::authorization(pass).starts_with("Basic "));
+    }
     use super::*;
     use std::{
         io::{BufRead, BufReader, Read, Write},

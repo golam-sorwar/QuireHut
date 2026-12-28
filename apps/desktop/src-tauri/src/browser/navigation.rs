@@ -15,7 +15,7 @@ use wry::WebView;
 pub enum Request {
     Submit(String, String),
     Follow(u64, String),
-    #[cfg(all(target_os = "linux", feature = "project-preview"))]
+    #[cfg(feature = "project-preview")]
     Link(u64, u64, Url),
     Confirm(u64, bool),
     Local(u64),
@@ -96,7 +96,7 @@ impl Navigation {
                     || (self.session().is_some() && !self.can_resume(tabs))
                     || (matches!(req, Request::Fresh(_)) && !self.can_resume(tabs))
             }
-            #[cfg(all(target_os = "linux", feature = "project-preview"))]
+            #[cfg(feature = "project-preview")]
             Request::Link(id, revision, _) => {
                 let tab = tabs.readers.active();
                 tabs.selected != Some(Page::Web)
@@ -337,7 +337,7 @@ impl Navigation {
                     review.session = Some(tabs.readers.active().id);
                 }
             }
-            #[cfg(all(target_os = "linux", feature = "project-preview"))]
+            #[cfg(feature = "project-preview")]
             Request::Link(id, _, url) => {
                 // Retain the source until confirmation. Browse and Reader both
                 // allocate a new tab with the source's private setting.
