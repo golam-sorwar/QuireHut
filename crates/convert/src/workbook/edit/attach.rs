@@ -85,7 +85,7 @@ pub(super) fn beside_sheet(
     sheet: &str,
 ) -> Result<(String, String)> {
     let path = beside(sheet)?;
-    let known = changed.contains_key(&path) || book.pack.names().iter().any(|n| *n == path);
+    let known = changed.contains_key(&path) || book.pack.names().contains(&path);
     let rels = if known {
         part(book, changed, &path)?
     } else {
