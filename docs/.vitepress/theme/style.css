@@ -166,7 +166,7 @@ html:has(.q-search[open]) { overflow: hidden }
   border-radius: 2px;
   background: var(--q-amber);
 }
-.q-nav-toggle { display: grid; place-items: center; width: 22px; height: 32px; color: var(--vp-c-text-2) }
+.q-nav-toggle { display: grid; place-items: center; width: 30px; height: 36px; border-radius: 8px; color: var(--vp-c-text-2) }
 .q-nav-toggle svg { transition: transform .2s }
 .q-nav-item.open .q-nav-toggle svg { transform: rotate(180deg) }
 .q-panel {
@@ -192,6 +192,7 @@ html:has(.q-search[open]) { overflow: hidden }
 .q-panel ul { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px }
 .q-panel a { display: flex; gap: 11px; align-items: center; height: 100%; padding: 9px 8px; border-radius: 10px }
 .q-panel a:hover { background: var(--vp-c-bg-soft) }
+.q-panel a[aria-current="page"] { background: var(--vp-c-brand-soft); color: var(--vp-c-brand-1) }
 .q-panel .q-chip { width: 36px; height: 36px }
 .q-panel strong { display: block; font-size: 14px; font-weight: 650; line-height: 1.35 }
 .q-panel small { display: block; font-size: 12.5px; line-height: 1.4; color: var(--vp-c-text-2) }
@@ -221,7 +222,8 @@ html:has(.q-search[open]) { overflow: hidden }
 .q-screen summary { display: flex; justify-content: space-between; align-items: center; padding: 14px 2px; font-weight: 650; list-style: none; cursor: pointer }
 .q-screen summary::-webkit-details-marker { display: none }
 .q-screen details[open] summary svg { transform: rotate(180deg) }
-.q-screen details a { display: flex; gap: 12px; align-items: center; padding: 10px 6px; font-size: 14px; color: var(--vp-c-text-2) }
+.q-screen details a { display: flex; gap: 12px; align-items: center; min-height: 44px; padding: 10px 8px; border-radius: 8px; font-size: 14px; color: var(--vp-c-text-2) }
+.q-screen details a[aria-current="page"] { background: var(--vp-c-brand-soft); color: var(--vp-c-brand-1); font-weight: 650 }
 .q-screen details a svg { color: var(--vp-c-brand-1) }
 @media (min-width: 768px) {
   .q-screen { display: none }

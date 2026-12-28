@@ -16,6 +16,14 @@ for (const [file, html] of pages) {
   for (const [img] of html.matchAll(/<img\b[^>]*>/g)) {
     // Vue emits a bare alt attribute for decorative images.
     if (!/\salt(?:=|\s|>)/.test(img)) throw new Error('Missing image alternative in ' + file)
+    if (!/\swidth="\d+"/.test(img) || !/\sheight="\d+"/.test(img)) {
+      throw new Error('Missing explicit width/height on image in ' + file + ': ' + img)
+    }
+    if (!/fetchpriority="high"/.test(img) && /screenshots\//.test(img)) {
+      if (!/\sloading="lazy"/.test(img) || !/\sdecoding="async"/.test(img)) {
+        throw new Error('Missing lazy/async attributes on screenshot in ' + file + ': ' + img)
+      }
+    }
   }
   for (const [, path] of html.matchAll(/(?:href|src)="([^"]+)"/g)) {
     const url = new URL(path, new URL(file, root))
@@ -171,6 +179,11 @@ for (const name of expectedAssets) {
   labels.add(label)
 }
 if (!startHtml.includes('download-safety.html')) throw new Error('Missing download-safety.html link on start.html')
+for (const anchor of ['download-windows', 'download-macos', 'download-linux']) {
+  if (!startHtml.includes('id="' + anchor + '"') || !startHtml.includes('href="#' + anchor + '"')) {
+    throw new Error('Missing platform jump anchor #' + anchor + ' on start.html')
+  }
+}
 
 const safetyHtml = pages.get('download-safety.html')
 if (!safetyHtml) throw new Error('Missing download-safety.html')
