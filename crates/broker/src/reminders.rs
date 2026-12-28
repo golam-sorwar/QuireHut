@@ -1,7 +1,11 @@
-use crate::{settings, store::to_json, Broker, Reply};
+use crate::{settings, store::to_json, Broker, NotebookAsk, Reply};
 use ff_core::{FfError, Reminder, ReminderState, Result};
 use serde::Deserialize;
-use std::{fs, path::Path};
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    path::Path,
+};
 use ts_rs::TS;
 
 #[derive(Debug, Clone, Deserialize, TS)]
@@ -71,34 +75,54 @@ fn save(path: &Path, r: &Reminder, alert: bool) -> Result<bool> {
     settings::write(path, &reminders)?;
     Ok(alert)
 }
+/// The notes that have a reminder.
+pub(crate) fn reminded(config: &Path) -> Result<HashSet<String>> {
+    let all = list(&config.join("reminders.json"))?;
+    Ok(all.into_iter().filter_map(|r| r.note).collect())
+}
+/// Gives a reminder the id that its note has now. The page can still know the first one.
+fn own_id(ids: &HashMap<String, String>, r: &mut Reminder) -> bool {
+    let Some(id) = r.note.as_ref().and_then(|note| ids.get(note)) else {
+        return false;
+    };
+    r.note = Some(id.clone());
+    true
+}
 impl Broker {
-    /// A note that got another id keeps its reminders. A list that cannot be read stays as it is.
-    pub(crate) fn follow_note(&self, from: &str, to: &str) {
+    /// Notes that got another id keep their reminders. A list that cannot be read stays as it is.
+    pub(crate) fn follow_notes(&self, moved: &HashMap<String, String>) -> Result<()> {
         let path = self.config().join("reminders.json");
-        let _lock = self.reminder_write.lock().unwrap_or_else(|e| e.into_inner());
-        let Ok(mut reminders) = list(&path) else { return };
-        let own: Vec<_> = reminders
-            .iter_mut()
-            .filter(|r| r.note.as_deref() == Some(from))
-            .collect();
-        if own.is_empty() {
-            return;
+        let mut ids = self.reminder_write.lock().unwrap_or_else(|e| e.into_inner());
+        ids.extend(moved.iter().map(|(from, to)| (from.clone(), to.clone())));
+        let mut reminders = list(&path)?;
+        let mut any = false;
+        for r in &mut reminders {
+            any |= own_id(&ids, r);
         }
-        for r in own {
-            r.note = Some(to.to_owned());
+        if any {
+            settings::write(&path, &reminders)?;
         }
-        let _ = settings::write(&path, &reminders);
+        Ok(())
+    }
+    /// The ids that notes had in this session before they got one of their own, each with that one.
+    pub(crate) fn note_ids(&self) -> HashMap<String, String> {
+        self.reminder_write.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     pub(crate) fn reminders(&self, ask: RemindersAsk) -> Result<Reply> {
         let path = self.config().join("reminders.json");
-        let lock = self.reminder_write.lock().unwrap_or_else(|e| e.into_inner());
+        if matches!(ask, RemindersAsk::List {}) && self.unfinished_moves() {
+            // Opening the notebook ends what a sudden stop left half done. The reminders are read in any case.
+            let _ = self.notebook(NotebookAsk::List {});
+        }
+        let ids = self.reminder_write.lock().unwrap_or_else(|e| e.into_inner());
         let alert = matches!(ask, RemindersAsk::Show { .. });
         match ask {
             RemindersAsk::List {} => to_json(list(&path)?),
-            RemindersAsk::Save { reminder } | RemindersAsk::Show { reminder } => {
+            RemindersAsk::Save { mut reminder } | RemindersAsk::Show { mut reminder } => {
+                own_id(&ids, &mut reminder);
                 let notify = save(&path, &reminder, alert)?;
-                drop(lock);
+                drop(ids);
                 if notify {
                     self.shell.remind();
                 }

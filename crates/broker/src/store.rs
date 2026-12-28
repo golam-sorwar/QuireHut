@@ -110,7 +110,8 @@ pub struct Broker {
     samples: Viewer,
     sample_job: Mutex<Option<(String, bool)>>,
     sheets: Viewer,
-    pub(crate) reminder_write: Mutex<()>,
+    /// Held while the reminders are written. Knows the ids that notes had before they got one of their own.
+    pub(crate) reminder_write: Mutex<HashMap<String, String>>,
     pub(crate) notebook: crate::notebook::Notebook,
     sheet_job: Mutex<Option<(String, bool)>>,
     /// The file being checked, then those whose check was given up before it began.
@@ -339,7 +340,7 @@ impl Broker {
             samples: viewer(&scratch),
             sample_job: Mutex::new(None),
             sheets: viewer(&scratch),
-            reminder_write: Mutex::new(()),
+            reminder_write: Mutex::default(),
             notebook: Default::default(),
             sheet_job: Mutex::new(None),
             checking: Mutex::default(),

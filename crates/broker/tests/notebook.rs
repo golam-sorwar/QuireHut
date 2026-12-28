@@ -462,6 +462,72 @@ fn reminders_and_links_follow_a_foreign_note_to_its_own_id() {
 }
 
 #[test]
+fn a_reminder_that_is_saved_with_the_first_id_of_its_note_gets_the_new_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = Book::new(dir.path());
+    fs::write(app.folder.join("Task.md"), "- [ ] Bins [[Old]]").unwrap();
+    let list = app.choose();
+    let place = list["notes"][0]["id"].clone();
+    let mut old = draft("Old");
+    old["text"] = json!("words");
+    let mut old = app.save(&old).unwrap();
+    let reminders = |ask: Value| {
+        let command = serde_json::from_value(json!({"do":"reminders","ask":ask})).unwrap();
+        match app.broker.run(command).unwrap() {
+            Reply::Json(v) => v,
+            _ => unreachable!(),
+        }
+    };
+    let mut reminder = json!({"id":"a","note":place,"title":"Bins","date":"2099-04-04","time":null,"zone":"UTC",
+        "repeat":"once","state":"waiting","laterUntil":null,"shown":[]});
+    reminders(json!({"act":"save","reminder":reminder}));
+    old["title"] = json!("New");
+    let old = app.save(&old).unwrap();
+    // The note gets its own id because a link in it changes. The page only knows the first one.
+    let changed = app
+        .ask(json!({"act":"relink","id":old["id"],"from":"Old","to":"New"}))
+        .unwrap();
+    let id = changed["changed"][0].clone();
+    assert_ne!(id, place);
+    reminder["laterUntil"] = json!(5000);
+    assert_eq!(reminders(json!({"act":"save","reminder":reminder}))["note"], id);
+    let kept = reminders(json!({"act":"list"}));
+    assert_eq!((&kept[0]["note"], &kept[0]["laterUntil"]), (&id, &json!(5000)));
+}
+
+#[test]
+fn many_reminders_do_not_slow_down_a_new_title() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = Book::new(dir.path());
+    app.choose();
+    let mut index = app.save(&draft("Index")).unwrap();
+    for i in 0..150 {
+        fs::write(app.folder.join(format!("N{i}.md")), "see [[Index]]\n").unwrap();
+    }
+    app.ask(json!({"act":"list"})).unwrap();
+    let reminders: Vec<Value> = (0..3000)
+        .map(|i| {
+            json!({"id":format!("r{i}"),"note":"0123456789abcdef0123456789abcdef","title":"Read","date":"2099-04-04",
+            "time":null,"zone":"UTC","repeat":"once","state":"waiting","laterUntil":null,"shown":[]})
+        })
+        .collect();
+    fs::write(
+        dir.path().join("settings/reminders.json"),
+        serde_json::to_vec(&reminders).unwrap(),
+    )
+    .unwrap();
+    index["title"] = json!("Contents");
+    let index = app.save(&index).unwrap();
+    let start = std::time::Instant::now();
+    let done = app
+        .ask(json!({"act":"relink","id":index["id"],"from":"Index","to":"Contents"}))
+        .unwrap();
+    assert_eq!(done["changed"].as_array().unwrap().len(), 150);
+    // Reading the list for every note takes over fifteen seconds here, and reading it once well under one.
+    assert!(start.elapsed().as_secs() < 8, "{:?}", start.elapsed());
+}
+
+#[test]
 fn a_new_file_in_the_place_of_a_saved_note_hides_nothing_and_has_no_history() {
     let dir = tempfile::tempdir().unwrap();
     let app = Book::new(dir.path());
