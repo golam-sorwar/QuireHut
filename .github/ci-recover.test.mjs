@@ -46,7 +46,7 @@ const log = (msg) => (path) => (path.endsWith('/logs') ? '2026-01-01T12:00:01.12
 
 test('an unassigned runner requires a confirmed failure, even with a capacity notice', async () => {
   const jobs = [job, passed, result];
-  deepStrictEqual(await planRetry(run, jobs, unavailable), { jobId: 10, reason: 'hosted runner unavailable', delaySeconds: 120 });
+  deepStrictEqual(await planRetry(run, jobs, unavailable), { jobId: 10, reason: 'hosted runner unavailable', delaySeconds: 30 });
   for (const annotations of [
     [],
     [{ ...capacity, annotation_level: 'notice' }],
@@ -58,6 +58,22 @@ test('an unassigned runner requires a confirmed failure, even with a capacity no
   strictEqual(await planRetry(run, [{ ...job, runner_id: 15 }], unavailable), null);
   const github = () => [{ ...capacity, message: 'An internal server error occurred.' }];
   strictEqual((await planRetry(run, [job], github)).reason, 'runner or service interruption');
+});
+
+test('only a job that already queued for a machine is repeated after a shorter pause', async () => {
+  const at = (n, stopped, get) => planRetry({ ...run, run_attempt: n }, [{ ...stopped, run_attempt: n }], get);
+  const lost = () => [{ ...capacity, message: 'An internal server error occurred.' }];
+  const download = transfer('Run actions/download-artifact@v8');
+  for (const [i, [queued, other]] of [
+    [30, 120],
+    [120, 300],
+    [600, 600],
+  ].entries()) {
+    strictEqual((await at(i + 1, job, unavailable)).delaySeconds, queued);
+    strictEqual((await at(i + 1, job, lost)).delaySeconds, other);
+    strictEqual((await at(i + 1, download, log('ECONNRESET'))).delaySeconds, other);
+  }
+  strictEqual(await at(4, job, fail), null);
 });
 
 test('a cancelled run requires exactly one confirmed unassigned hosted runner and no conflicting evidence', async () => {
@@ -280,7 +296,7 @@ function fixture(pr = false) {
       state.next.run_attempt++;
     },
     wait(ms) {
-      if (ms !== 30000) state.delays.push(ms);
+      state.delays.push(ms);
     },
   };
   return state;
@@ -291,7 +307,8 @@ test('retries target the failed job and stop after the third request, even with 
     const state = fixture(pr);
     await recover(state.trigger, state);
     await recover(state.trigger, state);
-    deepStrictEqual(state.delays, [120000, 300000, 600000]);
+    // Between two requests recovery looks every 30 seconds whether the repeated run has ended.
+    deepStrictEqual(state.delays, [30000, 30000, 120000, 30000, 600000]);
     deepStrictEqual(state.posts, [101, 102, 103]);
   }
 });
@@ -367,7 +384,7 @@ test('the exact PR run title recovers missing associations only on the tested me
     await recover(s.trigger, {
       ...s,
       wait(ms) {
-        if (ms === 120000) {
+        if (ms === 30000) {
           checked = true;
           change?.(s);
         }
@@ -687,7 +704,16 @@ test('both Mac queues can be recovered together only when every cancellation is 
   const jobs = [lint, job, passed, gate];
   const notice = { ...capacity, annotation_level: 'notice', message: 'Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.' };
   const confirmed = () => [capacity, notice];
-  deepStrictEqual((await planRetry(run, jobs, confirmed))?.jobIds, [10, 13]);
+  deepStrictEqual(await planRetry(run, jobs, confirmed), {
+    jobId: 10,
+    jobIds: [10, 13],
+    delaySeconds: 30,
+    reason: 'hosted runners unavailable',
+  });
+  // A change to the page alone is checked by other jobs, which wait in the same queue.
+  const page = { ...lint, name: 'frontend (macos-15)' };
+  deepStrictEqual((await planRetry(run, [page, job, gate], confirmed))?.jobIds, [10, 13]);
+  strictEqual(await planRetry(run, [{ ...page, name: 'website / verify' }, job, gate], confirmed), null);
   for (const other of [
     { ...lint, runner_id: 45 },
     { ...lint, conclusion: 'failure' },
@@ -710,7 +736,7 @@ test('both Mac queues can be recovered together only when every cancellation is 
         return s.get(path);
       },
       wait(ms) {
-        if (ms === 120000 && changed) next = { ...lint, id: 15 };
+        if (ms === 30000 && changed) next = { ...lint, id: 15 };
       },
       retry: fail,
       retryFailed(id) {

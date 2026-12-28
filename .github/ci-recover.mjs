@@ -9,6 +9,10 @@ import { readJobLog } from './job-log.mjs';
 const ci = '.github/workflows/ci.yml';
 const release = '.github/workflows/release.yml';
 const delays = [120, 300, 600];
+// GitHub gives up on a job only after it queued for a quarter of an hour, so a long pause adds nothing but time.
+// The last request keeps its full pause, to outlast a longer shortage.
+const queueDelays = [30, 120, 600];
+const noRunner = 'hosted runner unavailable';
 // Jobs that delete old caches change neither a verdict nor an installer, and no other job may need them.
 const cleanup = /^caches(?:$|[ -])/;
 const id = (n) => Number.isSafeInteger(n) && n > 0;
@@ -66,7 +70,7 @@ async function cause(job, get, cancelled) {
       ))
   )
     return null;
-  if (unassigned && capacity) return 'hosted runner unavailable';
+  if (unassigned && capacity) return noRunner;
   if (!steps.length && failures.some((a) => runnerFailure.test(a.message))) return 'runner or service interruption';
   if (job.conclusion !== 'failure' || steps.length !== 1 || steps[0].conclusion !== 'failure') return null;
   const step = steps[0];
@@ -157,8 +161,7 @@ async function trialArtifacts(run, jobs, get) {
 // The release controller also checks the draft inputs, existing artifacts and current main before any retry.
 export async function planRetry(run, jobs, get) {
   if (run.status !== 'completed' || !interruptedRun(run) || !id(run.id) || !id(run.run_attempt)) return null;
-  const delaySeconds = delays[run.run_attempt - 1];
-  if (!delaySeconds || !Array.isArray(jobs) || !jobs.length || jobs.length > 100) return null;
+  if (run.run_attempt > delays.length || !Array.isArray(jobs) || !jobs.length || jobs.length > 100) return null;
   if (
     jobs.some(
       (j) =>
@@ -202,19 +205,20 @@ export async function planRetry(run, jobs, get) {
       errors[0].name !== 'Require every selected check to succeed' ||
       errors[0].conclusion !== 'failure' ||
       new Set(jobs.map((j) => j.id)).size !== jobs.length ||
-      !targets.every((j) => j.conclusion === 'cancelled' && /^(?:lint|test) \(/.test(j.name))
+      !targets.every((j) => j.conclusion === 'cancelled' && /^(?:lint|frontend|test) \(/.test(j.name))
     )
       return null;
-    for (const j of targets) if ((await cause(j, get, true)) !== 'hosted runner unavailable') return null;
+    for (const j of targets) if ((await cause(j, get, true)) !== noRunner) return null;
     const jobIds = targets.map((j) => j.id).sort((a, b) => a - b);
-    return { jobId: jobIds[0], jobIds, delaySeconds, reason: 'hosted runners unavailable' };
+    return { jobId: jobIds[0], jobIds, delaySeconds: queueDelays[run.run_attempt - 1], reason: 'hosted runners unavailable' };
   }
   // A parallel failure of unknown origin must be investigated before anything is repeated.
   if (targets.length !== 1 || !['failure', 'cancelled'].includes(targets[0].conclusion)) return null;
   const job = targets[0];
   if (run.path !== ci && !/^(?:media|(?:build(?:-intel|-windows)?|try-(?:linux|windows)) \(.+\)|wait-for-ci|draft)$/.test(job.name)) return null;
   const reason = await cause(job, get, cancelled);
-  return reason ? { jobId: job.id, delaySeconds, reason } : null;
+  if (!reason) return null;
+  return { jobId: job.id, delaySeconds: (reason === noRunner ? queueDelays : delays)[run.run_attempt - 1], reason };
 }
 
 // A branch search cannot prove which base was tested. Only use associations bound to the run.
