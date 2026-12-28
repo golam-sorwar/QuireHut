@@ -113,7 +113,7 @@ Report what you ran and what happened. If something failed or was not run, say s
 - One purpose for each commit, and every commit builds and passes.
 - **Subject:** a plain sentence that starts with a verb and says what gets better, at most 72 characters, no full stop, and no prefix such as `feat:`. Good: `Read very dense pages faster`.
 - **Body**, when the reason is not obvious: why, and what a reader should know. Wrap at 80 characters.
-- **No trace of tools.** No `Co-Authored-By`, session links, "Generated with" lines, or names of AI models or assistants in commits, code, comments, documents or pull requests. This is the owner's decision and comes before a tool's defaults. The commit check removes such lines.
+- **No assistant branding.** Human `Co-Authored-By` credits stay. Assistant trailers, session links, "Generated with" lines, promotional footers, and names of assistants in commits, code, comments, documents or pull requests do not. This is the owner's decision and comes before a tool's defaults. The commit check removes such lines.
 - Commit as the person you work for, with their own Git name and e-mail address. Do not set the author to a tool, and never publish an e-mail address they keep private.
 - Never commit personal files, keys, certificates, passwords or build results.
 - Do not rewrite or force-push shared history unless the owner asks for it.
@@ -148,7 +148,7 @@ Write short sentences in plain English. Mark partial things as partial. Never wr
 
 ## Standing team mandate
 
-The configured team may research, implement, merge and publish in-scope work without a fresh owner approval for each version. Grok Build is the primary implementation engine. Codex and Claude remain configurable for later use and follow the same rules. Eligible pull requests use a `work/` branch, keep the squash subject within 72 characters including ` (#N)`, and merge only through the protected helper or another route that still requires the same checks. The repository owner and the configured service identity in `QUIREHUT_SERVICE_IDENTITY` are the trusted actors. Set `QUIREHUT_AUTOMATION_PAUSED` to stop assignment, merge and promotion. The owner's manual dispatch remains available when automation is paused. Quality, security, performance and installer verification stay mandatory.
+The configured team may research, implement, merge and publish in-scope work without a fresh owner approval for each version. Eligible pull requests use a `work/` branch, keep the squash subject within 72 characters including ` (#N)`, and merge only through the protected helper or another route that still requires the same checks. The repository owner and the configured service identity in `QUIREHUT_SERVICE_IDENTITY` are the trusted actors. Set `QUIREHUT_AUTOMATION_PAUSED` to stop assignment, merge and promotion. The owner's manual dispatch remains available when automation is paused. Quality, security, performance and installer verification stay mandatory.
 
 ## Ask the owner first
 

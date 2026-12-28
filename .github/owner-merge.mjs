@@ -4,16 +4,18 @@ import { execFileSync } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import {
+  assertCleanAttribution,
   authorizeActor,
   isPaused,
   isTrustedLogin,
   owner,
   repo,
   squashFits,
+  squashMessage,
   squashTitle,
 } from './automation-policy.mjs';
 
-export { owner, repo, squashTitle };
+export { owner, repo, squashMessage, squashTitle };
 export function gh(...args) {
   return execFileSync('gh', args, { encoding: 'utf8', timeout: 60000, maxBuffer: 8 << 20, stdio: ['pipe', 'pipe', 'inherit'] });
 }
@@ -47,6 +49,7 @@ export function eligible(pr, sha, base, decision, run, jobs, env = process.env) 
   assert.equal(decision.headRefOid, sha);
   assert.equal(decision.baseRefOid, base);
   if (typeof pr.title === 'string') assert(squashFits(pr.title, pr.number), 'Squash subject exceeds 72 characters');
+  if (typeof pr.body === 'string') squashMessage(pr.body);
   if (decision.mergeStateStatus !== 'CLEAN' || pr.mergeable !== true) return false;
   // GitHub returns an explicit null when no review is required. A missing field must stop the merge.
   if (decision.reviewDecision !== 'APPROVED' && decision.reviewDecision !== null) return false;
@@ -104,10 +107,12 @@ export async function merge(number, sha, base, auto = true, polls = 120, env = p
         commits.length &&
         commits.every((c) => isTrustedLogin(c.author?.login, env) && c.committer?.login !== 'dependabot[bot]'),
     );
+    for (const commit of commits) assertCleanAttribution(commit.commit?.message ?? '');
     assert.equal(api('commits/main').sha, base);
     const commit_title = squashTitle(pr.title, pr.number);
     assert(commit_title.length <= 72);
-    const result = api(path + '/merge', { sha, merge_method: 'squash', commit_title }, 'PUT');
+    const commit_message = squashMessage(pr.body);
+    const result = api(path + '/merge', { sha, merge_method: 'squash', commit_title, commit_message }, 'PUT');
     assert.equal(result.merged, true);
     assert.equal(api(path).merge_commit_sha, result.sha);
     return result.sha;

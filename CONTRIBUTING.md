@@ -39,7 +39,7 @@ The video and sound engine is only needed to work on those tools and to build in
 
 ## Fast verification
 
-Use [AGENTS.md](AGENTS.md) as the shared guide for human and AI-assisted changes. Grok Build is the primary implementation engine. Codex and Claude remain configurable for later use. Claude Code and Gemini CLI import the same guide. For tools without automatic discovery, include it explicitly.
+Use [AGENTS.md](AGENTS.md) as the shared guide for every change. Include it explicitly when a program does not load it on its own.
 
 After setup run `node scripts/test-cli.mjs` on any platform. Add `--heif` when testing a libheif-enabled worker. The script runs both binaries with matching Cargo settings. Tests use synthetic inputs and check exit codes 0 (success), 1 (item failure) and 2 (invalid request). Password prompts require an interactive terminal. Never pass passwords as arguments.
 

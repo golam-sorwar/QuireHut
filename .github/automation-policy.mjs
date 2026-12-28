@@ -129,6 +129,79 @@ export function authorizeAutomation(env) {
   return true;
 }
 
+const vendor =
+  /\b(?:cursor(?:\s+agent)?|grok(?:\s+build)?|claude|anthropic|codex|openai|copilot|windsurf|devin|chatgpt|gemini|aider)\b/i;
+const vendorMail = /@(?:cursor\.com|anthropic\.com|openai\.com|githubcopilot\.com|x\.ai)\b/i;
+const trailer = /^\s*(co-authored-by|generated-by|generated-with|made-with|assisted-by)\s*:\s*(.*)$/i;
+const generated = /\b(?:generated|made|assisted)\s+(?:with|by)\b/i;
+const session = /^\s*[a-z]+-session\s*:/i;
+const promotional =
+  /cursor\.com\/(?:agents|background-agent)|cursor\.com\/assets\/images\/open-in-|open in cursor|open in web|cursor_agent_pr_body_/i;
+const assistantPhrase = /\b(?:grok build|cursor agent|github copilot)\b/i;
+
+export function isHumanCoauthor(line) {
+  const match = trailer.exec(String(line ?? ''));
+  if (!match || match[1].toLowerCase() !== 'co-authored-by') return false;
+  const value = match[2].trim();
+  return Boolean(value) && !vendor.test(value) && !vendorMail.test(value) && !/\[bot\]/i.test(value);
+}
+
+export function isForbiddenAttributionLine(line) {
+  const text = String(line ?? '');
+  if (!text.trim()) return false;
+  if (session.test(text) || promotional.test(text)) return true;
+  const match = trailer.exec(text);
+  if (match) {
+    if (match[1].toLowerCase() === 'co-authored-by') return !isHumanCoauthor(text);
+    return vendor.test(match[2]) || vendorMail.test(match[2]) || generated.test(text);
+  }
+  return (generated.test(text) && vendor.test(text)) || assistantPhrase.test(text);
+}
+
+export function promotionalFooter(text) {
+  return promotional.test(String(text ?? ''));
+}
+
+export function attributionProblems(text) {
+  const problems = [];
+  const source = String(text ?? '');
+  if (promotionalFooter(source)) problems.push('Promotional footer or agent session link');
+  for (const line of source.split(/\r?\n/)) if (isForbiddenAttributionLine(line)) problems.push(line.trim());
+  return [...new Set(problems)];
+}
+
+export function assertCleanAttribution(text) {
+  const problems = attributionProblems(text);
+  assert.equal(problems.length, 0, 'Remove assistant trailers, branding and promotional footers');
+  return true;
+}
+
+export function stripPromotional(text) {
+  return String(text ?? '')
+    .replace(/<!--\s*CURSOR_AGENT_PR_BODY_(?:BEGIN|END)\s*-->/gi, '')
+    .replace(/<div>[\s\S]*?(?:cursor\.com\/(?:agents|background-agent)|open in cursor|open in web)[\s\S]*?<\/div>/gi, '')
+    .split(/\r?\n/)
+    .filter((line) => !promotional.test(line))
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+export function cleanCommitMessage(text) {
+  const kept = stripPromotional(text)
+    .split(/\r?\n/)
+    .filter((line) => !isForbiddenAttributionLine(line) || isHumanCoauthor(line));
+  const message = kept.join('\n').trim();
+  assertCleanAttribution(message);
+  return message;
+}
+
+export function squashMessage(body) {
+  const message = stripPromotional(body ?? '');
+  assertCleanAttribution(message);
+  return message;
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const command = process.argv[2] ?? 'status';
   if (command === 'paused') {

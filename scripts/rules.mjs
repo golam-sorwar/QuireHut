@@ -5,14 +5,19 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isForbiddenAttributionLine, isHumanCoauthor } from '../.github/automation-policy.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const read = (f) => readFileSync(join(root, f), 'utf8');
 const git = (...a) => execFileSync('git', a, { cwd: root, encoding: 'utf8' });
 const wrong = [];
 
-/** Lines that tools add about themselves. */
-const trace = /^\s*(co-authored-by:|[a-z]+-session:|.*generated (with|by) \[?(claude|copilot|cursor|codex|gemini|chatgpt|aider)\b).*$/i;
+/** Lines that assistants add about themselves. Human co-author credits stay. */
+const trace = {
+  test(line) {
+    return isForbiddenAttributionLine(line) && !isHumanCoauthor(line);
+  },
+};
 
 function checkMessage(text) {
   const [subject, second] = text.split('\n');
@@ -43,7 +48,7 @@ if (process.argv[2] === '--message') {
 
   const last = git('log', '-1', '--format=%B').trim();
   checkMessage(last);
-  for (const l of last.split('\n')) if (trace.test(l)) wrong.push(`The last commit names a tool: ${l}`);
+  for (const l of last.split('\n')) if (trace.test(l)) wrong.push(`The last commit has a forbidden attribution: ${l}`);
 
   for (const { name: c } of readdirSync(join(root, 'crates'), { withFileTypes: true }).filter((entry) => entry.isDirectory()))
     if (!agents.includes(`\`crates/${c}\``)) wrong.push(`AGENTS.md does not say what crates/${c} is for.`);

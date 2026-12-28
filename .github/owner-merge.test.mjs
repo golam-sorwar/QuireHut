@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { eligible, repo, owner, squashTitle } from './owner-merge.mjs';
+import { eligible, repo, owner, squashMessage, squashTitle } from './owner-merge.mjs';
 import { isPaused, squashFits } from './automation-policy.mjs';
 import { onSite, sizes } from './release-site.mjs';
 
@@ -144,6 +144,25 @@ test('the squash subject fits the repository limit including any pull request nu
   for (const bad of ['', ' ', 'a'.repeat(73), 'Fix\nbody', 'Fix\rbody', 'Fix the reader.', 'fix: read']) {
     assert.throws(() => squashTitle(bad, 19));
   }
+});
+
+test('a squash merge keeps a clean title and a clean message', () => {
+  assert.equal(squashTitle('Keep the reader smooth', 21), 'Keep the reader smooth (#21)');
+  assert(squashTitle('Keep the reader smooth', 21).length <= 72);
+  assert.equal(
+    squashMessage('Keep the reader smooth.\n\nCo-Authored-By: Ada Lovelace <ada@example.com>'),
+    'Keep the reader smooth.\n\nCo-Authored-By: Ada Lovelace <ada@example.com>',
+  );
+  assert.throws(() =>
+    eligible(
+      { ...pr, mergeable: true, body: 'Keep the reader smooth.\n\nCo-Authored-By: Cursor Agent <cursoragent@cursor.com>' },
+      sha,
+      base,
+      decision,
+      run,
+      [check],
+    ),
+  );
 });
 
 test('a configured service identity can open a trusted work branch pull request', () => {
