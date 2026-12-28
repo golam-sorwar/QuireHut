@@ -8,6 +8,7 @@ import BodyEditor from './BodyEditor.vue';
 import CheckEditor from './CheckEditor.vue';
 import FieldList from './FieldList.vue';
 import SignIn from './SignIn.vue';
+import { isCurl, pasteCurl } from './curl';
 import { mock } from './mock';
 import { languages, methods, readyRequest, snippets, type Language } from './request';
 import { sections, useSession, type Section } from './session';
@@ -15,6 +16,7 @@ import { sections, useSession, type Section } from './session';
 defineProps<{ blocked: boolean; cancelled: boolean; destination: string }>();
 const emit = defineEmits<{ send: []; cancel: [] }>();
 const pendingFormat = defineModel<string>('format', { required: true });
+const session = useSession();
 const {
   project,
   request,
@@ -37,7 +39,7 @@ const {
   closeTab,
   setFolder,
   useServer,
-} = useSession();
+} = session;
 const language = ref<Language>('cURL');
 const examples = computed(() => snippets(ready.value.preview));
 const canCopy = computed(() => !ready.value.blocked);
@@ -72,6 +74,12 @@ watch(
       tabs.value?.querySelector('[aria-pressed="true"]')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' }),
     ),
 );
+function paste(event: ClipboardEvent) {
+  const text = event.clipboardData?.getData('text/plain') ?? '';
+  if (!isCurl(text)) return;
+  event.preventDefault();
+  void pasteCurl(session, text);
+}
 function changeFormat(event: Event) {
   const input = event.target as HTMLSelectElement;
   const target = input.value;
@@ -140,9 +148,10 @@ async function copyCode() {
           class="input"
           v-model="request.address"
           aria-label="Address"
-          placeholder="http://127.0.0.1:8080/"
+          placeholder="Enter an address or paste a cURL command"
           autocomplete="off"
           spellcheck="false"
+          @paste="paste"
           @focus="focused = true"
           @blur="focused = false"
         />

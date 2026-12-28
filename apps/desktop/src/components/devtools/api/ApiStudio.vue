@@ -28,9 +28,10 @@ import SplitLine from './SplitLine.vue';
 import type { Collection } from './collection';
 import { projectCovers, rememberMethods } from './covers';
 import { configure, displayTarget } from './dispatch';
-import { mock } from './mock';
+import { exampleProject } from './example';
+import { mock, start } from './mock';
 import { projectFile } from './project';
-import { blankProject, projectProblem, serializable, snippets } from './request';
+import { blankProject, blankRequest, projectProblem, serializable, snippets } from './request';
 import { createSending } from './sending';
 import { createSession, sections, sessionKey } from './session';
 
@@ -113,7 +114,7 @@ watch(
   },
   { flush: 'sync', immediate: true },
 );
-type Change = 'open' | 'new' | 'import' | 'linked';
+type Change = 'open' | 'new' | 'import' | 'linked' | 'example';
 const exchange = ref<'import' | 'guide'>();
 const discard = ref<Change>();
 const pendingFormat = ref('');
@@ -148,6 +149,14 @@ function stay() {
   discard.value = undefined;
   incoming = undefined;
 }
+async function startExample() {
+  await start(project.value, 0);
+  if (mock.port) active.value.variables = [{ kind: 'plain', name: 'base', value: 'http://127.0.0.1:' + mock.port }];
+}
+/** Offered while the project is still empty, so that nothing is replaced. */
+const untouched = computed(
+  () => !dirty.value && project.value.requests.length === 1 && project.value.requests[0]!.address === blankRequest().address,
+);
 async function apply(action: Change, recent?: OpenedFile) {
   const target = action === 'linked' ? apiLink.value : undefined;
   if (action === 'linked') {
@@ -183,6 +192,7 @@ async function apply(action: Change, recent?: OpenedFile) {
       }
     }
     if (action === 'import' && incoming) next = incoming.project;
+    if (action === 'example') next = exampleProject();
     await call('apiStudio', { ask: { act: 'stop' } });
     await configure({ act: 'clear' });
     selected.value = target ? target.request - 1 : 0;
@@ -197,6 +207,7 @@ async function apply(action: Change, recent?: OpenedFile) {
     answer.reset();
     selectFile(nextHandle);
     project.value = next;
+    if (action === 'example') await startExample();
     baseline.value = action === 'import' ? '' : file.value;
     generation.value++;
     status.value =
@@ -210,7 +221,10 @@ async function apply(action: Change, recent?: OpenedFile) {
             ' script lines skipped · ' +
             incoming?.omitted +
             ' sign-in values omitted.'
-          : 'New project ready.';
+          : action === 'example'
+            ? 'The example answers on this computer. Press Send to try it.'
+            : 'New project ready.';
+    if (action === 'example' && !mock.port) failure.value = 'Could not start the mock server. Open Mock server and try again.';
     incoming = undefined;
   } catch {
     failure.value = 'Could not open this project. Check the file and try again.';
@@ -281,6 +295,7 @@ const menus = computed(() => ({
     { label: 'Save project', run: () => save(false) },
     { label: 'Export project', run: () => save(true) },
     { label: 'Import requests', run: () => (exchange.value = 'import') },
+    { label: 'Try an example', run: () => replace('example') },
     { label: 'Back to Developer Tools', run: () => emit('exit') },
   ],
   Edit: [
@@ -358,6 +373,13 @@ onBeforeUnmount(() => {
         run: () => {
           landing = false;
           exchange = 'import';
+        },
+      },
+      {
+        label: 'Try an example',
+        run: () => {
+          landing = false;
+          void replace('example');
         },
       },
     ]"
@@ -516,6 +538,7 @@ onBeforeUnmount(() => {
         <aside class="result" aria-label="Send and check">
           <slot
             name="send"
+            :try-example="untouched ? () => replace('example') : undefined"
             :create-mock="candidate ? makeRoute : undefined"
             :open-sheet="canOpenAnswer ? sheetAnswer : undefined"
             :key="selected"

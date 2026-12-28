@@ -17,6 +17,7 @@ const props = defineProps<{
   response: Reply | null;
   environment: string;
   createMock?: () => void;
+  tryExample?: () => void;
   openSheet?: () => Promise<OpenedFile>;
   previous: Reply | null;
   busy: boolean;
@@ -398,7 +399,11 @@ async function copy(text: string) {
       </section>
     </template>
     <EmptyScreen v-else-if="busy" kind="loading" sentence="Sending…" />
-    <EmptyScreen v-else sentence="Send a request to see its response here." />
+    <EmptyScreen
+      v-else
+      sentence="Send a request to see its response here."
+      :example="tryExample && { label: 'Try an example', run: tryExample }"
+    />
     <div v-if="response" class="summary">
       <div role="status" class="tools">
         <strong>{{ passed }} of {{ quick.length + checks.length }} checks passed</strong>

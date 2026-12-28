@@ -222,7 +222,15 @@ export function createSession() {
     captures.value.clear();
   }
   function useServer() {
-    request.value.address = 'http://127.0.0.1:' + mock.port + (project.value.routes.find((r) => r.method === 'GET')?.path ?? '/');
+    const server = 'http://127.0.0.1:' + mock.port;
+    // An address that starts with a variable keeps it, so that every request with it follows.
+    const name = /^\s*\{\{\s*([^{}\r\n]+?)\s*\}\}(?=\/|$)/.exec(request.value.address)?.[1];
+    const list = active.value.variables;
+    const at = list.findIndex((f) => f.name.trim() === name);
+    if (name && list[at]?.kind !== 'secret') {
+      list.splice(at < 0 ? list.length : at, at < 0 ? 0 : 1, { kind: 'plain', name, value: server });
+      status.value = name + ' is now ' + server + '.';
+    } else request.value.address = server + (project.value.routes.find((r) => r.method === 'GET')?.path ?? '/');
   }
 
   const inbox = ref(false);
