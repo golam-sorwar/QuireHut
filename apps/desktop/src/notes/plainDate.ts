@@ -32,6 +32,8 @@ export function plainDate(text: string, now = new Date()): PlainDate {
   let rest = text,
     date = '',
     time = '',
+    /** The part of the day that was named, which says what "at 8" means. */
+    part = '',
     repeat: RepeatRule = 'once';
   /** Takes the first place that fits out of the words, when it makes sense. */
   function take(pattern: string, use: (m: RegExpExecArray) => boolean | void): boolean {
@@ -50,12 +52,19 @@ export function plainDate(text: string, now = new Date()): PlainDate {
   const clock = (hour: number, minute: number, half?: string, exact = false) => {
     if (minute > 59 || hour > 23 || (half && (hour < 1 || hour > 12))) return false;
     if (half) hour = (hour % 12) + (/^p/i.test(half) ? 12 : 0);
+    else if (part && part !== 'morning') {
+      // Twelve and the first hours of a night come after midnight.
+      const late = part === 'night' || part === 'evening';
+      if (hour === 12) hour = late ? 0 : 12;
+      else if (hour > (late ? 4 : 0) && hour < 12) hour += 12;
+    }
     // Without more words, an hour from one to seven means the afternoon.
-    else if (!exact && hour >= 1 && hour <= 7) hour += 12;
+    else if (!part && !exact && hour >= 1 && hour <= 7) hour += 12;
     time = two(hour) + ':' + two(minute);
+    if (date && hour < 5 && (part === 'night' || part === 'evening')) date = shift(date, 1);
   };
   const ofDay = (name: string | undefined) => {
-    if (name) time = parts[name.toLowerCase()]!;
+    if (name) time = parts[(part = name.toLowerCase())]!;
   };
   const spell = '(?:\\s+(morning|afternoon|evening|night))?';
 
@@ -98,7 +107,7 @@ export function plainDate(text: string, now = new Date()): PlainDate {
       }) ||
       take('tonight', () => {
         date = day;
-        time = parts.night!;
+        ofDay('night');
       }) ||
       take('today|this\\s+(morning|afternoon|evening)', (m) => {
         date = day;
@@ -132,12 +141,17 @@ export function plainDate(text: string, now = new Date()): PlainDate {
     );
 
   // ---- at what time ----
+  take('(?<=at\\s+\\d{1,2}(?::\\d{2})?\\s+)(?:in\\s+the\\s+(morning|afternoon|evening)|at\\s+(night))', (m) =>
+    ofDay(m[1] ?? m[2]),
+  );
   const half = '\\s?([ap])\\.?m\\.?';
   const timed =
     take(`(?:at\\s+)?(\\d{1,2})(?::(\\d{2}))?${half}`, (m) => clock(Number(m[1]), Number(m[2] ?? 0), m[3])) ||
     take('(at\\s+)?(\\d{1,2}):(\\d{2})', (m) => clock(Number(m[2]), Number(m[3]), undefined, m[2]!.length > 1)) ||
     take('at\\s+(noon|midnight)', (m) => {
       time = /noon/i.test(m[1]!) ? '12:00' : '00:00';
+      // The midnight of today is the one that still comes.
+      if (/midnight/i.test(m[1]!) && date && (date === day || part)) date = shift(date, 1);
     });
   // "at 3" can also begin "at 3 schools", so only an end or another day beside it makes it a time.
   if (!timed)
