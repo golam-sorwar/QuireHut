@@ -1,12 +1,13 @@
 import { deepStrictEqual, match, notStrictEqual, ok, strictEqual } from 'node:assert';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { readWorkspace } from './ci-packages.mjs';
+import { readInputs } from './ci-parallel-runner.mjs';
 import { priorGreenCi } from './ci-preserve.mjs';
 
 const workflow = readFileSync('.github/workflows/ci.yml', 'utf8');
@@ -1595,4 +1596,108 @@ test('the website check runs only when the change reaches the site', () => {
   ok(!passed(site));
   ok(passed({ ...site, website: { result: 'success' } }));
   for (const result of ['failure', 'cancelled', 'skipped']) ok(!passed({ ...site, website: { result } }), result);
+});
+
+test('workflow outputs written by printf end with actual newlines', () => {
+  const slash = String.fromCharCode(92);
+  const doubled = slash + slash + 'n';
+  const problems = (source) => {
+    const found = [];
+    const logical = source.replace(new RegExp(slash + slash + '\\n[ \\t]*', 'g'), ' ');
+    for (const block of logical.split(/^(?=      - )/m)) {
+      if (!/GITHUB_(?:OUTPUT|ENV|PATH|STEP_SUMMARY)/.test(block)) continue;
+      for (const line of block.split('\n')) {
+        if (!/\bprintf\b/.test(line)) continue;
+        const formats = [...line.matchAll(/'([^']*)'/g)].map((entry) => entry[1]);
+        if (formats.some((format) => format.includes(doubled))) found.push(line.trim());
+      }
+    }
+    return found;
+  };
+  const bad = "      - name: Example\n        run: printf 'args=%s" + doubled + '\' x >> "$GITHUB_OUTPUT"\n';
+  strictEqual(problems(bad).length, 1);
+  deepStrictEqual(problems(bad.replace(doubled, slash + 'n')), []);
+  for (const name of readdirSync('.github/workflows').filter((file) => /\.ya?ml$/.test(file))) {
+    deepStrictEqual(problems(readFileSync(join('.github/workflows', name), 'utf8')), [], name);
+  }
+});
+
+test('the chosen packages reach Cargo as valid build and test arguments', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'chosen-packages-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const steps = stepsOf(jobsOf(workflow).test);
+  const named = (name) => {
+    const found = steps.filter((step) => step.startsWith('      - name: ' + name + '\n'));
+    strictEqual(found.length, 1, name);
+    return found[0];
+  };
+  const chosen = named('Choose the packages to build');
+  strictEqual(valueOf(chosen, 'id'), 'chosen');
+  const script = chosen.split('        run: |\n')[1];
+  ok(script, 'the package selection step has a shell script');
+  const output = join(dir, 'output');
+  const packages = new Set(readWorkspace(process.cwd()).map((entry) => entry.name));
+
+  for (const [input, expected] of [
+    ['all', ['--workspace']],
+    ['none', ['--workspace']],
+    ['', ['--workspace']],
+    ['ff-worker', ['-p', 'ff-worker']],
+    ['ff-worker quirehut-desktop', ['-p', 'ff-worker', '-p', 'quirehut-desktop']],
+  ]) {
+    writeFileSync(output, '');
+    const selected = spawnSync('bash', ['--noprofile', '--norc', '-euo', 'pipefail', '-c', script], {
+      env: { ...process.env, PACKAGES: input, GITHUB_OUTPUT: output },
+      encoding: 'utf8',
+    });
+    strictEqual(selected.status, 0, selected.stderr);
+    const written = readFileSync(output, 'utf8');
+    strictEqual(written, 'args=' + expected.join(' ') + '\n');
+    const selection = written.slice('args='.length, -1);
+    ok(!selection.includes(String.fromCharCode(92)) && !/[\r\n]/.test(selection), JSON.stringify(selection));
+
+    for (const [name, command] of [
+      ['Build the programs', 'build'],
+      ['Build the tests', 'test'],
+    ]) {
+      const step = named(name);
+      strictEqual(valueOf(step, 'SELECTION'), '${{ steps.chosen.outputs.args }}');
+      const run = valueOf(step, 'run');
+      const prefix = 'node .github/ci-report.mjs run "' + name + '" -- ';
+      ok(run.startsWith(prefix), run);
+      const cargo = run.slice(prefix.length);
+      ok(cargo.startsWith('cargo ' + command + ' '), cargo);
+      // Capture the arguments after the shell expands them, without compiling anything.
+      const capture = spawnSync(
+        'bash',
+        ['--noprofile', '--norc', '-euo', 'pipefail', '-c', 'cargo() { printf "%s\\0" "$@"; }\n' + cargo],
+        { env: { ...process.env, SELECTION: selection, FEATURES: '' }, encoding: 'utf8' },
+      );
+      strictEqual(capture.status, 0, capture.stderr);
+      const args = capture.stdout.split('\0').slice(0, -1);
+      const suffix = command === 'build' ? '--timings' : '--no-run';
+      deepStrictEqual(args, [command, '--config', '.github/ci-profile.toml', '--locked', ...expected, suffix]);
+      const help = spawnSync('cargo', [...args, '--help'], { encoding: 'utf8' });
+      strictEqual(help.status, 0, help.error?.message ?? help.stderr);
+    }
+
+    for (const name of ['Build the programs and prepare the browser', 'Rust tests']) {
+      strictEqual(valueOf(named(name), 'SELECTION'), '${{ steps.chosen.outputs.args }}');
+    }
+    if (input !== '') {
+      const parallelInput = readInputs({ PACKAGES: input, SELECTION: selection, HEAVY: 'run', RUNNER_OS: 'Linux' });
+      deepStrictEqual(parallelInput.selection, expected);
+    }
+    for (let i = 0; i < expected.length; i++) {
+      if (expected[i] === '-p') ok(packages.has(expected[i + 1]), expected[i + 1]);
+    }
+  }
+
+  writeFileSync(output, '');
+  const invalid = spawnSync('bash', ['-euo', 'pipefail', '-c', script], {
+    env: { ...process.env, PACKAGES: 'ff-worker --unknown', GITHUB_OUTPUT: output },
+    encoding: 'utf8',
+  });
+  notStrictEqual(invalid.status, 0);
+  strictEqual(readFileSync(output, 'utf8'), '');
 });

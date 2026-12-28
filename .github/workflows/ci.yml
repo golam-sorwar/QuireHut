@@ -940,7 +940,7 @@ jobs:
               for name in "${names[@]}"; do selection+=(-p "$name"); done
               ;;
           esac
-          printf 'args=%s\\n' "${selection[*]}" >> "$GITHUB_OUTPUT"
+          printf 'args=%s\n' "${selection[*]}" >> "$GITHUB_OUTPUT"
       - name: Build the programs
         id: programs
         if: runner.os != 'Linux'
