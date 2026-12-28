@@ -311,12 +311,15 @@ fn exif_only_rotated_heic_is_upright_when_decoder_is_available() {
         );
         return;
     }
+    let info = ff_imaging::decode::inspect(&bytes, "IMG_0001.HEIC").unwrap();
+    assert_eq!((info.width, info.height, info.orientation), (600, 800, 1));
     let mut p = decode(&bytes, None).unwrap();
+    assert_eq!((p.size(), p.orientation), ((600, 800), 1));
     let op: ff_core::Operation = serde_json::from_str(r#"{"op":"orient","mode":"auto"}"#).unwrap();
     ff_imaging::apply(&mut p, &op).unwrap();
     assert_eq!(p.size(), (600, 800));
     let px = p.frames[0].image.to_rgba8();
-    // Red mark at top-left confirms upright orientation.
+    // Red mark at top-left confirms upright orientation without double rotation.
     let mark = px.get_pixel(37, 37);
     assert!(mark[0] > 240 && mark[1] < 40, "{mark:?}");
 }
