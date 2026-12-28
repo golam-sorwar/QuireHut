@@ -8,6 +8,8 @@ const props = defineProps<{
   grid: Grid;
   locked: boolean;
   disabled: boolean;
+  /** Whether a person works in this table. Its tools show only then. */
+  active?: boolean;
   name: string;
   tableLook?: TableLook;
   normal?: Look;
@@ -154,9 +156,9 @@ function width(e: Event) {
           </tbody>
         </table>
       </div>
-      <small v-if="locked">Original table · Kept as it is</small>
-      <small v-else-if="grid.original">Edit cell text here. The original table layout stays in the copy.</small>
-      <details v-else>
+      <small v-if="locked && active">Original table · Kept as it is</small>
+      <small v-else-if="grid.original && active">Edit cell text here. The original table layout stays in the copy.</small>
+      <details v-else-if="!locked && !grid.original && active">
         <summary>Table options · Row {{ row + 1 }}, column {{ column + 1 }}</summary>
         <fieldset :disabled="disabled">
           <label

@@ -169,3 +169,19 @@ it('has a ready start for a letter, a report, minutes, a CV and an invoice', () 
     for (const b of blocks) if (b.table) expect(b.text).toBe(b.table.rows.map((r) => r.join('\t')).join('\n'));
   }
 });
+it('puts an older unsaved copy back in place when the file has bookmarks between paragraphs', () => {
+  const line = (text: string, source: number, locked = false) => ({ text, source, locked });
+  const file = [line('One', 0), line('Kept', 1, true), line('', 2, true), line('Two', 3)];
+  // The older window counted a bookmark before the second and before the last paragraph.
+  const old = [
+    line('One more', 0),
+    line('', 1, true),
+    line('Kept', 2, true),
+    line('', 3, true),
+    line('', 4, true),
+    line('Two', 5),
+  ];
+  expect(refill(old, file)).toEqual([line('One more', 0), line('Kept', 1, true), line('', 2, true), line('Two', 3)]);
+  expect(refill([line('One', 0), line('Other', 1, true)], file)).toBeUndefined();
+  expect(refill([line('One', 9)], file)).toBeUndefined();
+});

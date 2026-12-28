@@ -724,3 +724,139 @@ fn rich_document_fidelity_keeps_untouched_paragraphs_header_footer_table_and_pic
     assert_eq!(reopened.blocks[3].list.as_ref().unwrap().level, 1);
     assert_eq!(reopened.setup.unwrap().header, "Annual Report");
 }
+
+fn plain(text: &str) -> Block {
+    Block {
+        text: text.into(),
+        ..Default::default()
+    }
+}
+fn titled(text: &str, level: u8) -> Block {
+    Block {
+        heading: Some(level),
+        ..plain(text)
+    }
+}
+#[test]
+fn a_contents_list_follows_the_headings_and_leaves_paragraphs_alone() {
+    let own = r#"<w:p w:rsidR="76543210"><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>First &amp; last</w:t></w:r></w:p>"#;
+    let foreign = r#"<w:bookmarkStart w:id="4" w:name="mine"/><w:bookmarkEnd w:id="4"/>"#;
+    let file = with_body(&format!(
+        "{foreign}{own}<w:p><w:r><w:t>Text</w:t></w:r></w:p><w:sectPr><w:pgSz w:w=\"11906\" w:h=\"16838\"/><w:pgMar w:top=\"1000\" w:right=\"1000\" w:bottom=\"1000\" w:left=\"1000\"/></w:sectPr>"
+    ));
+    let mut state = read(Some(&file)).unwrap();
+    assert_eq!(state.blocks.len(), 2);
+    assert_eq!(write(Some(&file), &state, true).unwrap(), file);
+    let list = contents::Contents {
+        title: "Contents".into(),
+        levels: 2,
+    };
+    state.blocks.insert(
+        0,
+        Block {
+            contents: Some(list.clone()),
+            ..Default::default()
+        },
+    );
+    let mut second = titled("Second part", 2);
+    second.format = Some(serde_json::from_value(serde_json::json!({"pageBreak":true})).unwrap());
+    state.blocks.push(second);
+    state.blocks.push(titled("Too deep", 3));
+    let saved = write(Some(&file), &state, true).unwrap();
+    let parts = unpack(&saved).unwrap();
+    let main = xml(&parts, MAIN).unwrap();
+    assert!(main.contains(own) && main.contains(foreign), "{main}");
+    assert!(main.contains("w:pos=\"9906\"") && !main.contains("w:dirty"), "{main}");
+    let mut again = read(Some(&saved)).unwrap();
+    assert_eq!(again.blocks[0].contents, Some(list));
+    assert_eq!(again.blocks.len(), 5);
+    let doc = tree(main).unwrap();
+    let sdt = doc.descendants().find(|n| n.has_tag_name((W, "sdt"))).unwrap();
+    assert_eq!(
+        contents::shown(sdt),
+        [(1, "First & last".to_owned()), (2, "Second part".to_owned())]
+    );
+    let numbers: Vec<_> = sdt
+        .descendants()
+        .filter(|n| n.has_tag_name((W, "t")))
+        .filter_map(|n| n.text()?.parse::<usize>().ok())
+        .collect();
+    assert_eq!(numbers, [1, 2]);
+    // Nothing changed, so nothing is written again, even with a page number Word gave.
+    assert_eq!(write(Some(&saved), &again, true).unwrap(), saved);
+    again.blocks[1].text = "Beginning".into();
+    let third = write(Some(&saved), &again, true).unwrap();
+    let parts = unpack(&third).unwrap();
+    let main = xml(&parts, MAIN).unwrap();
+    assert_eq!(main.matches("Beginning").count(), 2);
+    assert!(!main.contains("First &amp; last") && main.contains(foreign));
+    assert_eq!(main.matches("<w:bookmarkStart").count(), 3);
+    let mut without = read(Some(&third)).unwrap();
+    without.blocks.remove(0);
+    let last = write(Some(&third), &without, true).unwrap();
+    let parts = unpack(&last).unwrap();
+    assert_eq!(xml(&parts, MAIN).unwrap().matches("<w:bookmarkStart").count(), 1);
+    let twice = again.blocks[0].clone();
+    again.blocks.push(Block { source: None, ..twice });
+    assert!(write(Some(&saved), &again, true).is_err());
+}
+#[test]
+fn the_pdf_of_a_contents_list_names_the_right_pages() {
+    let mut state = read(None).unwrap();
+    state.blocks = vec![
+        Block {
+            contents: Some(contents::Contents {
+                title: "Contents".into(),
+                levels: 3,
+            }),
+            ..Default::default()
+        },
+        titled("Early", 1),
+        titled("Late", 1),
+    ];
+    state.blocks[2].format = Some(serde_json::from_value(serde_json::json!({"pageBreak":true})).unwrap());
+    let copy = write(None, &state, false).unwrap();
+    let pages = crate::builtin::places(&copy).unwrap();
+    assert_eq!((pages["_TocQuire0"], pages["_TocQuire1"]), (1, 2));
+}
+#[test]
+fn exports_keep_lists_links_and_the_looks_of_words() {
+    let mut state = read(None).unwrap();
+    let item = |text: &str, kind: &str, level: u8| Block {
+        list: Some(lists::List {
+            kind: kind.into(),
+            level,
+        }),
+        ..plain(text)
+    };
+    let mut rich = plain("See this now");
+    rich.runs = serde_json::from_value(serde_json::json!([
+        {"text":"See "},
+        {"text":"this ","link":"https://example.com/a?b=1&c=2","format":{"bold":true}},
+        {"text":"now","format":{"strike":true}}
+    ]))
+    .unwrap();
+    state.blocks = vec![
+        titled("A <b>", 2),
+        rich,
+        item("One", "bullet", 0),
+        item("Inside", "number", 1),
+        item("Two", "bullet", 0),
+        item("First", "number", 0),
+        plain("End"),
+    ];
+    let page = text(&state, "html").unwrap();
+    for part in [
+        "<h2>A &lt;b&gt;</h2>",
+        "See <a href=\"https://example.com/a?b=1&amp;c=2\"><strong>this</strong></a> <s>now</s>",
+        "<ul><li>One<ol><li>Inside</li></ol>\n</li>\n<li>Two</li></ul>\n<ol><li>First</li></ol>\n<p>End</p>",
+    ] {
+        assert!(page.contains(part), "{part} in {page}");
+    }
+    let md = text(&state, "md").unwrap();
+    assert!(
+        md.contains("See [**this**](<https://example.com/a?b=1&c=2>) ~~now~~"),
+        "{md}"
+    );
+    assert!(md.contains("- One\n    1. Inside\n- Two\n1. First\n\nEnd"), "{md}");
+}

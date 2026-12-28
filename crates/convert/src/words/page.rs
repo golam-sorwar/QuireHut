@@ -60,8 +60,8 @@ fn edge(parts: &mut Parts, header: bool, text: &str, numbers: bool) -> Result<St
     ))
 }
 
-pub(super) fn render(parts: &mut Parts, paper: &Paper) -> Result<String> {
-    let (mut width, mut height) = match paper.size.as_str() {
+fn dimensions(paper: &Paper) -> Result<(u32, u32, u32)> {
+    let (width, height) = match paper.size.as_str() {
         "A4" => (11906, 16838),
         "Letter" => (12240, 15840),
         "Legal" => (12240, 20160),
@@ -70,13 +70,22 @@ pub(super) fn render(parts: &mut Parts, paper: &Paper) -> Result<String> {
     if !(15..=45).contains(&paper.margin) {
         return Err(bad());
     }
-    let orientation = if paper.landscape {
-        std::mem::swap(&mut width, &mut height);
-        "landscape"
-    } else {
-        "portrait"
-    };
     let margin = (u32::from(paper.margin) * 7200 + 63) / 127;
+    Ok(if paper.landscape {
+        (height, width, margin)
+    } else {
+        (width, height, margin)
+    })
+}
+/// The room for text between the margins.
+pub(super) fn room(paper: &Paper) -> Result<u32> {
+    let (width, _, margin) = dimensions(paper)?;
+    Ok(width - 2 * margin)
+}
+
+pub(super) fn render(parts: &mut Parts, paper: &Paper) -> Result<String> {
+    let (width, height, margin) = dimensions(paper)?;
+    let orientation = if paper.landscape { "landscape" } else { "portrait" };
     let header = edge(parts, true, &paper.header, false)?;
     let footer = edge(parts, false, &paper.footer, paper.numbers)?;
     Ok(format!(

@@ -62,7 +62,7 @@ if (studiosOnly) {
 
       // 2. Document Studio
       await post('/open', [join(home, 'letter.docx')]);
-      await view().locator('.reading .pages canvas').first().waitFor({ timeout: 60000 });
+      await view().getByRole('region', { name: 'Word copy' }).locator('[data-at]').first().waitFor({ timeout: 60000 });
       for (const [width, height] of sizes) {
         await page.setViewportSize({ width, height });
         await shot(`document-${theme}-${width}x${height}`);

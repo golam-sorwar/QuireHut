@@ -49,7 +49,7 @@ export function tableBlock(grid: Grid, place?: Place): Block {
   return { text: grid.rows.map((row) => row.join('\t')).join('\n'), locked: false, table: grid };
 }
 export function paragraph(b?: Block): b is Block {
-  return !!b && !b.locked && !b.table && !b.picture;
+  return !!b && !b.locked && !b.table && !b.picture && !b.contents;
 }
 export function heading(block: Block, level: number): Block {
   const next = { ...block, format: { ...block.format } };

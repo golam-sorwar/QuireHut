@@ -40,6 +40,7 @@ Undo affects the open document. To check a file on disk, [find the saved copy](h
 | Undo in a sheet or Word copy | ⌘Z | Ctrl+Z |
 | Redo in a sheet or Word copy | ⌘⇧Z | Ctrl+Shift+Z or Ctrl+Y |
 | Add a link to selected Word text | ⌘K | Ctrl+K |
+| Insert something while writing in a Word copy | / | / |
 | Search your notebook | ⌘F | Ctrl+F |
 | Save the current note | ⌘S | Ctrl+S |
 

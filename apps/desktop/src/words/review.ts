@@ -24,6 +24,8 @@ export interface Block {
   format?: Appearance;
   table?: Grid;
   picture?: Picture;
+  /** A list of the headings up to this level. Its lines are never text of their own. */
+  contents?: { title: string; levels: number };
   before?: string;
   date?: string;
   comment?: string;
@@ -168,6 +170,7 @@ export function compare(current: Block[], older: Block[], author = 'Reviewer'): 
         (b.before !== undefined && b.before !== older[i]!.text && b.text !== older[i]!.text) ||
         b.locked !== older[i]!.locked ||
         ((b.table || b.picture || older[i]!.table || older[i]!.picture) && b.text !== older[i]!.text) ||
+        !b.contents !== !older[i]!.contents ||
         b.heading !== older[i]!.heading ||
         (b.locked && b.text !== older[i]!.text),
     )

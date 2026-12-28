@@ -18,6 +18,8 @@ import Letters from './Letters.vue';
 import type { WordInput } from './inbox';
 import { blockStyle, display, fromInput, heading, mergeLook, pageStyle, paragraph, tableBlock, type Picture } from './layout';
 import WordTable from './WordTable.vue';
+import ContentsList from './ContentsList.vue';
+import { pageCount } from './pageCount';
 import WordPicture from './WordPicture.vue';
 import WordFormat from './WordFormat.vue';
 import WordPages from './WordPages.vue';
@@ -182,7 +184,8 @@ function wordsIn(b: Block) {
   return n;
 }
 const words = computed(() => blocks.value.reduce((sum, b) => sum + wordsIn(b), 0));
-const paragraphs = computed(() => blocks.value.filter((b) => !b.table && !b.picture).length);
+const pagesIn = pageCount(props, loaded, blocks, busy);
+const paragraphs = computed(() => blocks.value.filter((b) => !b.table && !b.picture && !b.contents).length);
 const dirty = computed(() => blocks.value !== saved.value || !!draft.value.trim());
 const { available, issue, resume, discard } = useWordRecovery<{
   revision: string;
@@ -197,12 +200,14 @@ const { available, issue, resume, discard } = useWordRecovery<{
       ? { revision: loaded.value.revision, blocks: blocks.value, draft: draft.value, index: index.value, looks: LOOKS }
       : null,
   (value) => {
-    if (value.revision !== loaded.value?.revision || !value.blocks.length || !value.blocks[value.index]) {
+    const file = value.revision === loaded.value?.revision ? loaded.value.blocks : undefined;
+    const next = file && (value.looks === LOOKS ? value.blocks : refill(value.blocks, file));
+    if (!next?.length) {
       message.value = 'This file has changed. Its recovery copy cannot be applied safely.';
       return;
     }
-    change(value.looks === LOOKS ? value.blocks : refill(value.blocks, loaded.value.blocks));
-    index.value = value.index;
+    change(next);
+    index.value = Math.max(0, Math.min(value.index, next.length - 1));
     draft.value = value.draft;
     message.value = 'Recovered your changes. Save a copy to keep them.';
     focus(index.value);
@@ -268,16 +273,22 @@ function object(block: Block) {
   insertItems([block]);
 }
 function contents() {
-  const headings = blocks.value.filter((b) => b.heading && b.text.trim() && !b.hidden);
-  if (!headings.length) {
-    message.value = 'Apply a heading style to add entries to the contents list.';
+  const at = blocks.value.findIndex((b) => b.contents);
+  if (at >= 0) {
+    goTo(at);
+    message.value = 'This document has a contents list. It follows the headings.';
     return;
   }
-  insertItems([
-    { locked: false, text: 'Contents', format: { bold: true, size: 16 } },
-    ...headings.map((b) => ({ text: '  '.repeat((b.heading ?? 1) - 1) + b.text, locked: false })),
-  ]);
-  message.value = 'Inserted a list of the current headings. It stays as text when headings change.';
+  insertItems([{ text: '', locked: false, contents: { title: 'Contents', levels: 3 } }]);
+}
+function goTo(i: number) {
+  focus(i);
+  void nextTick(() => page.value?.querySelector(`[data-at="${i}"]`)?.scrollIntoView({ block: 'center' }));
+}
+function drop(i: number) {
+  const next = blocks.value.filter((_, j) => j !== i);
+  change(next.length ? next : [{ text: '', locked: false }]);
+  focus(Math.min(i, blocks.value.length - 1));
 }
 const adding = ref<'Link' | 'Footnote'>(),
   annotation = ref('');
@@ -572,7 +583,15 @@ function toggleReview() {
           @mousemove="drag.move"
           @mouseup="drag.up"
         >
-          <header v-if="currentSetup?.header" class="paper-header" aria-label="Document header">{{ currentSetup.header }}</header>
+          <header
+            v-if="currentSetup?.header"
+            class="paper-header"
+            aria-label="Document header"
+            title="Double-click to change"
+            @dblclick="settingPaper = canSetPaper"
+          >
+            {{ currentSetup.header }}
+          </header>
           <p v-if="!loaded" class="paper-status">
             {{ busy ? 'Opening the copy…' : 'Return to the preview to read this document.' }}
           </p>
@@ -586,7 +605,7 @@ function toggleReview() {
               proposed: b.before !== undefined,
               multiselected: !exact && span && span.start !== span.end && i >= span.start && i <= span.end,
             }"
-            :style="b.table || b.picture ? undefined : blockStyle(b, paraLookOf(b))"
+            :style="b.table || b.picture || b.contents ? undefined : blockStyle(b, paraLookOf(b))"
           >
             <span v-if="b.list" class="marker">{{ bullet[i] }}</span>
             <div v-if="b.format?.pageBreak" class="break"><span>Page break</span></div>
@@ -599,6 +618,7 @@ function toggleReview() {
               :normal="normalLook"
               :data-at="i"
               :disabled="busy || !!draft.trim()"
+              :active="index === i"
               @select="tableFocus(i)"
               @change="(next) => replace(i, next)"
             />
@@ -608,6 +628,17 @@ function toggleReview() {
               :data-at="i"
               :disabled="busy"
               @change="(picture) => replace(i, { ...b, picture })"
+            />
+            <ContentsList
+              v-else-if="b.contents"
+              :block="b"
+              :blocks="blocks"
+              :data-at="i"
+              :disabled="busy"
+              @select="tableFocus(i)"
+              @change="(next) => replace(i, next)"
+              @go="goTo"
+              @remove="drop(i)"
             />
             <div v-else-if="b.locked" tabindex="0" :data-at="i" class="locked">
               <small>{{
@@ -664,7 +695,13 @@ function toggleReview() {
             />
             <small v-for="(r, j) of b.runs?.filter((r) => !!r.footnote)" :key="j" class="footnote">* {{ r.footnote }}</small>
           </div>
-          <div v-if="currentSetup?.footer || currentSetup?.numbers" class="paper-footer" aria-label="Document footer">
+          <div
+            v-if="currentSetup?.footer || currentSetup?.numbers"
+            class="paper-footer"
+            aria-label="Document footer"
+            title="Double-click to change"
+            @dblclick="settingPaper = canSetPaper"
+          >
             <span>{{ currentSetup?.footer }}</span>
             <span v-if="currentSetup?.numbers" class="paper-page-num">1</span>
           </div>
@@ -681,6 +718,16 @@ function toggleReview() {
       <ReviewMargin v-if="panel && !pages && !quiet" :editor="editor" />
     </div>
     <StatusBar v-model:zoom="zoom" :fit="fitWidth">
+      <button
+        v-if="pagesIn.count.value"
+        type="button"
+        class="btn quiet"
+        :title="pagesIn.old.value ? 'The document has changed. Count again' : 'Pages of the PDF. Word may break them elsewhere'"
+        @click="pagesIn.measure"
+      >
+        {{ pagesIn.old.value ? 'About ' : '' }}{{ pagesIn.count.value.toLocaleString() }}
+        {{ pagesIn.count.value === 1 ? 'page' : 'pages' }}
+      </button>
       <span>{{ words.toLocaleString() }} {{ words === 1 ? 'word' : 'words' }}</span>
       <span>{{ paragraphs.toLocaleString() }} {{ paragraphs === 1 ? 'paragraph' : 'paragraphs' }}</span>
       <template #right

@@ -5,6 +5,13 @@
 - The four studios share one look: the same places for menus, tools and the status line, one colour for each studio, and tools that fold into **Show all tools** only when they do not fit.
 - Zoom sits at the bottom right in spreadsheets and Word copies. **Fit width** shows the whole width of a page. A page is made smaller by itself when the window is narrow.
 - Right-click a note or a request for its menu. Side panels keep their width, and a Word copy opens its review margin only when there is something in it.
+- A Word file opens ready to write in. The first change makes a copy, and the original stays as it is. **View → Original pages** shows the file as it was.
+- Select across paragraphs with the mouse in a Word copy. A small toolbar appears beside the selection. Type **/** to insert a heading, list, table, picture, page break or contents list.
+- Strikethrough, superscript, subscript, indents, space before and after a paragraph, and **Clear formatting** are new in Word copies. The style list shows how each style looks.
+- A contents list follows the headings while you write. The saved file has the right page numbers, and Word can update the list too.
+- Undo takes back typed words one at a time instead of letters. Drag the corner of a picture to resize it. The status line shows the number of pages. **View → Focus on writing** hides the tools.
+- Start a document from a letter, report, minutes, CV or invoice.
+- HTML and Markdown exports of a Word copy keep lists, links, bold, italic and other marks.
 - Notes and its task views use icons in the toolbar, with words where an icon alone is not clear. The note list shows the first line after the title instead of the title again.
 - Save now waits for a spreadsheet edit that is still finishing. Before, pressing it at that moment did nothing. The recovery copy no longer reports a fault when an edit overtakes it.
 - Find spreadsheet commands in the **File**, **Edit**, **View**, **Insert**, **Format** and **Data** menus, with icons and shortcuts. **Find a function** searches them by name.

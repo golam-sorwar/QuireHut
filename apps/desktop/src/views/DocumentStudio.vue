@@ -333,7 +333,7 @@ const similar = computed(() => warnings.value.some((w) => w.code === 'fonts-miss
 .start {
   display: grid;
   gap: 4px;
-  align-content: end;
+  align-content: start;
   min-height: 96px;
   padding: 12px;
   text-align: left;
