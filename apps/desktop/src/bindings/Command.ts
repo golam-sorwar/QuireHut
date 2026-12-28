@@ -38,7 +38,11 @@ export type Command = { "do": "capabilities" } | { "do": "pickFiles", many: bool
 /**
  * Every file can be chosen, for work that treats files as they are, like renaming and packing.
  */
-any?: boolean, } | { "do": "pickInputFolder", recursive: boolean, } | { "do": "pickFolder" } | { "do": "pickSave", name: string, } | { "do": "pasteImage" } | { "do": "inspect", handle: string, password?: Secret, } | { "do": "forget", handles: Array<string>, } | { "do": "thumb", handle: string, max: number, } | { "do": "open", handle: string, } | { "do": "close", session: string, } | { "do": "unsaved" } | { "do": "recover", id: string, } | { "do": "forgetUnsaved", id: string, } | { "do": "keepReview", review: string, decisions: Array<ManualDecision>, from?: Record<string, unknown>, } | { "do": "edit", session: string, op: Operation, extras: Array<string>, } | { "do": "undo", session: string, } | { "do": "redo", session: string, } | { "do": "page", session: string, page: number, } | { "do": "tile", session: string, page: number, scale: number, x: number, y: number, w: number, h: number, 
+any?: boolean, 
+/**
+ * The only endings to offer, for a screen that opens fewer files than `kinds` can say.
+ */
+only?: Array<string>, } | { "do": "pickInputFolder", recursive: boolean, } | { "do": "pickFolder" } | { "do": "pickSave", name: string, } | { "do": "pasteImage" } | { "do": "inspect", handle: string, password?: Secret, } | { "do": "forget", handles: Array<string>, } | { "do": "thumb", handle: string, max: number, } | { "do": "open", handle: string, } | { "do": "close", session: string, } | { "do": "unsaved" } | { "do": "recover", id: string, } | { "do": "forgetUnsaved", id: string, } | { "do": "keepReview", review: string, decisions: Array<ManualDecision>, from?: Record<string, unknown>, } | { "do": "edit", session: string, op: Operation, extras: Array<string>, } | { "do": "undo", session: string, } | { "do": "redo", session: string, } | { "do": "page", session: string, page: number, } | { "do": "tile", session: string, page: number, scale: number, x: number, y: number, w: number, h: number, 
 /**
  * Shows the page with the paragraph being typed.
  */

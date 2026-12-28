@@ -401,6 +401,7 @@ export function runningRequest(query: string) {
 }
 /** Every tool a search means, in the order every search box shows them. */
 function ordinary(query: string): Tool[] {
+  if (query.trim().toLowerCase() === 'data studio') return [toolById('data-studio')!];
   if (!query.trim()) return findTools('');
   let found = findTools(query);
   if (!found.length && plain(query)) found = findTools(plain(query));

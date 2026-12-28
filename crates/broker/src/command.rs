@@ -31,6 +31,9 @@ pub enum Command {
         /// Every file can be chosen, for work that treats files as they are, like renaming and packing.
         #[serde(default)]
         any: Option<bool>,
+        /// The only endings to offer, for a screen that opens fewer files than `kinds` can say.
+        #[serde(default)]
+        only: Option<Vec<String>>,
     },
     PickInputFolder {
         #[serde(default)]

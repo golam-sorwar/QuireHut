@@ -32,7 +32,8 @@ export const FRESH_HOME = [
   'markdown-studio',
 ] as const;
 
-export type Family = 'PDF' | 'Image' | 'Media' | 'Markdown' | 'Data' | 'Files' | 'Capture' | 'Developer' | 'System' | 'Batch';
+export type Family =
+  'PDF' | 'Image' | 'Media' | 'Markdown' | 'Spreadsheets' | 'Files' | 'Capture' | 'Developer' | 'System' | 'Batch';
 
 const PDF_MODES = new Set(['view', 'edit', 'add', 'annotate', 'form', 'redact', 'pages']);
 
@@ -42,7 +43,7 @@ export function isPdfMode(mode: string): boolean {
 
 /** Display filter. The original eight groups stay on each tool for lookup. */
 export function familyOf(id: string, group: string): Family {
-  if (id === 'data-studio' || id === 'tables' || id === 'pdf-to-excel' || id === 'pdf-to-csv') return 'Data';
+  if (id === 'data-studio' || id === 'tables' || id === 'pdf-to-excel' || id === 'pdf-to-csv') return 'Spreadsheets';
   if (id === 'files' || id === 'copy-files') return 'Files';
   if (id === 'capture') return 'Capture';
   if (id === 'developer-tools') return 'Developer';

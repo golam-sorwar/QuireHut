@@ -330,11 +330,11 @@ export const tools: Tool[] = [
   {
     id: 'data-studio',
     view: 'page',
-    name: 'Data Studio',
+    name: 'Spreadsheet Studio',
     summary: 'Open, match, review, clean and export spreadsheets and tables',
     icon: 'table',
     group: 'Automate',
-    aliases: 'csv tsv xlsx excel reconcile compare spreadsheets exceptions table clean transform',
+    aliases: 'data studio csv tsv xlsx excel reconcile compare spreadsheets exceptions table clean transform',
     kinds: ['document', 'file'],
     many: true,
   },

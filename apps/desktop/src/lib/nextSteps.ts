@@ -14,7 +14,7 @@ export function nextSteps(source: string, name: string): NextStep[] {
   const compress = { label: 'Compress', tool: 'compress-pdf' };
   if (['tables', 'pdf-to-excel', 'pdf-to-csv'].includes(source) && /\.(xlsx|csv|tsv)$/i.test(name))
     return [
-      { label: 'Open in Data Studio', tool: 'data-studio' },
+      { label: 'Open in Spreadsheet Studio', tool: 'data-studio' },
       { label: 'Compare', tool: 'data-studio', compare: true },
     ];
   if (source === 'picture' && /\.(jpe?g|png|webp|avif|tiff?|bmp|gif)$/i.test(name))

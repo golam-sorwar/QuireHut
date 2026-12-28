@@ -111,7 +111,7 @@ defineExpose({ exportCsv });
   </div>
   <div class="bar handoff">
     <button type="button" :disabled="!rows.length" @click="openReviewedTable(tableToDataStudio(visibleTable(), sample))">
-      Open in Data Studio
+      Open in Spreadsheet Studio
     </button>
     <button type="button" :disabled="sending" @click="sample = !sample">
       {{ sample ? 'Show original data' : 'Create sample data' }}

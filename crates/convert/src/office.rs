@@ -53,7 +53,7 @@ pub fn sniff(b: &[u8], name: &str) -> Option<&'static str> {
 }
 
 /// Refuses archives that would expand far beyond a sensible document.
-fn check_archive(b: &[u8]) -> Result<bool> {
+pub(crate) fn check_archive(b: &[u8]) -> Result<bool> {
     if !b.starts_with(b"PK") {
         return Ok(false);
     }

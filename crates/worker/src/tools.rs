@@ -39,6 +39,9 @@ fn checked_profile(profile: Value) -> Result<Value> {
 }
 
 pub fn run(kind: &str, inputs: &[Input], params: &Value, out: Option<&Path>) -> Result<Value> {
+    if kind.starts_with("sheet.") {
+        return crate::sheet::run(kind, inputs, params, out);
+    }
     match kind {
         "data.import" => {
             let input = inputs
