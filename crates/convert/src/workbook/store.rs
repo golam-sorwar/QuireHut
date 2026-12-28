@@ -793,6 +793,10 @@ impl Store {
     pub fn hidden_rows(&self) -> &[usize] {
         &self.sheet.hidden_rows
     }
+    /// A filtered sheet can hide very many rows, and they are kept in order.
+    pub fn hides_row(&self, source: usize) -> bool {
+        self.sheet.hidden_rows.binary_search(&source).is_ok()
+    }
     pub fn hidden_columns(&self) -> &[usize] {
         &self.sheet.hidden_columns
     }
@@ -838,6 +842,11 @@ impl Store {
     }
     pub fn needs_stream_save(&self) -> bool {
         self.excel.as_ref().is_some_and(|x| x.stream_save)
+    }
+    /// Refuses the first change of a workbook that could not be saved afterwards.
+    pub fn changeable(&self) -> Result<()> {
+        let closed = self.excel.as_ref().and_then(|excel| excel.closed);
+        closed.map_or(Ok(()), |why| Err(FfError::invalid(why)))
     }
     pub fn late(&self) -> bool {
         self.excel.as_ref().is_some_and(|excel| excel.late)

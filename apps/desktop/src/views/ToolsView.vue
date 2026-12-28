@@ -2,7 +2,16 @@
 import { computed, ref } from 'vue';
 import AppIcon from '@/components/AppIcon.vue';
 import { familyOf } from '@/lib/navigate';
-import { chooseAnother, currentOffer, openSearched, openTool, saveSettings, settings, togglePin } from '@/lib/store';
+import {
+  chooseAnother,
+  currentOffer,
+  manageFeatures,
+  openSearched,
+  openTool,
+  saveSettings,
+  settings,
+  togglePin,
+} from '@/lib/store';
 import { catalogue } from '@/lib/search';
 import { groups } from '@/lib/tools';
 const query = ref('');
@@ -56,6 +65,9 @@ function openFound(id: string) {
       <div>
         <h1>All tools</h1>
         <p class="muted">Work offline. Review changes before replacing or moving files.</p>
+      </div>
+      <div class="header-actions">
+        <button type="button" class="btn" @click="manageFeatures()">Manage Features</button>
       </div>
       <label class="search"
         ><AppIcon name="search" :size="19" /><input
@@ -144,6 +156,11 @@ header {
 header p {
   margin-top: 4px;
   font-size: 13px;
+}
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
 }
 .search {
   position: relative;

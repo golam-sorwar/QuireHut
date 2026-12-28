@@ -101,7 +101,7 @@ For an upgrade, first install the earlier version from its release page. Change 
 
 The Mac release jobs use installed tools when available and build missing NASM or pkgconf from checksum-verified sources in the runner’s temporary directory. They require no Homebrew installation.
 
-The workflow saves the pinned engines separately before compiling the app. The cache keys separate the platforms. A change to an engine or its build script requires another build. See [how to prepare the caches](#prepare-the-caches-after-a-merge).
+The workflow saves the pinned engines separately before compiling the app. The cache keys separate the platforms. A change to an engine or its build steps requires another build. Messages and comments in `scripts/ffmpeg.mjs` are not build steps. See [how to prepare the caches](#prepare-the-caches-after-a-merge).
 
 The output of the engine compilers goes to `vendor/logs`, so that warnings of QuireHut’s own code stay visible. If an engine fails to build, the last 200 lines appear in the job and the whole log is kept as `engine-log-…` for 7 days. The compilers start without the environment variables that are named like a key, password, token or proxy, so that none ends up in the log. `scripts/build-log.mjs` does not change what is built and is not part of a cache key.
 

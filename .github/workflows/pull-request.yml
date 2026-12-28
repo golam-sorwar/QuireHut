@@ -1,0 +1,56 @@
+# The quick checks of a pull request, on one Linux machine. They do not build the engine, run its tests or
+# make installers. That is the work of ci.yml and release.yml on the frozen commit of a release.
+name: pull-request
+run-name: "PR #${{ github.event.pull_request.number }} against ${{ github.event.pull_request.base.sha }}"
+on:
+  pull_request:
+    # "edited" is for the title, which becomes the subject of the commit on main.
+    types: [opened, reopened, synchronize, edited]
+permissions:
+  contents: read
+concurrency:
+  group: pull-request-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  checks:
+    # The rules of main and owner-merge.mjs ask for this name.
+    name: Pull request checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with: { version: 12 }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - name: Check the title
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: node .github/owner-merge.mjs --title
+      - name: Repository rules and routing tests
+        run: |
+          node scripts/rules.mjs
+          node scripts/check-agent-docs.mjs
+          node --test .github/*.test.mjs tests/fixtures/*.test.mjs
+      - name: Verify the release safeguards offline
+        run: bash scripts/test-publish.sh
+      - name: Check formatting and regression test names
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt
+          cargo +1.100.1 fmt --check
+          sh scripts/test.sh --names
+      - name: Check frontend build, tests and formatting
+        working-directory: apps/desktop
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build && pnpm test && pnpm format:check
+      - name: Build and verify documentation
+        working-directory: docs
+        run: |
+          npm ci --ignore-scripts --no-fund --no-audit
+          npm run build

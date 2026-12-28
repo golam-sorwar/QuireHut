@@ -52,6 +52,19 @@ describe('reading a grid', () => {
       '000127\tCork\t"a ""quote"""\r\n000128\t\t"line\nbreak"\r\n000129\t\t"tab\tstop"',
     );
   });
+  it('selects a tapped cell and leaves the selection while a finger scrolls', async () => {
+    const { w, selected } = setup();
+    const target = w.get('[role=row][aria-rowindex="4"] [aria-colindex="3"]');
+    const press = (pointerType: string) => {
+      const e = new MouseEvent('pointerdown', { bubbles: true, button: 0 });
+      return target.element.dispatchEvent(Object.assign(e, { pointerType, pointerId: 1 }));
+    };
+    press('touch');
+    await nextTick();
+    expect(selected()).toBeUndefined();
+    await target.trigger('click');
+    expect(selected()).toMatchObject({ firstRow: 3, firstColumn: 2, lastRow: 3, lastColumn: 2 });
+  });
   it('announces source labels, coordinates, read only status and a changing range', async () => {
     const { w, grid, key } = setup({ label: 'Orders', rowLabel: (r) => String(r * 2), columnLabel: (c) => 'Field ' + c });
     expect(grid.attributes()).toMatchObject({

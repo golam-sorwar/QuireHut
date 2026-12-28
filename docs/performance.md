@@ -118,3 +118,13 @@ Use `FF_PROFILE=debug node scripts/measure.mjs --long` to sample memory after ea
 ## Continuous integration
 
 The [local build and test measurements](benchmarks.md#continuous-integration) cover Rust checks on Apple silicon. Hosted runners vary in speed and availability. The job summary separates waiting for a runner from time spent on the job. The compiler report records which libraries needed work even on a cache hit.
+
+## Browser preview
+
+In [three Linux development runs](benchmarks.md#browser-preview-on-linux), median Home memory was 233.21 MiB with Browser closed, compared with 230.14 MiB on the original build. Both missed the 200 MiB target in this environment. No separate Browser helper was present on Home. In the standalone Browser, median process memory fell from 294.03 to 258.37 MiB after unloading the inactive Guide. The role sessions stayed loaded. Those runs used earlier test pages. Packaged startup and real-site workloads remain unmeasured.
+
+In the separate [Linux project session check](benchmarks.md#linux-project-sessions), the standalone debug helper used a median 172.68 MiB PSS when blank and 274.36 MiB with two local sessions. The pages were loaded from a small test application. These totals do not estimate memory use on general websites.
+
+In [30 later Linux debug runs](benchmarks.md#browser-helper-with-the-standard-tab-controls), median Browser readiness was 1.29 seconds, with a median 173.1 MiB for a blank tab. A separate 60-second sample measured 1.82% of one core at idle. Both readiness and idle use missed the early goals. No helper descendants remained at 5, 30 or 60 seconds after the final close. These figures exclude the main window.
+
+In [three runs with four interactive HTTPS tabs](benchmarks.md#opening-links-in-separate-sessions), the standalone Linux debug helper used a median 366.6 MiB PSS. Median readiness was 919 ms and shutdown took 19 ms. Each tab had its own temporary sign-in store. All pages used a small isolated fixture. Results on complex websites may differ.

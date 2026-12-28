@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -88,7 +89,52 @@ test('the engines are built in a neutral folder, as its name stays inside the pr
   assert.equal(place('tesseract.mjs'), "const at = join(windows ? tmpdir() : '/tmp', 'ff-engine');");
 });
 
-test('a changed engine script builds its engine again', () => {
-  for (const file of ['scripts/ffmpeg.mjs', 'scripts/tesseract.mjs'])
-    assert.match(read(file), /createHash\('sha256'\)\.update\(readFileSync\(fileURLToPath\(import\.meta\.url\)\)\)/, file);
+test('a change to how an engine is built makes the finished one invalid, and other changes leave it alone', (t) => {
+  assert.match(read('scripts/tesseract.mjs'), /createHash\('sha256'\)\.update\(readFileSync\(fileURLToPath\(import\.meta\.url\)\)\)/);
+
+  // The media engine takes minutes, so only the lines that decide what it is count.
+  const script = read('scripts/ffmpeg.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'qh recipe & '));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  for (const name of ['scripts', 'packaging', 'vendor/ffmpeg', 'busy']) mkdirSync(join(dir, name), { recursive: true });
+  for (const name of ['scripts/build-log.mjs', 'scripts/download.mjs', 'packaging/engines.json']) copyFileSync(join(root, name), join(dir, name));
+  const run = (text, ...args) => {
+    writeFileSync(join(dir, 'scripts/ffmpeg.mjs'), text);
+    // A build stops at once in a folder that is in use.
+    const env = { ...process.env, FF_MEDIA_WORK: join(dir, 'busy') };
+    return spawnSync(process.execPath, [join(dir, 'scripts/ffmpeg.mjs'), ...args], { encoding: 'utf8', env });
+  };
+  const recipe = (text) => run(text, '--recipe').stdout.trim();
+  assert.match(recipe(script), /^[0-9a-f]{64}$/);
+  const hint = 'The build of the media engine changed: node scripts/ffmpeg.mjs --recipe > scripts/ffmpeg-recipe.txt';
+  assert.equal(read('scripts/ffmpeg-recipe.txt').trim(), recipe(script), hint);
+
+  const { media, mediaOptions } = JSON.parse(read('packaging/engines.json'));
+  const digest = createHash('sha256').update(recipe(script)).update(JSON.stringify([media, mediaOptions])).digest('hex');
+  const system = { win32: 'windows', darwin: 'macos', linux: 'linux' }[process.platform];
+  const arch = process.platform !== 'win32' && process.arch === 'arm64' ? 'arm64' : 'x64';
+  writeFileSync(join(dir, 'vendor/ffmpeg/.built'), `${system}-${arch} ${digest}`);
+  const valid = (text) => {
+    const done = run(text);
+    assert.match(done.stdout + done.stderr, done.status === 0 ? /is ready/ : /exists already|is built on Linux/);
+    return done.status === 0;
+  };
+  assert.equal(valid(script), true);
+  const change = (from, to) => {
+    assert.equal(script.split(from).length, 2, from);
+    return script.replace(from, to);
+  };
+  for (const [from, to] of [
+    ['    log.part(n);\n', "    log.part('part ' + n);\n    // Another comment.\n"],
+    ['does not match its recorded digest', 'is not the recorded archive'],
+    ['is ready.`', 'is ready now.`'],
+  ])
+    assert.equal(valid(change(from, to)), true, from);
+  for (const [from, to] of [
+    ["'--enable-pic',\n    '--enable-zlib',", "'--enable-zlib',"],
+    ['gif png\n', 'gif png apng\n'],
+    ["n === 'openh264'));", "n === 'opus'));"],
+    ['You may replace both programs', 'You can replace both programs'],
+  ])
+    assert.equal(valid(change(from, to)), false, from);
 });

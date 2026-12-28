@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
 import { defineComponent, nextTick } from 'vue';
-import { defaults, format, indexDocument, parse, path, repair, type Options } from '@/lib/studio/document';
+import { defaults, format, indexDocument, offsetForLineColumn, parse, path, repair, type Options } from '@/lib/studio/document';
 import { processDocument, type Mode } from '@/lib/studio/engine';
 import { session } from '@/lib/studio/session';
 import { languages } from '@/lib/studio/models';
@@ -579,6 +579,203 @@ describe('workspace integration', () => {
     expect(workers).toHaveLength(1);
     expect((w.get('[data-testid="copy-output-btn"]').element as HTMLButtonElement).disabled).toBe(true);
     expect((w.get('[data-testid="save-output-btn"]').element as HTMLButtonElement).disabled).toBe(true);
+    w.unmount();
+  });
+});
+
+describe('malformed, BOM, primitive, and large JSON edge cases', () => {
+  it('computes accurate character offsets across LF, CRLF, and CR line breaks', () => {
+    const crlf = '{\r\n  "a": 1,\r\n  "b": @\r\n}';
+    const offset = offsetForLineColumn(crlf, 3, 8);
+    expect(crlf[offset]).toBe('@');
+
+    const lf = '{\n  "a": 1,\n  "b": @\n}';
+    expect(lf[offsetForLineColumn(lf, 3, 8)]).toBe('@');
+
+    const cr = '{\r  "a": 1,\r  "b": @\r}';
+    expect(cr[offsetForLineColumn(cr, 3, 8)]).toBe('@');
+
+    expect(offsetForLineColumn('abc', 99, 99)).toBe(3);
+    expect(offsetForLineColumn('abc', 0, 0)).toBe(0);
+  });
+
+  it('maps line 1 error positions past a leading UTF-8 BOM to the original source offset', () => {
+    const src = '\uFEFF{"a": 1 2}';
+    const r = run(src, 'Format');
+    const m = r.error.match(/Line (\d+), column (\d+)/);
+    expect(m).toBeTruthy();
+    expect(+m![1]!).toBe(1);
+    const offset = offsetForLineColumn(src, +m![1]!, +m![2]!);
+    expect(offset).toBe(+m![2]!);
+    expect(src[offset]).toBe('2');
+
+    // Errors on later lines are unaffected by the BOM on line 1.
+    const multi = '\uFEFF{\n  "a": 1,\n  "b": @\n}';
+    const later = offsetForLineColumn(multi, 3, 8);
+    expect(multi[later]).toBe('@');
+    expect(offsetForLineColumn('\uFEFF{"a": 1}', 1, 1)).toBe(1);
+    expect(offsetForLineColumn('{"a": 1}', 1, 1)).toBe(0);
+  });
+
+  it('parses UTF-8 BOM JSON cleanly and maps tree offsets back to source', () => {
+    const src = '\uFEFF{"a": 1, "b": [2, 3]}';
+    const r = run(src, 'Format');
+    expect(r.error).toBe('');
+    expect(r.valid).toBe(true);
+    expect(r.rows.length).toBeGreaterThan(0);
+    const root = r.rows[0]!;
+    expect(src.slice(root.start, root.end)).toBe('{"a": 1, "b": [2, 3]}');
+  });
+
+  it('handles primitive JSON roots gracefully across Format, Tree, and Table modes', () => {
+    for (const primitive of ['null', 'true', '42', '"hello"']) {
+      const formatted = run(primitive, 'Format');
+      expect(formatted.error, primitive).toBe('');
+      expect(formatted.valid, primitive).toBe(true);
+      expect(formatted.output, primitive).toBe(primitive);
+
+      const tree = run(primitive, 'Tree');
+      expect(tree.error, primitive).toBe('');
+      expect(tree.rows, primitive).toHaveLength(1);
+
+      const tableResult = run(primitive, 'Table');
+      expect(tableResult.error, primitive).toContain('object or an array of records');
+      expect(tableResult.output, primitive).toBe('');
+    }
+  });
+
+  it('formats malformed JSONL record errors without leaking an Error: prefix', () => {
+    const r = run('{"a":1}\n{"b":}', 'Convert', { from: 'jsonl', to: 'json' });
+    expect(r.error).toContain('Record 2');
+    expect(r.error).not.toContain('Error:');
+  });
+
+  it('rejects multi-byte > 2 MiB UTF-8 payloads before spawning a worker', () => {
+    const workerCtor = vi.fn();
+    vi.stubGlobal('Worker', workerCtor);
+    let api!: ReturnType<typeof session>;
+    const Host = defineComponent({
+      setup() {
+        api = session(false);
+        return () => null;
+      },
+    });
+    const w = mount(Host);
+    // 750,000 3-byte UTF-8 characters = 2.25 MiB (> 2 MiB) while UTF-16 length is 750,000 (< 2,097,152)
+    api.source.value = '"' + '€'.repeat(750000) + '"';
+    api.run(true);
+    expect(api.result.value.error).toContain('2 MiB');
+    expect(workerCtor).not.toHaveBeenCalled();
+    w.unmount();
+  });
+});
+
+describe('JSON Studio keyboard & ARIA accessibility', () => {
+  it('exposes WAI-ARIA tablist semantics and arrow/Home/End keyboard navigation on JSON modes', async () => {
+    const w = mount(JsonStudio, { props: { initial: 'structured' }, attachTo: document.body });
+    const nav = w.get('nav.modes');
+    expect(nav.attributes('role')).toBe('tablist');
+
+    const tabs = nav.findAll('[role="tab"]');
+    expect(tabs).toHaveLength(7);
+    expect(tabs[0]!.attributes('aria-selected')).toBe('true');
+    expect(tabs[0]!.attributes('tabindex')).toBe('0');
+    expect(tabs[1]!.attributes('aria-selected')).toBe('false');
+    expect(tabs[1]!.attributes('tabindex')).toBe('-1');
+    expect(tabs[0]!.attributes('aria-controls')).toBe('json-studio-workspace');
+    expect(w.get('#json-studio-workspace').attributes('role')).toBe('tabpanel');
+
+    await tabs[0]!.trigger('keydown', { key: 'ArrowRight' });
+    await nextTick();
+    expect(tabs[1]!.attributes('aria-selected')).toBe('true');
+    expect(document.activeElement).toBe(tabs[1]!.element);
+
+    await tabs[1]!.trigger('keydown', { key: 'End' });
+    await nextTick();
+    expect(tabs[6]!.attributes('aria-selected')).toBe('true');
+    expect(document.activeElement).toBe(tabs[6]!.element);
+
+    await tabs[6]!.trigger('keydown', { key: 'Home' });
+    await nextTick();
+    expect(tabs[0]!.attributes('aria-selected')).toBe('true');
+    expect(document.activeElement).toBe(tabs[0]!.element);
+
+    await tabs[0]!.trigger('keydown', { key: 'ArrowLeft' });
+    await nextTick();
+    expect(tabs[6]!.attributes('aria-selected')).toBe('true');
+
+    w.unmount();
+  });
+
+  it('places role="alert" on the error bar container rather than the jump button and strips Error: on unsafe repair', async () => {
+    const w = mount(JsonStudio, { props: { initial: 'structured' } });
+    await w.get('#u01-input').setValue('{"a": [1 2]}');
+    await nextTick();
+
+    const alertBar = w.get('.bar.danger');
+    expect(alertBar.attributes('role')).toBe('alert');
+    const jumpBtn = alertBar.get('button');
+    expect(jumpBtn.attributes('role')).toBeUndefined();
+
+    await alertBar.get('button.fix').trigger('click');
+    await nextTick();
+    const statusText = w.get('[data-testid="devtools-status"]').text();
+    expect(statusText).toContain('Could not repair safely.');
+    expect(statusText).not.toContain('Error:');
+    w.unmount();
+  });
+
+  it('wires aria-expanded/aria-controls on Options, tabindex="0" on Compare output, and accessible Tree/Table regions', async () => {
+    const w = mount(JsonStudio, { props: { initial: 'compare' } });
+    const optionsBtn = w.findAll('button').find((b) => b.text().includes('Options'))!;
+    expect(optionsBtn.attributes('aria-expanded')).toBe('false');
+    expect(optionsBtn.attributes('aria-controls')).toBe('json-studio-options');
+    await optionsBtn.trigger('click');
+    expect(optionsBtn.attributes('aria-expanded')).toBe('true');
+    expect(w.find('#json-studio-options').exists()).toBe(true);
+
+    expect(w.get('[data-testid="preview-output"]').attributes('tabindex')).toBe('0');
+
+    // Switch to Tree and check Explorer accessibility
+    await w.get('#u01-input').setValue('[{"id":1,"name":"Ada"}]');
+    await w
+      .get('nav.modes')
+      .findAll('[role="tab"]')
+      .find((b) => b.text() === 'Tree')!
+      .trigger('click');
+    await nextTick();
+    expect(w.get('nav.crumb').attributes('aria-label')).toBe('Selected path');
+    expect(w.get('.surface').attributes('tabindex')).toBe('0');
+    expect(w.get('.surface').attributes('role')).toBe('region');
+    expect(w.get('.surface').attributes('aria-label')).toBe('JSON tree');
+
+    // Graph view exposes the same labelled, focusable region
+    await w
+      .get('nav.modes')
+      .findAll('[role="tab"]')
+      .find((b) => b.text() === 'Graph')!
+      .trigger('click');
+    await nextTick();
+    expect(w.get('.surface.graph').attributes('role')).toBe('region');
+    expect(w.get('.surface.graph').attributes('tabindex')).toBe('0');
+    expect(w.get('.surface.graph').attributes('aria-label')).toBe('JSON graph');
+    await w.get('input[aria-label="Search keys and values"]').setValue('zzznomatch');
+    await nextTick();
+    expect(w.get('.bar.none').attributes('role')).toBe('status');
+
+    // Switch to Table and check Grid accessibility
+    await w
+      .get('nav.modes')
+      .findAll('[role="tab"]')
+      .find((b) => b.text() === 'Table')!
+      .trigger('click');
+    await vi.waitFor(() => expect(w.find('.sheet').exists()).toBe(true));
+    expect(w.get('.sheet').attributes('tabindex')).toBe('0');
+    expect(w.get('.sheet').attributes('role')).toBe('region');
+    for (const th of w.findAll('.sheet thead th')) {
+      expect(th.attributes('scope')).toBe('col');
+    }
+
     w.unmount();
   });
 });

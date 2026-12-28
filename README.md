@@ -76,6 +76,12 @@ Choose the Debian package for Ubuntu 24.04 or Debian 13 and later. On other rece
 
 [Resize photos and scan pages](docs/tools.md#pictures-and-scans) · [Edit video and audio](docs/tools.md#capture-and-media) · [Process a folder](docs/tools.md#files-and-automation) · [Explore hidden space](docs/help.md#understand-hidden-space)
 
+### Browser and selection rewriting on the development branch
+
+Open [Browser](docs/help.md#browser-and-writing-assistant) from Home to search, bookmark a page or read public HTTPS content in **Reader Mode**. The window starts locally. Review a destination before connecting. For interactive sites, use **Open in default browser**. The optional [Linux preview](docs/help.md#test-a-local-project-on-linux) also offers **Browse** for supported HTTPS sites and separate temporary sessions for local projects.
+
+Enable **Writing Assistant** in Settings to review selected text in a Browser draft or Markdown Studio. Basic edits work offline. In Browser, you can choose your own running Ollama service. Direct rewriting in website fields is experimental.
+
 ## First steps
 
 **Need a PDF under 500 KB for an upload?** Try it with a sample file.

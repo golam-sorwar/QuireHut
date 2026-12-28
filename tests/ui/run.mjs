@@ -151,6 +151,12 @@ const flows = {
     const studio = view().getByRole('region', { name: 'JSON Studio' });
     const input = studio.getByLabel('Input JSON', { exact: true });
     const result = studio.getByLabel('Result', { exact: true });
+    // The JSON modes are ARIA tabs in the "JSON modes" tablist, not plain buttons.
+    const mode = async (name) => {
+      const tab = studio.getByRole('tablist', { name: 'JSON modes' }).getByRole('tab', { name, exact: true });
+      await tab.click();
+      await studio.getByRole('tab', { name, exact: true, selected: true }).waitFor();
+    };
     const original = '{"orders":[{"id":9007199254740993,"name":"Atlas"},{"id":1.0,"name":"Luna"}]}';
     const file = join(out, 'orders.json');
     writeFileSync(file, original);
@@ -171,19 +177,19 @@ const flows = {
     for (const control of await navigation.all()) assert.ok(await control.isVisible(), 'Restore brings navigation back');
     assert.equal(await input.inputValue(), original);
     await shot('studio-format');
-    await press('Tree');
+    await mode('Tree');
     await studio.getByRole('button', { name: /orders.*array/ }).click();
     await press('Generate from selection');
     assert.match(await result.inputValue(), /id: number/);
     await press('Dart');
     assert.match(await result.inputValue(), /class InvoiceRecord/);
-    await press('Format');
-    await press('Compare');
+    await mode('Format');
+    await mode('Compare');
     await studio.getByLabel('Compare against JSON').fill(original.replace('1.0', '1'));
     await studio.getByText('No differences.').waitFor();
     await studio.getByLabel('Comparison', { exact: true }).selectOption({ label: 'As written' });
     await studio.getByRole('button', { name: 'Next difference' }).waitFor();
-    await press('Format');
+    await mode('Format');
     await input.fill("{name:'Atlas',}");
     await press('Review fixes');
     await press('Apply fixes');
@@ -191,16 +197,16 @@ const flows = {
     await press('Undo');
     assert.equal(await input.inputValue(), "{name:'Atlas',}");
     await input.fill(original);
-    await press('Convert');
+    await mode('Convert');
     await studio.getByLabel('Other format').selectOption('xml');
     await result.waitFor();
     assert.match(await result.inputValue(), /<id type="number">9007199254740993/);
     await press('Use as input');
     await page.waitForFunction(() => document.querySelector('#studio-result')?.value.includes('"orders"'));
     assert.match(await result.inputValue(), /9007199254740993/);
-    await press('Format');
+    await mode('Format');
     await press('Load example');
-    await press('Table');
+    await mode('Table');
     await studio.getByRole('cell', { name: 'Atlas' }).waitFor();
     await studio.getByLabel('Filter rows').fill('Luna');
     const dest = join(out, 'records.csv');
@@ -210,12 +216,12 @@ const flows = {
     assert.match(readFileSync(dest, 'utf8'), /Luna/);
     assert.doesNotMatch(readFileSync(dest, 'utf8'), /Atlas/);
     assert.equal(readFileSync(file, 'utf8'), original);
-    await press('Graph');
+    await mode('Graph');
     await press('Fit');
     await shot('studio-graph');
     await studio.getByLabel('Search keys and values').fill('Atlas');
     await studio.getByRole('button', { name: /name.*Atlas/ }).click();
-    await press('Tree');
+    await mode('Tree');
     await press('Edit');
     await studio.getByLabel('JSON value', { exact: true }).fill('"Argo"');
     await press('Apply edit');
@@ -223,7 +229,7 @@ const flows = {
     await press('Undo');
     assert.equal(JSON.parse(await input.inputValue())[0].name, 'Atlas');
     await page.setViewportSize({ width: 1024, height: 640 });
-    await press('Format');
+    await mode('Format');
     await reachable(page, 'JSON Studio fits the minimum window');
     await shot('studio-small');
     await press('Options');
@@ -1133,16 +1139,16 @@ sheet.save(xlsx)
     await press('Find tables');
     await view().getByText('1 cell to check').waitFor();
     assert.equal(await view().locator('.preview tr').count(), 62);
-    await press('Open in Data Studio');
+    await press('Open in Spreadsheet Studio');
     await answer(xlsx);
-    await press('Choose right file');
+    await press('Choose second file');
     await press('Match columns');
-    await view().getByLabel('Key toggle for row 1', { exact: true }).check();
+    await view().getByLabel('Identifies a row, mapping 1', { exact: true }).check();
     await press('Compare tables');
     await view().getByText('62/62 · 63/63', { exact: true }).waitFor();
     await press('Changed (1)');
     await view().getByLabel('Decision note').fill('Checked the reference');
-    await press('Accept left');
+    await press('Use ledger.pdf');
     await press('Save results');
     const report = join(out, 'exceptions.xlsx');
     await answer(report);
@@ -1176,16 +1182,17 @@ print(json.dumps(dict(exceptions=records('Exceptions'), matched=records('Matched
     const source = join(out, 'right.csv');
     writeFileSync(source, 'ID,Amount\n007,10\n9007199254740993,31\n');
     const before = digest(source);
-    await tool('Data Studio');
-    await press('Paste cells into left table');
-    const dialog = page.getByRole('dialog', { name: 'Paste cells into left table' });
+    await tool('Data Studio', 'Spreadsheet Studio');
+    await press('Compare two files');
+    await press('Paste cells into first table');
+    const dialog = page.getByRole('dialog', { name: 'Paste cells into first table' });
     await dialog.getByLabel('Pasted cells').fill('ID\tAmount\n007\t20\n007\t10\n9007199254740993\t30');
-    await dialog.getByRole('button', { name: 'Use as left table' }).click();
+    await dialog.getByRole('button', { name: 'Use as first table' }).click();
     await answer(source);
-    await press('Choose right file');
+    await press('Choose second file');
     await view().getByText('2 rows', { exact: true }).waitFor();
     const tab = (name) => view().getByRole('tab', { name, exact: true }).click();
-    await tab('Left');
+    await tab('Pasted cells');
     await tab('Transform (0)');
     await view().getByLabel('Transform operation').selectOption('sort');
     await view().getByLabel('Target column').selectOption('Amount');
@@ -1223,7 +1230,7 @@ print(json.dumps(dict(exceptions=records('Exceptions'), matched=records('Matched
     assert.deepEqual(changed.rightValues, [{ ID: '9007199254740993', Amount: '31' }]);
     assert.equal(digest(source), before);
     await tab('1. Open');
-    await press('Paste cells into left table');
+    await press('Paste cells into first table');
     await page.getByRole('dialog', { name: 'Discard your transform steps?' }).getByRole('button', { name: 'Keep reviewing' }).click();
     await view().getByText(/Steps are unsaved/).waitFor();
     await press('Undo');
@@ -1532,9 +1539,9 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     await press('Convert');
     const steps = page.locator('.host:visible details.steps');
     await steps.locator('summary').press('Enter');
-    await steps.getByRole('button', { name: 'Open in Data Studio' }).press('Enter');
-    await page.locator('.host:visible').getByText(/^Loaded [\d,]+ rows from/).waitFor();
-    assert.deepEqual(readdirSync(out), [], 'the table reaches Data Studio before saving');
+    await steps.getByRole('button', { name: 'Open in Spreadsheet Studio' }).press('Enter');
+    await page.locator('.host:visible [role=grid]').getByRole('gridcell').filter({ hasText: /\S/ }).first().waitFor();
+    assert.deepEqual(readdirSync(out), [], 'the table reaches Spreadsheet Studio before saving');
     await page.getByRole('button', { name: /^Back to / }).first().press('Enter');
     await saveAs('ledger.xlsx');
     await visit();
@@ -5125,7 +5132,8 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     await press('Compare');
     await view().getByRole('radio', { name: 'Side by side' }).waitFor();
     await check('compare', 1);
-    await tool('Data Studio');
+    await tool('Data Studio', 'Spreadsheet Studio');
+    await press('Compare two files');
     await check('data', 1);
     await tool('Developer Tools');
     await check('json-studio', 1);
@@ -5530,6 +5538,7 @@ const expected = `
   objects trust signing convert scan forms build share batch transfer jobs credit prepare ask foresee collide squeeze
   languages models review reviewing comparing printing assembling tables webpage markdown write outside grids
   studio drawings papers device profiles jam clips access tool-bars small-window json-studio system-care developer-tools text-base64 developer-files data-studio updates reviewed-ledger email-sandbox
+  studio-budget workbook-edit workbook-fill workbook-layout workbook-live-layout workbook-million sheet-window spreadsheet-calculate spreadsheet-compare spreadsheet-print spreadsheet-repeat spreadsheet-rules spreadsheet-summary spreadsheet-tidy spreadsheet-visible
   document-formatting document-letter document-letters document-random document-review document-runs document-search document-writing linked-places linked-table notes-finished notes-import notes-order notes-share old-profile quick-note reminder-restart send-to studio-design studio-starts studios-together weekly-plan workspace-opening
 `
   .trim()
@@ -5546,16 +5555,24 @@ const wanted = process.argv.slice(2);
 assert.equal(new Set(wanted).size, wanted.length, 'a flow was requested twice');
 const unknown = wanted.filter((n) => !Object.hasOwn(flows, n));
 assert.deepEqual(unknown, [], 'there are no such flows');
-const list = Object.keys(flows).filter((n) => !wanted.length || wanted.includes(n));
+let list = Object.keys(flows).filter((n) => !wanted.length || wanted.includes(n));
+// CI can split the flows into the ones that may share the runner and the timing-sensitive studio flow.
+// Without the setting, every requested flow still runs, as it does for a local run.
+const partition = process.env.FF_FLOW_PARTITION ?? '';
+assert.ok(['', 'functional', 'studio'].includes(partition), `unknown flow partition ${partition}`);
+if (partition === 'functional') list = list.filter((n) => n !== 'studio');
+if (partition === 'studio') list = list.filter((n) => n === 'studio');
+const workers = process.env.FF_UI_WORKERS === undefined || process.env.FF_UI_WORKERS === '' ? 2 : Number(process.env.FF_UI_WORKERS);
+assert.ok(Number.isInteger(workers) && workers >= 1 && workers <= 8, 'the browser worker count must be an integer from 1 to 8');
 const first = Number(process.env.FF_PORT) || 4820;
 if (process.env.FF_ALONE) {
   assert.equal(list.length, 1, 'an isolated run needs exactly one flow');
   await one([list[0], flows[list[0]]], first);
 } else {
-  // Two at a time keeps timing realistic on small machines.
+  // Two at a time keeps timing realistic on small machines, unless CI sets FF_UI_WORKERS.
   let next = 0;
   await Promise.all(
-    [0, 1].map(async () => {
+    Array.from({ length: Math.min(workers, Math.max(list.length, 1)) }, async () => {
       while (next < list.length) {
         const i = next++;
         // Added after the wait: another loop counts into the same total meanwhile.

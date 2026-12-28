@@ -62,6 +62,28 @@ it('keeps the sidebar button beside the name, apart from the places', async () =
   }
 });
 
+it('gives a spreadsheet the width of the sidebar and the choice back afterwards', async () => {
+  const before = settings.sidebarCollapsed;
+  settings.sidebarCollapsed = false;
+  const wide = vi
+    .spyOn(window, 'matchMedia')
+    .mockImplementation(() => Object.assign(new EventTarget(), { matches: false }) as MediaQueryList);
+  tabs.push({ id: 'cells', kind: 'tool', title: 'Orders.xlsx', tool: 'data-studio', files: [] });
+  activeId.value = 'cells';
+  const w = shallowMount(App);
+  try {
+    expect(w.get('.app').classes()).toContain('collapsed');
+    expect(w.find('nav.side .brand button').exists()).toBe(false);
+    activeId.value = 'home';
+    await w.vm.$nextTick();
+    expect(w.get('.app').classes()).not.toContain('collapsed');
+  } finally {
+    w.unmount();
+    wide.mockRestore();
+    settings.sidebarCollapsed = before;
+  }
+});
+
 it('keeps focus between visible enabled native and custom stops', async () => {
   const w = mount(ModalDialog, {
     attachTo: document.body,

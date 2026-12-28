@@ -56,6 +56,22 @@ pub(crate) fn validate_job(kind: &str, grant: Option<&Allowed>) -> Result<()> {
     }
 }
 
+/// Refuses what would need more memory than is free.
+fn room(file: &FileRef, factor: u64) -> Result<()> {
+    let size = file.identity.len.div_ceil(1 << 20);
+    let need = size.saturating_mul(factor).saturating_add(64);
+    if let Some(free) = ff_jobs::memory::free() {
+        let available = free.saturating_sub(128);
+        if need > available {
+            return Err(FfError::MemoryBudget {
+                needed_mib: need,
+                budget_mib: available,
+            });
+        }
+    }
+    Ok(())
+}
+
 impl Broker {
     pub(crate) fn table_worker(&self, handle: &str, file: &FileRef, preview: bool) -> Result<Arc<Viewer>> {
         let factor = workbook_factor(&file.path)
@@ -66,18 +82,10 @@ impl Broker {
         // The ODS adapter parses the archive even for a first-window preview.
         let opening_ods =
             !jobs.contains_key(handle) && file.path.extension().is_some_and(|s| s.eq_ignore_ascii_case("ods"));
-        if !preview || opening_ods {
-            let size = file.identity.len.div_ceil(1 << 20);
-            let need = size.saturating_mul(factor).saturating_add(64);
-            if let Some(free) = ff_jobs::memory::free() {
-                let available = free.saturating_sub(128);
-                if need > available {
-                    return Err(FfError::MemoryBudget {
-                        needed_mib: need,
-                        budget_mib: available,
-                    });
-                }
-            }
+        // A workbook that is in memory already must stay usable when other programs take the rest.
+        let loaded = jobs.get(handle).is_some_and(|w| w.loaded());
+        if !loaded && (!preview || opening_ods) {
+            room(file, factor)?;
         }
         if jobs.len() >= 24 && !jobs.contains_key(handle) {
             return Err(FfError::invalid("Close another workbook first."));
@@ -205,6 +213,11 @@ impl Broker {
             _ => return Err(FfError::PermissionDenied),
         };
         let live = if kind == "table.save" {
+            // A larger workbook is written while it is read. A smaller one is taken apart in memory, and running out
+            // of it there would cost the changes.
+            if file.identity.len <= 32 << 20 {
+                room(&file, workbook_factor(&file.path).unwrap_or(16))?;
+            }
             Some(self.table_worker(handle, &file, false)?)
         } else {
             None

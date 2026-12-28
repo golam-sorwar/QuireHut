@@ -1,6 +1,7 @@
 import { mount, flushPromises } from '@vue/test-utils';
 import { it, expect, vi } from 'vitest';
 import { savers, unsaved } from '@/lib/store';
+import { AppError } from '@/lib/bridge';
 import LargeWorkbook from '@/spreadsheet/LargeWorkbook.vue';
 const call = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/bridge', async (real) => ({ ...(await real<typeof import('@/lib/bridge')>()), call }));
@@ -618,4 +619,39 @@ it('says that a workbook is opening until it takes keys', async () => {
   }
   expect(said()).toBe('Saved');
   slow.unmount();
+});
+
+it('offers the recovery copy at once when the program that held the changes ended', async () => {
+  const w = await openCell('Cork', null, 'tab');
+  const usual = call.getMockImplementation()!;
+  const kept = new Map<string, unknown>();
+  let gone = false;
+  call.mockImplementation(async (name, ask) => {
+    const { act, sheet, revision, ...data } = ask.params;
+    if (ask.kind === 'sheet.draft') {
+      if (act === 'save') kept.set(sheet, data);
+      else if (act === 'clear') kept.delete(sheet);
+      return act === 'read' ? (kept.get(sheet) ?? null) : true;
+    }
+    if (gone && revision) throw new AppError({ code: 'invalidRequest', detail: 'The workbook session changed. Reopen it.' });
+    if (ask.kind === 'table.draft')
+      return { version: ask.params.version, edits: [{ row: 1, column: 1, kind: 'text', value: 'Dublin' }], steps: [] };
+    return usual(name, ask);
+  });
+  vi.useFakeTimers();
+  try {
+    await w.get('[role=grid]').trigger('keydown', { key: 'Delete' });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(kept.has('List')).toBe(true);
+    gone = true;
+    await w.get('[role=grid]').trigger('keydown', { key: 'Delete' });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(w.text()).toContain('Restore workbook edits?');
+    expect(kept.has('List')).toBe(true);
+    w.unmount();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(kept.has('List')).toBe(true);
+  } finally {
+    vi.useRealTimers();
+  }
 });

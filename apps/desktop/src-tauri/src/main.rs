@@ -1,6 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 //! The desktop window. Everything it can do goes through the broker's typed commands.
+mod browser;
+mod browser_process;
 mod capture;
+mod features;
 mod preview;
 mod shell;
 mod start_quiet;
@@ -184,6 +187,9 @@ fn main() {
     if !std::path::Path::new("/dev/dri").exists() && std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
         std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
     }
+    if browser_process::dispatch() {
+        return;
+    }
     let files = arguments(std::env::args_os(), std::env::current_dir().unwrap_or_default());
     let builder = initial_state(tauri::Builder::default(), files);
     #[cfg(target_os = "linux")]
@@ -213,6 +219,7 @@ fn main() {
             let paths = app.path();
             let worker =
                 std::env::current_exe()?.with_file_name(format!("quirehut-worker{}", std::env::consts::EXE_SUFFIX));
+            app.manage(Arc::new(browser_process::DesktopFeatures::new(paths.app_config_dir()?)));
             let places = Places {
                 worker,
                 config: paths.app_config_dir()?,
@@ -251,6 +258,8 @@ fn main() {
             _ => {}
         })
         .invoke_handler(tauri::generate_handler![
+            browser_process::manage_features,
+            browser_process::open_browser,
             start_quiet::quiet_start,
             call,
             pixels,
@@ -291,7 +300,10 @@ fn main() {
                 api.prevent_exit();
             }
         }
-        tauri::RunEvent::Exit => app.state::<Arc<Broker>>().close(),
+        tauri::RunEvent::Exit => {
+            app.state::<Arc<browser_process::DesktopFeatures>>().close();
+            app.state::<Arc<Broker>>().close();
+        }
         _ => {}
     });
 }

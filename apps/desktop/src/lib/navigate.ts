@@ -59,7 +59,7 @@ export function familyOf(id: string, group: string): Family {
   if (id === 'notes') return 'Productivity';
   if (id === 'files' || id === 'copy-files') return 'Files';
   if (id === 'capture') return 'Capture';
-  if (id === 'developer-tools') return 'Developer';
+  if (id === 'developer-tools' || id === 'browser') return 'Developer';
   if (id === 'system-care') return 'System';
   if (id === 'batch') return 'Batch';
   if (id === 'markdown-studio' || id === 'markdown-to-pdf' || id === 'pdf-to-markdown') return 'Markdown';

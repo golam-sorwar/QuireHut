@@ -5,6 +5,7 @@ import { appendFileSync, readFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { readJobLog } from './job-log.mjs';
+import { backoffSeconds } from './ci-recover.mjs';
 
 const repository = 'golam-sorwar/QuireHut';
 // Before GitHub expands run-name, a new run may only have the workflow's name.
@@ -88,7 +89,7 @@ function assertNoCollision(jobs, jobId, artifacts, attempt) {
   }
 }
 
-export async function prepare(env, { get, post, verify, checkDraft, wait, planRetry, report }) {
+export async function prepare(env, { get, post, verify, checkDraft, wait, planRetry, report, random = Math.random }) {
   prerequisites(env);
   const { GITHUB_SHA: sha, RELEASE_VERSION: version } = env;
   const tag = 'v' + version;
@@ -235,7 +236,7 @@ export async function prepare(env, { get, post, verify, checkDraft, wait, planRe
       const { jobId, delaySeconds } = await retry(r, list);
       if (mode === 'draft') {
         // Only the controller's own draft may retry, before any write, on unchanged evidence.
-        await pause(delaySeconds * 1000);
+        await pause(backoffSeconds(delaySeconds, random) * 1000);
         const fresh = await current(workflow, id);
         ok(
           fresh.display_title === title &&
@@ -476,7 +477,7 @@ export function github({ run = execFileSync, pause = sleep, now = Date.now } = {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const { planRetry } = await import('./ci-recover.mjs');
+  const { backoffSeconds, planRetry } = await import('./ci-recover.mjs');
   const { get, post } = github();
   const report = (line) => {
     appendFileSync(process.env.GITHUB_STEP_SUMMARY, line + '\n');

@@ -37,6 +37,8 @@ env:
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_PROFILE_TEST_DEBUG: "0"
   CARGO_INCREMENTAL: "0"
+  # The app supports macOS 12.0 (minimumSystemVersion). A newer runner image must not raise that floor.
+  MACOSX_DEPLOYMENT_TARGET: "12.0"
 # Only a run started by hand on main saves caches. Everything else reads them, so a
 # pull request takes no space from the entries that main and the releases need.
 jobs:
@@ -66,6 +68,11 @@ jobs:
     if: github.event_name != 'pull_request' || (github.event.action == 'labeled' && github.event.label.name == 'ci:run' && github.event.pull_request.draft == false)
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    # Admission control reads the pull request and earlier runs. It never writes.
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
     outputs:
       route: ${{ steps.paths.outputs.route }}
       profile: ${{ steps.profile.outputs.key }}
@@ -74,8 +81,10 @@ jobs:
       app: ${{ steps.paths.outputs.app }}
       site: ${{ steps.paths.outputs.site }}
       packages: ${{ steps.paths.outputs.packages }}
+      os_targets: ${{ steps.paths.outputs.os_targets }}
+      heavy: ${{ steps.paths.outputs.heavy }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           # A pull request checkout is the merge commit and its two parents.
@@ -85,16 +94,84 @@ jobs:
         env:
           EXPECTED_SHA: ${{ inputs.expected_sha }}
           BASE: ${{ github.event.pull_request.base.sha }}
+          CI_FULL_LABEL: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:full') }}
         run: |
           set -euo pipefail
           if [[ -n "$EXPECTED_SHA" ]]; then
             [[ "$GITHUB_REF" == refs/heads/main && "$GITHUB_SHA" == "$EXPECTED_SHA" ]] || exit 1
           fi
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            # The event can name an older base after main advances. The first parent of the merge is the base
+            # that was actually merged, so only the changes of the pull request are selected.
+            if git rev-parse --verify -q 'HEAD^2' >/dev/null; then
+              BASE='HEAD^1'
+            else
+              git cat-file -e "${BASE}^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$BASE"
+            fi
+            # Only plain changes of regular files can narrow the systems. A deletion, a mode change, a symbolic
+            # link, a submodule or anything else keeps every system and every step.
+            CI_DIFF_UNSAFE=true
+            # The raw list is read from a file, because a command substitution would drop its NUL separators.
+            if git diff --no-renames --raw -z "$BASE" HEAD > "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/scope-raw"; then
+              CI_DIFF_UNSAFE=false
+              while IFS= read -r -d '' meta && IFS= read -r -d '' path; do
+                src_mode=${meta%% *}; src_mode=${src_mode#:}; read -r _ dst_mode _ _ status <<< "$meta"
+                if [[ "$status" != A && "$status" != M ]] || [[ "$dst_mode" != 100644 && "$dst_mode" != 100755 ]]; then
+                  CI_DIFF_UNSAFE=true
+                elif [[ "$status" == M && "$src_mode" != "$dst_mode" ]]; then
+                  CI_DIFF_UNSAFE=true
+                fi
+              done < "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/scope-raw"
+            fi
+            CI_FULL=false
+            [[ "${CI_FULL_LABEL:-}" != true ]] || CI_FULL=true
+            export CI_DIFF_UNSAFE CI_FULL
             git diff --no-renames --name-only -z "$BASE" HEAD | node .github/ci-scope.mjs >> "$GITHUB_OUTPUT"
           else
-            printf 'app=true\nsite=true\npackages=all\nroute=full\n' >> "$GITHUB_OUTPUT"
+            printf 'app=true\nsite=true\npackages=all\nroute=full\nos_targets=all\nheavy=run\n' >> "$GITHUB_OUTPUT"
           fi
+      # Admission control reads the pull request and earlier runs. It writes nothing, and the scope job keeps
+      # its read-only access to the contents. Only a first attempt requested by the label ci:run can be refused.
+      - name: Decide pull request admission
+        id: admission
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_ACTION: ${{ github.event.action }}
+          EVENT_LABEL: ${{ github.event.label.name }}
+        run: node .github/ci-admission.mjs
+      - name: Decide pull request admission (declined_same_sha_code_fail)
+        if: steps.admission.outputs.admission_status == 'declined_same_sha_code_fail'
+        run: exit 1
+      - name: Decide pull request admission (declined_dirty)
+        if: steps.admission.outputs.admission_status == 'declined_dirty'
+        run: exit 1
+      - name: Decide pull request admission (declined_mergeability_pending)
+        if: steps.admission.outputs.admission_status == 'declined_mergeability_pending'
+        run: exit 1
+      - name: Decide pull request admission (declined_depends_on)
+        if: steps.admission.outputs.admission_status == 'declined_depends_on'
+        run: exit 1
+      - name: Decide pull request admission (declined_draft)
+        if: steps.admission.outputs.admission_status == 'declined_draft'
+        run: exit 1
+      - name: Decide pull request admission (declined_history_unreadable)
+        if: steps.admission.outputs.admission_status == 'declined_history_unreadable'
+        run: exit 1
+      - name: Stop when the admission decision could not be recorded
+        if: steps.admission.outcome == 'failure' && steps.admission.outputs.admission_status == ''
+        run: exit 1
+      - name: Record the selected checks
+        if: always()
+        env:
+          ROUTE: ${{ steps.paths.outputs.route }}
+          OS_TARGETS: ${{ steps.paths.outputs.os_targets }}
+          PACKAGES: ${{ steps.paths.outputs.packages }}
+          ADMISSION: ${{ steps.admission.outputs.admission_status }}
+        run: |
+          count=0
+          case "$PACKAGES" in all | none | '') count=0 ;; *) read -r -a names <<< "$PACKAGES"; count=${#names[@]} ;; esac
+          printf '{"route":"%s","os_targets":"%s","packages_count":%s,"admission_status":"%s"}\n' "$ROUTE" "$OS_TARGETS" "$count" "${ADMISSION:-admitted}" >> "$GITHUB_STEP_SUMMARY"
       - name: Identify the dependency configuration independently of the app version
         id: profile
         run: |
@@ -119,6 +196,8 @@ jobs:
           NODE
       - name: Repository rules and routing tests
         run: |
+          # This job does not install the pinned compiler. Packaging tests use the runner's default compiler.
+          unset RUSTUP_TOOLCHAIN
           node scripts/rules.mjs
           node scripts/check-agent-docs.mjs
           node --test .github/*.test.mjs tests/fixtures/*.test.mjs
@@ -138,16 +217,16 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: pnpm/action-setup@v6
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with: { version: 12 }
       # This action always saves what it did not find, so it looks after the packages on main alone.
       # Other runs read the same entry with the two steps below.
       - &node
         id: node
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
           cache: ${{ github.ref == 'refs/heads/main' && 'pnpm' || '' }}
@@ -163,7 +242,7 @@ jobs:
         name: Read the pnpm packages of main
         id: packages
         if: github.ref != 'refs/heads/main'
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.store.outputs.path }}
           key: node-cache-${{ runner.os }}-${{ runner.arch == 'ARM64' && 'arm64' || 'x64' }}-pnpm-${{ hashFiles('apps/desktop/pnpm-lock.yaml') }}
@@ -192,7 +271,7 @@ jobs:
           tar -cf "$RUNNER_TEMP/frontend.tar" -C apps/desktop dist
           echo "name=frontend-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
           echo "digest=$(sha256sum "$RUNNER_TEMP/frontend.tar" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: needs.scope.outputs.route != 'mac' && needs.scope.outputs.route != 'frontend-tests'
         with:
           name: ${{ steps.bundle.outputs.name }}
@@ -205,43 +284,232 @@ jobs:
           echo "### Preflight (${{ job.status }})" >> "$GITHUB_STEP_SUMMARY"
           echo "- Commit: \`${{ github.sha }}\`" >> "$GITHUB_STEP_SUMMARY"
           echo "- Event: \`${{ github.event_name }}\`" >> "$GITHUB_STEP_SUMMARY"
-  # The Mac runs its lints at the end of its test job. Two Macs at once often have to be waited for.
-  # Linux keeps no libraries here: it ends well before the tests without, and space is scarce.
-  lint:
+  # The Mac runs its lints in its test job, before the build and the tests. Two Macs at once often have to be waited for.
+  # Linux and Windows lint in separate jobs, so the fast Linux lint and the Clippy run for the other systems can
+  # stop the tests before a runner is taken, while a slow Windows lint holds nothing back.
+  lint-linux:
     if: needs.scope.outputs.route == 'full' && needs.scope.outputs.app == 'true'
     needs: [scope, preflight]
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: ubuntu-24.04, features: --features ff-worker/heif }
-          - { os: windows-2022, features: '' }
-    runs-on: ${{ matrix.os }}
+    # The name stays the one the publication gate requires.
+    name: lint (ubuntu-24.04, --features ff-worker/heif)
+    runs-on: ubuntu-24.04
     defaults:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: rustup toolchain install 1.100.1 --profile minimal --component clippy
+      # env.ImageOS is not a workflow variable. The runner sets it, so a step copies it before any cache key uses it.
+      - &runner-image
+        name: Record the runner image
+        shell: bash
+        run: |
+          echo "ImageOS=${ImageOS:-unknown}" >> "$GITHUB_ENV"
+          {
+            echo "### Runner image"
+            echo "- ImageOS: \`${ImageOS:-unknown}\`"
+            echo "- RUNNER_OS: \`${RUNNER_OS:-}\`"
+            echo "- RUNNER_ARCH: \`${RUNNER_ARCH:-}\`"
+            echo "- run_attempt: \`${GITHUB_RUN_ATTEMPT}\`"
+            echo "- matrix.os: \`ubuntu-24.04\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - run: rustup toolchain install 1.100.1 --profile minimal --component clippy --component rustfmt
+      # Without an exact match the Rust action takes the newest entry that differs only in the last part of the key. It
+      # adds every file of this name to that part, and Cargo never reads this one. So after a change to the settings of
+      # the workspace a run still finds the libraries that stayed the same, and main stores a new entry.
+      - &rust-settings
+        name: Add the settings of the workspace to the key of the Rust libraries
+        env:
+          SETTINGS: ${{ needs.scope.outputs.profile }}
+        run: mkdir -p target/settings/.cargo && echo "# $SETTINGS" > target/settings/.cargo/config.toml
       # Cargo 1.100 groups artifacts by package. Keep the third-party ff crate while
       # excluding workspace packages that the cache action could mistake for ff-<hash>.
+      # The lints and tests of a system share an entry. The hash stands for the linkers, which every library depends on.
       - &rust-cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        if: github.job == 'test' || runner.os == 'Windows'
         id: rust
         with:
-          shared-key: ci-${{ github.job }}-${{ matrix.os }}-${{ matrix.os == 'ubuntu-24.04' && 'heif' || 'base' }}-${{ needs.scope.outputs.profile }}
+          shared-key: ci-test-ubuntu-24.04-${{ env.ImageOS || 'ubuntu-24.04' }}-heif-${{ hashFiles('.github/ci-profile.toml') }}
           cache-bin: false
           cache-targets: false
           cache-directories: |
             target/debug/build/*
             !target/debug/build/ff-*
             !target/debug/build/quirehut-desktop
-          save-if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.job == 'test' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
       - &found
         name: Look for restored Rust libraries
+        id: found
+        run: |
+          # The list above leaves our own packages out by name. Should one be stored all the same,
+          # move it outside Cargo's search path before compiling or running tests.
+          for package in target/debug/build/ff-* target/debug/build/quirehut-desktop; do
+            if [ -d "$package" ]; then
+              mkdir -p "$RUNNER_TEMP/previous-workspace"
+              mv "$package" "$RUNNER_TEMP/previous-workspace/"
+            fi
+          done
+          if [ -d target/debug/build ]; then echo "libraries=true"; else echo "libraries=false"; fi >> "$GITHUB_OUTPUT"
+      - name: Choose a package mirror
+        if: runner.os == 'Linux'
+        id: apt
+        run: bash .github/ci-linux.sh prepare libwebkit2gtk-4.1-dev libheif-dev nasm
+      - &read-packages
+        name: Read the stored Linux packages
+        if: runner.os == 'Linux'
+        id: debs
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /var/cache/apt/archives/*.deb
+          key: ${{ steps.apt.outputs.key }}
+          restore-keys: ${{ steps.apt.outputs.prefix }}
+      # Recovery knows this name, and repeats the job after an interrupted download.
+      - &install-packages
+        name: Linux libraries and checkers
+        if: runner.os == 'Linux'
+        run: bash .github/ci-linux.sh install
+      - &save-packages
+        name: Save the Linux packages
+        if: runner.os == 'Linux' && github.ref == 'refs/heads/main' && steps.debs.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /var/cache/apt/archives/*.deb
+          key: ${{ steps.debs.outputs.cache-primary-key }}
+      - if: runner.os == 'Windows'
+        run: |
+          retry() {
+            for i in 1 2 3; do
+              if "$@"; then return 0; fi
+              if [ "$i" -eq 3 ]; then return 1; fi
+              sleep 10
+            done
+          }
+          retry choco install -y nasm
+          echo "C:\Program Files\NASM" >> "$GITHUB_PATH"
+      - run: node scripts/setup.mjs
+      - name: Formatting
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: node .github/ci-report.mjs run Clippy -- cargo clippy --config .github/ci-profile.toml --locked --workspace --all-targets --features ff-worker/heif -- -D warnings
+      # The standard libraries of the other systems let this machine read the crates written only in Rust for them.
+      - name: Standard libraries of the other systems
+        run: rustup target add --toolchain 1.100.1 aarch64-apple-darwin x86_64-apple-darwin x86_64-pc-windows-msvc
+      - name: Clippy for the other systems
+        run: node scripts/platform-clippy.mjs
+      # GitHub deletes what no run has read for 7 days, and an engine takes up to 17 minutes to build. Only a
+      # release reads these. The paths and the packing are the same on Linux and Mac, so one machine finds all but
+      # the entry of Windows. The tests read the other two media engines.
+      - name: Keep the media engine for Windows in use
+        if: runner.os == 'Linux' && github.ref == 'refs/heads/main' && !cancelled()
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: vendor/ffmpeg
+          key: &media-windows media-windows-x64-ubuntu24-${{ hashFiles('packaging/engines.json', 'scripts/ffmpeg-recipe.txt') }}
+      - name: Keep the media engine for Intel Macs in use
+        if: runner.os == 'Linux' && github.ref == 'refs/heads/main' && !cancelled()
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: vendor/ffmpeg
+          key: &media-intel media-macos-intel-macos15-${{ hashFiles('packaging/engines.json', 'scripts/ffmpeg-recipe.txt') }}
+      - name: Keep the OCR engine for Linux in use
+        if: runner.os == 'Linux' && github.ref == 'refs/heads/main' && !cancelled()
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: &ocr-files |
+            vendor/tesseract/.built
+            vendor/tesseract/quirehut-tesseract*
+            vendor/tesseract/LICENSE-*
+          key: &ocr-linux ocr-ubuntu-24.04-ubuntu24-${{ needs.scope.outputs.ocr }}-${{ hashFiles('scripts/tesseract.mjs') }}
+      - name: Keep the OCR engine for Apple silicon in use
+        if: runner.os == 'Linux' && github.ref == 'refs/heads/main' && !cancelled()
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: *ocr-files
+          key: &ocr-mac ocr-macos-15-macos15-${{ needs.scope.outputs.ocr }}-${{ hashFiles('scripts/tesseract.mjs') }}
+      - name: Keep the OCR engine for Intel Macs in use
+        if: runner.os == 'Linux' && github.ref == 'refs/heads/main' && !cancelled()
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: *ocr-files
+          key: &ocr-intel ocr-macos-15-intel-macos15-${{ needs.scope.outputs.ocr }}-${{ hashFiles('scripts/tesseract.mjs') }}
+      - name: Keep the OCR engine for Windows in use
+        if: runner.os == 'Windows' && github.ref == 'refs/heads/main' && !cancelled()
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: *ocr-files
+          key: &ocr-windows ocr-windows-2022-win22-${{ needs.scope.outputs.ocr }}-${{ hashFiles('scripts/tesseract.mjs') }}
+      - name: Keep the languages and models in use
+        if: runner.os == 'Linux' && github.ref == 'refs/heads/main' && !cancelled()
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          enableCrossOsArchive: true
+          path: |
+            vendor/tesseract/tessdata
+            vendor/models
+          key: &data model-data-${{ needs.scope.outputs.data }}-${{ hashFiles('scripts/setup.mjs', 'scripts/languages.mjs', 'scripts/models.mjs', 'crates/core/src/languages.rs', 'crates/core/assets/languages.tsv', 'crates/core/assets/component*') }}
+      - name: Keep the tools for Intel Macs in use
+        if: runner.os == 'Linux' && github.ref == 'refs/heads/main' && !cancelled()
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          # The folder on the Mac, because the path is a part of what identifies the entry.
+          path: /Users/runner/work/_temp/quirehut-tools/bin
+          key: &tools mac-tools-macos-15-intel-macos15-${{ hashFiles('scripts/mac-build-tools.sh') }}
+      - &times
+        name: Write build times
+        if: always()
+        env:
+          CACHE_EXACT: ${{ steps.rust.outputs.cache-hit }}
+          CACHE_FOUND: ${{ steps.found.outputs.libraries }}
+        run: node .github/ci-report.mjs summary
+  lint-windows:
+    if: needs.scope.outputs.route == 'full' && needs.scope.outputs.app == 'true'
+    needs: [scope, preflight]
+    # The name stays the one the publication gate requires.
+    name: lint (windows-2022)
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # env.ImageOS is not a workflow variable. The runner sets it, so a step copies it before any cache key uses it.
+      - name: Record the runner image
+        shell: bash
+        run: |
+          echo "ImageOS=${ImageOS:-unknown}" >> "$GITHUB_ENV"
+          {
+            echo "### Runner image"
+            echo "- ImageOS: \`${ImageOS:-unknown}\`"
+            echo "- RUNNER_OS: \`${RUNNER_OS:-}\`"
+            echo "- RUNNER_ARCH: \`${RUNNER_ARCH:-}\`"
+            echo "- run_attempt: \`${GITHUB_RUN_ATTEMPT}\`"
+            echo "- matrix.os: \`windows-2022\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - run: rustup toolchain install 1.100.1 --profile minimal --component clippy
+      - name: Add the settings of the workspace to the key of the Rust libraries
+        env:
+          SETTINGS: ${{ needs.scope.outputs.profile }}
+        run: mkdir -p target/settings/.cargo && echo "# $SETTINGS" > target/settings/.cargo/config.toml
+      # Cargo 1.100 groups artifacts by package. Keep the third-party ff crate while
+      # excluding workspace packages that the cache action could mistake for ff-<hash>.
+      # The lints and tests of a system share an entry. The hash stands for the linkers, which every library depends on.
+      # The key keeps the ci-lint prefix of the former lint matrix, so entries stored by main stay usable.
+      # The action restores the newest entry with the same prefix when the lockfile part of the key changed.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        id: rust
+        with:
+          shared-key: ci-test-windows-2022-${{ env.ImageOS || 'windows-2022' }}-base-${{ hashFiles('.github/ci-profile.toml') }}
+          cache-bin: false
+          cache-targets: false
+          cache-directories: |
+            target/debug/build/*
+            !target/debug/build/ff-*
+            !target/debug/build/quirehut-desktop
+          save-if: ${{ github.job == 'test' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
+      - name: Look for restored Rust libraries
         id: found
         run: |
           # The list above leaves our own packages out by name. Should one be stored all the same,
@@ -268,85 +536,102 @@ jobs:
           echo "C:\Program Files\NASM" >> "$GITHUB_PATH"
       - run: node scripts/setup.mjs
       - name: Clippy
-        run: node .github/ci-report.mjs run Clippy -- cargo clippy --locked --workspace --all-targets ${{ matrix.features }} -- -D warnings
+        run: node .github/ci-report.mjs run Clippy -- cargo clippy --config .github/ci-profile.toml --locked --workspace --all-targets -- -D warnings
       # GitHub deletes what no run has read for 7 days, and an engine takes up to 17 minutes to build. Only a
       # release reads these. The paths and the packing are the same on Linux and Mac, so one machine finds all but
       # the entry of Windows. The tests read the other two media engines.
       - name: Keep the media engine for Windows in use
         if: runner.os == 'Linux' && github.ref == 'refs/heads/main' && !cancelled()
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: vendor/ffmpeg
-          key: &media-windows media-windows-x64-${{ hashFiles('scripts/ffmpeg.mjs', 'packaging/engines.json') }}
+          key:  media-windows-x64-ubuntu24-${{ hashFiles('packaging/engines.json', 'scripts/ffmpeg-recipe.txt') }}
       - name: Keep the media engine for Intel Macs in use
         if: runner.os == 'Linux' && github.ref == 'refs/heads/main' && !cancelled()
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: vendor/ffmpeg
-          key: &media-intel media-macos-intel-${{ hashFiles('scripts/ffmpeg.mjs', 'packaging/engines.json') }}
+          key:  media-macos-intel-macos15-${{ hashFiles('packaging/engines.json', 'scripts/ffmpeg-recipe.txt') }}
       - name: Keep the OCR engine for Linux in use
         if: runner.os == 'Linux' && github.ref == 'refs/heads/main' && !cancelled()
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: &ocr-files |
+          path:  |
             vendor/tesseract/.built
             vendor/tesseract/quirehut-tesseract*
             vendor/tesseract/LICENSE-*
-          key: &ocr-linux ocr-ubuntu-24.04-${{ needs.scope.outputs.ocr }}-${{ hashFiles('scripts/tesseract.mjs') }}
+          key:  ocr-ubuntu-24.04-ubuntu24-${{ needs.scope.outputs.ocr }}-${{ hashFiles('scripts/tesseract.mjs') }}
       - name: Keep the OCR engine for Apple silicon in use
         if: runner.os == 'Linux' && github.ref == 'refs/heads/main' && !cancelled()
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: *ocr-files
-          key: &ocr-mac ocr-macos-15-${{ needs.scope.outputs.ocr }}-${{ hashFiles('scripts/tesseract.mjs') }}
+          key:  ocr-macos-15-macos15-${{ needs.scope.outputs.ocr }}-${{ hashFiles('scripts/tesseract.mjs') }}
       - name: Keep the OCR engine for Intel Macs in use
         if: runner.os == 'Linux' && github.ref == 'refs/heads/main' && !cancelled()
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: *ocr-files
-          key: &ocr-intel ocr-macos-15-intel-${{ needs.scope.outputs.ocr }}-${{ hashFiles('scripts/tesseract.mjs') }}
+          key:  ocr-macos-15-intel-macos15-${{ needs.scope.outputs.ocr }}-${{ hashFiles('scripts/tesseract.mjs') }}
       - name: Keep the OCR engine for Windows in use
         if: runner.os == 'Windows' && github.ref == 'refs/heads/main' && !cancelled()
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: *ocr-files
-          key: &ocr-windows ocr-windows-2022-${{ needs.scope.outputs.ocr }}-${{ hashFiles('scripts/tesseract.mjs') }}
+          key:  ocr-windows-2022-win22-${{ needs.scope.outputs.ocr }}-${{ hashFiles('scripts/tesseract.mjs') }}
       - name: Keep the languages and models in use
         if: runner.os == 'Linux' && github.ref == 'refs/heads/main' && !cancelled()
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           enableCrossOsArchive: true
           path: |
             vendor/tesseract/tessdata
             vendor/models
-          key: &data model-data-${{ needs.scope.outputs.data }}-${{ hashFiles('scripts/setup.mjs', 'scripts/languages.mjs', 'scripts/models.mjs', 'crates/core/src/languages.rs', 'crates/core/assets/languages.tsv', 'crates/core/assets/component*') }}
+          key:  model-data-${{ needs.scope.outputs.data }}-${{ hashFiles('scripts/setup.mjs', 'scripts/languages.mjs', 'scripts/models.mjs', 'crates/core/src/languages.rs', 'crates/core/assets/languages.tsv', 'crates/core/assets/component*') }}
       - name: Keep the tools for Intel Macs in use
         if: runner.os == 'Linux' && github.ref == 'refs/heads/main' && !cancelled()
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           # The folder on the Mac, because the path is a part of what identifies the entry.
           path: /Users/runner/work/_temp/quirehut-tools/bin
-          key: &tools mac-tools-macos-15-intel-${{ hashFiles('scripts/mac-build-tools.sh') }}
-      - &times
-        name: Write build times
+          key:  mac-tools-macos-15-intel-macos15-${{ hashFiles('scripts/mac-build-tools.sh') }}
+      - name: Write build times
         if: always()
         env:
           CACHE_EXACT: ${{ steps.rust.outputs.cache-hit }}
           CACHE_FOUND: ${{ steps.found.outputs.libraries }}
         run: node .github/ci-report.mjs summary
+  # Preflight builds and tests the page on Ubuntu. A change to the page alone starts no other job on macOS and
+  # Windows, so its tests run there as well. The full route already runs them inside its test jobs.
   frontend:
     needs: [scope, preflight]
     if: needs.scope.outputs.route == 'frontend' || needs.scope.outputs.route == 'frontend-tests'
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, windows-2022]
-    runs-on: ${{ matrix.os }}
+        include:
+          - { os: macos-15, fallback_os: macos-26 }
+          - { os: windows-2022, fallback_os: windows-2022 }
+    name: frontend (${{ matrix.os }})
+    runs-on: ${{ github.run_attempt == '1' && matrix.os || matrix.fallback_os }}
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
-      - uses: pnpm/action-setup@v6
+      # env.ImageOS is not a workflow variable. The runner sets it, so a step copies it before any cache key uses it.
+      - name: Record the runner image
+        shell: bash
+        run: |
+          echo "ImageOS=${ImageOS:-unknown}" >> "$GITHUB_ENV"
+          {
+            echo "### Runner image"
+            echo "- ImageOS: \`${ImageOS:-unknown}\`"
+            echo "- RUNNER_OS: \`${RUNNER_OS:-}\`"
+            echo "- RUNNER_ARCH: \`${RUNNER_ARCH:-}\`"
+            echo "- run_attempt: \`${GITHUB_RUN_ATTEMPT}\`"
+            echo "- matrix.os: \`${{ matrix.os }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with: { version: 12 }
       - *node
       - *pnpm-store
@@ -355,8 +640,14 @@ jobs:
         working-directory: apps/desktop
 
   test:
-    needs: [scope, preflight]
-    if: needs.scope.outputs.app == 'true' && needs.scope.outputs.route != 'frontend-tests'
+    needs: [scope, preflight, lint-linux]
+    # A skipped Linux lint only lets the tests run when the route does not lint on Linux. A failed or cancelled
+    # lint stops every test job, so no runner is taken for tests that a lint has already refused.
+    if: >-
+      ${{ !cancelled() && needs.scope.result == 'success' && needs.preflight.result == 'success' &&
+        needs.scope.outputs.app == 'true' && needs.scope.outputs.route != 'frontend-tests' &&
+        (needs['lint-linux'].result == 'success' ||
+          (needs['lint-linux'].result == 'skipped' && needs.scope.outputs.route != 'full')) }}
     # Keep production matrix field order stable. The publication gate checks the complete job names.
     strategy:
       fail-fast: false
@@ -364,45 +655,66 @@ jobs:
         include: >-
           ${{ fromJSON(
             needs.scope.outputs.route == 'mac' &&
-              '[{"os":"macos-15","heif":false,"media":"macos-apple-silicon"}]' ||
-            needs.scope.outputs.route == 'frontend' &&
-              '[{"os":"ubuntu-24.04","heif":true,"media":"linux-x64"}]' ||
-              '[{"os":"ubuntu-24.04","heif":true,"media":"linux-x64"},{"os":"macos-15","heif":false,"media":"macos-apple-silicon"},{"os":"windows-2022","heif":false}]'
+              '[{"os":"macos-15","fallback_os":"macos-26","heif":false,"media":"macos-apple-silicon"}]' ||
+            (needs.scope.outputs.route == 'frontend' || needs.scope.outputs.os_targets == 'linux') &&
+              '[{"os":"ubuntu-24.04","fallback_os":"ubuntu-24.04","heif":true,"media":"linux-x64"}]' ||
+              '[{"os":"ubuntu-24.04","fallback_os":"ubuntu-24.04","heif":true,"media":"linux-x64"},{"os":"macos-15","fallback_os":"macos-26","heif":false,"media":"macos-apple-silicon"},{"os":"windows-2022","fallback_os":"windows-2022","heif":false}]'
           ) }}
-    runs-on: ${{ matrix.os }}
+    name: test (${{ matrix.os }}, ${{ matrix.heif }}${{ matrix.media && format(', {0}', matrix.media) || '' }})
+    runs-on: ${{ github.run_attempt == '1' && matrix.os || matrix.fallback_os }}
     env:
       FEATURES: ${{ matrix.heif && '--features ff-worker/heif' || '' }}
     defaults:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: pnpm/action-setup@v6
+      - *runner-image
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with: { version: 12 }
       - *node
       - *pnpm-store
       - *pnpm-packages
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
       - run: rustup toolchain install 1.100.1 --profile minimal ${{ runner.os == 'macOS' && '--component clippy' || '' }}
-      # An entry is only stored under a new key. The Rust action adds every file of this name to the last part of
-      # the key. So the Mac still starts from its entry without the libraries of the lints, and stores one with them.
-      # Cargo never reads this file.
-      - name: Tell the entry with the libraries of the lints from the one without
-        if: runner.os == 'macOS'
-        run: mkdir -p target/lints/.cargo && echo '# This entry holds the libraries of the lints' > target/lints/.cargo/config.toml
-      - *rust-cache
-      - *found
+      - name: Add the settings of the workspace to the key of the Rust libraries
+        env:
+          SETTINGS: ${{ needs.scope.outputs.profile }}
+        run: mkdir -p target/settings/.cargo && echo "# $SETTINGS" > target/settings/.cargo/config.toml
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        id: rust
+        with:
+          shared-key: ci-test-${{ matrix.os }}-${{ env.ImageOS || matrix.os }}-${{ matrix.os == 'ubuntu-24.04' && 'heif' || 'base' }}-${{ hashFiles('.github/ci-profile.toml') }}
+          cache-bin: false
+          cache-targets: false
+          cache-directories: |
+            target/debug/build/*
+            !target/debug/build/ff-*
+            !target/debug/build/quirehut-desktop
+          save-if: ${{ github.job == 'test' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
+      - name: Look for restored Rust libraries
+        id: found
+        run: |
+          # The list above leaves our own packages out by name. Should one be stored all the same,
+          # move it outside Cargo's search path before compiling or running tests.
+          for package in target/debug/build/ff-* target/debug/build/quirehut-desktop; do
+            if [ -d "$package" ]; then
+              mkdir -p "$RUNNER_TEMP/previous-workspace"
+              mv "$package" "$RUNNER_TEMP/previous-workspace/"
+            fi
+          done
+          if [ -d target/debug/build ]; then echo "libraries=true"; else echo "libraries=false"; fi >> "$GITHUB_OUTPUT"
       - name: Read the nextest archive
         id: nextest
         if: needs.scope.outputs.packages != 'none'
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/nextest.tar.gz
-          key: nextest-${{ runner.os }}-${{ runner.arch }}-${{ env.NEXTEST_VERSION }}
+          key: nextest-${{ runner.os }}-${{ runner.arch }}-${{ env.ImageOS || matrix.os }}-${{ env.NEXTEST_VERSION }}
       - name: Test runner
         if: needs.scope.outputs.packages != 'none'
         run: |
@@ -428,18 +740,21 @@ jobs:
           echo "NEXTEST_BIN=$runner" >> "$GITHUB_ENV"
       - name: Save the nextest archive
         if: github.ref == 'refs/heads/main' && steps.nextest.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/nextest.tar.gz
           key: ${{ steps.nextest.outputs.cache-primary-key }}
-      - name: Linux libraries and checkers
+      - name: Choose a package mirror
         if: runner.os == 'Linux'
+        id: apt
         run: |
-          sudo apt-get -o Acquire::Retries=3 update
-          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends libwebkit2gtk-4.1-dev libheif-dev libheif-examples libheif-plugin-x265 libheif-plugin-libde265 libheif-plugin-aomdec nasm qpdf poppler-utils openssl \
+          bash .github/ci-linux.sh prepare libwebkit2gtk-4.1-dev libheif-dev libheif-examples libheif-plugin-x265 libheif-plugin-libde265 libheif-plugin-aomdec nasm qpdf poppler-utils openssl \
             meson ninja-build ffmpeg sane-utils tesseract-ocr tesseract-ocr-por tesseract-ocr-spa tesseract-ocr-ben tesseract-ocr-eng tesseract-ocr-osd \
             libreoffice-writer libreoffice-calc libreoffice-impress libreoffice-draw fonts-liberation \
             fonts-dejavu-core fonts-noto-core fonts-noto-color-emoji fonts-ipafont-gothic fonts-wqy-zenhei
+      - *read-packages
+      - *install-packages
+      - *save-packages
       # Cargo and the media engine need these. The checkers that only tests use are installed while Cargo builds.
       - name: Compiler tools
         if: runner.os != 'Linux'
@@ -496,18 +811,18 @@ jobs:
           fi
       - run: node scripts/setup.mjs
       # The engine for Windows is built and tried by the release workflow.
-      - if: matrix.media
+      - if: matrix.media && needs.scope.outputs.heavy != 'skip'
         name: The media engine, unless it was built before
         id: media
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: vendor/ffmpeg
-          key: media-${{ matrix.media }}-${{ hashFiles('scripts/ffmpeg.mjs', 'packaging/engines.json') }}
-      - if: matrix.media
+          key: media-${{ matrix.media }}-${{ env.ImageOS || matrix.os }}-${{ hashFiles('packaging/engines.json', 'scripts/ffmpeg-recipe.txt') }}
+      - if: matrix.media && needs.scope.outputs.heavy != 'skip'
         run: node scripts/ffmpeg.mjs && echo "FF_NEEDS_MEDIA=1" >> "$GITHUB_ENV"
       - name: Keep the engine build log after a failure
         if: failure()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: engine-log-${{ matrix.os }}-${{ github.run_attempt }}
           path: vendor/logs/
@@ -515,7 +830,7 @@ jobs:
           retention-days: 7
       - name: Save the media engine
         if: matrix.media && github.ref == 'refs/heads/main' && steps.media.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: vendor/ffmpeg
           key: ${{ steps.media.outputs.cache-primary-key }}
@@ -524,7 +839,7 @@ jobs:
         working-directory: apps/desktop
       # Compared for one commit, Linux and Mac built the same files. Windows was not compared and builds its own page.
       - if: runner.os != 'Windows' && needs.preflight.outputs.frontend != ''
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ needs.preflight.outputs.frontend }}
           path: ${{ runner.temp }}
@@ -548,7 +863,7 @@ jobs:
           pnpm test
           cd ../.. && node --test tests/fixtures/packaging.test.mjs
       - name: Prepare the two local models exercised by integration tests
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && needs.scope.outputs.heavy != 'skip'
         run: |
           node scripts/models.mjs bundle "$RUNNER_TEMP/test-models" en-de restore
           echo "FF_COMPONENT_TESTS=$RUNNER_TEMP/test-models" >> "$GITHUB_ENV"
@@ -595,13 +910,37 @@ jobs:
           rm -f /mingw64/bin/pdftotext.exe /ucrt64/bin/pdftotext.exe
           # Each of these packages stops working for a while when its download is replaced.
           retry choco install -y libreoffice-still || retry choco install -y libreoffice-fresh
+      # The lints take minutes and the tests most of an hour, so a lint that fails stops the job here. A build
+      # that fails later still fails the job, and so does a failed test.
+      - name: Clippy
+        if: runner.os == 'macOS' && needs.scope.outputs.route == 'full'
+        run: node .github/ci-report.mjs run Clippy -- cargo clippy --config .github/ci-profile.toml --locked --workspace --all-targets -- -D warnings
+      - name: Browser for complete workflows, unless it was kept before
+        id: browser
+        if: runner.os == 'Linux' && needs.scope.outputs.heavy != 'skip'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ env.PLAYWRIGHT_VERSION }}
       # Built on its own first, as it is released: the tests turn on features that would hide a mistake here.
+      # Always the whole workspace: tests start programs of other packages, and the features name one of them.
       - name: Build the programs
         id: programs
+        if: runner.os != 'Linux'
         run: node .github/ci-report.mjs run "Build the programs" -- cargo build --config .github/ci-profile.toml --locked --workspace --timings $FEATURES
+      # On Linux the browser is prepared while Cargo builds. The browser preparation never invokes Cargo,
+      # and it starts only after the Linux packages are installed. Recovery may repeat this step only for a temporary download failure.
+      - name: Build the programs and prepare the browser
+        id: programs-linux
+        if: runner.os == 'Linux'
+        env:
+          PACKAGES: ${{ needs.scope.outputs.packages }}
+          HEAVY: ${{ needs.scope.outputs.heavy }}
+          BROWSER_CACHE_HIT: ${{ steps.browser.outputs.cache-hit }}
+        run: node .github/ci-parallel-runner.mjs build
       # Keep the workspace feature graph intact even when executing a subset of tests.
       - name: Build the tests
-        if: needs.scope.outputs.packages != 'none'
+        if: runner.os != 'Linux' && needs.scope.outputs.packages != 'none'
         run: node .github/ci-report.mjs run "Build the tests" -- cargo test --config .github/ci-profile.toml --locked --workspace --no-run $FEATURES
       # Fails if an installation failed. It always runs, and has nothing to wait for on Linux.
       - name: Wait for the checkers
@@ -609,77 +948,23 @@ jobs:
       - name: Check fixtures before the tests
         if: runner.os != 'Linux'
         run: *fixtures
+      # Doctests and the nextest metadata run first, one after another, so no later test invokes Cargo.
+      # Independent tests then share the runner, and the timing-sensitive and memory-heavy tests run alone afterwards.
+      # Every selected test still runs, and any failure fails this step.
       - name: Rust tests
-        timeout-minutes: 45
+        timeout-minutes: 60
         env:
           # Every package, except in a pull request that cannot reach some of them. See ci-packages.mjs.
           PACKAGES: ${{ needs.scope.outputs.packages }}
-        run: |
-          chosen=()
-          case "$PACKAGES" in
-            all) ;;
-            none) echo "No Rust test depends on what changed."; exit 0 ;;
-            *)
-              [[ "$PACKAGES" =~ ^(ff-[a-z0-9-]+|quirehut-desktop)(\ (ff-[a-z0-9-]+|quirehut-desktop))*$ ]] || exit 1
-              read -r -a names <<< "$PACKAGES"
-              filter=$(printf ' | package(=%s)' "${names[@]}")
-              chosen=(-E "${filter:3}" --no-tests=warn)
-              ;;
-          esac
-          options=(--config .github/ci-profile.toml --locked --workspace $FEATURES)
-          threads=$(node -e "process.stdout.write(String(Math.min(4, require('node:os').availableParallelism())))")
-          result=0
-          node .github/ci-report.mjs run "Rust tests" -- "$NEXTEST_BIN" nextest run "${options[@]}" \
-            --config-file .github/nextest.toml --test-threads "$threads" --no-fail-fast "${chosen[@]}" || result=1
-          # Nextest does not run doctests. Keep Cargo's workspace feature set on Linux.
-          node .github/ci-report.mjs run Doctests -- cargo test "${options[@]}" --doc --no-fail-fast || result=1
-          exit "$result"
-      - name: Mixed-direction PDF rotations and extraction
-        if: needs.scope.outputs.packages != 'none'
-        run: |
-          for seed in 2 13; do
-            # The build above compiles the examples too.
-            result=$(target/debug/examples/stress crates/pdf/tests/made/arabic.pdf "$seed" 100)
-            echo "$result"
-            grep -F 'arabic.pdf: ok 100 refused 0 bad 0 ' <<< "$result"
-          done
-      - name: Interrupted batch recovery and masked CLI exports
-        run: python3 tests/fixtures/check_cli.py
-      - name: Viewer memory and restart after 600 open and close cycles
-        if: runner.os == 'macOS'
-        run: FF_PROFILE=debug node scripts/measure.mjs --long
-      - name: Atomic Mac installation and upgrade
-        if: runner.os == 'macOS'
-        run: bash tests/fixtures/check_mac_install.sh
-      - name: Reopen eight OCR exports from a known receipt
-        if: runner.os == 'macOS'
-        run: python3 tests/fixtures/check_ocr.py /System/Library/Fonts/Supplemental/Arial.ttf
-      - name: Browser for complete workflows, unless it was kept before
-        id: browser
-        if: runner.os == 'Linux'
-        uses: actions/cache/restore@v6
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ env.PLAYWRIGHT_VERSION }}
-      - name: Complete workflows in a browser
-        if: runner.os == 'Linux'
-        run: |
-          npm install --global "playwright@${PLAYWRIGHT_VERSION}"
-          playwright install --with-deps chromium
-          FF_REQUIRE_FLOWS=1 NODE_PATH="$(npm root --global)" node tests/ui/run.mjs
-          NODE_PATH="$(npm root --global)" node tests/ui/scrolling.mjs
+          HEAVY: ${{ needs.scope.outputs.heavy }}
+          BROWSER_CACHE_HIT: ${{ steps.browser.outputs.cache-hit }}
+        run: node .github/ci-parallel-runner.mjs tests
       - name: Save the browser
         if: runner.os == 'Linux' && github.ref == 'refs/heads/main' && steps.browser.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ms-playwright
           key: ${{ steps.browser.outputs.cache-primary-key }}
-      - run: node scripts/notices.mjs --check
-        if: runner.os == 'Linux'
-      # Also after a failed test, so that one run shows everything. Either failure fails the job.
-      - name: Clippy
-        if: runner.os == 'macOS' && needs.scope.outputs.route == 'full' && steps.programs.outcome == 'success' && !cancelled()
-        run: node .github/ci-report.mjs run Clippy -- cargo clippy --locked --workspace --all-targets -- -D warnings
       - *times
       - name: Write summary
         if: always()
@@ -699,12 +984,12 @@ jobs:
       contents: read
       actions: read
       checks: read
-    needs: [unlabel, scope, website, preflight, lint, frontend, test]
+    needs: [unlabel, scope, website, preflight, lint-linux, lint-windows, frontend, test]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: github.event_name == 'pull_request' && github.event.label.name != 'ci:run'
         with:
           ref: ${{ github.event.pull_request.base.sha }}
@@ -743,7 +1028,8 @@ jobs:
             ($event == "pull_request" or ($app and $site and $s.route == "full" and $s.packages == "all")) and
             (.unlabel | required($event == "pull_request")) and
             (.website | required($site)) and (.preflight | required($app)) and
-            (.lint | required($app and $s.route == "full")) and
+            (.["lint-linux"] | required($app and $s.route == "full")) and
+            (.["lint-windows"] | required($app and $s.route == "full")) and
             (.frontend | required($s.route == "frontend" or $s.route == "frontend-tests")) and
             (.test | required($app and $s.route != "frontend-tests"))
           ' <<< "$CHECKS"
@@ -773,31 +1059,9 @@ jobs:
           stored() { gh api --method GET "repos/$GITHUB_REPOSITORY/actions/caches" -f ref="$1" -f per_page=1 --jq .total_count; }
           echo "Cache entries stored now: $(stored "$GITHUB_REF") of $GITHUB_REF, $(stored refs/heads/main) of refs/heads/main." >> "$GITHUB_STEP_SUMMARY"
 
-  # An entry is stored when its job ends, so cleaning needs jobs of its own. No check waits for them, but a release
-  # waits for the end of the run. So they are short, and their steps are given up before a job runs out of time.
-  # The names begin with "caches", by which ci-recover.mjs knows that they decide nothing.
-  caches-lint:
-    needs: [scope, lint]
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && !cancelled()
-    runs-on: ubuntu-24.04
-    timeout-minutes: 3
-    continue-on-error: true
-    permissions:
-      contents: read
-      actions: write
-    steps:
-      - &cleaner
-        uses: actions/checkout@v7
-        timeout-minutes: 1
-        continue-on-error: true
-        with:
-          persist-credentials: false
-      - name: Delete replaced Rust entries of the lints
-        timeout-minutes: 1
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: node .github/ci-caches.mjs ci-lint
+  # An entry is stored when its job ends, so cleaning needs a job of its own. No check waits for it, but a release
+  # waits for the end of the run. So it is short, and its steps are given up before the job runs out of time.
+  # Its name begins with "caches", by which ci-recover.mjs knows that it decides nothing.
   caches-tests:
     needs: [scope, test]
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && !cancelled()
@@ -808,29 +1072,49 @@ jobs:
       contents: read
       actions: write
     steps:
-      - *cleaner
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          persist-credentials: false
       - name: Delete replaced Rust entries of the tests and list what is stored
         timeout-minutes: 1
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
           EXPECTED_RUST: |
-            v0-rust-ci-lint-windows-2022-base-${{ needs.scope.outputs.profile }}-
-            v0-rust-ci-test-ubuntu-24.04-heif-${{ needs.scope.outputs.profile }}-
-            v0-rust-ci-test-macos-15-base-${{ needs.scope.outputs.profile }}-
-            v0-rust-ci-test-windows-2022-base-${{ needs.scope.outputs.profile }}-
-            v0-rust-linux-x64-build-
-            v0-rust-windows-x64-build-
-            v0-rust-macos-apple-silicon-build-
-            v0-rust-macos-intel-build-
-          EXPECTED_MEDIA_LINUX: media-linux-x64-${{ hashFiles('scripts/ffmpeg.mjs', 'packaging/engines.json') }}
-          EXPECTED_MEDIA_MAC: media-macos-apple-silicon-${{ hashFiles('scripts/ffmpeg.mjs', 'packaging/engines.json') }}
-          EXPECTED_MEDIA_INTEL: *media-intel
+            v0-rust-ci-test-ubuntu-24.04-ubuntu24-heif-${{ hashFiles('.github/ci-profile.toml') }}-
+            v0-rust-ci-test-ubuntu-24.04-ubuntu26-heif-${{ hashFiles('.github/ci-profile.toml') }}-
+            v0-rust-ci-test-macos-15-macos15-base-${{ hashFiles('.github/ci-profile.toml') }}-
+            v0-rust-ci-test-macos-15-macos26-base-${{ hashFiles('.github/ci-profile.toml') }}-
+            v0-rust-ci-test-windows-2022-win22-base-${{ hashFiles('.github/ci-profile.toml') }}-
+            v0-rust-ci-test-windows-2022-win25-base-${{ hashFiles('.github/ci-profile.toml') }}-
+            v0-rust-linux-x64-build-ubuntu24-
+            v0-rust-linux-x64-build-ubuntu26-
+            v0-rust-windows-x64-build-win22-
+            v0-rust-windows-x64-build-win25-
+            v0-rust-macos-apple-silicon-build-macos15-
+            v0-rust-macos-apple-silicon-build-macos26-
+            v0-rust-macos-intel-build-macos15-
+            v0-rust-macos-intel-build-macos26-
+          EXPECTED_MEDIA_LINUX: media-linux-x64-ubuntu24-${{ hashFiles('packaging/engines.json', 'scripts/ffmpeg-recipe.txt') }}
+          EXPECTED_MEDIA_MAC: |
+            media-macos-apple-silicon-macos15-${{ hashFiles('packaging/engines.json', 'scripts/ffmpeg-recipe.txt') }}
+            media-macos-apple-silicon-macos26-${{ hashFiles('packaging/engines.json', 'scripts/ffmpeg-recipe.txt') }}
+          EXPECTED_MEDIA_INTEL: |
+            media-macos-intel-macos15-${{ hashFiles('packaging/engines.json', 'scripts/ffmpeg-recipe.txt') }}
+            media-macos-intel-macos26-${{ hashFiles('packaging/engines.json', 'scripts/ffmpeg-recipe.txt') }}
           EXPECTED_MEDIA_WINDOWS: *media-windows
           EXPECTED_OCR_LINUX: *ocr-linux
-          EXPECTED_OCR_MAC: *ocr-mac
-          EXPECTED_OCR_INTEL: *ocr-intel
+          EXPECTED_OCR_MAC: |
+            ocr-macos-15-macos15-${{ needs.scope.outputs.ocr }}-${{ hashFiles('scripts/tesseract.mjs') }}
+            ocr-macos-15-macos26-${{ needs.scope.outputs.ocr }}-${{ hashFiles('scripts/tesseract.mjs') }}
+          EXPECTED_OCR_INTEL: |
+            ocr-macos-15-intel-macos15-${{ needs.scope.outputs.ocr }}-${{ hashFiles('scripts/tesseract.mjs') }}
+            ocr-macos-15-intel-macos26-${{ needs.scope.outputs.ocr }}-${{ hashFiles('scripts/tesseract.mjs') }}
           EXPECTED_OCR_WINDOWS: *ocr-windows
           EXPECTED_DATA: *data
-          EXPECTED_TOOLS: *tools
+          EXPECTED_TOOLS: |
+            mac-tools-macos-15-intel-macos15-${{ hashFiles('scripts/mac-build-tools.sh') }}
+            mac-tools-macos-15-intel-macos26-${{ hashFiles('scripts/mac-build-tools.sh') }}
         run: node .github/ci-caches.mjs ci-test

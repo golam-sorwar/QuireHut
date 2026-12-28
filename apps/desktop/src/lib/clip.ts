@@ -1,5 +1,6 @@
 /** Short jobs whose results are only looked at: samples, and light copies for players that can't show a file. */
 import { convertFileSrc } from '@tauri-apps/api/core';
+import { nextTick } from 'vue';
 import type { FfError } from '@/bindings/FfError';
 import type { OpenedFile } from '@/bindings/OpenedFile';
 import type { Operation } from '@/bindings/Operation';
@@ -41,10 +42,12 @@ export async function brief(
     return {
       url: mediaUrl(handle),
       bytes: made.facts.bytes,
-      release: () => {
-        void call('forget', { handles: [handle] }).catch(() => undefined);
-        void dropJob(job);
-      },
+      // The player goes first. One that is still loading would ask for a file that is gone.
+      release: () =>
+        void nextTick(() => {
+          void call('forget', { handles: [handle] }).catch(() => undefined);
+          void dropJob(job);
+        }),
     };
   } catch (e) {
     void dropJob(job);

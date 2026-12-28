@@ -148,8 +148,13 @@ pub(super) enum Operation {
         name: String,
     },
     DeleteSheet,
-    HideSheet,
-    ShowSheet,
+    /// The sheet with this name. Without one it is the sheet that has the step.
+    HideSheet {
+        name: Option<String>,
+    },
+    ShowSheet {
+        name: Option<String>,
+    },
     MoveSheet {
         at: usize,
     },
@@ -323,8 +328,8 @@ fn is_sheet(op: &Operation) -> bool {
             | CopySheet { .. }
             | RenameSheet { .. }
             | DeleteSheet
-            | HideSheet
-            | ShowSheet
+            | HideSheet { .. }
+            | ShowSheet { .. }
             | MoveSheet { .. }
     )
 }
@@ -592,30 +597,88 @@ fn merge(src: &str, root: El, start: Coord, end: Coord) -> Result<String> {
             )],
         );
     }
-    let at = root
-        .children()
-        .filter(|c| c.is_element())
-        .filter(|c| {
-            matches!(
-                c.tag_name().name(),
-                "sheetData"
-                    | "sheetCalcPr"
-                    | "sheetProtection"
-                    | "protectedRanges"
-                    | "scenarios"
-                    | "autoFilter"
-                    | "sortState"
-                    | "dataConsolidate"
-                    | "customSheetViews"
-            )
-        })
-        .map(|c| c.range().end)
-        .next_back()
-        .ok_or_else(unsupported)?;
+    let at = merges_at(root)?;
     patch(
         src,
         vec![(at..at, format!(r#"<mergeCells count="1">{new}</mergeCells>"#))],
     )
+}
+/// Where the list of merged cells belongs in a sheet that has none.
+fn merges_at(root: El) -> Result<usize> {
+    let before = |c: &El| {
+        matches!(
+            c.tag_name().name(),
+            "sheetData"
+                | "sheetCalcPr"
+                | "sheetProtection"
+                | "protectedRanges"
+                | "scenarios"
+                | "autoFilter"
+                | "sortState"
+                | "dataConsolidate"
+                | "customSheetViews"
+        )
+    };
+    let parts = root.children().filter(|c| c.is_element()).filter(before);
+    parts.map(|c| c.range().end).next_back().ok_or_else(unsupported)
+}
+/// Replaces the list of merged cells of a sheet, whose cells need not be there.
+pub(crate) fn put_merges(src: &str, list: &str) -> Result<String> {
+    let doc = tree(src)?;
+    let root = doc.root_element();
+    let at = match root.kid("mergeCells") {
+        Some(old) => old.range(),
+        None => merges_at(root).map(|at| at..at)?,
+    };
+    patch(src, vec![(at, list.to_owned())])
+}
+/// Adds the colours of these steps to the style sheet and says where each one is.
+pub(crate) fn rule_fills<'a>(
+    mut styles: String,
+    steps: impl Iterator<Item = &'a Value>,
+) -> Result<(String, Vec<usize>)> {
+    let mut places = Vec::new();
+    for step in steps.filter(|s| s["op"] == "colourRule") {
+        let (next, at) = rules::differential(&styles, step["fill"].as_str().ok_or_else(invalid)?)?;
+        styles = next;
+        places.push(at);
+    }
+    Ok((styles, places))
+}
+/// Writes the dropdown lists and simple colour rules of a sheet, whose cells need not be there.
+pub(crate) fn put_rules(src: &str, steps: &[Value], fills: &mut impl Iterator<Item = usize>) -> Result<String> {
+    use Operation::*;
+    let mut now = src.to_owned();
+    for step in steps {
+        now = match serde_json::from_value(step.clone()).map_err(|_| invalid())? {
+            ChoiceList {
+                first_row,
+                last_row,
+                first_column,
+                last_column,
+                values,
+            } => {
+                let range = rules::range((first_row, first_column), (last_row, last_column))?;
+                rules::dropdown(&now, &range, &values)?
+            }
+            ColourRule {
+                first_row,
+                last_row,
+                first_column,
+                last_column,
+                kind,
+                value,
+                other,
+                ..
+            } => {
+                let range = rules::range((first_row, first_column), (last_row, last_column))?;
+                let fill = fills.next().ok_or_else(unsupported)?;
+                rules::colour(&now, &range, &kind, [&value, &other], fill)?
+            }
+            _ => return Err(unsupported()),
+        };
+    }
+    Ok(now)
 }
 fn unhide_row(src: &str, root: El, at: Option<usize>) -> Result<String> {
     if let Some(n) = at {
@@ -1196,6 +1259,11 @@ pub(super) fn apply(
                 _ => {}
             }
             let pos = tabs.iter().position(|t| t.source == sheet).ok_or_else(unsupported)?;
+            // Only a sheet that is shown can have steps, so a hidden one is shown by its name.
+            let named = |tabs: &[Tab], name: Option<String>| match name {
+                Some(name) => tabs.iter().position(|t| t.name == name).ok_or_else(missing),
+                None => Ok(pos),
+            };
             let copying = matches!(action, CopySheet { .. });
             match action {
                 MoveSheet { at } => {
@@ -1220,7 +1288,8 @@ pub(super) fn apply(
                     }
                     tabs[pos].name = name;
                 }
-                HideSheet => {
+                HideSheet { name } => {
+                    let pos = named(&tabs, name)?;
                     if tabs.iter().filter(|t| !t.hidden).count() < 2 {
                         return Err(FfError::invalid("Keep at least one visible sheet."));
                     }
@@ -1231,7 +1300,8 @@ pub(super) fn apply(
                     }
                     tabs[pos].hidden = true;
                 }
-                ShowSheet => {
+                ShowSheet { name } => {
+                    let pos = named(&tabs, name)?;
                     let original = group.kids("sheet").nth(tabs[pos].index).ok_or_else(unsupported)?;
                     tabs[pos].xml = append_to(&index, original, "", &[("state", None)])?;
                     if let Some((info, _)) = book.sheets.iter_mut().find(|(s, _)| s.name == tabs[pos].name) {

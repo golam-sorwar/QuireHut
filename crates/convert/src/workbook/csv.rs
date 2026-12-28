@@ -250,22 +250,26 @@ fn parse(text: &str, offset: usize, sep: u8, preview: bool, partial: bool) -> Re
                     }
                     i += 1;
                 }
-                if escaped {
-                    if i - from > 2 * MAX_CELL {
-                        return Err(limit());
-                    }
-                    out.escaped.push((out.spans.len(), text[from..i].replace("\"\"", "\"")));
-                    out.spans.push(Span::default());
-                } else {
-                    out.spans.push(Span::new(offset + from, i - from, TEXT)?)
-                }
+                let close = i;
                 if i == b.len() {
                     out.unclosed = true
                 } else {
                     i += 1
                 }
+                // Text after the closing quote belongs to the field, as in Excel: "5" tall.
+                let rest = i;
                 while i < b.len() && b[i] != sep && !matches!(b[i], b'\n' | b'\r') {
                     i += 1
+                }
+                if escaped || i > rest {
+                    if i - from > 2 * MAX_CELL {
+                        return Err(limit());
+                    }
+                    let field = text[from..close].replace("\"\"", "\"") + &text[rest..i];
+                    out.escaped.push((out.spans.len(), field));
+                    out.spans.push(Span::default());
+                } else {
+                    out.spans.push(Span::new(offset + from, close - from, TEXT)?)
                 }
             } else {
                 let from = i;

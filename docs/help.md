@@ -560,3 +560,107 @@ A mirror checks that it can read the source and makes copies before deleting fil
 If the first folder holds only hidden or system files, nothing is deleted from the second. Check the names and reasons in the sync preview. Deleting more than half of either folder needs separate confirmation.
 
 For ambiguous reconciliation dates, choose the date order for each table. Check unresolved dates before accepting the result.
+
+## Browser and Writing Assistant
+
+Open **Browser** from Home or All tools. The separate window starts on a local new tab. Enter an address or search in the middle of the page or the address bar. Choose a search engine beside the address bar. Typing sends nothing. A completion comes from your bookmarks or session history. Click it or press the right arrow at the end of your text to accept it.
+
+Press Enter and check the destination. Remove private details before continuing.
+
+- **Reader Mode** shows text and links from public HTTPS pages without site scripts, cookies or external images. A link to another place on the same page shows as plain text. A link to a place on another page opens that page from the top.
+- **Open in default browser** uses that browser’s own sign-ins and privacy settings. QuireHut does not transfer your cookies. Use this option for unsupported downloads, meetings, sign-ins and complex attachment forms.
+- **Browse** appears for eligible HTTPS sites in the optional Linux preview. It runs JavaScript and uses temporary cookies and site storage in a separate session for each tab. Sites may contact other services. Interactive browsing on macOS and Windows, real account sign-ins and website compatibility remain unverified.
+
+In the Linux preview, a simple file input on a public page can open a system picker. Confirm the site before choosing **Share with site**. A page may send the file immediately. Embedded forms and local project pages cannot use this picker. QuireHut does not submit a message for you.
+
+### Save a download in the Linux preview
+
+In **Browse**, click a direct link that the site sends as an attachment. Check the site in the save dialog, choose a new name in a local folder and select **Save copy**. An existing file is never replaced. Saved copies stay on disk even after you close a private tab.
+
+Select the download indicator to open **Resources**. You can check progress, cancel or switch tabs while the transfer continues. **Saved** means Browser read the file back and checked its size. It does not mean the file is safe to open. To retry a failed transfer, click the link again. Try a different name or local folder if saving fails.
+
+Use **Open in default browser** if no dialog appears. Redirects, generated links, embedded frames, Reader Mode and local development tabs cannot start a download here.
+
+### Tabs and bookmarks
+
+Choose **+** for a new tab or the lock for a **Private tab**. Private tabs skip bookmarks, history, recently closed addresses and Writing Assistant. The site and your network can still see your requests.
+
+In an interactive HTTPS tab in the Linux preview, enter an address or search and choose **Browse in this tab** to keep using its cookies and site storage. Save any unfinished edits first. Choose **New session** to leave that page open and start with separate storage. **Reader Mode** opens a separate reading tab.
+
+To keep a website open while you follow a link in the Linux preview, right-click the link and choose **Open link in new tab…**. You can also use Ctrl+click or middle-click. Check the address, then choose **Browse in new tab** or **Reader Mode**. Escape returns to the original page. The new tab has a separate sign-in. Starting from a private tab keeps the new tab private.
+
+This action appears for eligible public HTTPS links. If a link needs your existing sign-in, follow it normally in the original tab. Some links contain private information or use a format Browser cannot check. Browser leaves those out of the new-tab menu. Review the full address before opening it in another browser.
+
+If the site warns about unsaved changes, **Stay** keeps the page open. Enter on the default button or Escape also keeps it open. Choose **Leave** only when you are ready to discard changes. Some sites never warn you. Save your draft before you close or reset a session.
+
+In the Linux preview, select **Blocked** or **Load failed** in the address bar for details. **Review site…** shows the current page’s address before you decide whether to open it in your default browser. Check the address first. A blocked link may point somewhere else. You may need to sign in again. Press Escape to dismiss the details.
+
+To check the current page with another account, choose **Open another session**. Check the proposed address. Browser leaves out the query and fragment. If the path looks private, it may suggest the site’s home page. No sign-in details are copied.
+
+In **Resources**, choose **Session** beside an interactive site or local project. Give it a name to distinguish it from other tabs on the same site. Clear the name to restore the default. **Reset session** returns that tab to a blank page. It ends sign-ins and discards unsaved work and site data for every website in that tab. Finish or cancel its download first. Other tabs, saved files, bookmarks and browsing history are separate.
+
+Use the star to bookmark an eligible public address. **Library** searches saved addresses and offers optional history for this session. Query strings and fragments are left out, so check an address before reopening it. Clearing history also clears recently closed addresses. It leaves the Back and Forward lists of open tabs intact.
+
+On a new tab, choose **Customize** to show or hide favorite bookmarks and recently visited pages. To see recent pages, first turn on **Record history this session** in Library. Hiding shortcuts leaves your bookmarks and history unchanged.
+
+To find your tabs again after closing Browser, choose **Customize** and turn on **Offer open tabs next time**. The next window then offers them, and each one loads only when you open it. Private tabs, interactive sites and addresses with private details are left out. The choice starts off. Turning it off removes the saved list, and so does clearing history.
+
+### Read two tabs side by side
+
+Open two tabs, then choose the split button in the toolbar. Both pages stay in view. **Swap panes** changes their sides and **Close split** returns to one page. The toolbar belongs to the current tab. To use it for the other pane, choose that tab. On Linux you can also click the pane. A private tab can only be paired with another private tab.
+
+### Darken a page
+
+Choose the moon to darken the current site. Browser remembers the choice for that site only. Pictures keep their colours, so a dark logo can be hard to see. The contrast theme leaves pages as they are. Private tabs do not offer this. To remove a saved choice, open **Library** and look under **Site preferences and permissions**.
+
+### Continue in Markdown Studio
+
+In Reader Mode, choose **Send to Studio** to open the whole article as a new Markdown document in the main window, with its address at the top. Browser says so if the article is too long to send. You can also send a draft from Writing Assistant. Private tabs cannot send anything.
+
+### Keyboard shortcuts in Browser
+
+Use Command on macOS or Control on Windows and Linux. On Windows, click the toolbar first. On a Mac, the menu bar lists the same shortcuts.
+
+| Shortcut with Command or Control | Action |
+| --- | --- |
+| L | Focus the address bar |
+| T or Shift+P | Open a normal or private tab |
+| W or Shift+T | Close the current tab or review an eligible closed address |
+| D or H | Bookmark the page or open Library |
+| Shift+A | Find an open tab in Resources |
+| Shift+S | Open or close the split view |
+| F | Find text in an interactive or local project tab in the Linux preview |
+| 1 through 8 or 9 | Select a numbered tab or the last tab |
+
+In **Find in page**, press Enter to search and again to move to the next match. Shift+Enter moves back. Escape closes Find and clears the search text.
+
+### Manage memory
+
+Open **Resources** to search and switch tabs, change their order, pin, duplicate or close them. Pinning keeps a tab at the front. **Keep active** protects a reader page from unloading. To release an eligible background page immediately, choose **Unload**. Review its address when you return. The content may have changed.
+
+In **Memory settings**, choose **Keep loaded** to turn off automatic unloading. **Balanced** aims for five loaded tabs and considers pages inactive after 15 minutes. **Save memory** aims for two loaded tabs and waits three minutes. On Linux you can also set a soft memory budget. Use zero to turn it off.
+
+Only inactive Reader Mode pages with safe reload addresses can unload automatically. Interactive sites, local sessions, private tabs and the selected tab stay protected. Browser may stay above its target. A background tab can still use CPU and memory.
+
+### Test a local project on Linux
+
+This developer preview is off in standard builds. It requires the **project-preview** build option, WebKitGTK 2.40 or later with sandbox support, Bubblewrap and xdg-dbus-proxy. If you only see **Open in default browser**, use that option for your project.
+
+1. Run a trusted local HTTP project. Its first page must be HTML and each response must include the header `QuireHut-Project: allow`. To try the included development fixture, run `python3 scripts/browser-fixture.py` from the source folder.
+2. Enter the printed address in a normal Browser tab. Check the project and port before choosing **Open isolated session**. This sends the first request. The page can run scripts and make requests to that project.
+3. In the fixture, choose **Admin**, then **Open another session**. Review the same address again and choose **Student** in the new tab. Use **Reload** on the test page to check the sign-ins. Sign out of Admin and verify Student stays signed in.
+4. Save any work before closing a session. Closing the tab ends its temporary sign-in. Stop the test server with Ctrl+C when finished.
+
+Use fictional accounts. The project header cannot prove the identity of a local service. Close the tabs before you reuse a server port. Same-origin WebSocket connections require the opt-in header on the upgrade response too. A separate hot-reload port is outside the approved origin. End-to-end Vite compatibility remains unverified.
+
+### Rephrase a selection
+
+1. Enable **Writing Assistant** in **Settings → Manage Features**. Open a normal new tab in Browser and choose the pen for a temporary draft.
+2. Select the words you want to change. Right-click and choose **Rephrase**, or choose **Rewrite** in the draft. Check **Original selection**.
+3. Choose **Basic edits** for simple offline English edits. For local AI, choose **Local Ollama** and enter a model name already installed in your running service. Only use a local service you trust. It could pass your text on.
+4. Choose **Generate**. Check names, amounts, links and dates. Edit the suggestion, choose **Regenerate** for another attempt or **Cancel** to keep your text.
+5. Choose **Replace** to change the selection. Use **Undo** to restore it. **Copy** lets you use the suggestion elsewhere. You decide when to send your reply.
+
+The Linux preview adds experimental right-click rewriting in supported plain website inputs and text areas, including local projects. Native replacement and Undo still need verification. Private tabs and sensitive fields are excluded. If the selection has changed or the editor is unsupported, use **Copy** or work in the temporary draft. In Markdown Studio, select plain text in the source view and choose **Rewrite** for offline edits.
+
+Copy any important draft before closing Browser or disabling it. **Manage Features** can disable either tool independently. Only the local copy of the **Browser guide** can be removed and reinstalled offline. Its original stays in the application.

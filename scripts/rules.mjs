@@ -5,14 +5,12 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { trace } from '../.github/owner-merge.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const read = (f) => readFileSync(join(root, f), 'utf8');
 const git = (...a) => execFileSync('git', a, { cwd: root, encoding: 'utf8' });
 const wrong = [];
-
-/** Lines that tools add about themselves. */
-const trace = /^\s*(co-authored-by:|[a-z]+-session:|.*generated (with|by) \[?(claude|copilot|cursor|codex|gemini|chatgpt|aider)\b).*$/i;
 
 function checkMessage(text) {
   const [subject, second] = text.split('\n');

@@ -1,0 +1,25 @@
+Search and open pages
+
+Use the address bar to enter a web address or search. Choose the search engine beside it. Typing stays on this device. Check the destination before continuing. A search sends the terms to the chosen engine. Remove private details from a query or address first.
+
+Reader Mode opens public text without scripts or cookies. A compatible preview build also offers Browse for interactive sites. These sites can store cookies and connect to other services. For unsupported sign-ins, calls or downloads, review the destination and open it in your default browser. Sign-ins stay separate.
+
+Manage your tabs
+
+Use the plus button for a new tab or the lock for a private tab. Private tabs stay out of bookmarks, session history and recently closed tabs. Sites and your network may still see your requests.
+
+Use the star to bookmark an eligible address. Open Library to find bookmarks and manage optional session history. Customize on a new tab controls which shortcuts appear there.
+
+Open Resources to find tabs, change their order or choose a memory setting. Pin keeps a tab in place. Keep active protects a Reader Mode page from unloading. Only inactive reader pages with safe addresses can unload. Reopen an unloaded tab to review and reload its address. Keep a separate copy of important work before you close a tab or window.
+
+Use Command on Mac or Control on Windows and Linux while the Browser toolbar has focus. Press it with L for the address bar, T for a new tab, Shift and A to find a tab, or Shift and T to reopen an eligible closed tab.
+
+Review a rewrite
+
+Enable Writing Assistant in Manage Features. Select text in the Browser draft, a supported website field or Markdown Studio’s source view and right-click to see writing actions. If the field is unsupported, use the Browser draft on a new tab. Leave sensitive text out.
+
+Basic edits use offline English rules. In Browser, choose Local Ollama only if you trust your local service and have a model installed. Generate and Regenerate send the selected text and instructions to that service. Review names, dates, prices and links before you replace or copy a suggestion. The choice to send a message is yours.
+
+Manage features
+
+Disable Browser or Writing Assistant independently in Settings. Their built-in code stays installed. Removing this guide deletes the installed copy. You can reinstall it offline from the original included with the app.

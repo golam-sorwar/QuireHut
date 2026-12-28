@@ -57,14 +57,14 @@ export async function languageFile(id, url, to, { bytes, sha }, request = fetch,
       } else {
         await response.body?.cancel();
         const status = response.status;
-        if (attempt === 3 || (status !== 429 && (status < 500 || status > 599))) throw new Error(`${id}: ${status}`);
+        if (attempt === 6 || (status !== 429 && (status < 500 || status > 599))) throw new Error(`${id}: ${status}`);
         const after = Number(response.headers.get('retry-after'));
         if (Number.isFinite(after)) delay = Math.max(delay, Math.min(30, after) * 1000);
       }
     } catch (error) {
       const code = error.name === 'TimeoutError' ? 'ETIMEDOUT' : error.cause?.code ?? error.code;
       if (!temporary.has(code)) throw error;
-      if (attempt === 3) throw new Error(`${id}: ${code}`, { cause: error });
+      if (attempt === 6) throw new Error(`${id}: ${code}`, { cause: error });
     }
     if (data) {
       if (!right(data)) throw new Error(`${id} differs from the published file.`);
@@ -73,7 +73,7 @@ export async function languageFile(id, url, to, { bytes, sha }, request = fetch,
       renameSync(`${to}.part`, to);
       return;
     }
-    console.warn(`Retrying ${id} in ${delay / 1000}s (retry ${attempt + 1} of 3).`);
+    console.warn(`Retrying ${id} in ${delay / 1000}s (retry ${attempt + 1} of 6).`);
     await wait(delay);
   }
 }

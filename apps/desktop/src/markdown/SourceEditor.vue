@@ -28,6 +28,7 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{
   scrolled: [];
+  selectionMenu: [MouseEvent];
   pasted: [ClipboardEvent];
   /** A slash was typed where a block can start. */
   slash: [];
@@ -656,6 +657,11 @@ function copy(e: ClipboardEvent, cut: boolean) {
   const r = typing.several(all(), (s) => ({ ...s, text: '' }));
   make(r.change, 'whole', r.extras);
 }
+function selectionMenu(event: MouseEvent) {
+  if (composing || event.shiftKey || d.locked) return;
+  selected();
+  if (d.selection.value.start !== d.selection.value.end) emit('selectionMenu', event);
+}
 function down(e: PointerEvent) {
   leave = false;
   alt = e.altKey && e.button === 0;
@@ -880,6 +886,7 @@ defineExpose({
           @compositionend="compose(false)"
           @keydown="key"
           @pointerdown="down"
+          @contextmenu="selectionMenu"
           @copy="copy($event, false)"
           @cut="copy($event, true)"
           @paste.prevent="emit('pasted', $event)"

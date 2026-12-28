@@ -18,6 +18,7 @@ use zip::{write::SimpleFileOptions, ZipArchive, ZipWriter};
 mod attach;
 pub use attach::checked as link_checked;
 pub use metadata::Count as StepCount;
+pub(crate) use metadata::{put_merges, put_rules, rule_fills};
 mod calculate;
 mod chart;
 mod figure;
@@ -538,13 +539,15 @@ fn write_checked(
     }
     Ok(())
 }
+/// Whether the workbook keeps its sheets or windows as they are.
+pub(crate) fn structure_closed(root: El) -> bool {
+    root.kid("workbookProtection")
+        .is_some_and(|p| p.attributes().len() != 0 || p.has_children())
+}
 pub(crate) fn recalc(xml: &str) -> Result<String> {
     let doc = tree(xml)?;
     let root = doc.root_element();
-    if root
-        .kid("workbookProtection")
-        .is_some_and(|p| p.attributes().len() != 0 || p.has_children())
-    {
+    if structure_closed(root) {
         return Err(unsupported());
     }
     if let Some(c) = root.kid("calcPr") {

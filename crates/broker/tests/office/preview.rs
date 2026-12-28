@@ -83,6 +83,18 @@ fn the_preview_has_its_own_search_and_can_never_replace_the_original() {
     assert!(a
         .call(json!({"do":"saveSession","session":session,"grant":grant["grant"],"replaceOriginal":true}))
         .is_err());
+    // Export uses a separate command, and a PDF name can still refer to the Word input.
+    let alias = a.path("Alias.pdf");
+    std::fs::hard_link(&source, &alias).unwrap();
+    for name in ["Welcome.docx", "Alias.pdf", "Wrong.docx"] {
+        let grant = destination(&a, name);
+        assert!(a
+            .call(json!({"do":"officePreview","ask":{"act":"copy","session":session,"grant":grant}}))
+            .is_err());
+    }
+    assert_eq!(std::fs::read(&alias).unwrap(), bytes);
+    assert_eq!(std::fs::read(&source).unwrap(), bytes);
+    assert!(!a.path("Wrong.docx").exists());
     let saved = a.path("New document.pdf");
     *a.shell.save.lock().unwrap() = Some(saved.clone());
     let grant = a.call(json!({"do":"pickSave","name":"Welcome.pdf"})).unwrap();
