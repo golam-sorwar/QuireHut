@@ -79,6 +79,8 @@ pub enum ApiStudioAsk {
     },
     Sheet {
         id: String,
+        // What must not reach the sheet.
+        secrets: Vec<String>,
     },
     Download {
         id: String,
@@ -188,7 +190,7 @@ impl Broker {
             ApiStudioAsk::Answer { id, offset, limit } => {
                 Ok(Reply::Json(self.api_transfer.window(&id, offset, limit)?))
             }
-            ApiStudioAsk::Sheet { id } => to_json(self.api_sheet(&id)?),
+            ApiStudioAsk::Sheet { id, secrets } => to_json(self.api_sheet(&id, &secrets)?),
             ApiStudioAsk::Download { id, grant } => {
                 self.api_download(&id, &grant)?;
                 to_json(true)

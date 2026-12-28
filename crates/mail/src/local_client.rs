@@ -1,6 +1,6 @@
 //! Send one bounded HTTP request directly to a numeric loopback socket. No resolver, proxy or redirect handling.
 use crate::invalid;
-use ff_core::{ApiField, ApiRequest, FfError, Result};
+use ff_core::{secrets::Secrets, ApiField, ApiRequest, FfError, Result};
 use serde_json::{json, Value};
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
@@ -145,19 +145,7 @@ fn chunks(mut input: &[u8]) -> Result<Vec<u8>> {
         input = &input[n + 2..];
     }
 }
-fn redact(mut text: String, secrets: &[String]) -> String {
-    for secret in secrets.iter().filter(|s| !s.is_empty()) {
-        let encoded = encode(secret);
-        let escaped = Value::String(secret.clone()).to_string();
-        for value in [secret.as_str(), &encoded, &escaped[1..escaped.len() - 1]] {
-            if text.contains(value) {
-                text = text.replace(value, "*")
-            }
-        }
-    }
-    text
-}
-fn response(data: &[u8], head: bool, secrets: &[String], elapsed: Duration) -> Result<Value> {
+fn response(data: &[u8], head: bool, hide: &Redactor, elapsed: Duration) -> Result<Value> {
     let split = data
         .windows(4)
         .position(|v| v == b"\r\n\r\n")
@@ -193,14 +181,7 @@ fn response(data: &[u8], head: bool, secrets: &[String], elapsed: Duration) -> R
             "set-cookie" | "cookie" | "authorization" | "proxy-authorization"
         ) || key.contains("token")
             || key.contains("api-key");
-        headers.push([
-            redact(name.into(), secrets),
-            if hidden {
-                "*".into()
-            } else {
-                redact(value.into(), secrets)
-            },
-        ]);
+        headers.push([hide.text(name), if hidden { "*".into() } else { hide.text(value) }]);
     }
     let input = &data[split + 4..];
     let bytes = if head || matches!(status, 204 | 304) {
@@ -216,10 +197,7 @@ fn response(data: &[u8], head: bool, secrets: &[String], elapsed: Duration) -> R
     if bytes.len() > MAX {
         return Err(malformed());
     }
-    let body = redact(
-        String::from_utf8(bytes.clone()).map_err(|_| invalid("Choose a response with UTF-8 text."))?,
-        secrets,
-    );
+    let body = hide.text(std::str::from_utf8(&bytes).map_err(|_| invalid("Choose a response with UTF-8 text."))?);
     Ok(json!({"status":status,"elapsed":elapsed.as_millis() as u64,"bytes":bytes.len(),"headers":headers,"body":body}))
 }
 pub fn send(request: ApiRequest, secrets: &[String], mock_port: Option<u16>) -> Result<Value> {
@@ -228,9 +206,10 @@ pub fn send(request: ApiRequest, secrets: &[String], mock_port: Option<u16>) -> 
     if secrets.len() > 128 || secrets.iter().map(String::len).sum::<usize>() > 65536 {
         return Err(invalid("Use fewer or shorter secret values."));
     }
+    let hide = Redactor::new(secrets)?;
     // Mock tables retain edits across requests. Never put a secret in a record
     // that a subsequent request or another local client could read back.
-    if Some(addr.port()) == mock_port && secrets.iter().any(|s| !s.is_empty() && request.body.contains(s)) {
+    if Some(addr.port()) == mock_port && hide.holds(&request.body) {
         return Err(invalid("Keep secrets out of mock data. Use a request header instead."));
     }
     let start = Instant::now();
@@ -257,7 +236,7 @@ pub fn send(request: ApiRequest, secrets: &[String], mock_port: Option<u16>) -> 
         }
         data.extend_from_slice(&buf[..n]);
     }
-    response(&data, request.method == "HEAD", secrets, start.elapsed())
+    response(&data, request.method == "HEAD", &hide, start.elapsed())
 }
 
 /// Stream directly to a private sink. The caller owns the response and any cookies.
@@ -480,63 +459,57 @@ impl Write for Connection<'_> {
     }
 }
 
-/// Matches raw, percent-encoded, form and JSON spellings. Unfinished suffixes stay in memory.
+/// Covers secrets in every usual spelling. Unfinished suffixes stay in memory.
 pub struct Redactor {
-    pattern: Option<regex::bytes::Regex>,
-    longest: usize,
+    known: Secrets,
 }
 impl Redactor {
     pub fn new(secrets: &[String]) -> Result<Self> {
         if secrets.len() > 512 || secrets.iter().map(String::len).sum::<usize>() > 256 << 10 {
             return Err(invalid("Use fewer or shorter secret values."));
         }
-        let mut literals = Vec::new();
-        for secret in secrets.iter().filter(|v| !v.is_empty()) {
-            let encoded = encode(secret);
-            let escaped = Value::String(secret.clone()).to_string();
-            literals.extend([
-                secret.clone(),
-                encoded.replace("%20", "+"),
-                encoded,
-                escaped[1..escaped.len() - 1].to_owned(),
-            ]);
-        }
-        literals.sort_unstable_by(|a, b| b.len().cmp(&a.len()).then_with(|| b.cmp(a)));
-        literals.dedup();
-        let longest = literals.first().map_or(0, String::len);
-        let pattern = if literals.is_empty() {
-            None
-        } else {
-            let re = literals.iter().map(|s| regex::escape(s)).collect::<Vec<_>>().join("|");
-            Some(regex::bytes::Regex::new(&re).map_err(|_| invalid("Use fewer or shorter secret values."))?)
-        };
-        Ok(Self { pattern, longest })
+        Ok(Self {
+            known: Secrets::new(secrets),
+        })
+    }
+    /// Whether a text is one of the secrets, or holds one that is long enough to tell.
+    pub fn holds(&self, text: &str) -> bool {
+        self.known.held_by(text)
     }
     pub fn text(&self, value: &str) -> String {
-        match &self.pattern {
-            Some(re) => String::from_utf8_lossy(&re.replace_all(value.as_bytes(), b"*".as_slice())).into_owned(),
-            None => value.to_owned(),
+        let mut data = value.as_bytes().to_vec();
+        let mut out = Vec::with_capacity(data.len());
+        match self.write_ready(&mut data, true, &mut out) {
+            Ok(()) => String::from_utf8_lossy(&out).into_owned(),
+            // Writing to memory doesn't fail. If it did, nothing may be shown.
+            Err(_) => "*".into(),
         }
     }
     pub fn write_ready(&self, pending: &mut Vec<u8>, done: bool, out: &mut impl Write) -> io::Result<()> {
-        let cut = if done {
-            pending.len()
-        } else {
-            pending.len().saturating_sub(self.longest.saturating_sub(1))
-        };
-        if cut == 0 {
-            return Ok(());
+        let mut cut = pending.len();
+        if !done && !self.known.is_empty() {
+            // What is kept back is read again with the next part, so the next part has to be as long.
+            let tail = self.known.widest();
+            if pending.len() < 2 * tail {
+                return Ok(());
+            }
+            cut -= tail;
+            // The backslash before a letter decides what the letter is.
+            cut -= pending[..cut].iter().rev().take_while(|c| **c == b'\\').count() % 2;
         }
         let mut at = 0;
-        if let Some(re) = &self.pattern {
-            for found in re.find_iter(pending) {
-                if found.start() >= cut {
-                    break;
-                }
-                out.write_all(&pending[at..found.start()])?;
-                out.write_all(b"*")?;
-                at = found.end();
+        for found in self.known.find(pending) {
+            if found.start >= cut {
+                break;
             }
+            if found.end > cut && found.start > 0 && !done {
+                // Another secret can begin inside this one and go on after the end.
+                cut = found.start;
+                break;
+            }
+            out.write_all(&pending[at..found.start])?;
+            out.write_all(b"*")?;
+            at = found.end;
         }
         if at < cut {
             out.write_all(&pending[at..cut])?;

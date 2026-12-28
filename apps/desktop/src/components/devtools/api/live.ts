@@ -3,6 +3,7 @@ import type { ApiRequest } from '@/bindings/ApiRequest';
 import { native } from '@/lib/bridge';
 import { isSecretEnvValue } from '@/lib/devtools';
 import { addressCredential, blankRequest, methods, pastedField } from './request';
+import { holdsSecret } from './spelling';
 
 export interface LiveMessage {
   id: number;
@@ -43,7 +44,10 @@ export async function live(ask: Action): Promise<Snapshot> {
 
 export function privateMessage(text: string, secrets: string[]) {
   return (
-    secrets.some((s) => s && text.includes(s)) || isSecretEnvValue(text) || pastedField({ kind: 'plain', name: '', value: text })
+    secrets.some((s) => s && text.includes(s)) ||
+    holdsSecret(text, secrets) ||
+    isSecretEnvValue(text) ||
+    pastedField({ kind: 'plain', name: '', value: text })
   );
 }
 function unsafePath(path: string) {

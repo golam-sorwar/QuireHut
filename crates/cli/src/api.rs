@@ -2,6 +2,7 @@
 use super::{canonical_input, scratch, worker};
 use ff_core::{
     protocol::{Answer, Ask},
+    secrets::Secrets,
     ApiCheck, ApiField, ApiProject, ApiRequest, FfError, Result,
 };
 use ff_jobs::Viewer;
@@ -96,7 +97,8 @@ struct Reader<'a> {
     variables: &'a Variables,
     /// How many variables follow each other from this one on. A circle never ends, so it is found as a chain that is too long.
     chain: HashMap<&'a str, usize>,
-    done: HashMap<&'a str, Filled<Rc<str>>>,
+    /// Each value that was read, and whether it holds a secret.
+    done: HashMap<&'a str, (Filled<Rc<str>>, bool)>,
     left: usize,
 }
 impl<'a> Reader<'a> {
@@ -130,41 +132,116 @@ impl<'a> Reader<'a> {
     }
 
     fn fill(&mut self, text: &str) -> Filled<String> {
+        self.fill_open(text).0
+    }
+
+    /// The filled in text, and whether a secret is a part of it.
+    fn fill_open(&mut self, text: &str) -> (Filled<String>, bool) {
         let mut rest = text;
         let mut out = String::new();
+        let mut secret = false;
         while let Some((before, name, after)) = next_name(rest) {
-            let value = self.read(name)?;
-            self.left = self.left.checked_sub(value.len() + 16).ok_or(Fault::Invalid)?;
+            let (value, holds) = self.read(name);
+            secret |= holds;
+            let value = match value {
+                Ok(value) => value,
+                Err(fault) => return (Err(fault), secret),
+            };
+            let Some(left) = self.left.checked_sub(value.len() + 16) else {
+                return (Err(Fault::Invalid), secret);
+            };
+            self.left = left;
             out.push_str(before);
             out.push_str(&value);
             if out.len() > 1 << 20 {
-                return Err(Fault::Invalid);
+                return (Err(Fault::Invalid), secret);
             }
             rest = after;
         }
         out.push_str(rest);
-        Ok(out)
+        (Ok(out), secret)
     }
 
-    fn read(&mut self, name: &str) -> Filled<Rc<str>> {
-        let (name, variable) = self.variables.get_key_value(name).ok_or(Fault::Missing)?;
+    fn read(&mut self, name: &str) -> (Filled<Rc<str>>, bool) {
+        let Some((name, variable)) = self.variables.get_key_value(name) else {
+            return (Err(Fault::Missing), false);
+        };
         if let Some(known) = self.done.get(name.as_str()) {
             return known.clone();
         }
-        let value = if variable.as_is {
-            Ok(variable.text.as_str().into())
+        let (value, secret) = if variable.as_is {
+            (Ok(variable.text.as_str().into()), false)
         } else if self.chain[name.as_str()] > DEEPEST {
-            Err(Fault::Invalid)
+            (Err(Fault::Invalid), false)
         } else {
-            self.fill(&variable.text).map(Into::into)
+            let (value, secret) = self.fill_open(&variable.text);
+            (value.map(Into::into), secret)
         };
-        self.done.insert(name, value.clone());
-        value
+        let result = (value, secret || variable.secret);
+        self.done.insert(name, result.clone());
+        result
+    }
+
+    /// Whether the project shows this text as it is, as the value of a plain variable.
+    fn shows(&mut self, text: &str) -> bool {
+        let (variables, left) = (self.variables, self.left);
+        let shown = variables
+            .iter()
+            .filter(|(_, v)| !v.secret && !v.text.is_empty())
+            .any(|(name, v)| v.text == text || matches!(self.read(name), (Ok(value), false) if &*value == text));
+        // Looking is not sending.
+        self.left = left;
+        shown
+    }
+    /// Keeps a secret out of what is captured: as it was entered and as it is sent. One that only names other variables says
+    /// nothing by itself, and what a plain variable holds as well is no secret.
+    fn hide(&mut self, entered: &str, hidden: &mut Hidden) {
+        if next_name(entered).is_none() {
+            hidden.extend((!entered.is_empty()).then(|| entered.to_owned()));
+            return;
+        }
+        let mut rest = entered;
+        let mut words = false;
+        while let Some((before, _, after)) = next_name(rest) {
+            words |= !before.trim().is_empty();
+            rest = after;
+        }
+        if words || !rest.trim().is_empty() {
+            hidden.insert(entered.to_owned());
+        }
+        if let Ok(value) = self.fill(entered) {
+            if !value.trim().is_empty() && !self.shows(&value) && !self.shows(value.trim()) {
+                hidden.insert(value);
+            }
+        }
     }
 }
 
+fn basic(name: Option<&str>, password: &str) -> String {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    STANDARD.encode(format!("{}:{password}", name.unwrap_or_default()))
+}
+/// What must not be captured, before the variables in it are filled in.
+#[derive(Default)]
+struct Entered {
+    secrets: BTreeSet<String>,
+    /// The name and the password of each basic sign-in, which are sent in letters of their own.
+    pairs: BTreeSet<(Option<String>, String)>,
+}
+impl Entered {
+    fn hide(&self, reader: &mut Reader, hidden: &mut Hidden) {
+        for text in &self.secrets {
+            reader.hide(text, hidden);
+        }
+        for (name, password) in &self.pairs {
+            if let Ok(password) = reader.fill(password) {
+                hidden.insert(basic(name.as_deref(), &password));
+            }
+        }
+    }
+}
 /// Every secret of the project that is set, as it was entered. An answer can hold one before a request uses it.
-fn entered(project: &ApiProject, variables: &Variables) -> Hidden {
+fn entered(project: &ApiProject, variables: &Variables) -> Entered {
     let own = |field: &ApiField| match field {
         ApiField::Secret { name } => Some(name.clone()),
         ApiField::Plain { .. } => None,
@@ -178,13 +255,19 @@ fn entered(project: &ApiProject, variables: &Variables) -> Hidden {
         .iter()
         .map(|r| &r.sign_in)
         .chain(project.groups.iter().flatten().map(|g| &g.sign_in));
-    let slots = slots.flatten().filter(|s| s.kind != "none").map(|s| s.slot.clone());
-    fields
+    let slots: Vec<_> = slots.flatten().filter(|s| s.kind != "none").collect();
+    let pairs = slots
+        .iter()
+        .filter(|s| s.kind == "basic")
+        .filter_map(|s| Some((s.username.clone(), secret(&s.slot).ok()?)))
+        .collect();
+    let secrets = fields
         .filter_map(own)
-        .chain(slots)
+        .chain(slots.iter().map(|s| s.slot.clone()))
         .filter_map(|name| secret(&name).ok())
         .chain(variables.values().filter(|v| v.secret).map(|v| v.text.clone()))
-        .collect()
+        .collect();
+    Entered { secrets, pairs }
 }
 type Hidden = BTreeSet<String>;
 
@@ -209,8 +292,9 @@ fn prepare(project: &ApiProject, index: usize, vars: &mut Reader, hidden: &mut H
             },
             ApiField::Secret { name } => {
                 // A secret can use variables here as it can in the app.
-                let value = vars.fill(&secret(name)?)?;
-                hidden.insert(value.clone());
+                let entered = secret(name)?;
+                vars.hide(&entered, hidden);
+                let value = vars.fill(&entered)?;
                 ApiField::Plain {
                     name: name.clone(),
                     value,
@@ -233,26 +317,27 @@ fn prepare(project: &ApiProject, index: usize, vars: &mut Reader, hidden: &mut H
             .and_then(|g| g.sign_in.as_ref())
     });
     if let Some(s) = sign.filter(|s| s.kind != "none") {
-        use base64::{engine::general_purpose::STANDARD, Engine};
-        let slot = vars.fill(&secret(&s.slot)?)?;
-        hidden.insert(slot.clone());
+        let entered = secret(&s.slot)?;
+        vars.hide(&entered, hidden);
+        let slot = vars.fill(&entered)?;
         let (name, value) = match s.kind.as_str() {
             "key" => (s.header.as_deref().unwrap_or("X-API-Key"), slot),
-            "bearer" => ("Authorization", format!("Bearer {slot}")),
-            "basic" => (
-                "Authorization",
-                format!(
-                    "Basic {}",
-                    STANDARD.encode(format!("{}:{slot}", s.username.as_deref().unwrap_or_default()))
-                ),
-            ),
+            "bearer" => {
+                let value = format!("Bearer {slot}");
+                hidden.insert(value.clone());
+                ("Authorization", value)
+            }
+            "basic" => {
+                let token = basic(s.username.as_deref(), &slot);
+                hidden.insert(token.clone());
+                ("Authorization", format!("Basic {token}"))
+            }
             _ => {
                 return Err(FfError::invalid(
                     "Use a local API key, Basic or Bearer slot for this command.",
                 ))
             }
         };
-        hidden.insert(value.clone());
         r.headers
             .retain(|f| !matches!(f,ApiField::Plain{name:key,..} if key.eq_ignore_ascii_case(name)));
         r.headers.push(ApiField::Plain {
@@ -343,6 +428,11 @@ impl Report {
         } else {
             None
         };
+        let known = Secrets::new(if checks.iter().any(|c| c.kind == "capture") {
+            hidden.iter().collect()
+        } else {
+            vec![]
+        });
         checks.iter().all(|c| {
             let mut node = doc.as_ref();
             if !c.field.is_empty() {
@@ -384,7 +474,7 @@ impl Report {
                                 && !n.is_array()
                                 && !text.is_empty()
                                 && text.len() <= 4096
-                                && !hidden.iter().any(|s| text.contains(s))
+                                && !known.held_by(&text)
                                 && !value.is_empty()
                                 && value.len() <= 128
                                 && value.chars().all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c))
@@ -672,7 +762,7 @@ pub(super) fn run(options: Options) -> Result<bool> {
     let rows = records(&viewer, &options, project.requests.len(), &protected)?;
     let secrets = entered(&project, &vars);
     // What an answer may not be kept from: every secret as it was entered and as it is sent, for all requests and rows.
-    let mut hidden = secrets.clone();
+    let mut hidden = Hidden::default();
     let mut suite = Suite::default();
     for (row, values) in rows.into_iter().enumerate() {
         let mut context = vars.clone();
@@ -686,7 +776,7 @@ pub(super) fn run(options: Options) -> Result<bool> {
             }
             let request = {
                 let mut reader = Reader::new(&context);
-                hidden.extend(secrets.iter().filter_map(|text| reader.fill(text).ok()));
+                secrets.hide(&mut reader, &mut hidden);
                 prepare(&project, i, &mut reader, &mut hidden)?
             };
             let checks = project

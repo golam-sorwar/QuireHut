@@ -1,4 +1,4 @@
-import { readJson, type JsonNode } from '@/lib/exact_json';
+import { readJson } from '@/lib/exact_json';
 import type { MockRoute } from '@/bindings/MockRoute';
 import type { ApiSignIn } from '@/bindings/ApiSignIn';
 import type { ApiCheck } from '@/bindings/ApiCheck';
@@ -6,13 +6,15 @@ import type { ApiProject } from '@/bindings/ApiProject';
 import type { ApiEnvironment } from '@/bindings/ApiEnvironment';
 import type { ApiRequest } from '@/bindings/ApiRequest';
 import type { ApiField } from '@/bindings/ApiField';
+import { findCredential } from './inspect';
 import { fieldSteps } from './path';
 import {
   asWritten,
+  basicSignIns,
+  basicToken,
   budget,
   createReader,
   faultTexts,
-  holdsAny,
   pieces,
   secretForms,
   type Budget,
@@ -20,9 +22,11 @@ import {
   type Reader,
   type Secrets,
 } from './variables';
-import { isSecretEnvKey, isSecretHeaderName, isSecretQueryParam } from '@/lib/devtools';
+import { holdsAny } from './spelling';
+import { addressCredential, literal, params, pasted, pastedField, sensitive, template } from './credentials';
 
 export type { Secrets };
+export { addressCredential, pastedField, sensitive };
 
 export const methods = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'];
 export const languages = ['cURL', 'JavaScript', 'PHP', 'Laravel', 'Python', 'Dart'] as const;
@@ -50,10 +54,6 @@ export function blankProject(): ApiProject {
     samples: { seed: 1, tables: [] },
     routes: [],
   };
-}
-
-export function sensitive(name: string): boolean {
-  return isSecretEnvKey(name) || isSecretQueryParam(name) || isSecretHeaderName(name) || /^authorization$/i.test(name.trim());
 }
 
 function persisted(field: ApiField): ApiField {
@@ -88,96 +88,6 @@ export function serializable(project: ApiProject): ApiProject {
     routes: project.routes.map((r) => ({ ...r, headers: r.headers.map(persisted) })),
     samples: project.samples,
   };
-}
-
-const template = /^\s*(?:(?:Bearer|Basic|Token|Api-?Key)\s+)?\{\{[^{}\r\n]+\}\}\s*$/i;
-const auth = /^(?:bearer|basic|token|api-?key|digest|negotiate|hmac|oauth)\s+\S/i;
-
-function literal(name: string, value: string) {
-  return !!value && !template.test(value) && (sensitive(name) || auth.test(value.trim()));
-}
-
-// Keep every occurrence of a key. JSON.parse alone discards earlier duplicates.
-function jsonCredential(node: JsonNode, hidden = false): boolean {
-  switch (node.kind) {
-    case 'object':
-      return node.entries.some(([name, child]) => jsonCredential(child, hidden || sensitive(name)));
-    case 'array':
-      return node.items.some((child) => jsonCredential(child, hidden));
-    case 'string':
-      return !!node.value && !template.test(node.value) && (hidden || auth.test(node.value.trim()));
-    case 'null':
-      return false;
-    default:
-      return hidden;
-  }
-}
-
-// A text body can be a pasted form, header or unfinished JSON. Inspect assignments
-// even while the document is incomplete, without requiring the user to finish it.
-function pasted(text: string): boolean {
-  const raw = text.trim();
-  if (!raw || template.test(raw)) return false;
-  if (auth.test(raw)) return true;
-  if (raw.startsWith('{') || raw.startsWith('[')) {
-    const doc = readJson(raw);
-    if (doc.ok) return jsonCredential(doc.root);
-  }
-  const assignment = /(?:^|[\s{[,;&?])("(?:[^"\\]|\\.)*"|'[^'\r\n]*'|[\w.-]+)\s*[:=]\s*/g;
-  for (const match of raw.matchAll(assignment)) {
-    let name = match[1]!;
-    if (name.startsWith('"')) {
-      try {
-        name = JSON.parse(name) as string;
-      } catch {
-        name = name.slice(1, -1);
-      }
-    } else if (name.startsWith("'")) name = name.slice(1, -1);
-    if (!sensitive(name)) continue;
-    const rest = raw.slice(match.index! + match[0].length);
-    if (
-      rest &&
-      !/^(?:null|""|''|["']?(?:(?:Bearer|Basic|Token|Api-?Key)\s+)?\{\{[^{}\r\n]+\}\}["']?)(?=\s*(?:$|[\r\n,}&;\]]))/i.test(rest)
-    )
-      return true;
-  }
-  return false;
-}
-
-function params(raw: string) {
-  for (const [name, value] of new URLSearchParams(raw)) {
-    if (literal(name, value)) return true;
-  }
-  return false;
-}
-
-export function pastedField(field: ApiField) {
-  if (pasted(field.name)) return true;
-  if (field.kind === 'secret' || template.test(field.value)) return false;
-  return literal(field.name, field.value) || pasted(field.value);
-}
-
-export function addressCredential(address: string) {
-  const [base = '', ...values] = address.split(/[?#]/);
-  if (/\/\/[^/]*@/.test(base) || params(values.join('&'))) return true;
-  // A fixed route is also the text kept in the activity list. Distinguish an
-  // actual credential from path parameters such as /token/:id and /token/{id}.
-  let privateSegment = false;
-  for (const raw of base.split('/')) {
-    if (!raw) continue;
-    let segment = raw;
-    try {
-      segment = decodeURIComponent(raw);
-    } catch {
-      // Check the literal segment if it isn't percent encoded.
-    }
-    const parameter = /^:[\w.-]+$|^\{[^{}]+\}$/.test(segment) || template.test(segment);
-    if (!parameter && (privateSegment || pasted(segment))) return true;
-    privateSegment = /^(?:(?:access|refresh|reset)[_-]?)?token$|^(?:api[_-]?key|password|passwd|secret|bearer|jwt)$/i.test(
-      segment,
-    );
-  }
-  return false;
 }
 
 export function unsafeRoute(route: MockRoute) {
@@ -227,22 +137,6 @@ function unsafeSignIn(signIn: ApiSignIn) {
     addressCredential(signIn.authorizeUrl ?? '')
   );
 }
-/** The parts of a request that differ between environments. The others need only one look. */
-function changing(request: ApiRequest): ApiRequest {
-  const uses = (text = '') => text.includes('{{');
-  const list = (fields: ApiField[]) => fields.filter((f) => uses(f.name) || (f.kind === 'plain' && uses(f.value)));
-  const body = uses(request.body) || uses(request.variables);
-  return {
-    ...request,
-    address: uses(request.address) ? request.address : '',
-    query: list(request.query),
-    headers: list(request.headers),
-    fields: request.fields && list(request.fields),
-    body: body ? request.body : '',
-    variables: body ? request.variables : undefined,
-    description: undefined,
-  };
-}
 /** Save and open cover every environment, including ones hidden in the editor. */
 export function projectProblem(project: ApiProject, values: Secrets | readonly string[] = []): string {
   const { text = '', place = '' } = secretProblem(project, values) ?? {};
@@ -257,7 +151,7 @@ export function secretProblem(
   values: Secrets | readonly string[] = [],
 ): { text: string; place: string; unread?: boolean } | undefined {
   const snapshot = serializable(project);
-  const known = values instanceof Map ? secretForms(project.environments, values) : values;
+  const known = values instanceof Map ? secretForms(project.environments, values, basicSignIns(project)) : values;
   const unsafe = (value: unknown) => holdsAny(value, known);
   const move = 'Move passwords and tokens into a secret variable before saving.';
   const nth = (name: string, at: number) => (at < 0 ? '' : name + ' ' + (at + 1));
@@ -303,33 +197,14 @@ export function secretProblem(
   if (route >= 0) return { text: 'Remove secrets from mock paths, headers and responses.', place: nth('mock route', route) };
   const environment = project.environments.findIndex((env) => env.variables.some(pastedField));
   if (environment >= 0) return { text: move, place: nth('environment', environment) };
-  // A harmless looking variable can hold a password. All requests in all environments share one limit, because a small file
-  // can ask for more text than there is time for. A password is never as long as the longest value here.
-  const limit: Budget = { left: 64 << 20, longest: 65536 };
-  // Reading the requests themselves is counted apart, so that a large but simple project is still read completely.
-  let length = 64 << 20;
-  const readers = project.environments
-    .filter((env) => env.variables.some((field) => field.kind === 'plain'))
-    .map((env) => createReader(env, new Map(), limit));
-  for (const [i, request] of project.requests.entries()) {
-    const part = credentialPart(request);
-    if (part) return { text: move, place: nth('request', i) + ', ' + part };
-    const open = changing(request);
-    const size = JSON.stringify(open).length;
-    if (!open.address && !open.body && !open.variables && ![open.query, open.headers, open.fields].some((l) => l?.length))
-      continue;
-    for (const reader of readers) {
-      if (inlineCredential(complete(open, reader, true, limit))) return { text: move, place: nth('request', i) };
-      length -= size;
-      // What was not read could hold a password, so it is not saved as if it were checked.
-      if (limit.over || length < 0)
-        return {
-          text: 'Use fewer or shorter variables, so that this project can be checked for passwords.',
-          place: nth('request', i),
-          unread: true,
-        };
-    }
-  }
+  // A harmless looking variable can hold a password.
+  const found = findCredential(project);
+  if (!found) return;
+  const place = nth('request', found.request) + (found.part ? ', ' + found.part : '');
+  // What was not read could hold a password, so it is not saved as if it were checked.
+  if (found.unread)
+    return { text: 'Use fewer or shorter variables, so that this project can be checked for passwords.', place, unread: true };
+  return { text: move, place };
 }
 
 const namesIn = (text: string) => pieces(text).filter((_, i) => i % 2);
@@ -363,6 +238,8 @@ function complete(
   values: Secrets = new Map(),
 ): VisibleRequest {
   const { missing, problems, secrets } = notes;
+  // What a plain variable holds as well is no secret.
+  const hide = (text: string) => reader.isPlain(text) || secrets.add(text);
   function take({ text, shown, ...open }: Filled) {
     for (const name of open.missing) missing.add(name);
     for (const problem of faultTexts(open.problems)) problems.add(problem);
@@ -400,13 +277,12 @@ function complete(
     let token = secret;
     if (sign.kind === 'basic') {
       if (!preview && secret !== placeholder) {
-        const bytes = new TextEncoder().encode((sign.username ?? '') + ':' + secret);
-        token = btoa(Array.from(bytes, (c) => String.fromCharCode(c)).join(''));
+        token = basicToken(sign.username, secret);
         secrets.add(token);
       }
       token = 'Basic ' + token;
     } else if (sign.kind === 'bearer') token = 'Bearer ' + token;
-    if (!preview && secret !== placeholder) secrets.add(token);
+    if (!preview && secret !== placeholder) hide(token);
     headers.push({ kind: 'plain', name: headerName, value: token });
   }
   const formFields = input.format === 'multipart' || input.format === 'form' ? fields(input.fields ?? []) : undefined;

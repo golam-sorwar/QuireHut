@@ -713,11 +713,14 @@ impl Broker {
         }
         ApiBody::build(request, files)
     }
-    pub(crate) fn api_sheet(&self, id: &str) -> Result<ff_core::OpenedFile> {
+    pub(crate) fn api_sheet(&self, id: &str, secrets: &[String]) -> Result<ff_core::OpenedFile> {
         use ff_core::protocol::{Ask, Input};
         let answer = self.api_transfer.answer(id)?;
         if answer.binary {
             return Err(invalid("Choose an answer with records or CSV text."));
+        }
+        if secrets.len() > 4096 || secrets.iter().map(String::len).sum::<usize>() > 1 << 20 {
+            return Err(invalid("Use fewer or shorter secret values."));
         }
         let folder = self.scratch.join(ff_jobs::id());
         fs::create_dir(&folder)?;
@@ -733,7 +736,7 @@ impl Broker {
                 Ask::RunTool {
                     kind: "api.table".into(),
                     inputs: vec![input],
-                    params: json!({}),
+                    params: json!({ "secrets": secrets }),
                     out: Some(dest.clone()),
                 },
             )?
@@ -821,15 +824,16 @@ impl Broker {
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
             .is_some_and(|mock| mock.port() == port)
-            && secrets.iter().filter(|s| !s.is_empty()).any(|s| {
-                request.body.contains(s)
-                    || request.variables.as_deref().is_some_and(|v| v.contains(s))
+            && {
+                let hide = Redactor::new(&secrets)?;
+                hide.holds(&request.body)
+                    || request.variables.as_deref().is_some_and(|v| hide.holds(v))
                     || request
                         .fields
                         .iter()
                         .flatten()
-                        .any(|f| matches!(f,ApiField::Plain{value,..} if value.contains(s)))
-            })
+                        .any(|f| matches!(f,ApiField::Plain{value,..} if hide.holds(value)))
+            }
         {
             return Err(invalid("Keep secrets out of mock data. Use a request header instead."));
         }

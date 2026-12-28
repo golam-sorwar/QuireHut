@@ -9,11 +9,12 @@ import { call } from '@/lib/bridge';
 import AnswerViewer from './AnswerViewer.vue';
 import { bytes } from '@/lib/format';
 import { notify, openReviewedTable } from '@/lib/store';
-import { copyToClipboard } from '@/lib/devtools';
+import { copyToClipboard, MASKED_SECRET } from '@/lib/devtools';
 import { defaults, format, limit } from '@/lib/studio/document';
 import AnswerCompare from './AnswerCompare.vue';
 import AnswerText from './AnswerText.vue';
 import { answerText, fitsNote } from './answerText';
+import { coverDoc } from './cover';
 import AnswerTree from './AnswerTree.vue';
 import { asTable, checkField, stillPage, tableColumns, type Other } from './response';
 import { evaluate, readReply, wholeReply, type Reply } from './checks';
@@ -28,7 +29,7 @@ const props = defineProps<{
   others?: readonly Other[];
   busy: boolean;
   problem: string;
-  /** Every form of a secret that must not reach a note. */
+  /** Every form of a secret that must not reach a note, a table or a sheet. */
   secrets?: readonly string[];
   curl: string;
   checks: ApiCheck[];
@@ -81,6 +82,24 @@ const shownTabs = computed(() =>
 // Whether there is a table is known at once. A long one is only built when it is looked at or handed on.
 const listed = computed(() => !!tableColumns(doc.value));
 const table = computed(() => asTable(doc.value));
+const covered = () => notify('Secret values are covered', 'Passwords, tokens and secret variables show as dots.');
+/** The table that leaves this answer. The one shown here is the answer as it came. */
+function tableCopy() {
+  const copy = asTable(coverDoc(doc.value, props.secrets ?? []))!;
+  if ([copy.headers, ...copy.rows.map((row) => row.cells)].some((row) => row.some((cell) => cell.includes(MASKED_SECRET))))
+    covered();
+  return copy;
+}
+function textCopy() {
+  const text = answerText(response.value!, doc.value, props.secrets ?? []);
+  if (text.includes(MASKED_SECRET)) covered();
+  return text;
+}
+async function sheetCopy() {
+  const file = await props.openSheet!();
+  covered();
+  return file;
+}
 const saved = computed(() => props.checks.filter((c) => c.kind !== 'capture'));
 const checks = computed(() => (response.value ? evaluate(response.value, saved.value, doc.value).results : []));
 function describe(i: number) {
@@ -113,7 +132,7 @@ const timing = computed(() =>
   }),
 );
 // A long answer goes to a sheet as a file, because all its rows at once are too much for the page.
-const openWhole = computed(() => (!listed.value || props.response?.more ? props.openSheet : undefined));
+const openWhole = computed(() => ((!listed.value || props.response?.more) && props.openSheet ? sheetCopy : undefined));
 const searchable = computed(() => (tab.value === 'Body' && !!doc.value) || tab.value === 'Raw');
 const words: Record<number, string> = {
   100: 'Continue',
@@ -218,9 +237,9 @@ async function copy(text: string) {
         <SendTo
           v-if="listed || openSheet || fitsNote(response)"
           title="API response"
-          :records="listed && !openWhole ? () => table! : undefined"
+          :records="listed && !openWhole ? tableCopy : undefined"
           :open-sheet="openWhole"
-          :text="fitsNote(response) ? () => answerText(response!, doc, secrets ?? []) : undefined"
+          :text="fitsNote(response) ? textCopy : undefined"
         />
         <button
           v-if="listed"
@@ -228,7 +247,7 @@ async function copy(text: string) {
           class="btn quiet"
           aria-label="Open as table"
           title="Open as table"
-          @click="table && openReviewedTable(table, undefined, true)"
+          @click="openReviewedTable(tableCopy(), undefined, true)"
         >
           <AppIcon name="table" :size="18" />
         </button>

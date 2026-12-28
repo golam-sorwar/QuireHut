@@ -213,3 +213,66 @@ fn a_secret_stays_hidden_in_the_form_it_is_sent_and_a_wide_project_ends_soon() {
     assert_eq!((code, sent.len()), (Some(0), 1));
     assert!(sent[0].starts_with("GET /a "));
 }
+
+#[test]
+fn a_capture_is_only_refused_for_what_is_really_a_secret() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = asked.clone();
+    std::thread::spawn(move || {
+        for client in listener.incoming() {
+            let mut client = client.unwrap();
+            let mut data = [0; 4096];
+            let n = client.read(&mut data).unwrap();
+            let line = String::from_utf8_lossy(&data[..n]).lines().next().unwrap().to_owned();
+            seen.lock().unwrap().push(line);
+            // The last one is what “lily:ab/cdEFgh99” looks like in a basic sign-in.
+            let body = r#"{"id":57,"five":5,"code":"at ab%2FcdEFgh99","sign":"bGlseTphYi9jZEVGZ2g5OQ=="}"#;
+            write!(
+                client,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+    });
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let kept = |field: &str, token: &str, sign: serde_json::Value| {
+        let mut first = json!({"name":"One","method":"GET","address":format!("{url}/a"),"query":[],"headers":[],"format":"text","body":""});
+        let mut second = first.clone();
+        second["address"] = json!(format!("{url}/b/{{{{kept}}}}"));
+        second["headers"] = json!([{"kind":"secret","name":"X-Token"}]);
+        first["signIn"] = sign;
+        let project = json!({"format":2,"name":"Shop","environments":[{"name":"Local","variables":[
+                {"kind":"plain","name":"none","value":""},{"kind":"plain","name":"num","value":"5"},{"kind":"plain","name":"inner","value":"{{num}}"}]}],
+            "requests":[first,second],"samples":{"seed":0,"tables":[]},"routes":[],
+            "checks":[[{"kind":"capture","field":field,"value":"kept"}]]});
+        std::fs::write(file.path(), project.to_string()).unwrap();
+        asked.lock().unwrap().clear();
+        Command::new(env!("CARGO_BIN_EXE_quirehut-cli"))
+            .arg("api")
+            .arg(file.path())
+            .env("QUIREHUT_SECRET_X_TOKEN", token)
+            .env("QUIREHUT_SECRET_KEY", "ab/cdEFgh99")
+            .output()
+            .unwrap();
+        asked.lock().unwrap().len() == 2
+    };
+    let none = || json!({"kind":"none","slot":""});
+    // A plain variable shows this one already.
+    for token in ["{{num}}", "{{inner}}", " {{num}} "] {
+        assert!(kept("id", token, none()), "{token}");
+        assert!(kept("five", token, none()), "{token}");
+    }
+    // A short secret stands by chance in many numbers.
+    assert!(kept("id", "5", none()));
+    assert!(!kept("five", "5", none()));
+    assert!(!kept("code", "ab/cdEFgh99", none()));
+    assert!(kept("sign", "x-other", none()));
+    assert!(!kept(
+        "sign",
+        "x-other",
+        json!({"kind":"basic","slot":"key","username":"lily"})
+    ));
+}

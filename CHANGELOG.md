@@ -19,7 +19,7 @@
 - API Studio shows the variables a request uses with their values and marks the missing ones before you send. Two opening braces offer your variables. GraphQL requests can list the fields of the server, and a run shows a small chart of its times.
 - When an API project can't be opened, the message names the line or the request to look at. Ctrl+S or ⌘S saves the project, including the field you are typing in.
 - Bring back a removed API request with **Undo**. Use a variable inside the value of another one. Copy the path of an entry whose name has dots or spaces, and use it in a check.
-- The studios work together. Open a table of a note as a spreadsheet, keep an API answer in a note with its secret values covered, and make a reminder from a cell or from words in a Word copy.
+- The studios work together. Open a table of a note as a spreadsheet, keep an API answer in a note, a table or a spreadsheet with its secret values covered, and make a reminder from a cell or from words in a Word copy.
 - Right-click a note or a request for its menu. Side panels keep their width, and a Word copy opens its review margin only when there is something in it.
 - A Word file opens ready to write in. The first change makes a copy, and the original stays as it is. **View → Original pages** shows the file as it was.
 - Select across paragraphs with the mouse in a Word copy. A small toolbar appears beside the selection. Type **/** to insert a heading, list, table, picture, page break or contents list.

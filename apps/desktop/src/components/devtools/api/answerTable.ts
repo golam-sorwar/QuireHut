@@ -5,7 +5,7 @@ import { readReply, type Reply } from './checks';
 import { sensitive } from './request';
 import { asTable } from './response';
 import type { RunResult } from './runner';
-import { holdsSecret } from './variables';
+import { holdsSecret } from './spelling';
 
 // A separate in-memory view of ordinary JSON, never part of a run report.
 // Accept the entire set in row order or offer only the report.

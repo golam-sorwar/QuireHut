@@ -20,7 +20,7 @@ import {
 } from './request';
 import { rearrange } from './runner';
 import { assignFolder, duplicateRequest, relocate, treeRows, type TreeRow } from './tree';
-import { createReader, secretForms } from './variables';
+import { basicSignIns, createReader, secretForms } from './variables';
 
 export type Area = 'requests' | 'environments' | 'samples' | 'server' | 'run' | 'history' | 'live';
 export const sections = ['Query', 'Headers', 'Body', 'Sign-in', 'Checks', 'Before and after', 'Code', 'Notes'] as const;
@@ -57,12 +57,17 @@ export function createSession() {
   /** An environment with the values that were kept from answers. */
   const filled = (index: number) => withCaptured(project.value.environments[index]!, captures.value.get(index) ?? new Map());
   const scope = computed(() => filled(environment.value));
+  const signIns = computed(() => basicSignIns(project.value));
   // Typing in a request does not work out the variables again.
-  const reader = computed(() => createReader(scope.value, credentials));
+  const reader = computed(() => createReader(scope.value, credentials, undefined, signIns.value));
   const ready = computed(() => prepare(readyRequest(project.value, selected.value), scope.value, credentials, reader.value));
   /** Every form of every secret. Nothing that holds one may be saved, shown or served. */
   const known = computed(() =>
-    secretForms([...project.value.environments, ...project.value.environments.map((_, i) => filled(i))], credentials),
+    secretForms(
+      [...project.value.environments, ...project.value.environments.map((_, i) => filled(i))],
+      credentials,
+      signIns.value,
+    ),
   );
   const status = ref(''),
     failure = ref(''),

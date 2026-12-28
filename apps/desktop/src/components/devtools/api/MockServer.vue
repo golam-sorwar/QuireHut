@@ -8,7 +8,7 @@ import { addressCredential, methods, pastedField, sensitive, unsafeRoute } from 
 import { fieldSteps } from './path';
 import { mock, refresh, reset, routesFromRequests, start } from './mock';
 import { sessionKey } from './session';
-import { holdsAny } from './variables';
+import { holdsAny } from './spelling';
 
 const props = defineProps<{ project: ApiProject }>();
 const port = ref(0);
