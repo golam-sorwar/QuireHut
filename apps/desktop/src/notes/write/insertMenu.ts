@@ -47,8 +47,10 @@ export function useInsertMenu({ field, desk, items, notes, linked }: Around) {
     const t = f.text(),
       r = regionAt(t, at);
     if (r.plain) return null;
-    const words = t.l.text[r.line]!.slice(r.from, at - t.l.start(r.line)).slice(-242);
-    const slash = /(?:^|\s)\/(\p{L}{0,20})$/u.exec(words);
+    const all = t.l.text[r.line]!.slice(r.from, at - t.l.start(r.line)),
+      words = all.slice(-242);
+    // Behind other words a "/" is a part of them, as in "80 km /h".
+    const slash = /^\s*\/(\p{L}{0,20})$/u.exec(all);
     if (slash) return { kind: 'insert' as const, words: slash[1]!, length: slash[1]!.length + 1 };
     const link = /\[\[([^[\]\r\n]{0,240})$/.exec(words);
     return link ? { kind: 'note' as const, words: link[1]!, length: link[0].length } : null;
