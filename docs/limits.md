@@ -119,6 +119,8 @@ A **Largest file allowed** that you set is never exceeded. If a picture can't be
 | Summary charts | Up to 12 groups with totals | Narrow the summary first |
 | Decimals shown in a cell | Up to 10 | The cell keeps its full value |
 | Saving spreadsheet values as Excel | Up to 1,048,576 rows and 16,384 columns | Export smaller selections |
+| Printing a sheet | Up to 50,000 cells, 256 columns and 1,000 pages at once | Print a smaller selection |
+| Paste special, splitting text and removing duplicates | Up to 10,000 cells. A text can be split into up to 50 parts | Work on fewer rows at a time |
 | Printing spreadsheet values to PDF | Up to 32 columns and 120,000 cells at a time | Choose fewer columns or split the rows |
 | Tables in a Word copy | Up to 100 rows, 16 columns, 1,000 cells and 524,288 bytes of text | Divide a long table |
 | Word page settings | A4, Letter or Legal with margins of 15 to 45 mm. Up to 120 characters each for a simple header and footer | Shorten the text or keep the current layout |

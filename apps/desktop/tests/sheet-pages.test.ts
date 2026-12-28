@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { plainPage, tint } from '@/spreadsheet/aside';
 import { plan, sheetPage, split, words, type PrintData } from '@/spreadsheet/pages';
 import { moved } from '@/spreadsheet/edit';
-import { special, type Copied } from '@/spreadsheet/special';
+import { formatOf, special, type Copied } from '@/spreadsheet/special';
 import { areasOf, explained, helpFor } from '@/spreadsheet/functions';
 import { splitTexts, withoutRepeats } from '@/spreadsheet/tidy';
 import { drawn } from '@/spreadsheet/highlight';
@@ -59,6 +59,21 @@ describe('pages of a sheet', () => {
     const one = plan(data(200, 20), { ...page, fit: [1, 1] }, heights(200));
     expect(one.pages).toHaveLength(1);
   });
+  it('leaves breaks out of a direction that is fitted, and never shrinks for pages that must stay', () => {
+    const page = { ...plainPage(), paper: 'a4' as const, breaks: [15], columnBreaks: [1] };
+    const one = plan(data(30, 3), { ...page, fit: [1, 1] }, heights(30));
+    expect([one.pages.length, one.scale]).toEqual([1, 1]);
+    // Only the width is fitted, so the break between rows stays.
+    const wide = plan(data(30, 3), { ...page, fit: [1, 0] }, heights(30));
+    expect([wide.pages.length, wide.scale]).toEqual([2, 1]);
+    const chosen = plan(data(30, 3, { most: 10 }), { ...page, breaks: [], fit: [1, 1] }, heights(30));
+    expect([chosen.pages.length, chosen.scale]).toEqual([3, 1]);
+  });
+  it('says when a repeated heading leaves too little of the page for a row', () => {
+    const page = { ...plainPage(), paper: 'a4' as const };
+    expect(plan(data(2, 1, { titleRows: [0] }), page, [400, 700]).cut).toBe(true);
+    expect(plan(data(2, 1), page, [400, 700]).cut).toBe(false);
+  });
   it('says when something is larger than the page', () => {
     const big = data(2, 1, { columns: [{ source: 1, width: 5000 }] });
     expect(plan(big, plainPage(), heights(2)).cut).toBe(true);
@@ -88,15 +103,14 @@ describe('paste special', () => {
   const cell = (kind: string, raw: string, formula: string | null = null) => ({ kind, raw, formula, style: { bold: true } });
   const from: Copied = {
     address: 'A1:B2',
-    row: 1,
-    column: 1,
+    columns: [1, 2],
     widths: [80, 90],
     rows: [
       { source: 1, cells: [cell('text', '=x'), cell('number', '3')] },
       { source: 2, cells: [cell('number', '6', 'B1*2'), cell('text', '')] },
     ],
   };
-  const at = { row: 5, column: 3, source: { r: 5, c: 3 } };
+  const at = { row: 5, column: 3, rows: [5, 6], columns: [3, 4] };
   it('pastes the values, the formulas or the look', () => {
     expect(special(from, at, 'values', false)).toEqual([
       { row: 5, column: 3, kind: 'text', value: '=x' },
@@ -107,6 +121,36 @@ describe('paste special', () => {
     expect(special(from, at, 'formulas', false)[2]).toEqual({ row: 6, column: 3, kind: 'formula', value: '=D5*2' });
     const look = special(from, at, 'format', false);
     expect(look.every((e) => e.kind === undefined && e.style!.bold && e.style!.fill === 'none')).toBe(true);
+  });
+  it('points at the right cells when rows and columns are hidden here or there', () => {
+    const copied: Copied = {
+      ...from,
+      columns: [1, 4],
+      rows: [
+        { source: 2, cells: [cell('text', 'a'), cell('number', '4', 'C2*2')] },
+        { source: 3, cells: [cell('text', 'b'), cell('number', '6', 'C3*2')] },
+      ],
+    };
+    const edits = special(copied, { row: 3, column: 2, rows: [3, 5], columns: [2, 6] }, 'formulas', false);
+    expect(edits.filter((e) => e.kind === 'formula')).toEqual([
+      { row: 3, column: 3, kind: 'formula', value: '=E3*2' },
+      { row: 4, column: 3, kind: 'formula', value: '=E5*2' },
+    ]);
+  });
+  it('reads the number format from what a cell shows, and leaves out the ones it cannot choose', () => {
+    expect(formatOf('number', '0.25', '25%')).toEqual({ format: 'percent', decimals: 0 });
+    expect(formatOf('number', '-1234.5', '-€1,234.50')).toEqual({ format: 'currency', decimals: 2, symbol: '€' });
+    expect(formatOf('number', '1234.5', '1,234.50')).toEqual({ format: 'number', decimals: 2 });
+    expect(formatOf('number', '0.25', '0.25')).toEqual({ format: 'general' });
+    expect(formatOf('date', '2026-01-06', '6-Jan-26')).toEqual({ format: 'date' });
+    for (const [raw, text] of [
+      ['5', '5 kg'],
+      ['-5', '(5.00)'],
+      ['1234.5', '1234.50'],
+      ['0.3333333333', '0.333333'],
+    ])
+      expect(formatOf('number', raw!, text!)).toEqual({});
+    expect(formatOf('text', '25%', '25%')).toEqual({});
   });
   it('turns rows into columns, but no formulas', () => {
     expect(special(from, at, 'values', true).map((e) => [e.row, e.column, e.value])).toEqual([

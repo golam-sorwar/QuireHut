@@ -5,7 +5,7 @@ import SidePanel from '@/components/work/SidePanel.vue';
 import { notify } from '@/lib/store';
 import { marks, splitTexts, withoutRepeats } from './tidy';
 import type { Edit } from './edit';
-/** Splits a column of text, or takes repeated rows out of a selection. Both show the result before they change it. */
+/** Splits a column of text, or takes repeated rows out of a selection. Both say what they will do before they change anything. */
 type Cell = [kind: string, raw: string, formula: string | null];
 const props = defineProps<{
   mode: 'Split text' | 'Remove duplicates';
@@ -16,6 +16,10 @@ const props = defineProps<{
   at: { row: number; column: number };
   heading: number;
   names: string[];
+  /** The state of the workbook that the cells were read from. */
+  revision: number;
+  /** Whether hidden columns lie in the selection. */
+  hidden: boolean;
   busy: boolean;
   read: (row: number, column: number, rows: number, columns: number) => Promise<Cell[][]>;
   /** Writes parts beside the column, also past the last one. */
@@ -34,8 +38,9 @@ const mark = ref<string>(','),
   working = ref(false);
 let parts: string[][] = [];
 watch(
-  () => [props.mode, props.address, mark.value, own.value, heading.value, keys.value.join()],
+  () => [props.mode, props.address, mark.value, own.value, heading.value, keys.value.join(), props.revision, props.hidden],
   () => {
+    // What was read before may not be in the cells any more.
     preview.value = found.value = undefined;
     error.value = '';
   },
@@ -86,6 +91,7 @@ const inspect = () =>
         throw Error(`The ${most - 1 === 1 ? 'column' : most - 1 + ' columns'} to the right must be empty. Insert columns first.`);
       preview.value = parts.slice(0, 5);
     } else {
+      if (props.hidden) throw Error('Show the hidden columns first, so that each row stays together.');
       const cells = await props.read(row, props.at.column, rows, props.columns);
       const result = withoutRepeats(
         cells.map((line) => line.map(([kind, raw, formula]) => ({ kind, raw, formula }))),

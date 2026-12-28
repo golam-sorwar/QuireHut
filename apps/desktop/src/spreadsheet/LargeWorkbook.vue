@@ -25,7 +25,7 @@ import PrintSheet from './PrintSheet.vue';
 import PasteSpecial from './PasteSpecial.vue';
 import { tint, type Aside, type Check, type Page, type Tone } from './aside';
 import type { PrintData } from './pages';
-import { bare, special, type Copied, type Part } from './special';
+import { bare, formatOf, special, type Copied, type Part } from './special';
 import HighlightCells from './HighlightCells.vue';
 import CellExtra from './CellExtra.vue';
 import ChartPanel from './ChartPanel.vue';
@@ -982,22 +982,22 @@ async function remember(a: typeof range.value) {
   const h = a.lastRow - a.firstRow + 1,
     w = a.lastColumn - a.firstColumn + 1;
   if (h * w > 10000 || !editable.value) return;
-  const from = { address: address.value, ...currentLayoutCoords() };
+  const from = address.value;
   const columns = sequence(a.firstColumn, w);
   const data = await ask<Data>('window', { copy: true, full: true, rows: sequence(a.firstRow, h), columns }).catch(
     () => undefined,
   );
   if (!data) return;
   copied.value = {
-    address: from.address,
-    row: from.r,
-    column: from.c,
+    address: from,
+    columns: columns.map((c) => meta.value!.sourceColumns[c - 1]!),
     widths: columns.map((c) => resolvedWidths.value[c - 1] || 120),
     rows: data.data.map((row) => ({
       source: row.source,
       cells: columns.map((c, i) => {
         const [kind, raw, formula] = row.cells?.[i] ?? ['text', row.values[i] ?? '', null];
-        return { kind, raw, formula, style: styleOfCell(row.styles[i]?.[1], row.extra?.[c]) };
+        const style = styleOfCell(row.styles[i]?.[1], row.extra?.[c]);
+        return { kind, raw, formula, style: { ...formatOf(kind, raw, row.values[i] ?? ''), ...style } };
       }),
     })),
   };
@@ -1114,11 +1114,16 @@ async function pasteSpecial(part: Part, turned: boolean) {
   if (part === 'widths') await editor.layout({ op: 'columnWidths', at: to.c, widths: from.widths });
   else
     await editor.run(async () => {
-      const at = { row: range.value.firstRow, column: range.value.firstColumn, source: to };
-      const edits = special(from, at, part, turned);
-      const last = edits.at(-1);
-      if (last && (last.row > (meta.value?.rows ?? 0) || last.column > (meta.value?.columns ?? 0)))
+      const at = { row: range.value.firstRow, column: range.value.firstColumn };
+      const [down, right] = [from.rows.length, from.columns.length];
+      const rows = sequence(at.row, turned ? right : down),
+        columns = meta.value?.sourceColumns.slice(at.column - 1, at.column - 1 + (turned ? down : right)) ?? [];
+      if (rows.at(-1)! > (meta.value?.rows ?? 0) || columns.length < (turned ? down : right))
         throw Error('The cells do not fit here. Add rows or columns first.');
+      // Hidden and filtered rows are not in the grid, so the file says which rows these are.
+      const there = await ask<Data>('window', { rows, columns: [at.column] });
+      if (there?.data.length !== rows.length) throw Error('The cells changed meanwhile. Try again.');
+      const edits = special(from, { ...at, rows: there.data.map((r) => r.source), columns }, part, turned);
       if (edits.length) await editor.update('change', { view: true, edits });
     });
   grid.value?.focus();
@@ -1149,6 +1154,11 @@ async function readCells(row: number, column: number, rows: number, wide: number
   }
   return out;
 }
+/** Whether columns are hidden between the first and the last selected one. */
+const hiddenBetween = computed(() => {
+  const { c, lastC } = currentLayoutCoords();
+  return lastC - c !== range.value.lastColumn - range.value.firstColumn;
+});
 const lockedHere = computed(() => detail.value?.style?.locked ?? !detail.value?.loose);
 const addName = (name: string) => {
   const { firstRow, firstColumn, lastRow, lastColumn } = areaStep();
@@ -1701,6 +1711,8 @@ void open(pending?.sheet);
           :at="{ row: range.firstRow, column: range.firstColumn }"
           :heading="meta.heading"
           :names="headings.slice(range.firstColumn - 1, range.lastColumn)"
+          :revision="state?.revision ?? 0"
+          :hidden="hiddenBetween"
           :busy="locked || !!draft"
           :read="readCells"
           :put="editor.putParts"
