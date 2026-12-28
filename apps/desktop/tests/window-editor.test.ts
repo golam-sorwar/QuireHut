@@ -96,6 +96,35 @@ it('tries the recovery copy again when an edit overtook it', async () => {
   vi.useRealTimers();
 });
 
+it('writes a typed cell once when Save follows at once', async () => {
+  const s = start();
+  await s.edit();
+  s.editor.draft.value = { row: 1, column: 1, initial: '', text: 'typed' };
+  s.held.next = true;
+  const entered = s.editor.commit('Enter');
+  await flushPromises();
+  const saved = s.editor.save();
+  s.held.next = false;
+  s.release();
+  expect([await entered, await saved]).toEqual([true, true]);
+  // One change before, one for the typed cell. A second one would need another Undo.
+  expect(s.asked.filter((n) => n === 'change')).toHaveLength(2);
+  s.w.unmount();
+});
+
+it('writes a typed cell once when Enter is pressed twice', async () => {
+  const s = start();
+  s.editor.draft.value = { row: 1, column: 1, initial: '', text: 'typed' };
+  s.held.next = true;
+  const both = [s.editor.commit('Enter'), s.editor.commit('Enter')];
+  await flushPromises();
+  s.held.next = false;
+  s.release();
+  expect(await Promise.all(both)).toEqual([true, true]);
+  expect(s.asked.filter((n) => n === 'change')).toHaveLength(1);
+  s.w.unmount();
+});
+
 it('saves once when Save is pressed while an edit finishes', async () => {
   const s = start();
   await s.edit();

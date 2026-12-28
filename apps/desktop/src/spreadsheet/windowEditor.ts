@@ -258,7 +258,18 @@ export function windowEditor(o: Options) {
     o.error.value = '';
     void nextTick(() => o.grid.value?.focus());
   }
+  /** The cell that is being written. It ends after its text is put away, a moment later than the change itself. */
+  let writing: Promise<boolean> | undefined;
   async function commit(move?: 'Tab' | 'Enter', back = false) {
+    while (writing) await writing.catch(() => {});
+    writing = finish(move, back);
+    try {
+      return await writing;
+    } finally {
+      writing = undefined;
+    }
+  }
+  async function finish(move?: 'Tab' | 'Enter', back = false) {
     const d = draft.value;
     if (!d) return true;
     if (locked.value) return false;
@@ -383,6 +394,8 @@ export function windowEditor(o: Options) {
       });
     });
   async function save(original = false) {
+    // Without this the same cell would be written a second time, and take two steps to undo.
+    await writing?.catch(() => {});
     await settled();
     if (saving || !alive) return false;
     saving = true;
@@ -390,6 +403,7 @@ export function windowEditor(o: Options) {
       return await write(original);
     } finally {
       saving = false;
+      if (alive && document.activeElement === document.body) o.grid.value?.focus();
     }
   }
   async function write(original: boolean) {
