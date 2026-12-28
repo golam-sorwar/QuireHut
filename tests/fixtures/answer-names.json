@@ -1,0 +1,41 @@
+{
+  "covered": [
+    "password",
+    "New Password",
+    "api_key",
+    "apiKey",
+    "access_key",
+    "secret",
+    "clientSecret",
+    "token",
+    "refresh-token",
+    "Authorization",
+    "session",
+    "pin",
+    "auth_code",
+    "authState",
+    "verificationCode",
+    "reset_code",
+    "license_key"
+  ],
+  "plain": [
+    "name",
+    "id",
+    "code",
+    "Code",
+    "product_code",
+    "statusCode",
+    "state",
+    "key",
+    "Keys",
+    "ticket",
+    "link",
+    "refresh",
+    "author",
+    "country_code",
+    "seed",
+    "license",
+    "certificate",
+    ""
+  ]
+}

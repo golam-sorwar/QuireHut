@@ -33,8 +33,50 @@ fn cell(out: &mut String, text: &str) {
     }
     out.push('"');
 }
-fn sensitive(name: &str) -> bool {
-    key_sensitive(name) || name.trim().eq_ignore_ascii_case("authorization")
+/// Whether what a field or a column holds is covered for its name. A product code or the state of an order stays, unless it
+/// is as long as a key.
+fn hides(name: &str, value: &str) -> bool {
+    let text = name.trim();
+    if text.eq_ignore_ascii_case("authorization") {
+        return true;
+    }
+    if !key_sensitive(text) {
+        return false;
+    }
+    let mut others = String::new();
+    let mut last = ' ';
+    for c in text.chars() {
+        if c.is_ascii_uppercase() && (last.is_ascii_lowercase() || last.is_ascii_digit()) {
+            others.push('_');
+        }
+        others.push(if c.is_alphabetic() || c.is_ascii_digit() {
+            c
+        } else {
+            '_'
+        });
+        last = c;
+    }
+    let ordinary = |word: &&str| {
+        !["code", "codes", "state", "states"]
+            .iter()
+            .any(|w| w.eq_ignore_ascii_case(word))
+    };
+    let others: Vec<&str> = others.split('_').filter(ordinary).collect();
+    let everyday = [
+        "key",
+        "keys",
+        "ticket",
+        "tickets",
+        "seed",
+        "license",
+        "certificate",
+        "basic",
+        "confirm",
+        "api",
+    ];
+    let value = value.trim();
+    (key_sensitive(&others.join("_")) && !everyday.iter().any(|w| w.eq_ignore_ascii_case(text)))
+        || (value.encode_utf16().count() >= 16 && !value.contains(char::is_whitespace))
 }
 fn looks_secret(text: &str) -> bool {
     // Most cells are short words and numbers.
@@ -72,7 +114,14 @@ fn cover(value: &mut Value, known: &Secrets) {
     }
 }
 fn cover_field(name: &str, value: &mut Value, known: &Secrets) {
-    if sensitive(name) && !value.is_null() {
+    let hidden = match &*value {
+        Value::Null => false,
+        Value::String(text) => hides(name, text),
+        // A field that holds others has no value of its own.
+        Value::Array(_) | Value::Object(_) => hides(name, ""),
+        other => hides(name, &other.to_string()),
+    };
+    if hidden {
         *value = MASK.into();
     } else {
         cover(value, known);
@@ -106,7 +155,7 @@ fn write_columns(text: &str, known: &Secrets, out: &mut impl Write) -> Result<()
     // A secret can hold such a sign, so it is looked for before the text is taken apart.
     let text = known.cover(text, MASK);
     let bytes = text.as_bytes();
-    let mut hidden = Vec::new();
+    let mut names: Vec<String> = Vec::new();
     let (mut from, mut heading, mut column) = (0, true, 0);
     loop {
         let to = cell_end(bytes, from, sign);
@@ -117,9 +166,9 @@ fn write_columns(text: &str, known: &Secrets, out: &mut impl Write) -> Result<()
             None => plain.into(),
         };
         if heading {
-            hidden.push(sensitive(&value));
+            names.push(value.clone().into_owned());
         }
-        let below = !heading && hidden.get(column) == Some(&true);
+        let below = !heading && names.get(column).is_some_and(|name| hides(name, &value));
         if !value.is_empty() && (below || known.held_by(&value) || looks_secret(&value)) {
             write!(out, "\"{MASK}\"")?;
         } else {
@@ -273,6 +322,15 @@ mod tests {
         ] {
             std::fs::write(&src, bad).unwrap();
             assert!(write(&src, &dest, &[]).is_err());
+        }
+    }
+    #[test]
+    fn the_name_of_an_everyday_field_does_not_hide_it() {
+        let names: Value = serde_json::from_str(include_str!("../../../tests/fixtures/answer-names.json")).unwrap();
+        for (list, expected) in [("covered", true), ("plain", false)] {
+            for name in names[list].as_array().unwrap() {
+                assert_eq!(hides(name.as_str().unwrap(), "B-12"), expected, "{name}");
+            }
         }
     }
     #[test]

@@ -1,5 +1,6 @@
 import { isSecretEnvKey, isSecretEnvValue, MASKED_SECRET, maskLogLine } from '@/lib/devtools';
 import { compactJson, type JsonNode, type JsonRead } from '@/lib/exact_json';
+import { sensitive } from './credentials';
 import { coverSecrets, holdsSecret } from './spelling';
 
 /*
@@ -7,21 +8,38 @@ import { coverSecrets, holdsSecret } from './spelling';
  * looks like one, is covered. crates/worker/src/api_table.rs does the same for an answer that is too long for the page.
  */
 
-/** A field called “link” can hide something in a header, but not in an answer. */
-const sensitive = (name: string) => isSecretEnvKey(name) || /^authorization$/i.test(name.trim());
+/** Names that stand for a secret in a request, but for an ordinary thing in most answers. */
+const everyday = /^(?:keys?|tickets?|seed|license|certificate|basic|confirm|api)$/i;
+/** Whether what a field or a column holds is covered for its name. */
+type Rule = (name: string, value: string) => boolean;
+/**
+ * The rule for a table. A product code or the state of an order stays, unless it is as long as a key. A note is stricter,
+ * because nobody works with its values.
+ */
+export const hides: Rule = (name, value) => {
+  const text = name.trim();
+  if (/^authorization$/i.test(text)) return true;
+  if (!isSecretEnvKey(text)) return false;
+  const words = text.replace(/([a-z\d])(?=[A-Z])/g, '$1_').split(/[^\p{L}\d]+/u);
+  const others = words.filter((word) => !/^(?:code|state)s?$/i.test(word)).join('_');
+  return (isSecretEnvKey(others) && !everyday.test(text)) || /^\S{16,}$/.test(value.trim());
+};
 const masked: JsonNode = { kind: 'string', value: MASKED_SECRET };
-export function coverNode(node: JsonNode, secrets: readonly string[]): JsonNode {
+/** A field that holds others has no value of its own. */
+const scalar = (node: JsonNode) =>
+  node.kind === 'string' ? node.value : node.kind === 'object' || node.kind === 'array' ? '' : compactJson(node);
+export function coverNode(node: JsonNode, secrets: readonly string[], rule: Rule = sensitive): JsonNode {
   switch (node.kind) {
     case 'object':
       return {
         kind: 'object',
         entries: node.entries.map(([name, value]) => [
           coverSecrets(name, secrets, MASKED_SECRET),
-          sensitive(name) && value.kind !== 'null' ? masked : coverNode(value, secrets),
+          value.kind !== 'null' && rule(name, scalar(value)) ? masked : coverNode(value, secrets, rule),
         ]),
       };
     case 'array':
-      return { kind: 'array', items: node.items.map((item) => coverNode(item, secrets)) };
+      return { kind: 'array', items: node.items.map((item) => coverNode(item, secrets, rule)) };
     case 'string':
       if (isSecretEnvValue(node.value)) return masked;
       return { kind: 'string', value: coverSecrets(node.value, secrets, MASKED_SECRET) };
@@ -31,8 +49,9 @@ export function coverNode(node: JsonNode, secrets: readonly string[]): JsonNode 
       return holdsSecret(compactJson(node), secrets) ? masked : node;
   }
 }
+/** The records of an answer for a table or a spreadsheet. */
 export function coverDoc(doc: JsonRead | null, secrets: readonly string[]): JsonRead | null {
-  return doc?.ok ? { ...doc, root: coverNode(doc.root, secrets) } : doc;
+  return doc?.ok ? { ...doc, root: coverNode(doc.root, secrets, hides) } : doc;
 }
 
 const privateKey = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[^]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|$)/g;

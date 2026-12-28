@@ -1,10 +1,12 @@
 import { flushPromises, mount } from '@vue/test-utils';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ref } from 'vue';
+import names from '../../../tests/fixtures/answer-names.json';
 import cases from '../../../tests/fixtures/secret-spellings.json';
 import type { ApiField } from '@/bindings/ApiField';
 import { answerText } from '@/components/devtools/api/answerText';
 import { readReply, type Reply } from '@/components/devtools/api/checks';
+import { coverDoc, hides } from '@/components/devtools/api/cover';
 import { projectFile } from '@/components/devtools/api/project';
 import { blankProject, blankRequest, prepare, projectProblem } from '@/components/devtools/api/request';
 import SendRequest from '@/components/devtools/api/SendRequest.vue';
@@ -13,6 +15,7 @@ import { createSession } from '@/components/devtools/api/session';
 import { coverSecrets, holdsSecret } from '@/components/devtools/api/spelling';
 import SendTo from '@/components/work/SendTo.vue';
 import * as bridge from '@/lib/bridge';
+import { readJson } from '@/lib/exact_json';
 import * as store from '@/lib/store';
 
 afterEach(() => vi.restoreAllMocks());
@@ -200,6 +203,17 @@ it('knows a secret in the letters of a basic sign-in, and inside the text of a b
   }
 });
 
+it('covers a column for its name only if that is no everyday word, as the programs do', () => {
+  for (const name of names.covered) expect(hides(name, 'B-12'), name).toBe(true);
+  for (const name of names.plain) expect(hides(name, 'B-12'), name).toBe(false);
+  const table = (body: string) => JSON.stringify(coverDoc(readJson(body), [])).replaceAll(mask, '#');
+  expect(table('{"code":"B-12","state":{"open":true,"count":1}}')).toBe(
+    JSON.stringify(readJson('{"code":"B-12","state":{"open":true,"count":1}}')),
+  );
+  expect(table('{"code":"SplxlOBeZQQYbYS6WxSbIA"}')).toContain('"value":"#"');
+  // A note is stricter.
+  expect(note('{"code":"B-12"}')).toBe('{\n  "code": "#"\n}');
+});
 it('covers columns, whole keys and every spelling in the text for a note', () => {
   expect(note('name,password,n\r\nlily,hunter2,007\r\n"a, b","two\nlines, ""x""",8')).toBe(
     'name,password,n\nlily,#,007\n"a, b","#",8',
@@ -231,7 +245,7 @@ it('covers the same in a table and a spreadsheet, and says so', async () => {
   const w = show(reply(body), { secrets: ['ab/cdEFgh99', '98765'] });
   await w.get('[aria-label="Open as table"]').trigger('click');
   const rows = [
-    ['lily', mask, mask, mask, '{"token":"' + mask + '"}', '/a'],
+    ['lily', mask, 'at ' + mask, mask, '{"token":"' + mask + '"}', '/a'],
     ['anna', 'null', '', '', '', ''],
   ];
   expect(sent.mock.calls[0]![0].rows.map((row) => row.cells)).toEqual(rows);
