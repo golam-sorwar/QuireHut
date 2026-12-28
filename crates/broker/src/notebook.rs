@@ -1029,7 +1029,8 @@ mod tests {
     #[test]
     fn a_place_on_the_disk_that_is_used_again_never_leads_to_the_note_from_before() {
         let dir = tempfile::tempdir().unwrap();
-        let mut book = Book::new(dir.path().to_owned());
+        // The way to the folder is resolved, as it is for a folder that a person chose.
+        let mut book = Book::new(fs::canonicalize(dir.path()).unwrap());
         fs::write(dir.path().join("Alpha.md"), "Alpha").unwrap();
         book.scan().unwrap();
         let place = book.index.keys().next().unwrap().clone();

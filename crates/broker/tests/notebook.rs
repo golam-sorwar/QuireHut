@@ -497,34 +497,39 @@ fn a_reminder_that_is_saved_with_the_first_id_of_its_note_gets_the_new_one() {
 
 #[test]
 fn many_reminders_do_not_slow_down_a_new_title() {
-    let dir = tempfile::tempdir().unwrap();
-    let app = Book::new(dir.path());
-    app.choose();
-    let mut index = app.save(&draft("Index")).unwrap();
-    for i in 0..150 {
-        fs::write(app.folder.join(format!("N{i}.md")), "see [[Index]]\n").unwrap();
-    }
-    app.ask(json!({"act":"list"})).unwrap();
-    let reminders: Vec<Value> = (0..3000)
-        .map(|i| {
-            json!({"id":format!("r{i}"),"note":"0123456789abcdef0123456789abcdef","title":"Read","date":"2099-04-04",
-            "time":null,"zone":"UTC","repeat":"once","state":"waiting","laterUntil":null,"shown":[]})
-        })
-        .collect();
-    fs::write(
-        dir.path().join("settings/reminders.json"),
-        serde_json::to_vec(&reminders).unwrap(),
-    )
-    .unwrap();
-    index["title"] = json!("Contents");
-    let index = app.save(&index).unwrap();
-    let start = std::time::Instant::now();
-    let done = app
-        .ask(json!({"act":"relink","id":index["id"],"from":"Index","to":"Contents"}))
-        .unwrap();
-    assert_eq!(done["changed"].as_array().unwrap().len(), 150);
-    // Reading the list for every note takes over fifteen seconds here, and reading it once well under one.
-    assert!(start.elapsed().as_secs() < 8, "{:?}", start.elapsed());
+    let time = |many: usize| {
+        let dir = tempfile::tempdir().unwrap();
+        let app = Book::new(dir.path());
+        app.choose();
+        let mut index = app.save(&draft("Index")).unwrap();
+        for i in 0..150 {
+            fs::write(app.folder.join(format!("N{i}.md")), "see [[Index]]\n").unwrap();
+        }
+        app.ask(json!({"act":"list"})).unwrap();
+        let reminders: Vec<Value> = (0..many)
+            .map(|i| {
+                json!({"id":format!("r{i}"),"note":"0123456789abcdef0123456789abcdef","title":"Read","date":"2099-04-04",
+                "time":null,"zone":"UTC","repeat":"once","state":"waiting","laterUntil":null,"shown":[]})
+            })
+            .collect();
+        let file = dir.path().join("settings/reminders.json");
+        fs::write(file, serde_json::to_vec(&reminders).unwrap()).unwrap();
+        index["title"] = json!("Contents");
+        let index = app.save(&index).unwrap();
+        let start = std::time::Instant::now();
+        let done = app
+            .ask(json!({"act":"relink","id":index["id"],"from":"Index","to":"Contents"}))
+            .unwrap();
+        assert_eq!(done["changed"].as_array().unwrap().len(), 150);
+        start.elapsed()
+    };
+    // Reading the list for every note takes over fifteen seconds more, and reading it once well under one. The rest is
+    // the time that the disk needs for 150 notes, which differs a lot between computers.
+    let (without, with) = (time(0), time(3000));
+    assert!(
+        with < without * 2 + std::time::Duration::from_secs(4),
+        "{without:?} {with:?}"
+    );
 }
 
 #[test]
