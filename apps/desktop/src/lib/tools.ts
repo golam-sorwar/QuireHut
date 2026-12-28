@@ -2251,8 +2251,8 @@ const optional: Tool[] = [
   {
     id: 'browser',
     name: 'Browser',
-    summary: 'Read web pages or try local test sessions',
-    aliases: 'web search website offline demo admin student test sessions',
+    summary: 'Search the web, open tabs and save bookmarks',
+    aliases: 'web search website address tabs bookmarks history reader mode private browsing',
     view: 'page',
     icon: 'browser',
     group: 'Automate',

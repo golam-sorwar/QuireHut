@@ -106,7 +106,7 @@ fn public(ip: IpAddr) -> bool {
     }
 }
 
-fn destinations(addresses: impl Iterator<Item = SocketAddr>) -> Result<Vec<SocketAddr>, &'static str> {
+pub(super) fn destinations(addresses: impl Iterator<Item = SocketAddr>) -> Result<Vec<SocketAddr>, &'static str> {
     let found: Vec<_> = addresses.take(65).collect();
     if found.is_empty() || found.len() > 64 || found.iter().any(|a| a.port() != 443 || !public(a.ip())) {
         return Err(BLOCKED);

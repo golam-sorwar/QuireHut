@@ -1,4 +1,4 @@
-//! Only a packaged practice page may request selection review. There is no
+//! Site selection review is requested from native controls. There is no
 //! page bridge. The selection never travels in a URL or command line.
 use super::{writing, Action, Page, Tabs};
 use tao::event_loop::EventLoopProxy;
@@ -7,6 +7,10 @@ use wry::WebView;
 pub(super) enum Event {
     Enable(bool),
     Loaded(Page),
+    #[cfg(all(target_os = "linux", feature = "project-preview"))]
+    Site(u64),
+    #[cfg(all(target_os = "linux", feature = "project-preview"))]
+    Applied(u64, bool),
     Review(Page),
     Selected(Page, u64, String),
     Generate(String),
@@ -36,6 +40,8 @@ pub(super) struct Editor {
     pub selection: Option<serde_json::Value>,
     serial: u64,
     pub target: Option<Page>,
+    #[cfg(all(target_os = "linux", feature = "project-preview"))]
+    pub source: Option<tauri::Url>,
     task: Option<tokio::task::JoinHandle<()>>,
 }
 
@@ -50,6 +56,10 @@ impl Editor {
     pub fn reset(&mut self, toolbar: &WebView) {
         self.cancel();
         self.target = None;
+        #[cfg(all(target_os = "linux", feature = "project-preview"))]
+        {
+            self.source = None;
+        }
         self.selection = None;
         let _ = toolbar.evaluate_script("window.closeWriting?.()");
     }
@@ -78,6 +88,11 @@ impl Editor {
                 }
                 self.reset(toolbar);
                 self.enabled = on;
+                for tab in &tabs.readers.slots {
+                    if let Some(project) = &tab.project {
+                        project.enable_writing(on && !tab.private);
+                    }
+                }
                 for page in [Page::Admin, Page::Student] {
                     self.set_enabled(page, tabs);
                 }
@@ -85,6 +100,37 @@ impl Editor {
             }
             Event::Loaded(page) => self.set_enabled(page, tabs),
             _ if !self.enabled => (),
+            #[cfg(all(target_os = "linux", feature = "project-preview"))]
+            Event::Site(tab)
+                if !tabs.private()
+                    && !tabs.library_open
+                    && !tabs.resources
+                    && tabs.selected == Some(Page::Web)
+                    && tabs.readers.active().id == tab =>
+            {
+                let Some(project) = &tabs.readers.active().project else {
+                    return false;
+                };
+                let status = project.status();
+                if status.loading || status.failed || status.url.is_none() {
+                    return false;
+                }
+                self.cancel();
+                self.source = status.url;
+                super::selection::read(&project.session.view, self.serial, proxy.clone());
+            }
+            #[cfg(all(target_os = "linux", feature = "project-preview"))]
+            Event::Applied(id, ok) if self.serial == id && self.target == Some(Page::Web) => {
+                if !ok {
+                    let _ = toolbar.evaluate_script("window.rewriteStale()");
+                    return false;
+                }
+                self.target = None;
+                self.source = None;
+                tabs.selected = Some(Page::Web);
+                let _ = toolbar.evaluate_script("window.rewriteApplied()");
+                return true;
+            }
             Event::Review(page) if tabs.selected == Some(page) && !tabs.resources => {
                 let Some(view) = &tabs.views[page as usize] else {
                     return false;
@@ -98,6 +144,15 @@ impl Editor {
                     }
                 });
             }
+            #[cfg(all(target_os = "linux", feature = "project-preview"))]
+            Event::Selected(Page::Web, id, text)
+                if id == self.serial && (text.trim().is_empty() || text.encode_utf16().count() > 16_384) =>
+            {
+                if let Some(project) = &tabs.readers.active().project {
+                    super::selection::finish(&project.session.view, 0, None, proxy.clone());
+                }
+                self.source = None;
+            }
             Event::Selected(page, id, text)
                 if id == self.serial
                     && tabs.selected == Some(page)
@@ -105,9 +160,16 @@ impl Editor {
                     && !text.trim().is_empty()
                     && text.encode_utf16().count() <= 16_384 =>
             {
+                #[cfg(all(target_os = "linux", feature = "project-preview"))]
+                if page == Page::Web
+                    && (self.source.is_none()
+                        || self.source != tabs.readers.active().project.as_ref().and_then(|p| p.status().url))
+                {
+                    return false;
+                }
                 self.target = Some(page);
                 tabs.selected = None;
-                let selection = serde_json::json!({"text":text,"editable":true});
+                let selection = serde_json::json!({"text":text,"editable":true,"site":page==Page::Web});
                 self.selection = Some(selection);
                 return true;
             }
@@ -129,6 +191,28 @@ impl Editor {
             }
             Event::Finish(replacement) => {
                 self.cancel();
+                #[cfg(all(target_os = "linux", feature = "project-preview"))]
+                if self.target == Some(Page::Web) {
+                    let Some(project) = &tabs.readers.active().project else {
+                        return false;
+                    };
+                    let applying = replacement.is_some();
+                    let status = project.status();
+                    if applying
+                        && (status.loading || status.failed || self.source.is_none() || status.url != self.source)
+                    {
+                        let _ = toolbar.evaluate_script("window.rewriteStale()");
+                        return false;
+                    }
+                    super::selection::finish(&project.session.view, self.serial, replacement, proxy.clone());
+                    if applying {
+                        return false;
+                    }
+                    self.target = None;
+                    self.source = None;
+                    tabs.selected = Some(Page::Web);
+                    return true;
+                }
                 let Some(page) = self.target.take() else { return false };
                 let Some(view) = &tabs.views[page as usize] else {
                     return false;

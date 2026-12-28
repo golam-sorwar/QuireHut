@@ -1,14 +1,21 @@
 //! System webviews in a separate process. Only the trusted toolbar receives IPC.
-//! Online documents are rebuilt from inert text in a script-free view.
+//! Reader stays inert. The optional native backend has no desktop bridge.
 mod address;
+#[cfg(all(target_os = "linux", feature = "project-preview"))]
+mod attachments;
 mod editor;
 mod library;
 #[cfg(all(target_os = "linux", feature = "project-preview"))]
 mod local_proxy;
 mod navigation;
 mod project;
+#[cfg(all(target_os = "linux", feature = "project-preview"))]
+mod public_proxy;
 mod reader;
 mod readers;
+mod resources;
+#[cfg(all(target_os = "linux", feature = "project-preview"))]
+mod selection;
 mod writing;
 use navigation::{Navigation, Request};
 use std::borrow::Cow;
@@ -46,6 +53,16 @@ impl Page {
 }
 
 enum Action {
+    #[cfg(all(target_os = "linux", feature = "project-preview"))]
+    PageChanged(u64),
+    #[cfg(all(target_os = "linux", feature = "project-preview"))]
+    Shortcut(u64, char, bool),
+    #[cfg(all(target_os = "linux", feature = "project-preview"))]
+    Find(String),
+    #[cfg(all(target_os = "linux", feature = "project-preview"))]
+    Matches(u64, u32),
+    Memory(Option<u64>),
+    ResourceTick,
     Writing(editor::Event),
     Navigate(Request),
     Open(Page),
@@ -65,19 +82,29 @@ enum Action {
 
 fn command(s: &str) -> Option<Action> {
     Some(match s {
+        #[cfg(all(target_os = "linux", feature = "project-preview"))]
+        "find-next" | "find-prev" | "find-close" => Action::Find(s.into()),
+        #[cfg(all(target_os = "linux", feature = "project-preview"))]
+        _ if s.starts_with("find:")
+            && (6..=4101).contains(&s.len())
+            && s[5..].encode_utf16().count() <= 1024
+            && !s.contains(char::is_control) =>
+        {
+            Action::Find(s.into())
+        }
         "ready" => Action::Ready,
         "keep-draft" => Action::KeepDraft,
         "discard-draft" => Action::DiscardDraft,
         "reload" => Action::Reload,
         "resources" => Action::Resources,
-        "protect" => Action::Protect,
-        "unload" => Action::Unload,
-        "Admin" => Action::Open(Page::Admin),
-        "Student" => Action::Open(Page::Student),
-        "Guide" => Action::Open(Page::Guide),
-        "close-Admin" => Action::Close(Page::Admin),
-        "close-Student" => Action::Close(Page::Student),
-        "close-Guide" => Action::Close(Page::Guide),
+        "protect" if cfg!(feature = "browser-fixtures") => Action::Protect,
+        "unload" if cfg!(feature = "browser-fixtures") => Action::Unload,
+        "Admin" if cfg!(feature = "browser-fixtures") => Action::Open(Page::Admin),
+        "Student" if cfg!(feature = "browser-fixtures") => Action::Open(Page::Student),
+        "Guide" if cfg!(feature = "browser-fixtures") => Action::Open(Page::Guide),
+        "close-Admin" if cfg!(feature = "browser-fixtures") => Action::Close(Page::Admin),
+        "close-Student" if cfg!(feature = "browser-fixtures") => Action::Close(Page::Student),
+        "close-Guide" if cfg!(feature = "browser-fixtures") => Action::Close(Page::Guide),
         _ => {
             return editor::command(s)
                 .map(Action::Writing)
@@ -121,7 +148,30 @@ impl<V> Tabs<V> {
             Action::Reader(readers::Command::Tab("close-tab", id))
                 if self.readers.slots.iter().any(|t| t.id == *id && t.project.is_some()) =>
             {
-                Some("project")
+                Some(
+                    if self
+                        .readers
+                        .slots
+                        .iter()
+                        .any(|t| t.id == *id && t.project.as_ref().is_some_and(|p| p.live()))
+                    {
+                        "site"
+                    } else {
+                        "project"
+                    },
+                )
+            }
+            Action::Reload if self.selected == Some(Page::Web) && self.readers.active().project.is_some() => {
+                Some("reload-site")
+            }
+            Action::Exit
+                if self
+                    .readers
+                    .slots
+                    .iter()
+                    .any(|t| t.project.as_ref().is_some_and(|p| p.live())) =>
+            {
+                Some("sites")
             }
             Action::Exit if self.readers.slots.iter().any(|t| t.project.is_some()) => Some("projects"),
             Action::Exit => Some(if self.dirty.contains(&true) { "all" } else { "window" }),
@@ -188,9 +238,15 @@ impl<V> Tabs<V> {
         } else if project_review {
             "Review project"
         } else if self.selected == Some(Page::Web) && self.readers.active().project.is_some() {
-            "Project session"
+            if self.readers.active().project.as_ref().is_some_and(|p| p.live()) {
+                "Website"
+            } else {
+                "Project session"
+            }
         } else {
-            self.selected.map(Page::name).unwrap_or("New tab")
+            self.selected
+                .map(Page::name)
+                .unwrap_or(if self.private() { "Private tab" } else { "New tab" })
         };
         let loaded = self.views.iter().flatten().count() + self.readers.slots.iter().filter(|t| t.loaded()).count();
         let unloaded = usize::from(self.unloaded)
@@ -219,6 +275,11 @@ impl<V> Tabs<V> {
     }
 }
 
+const FIXTURE: &str = if cfg!(feature = "browser-fixtures") {
+    include_str!("app.html")
+} else {
+    ""
+};
 #[derive(Clone, Copy)]
 enum Document {
     Toolbar,
@@ -256,7 +317,7 @@ impl Document {
                     .into_bytes(),
             ),
             Self::Fixture(Page::Guide) => Cow::Borrowed(include_bytes!("guide.html")),
-            Self::Fixture(role) => Cow::Owned(include_str!("app.html").replace("@ROLE@", role.name()).into_bytes()),
+            Self::Fixture(role) => Cow::Owned(FIXTURE.replace("@ROLE@", role.name()).into_bytes()),
         };
         let mut response = http::Response::new(content);
         let headers = response.headers_mut();
@@ -279,7 +340,7 @@ fn campus(view: &WebView, role: Page) {
     use webkit2gtk::WebViewExt;
     use wry::WebViewExtUnix;
     view.webview().load_html(
-        &include_str!("app.html").replace("@ROLE@", role.name()),
+        &FIXTURE.replace("@ROLE@", role.name()),
         Some("https://campus.invalid/app"),
     );
 }
@@ -499,7 +560,6 @@ fn listen(proxy: EventLoopProxy<Action>) -> std::io::Result<()> {
 }
 
 pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
-    let mut library = library::Library::new(root);
     let mut events = EventLoopBuilder::<Action>::with_user_event().build();
     let host = Host::new(
         WindowBuilder::new()
@@ -510,6 +570,8 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
     )?;
     let toolbar = host.view(Document::Toolbar, Some(events.create_proxy()))?;
     let mut tabs = Tabs::default();
+    tabs.load_resources(root.as_deref());
+    let mut library = library::Library::new(root);
     host.layout(&toolbar, &tabs)?;
     listen(events.create_proxy())?;
     let mut started = false;
@@ -519,10 +581,86 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
     let mut editor = editor::Editor::default();
     // Return so that the views are dropped before the host and its profile directory.
     events.run_return(|event, _, flow| {
-        *flow = ControlFlow::Wait;
+        *flow = tabs.resource_flow();
         // A parent shutdown must always end the helper. Normal window close,
         // reload and tab close go through one trusted, cancellable draft prompt.
         let action = match event {
+            Event::NewEvents(tao::event::StartCause::ResumeTimeReached { .. }) => Action::ResourceTick,
+            #[cfg(all(target_os = "linux", feature = "project-preview"))]
+            Event::UserEvent(Action::Shortcut(id, key, shift)) => {
+                if tabs.selected == Some(Page::Web)
+                    && tabs.readers.active().id == id
+                    && !tabs.dialog
+                    && !tabs.library_open
+                    && !tabs.resources
+                {
+                    let key = if key == '\t' {
+                        "Tab".to_string()
+                    } else {
+                        key.to_string()
+                    };
+                    if matches!(key.as_str(), "l" | "k" | "f") {
+                        let _ = toolbar.focus();
+                    }
+                    let _=toolbar.evaluate_script(&format!("document.body.dispatchEvent(new KeyboardEvent('keydown',{{bubbles:true,ctrlKey:true,shiftKey:{shift},key:{}}}))",serde_json::json!(key)));
+                }
+                return;
+            }
+            #[cfg(all(target_os = "linux", feature = "project-preview"))]
+            Event::UserEvent(Action::Matches(id, count)) => {
+                if tabs.selected == Some(Page::Web)
+                    && tabs.readers.active().id == id
+                    && !tabs.dialog
+                    && !tabs.library_open
+                    && !tabs.resources
+                {
+                    let result = serde_json::json!({"id":id.to_string(),"count":count});
+                    let _ = toolbar.evaluate_script(&format!("window.findResult?.({result})"));
+                }
+                return;
+            }
+            #[cfg(all(target_os = "linux", feature = "project-preview"))]
+            Event::UserEvent(Action::Find(cmd)) => {
+                if tabs.selected == Some(Page::Web) && !tabs.dialog && !tabs.library_open && !tabs.resources {
+                    if let Some(project) = &tabs.readers.active().project {
+                        project.session.find(&cmd);
+                    }
+                }
+                return;
+            }
+            #[cfg(all(target_os = "linux", feature = "project-preview"))]
+            Event::UserEvent(Action::PageChanged(id)) => {
+                let Some(t) = tabs.readers.slots.iter().find(|t| t.id == id) else {
+                    return;
+                };
+                let Some(project) = &t.project else { return };
+                let status = project.status();
+                if project.session.changed() && !t.private && !status.failed {
+                    if let Some(url) = &status.url {
+                        library.visit(url);
+                    }
+                }
+                if editor.source.is_some()
+                    && id == tabs.readers.active().id
+                    && (status.failed || status.loading || status.url != editor.source)
+                {
+                    selection::finish(&project.session.view, 0, None, proxy.clone());
+                    editor.reset(&toolbar);
+                    tabs.reveal();
+                    let _ = host.layout(&toolbar, &tabs);
+                }
+                if tabs.selected != Some(Page::Web)
+                    || tabs.readers.active().id != id
+                    || tabs.dialog
+                    || tabs.library_open
+                    || tabs.resources
+                {
+                    return;
+                }
+                let update = serde_json::json!({"id":id.to_string(),"nav":nav.snapshot(&tabs),"saved": !tabs.private() && library.saved(status.url.as_ref())});
+                let _ = toolbar.evaluate_script(&format!("window.updatePage?.({update})"));
+                return;
+            }
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
                 ..
@@ -551,6 +689,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
             Event::UserEvent(Action::KeepDraft) => {
                 pending = None;
                 tabs.dialog = false;
+                *flow = tabs.resource_flow();
                 let _ = host.layout(&toolbar, &tabs);
                 return;
             }
@@ -571,6 +710,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                     action,
                     Action::Writing(editor::Event::Enable(_) | editor::Event::Loaded(_) | editor::Event::Result(..))
                         | Action::Navigate(Request::Finished(..))
+                        | Action::Memory(_)
                 )
             {
                 return;
@@ -595,9 +735,21 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
             return;
         }
         let mut failed = false;
+        let resource_update = matches!(action, Action::ResourceTick | Action::Memory(_));
         let ready = matches!(action, Action::Ready);
         let restore_focus = matches!(action, Action::Writing(editor::Event::Finish(_)));
-        if !matches!(action, Action::Writing(_) | Action::Focus | Action::Ready) {
+        #[cfg(all(target_os = "linux", feature = "project-preview"))]
+        let restore_focus = restore_focus || matches!(action, Action::Writing(editor::Event::Applied(_, true)));
+        #[cfg(all(target_os = "linux", feature = "project-preview"))]
+        if editor.source.is_some()
+            && (matches!(action, Action::Writing(editor::Event::Enable(false)))
+                || (!resource_update && !matches!(action, Action::Writing(_) | Action::Focus | Action::Ready)))
+        {
+            if let Some(project) = &tabs.readers.active().project {
+                selection::finish(&project.session.view, 0, None, proxy.clone());
+            }
+        }
+        if !resource_update && !matches!(action, Action::Writing(_) | Action::Focus | Action::Ready) {
             editor.reset(&toolbar);
         }
         let interrupts = match &action {
@@ -606,6 +758,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                     || (*op == "close-tab" && tabs.in_reader() && tabs.readers.active().id == *id)
             }
             Action::Close(p) => tabs.selected == Some(*p),
+            Action::Reader(readers::Command::Resources(_)) => false,
             Action::Reader(_) | Action::Open(_) | Action::Resources | Action::Reload => true,
             _ => false,
         };
@@ -616,6 +769,10 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
             nav.cancel();
         }
         match action {
+            Action::ResourceTick => {}
+            Action::Memory(value) => tabs.accept_memory(value),
+            #[cfg(all(target_os = "linux", feature = "project-preview"))]
+            Action::PageChanged(_) | Action::Matches(..) | Action::Find(_) | Action::Shortcut(..) => return,
             Action::Writing(editor::Event::Generate(_))
                 if tabs.library_open
                     || (editor.target.is_none() && (tabs.private() || tabs.readers.active().project.is_some())) =>
@@ -670,28 +827,44 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
             }
             Action::Edited(..) | Action::Ready | Action::Exit | Action::KeepDraft | Action::DiscardDraft => {}
         }
-        if host.layout(&toolbar, &tabs).is_err() {
+        if let Some(project) = &tabs.readers.active().project {
+            project.enable_writing(editor.enabled && !tabs.private() && editor.target.is_none() && !tabs.dialog);
+        }
+        tabs.update_resources(&proxy);
+        *flow = tabs.resource_flow();
+        if !resource_update && host.layout(&toolbar, &tabs).is_err() {
             *flow = ControlFlow::Exit;
             return;
         }
         host.window.set_title(&tabs.title(nav.local_allowed(&tabs)));
         let mut snapshot = tabs.snapshot();
+        tabs.resource_snapshot(&mut snapshot);
+        snapshot["examples"] = cfg!(feature = "browser-fixtures").into();
+        if resource_update {
+            let _ = toolbar.evaluate_script(&format!("window.updateResources?.({snapshot})"));
+            return;
+        }
         if let Some(page) = editor.target {
             // Show the source role and its trusted address behind the review.
             snapshot["active"] = page.name().into();
-            snapshot["readers"] = tabs.readers.describe(false).into();
+            snapshot["readers"] = tabs.readers.describe(page == Page::Web).into();
         }
         snapshot["nav"] = nav.snapshot(&tabs);
+        if editor.target == Some(Page::Web) {
+            snapshot["nav"]["current"] = tabs.readers.active().project.as_ref().map(|p| p.origin()).into();
+        }
         let private = tabs.private() && editor.target.is_none();
         snapshot["library"] = if private {
             serde_json::json!({"bookmarks":[],"history":[],"available":false,"saved":false,"recording":false})
         } else {
+            let native = tabs.readers.active().project.as_ref().and_then(|p| p.status().url);
             library.snapshot(if tabs.selected == Some(Page::Web) {
-                tabs.readers.active().url()
+                native.as_ref().or_else(|| tabs.readers.active().url())
             } else {
                 None
             })
         };
+        snapshot["siteSelection"] = (editor.target == Some(Page::Web)).into();
         snapshot["writing"] = (editor.enabled && !private).into();
         snapshot["ollama"] = (editor.enabled && !private).into();
         if toolbar
@@ -703,6 +876,13 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
             let _ = toolbar.focus();
             let _ = toolbar.evaluate_script(&format!("window.rewriteSelection({selection})"));
         } else if restore_focus {
+            #[cfg(all(target_os = "linux", feature = "project-preview"))]
+            if tabs.selected == Some(Page::Web) {
+                if let Some(project) = &tabs.readers.active().project {
+                    use gtk::prelude::*;
+                    project.session.view.grab_focus();
+                }
+            }
             if let Some(view) = tabs.selected.and_then(|page| tabs.view(page)) {
                 let _ = view.focus();
                 let _ = view.evaluate_script("document.getElementById('draft')?.focus()");

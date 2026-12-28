@@ -1,5 +1,12 @@
 // @vitest-environment node
-import { Window, type HTMLElement, type HTMLInputElement, type HTMLSelectElement, type HTMLTextAreaElement } from 'happy-dom';
+import {
+  Window,
+  type HTMLElement,
+  type HTMLInputElement,
+  type HTMLOptionElement,
+  type HTMLSelectElement,
+  type HTMLTextAreaElement,
+} from 'happy-dom';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import toolbar from '../src-tauri/src/browser/controls.html?raw';
 import writing from '../src-tauri/src/browser/writing.html?raw';
@@ -20,10 +27,12 @@ function setup(writingEnabled = true, local = true) {
     },
   }) as Window & {
     render(snapshot: object, failed: boolean): void;
-    rewriteSelection(value: { text: string; editable: boolean }): void;
+    rewriteSelection(value: { text: string; editable: boolean; site?: boolean }): void;
+    rewriteStale(): void;
+    rewriteApplied(): void;
     rewriteResult(value: { text: string; error: string }): void;
     closeWriting(): void;
-    checkDraft(mode?: 'window' | 'all' | 'tab' | 'reload' | 'project' | 'projects'): void;
+    checkDraft(mode?: 'window' | 'all' | 'tab' | 'reload' | 'project' | 'projects' | 'site' | 'sites' | 'reload-site'): void;
   };
   onTestFinished(() => dom.close());
   const sent: string[] = [];
@@ -118,7 +127,7 @@ describe('Browser Writing Assistant', () => {
       const { dom, sent, el, click, draft } = setup();
       dom.checkDraft(mode);
       expect(el('closeDraft').hasAttribute('open')).toBe(true);
-      expect(el('closeDraft').textContent).toContain('practice');
+      expect(el('closeDraft').textContent).toContain('changes');
       expect(el('discardDraft').textContent).toBe(mode === 'reload' ? 'Discard and reload' : 'Discard and close');
       expect(sent).toEqual(['ready']);
       click('discardDraft');
@@ -218,5 +227,105 @@ describe('Browser Writing Assistant', () => {
     expect(sent.some((message) => message.startsWith('replace:'))).toBe(false);
     click('replaceText');
     expect(sent.at(-1)).toBe('replace:' + suggestion);
+  });
+
+  it.each(['site', 'sites', 'reload-site'] as const)('protects interactive sessions on %s', async (mode) => {
+    const { dom, el, click, sent } = setup();
+    dom.checkDraft(mode);
+    expect(el('closeDraft').hasAttribute('open')).toBe(true);
+    expect(el('closeDraft').textContent).toContain('unsaved');
+    expect(el('closeDraft').textContent).not.toMatch(/practice|project/);
+    click('keepDraft');
+    await dom.happyDOM.waitUntilComplete();
+    expect(sent).toEqual(['ready', 'keep-draft']);
+  });
+
+  it.each(['grammar', 'shorten', 'friendly', 'professional', 'expand', 'translate', 'custom'])(
+    'sends only an explicit %s instruction and allows a reviewed retry',
+    (action) => {
+      const { dom, draft, el, sent, click, reply, localModel, select } = setup();
+      select();
+      click('reviewDraft');
+      expect(el('provider').textContent).not.toMatch(/demo/i);
+      localModel().value = 'local-model:3b';
+      const selector = el<HTMLSelectElement>('rewriteAction');
+      selector.value = action;
+      selector.dispatchEvent(new dom.Event('change'));
+      const extra: Record<string, string> = {};
+      if (action === 'translate' || action === 'custom') {
+        click('generate');
+        expect(sent).toEqual(['ready']);
+        if (action === 'translate') {
+          extra.language = 'বাংলা';
+          el<HTMLInputElement>('targetLanguage').value = extra.language;
+        } else {
+          extra.instruction = 'Keep the tone warm.';
+          el<HTMLTextAreaElement>('customInstruction').value = extra.instruction;
+        }
+      }
+      expect(sent).toEqual(['ready']);
+      click('generate');
+      click('generate');
+      const message = 'rewrite:' + JSON.stringify({ text: selection, action, model: 'local-model:3b', ...extra });
+      expect(sent).toEqual(['ready', message]);
+      reply();
+      expect(el('generate').textContent).toBe('Regenerate');
+      click('generate');
+      expect(sent).toEqual(['ready', message, message]);
+      reply('Keep 10 EUR by Friday');
+      expect(el('writerNotice').textContent).toContain('numbers');
+      expect(el('changedDetails').hidden).toBe(false);
+      expect(el('oldDetails').textContent).toContain('friday');
+      expect(el('newDetails').textContent).toContain('10');
+      expect(el('copySuggestion').hidden).toBe(false);
+      expect(draft.value).toBe(original);
+      click('cancelRewrite');
+      expect(el<HTMLTextAreaElement>('customInstruction').value).toBe('');
+      expect(el<HTMLInputElement>('targetLanguage').value).toBe('');
+    },
+  );
+
+  it('requires an explicit provider and keeps private custom instructions local', () => {
+    const { dom, el, sent, select, click, localModel } = setup();
+    select();
+    click('reviewDraft');
+    const custom = el<HTMLSelectElement>('rewriteAction').querySelector<HTMLOptionElement>('option[value="custom"]')!;
+    expect(custom.disabled).toBe(true);
+    localModel().value = 'local-model';
+    expect(custom.disabled).toBe(false);
+    const selector = el<HTMLSelectElement>('rewriteAction');
+    selector.value = 'custom';
+    selector.dispatchEvent(new dom.Event('change'));
+    el<HTMLTextAreaElement>('customInstruction').value = 'Use password: example';
+    click('generate');
+    expect(sent).toEqual(['ready']);
+    expect(el('writerNotice').textContent).toMatch(/private/);
+  });
+
+  it('keeps a website suggestion for copying if replacement is stale', () => {
+    const { dom, click, el, reply, sent } = setup();
+    dom.rewriteSelection({ text: selection, editable: true, site: true });
+    click('generate');
+    reply();
+    click('replaceText');
+    expect(el('rewritePopup').hasAttribute('open')).toBe(true);
+    expect(sent.at(-1)).toBe('replace:' + suggestion);
+    dom.rewriteStale();
+    expect(el('replaceText').hidden).toBe(true);
+    expect(el('copySuggestion').hidden).toBe(false);
+    expect(el<HTMLTextAreaElement>('suggestion').value).toBe(suggestion);
+    const before = sent.length;
+    click('replaceText');
+    click('generate');
+    expect(sent.length).toBe(before);
+    click('cancelRewrite');
+    expect(sent.at(-1)).toBe('dismiss');
+    dom.rewriteSelection({ text: selection, editable: true, site: true });
+    click('generate');
+    reply();
+    click('replaceText');
+    dom.rewriteApplied();
+    expect(el('rewritePopup').hasAttribute('open')).toBe(false);
+    expect(el<HTMLTextAreaElement>('suggestion').value).toBe('');
   });
 });

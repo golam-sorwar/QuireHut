@@ -107,6 +107,8 @@ If a file still doesn't open, see [troubleshooting](troubleshooting.md) or [what
 
 ## Browser preview
 
-Text view reads up to 1,048,576 bytes per web page and rejects unusually complex pages. Open larger pages in your usual browser. For writing, select up to 16,384 text units at a time. Some characters use two units. Suggestions can contain twice as many units. Choose a smaller passage if the limit is reached. These checks protect memory and keep editing responsive.
+Reader Mode reads up to 1,048,576 bytes per web page and rejects unusually complex pages. Open larger pages in your usual browser. For writing, select up to 16,384 text units at a time. Some characters use two units. Suggestions can contain twice as many units. Choose a smaller passage if the limit is reached. These checks protect memory and keep editing responsive.
 
 The optional Linux project preview accepts local HTTP addresses with an explicit port of 1024 or higher. Some ports and routes are reserved for private services. If a server responds slowly or needs unsupported features, use your usual browser.
+
+Browser memory targets are preferences. They never cap the number of open tabs. Only inactive reading pages with a safe address can unload. Live sites and development sessions can keep using memory above the target. For a very large text field, copy a shorter selection to the temporary draft.

@@ -123,6 +123,6 @@ Developers and IT can read about [video encoders on each system](limitations-ref
 
 ## Browser preview
 
-**Read here** accepts simple public web pages and plain text in UTF-8 over HTTPS. Interactive forms, scripts and downloads need your usual browser. Writing Assistant returns plain text. The sample reply and temporary draft stay in Browser until you copy them.
+Reader Mode accepts public HTTPS pages and plain text in UTF-8. It displays text and links without running site scripts. The [Linux development preview](help.md#test-a-local-project-on-linux) also opens interactive HTTPS pages and local web projects that allow access.
 
-An optional Linux development build also supports [temporary sessions for a local HTTP project](help.md#test-a-local-project-on-linux) with explicit server permission. This mode is unavailable in standard packages.
+Writing Assistant works with plain text in a Browser draft. The Linux preview also offers rewriting in some website text boxes. Markdown Studio uses offline edits. For rich text, check the formatting after pasting a suggestion.

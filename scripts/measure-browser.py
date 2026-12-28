@@ -1,8 +1,10 @@
 """Measure the standalone offline helper on an isolated Linux X11 display.
 
-Run with xdotool on PATH and 100% scaling. The trusted window title confirms
-the view transitions. The optional project check additionally verifies synthetic
-roles against the local fixture. Neither measures time to first paint.
+Run with xdotool on PATH and 100% scaling. The default opens the normal
+toolbar and tests lazy tabs without making requests. --project checks two
+synthetic roles against a local server. --fixtures requires browser-fixtures.
+Transition times include X11 input delivery and native window-title observation.
+Neither the readiness handshake nor a title change measures time to first paint.
 Output is JSON lines. A cycle includes a full helper restart. Example:
 
     python3 scripts/measure-browser.py target/debug/QuireHut --cycles 30
@@ -17,6 +19,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from time import monotonic, sleep
 
 
@@ -70,8 +73,8 @@ def measure(cycle, stage, samples):
         after = tree()
         end = monotonic()
         if before and before.keys() == after.keys():
-            ticks = sum(after[p][1] - before[p][1] for p in after)
-            cpu.append(round(100 * ticks / os.sysconf("SC_CLK_TCK") / (end - start), 3))
+            scale = 100 / os.sysconf("SC_CLK_TCK") / (end - start)
+            cpu.append({p: scale * (after[p][1] - before[p][1]) for p in after})
             if len(cpu) == samples:
                 break
         else:
@@ -79,12 +82,14 @@ def measure(cycle, stage, samples):
         before, start = after, end
     else:
         raise RuntimeError(f"No stable process tree for {stage}")
-    processes = [{"pid": pid, "name": name, "pss_kib": pss(pid)}
-                 for (pid, _), (name, _) in after.items()]
+    processes = [{"pid": key[0], "name": name, "pss_kib": pss(key[0]),
+                  "cpu_percent_one_core": [round(row[key], 3) for row in cpu]}
+                 for key, (name, _) in after.items()]
     if tree().keys() != after.keys():
         raise RuntimeError(f"Process tree changed while measuring {stage}")
     sizes = [item["pss_kib"] for item in processes]
-    report(cycle=cycle, stage=stage, processes=processes, cpu_percent_one_core=cpu,
+    report(cycle=cycle, stage=stage, processes=processes,
+           cpu_percent_one_core=[round(sum(row.values()), 3) for row in cpu],
            total_pss_kib=None if None in sizes else sum(sizes))
     if None in sizes:
         raise RuntimeError("Incomplete PSS. Check access to /proc/*/smaps_rollup.")
@@ -98,16 +103,16 @@ def x(*args, search=False):
 
 
 def check_window(process, page, count, unloaded=0):
-    pattern = f"^QuireHut Browser .*{page} .*{count} loaded .*{unloaded} unloaded$"
+    title = f"QuireHut Browser · {page} · {count} loaded · {unloaded} unloaded"
     deadline = monotonic() + 10
     while monotonic() < deadline:
         if process.poll() is not None:
             raise RuntimeError(f"Browser exited with {process.returncode}")
         window = x("search", "--onlyvisible", "--all", "--pid", str(process.pid),
-                   "--name", pattern, search=True)
+                   "--name", f"^{title}$", search=True)
         if window.isdigit():
             return window
-        sleep(0.06)
+        sleep(0.02)
     raise RuntimeError(f"Did not observe {page}, {count} loaded, {unloaded} unloaded")
 
 
@@ -125,6 +130,31 @@ def check_exit(cycle, delays):
         report(cycle=cycle, stage="closed", seconds=round(monotonic() - start, 3), remaining=left)
         if left:
             raise RuntimeError("Browser descendants survived shutdown")
+
+
+def production_check(process, window, cycle, samples):
+    """Prove the toolbar handles input, including a return to the correct neighbour."""
+    def transition(key, page):
+        begin = monotonic()
+        x("key", key)
+        check_window(process, page, 0)
+        return round((monotonic() - begin) * 1000)
+
+    transition("ctrl+h", "Library")
+    transition("Escape", "New tab")
+    opened = transition("ctrl+shift+p", "Private tab")
+    regular = transition("ctrl+1", "New tab")
+    private = transition("ctrl+2", "Private tab")
+    report(cycle=cycle, stage="switch", open_private_ms=opened,
+           to_regular_ms=regular, to_private_ms=private)
+    measure(cycle, "two-blank-tabs", samples)
+    transition("ctrl+t", "New tab")
+    recovered = transition("ctrl+w", "Private tab")
+    transition("ctrl+w", "New tab")
+    x("mousemove", "--window", window, "950", "84", "click", "1")
+    check_window(process, "Resources", 0)
+    transition("Escape", "New tab")
+    report(cycle=cycle, stage="return-to-neighbour", recovered_ms=recovered)
 
 
 def project_check(process, window, cycle):
@@ -163,8 +193,11 @@ def project_check(process, window, cycle):
             sleep(0.25)
             if select.select([server.stdout], [], [], 0)[0]:
                 raise RuntimeError("Project contacted before confirmation")
+            begin = monotonic()
             x("key", "Tab", "Return")
             check_window(process, "Project session", count + 1)
+            report(cycle=cycle, stage="project-open", session=count + 1,
+                   view_created_ms=round((monotonic() - begin) * 1000))
             verify("Guest", reload=True)
 
         try:
@@ -182,13 +215,16 @@ def project_check(process, window, cycle):
             verify("Student")
             click(488, 224)
             verify("Student", reload=True)
-            click(175, 30)
+            # Move keyboard focus back from the project into trusted controls.
+            click(350, 84)
+            x("key", "ctrl+1")
             sleep(0.25)
             click(488, 224)
             verify("Admin", reload=True)
             click(356, 224)
             verify("Guest")
-            click(307, 30)
+            click(350, 84)
+            x("key", "ctrl+2")
             sleep(0.25)
             click(488, 224)
             verify("Student", reload=True)
@@ -199,8 +235,7 @@ def project_check(process, window, cycle):
             server.terminate()
 
 
-def run(options, cycle):
-    start = monotonic()
+def run(options, cycle, home):
     # Match the native launch boundary. Keep loader paths for an extracted
     # test runtime, without inheriting account or credential variables.
     keys = ("HOME", "LANG", "LC_ALL", "DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR",
@@ -208,6 +243,9 @@ def run(options, cycle):
             "LD_LIBRARY_PATH", "WEBKIT_EXEC_PATH", "GIO_MODULE_DIR", "GSETTINGS_SCHEMA_DIR")
     env = {key: os.environ[key] for key in keys if key in os.environ}
     env["PATH"] = "/usr/bin:/bin"
+    env["HOME"] = home
+    env["QUIREHUT_BROWSER_HOME"] = str(Path(home, "browser"))
+    start = monotonic()
     process = subprocess.Popen([options.executable, "--offline-browser"], stdin=subprocess.PIPE,
                                stdout=subprocess.PIPE, env=env)
     try:
@@ -217,14 +255,15 @@ def run(options, cycle):
             raise RuntimeError("The Browser helper failed the startup handshake")
         ready = monotonic()
         window = check_window(process, "New tab", 0)
-        report(cycle=cycle, stage="controls", startup_ms=round((ready - start) * 1000))
+        report(cycle=cycle, stage="controls", startup_ms=round((ready - start) * 1000),
+               visible_title_ms=round((monotonic() - start) * 1000))
         x("windowfocus", "--sync", window)
         measure(cycle, "blank", options.samples)
 
         if options.project:
             project_check(process, window, cycle)
             measure(cycle, "two-project-sessions", options.samples)
-        else:
+        elif options.fixtures:
             def open_tab(page, count):
                 x("mousemove", "--window", window, "350", "84", "click", "1", "key", "ctrl+a")
                 x("type", "--delay", "18", page.lower())
@@ -263,10 +302,14 @@ def run(options, cycle):
             x("key", "Escape")
             check_window(process, "New tab", 2, 1)
             report(cycle=cycle, stage="blank-tab-panels")
+        else:
+            production_check(process, window, cycle, options.samples)
+        close = monotonic()
         process.stdin.write(b"close\n")
         process.stdin.flush()
         if process.wait(timeout=10):
             raise RuntimeError(f"Browser exited with {process.returncode}")
+        report(cycle=cycle, stage="helper-exit", shutdown_ms=round((monotonic() - close) * 1000))
     finally:
         process.stdout.close()
         process.stdin.close()
@@ -282,7 +325,9 @@ def run(options, cycle):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
-    parser.add_argument("--project", action="store_true", help="Use a Linux project-preview build and two local sign-ins")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--project", action="store_true", help="Use a Linux project-preview build and two local sign-ins")
+    mode.add_argument("--fixtures", action="store_true", help="Exercise the browser-fixtures build's practice tabs")
     parser.add_argument("--cycles", type=int, default=1)
     parser.add_argument("--samples", type=int, default=1, help="One-second CPU samples per stage")
     parser.add_argument("--after", nargs="+", type=int, default=[5, 30, 60], help="Seconds after final exit")
@@ -300,13 +345,14 @@ def main():
         parser.error("Cannot track adopted helper processes.")
     report(stage="configuration", kernel=platform.release(), machine=platform.machine(),
            executable_bytes=args.executable.stat().st_size, cycles=args.cycles, project=args.project,
-           samples=args.samples, after=args.after, each=args.each)
-    for cycle in range(1, args.cycles + 1):
-        try:
-            run(args, cycle)
-        except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
-            report(cycle=cycle, stage="failed", reason=str(error))
-            raise SystemExit(1) from error
+           fixtures=args.fixtures, samples=args.samples, after=args.after, each=args.each)
+    with TemporaryDirectory(prefix="qh-benchmark-") as home:
+        for cycle in range(1, args.cycles + 1):
+            try:
+                run(args, cycle, home)
+            except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
+                report(cycle=cycle, stage="failed", reason=str(error))
+                raise SystemExit(1) from error
 
 
 if __name__ == "__main__":

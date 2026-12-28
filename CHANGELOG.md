@@ -2,9 +2,9 @@
 
 ## Unreleased
 
-- Open Browser in a separate window. Compare two built-in practice sessions, unload the guide and review a destination before reading a public page.
-- In Linux development builds with the project preview enabled, open a local test application in separate temporary sessions and check the same route as two users.
-- Enable Writing Assistant in Settings. Select a passage in a Browser draft or practice reply, right-click and choose Rephrase. Review, regenerate or edit a suggestion before replacing text. Use the offline example or a trusted local Ollama model. Markdown source offers offline rewrites.
+- Open Browser with a customizable new tab, local suggestions, private tabs and keyboard navigation. Resources can release inactive Reader Mode pages while keeping interactive work loaded.
+- Try interactive HTTPS pages and isolated local projects in the Linux development preview. Search inside a page, mute a site or test a live update without reloading the project.
+- Review selected text in a writing popup. Use basic edits or explicitly choose an installed local Ollama model. The Linux preview also supports selected plain website fields. Check a suggestion before replacing text and use Undo to restore it.
 
 ## 1.2.0 · Reading and next steps
 

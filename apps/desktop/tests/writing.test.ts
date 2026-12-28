@@ -67,6 +67,8 @@ describe('Writing Assistant', () => {
     const send = vi.spyOn(writing, 'previewRewrite');
     const { view, desk, press } = await review();
     expect(view.get('[role=dialog]').text()).not.toContain('Noor');
+    expect(view.get('[role=dialog]').text()).toContain('English rules only');
+    expect(view.get('[role=dialog]').text()).not.toMatch(/demo/i);
     expect(send).not.toHaveBeenCalled();
     await press('Generate');
     expect(send).toHaveBeenCalledOnce();

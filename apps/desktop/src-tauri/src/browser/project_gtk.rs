@@ -1,23 +1,38 @@
 use super::super::{
+    attachments::Picker,
     local_proxy::{permitted, LocalProxy},
-    Host, Result,
+    public_proxy::PublicProxy,
+    reader, Action, Host, Result,
 };
+use super::{Movement, Status};
 use gtk::prelude::*;
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
+use tao::event_loop::EventLoopProxy;
 use tauri::Url;
 use webkit2gtk::{
-    AuthenticationRequestExt, DownloadExt, FileChooserRequestExt, NavigationPolicyDecision,
-    NavigationPolicyDecisionExt, NetworkProxyMode, NetworkProxySettings, PermissionRequestExt, PolicyDecisionExt,
-    PolicyDecisionType, ResponsePolicyDecision, ResponsePolicyDecisionExt, SettingsExt, URIRequestExt, WebContext,
-    WebContextExt, WebView, WebViewExt, WebsiteDataManagerExt,
+    DownloadExt, FileChooserRequestExt, FindControllerExt, NavigationPolicyDecision, NavigationPolicyDecisionExt,
+    NetworkProxyMode, NetworkProxySettings, PermissionRequestExt, PolicyDecisionExt, PolicyDecisionType,
+    ResponsePolicyDecision, ResponsePolicyDecisionExt, SettingsExt, URIRequestExt, WebContext, WebContextExt, WebView,
+    WebViewExt, WebsiteDataManagerExt,
 };
 
-pub(super) struct Session {
-    view: WebView,
-    _relay: LocalProxy,
+pub(in crate::browser) struct Session {
+    pub(in crate::browser) view: WebView,
+    pub(in crate::browser) writing: Rc<Cell<bool>>,
+    picker: Option<Rc<Picker>>,
+    _local: Option<LocalProxy>,
+    _public: Option<PublicProxy>,
+    failed: Rc<Cell<bool>>,
+    committed: Rc<RefCell<Option<Url>>>,
+    visited: Rc<Cell<bool>>,
+    pending: Rc<Cell<bool>>,
 }
 
 pub(super) fn supported(url: &Url) -> bool {
-    permitted(url)
+    (permitted(url) || reader::allowed(url))
         && std::env::var_os("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS").is_none()
         && ["/usr/bin/bwrap", "/usr/bin/xdg-dbus-proxy"]
             .iter()
@@ -26,6 +41,9 @@ pub(super) fn supported(url: &Url) -> bool {
 
 fn within(origin: &Url, uri: &str) -> bool {
     Url::parse(uri).is_ok_and(|url| {
+        if origin.scheme() == "https" {
+            return reader::allowed(&url);
+        }
         url.scheme() == "http"
             && url.origin() == origin.origin()
             && url.username().is_empty()
@@ -33,8 +51,14 @@ fn within(origin: &Url, uri: &str) -> bool {
     })
 }
 
+fn current_uri(page: &WebView) -> Option<Url> {
+    page.uri()
+        .and_then(|u| Url::parse(&u).ok())
+        .filter(|u| reader::allowed(u) || permitted(u))
+}
+
 impl Session {
-    pub(super) fn open(host: &Host, url: &Url) -> Result<Self> {
+    pub(super) fn open(host: &Host, url: &Url, channel: EventLoopProxy<Action>, id: u64) -> Result<Self> {
         if !supported(url) {
             return Err("The project sandbox is unavailable.".into());
         }
@@ -46,8 +70,15 @@ impl Session {
         let manager = context
             .website_data_manager()
             .ok_or("No temporary WebKit data manager")?;
-        let relay = LocalProxy::start(url)?;
-        let mut proxy = NetworkProxySettings::new(Some(&relay.address()), &[]);
+        let live = reader::allowed(url);
+        let local = (!live).then(|| LocalProxy::start(url)).transpose()?;
+        let public = live.then(PublicProxy::start).transpose()?;
+        let endpoint = local
+            .as_ref()
+            .map(LocalProxy::address)
+            .or_else(|| public.as_ref().map(PublicProxy::address))
+            .ok_or("Missing network profile")?;
+        let mut proxy = NetworkProxySettings::new(Some(&endpoint), &[]);
         manager.set_network_proxy_settings(NetworkProxyMode::Custom, Some(&mut proxy));
         context.connect_download_started(|_, d| d.cancel());
         let view = WebView::with_context(&context);
@@ -56,7 +87,8 @@ impl Session {
         settings.set_allow_universal_access_from_file_urls(false);
         settings.set_allow_top_navigation_to_data_urls(false);
         settings.set_enable_developer_extras(false);
-        settings.set_enable_media(false);
+        settings.set_enable_media(live);
+        settings.set_media_playback_requires_user_gesture(true);
         settings.set_enable_media_stream(false);
         settings.set_enable_webrtc(false);
         settings.set_enable_webgl(false);
@@ -69,21 +101,52 @@ impl Session {
         #[allow(deprecated)]
         settings.set_enable_dns_prefetching(false);
         view.drag_dest_unset();
+        // Only native keystrokes may leave the page. Never forward a script's
+        // KeyboardEvent or arbitrary text from an input.
+        let shortcuts = channel.clone();
+        view.connect_key_press_event(move |page, event| {
+            use gtk::{gdk::ModifierType, glib::Propagation};
+            let mods = event.state();
+            if !mods.contains(ModifierType::CONTROL_MASK)
+                || mods.intersects(ModifierType::MOD1_MASK | ModifierType::SUPER_MASK)
+            {
+                return Propagation::Proceed;
+            }
+            let shift = mods.contains(ModifierType::SHIFT_MASK);
+            let Some(key) = event.keyval().to_lower().to_unicode() else {
+                return Propagation::Proceed;
+            };
+            if key == 'z' {
+                page.execute_editing_command(if shift { "Redo" } else { "Undo" });
+                return Propagation::Stop;
+            }
+            if (if shift { "apt+\t" } else { "tfhlkwdr0123456789-=+\t" }).contains(key) {
+                let _ = shortcuts.send_event(Action::Shortcut(id, key, shift));
+                return Propagation::Stop;
+            }
+            Propagation::Proceed
+        });
         view.connect_create(|_, _| None);
         view.connect_enter_fullscreen(|_| true);
-        view.connect_context_menu(|_, _, _, _| true);
-        view.connect_authenticate(|_, r| {
-            r.cancel();
-            true
-        });
+        let writing = super::super::selection::install(&view, channel.clone(), id);
+        if let Some(relay) = &public {
+            relay.install_auth(&view);
+        } else if let Some(relay) = &local {
+            relay.install_auth(&view);
+        }
         view.connect_permission_request(|_, r| {
             r.deny();
             true
         });
-        view.connect_run_file_chooser(|_, r| {
-            r.cancel();
-            true
-        });
+        let picker = if live {
+            Some(Picker::install(&view))
+        } else {
+            view.connect_run_file_chooser(|_, r| {
+                r.cancel();
+                true
+            });
+            None
+        };
         view.connect_script_dialog(|_, _| true);
         view.connect_show_notification(|_, _| true);
         let origin = url.clone();
@@ -106,13 +169,152 @@ impl Session {
             }
             true
         });
+        if let Some(find) = view.find_controller() {
+            let tx = channel.clone();
+            find.connect_found_text(move |_, count| {
+                let _ = tx.send_event(Action::Matches(id, count));
+            });
+            let tx = channel.clone();
+            find.connect_failed_to_find_text(move |_| {
+                let _ = tx.send_event(Action::Matches(id, 0));
+            });
+        }
+        let pending = Rc::new(Cell::new(false));
+        let queued = pending.clone();
+        let notify = move || {
+            if !queued.replace(true) {
+                let _ = channel.send_event(Action::PageChanged(id));
+            }
+        };
+        let failed = Rc::new(Cell::new(false));
+        let error = failed.clone();
+        let committed = Rc::new(RefCell::new(None));
+        let visited = Rc::new(Cell::new(false));
+        let record = visited.clone();
+        let ready = committed.clone();
+        let changed = notify.clone();
+        let active_picker = picker.clone();
+        view.connect_load_changed(move |page, event| {
+            match event {
+                webkit2gtk::LoadEvent::Started => {
+                    if let Some(picker) = &active_picker {
+                        picker.cancel();
+                    }
+                    if let Some(find) = page.find_controller() {
+                        find.search_finish();
+                    }
+                    error.set(false);
+                    record.set(false);
+                }
+                webkit2gtk::LoadEvent::Committed => {
+                    // Show the origin that owns the visible document. The
+                    // provisional URI can already name another site.
+                    ready.replace(current_uri(page));
+                }
+                webkit2gtk::LoadEvent::Finished if !error.get() => record.set(true),
+                _ => {}
+            }
+            changed();
+        });
+        let error = failed.clone();
+        let changed = notify.clone();
+        view.connect_load_failed(move |_, _, _, _| {
+            error.set(true);
+            changed();
+            true
+        });
+        let current = committed.clone();
+        view.connect_uri_notify(move |page| {
+            if let Some(url) = current_uri(page) {
+                let same = current
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|last| last.origin() == url.origin());
+                if !page.is_loading() && same {
+                    current.replace(Some(url));
+                }
+            }
+            notify()
+        });
         host.body.pack_start(&view, true, true, 0);
         view.load_uri(url.as_str());
-        Ok(Self { view, _relay: relay })
+        Ok(Self {
+            view,
+            writing,
+            picker,
+            _local: local,
+            _public: public,
+            failed,
+            committed,
+            visited,
+            pending,
+        })
+    }
+
+    pub(in crate::browser) fn find(&self, command: &str) {
+        use webkit2gtk::FindOptions;
+        let Some(controller) = self.view.find_controller() else {
+            return;
+        };
+        match command {
+            "find-next" => controller.search_next(),
+            "find-prev" => controller.search_previous(),
+            "find-close" => {
+                controller.search_finish();
+                self.view.grab_focus();
+            }
+            _ => {
+                if let Some(text) = command.strip_prefix("find:") {
+                    controller.search(
+                        text,
+                        (FindOptions::CASE_INSENSITIVE | FindOptions::WRAP_AROUND).bits(),
+                        u32::MAX,
+                    );
+                }
+            }
+        }
+    }
+
+    pub(in crate::browser) fn changed(&self) -> bool {
+        self.pending.set(false);
+        self.visited.replace(false)
+    }
+    pub(super) fn status(&self) -> Status {
+        Status {
+            url: self.committed.borrow().clone(),
+            loading: self.view.is_loading(),
+            back: self.view.can_go_back(),
+            forward: self.view.can_go_forward(),
+            failed: self.failed.get(),
+        }
+    }
+    pub(super) fn navigate(&self, step: Movement) {
+        match step {
+            Movement::Back => self.view.go_back(),
+            Movement::Forward => self.view.go_forward(),
+            Movement::Reload => self.view.reload(),
+            Movement::Stop => self.view.stop_loading(),
+        }
+    }
+    pub(super) fn mute(&self, value: bool) {
+        self.view.set_is_muted(value);
+    }
+    pub(super) fn muted(&self) -> bool {
+        self.view.is_muted()
     }
 
     pub(super) fn show(&self, visible: bool) {
-        self.view.set_visible(visible);
+        if self.view.is_visible() != visible {
+            if !visible {
+                if let Some(picker) = &self.picker {
+                    picker.cancel();
+                }
+                if let Some(find) = self.view.find_controller() {
+                    find.search_finish();
+                }
+            }
+            self.view.set_visible(visible);
+        }
     }
     pub(super) fn zoom(&self, level: f64) {
         self.view.set_zoom_level(level);
@@ -121,6 +323,9 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
+        if let Some(picker) = &self.picker {
+            picker.cancel();
+        }
         self.view.stop_loading();
         if let Some(container) = self.view.parent().and_then(|p| p.downcast::<gtk::Container>().ok()) {
             container.remove(&self.view);

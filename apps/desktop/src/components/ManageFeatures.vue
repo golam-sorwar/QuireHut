@@ -12,8 +12,9 @@ const cards = [
     key: 'browser',
     icon: 'browser',
     name: 'Browser',
-    summary: 'Read public web pages or compare two built-in test sessions. Review each destination before opening it.',
-    runtime: 'Uses your system web engine. Temporary sessions end when closed.',
+    summary: 'Search, save bookmarks and open pages in Reader Mode. Browse runs interactive sites where supported.',
+    runtime:
+      'Review the destination before connecting. Interactive browsing and local projects require a compatible preview build. Temporary sign-ins end when you close their tabs.',
   },
   {
     id: 'writing-assistant',
@@ -21,16 +22,16 @@ const cards = [
     icon: 'pen',
     name: 'Writing Assistant',
     summary:
-      'Select text and right-click in the Browser draft, its sample app or Markdown Studio’s source view. Review every suggestion before replacing text.',
+      'Select text and right-click in the Browser draft, supported website fields or Markdown Studio’s source view. Review suggestions before replacing text.',
     runtime:
-      'Markdown uses simple English rules. In Browser, choose Local Ollama and enter an installed model name to use local AI. Generate and Regenerate send your selection and instructions to that service.',
+      'Basic edits use offline English rules. For AI in Browser, choose Local Ollama and enter an installed model name. Generate and Regenerate send your selection and instructions to that service.',
   },
   {
     id: 'sample-guide',
     key: 'guide',
     icon: 'book',
-    name: 'Practice notes',
-    summary: 'A removable sample for trying these tools. Restore it offline at any time.',
+    name: 'Browser guide',
+    summary: 'Keep a local copy of the browsing, privacy and writing instructions. Restore it offline at any time.',
     runtime: '',
   },
 ] as const;
@@ -54,7 +55,7 @@ function confirm() {
     </div>
     <template v-if="features">
       <div class="meta row wrap">
-        <strong>Feature preview</strong><span>Version {{ features.version }}</span>
+        <strong>Installed features</strong><span>Version {{ features.version }}</span>
       </div>
       <article v-for="card in cards" :key="card.id">
         <header class="row wrap">
@@ -68,11 +69,9 @@ function confirm() {
             {{ features.guideBytes.toLocaleString() }} bytes installed · {{ features.guideSourceBytes.toLocaleString() }} source
             bytes kept in the app.
           </p>
-          <p v-if="features.guide === 'repair'">
-            The notes are missing or differ from the included copy. Repair to restore the original.
-          </p>
+          <p v-if="features.guide === 'repair'">The guide is missing or differs from the included copy. Repair to restore it.</p>
           <details v-if="features.guideText">
-            <summary>Read practice notes</summary>
+            <summary>Read the guide</summary>
             <p class="notes">{{ features.guideText }}</p>
           </details>
         </template>
@@ -124,7 +123,7 @@ function confirm() {
       v-if="pending"
       :title="
         pending === 'sample-guide'
-          ? 'Remove practice notes?'
+          ? 'Remove Browser guide?'
           : pending === 'browser'
             ? 'Disable Browser?'
             : 'Disable Writing Assistant?'
@@ -132,8 +131,8 @@ function confirm() {
       @close="pending = undefined"
     >
       <p v-if="pending === 'sample-guide'">
-        Remove {{ features?.guideBytes.toLocaleString() }} bytes of local notes. Disk space recovered may vary. The built-in copy
-        stays available for offline restore.
+        Remove {{ features?.guideBytes.toLocaleString() }} bytes of local guide text. Disk space recovered may vary. The built-in
+        copy stays available for offline restore.
       </p>
       <p v-else-if="pending === 'browser'">
         Save your work first. Closing Browser ends all temporary sessions and discards any drafts in that window.
@@ -141,7 +140,7 @@ function confirm() {
       <p v-else>Cancel pending suggestions in Browser and Markdown Studio. Your existing text stays unchanged.</p>
       <div class="actions">
         <button class="btn" autofocus @click="pending = undefined">Cancel</button>
-        <button class="btn danger" @click="confirm">{{ pending === 'sample-guide' ? 'Remove notes' : 'Disable' }}</button>
+        <button class="btn danger" @click="confirm">{{ pending === 'sample-guide' ? 'Remove guide' : 'Disable' }}</button>
       </div>
     </ModalDialog>
   </div>

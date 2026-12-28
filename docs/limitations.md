@@ -115,6 +115,8 @@ Developers and IT can read the [technical details of these gaps](limitations-ref
 
 ## Browser preview
 
-The two sign-ins belong to the sample app. The web reader supports multiple text tabs. Switching tabs can cancel a pending request. A private reader is a temporary tab without bookmarks, history recording, writing or restoration. Use your usual browser for interactive sites, local servers, downloads and sign-ins. QuireHut cannot change text in that other browser. Use the pen to draft a reply, then copy it back. The offline writing demo follows simple English rules. For local AI you need a running Ollama service with a suitable local model. Check every suggestion before using it.
+The standard Browser shows text and links in Reader Mode. Switching tabs can cancel a pending Reader request. Use your usual browser for sign-ins, downloads, meetings and screen sharing. QuireHut does not copy your login.
 
-Linux developers can enable a test mode for a trusted local project that explicitly allows Browser access. It supports temporary sign-ins and simple HTTP pages. It cannot run projects that depend on other sites, live reload over WebSockets, file pickers or downloads. Standard builds leave this mode off.
+The Linux preview opens some interactive sites. Each tab starts a temporary session. Closing it clears that session. Calls, camera, microphone and notifications are blocked. Only simple file controls on public pages can open the system picker. A site may receive a file as soon as you select it.
+
+Right-click rewriting supports some plain text fields. Use the temporary draft for other fields and review the result before pasting. Browser and Writing Assistant can each be disabled. Only the guide can be removed and reinstalled separately.

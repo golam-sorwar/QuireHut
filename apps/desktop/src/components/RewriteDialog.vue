@@ -100,7 +100,7 @@ async function copy() {
 <template>
   <ModalDialog class="rewrite" title="Rewrite selection" @close="close">
     <div :id="privacyHint" class="row hint">
-      <AppIcon name="lock" :size="16" />Offline demo · English rules only. No AI service receives your words.
+      <AppIcon name="lock" :size="16" />Offline · English rules only. Your words stay on this device.
     </div>
     <template v-if="!issue">
       <label class="row"

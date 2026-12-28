@@ -563,35 +563,65 @@ For ambiguous reconciliation dates, choose the date order for each table. Check 
 
 ## Browser and Writing Assistant
 
-Open **Browser** from Home or All tools. Enter a secure web address or a few search words, then press Enter. To search for one word, type a question mark, a space and the word. Check the destination before choosing **Read here**. This view shows text and links. For interactive sites or a local project, review the address and choose **Open in default browser**. Sign-ins stay with each browser.
+Open **Browser** from Home or All tools. The separate window starts on a local new tab. Enter an address or search in the middle of the page or the address bar. Choose a search engine beside the address bar. Typing sends nothing. A completion comes from your bookmarks or session history. Click it or press the right arrow at the end of your text to accept it.
 
-Choose **+** for another tab or the lock for a **Private reader**. In the toolbar, use Command on Mac or Control on Windows and Linux with T for a new tab, Shift+P for a private reader and Shift+T to review a recently closed public address. Switching away from a pending request can cancel it. A private tab has no access to the Library or writing tools. Sites can still see your requests.
+Press Enter and check the destination. Remove private details before continuing.
 
-Use the star to bookmark a public page. **Library** searches saved addresses and offers optional history for this session. Query strings and fragments are left out, so check the address before opening it again. Clearing history also clears recently closed addresses. It leaves the Back and Forward lists of open tabs intact.
+- **Reader Mode** shows text and links from public HTTPS pages without site scripts, cookies or external images.
+- **Open in default browser** uses that browser’s own sign-ins and privacy settings. QuireHut does not transfer your cookies. Use this option for downloads, meetings, sign-ins and complex attachment forms.
+- **Browse** appears for eligible HTTPS sites in the optional Linux preview. It runs JavaScript and uses temporary cookies and site storage in a separate session for each tab. Sites may contact other services. Interactive browsing on macOS and Windows, real account sign-ins and website compatibility remain unverified.
 
-**Resources** lets you move, pin, duplicate and close tabs. Pinning keeps a tab at the front. **Keep active** prevents unloading. To release a background page, choose **Unload** and review the address when you return. A page may have changed since your last visit. Private tabs, the selected page and addresses that could lose information on reload stay protected.
+In the Linux preview, a simple file input on a public page can open a system picker. Confirm the site before choosing **Share with site**. A page may send the file immediately. Embedded forms and local project pages cannot use this picker. QuireHut does not submit a message for you.
 
-To try the offline example, open **Admin** and **Student**. Sign in to the sample using its buttons. Switch between the tabs. Open **Guide**, switch back to another tab and choose **Resources → Unload inactive guide**. Select Guide again to restore it. **Keep active** prevents unloading.
+### Tabs and bookmarks
+
+Choose **+** for a new tab or the lock for a **Private tab**. Private tabs skip bookmarks, history, recently closed addresses and Writing Assistant. The site and your network can still see your requests.
+
+Use the star to bookmark an eligible public address. **Library** searches saved addresses and offers optional history for this session. Query strings and fragments are left out, so check an address before reopening it. Clearing history also clears recently closed addresses. It leaves the Back and Forward lists of open tabs intact.
+
+On a new tab, choose **Customize** to show or hide favorite bookmarks and recently visited pages. To see recent pages, first turn on **Record history this session** in Library. Hiding shortcuts leaves your bookmarks and history unchanged.
+
+With the Browser toolbar focused, use Command on macOS or Control on Windows and Linux.
+
+| Shortcut with Command or Control | Action |
+| --- | --- |
+| L | Focus the address bar |
+| T or Shift+P | Open a normal or private tab |
+| W or Shift+T | Close the current tab or review an eligible closed address |
+| D or H | Bookmark the page or open Library |
+| Shift+A | Find an open tab in Resources |
+| F | Find text in an interactive or local project tab in the Linux preview |
+| 1 through 8 or 9 | Select a numbered tab or the last tab |
+
+In **Find in page**, press Enter to search and again to move to the next match. Shift+Enter moves back. Escape closes Find and clears the search text.
+
+### Manage memory
+
+Open **Resources** to search and switch tabs, change their order, pin, duplicate or close them. Pinning keeps a tab at the front. **Keep active** protects a reader page from unloading. To release an eligible background page immediately, choose **Unload**. Review its address when you return. The content may have changed.
+
+In **Memory settings**, choose **Keep loaded** to turn off automatic unloading. **Balanced** aims for five loaded tabs and considers pages inactive after 15 minutes. **Save memory** aims for two loaded tabs and waits three minutes. On Linux you can also set a soft memory budget. Use zero to turn it off.
+
+Only inactive Reader Mode pages with safe reload addresses can unload automatically. Interactive sites, local sessions, private tabs and the selected tab stay protected. Browser may stay above its target. A background tab can still use CPU and memory.
 
 ### Test a local project on Linux
 
 This developer preview is off in standard builds. It requires the **project-preview** build option, WebKitGTK sandbox support, Bubblewrap and xdg-dbus-proxy. If you only see **Open in default browser**, use that option for your project.
 
-1. Run a trusted local HTTP project. Its first page must be HTML and every response must include the header `QuireHut-Project: allow`. To try a fictional classroom, run `python3 scripts/browser-fixture.py` from the source folder.
+1. Run a trusted local HTTP project. Its first page must be HTML and each response must include the header `QuireHut-Project: allow`. To try the included development fixture, run `python3 scripts/browser-fixture.py` from the source folder.
 2. Enter the printed address in a normal Browser tab. Check the project and port before choosing **Open isolated session**. This sends the first request. The page can run scripts and make requests to that project.
-3. Choose **Admin**, then **Open another session**. Review the same address again and choose **Student** in the new tab. Use **Reload** on the test page to check the sign-ins. Sign out of Admin and verify Student stays signed in.
-4. Save any work before closing a session. Closing the tab ends its temporary sign-in. You can cancel the close warning to keep working. Stop the test server with Ctrl+C when finished.
+3. In the fixture, choose **Admin**, then **Open another session**. Review the same address again and choose **Student** in the new tab. Use **Reload** on the test page to check the sign-ins. Sign out of Admin and verify Student stays signed in.
+4. Save any work before closing a session. Closing the tab ends its temporary sign-in. Stop the test server with Ctrl+C when finished.
 
-Use fictional accounts. The project header cannot prove the identity of a local service. If you stop or restart the server, close its tabs before reusing that port.
+Use fictional accounts. The project header cannot prove the identity of a local service. Close the tabs before you reuse a server port. Same-origin WebSocket connections require the opt-in header on the upgrade response too. A separate hot-reload port is outside the approved origin. End-to-end Vite compatibility remains unverified.
 
 ### Rephrase a selection
 
-1. In **Settings → Manage Features**, enable **Writing Assistant**. In Browser, choose the pen icon for a temporary draft or open a sample session and use **Practice reply**.
-2. Select the words you want to change. Right-click and choose **Rephrase**. Check **Original selection**. The rest of the draft stays in the editor.
-3. Choose **Offline demo** for simple English edits. For local AI, choose **Local Ollama** and enter a model name already installed in your own running service. Only use a local service you trust. It could pass your text on.
+1. Enable **Writing Assistant** in **Settings → Manage Features**. Open a normal new tab in Browser and choose the pen for a temporary draft.
+2. Select the words you want to change. Right-click and choose **Rephrase**, or choose **Rewrite** in the draft. Check **Original selection**.
+3. Choose **Basic edits** for simple offline English edits. For local AI, choose **Local Ollama** and enter a model name already installed in your running service. Only use a local service you trust. It could pass your text on.
 4. Choose **Generate**. Check names, amounts, links and dates. Edit the suggestion, choose **Regenerate** for another attempt or **Cancel** to keep your text.
 5. Choose **Replace** to change the selection. Use **Undo** to restore it. **Copy** lets you use the suggestion elsewhere. You decide when to send your reply.
 
-The pen opens a writing box inside Browser. There is no separate writing page. For websites that open outside QuireHut, paste the passage into this box and copy the result back. In Markdown Studio, select plain text in the source view and choose **Rewrite** for offline edits.
+The Linux preview adds experimental right-click rewriting in supported plain website inputs and text areas, including local projects. Native replacement and Undo still need verification. Private tabs and sensitive fields are excluded. If the selection has changed or the editor is unsupported, use **Copy** or work in the temporary draft. In Markdown Studio, select plain text in the source view and choose **Rewrite** for offline edits.
 
-Copy any important draft before closing Browser or disabling it. The practice reply also resets on reload. Manage Features can disable either tool independently. Only the local copy of **Practice notes** can be removed and reinstalled offline. Its original stays in the application.
+Copy any important draft before closing Browser or disabling it. **Manage Features** can disable either tool independently. Only the local copy of the **Browser guide** can be removed and reinstalled offline. Its original stays in the application.

@@ -118,10 +118,13 @@ impl Library {
         }
     }
 
-    pub(super) fn snapshot(&self, current: Option<&Url>) -> Value {
-        let saved = current
+    pub(super) fn saved(&self, current: Option<&Url>) -> bool {
+        current
             .and_then(clean)
-            .is_some_and(|url| self.bookmarks.iter().any(|b| b.url == url.as_str()));
+            .is_some_and(|url| self.bookmarks.iter().any(|b| b.url == url.as_str()))
+    }
+    pub(super) fn snapshot(&self, current: Option<&Url>) -> Value {
+        let saved = self.saved(current);
         json!({
             "bookmarks": self.bookmarks,
             "history": self.history,
@@ -220,7 +223,7 @@ impl Library {
     }
 }
 
-fn linked(meta: &Metadata) -> bool {
+pub(super) fn linked(meta: &Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -240,7 +243,7 @@ fn linked(meta: &Metadata) -> bool {
 
 // The shell chooses this absolute directory. Only the last component may
 // be absent. Reading an empty library should not create anything on disk.
-fn directory(dir: &Path, create: bool) -> Result<bool> {
+pub(super) fn directory(dir: &Path, create: bool) -> Result<bool> {
     if !dir.is_absolute() || dir.file_name().is_none() || dir.components().any(|c| c == Component::ParentDir) {
         return Err(UNAVAILABLE);
     }

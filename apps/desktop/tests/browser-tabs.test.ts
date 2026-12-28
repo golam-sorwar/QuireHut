@@ -16,6 +16,9 @@ function setup() {
     },
   }) as Window & {
     render(snapshot: object, failed: boolean): void;
+    updateResources(snapshot: object): void;
+    updatePage(snapshot: object): void;
+    findResult(result: { id: string; count: number }): void;
     rewriteResult(value: { text: string; error: string }): void;
   };
   onTestFinished(() => dom.close());
@@ -61,6 +64,7 @@ function setup() {
   const base = {
     nav,
     active: 'Web',
+    examples: false,
     readers,
     library,
     writing: true,
@@ -79,6 +83,234 @@ function setup() {
 }
 
 describe('Browser tabs and library', () => {
+  it('starts on a local new tab without demonstration content and handles ordinary search terms', () => {
+    const { dom, el, address, key, reader, nav, sent, click, render, action } = setup();
+    const blank = { active: null, nav: { ...nav, current: null }, readers: [{ ...reader, blank: true, loaded: false }] };
+    render(blank);
+    expect(el('#home').textContent).not.toContain('Admin');
+    expect(dom.document.querySelector(action('Guide'))).toBeNull();
+    expect(dom.document.activeElement === address).toBe(true);
+    const start = el('#startSearch') as HTMLInputElement;
+    address.value = 'Admin';
+    address.dispatchEvent(new dom.Event('input'));
+    expect(start.value).toBe('Admin');
+    expect(sent).toEqual([]);
+    key('Enter', false);
+    start.value = 'Laravel setup';
+    start.dispatchEvent(new dom.Event('input'));
+    expect(address.value).toBe('Laravel setup');
+    click('#go');
+    expect(sent).toEqual(['visit:duckduckgo:Admin', 'visit:duckduckgo:Laravel setup']);
+    render({ ...blank, examples: true });
+    click(action('Guide'));
+    expect(sent.at(-1)).toBe('Guide');
+  });
+
+  it('shows local favorites and opt-in session recents, with no silent navigation or private hints', () => {
+    const { dom, el, address, key, reader, library, nav, sent, click, render, action } = setup();
+    const blank = {
+      active: null,
+      nav: { ...nav, current: null },
+      readers: [{ ...reader, blank: true, loaded: false }],
+      library: { ...library, recording: true, history: [{ id: '37', url: 'https://example.edu/school' }] },
+    };
+    render(blank);
+    expect(el('#favoriteLinks').textContent).toContain('example.net/docs');
+    expect(el('#recentLinks').hidden).toBe(true);
+    address.value = 'exa';
+    address.dispatchEvent(new dom.Event('input'));
+    expect(el('#complete').textContent).toContain('example.net/docs');
+    expect(address.value).toBe('exa');
+    address.setSelectionRange(3, 3);
+    key('ArrowRight', false);
+    expect(address.value).toBe('https://example.net/docs');
+    expect(sent).toEqual([]);
+    click('#favoriteLinks ' + action('visit-bookmark:25'));
+    click('#customize');
+    click('#showFavorites');
+    click('#showRecent');
+    render({ ...blank, showFavorites: false, showRecent: true });
+    expect(el('#favoriteLinks').hidden).toBe(true);
+    expect(el('#recentLinks').textContent).toContain('example.edu/school');
+    click('#recentLinks ' + action('visit-history:37'));
+    expect(sent).toEqual(['visit-bookmark:25', 'favorites-off', 'recent-on', 'visit-history:37']);
+    render({ ...blank, readers: [{ ...blank.readers[0], private: true }], showRecent: true });
+    expect(el('#home').textContent).not.toContain('example.edu');
+    address.value = 'exa';
+    address.dispatchEvent(new dom.Event('input'));
+    expect(el('#complete').hidden).toBe(true);
+    expect(el('#complete').textContent).toBe('');
+  });
+
+  it('offers interactive browsing only after native permission and retains Reader Mode as an alternative', () => {
+    const { dom, el, address, nav, sent, click, render } = setup();
+    const pending = { ...nav, review: 'https://example.org/', serial: 2 };
+    render({ active: null, nav: pending });
+    expect(el('#browse').hidden).toBe(true);
+    click('#browse');
+    render({ active: null, nav: { ...pending, interactive: true, external: true } });
+    expect(el('#browse').hidden).toBe(true);
+    render({ active: null, nav: { ...pending, interactive: true } });
+    expect(el('#browse').hidden).toBe(false);
+    expect(el('#read').hidden).toBe(false);
+    expect(el('#browse').classList.contains('primary')).toBe(true);
+    address.value = 'example.edu';
+    address.dispatchEvent(new dom.Event('input'));
+    click('#browse');
+    expect(sent).toEqual([]);
+    render({ active: null, nav: { ...pending, interactive: true, serial: 3 } });
+    click('#browse');
+    click('#browse');
+    click('#read');
+    expect(sent).toEqual(['browse:3']);
+  });
+
+  it('keeps interactive navigation and mute isolated to the active tab and protects the address draft', () => {
+    const { dom, el, address, reader, nav, sent, click, render, action } = setup();
+    const live = { ...reader, live: true, muted: false };
+    render({ readers: [live], nav: { ...nav, current: 'https://example.org', loading: true } });
+    expect(el('main').hidden).toBe(true);
+    expect(el('#writingButton').hidden).toBe(true);
+    expect(el('#stop').hidden).toBe(false);
+    click('#stop');
+    dom.updatePage({ id: '52', nav: { ...nav, current: 'https://example.net' }, saved: true });
+    expect(address.value).toBe('https://example.org');
+    address.focus();
+    address.value = 'my draft';
+    address.setSelectionRange(3, 5);
+    dom.updatePage({ id: '47', nav: { ...nav, current: 'https://example.edu', back: true, forward: true }, saved: true });
+    expect(address.value).toBe('my draft');
+    expect(address.selectionStart).toBe(3);
+    expect(address.selectionEnd).toBe(5);
+    expect(address.title).toBe('https://example.edu');
+    expect(el('#bookmark').getAttribute('aria-pressed')).toBe('true');
+    click('#back');
+    click('#forward');
+    click('#reload');
+    render({
+      resources: true,
+      readers: [
+        { ...live, current: false },
+        { ...reader, id: '52' },
+      ],
+    });
+    expect(dom.document.querySelector(action('unload-tab:47'))).toBeNull();
+    expect(el('#list').textContent).toContain('interactive');
+    click(action('mute-tab:47'));
+    expect(sent).toEqual(['cancel', 'back', 'forward', 'reload', 'mute-tab:47']);
+  });
+
+  it('shows measured memory only where supported and preserves edits when a reader unloads', () => {
+    const { dom, el, readers, render, sent, action } = setup();
+    const options = {
+      active: 'Web',
+      resources: true,
+      budgetSupported: true,
+      policy: 'balanced',
+      budget: 500,
+      memory: 451,
+      readers,
+    };
+    render(options);
+    expect(el('#memory').textContent).toContain('451 MiB');
+    const policy = el('#policy') as HTMLInputElement;
+    policy.value = 'save';
+    policy.dispatchEvent(new dom.Event('change'));
+    const budget = el('#budget') as HTMLInputElement;
+    budget.focus();
+    budget.value = '321';
+    dom.updateResources({ ...options, policy: 'save', memory: 537, readers: [readers[0], { ...readers[1], loaded: false }] });
+    expect(el('#memory').textContent).toContain('above soft budget');
+    expect(el('#summary').textContent).toContain('1 unloaded');
+    expect(el(action('select-tab:52')).getAttribute('aria-label')).toContain('unloaded');
+    expect(dom.document.activeElement === budget).toBe(true);
+    expect(budget.value).toBe('321');
+    budget.dispatchEvent(new dom.Event('change'));
+    expect(sent).toEqual(['policy:save', 'budget:321']);
+    render({ resources: true, budgetSupported: false, policy: 'keep' });
+    expect(el('#budgetLabel').hidden).toBe(true);
+    expect(el('#memory').hidden).toBe(true);
+  });
+
+  it('filters open tabs and activates the matching item from the keyboard', () => {
+    const { dom, el, key, render, sent } = setup();
+    key('a', true, true);
+    render({ resources: true });
+    const filter = el('#tabFilter') as HTMLInputElement;
+    expect(dom.document.activeElement === filter).toBe(true);
+    filter.value = 'example.net';
+    filter.dispatchEvent(new dom.Event('input'));
+    filter.dispatchEvent(new dom.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    expect(sent).toEqual(['resources', 'select-tab:52']);
+    filter.value = 'example.gov';
+    filter.dispatchEvent(new dom.Event('input'));
+    expect(el('#noTabs').hidden).toBe(false);
+    filter.dispatchEvent(new dom.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    expect(sent).toHaveLength(2);
+  });
+
+  it('allows native selection review only outside private browsing and panels', () => {
+    const { dom, el, reader, render } = setup();
+    const seen: boolean[] = [];
+    Object.assign(dom, { writingRender: (state: { writing: boolean }, active: boolean) => seen.push(active && state.writing) });
+    const live = { ...reader, live: true };
+    render({ readers: [live] });
+    render({ readers: [live], siteSelection: true });
+    expect(el('#writingButton').hidden).toBe(true);
+    render({ readers: [live], siteSelection: true, resources: true });
+    render({ readers: [{ ...live, private: true }], siteSelection: true });
+    expect(seen).toEqual([false, true, false, false]);
+  });
+
+  it.each(['live', 'local'])('finds text only on request in a %s tab and clears the query on switch', (kind) => {
+    const { dom, el, key, render, sent, reader, click } = setup();
+    const page = { ...reader, [kind]: true, origin: kind === 'live' ? 'https://example.org' : 'http://localhost:8000' };
+    expect(el('#findButton').hidden).toBe(true);
+    render({ readers: [page] });
+    key('f');
+    const field = el('#findText') as HTMLInputElement;
+    expect(dom.document.activeElement === field).toBe(true);
+    field.value = '例: 🌿';
+    field.dispatchEvent(new dom.Event('input'));
+    expect(sent).toEqual([]);
+    const enter = (shiftKey = false) =>
+      field.dispatchEvent(new dom.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, shiftKey }));
+    enter();
+    expect(sent).toEqual(['find:例: 🌿']);
+    dom.findResult({ id: '52', count: 4 });
+    expect(el('#findCount').textContent).toBe('');
+    dom.findResult({ id: '47', count: 3 });
+    expect(el('#findCount').textContent).toBe('3 matches');
+    enter();
+    enter(true);
+    click('#findClose');
+    expect(sent).toEqual(['find:例: 🌿', 'find-next', 'find-prev', 'find-close']);
+    expect(field.value).toBe('');
+    click('#findButton');
+    field.value = 'private phrase';
+    render({ readers: [{ ...page, id: '52' }] });
+    expect(el('#findBar').hidden).toBe(true);
+    expect(field.value).toBe('');
+    expect(sent).toHaveLength(4);
+  });
+
+  it('never sends a partial find query or forwards it as an address', () => {
+    const { dom, el, key, render, sent, reader } = setup();
+    render({ readers: [{ ...reader, live: true }] });
+    key('f');
+    const field = el('#findText') as HTMLInputElement;
+    const paste = new dom.Event('paste', { cancelable: true });
+    Object.assign(paste, { clipboardData: { getData: () => 'first\nsecond' } });
+    field.dispatchEvent(paste);
+    expect(paste.defaultPrevented).toBe(true);
+    field.value = '🌿'.repeat(513);
+    field.dispatchEvent(new dom.Event('input'));
+    field.dispatchEvent(new dom.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    expect(sent).toEqual([]);
+    key('Escape', false);
+    expect(sent).toEqual(['find-close']);
+  });
+
   it('switches and closes only the addressed reader and keeps shortcuts in the trusted toolbar', () => {
     const { el, click, action, sent, key, render } = setup();
     expect(el(action('select-tab:47')).getAttribute('aria-current')).toBe('true');
@@ -265,6 +497,7 @@ describe('Browser tabs and library', () => {
     const { render, reader, el, click, key, sent, action } = setup();
     const state = {
       active: 'Admin',
+      examples: true,
       loaded: ['Admin', 'Guide'],
       readers: [{ ...reader, blank: true, loaded: false, current: false }],
       resources: true,

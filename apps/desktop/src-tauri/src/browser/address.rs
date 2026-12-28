@@ -128,6 +128,26 @@ fn service_url(url: &Url) -> bool {
         )
 }
 
+/// Only a deliberate address-bar submission may propose a plain word as a
+/// query. The same text from a link, saved address or redirect stays invalid.
+/// Nothing resolves or connects until the separate destination review.
+pub fn submitted(input: &str, engine: &str) -> Intent {
+    let word = input.trim_matches(' ');
+    if word.is_empty() || !word.chars().all(char::is_alphabetic) {
+        return classify(input, engine);
+    }
+    if sensitive(word) || word.chars().any(invisible) {
+        return PRIVATE;
+    }
+    if matches!(
+        word.to_ascii_lowercase().as_str(),
+        "localhost" | "local" | "localdomain" | "internal" | "intranet" | "corp" | "lan" | "vpn" | "router" | "gateway"
+    ) {
+        return Intent::Reject("For a local site, enter its full address. Nothing was sent.");
+    }
+    search(word, engine)
+}
+
 pub fn classify(input: &str, engine: &str) -> Intent {
     if input.chars().any(invisible) || input.contains(['\\', '@']) || sensitive(input) {
         return PRIVATE;
@@ -271,6 +291,40 @@ mod tests {
     }
 
     #[test]
+    fn only_a_typed_word_can_propose_a_search_for_review() {
+        for word in ["Laravel", "rust", "東京", "café"] {
+            let Intent::Search(url) = submitted(word, "google") else {
+                panic!("{word}");
+            };
+            assert_eq!(url.origin().ascii_serialization(), "https://www.google.com");
+            assert_eq!(url.query_pairs().next().unwrap().1, word);
+            assert!(matches!(classify(word, "google"), Intent::Reject(_)));
+        }
+        for word in [
+            "localhost",
+            "Internal",
+            "intranet",
+            "vpn",
+            "corp",
+            "router",
+            "password",
+            "token",
+            "bearer",
+            "auth",
+            "hello\n",
+            "release-abc",
+            "0x7f000001",
+        ] {
+            assert!(matches!(submitted(word, "google"), Intent::Reject(_)), "{word}");
+        }
+        assert!(matches!(
+            submitted("Laravel", "https://other.invalid"),
+            Intent::Reject(_)
+        ));
+        assert!(matches!(submitted("localhost:8000", "google"), Intent::External(_)));
+    }
+
+    #[test]
     fn ordinary_multiword_search_has_one_encoded_query_and_a_fixed_destination() {
         for (engine, endpoint) in [
             ("duckduckgo", "https://html.duckduckgo.com/html/"),
@@ -335,6 +389,7 @@ mod tests {
                 panic!("{input}")
             };
             assert!(!message.is_empty());
+            assert!(matches!(submitted(input, "duckduckgo"), Intent::Reject(_)), "{input}");
         }
     }
 }

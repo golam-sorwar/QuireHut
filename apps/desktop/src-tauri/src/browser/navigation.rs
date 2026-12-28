@@ -3,6 +3,7 @@
 use super::{
     address::{classify, Intent},
     library::Library,
+    project::Movement,
     reader,
     readers::Command,
     Action, Page, Tabs,
@@ -16,6 +17,7 @@ pub enum Request {
     Follow(u64, String),
     Confirm(u64, bool),
     Local(u64),
+    Browse(u64),
     Finished(u64, Result<String, &'static str>),
     External,
     Back,
@@ -35,6 +37,7 @@ pub fn parse(input: &str) -> Option<Request> {
         _ => {
             let (action, body) = input.split_once(':')?;
             match action {
+                "browse" => Some(Request::Browse(body.parse().ok()?)),
                 "local" => Some(Request::Local(body.parse().ok()?)),
                 "visit" => {
                     let (engine, query) = body.split_once(':')?;
@@ -77,7 +80,7 @@ impl Navigation {
     pub fn stale<V>(&self, req: &Request, tabs: &Tabs<V>) -> bool {
         match req {
             Request::Finished(id, _) => *id != self.serial || self.task.is_none(),
-            Request::Confirm(id, _) | Request::Local(id) => {
+            Request::Confirm(id, _) | Request::Local(id) | Request::Browse(id) => {
                 *id != self.serial || self.task.is_some() || self.pending.is_none()
             }
             Request::Follow(doc, _) => {
@@ -92,6 +95,10 @@ impl Navigation {
 
     pub fn reload(&mut self, tabs: &mut Tabs<WebView>) {
         let t = tabs.readers.active();
+        if let Some(project) = &t.project {
+            project.navigate(Movement::Reload);
+            return;
+        }
         if let Some(url) = t.url().cloned() {
             self.review(Intent::Read(url), Some(t.index));
             tabs.selected = None;
@@ -130,6 +137,10 @@ impl Navigation {
                 }
                 None
             }
+            Command::Resources(setting) => {
+                tabs.configure_resources(setting);
+                None
+            }
             _ if tabs.private() => return,
             Command::Library => {
                 tabs.resources = false;
@@ -140,8 +151,9 @@ impl Navigation {
                 if matches!(key.as_str(), "history-off" | "clear-history") {
                     tabs.readers.forget();
                 }
+                let native = tabs.readers.active().project.as_ref().and_then(|p| p.status().url);
                 let current = if tabs.selected == Some(Page::Web) {
-                    tabs.readers.active().url()
+                    native.as_ref().or_else(|| tabs.readers.active().url())
                 } else {
                     None
                 };
@@ -187,18 +199,30 @@ impl Navigation {
     }
     pub fn snapshot<V>(&self, tabs: &Tabs<V>) -> serde_json::Value {
         let t = tabs.readers.active();
+        let project = t.project.as_ref().filter(|_| tabs.selected == Some(Page::Web));
+        let status = project.map(|p| p.status()).unwrap_or_default();
         serde_json::json!({
-            "current": tabs.in_reader().then(|| t.url()).flatten().map(Url::as_str),
+            "current": project.map(|p|p.origin()).or_else(||tabs.in_reader().then(|| t.url()).flatten().map(ToString::to_string)),
+            "interactive": self.interactive_allowed(tabs),
             "serial":self.serial,
-            "loading":self.task.is_some(),
-            "message":self.message,
+            "loading":self.task.is_some() || status.loading,
+            "message":if status.failed {"Page couldn’t load. Check the site or try Reader Mode."} else {self.message},
             "review":self.pending.as_ref().map(|p|p.url.as_str()),
             "local":self.local_allowed(tabs),
             "external":self.pending.as_ref().is_some_and(|p|p.external),
-            "back":tabs.in_reader() && t.index>0, "forward":tabs.in_reader() && t.index+1<t.history.len()
+            "back":status.back || tabs.in_reader() && t.index>0, "forward":status.forward || tabs.in_reader() && t.index+1<t.history.len()
         })
     }
 
+    fn interactive_allowed<V>(&self, tabs: &Tabs<V>) -> bool {
+        tabs.selected.is_none()
+            && !tabs.resources
+            && !tabs.library_open
+            && self
+                .pending
+                .as_ref()
+                .is_some_and(|p| !p.external && reader::allowed(&p.url) && super::project::Project::supported(&p.url))
+    }
     pub fn local_allowed<V>(&self, tabs: &Tabs<V>) -> bool {
         tabs.selected.is_none()
             && !tabs.private()
@@ -239,9 +263,9 @@ impl Navigation {
         match req {
             Request::Submit(input, engine) => {
                 if !tabs.in_reader() || tabs.readers.active().project.is_some() {
-                    tabs.start(false);
+                    tabs.start(tabs.private());
                 }
-                self.review(classify(&input, &engine), None)
+                self.review(super::address::submitted(&input, &engine), None)
             }
             Request::Follow(_, link) => {
                 if let Some(url) = linked(&link) {
@@ -255,6 +279,19 @@ impl Navigation {
                     return;
                 }
                 let t = tabs.readers.active();
+                if let Some(project) = &t.project {
+                    match req {
+                        Request::Back => project.navigate(Movement::Back),
+                        Request::Forward => project.navigate(Movement::Forward),
+                        _ => {
+                            if let Some(url) = project.status().url.as_ref().and_then(super::library::clean) {
+                                self.review(Intent::External(url), None);
+                                tabs.selected = None;
+                            }
+                        }
+                    }
+                    return;
+                }
                 let target = match req {
                     Request::Back => t.index.saturating_sub(1),
                     Request::Forward => t.index + 1,
@@ -269,19 +306,28 @@ impl Navigation {
                     self.review(intent, Some(target));
                 }
             }
-            Request::Local(id) => {
-                if id != self.serial || !self.local_allowed(tabs) {
+            Request::Local(id) | Request::Browse(id) => {
+                let allowed = if matches!(req, Request::Local(_)) {
+                    self.local_allowed(tabs)
+                } else {
+                    self.interactive_allowed(tabs)
+                };
+                if id != self.serial || !allowed {
                     return;
                 }
                 let Some(review) = self.pending.as_ref() else { return };
-                let Ok(project) = super::project::Project::open(host, &review.url) else {
+                let fresh = tabs.readers.active().loaded() || tabs.readers.active().url().is_some();
+                if fresh {
+                    tabs.start(tabs.private());
+                }
+                let Ok(project) =
+                    super::project::Project::open(host, &review.url, proxy.clone(), tabs.readers.active().id)
+                else {
                     self.message = "This project needs a sandboxed system web engine. Try your default browser.";
                     return;
                 };
                 self.cancel();
-                if tabs.readers.active().loaded() || tabs.readers.active().url().is_some() {
-                    tabs.start(false)
-                }
+
                 tabs.readers.active_mut().project = Some(project);
                 tabs.reveal();
             }
@@ -343,6 +389,11 @@ impl Navigation {
                 self.cancel();
             }
             Request::Cancel => {
+                if tabs.selected == Some(Page::Web) {
+                    if let Some(project) = &tabs.readers.active().project {
+                        project.navigate(Movement::Stop);
+                    }
+                }
                 self.cancel();
                 tabs.reveal();
             }
@@ -374,6 +425,8 @@ mod tests {
             assert!(linked(bad).is_none());
         }
         assert!(parse("outside:https://example.org").is_none());
+        assert!(parse("browse:https://example.org").is_none());
+        assert!(matches!(parse("browse:12"), Some(Request::Browse(12))));
     }
     #[test]
     fn a_background_view_cannot_propose_links_or_complete_a_cancelled_request() {
@@ -395,6 +448,7 @@ mod tests {
         nav.cancel();
         assert!(nav.stale(&Request::Finished(id, Ok("old".into())), &tabs));
         assert!(nav.stale(&Request::Confirm(id, true), &tabs));
+        assert!(nav.stale(&Request::Browse(id), &tabs));
     }
 
     #[test]

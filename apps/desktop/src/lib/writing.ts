@@ -20,7 +20,7 @@ export function reviewIssue(text: string): string {
   return '';
 }
 
-/** The offline demonstration has no model or network access. Preserve paragraph separators. */
+/** Basic edits run without a model or network access. Preserve paragraph separators. */
 export function previewRewrite({ text, action }: RewriteRequest, signal: AbortSignal): Promise<string> {
   return new Promise((resolve, reject) => {
     if (signal.aborted || reviewIssue(text)) return reject(new Error('Choose a different selection.'));

@@ -20,7 +20,7 @@ const initial: FeatureStatus = {
   guide: 'ready',
   guideBytes: 42,
   guideSourceBytes: 42,
-  guideText: 'Try a session',
+  guideText: 'Manage your bookmarks',
   version: '1.2.0',
 };
 afterEach(() => {
@@ -58,7 +58,7 @@ describe('optional workspaces', () => {
     openTool('browser');
     expect(openBrowser).toHaveBeenCalledTimes(1);
   });
-  it('enables writing in context without adding a launcher and asks before removing the sample', async () => {
+  it('enables writing in context without adding a launcher and asks before removing the guide', async () => {
     features.value = initial;
     openTool('writing-assistant');
     const view = mount(ManageFeatures, { global: { stubs: { ModalDialog: { template: '<div role="dialog"><slot/></div>' } } } });
@@ -77,6 +77,13 @@ describe('optional workspaces', () => {
     expect(featureReady('writing-assistant')).toBe(true);
     expect(view.find('[aria-label="Open Writing Assistant"]').exists()).toBe(false);
     expect(view.text()).toContain('Ollama');
+    expect(view.text()).toContain('Browser guide');
+    expect(view.text()).toContain('Reader Mode');
+    expect(view.text()).toContain('compatible preview build');
+    const tool = toolById('browser')!;
+    expect([view.text(), tool.summary, tool.aliases].join(' ')).not.toMatch(
+      /practice notes|demo|sample|admin|student|test sessions/i,
+    );
     expect(tabs.some((t) => t.kind === 'tool' && t.tool === 'writing-assistant')).toBe(false);
     await view.get('[aria-label="Disable Writing Assistant"]').trigger('click');
     expect(view.get('[role="dialog"]').text()).toContain('Markdown Studio');

@@ -2,6 +2,8 @@
 //! Never resolve a hostname, follow a redirect, tunnel or share a cookie jar.
 //! WebKit also needs its own isolated store, sandbox and navigation policy.
 use super::address::{classify, Intent};
+use super::public_proxy as auth;
+use gtk::glib;
 use http_body_util::{Either, Full};
 use hyper::{
     body::{Bytes, Incoming},
@@ -9,13 +11,14 @@ use hyper::{
     header::{self, HeaderValue},
     server::conn::http1 as server,
     service::service_fn,
+    upgrade::OnUpgrade,
     HeaderMap, Method, Request, Response, StatusCode, Uri, Version,
 };
 use hyper_util::rt::{TokioIo, TokioTimer};
 use std::{
     convert::Infallible,
     io,
-    net::{Ipv4Addr, SocketAddrV4, TcpListener},
+    net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener},
     sync::Arc,
     time::Duration,
 };
@@ -32,7 +35,7 @@ const PARALLEL: usize = 16;
 const HEADER_BYTES: usize = 64 * 1024;
 const CSP: &str = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; \
     img-src 'self' data: blob:; object-src 'none'; worker-src 'none'; frame-src 'none'; frame-ancestors 'none'; \
-    form-action 'self'; base-uri 'self'; connect-src 'self'; media-src 'none'";
+    form-action 'self'; base-uri 'self'; media-src 'none'";
 const UNAVAILABLE: &str = "This project is unavailable. Check the local server and open a new session.";
 const BLOCKED: &str = "This request is outside the approved local project.";
 const OPT_IN: &str = "This server has not opted in. Serve an HTML page with the QuireHut-Project: allow header on every response, then open a new session.";
@@ -65,7 +68,8 @@ fn project_path(path: &str) -> bool {
 }
 
 pub(super) struct LocalProxy {
-    address: String,
+    address: SocketAddr,
+    password: String,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -81,7 +85,9 @@ impl LocalProxy {
         if addr.port() == port {
             return Err(io::ErrorKind::AddrInUse.into());
         }
+        let password = auth::session_password()?;
         let grant = Arc::new(Grant {
+            key: auth::authorization(&password),
             destination: SocketAddrV4::new(Ipv4Addr::LOCALHOST, port),
             first: origin.clone(),
             verified: RwLock::new(false),
@@ -102,13 +108,17 @@ impl LocalProxy {
             }
         });
         Ok(Self {
-            address: format!("http://{addr}"),
+            address: addr,
+            password,
             task,
         })
     }
 
     pub(super) fn address(&self) -> String {
-        self.address.clone()
+        format!("http://{}", self.address)
+    }
+    pub(super) fn install_auth(&self, view: &webkit2gtk::WebView) {
+        auth::install_auth(view, self.address.port(), &self.password);
     }
 }
 
@@ -121,6 +131,7 @@ impl Drop for LocalProxy {
 }
 
 struct Grant {
+    key: String,
     destination: SocketAddrV4,
     first: Url,
     verified: RwLock<bool>,
@@ -129,8 +140,14 @@ struct Grant {
 async fn serve(stream: TcpStream, grant: Arc<Grant>) {
     // One exchange per connection prevents pipelining past the origin gate.
     let upstream = Mutex::new(JoinSet::new());
+    let websocket = Mutex::new(None);
     let service = service_fn(|request| async {
-        let response = match timeout(Duration::from_secs(30), grant.forward(request, &upstream)).await {
+        if !auth::authorized(&request, &grant.key) {
+            let mut denied = Response::new(Either::Right(Full::new(Bytes::new())));
+            auth::challenge(&mut denied);
+            return Ok::<_, Infallible>(denied);
+        }
+        let response = match timeout(Duration::from_secs(30), grant.forward(request, &upstream, &websocket)).await {
             Ok(Ok(response)) => response,
             result => {
                 let (status, text) = match result {
@@ -149,13 +166,26 @@ async fn serve(stream: TcpStream, grant: Arc<Grant>) {
         };
         Ok::<_, Infallible>(response)
     });
-    let _ = server::Builder::new()
+    let served = server::Builder::new()
         .keep_alive(false)
         .max_buf_size(HEADER_BYTES)
         .timer(TokioTimer::new())
         .header_read_timeout(Duration::from_secs(10))
         .serve_connection(TokioIo::new(stream), service)
+        .with_upgrades()
         .await;
+    if served.is_err() {
+        return;
+    }
+    // Remain in the current bounded tab task. This also keeps the upstream
+    // connection driver alive until both upgrades have flushed their headers.
+    if let Some((client, project)) = websocket.into_inner() {
+        if let Ok(Ok((client, project))) =
+            timeout(Duration::from_secs(10), async { tokio::try_join!(client, project) }).await
+        {
+            let _ = tokio::io::copy_bidirectional(&mut TokioIo::new(client), &mut TokioIo::new(project)).await;
+        }
+    }
 }
 
 fn clean_hops(headers: &mut HeaderMap) -> Result<(), &'static str> {
@@ -185,6 +215,113 @@ fn clean_hops(headers: &mut HeaderMap) -> Result<(), &'static str> {
         headers.remove(key);
     }
     Ok(())
+}
+
+// A WebSocket upgrade is not an HTTP CONNECT tunnel. Both endpoints must
+// negotiate RFC 6455 within the one verified origin, including its exact port.
+// Carry no proxy credentials, extensions, content bodies or fallback protocol.
+struct WebSocket {
+    client: OnUpgrade,
+    accept: String,
+    protocol: Option<HeaderValue>,
+}
+
+fn single<'a>(headers: &'a HeaderMap, key: &'static str) -> Result<&'a str, &'static str> {
+    let mut values = headers.get_all(key).iter();
+    let value = values.next().ok_or(BLOCKED)?.to_str().map_err(|_| BLOCKED)?;
+    if values.next().is_some() {
+        return Err(BLOCKED);
+    }
+    Ok(value)
+}
+
+fn upgrade_headers(headers: &mut HeaderMap) -> Result<(), &'static str> {
+    if !single(headers, "connection")?.eq_ignore_ascii_case("upgrade")
+        || !single(headers, "upgrade")?.eq_ignore_ascii_case("websocket")
+        || headers.contains_key(header::TRANSFER_ENCODING)
+        || headers.contains_key(header::CONTENT_LENGTH)
+    {
+        return Err(BLOCKED);
+    }
+    headers.remove(header::UPGRADE);
+    headers.remove(header::CONNECTION);
+    clean_hops(headers)?;
+    headers.insert(header::UPGRADE, HeaderValue::from_static("websocket"));
+    headers.insert(header::CONNECTION, HeaderValue::from_static("Upgrade"));
+    Ok(())
+}
+
+impl WebSocket {
+    fn request(req: &mut Request<Incoming>, url: &Url) -> Result<Self, &'static str> {
+        let mut endpoint = url.clone();
+        // Keep Vite's one-use query string on the wire, out of navigation
+        // history and logs. Apply the private-service checks to the path.
+        endpoint.set_query(None);
+        if req.method() != Method::GET || !permitted(&endpoint) {
+            return Err(BLOCKED);
+        }
+        let headers = req.headers_mut();
+        upgrade_headers(headers)?;
+        if single(headers, "origin")? != endpoint.origin().ascii_serialization()
+            || single(headers, "sec-websocket-version")? != "13"
+            || headers.contains_key("sec-websocket-accept")
+        {
+            return Err(BLOCKED);
+        }
+        headers.remove("sec-websocket-extensions");
+        let protocol = if headers.contains_key("sec-websocket-protocol") {
+            let value = single(headers, "sec-websocket-protocol")?;
+            header::HeaderName::from_bytes(value.as_bytes()).map_err(|_| BLOCKED)?;
+            Some(HeaderValue::from_str(value).map_err(|_| BLOCKED)?)
+        } else {
+            None
+        };
+        let key = single(headers, "sec-websocket-key")?;
+        if key.len() != 24 {
+            return Err(BLOCKED);
+        }
+        let nonce = glib::base64_decode(key);
+        if nonce.len() != 16 || glib::base64_encode(&nonce).as_str() != key {
+            return Err(BLOCKED);
+        }
+        // RFC 6455 section 4.2.2 uses this value for protocol confirmation.
+        let mut check = glib::Checksum::new(glib::ChecksumType::Sha1).ok_or(BLOCKED)?;
+        check.update(key.as_bytes());
+        check.update(b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
+        Ok(Self {
+            client: hyper::upgrade::on(req),
+            accept: glib::base64_encode(&check.digest()).to_string(),
+            protocol,
+        })
+    }
+
+    fn accept(self, response: &mut Response<Incoming>) -> Result<(OnUpgrade, OnUpgrade), &'static str> {
+        if response.status() != StatusCode::SWITCHING_PROTOCOLS || response.version() != Version::HTTP_11 {
+            return Err(BLOCKED);
+        }
+        let headers = response.headers_mut();
+        upgrade_headers(headers)?;
+        if single(headers, "sec-websocket-accept")? != self.accept
+            || headers.contains_key("sec-websocket-extensions")
+            || headers
+                .get_all("sec-websocket-protocol")
+                .iter()
+                .ne(self.protocol.iter())
+        {
+            return Err(BLOCKED);
+        }
+        // Only the negotiated fields reach WebKit. An upgrade cannot set
+        // cookies, initiate redirects or add speculative connection hints.
+        let accept = HeaderValue::from_str(&self.accept).map_err(|_| BLOCKED)?;
+        headers.clear();
+        headers.insert(header::UPGRADE, HeaderValue::from_static("websocket"));
+        headers.insert(header::CONNECTION, HeaderValue::from_static("Upgrade"));
+        headers.insert("sec-websocket-accept", accept);
+        if let Some(protocol) = self.protocol {
+            headers.insert("sec-websocket-protocol", protocol);
+        }
+        Ok((self.client, hyper::upgrade::on(response)))
+    }
 }
 
 impl Grant {
@@ -233,7 +370,18 @@ impl Grant {
         Ok(url)
     }
 
-    async fn forward(&self, mut req: Request<Incoming>, upstream: &Mutex<JoinSet<()>>) -> Result<Reply, &'static str> {
+    async fn forward(
+        &self,
+        mut req: Request<Incoming>,
+        upstream: &Mutex<JoinSet<()>>,
+        relay: &Mutex<Option<(OnUpgrade, OnUpgrade)>>,
+    ) -> Result<Reply, &'static str> {
+        let upgrading = req.headers().contains_key(header::UPGRADE);
+        if upgrading && req.uri().scheme_str() == Some("ws") {
+            let mut parts = req.uri().clone().into_parts();
+            parts.scheme = Some(hyper::http::uri::Scheme::HTTP);
+            *req.uri_mut() = Uri::from_parts(parts).map_err(|_| BLOCKED)?;
+        }
         let url = self.validate(&req)?;
         // Reject parallel requests during initial review. After opt-in, ordinary
         // asset requests may validate concurrently without queuing or failing.
@@ -241,7 +389,8 @@ impl Grant {
         let approval = if verified {
             None
         } else {
-            if req.method() != Method::GET
+            if upgrading
+                || req.method() != Method::GET
                 || url != self.first
                 || req.headers().contains_key(header::TRANSFER_ENCODING)
                 || req.headers().get(header::CONTENT_LENGTH).is_some_and(|v| v != "0")
@@ -250,10 +399,17 @@ impl Grant {
             }
             Some(self.verified.try_write().map_err(|_| BLOCKED)?)
         };
+        let handshake = if upgrading {
+            Some(WebSocket::request(&mut req, &url)?)
+        } else {
+            clean_hops(req.headers_mut())?;
+            req.headers_mut()
+                .insert(header::CONNECTION, HeaderValue::from_static("close"));
+            None
+        };
         let path = req.uri().path_and_query().ok_or(BLOCKED)?.clone();
         *req.uri_mut() = Uri::from(path);
         let headers = req.headers_mut();
-        clean_hops(headers)?;
         for key in [
             "forwarded",
             "x-forwarded-for",
@@ -269,7 +425,6 @@ impl Grant {
         headers
             .entry("sec-fetch-site")
             .or_insert(HeaderValue::from_static("none"));
-        headers.insert(header::CONNECTION, HeaderValue::from_static("close"));
         let socket = TcpStream::connect(self.destination).await.map_err(|_| UNAVAILABLE)?;
         let (mut sender, connection) = client::Builder::new()
             .max_buf_size(HEADER_BYTES)
@@ -277,7 +432,7 @@ impl Grant {
             .await
             .map_err(|_| UNAVAILABLE)?;
         upstream.lock().await.spawn(async move {
-            let _ = connection.await;
+            let _ = connection.with_upgrades().await;
         });
         let mut response = sender.send_request(req).await.map_err(|_| UNAVAILABLE)?;
         let status = response.status();
@@ -293,6 +448,10 @@ impl Grant {
                         .is_some_and(|s| s.trim().eq_ignore_ascii_case("text/html")))
         {
             return Err(OPT_IN);
+        }
+        if let Some(ws) = handshake {
+            *relay.lock().await = Some(ws.accept(&mut response)?);
+            return Ok(response.map(Either::Left));
         }
         if status.is_informational() || status == StatusCode::PROXY_AUTHENTICATION_REQUIRED {
             return Err(BLOCKED);
@@ -341,7 +500,11 @@ impl Grant {
         }) {
             return Err(BLOCKED);
         }
-        headers.append(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(CSP));
+        let csp = format!("{CSP}; connect-src 'self' ws://{}", self.first.authority());
+        headers.append(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_str(&csp).map_err(|_| BLOCKED)?,
+        );
         headers.insert("x-dns-prefetch-control", HeaderValue::from_static("off"));
         headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
         headers.insert(header::REFERRER_POLICY, HeaderValue::from_static("same-origin"));
@@ -379,11 +542,33 @@ mod tests {
         client
     }
 
+    fn credentials(proxy: &LocalProxy) -> String {
+        format!("Proxy-Authorization: {}\r\n", auth::authorization(&proxy.password))
+    }
+
+    #[test]
+    fn local_credentials_are_unique_and_required_before_the_first_request() {
+        let (proxy, server, host) = start();
+        let (other, _, _) = start();
+        for auth in [String::new(), credentials(&other), credentials(&proxy).repeat(2)] {
+            let mut client = connect(&proxy);
+            write!(client, "GET http://{host}/class HTTP/1.1\r\nHost: {host}\r\n{auth}\r\n").unwrap();
+            let challenge = header(&mut client);
+            assert!(challenge.starts_with("HTTP/1.1 407"));
+            assert!(challenge
+                .to_ascii_lowercase()
+                .contains("proxy-authenticate: basic realm=\"qh-session\""));
+        }
+        server.set_nonblocking(true).unwrap();
+        assert_eq!(server.accept().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    }
+
     fn send(proxy: &LocalProxy, line: &str, host: &str, extra: &str) -> String {
         let mut socket = connect(proxy);
         write!(
             socket,
-            "{line} HTTP/1.1\r\nHost: {host}\r\n{extra}Connection: close\r\n\r\n"
+            "{line} HTTP/1.1\r\nHost: {host}\r\n{extra}{}Connection: close\r\n\r\n",
+            credentials(proxy)
         )
         .unwrap();
         let mut output = String::new();
@@ -506,7 +691,7 @@ mod tests {
         ] {
             assert!(request(path, "").contains(BLOCKED), "{path}");
         }
-        assert!(request("lesson", "Cookie: role=student\r\nProxy-Authorization: test\r\n").ends_with("TEST"));
+        assert!(request("lesson", "Cookie: role=student\r\n").ends_with("TEST"));
         let blocked = request("bad", "");
         assert!(blocked.contains(BLOCKED) && !blocked.contains("11434"));
         assert!(request("report", "").contains(BLOCKED));
@@ -514,11 +699,99 @@ mod tests {
         peer.join().unwrap();
     }
 
+    const WS_REQUEST: &str = "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: vite-hmr\r\n";
+    const WS_RESPONSE: &str = "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\nSec-WebSocket-Protocol: vite-hmr\r\n";
+
+    fn open_socket(proxy: &LocalProxy, host: &str, origin: &str, path: &str) -> Socket {
+        let mut client = connect(proxy);
+        write!(
+            client,
+            "GET http://{host}/{path} HTTP/1.1\r\nHost: {host}\r\nOrigin: {origin}\r\n{WS_REQUEST}{}\r\n",
+            credentials(proxy)
+        )
+        .unwrap();
+        client
+    }
+
+    fn header(socket: &mut Socket) -> String {
+        let mut result = Vec::new();
+        while !result.ends_with(b"\r\n\r\n") {
+            let mut byte = [0];
+            socket.read_exact(&mut byte).unwrap();
+            result.push(byte[0]);
+        }
+        String::from_utf8(result).unwrap()
+    }
+
+    #[test]
+    fn only_a_verified_project_can_accept_same_origin_websockets() {
+        let (proxy, server, host) = start();
+        let origin = format!("http://{host}");
+        // No upgrade can double as the original HTML opt-in.
+        assert!(header(&mut open_socket(&proxy, &host, &origin, "class")).starts_with("HTTP/1.1 403"));
+        let peer = thread::spawn(move || {
+            let (mut socket, _) = receive(&server);
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\n{MARKER}Content-Type: text/html\r\nContent-Length: 4\r\n\r\nTEST"
+            )
+            .unwrap();
+            for reply in [
+                WS_RESPONSE.to_owned(),
+                format!("{WS_RESPONSE}{MARKER}").replace("s3pPL", "wrong"),
+                format!("{WS_RESPONSE}{MARKER}").replace("vite-hmr", "not-offered"),
+                format!("{WS_RESPONSE}{MARKER}"),
+            ] {
+                let (mut socket, headers) = receive(&server);
+                assert!(headers.starts_with("get /hmr?token=test http/1.1\r\n"));
+                assert!(headers.contains("upgrade: websocket\r\n"));
+                assert!(!headers.contains("proxy-authorization"));
+                write!(socket, "{reply}\r\n").unwrap();
+                if reply == format!("{WS_RESPONSE}{MARKER}") {
+                    let mut frame = [0; 8];
+                    socket.read_exact(&mut frame).unwrap();
+                    assert_eq!(&frame, b"\x81\x82\x01\x02\x03\x04ik");
+                    socket.write_all(b"\x81\x02ok").unwrap();
+                    // Closing a tab must tear down the upgraded stream too.
+                    assert_eq!(socket.read(&mut [0]).unwrap(), 0);
+                }
+            }
+        });
+        let start = send(&proxy, &format!("GET {origin}/class"), &host, "");
+        assert!(start.ends_with("TEST") && start.contains(&format!("ws://{host}")));
+        for (request_origin, path) in [
+            ("https://example.org", "hmr"),
+            ("null", "hmr"),
+            (&*origin, "call"),
+            (&*origin, "api/anything"),
+        ] {
+            assert!(header(&mut open_socket(&proxy, &host, request_origin, path)).starts_with("HTTP/1.1 403"));
+        }
+        for _ in 0..3 {
+            let mut refused = open_socket(&proxy, &host, &origin, "hmr?token=test");
+            assert!(header(&mut refused).starts_with("HTTP/1.1 403"));
+        }
+        let mut browser = open_socket(&proxy, &host, &origin, "hmr?token=test");
+        assert!(header(&mut browser).starts_with("HTTP/1.1 101"));
+        browser.write_all(b"\x81\x82\x01\x02\x03\x04ik").unwrap();
+        let mut frame = [0; 4];
+        browser.read_exact(&mut frame).unwrap();
+        assert_eq!(&frame, b"\x81\x02ok");
+        drop(proxy);
+        assert_eq!(browser.read(&mut [0]).unwrap(), 0);
+        peer.join().unwrap();
+    }
+
     #[test]
     fn closing_a_tab_disconnects_pending_project_requests() {
         let (proxy, server, host) = start();
         let mut client = connect(&proxy);
-        write!(client, "GET http://{host}/class HTTP/1.1\r\nHost: {host}\r\n\r\n").unwrap();
+        write!(
+            client,
+            "GET http://{host}/class HTTP/1.1\r\nHost: {host}\r\n{}\r\n",
+            credentials(&proxy)
+        )
+        .unwrap();
         let (mut upstream, _) = receive(&server);
         drop(proxy);
         assert_eq!(upstream.read(&mut [0; 1]).unwrap(), 0);

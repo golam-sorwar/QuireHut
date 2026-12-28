@@ -456,10 +456,10 @@ const parts = computed(() => {
               <div class="callout">
                 <span class="callout-ic"><AppIcon name="shield" :size="20" /></span>
                 <p>
-                  Your files stay on this computer. Browser contacts sites and search engines only after you confirm a
-                  destination. They receive your address or search and may keep it. Markdown rewrites use offline rules. If you
-                  choose a local Ollama model in Browser, Generate and Regenerate send only the selected text and writing
-                  instructions to that local service.
+                  File tools work offline. In Browser, typing stays local. Opening a destination shares your request with the site
+                  or search engine, which may keep it. Interactive sites can also contact other services and set cookies. Markdown
+                  rewrites use offline rules. If you choose Local Ollama in Browser, Generate and Regenerate send the selection
+                  and writing instructions to that local service. Use a trusted service that keeps requests on this device.
                 </p>
               </div>
               <div class="group">

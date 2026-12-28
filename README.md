@@ -78,7 +78,9 @@ Choose the Debian package for Ubuntu 24.04 or Debian 13 and later. On other rece
 
 ### Browser and selection rewriting on the development branch
 
-The [Browser preview](docs/help.md#browser-and-writing-assistant) opens separately on demand. Try the included Admin and Student sessions offline or review a public HTTPS destination in text view. Enable Writing Assistant in Settings to rephrase selected words in a Browser draft. The offline demo needs no model. Local AI requires your own running Ollama service. Use your usual browser for interactive websites. The [Linux development preview](docs/help.md#test-a-local-project-on-linux) can also run a consenting local test application with two temporary sign-ins.
+Open [Browser](docs/help.md#browser-and-writing-assistant) from Home to search, bookmark a page or read public HTTPS content in **Reader Mode**. The window starts locally. Review a destination before connecting. For interactive sites, use **Open in default browser**. The optional [Linux preview](docs/help.md#test-a-local-project-on-linux) also offers **Browse** for supported HTTPS sites and separate temporary sessions for local projects.
+
+Enable **Writing Assistant** in Settings to review selected text in a Browser draft or Markdown Studio. Basic edits work offline. In Browser, you can choose your own running Ollama service. Direct rewriting in website fields is experimental.
 
 ## First steps
 

@@ -1,6 +1,7 @@
 //! A tab owns its view and back/forward stack. Only an explicit confirmation
 //! in trusted controls can turn a restored address into a network request.
-use super::{library, Page, Tabs};
+use super::{library, resources, Page, Tabs};
+use std::time::Instant;
 use tauri::Url;
 
 pub(super) struct Tab<V> {
@@ -8,6 +9,7 @@ pub(super) struct Tab<V> {
     pub private: bool,
     pinned: bool,
     keep: bool,
+    inactive_since: Option<Instant>,
     pub zoom: i32,
     pub view: Option<V>,
     pub project: Option<super::project::Project>,
@@ -23,6 +25,7 @@ impl<V> Tab<V> {
             private,
             pinned: false,
             keep: false,
+            inactive_since: None,
             zoom: 100,
             view: None,
             project: None,
@@ -38,7 +41,7 @@ impl<V> Tab<V> {
         self.history.get(self.index)
     }
     fn restorable(&self) -> Option<Url> {
-        if self.private {
+        if self.private || self.project.is_some() {
             return None;
         }
         let url = self.url()?;
@@ -46,6 +49,10 @@ impl<V> Tab<V> {
     }
     fn eligible(&self, current: bool) -> bool {
         !current && !self.keep && self.view.is_some() && self.restorable().is_some()
+    }
+    pub(super) fn unload(&mut self) {
+        self.view = None;
+        self.inactive_since = None;
     }
     pub fn commit(&mut self, view: V, document: u64, url: Url, index: Option<usize>) {
         if let Some(i) = index {
@@ -56,6 +63,7 @@ impl<V> Tab<V> {
             self.index = self.history.len() - 1;
         }
         self.document = document;
+        self.inactive_since = None;
         self.view = Some(view);
     }
 }
@@ -65,6 +73,7 @@ pub(super) struct Readers<V> {
     active: u64,
     last: u64,
     closed: Vec<Url>,
+    pub(super) scheduler: resources::Scheduler,
 }
 
 impl<V> Default for Readers<V> {
@@ -74,6 +83,7 @@ impl<V> Default for Readers<V> {
             active: 1,
             last: 1,
             closed: vec![],
+            scheduler: resources::Scheduler::default(),
         }
     }
 }
@@ -101,18 +111,41 @@ impl<V> Readers<V> {
     pub fn forget(&mut self) {
         self.closed.clear()
     }
+    // Derive eligibility from native state, including on the timer event.
+    // Pinning only changes position, while Keep active protects the view.
+    pub(super) fn background(&mut self, focused: bool, now: Instant) -> (usize, Option<(usize, Instant)>) {
+        let mut loaded = 0;
+        let mut oldest = None;
+        for (index, tab) in self.slots.iter_mut().enumerate() {
+            loaded += usize::from(tab.loaded());
+            if tab.eligible(focused && self.active == tab.id) {
+                let since = *tab.inactive_since.get_or_insert(now);
+                if oldest.is_none_or(|(_, t)| since < t) {
+                    oldest = Some((index, since));
+                }
+            } else {
+                tab.inactive_since = None;
+            }
+        }
+        (loaded, oldest)
+    }
     pub fn describe(&self, focused: bool) -> Vec<serde_json::Value> {
         self.slots
             .iter()
             .map(|t| {
                 let current = focused && self.active == t.id;
-                let origin = t.project.as_ref().map(|p| p.start.origin().ascii_serialization());
-                let title = if origin.is_some() {
+                let origin = t.project.as_ref().map(|p| p.origin());
+                let live = t.project.as_ref().is_some_and(|p| p.live());
+                let muted = t.project.as_ref().is_some_and(|p| p.muted());
+                let title = if live {
+                    origin.clone().unwrap_or_else(|| "Website".into())
+                } else if origin.is_some() {
                     format!("Session {}", t.id)
                 } else {
                     t.url().and_then(Url::host_str).unwrap_or("New tab").to_owned()
                 };
-                serde_json::json!({"id":t.id.to_string(),"title":title,"local":origin.is_some(),"origin":origin,
+                serde_json::json!({"id":t.id.to_string(),"title":title,"local":origin.is_some()&&!live,"origin":origin,
+                "live":live,"muted":muted,
                 "current":current,"private":t.private,"pinned":t.pinned,"keep":t.keep,
                 "loaded":t.loaded(),"blank":!t.loaded()&&t.url().is_none(),"eligible":t.eligible(current)})
             })
@@ -125,12 +158,16 @@ pub(super) enum Command {
     Reopen,
     Library,
     Saved(String),
+    Resources(resources::Setting),
     Zoom(i32),
     Tab(&'static str, u64),
 }
 pub(super) fn parse(text: &str) -> Option<Command> {
     if text.len() > 48 {
         return None;
+    }
+    if let Some(setting) = resources::Setting::parse(text) {
+        return Some(Command::Resources(setting));
     }
     Some(match text {
         "new" => Command::New(false),
@@ -152,6 +189,7 @@ pub(super) fn parse(text: &str) -> Option<Command> {
             }
             let op = [
                 "pin-tab",
+                "mute-tab",
                 "keep-tab",
                 "select-tab",
                 "close-tab",
@@ -202,9 +240,17 @@ impl<V> Tabs<V> {
                 t.pinned = !t.pinned;
                 slots.sort_by_key(|t| !t.pinned);
             }
-            "keep-tab" => t.keep = !t.keep,
+            "mute-tab" => {
+                if let Some(project) = t.project.as_mut().filter(|p| p.live()) {
+                    project.mute(!project.muted());
+                }
+            }
+            "keep-tab" => {
+                t.keep = !t.keep;
+                t.inactive_since = None;
+            }
             "unload-tab" if self.resources && t.eligible(current) => {
-                t.view = None;
+                t.unload();
             }
             "left-tab" | "right-tab" => {
                 let other = if op == "left-tab" {
@@ -223,6 +269,7 @@ impl<V> Tabs<V> {
                 return Some(url);
             }
             "select-tab" => {
+                t.inactive_since = None;
                 self.readers.active = id;
                 self.reveal();
             }

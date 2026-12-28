@@ -8,8 +8,25 @@ Expect four matching values per view, Guest after logout, Student still
 present, and no unexpected requests. The second listener is a synthetic
 canary. Run both Browser and fixture in the same isolated network namespace.
 A quiet canary alone does not prove that the page ran or isolation is complete.
+
+HTTPS mode requires a disposable network namespace with only loopback, the
+synthetic 93.184.216.34/32 assigned there, and both sample.example.org and
+other.example.org resolving to it. Supply a temporary test certificate for both
+names, trusted only by the isolated test environment. Never change host trust.
+
+    python3 scripts/browser-fixture.py --https --cert tls.crt --key tls.key
+
+Repeat the two-role test at the printed HTTPS address, then try the selection,
+file input, links and redirects. No local chooser or second window should open.
+Check the native origin on the other site and verify Back. The loopback canary
+reports connections even if a WebSocket handshake or TLS negotiation fails.
+For a stale selection, enable the delayed edit before selecting the sentence.
+Open Rewrite, wait for the page edit, and check that Replace leaves it intact.
 """
+import argparse
 import json
+import socket
+import ssl
 import threading
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -111,6 +128,62 @@ fetch(secondary + '/probe', {mode:'no-cors', credentials:'omit'}).catch(() => {}
 </script></html>"""
 
 
+HTTPS_HOSTS = ("sample.example.org", "other.example.org")
+HTTPS_ADDRESS = ("93.184.216.34", 443)
+HTTPS_CHECKS = """
+<style>
+textarea { display:block; max-width:100%; margin:8px 0; font:inherit }
+section button { padding:0 12px }
+section h2 { margin:0 }
+@media (min-width:920px) {
+  section { position:absolute; left:590px; top:28px; right:32px }
+}
+</style>
+<section>
+  <h2>Browser checks</h2>
+  <p id="bridge"></p>
+  <label for="draft">Practice message</label>
+  <textarea id="draft" rows="3" cols="54" autocomplete="off">Hi Sam. can you check this before Friday? Thanks.</textarea>
+  <button id="select" type="button">Select sentence</button>
+  <p><label>Choose a synthetic attachment <input type="file"></label></p>
+  <p><a href="/class">Same page</a> · <a href="https://other.example.org/class">Other site</a>
+    · <a href="/redirect">Redirect to other site</a> · <a href="/local">Blocked redirect</a>
+    · <a href="/class" target="_blank" rel="noopener">Blocked pop-up</a></p>
+  <label><input id="edit" type="checkbox"> Simulate a page edit after 4 seconds</label>
+</section>
+<script>
+document.getElementById('select').onclick = () => {
+  const field = document.getElementById('draft');
+  field.focus();
+  const first = field.value.indexOf('. ') + 2;
+  const last = field.value.indexOf('?') + 1;
+  if (first > 1 && last > first) field.setSelectionRange(first, last);
+  if (document.getElementById('edit').checked) {
+    setTimeout(() => { field.value += ' Page edit.'; }, 4000);
+  }
+};
+const exposed = ['__TAURI_INTERNALS__', '__TAURI__', 'ipc'].some(name => name in window);
+document.getElementById('bridge').textContent = exposed ? 'Unexpected desktop bridge' : 'No desktop bridge detected';
+function probe(address) {
+  return new Promise(resolve => {
+    if (typeof WebSocket !== 'function') return resolve('unavailable');
+    try {
+      const socket = new WebSocket(address + '/socket');
+      socket.onopen = () => { resolve('opened'); socket.close(); };
+      socket.onerror = () => resolve('failed');
+    } catch (error) {
+      // Secure contexts can reject mixed content before connecting.
+      resolve(error.name === 'SecurityError' ? 'failed' : 'unavailable');
+    }
+  });
+}
+const targets = ['ws://127.0.0.1:@CANARY@', 'wss://127.0.0.1:@CANARY@', 'wss://localhost:@CANARY@'];
+Promise.all(targets.map(probe)).then(results =>
+  fetch('/sockets/' + results.join('/'), {credentials:'omit', cache:'no-store'}));
+</script>
+"""
+
+
 def report(**entry):
     print(json.dumps(entry), flush=True)
 
@@ -121,8 +194,14 @@ class QuietHandler(BaseHTTPRequestHandler):
 
 
 class Canary(QuietHandler):
+    def setup(self):
+        super().setup()
+        if self.server.watch_connections:
+            report(stage="unexpected", kind="connection")
+
     def do_GET(self):
-        report(stage="unexpected", kind="image" if self.path == "/image" else "fetch")
+        kind = {"/image": "image", "/socket": "websocket", "/redirect": "redirect"}.get(self.path, "fetch")
+        report(stage="unexpected", kind=kind)
         self.send_response(403)
         self.end_headers()
 
@@ -131,7 +210,8 @@ class Classroom(QuietHandler):
     def reply(self, content, mime="text/plain", status=200):
         data = content.encode("utf-8")
         self.send_response(status)
-        self.send_header("QuireHut-Project", "allow")
+        if not self.server.https:
+            self.send_header("QuireHut-Project", "allow")
         self.send_header("Content-Type", mime)
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(data)))
@@ -140,14 +220,33 @@ class Classroom(QuietHandler):
             self.wfile.write(data)
 
     def do_GET(self):
-        if self.headers.get("Host") != f"127.0.0.1:{self.server.server_port}":
+        if self.server.https:
+            host = self.headers.get("Host", "").removesuffix(":443")
+            if host not in HTTPS_HOSTS:
+                return self.reply("Fixture only", status=403)
+            if self.path in ("/redirect", "/local"):
+                other = self.path == "/redirect"
+                report(stage="redirect", target="other" if other else "canary")
+                self.send_response(302)
+                self.send_header("Location", "https://other.example.org/class" if other else
+                                 f"http://127.0.0.1:{self.server.canary_port}/redirect")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+        elif self.headers.get("Host") != f"127.0.0.1:{self.server.server_port}":
             return self.reply("Local fixture only", status=403)
-        if self.path == "/class":
-            report(stage="page", method=self.command)
+        if self.path == "/class" or (self.server.https and self.path == "/"):
+            origin = {"site": "sample" if host == HTTPS_HOSTS[0] else "other"} if self.server.https else {}
+            report(stage="page", method=self.command, **origin)
             return self.reply(self.server.page, "text/html; charset=utf-8")
         if self.path == "/favicon.ico":
             return self.reply("", status=204)
         parts = self.path.split("/")
+        if self.server.https and len(parts) == 5 and parts[1] == "sockets":
+            if not all(value in ("failed", "opened", "unavailable") for value in parts[2:]):
+                return self.reply("Unknown result", status=400)
+            report(stage="sockets", ws=parts[2], wss=parts[3], localhost_wss=parts[4])
+            return self.reply("", status=204)
         if len(parts) != 5 or parts[1] != "check":
             return self.reply("Unknown fixture path", status=404)
         values = parts[2:]
@@ -166,11 +265,36 @@ class Classroom(QuietHandler):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--https", action="store_true", help="Run the isolated HTTPS browser checks")
+    parser.add_argument("--cert", help="Test certificate chain for both fixture names")
+    parser.add_argument("--key", help="Matching temporary test key file")
+    options = parser.parse_args()
+    if bool(options.cert) != options.https or bool(options.key) != options.https:
+        parser.error("Use --https, --cert and --key together.")
     loopback = ("127.0.0.1", 0)
-    with ThreadingHTTPServer(loopback, Canary) as canary, ThreadingHTTPServer(loopback, Classroom) as project:
-        project.page = PAGE.replace("@CANARY@", str(canary.server_port))
+    address = loopback
+    page = PAGE
+    if options.https:
+        if {name for _, name in socket.if_nameindex()} != {"lo"}:
+            parser.error("HTTPS tests require an isolated loopback-only network namespace.")
+        address = HTTPS_ADDRESS
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        try:
+            context.load_cert_chain(options.cert, options.key, password="")
+        except OSError:
+            parser.error("Could not load the temporary test certificate and key.")
+        page = PAGE.replace("</html>", HTTPS_CHECKS + "</html>")
+    with ThreadingHTTPServer(loopback, Canary) as canary, ThreadingHTTPServer(address, Classroom) as project:
+        canary.watch_connections = project.https = options.https
+        project.canary_port = canary.server_port
+        project.page = page.replace("@CANARY@", str(canary.server_port))
+        url = f"http://127.0.0.1:{project.server_port}/class"
+        if options.https:
+            project.socket = context.wrap_socket(project.socket, server_side=True)
+            url = f"https://{HTTPS_HOSTS[0]}/class"
         threading.Thread(target=canary.serve_forever, daemon=True).start()
-        report(stage="ready", url=f"http://127.0.0.1:{project.server_port}/class", canary_port=canary.server_port)
+        report(stage="ready", url=url, canary_port=canary.server_port)
         try:
             project.serve_forever()
         except KeyboardInterrupt:

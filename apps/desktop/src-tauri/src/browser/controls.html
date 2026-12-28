@@ -39,6 +39,19 @@
     #zoom {display:flex;align-items:center;margin-left:auto;border:1px solid var(--line);border-radius:11px}
     #zoom button {font-size:12px;padding:7px}
     #zoom svg {width:16px;height:16px}
+    #findButton {border-right:1px solid var(--line);border-radius:9px 0 0 9px}
+    nav.finding>button,nav.finding>#zoom,nav.finding>strong {display:none}
+    #findBar {display:flex;align-items:center;margin-left:auto;gap:2px;flex:0 0 min(68%,415px);min-width:220px}
+    #findBar .bar {background:var(--card);height:36px;margin:0 4px;min-width:95px}
+    #findBar .icon {padding:6px;min-width:30px}
+    #findBar svg {width:17px}
+    #findCount {font-size:12px;color:var(--sub)}
+    #findPrev svg {transform:rotate(90deg)}
+    #findNext svg {transform:rotate(-90deg)}
+    @media(max-width:600px) {
+      nav.finding #tabs {min-width:70px}
+      #findBar {flex-basis:355px}
+    }
     #another {color:var(--accent);background:var(--soft)}
     #another span {font-size:13px}
     #http {background:var(--amber);color:var(--warn);padding:2px 6px;font-size:12px;font-weight:700;border-radius:6px}
@@ -71,13 +84,56 @@
     input:focus-visible { outline:none }
     input::placeholder { color:var(--sub) }
     select { font-size:13px; padding:8px 4px; max-width:125px }
-    option {background:var(--card)}
+    option {background:var(--card);color:var(--ink)}
+    #engineChoice {position:relative;display:flex;align-items:center}
+    #engineChoice svg {display:none}
     main { margin:clamp(20px,7vh,65px) auto; max-width:790px; padding:0 32px 32px }
     h1 { font-size:clamp(26px,4vw,36px); letter-spacing:-.04em; font-weight:650; line-height:1.2; margin:10px 0 12px }
     h2 { font-size:16px }
     p,small {color:var(--sub)}
     .kicker { color:var(--accent); font-size:12px; text-transform:uppercase; font-weight:700; letter-spacing:.12em }
     .kicker svg { width:18px }
+    #home {max-width:650px;margin:auto;padding-top:clamp(0px,12vh - 56px,90px)}
+    #home h1 {display:flex;align-items:center;justify-content:center;gap:12px;margin:0 0 24px;font-size:clamp(30px,5vw,42px)}
+    #home h1 svg {height:1.35em;width:1.35em;stroke:none}
+    #startBar {height:56px;padding:0 9px 0 19px;margin:0;border-radius:20px;box-shadow:var(--shadow);background:var(--card)}
+    #startBar:focus-within {box-shadow:0 0 0 3px var(--soft),var(--shadow)}
+    #startSearch {font-size:16px}
+    #go {background:var(--accent);border-radius:13px}
+    #go svg {color:var(--card)}
+    #go:hover {filter:brightness(.9)}
+    #go:focus-visible {outline-color:var(--card);outline-offset:-4px}
+    #complete {color:var(--accent);background:var(--soft);font-size:12px;padding:4px 7px;max-width:45%;flex-shrink:0}
+    #complete span,.links button span {overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+    #complete svg,.links button svg {width:15px;height:15px;color:var(--accent)}
+    .startTools {display:flex;justify-content:center;gap:4px;margin-top:12px;flex-wrap:wrap}
+    .startTools button {font-size:13px;color:var(--sub)}
+    .startTools svg {width:16px;height:16px}
+    .links {display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:8px}
+    .links button {justify-content:start;background:var(--card);border:1px solid var(--line);font-size:13px;font-weight:500;max-width:290px}
+    #home h2 {margin:24px 0 8px;font-size:13px;font-weight:600;color:var(--sub)}
+    .preferences {display:flex;flex-wrap:wrap;align-items:center;gap:12px 20px;margin-top:14px;padding:14px 18px;font-size:13px;background:var(--card);border:1px solid var(--line);border-radius:16px}
+    .preferences label {display:flex;align-items:center;gap:8px;font-weight:600}
+    .preferences p {flex-basis:100%}
+    .preferences input[type=checkbox] {width:16px;height:16px;accent-color:var(--accent)}
+    .preferences select,.preferences input[type=number] {background:var(--bg);border:1px solid var(--line);font:inherit;font-weight:500;border-radius:8px;padding:7px;max-width:150px}
+    .preferences input[type=number] {width:8em}
+    .preferences input:focus-visible {outline:2px solid var(--accent)}
+    #panel .kicker {text-transform:none;letter-spacing:normal;font-size:15px}
+    #summary {font-size:25px;display:inline-block;margin:10px 16px 10px 0}
+    #memoryControls {margin-top:8px}
+    #memoryControls summary {cursor:pointer;font-weight:600;color:var(--accent);width:fit-content;border-radius:6px;padding:4px 0}
+    #memoryControls p {margin:0}
+    #tabFilterBar {margin:14px 0 0;background:var(--card)}
+    #list {margin:8px 0}
+    #list .row {padding:8px 0;gap:4px}
+    #list .switch {padding:6px 8px;display:flex;align-items:flex-start;flex-direction:column;gap:1px;width:100%;font-size:14px;text-align:start;border-color:transparent;background:transparent;overflow-wrap:anywhere}
+    #list .switch[aria-current=true],#list .switch:hover {color:var(--accent);background:var(--soft)}
+    #list .switch span {font-weight:500;font-size:12px;color:var(--sub)}
+    #question:focus {outline:none}
+    #loadIssue {font-size:12px;color:var(--warn);background:var(--amber);padding:3px 6px;border-radius:6px}
+    #memory {font-size:14px;font-weight:600;color:var(--accent)}
+    #resourceNotice {color:var(--warn)}
     .actions { align-items:stretch; gap:14px; margin:28px 0 20px; flex-wrap:wrap }
     .actions button { display:block; flex:1 1 152px; padding:19px; text-align:left; border:1px solid var(--line); background:var(--card); border-radius:16px; font-size:16px; box-shadow:var(--shadow) }
     .actions strong { display:grid; place-items:center; width:38px; height:38px; color:var(--accent); background:var(--soft); border-radius:12px; margin-bottom:16px }
@@ -86,7 +142,6 @@
     .actions small {display:block;font-size:13px;font-weight:400;margin-top:5px}
     .row {justify-content:space-between;padding:14px 0;border-bottom:1px solid var(--line);flex-wrap:wrap}
     .row button,.buttons button { border:1px solid var(--line); background:var(--card) }
-    #list {margin:16px 0}
     .buttons { flex-wrap:wrap; margin-top:20px }
     .buttons .primary {background:var(--accent);color:var(--card);border-color:var(--accent)}
     .primary:focus-visible {outline-color:var(--card);outline-offset:-4px}
@@ -95,22 +150,32 @@
     #destination {display:block; white-space:pre-wrap; overflow-wrap:anywhere; border:1px solid var(--line); background:var(--card); padding:18px; border-radius:14px; margin:18px 0; font:500 15px/1.6 ui-monospace,monospace; box-shadow:var(--shadow)}
     p+p {margin-top:8px}
     @media(max-width:880px) { #another span {display:none} #another {padding:7px} nav>strong {display:none} nav {gap:3px} }
-    @media(max-width:720px) { #resources span {display:none} nav,section {padding:0 7px} .tab button {padding:8px 6px} select {max-width:82px} section {gap:1px} .tab {max-width:155px} .icon {padding:6px;min-width:30px} main {padding:0 20px 20px} }
+    @media(max-width:720px) { #resources span {display:none} nav,section {padding:0 7px} .tab button {padding:8px 6px} select {max-width:120px} section {gap:1px} .tab {max-width:155px} .icon {padding:6px;min-width:30px} main {padding:0 20px 20px} }
     @media(max-width:600px) {
       nav,section {min-width:0}
       #resources {padding:7px}
       .bar {padding:0 6px;margin:0 2px}
       .bar svg {display:none}
-      #engine {max-width:72px}
       .tab .label {gap:4px}
       .tab .label svg {width:15px}
       #zoom button {padding:6px}
       .row .tools {gap:4px}
     }
+    @media(max-width:720px) {
+      #engineChoice svg {display:block;position:absolute;left:8px;pointer-events:none}
+      #engine {width:50px;color:transparent;appearance:none}
+      #engineChoice::after {content:"";width:6px;height:6px;position:absolute;right:9px;top:13px;border-right:2px solid currentColor;border-bottom:2px solid currentColor;transform:rotate(45deg);pointer-events:none}
+      #engineChoice:focus-within {color:var(--accent)}
+      #complete {max-width:40%;padding:4px}
+      #complete svg {display:none}
+      #startBar svg {display:block}
+      #home {padding-top:0}
+      #panel .tools {gap:4px}
+    }
     @media(prefers-reduced-motion:no-preference) {
       button,.bar {transition:background .15s, color .15s, box-shadow .15s, border-color .15s, transform .15s}
       .actions button:hover { transform:translateY(-2px);border-color:var(--accent) }
-      #loading .kicker svg {animation:spin 1.4s linear infinite}
+      #loading:not([hidden]) .kicker svg {animation:spin 1.4s linear infinite}
       @keyframes spin {to{transform:rotate(360deg)}}
     }
   </style>
@@ -136,10 +201,9 @@
   <symbol id="plus" viewBox="0 0 24 24"><path d="M4 12h16M12 4v16"/></symbol>
   <symbol id="minus" viewBox="0 0 24 24"><path d="M4 12h16"/></symbol>
   <symbol id="restore" viewBox="0 0 24 24"><path d="M4 10a8 8 0 1 1 1 7M4 4v6h6M12 8v5l3 2"/></symbol>
-</svg>
-<header>
-<nav aria-label="Browser tabs">
-  <strong><svg aria-hidden="true" viewBox="0 0 1024 1024">
+  <symbol id="speaker" viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4ZM17 9q3 3 0 6M20 6q5 6 0 12"/></symbol>
+  <symbol id="silent" viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4ZM17 10l5 5m0-5-5 5"/></symbol>
+  <symbol id="brand" viewBox="0 0 1024 1024">
   <rect x="16" y="16" width="992" height="992" rx="222" fill="white"/>
   <g transform="translate(-35 -13) scale(.82)">
     <path fill="#0D5C36" d="M214 467 624 168V405L483 508Q427 550 427 624H214Z"/>
@@ -151,53 +215,91 @@
     <path fill="#C77400" d="M656 874H815L878 1022Q766 1088 656 1088Z"/>
     <path fill="#F09A00" d="M582 742H744Q808 742 853 804V656H1066Q1066 807 968 936L1120 1112H956Q899 1112 863 1068Z"/>
   </g>
-</svg>QuireHut</strong>
+  </symbol>
+</svg>
+<header>
+<nav aria-label="Browser tabs">
+  <strong><svg aria-hidden="true"><use href="#brand"/></svg>QuireHut</strong>
   <div id="tabs"></div>
   <button class="icon" data-action="new" aria-label="New tab" title="New tab"><svg aria-hidden="true"><use href="#plus"/></svg></button>
   <button class="icon" data-action="new-private" aria-label="New private tab" title="New private tab"><svg aria-hidden="true"><use href="#lock"/></svg></button>
   <div id="zoom" hidden>
+    <button id="findButton" aria-label="Find in page" title="Find in page" aria-controls="findBar" hidden><svg aria-hidden="true"><use href="#search"/></svg></button>
     <button id="zoomOut" data-action="zoom-out" aria-label="Zoom out" title="Zoom out"><svg aria-hidden="true"><use href="#minus"/></svg></button>
     <button data-action="zoom-reset" id="scale" title="Reset zoom">100%</button>
     <button id="zoomIn" data-action="zoom-in" aria-label="Zoom in" title="Zoom in"><svg aria-hidden="true"><use href="#plus"/></svg></button>
   </div>
   <button class="icon" id="reopen" data-action="reopen" aria-label="Reopen closed tab" title="Reopen closed tab" hidden><svg aria-hidden="true"><use href="#restore"/></svg></button>
+  <div id="findBar" role="search" aria-label="Find in page" hidden>
+    <label class="bar">
+      <svg aria-hidden="true"><use href="#search"/></svg>
+      <input id="findText" autocomplete="off" spellcheck="false" autocorrect="off" autocapitalize="off" aria-label="Find in page" placeholder="Find in page">
+      <span id="findCount" role="status"></span>
+    </label>
+    <button class="icon" id="findPrev" aria-label="Previous match" title="Previous match (Shift+Enter)"><svg aria-hidden="true"><use href="#arrow"/></svg></button>
+    <button class="icon" id="findNext" aria-label="Next match" title="Next match (Enter)"><svg aria-hidden="true"><use href="#arrow"/></svg></button>
+    <button class="icon" id="findClose" aria-label="Close find" title="Close find (Escape)"><svg aria-hidden="true"><use href="#cross"/></svg></button>
+  </div>
 </nav>
 <section aria-label="Navigation">
   <button class="icon" data-action="back" id="back" aria-label="Back" title="Back" disabled><svg aria-hidden="true"><use href="#arrow"/></svg></button>
   <button class="icon" data-action="forward" id="forward" aria-label="Forward" title="Forward" disabled><svg aria-hidden="true" style="transform:rotate(180deg)"><use href="#arrow"/></svg></button>
   <button class="icon" data-action="reload" id="reload" aria-label="Reload" title="Reload" disabled><svg aria-hidden="true"><use href="#refresh"/></svg></button>
   <button class="icon" data-action="cancel" id="stop" aria-label="Stop loading" title="Stop loading" hidden><svg aria-hidden="true"><use href="#cross"/></svg></button>
-  <label class="bar"><svg id="addressIcon" aria-hidden="true"><use href="#search"/></svg>
+  <div class="bar"><svg id="addressIcon" aria-hidden="true"><use href="#search"/></svg>
     <span id="http" hidden>HTTP</span>
-    <input id="address" dir="ltr" autocomplete="off" spellcheck="false" aria-label="Address or search words" placeholder="Enter an address or search words" autocapitalize="off" autocorrect="off">
-  </label>
+    <span id="loadIssue" role="status" hidden></span>
+    <input id="address" dir="ltr" autocomplete="off" spellcheck="false" aria-label="Address or search words" placeholder="Search or enter an address" autocapitalize="off" autocorrect="off">
+    <button id="complete" hidden><span dir="ltr"></span><svg aria-hidden="true" style="transform:rotate(180deg)"><use href="#arrow"/></svg></button>
+  </div>
+  <label id="engineChoice">
+  <svg aria-hidden="true"><use href="#search"/></svg>
   <select id="engine" title="Search engine" aria-label="Search engine">
     <option value="duckduckgo">DuckDuckGo</option><option value="google">Google</option><option value="bing">Bing</option>
   </select>
+  </label>
   <button id="another" aria-label="Open another session" title="Open another session" hidden><svg aria-hidden="true"><use href="#copy"/></svg><span>Open another session</span></button>
-  <button class="icon" data-action="external" id="external" title="Review in default browser" aria-label="Review in default browser" hidden><svg aria-hidden="true"><use href="#open"/></svg></button>
+  <button class="icon" data-action="external" id="external" title="Open in default browser after review" aria-label="Open in default browser after review" hidden><svg aria-hidden="true"><use href="#open"/></svg></button>
   <button class="icon" id="bookmark" data-action="bookmark" aria-pressed="false" aria-label="Bookmark page" title="Bookmark page" hidden><svg aria-hidden="true"><use href="#star"/></svg></button>
   <button class="icon" id="libraryButton" data-action="library" aria-pressed="false" aria-label="Bookmarks and history" title="Bookmarks and history"><svg aria-hidden="true"><use href="#shelf"/></svg></button>
   <button class="icon" id="writingButton" aria-label="Writing Assistant" title="Writing Assistant" aria-expanded="false" aria-controls="scratch"><svg aria-hidden="true"><use href="#pen"/></svg></button>
-  <button id="resources" aria-pressed="false" aria-label="Resources" title="Resources" data-action="resources"><svg aria-hidden="true"><use href="#gauge"/></svg><span>Resources</span></button>
+  <button id="resources" aria-pressed="false" aria-label="Tabs and resources" title="Find tabs and manage resources" data-action="resources"><svg aria-hidden="true"><use href="#gauge"/></svg><span>Resources</span></button>
 </section>
 </header>
 <main>
 <p role="alert" id="message"></p>
 <div id="home">
-  <span class="kicker"><svg aria-hidden="true"><use href="#globe"/></svg>Browser</span>
-  <h1>Read the web on your terms</h1>
-  <p>Enter an address or a few search words. For one word, try <b>? Laravel</b>. Typing stays on this device until you confirm.</p>
+  <h1><svg aria-hidden="true"><use href="#brand"/></svg>QuireHut</h1>
+  <div id="startBar" class="bar">
+    <svg aria-hidden="true"><use href="#search"/></svg>
+    <input id="startSearch" autocomplete="off" spellcheck="false" aria-label="Search or enter an address" placeholder="Search or enter an address" autocapitalize="off" autocorrect="off">
+    <button id="go" class="icon reverse" aria-label="Review destination" title="Review destination"><svg aria-hidden="true"><use href="#arrow"/></svg></button>
+  </div>
+  <div class="startTools">
+    <button data-action="library"><svg aria-hidden="true"><use href="#shelf"/></svg>Library</button>
+    <button data-action="new-private"><svg aria-hidden="true"><use href="#lock"/></svg>Private tab</button>
+    <button id="customize" aria-expanded="false" aria-controls="preferences"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7h3m5 0h10M3 17h10m5 0h3"/><circle cx="8.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/></svg>Customize</button>
+  </div>
+  <div id="preferences" class="preferences" hidden>
+    <label><input id="showFavorites" type="checkbox">Favorite bookmarks</label>
+    <label><input id="showRecent" type="checkbox">Recent pages</label>
+    <p>Suggestions use only your bookmarks and recorded history. Enable session history in Library to see recent pages.</p>
+  </div>
+  <div id="favoriteLinks" hidden><h2>Favorites</h2><div class="links"></div></div>
+  <div id="recentLinks" hidden><h2>Recently visited</h2><div class="links"></div></div>
+  <div id="examples"></div>
+</div>
+<template id="fixtures">
   <div class="actions">
     <button data-action="Admin"><strong><svg aria-hidden="true"><use href="#shield"/></svg></strong>Open as Admin<small>Manage the sample campus</small></button>
     <button data-action="Student"><strong><svg aria-hidden="true"><use href="#cap"/></svg></strong>Open as Student<small>Try the same app as a student</small></button>
     <button data-action="Guide"><strong><svg aria-hidden="true"><use href="#book"/></svg></strong>Read the guide<small>Learn how to unload a tab</small></button>
   </div>
   <p>The examples work offline. Test both roles with fictional accounts. Closing a sample tab ends its temporary session.</p>
-</div>
+</template>
 <div id="privateHome" hidden>
-  <span class="kicker"><svg aria-hidden="true"><use href="#lock"/></svg>Private reader</span>
-  <h1>Read without adding to history</h1>
+  <span class="kicker"><svg aria-hidden="true"><use href="#lock"/></svg>Private tab</span>
+  <h1>Browse without adding to history</h1>
   <p>This tab won’t appear in bookmarks, history or closed tabs. Writing Assistant is unavailable here.</p>
   <p>Sites and your network may still see your requests. Opening a page in your default browser uses that browser’s own privacy settings.</p>
 </div>
@@ -207,16 +309,18 @@
   <code id="destination" dir="ltr"></code>
   <p id="warning" hidden>HTTP is unencrypted. Others on the network may see or change this traffic.</p>
   <div id="localMode" hidden>
-    <p><strong>Linux project preview</strong> runs scripts from this project only. Each tab keeps its own sign-in until you close it. Only basic HTTP is supported. Other sites, downloads and WebSockets are blocked.</p>
-    <p>To use this preview, your project server must include <code>QuireHut-Project: allow</code> on the first HTML page and each following response. Otherwise, use your default browser.</p>
+    <p><strong>Linux project preview</strong> runs scripts from this project only. Each tab keeps its own sign-in until you close it. Only this project can receive HTTP and WebSocket requests. Downloads are blocked.</p>
+    <p>To use this preview, your project server must include <code>QuireHut-Project: allow</code> on the first HTML page and each following response, including WebSocket upgrades. Otherwise, use your default browser.</p>
   </div>
   <p id="webDisclosure">Opening this address shares your request with the site. For searches, the search engine receives your query and may retain it.</p>
-  <p id="mode">The built-in reader shows text without scripts or cookies. Interactive pages may not work.</p>
+  <p id="browseMode" hidden>Browse runs scripts and uses cookies in this session. Sites can connect to other services.</p>
+  <p id="mode">Reader Mode shows text without scripts or cookies. Some sites need interactive browsing.</p>
   <p id="outsideOnly" hidden>This action opens a separate browser window or tab.</p>
-  <p>Your default browser uses its own sign-ins and privacy settings. QuireHut does not transfer cookies.</p>
+  <p>For sign-ins or calls that need more access, open in your default browser. Your cookies stay separate.</p>
   <div class="buttons">
     <button class="primary" id="local" hidden><svg aria-hidden="true"><use href="#shield"/></svg>Open isolated session</button>
-    <button class="primary" id="read"><svg aria-hidden="true"><use href="#book"/></svg>Read here</button>
+    <button class="primary" id="browse" hidden><svg aria-hidden="true"><use href="#globe"/></svg>Browse</button>
+    <button class="primary" id="read"><svg aria-hidden="true"><use href="#book"/></svg>Reader Mode</button>
     <button id="outside"><svg aria-hidden="true"><use href="#open"/></svg>Open in default browser</button>
     <button data-action="cancel">Cancel</button>
   </div>
@@ -248,10 +352,31 @@
   </div>
 </div>
 <div id="panel" hidden>
-  <span class="kicker"><svg aria-hidden="true"><use href="#gauge"/></svg>Resources</span>
+  <span class="kicker"><svg aria-hidden="true"><use href="#gauge"/></svg>Tabs and resources</span>
   <h1 id="summary" aria-live="polite"></h1>
-  <p>Unload an inactive page to release its view. You’ll need to reload it when you return. Pinning keeps a tab in place. Keep active protects it from unloading.</p>
+  <span id="memory" hidden></span>
+  <details id="memoryControls">
+    <summary>Memory settings · <span id="modeName"></span></summary>
+    <div class="preferences">
+    <label>Memory mode
+      <select id="policy" aria-describedby="policyHelp">
+        <option value="balanced">Balanced</option><option value="save">Save memory</option><option value="keep">Keep loaded</option>
+      </select>
+    </label>
+    <label id="budgetLabel" hidden>Soft budget (MiB)
+      <input id="budget" type="number" min="0" max="4294967295" step="1" required aria-describedby="budgetHelp">
+    </label>
+    <p id="policyHelp"></p>
+    <p id="budgetHelp" hidden>Use 0 for no budget. Only eligible pages can unload to meet this target.</p>
+    <p>Only inactive Reader Mode pages with safe addresses can unload. Reopen to reload. Pinning keeps a tab in place. Keep active protects its contents.</p>
+    </div>
+  </details>
+  <p id="resourceNotice" role="status" hidden></p>
+  <label class="bar" id="tabFilterBar"><svg aria-hidden="true"><use href="#search"/></svg>
+    <input id="tabFilter" type="search" autocomplete="off" spellcheck="false" placeholder="Find an open tab" aria-label="Find an open tab">
+  </label>
   <div id="list"></div>
+  <p id="noTabs" hidden>No matching tabs.</p>
   <p id="reason"></p>
   <div class="buttons">
     <button id="unload" class="primary" data-action="unload" aria-keyshortcuts="Alt+U" title="Alt+U">Unload inactive guide</button>
@@ -263,8 +388,79 @@
 <script>
 const byId = id => document.getElementById(id);
 const address = byId('address');
+const startSearch = byId('startSearch');
+const complete = byId('complete');
+const policy = byId('policy');
+const budget = byId('budget');
 const send = action => window.ipc.postMessage(action);
+const findBar = byId('findBar');
+const findText = byId('findText');
+let lastFind = '';
+function openFind() {
+  if (byId('findButton').hidden) return;
+  findBar.hidden = false;
+  findBar.parentElement.classList.add('finding');
+  findText.focus();
+  findText.select();
+}
+function closeFind(explicit = false) {
+  if (findBar.hidden) return;
+  findBar.hidden = true;
+  findBar.parentElement.classList.remove('finding');
+  findText.value = lastFind = byId('findCount').textContent = '';
+  findText.setCustomValidity('');
+  if (explicit) {
+    send('find-close');
+    byId('findButton').focus();
+  }
+}
+function findMatch(previous) {
+  if (findBar.hidden) return;
+  const text = findText.value;
+  if (!text.trim()) return findText.focus();
+  if (/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(text)) findText.setCustomValidity('Find one line at a time.');
+  if (text.length > 1024) findText.setCustomValidity('Find up to 1,024 text units at a time.');
+  if (!findText.reportValidity()) return;
+  if (text === lastFind) send(previous ? 'find-prev' : 'find-next');
+  else {
+    lastFind = text;
+    send('find:' + text);
+  }
+}
+window.findResult = ({id,count}) => {
+  if (findBar.hidden || !lastFind || findText.value !== lastFind ||
+      id !== state?.readers?.find(reader => reader.current)?.id || !Number.isSafeInteger(count) || count < 0) return;
+  byId('findCount').textContent = count === 0 ? 'No matches' : count + (count === 1 ? ' match' : ' matches');
+};
+byId('findButton').onclick = openFind;
+byId('findClose').onclick = () => closeFind(true);
+byId('findPrev').onclick = () => findMatch(true);
+byId('findNext').onclick = () => findMatch(false);
+findText.oninput = () => {
+  findText.setCustomValidity('');
+  byId('findCount').textContent = '';
+};
+findText.onkeydown = event => {
+  if (event.isComposing || event.key !== 'Enter') return;
+  event.preventDefault();
+  findMatch(event.shiftKey);
+};
+findText.onpaste = event => {
+  const value = event.clipboardData?.getData('text/plain');
+  if (value === undefined || /[\r\n\u2028\u2029]/.test(value)) {
+    event.preventDefault();
+    findText.setCustomValidity('Find one line at a time.');
+    findText.reportValidity();
+  }
+};
 const samples = ['Admin','Student','Guide'];
+const engine = byId('engine');
+engine.onchange = () => {
+  engine.title = 'Search engine · ' + engine.selectedOptions[0].textContent;
+  startSearch.placeholder = 'Search ' + engine.selectedOptions[0].textContent + ' or enter an address';
+};
+engine.onchange();
+const fixtures = next => next.examples === true ? samples : [];
 let state;
 function focusAddress(){
   address.focus();
@@ -303,23 +499,46 @@ function addTab(name, icon, select, close, current, loaded, asleep) {
   tab.append(button, control(close, 'Close ' + name, 'cross', '', 'close'));
   byId('tabs').append(tab);
 }
-function row(name, status, controls) {
+function row(name, status, controls, action, current) {
   const item = element('div', null, 'row');
   const details = element('div', null, 'details');
   const tools = element('div', null, 'tools');
-  details.append(element('h2', name), element('p', status));
+  const open = control(action,'Switch to ' + name + ' · ' + status,'','', 'switch');
+  open.setAttribute('aria-current',String(current));
+  open.append(element('strong',name),element('span',status));
+  details.append(open);
   tools.append(...controls);
   item.append(details, tools);
   byId('list').append(item);
 }
+const tabFilter = byId('tabFilter');
+function filterTabs() {
+  const match = tabFilter.value.trim().toLowerCase();
+  const items = byId('list').children;
+  let found = false;
+  for (const item of items) {
+    item.hidden = !!match && !item.querySelector('.switch').textContent.toLowerCase().includes(match);
+    if (!item.hidden) found = true;
+  }
+  byId('noTabs').hidden = found;
+}
+tabFilter.oninput = filterTabs;
+tabFilter.onkeydown = event => {
+  if (event.isComposing || !['Enter','ArrowDown'].includes(event.key)) return;
+  event.preventDefault();
+  const first = byId('list').querySelector('.row:not([hidden]) .switch');
+  if (event.key === 'Enter') first?.click();
+  else first?.focus();
+};
 function renderTabs(next) {
   const readers = next.readers ?? [];
   const previous = document.activeElement?.dataset?.action;
+  const previousGroup = document.activeElement?.closest('#list, #tabs');
   byId('tabs').replaceChildren();
   byId('list').replaceChildren();
   let loaded = next.loaded.length, unloaded = Number(next.unloaded);
   const icons = {Admin:'shield', Student:'cap', Guide:'book'};
-  for (const name of samples) {
+  for (const name of fixtures(next)) {
     const guide = name === 'Guide';
     const asleep = guide && next.unloaded;
     if (!asleep && !next.loaded.includes(name)) continue;
@@ -335,19 +554,21 @@ function renderTabs(next) {
       controls.push(keep);
     }
     controls.push(control('close-' + name, 'Close ' + name, 'cross'));
-    row(name, status, controls);
+    row(name, status, controls, name, current);
   }
   readers.forEach((reader, index) => {
     const {id, blank, current, pinned, keep} = reader;
     const asleep = !reader.loaded && !blank;
     if (reader.loaded) loaded++;
     if (asleep) unloaded++;
-    const name = (reader.private ? 'Private · ' : '') + (blank ? 'New tab' : reader.title);
-    const icon = pinned ? 'pin' : reader.private ? 'lock' : 'globe';
-    addTab(name, icon, 'select-tab:' + id, 'close-tab:' + id, current, reader.loaded, asleep);
+    const name = (reader.muted ? 'Muted · ' : '') + (reader.private ? 'Private · ' : '') + (blank ? 'New tab' : reader.title);
+    const icon = pinned ? 'pin' : reader.private ? 'lock' : reader.muted ? 'silent' : reader.live || blank || reader.local ? 'globe' : 'book';
+    const label = reader.live ? name.replace('https://','') : name;
+    addTab(label, icon, 'select-tab:' + id, 'close-tab:' + id, current, reader.loaded, asleep);
     if (!next.resources) return;
-    const canUnload = reader.eligible && reader.loaded && !current && !keep && !reader.private;
+    const canUnload = !reader.live && reader.eligible && reader.loaded && !current && !keep && !reader.private;
     const status = reader.local ? 'Temporary · protected · ' + reader.origin :
+      reader.live ? (current ? 'Selected' : 'Background') + ' · interactive · protected' :
       blank ? 'New tab' : asleep ? 'Unloaded · reopen to review' : current ? 'Selected · protected' :
       keep ? 'Background · kept active' : canUnload ? 'Background · safe to unload' : 'Background · protected';
     const controls = [];
@@ -361,22 +582,143 @@ function renderTabs(next) {
     add('pin', pinned ? 'Unpin' : 'Pin', 'pin').setAttribute('aria-pressed', String(pinned));
     if (reader.loaded && reader.local) {
       add('duplicate', 'Open another session', 'copy', 'Open another session');
+    } else if (reader.loaded && reader.live) {
+      add('duplicate', 'Duplicate for review', 'copy');
+      add('mute', reader.muted ? 'Unmute' : 'Mute', reader.muted ? 'silent' : 'speaker', reader.muted ? 'Unmute' : 'Mute');
     } else if (reader.loaded) {
       add('duplicate', 'Duplicate for review', 'copy');
       add('keep', 'Keep active', '', 'Keep active').setAttribute('aria-pressed', String(keep));
       add('unload', 'Unload', '', 'Unload').disabled = !canUnload;
     }
     add('close', 'Close', 'cross');
-    row(name, status, controls);
+    row(name, status, controls, 'select-tab:' + id, current);
   });
   byId('summary').textContent = loaded + ' loaded · ' + unloaded + ' unloaded';
-  byId('reason').textContent = next.eligible ? 'Only Guide will be unloaded.' :
+  byId('reason').textContent = !next.examples ? '' : next.eligible ? 'Only Guide will be unloaded.' :
     next.active === 'Guide' ? 'Switch to another tab before unloading the guide.' : '';
-  byId('unload').hidden = !next.loaded.includes('Guide');
+  byId('unload').hidden = !next.examples || !next.loaded.includes('Guide');
   byId('unload').disabled = !next.eligible;
-  if (previous) Array.from(document.querySelectorAll('#list button, #tabs button'))
+  if (next.resources) filterTabs();
+  else tabFilter.value = '';
+  if (previous && previousGroup) Array.from(previousGroup.querySelectorAll('button'))
     .find(button => button.dataset.action === previous)?.focus({preventScroll:true});
-  document.querySelector('.tab.active')?.scrollIntoView?.({block:'nearest',inline:'nearest'});
+  const strip = byId('tabs');
+  const active = strip.querySelector('.tab.active');
+  if (active && !next.resources) {
+    // Scroll only the tab strip. Do not shift the address bar or steal focus.
+    const delta = active.getBoundingClientRect().left - strip.getBoundingClientRect().left;
+    if (delta < 0) strip.scrollLeft += delta;
+    else if (delta + active.offsetWidth > strip.clientWidth) strip.scrollLeft += delta + active.offsetWidth - strip.clientWidth;
+  }
+}
+function renderPolicy(next) {
+  if (!next.resources) return;
+  const mode = next.policy ?? 'balanced';
+  policy.value = mode;
+  byId('modeName').textContent = policy.selectedOptions[0]?.textContent;
+  const help = {
+    keep:'Pages stay loaded until you unload or close them.',
+    balanced:'Aim for 5 loaded tabs. Eligible pages can unload after 15 minutes of inactivity.',
+    save:'Aim for 2 loaded tabs. Eligible pages can unload after 3 minutes of inactivity.'
+  };
+  byId('policyHelp').textContent = help[mode];
+  byId('budgetLabel').hidden = byId('budgetHelp').hidden = !next.budgetSupported || mode === 'keep';
+  if (document.activeElement !== budget) budget.value = String(next.budget ?? 0);
+  byId('memory').hidden = !next.budgetSupported;
+  byId('memory').textContent = next.memory == null ? 'Memory reading unavailable' :
+    'Browser processes · ' + next.memory + ' MiB (PSS)' +
+    (mode !== 'keep' && next.budget > 0 && next.memory > next.budget ? ' · above soft budget' : '');
+  byId('resourceNotice').hidden = !next.resourceNotice;
+  byId('resourceNotice').textContent = next.resourceNotice ?? '';
+}
+policy.onchange = () => send('policy:' + policy.value);
+budget.onchange = () => {
+  if (!budget.reportValidity()) return;
+  send('budget:' + budget.valueAsNumber);
+};
+budget.onkeydown = event => {
+  if (event.key === 'Enter' && budget.reportValidity()) budget.blur();
+};
+// Native pressure and history events may arrive during an edit or a rewrite.
+// Never replay a navigation review or reset input fields on a passive update.
+window.updateResources = next => {
+  if (!state || next.resources !== state.resources || next.active !== state.active) return;
+  const changed = JSON.stringify(next.readers) !== JSON.stringify(state.readers);
+  state.readers = next.readers;
+  if (changed) renderTabs(state);
+  renderPolicy(next);
+};
+window.updatePage = ({id, nav, saved}) => {
+  const page = state?.readers?.find(reader => reader.current);
+  if (!page?.live || String(id) !== page.id || state.active !== 'Web' || state.resources || state.libraryOpen) return;
+  if (nav.loading && !state.nav.loading) closeFind();
+  state.nav = nav;
+  byId('back').disabled = !nav.back;
+  byId('forward').disabled = !nav.forward;
+  byId('reload').hidden = nav.loading;
+  byId('stop').hidden = !nav.loading;
+  reportPageError(nav.message);
+  const origin = nav.current || '';
+  if (origin && origin !== page.origin) {
+    page.origin = page.title = origin;
+    renderTabs(state);
+  }
+  address.title = origin;
+  if (document.activeElement !== address) address.value = origin;
+  showProtocol(origin);
+  updateBookmark(saved);
+};
+function updateBookmark(saved) {
+  byId('bookmark').setAttribute('aria-pressed', String(!!saved));
+  byId('bookmark').title = saved ? 'Remove bookmark' : 'Bookmark page';
+  byId('bookmark').setAttribute('aria-label',byId('bookmark').title);
+}
+function reportPageError(message) {
+  const issue = byId('loadIssue');
+  issue.hidden = !message;
+  issue.textContent = message ? 'Load failed' : '';
+  issue.title = message ?? '';
+  issue.setAttribute('aria-label',message ?? '');
+}
+function showProtocol(url) {
+  const http = url?.startsWith('http:') ?? false;
+  byId('http').hidden = !http;
+  byId('http').title = http ? 'Unencrypted HTTP · ' + url : '';
+  byId('addressIcon').toggleAttribute('hidden', http);
+}
+function startLinks(id, visible, kind, entries) {
+  const section = byId(id);
+  const links = section.querySelector('.links');
+  links.replaceChildren();
+  section.hidden = !visible || !entries?.length;
+  if (section.hidden) return;
+  // A short shelf, with the full collection always in Library. No favicon fetches.
+  for (const {id, url} of entries.slice(0, 4)) {
+    const label = url.replace(/^https?:\/\//, '').replace(/\/$/, '');
+    const visit = control('visit-' + kind + ':' + id, 'Review ' + url, kind === 'bookmark' ? 'star' : 'restore', label);
+    visit.dir = 'ltr';
+    links.append(visit);
+  }
+}
+function renderStart(next, visible) {
+  const examples = byId('examples');
+  examples.replaceChildren();
+  if (visible && next.examples) examples.append(byId('fixtures').content.cloneNode(true));
+  if (!visible) {
+    byId('preferences').hidden = true;
+    byId('customize').setAttribute('aria-expanded','false');
+  }
+  byId('showFavorites').checked = next.showFavorites !== false;
+  byId('showRecent').checked = !!next.showRecent;
+  startLinks('favoriteLinks', visible && next.showFavorites !== false, 'bookmark', next.library?.bookmarks);
+  startLinks('recentLinks', visible && next.showRecent && next.library?.recording, 'history', next.library?.history);
+}
+byId('customize').onclick = () => {
+  byId('preferences').hidden = !byId('preferences').hidden;
+  byId('customize').setAttribute('aria-expanded',String(!byId('preferences').hidden));
+};
+for (const [id, key] of [['showFavorites','favorites'], ['showRecent','recent']]) {
+  byId(id).onchange = () => send(key + (byId(id).checked ? '-on' : '-off'));
 }
 function listAddresses() {
   const needle = byId('filter').value.trim().toLowerCase();
@@ -413,8 +755,7 @@ function renderLibrary(next, visible, privateTab, web) {
   byId('libraryButton').hidden = privateTab;
   byId('libraryButton').setAttribute('aria-pressed', String(visible));
   byId('bookmark').hidden = privateTab || !web;
-  byId('bookmark').setAttribute('aria-pressed', String(!!library.saved));
-  byId('bookmark').title = library.saved ? 'Remove bookmark' : 'Bookmark page';
+  updateBookmark(library.saved);
   byId('clearReview').hidden = true;
   if (!visible) byId('filter').value = '';
   listAddresses();
@@ -431,7 +772,7 @@ function render(next, failed) {
   const nav = next.nav;
   // A fixture selection temporarily covers its native page during rewrite.
   // Keep the source role current even if the last reader was private.
-  if (samples.includes(next.active) && next.readers?.some(reader => reader.current)) {
+  if (fixtures(next).includes(next.active) && next.readers?.some(reader => reader.current)) {
     next = {...next, readers:next.readers.map(reader => ({...reader, current:false}))};
   }
   const current = next.readers?.find(reader => reader.current);
@@ -443,18 +784,25 @@ function render(next, failed) {
   const review = !panel && !next.active && !nav.loading && !!nav.review;
   const project = !!current?.local;
   const localReview = review && !!nav.local && !privateTab && nav.review.startsWith('http:');
-  const canWrite = !privateTab && !project && !localReview;
+  const live = !!current?.live;
+  const interactive = review && !!nav.interactive && !nav.external && !localReview;
+  const siteSelection = next.siteSelection === true && !privateTab && !panel;
+  const canWrite = !privateTab && !project && !localReview && !live && !siteSelection;
   const home = !panel && !next.active && !review && !nav.loading;
   state = next;
   document.querySelector('main').hidden = !!next.active && !panel;
   byId('home').hidden = !home || privateTab;
   byId('privateHome').hidden = !home || !privateTab;
   byId('review').hidden = !review;
-  byId('loading').hidden = !nav.loading || panel;
+  byId('loading').hidden = !nav.loading || panel || web;
+  const openedPanel = next.resources && byId('panel').hidden;
   byId('panel').hidden = !next.resources;
+  reportPageError(web && live ? nav.message : '');
   byId('writingButton').hidden = !canWrite;
   byId('reopen').hidden = !next.canReopen || privateTab;
   byId('zoom').hidden = !web;
+  byId('findButton').hidden = !web || !(live || project) || siteSelection;
+  if (!sameTab || byId('findButton').hidden) closeFind();
   byId('zoomIn').disabled = next.zoom >= 300;
   byId('zoomOut').disabled = next.zoom <= 50;
   byId('scale').textContent = (next.zoom ?? 100) + '%';
@@ -466,9 +814,7 @@ function render(next, failed) {
   byId('another').hidden = !web || !project;
   if (web && project) byId('another').dataset.action = 'duplicate-tab:' + current.id;
   else delete byId('another').dataset.action;
-  byId('http').hidden = !web || !project;
-  byId('http').title = web && project ? 'Temporary session · Unencrypted HTTP · ' + current.origin : '';
-  byId('addressIcon').toggleAttribute('hidden', web && project);
+  showProtocol(web ? project ? current.origin : nav.current : '');
   byId('reload').hidden = nav.loading;
   byId('reload').disabled = !next.active || panel || project;
   byId('stop').hidden = !nav.loading;
@@ -476,6 +822,8 @@ function render(next, failed) {
   byId('destination').textContent = review ? nav.review : '';
   byId('warning').hidden = !review || !nav.review.startsWith('http:');
   byId('mode').hidden = nav.external || localReview;
+  byId('browse').hidden = byId('browseMode').hidden = !interactive;
+  byId('read').classList.toggle('primary',!interactive);
   byId('localMode').hidden = !localReview;
   byId('webDisclosure').hidden = localReview;
   byId('outsideOnly').hidden = !nav.external || localReview;
@@ -484,21 +832,28 @@ function render(next, failed) {
   byId('read').hidden = nav.external || localReview;
   byId('local').hidden = !localReview;
   setApproval(review);
-  address.value = next.active === 'Web' ? (project ? current.origin : nav.current) : next.active ? next.active === 'Guide' ? 'qhfixture://localhost/guide' : 'qhfixture://localhost/app' :
+  const editingStart = home && sameTab && !byId('preferences').hidden;
+  if (!editingStart) address.value = next.active === 'Web' ? (project ? current.origin : nav.current) : next.active ? next.active === 'Guide' ? 'qhfixture://localhost/guide' : 'qhfixture://localhost/app' :
       nav.review || (nav.message && !nav.loading && sameTab ? address.value : '');
+  startSearch.value = home && !privateTab ? address.value : '';
+  suggest('');
+  startSearch.setCustomValidity('');
   address.title = address.value;
   address.setCustomValidity('');
   renderTabs(next);
+  renderPolicy(next);
+  renderStart(next, home && !privateTab);
   renderLibrary(next, library, privateTab, web && !project);
-  if (home && (!sameTab || byId('scratch')?.hidden)) focusAddress();
-  window.writingRender?.(canWrite ? next : {...next, writing:false, ollama:false}, home && canWrite);
+  if (home && !editingStart && (!sameTab || byId('scratch')?.hidden)) focusAddress();
+  window.writingRender?.(canWrite || siteSelection ? next : {...next, writing:false, ollama:false}, (home && canWrite) || siteSelection, !!next.writing && !privateTab);
   if (review) byId('question').focus();
+  if (openedPanel) tabFilter.focus({preventScroll:true});
   if (failed) {
     address.setCustomValidity('This page could not open. Close the window and try again.');
     address.reportValidity();
   }
 }
-const approvalActions = ['read','local','outside'];
+const approvalActions = ['browse','read','local','outside'];
 function setApproval(allowed) {
   for (const action of approvalActions) byId(action).disabled = !allowed || byId(action).hidden;
 }
@@ -519,50 +874,94 @@ byId('tabs').addEventListener('auxclick', event => {
   event.preventDefault();
   event.target.closest('.tab')?.querySelector('.close')?.click();
 });
-address.addEventListener('input', () => {
-  address.setCustomValidity('');
-  if (!byId('review').hidden) {
-    // Editing an address cannot approve the destination that was on screen.
-    setApproval(false);
-    byId('message').textContent = 'Press Enter to review the edited address.';
+function suggest(value) {
+  complete.hidden = true;
+  complete.querySelector('span').textContent = '';
+  complete.title = '';
+  complete.removeAttribute('aria-label');
+  const query = value.toLowerCase();
+  if (query.length < 2 || /\s/.test(query) || !state?.library || state.readers?.some(reader => reader.private && reader.current)) return;
+  const match = ({url}) => url.toLowerCase().startsWith(query) || url.replace(/^https?:\/\//,'').toLowerCase().startsWith(query);
+  const library = state.library;
+  const entry = library.bookmarks.find(match) ?? (library.recording && library.history.find(match));
+  if (!entry || entry.url === value) return;
+  complete.querySelector('span').textContent = entry.url;
+  complete.title = 'Complete with ' + entry.url + ' (Right arrow)';
+  complete.setAttribute('aria-label', complete.title);
+  complete.hidden = false;
+}
+function acceptSuggestion(field) {
+  if (complete.hidden) return;
+  field.value = complete.querySelector('span').textContent;
+  field.dispatchEvent(new Event('input'));
+  field.focus();
+  field.setSelectionRange(field.value.length,field.value.length);
+}
+complete.onclick = () => acceptSuggestion(address);
+for (const field of [address,startSearch]) {
+  field.addEventListener('input', event => {
+    address.setCustomValidity('');
+    startSearch.setCustomValidity('');
+    if (!byId('home').hidden) address.value = startSearch.value = field.value;
+    suggest(event.isComposing ? '' : field.value);
+    if (!byId('review').hidden) {
+      // Editing an address cannot approve the destination that was on screen.
+      setApproval(false);
+      byId('message').textContent = 'Press Enter to review the edited address.';
+    }
+  });
+  field.addEventListener('paste', event => {
+    const raw = event.clipboardData?.getData('text/plain');
+    if (raw === undefined || /[\r\n\u2028\u2029]/.test(raw)) {
+      event.preventDefault();
+      field.setCustomValidity('Paste one line only. Remove any private details first.');
+      field.reportValidity();
+    }
+  });
+}
+function requestReview(field) {
+  if (!field.reportValidity()) return;
+  const raw = field.value.trim();
+  if (!raw) return field.focus();
+  const input = raw.toLowerCase();
+  const name = state.examples && (samples.find(name => name.toLowerCase() === input)
+    || (input === 'qhfixture://localhost/guide' && 'Guide')
+    || (input === 'qhfixture://localhost/app' && (state.active === 'Student' ? 'Student' : 'Admin')));
+  if (name) return send(name);
+  const command = 'visit:' + byId('engine').value + ':' + raw;
+  if (new TextEncoder().encode(command).length > 8192) {
+    field.setCustomValidity('This address is too long. Shorten it before trying again.');
+    field.reportValidity();
+    return;
   }
-});
-address.addEventListener('paste', event => {
-  const raw = event.clipboardData?.getData('text/plain');
-  if (raw === undefined || /[\r\n\u2028\u2029]/.test(raw)) {
-    event.preventDefault();
-    address.setCustomValidity('Paste one line only. Remove any private details first.');
-    address.reportValidity();
-  }
-});
+  send(command);
+}
+byId('go').onclick = () => requestReview(startSearch);
 document.addEventListener('keydown', event => {
   if (event.isComposing || !state || event.defaultPrevented || event.target.closest('dialog')) return;
-  if (event.target === address && event.key === 'Enter') {
+  const field = event.target === address || event.target === startSearch ? event.target : null;
+  if (field && event.key === 'Enter') {
     event.preventDefault();
-    if (!address.checkValidity()) return;
-    const raw = address.value.trim();
-    const input = raw.toLowerCase();
-    const name = samples.find(name => name.toLowerCase() === input)
-        || (input === 'qhfixture://localhost/guide' && 'Guide')
-        || (input === 'qhfixture://localhost/app' && (state.active === 'Student' ? 'Student' : 'Admin'));
-    if (name) send(name);
-    else if (raw) {
-      const command = 'visit:' + byId('engine').value + ':' + raw;
-      if (new TextEncoder().encode(command).length > 8192) {
-        address.setCustomValidity('This address is too long. Shorten it before trying again.');
-        address.reportValidity();
-        return;
-      }
-      send(command);
-    }
-  } else if (event.altKey && event.key.toLowerCase() === 'u' && state.resources && state.eligible) {
+    requestReview(field);
+  } else if (field && !complete.hidden && event.key === 'ArrowRight' && !event.shiftKey && !event.altKey &&
+      !event.ctrlKey && !event.metaKey && field.selectionStart === field.value.length) {
+    event.preventDefault();
+    acceptSuggestion(field);
+  } else if (event.altKey && event.key.toLowerCase() === 'u' && state.examples && state.resources && state.eligible) {
     event.preventDefault();
     send('unload');
   } else if (event.key === 'Escape') {
-    if (state.libraryOpen && !byId('clearReview').hidden) byId('keepHistory').click();
+    if (!findBar.hidden) closeFind(true);
+    else if (!complete.hidden) suggest('');
+    else if (!byId('preferences').hidden) byId('customize').click();
+    else if (state.libraryOpen && !byId('clearReview').hidden) byId('keepHistory').click();
     else if (state.libraryOpen) send('library');
     else if (state.resources) send('resources');
     else if (state.nav.review || state.nav.loading || state.nav.message) send('cancel');
+    else if (field && state.active === 'Web') {
+      address.value = state.nav.current ?? '';
+      address.select();
+    }
   } else if ((event.ctrlKey || event.metaKey) && !event.altKey) {
     const current = state.readers?.find(reader => reader.current);
     const key = event.key.toLowerCase();
@@ -576,18 +975,28 @@ document.addEventListener('keydown', event => {
     } else if (['=', '+', '-', '0'].includes(key) && !byId('zoom').hidden) {
       byId(key === '0' ? 'scale' : key === '-' ? 'zoomOut' : 'zoomIn').click();
     } else if (event.shiftKey) {
-      if (key === 'p') send('new-private');
+      if (key === 'a') {
+        if (state.resources) tabFilter.focus();
+        else send('resources');
+      } else if (key === 'p') send('new-private');
       else if (key === 't' && !byId('reopen').hidden) send('reopen');
       else return;
     } else switch (key) {
+      case 'f':
+        if (state.resources) tabFilter.focus();
+        else if (state.libraryOpen) byId('filter').focus();
+        else if (!byId('findButton').hidden) openFind();
+        else return;
+        break;
+      case 'k':
       case 'l': focusAddress(); break;
       case 't': send('new'); break;
       case 'h': if (!current?.private) send('library'); break;
       case 'd': if (!byId('bookmark').hidden) send('bookmark'); break;
-      case 'r': if (!byId('reload').disabled) send('reload'); break;
+      case 'r': if (!byId('reload').disabled && !byId('reload').hidden) send('reload'); break;
       case 'w':
         if (current) send('close-tab:' + current.id);
-        else if (samples.includes(state.active)) send('close-' + state.active);
+        else if (fixtures(state).includes(state.active)) send('close-' + state.active);
         break;
       default: return;
     }

@@ -1,6 +1,7 @@
-//! User choices and a removable, non-executable sample. Browser and Writing
+//! User choices and a removable offline guide. Browser and Writing
 //! Assistant are part of the application, so neither offers code removal.
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
     io::{ErrorKind, Read, Seek, Write},
@@ -9,7 +10,10 @@ use std::{
 };
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-const GUIDE: &str = include_str!("sample-guide.txt");
+const GUIDE: &str = include_str!("browser-guide.txt");
+// The preview and current build can have the same version. Upgrade only
+// the exact old payload and keep the original sample-guide registry ID.
+const OLD_GUIDE_SHA256: &str = "8277e55caabda3637c275686aa22406ccdb2bae149ce887ab8ea96bccf79464b";
 const FILE: &str = "registry";
 const UNAVAILABLE: &str = "Feature settings could not be read. Check your account permissions.";
 const DAMAGED: &str = "Feature settings need repair. Restore them from a working backup.";
@@ -234,9 +238,20 @@ impl Registry {
             _ => return Err(UNAVAILABLE.into()),
         }
         let mut record = Record::read(&dir.join(FILE))?;
+        let upgrade = record.choices.sample_guide != State::Removed
+            && record.payload.len() == 4393
+            && format!("{:x}", Sha256::digest(&record.payload)) == OLD_GUIDE_SHA256;
+        if upgrade {
+            record.payload = GUIDE.as_bytes().to_vec();
+            record.choices.version = VERSION.to_owned();
+        }
         if let Some((id, action)) = change {
             record.change(id, action)?;
             record.write(&dir)?;
+        } else if upgrade && record.write(&dir).is_err() {
+            // Keep the installed choices usable on read-only storage. Show
+            // Repair instead of claiming the new guide was committed.
+            record = Record::read(&dir.join(FILE))?;
         }
         Ok(record.snapshot())
     }
@@ -306,6 +321,33 @@ mod tests {
         assert_eq!(restored.guide_text, Some(GUIDE));
         assert_eq!(size(), installed);
         assert!(!restarted.browser_ready());
+    }
+
+    #[test]
+    fn only_the_verified_previous_guide_upgrades_and_never_enables_a_tool() {
+        let (_home, registry, file) = setup();
+        let dir = file.parent().unwrap();
+        registry.change("browser", "disable").unwrap();
+        registry.change("writing-assistant", "disable").unwrap();
+        let mut previous = Record::read(&file).unwrap();
+        previous.payload = include_bytes!("sample-guide.txt").to_vec();
+        previous.choices.sample_guide = State::Disabled;
+        previous.write(dir).unwrap();
+        let updated = registry.status().unwrap();
+        assert_eq!(updated.guide, "disabled");
+        assert!(updated.guide_text.is_none());
+        assert_eq!(Record::read(&file).unwrap().payload, GUIDE.as_bytes());
+        assert!(!registry.browser_ready() && !registry.writing_ready());
+
+        previous.choices.sample_guide = State::Ready;
+        previous.write(dir).unwrap();
+        assert_eq!(registry.status().unwrap().guide_text, Some(GUIDE));
+        previous.payload[0] ^= 1;
+        previous.write(dir).unwrap();
+        let damaged = registry.status().unwrap();
+        assert_eq!(damaged.guide, "repair");
+        assert!(damaged.guide_text.is_none());
+        assert_eq!(Record::read(&file).unwrap().payload, previous.payload);
     }
 
     #[test]
