@@ -122,6 +122,10 @@ A **Largest file allowed** that you set is never exceeded. If a picture can't be
 | Printing a sheet | Up to 50,000 cells, 256 columns and 1,000 pages at once | Print a smaller selection |
 | Paste special, splitting text and removing duplicates | Up to 10,000 cells. A text can be split into up to 50 parts | Work on fewer rows at a time |
 | Printing spreadsheet values to PDF | Up to 32 columns and 120,000 cells at a time | Choose fewer columns or split the rows |
+| Colour rules on a sheet | Shown for up to 1,000,000 cells of all rules together. Long texts count as several cells | Use rules for fewer cells |
+| Checks on a sheet | 50,000 groups of cells | Use one check for cells that stand together |
+| Page breaks set by hand | 1,000 on a sheet. A sheet with more keeps them, but they can't be changed | Change them in Excel |
+| Changes to rules, checks, names, protection, pages and new sheets | 200 in one workbook, or 1 GB of working copies | Save a copy and go on there |
 | Tables in a Word copy | Up to 100 rows, 16 columns, 1,000 cells and 524,288 bytes of text | Divide a long table |
 | Word page settings | A4, Letter or Legal with margins of 15 to 45 mm. Up to 120 characters each for a simple header and footer | Shorten the text or keep the current layout |
 | Word pictures | Up to eight added pictures in one copy | Save the copy and open it to add more |
