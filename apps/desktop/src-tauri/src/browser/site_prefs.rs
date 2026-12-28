@@ -292,6 +292,20 @@ impl SitePrefs {
             "available": self.root.is_some(),
         })
     }
+
+    /// Private tabs never apply saved per-site preferences: remembered
+    /// external hosts and darken choices stay inactive there. Built-in
+    /// default-browser-only sites still explain why they need handoff.
+    pub(super) fn snapshot_for(&self, current: Option<&Url>, private: bool) -> Value {
+        let mut snapshot = self.snapshot(current);
+        if private {
+            let builtin = current.and_then(handoff_reason);
+            snapshot["currentAlwaysExternal"] = false.into();
+            snapshot["currentDarkened"] = false.into();
+            snapshot["handoffReason"] = builtin.into();
+        }
+        snapshot
+    }
 }
 
 #[cfg(test)]
@@ -337,6 +351,35 @@ mod tests {
         let final_reload = SitePrefs::new(Some(home.path().to_owned()));
         assert!(!final_reload.is_always_external(&gmail));
         assert!(!final_reload.is_darkened(&docs));
+    }
+
+    #[test]
+    fn private_tabs_do_not_apply_saved_site_preferences() {
+        let home = tempfile::tempdir().unwrap();
+        let mut prefs = SitePrefs::new(Some(home.path().to_owned()));
+        prefs.set_always_external("example.org", true).unwrap();
+        prefs.toggle_darkened("example.org").unwrap();
+        let docs = Url::parse("https://example.org/docs").unwrap();
+
+        let normal = prefs.snapshot_for(Some(&docs), false);
+        assert_eq!(normal["currentAlwaysExternal"], true);
+        assert_eq!(normal["currentDarkened"], true);
+        assert_eq!(
+            normal["handoffReason"],
+            "You chose to always open this site in your default browser."
+        );
+
+        let private = prefs.snapshot_for(Some(&docs), true);
+        assert_eq!(private["currentAlwaysExternal"], false);
+        assert_eq!(private["currentDarkened"], false);
+        assert!(private["handoffReason"].is_null());
+
+        // Built-in default-browser-only sites still explain the handoff.
+        let signin = Url::parse("https://accounts.google.com/signin").unwrap();
+        assert_eq!(
+            prefs.snapshot_for(Some(&signin), true)["handoffReason"],
+            "Google sign-in requires your default browser."
+        );
     }
 
     #[cfg(unix)]

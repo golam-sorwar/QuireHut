@@ -273,6 +273,9 @@
     result.value = '';
     get('changedDetails').hidden = true;
     get('oldDetails').textContent = get('newDetails').textContent = '';
+    const diff = get('wordDiff');
+    diff.replaceChildren();
+    diff.hidden = true;
     notice.textContent = '';
     setBusy(false);
   }

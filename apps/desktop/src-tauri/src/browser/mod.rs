@@ -52,6 +52,29 @@ enum Page {
 }
 const PAGES: [Page; 3] = [Page::Admin, Page::Student, Page::Guide];
 const BAR: u32 = 112;
+/// Upper bound for toolbar chrome reported by the trusted controls.
+const MAX_CHROME: u32 = 480;
+
+/// Toolbar and content geometry in logical pixels: (toolbar height, content top, content height).
+/// While a page is open the toolbar is `chrome` tall (at least `BAR`) so chrome below the
+/// header, such as the handoff bar or a Studio notice, stays visible.
+fn chrome_geometry(window_height: u32, page_open: bool, chrome: u32) -> (u32, u32, u32) {
+    let window_height = window_height.max(1);
+    let chrome = chrome.clamp(BAR, MAX_CHROME);
+    if !page_open {
+        return (window_height, chrome, window_height.saturating_sub(chrome).max(1));
+    }
+    let bar = chrome.min(window_height);
+    (bar, bar, window_height.saturating_sub(bar).max(1))
+}
+
+fn parse_chrome_height(s: &str) -> Option<u32> {
+    let digits = s.strip_prefix("chrome-height:")?;
+    if digits.is_empty() || digits.len() > 4 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some(digits.parse::<u32>().ok()?.clamp(BAR, MAX_CHROME))
+}
 
 impl Page {
     fn name(self) -> &'static str {
@@ -94,6 +117,7 @@ enum Action {
     AlwaysExternal(String, bool),
     ToggleDarken,
     SendStudio(Option<String>),
+    ChromeHeight(u32),
     Edited(Page, bool),
     KeepDraft,
     DiscardDraft,
@@ -125,6 +149,7 @@ fn command(s: &str) -> Option<Action> {
         "unload" if cfg!(feature = "browser-fixtures") => Action::Unload,
         "toggle-darken" => Action::ToggleDarken,
         "send-studio" => Action::SendStudio(None),
+        _ if s.starts_with("chrome-height:") => Action::ChromeHeight(parse_chrome_height(s)?),
         "Admin" if cfg!(feature = "browser-fixtures") => Action::Open(Page::Admin),
         "Student" if cfg!(feature = "browser-fixtures") => Action::Open(Page::Student),
         "Guide" if cfg!(feature = "browser-fixtures") => Action::Open(Page::Guide),
@@ -418,6 +443,8 @@ struct Host {
     body: gtk::Box,
     #[cfg(windows)]
     profiles: tempfile::TempDir,
+    /// Height the trusted toolbar needs, reported by the controls.
+    chrome: std::cell::Cell<u32>,
 }
 
 impl Host {
@@ -432,10 +459,16 @@ impl Host {
             root.pack_start(&header, true, true, 0);
             root.pack_start(&body, true, true, 0);
             header.show();
-            Ok(Self { window, header, body })
+            Ok(Self {
+                window,
+                header,
+                body,
+                chrome: std::cell::Cell::new(BAR),
+            })
         }
         #[cfg(not(target_os = "linux"))]
         Ok(Self {
+            chrome: std::cell::Cell::new(BAR),
             window,
             #[cfg(windows)]
             profiles: tempfile::tempdir()?,
@@ -579,7 +612,8 @@ impl Host {
             use tao::platform::unix::WindowExtUnix;
             let root = self.window.default_vbox().ok_or("Missing window container")?;
             root.set_child_expand(&self.header, current.is_none());
-            self.header.set_height_request(BAR as i32);
+            let (toolbar_height, _, _) = chrome_geometry(BAR, current.is_some(), self.chrome.get());
+            self.header.set_height_request(toolbar_height as i32);
             self.body.set_visible(current.is_some());
             let _ = toolbar;
         }
@@ -590,8 +624,9 @@ impl Host {
                 position: tao::dpi::LogicalPosition::new(0, y).into(),
                 size: LogicalSize::new(size.width.max(1), height).into(),
             };
-            toolbar.set_bounds(bounds(0, if current.is_some() { BAR } else { size.height.max(1) }))?;
-            let body = bounds(BAR, size.height.saturating_sub(BAR).max(1));
+            let (toolbar_height, top, body_height) = chrome_geometry(size.height, current.is_some(), self.chrome.get());
+            toolbar.set_bounds(bounds(0, toolbar_height))?;
+            let body = bounds(top, body_height);
             if current == Some(Page::Web) {
                 if let Some(project) = &tabs.readers.active().project {
                     project.set_bounds(body)?;
@@ -923,7 +958,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                     host.build(Document::Fixture(Page::Web), Some(proxy.clone()), Some((html, id)))
                 });
                 if let Some(pending) = nav.pending_url() {
-                    if site_prefs.is_always_external(pending) {
+                    if !tabs.private() && site_prefs.is_always_external(pending) {
                         nav.force_external();
                     }
                 }
@@ -992,10 +1027,10 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                     crate::browser_process::encode_studio_handoff("Browser draft", &text)
                 } else {
                     let tab = tabs.readers.active();
-                    let title = tab.url().and_then(|u| u.host_str()).unwrap_or("Reader article");
-                    tab.markdown
-                        .as_deref()
-                        .and_then(|md| crate::browser_process::encode_studio_handoff(title, md))
+                    let fallback = tab.url().and_then(|u| u.host_str()).unwrap_or("Reader article");
+                    tab.markdown.as_deref().and_then(|md| {
+                        crate::browser_process::encode_studio_handoff(reader::studio_title(md, fallback), md)
+                    })
                 };
                 studio_notice = if let Some(frame) = payload {
                     use std::io::Write;
@@ -1009,6 +1044,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                     Some("Nothing to send to Markdown Studio.")
                 };
             }
+            Action::ChromeHeight(height) => host.chrome.set(height),
             Action::Edited(..) | Action::Ready | Action::Exit | Action::KeepDraft | Action::DiscardDraft => {}
         }
         if let Some(project) = &tabs.readers.active().project {
@@ -1042,6 +1078,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
             nav.pending_url().cloned()
         };
         let darken_active = theme != "contrast"
+            && !tabs.private()
             && active_web_url.as_ref().is_some_and(|u| site_prefs.is_darkened(u));
         if tabs.selected == Some(Page::Web) {
             if let Some(view) = &tabs.readers.active().view {
@@ -1050,7 +1087,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                 ));
             }
         }
-        snapshot["sitePrefs"] = site_prefs.snapshot(active_web_url.as_ref());
+        snapshot["sitePrefs"] = site_prefs.snapshot_for(active_web_url.as_ref(), tabs.private());
         snapshot["canSendStudio"] = (tabs.selected == Some(Page::Web) && tabs.readers.active().markdown.is_some()).into();
         if let Some(note) = studio_notice.take() {
             snapshot["studioNotice"] = note.into();
@@ -1232,5 +1269,32 @@ mod slice3_command_tests {
             command("send-draft-studio:hello world"),
             Some(Action::SendStudio(Some(t))) if t == "hello world"
         ));
+        assert!(matches!(command("chrome-height:168"), Some(Action::ChromeHeight(168))));
+        assert!(matches!(command("chrome-height:20"), Some(Action::ChromeHeight(112))));
+        assert!(matches!(command("chrome-height:9999"), Some(Action::ChromeHeight(480))));
+        for bad in [
+            "chrome-height:",
+            "chrome-height:-1",
+            "chrome-height:12.5",
+            "chrome-height:12345",
+            "chrome-height:1e3",
+        ] {
+            assert!(command(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn toolbar_grows_for_chrome_below_the_header_while_a_page_is_open() {
+        // Handoff inactive: the fixed header height.
+        assert_eq!(chrome_geometry(700, true, BAR), (112, 112, 588));
+        // Handoff bar active: toolbar grows and the page moves down by the same amount.
+        assert_eq!(chrome_geometry(700, true, 172), (172, 172, 528));
+        // Resize keeps the expanded toolbar and shrinks the page.
+        assert_eq!(chrome_geometry(400, true, 172), (172, 172, 228));
+        // No page open: the toolbar fills the window.
+        assert_eq!(chrome_geometry(700, false, 172), (700, 172, 528));
+        // Never smaller than the header, never taller than the window.
+        assert_eq!(chrome_geometry(700, true, 40), (112, 112, 588));
+        assert_eq!(chrome_geometry(150, true, 172), (150, 150, 1));
     }
 }

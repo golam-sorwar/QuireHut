@@ -101,6 +101,10 @@
     #handoffBar input[type=checkbox] {width:15px;height:15px;accent-color:var(--accent)}
     #sendStudio {font-size:13px;padding:7px 10px;background:var(--soft);color:var(--accent)}
     #handoffBar {margin:8px 16px 0}
+    #studioStatus {margin:8px 16px 0;padding:8px 14px;border:1px solid var(--line);border-radius:12px;background:var(--soft);color:var(--ink);font-size:13px}
+    @media(forced-colors:active) {
+      #studioStatus {border:1px solid CanvasText;background:Canvas;color:CanvasText}
+    }
     @media(forced-colors:active) {
       #handoffBar,#sendStudio {border:1px solid CanvasText;background:Canvas;color:CanvasText}
     }
@@ -353,11 +357,12 @@
   <button id="resources" aria-pressed="false" aria-label="Tabs and resources" title="Find tabs and manage resources" data-action="resources"><svg aria-hidden="true"><use href="#gauge"/></svg><span>Resources</span></button>
 </section>
 </header>
-<div id="handoffBar" role="status" aria-live="polite" aria-label="Default browser handoff" hidden>
-  <p><strong id="handoffReason"></strong> <span>Uses your default browser so sign-ins and cookies stay separate from QuireHut.</span></p>
+<div id="handoffBar" role="group" aria-label="Default browser handoff" hidden>
+  <p role="status" aria-live="polite"><strong id="handoffReason"></strong> <span>Uses your default browser so sign-ins and cookies stay separate from QuireHut.</span></p>
   <label id="alwaysExternalLabel"><input id="alwaysExternal" type="checkbox">Always open this site in my browser</label>
   <button id="handoffOpen" class="primary">Open in default browser</button>
 </div>
+<p id="studioStatus" role="status" aria-live="polite" hidden></p>
 <main id="browserPanel" role="tabpanel">
 <p role="alert" id="message"></p>
 <div id="home">
@@ -1238,6 +1243,12 @@ function render(next, failed) {
     const dn = byId('draftNotice');
     if (dn) dn.textContent = next.studioNotice;
   }
+  // <main> is hidden while a live or Reader page is open, so Studio handoff
+  // results are repeated in a toolbar live region that stays visible.
+  const studioStatus = byId('studioStatus');
+  const showStudio = Boolean(next.studioNotice) && document.querySelector('main').hidden;
+  studioStatus.hidden = !showStudio;
+  studioStatus.textContent = showStudio ? next.studioNotice : '';
   const sp = next.sitePrefs ?? {};
   const highContrast = next.theme === 'contrast';
   const darkenBtn = byId('darkenButton');
@@ -1260,6 +1271,8 @@ function render(next, failed) {
   const extHosts = Array.isArray(sp.alwaysExternal) ? sp.alwaysExternal : [];
   byId('externalSitesSection').hidden = !extHosts.length;
   const extBox = byId('externalSites');
+  const extButtons = Array.from(extBox.querySelectorAll('button'));
+  const focusedIndex = extButtons.indexOf(document.activeElement);
   extBox.replaceChildren();
   for (const host of extHosts) {
     const row = document.createElement('div');
@@ -1274,6 +1287,16 @@ function render(next, failed) {
     remove.onclick = () => send('forget-external:' + host);
     row.append(label, remove);
     extBox.append(row);
+  }
+  // Removing a remembered site re-renders the list; keep keyboard focus on it.
+  if (focusedIndex >= 0 && !extButtons[focusedIndex].isConnected && !extBox.contains(document.activeElement)) {
+    const remaining = Array.from(extBox.querySelectorAll('button'));
+    if (remaining.length) remaining[Math.min(focusedIndex, remaining.length - 1)].focus();
+    else {
+      const heading = byId('library').querySelector('h1');
+      heading.tabIndex = -1;
+      heading.focus();
+    }
   }
   byId('destination').textContent = review ? nav.review : '';
   byId('warning').hidden = !review || !nav.review.startsWith('http:');
@@ -1341,7 +1364,26 @@ function render(next, failed) {
     address.setCustomValidity('This page could not open. Close the window and try again.');
     address.reportValidity();
   }
+  reportChrome();
 }
+// The native toolbar is only as tall as the fixed header while a page is open.
+// Report the height of any chrome below the header so the toolbar can grow.
+let reportedChrome = 0;
+function reportChrome() {
+  const header = document.querySelector('header');
+  let bottom = header.getBoundingClientRect().bottom;
+  for (const id of ['handoffBar', 'studioStatus']) {
+    const extra = byId(id);
+    if (extra.hidden) continue;
+    const style = getComputedStyle(extra);
+    bottom = Math.max(bottom, extra.getBoundingClientRect().bottom + (parseFloat(style.marginBottom) || 0));
+  }
+  const height = Math.ceil(bottom - header.getBoundingClientRect().top);
+  if (!(height >= 112) || height === reportedChrome) return;
+  reportedChrome = height;
+  send('chrome-height:' + height);
+}
+window.addEventListener('resize', () => { if (state) reportChrome(); });
 const approvalActions = ['browse','fresh','read','local','outside'];
 function setApproval(allowed) {
   for (const action of approvalActions) byId(action).disabled = !allowed || byId(action).hidden;

@@ -267,6 +267,7 @@ impl Navigation {
             "review":self.pending.as_ref().map(|p|p.url.as_str()),
             "local":self.local_allowed(tabs),
             "external":self.pending.as_ref().is_some_and(|p|p.external),
+            "remembered":self.pending.as_ref().is_some_and(|p|p.remembered),
             "back":status.back || tabs.in_reader() && t.index>0, "forward":status.forward || tabs.in_reader() && t.index+1<t.history.len()
         })
     }
@@ -633,6 +634,21 @@ mod tests {
             assert!(!nav.local_allowed(&tabs));
         }
     }
+    #[test]
+    fn remembered_site_reviews_serialize_their_reason_in_the_snapshot() {
+        let mut nav = Navigation::default();
+        let tabs = Tabs::<()>::default();
+        assert_eq!(nav.snapshot(&tabs)["remembered"], false);
+        nav.review(classify("https://mail.google.com/", ""), None);
+        assert_eq!(nav.snapshot(&tabs)["remembered"], false);
+        nav.force_external();
+        let snapshot = nav.snapshot(&tabs);
+        assert_eq!(snapshot["external"], true);
+        assert_eq!(snapshot["remembered"], true);
+        nav.cancel();
+        assert_eq!(nav.snapshot(&tabs)["remembered"], false);
+    }
+
     #[test]
     fn cancelled_reviews_have_no_remaining_authority() {
         let mut nav = Navigation::default();

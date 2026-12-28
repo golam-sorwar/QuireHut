@@ -350,6 +350,17 @@ fn render(base: &Url, text: &str, plain: bool) -> Result<String, &'static str> {
 }
 
 
+/// Title for a Studio handoff: the article's extracted `<h1>` (the first
+/// level-one heading after the `Source:` line), else the leading document
+/// title, else `fallback`.
+pub(super) fn studio_title<'a>(markdown: &'a str, fallback: &'a str) -> &'a str {
+    let heading = |line: &'a str| line.strip_prefix("# ").map(str::trim).filter(|title| !title.is_empty());
+    let mut lines = markdown.lines();
+    let leading = lines.next().and_then(heading);
+    let extracted = lines.skip_while(|line| !line.starts_with("Source: ")).find_map(heading);
+    extracted.or(leading).unwrap_or(fallback)
+}
+
 /// Convert sanitized Reader Mode HTML into bounded plain UTF-8 Markdown for
 /// handoff to QuireHut Markdown Studio (no raw HTML, scripts, or cookies).
 pub(super) fn html_to_markdown(fallback_title: &str, url: &Url, html: &str) -> String {
@@ -712,5 +723,25 @@ mod tests {
         assert!(md.contains("| A | 1 |"));
         assert!(!md.contains("alert(1)"));
         assert!(!md.contains("<script"));
+    }
+
+    #[test]
+    fn studio_title_prefers_the_extracted_article_heading() {
+        let url = Url::parse("https://example.org/guide").unwrap();
+        let html = render(
+            &url,
+            "<html><head><title>Guide | Example</title></head><body><h1>Real Guide Title</h1><p>Body</p></body></html>",
+            false,
+        )
+        .unwrap();
+        let md = html_to_markdown("example.org", &url, &html);
+        assert_eq!(studio_title(&md, "example.org"), "Real Guide Title");
+        let untitled = html_to_markdown(
+            "example.org",
+            &url,
+            &render(&url, "<html><body><h2>Section</h2><p>Body</p></body></html>", false).unwrap(),
+        );
+        assert_eq!(studio_title(&untitled, "example.org"), "example.org");
+        assert_eq!(studio_title("", "example.org"), "example.org");
     }
 }

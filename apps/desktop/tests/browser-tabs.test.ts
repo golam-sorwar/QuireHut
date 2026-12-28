@@ -1130,7 +1130,10 @@ describe('Browser chrome Slice 1 theme, a11y, fixture gating, and streamlined re
     // Handoff bar sits outside <main> so it remains visible above live pages
     expect(el('#browserPanel').contains(el('#handoffBar'))).toBe(false);
     expect(el('#handoffBar').hidden).toBe(false);
-    expect(el('#handoffBar').getAttribute('role')).toBe('status');
+    // The live region is the reason text, not the container holding the buttons.
+    expect(el('#handoffBar').getAttribute('role')).toBe('group');
+    expect(el('#handoffBar').querySelector('[role="status"]')?.contains(el('#handoffReason'))).toBe(true);
+    expect(el('#handoffBar [role="status"]').querySelector('button,input')).toBeNull();
     expect(el('#handoffReason').textContent).toContain('Google sign-in');
     expect(el('#message').textContent).toBe('Sent to Markdown Studio.');
 
@@ -1188,5 +1191,97 @@ describe('Browser chrome Slice 1 theme, a11y, fixture gating, and streamlined re
       nav: { ...nav, review: 'https://mail.google.com/', external: true, remembered: true, serial: 9 },
     });
     expect(el('#reviewSummary').textContent).toContain('always open this site in your default browser');
+  });
+
+  it('shows Studio handoff results in the toolbar while a Reader page hides main', () => {
+    const { el, nav, render } = setup();
+    const readers = [{ id: 1, title: 'Guide', current: true, pinned: false, private: false, loaded: true, eligible: false }];
+    render({
+      active: 'Web',
+      readers,
+      canSendStudio: true,
+      studioNotice: 'Sent to Markdown Studio.',
+      nav: { ...nav, current: 'https://example.org/guide' },
+    });
+    expect(el('#browserPanel').hidden).toBe(true);
+    const status = el('#studioStatus');
+    expect(status.hidden).toBe(false);
+    expect(status.getAttribute('role')).toBe('status');
+    expect(status.textContent).toBe('Sent to Markdown Studio.');
+    expect(el('#browserPanel').contains(status)).toBe(false);
+    expect(status.closest('header')).toBeNull();
+
+    render({
+      active: 'Web',
+      readers,
+      canSendStudio: true,
+      studioNotice: 'Could not send to Markdown Studio.',
+      nav: { ...nav, current: 'https://example.org/guide' },
+    });
+    expect(el('#studioStatus').textContent).toBe('Could not send to Markdown Studio.');
+
+    // Without a notice, and when <main> is visible, the toolbar status stays hidden.
+    render({ active: 'Web', readers, nav: { ...nav, current: 'https://example.org/guide' } });
+    expect(el('#studioStatus').hidden).toBe(true);
+    render({ active: null, readers: [], studioNotice: 'Sent to Markdown Studio.', nav });
+    expect(el('#browserPanel').hidden).toBe(false);
+    expect(el('#studioStatus').hidden).toBe(true);
+    expect(el('#message').textContent).toBe('Sent to Markdown Studio.');
+  });
+
+  it('reports the toolbar chrome height when the handoff bar is shown or hidden', () => {
+    const { el, nav, sent, render } = setup();
+    const readers = [{ id: 1, title: 'Google', current: true, pinned: false, private: false, loaded: true, eligible: false }];
+    const rect = (top: number, bottom: number) => () =>
+      ({
+        top,
+        bottom,
+        height: bottom - top,
+        left: 0,
+        right: 800,
+        width: 800,
+        x: 0,
+        y: top,
+        toJSON: () => ({}),
+      }) as unknown as DOMRect;
+    Object.defineProperty(el('header'), 'getBoundingClientRect', { value: rect(0, 112) });
+    Object.defineProperty(el('#handoffBar'), 'getBoundingClientRect', { value: rect(120, 168) });
+    render({
+      active: 'Web',
+      readers,
+      sitePrefs: { currentHost: 'accounts.google.com', handoffReason: 'Google sign-in requires your default browser.' },
+      nav: { ...nav, current: 'https://accounts.google.com/signin' },
+    });
+    expect(el('#handoffBar').hidden).toBe(false);
+    expect(sent.filter((command) => command.startsWith('chrome-height:'))).toEqual(['chrome-height:168']);
+
+    render({ active: 'Web', readers, sitePrefs: { currentHost: 'example.org', handoffReason: null }, nav });
+    expect(el('#handoffBar').hidden).toBe(true);
+    expect(sent.filter((command) => command.startsWith('chrome-height:'))).toEqual(['chrome-height:168', 'chrome-height:112']);
+  });
+
+  it('keeps focus in the remembered-site list after removing a site', () => {
+    const { el, nav, render } = setup();
+    const library = (alwaysExternal: string[]) => render({ active: null, libraryOpen: true, sitePrefs: { alwaysExternal }, nav });
+    library(['a.example', 'b.example', 'c.example']);
+    const buttons = () => Array.from(el('#externalSites').querySelectorAll<HTMLElement>('button'));
+    const button = (index: number) => buttons()[index]!;
+    const active = () => el('#externalSites').ownerDocument.activeElement;
+    button(1).focus();
+    button(1).click();
+    library(['a.example', 'c.example']);
+    expect(button(1).getAttribute('aria-label')).toContain('c.example');
+    expect(active()).toBe(button(1));
+
+    button(1).focus();
+    button(1).click();
+    library(['a.example']);
+    expect(active()).toBe(button(0));
+
+    button(0).focus();
+    button(0).click();
+    library([]);
+    expect(el('#externalSitesSection').hidden).toBe(true);
+    expect(active()).toBe(el('#library h1'));
   });
 });
