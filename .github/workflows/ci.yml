@@ -173,7 +173,8 @@ jobs:
           echo "- Commit: \`${{ github.sha }}\`" >> "$GITHUB_STEP_SUMMARY"
           echo "- Event: \`${{ github.event_name }}\`" >> "$GITHUB_STEP_SUMMARY"
   # The Mac runs its lints at the end of its test job. Two Macs at once often have to be waited for.
-  # Linux keeps no libraries here: it ends well before the tests without, and space is scarce.
+  # The others read the libraries of the tests, which hold the build programs and macros that Clippy needs too. They
+  # store none of their own: they end well before the tests, and space is scarce.
   lint:
     if: needs.scope.outputs.route == 'full' && needs.scope.outputs.app == 'true'
     needs: [scope, preflight]
@@ -192,21 +193,29 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install 1.100.1 --profile minimal --component clippy
+      # Without an exact match the Rust action takes the newest entry that differs only in the last part of the key. It
+      # adds every file of this name to that part, and Cargo never reads this one. So after a change to the settings of
+      # the workspace a run still finds the libraries that stayed the same, and main stores a new entry.
+      - &rust-settings
+        name: Add the settings of the workspace to the key of the Rust libraries
+        env:
+          SETTINGS: ${{ needs.scope.outputs.profile }}
+        run: mkdir -p target/settings/.cargo && echo "# $SETTINGS" > target/settings/.cargo/config.toml
       # Cargo 1.100 groups artifacts by package. Keep the third-party ff crate while
       # excluding workspace packages that the cache action could mistake for ff-<hash>.
+      # The lints and tests of a system share an entry. The hash stands for the linkers, which every library depends on.
       - &rust-cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        if: github.job == 'test' || runner.os == 'Windows'
         id: rust
         with:
-          shared-key: ci-${{ github.job }}-${{ matrix.os }}-${{ matrix.os == 'ubuntu-24.04' && 'heif' || 'base' }}-${{ needs.scope.outputs.profile }}
+          shared-key: ci-test-${{ matrix.os }}-${{ matrix.os == 'ubuntu-24.04' && 'heif' || 'base' }}-${{ hashFiles('.github/ci-profile.toml') }}
           cache-bin: false
           cache-targets: false
           cache-directories: |
             target/debug/build/*
             !target/debug/build/ff-*
             !target/debug/build/quirehut-desktop
-          save-if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.job == 'test' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
       - &found
         name: Look for restored Rust libraries
         id: found
@@ -220,8 +229,31 @@ jobs:
             fi
           done
           if [ -d target/debug/build ]; then echo "libraries=true"; else echo "libraries=false"; fi >> "$GITHUB_OUTPUT"
-      - if: runner.os == 'Linux'
-        run: sudo apt-get -o Acquire::Retries=3 update && sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends libwebkit2gtk-4.1-dev libheif-dev nasm
+      - name: Choose a package mirror
+        if: runner.os == 'Linux'
+        id: apt
+        run: bash .github/ci-linux.sh prepare libwebkit2gtk-4.1-dev libheif-dev nasm
+      - &read-packages
+        name: Read the stored Linux packages
+        if: runner.os == 'Linux'
+        id: debs
+        uses: actions/cache/restore@v6
+        with:
+          path: /var/cache/apt/archives/*.deb
+          key: ${{ steps.apt.outputs.key }}
+          restore-keys: ${{ steps.apt.outputs.prefix }}
+      # Recovery knows this name, and repeats the job after an interrupted download.
+      - &install-packages
+        name: Linux libraries and checkers
+        if: runner.os == 'Linux'
+        run: bash .github/ci-linux.sh install
+      - &save-packages
+        name: Save the Linux packages
+        if: runner.os == 'Linux' && github.ref == 'refs/heads/main' && steps.debs.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: /var/cache/apt/archives/*.deb
+          key: ${{ steps.debs.outputs.cache-primary-key }}
       - if: runner.os == 'Windows'
         run: |
           retry() {
@@ -235,7 +267,7 @@ jobs:
           echo "C:\Program Files\NASM" >> "$GITHUB_PATH"
       - run: node scripts/setup.mjs
       - name: Clippy
-        run: node .github/ci-report.mjs run Clippy -- cargo clippy --locked --workspace --all-targets ${{ matrix.features }} -- -D warnings
+        run: node .github/ci-report.mjs run Clippy -- cargo clippy --config .github/ci-profile.toml --locked --workspace --all-targets ${{ matrix.features }} -- -D warnings
       # GitHub deletes what no run has read for 7 days, and an engine takes up to 17 minutes to build. Only a
       # release reads these. The paths and the packing are the same on Linux and Mac, so one machine finds all but
       # the entry of Windows. The tests read the other two media engines.
@@ -355,12 +387,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: rustup toolchain install 1.100.1 --profile minimal ${{ runner.os == 'macOS' && '--component clippy' || '' }}
-      # An entry is only stored under a new key. The Rust action adds every file of this name to the last part of
-      # the key. So the Mac still starts from its entry without the libraries of the lints, and stores one with them.
-      # Cargo never reads this file.
-      - name: Tell the entry with the libraries of the lints from the one without
-        if: runner.os == 'macOS'
-        run: mkdir -p target/lints/.cargo && echo '# This entry holds the libraries of the lints' > target/lints/.cargo/config.toml
+      - *rust-settings
       - *rust-cache
       - *found
       - name: Read the nextest archive
@@ -399,14 +426,17 @@ jobs:
         with:
           path: ${{ runner.temp }}/nextest.tar.gz
           key: ${{ steps.nextest.outputs.cache-primary-key }}
-      - name: Linux libraries and checkers
+      - name: Choose a package mirror
         if: runner.os == 'Linux'
+        id: apt
         run: |
-          sudo apt-get -o Acquire::Retries=3 update
-          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends libwebkit2gtk-4.1-dev libheif-dev libheif-examples libheif-plugin-x265 libheif-plugin-libde265 libheif-plugin-aomdec nasm qpdf poppler-utils openssl \
+          bash .github/ci-linux.sh prepare libwebkit2gtk-4.1-dev libheif-dev libheif-examples libheif-plugin-x265 libheif-plugin-libde265 libheif-plugin-aomdec nasm qpdf poppler-utils openssl \
             meson ninja-build ffmpeg sane-utils tesseract-ocr tesseract-ocr-por tesseract-ocr-spa tesseract-ocr-ben tesseract-ocr-eng tesseract-ocr-osd \
             libreoffice-writer libreoffice-calc libreoffice-impress libreoffice-draw fonts-liberation \
             fonts-dejavu-core fonts-noto-core fonts-noto-color-emoji fonts-ipafont-gothic fonts-wqy-zenhei
+      - *read-packages
+      - *install-packages
+      - *save-packages
       # Cargo and the media engine need these. The checkers that only tests use are installed while Cargo builds.
       - name: Compiler tools
         if: runner.os != 'Linux'
@@ -646,7 +676,7 @@ jobs:
       # Also after a failed test, so that one run shows everything. Either failure fails the job.
       - name: Clippy
         if: runner.os == 'macOS' && needs.scope.outputs.route == 'full' && steps.programs.outcome == 'success' && !cancelled()
-        run: node .github/ci-report.mjs run Clippy -- cargo clippy --locked --workspace --all-targets -- -D warnings
+        run: node .github/ci-report.mjs run Clippy -- cargo clippy --config .github/ci-profile.toml --locked --workspace --all-targets -- -D warnings
       - *times
       - name: Write summary
         if: always()
@@ -715,31 +745,9 @@ jobs:
           stored() { gh api --method GET "repos/$GITHUB_REPOSITORY/actions/caches" -f ref="$1" -f per_page=1 --jq .total_count; }
           echo "Cache entries stored now: $(stored "$GITHUB_REF") of $GITHUB_REF, $(stored refs/heads/main) of refs/heads/main." >> "$GITHUB_STEP_SUMMARY"
 
-  # An entry is stored when its job ends, so cleaning needs jobs of its own. No check waits for them, but a release
-  # waits for the end of the run. So they are short, and their steps are given up before a job runs out of time.
-  # The names begin with "caches", by which ci-recover.mjs knows that they decide nothing.
-  caches-lint:
-    needs: [scope, lint]
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && !cancelled()
-    runs-on: ubuntu-24.04
-    timeout-minutes: 3
-    continue-on-error: true
-    permissions:
-      contents: read
-      actions: write
-    steps:
-      - &cleaner
-        uses: actions/checkout@v7
-        timeout-minutes: 1
-        continue-on-error: true
-        with:
-          persist-credentials: false
-      - name: Delete replaced Rust entries of the lints
-        timeout-minutes: 1
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: node .github/ci-caches.mjs ci-lint
+  # An entry is stored when its job ends, so cleaning needs a job of its own. No check waits for it, but a release
+  # waits for the end of the run. So it is short, and its steps are given up before the job runs out of time.
+  # Its name begins with "caches", by which ci-recover.mjs knows that it decides nothing.
   caches-tests:
     needs: [scope, test]
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && !cancelled()
@@ -750,17 +758,20 @@ jobs:
       contents: read
       actions: write
     steps:
-      - *cleaner
+      - uses: actions/checkout@v7
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          persist-credentials: false
       - name: Delete replaced Rust entries of the tests and list what is stored
         timeout-minutes: 1
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
           EXPECTED_RUST: |
-            v0-rust-ci-lint-windows-2022-base-${{ needs.scope.outputs.profile }}-
-            v0-rust-ci-test-ubuntu-24.04-heif-${{ needs.scope.outputs.profile }}-
-            v0-rust-ci-test-macos-15-base-${{ needs.scope.outputs.profile }}-
-            v0-rust-ci-test-windows-2022-base-${{ needs.scope.outputs.profile }}-
+            v0-rust-ci-test-ubuntu-24.04-heif-${{ hashFiles('.github/ci-profile.toml') }}-
+            v0-rust-ci-test-macos-15-base-${{ hashFiles('.github/ci-profile.toml') }}-
+            v0-rust-ci-test-windows-2022-base-${{ hashFiles('.github/ci-profile.toml') }}-
             v0-rust-linux-x64-build-
             v0-rust-windows-x64-build-
             v0-rust-macos-apple-silicon-build-

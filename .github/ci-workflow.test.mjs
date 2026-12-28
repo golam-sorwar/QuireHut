@@ -1,4 +1,4 @@
-import { deepStrictEqual, match, ok, strictEqual } from 'node:assert';
+import { deepStrictEqual, match, notStrictEqual, ok, strictEqual } from 'node:assert';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -73,22 +73,21 @@ function allows(expression, github) {
   );
 }
 const owner = { repository: 'golam-sorwar/QuireHut', repository_owner: 'golam-sorwar', actor: 'golam-sorwar' };
-const onMain = { ...owner, event_name: 'workflow_dispatch', ref: 'refs/heads/main' };
+const onMain = { ...owner, event_name: 'workflow_dispatch', ref: 'refs/heads/main', job: 'test' };
 const elsewhere = [
   { ...owner, event_name: 'pull_request', ref: 'refs/pull/7/merge', event: { pull_request: { number: 7 } } },
   { ...owner, event_name: 'pull_request', ref: 'refs/pull/7/merge', actor: 'someone', event: { pull_request: { number: 7 } } },
   { ...owner, event_name: 'workflow_dispatch', ref: 'refs/heads/work/other' },
-];
+].map((github) => ({ ...github, job: 'test' }));
 
 /** The systems of the lint and test jobs in a full run. */
 const systems = { lint: ['ubuntu-24.04', 'windows-2022'], test: ['ubuntu-24.04', 'macos-15', 'windows-2022'] };
-const systemOf = (os) => ({ ubuntu: 'Linux', macos: 'macOS', windows: 'Windows' })[os.split('-')[0]];
 
-test('every job that builds Rust restores its libraries, only main saves them, and Linux lint has none', () => {
+test('lints and tests of a system read one entry of Rust libraries, and only the tests on main save it', () => {
   const jobs = jobsOf(workflow);
   const building = Object.keys(jobs).filter((name) => /cargo (?:build|clippy|test) /.test(jobs[name]));
   deepStrictEqual(building, Object.keys(systems));
-  const without = [];
+  const shared = new Set();
   for (const name of building) {
     const listed = [...jobs[name].matchAll(/\bos"?: ?"?((?:ubuntu|macos|windows)-[\w.-]+)/g)].map((m) => m[1]);
     deepStrictEqual([...new Set(listed)].sort(), [...systems[name]].sort());
@@ -99,18 +98,57 @@ test('every job that builds Rust restores its libraries, only main saves them, a
     ok(steps.indexOf(caches[0]) < steps.findIndex((step) => /cargo (?:build|clippy|test) /.test(step)), name);
     ok(!caches[0].includes('lookup-only'));
     const save = valueOf(caches[0], 'save-if');
-    ok(allows(save, onMain), name);
-    for (const github of elsewhere) ok(!allows(save, github), `${name} ${github.ref}`);
-    // The key names the job, the system and the settings, so an entry never serves another job.
-    match(
-      valueOf(caches[0], 'shared-key'),
-      /^ci-\$\{\{ github\.job \}\}-\$\{\{ matrix\.os \}\}-\$\{\{ matrix\.os == 'ubuntu-24\.04' && 'heif' \|\| 'base' \}\}-\$\{\{ needs\.scope\.outputs\.profile \}\}$/,
-    );
-    const runs = new Function('github', 'runner', `return ${valueOf(caches[0], 'if') ?? true}`);
-    for (const os of systems[name]) if (!runs({ job: name }, { os: systemOf(os) })) without.push(`${name} ${os}`);
+    // The lints end first. If they saved as well, their few libraries would take the key from those of the tests.
+    strictEqual(allows(save, { ...onMain, job: name }), name === 'test', name);
+    for (const github of elsewhere) ok(!allows(save, { ...github, job: name }), `${name} ${github.ref}`);
+    strictEqual(valueOf(caches[0], 'if'), undefined, name);
+    shared.add(valueOf(caches[0], 'shared-key'));
   }
-  // It takes half as long as the tests beside it, so an entry would cost space and save no time.
-  deepStrictEqual(without, ['lint ubuntu-24.04']);
+  // The key names the system, the features and the linkers, so an entry never serves another combination.
+  deepStrictEqual(
+    [...shared],
+    [
+      "ci-test-${{ matrix.os }}-${{ matrix.os == 'ubuntu-24.04' && 'heif' || 'base' }}-${{ hashFiles('.github/ci-profile.toml') }}",
+    ],
+  );
+  // Only then do both jobs of a system compile with the same features.
+  deepStrictEqual(
+    [...jobs.lint.matchAll(/- \{ os: ([\w.-]+), features: (.+) \}/g)].map(([, os, features]) => [os, features]),
+    [
+      ['ubuntu-24.04', '--features ff-worker/heif'],
+      ['windows-2022', "''"],
+    ],
+  );
+  match(jobs.test, /FEATURES: \$\{\{ matrix\.heif && '--features ff-worker\/heif' \|\| '' \}\}/);
+  match(jobs.test, /"os":"windows-2022","heif":false/);
+  ok(!/"os":"ubuntu-24\.04","heif":false/.test(jobs.test));
+  // The table of stored entries looks for the same names.
+  const listed = jobs['caches-tests'].split('EXPECTED_RUST: |\n')[1];
+  for (const os of systems.test)
+    ok(
+      listed.includes(
+        `v0-rust-ci-test-${os}-${os === 'ubuntu-24.04' ? 'heif' : 'base'}-\${{ hashFiles('.github/ci-profile.toml') }}-\n`,
+      ),
+      os,
+    );
+});
+
+test('changed settings of the workspace still find the last Rust entry and lead to a new one', () => {
+  const jobs = jobsOf(workflow);
+  for (const name of Object.keys(systems)) {
+    const steps = stepsOf(jobs[name]);
+    const at = steps.findIndex((step) => step.includes('Swatinem/rust-cache@'));
+    // The action adds every file of this name below the root to the last part of the key and to nothing else. Without
+    // an exact match it takes the newest entry with the same parts before it.
+    strictEqual(valueOf(steps[at - 1], 'SETTINGS'), '${{ needs.scope.outputs.profile }}', name);
+    strictEqual(
+      valueOf(steps[at - 1], 'run'),
+      'mkdir -p target/settings/.cargo && echo "# $SETTINGS" > target/settings/.cargo/config.toml',
+    );
+    ok(!steps[at].includes('outputs.profile'), name);
+    // Libraries of our own that an older entry might hold are moved away before anything compiles.
+    match(steps[at + 1], /^        id: found\n/m);
+  }
 });
 
 test('one Mac runs the tests and then the complete lints, also when a test failed', () => {
@@ -127,7 +165,10 @@ test('one Mac runs the tests and then the complete lints, also when a test faile
   const at = steps.findIndex(command);
   const clippy = steps[at];
   strictEqual(command(clippy), command(stepsOf(lint).find(command)));
-  match(command(clippy), / -- cargo clippy --locked --workspace --all-targets -- -D warnings$/);
+  match(
+    command(clippy),
+    / -- cargo clippy --config \.github\/ci-profile\.toml --locked --workspace --all-targets -- -D warnings$/,
+  );
   ok(!/continue-on-error/.test(clippy));
   // After everything that only a Mac tests.
   ok(steps.findLastIndex((step) => /if: runner\.os == 'macOS'\n/.test(step)) < at);
@@ -153,19 +194,6 @@ test('one Mac runs the tests and then the complete lints, also when a test faile
   match(
     tests,
     /rustup toolchain install 1\.100\.1 --profile minimal \$\{\{ runner\.os == 'macOS' && '--component clippy' \|\| '' \}\}/,
-  );
-});
-
-test('the Mac stores its entry once more now that it holds the libraries of the lints', () => {
-  const steps = stepsOf(jobsOf(workflow).test);
-  const mark = steps.findIndex((step) => /mkdir -p target\/lints\/\.cargo/.test(step));
-  ok(mark > 0 && mark < steps.findIndex((step) => step.includes('Swatinem/rust-cache@')));
-  // The other systems keep the entries they have.
-  strictEqual(valueOf(steps[mark], 'if'), "runner.os == 'macOS'");
-  // The Rust action adds every file of this name below the root to the last hash of the key and to nothing else.
-  match(
-    valueOf(steps[mark], 'run'),
-    /^mkdir -p target\/lints\/\.cargo && echo '# [\w ]+' > target\/lints\/\.cargo\/config\.toml$/,
   );
 });
 
@@ -318,7 +346,7 @@ test('the entries that only a release needs are read in every run on main, under
   // and a warning in it changes nothing. A Windows entry has another version, so only a Windows machine finds it.
   const steps = stepsOf(jobs.lint);
   const clippy = steps.findIndex((step) => step.includes('cargo clippy'));
-  const kept = steps.filter((step) => step.includes('actions/cache/restore@'));
+  const kept = steps.filter((step) => step.includes('actions/cache/restore@') && !step.includes('/var/cache/apt/'));
   strictEqual(kept.length, 8);
   for (const step of kept) {
     ok(steps.indexOf(step) > clippy);
@@ -502,9 +530,9 @@ test('a job names each cache it found, and tells a miss from one it does not use
   strictEqual(says('pnpm packages', { node: ended(''), packages: ended('') }), 'no');
 });
 
-test('lint and test entries are cleaned on main as soon as their own jobs have ended', () => {
+test('the entries of the tests are cleaned on main as soon as their own jobs have ended', () => {
   const jobs = jobsOf(workflow);
-  const cleaning = { 'caches-lint': ['lint', 'ci-lint'], 'caches-tests': ['test', 'ci-test'] };
+  const cleaning = { 'caches-tests': ['test', 'ci-test'] };
   for (const [name, [job, entries]] of Object.entries(cleaning)) {
     const clean = jobs[name];
     strictEqual(valueOf(clean, 'needs'), `[scope, ${job}]`);
@@ -744,6 +772,176 @@ test('Linux and Mac use the page that was tested, and only after comparing its d
     strictEqual(spawnSync('bash', ['-euo', 'pipefail', '-c', script], { cwd: dir, env }).status === 0, pass, expected);
     strictEqual(existsSync(page), pass, expected);
   }
+});
+
+test('CI links with faster linkers in every command that compiles, and no installer ever does', () => {
+  const profile = readFileSync('.github/ci-profile.toml', 'utf8').replace(/^#.*\n/gm, '');
+  match(profile, /\[target\.x86_64-unknown-linux-gnu\]\nrustflags = \["-Clink-arg=-fuse-ld=mold"\]\n/);
+  match(profile, /\[target\.x86_64-pc-windows-msvc\]\nlinker = "rust-lld\.exe"\n/);
+  ok(!/profile\.release|\blto\b/.test(profile));
+  // Other settings in one of them would compile every library once more.
+  const commands = [...workflow.matchAll(/ -- cargo (?:build|clippy|test) .*/g)].map(([command]) => command);
+  strictEqual(commands.length, 5);
+  for (const command of commands) ok(/ --config \.github\/ci-profile\.toml | "\$\{options\[@\]\}" /.test(command), command);
+  match(workflow, /options=\(--config \.github\/ci-profile\.toml --locked --workspace \$FEATURES\)/);
+  ok(!/RUSTFLAGS/.test(workflow));
+  match(workflow, /^  CARGO_INCREMENTAL: "0"$/m);
+  for (const file of ['.github/workflows/release.yml', 'scripts/package.mjs', '.cargo/config.toml', 'Cargo.toml'])
+    ok(!/ci-profile|ci-linux|\bmold\b|\blld\b|rust-lld/.test(readFileSync(file, 'utf8')), file);
+});
+
+test('Linux installs exactly these packages, from stored downloads where there are some', () => {
+  const jobs = jobsOf(workflow);
+  const needed = {
+    lint: 'libwebkit2gtk-4.1-dev libheif-dev nasm',
+    test: `libwebkit2gtk-4.1-dev libheif-dev libheif-examples libheif-plugin-x265 libheif-plugin-libde265
+      libheif-plugin-aomdec nasm qpdf poppler-utils openssl meson ninja-build ffmpeg sane-utils tesseract-ocr
+      tesseract-ocr-por tesseract-ocr-spa tesseract-ocr-ben tesseract-ocr-eng tesseract-ocr-osd libreoffice-writer
+      libreoffice-calc libreoffice-impress libreoffice-draw fonts-liberation fonts-dejavu-core fonts-noto-core
+      fonts-noto-color-emoji fonts-ipafont-gothic fonts-wqy-zenhei`,
+  };
+  for (const [name, packages] of Object.entries(needed)) {
+    const steps = stepsOf(jobs[name]);
+    const at = steps.findIndex((step) => step.includes('ci-linux.sh prepare '));
+    const [prepare, read, install, save] = steps.slice(at);
+    deepStrictEqual(prepare.split('ci-linux.sh prepare ')[1].replaceAll('\\\n', ' ').trim().split(/\s+/), packages.split(/\s+/));
+    match(prepare, /\n        id: apt\n/);
+    match(read, /uses: actions\/cache\/restore@v6\n/);
+    strictEqual(valueOf(read, 'key'), '${{ steps.apt.outputs.key }}');
+    strictEqual(valueOf(read, 'restore-keys'), '${{ steps.apt.outputs.prefix }}');
+    strictEqual(valueOf(read, 'path'), '/var/cache/apt/archives/*.deb');
+    // An interrupted download is only repeated in a step of a name that ci-recover.mjs knows.
+    match(install, /- &install-packages\n        name: Linux libraries and checkers\n/);
+    ok(readFileSync('.github/ci-recover.mjs', 'utf8').includes("  'Linux libraries and checkers',\n"));
+    strictEqual(valueOf(install, 'run'), 'bash .github/ci-linux.sh install');
+    match(save, /uses: actions\/cache\/save@v6\n/);
+    strictEqual(valueOf(save, 'path'), valueOf(read, 'path'));
+    strictEqual(valueOf(save, 'key'), '${{ steps.debs.outputs.cache-primary-key }}');
+    for (const step of [prepare, read, install]) strictEqual(valueOf(step, 'if'), "runner.os == 'Linux'");
+    for (const step of [prepare, read, install, save]) ok(!step.includes('continue-on-error'));
+    ok(allows(valueOf(save, 'if'), onMain));
+    for (const github of elsewhere) ok(!allows(valueOf(save, 'if'), github));
+    ok(at < steps.findIndex((step) => /cargo (?:build|clippy)/.test(step)), name);
+  }
+});
+
+/** Runs ci-linux.sh with stand-ins for everything that would reach the network or change the machine. */
+function linux(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'linux & '));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const program = (name, text) => writeFileSync(join(dir, 'bin', name), `#!/bin/bash\n${text}\n`, { mode: 0o700 });
+  for (const name of ['bin', 'etc/apt.conf.d', 'etc/sources.list.d', 'archives']) mkdirSync(join(dir, name), { recursive: true });
+  program('sudo', 'case "$1" in chown | tar) echo "$*" >> "$DIR/calls" ;; *) exec "$@" ;; esac');
+  program('mold', 'echo "mold stand-in"');
+  program(
+    'apt-get',
+    'echo "apt-get $*" >> "$DIR/calls"\n[[ "$1" != update ]] || (( $(grep -c "apt-get update" "$DIR/calls") > ${BROKEN:-0} ))',
+  );
+  program(
+    'curl',
+    `url=\${!#}
+while (($#)); do if [[ "$1" == -o ]]; then to=$2; fi; shift; done
+case "$url" in
+  *github.com*) echo "$ARCHIVE" > "$to"; printf 200 ;;
+  *) host=\${url#http://}; echo "asked \${host%%/*}" >> "$DIR/calls"; [[ " $DOWN " != *" \${host%%/*} "* ]] ;;
+esac`,
+  );
+  const sum = createHash('sha256').update('the linker\n').digest('hex');
+  const script = readFileSync('.github/ci-linux.sh', 'utf8');
+  match(script, /^mold_sum=[0-9a-f]{64}$/m);
+  writeFileSync(join(dir, 'script.sh'), script.replace(/^mold_sum=.+$/m, `mold_sum=${sum}`));
+  const mirrors = join(dir, 'etc/apt-mirrors.txt');
+  const reset = (first = 'azure.archive.ubuntu.com') => {
+    writeFileSync(mirrors, `http://${first}/ubuntu/\tpriority:1\nhttp://security.ubuntu.com/ubuntu/\tpriority:2\n`);
+    writeFileSync(join(dir, 'etc/sources.list.d/ubuntu.sources'), 'URIs: mirror+file:/etc/apt/apt-mirrors.txt\n');
+    for (const name of ['calls', 'output', 'apt-packages']) writeFileSync(join(dir, name), '');
+  };
+  const run = (args, env = {}) => {
+    const done = spawnSync('bash', [join(dir, 'script.sh'), ...args], {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        PATH: join(dir, 'bin') + delimiter + process.env.PATH,
+        DIR: dir,
+        RUNNER_TEMP: dir,
+        GITHUB_OUTPUT: join(dir, 'output'),
+        APT_ETC: join(dir, 'etc'),
+        APT_ARCHIVES: join(dir, 'archives'),
+        ARCHIVE: 'the linker',
+        ImageOS: 'ubuntu24',
+        ImageVersion: '20261207.1',
+        ...env,
+      },
+    });
+    return { ...done, calls: readFileSync(join(dir, 'calls'), 'utf8'), output: readFileSync(join(dir, 'output'), 'utf8') };
+  };
+  return { reset, run, mirror: () => readFileSync(mirrors, 'utf8').split('/ubuntu')[0], dir };
+}
+
+test('Linux gives up on a mirror after 15 seconds and changes one that is slow or does not answer', (t) => {
+  const { reset, run, mirror, dir } = linux(t);
+  reset();
+  let done = run(['prepare', 'nasm']);
+  strictEqual(done.status, 0, done.stderr);
+  strictEqual(mirror(), 'http://azure.archive.ubuntu.com');
+  const settings = readFileSync(join(dir, 'etc/apt.conf.d/zz-ci'), 'utf8');
+  for (const line of ['Acquire::http::Timeout "15";', 'Acquire::https::Timeout "15";', 'Acquire::Retries "3";'])
+    ok(settings.includes(`${line}\n`), line);
+  match(readFileSync('.github/ci-linux.sh', 'utf8'), /curl -fsS --connect-timeout 5 --max-time 10 /);
+
+  const azure = 'azure.archive.ubuntu.com';
+  for (const [first, down, chosen] of [
+    [azure, azure, 'archive.ubuntu.com'],
+    ['us-east-1.ec2.archive.ubuntu.com', 'us-east-1.ec2.archive.ubuntu.com', 'archive.ubuntu.com'],
+    [azure, `${azure} archive.ubuntu.com`, 'us.archive.ubuntu.com'],
+    // With no better one the machine tries its own list. A failure is reported where the packages are installed.
+    [azure, `${azure} archive.ubuntu.com us.archive.ubuntu.com`, azure],
+  ]) {
+    reset(first);
+    done = run(['prepare', 'nasm'], { DOWN: down });
+    strictEqual(done.status, 0, done.stderr);
+    strictEqual(mirror(), `http://${chosen}`, down);
+  }
+
+  // A mirror can also fail after it has answered.
+  reset();
+  run(['prepare', 'nasm', 'qpdf']);
+  done = run(['install'], { BROKEN: '1' });
+  strictEqual(done.status, 0, done.stderr);
+  strictEqual(mirror(), 'http://archive.ubuntu.com');
+  strictEqual(done.calls.match(/^apt-get install -y --no-install-recommends nasm qpdf$/gm).length, 1);
+  match(done.calls, /^tar -xzf .*mold\.tar\.gz -C \/usr\/local /m);
+
+  // Two failures end the step, and so does a linker that is not the pinned one.
+  reset();
+  run(['prepare', 'nasm']);
+  notStrictEqual(run(['install'], { BROKEN: '9' }).status, 0);
+  reset();
+  run(['prepare', 'nasm']);
+  done = run(['install'], { ARCHIVE: 'something else' });
+  notStrictEqual(done.status, 0);
+  ok(!/^tar /m.test(done.calls));
+});
+
+test('stored Linux packages belong to one list of packages and are renewed with each image', (t) => {
+  const { reset, run } = linux(t);
+  const keys = (packages, env) => {
+    reset();
+    return Object.fromEntries(
+      run(['prepare', ...packages], env)
+        .output.trim()
+        .split('\n')
+        .map((line) => line.split('=')),
+    );
+  };
+  const now = keys(['nasm', 'qpdf']);
+  match(now.key, /^apt-ubuntu24-[0-9a-f]{20}-20261207\.1$/);
+  deepStrictEqual(keys(['nasm', 'qpdf']), now);
+  const later = keys(['nasm', 'qpdf'], { ImageVersion: '20261214.1' });
+  notStrictEqual(later.key, now.key);
+  ok(now.key.startsWith(later.prefix));
+  ok(!now.key.startsWith(keys(['nasm']).prefix));
+  ok(!now.key.startsWith(keys(['nasm', 'qpdf'], { ImageOS: 'ubuntu26' }).prefix));
 });
 
 test('the media engine is stored under its pins and its recipe, never under the whole script', () => {
