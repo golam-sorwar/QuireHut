@@ -113,7 +113,9 @@ it('compares by field with an earlier answer or an example', async () => {
   w.unmount();
 });
 it('previews a page without running or loading anything in it', async () => {
-  const html = '<h1>Hello</h1><script>steal()</script><img src="https://example.test/x.png">';
+  const html =
+    '<base href="https://example.test/"><h1 onclick="steal()">Hello</h1><a href="https://example.test/next">Next</a><script>steal()</script>' +
+    '<img src="https://example.test/x.png" alt="Logo"><img src="data:image/png;base64,AA==">';
   const { w, press, tabs } = show(reply({ mime: 'text/html; charset=utf-8', body: html }));
   expect(tabs()).toContain('Preview');
   await press('Preview');
@@ -122,6 +124,10 @@ it('previews a page without running or loading anything in it', async () => {
   expect(frame.attributes('srcdoc')).toMatch(
     /^<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none';/,
   );
+  const inside = frame.attributes('srcdoc')!;
+  expect(inside).toContain('<h1>Hello</h1>');
+  expect(inside).toContain('data:image/png;base64,AA==');
+  expect(inside).not.toMatch(/steal|example\.test/);
   expect(w.find('script').exists()).toBe(false);
   w.unmount();
 });

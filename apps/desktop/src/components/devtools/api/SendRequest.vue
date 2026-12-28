@@ -14,7 +14,7 @@ import { defaults, format, limit } from '@/lib/studio/document';
 import AnswerCompare from './AnswerCompare.vue';
 import AnswerText from './AnswerText.vue';
 import AnswerTree from './AnswerTree.vue';
-import { asTable, checkField, type Other } from './response';
+import { asTable, checkField, stillPage, type Other } from './response';
 import { evaluate, readReply, wholeReply, type Reply } from './checks';
 const props = defineProps<{
   response: Reply | null;
@@ -54,11 +54,7 @@ const pretty = computed(() => {
 });
 const complete = computed(() => !!response.value && !response.value.more && !response.value.binary);
 const page = computed(() =>
-  complete.value && /^text\/html\b/i.test(response.value!.mime ?? '')
-    ? // Nothing in the page runs or loads: no scripts, forms, pictures or styles from elsewhere.
-      `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:"><base target="_blank">` +
-      response.value!.body
-    : '',
+  complete.value && /^text\/html\b/i.test(response.value!.mime ?? '') ? stillPage(response.value!.body) : '',
 );
 const others = computed<readonly Other[]>(
   () =>

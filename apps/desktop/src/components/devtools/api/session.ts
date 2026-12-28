@@ -1,4 +1,4 @@
-import { computed, inject, nextTick, reactive, ref, watch, type InjectionKey } from 'vue';
+import { computed, inject, nextTick, reactive, ref, toRaw, watch, type ComputedRef, type InjectionKey } from 'vue';
 import type { ApiProject } from '@/bindings/ApiProject';
 import type { ApiRequest } from '@/bindings/ApiRequest';
 import type { ApiUpload } from '@/bindings/ApiUpload';
@@ -63,7 +63,18 @@ export function createSession() {
     busy = ref(false),
     sending = ref(false),
     running = ref(false);
-  const file = computed(() => JSON.stringify(serializable(project.value)));
+  // A large project is written again after each key. Only the request that changed is worth the work.
+  const texts = new WeakMap<ApiRequest, ComputedRef<string>>();
+  function requestText(request: ApiRequest) {
+    const key = toRaw(request);
+    let text = texts.get(key);
+    if (!text) texts.set(key, (text = computed(() => JSON.stringify(storedRequest(request)))));
+    return text.value;
+  }
+  const file = computed(() => {
+    const rest = JSON.stringify({ ...serializable({ ...project.value, requests: [] }), requests: undefined });
+    return rest.slice(0, -1) + ',"requests":[' + project.value.requests.map(requestText).join() + ']}';
+  });
   const baseline = ref(file.value);
   const dirty = computed(() => file.value !== baseline.value);
   watch(

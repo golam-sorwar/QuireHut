@@ -135,3 +135,23 @@ it('keeps a save that is pressed while the file is still being written', async (
   expect(w.emitted('dirty')?.at(-1)).toEqual([false]);
   w.unmount();
 });
+it('notices every change in a request and that it was taken back', async () => {
+  const { w, press, get } = studio();
+  await press('Headers');
+  await w
+    .findAll('button')
+    .find((b) => b.text().trim() === 'Add header')!
+    .trigger('click');
+  await get('Header 1 name').setValue('X-Trace');
+  await get('Header 1 value').setValue('one');
+  await press('Save project');
+  const dirty = () => w.emitted('dirty')?.at(-1);
+  expect(dirty()).toEqual([false]);
+  await get('Header 1 value').setValue('two');
+  expect(dirty()).toEqual([true]);
+  await get('Header 1 value').setValue('one');
+  expect(dirty()).toEqual([false]);
+  await press('Duplicate request');
+  expect(dirty()).toEqual([true]);
+  w.unmount();
+});

@@ -58,3 +58,21 @@ export function asTable(doc: JsonRead | null): DataTable | null {
     warnings: [],
   };
 }
+
+/**
+ * A web page to look at, in which nothing runs, loads or leads elsewhere. What could do so is taken out here, and the frame and its
+ * policy refuse the rest, such as a picture named in a style.
+ */
+export function stillPage(html: string) {
+  const page = new DOMParser().parseFromString(html, 'text/html');
+  page.querySelectorAll('script, noscript, link, base, meta, iframe, frame, object, embed, source').forEach((el) => el.remove());
+  for (const el of page.querySelectorAll('*'))
+    for (const { name, value } of [...el.attributes])
+      if (
+        /^on|^srcset$|href$|action$|^ping$/i.test(name) ||
+        (/^(?:src|poster|background)$/i.test(name) && !/^\s*data:image\//i.test(value))
+      )
+        el.removeAttribute(name);
+  const policy = "default-src 'none'; style-src 'unsafe-inline'; img-src data:";
+  return `<!doctype html><meta http-equiv="Content-Security-Policy" content="${policy}">` + page.documentElement.outerHTML;
+}
