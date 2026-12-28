@@ -13,6 +13,9 @@ const owner = repo.split('/')[0];
 // The release controller keeps three repetitions, which is four attempts.
 const retries = { ci: 2, release: 3 };
 const delays = [120, 300, 600];
+// GitHub gives up on a job only after it queued for a quarter of an hour, so a long pause adds nothing but time.
+// The last request keeps its full pause, to outlast a longer shortage.
+const queueDelays = [30, 120, 600];
 // A pause moves by up to a fifth either way, so runs that stopped together do not ask again together.
 const jitter = 0.2;
 export function backoffSeconds(seconds, random = Math.random) {
@@ -281,7 +284,7 @@ export async function planRetry(run, jobs, get) {
       return null;
     for (const j of targets) if ((await cause(j, get, true)) !== noRunner) return null;
     const jobIds = targets.map((j) => j.id).sort((a, b) => a - b);
-    return { jobId: jobIds[0], jobIds, delaySeconds: delays[run.run_attempt - 1], reason: 'hosted runners unavailable' };
+    return { jobId: jobIds[0], jobIds, delaySeconds: queueDelays[run.run_attempt - 1], reason: 'hosted runners unavailable' };
   }
   // A parallel failure of unknown origin must be investigated before anything is repeated.
   if (targets.length !== 1 || !['failure', 'cancelled'].includes(targets[0].conclusion)) return null;
@@ -289,7 +292,7 @@ export async function planRetry(run, jobs, get) {
   if (run.path !== ci && !/^(?:media|(?:build(?:-intel|-windows)?|try-(?:linux|windows)) \(.+\)|wait-for-ci|draft)$/.test(job.name)) return null;
   const reason = await cause(job, get, cancelled);
   if (!reason) return null;
-  return { jobId: job.id, delaySeconds: delays[run.run_attempt - 1], reason };
+  return { jobId: job.id, delaySeconds: (reason === noRunner ? queueDelays : delays)[run.run_attempt - 1], reason };
 }
 
 // How a completed CI run failed, for admission control. The same checks decide whether recovery repeats a run,
@@ -532,7 +535,8 @@ export async function recover(trigger, { get, retry, retryFailed, wait = sleep, 
     const attempt = extra.attempt ?? trigger?.run_attempt ?? null;
     const label = labelOf(job);
     const primary = primaryOf(label);
-    const fallbackLabel = primary ? pairs[primary] : label;
+    // An installer is always built on the system its job names. Only tests may move to another one.
+    const fallbackLabel = primary && trigger.path === ci ? pairs[primary] : (primary ?? label);
     const switches = primary !== null && fallbackLabel !== primary;
     // The job name keeps the primary label, so the attempt tells which runner this attempt used.
     const from = attempt !== 1 && switches ? fallbackLabel : (primary ?? label);

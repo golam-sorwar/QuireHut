@@ -46,7 +46,7 @@ const log = (msg) => (path) => (path.endsWith('/logs') ? '2026-01-01T12:00:01.12
 
 test('an unassigned runner requires a confirmed failure, even with a capacity notice', async () => {
   const jobs = [job, passed, result];
-  deepStrictEqual(await planRetry(run, jobs, unavailable), { jobId: 10, reason: 'hosted runner unavailable', delaySeconds: 120 });
+  deepStrictEqual(await planRetry(run, jobs, unavailable), { jobId: 10, reason: 'hosted runner unavailable', delaySeconds: 30 });
   for (const annotations of [
     [],
     [{ ...capacity, annotation_level: 'notice' }],
@@ -64,10 +64,13 @@ test('only a job that already queued for a machine is repeated after a shorter p
   const at = (n, stopped, get) => planRetry({ ...run, run_attempt: n }, [{ ...stopped, run_attempt: n }], get);
   const lost = () => [{ ...capacity, message: 'An internal server error occurred.' }];
   const download = transfer('Run actions/download-artifact@v8');
-  for (const [i, pause] of [120, 300].entries()) {
-    strictEqual((await at(i + 1, job, unavailable)).delaySeconds, pause);
-    strictEqual((await at(i + 1, job, lost)).delaySeconds, pause);
-    strictEqual((await at(i + 1, download, log('ECONNRESET'))).delaySeconds, pause);
+  for (const [i, [queued, other]] of [
+    [30, 120],
+    [120, 300],
+  ].entries()) {
+    strictEqual((await at(i + 1, job, unavailable)).delaySeconds, queued);
+    strictEqual((await at(i + 1, job, lost)).delaySeconds, other);
+    strictEqual((await at(i + 1, download, log('ECONNRESET'))).delaySeconds, other);
   }
   // CI stops after two repetitions. The third attempt is not repeated.
   strictEqual(await at(3, job, unavailable), null);
@@ -318,11 +321,11 @@ test('retries target the failed job and stop after the third request, even with 
     await recover(state.trigger, state);
     await recover(state.trigger, state);
     // Between two requests recovery looks every 30 seconds whether the repeated run has ended.
-    // CI repeats a commit twice, and each pause stays within a fifth of 120 and 300 seconds.
+    // CI repeats a commit twice, and each pause stays within a fifth of 30 and 120 seconds.
     strictEqual(state.delays.length, 3);
-    ok(state.delays[0] >= 96000 && state.delays[0] <= 144000, String(state.delays[0]));
+    ok(state.delays[0] >= 24000 && state.delays[0] <= 36000, String(state.delays[0]));
     strictEqual(state.delays[1], 30000);
-    ok(state.delays[2] >= 240000 && state.delays[2] <= 360000, String(state.delays[2]));
+    ok(state.delays[2] >= 96000 && state.delays[2] <= 144000, String(state.delays[2]));
     deepStrictEqual(state.posts, [101, 102]);
   }
 });
@@ -397,8 +400,8 @@ test('the exact PR run title recovers missing associations only on the tested me
     let checked = false;
     await recover(s.trigger, {
       ...s,
-      wait(ms) {
-        if (ms !== 30000) {
+      wait() {
+        if (!checked) {
           checked = true;
           change?.(s);
         }
@@ -721,7 +724,7 @@ test('both Mac queues can be recovered together only when every cancellation is 
   deepStrictEqual(await planRetry(run, jobs, confirmed), {
     jobId: 10,
     jobIds: [10, 13],
-    delaySeconds: 120,
+    delaySeconds: 30,
     reason: 'hosted runners unavailable',
   });
   // A change to the page alone is checked by other jobs, which wait in the same queue.
@@ -749,8 +752,8 @@ test('both Mac queues can be recovered together only when every cancellation is 
         if (path.includes('/annotations?')) return confirmed();
         return s.get(path);
       },
-      wait(ms) {
-        if (ms !== 30000 && changed) next = { ...lint, id: 15 };
+      wait() {
+        if (changed) next = { ...lint, id: 15 };
       },
       retry: fail,
       retryFailed(id) {
