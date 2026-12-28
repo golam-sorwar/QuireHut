@@ -15,6 +15,7 @@ import type { Span, Touched } from '@/lib/markdown/text';
 import { combo, mac, pressed } from '@/lib/shortcuts';
 import { isGap, nodeAt, placeOf, plan, type Plan, type Unit } from './draw';
 import * as edits from './edits';
+import { step } from './move';
 import { boxAt, noteText, regionAt, shapeOf, tableAt, type Text as Note } from './shapes';
 
 const props = defineProps<{ desk: Desk; picture: (box: HTMLElement, address: string, alt: string) => void }>();
@@ -484,8 +485,7 @@ function key(e: KeyboardEvent) {
     apply(edits.tab(text(), s, e.shiftKey ? -1 : 1));
   } else if (/^Alt\+Arrow(Up|Down)$/.test(p)) {
     e.preventDefault();
-    const c = lists.moveLines(l, s.start, s.end, e.key === 'ArrowUp' ? -1 : 1);
-    if (c && !tableAt(text(), l.line(s.start))) apply({ change: c });
+    apply(step(text(), s.start, e.key === 'ArrowUp' ? -1 : 1));
   }
   leave = p === 'Escape';
 }
@@ -699,6 +699,8 @@ defineExpose({
   here,
   caret: () => box(d.selection.value.end),
   unitAt,
+  bounds: () => body.value?.getBoundingClientRect(),
+  scroller: () => scroller,
   reveal,
 });
 </script>

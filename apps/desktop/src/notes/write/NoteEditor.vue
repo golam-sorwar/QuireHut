@@ -13,6 +13,7 @@ import NotePreview from '../NotePreview.vue';
 import NoteReminder from '../reminders/NoteReminder.vue';
 import { nameOf, type useDraft } from '../notebook';
 import FinishedText from './FinishedText.vue';
+import LineHandle from './LineHandle.vue';
 import { useInsertMenu } from './insertMenu';
 import { linkedNote } from '../links/follow';
 import { figure } from '../pictures';
@@ -172,6 +173,7 @@ defineExpose({ title: () => heading.value?.focus(), reminder });
           @key="key"
           @follow="follow"
         />
+        <LineHandle v-if="finished" :key="desk.session" :field="finished" />
         <SelectionTools
           v-if="finished"
           ref="tools"
