@@ -7,10 +7,10 @@ import AddToNote from '@/notes/links/AddToNote.vue';
 import { decodeLink, label } from '@/notes/links/place';
 import { notebook } from '@/notes/notebook';
 import { call } from '@/lib/bridge';
-import { activeId } from '@/lib/store';
+import { activeId, openReviewedTable, openTool } from '@/lib/store';
 import { bounds, readTable } from '@/lib/sendTo/linkedTable';
 import { checkedTable, destinations, labels, picturePayload, tableText, type Transfer, type Destination } from '@/lib/sendTo';
-import { reminderInput, rememberOrigin, toWord } from '@/lib/sendTo/route';
+import { apiInput, reminderInput, rememberOrigin, toWord } from '@/lib/sendTo/route';
 const props = defineProps<Transfer>();
 const shown = ref(false),
   busy = ref(false),
@@ -100,8 +100,17 @@ async function run(target: Destination) {
   }
   busy.value = true;
   try {
-    const name = title.value.slice(0, 240);
-    if (target === 'letters') toWord({ name, lettersFrom: props.file });
+    if (target === 'api' && props.file) {
+      openTool('developer-tools', [], { utility: 'api', routeSerial: Date.now() });
+      apiInput.value = { file: props.file, sheet: props.sheet, reading: props.reading };
+    } else if (target === 'spreadsheet') {
+      if (props.openSheet) openTool('data-studio', [await props.openSheet()]);
+      else if (props.records) openReviewedTable(await props.records());
+    } else if (target === 'mock') {
+      props.mock?.();
+    } else {
+      const name = title.value.slice(0, 240);
+      if (target === 'letters') toWord({ name, lettersFrom: props.file });
     else if (target === 'linked' && props.file) {
       const { file, cells, sheet, reading } = props;
       const rows = await selected(true);
@@ -113,7 +122,8 @@ async function run(target: Destination) {
       toWord({ name, rows, place });
     } else if (props.picture) toWord({ name, picture: await chart(), markdown: name });
     else if (hasTable.value) toWord({ name, rows: await selected() });
-    else toWord({ name, markdown: props.markdown?.() ?? props.text?.() ?? '' });
+      else toWord({ name, markdown: props.markdown?.() ?? props.text?.() ?? '' });
+    }
     rememberOrigin(from);
     shown.value = false;
   } catch (e) {

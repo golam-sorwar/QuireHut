@@ -46,7 +46,9 @@ const meant: [RegExp, string[]][] = [
   [/^bank statements?$/, ['pdf-to-excel', 'tables']],
   [/^(?:remove|find|delete) duplicates?(?: rows?)?$|^deduplicate(?: rows?)?$/, ['data-studio']],
   [/^(?:open |view |edit |clean )?(?:excel|csv|tsv|xlsx?|ods|spreadsheets?)$/, ['data-studio']],
-  [/^(?:read|open|view) (?:word|docx?)(?: (?:file|document))?$/, ['office-to-pdf']],
+  [/^(?:read|open|view) (?:word|docx?)(?: (?:file|document))?$/, ['document-studio', 'office-to-pdf']],
+  [/^(?:edit|review|write|suggest(?:ions?)?(?: in| on)?) (?:word|docx?)(?: (?:file|document))?$/, ['document-studio']],
+  [/^(?:write |take |new |open )?(?:notes?|notebook|reminders?)$|^(?:set|add|create) (?:a )?reminders?$/, ['notes']],
   [/^(?:make |draw |create )?(?:charts?|diagrams?|flowcharts?|mermaid|graphs?)$/, ['markdown-studio']],
   [
     /^(?:remove|strip|clear) (?:exif|gps|location|camera metadata)(?: (?:from )?(?:photo|photos|picture|pictures|image|images))?$/,
