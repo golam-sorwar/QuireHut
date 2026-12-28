@@ -16,6 +16,7 @@ const emit = defineEmits<{
   open: [id: string];
   menu: [event: MouseEvent, item: NoteList['notes'][number]];
   organize: [tag: boolean];
+  share: [];
 }>();
 const { books, query, filter, tag, folder, count, shown, finding, searchError, searchMessage, searches } = props.of;
 const { writingSearch, times, find, order, facts } = props.of;
@@ -87,6 +88,7 @@ defineExpose({ focus });
             { name: 'Move to a folder', icon: 'folder', run: () => emit('organize', false) },
             { name: 'Add a tag', icon: 'tag', run: () => emit('organize', true) },
             { name: pinned ? 'Unpin' : 'Pin', icon: 'pin', run: pin },
+            { name: 'Print or export', icon: 'print', run: () => emit('share') },
             { name: 'Move to Deleted', icon: 'trash', run: remove },
           ] as const"
           :key="tool.icon"

@@ -33,7 +33,7 @@ const emit = defineEmits<{
   restore: [];
   save: [];
 }>();
-const { preview, field, format, checklist, insertTable, switchMode } = props.writing;
+const { preview, field, format, look, checklist, insertTable, switchMode } = props.writing;
 const headings = computed<MenuEntry[]>(() => [
   ...[1, 2, 3].map((level) => ({ label: 'Heading ' + level, run: () => format({ do: 'heading', level }) })),
   { label: 'Plain text', divide: true, run: () => format({ do: 'heading', level: 0 }) },
@@ -71,6 +71,11 @@ defineExpose({ focus: () => mode.value?.focus() });
             :on="on('strike')"
             @click="format({ do: 'strike' })"
           />
+        </ToolGroup>
+        <!-- These are also above chosen words, so they are the first to fold. -->
+        <ToolGroup :rank="5" :line="false">
+          <ToolButton name="Underline" icon="underline" combo="Mod+U" :on="on('under')" @click="look('under')" />
+          <ToolButton name="Highlight" icon="highlight" combo="Mod+Shift+H" :on="on('mark')" @click="look('mark')" />
         </ToolGroup>
         <ToolGroup :rank="2">
           <ToolButton name="Bullet list" icon="bullets" @click="format({ do: 'bullets' })" />

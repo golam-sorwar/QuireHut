@@ -110,6 +110,12 @@ fn words(line: &str) -> String {
         rest = after.find(')').map_or("", |end| &after[end + 1..]);
     }
     out.push_str(rest);
+    // A link to a note can have words of its own, which are the ones that are read.
+    while let Some(at) = out.find("[[") {
+        let end = out[at..].find("]]").map_or(out.len(), |n| at + n);
+        let from = out[at..end].find('|').map_or(at + 2, |n| at + n + 1);
+        out.replace_range(at..from, "");
+    }
     let out = out.replace("**", "").replace("[[", "").replace("]]", "");
     let out = out.replace("~~", "").replace("==", "").replace(['*', '`', '|'], " ");
     out.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -159,7 +165,7 @@ fn below(text: &str) -> &str {
 }
 
 /// The words around the first place that has what was searched for, which comes in small letters.
-pub(super) fn hit(text: &str, query: &str) -> Option<String> {
+pub(super) fn hit(title: &str, text: &str, query: &str) -> Option<String> {
     let find = |s: &str| {
         let low = s.to_lowercase();
         low.find(query).map(|at| low[..at].chars().count())
@@ -173,7 +179,17 @@ pub(super) fn hit(text: &str, query: &str) -> Option<String> {
             Some(at) => (clean, at),
             None => (near.trim().to_owned(), find(near.trim())?),
         };
-        let from = at.saturating_sub(30);
+        if near == title.trim() {
+            return None;
+        }
+        // Lists are narrow, so only a few words stand before it, and the first of them is a whole one.
+        // A long word, such as an address, is cut only when it is longer than the room there was.
+        let start = |back: usize| {
+            let from = at.saturating_sub(back);
+            let space = near.chars().skip(from).take(at - from).position(char::is_whitespace);
+            (from == 0).then_some(0).or(space.map(|n| from + n + 1))
+        };
+        let from = start(14).or_else(|| start(30)).unwrap_or_else(|| at.saturating_sub(30));
         let some: String = near.chars().skip(from).take(160).collect();
         Some(if from > 0 { format!("…{some}") } else { some })
     })
@@ -202,6 +218,7 @@ mod tests {
                 "See the map now",
             ),
             ("Rain", "---\ntitle: Rain\n---\n\nVery wet", "Very wet"),
+            ("Way", "by the [[Wall|old wall]] | [[Gate]] [[", "by the old wall Gate"),
             ("Cut", "a [link](never closed", "a link"),
             ("Signs", "](x) one ]( [a", "one"),
         ] {
@@ -233,14 +250,18 @@ mod tests {
 
     #[test]
     fn a_hit_is_shown_with_the_words_around_it() {
-        assert_eq!(hit("one\n- **Two** three", "two").unwrap(), "Two three");
+        assert_eq!(hit("", "one\n- **Two** three", "two").unwrap(), "Two three");
         let long = format!("{} Needle {}", "ab ".repeat(2000), "cd ".repeat(2000));
-        let found = hit(&long, "needle").unwrap();
+        let found = hit("", &long, "needle").unwrap();
         assert!(found.starts_with('…') && found.contains("Needle") && found.chars().count() < 170);
         assert_eq!(
-            hit("[shop](https://a.example/tea)", "example").unwrap(),
+            hit("", "[shop](https://a.example/tea)", "example").unwrap(),
             "[shop](https://a.example/tea)"
         );
-        assert_eq!(hit("one", "two"), None);
+        assert_eq!(hit("", "one", "two"), None);
+        assert_eq!(
+            hit("Tea time", "# Tea time\nSome words about the tea", "tea").unwrap(),
+            "…about the tea"
+        );
     }
 }

@@ -35,12 +35,16 @@ import OrganizeNote from '@/notes/OrganizeNote.vue';
 import { folderOf } from '@/notes/organize';
 import QuietStart from '@/notes/QuietStart.vue';
 import VersionHistory from '@/notes/VersionHistory.vue';
+import ShareNotes from '@/notes/share/ShareNotes.vue';
+import { fresh, own } from '@/notes/templates';
+import { useDropped } from '@/notes/write/dropped';
 import NoteEditor from '@/notes/write/NoteEditor.vue';
 import NoteTools from '@/notes/write/NoteTools.vue';
 import { useWriting } from '@/notes/write/writing';
 
 const props = defineProps<{ id: string; routeSerial?: number; quick?: boolean; newNote?: boolean; noteId?: string }>();
 const of = useNotes();
+const front = useVisible();
 const { books, due, done, query, groups, find, saved, reset } = of;
 const draft = useDraft(props.id, (n) => {
   saved(n);
@@ -235,6 +239,7 @@ const countLabel = computed(() => {
   return planner.value?.loading ? 'Reading tasks…' : tasks + (tasks === 1 ? ' open task' : ' open tasks');
 });
 function switchTo(next: Mode) {
+  sharing.value = undefined;
   if (view.value === next || busy.value || planner.value?.busy) return;
   void run(async () => {
     if (next === 'Notes') {
@@ -266,14 +271,22 @@ function create(event?: MouseEvent) {
   }
   void open(undefined, !!event?.detail);
 }
-function template(title: string, text: string) {
+function template(title: string, text: string, tags: string[] = []) {
   void run(async () => {
     await show();
     reset();
     region.value = 'editor';
     desk.value?.edit(put(0, 0, text));
-    change({ title });
+    draft.tags.value = tags.join(', ');
+    change({ title, tags });
   }, true);
+}
+async function like(id: string) {
+  let from: ReturnType<typeof fresh> | undefined;
+  await run(async () => {
+    from = fresh(await notebook<NoteFile>({ act: 'read', id }));
+  });
+  if (from) template(from.title, from.text, from.tags);
 }
 function daily() {
   const id = books.value?.notes.find((n) => n.title === today())?.id;
@@ -311,7 +324,9 @@ function applyFolder(name: string) {
 }
 function link(raw: string) {
   linkOpen.value = false;
-  if (note.value && note.value.links.length < 100) change({ links: [...note.value.links, raw] });
+  if (!note.value || note.value.links.length >= 100) return false;
+  change({ links: [...note.value.links, raw] });
+  return true;
 }
 const remind = () => void editor.value?.reminder?.open();
 watch(
@@ -378,7 +393,17 @@ function back() {
 }
 
 // ---- menus ----
+/** The notes that are printed or saved in another format. */
+const sharing = shallowRef<{ notes: string[]; pages: boolean }>();
+const share = (pages: boolean, ids?: string[]) =>
+  void run(async () => {
+    const list = ids ?? (note.value?.id ? [note.value.id] : []);
+    if (list.length) sharing.value = { notes: list, pages };
+  });
 const studio: Studio = {
+  like,
+  templates: () => own(books.value?.notes ?? []).map((n) => ({ id: n.id, title: nameOf(n) })),
+  share,
   create: () => create(),
   quick: quickNote,
   history,
@@ -425,9 +450,16 @@ function noteMenu(event: MouseEvent, item: NoteList['notes'][number]) {
   void rowMenu.value?.show(event, all);
 }
 
+useDropped(front, {
+  open: () => view.value === 'Notes' && !!note.value && !preview.value && !sharing.value,
+  run,
+  put: (words) => (writing.field.value?.put ? writing.field.value.put(words) : insert(words)),
+  link,
+  said: (message) => (pasteError.value = message),
+});
 useShortcuts({ save: () => void save(), find: focusSearch });
 watch(() => props.routeSerial, route);
-watch(useVisible(), (on) => {
+watch(front, (on) => {
   if (!on) void save();
   else void lookAgain();
 });
@@ -593,7 +625,7 @@ onBeforeUnmount(() => window.removeEventListener('focus', lookAgain));
         </template>
         <template #toolbar>
           <NoteTools
-            v-if="view === 'Notes'"
+            v-if="view === 'Notes' && !sharing?.pages"
             ref="tools"
             :region="region"
             :note="note"
@@ -613,7 +645,7 @@ onBeforeUnmount(() => window.removeEventListener('focus', lookAgain));
             @save="save()"
           />
           <TaskTools
-            v-else
+            v-else-if="view !== 'Notes'"
             v-model:folder="taskFolder"
             v-model:tag="taskTag"
             v-model:priority="priority"
@@ -638,7 +670,8 @@ onBeforeUnmount(() => window.removeEventListener('focus', lookAgain));
         @open="open"
         @listed="books = $event"
       />
-      <div v-show="view === 'Notes'" class="regions" :data-region="region" :aria-busy="busy">
+      <ShareNotes v-if="sharing" :notes="sharing.notes" :pages="sharing.pages" :visible="front" @close="sharing = undefined" />
+      <div v-show="view === 'Notes' && !sharing?.pages" class="regions" :data-region="region" :aria-busy="busy">
         <p class="sr narrow" role="status">
           {{
             region === 'menu'
@@ -661,6 +694,7 @@ onBeforeUnmount(() => window.removeEventListener('focus', lookAgain));
           @open="open"
           @menu="noteMenu"
           @organize="organizing = $event ? 'tag' : 'folder'"
+          @share="share(true, several.ids.value)"
         />
         <NoteEditor
           ref="editor"
@@ -806,6 +840,21 @@ onBeforeUnmount(() => window.removeEventListener('focus', lookAgain));
   }
   .filter {
     width: 128px;
+  }
+}
+/* The menus need the room up to here. Below, the header gives them a line of their own. */
+@container (max-width:720px) {
+  .modes button {
+    padding: 6px 4px;
+  }
+  .filter {
+    padding-inline: 8px;
+    width: 96px;
+  }
+}
+@container (max-width:640px) {
+  .filter {
+    width: 200px;
   }
 }
 @container (max-width:960px) {

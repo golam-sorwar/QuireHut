@@ -10,6 +10,10 @@ export function small(reference: string): Promise<string> {
   if (!made) {
     made = last.then(() => make(reference)).catch(() => '');
     last = made;
+    // A picture that could not be shown now may be there the next time.
+    void made.then((data) => {
+      if (!data) known.delete(reference);
+    });
     if (known.size >= 600) known.delete(known.keys().next().value!);
     known.set(reference, made);
   }

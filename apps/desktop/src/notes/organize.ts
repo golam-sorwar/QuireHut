@@ -21,6 +21,7 @@ function plain(line: string): string {
     rest = end < 0 ? '' : rest.slice(end + 1);
   }
   return (out + rest)
+    .replace(/\[\[(?:(?!\]\])[^|])*\|/g, '[[')
     .replace(/\*\*|\[\[|\]\]|~~|==/g, '')
     .replace(/[*`|]/g, ' ')
     .trim()

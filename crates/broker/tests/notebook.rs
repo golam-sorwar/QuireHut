@@ -5,10 +5,10 @@ use serde_json::{json, Value};
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
-struct Folder(PathBuf);
+struct Folder(PathBuf, Arc<Mutex<Vec<Event>>>);
 impl Shell for Folder {
     fn pick_folder(&self) -> Option<PathBuf> {
         Some(self.0.clone())
@@ -31,12 +31,15 @@ impl Shell for Folder {
     fn open_website(&self) -> std::io::Result<()> {
         unreachable!()
     }
-    fn emit(&self, _: Event) {}
+    fn emit(&self, event: Event) {
+        self.1.lock().unwrap().push(event);
+    }
 }
 
 struct Book {
     broker: Arc<Broker>,
     folder: PathBuf,
+    events: Arc<Mutex<Vec<Event>>>,
 }
 impl Book {
     fn new(dir: &Path) -> Self {
@@ -48,8 +51,10 @@ impl Book {
             cache: dir.join("cache"),
             version: "test".into(),
         };
-        let broker = Broker::new(Arc::new(Folder(folder.clone())), places).unwrap();
-        Self { broker, folder }
+        let events = Arc::default();
+        let shell = Folder(folder.clone(), Arc::clone(&events));
+        let broker = Broker::new(Arc::new(shell), places).unwrap();
+        Self { broker, folder, events }
     }
     fn ask(&self, ask: Value) -> Result<Value> {
         let command = serde_json::from_value(json!({"do":"notebook","ask":ask})).unwrap();
@@ -209,6 +214,47 @@ fn only_generated_picture_references_work() {
     let note = app.save(&draft("../Outside")).unwrap();
     assert!(app.read(&note).is_ok());
     assert!(!dir.path().join("Outside.md").exists());
+}
+
+#[test]
+fn a_dropped_picture_is_copied_and_anything_else_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = Book::new(dir.path());
+    app.choose();
+    let drop = |name: &str, bytes: &[u8]| {
+        fs::write(dir.path().join(name), bytes).unwrap();
+        app.broker.dropped(vec![dir.path().join(name)]);
+        let last = serde_json::to_value(app.events.lock().unwrap().last().unwrap()).unwrap();
+        let handle = find(&last, "handle").unwrap();
+        (json!({"act":"keepPicture","handle":handle}), dir.path().join(name))
+    };
+    let png = b"\x89PNG\r\n\x1a\nrest";
+    let (ask, from) = drop("Bed.png", png);
+    let kept = app.ask(ask).unwrap();
+    assert!(kept.as_str().unwrap().starts_with("assets/"));
+    assert_eq!(fs::read(app.folder.join(kept.as_str().unwrap())).unwrap(), png);
+    assert_eq!(fs::read(from).unwrap(), png);
+    assert!(app.ask(drop("Words.png", b"<svg onload='x'/>").0).is_err());
+    let mut large = png.to_vec();
+    large.resize((8 << 20) + 1, 0);
+    assert!(app.ask(drop("Large.png", &large).0).is_err());
+    // A file that became another one since it was dropped is not taken.
+    let (ask, from) = drop("Changed.png", png);
+    fs::write(&from, b"\x89PNG\r\n\x1a\nother words").unwrap();
+    assert!(app.ask(ask).is_err());
+    assert!(app.ask(json!({"act":"keepPicture","handle":"/etc/hostname"})).is_err());
+    assert_eq!(fs::read_dir(app.folder.join("assets")).unwrap().count(), 1);
+}
+
+fn find(value: &Value, key: &str) -> Option<Value> {
+    match value {
+        Value::Object(map) => map
+            .get(key)
+            .cloned()
+            .or_else(|| map.values().find_map(|v| find(v, key))),
+        Value::Array(list) => list.iter().find_map(|v| find(v, key)),
+        _ => None,
+    }
 }
 
 #[cfg(unix)]

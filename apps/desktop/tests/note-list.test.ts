@@ -61,6 +61,7 @@ describe('the order of notes', () => {
   it.each([
     ['Trip', '# Trip\n![Picture](assets/a.png)\nSee [the ==map==](map.md) ~~now~~', 'See the map now'],
     ['Rain', '---\ntitle: Rain\n---\n\nVery wet', 'Very wet'],
+    ['Way', 'by the [[Wall|old wall]] | [[Gate]] [[', 'by the old wall Gate'],
     ['Cut', 'a [link](never closed', 'a link'],
     ['Signs', '](x) one ]( [a', 'one'],
   ])('knows %s by its first words', (title, text, line) => expect(glance(title, text)).toBe(line));

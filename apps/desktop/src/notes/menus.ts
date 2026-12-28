@@ -2,6 +2,7 @@ import { native } from '@/lib/bridge';
 import type { WorkAction } from '@/components/work/action';
 import type { useDraft } from './notebook';
 import type { Notes } from './list/notes';
+import { templates } from './templates';
 import type { Writing } from './write/writing';
 
 /** What the menus can do beyond the open note, given by the studio itself. */
@@ -15,7 +16,11 @@ export interface Studio {
   search: () => void;
   picture: () => void;
   place: () => void;
-  template: (title: string, text: string) => void;
+  template: (title: string, text: string, tags?: string[]) => void;
+  /** Begins a new note like one that serves as a template. */
+  like: (id: string) => void;
+  templates: () => { id: string; title: string }[];
+  share: (pages: boolean) => void;
   daily: () => void;
   organize: () => void;
   remind: () => void;
@@ -27,8 +32,8 @@ const login = (s: Studio): WorkAction[] => (native ? [{ label: 'Start at login�
 
 /** The menus above a note. */
 export function noteMenus(
-  { note, desk, dirty, change, save }: ReturnType<typeof useDraft>,
-  { preview, source, switchSource, drawing, format, insert, checklist, addItem, insertTable }: Writing,
+  { note, desk, dirty, change, save, setTags }: ReturnType<typeof useDraft>,
+  { preview, source, switchSource, drawing, format, look, insert, checklist, addItem, insertTable }: Writing,
   { query, searches, saveSearch }: Notes,
   s: Studio,
   views: WorkAction[],
@@ -42,6 +47,8 @@ export function noteMenus(
       { label: 'Open Markdown folder…', icon: 'open', run: s.folder },
       { label: 'Import notes…', icon: 'import', run: () => s.importNotes() },
       ...(s.undoImport() ? [{ label: 'Undo import', run: () => s.importNotes(true) }] : []),
+      { label: 'Print or save as PDF…', icon: 'print', divide: true, run: () => s.share(true), disabled: !note.value },
+      { label: 'Save as Word, web page or other…', icon: 'export', run: () => s.share(false), disabled: !note.value },
       { label: 'Save note', icon: 'save', run: () => save(), disabled: !dirty.value },
     ],
     Edit: [
@@ -74,9 +81,9 @@ export function noteMenus(
         disabled: locked || (!!note.value && note.value.links.length >= 100),
       },
       { label: 'Link a note', icon: 'note', run: () => insert('[['), disabled: locked },
-      { label: 'Meeting note', run: () => s.template('Meeting', '## Agenda\n\n## Decisions\n\n## Actions\n\n- [ ] ') },
-      { label: 'Project plan', run: () => s.template('Project plan', '## Goal\n\n## Steps\n\n- [ ] ') },
+      ...templates.map((t, i) => ({ label: t.name, divide: !i, run: () => s.template(t.title, t.text) })),
       { label: 'Daily page', icon: 'calendar', run: s.daily },
+      ...s.templates().map((t) => ({ label: 'New from “' + t.title + '”', run: () => s.like(t.id) })),
     ],
     Format: [
       { label: 'Bullet list', icon: 'bullets', run: () => format({ do: 'bullets' }), disabled: locked },
@@ -86,6 +93,8 @@ export function noteMenus(
       { label: 'Bold', icon: 'bold', run: () => format({ do: 'strong' }), disabled: locked },
       { label: 'Italic', icon: 'italic', run: () => format({ do: 'emphasis' }), disabled: locked },
       { label: 'Strike through', icon: 'strike', run: () => format({ do: 'strike' }), disabled: locked },
+      { label: 'Underline', icon: 'underline', run: () => look('under'), disabled: locked },
+      { label: 'Highlight', icon: 'highlight', run: () => look('mark'), disabled: locked },
     ],
     Tools: [
       { label: 'Organize note', icon: 'folder', run: s.organize, disabled: !note.value },
@@ -100,6 +109,15 @@ export function noteMenus(
         label: note.value?.pinned ? 'Unpin note' : 'Pin note',
         disabled: !note.value,
         run: () => change({ pinned: !note.value?.pinned }),
+      },
+      {
+        label: 'Use as a template',
+        checked: !!note.value?.tags.includes('template'),
+        disabled: !note.value,
+        run: () => {
+          const tags = note.value?.tags ?? [];
+          setTags((tags.includes('template') ? tags.filter((t) => t !== 'template') : [...tags, 'template']).join(', '));
+        },
       },
       ...login(s),
       { label: 'Move to Deleted', icon: 'trash', disabled: !note.value?.id, run: s.remove },

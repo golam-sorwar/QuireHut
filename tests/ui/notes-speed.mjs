@@ -34,6 +34,8 @@ for (let i = 0; i < count; i++)
     `# Note ${i}\n\nThe ${i % 7 ? 'usual' : 'special'} words of number ${i} stand here, with some more after them.\n\n${i % 5 ? 'Nothing to do.' : `- [ ] Task ${i} 2026-12-${String(1 + (i % 28)).padStart(2, '0')}`}\n${'More text to read. '.repeat(i % 40)}\n`,
   );
 writeFileSync(join(folder, 'Large.md'), large);
+// Files changed in the last two seconds are read again each time, which no notebook of this size is.
+await page.waitForTimeout(2500);
 
 /** Runs something in the page and waits until what it leads to has been drawn. */
 const timed = async (act, done) => {

@@ -5,7 +5,7 @@ import { alerts } from '../reminders/schedule';
 import { notebook, problem, type NoteList } from '../notebook';
 import { factOf, folderOf, glance, groupsOf, inside, ordered, reminderLabel, treeOf, type Order } from '../organize';
 
-export const smart = ['Open tasks', 'Pictures', 'Changed this week'] as const;
+export const smart = ['Open tasks', 'Pictures', 'This week'] as const;
 const isSmart = (label: string) => (smart as readonly string[]).includes(label);
 const isDaily = (n: NoteFile) => /^\d{4}-\d{2}-\d{2}$/.test(n.title);
 

@@ -59,9 +59,13 @@ export function useInsertMenu({ field, desk, items, notes, linked }: Around) {
     chosen.clear();
     if (open.value?.kind !== 'note') return open.value ? items() : [];
     const q = query.value.trim().toLocaleLowerCase(),
+      seen = new Set<string>(),
       found: WorkAction[] = [];
     for (const n of notes()) {
       const name = nameOf(n);
+      // A link holds only the name, so two notes of one name would write the same words.
+      if (seen.has(name)) continue;
+      seen.add(name);
       if (/[[\]|\r\n]/.test(name) || !name.toLocaleLowerCase().includes(q)) continue;
       const item: WorkAction = { label: name, icon: 'note', run: () => {} };
       chosen.set(item, n);

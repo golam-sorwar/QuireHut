@@ -66,7 +66,7 @@ function details() {
         <button type="button" class="btn" :disabled="busy" @click="submit">Add</button>
       </template>
     </div>
-    <div v-if="text.trim()" id="quick-add-found" class="row wrap found" role="status">
+    <div v-if="text.trim()" id="quick-add-found" class="row found" role="status">
       <strong class="clip">{{ entry.title }}</strong>
       <template v-if="understood">
         <span class="fact"><AppIcon name="calendar" :size="14" />{{ day }}</span>
@@ -98,10 +98,16 @@ function details() {
   font-size: 14px;
 }
 .found {
+  flex-wrap: wrap;
   gap: 8px;
+  margin-top: 8px;
   min-height: 32px;
   padding: 0 0 4px 24px;
   font-size: 13px;
+}
+.found > * {
+  flex: none;
+  white-space: nowrap;
 }
 .found strong {
   max-width: 40ch;

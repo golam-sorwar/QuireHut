@@ -62,6 +62,7 @@ defineExpose({ focus: () => box.value?.querySelector<HTMLButtonElement>('button[
       v-for="name in smart"
       :key="name"
       class="row"
+      :title="name === 'This week' ? 'Changed in the last 7 days' : undefined"
       :aria-current="!folder && !tag && filter === name"
       @click="choose(name)"
     >

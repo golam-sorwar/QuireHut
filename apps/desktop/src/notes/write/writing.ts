@@ -67,6 +67,20 @@ export function useWriting({ desk, failed, run }: Around) {
       .catch(() => failed('This cannot be done here. Choose whole lines without a line break inside and try again.'))
       .then(focus);
   }
+  /** Underlines or highlights the chosen words. Markdown Studio has no command for these. */
+  function look(what: 'under' | 'mark') {
+    const editor = desk.value;
+    if (!editor || preview.value) return;
+    if (field.value?.look) {
+      field.value.look(what);
+      return focus();
+    }
+    const { start, end } = editor.selection.value,
+      words = editor.lines.slice(start, end);
+    if (!words.trim() || /[\r\n]/.test(words)) return failed('Choose words within one line first.');
+    editor.edit(put(start, end, what === 'under' ? `<u>${words}</u>` : `==${words}==`));
+    focus();
+  }
   function insert(text: string) {
     const editor = desk.value;
     if (!editor || preview.value) return;
@@ -175,6 +189,7 @@ export function useWriting({ desk, failed, run }: Around) {
     pasteError,
     pasteText,
     format,
+    look,
     insert,
     checklist,
     insertTable,

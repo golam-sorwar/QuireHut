@@ -72,6 +72,14 @@ pub enum NotebookAsk {
     Image {
         reference: String,
     },
+    /// Copies a picture that a person chose or dropped into the notebook.
+    KeepPicture {
+        handle: String,
+    },
+    /// Lets a Markdown session that was made of notes use the pictures of this notebook.
+    Place {
+        session: String,
+    },
     Read {
         id: String,
     },
@@ -531,7 +539,7 @@ impl Book {
                 continue;
             }
             left -= size;
-            if let Some(words) = read_note(path).ok().and_then(|(_, n)| hit(&n.text, query)) {
+            if let Some(words) = read_note(path).ok().and_then(|(_, n)| hit(&n.title, &n.text, query)) {
                 let facts = results.facts.get_or_insert_default();
                 facts.entry(note.id.clone()).or_default().hit = Some(words);
             }
@@ -744,8 +752,12 @@ fn asset(folder: &Path, data: &str) -> Result<String> {
     if bytes.len() > PICTURE || prefix != format!("data:image/{ext};base64") {
         return Err(FfError::invalid("Check the picture type and size."));
     }
+    keep_picture(folder, &bytes, ext)
+}
+
+fn keep_picture(folder: &Path, bytes: &[u8], ext: &str) -> Result<String> {
     let dir = subfolder(folder, "assets")?;
-    let path = write_file(&dir, &format!("{}.{ext}", ff_jobs::id()), &bytes, None)?;
+    let path = write_file(&dir, &format!("{}.{ext}", ff_jobs::id()), bytes, None)?;
     let name = path.file_name().and_then(|s| s.to_str()).ok_or(FfError::InputChanged)?;
     Ok(format!("assets/{name}"))
 }
@@ -825,6 +837,20 @@ impl Broker {
             NotebookAsk::Delete { id, revision } => to_json(book.move_note(&id, Some(&revision))?),
             NotebookAsk::Restore { id } => to_json(book.move_note(&id, None)?),
             NotebookAsk::Asset { data } => to_json(asset(&book.folder, &data)?),
+            NotebookAsk::KeepPicture { handle } => {
+                let file = self.file(&handle)?;
+                file.identity.check(&file.path)?;
+                if file.identity.len > PICTURE as u64 {
+                    return Err(FfError::invalid("Use a picture up to 8 MiB."));
+                }
+                let mut bytes = Vec::new();
+                File::open(&file.path)?
+                    .take(PICTURE as u64 + 1)
+                    .read_to_end(&mut bytes)?;
+                file.identity.check(&file.path)?;
+                to_json(keep_picture(&book.folder, &bytes, picture_extension(&bytes)?)?)
+            }
+            NotebookAsk::Place { session } => to_json(self.place_notes(&session, &book.folder)?),
             NotebookAsk::Image { reference } => to_json(image_data(&book.folder, &reference)?),
         }
     }
