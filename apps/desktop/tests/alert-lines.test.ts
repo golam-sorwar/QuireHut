@@ -143,6 +143,79 @@ describe('alerts of tasks with the same title', () => {
   });
 });
 
+describe('a line that is written anew while its alert waits', () => {
+  const line = '- [ ] Call mum 2099-01-05 15:00',
+    around = (s: string) => `Words\n${s}\n- [ ] Post 2099-02-01 09:00\n`;
+  /** Saves these texts of the line one after the other, as the note does at each pause. */
+  const through = async (...texts: string[]) => {
+    for (let i = 1; i < texts.length; i++) await matchTasks(note(around(texts[i]!)), { before: note(around(texts[i - 1]!)) });
+  };
+  beforeEach(async () => {
+    saved = [alert('1', 'Call mum', '2099-01-05'), alert('2', 'Post', '2099-02-01', { time: '09:00' })];
+    await check();
+  });
+  const first = () => saved.find((r) => r.id === 'task-1');
+  it('rests while there is no date, and rings for the next one', async () => {
+    await through(line, '- [ ] Call mum');
+    expect(first()).toMatchObject({ state: 'done', title: 'Call mum' });
+    await through('- [ ] Call mum', '- [ ] Call mum 2099-01-06 15:00');
+    expect(first()).toMatchObject({ state: 'waiting', date: '2099-01-06', time: '15:00', laterUntil: null });
+    expect(saved).toHaveLength(2);
+    expect(saved.find((r) => r.id === 'task-2')).toMatchObject({ state: 'waiting', date: '2099-02-01' });
+  });
+  it('rings again for the same date, also after a restart and when the task was named anew meanwhile', async () => {
+    await through(line, '- [ ] Call mum');
+    alerts.value = [];
+    await check();
+    await through('- [ ] Call mum', '- [ ] Call grandmother', '- [ ] Call grandmother 2099-01-05 15:00');
+    expect(first()).toMatchObject({ state: 'waiting', title: 'Call grandmother', date: '2099-01-05', laterUntil: null });
+  });
+  it('rests for good when nothing else is written, or the task is ticked', async () => {
+    await through(line, '- [ ] Call mum', '- [x] Call mum');
+    expect(first()!.state).toBe('done');
+    // Another task with its title was there all the time, with a date nobody asked to be reminded of.
+    const two = '- [ ] Call mum\n- [ ] Call mum 2099-03-01';
+    await through(two, two + ' ');
+    expect(first()!.state).toBe('done');
+  });
+  it('does not wake one that was finished', async () => {
+    saved = [alert('1', 'Call mum', '2099-01-05', { state: 'done' })];
+    await check();
+    await through('- [ ] Call mum', '- [ ] Call mum 2099-01-06 15:00');
+    expect(brief()).toEqual(['1 2099-01-05 done']);
+  });
+  it('goes with a title and a date that change in one save', async () => {
+    await through(line, '- [ ] Call mum now 2099-01-06 16:00');
+    expect(first()).toMatchObject({ state: 'waiting', title: 'Call mum now', date: '2099-01-06', time: '16:00' });
+    // One that went and another somewhere else are two tasks.
+    const [before, after] = ['- [ ] Call mum now 2099-01-06 16:00\n\nmore\n', '\nmore\n- [ ] Buy milk 2099-01-09 10:00\n\n'];
+    await matchTasks(note(after), { before: note(before) });
+    expect(first()).toMatchObject({ title: 'Call mum now', date: '2099-01-06' });
+  });
+  it('is right at the end wherever the person pauses while writing', async () => {
+    // Every letter goes and comes one by one.
+    const bare = '- [ ] Call mum';
+    const steps: string[] = [];
+    for (let n = line.length; n >= bare.length; n--) steps.push(line.slice(0, n));
+    const next = '- [ ] Call mum 2099-01-16 17:30';
+    for (let n = bare.length + 1; n <= next.length; n++) steps.push(next.slice(0, n));
+    let seed = 7;
+    const random = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+    const wrong: string[][] = [];
+    for (let round = 0; round < 60; round++) {
+      saved = [alert('1', 'Call mum', '2099-01-05'), alert('2', 'Post', '2099-02-01', { time: '09:00' })];
+      await check();
+      const share = round / 60;
+      const pauses = steps.filter((_, i) => i === 0 || i === steps.length - 1 || random() < share);
+      await through(...pauses);
+      const r = first()!;
+      if ([r.state, r.title, r.date, r.time].join() !== 'waiting,Call mum,2099-01-16,17:30')
+        wrong.push([r.state, r.date, ...pauses]);
+    }
+    expect(wrong[0]).toBeUndefined();
+  });
+});
+
 describe('a tick that is taken back', () => {
   const day = shift(today(), 1);
   it('brings the alert back with Undo, and ends it again with Redo', async () => {

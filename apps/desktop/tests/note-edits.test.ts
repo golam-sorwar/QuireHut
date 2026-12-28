@@ -14,6 +14,7 @@ import {
   type Pending,
   type Result,
 } from '@/notes/write/edits';
+import { parse, shownText } from '@/lib/markdown/inline';
 import * as tables from '@/lib/markdown/table';
 import { noteText, regionAt, shapeOf, type Text } from '@/notes/write/shapes';
 
@@ -317,6 +318,30 @@ describe('a pipe in code in a table', () => {
     examples([[row('| `‸c \\| d‸` | last |'), row('| ‸c \\| d‸ | last |')]], (n) => run(n, (t, s) => format(t, s, 'code')));
     examples([[row('| `x‸y` | keep |'), row('| `x\\|‸y` | keep |')]], type('|'));
     examples([[row('| `x‸y` | keep |'), row('| `x\\a‸y` | keep |')]], type('\\a'));
+  });
+  it('keeps the cell whole when a backslash comes before the pipe', () => {
+    examples([[row('| `a‸\\|b` | keep |'), row('| `a\\‸`\\|`b` | keep |')]], type('\\'));
+    examples([[row('| `a\\‸` | keep |'), row('| `a\\`\\|‸ | keep |')]], type('|'));
+    examples([[row('| `a\\x‸\\|b` | keep |'), row('| `a\\‸`\\|`b` | keep |')]], (n) => run(n, (t, s) => back(t, s)));
+    examples([[row('| `a\\‸xy‸\\|b` | keep |'), row('| `a\\‸`\\|`b` | keep |')]], (n) => run(n, (t, s) => typeText(t, s, '')));
+  });
+  it('keeps the cell and every letter whatever is written into code in it', () => {
+    const next = random(11),
+      parts = ['a', '\\', '\\|', 'b c', '|'],
+      wrong: string[] = [];
+    for (let k = 0; k < 1500; k++) {
+      let n: Note = { text: row('| `x` | keep |'), start: 0, end: 0 };
+      n.start = n.end = n.text.indexOf('x') + 1;
+      let words = 'x';
+      for (let turn = 0; turn < 5; turn++) {
+        const add = parts[Math.floor(next() * parts.length)]!;
+        n = type(add)(n);
+        words += add;
+      }
+      const own = cells(n);
+      if (own.length !== 2 || own[1] !== 'keep' || shownText(parse(own[0]!, true)) !== words) wrong.push(words + ' → ' + n.text);
+    }
+    expect(wrong[0]).toBeUndefined();
   });
   it('is one letter for the cursor and for deleting', () => {
     const text = row('| `x \\| y` | keep |');

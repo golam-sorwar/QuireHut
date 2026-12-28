@@ -1,6 +1,7 @@
 //! Markdown in one user-chosen folder. Only IDs and relative references to pasted pictures leave the broker.
 mod facts;
 mod import;
+mod moves;
 mod preferences;
 mod relink;
 mod versions;
@@ -171,6 +172,7 @@ struct Book {
     moved: Vec<(String, String)>,
     /// The same for as long as the notebook is open, for a page that still asks with the first one.
     known: HashMap<String, String>,
+    moves: moves::Moves,
 }
 
 #[derive(Default, Serialize)]
@@ -555,6 +557,7 @@ impl Book {
             unread: 0,
             moved: vec![],
             known: HashMap::new(),
+            moves: Default::default(),
         }
     }
 
@@ -804,7 +807,7 @@ impl Book {
             note.id = ff_jobs::id();
         }
         if first {
-            relink::point(&mut note.links, &before, &note.id);
+            relink::point(&mut note.links, &HashMap::from([(before.clone(), note.id.clone())]));
         }
         let bytes = encoded(&note)?;
         let existing = self
@@ -831,6 +834,9 @@ impl Book {
         } else {
             vec![]
         };
+        if first {
+            self.moves.announce(&self.folder, &before, &note.id);
+        }
         old.id = note.id.clone();
         // Commit the typed text first. If renaming is interrupted the old name still holds every edit.
         let mut saved = match self.replace_note(&old, prior, &bytes, &identity) {
@@ -852,11 +858,7 @@ impl Book {
         if (note.title != old.title || recovery_id(&path, identity.len).is_some()) && name != prior {
             saved = place_file(&saved, &self.folder, &name, Conflict::Number)?;
         }
-        let saved = self.written(saved, &note);
-        if first {
-            self.point_links(&before, &note.id);
-        }
-        saved
+        self.written(saved, &note)
     }
 
     /// Another program can write right after this one. Its words must not pass for the ones that were saved.
@@ -947,7 +949,7 @@ impl Broker {
                 return to_json(());
             };
             let mut active = self.notebook.0.lock().unwrap_or_else(|e| e.into_inner());
-            let mut book = Book::new(fs::canonicalize(chosen)?);
+            let mut book = self.open_book(fs::canonicalize(chosen)?);
             let listing = book.list("")?;
             settings::write(&config, &book.folder)?;
             *active = Some(book);
@@ -961,7 +963,7 @@ impl Broker {
                 }
                 return Err(FfError::invalid("Choose where to keep your notes."));
             };
-            let mut book = Book::new(folder);
+            let mut book = self.open_book(folder);
             if !matches!(ask, NotebookAsk::List {} | NotebookAsk::Search { .. }) {
                 book.list("")?;
             }
@@ -1011,9 +1013,7 @@ impl Broker {
             NotebookAsk::Place { session } => to_json(self.place_notes(&session, &book.folder)?),
             NotebookAsk::Image { reference } => to_json(image_data(&book.folder, &reference)?),
         };
-        for (from, to) in std::mem::take(&mut book.moved) {
-            self.follow_note(&from, &to);
-        }
+        self.follow(book);
         drop(active);
         if let Some((session, text)) = session {
             self.saved_note(&session, &text)

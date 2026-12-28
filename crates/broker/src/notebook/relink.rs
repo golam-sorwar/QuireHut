@@ -58,15 +58,18 @@ fn renamed(text: &str, from: &str, to: &str) -> Option<String> {
     any.then_some(out)
 }
 
+/// The link in a line of the header that says which note it means.
+fn aimed(raw: &str) -> Option<serde_json::Value> {
+    let link: serde_json::Value = serde_json::from_str(raw).ok()?;
+    (link["version"] == 1 && link["note"].is_string()).then_some(link)
+}
 /// Lets links that say in the header which note they mean go to its new id.
-pub(super) fn point(links: &mut [String], from: &str, to: &str) -> bool {
+pub(super) fn point(links: &mut [String], ids: &HashMap<String, String>) -> bool {
     let mut any = false;
-    for raw in links.iter_mut().filter(|raw| raw.contains(from)) {
-        let Ok(mut link) = serde_json::from_str::<serde_json::Value>(raw) else {
-            continue;
-        };
-        if link["version"] == 1 && link["note"] == from {
-            link["note"] = to.into();
+    for raw in links {
+        let Some(mut link) = aimed(raw) else { continue };
+        if let Some(to) = link["note"].as_str().and_then(|from| ids.get(from)) {
+            link["note"] = to.as_str().into();
             *raw = link.to_string();
             any = true;
         }
@@ -76,17 +79,18 @@ pub(super) fn point(links: &mut [String], from: &str, to: &str) -> bool {
 
 impl Book {
     /// After its first save a note has another id. A link that cannot be changed now still finds the note by its title.
-    pub(super) fn point_links(&mut self, from: &str, to: &str) {
-        let named = |e: &Entry| !e.deleted && e.preview.links.iter().any(|raw| raw.contains(from));
+    /// One look over the notebook serves all notes that got one.
+    pub(super) fn point_links(&mut self, moved: &HashMap<String, String>) {
+        let aims = |raw: &String| aimed(raw).is_some_and(|l| l["note"].as_str().is_some_and(|n| moved.contains_key(n)));
         let ids: Vec<String> = self
             .cache
             .iter()
-            .filter(|(id, e)| *id != to && named(e))
+            .filter(|(_, e)| !e.deleted && e.preview.links.iter().any(aims))
             .map(|(id, _)| id.clone())
             .collect();
         for id in ids {
             if let Ok((_, _, mut note)) = self.current(&id) {
-                if point(&mut note.links, from, to) {
+                if point(&mut note.links, moved) {
                     let _ = self.save(note);
                 }
             }
