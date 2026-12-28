@@ -9,6 +9,7 @@ import SendTo from '@/components/work/SendTo.vue';
 import ToolButton from '@/components/work/ToolButton.vue';
 import ToolGroup from '@/components/work/ToolGroup.vue';
 import ToolRow from '@/components/work/ToolRow.vue';
+import type { Look } from '@/lib/markdown/inline';
 import { nameOf } from '../notebook';
 import type { Writing } from './writing';
 /** The tools above the open note. */
@@ -32,11 +33,13 @@ const emit = defineEmits<{
   restore: [];
   save: [];
 }>();
-const { preview, format, checklist, insertTable, switchMode } = props.writing;
+const { preview, field, format, checklist, insertTable, switchMode } = props.writing;
 const headings = computed<MenuEntry[]>(() => [
   ...[1, 2, 3].map((level) => ({ label: 'Heading ' + level, run: () => format({ do: 'heading', level }) })),
   { label: 'Plain text', divide: true, run: () => format({ do: 'heading', level: 0 }) },
 ]);
+/** Whether the words at the cursor look like this. The source does not say it. */
+const on = (look: Look) => field.value?.looks?.has(look);
 const mode = useTemplateRef<HTMLButtonElement>('mode');
 defineExpose({ focus: () => mode.value?.focus() });
 </script>
@@ -59,9 +62,15 @@ defineExpose({ focus: () => mode.value?.focus() });
       <template v-if="!preview">
         <ToolGroup :rank="1">
           <DropMenu label="Heading" icon="heading" :items="headings" />
-          <ToolButton name="Bold" icon="bold" combo="Mod+B" @click="format({ do: 'strong' })" />
-          <ToolButton name="Italic" icon="italic" combo="Mod+I" @click="format({ do: 'emphasis' })" />
-          <ToolButton name="Strike through" icon="strike" combo="Mod+Shift+X" @click="format({ do: 'strike' })" />
+          <ToolButton name="Bold" icon="bold" combo="Mod+B" :on="on('strong')" @click="format({ do: 'strong' })" />
+          <ToolButton name="Italic" icon="italic" combo="Mod+I" :on="on('em')" @click="format({ do: 'emphasis' })" />
+          <ToolButton
+            name="Strike through"
+            icon="strike"
+            combo="Mod+Shift+X"
+            :on="on('strike')"
+            @click="format({ do: 'strike' })"
+          />
         </ToolGroup>
         <ToolGroup :rank="2">
           <ToolButton name="Bullet list" icon="bullets" @click="format({ do: 'bullets' })" />
@@ -72,7 +81,7 @@ defineExpose({ focus: () => mode.value?.focus() });
           <ToolButton name="Link a place" icon="link" :disabled="note.links.length >= 100" @click="emit('place')" />
           <ToolButton name="Insert picture" icon="image" @click="emit('picture')" />
           <ToolButton name="Insert table" icon="table" @click="insertTable" />
-          <ToolButton name="Code" icon="code" combo="Mod+E" @click="format({ do: 'code' })" />
+          <ToolButton name="Code" icon="code" combo="Mod+E" :on="on('code')" @click="format({ do: 'code' })" />
         </ToolGroup>
       </template>
       <ToolGroup>

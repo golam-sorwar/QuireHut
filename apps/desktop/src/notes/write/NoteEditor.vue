@@ -1,14 +1,22 @@
 <script setup lang="ts">
-import { computed, ref, useTemplateRef } from 'vue';
+import { computed, ref, shallowRef, useTemplateRef } from 'vue';
 import type { NoteFile } from '@/bindings/NoteFile';
 import AppIcon from '@/components/AppIcon.vue';
 import EmptyScreen from '@/components/work/EmptyScreen.vue';
 import NoticeLine from '@/components/work/NoticeLine.vue';
+import type { WorkAction } from '@/components/work/action';
+import InsertMenu from '@/components/work/InsertMenu.vue';
+import type { Leaf } from '@/lib/markdown/inline';
 import SourceEditor from '@/markdown/SourceEditor.vue';
 import NoteLinks from '../links/NoteLinks.vue';
 import NotePreview from '../NotePreview.vue';
 import NoteReminder from '../reminders/NoteReminder.vue';
 import { nameOf, type useDraft } from '../notebook';
+import FinishedText from './FinishedText.vue';
+import { useInsertMenu } from './insertMenu';
+import { linkedNote } from '../links/follow';
+import { figure } from '../pictures';
+import SelectionTools from './SelectionTools.vue';
 import type { Writing } from './writing';
 /** The open note: its title, its tags, the text and what it is linked with. */
 const props = defineProps<{
@@ -18,16 +26,91 @@ const props = defineProps<{
   deleted?: NoteFile;
   busy: boolean;
 }>();
-const emit = defineEmits<{ open: [id: string]; leave: []; due: [ids: string[]]; done: [ids: string[]] }>();
+const emit = defineEmits<{
+  open: [id: string];
+  leave: [];
+  picture: [];
+  place: [];
+  remind: [];
+  due: [ids: string[]];
+  done: [ids: string[]];
+}>();
 const { note, desk, change, save, copied, failure, tags, setTags } = props.draft;
-const { preview, field, focus, pasteError, paste, addItem, switchMode } = props.writing;
+const {
+  preview,
+  source: raw,
+  field,
+  focus,
+  pasteError,
+  paste,
+  addItem,
+  switchMode,
+  format,
+  checklist,
+  insertTable,
+  insertBlock,
+  drawing,
+} = props.writing;
 const heading = useTemplateRef<HTMLInputElement>('heading');
 const links = ref<InstanceType<typeof NoteLinks> | null>(null);
 const reminder = ref<InstanceType<typeof NoteReminder> | null>(null);
 const source = (el: unknown) => (field.value = el as InstanceType<typeof SourceEditor> | null);
+const finished = shallowRef<InstanceType<typeof FinishedText> | null>(null);
+const page = (el: unknown) => (field.value = finished.value = el as InstanceType<typeof FinishedText> | null);
+const pictures = computed(() => (desk.value ? figure() : undefined));
+
+// ---- what "/" and "[[" offer ----
+const offers = (): WorkAction[] => [
+  ...[1, 2, 3].map((level): WorkAction => ({
+    label: 'Heading ' + level,
+    icon: 'heading',
+    run: () => format({ do: 'heading', level }),
+  })),
+  { label: 'Bullet list', icon: 'bullets', run: () => format({ do: 'bullets' }) },
+  { label: 'Numbered list', icon: 'numbers', run: () => format({ do: 'numbers' }) },
+  { label: 'Checklist', icon: 'checklist', run: checklist },
+  { label: 'Table', icon: 'table', run: insertTable },
+  { label: 'Picture', icon: 'image', run: () => emit('picture') },
+  { label: 'Drawing', icon: 'pen', run: () => (drawing.value = true) },
+  { label: 'Code', icon: 'code', run: () => insertBlock('```\n\n```', 4) },
+  { label: 'Line across the page', icon: 'minus', run: () => insertBlock('---\n\n') },
+  { label: 'Link a note', icon: 'note', run: () => finished.value?.put('[[') },
+  { label: 'Link a place', icon: 'link', run: () => emit('place') },
+  { label: 'Remind me', icon: 'bell', run: () => emit('remind') },
+];
+const {
+  open: menu,
+  query,
+  list,
+  pick,
+  close,
+} = useInsertMenu({
+  field: finished,
+  desk: () => desk.value,
+  items: offers,
+  notes: () => props.notes.filter((n) => n.id !== note.value?.id),
+  linked: (n) => links.value?.pick(n),
+});
+const insertMenu = useTemplateRef<InstanceType<typeof InsertMenu>>('insertMenu'),
+  tools = useTemplateRef<InstanceType<typeof SelectionTools>>('tools');
+/** Opens another note. Addresses are never followed out of a notebook. */
+function follow(leaf: Leaf) {
+  const to = leaf.kind === 'note' && note.value ? linkedNote(leaf.to ?? '', note.value, props.notes) : undefined;
+  if (to) emit('open', to.id);
+}
 const name = computed(() => (note.value ? nameOf(note.value) : props.deleted ? 'Deleted note' : 'Note'));
 function key(e: KeyboardEvent) {
-  links.value?.key(e);
+  if (raw.value) links.value?.key(e);
+  else if (menu.value && !e.isComposing && insertMenu.value?.key(e)) e.preventDefault();
+  else if (e.key === 'Escape' && !e.isComposing && (close() || tools.value?.close())) e.preventDefault();
+  else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k' && desk.value) {
+    const s = desk.value.selection.value;
+    if (s.end > s.start && tools.value) {
+      e.preventDefault();
+      e.stopPropagation();
+      tools.value.ask();
+    }
+  }
   if (e.defaultPrevented) return;
   if (e.key === 'Escape' && !e.isComposing && !desk.value?.extras.value.length) {
     e.preventDefault();
@@ -37,7 +120,7 @@ function key(e: KeyboardEvent) {
 defineExpose({ title: () => heading.value?.focus(), reminder });
 </script>
 <template>
-  <article :inert="busy" :aria-label="name">
+  <article :inert="busy" :aria-label="name" data-scroll :class="{ raw }">
     <template v-if="note && desk">
       <NoticeLine
         v-if="copied"
@@ -49,7 +132,7 @@ defineExpose({ title: () => heading.value?.focus(), reminder });
         v-if="failure"
         tone="failed"
         :message="failure + '. Your draft is still here. Try Save again or make a copy.'"
-        :action="{ label: 'Save as new note', run: () => save(true) }"
+        :action="{ label: 'Save as new note', run: () => void save(true).then(focus) }"
       />
       <NoticeLine
         v-if="pasteError"
@@ -79,6 +162,26 @@ defineExpose({ title: () => heading.value?.focus(), reminder });
     <NoteReminder ref="reminder" :note="note ?? null" :save="save" @due="emit('due', $event)" @done="emit('done', $event)" />
     <template v-if="note && desk">
       <NotePreview v-if="preview" :key="desk.session" :desk="desk" @edit="switchMode" />
+      <template v-else-if="!raw">
+        <FinishedText
+          :ref="page"
+          :key="desk.session"
+          :desk="desk"
+          :picture="pictures!"
+          @pasted="paste"
+          @key="key"
+          @follow="follow"
+        />
+        <SelectionTools
+          v-if="finished"
+          ref="tools"
+          :field="finished"
+          :selection="desk.selection.value"
+          :off="!!menu"
+          @follow="follow"
+        />
+        <InsertMenu v-if="menu" ref="insertMenu" :items="list" :query="query" :place="menu.place" @pick="pick" />
+      </template>
       <SourceEditor
         v-else
         :ref="source"
@@ -109,6 +212,7 @@ defineExpose({ title: () => heading.value?.focus(), reminder });
       :desk="desk"
       :note="note"
       :save="save"
+      :quiet="!raw"
       @open="emit('open', $event)"
       @focus="focus()"
       @links="change({ links: $event })"
@@ -166,7 +270,8 @@ input::placeholder {
   font-size: 12px;
   visibility: hidden;
 }
-.source:focus-within + .add-item + .leave {
+.source:focus-within + .add-item + .leave,
+.finished:focus + .add-item + .leave {
   visibility: visible;
 }
 .deleted h2 {
@@ -180,6 +285,13 @@ article > :deep(.remind > .btn) {
   border-radius: 100px;
   background: var(--warn-tint);
   color: var(--warn);
+}
+article > :deep(.finished) {
+  flex: 1 0 auto;
+  min-height: 160px;
+  margin: 8px 24px 0;
+  font-size: 15px;
+  line-height: 1.65;
 }
 article > :deep(.source) {
   min-height: 128px;

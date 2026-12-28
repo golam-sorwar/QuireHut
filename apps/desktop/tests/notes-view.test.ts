@@ -40,6 +40,8 @@ const saves: NoteFile[] = [];
 let list: NoteFile[], deleted: NoteFile[];
 const cleanup: (() => void)[] = [];
 beforeEach(() => {
+  // These tests write into the source. What the finished look does is in notes-finished.test.ts.
+  localStorage.setItem('quirehut-studio-layout', JSON.stringify({ 'notes.source': true }));
   list = [note];
   deleted = [];
   saves.length = 0;

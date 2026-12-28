@@ -18,6 +18,8 @@ export default async function reminderRestart(a) {
   await a.answer(notes);
   await enter('Choose a folder');
   await enter('New note');
+  await enter('View');
+  await enter('Show source');
   await p.locator('textarea[aria-label="Markdown source"]').waitFor();
   await k.type('Pack the test folder');
   await p.getByLabel('Title', { exact: true }).fill('Classroom');

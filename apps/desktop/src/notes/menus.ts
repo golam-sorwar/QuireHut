@@ -28,7 +28,7 @@ const login = (s: Studio): WorkAction[] => (native ? [{ label: 'Start at loginâ€
 /** The menus above a note. */
 export function noteMenus(
   { note, desk, dirty, change, save }: ReturnType<typeof useDraft>,
-  { preview, drawing, format, insert, checklist, addItem, insertTable }: Writing,
+  { preview, source, switchSource, drawing, format, insert, checklist, addItem, insertTable }: Writing,
   { query, searches, saveSearch }: Notes,
   s: Studio,
   views: WorkAction[],
@@ -49,7 +49,17 @@ export function noteMenus(
       { label: 'Redo', icon: 'redo', run: () => desk.value?.redo(), disabled: !desk.value?.redoable.value },
       { label: 'Search notes', icon: 'search', run: s.search },
     ],
-    View: views,
+    View: [
+      ...views,
+      {
+        label: 'Show source',
+        icon: 'code',
+        divide: true,
+        checked: source.value,
+        run: () => void switchSource(),
+        disabled: !note.value,
+      },
+    ],
     Insert: [
       { label: 'Checklist', icon: 'checklist', run: checklist, disabled: locked },
       { label: 'Add an item', icon: 'plus', run: addItem, disabled: !note.value },

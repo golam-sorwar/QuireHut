@@ -23,6 +23,10 @@ export default async function quickNote({ page, view, post, home, answer, shot }
   await answer(folder);
   await page.keyboard.press('Escape');
   await quick.waitFor({ state: 'detached' });
+  await view().getByLabel('Note text', { exact: true }).waitFor();
+  assert.ok(await view().getByRole('checkbox', { name: 'Prepare handouts' }).isVisible());
+  await enter('View');
+  await enter('Show source');
   await view().getByLabel('Markdown source', { exact: true }).waitFor();
   await enter('Link a place');
   const link = page.getByRole('dialog', { name: 'Link a place' });

@@ -75,7 +75,8 @@ if (studiosOnly) {
       await view().getByRole('button', { name: 'Choose a folder', exact: true }).click();
       await view().getByRole('button', { name: 'New note', exact: true }).click();
       await view().getByLabel('Title', { exact: true }).fill('Garden plan');
-      await view().getByLabel('Markdown source', { exact: true }).fill('# Garden plan\n\n- [x] Measure beds\n- [ ] Order seeds\n');
+      await view().getByLabel('Note text', { exact: true }).click();
+      await page.keyboard.insertText('- [x] Measure beds\n- [ ] Order seeds\n');
       for (const [width, height] of sizes) {
         await page.setViewportSize({ width, height });
         await shot(`notes-${theme}-${width}x${height}`);

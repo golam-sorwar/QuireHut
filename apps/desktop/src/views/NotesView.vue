@@ -425,7 +425,8 @@ onMounted(() => start());
         @put="
           (item) => {
             drawing = false;
-            insert('\n' + written(item).replace('\u0001', '') + '\n');
+            const words = written(item).replace('\u0001', '');
+            if (!writing.insertBlock(words)) insert('\n' + words + '\n');
           }
         "
       />
@@ -577,6 +578,9 @@ onMounted(() => start());
           :deleted="deleted"
           :busy="busy"
           @open="open"
+          @picture="pictureInput?.click()"
+          @place="linkOpen = true"
+          @remind="remind"
           @leave="tools?.focus()"
           @due="due = $event"
           @done="done = $event"

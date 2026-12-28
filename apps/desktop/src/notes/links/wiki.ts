@@ -137,5 +137,5 @@ export function useWiki(props: LinkedNote, update: (links: string[]) => void, fo
     else return;
     e.preventDefault();
   }
-  return { targets, sources, matches, selected, select, key };
+  return { targets, sources, matches, selected, select, key, pick: (item: NoteFile) => (picked = item) };
 }
