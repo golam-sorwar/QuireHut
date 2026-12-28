@@ -45,6 +45,22 @@ export default async function apiFirst({ page, view, tool, press, shot }) {
   await field('Header 1 value').fill('synthetic-entered');
   await press('Send request');
   await field('Response body').getByText('Ruler').waitFor();
+
+  // With a mark on every section they still share one line, and the narrowest window keeps "Stop server" in reach.
+  await section('Query');
+  await press('Add parameter');
+  await section('Checks');
+  await press('Add check');
+  await section('Before and after');
+  await press('Use this value later');
+  await section('Notes');
+  await field('Request description').fill('Adds one product.');
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const lines = await view().getByRole('group', { name: 'Request sections' }).getByRole('button')
+    .evaluateAll((all) => new Set(all.map((one) => Math.round(one.getBoundingClientRect().top))).size);
+  assert.equal(lines, 1, 'The request sections stay on one line');
+  await page.setViewportSize({ width: 512, height: 320 });
+  await shot('api-first-narrow');
   await press('Stop server');
   await view().getByText('Server stopped').waitFor();
 }

@@ -2,7 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import ApiStudio from '@/components/devtools/api/ApiWorkspace.vue';
 import RunChart from '@/components/devtools/api/RunChart.vue';
-import { question, readSchema } from '@/components/devtools/api/schema';
+import { placeField, question, readSchema } from '@/components/devtools/api/schema';
 import * as bridge from '@/lib/bridge';
 
 beforeEach(() => localStorage.clear());
@@ -68,6 +68,21 @@ it('turns what a server says about itself into fields that can be put into a req
   for (const wrong of ['', '{}', '[1]', '{"errors":[{"message":"off"}]}', '{"data":{"__schema":{"types":5}}}'])
     expect(readSchema(wrong), wrong).toBeNull();
 });
+it('finds the place of a new field in a question', () => {
+  const put = (source: string, field = 'b') => {
+    const at = source.indexOf('|');
+    const text = source.replace('|', '');
+    const place = placeField(text, at, at, field);
+    return text.slice(0, place.from) + place.text + '|' + place.tail + text.slice(place.to);
+  };
+  expect(put('query {\n  a\n}\n|')).toBe('query {\n  a\n  b|\n}\n');
+  expect(put('|query {\n  a\n}')).toBe('query {\n  a\n  b|\n}');
+  expect(put('query {\n  a|\n}\n')).toBe('query {\n  a\n  b|\n}\n');
+  expect(put('query {\n|\n}\n')).toBe('query {\n  b|\n}\n');
+  expect(put('{ a { c | } }', 'd {\n    id\n  }')).toBe('{ a { c \n    d {\n      id\n    }|\n   } }');
+  expect(put('query {\n  a(x: "{") # {\n}\n|')).toBe('query {\n  a(x: "{") # {\n  b|\n}\n');
+  expect(put('query {}|')).toBe('query {\n  b|\n}');
+});
 it('asks the server for its fields only after a press and inserts a field', async () => {
   const sent: { body: string; method: string }[] = [];
   vi.spyOn(bridge, 'call').mockImplementation((async (
@@ -101,11 +116,23 @@ it('asks the server for its fields only after a press and inserts a field', asyn
   body.element.setSelectionRange(10, 10);
   await press('Insert version');
   expect(body.element.value).toContain('query {\n  version');
+  // With the cursor after the last brace the next field still goes inside, and one more follows it.
+  body.element.setSelectionRange(body.element.value.length, body.element.value.length);
+  await press('Insert version');
+  await press('Insert version');
+  expect(body.element.value).toMatch(/total\n {2}\}\n {2}version\n {2}version\n\}\n$/);
   // Another section keeps what was read.
   await press('Headers');
   await press('Body');
   expect(w.find('[aria-label="Find in schema"]').exists()).toBe(true);
   expect(sent).toHaveLength(1);
+  // Another server has other fields.
+  const address = w.get<HTMLInputElement>('[aria-label="Address"]');
+  const before = address.element.value;
+  await address.setValue('http://127.0.0.1:8081/other');
+  expect(w.find('[aria-label="Find in schema"]').exists()).toBe(false);
+  await address.setValue(before);
+  expect(w.find('[aria-label="Find in schema"]').exists()).toBe(true);
   w.unmount();
 });
 it('draws a long run in at most sixty columns and marks the failed ones', async () => {

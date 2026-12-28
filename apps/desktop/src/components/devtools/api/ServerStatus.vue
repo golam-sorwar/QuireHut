@@ -30,6 +30,9 @@ onBeforeUnmount(pause);
 </template>
 <style scoped>
 .address {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-family: var(--mono);
   font-size: 13px;
   font-variant-numeric: tabular-nums;

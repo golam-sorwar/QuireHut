@@ -1,7 +1,8 @@
 <script lang="ts">
 import type { Entry } from './schema';
 // Kept while the project is open, so that another tab of the request does not ask the server again.
-const read = new WeakMap<object, Entry[]>();
+// The address is a part of what was asked, so another server never shows the fields of the one before.
+const read = new WeakMap<object, { address: string; list: Entry[] }>();
 </script>
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef, toRaw } from 'vue';
@@ -19,11 +20,13 @@ const props = defineProps<{ blocked: boolean }>();
 const emit = defineEmits<{ insert: [text: string, group: Entry['group']] }>();
 const session = useSession();
 const { project, selected, request, active, environment, environmentId, credentials, captures, ready } = session;
-const entries = shallowRef(read.get(toRaw(request.value))),
+const fields = shallowRef(read.get(toRaw(request.value))),
   problem = ref(''),
   query = ref(''),
   shown = ref(''),
   operation = ref('');
+const server = computed(() => ready.value.preview.address);
+const entries = computed(() => (fields.value?.address === server.value ? fields.value.list : undefined));
 const most = 100;
 const found = computed(() => {
   const q = query.value.trim().toLowerCase();
@@ -38,7 +41,8 @@ onBeforeUnmount(() => {
 });
 async function ask() {
   if (operation.value || props.blocked) return;
-  const target = toRaw(request.value);
+  const target = toRaw(request.value),
+    address = server.value;
   const input = prepare(
     { ...readyRequest(project.value, selected.value), method: 'POST', format: 'graphql', body: question, variables: undefined },
     withCaptured(active.value, captures.value.get(environment.value) ?? new Map()),
@@ -59,8 +63,8 @@ async function ask() {
     const list = readSchema(reply.body);
     if (!list) problem.value = 'This server does not describe its fields. It may have turned that off.';
     else {
-      read.set(target, list);
-      entries.value = list;
+      fields.value = { address, list };
+      read.set(target, fields.value);
     }
   } catch (e) {
     if (!closed) problem.value = explain(asError(e)).title;

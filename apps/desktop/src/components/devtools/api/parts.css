@@ -86,23 +86,17 @@
   color: var(--ink);
 }
 .api-studio .section-tabs .btn[data-count]::after {
-  min-width: 18px;
-  padding: 0 5px;
+  margin-left: -4px;
   color: var(--api-ink);
-  background: var(--api-soft);
-  border-radius: 9px;
   content: attr(data-count);
   font-size: 12px;
   font-weight: 600;
-  line-height: 18px;
-  text-align: center;
 }
 .api-studio .section-tabs .btn[data-count='']::after {
   width: 6px;
-  min-width: 0;
   height: 6px;
-  padding: 0;
   background: var(--api-accent);
+  border-radius: 50%;
 }
 .api-studio .branch {
   display: flex;

@@ -14,7 +14,7 @@ import { defaults, format, limit } from '@/lib/studio/document';
 import AnswerCompare from './AnswerCompare.vue';
 import AnswerText from './AnswerText.vue';
 import AnswerTree from './AnswerTree.vue';
-import { asTable, checkField, stillPage, type Other } from './response';
+import { asTable, checkField, stillPage, tableColumns, type Other } from './response';
 import { evaluate, readReply, wholeReply, type Reply } from './checks';
 const props = defineProps<{
   response: Reply | null;
@@ -42,7 +42,12 @@ const tab = ref<(typeof tabs)[number]>('Body'),
 const whole = shallowRef<Reply>(),
   gathering = ref(false);
 const response = computed(() => whole.value ?? props.response);
-const doc = computed(() => (response.value ? readReply(response.value) : null));
+// A long answer is read before it is shown, so that reading and drawing are two short waits instead of one long one.
+const early = shallowRef<{ reply: Reply; doc: ReturnType<typeof readReply> }>();
+const doc = computed(() => {
+  if (!response.value) return null;
+  return early.value?.reply === response.value ? early.value.doc : readReply(response.value);
+});
 const large = computed(() => (response.value?.body.length ?? 0) > 200000);
 const pretty = computed(() => {
   try {
@@ -66,10 +71,12 @@ const shownTabs = computed(() =>
     (name) =>
       (name !== 'Raw' || doc.value) &&
       (name !== 'Preview' || page.value) &&
-      (name !== 'Table' || table.value) &&
+      (name !== 'Table' || listed.value) &&
       (name !== 'Compare' || (complete.value && others.value.length)),
   ),
 );
+// Whether there is a table is known at once. A long one is only built when it is looked at or handed on.
+const listed = computed(() => !!tableColumns(doc.value));
 const table = computed(() => asTable(doc.value));
 const saved = computed(() => props.checks.filter((c) => c.kind !== 'capture'));
 const checks = computed(() => (response.value ? evaluate(response.value, saved.value, doc.value).results : []));
@@ -103,7 +110,7 @@ const timing = computed(() =>
   }),
 );
 // A long answer goes to a sheet as a file, because all its rows at once are too much for the page.
-const openWhole = computed(() => (!table.value || props.response?.more ? props.openSheet : undefined));
+const openWhole = computed(() => (!listed.value || props.response?.more ? props.openSheet : undefined));
 const searchable = computed(() => (tab.value === 'Body' && !!doc.value) || tab.value === 'Raw');
 const words: Record<number, string> = {
   100: 'Continue',
@@ -157,7 +164,7 @@ watch(
   async (reply) => {
     const mine = ++current;
     downloadProblem.value = '';
-    whole.value = undefined;
+    whole.value = early.value = undefined;
     gathering.value = false;
     finding.value = false;
     tab.value = 'Body';
@@ -166,6 +173,11 @@ watch(
     gathering.value = true;
     const all = await wholeReply(reply, () => mine !== current).catch(() => reply);
     if (mine !== current) return;
+    if (!all.more) {
+      early.value = { reply: all, doc: readReply(all) };
+      await new Promise((next) => setTimeout(next));
+      if (mine !== current) return;
+    }
     gathering.value = false;
     if (all.more) return;
     whole.value = all;
@@ -201,18 +213,18 @@ async function copy(text: string) {
       <span class="hint">{{ response.elapsed }} ms · {{ bytes(response.bytes) }}</span>
       <div class="uses">
         <SendTo
-          v-if="table || openSheet"
+          v-if="listed || openSheet"
           title="API response"
-          :records="table && !openWhole ? () => table! : undefined"
+          :records="listed && !openWhole ? () => table! : undefined"
           :open-sheet="openWhole"
         />
         <button
-          v-if="table"
+          v-if="listed"
           type="button"
           class="btn quiet"
           aria-label="Open as table"
           title="Open as table"
-          @click="openReviewedTable(table, undefined, true)"
+          @click="table && openReviewedTable(table, undefined, true)"
         >
           <AppIcon name="table" :size="18" />
         </button>

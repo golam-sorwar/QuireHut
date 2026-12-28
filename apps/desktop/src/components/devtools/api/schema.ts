@@ -50,6 +50,30 @@ function written(type: Shape | null | undefined, left = depth): string {
 }
 const bare = (type: Shape) => written(type).replace(/[[\]!]/g, '');
 
+/** How many braces are open at the end of a text. Those in comments and strings do not count. */
+const openBraces = (text: string) =>
+  (text.replace(/"""[^]*?(?:"""|$)|"(?:[^"\\\n]|\\.)*"?|#.*/g, '').match(/[{}]/g) ?? []).reduce(
+    (n, brace) => (brace === '{' ? n + 1 : Math.max(0, n - 1)),
+    0,
+  );
+/** Where a field goes in a question, and with which spaces: at the cursor, or before the last brace when the cursor is outside. */
+export function placeField(source: string, from: number, to: number, field: string) {
+  let open = openBraces(source.slice(0, from));
+  const last = source.lastIndexOf('}');
+  if (!open && last >= 0) {
+    open = 1;
+    to = last;
+    from = source.slice(0, last).trimEnd().length;
+  }
+  const before = source.slice(source.lastIndexOf('\n', from - 1) + 1, from),
+    after = source.slice(to);
+  const pad = '  '.repeat(open);
+  const text = field.replaceAll('\n', '\n' + pad.slice(2));
+  const lead = before.trim() ? '\n' + pad : before ? '' : pad;
+  const tail = /^[^\S\n]*(?:\n|$)/.test(after) ? '' : '\n' + (/^\s*\}/.test(after) ? pad.slice(2) : pad);
+  return { from, to, text: lead + text, tail };
+}
+
 /** Reads the answer to `question`. Gives nothing when it does not describe a server. */
 export function readSchema(body: string): Entry[] | null {
   try {

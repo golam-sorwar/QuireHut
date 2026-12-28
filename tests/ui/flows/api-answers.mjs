@@ -30,7 +30,10 @@ export default async function apiAnswers({ page, view, tool, press, shot, answer
       asked.push(request.url);
       const page = request.url === '/page';
       const body = page
-        ? '<h1>Order received</h1><img src="/tracker.png"><script>document.body.textContent = "ran"</script>'
+        ? '<h1>Order received</h1><img src="/tracker.png"><script>document.body.textContent = "ran"</script>' +
+          '<p><a href="/left">Continue</a></p><form action="/left"><button>Pay now</button></form>' +
+          '<div><template shadowrootmode="open"><a href="/left">Hidden link</a></template></div>' +
+          '<svg width="90" height="30"><a href="#"><set attributeName="href" to="/left"/><text y="20">Drawn link</text></a></svg>'
         : JSON.stringify(
             request.url === '/graphql' ? schema
               : request.url === '/many' ? Array.from({ length: 9000 }, (_, i) => ({ id: i, name: 'Item ' + i }))
@@ -106,7 +109,11 @@ export default async function apiAnswers({ page, view, tool, press, shot, answer
     await part('Preview').click();
     const frame = view().frameLocator('iframe[title="Preview of the page"]');
     await frame.getByRole('heading', { name: 'Order received' }).waitFor();
-    assert.ok(!asked.includes('/tracker.png'), 'The preview loads nothing');
+    for (const name of ['Continue', 'Pay now', 'Drawn link']) await frame.getByText(name, { exact: true }).click();
+    assert.equal(await frame.getByText('Hidden link').count(), 0);
+    await page.waitForTimeout(300);
+    assert.ok(await frame.getByRole('heading', { name: 'Order received' }).isVisible(), 'A click leaves the page in place');
+    assert.deepEqual(asked.filter((path) => /tracker|left/.test(path)), [], 'The preview loads nothing');
 
     // An answer that comes in parts is read as one.
     await send('/many');
@@ -119,7 +126,10 @@ export default async function apiAnswers({ page, view, tool, press, shot, answer
     const before = asked.length;
     await press('Read fields from the server');
     await press('Insert order');
-    assert.equal(await field('Request body').inputValue(), 'query {\n  order {\n    total\n  }\n}\n');
+    const once = 'query {\n  order {\n    total\n  }\n';
+    assert.equal(await field('Request body').inputValue(), once + '}\n');
+    await press('Insert order');
+    assert.equal(await field('Request body').inputValue(), once + '  order {\n    total\n  }\n}\n');
     assert.equal(asked.length, before + 1);
     await shot('api-schema');
 

@@ -3,11 +3,11 @@ import type { ApiRequest } from '@/bindings/ApiRequest';
 import type { OpenedFile } from '@/bindings/OpenedFile';
 import { asError, call } from '@/lib/bridge';
 import { explain } from '@/lib/format';
-import { checkedReply, evaluate, readReply, type Reply } from './checks';
+import { checkedReply, evaluate, type Reply } from './checks';
 import { cancelApi, displayTarget, sendApi } from './dispatch';
 import { mock, refresh, routeFromAnswer } from './mock';
 import { blankRequest, projectProblem } from './request';
-import { asTable, type Other } from './response';
+import type { Other } from './response';
 import { releaseReply } from './runner';
 import type { Session } from './session';
 
@@ -150,9 +150,6 @@ export function createSending(session: Session, waiting: () => boolean) {
     serverRevision.value++;
     session.area.value = 'server';
   }
-  const table = computed(() =>
-    response.value && !response.value.more && !response.value.binary ? asTable(readReply(response.value)) : null,
-  );
   const canOpenAnswer = computed(
     () => !!(response.value?.id && !response.value.binary && /(?:^|\b)(?:csv|json)(?:$|\b)/i.test(response.value.mime ?? '')),
   );
@@ -171,7 +168,6 @@ export function createSending(session: Session, waiting: () => boolean) {
     serverRevision,
     blocked,
     candidate,
-    table,
     canOpenAnswer,
     reset,
     send,

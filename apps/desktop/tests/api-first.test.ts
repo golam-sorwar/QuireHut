@@ -93,6 +93,28 @@ it('fills the request from a pasted command and says that a secret was left out'
   expect(w.text()).toContain('Added the command as a new request.');
   w.unmount();
 });
+it('fills the request that the command was pasted into, also when another is chosen meanwhile', async () => {
+  const project = blankProject();
+  project.requests[0]!.address = 'http://localhost:9000/pasted';
+  let finish = () => {};
+  const { w, field, paste, press } = studio(
+    () =>
+      new Promise((done) => {
+        finish = () => done({ project, omitted: 0, skippedScripts: 0, warnings: ['Certificates are still checked.'] });
+      }),
+  );
+  await press('Duplicate request');
+  const choose = (i: number) => w.get('[data-request="' + i + '"]').trigger('click');
+  await paste('curl -k http://localhost:9000/pasted');
+  await choose(0);
+  finish();
+  await flushPromises();
+  expect(field('Address')).toBe('http://127.0.0.1:8080/');
+  expect(w.text()).toContain('Certificates are still checked.');
+  await choose(1);
+  expect(field('Address')).toBe('http://localhost:9000/pasted');
+  w.unmount();
+});
 it('keeps the request when a pasted command cannot be read', async () => {
   const { w, field, paste } = studio(() => {
     throw new Error();

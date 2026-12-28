@@ -14,6 +14,7 @@ import VariableHints from './VariableHints.vue';
 import { isCurl, pasteCurl } from './curl';
 import { mock } from './mock';
 import { languages, methods, readyRequest, snippets, type Language } from './request';
+import { placeField } from './schema';
 import { sections, useSession, type Section } from './session';
 /** One request: its address and everything that is sent with it. */
 defineProps<{ blocked: boolean; cancelled: boolean; destination: string }>();
@@ -120,8 +121,11 @@ function insertField(text: string, group: string) {
     request.value.body = (group === 'Mutation' ? 'mutation' : 'query') + ' {\n  ' + text + '\n}\n';
     return;
   }
+  const place = placeField(body.value, body.selectionStart, body.selectionEnd, text);
   body.focus();
-  body.setRangeText(text, body.selectionStart, body.selectionEnd, 'end');
+  body.setRangeText(place.text + place.tail, place.from, place.to);
+  // Right after the field, so that the next one follows it.
+  body.selectionStart = body.selectionEnd = place.from + place.text.length;
   body.dispatchEvent(new Event('input', { bubbles: true }));
 }
 async function copyCode() {
@@ -209,20 +213,22 @@ async function copyCode() {
 
     <VariableChips />
     <p v-for="issue in ready.problems" :key="issue" class="problem" role="status">{{ issue }}</p>
-    <div class="section-tabs" role="group" aria-label="Request sections">
-      <button
-        type="button"
-        v-for="part in sections"
-        :key="part"
-        class="btn quiet"
-        :data-count="marks[part]"
-        :aria-label="part"
-        :title="marks[part] ? part + ' · ' + marks[part] : part"
-        :aria-pressed="tab === part"
-        @click="tab = part"
-      >
-        {{ part }}
-      </button>
+    <div class="sections">
+      <div class="section-tabs" role="group" aria-label="Request sections">
+        <button
+          type="button"
+          v-for="part in sections"
+          :key="part"
+          class="btn quiet"
+          :data-count="marks[part]"
+          :aria-label="part"
+          :title="marks[part] ? part + ' · ' + marks[part] : part"
+          :aria-pressed="tab === part"
+          @click="tab = part"
+        >
+          {{ part }}
+        </button>
+      </div>
       <div v-if="tab === 'Body'" class="kinds">
         <button
           v-if="request.format === 'graphql'"
@@ -480,7 +486,7 @@ async function copyCode() {
   font-size: 12px;
   width: auto;
   min-width: 74px;
-  padding: 3px 20px 4px 3px;
+  padding: 3px 24px 4px 3px;
   border: 0;
   color: var(--tint-ink);
 }
@@ -488,6 +494,27 @@ async function copyCode() {
   display: flex;
   align-items: center;
   margin-left: auto;
+  padding-right: 14px;
+}
+/* The kind of body goes to a line of its own before a section does. */
+.sections {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  border-bottom: 1px solid var(--line);
+}
+.sections .section-tabs {
+  flex: 0 1 auto;
+  border: 0;
+}
+/* With room for one line the sections share it, so that their marks never push the last one down. */
+@container editor (min-width: 500px) {
+  .sections .section-tabs {
+    flex-grow: 1;
+    justify-content: space-between;
+    gap: 0 3px;
+    max-width: 560px;
+  }
 }
 @container editor (min-width: 560px) {
   .edit-body.asking {
