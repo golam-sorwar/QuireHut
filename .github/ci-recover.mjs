@@ -81,7 +81,7 @@ async function cause(job, get, cancelled) {
   if (!steps.length && failures.some((a) => runnerFailure.test(a.message))) return 'runner or service interruption';
   if (job.conclusion !== 'failure' || steps.length !== 1 || steps[0].conclusion !== 'failure') return null;
   const step = steps[0];
-  const cargo = /^(?:Build the programs|Build the tests|Build workspace|Clippy)$/.test(step.name);
+  const cargo = /^(?:Build the programs|Build the programs and prepare the browser|Build the tests|Build workspace|Clippy)$/.test(step.name);
   if (!transfer.has(step.name) && !action.test(step.name) && !install.test(step.name) && !cargo) return null;
   if (failures.some((a) => runnerFailure.test(a.message))) return 'runner or service interruption';
 
@@ -113,9 +113,72 @@ async function cause(job, get, cancelled) {
       return 'temporary language download failure';
   }
   const tail = lines.slice(-16).join('\n');
-  if (!interrupted.test(tail)) return null;
-  if (cargo && !/error: failed to (?:download|fetch)|failed to get .* as a dependency/i.test(tail)) return null;
+  const cargoDownload = /error: failed to (?:download|fetch)|failed to get .* as a dependency/i;
+  if (step.name === 'Build the programs and prepare the browser') {
+    // The runner summary follows the task output, so the end of the step log says little about the failed task.
+    // Fail closed on the per-task status lines, then read only the end of the failed task's own output.
+    if (!combinedBuildRetry(lines.map((line) => line.replace(/^\S+ /, '')))) return null;
+  } else {
+    if (!interrupted.test(tail)) return null;
+    if (cargo && !cargoDownload.test(tail)) return null;
+  }
   return 'temporary download or transfer failure';
+}
+
+const statusLine = /^parallel-ci-status phase=(\d+) task=("(?:[^"\\]|\\.)*") status=([a-z]+) exit=(-?\d*) signal=(\S*)$/;
+
+/** Reads each task status exactly once. A missing, repeated, or malformed line leaves that task unconfirmed. */
+function taskStatuses(lines) {
+  const found = new Map();
+  for (const line of lines) {
+    const match = statusLine.exec(line.trim());
+    if (!match) continue;
+    let task;
+    try {
+      task = JSON.parse(match[2]);
+    } catch {
+      continue;
+    }
+    const entry = { phase: Number(match[1]), status: match[3], exit: match[4] === '' ? null : Number(match[4]), signal: match[5] };
+    found.set(task, found.has(task) ? null : entry);
+  }
+  return found;
+}
+
+const passedCleanly = (entry) => Boolean(entry) && entry.status === 'passed' && entry.exit === 0 && entry.signal === '';
+const failedCleanly = (entry) =>
+  Boolean(entry) && entry.status === 'failed' && entry.signal === '' && Number.isInteger(entry.exit) && entry.exit !== 0;
+
+/** The last lines one task printed, without the task prefix. */
+function taskTail(lines, task) {
+  const prefix = `[${task}] `;
+  return lines
+    .filter((line) => line.startsWith(prefix))
+    .slice(-16)
+    .map((line) => line.slice(prefix.length))
+    .join('\n');
+}
+
+export function combinedBuildRetry(lines) {
+  const statuses = taskStatuses(lines);
+  const programs = statuses.get('Build the programs');
+  const tests = statuses.get('Build the tests');
+  const browser = statuses.get('Prepare the browser');
+  const cargoDownload = /error: failed to (?:download|fetch)|failed to get .* as a dependency/i;
+  const buildsPassed = passedCleanly(programs) && (passedCleanly(tests) || (Boolean(tests) && tests.status === 'skipped'));
+  if (buildsPassed) return failedCleanly(browser) && interrupted.test(taskTail(lines, 'Prepare the browser'));
+  // A build that is not confirmed to have passed may be repeated only when every failed build ended with a
+  // transient Cargo download failure in its own output.
+  if (![programs, tests].every(Boolean)) return false;
+  // A blocked test build never started, so it neither confirms nor hides a failure of the program build.
+  const failed = [
+    ['Build the programs', programs],
+    ['Build the tests', tests],
+  ].filter(([, entry]) => !passedCleanly(entry) && !['skipped', 'blocked'].includes(entry.status));
+  return (
+    failed.length > 0 &&
+    failed.every(([name, entry]) => failedCleanly(entry) && cargoDownload.test(taskTail(lines, name)))
+  );
 }
 
 // The listener must never replay a draft or a promotion. Only the release controller owns draft retries.

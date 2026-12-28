@@ -10,6 +10,7 @@ import { readWorkspace } from './ci-packages.mjs';
 import { priorGreenCi } from './ci-preserve.mjs';
 
 const workflow = readFileSync('.github/workflows/ci.yml', 'utf8');
+const parallel = readFileSync('.github/ci-parallel-runner.mjs', 'utf8');
 test('the cache includes the ff dependency and excludes every workspace package', () => {
   const block = workflow.match(/cache-directories: \|\n((?: +!?target\/.*\n)+)/)[1];
   const [include, ...exclude] = block.trim().split(/\s+/);
@@ -192,8 +193,9 @@ test('one Mac runs the complete lints before it builds and tests', () => {
   };
   before(/cargo build /);
   before(/cargo test .*--no-run/);
-  before(/nextest run/);
-  before(/cargo test .*--doc/);
+  before(/ci-parallel-runner\.mjs tests/);
+  match(parallel, /'nextest',\n\s+'run',/);
+  match(parallel, /'--doc',\n\s+'--no-fail-fast'/);
   // The page that the Rust build reads is there by then.
   ok(steps.findIndex((step) => step.includes('test -s apps/desktop/dist/index.html')) < at);
   ok(steps.findIndex((step) => step.includes('pnpm build')) < at);
@@ -203,7 +205,7 @@ test('one Mac runs the complete lints before it builds and tests', () => {
   strictEqual(runs(clippy), true);
   for (const more of [{ os: 'Linux' }, { os: 'Windows' }, { route: 'mac' }])
     strictEqual(runs(clippy, more), false, JSON.stringify(more));
-  match(tests, /id: programs\n        env:\n          SELECTION: [^\n]*\n        run: node .* cargo build /);
+  match(tests, /id: programs\n(?:        if: runner\.os != 'Linux'\n)?        env:\n          SELECTION: [^\n]*\n        run: node .* cargo build /);
 
   // Its libraries go where the entry of the tests is taken from, so that the next run finds both.
   ok(!/CARGO_TARGET_DIR|--target-dir/.test(tests));
@@ -280,7 +282,7 @@ test('Mac and Windows install the checkers while Cargo builds, and no test start
     ["runner.os == 'Linux'", "runner.os != 'Linux'"],
   );
   ok(checks[0] < build && checks[1] === wait + 1);
-  ok(wait < at('nextest run'));
+  ok(wait < at('ci-parallel-runner.mjs tests'));
 });
 
 test('a failed engine build leaves its log with the run', () => {
@@ -624,8 +626,9 @@ test('every test target is covered by the unit, integration or documentation com
   const kinds = new Set(targets.filter((t) => t.test).flatMap((t) => t.kind));
   deepStrictEqual([...kinds].sort(), ['bin', 'lib', 'test']);
   ok(targets.some((t) => t.doctest));
-  match(workflow, /"\$NEXTEST_BIN" nextest run .*\n[^\n]*--no-fail-fast/);
-  match(workflow, /cargo test .* --doc --no-fail-fast/);
+  match(workflow, /node \.github\/ci-parallel-runner\.mjs tests/);
+  match(parallel, /'nextest',\n\s+'run',[\s\S]*?'--no-fail-fast'/);
+  match(parallel, /'--doc',\n\s+'--no-fail-fast'/);
   ok(!workflow.includes('schedule:'));
   ok(!/^  push:/m.test(workflow));
 });
@@ -693,14 +696,17 @@ test('only a manual dispatch can request publication and promotion has no build 
   ok(readFileSync('.github/ci-recover.mjs', 'utf8').includes('Make the draft after checking main again'));
 });
 
-test('the thread count stays numeric even with coloured command output', () => {
-  const assignment = workflow.match(/^ +threads=.+$/m)[0];
-  const count = execFileSync('bash', ['-ec', assignment + '\nprintf %s "$threads"'], {
-    env: { ...process.env, FORCE_COLOR: '1' },
-    encoding: 'utf8',
-    stdio: 'pipe',
-  });
-  match(count, /^[1-4]$/);
+test('the thread count stays numeric and within the former limit of four', async () => {
+  const { allocate, aloneThreads } = await import('./ci-parallel-runner.mjs');
+  ok(!/^ +threads=.+$/m.test(workflow));
+  match(workflow, /node \.github\/ci-parallel-runner\.mjs tests/);
+  for (const system of ['Linux', 'Windows', 'macOS'])
+    for (const budget of [1, 2, 3, 4, 8])
+      for (const browser of [false, true]) {
+        const { rustThreads } = allocate({ os: system, budget, browser });
+        ok(Number.isInteger(rustThreads) && rustThreads >= 1 && rustThreads <= 4, `${system} ${budget}`);
+      }
+  for (const cpu of [1, 2, 3, 4, 16]) ok(aloneThreads(cpu) >= 1 && aloneThreads(cpu) <= 4);
 });
 
 test('Windows uses the existing OpenSSL only when it supports the test commands', () => {
@@ -1203,10 +1209,17 @@ test('CI links with faster linkers in every command that compiles, and no instal
   ok(!/profile\.release|\blto\b/.test(profile));
   // Other settings in one of them would compile every library once more.
   const commands = [...workflow.matchAll(/ -- cargo (?:build|clippy|test) .*/g)].map(([command]) => command);
-  strictEqual(commands.length, 6);
-  for (const command of commands) ok(/ --config \.github\/ci-profile\.toml | "\$\{(?:options|docs)\[@\]\}" /.test(command), command);
-  match(workflow, /docs=\(--config \.github\/ci-profile\.toml --locked \$SELECTION \$FEATURES\)/);
-  match(workflow, /options=\(--config \.github\/ci-profile\.toml --locked --workspace \$FEATURES\)/);
+  strictEqual(commands.length, 5);
+  for (const command of commands) ok(/ --config \.github\/ci-profile\.toml /.test(command), command);
+  // The Rust tests, doctests and Linux builds now run from the parallel runner, which keeps the same profile.
+  match(workflow, /node \.github\/ci-parallel-runner\.mjs tests/);
+  match(parallel, /const rustOptions = \(inputs\) => \[\'--config\', \'\.github\/ci-profile\.toml\'/);
+  const builds = [...parallel.matchAll(/run\(\'cargo\', \[([\s\S]*?)\]\)/g)].map(([, args]) => args);
+  ok(builds.length >= 3, String(builds.length));
+  for (const args of builds) {
+    if (/\'metadata\'/.test(args)) continue;
+    ok(/\'--config\',\s*\'\.github\/ci-profile\.toml\'/.test(args), args);
+  }
   ok(!/RUSTFLAGS/.test(workflow));
   match(workflow, /^  CARGO_INCREMENTAL: "0"$/m);
   for (const file of ['.github/workflows/release.yml', 'scripts/package.mjs', '.cargo/config.toml', 'Cargo.toml'])

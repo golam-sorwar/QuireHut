@@ -1015,3 +1015,114 @@ test('a later Linux attempt stays on ubuntu-24.04', async () => {
   strictEqual(summary[0].to_runner, 'ubuntu-24.04');
   strictEqual(summary[0].fallback_used, false);
 });
+
+const stamp = (text) => (path) =>
+  path.endsWith('/logs')
+    ? text
+        .split('\n')
+        .map((line, i) => `2026-01-01T12:00:01.${String(i).padStart(3, '0')}0000Z ${line}`)
+        .join('\n')
+    : [];
+const statusOf = (task, state, exit) => `parallel-ci-status phase=1 task="${task}" status=${state} exit=${exit} signal=`;
+const combinedStatuses = (programs, tests, browser) =>
+  [statusOf('Build the programs', ...programs), statusOf('Build the tests', ...tests), statusOf('Prepare the browser', ...browser)].join('\n');
+const runnerSummary = [
+  '| Task | Phase | Status | Exit | Signal | Seconds | Log |',
+  '| --- | ---: | --- | ---: | --- | ---: | --- |',
+  '| Build the programs | 1 | passed | 0 |  | 40.1 | Build-the-programs.log |',
+  '| Build the tests | 1 | passed | 0 |  | 38.2 | Build-the-tests.log |',
+  '| Prepare the browser | 1 | failed | 1 |  | 95.3 | Prepare-the-browser.log |',
+];
+
+test('the combined Linux build step retries a browser download failure only when the builds passed', async () => {
+  const step = transfer('Build the programs and prepare the browser');
+  const built = combinedStatuses(['passed', 0], ['passed', 0], ['failed', 1]);
+  for (const browser of ['npm error code ETIMEDOUT', 'npm error 503 Service Unavailable']) {
+    strictEqual((await planRetry(run, [step], stamp(`[Prepare the browser] ${browser}\n${built}`)))?.jobId, job.id, browser);
+    strictEqual(await planRetry(run, [step], stamp(`[Prepare the browser] ${browser}`)), null, `missing status / ${browser}`);
+    strictEqual(await planRetry(run, [step], stamp(`${browser}\n${built}`)), null, `unprefixed / ${browser}`);
+  }
+  const failedPrograms = combinedStatuses(['failed', 101], ['blocked', ''], ['passed', 0]);
+  strictEqual(
+    (await planRetry(run, [step], stamp(`[Build the programs] error: failed to download package with status code: 502\n${failedPrograms}`)))?.jobId,
+    job.id,
+  );
+  strictEqual(await planRetry(run, [step], stamp('error: failed to download package with status code: 502')), null);
+});
+
+test('the combined Linux build step fails closed unless the failed task itself ended with a temporary failure', async () => {
+  const step = transfer('Build the programs and prepare the browser');
+  const built = combinedStatuses(['passed', 0], ['passed', 0], ['failed', 1]);
+  // Realistic order: a long browser error, then the runner summary and the status lines.
+  const npmError = [
+    'npm error code ETIMEDOUT',
+    'npm error syscall connect',
+    'npm error errno ETIMEDOUT',
+    'npm error network request to https://registry.npmjs.org/playwright failed',
+    'npm error network This is a problem related to network connectivity.',
+    'npm error network In most cases you are behind a proxy or have bad network settings.',
+    'npm error network',
+    'npm error network If you are behind a proxy, please make sure that the proxy is configured.',
+    'npm error A complete log of this run can be found in: /tmp/npm-cache/_logs/debug-0.log',
+    'npm error code ETIMEDOUT',
+    'npm error errno ETIMEDOUT',
+  ].map((line) => `[Prepare the browser] ${line}`);
+  const footer = [...runnerSummary, ...built.split('\n'), 'parallel-ci-telemetry {"budget":4}', 'parallel CI: Prepare the browser: failed'];
+  strictEqual((await planRetry(run, [step], stamp([...npmError, ...footer].join('\n'))))?.jobId, job.id);
+
+  // A download message from another task does not excuse a deterministic test build failure.
+  const testsFailed = combinedStatuses(['passed', 0], ['failed', 101], ['passed', 0]);
+  for (const other of ['[Prepare the browser] error: failed to download package', '[Build the programs] error: failed to download package with status code: 502'])
+    strictEqual(
+      await planRetry(run, [step], stamp(`${other}\n[Build the tests] error[E0308]: mismatched types\n${testsFailed}`)),
+      null,
+      other,
+    );
+
+  // Every failed build must itself end with a transient download failure.
+  const bothFailed = combinedStatuses(['failed', 101], ['failed', 101], ['passed', 0]);
+  strictEqual(
+    await planRetry(
+      run,
+      [step],
+      stamp(
+        `[Build the programs] error: failed to download package with status code: 502\n[Build the tests] error: failed to run custom build command for \`ring v0.17.0\`\n${bothFailed}`,
+      ),
+    ),
+    null,
+  );
+  strictEqual(
+    (
+      await planRetry(
+        run,
+        [step],
+        stamp(
+          `[Build the programs] error: failed to download package with status code: 502\n[Build the tests] error: failed to fetch package with status code: 503\n${bothFailed}`,
+        ),
+      )
+    )?.jobId,
+    job.id,
+  );
+
+  for (const build of [
+    'error: failed to run custom build command for `ring v0.17.0`',
+    'error: failed to parse manifest at `/home/runner/work/QuireHut/QuireHut/Cargo.toml`',
+  ]) {
+    const failedBuild = combinedStatuses(['failed', 101], ['blocked', ''], ['failed', 1]);
+    strictEqual(
+      await planRetry(run, [step], stamp(`[Build the programs] ${build}\n[Prepare the browser] npm error code ETIMEDOUT\n${failedBuild}`)),
+      null,
+      build,
+    );
+  }
+  strictEqual(await planRetry(run, [step], stamp('[Prepare the browser] npm error 503 Service Unavailable')), null, 'no status');
+  strictEqual(
+    await planRetry(
+      run,
+      [step],
+      stamp(`[Build the programs] parallel-ci-status phase=1 task="Build the programs" status=passed exit=0 signal=\n[Prepare the browser] npm error code ETIMEDOUT`),
+    ),
+    null,
+    'prefixed status line',
+  );
+});

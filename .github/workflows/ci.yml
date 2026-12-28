@@ -914,6 +914,13 @@ jobs:
       - name: Clippy
         if: runner.os == 'macOS' && needs.scope.outputs.route == 'full'
         run: node .github/ci-report.mjs run Clippy -- cargo clippy --config .github/ci-profile.toml --locked --workspace --all-targets -- -D warnings
+      - name: Browser for complete workflows, unless it was kept before
+        id: browser
+        if: runner.os == 'Linux' && needs.scope.outputs.heavy != 'skip'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ env.PLAYWRIGHT_VERSION }}
       # Built on its own first, as it is released: the tests turn on features that would hide a mistake here.
       # A pull request that reaches only some packages builds those packages and what they depend on.
       - name: Choose the packages to build
@@ -934,12 +941,24 @@ jobs:
           printf 'args=%s\\n' "${selection[*]}" >> "$GITHUB_OUTPUT"
       - name: Build the programs
         id: programs
+        if: runner.os != 'Linux'
         env:
           SELECTION: ${{ steps.chosen.outputs.args }}
         run: node .github/ci-report.mjs run "Build the programs" -- cargo build --config .github/ci-profile.toml --locked $SELECTION --timings $FEATURES
+      # On Linux the browser is prepared while Cargo builds. The browser preparation never invokes Cargo,
+      # and it starts only after the Linux packages are installed. Recovery may repeat this step only for a temporary download failure.
+      - name: Build the programs and prepare the browser
+        id: programs-linux
+        if: runner.os == 'Linux'
+        env:
+          SELECTION: ${{ steps.chosen.outputs.args }}
+          PACKAGES: ${{ needs.scope.outputs.packages }}
+          HEAVY: ${{ needs.scope.outputs.heavy }}
+          BROWSER_CACHE_HIT: ${{ steps.browser.outputs.cache-hit }}
+        run: node .github/ci-parallel-runner.mjs build
       # Keep the workspace feature graph intact even when executing a subset of tests.
       - name: Build the tests
-        if: needs.scope.outputs.packages != 'none'
+        if: runner.os != 'Linux' && needs.scope.outputs.packages != 'none'
         env:
           SELECTION: ${{ steps.chosen.outputs.args }}
         run: node .github/ci-report.mjs run "Build the tests" -- cargo test --config .github/ci-profile.toml --locked $SELECTION --no-run $FEATURES
@@ -949,78 +968,26 @@ jobs:
       - name: Check fixtures before the tests
         if: runner.os != 'Linux'
         run: *fixtures
+      # Doctests and the nextest metadata run first, one after another, so no later test invokes Cargo.
+      # Independent tests then share the runner, and the timing-sensitive and memory-heavy tests run alone afterwards.
+      # Every selected test still runs, and any failure fails this step.
       - name: Rust tests
-        timeout-minutes: 45
+        timeout-minutes: 60
         env:
           # Every package, except in a pull request that cannot reach some of them. See ci-packages.mjs.
           PACKAGES: ${{ needs.scope.outputs.packages }}
           SELECTION: ${{ steps.chosen.outputs.args }}
+          HEAVY: ${{ needs.scope.outputs.heavy }}
+          BROWSER_CACHE_HIT: ${{ steps.browser.outputs.cache-hit }}
         run: |
           [[ "$SELECTION" == --workspace || "$SELECTION" =~ ^-p\ (ff-[a-z0-9-]+|quirehut-desktop)(\ -p\ (ff-[a-z0-9-]+|quirehut-desktop))*$ ]] || exit 1
-          chosen=()
-          case "$PACKAGES" in
-            all) ;;
-            none) echo "No Rust test depends on what changed."; exit 0 ;;
-            *)
-              [[ "$PACKAGES" =~ ^(ff-[a-z0-9-]+|quirehut-desktop)(\ (ff-[a-z0-9-]+|quirehut-desktop))*$ ]] || exit 1
-              read -r -a names <<< "$PACKAGES"
-              filter=$(printf ' | package(=%s)' "${names[@]}")
-              chosen=(-E "${filter:3}" --no-tests=warn)
-              ;;
-          esac
-          options=(--config .github/ci-profile.toml --locked --workspace $FEATURES)
-          # Doctests of the chosen packages only. Nextest keeps the workspace feature set.
-          docs=(--config .github/ci-profile.toml --locked $SELECTION $FEATURES)
-          threads=$(node -e "process.stdout.write(String(Math.min(4, require('node:os').availableParallelism())))")
-          result=0
-          node .github/ci-report.mjs run "Rust tests" -- "$NEXTEST_BIN" nextest run "${options[@]}" \
-            --config-file .github/nextest.toml --test-threads "$threads" --no-fail-fast "${chosen[@]}" || result=1
-          # Nextest does not run doctests. Keep Cargo's workspace feature set on Linux.
-          node .github/ci-report.mjs run Doctests -- cargo test "${docs[@]}" --doc --no-fail-fast || result=1
-          exit "$result"
-      - name: Mixed-direction PDF rotations and extraction
-        if: needs.scope.outputs.packages != 'none' && needs.scope.outputs.heavy != 'skip'
-        run: |
-          for seed in 2 13; do
-            # The build above compiles the examples too.
-            result=$(target/debug/examples/stress crates/pdf/tests/made/arabic.pdf "$seed" 100)
-            echo "$result"
-            grep -F 'arabic.pdf: ok 100 refused 0 bad 0 ' <<< "$result"
-          done
-      - name: Interrupted batch recovery and masked CLI exports
-        if: needs.scope.outputs.heavy != 'skip'
-        run: python3 tests/fixtures/check_cli.py
-      - name: Viewer memory and restart after 600 open and close cycles
-        if: runner.os == 'macOS'
-        run: FF_PROFILE=debug node scripts/measure.mjs --long
-      - name: Atomic Mac installation and upgrade
-        if: runner.os == 'macOS'
-        run: bash tests/fixtures/check_mac_install.sh
-      - name: Reopen eight OCR exports from a known receipt
-        if: runner.os == 'macOS'
-        run: python3 tests/fixtures/check_ocr.py /System/Library/Fonts/Supplemental/Arial.ttf
-      - name: Browser for complete workflows, unless it was kept before
-        id: browser
-        if: runner.os == 'Linux' && needs.scope.outputs.heavy != 'skip'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ env.PLAYWRIGHT_VERSION }}
-      - name: Complete workflows in a browser
-        if: runner.os == 'Linux' && needs.scope.outputs.heavy != 'skip'
-        run: |
-          npm install --global "playwright@${PLAYWRIGHT_VERSION}"
-          playwright install --with-deps chromium
-          FF_REQUIRE_FLOWS=1 NODE_PATH="$(npm root --global)" node tests/ui/run.mjs
-          NODE_PATH="$(npm root --global)" node tests/ui/scrolling.mjs
+          node .github/ci-parallel-runner.mjs tests
       - name: Save the browser
         if: runner.os == 'Linux' && github.ref == 'refs/heads/main' && steps.browser.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ms-playwright
           key: ${{ steps.browser.outputs.cache-primary-key }}
-      - run: node scripts/notices.mjs --check
-        if: runner.os == 'Linux'
       - *times
       - name: Write summary
         if: always()
