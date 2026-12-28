@@ -20,7 +20,7 @@ QuireHut is a desktop application for PDFs and pictures. Three promises decide e
 - When several people or agents work at once, divide by files. One of them joins shared types, generated bindings and documents, and compares every claim with the change itself.
 - One builder for each target folder, with the same toolchain, profile and features throughout. Never hard-link target folders, remove locks or run `cargo clean` to get past waiting. Look at processor, memory and logs before trying a slow build again.
 - Collect changes to `ff-core` before building; everything depends on it. Use `cargo check --locked -p <crate>` for types, or one `cargo test --locked -p <crate> --test <suite> <filter>`, not both. `node scripts/test-cli.mjs` builds the real worker and tests the command line. A filtered run is no evidence for a release; [ci.yml](.github/workflows/ci.yml) (`.github/workflows/ci.yml`) shows the complete set.
-- Pull requests do not start that full workflow on every push. After local checks, apply the label `ci:run` to a ready pull request. Production CI on `main` stays a manual dispatch.
+- The full workflow belongs to a release. Do not start it for a branch, a pull request or a merge. See [From a change to a release](#from-a-change-to-a-release).
 
 ## Where things belong
 
@@ -124,6 +124,18 @@ Report what you ran and what happened. If something failed or was not run, say s
 - A push cancels checks that are still running on the same branch. Collect commits and push once, because a cancelled run saves nothing for the next one. A new trial build of the installers replaces the old one, but a build for a draft always finishes. `[skip ci]` is only for documents.
 
 Use a branch and a pull request unless the owner asked for a direct push. Fill in the pull request template.
+
+## From a change to a release
+
+This is the owner's standing way of working. It needs no new question for each step, except those under [Ask the owner first](#ask-the-owner-first).
+
+1. **Divide.** Independent tasks get their own `work/` branches. One person or agent joins them, solves conflicts, and alone pushes, merges and tidies up.
+2. **Check locally.** Run the tests that cover the change, on the systems it touches where they are available. Say what was not run.
+3. **Review.** Someone who did not write the change reviews the exact commit. A new commit needs a new look at what changed.
+4. **Merge in batches.** A pull request needs **Pull request checks** on its exact commit and current `main`. It covers the title, rules, scripts, formatting, page tests and website on one Linux machine. It is not proof that the engine works. Merge with **Merge a designated owner PR**. Never go around a rule of `main`, even when an account could.
+5. **Freeze and prove.** When everything for a version is on `main`, the full **ci** workflow and the installers run on that one commit. A failure is fixed through a new pull request. The new commit then starts again from the beginning.
+6. **Publish** only when the owner has asked for that version, as [Versions](#versions) says. A request covers one version and never the next.
+7. **Tidy up.** Close an issue with the evidence for it. Delete a branch only after checking that nothing in it is missing from `main`.
 
 ## Documents to keep true
 
