@@ -67,7 +67,7 @@ onUnmounted(() => {
           <p class="q-panel-summary">{{ section.summary }}</p>
           <ul>
             <li v-for="[icon, title, detail, link] in section.items" :key="link">
-              <a :href="withBase(href(link))" @click="hide">
+              <a :href="withBase(href(link))" :aria-current="name === link.slice(1) ? 'page' : undefined" @click="hide">
                 <span class="q-chip"><Icon :name="icon" /></span>
                 <span><strong>{{ title }}</strong><small>{{ detail }}</small></span>
               </a>
@@ -76,6 +76,6 @@ onUnmounted(() => {
         </div>
       </div>
     </div>
-    <a class="q-nav-download" :href="withBase('/start.html')"><Icon name="download" :size="16" />Download</a>
+    <a class="q-nav-download" :href="withBase('/start.html')" :aria-current="name === 'start' ? 'page' : undefined"><Icon name="download" :size="16" />Download</a>
   </nav>
 </template>

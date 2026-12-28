@@ -37,7 +37,7 @@ onBeforeUnmount(() => clearTimeout(copyTimer))
       </div>
       <div class="q-footer-links">
         <div class="q-footer-brand">
-          <img :src="withBase('/quirehut.png')" alt="" width="44" height="44">
+          <img :src="withBase('/quirehut.png')" alt="" width="44" height="44" loading="lazy" decoding="async">
           <strong>QuireHut</strong>
           <p>Desktop tools for PDFs, pictures, data and media that work offline.</p>
         </div>
@@ -92,8 +92,8 @@ onBeforeUnmount(() => clearTimeout(copyTimer))
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  min-height: 30px;
-  padding: 0 10px;
+  min-height: 36px;
+  padding: 0 12px;
   border: 1px solid #ffffff4d;
   border-radius: 999px;
   background: #ffffff14;

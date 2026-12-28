@@ -132,7 +132,7 @@ const help = [
         </div>
 
         <div class="q-stage">
-          <div id="scene-pdf" class="q-scene q-scene-pdf" :class="{ on: current === 'pdf' }" role="tabpanel" aria-labelledby="tab-pdf">
+          <div id="scene-pdf" class="q-scene q-scene-pdf" :class="{ on: current === 'pdf' }" :inert="current !== 'pdf' ? '' : undefined" role="tabpanel" aria-labelledby="tab-pdf">
             <a class="q-window" :href="pdf" target="_blank" rel="noopener" aria-label="Open the PDF editor screen at full size in a new tab">
               <img :src="pdf" alt="A report open in the PDF editor: page thumbnails, a paragraph being rewritten above a table, and font settings" width="2880" height="1800" fetchpriority="high">
             </a>
@@ -141,11 +141,11 @@ const help = [
             <p class="q-note q-note-c"><strong>Manage pages</strong>Reorder, rotate, insert or delete</p>
           </div>
 
-          <div id="scene-images" class="q-scene q-scene-images" :class="{ on: current === 'images' }" role="tabpanel" aria-labelledby="tab-images">
+          <div id="scene-images" class="q-scene q-scene-images" :class="{ on: current === 'images' }" :inert="current !== 'images' ? '' : undefined" role="tabpanel" aria-labelledby="tab-images">
             <div class="q-panel-box">
               <div class="q-compare" :style="{ '--split': split + '%' }">
-                <img :src="after" alt="Part of a sample landscape after compression to 97 KB" width="1200" height="750" loading="lazy">
-                <img class="q-before" :src="before" alt="The same part of the 2.8 MB original" width="1200" height="750" loading="lazy">
+                <img :src="after" alt="Part of a sample landscape after compression to 97 KB" width="1200" height="750" loading="lazy" decoding="async">
+                <img class="q-before" :src="before" alt="The same part of the 2.8 MB original" width="1200" height="750" loading="lazy" decoding="async">
                 <span class="q-tag q-tag-left">Original <b>2.8 MB</b></span>
                 <span class="q-tag q-tag-right">Compressed <b>97 KB</b></span>
                 <span class="q-handle" aria-hidden="true"></span>
@@ -154,7 +154,7 @@ const help = [
               <div class="q-outputs">
                 <p><strong>One photo, every size you’re asked for</strong>Exact pixels or a file size limit, for one picture or a whole batch.</p>
                 <figure v-for="[src, name, pixels, size, width, height] in outputs" :key="name">
-                  <span><img :src="src" alt="" :width="width" :height="height" loading="lazy"></span>
+                  <span><img :src="src" alt="" :width="width" :height="height" loading="lazy" decoding="async"></span>
                   <figcaption><strong>{{ name }}</strong>{{ pixels }}</figcaption>
                   <b>{{ size }}</b>
                 </figure>
@@ -162,7 +162,7 @@ const help = [
             </div>
           </div>
 
-          <div id="scene-data" class="q-scene q-scene-data" :class="{ on: current === 'data' }" role="tabpanel" aria-labelledby="tab-data">
+          <div id="scene-data" class="q-scene q-scene-data" :class="{ on: current === 'data' }" :inert="current !== 'data' ? '' : undefined" role="tabpanel" aria-labelledby="tab-data">
             <div class="q-panel-box">
               <div class="q-score">
                 <p><strong>24 orders against 23 payments</strong>Data Studio pairs the rows by order number, then separates what matches from what needs your attention.</p>
@@ -185,23 +185,23 @@ const help = [
             </div>
           </div>
 
-          <div id="scene-video" class="q-scene q-scene-video" :class="{ on: current === 'video' }" role="tabpanel" aria-labelledby="tab-video">
+          <div id="scene-video" class="q-scene q-scene-video" :class="{ on: current === 'video' }" :inert="current !== 'video' ? '' : undefined" role="tabpanel" aria-labelledby="tab-video">
             <a class="q-window" :href="video" target="_blank" rel="noopener" aria-label="Open the video tool screen at full size in a new tab">
-              <img :src="video" alt="Video converter with a preview, a timeline with two ranges removed and format settings" width="2466" height="1840" loading="lazy">
+              <img :src="video" alt="Video converter with a preview, a timeline with two ranges removed and format settings" width="2466" height="1840" loading="lazy" decoding="async">
             </a>
             <ul>
               <li v-for="[title, detail] in videoTools" :key="title"><strong>{{ title }}</strong>{{ detail }}</li>
             </ul>
           </div>
 
-          <div id="scene-email" class="q-scene q-scene-email" :class="{ on: current === 'email' }" role="tabpanel" aria-labelledby="tab-email">
+          <div id="scene-email" class="q-scene q-scene-email" :class="{ on: current === 'email' }" :inert="current !== 'email' ? '' : undefined" role="tabpanel" aria-labelledby="tab-email">
             <ol class="q-flow">
               <li><Icon name="code" :size="22" /><strong>Your app sends mail</strong><span>A sign-up, invoice or password reset</span></li>
               <li class="q-catch"><Icon name="shield" :size="22" /><strong>QuireHut catches it</strong><span>On this computer at the port you choose</span></li>
               <li><Icon name="mail" :size="22" /><strong>You check it here</strong><span>Compare widths, inspect links and copy codes</span></li>
             </ol>
             <a class="q-window" :href="mail" target="_blank" rel="noopener" aria-label="Open the Email Sandbox screen at full size in a new tab">
-              <img :src="mail" alt="The same captured sample email at desktop and mobile widths in Email Sandbox" width="2560" height="1600" loading="lazy">
+              <img :src="mail" alt="The same captured sample email at desktop and mobile widths in Email Sandbox" width="2560" height="1600" loading="lazy" decoding="async">
             </a>
             <p class="q-safe"><Icon name="lock" :size="16" />Nothing is ever delivered to a real person, whatever address your app uses.</p>
           </div>
@@ -210,7 +210,7 @@ const help = [
           <a v-for="[id, name, , anchor] in tools" v-show="current === id" :key="id" :href="withBase(anchor)">Read the {{ name }} guide<Icon name="arrow" :size="16" /></a>
         </p>
       </div>
-      <button type="button" class="q-motion" @click="paused = !paused"><Icon :name="paused ? 'play' : 'pause'" :size="16" />{{ paused ? 'Play motion' : 'Pause motion' }}</button>
+      <button type="button" class="q-motion" :aria-pressed="paused" @click="paused = !paused"><Icon :name="paused ? 'play' : 'pause'" :size="16" />{{ paused ? 'Play motion' : 'Pause motion' }}</button>
     </section>
 
     <ul class="q-promises q-wrap" aria-label="What you can count on">
@@ -258,7 +258,7 @@ const help = [
       </div>
     </section>
 
-    <section class="q-wrap q-answers">
+    <section class="q-wrap q-answers" aria-labelledby="frequently-asked-questions">
       <Content class="vp-doc q-faq" />
       <aside aria-labelledby="more-help">
         <h2 id="more-help">More help</h2>
