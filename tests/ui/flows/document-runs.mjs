@@ -84,7 +84,7 @@ doc.save(sys.argv[1])
     '-I',
     '-c',
     String.raw`
-import sys,pymupdf
+import sys,subprocess
 from docx import Document
 from zipfile import ZipFile
 from xml.etree import ElementTree as ET
@@ -108,9 +108,9 @@ with ZipFile(source) as a, ZipFile(copy) as b:
     pos=raw.index(marker)
     return raw[raw.rindex(b'<w:p>',0,pos):raw.index(b'</w:p>',pos)+6]
   assert last(a)==last(b)
-with pymupdf.open(pdf) as f:
-  assert len(f)==270,len(f)
-  assert 'Reading room 270' in f[-1].get_text()
+f=subprocess.check_output(['pdftotext',pdf,'-']).decode().split('\f')[:-1]
+assert len(f)==270,len(f)
+assert 'Reading room 270' in f[-1]
 `,
     source,
     copy,

@@ -54,7 +54,7 @@ d.save(sys.argv[1])`,
       probe.style.cssText = `position:fixed;visibility:hidden;white-space:pre;font:${look.font}`;
       probe.textContent = (el.value ?? el.textContent).slice(0, at);
       el.parentElement.append(probe);
-      const left = box.left + parseFloat(look.paddingLeft) + probe.getBoundingClientRect().width;
+      const left = box.left + parseFloat(look.borderLeftWidth) + parseFloat(look.paddingLeft) + probe.getBoundingClientRect().width;
       probe.remove();
       return { x: left, y: box.top + Math.min(box.height / 2, 14) };
     }, at);

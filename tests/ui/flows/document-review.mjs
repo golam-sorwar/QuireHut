@@ -57,7 +57,7 @@ for path,time in zip(sys.argv[1:],('noon','midnight')):
     `
 from zipfile import ZipFile
 from xml.etree import ElementTree as ET
-import sys,pymupdf
+import sys,subprocess
 from docx import Document
 ns={'w':'http://schemas.openxmlformats.org/wordprocessingml/2006/main'}
 Document(sys.argv[1])
@@ -66,10 +66,9 @@ with ZipFile(sys.argv[1]) as z:
     assert [n.text for n in body.findall('.//w:delText',ns)]==['Payment on Monday','Delivery by midnight']
     assert [n.text for n in body.findall('.//w:ins/w:r/w:t',ns)]==['Payment on Friday','Delivery by noon']
     assert 'Check with payroll' in z.read('word/comments.xml').decode()
-with pymupdf.open(sys.argv[2]) as d:
-    text=' '.join(' '.join(p.get_text() for p in d).split())
-    assert 'Payment on Friday' in text and 'Delivery by noon' in text, text
-    assert all(term not in text for term in ('Monday','midnight','payroll')), text
+text=' '.join(subprocess.check_output(['pdftotext',sys.argv[2],'-']).decode().split())
+assert 'Payment on Friday' in text and 'Delivery by noon' in text, text
+assert all(term not in text for term in ('Monday','midnight','payroll')), text
 `,
     copy,
     pdf,
