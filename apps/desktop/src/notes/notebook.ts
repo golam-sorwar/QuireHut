@@ -26,12 +26,30 @@ export interface NoteList {
 }
 
 export const notebook = <T>(ask: NotebookAsk) => call('notebook', { ask }) as Promise<T>;
+/** Ids that notes of other programs had before their first save, when only their place on the disk named them. */
+const renewed = new Map<string, string>();
+const followers = new Set<(from: string, to: string) => void>();
+/** Whoever remembers a note by its id hears here that it got another one. */
+export function followIds(f: (from: string, to: string) => void) {
+  followers.add(f);
+  return () => followers.delete(f);
+}
+export const idNow = (id: string): string => renewed.get(id) ?? id;
+/** Saves a note. All saving goes through here, so that everybody hears of a new id. */
+export async function saveNote(note: NoteFile, session?: string): Promise<NoteFile> {
+  const saved = await notebook<NoteFile>({ act: 'save', note, session });
+  if (note.id && saved.id !== note.id && note.revision.startsWith('import-')) {
+    renewed.set(note.id, saved.id);
+    for (const f of followers) f(note.id, saved.id);
+  }
+  return saved;
+}
 /** Counts changes that were made to notes outside of the studio, so that an open note can look again. */
 export const touched = ref(0);
 export const problem = (e: unknown) => explain(asError(e)).title;
 export const nameOf = (note: Pick<NoteFile, 'title'>) => note.title.trim() || 'Untitled';
 
-export function useDraft(tab: string, saved: (note: NoteFile) => void) {
+export function useDraft(tab: string, saved: (note: NoteFile, before?: NoteFile) => void) {
   const note = shallowRef<NoteFile>();
   const desk = shallowRef<Desk>();
   const tags = ref('');
@@ -51,6 +69,9 @@ export function useDraft(tab: string, saved: (note: NoteFile) => void) {
     a.links.join('\n') === b.links.join('\n');
   const hasChanges = () => dirty.value || saving.value;
   unsaved.set(tab, hasChanges);
+  const unfollow = followIds((from, to) => {
+    if (note.value?.id === from) note.value = { ...note.value, id: to };
+  });
   let pending: Promise<boolean> | undefined;
   let timer: ReturnType<typeof setTimeout>;
   function change(fields?: Partial<NoteFile>) {
@@ -92,16 +113,21 @@ export function useDraft(tab: string, saved: (note: NoteFile) => void) {
     dirty.value = false;
   }
   let stopped = false;
-  async function edit(file?: NoteFile) {
+  /** Opens a note. With `still`, only when that is true once everything is ready. Until then the old one can be written in. */
+  async function edit(file?: NoteFile, still?: () => boolean) {
     const next = file ?? { id: '', title: '', text: '', tags: [], pinned: false, links: [], modified: 0, revision: '' };
     const opened = await ask<MarkdownOpened>({ act: 'new', name: 'Note.md', text: next.text });
     const editor = new Desk(opened);
-    if (stopped) return editor.close();
+    if (stopped || still?.() === false) {
+      void editor.close();
+      return false;
+    }
     close();
     desk.value = editor;
     note.value = base = next;
     tags.value = next.tags.join(', ');
     editor.heard.add(() => change());
+    return true;
   }
 
   // At most one write uses the current revision. Edits made while it is running
@@ -119,7 +145,7 @@ export function useDraft(tab: string, saved: (note: NoteFile) => void) {
         dirty.value = false;
         let result: NoteFile;
         try {
-          result = await notebook<NoteFile>({ act: 'save', note: snapshot, session: desk.value.session });
+          result = await saveNote(snapshot, desk.value.session);
         } catch (e) {
           if (stopped || copy || !snapshot.id || asError(e).code !== 'inputChanged' || !(await met(snapshot))) throw e;
           if (theirs.value) {
@@ -129,13 +155,14 @@ export function useDraft(tab: string, saved: (note: NoteFile) => void) {
           continue;
         }
         if (stopped) return true;
+        const before = base?.id && idNow(base.id) === result.id ? base : undefined;
         base = result;
         theirs.value = undefined;
         copy = false;
         const { id, revision, modified } = result;
         if (note.value.id && note.value.id !== id) copied.value = true;
         note.value = dirty.value ? { ...note.value, id, revision, modified } : result;
-        saved(result);
+        saved(result, before);
       }
       return true;
     } catch (e) {
@@ -153,7 +180,12 @@ export function useDraft(tab: string, saved: (note: NoteFile) => void) {
     if (!file || !note.value || note.value.id !== mine.id || file.revision === mine.revision) return false;
     if ((base && same(file, base)) || same(file, mine)) {
       // Only its time or place on the disk changed. The words here go on from there.
-      note.value = { ...note.value, revision: file.revision };
+      note.value = { ...note.value, id: file.id, revision: file.revision };
+      dirty.value = true;
+    } else if (base && same({ ...file, links: base.links }, base) && mine.links.join('\n') === base.links.join('\n')) {
+      // QuireHut itself changed where a link leads, because the other note has a new id.
+      base = { ...base, links: file.links };
+      note.value = { ...note.value, id: file.id, links: file.links, revision: file.revision };
       dirty.value = true;
     } else if (theirs.value?.revision !== file.revision) theirs.value = file;
     return true;
@@ -167,13 +199,13 @@ export function useDraft(tab: string, saved: (note: NoteFile) => void) {
       dirty.value = true;
       return save(true);
     }
-    note.value = { ...note.value, revision: file.revision };
+    note.value = { ...note.value, id: file.id, revision: file.revision };
     dirty.value = true;
     if (!(await save())) return false;
     theirs.value = undefined;
     if (which === 'mine' || !note.value) return true;
-    const back = await notebook<NoteFile>({ act: 'save', note: { ...file, revision: note.value.revision } });
-    saved(back);
+    const back = await saveNote({ ...file, id: note.value.id, revision: note.value.revision });
+    saved(back, note.value);
     await edit(back);
     return true;
   }
@@ -183,8 +215,10 @@ export function useDraft(tab: string, saved: (note: NoteFile) => void) {
     if (!own?.id || hasChanges() || theirs.value) return;
     const file = await notebook<NoteFile>({ act: 'read', id: own.id }).catch(() => undefined);
     if (!file || note.value !== own || hasChanges() || file.revision === own.revision) return;
-    if (same(file, own)) note.value = base = { ...own, revision: file.revision, modified: file.modified };
-    else await edit(file);
+    if (same(file, own)) note.value = base = { ...own, id: file.id, revision: file.revision, modified: file.modified };
+    else if (!(await edit(file, () => note.value === own && !hasChanges())) && note.value?.id === own.id && hasChanges())
+      // Words were written while the other version was being opened. Both are shown, as at any other time.
+      theirs.value ??= file;
   }
   function save(copy = false): Promise<boolean> {
     pending ??= write(copy).finally(() => {
@@ -194,6 +228,7 @@ export function useDraft(tab: string, saved: (note: NoteFile) => void) {
   }
   onBeforeUnmount(() => {
     stopped = true;
+    unfollow();
     close();
     if (unsaved.get(tab) === hasChanges) unsaved.delete(tab);
   });

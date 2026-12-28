@@ -98,8 +98,7 @@ impl Book {
         // Keep a durable copy before replacing the live note. A failed replacement
         // must never advance retention or displace a previously saved version.
         let dir = self.history_dir(&previous.id, true)?.ok_or(FfError::InputChanged)?;
-        let foreign = previous.revision.starts_with("import-");
-        let first = foreign && !dir.join(format!("snapshot-{FIRST}.md")).try_exists()?;
+        let first = is_foreign(previous) && !dir.join(format!("snapshot-{FIRST}.md")).try_exists()?;
         let key = if first { FIRST.to_owned() } else { ff_jobs::id() };
         let snapshot = write_file(&dir, &format!("snapshot-{key}.md"), &old, None)?;
         let staged = Identity::of_file(&open_regular(&snapshot)?)?;
@@ -119,36 +118,108 @@ impl Book {
         }
     }
 
-    pub(super) fn versions(&self, id: &str) -> Result<Vec<Version>> {
-        self.current(id)?;
-        let snapshots = self.snapshots(id)?;
-        let Some(dir) = self.history_dir(id, false)? else {
+    /// Whose folder holds the history of a note, and the title its entries need. A note without an id of its own has
+    /// none yet, unless it shares one with another note. Then the titles say which entry belongs to which.
+    fn history_of(&self, id: &str) -> Result<Option<(String, Option<String>)>> {
+        let note = self.current(id)?.2;
+        if !is_foreign(&note) {
+            return Ok(Some((note.id, None)));
+        }
+        let shared = self.cache.get(&note.id).and_then(|e| e.shared.clone());
+        Ok(shared.map(|id| (id, Some(note.title))))
+    }
+
+    /// Titles of notes that still share this id. Their entries are not this note's.
+    fn others(&self, id: &str) -> Vec<&str> {
+        let own = self.cache.get(id).map(|e| e.preview.title.as_str());
+        let all = self.cache.values().filter(|e| e.shared.as_deref() == Some(id));
+        all.map(|e| e.preview.title.as_str())
+            .filter(|t| Some(*t) != own)
+            .collect()
+    }
+
+    fn entries(&self, id: &str) -> Result<Vec<(String, NoteFile)>> {
+        let Some((home, title)) = self.history_of(id)? else {
             return Ok(vec![]);
         };
-        let mut versions = vec![];
-        for (_, key, _) in snapshots {
-            let (_, n) = read_note(&dir.join(format!("snapshot-{key}.md")))?;
-            if n.id == id {
-                versions.push(Version {
-                    key,
-                    modified: n.modified,
-                    title: n.title,
-                });
+        let Some(dir) = self.history_dir(&home, false)? else {
+            return Ok(vec![]);
+        };
+        let others = self.others(&home);
+        let mut list = vec![];
+        for (_, key, _) in self.snapshots(&home)? {
+            let (_, note) = read_note(&dir.join(format!("snapshot-{key}.md")))?;
+            let own = match &title {
+                Some(title) => note.title == *title,
+                None => !others.contains(&note.title.as_str()),
+            };
+            if note.id == home && own {
+                list.push((key, note));
             }
         }
-        Ok(versions)
+        Ok(list)
+    }
+
+    pub(super) fn versions(&self, id: &str) -> Result<Vec<Version>> {
+        let version = |(key, n): (String, NoteFile)| Version {
+            key,
+            modified: n.modified,
+            title: n.title,
+        };
+        Ok(self.entries(id)?.into_iter().map(version).collect())
     }
 
     pub(super) fn read_version(&self, id: &str, key: &str) -> Result<NoteFile> {
-        self.current(id)?;
-        if !is_id(key) || !self.snapshots(id)?.iter().any(|e| e.1 == key) {
-            return Err(FfError::InputChanged);
+        let found = self.entries(id)?.into_iter().find(|(k, _)| k == key);
+        let mut note = found.ok_or(FfError::InputChanged)?.1;
+        note.id = id.to_owned();
+        Ok(note)
+    }
+
+    /// Copies what belongs to a note that shared its id into a history of its own. Gives the entries it copied.
+    pub(super) fn take_history(&self, id: &str, title: &str, to: &str) -> Result<Vec<PathBuf>> {
+        let Some(home) = self.cache.get(id).and_then(|e| e.shared.clone()) else {
+            return Ok(vec![]);
+        };
+        let Some(from) = self.history_dir(&home, false)? else {
+            return Ok(vec![]);
+        };
+        let mut taken = vec![];
+        for (key, mut note) in self.entries(id)? {
+            debug_assert_eq!(note.title, title);
+            let name = format!("snapshot-{key}.md");
+            let source = from.join(&name);
+            let modified = Identity::of(&source)?.modified();
+            note.id = to.to_owned();
+            let dir = self.history_dir(to, true)?.ok_or(FfError::InputChanged)?;
+            write_at(&dir, &name, &encoded(&note)?, None, modified)?;
+            taken.push(source);
         }
-        let dir = self.history_dir(id, false)?.ok_or(FfError::InputChanged)?;
-        let (_, n) = read_note(&dir.join(format!("snapshot-{key}.md")))?;
-        if n.id != id {
-            return Err(FfError::InputChanged);
+        Ok(taken)
+    }
+
+    /// Nothing was saved, so a history that was only just begun goes again. The entries are still where they were.
+    pub(super) fn give_back(&self, id: &str) {
+        let Ok(Some(dir)) = self.history_dir(id, false) else {
+            return;
+        };
+        for item in fs::read_dir(&dir).into_iter().flatten().flatten() {
+            if read_note(&item.path()).is_ok_and(|(_, n)| n.id == id) {
+                let _ = fs::remove_file(item.path());
+            }
         }
-        Ok(n)
+        let _ = fs::remove_dir(dir);
+    }
+
+    /// Entries that were copied leave the shared history, unless its own note has the same title and may own them.
+    pub(super) fn let_go(&self, home: Option<&str>, title: &str, taken: Vec<PathBuf>) {
+        let Some(owner) = home.and_then(|id| self.cache.get(id)) else {
+            return;
+        };
+        if owner.preview.title != title {
+            for path in taken {
+                let _ = fs::remove_file(path);
+            }
+        }
     }
 }

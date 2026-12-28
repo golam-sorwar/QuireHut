@@ -95,6 +95,13 @@ function alone(t: Text, line: number): Shape {
   const room = /^[ \t]*/.exec(rest)![0];
   return { ...shape, lead: quote.length + room.length, room: width(room) };
 }
+/** Whether words in this empty line would be underlined by the one below, which makes a heading of them. */
+export function underlines(t: Text, line: number): boolean {
+  const own = alone(t, line),
+    next = t.l.text[line + 1];
+  if (own.kind !== 'text' || t.l.text[line]!.slice(own.quote).trim() || !next || t.mood(line + 1)) return false;
+  return alone(t, line + 1).quotes === own.quotes && under.test(next.slice(quoteOf(next).length));
+}
 /** Whether the line below underlines this one as a heading. */
 function level(t: Text, line: number, own: Shape): number {
   if (own.kind !== 'text' || own.room > 3 || own.lead >= t.l.text[line]!.length || line + 1 >= t.l.count) return 0;

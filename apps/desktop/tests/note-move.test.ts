@@ -42,6 +42,11 @@ describe('moving lines in a note', () => {
     t.l.apply(step(t, t.l.length, -1)!.change.edits);
     expect(t.l.all()).toBe('a\n\nd\n\n- b\n  - c');
   });
+  it('puts nothing between a heading and the line that underlines it', () => {
+    const s = 'Low\n---\n\nmiddle\n\ndrag me\n\nend';
+    expect(go(s, 5, 1)).toBe('Low\n---\ndrag me\n\nmiddle\n\nend');
+    expect(go('a\n\nTop\n===\nb', 0, 3)).toBe('Top\n===\n\na\n\nb');
+  });
   it('never loses or adds a word in many random moves', () => {
     const next = random(3),
       lines = [

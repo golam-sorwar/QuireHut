@@ -48,6 +48,7 @@ Undo affects the open document. To check a file on disk, [find the saved copy](h
 | Save the current note | ⌘S | Ctrl+S |
 | Bold, italic or underline in a note | ⌘B, ⌘I, ⌘U | Ctrl+B, Ctrl+I, Ctrl+U |
 | Strike through or highlight in a note | ⌘⇧X, ⌘⇧H | Ctrl+Shift+X, Ctrl+Shift+H |
+| Tick the task in the current line of a note, or open it again | ⌘Enter | Ctrl+Enter |
 | Move a paragraph or list item of a note | ⌥↑, ⌥↓ | Alt+↑, Alt+↓ |
 | Choose several notes in the list | ⌘ click, ⇧ click | Ctrl+click, Shift+click |
 | Choose all notes while choosing several | ⌘A | Ctrl+A |
@@ -55,7 +56,7 @@ Undo affects the open document. To check a file on disk, [find the saved copy](h
 
 The shortcuts for cells work while the grid has focus. The menus in both editors show the shortcut beside each command.
 
-In a note, type **/** at the start of a line to insert something and **[[** to link another note.
+In a note, type **/** at the start of a line or list item to insert something and **[[** to link another note.
 
 To start writing from another tool, open search with **⌘K** or **Ctrl+K**, type **New note** and press **Enter**. Choose a notebook folder the first time.
 

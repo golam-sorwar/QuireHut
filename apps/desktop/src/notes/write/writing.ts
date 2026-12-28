@@ -2,6 +2,7 @@ import { nextTick, ref, shallowRef, type Ref, type ShallowRef } from 'vue';
 import type { MdChange } from '@/bindings/MdChange';
 import type { MdCommand } from '@/bindings/MdCommand';
 import type { Desk } from '@/lib/markdown/desk';
+import { item } from '@/lib/markdown/lists';
 import { guess, lines, toTable } from '@/lib/markdown/paste';
 import { MOST_COLUMNS } from '@/lib/markdown/table';
 import { put } from '@/lib/markdown/text';
@@ -10,7 +11,8 @@ import type { Look } from '@/lib/markdown/inline';
 import { problem } from '../notebook';
 import { pastedPicture } from '../pictures';
 import { block, kindOf, type Kind, type Result } from './edits';
-import type { Text } from './shapes';
+import { noteText, shapeOf, type Text } from './shapes';
+import { tickTasks } from './ticks';
 
 /** What the tools need from the field that shows the note. */
 export interface Field {
@@ -96,6 +98,23 @@ export function useWriting({ desk, failed, run }: Around) {
     } catch (e) {
       failed(problem(e), checklist);
     }
+  }
+  /** What a tick from the keyboard did, for a screen reader. The cursor stays where it was. */
+  const ticked = ref('');
+  /** Ticks the tasks of the selected lines, or opens them again. Says whether there were any. */
+  function tick(): boolean {
+    const d = desk.value;
+    if (!d || d.locked || preview.value) return false;
+    const t = field.value?.text?.() ?? noteText(d.lines, d.state.value.lineEnd),
+      { start, end } = d.selection.value;
+    const line = d.lines.line(start),
+      change = tickTasks(d.lines, start, end, (line) => shapeOf(t, line).kind === 'item');
+    if (!change || !d.edit(change)) return false;
+    const task = item(d.lines.text[line]!);
+    ticked.value = task?.task
+      ? (/\[ \]/.test(task.task) ? 'Open again: ' : 'Done: ') + (task.words.trim() || 'Checklist item')
+      : '';
+    return true;
   }
   /** Puts lines of their own into the note. Part of them can be selected. */
   function insertBlock(words: string, from?: number, to?: number): boolean {
@@ -192,6 +211,8 @@ export function useWriting({ desk, failed, run }: Around) {
     look,
     insert,
     checklist,
+    tick,
+    ticked,
     insertTable,
     addItem,
     switchMode,

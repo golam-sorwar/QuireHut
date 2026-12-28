@@ -1,6 +1,7 @@
 import { computed, ref } from 'vue';
 import type { Reminder } from '@/bindings/Reminder';
 import { call } from '@/lib/bridge';
+import { followIds, idNow } from '../notebook';
 import { dueDate, localDate, nextDates, scheduled } from '../dates';
 
 export const alerts = ref<Reminder[]>([]);
@@ -11,7 +12,12 @@ function serial(task: () => Promise<void>) {
   queue = result.catch(() => {});
   return result;
 }
+followIds((from, to) => {
+  alerts.value = alerts.value.map((r) => (r.note === from ? { ...r, note: to } : r));
+});
 async function put(reminder: Reminder, show = false) {
+  // The note may have got its own id while this waited.
+  if (reminder.note) reminder = { ...reminder, note: idNow(reminder.note) };
   const result = (await call('reminders', { ask: { act: show ? 'show' : 'save', reminder } })) as Reminder;
   alerts.value = [result, ...alerts.value.filter((item) => item.id !== reminder.id)];
 }
@@ -56,6 +62,13 @@ export function upcomingDates(r: Reminder, now = Date.now()) {
 }
 export function finish(r: Reminder) {
   return serial(() => put({ ...r, state: r.repeat === 'once' ? 'done' : 'waiting', laterUntil: null }));
+}
+/** Ends a reminder for good, also one that repeats. */
+export const end = (r: Reminder) => serial(() => put({ ...r, state: 'done', laterUntil: null }));
+/** Takes back that a reminder was done. One that already showed itself is due again. */
+export function reopen(r: Reminder) {
+  const state = r.repeat === 'once' && r.shown.length ? 'due' : 'waiting';
+  return serial(() => put({ ...r, state })).then(() => check());
 }
 /** Shows a reminder again after some minutes. One hour is what most people mean. */
 export function later(r: Reminder, now = Date.now(), minutes = 60) {

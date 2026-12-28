@@ -7,7 +7,7 @@ import AppIcon from '@/components/AppIcon.vue';
 import ModalDialog from '@/components/ModalDialog.vue';
 import { call } from '@/lib/bridge';
 import { openReminder } from '@/lib/store';
-import { nameOf, notebook, problem, type NoteList } from '../notebook';
+import { nameOf, notebook, problem, type NoteList, saveNote } from '../notebook';
 import { label, excerpt, decodeLink, type Location } from './place';
 import { attached, ready } from './target';
 import { bounds, readTable } from '@/lib/sendTo/linkedTable';
@@ -134,10 +134,7 @@ async function submit() {
       return;
     }
     const text = extra ? [note.text, extra].filter(Boolean).join('\n\n') : note.text;
-    const saved = await notebook<NoteFile>({
-      act: 'save',
-      note: { ...note, text, links: raw ? [...note.links, raw] : note.links },
-    });
+    const saved = await saveNote({ ...note, text, links: raw ? [...note.links, raw] : note.links });
     if (link) {
       const sourceSession = session,
         previewRows = rows;

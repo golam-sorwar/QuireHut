@@ -6,6 +6,7 @@ import EmptyScreen from '@/components/work/EmptyScreen.vue';
 import NoticeLine from '@/components/work/NoticeLine.vue';
 import type { WorkAction } from '@/components/work/action';
 import InsertMenu from '@/components/work/InsertMenu.vue';
+import { pressed } from '@/lib/shortcuts';
 import type { Leaf } from '@/lib/markdown/inline';
 import SourceEditor from '@/markdown/SourceEditor.vue';
 import NoteLinks from '../links/NoteLinks.vue';
@@ -35,7 +36,8 @@ const emit = defineEmits<{
   remind: [];
   due: [ids: string[]];
   done: [ids: string[]];
-  renamed: [from: string, to: string];
+  /** The title is written to its end. */
+  renamed: [];
 }>();
 const { note, desk, change, save, copied, failure, tags, setTags } = props.draft;
 const {
@@ -49,12 +51,12 @@ const {
   switchMode,
   format,
   checklist,
+  tick,
+  ticked,
   insertTable,
   insertBlock,
   drawing,
 } = props.writing;
-/** The title when the cursor came to it. Links follow when it is left, not with every letter. */
-let titled = '';
 const heading = useTemplateRef<HTMLInputElement>('heading');
 const links = ref<InstanceType<typeof NoteLinks> | null>(null);
 const reminder = ref<InstanceType<typeof NoteReminder> | null>(null);
@@ -104,7 +106,8 @@ function follow(leaf: Leaf) {
 }
 const name = computed(() => (note.value ? nameOf(note.value) : props.deleted ? 'Deleted note' : 'Note'));
 function key(e: KeyboardEvent) {
-  if (raw.value) links.value?.key(e);
+  if (!e.isComposing && pressed(e) === 'Mod+Enter' && tick()) e.preventDefault();
+  else if (raw.value) links.value?.key(e);
   else if (menu.value && !e.isComposing && insertMenu.value?.key(e)) e.preventDefault();
   else if (e.key === 'Escape' && !e.isComposing && (close() || tools.value?.close())) e.preventDefault();
   else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k' && desk.value) {
@@ -125,6 +128,7 @@ defineExpose({ title: () => heading.value?.focus(), reminder });
 </script>
 <template>
   <article :inert="busy" :aria-label="name" data-scroll :class="{ raw }">
+    <span class="sr" role="status">{{ ticked }}</span>
     <template v-if="note && desk">
       <NoticeLine
         v-if="copied"
@@ -152,8 +156,7 @@ defineExpose({ title: () => heading.value?.focus(), reminder });
         placeholder="Untitled"
         maxlength="240"
         @input="change({ title: ($event.target as HTMLInputElement).value })"
-        @focus="titled = note.title"
-        @change="emit('renamed', titled, note.title)"
+        @change="emit('renamed')"
         @keydown.enter="focus()"
       />
       <label class="row tags"

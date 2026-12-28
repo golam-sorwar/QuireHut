@@ -72,6 +72,24 @@ fn save(path: &Path, r: &Reminder, alert: bool) -> Result<bool> {
     Ok(alert)
 }
 impl Broker {
+    /// A note that got another id keeps its reminders. A list that cannot be read stays as it is.
+    pub(crate) fn follow_note(&self, from: &str, to: &str) {
+        let path = self.config().join("reminders.json");
+        let _lock = self.reminder_write.lock().unwrap_or_else(|e| e.into_inner());
+        let Ok(mut reminders) = list(&path) else { return };
+        let own: Vec<_> = reminders
+            .iter_mut()
+            .filter(|r| r.note.as_deref() == Some(from))
+            .collect();
+        if own.is_empty() {
+            return;
+        }
+        for r in own {
+            r.note = Some(to.to_owned());
+        }
+        let _ = settings::write(&path, &reminders);
+    }
+
     pub(crate) fn reminders(&self, ask: RemindersAsk) -> Result<Reply> {
         let path = self.config().join("reminders.json");
         let lock = self.reminder_write.lock().unwrap_or_else(|e| e.into_inner());

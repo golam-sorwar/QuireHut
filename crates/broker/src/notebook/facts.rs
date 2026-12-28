@@ -39,29 +39,24 @@ impl Fact {
     }
 }
 
-/// Follows where code starts and ends, so that nothing in it is taken for a task or a link.
+/// Follows where code starts and ends, so that nothing in it is taken for a task or a link. The page has the same rules
+/// in src/notes/code.ts.
 #[derive(Default)]
-pub(super) struct Fence(String);
-impl Fence {
-    /// Whether a line is code or one of the lines around it.
-    pub(super) fn holds(&mut self, line: &str) -> bool {
-        let words = line.trim_start();
-        let sign = words.chars().next().filter(|c| matches!(c, '`' | '~')).unwrap_or(' ');
-        let mark: String = words.chars().take_while(|c| *c == sign && sign != ' ').collect();
-        if mark.len() < 3 {
-            return !self.0.is_empty();
-        }
-        if self.0.is_empty() {
-            self.0 = mark;
-        } else if mark.starts_with(&self.0) {
-            self.0.clear();
-        }
-        true
-    }
+pub(super) struct Fence {
+    mark: String,
+    /// How many quotes it stands in. It ends with them.
+    quotes: usize,
 }
-
-/// Whether a line is a task, and whether it is done. The board reads the same lines (src/notes/board/tasks.ts).
-fn task(line: &str) -> Option<bool> {
+/// A line without the signs of up to so many quotes, and how many there were.
+fn unquoted(line: &str, most: usize) -> (usize, &str) {
+    let (mut count, mut rest) = (0, line);
+    while let Some(inner) = rest.trim_start().strip_prefix('>').filter(|_| count < most) {
+        (count, rest) = (count + 1, inner);
+    }
+    (count, rest)
+}
+/// A line without the sign of a list item.
+fn unlisted(line: &str) -> Option<&str> {
     let line = line.trim_start();
     let rest = match line.strip_prefix(['-', '*', '+']) {
         Some(rest) => rest,
@@ -70,14 +65,91 @@ fn task(line: &str) -> Option<bool> {
             (rest.len() < line.len()).then(|| rest.strip_prefix(['.', ')']))??
         }
     };
+    rest.starts_with([' ', '\t']).then_some(rest)
+}
+impl Fence {
+    /// Whether a line is code or one of the lines around it.
+    pub(super) fn holds(&mut self, line: &str) -> bool {
+        if !self.mark.is_empty() {
+            let (quotes, words) = unquoted(line, self.quotes);
+            if quotes == self.quotes {
+                let rest = words.trim_start().strip_prefix(self.mark.as_str());
+                if rest.is_some_and(|r| r.trim_start_matches(&self.mark[..1]).trim().is_empty()) {
+                    self.mark.clear();
+                }
+                return true;
+            }
+            self.mark.clear();
+        }
+        let (mut quotes, mut words) = unquoted(line, usize::MAX);
+        while let Some(rest) = unlisted(words) {
+            let (more, rest) = unquoted(rest, usize::MAX);
+            (quotes, words) = (quotes + more, rest);
+        }
+        let words = words.trim_start();
+        let sign = if words.starts_with("```") { '`' } else { '~' };
+        let rest = words.trim_start_matches(sign);
+        let size = words.len() - rest.len();
+        // Three ticks with more ticks behind them are code within a line.
+        if size < 3 || (sign == '`' && rest.contains('`')) {
+            return false;
+        }
+        (self.mark, self.quotes) = (words[..size].to_owned(), quotes);
+        true
+    }
+}
+
+/// Where code stands within a line. It ends with as many ticks as it starts with, and a tick alone is only a tick.
+pub(super) fn spans(line: &str) -> Vec<std::ops::Range<usize>> {
+    let bytes = line.as_bytes();
+    let mut runs = vec![];
+    let mut i = 0;
+    while i < bytes.len() {
+        let from = i;
+        while bytes.get(i) == Some(&b'`') {
+            i += 1;
+        }
+        if i > from {
+            runs.push((from, i));
+        } else {
+            i += 1;
+        }
+    }
+    let mut ends: std::collections::HashMap<usize, Vec<usize>> = std::collections::HashMap::new();
+    for (n, (from, to)) in runs.iter().enumerate() {
+        ends.entry(to - from).or_default().push(n);
+    }
+    let mut found = vec![];
+    let mut n = 0;
+    while let Some((mut from, to)) = runs.get(n).copied() {
+        // A backslash takes the meaning from the first tick, but only outside of code.
+        if bytes[..from].iter().rev().take_while(|b| **b == b'\\').count() % 2 == 1 {
+            from += 1;
+        }
+        let end = ends
+            .get(&(to - from))
+            .and_then(|same| same.get(same.partition_point(|other| *other <= n)));
+        match end {
+            Some(end) if to > from => {
+                found.push(from..runs[*end].1);
+                n = end + 1;
+            }
+            _ => n += 1,
+        }
+    }
+    found
+}
+
+/// Whether a line is a task, and whether it is done. The board reads the same lines (src/notes/board/tasks.ts).
+fn task(line: &str) -> Option<bool> {
+    let rest = unlisted(line)?;
     let words = rest.trim_start();
     let (done, words) = if let Some(words) = words.strip_prefix("[ ]") {
         (false, words)
     } else {
         (true, words.strip_prefix("[x]").or_else(|| words.strip_prefix("[X]"))?)
     };
-    (words.starts_with(char::is_whitespace) && rest.starts_with(char::is_whitespace) && !words.trim().is_empty())
-        .then_some(done)
+    (words.starts_with(char::is_whitespace) && !words.trim().is_empty()).then_some(done)
 }
 
 /// The first picture that is kept beside the notes. A picture from anywhere else is never looked for.
@@ -246,6 +318,16 @@ mod tests {
         let fact = Fact::of(&note).unwrap();
         assert_eq!((fact.open, fact.done), (1, 1));
         assert_eq!(fact.picture, Some(format!("assets/{id}.png")));
+        let tasks = |text: &str| {
+            let note = NoteFile {
+                text: text.into(),
+                ..note.clone()
+            };
+            Fact::of(&note).map_or(0, |f| f.open)
+        };
+        assert_eq!(tasks("```code``` one\n- [ ] a"), 1);
+        assert_eq!(tasks("- ```\n  - [ ] no\n  ```\n- [ ] a"), 1);
+        assert_eq!(tasks("> ```\n> - [ ] no\n- [ ] a"), 1);
     }
 
     #[test]

@@ -4,12 +4,12 @@
 
 - The four studios share one look: the same places for menus, tools and the status line, one colour for each studio, and tools that fold into **Show all tools** only when they do not fit.
 - Write in Notes & Reminders as you read: headings, lists, ticks, tables and pictures look finished while you type. **View → Show source** brings the signs back. Lines you don't touch stay exactly as they are in the file.
-- Type **/** in a note to insert a heading, list, table, picture or drawing, and **[[** to link another note. Tools appear above chosen words. Drag a paragraph or move it with **Alt** and the arrow keys.
-- A note made by another program is now changed in its own file. Its first text is kept in **Version history**.
+- Type **/** in a note to insert a heading, list, table, picture or drawing, and **[[** to link another note. Tools appear above chosen words. Drag a paragraph or move it with **Alt** and the arrow keys. Tick a task with **Ctrl+Enter** (**⌘Enter** on Mac).
+- A note made by another program is now changed in its own file. Its first text is kept in **Version history**, and its own properties stay as they are.
 - When a note was changed outside, compare both versions and choose one, or keep both as two notes.
 - Rename a note and the links to it in your other notes follow. Search shows where your words are.
 - Sort and group the note list, see small pictures in it, use folders inside folders, and choose several notes to move, tag, pin, print or delete them together.
-- Add a task in one line, such as **Call Aoife tomorrow at 3, every week**. The date, time, repeat and reminder are filled in. Drag a task to another day. A tick finishes the reminder too, and the arrow beside **Later** offers several times.
+- Add a task in one line, such as **Call Aoife tomorrow at 3, every week**. The date, time, repeat and reminder are filled in. Drag a task to another day. **Tonight at 9** means 21:00. A tick finishes the reminder too, and opening the task again brings it back. A task that repeats gets its next date wherever you tick it. The arrow beside **Later** offers several times.
 - Print a note or save it as PDF, Word, a web page or Markdown, with its pictures. Several chosen notes become one document.
 - Drop pictures and files into a note. New templates: shopping list, lesson and visit. Any note can serve as a template.
 - The board opens much faster in a notebook with thousands of notes.
