@@ -1,9 +1,11 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { flushPromises, mount } from '@vue/test-utils';
+import { computed, ref } from 'vue';
 import type { OpenedFile } from '@/bindings/OpenedFile';
 import type { OutputFile } from '@/bindings/OutputFile';
 import type { Operation } from '@/bindings/Operation';
 import ClipPreview from '@/components/ClipPreview.vue';
+import { tabVisible } from '@/lib/shortcuts';
 
 const players: Element[] = [];
 const calls = vi.hoisted(() => ({ made: 0, samples: 0, stillShown: [] as string[], forgotten: [] as string[] }));
@@ -12,7 +14,7 @@ vi.mock('@/lib/bridge', async (real) => ({
   call: (what: string, args: { handles?: string[] }) => {
     if (what === 'useOutput') return Promise.resolve({ handle: `shown-${++calls.made}` });
     if (what === 'start') return Promise.resolve(`job-${++calls.samples}`);
-    if (what === 'lookAtMedia') return Promise.resolve([]);
+    if (what === 'lookAtMedia') return Promise.resolve(['']);
     for (const h of what === 'forget' ? args.handles! : []) {
       calls.forgotten.push(h);
       // A player goes on loading what it was given, even after it has left the page.
@@ -36,9 +38,11 @@ const file = {
 } as unknown as OpenedFile;
 const output = { handle: 'result', name: 'trip.webm', saved: false, facts: { bytes: 50 } } as unknown as OutputFile;
 const step = (bitrateKbps: number) => ({ op: 'media', format: 'webm', settings: { bitrateKbps } }) as unknown as Operation;
+const visible = ref(true);
 const open = (more: object) =>
   mount(ClipPreview, {
     attachTo: document.body,
+    global: { provide: { [tabVisible]: computed(() => visible.value) } },
     props: { modelValue: {}, file, video: true, locked: false, batch: false, range: true, cuts: true, request: null, ...more },
   });
 
@@ -49,6 +53,7 @@ function playing(handle: string) {
 }
 
 afterEach(() => {
+  vi.restoreAllMocks();
   players.length = 0;
   document.body.innerHTML = '';
   Object.assign(calls, { made: 0, samples: 0, stillShown: [], forgotten: [] });
@@ -80,5 +85,62 @@ it('lets go of a sample in the player before the engine forgets it', async () =>
   await flushPromises();
   expect(calls.forgotten).toEqual(['shown-1']);
   expect(calls.stillShown).toEqual([]);
+  view.unmount();
+});
+
+it('lets go of the first sample before the engine forgets it for a second one', async () => {
+  const view = open({ request: { step: step(500), extras: [] } });
+  await flushPromises();
+  const again = () =>
+    view
+      .findAll('button')
+      .find((b) => b.text() === 'Try 5 seconds')!
+      .trigger('click');
+  await again();
+  await flushPromises();
+  playing('shown-1');
+  await again();
+  await flushPromises();
+  expect(calls.forgotten).toEqual(['shown-1']);
+  expect(calls.stillShown).toEqual([]);
+  view.unmount();
+});
+
+it('lets go of a light copy before the engine forgets it for another stretch', async () => {
+  const view = open({});
+  await flushPromises();
+  await view.find('video').trigger('error');
+  await view
+    .findAll('button')
+    .find((b) => b.text() === 'Prepare a preview')!
+    .trigger('click');
+  await flushPromises();
+  playing('shown-1');
+  const player = view.find('video').element;
+  Object.defineProperty(player, 'readyState', { value: 4 });
+  Object.defineProperty(player, 'duration', { value: 2 });
+  await view.findAll('[aria-label^="Seek to"]').at(-1)!.trigger('click');
+  await flushPromises();
+  expect(calls.forgotten).toEqual(['shown-1']);
+  expect(calls.stillShown).toEqual([]);
+  view.unmount();
+});
+
+it('offers to play the selection again after its tab was left while playing', async () => {
+  vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
+  // Loading nothing empties a player without a pause.
+  vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(function (this: HTMLMediaElement) {
+    this.dispatchEvent(new Event('emptied'));
+  });
+  const view = open({});
+  await flushPromises();
+  const button = () => view.findAll('button').find((b) => /^(Play selection|Pause)$/.test(b.text()))!;
+  await button().trigger('click');
+  expect(button().text()).toBe('Pause');
+  visible.value = false;
+  await flushPromises();
+  visible.value = true;
+  await flushPromises();
+  expect(button().text()).toBe('Play selection');
   view.unmount();
 });

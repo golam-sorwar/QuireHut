@@ -182,6 +182,7 @@ const busy = ref<'' | 'light' | 'sample'>(''),
   problem = ref('');
 let job = '',
   generation = 0;
+/** Take it out of the page first: the release waits only for a change that is already on its way. */
 const release = (s: Shown | null) => s?.release();
 async function look(kind: 'light' | 'sample', step: Operation, extras: OpenedFile[] = []): Promise<Shown | null> {
   const mine = ++generation;
@@ -218,8 +219,9 @@ async function lighten(from: number) {
   const begin = Math.max(0, Math.min(from, duration.value - 1));
   const made = await look('light', { op: 'media', format: 'webm', settings: { task: 'proxy', start: begin } });
   if (!made) return;
-  release(light.value);
+  const old = light.value;
   light.value = { ...made, from: begin };
+  release(old);
   failed.value = false;
 }
 const sample = ref<Shown | null>(null);
@@ -247,8 +249,9 @@ let sampleVersion = 0;
 function invalidateSample() {
   sampleVersion++;
   if (busy.value === 'sample') stop();
-  release(sample.value);
+  const old = sample.value;
   sample.value = null;
+  release(old);
 }
 const identity = (f: OpenedFile) => [f.handle, f.revision];
 watch(() => JSON.stringify([identity(props.file), props.request?.step, props.request?.extras.map(identity)]), invalidateSample);
@@ -332,6 +335,7 @@ watch([loud, wave, on], ([canvas, levels]) => {
           @loadedmetadata="readDuration"
           @timeupdate="checkEnd"
           @pause="playingClip = false"
+          @emptied="playingClip = false"
         />
       </figure>
       <figure v-if="!output && sample">
