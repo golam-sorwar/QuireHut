@@ -19,7 +19,6 @@ const props = defineProps<{
 type Scope = 'selection' | 'sheet' | 'area';
 const emit = defineEmits<{ close: [] }>();
 const page = ref<Page>(props.page ? (JSON.parse(JSON.stringify(props.page)) as Page) : plainPage());
-page.value.paper ??= plainPage().paper;
 const scope = ref<Scope>(props.page?.area ? 'area' : props.address.includes(':') ? 'selection' : 'sheet'),
   repeat = ref(!!props.page?.titleRows),
   most = ref(0),
@@ -158,6 +157,7 @@ async function save() {
           <label class="stack"
             >Paper
             <select class="select" v-model="page.paper">
+              <option v-if="page.paper === null" :value="null">As in the workbook</option>
               <option v-for="([label], id) in papers" :key="id" :value="id">{{ label }}</option>
             </select>
           </label>

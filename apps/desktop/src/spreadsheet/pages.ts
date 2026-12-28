@@ -1,6 +1,6 @@
 import { windowDo } from '@/lib/bridge';
 import { columnName } from '@/components/grid/grid';
-import { papers, type Page } from './aside';
+import { homePaper, papers, type Page } from './aside';
 
 /** One millimetre in the pixels of a page. */
 const MM = 96 / 25.4;
@@ -30,7 +30,7 @@ export interface Plan {
   cut: boolean;
 }
 export function paperOf(page: Page): [width: number, height: number] {
-  const [, w, h] = papers[page.paper ?? 'a4'];
+  const [, w, h] = papers[page.paper ?? homePaper()];
   return page.landscape ? [h, w] : [w, h];
 }
 /** Fills one page after the other. A break ends the page after its row. */
@@ -81,14 +81,19 @@ export function plan(data: PrintData, page: Page, heights: number[]): Plan {
       page.columnBreaks,
       data.columns.map((c) => c.source),
     );
+  // A page that is fitted has no breaks of its own in that direction. Otherwise the text would only get smaller.
+  const none = new Set<number>();
+  const [fitAcross, fitDown] = page.fit ?? [0, 0];
   const at = (scale: number) => ({
-    across: split(widths, wide / scale - edge[0]!, data.titleColumns, columnEnds),
-    down: split(heights, high / scale - edge[1]!, data.titleRows, rowEnds, data.most),
+    across: split(widths, wide / scale - edge[0]!, data.titleColumns, fitAcross ? none : columnEnds),
+    down: split(heights, high / scale - edge[1]!, data.titleRows, fitDown ? none : rowEnds, data.most),
   });
   let scale = Math.min(4, Math.max(0.1, page.scale / 100));
   let cells = at(page.fit ? 1 : scale);
   if (page.fit) {
-    const [x, y] = page.fit;
+    // The chosen number of rows on a page can need more pages than the file asks for.
+    const least = split(heights, Infinity, data.titleRows, none, data.most).length;
+    const [x, y] = [fitAcross, fitDown && Math.max(fitDown, least)];
     scale = 1;
     while (scale > 0.1 && ((x && cells.across.length > x) || (y && cells.down.length > y))) {
       scale = Math.max(0.1, scale * 0.97);
@@ -98,7 +103,13 @@ export function plan(data: PrintData, page: Page, heights: number[]): Plan {
   const pages: Plan['pages'] = [];
   if (page.across) for (const rows of cells.down) for (const columns of cells.across) pages.push({ rows, columns });
   else for (const columns of cells.across) for (const rows of cells.down) pages.push({ rows, columns });
-  const cut = widths.some((w) => w > wide / scale - edge[0]! + 0.5) || heights.some((h) => h > high / scale - edge[1]! + 0.5);
+  // The repeated rows and columns take their part of every later page.
+  const over = (sizes: number[], titles: number[], room: number) => {
+    const head = titles.reduce((sum, i) => sum + sizes[i]!, 0),
+      last = Math.max(-1, ...titles);
+    return sizes.some((size, i) => size + (i > last ? head : 0) > room + 0.5);
+  };
+  const cut = over(widths, data.titleColumns, wide / scale - edge[0]!) || over(heights, data.titleRows, high / scale - edge[1]!);
   return { pages, scale, heights, cut };
 }
 export function words(text: string, at: { page: number; pages: number; sheet: string; file: string; now?: Date }) {
