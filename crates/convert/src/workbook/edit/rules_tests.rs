@@ -410,6 +410,24 @@ fn very_many_rules_do_not_hide_the_page_and_the_protection() {
     );
 }
 #[test]
+fn the_cells_that_a_check_names_move_with_the_rows() {
+    let source = sheet("Item,Kind,Words\nA,x,\nB,y,\nC,z,\n");
+    let list = on("dataCheck", [2, 2, 4, 2], json!({"kind":"list","from":"$A$2:$A$4"}));
+    let words = on("dataCheck", [2, 3, 4, 3], json!({"kind":"words","from":"A2\nDon't"}));
+    let made = steps(&source, "Data", json!([list, words])).unwrap();
+    let after = |steps_: Value| store(&steps(&made, "Data", steps_).unwrap());
+    let s = after(json!([{"op":"insertRow","at":1}]));
+    assert_eq!(s.check_shown(2, 1)["from"], "$A$3:$A$5");
+    assert_eq!(s.check_shown(2, 2)["from"], "\"A2,Don't\"");
+    assert!(s.check_typed(2, 1, "text", "A").is_ok() && s.check_typed(2, 1, "text", "Item").is_err());
+    let s = after(json!([{"op":"insertColumn","at":1}]));
+    assert_eq!(s.check_shown(1, 2)["from"], "$B$2:$B$4");
+    let s = after(json!([{"op":"deleteRow","at":3}]));
+    assert_eq!(s.check_shown(1, 1)["from"], "$A$2:$A$3");
+    let said = steps(&made, "Data", json!([{"op":"deleteColumn","at":1}])).unwrap_err();
+    assert!(said.to_string().contains("check for typed values"), "{said}");
+}
+#[test]
 fn what_a_protected_sheet_allows_is_kept_while_the_protection_is_off() {
     let source = sheet("Item,Number\nA,1\nB,2\n");
     let own = r#"</sheetData><sheetProtection sheet="1" objects="1" scenarios="1" sort="0" autoFilter="0"/>"#;

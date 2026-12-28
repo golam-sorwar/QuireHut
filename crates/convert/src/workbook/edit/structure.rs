@@ -528,14 +528,31 @@ fn shift_merges(_src: &str, merges: El, change: Change) -> Result<String> {
     }
 }
 
-fn shift_validations(src: &str, list: El, change: Change) -> Result<String> {
+fn shift_validations(src: &str, list: El, change: Change, sheet: &str) -> Result<String> {
     let mut items = Vec::new();
     for rule in list.kids("dataValidation") {
         let sqref = rule.at("sqref").ok_or_else(unsupported)?;
         let Some(next) = shift_sqref(sqref, change)? else {
             continue;
         };
-        let inner = inside(src, rule)?;
+        let mut inner = inside(src, rule)?.to_owned();
+        for f in rule.children().filter(|n| n.is("formula1") || n.is("formula2")) {
+            let bound = f.words();
+            // The words of a list say no cells, whatever they look like.
+            if bound.starts_with('"') && bound.ends_with('"') && bound.matches('"').count() == 2 {
+                continue;
+            }
+            let moved = change.scoped(&bound, sheet, true)?;
+            if moved.contains("#REF!") && !bound.contains("#REF!") {
+                return Err(FfError::invalid(
+                    "A check for typed values uses these cells. Change or remove that check first.",
+                ));
+            }
+            if moved != bound {
+                let name = f.tag_name().name();
+                inner = inner.replacen(&src[f.range()], &format!("<{name}>{}</{name}>", x(&moved)), 1);
+            }
+        }
         items.push(format!(
             "{}{inner}</dataValidation>",
             opening(src, rule, &[("sqref", Some(next))])?
@@ -626,7 +643,7 @@ pub(super) fn shift(src: &str, change: Change, sheet: &str) -> Result<(String, H
                 changes.push((child.range(), shift_merges(src, child, change)?));
             }
             "dataValidations" => {
-                changes.push((child.range(), shift_validations(src, child, change)?));
+                changes.push((child.range(), shift_validations(src, child, change, sheet)?));
             }
             "conditionalFormatting" => {
                 changes.push((child.range(), shift_cf(src, child, change, sheet)?));
