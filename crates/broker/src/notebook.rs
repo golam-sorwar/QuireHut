@@ -27,6 +27,12 @@ const PICTURE: usize = 8 << 20;
 const NOTES: usize = 20_000;
 const BOOK_BYTES: u64 = 128 << 20;
 const PREFIX: &str = ".note-saving-";
+/// How often in a row a note can be given another id because its own is taken.
+const ASIDE: usize = 4;
+const FOREIGN: &str = "import-";
+const BOM: char = '\u{feff}';
+/// The name of our line at the top of a file, and the one for files that use the first name for something else.
+const KEYS: [&str; 2] = ["note", "note-entry"];
 
 #[derive(Debug, Clone, Deserialize, TS)]
 #[serde(
@@ -120,6 +126,8 @@ struct Entry {
     fact: Option<Fact>,
     /// The file as it was read. Nothing when it had only just changed, as a second change could then look the same.
     file: Option<Identity>,
+    /// The id in the file when another note has the same one.
+    shared: Option<String>,
 }
 impl Entry {
     fn from_note(note: &NoteFile, deleted: bool, identity: &Identity) -> Self {
@@ -135,17 +143,34 @@ impl Entry {
             deleted,
             fact: Fact::of(note),
             file: settled.then(|| identity.clone()),
+            shared: None,
         }
     }
+    /// Another note keeps the id that both had. This one goes by a second one until it is saved.
+    fn stand_aside(&mut self, path: &Path, identity: &Identity) -> String {
+        let id = second(&self.preview.id, path, identity);
+        if !is_foreign(&self.preview) {
+            self.shared = Some(self.preview.id.clone());
+        }
+        borrow(&mut self.preview, &id);
+        id
+    }
 }
+/// Where each note is, by its id, and how long its file is.
+type Index = HashMap<String, (PathBuf, u64)>;
+
 struct Book {
     cache: HashMap<String, Entry>,
     refreshed: Option<std::time::Instant>,
     preview: Option<import::Preview>,
     undo: Option<import::Undo>,
     folder: PathBuf,
-    index: HashMap<String, (PathBuf, u64)>,
+    index: Index,
     unread: usize,
+    /// Notes that got an id of their own with their first save: the id until then and the new one.
+    moved: Vec<(String, String)>,
+    /// The same for as long as the notebook is open, for a page that still asks with the first one.
+    known: HashMap<String, String>,
 }
 
 #[derive(Default, Serialize)]
@@ -210,6 +235,23 @@ fn is_id(id: &str) -> bool {
     id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+/// Until its first save a note of another program is known by its place on the disk, which can go to another file later.
+fn is_foreign(note: &NoteFile) -> bool {
+    note.revision.starts_with(FOREIGN)
+}
+fn borrow(note: &mut NoteFile, id: &str) {
+    note.id = id.to_owned();
+    if !is_foreign(note) {
+        note.revision.insert_str(0, FOREIGN);
+    }
+}
+fn second(id: &str, path: &Path, identity: &Identity) -> String {
+    match identity.file_key() {
+        Some(key) => format!("{:032x}", stamp((id, key))),
+        None => format!("{:032x}", stamp((id, path))),
+    }
+}
+
 fn encoded(note: &NoteFile) -> Result<Vec<u8>> {
     if note.text.len() > BODY {
         return Err(FfError::invalid(
@@ -236,10 +278,15 @@ fn encoded(note: &NoteFile) -> Result<Vec<u8>> {
     } else {
         "\n"
     };
-    let (mut text, rest) = match properties(&note.text) {
+    // The mark of some programs only means something as the very first sign.
+    let (mark, own) = match note.text.strip_prefix(BOM) {
+        Some(own) => (BOM.to_string(), own),
+        None => (String::new(), note.text.as_str()),
+    };
+    let (mut text, rest) = match properties(own) {
         // Another program keeps its own lines at the top. Ours stands among them, so that they stay what they are.
-        Some(at) => (format!("---{end}note: {fields}{end}"), &note.text[at..]),
-        None => (format!("---{end}note: {fields}{end}---{end}"), note.text.as_str()),
+        Some((at, key)) => (format!("{mark}---{end}{key}: {fields}{end}"), &own[at..]),
+        None => (format!("{mark}---{end}note: {fields}{end}---{end}"), own),
     };
     if text.len() > HEADER {
         return Err(FfError::invalid("Keep the title, tags and links within 64 KiB."));
@@ -248,8 +295,9 @@ fn encoded(note: &NoteFile) -> Result<Vec<u8>> {
     Ok(text.into_bytes())
 }
 
-/// Where the lines of another program's header start, when the text has one that ours can be part of.
-fn properties(text: &str) -> Option<usize> {
+/// Where the lines of another program's header start, when the text has one that ours can be part of, and the name
+/// that is free for our line.
+fn properties(text: &str) -> Option<(usize, &'static str)> {
     let mut lines = text.split_inclusive('\n');
     let bare = |line: &str| line.trim_end_matches('\n').trim_end_matches('\r').to_owned();
     let first = lines.next()?;
@@ -257,14 +305,17 @@ fn properties(text: &str) -> Option<usize> {
         return None;
     }
     let mut any = false;
+    let mut free = KEYS.to_vec();
     for line in lines {
         let line = bare(line);
         if line == "---" {
-            return any.then_some(first.len());
+            return any.then_some((first.len(), *free.first()?));
         }
-        if line.starts_with("note:") {
-            return None;
-        }
+        free.retain(|key| {
+            !line
+                .strip_prefix(key)
+                .is_some_and(|rest| rest.trim_start().starts_with(':'))
+        });
         any = true;
     }
     None
@@ -279,12 +330,18 @@ fn stamp(value: impl Hash) -> u64 {
 /// Read only our small header. The rest passes through as plain text, including any Markdown syntax.
 fn parse(path: &Path, identity: &Identity, text: &str) -> Result<NoteFile> {
     let bad = || FfError::invalid("Check the header at the top of this note.");
-    let mut lines = text.splitn(3, '\n');
+    let (mark, own) = match text.strip_prefix(BOM) {
+        Some(own) => (true, own),
+        None => (false, text),
+    };
+    let mut lines = own.splitn(3, '\n');
     let first = lines.next().unwrap_or_default();
     let second = lines.next().unwrap_or_default().trim_end_matches('\r');
-    let stored = first.trim_end_matches('\r') == "---" && second.starts_with("note: {\"id\":");
-    let (mut header, body) = if stored {
-        let raw = &second["note: ".len()..];
+    let raw = KEYS
+        .iter()
+        .find_map(|key| second.strip_prefix(key)?.strip_prefix(": "))
+        .filter(|raw| first.trim_end_matches('\r') == "---" && raw.starts_with("{\"id\":"));
+    let (mut header, body) = if let Some(raw) = raw {
         if raw.len() > HEADER {
             return Err(bad());
         }
@@ -297,6 +354,7 @@ fn parse(path: &Path, identity: &Identity, text: &str) -> Result<NoteFile> {
             properties(&body).ok_or_else(bad)?;
             body
         };
+        let body = if mark { format!("{BOM}{body}") } else { body };
         let header: Header = serde_json::from_str(raw).map_err(|_| bad())?;
         header.check()?;
         (header, body)
@@ -324,7 +382,7 @@ fn parse(path: &Path, identity: &Identity, text: &str) -> Result<NoteFile> {
         header.id = id.to_owned();
         header.title = format!("{} (recovered)", header.title.chars().take(228).collect::<String>());
     }
-    let source = if stored { "" } else { "import-" };
+    let source = if raw.is_some() { "" } else { FOREIGN };
     let revision = format!("{source}{}{:016x}", crate::store::revision(identity), stamp(text));
     let modified = identity
         .modified()
@@ -495,6 +553,8 @@ impl Book {
             undo: None,
             index: HashMap::new(),
             unread: 0,
+            moved: vec![],
+            known: HashMap::new(),
         }
     }
 
@@ -550,12 +610,32 @@ impl Book {
     fn scan(&mut self) -> Result<usize> {
         self.refreshed = None;
         let mut old = std::mem::take(&mut self.cache);
-        let known: HashMap<PathBuf, String> = std::mem::take(&mut self.index)
-            .into_iter()
-            .map(|(id, (path, _))| (path, id))
-            .collect();
-        let mut index: HashMap<String, (PathBuf, u64)> = HashMap::new();
         let mut cache = HashMap::new();
+        let result = self.scan_into(&mut old, &mut cache);
+        if result.is_err() {
+            // The notes that were found before can still be read and saved while the folder is in trouble.
+            cache.retain(|id, _| self.index.contains_key(id));
+            old.extend(cache);
+            cache = old;
+        }
+        self.cache = cache;
+        let (index, unread) = result?;
+        self.index = index;
+        self.refreshed = Some(std::time::Instant::now());
+        Ok(unread)
+    }
+
+    fn scan_into(
+        &self,
+        old: &mut HashMap<String, Entry>,
+        cache: &mut HashMap<String, Entry>,
+    ) -> Result<(Index, usize)> {
+        let known: HashMap<&Path, &str> = self
+            .index
+            .iter()
+            .map(|(id, (path, _))| (path.as_path(), id.as_str()))
+            .collect();
+        let mut index = Index::new();
         let (mut size, mut files, mut unread) = (0, 0, 0);
         for dir in [self.folder.clone(), self.folder.join("Deleted")] {
             let deleted = dir != self.folder;
@@ -582,12 +662,12 @@ impl Book {
                         "Use a notebook of at most 20,000 notes and 128 MiB of Markdown.",
                     ));
                 }
-                let same = known.get(&path).filter(|id| {
-                    old.get(*id)
+                let same = known.get(path.as_path()).filter(|id| {
+                    old.get(**id)
                         .and_then(|e| e.file.as_ref())
                         .is_some_and(|before| Identity::of(&path).is_ok_and(|now| now == *before))
                 });
-                let entry = match same.and_then(|id| old.remove(id)) {
+                let mut entry = match same.and_then(|id| old.remove(*id)) {
                     Some(entry) => entry,
                     // A file that is being replaced at this moment can be read right after.
                     None => match read_note(&path).or_else(|_| read_note(&path)) {
@@ -598,33 +678,77 @@ impl Book {
                         }
                     },
                 };
-                let id = entry.preview.id.clone();
-                if let Some((other, _)) = index.get(&id) {
-                    unread += 1;
-                    // Of a note and its copy, the one that was open before stays, and otherwise the one with the shorter name.
-                    let was = |p: &Path| known.get(p).is_some_and(|k| *k == id);
-                    let order = |p: &Path| (!was(p), p.as_os_str().len(), p.to_owned());
-                    if order(other) <= order(&path) {
-                        continue;
+                // The disk gives the place of a replaced file to a new one, but its id still means the note from before.
+                for _ in 0..ASIDE {
+                    if is_foreign(&entry.preview) && self.known.contains_key(&entry.preview.id) {
+                        let Ok(identity) = Identity::of(&path) else { break };
+                        entry.stand_aside(&path, &identity);
                     }
                 }
-                index.insert(id.clone(), (path, len));
-                cache.insert(id, entry);
+                let id = entry.preview.id.clone();
+                let Some((other, _)) = index.get(&id) else {
+                    index.insert(id.clone(), (path, len));
+                    cache.insert(id, entry);
+                    continue;
+                };
+                // An id in a file always counts more than one from a place on the disk. Of two in files the note that
+                // was open before keeps it, and otherwise the one with the shorter name.
+                let order = |p: &Path, e: &Entry| {
+                    let was = known.get(p).is_some_and(|k| *k == id);
+                    (is_foreign(&e.preview), !was, p.as_os_str().len(), p.to_owned())
+                };
+                let before = &cache[&id];
+                let copy = !is_foreign(&before.preview) && !is_foreign(&entry.preview) && before.search == entry.search;
+                let (mut lost, path, len) = if order(other, before) <= order(&path, &entry) {
+                    (entry, path, len)
+                } else {
+                    let place = index.insert(id.clone(), (path, len));
+                    let entry = cache.insert(id, entry);
+                    let (Some((path, len)), Some(entry)) = (place, entry) else {
+                        continue;
+                    };
+                    (entry, path, len)
+                };
+                let Some(second) = Identity::of(&path)
+                    .ok()
+                    .map(|i| lost.stand_aside(&path, &i))
+                    .filter(|id| !copy && !index.contains_key(id))
+                else {
+                    unread += 1;
+                    continue;
+                };
+                index.insert(second.clone(), (path, len));
+                cache.insert(second, lost);
             }
         }
-        self.cache = cache;
-        self.index = index;
-        self.refreshed = Some(std::time::Instant::now());
-        Ok(unread)
+        Ok((index, unread))
+    }
+
+    /// Reads the file of a note, which can stand aside for another one with the same id.
+    fn read_as(path: &Path, id: &str) -> Result<(Identity, NoteFile)> {
+        let (identity, mut note) = read_note(path)?;
+        if note.id != id {
+            let mut other = note.id.clone();
+            for _ in 0..=ASIDE {
+                other = second(&other, path, &identity);
+                if other == id {
+                    borrow(&mut note, id);
+                    return Ok((identity, note));
+                }
+            }
+            return Err(FfError::InputChanged);
+        }
+        Ok((identity, note))
     }
 
     fn current(&self, id: &str) -> Result<(PathBuf, Identity, NoteFile)> {
-        let (path, _) = self.index.get(id).ok_or(FfError::InputChanged)?;
+        let (id, (path, _)) = self
+            .index
+            .get_key_value(id)
+            .or_else(|| self.index.get_key_value(self.known.get(id)?))
+            .ok_or(FfError::InputChanged)?;
         check_folder(path.parent().ok_or(FfError::InputChanged)?)?;
-        let (identity, note) = read_note(path)?;
-        if note.id != id {
-            return Err(FfError::InputChanged);
-        }
+        let (identity, note) = Self::read_as(path, id)?;
         Ok((path.clone(), identity, note))
     }
 
@@ -645,11 +769,15 @@ impl Book {
     }
 
     fn remember(&mut self, path: PathBuf) -> Result<NoteFile> {
-        let (identity, note) = read_note(&path)?;
-        self.cache.insert(
-            note.id.clone(),
-            Entry::from_note(&note, path.parent() != Some(&self.folder), &identity),
-        );
+        let read = read_note(&path)?;
+        self.keep(path, read)
+    }
+
+    fn keep(&mut self, path: PathBuf, (identity, note): (Identity, NoteFile)) -> Result<NoteFile> {
+        let shared = self.cache.remove(&note.id).and_then(|e| e.shared);
+        let mut entry = Entry::from_note(&note, path.parent() != Some(&self.folder), &identity);
+        entry.shared = shared.filter(|_| is_foreign(&note));
+        self.cache.insert(note.id.clone(), entry);
         self.index.insert(note.id.clone(), (path, identity.len));
         Ok(note)
     }
@@ -663,19 +791,26 @@ impl Book {
             None
         } else {
             let (path, identity, old) = self.current(&note.id)?;
+            note.id = old.id.clone();
             if old.revision != note.revision || path.parent() != Some(&self.folder) {
                 return Err(FfError::InputChanged);
             }
             Some((path, identity, old))
         };
-        if previous.is_none() {
+        let before = note.id.clone();
+        // A place on the disk goes to another file as soon as this one is replaced, so it is no name to stay with.
+        let first = previous.as_ref().is_some_and(|(_, _, old)| is_foreign(old));
+        if previous.is_none() || first {
             note.id = ff_jobs::id();
+        }
+        if first {
+            relink::point(&mut note.links, &before, &note.id);
         }
         let bytes = encoded(&note)?;
         let existing = self
             .index
             .iter()
-            .filter(|(id, _)| **id != note.id)
+            .filter(|(id, _)| **id != before)
             .map(|(_, (_, size))| *size)
             .sum::<u64>();
         if existing + bytes.len() as u64 > BOOK_BYTES || (previous.is_none() && self.index.len() >= NOTES) {
@@ -683,7 +818,7 @@ impl Book {
                 "Use a notebook of at most 20,000 notes and 128 MiB of Markdown.",
             ));
         }
-        let Some((path, identity, old)) = previous else {
+        let Some((path, identity, mut old)) = previous else {
             let path = write_file(&self.folder, &name, &bytes, None)?;
             return self.written(path, &note);
         };
@@ -691,12 +826,37 @@ impl Book {
             .file_name()
             .and_then(|f| f.to_str())
             .ok_or_else(|| FfError::invalid("Use a Unicode file name."))?;
+        let taken = if first {
+            self.take_history(&before, &old.title, &note.id)?
+        } else {
+            vec![]
+        };
+        old.id = note.id.clone();
         // Commit the typed text first. If renaming is interrupted the old name still holds every edit.
-        let mut saved = self.replace_note(&old, prior, &bytes, &identity)?;
+        let mut saved = match self.replace_note(&old, prior, &bytes, &identity) {
+            Ok(saved) => saved,
+            Err(e) => {
+                if first {
+                    self.give_back(&note.id);
+                }
+                return Err(e);
+            }
+        };
+        if first {
+            let shared = self.cache.remove(&before).and_then(|e| e.shared);
+            self.index.remove(&before);
+            self.known.insert(before.clone(), note.id.clone());
+            self.moved.push((before.clone(), note.id.clone()));
+            self.let_go(shared.as_deref(), &old.title, taken);
+        }
         if (note.title != old.title || recovery_id(&path, identity.len).is_some()) && name != prior {
             saved = place_file(&saved, &self.folder, &name, Conflict::Number)?;
         }
-        self.written(saved, &note)
+        let saved = self.written(saved, &note);
+        if first {
+            self.point_links(&before, &note.id);
+        }
+        saved
     }
 
     /// Another program can write right after this one. Its words must not pass for the ones that were saved.
@@ -725,7 +885,8 @@ impl Book {
             .ok_or_else(|| FfError::invalid("Use a Unicode file name."))?;
         identity.check(&path)?;
         let moved = place_file(&path, &dir, name, Conflict::Number)?;
-        self.remember(moved)
+        let read = Self::read_as(&moved, &note.id)?;
+        self.keep(moved, read)
     }
 }
 
@@ -808,7 +969,8 @@ impl Broker {
         }
         let book = active.as_mut().ok_or(FfError::InputChanged)?;
         check_folder(&book.folder)?;
-        match ask {
+        let mut session = None;
+        let reply = match ask {
             NotebookAsk::Choose {} => unreachable!(),
             NotebookAsk::Preferences {} => self.note_preferences(book),
             NotebookAsk::Remember {
@@ -826,14 +988,10 @@ impl Broker {
             NotebookAsk::Read { id } => to_json(book.current(&id)?.2),
             NotebookAsk::ReadMany { ids } => to_json(book.read_many(&ids)?),
             NotebookAsk::Relink { id, from, to } => to_json(book.relink(&id, &from, &to)?),
-            NotebookAsk::Save { note, session } => {
-                let saved = book.save(note)?;
-                drop(active);
-                if let Some(session) = session {
-                    self.saved_note(&session, &saved.text)
-                }
+            NotebookAsk::Save { note, session: open } => book.save(note).and_then(|saved| {
+                session = open.map(|s| (s, saved.text.clone()));
                 to_json(saved)
-            }
+            }),
             NotebookAsk::Delete { id, revision } => to_json(book.move_note(&id, Some(&revision))?),
             NotebookAsk::Restore { id } => to_json(book.move_note(&id, None)?),
             NotebookAsk::Asset { data } => to_json(asset(&book.folder, &data)?),
@@ -852,6 +1010,50 @@ impl Broker {
             }
             NotebookAsk::Place { session } => to_json(self.place_notes(&session, &book.folder)?),
             NotebookAsk::Image { reference } => to_json(image_data(&book.folder, &reference)?),
+        };
+        for (from, to) in std::mem::take(&mut book.moved) {
+            self.follow_note(&from, &to);
         }
+        drop(active);
+        if let Some((session, text)) = session {
+            self.saved_note(&session, &text)
+        }
+        reply
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_place_on_the_disk_that_is_used_again_never_leads_to_the_note_from_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut book = Book::new(dir.path().to_owned());
+        fs::write(dir.path().join("Alpha.md"), "Alpha").unwrap();
+        book.scan().unwrap();
+        let place = book.index.keys().next().unwrap().clone();
+        let mut own = vec![];
+        for round in 0..3 {
+            // As if the note that had this id, and those that stood aside for it, were saved and their places used again.
+            let id = book.index.keys().next().unwrap().clone();
+            let before = ff_jobs::id();
+            book.known.insert(id.clone(), before.clone());
+            own.push((id.clone(), before));
+            book.scan().unwrap();
+            assert_eq!(book.index.len(), 1);
+            let next = book.index.keys().next().unwrap().clone();
+            assert!(own.iter().all(|(old, new)| *old != next && *new != next), "{round}");
+            assert_eq!(book.current(&next).unwrap().2.text, "Alpha");
+            // Who still asks with an id from before never gets this file.
+            assert!(book.current(&place).is_err());
+        }
+        let id = book.index.keys().next().unwrap().clone();
+        let mut note = book.current(&id).unwrap().2;
+        note.text = "Changed".into();
+        let saved = book.save(note).unwrap();
+        assert!(!is_foreign(&saved));
+        book.scan().unwrap();
+        assert_eq!(book.current(&id).unwrap().2.id, saved.id);
     }
 }

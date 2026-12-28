@@ -317,12 +317,19 @@ fn a_change_to_a_note_of_another_program_stays_in_its_file_and_keeps_the_first_t
     fs::write(&path, original).unwrap();
     let mut note = app.read(&app.choose()["notes"][0]).unwrap();
     assert_eq!(note["text"], original);
-    let id = note["id"].clone();
+    let place = note["id"].clone();
+    let mut ids = vec![];
     for i in 0..60 {
         note["text"] = json!(format!("---\ntitle: Rain\n---\n\nOn day {i}"));
         note = app.save(&note).unwrap();
-        assert_eq!(note["id"], id);
+        ids.push(note["id"].clone());
     }
+    // Its place on the disk was only a name until the first save. From then on it has one of its own.
+    ids.dedup();
+    assert_eq!(ids.len(), 1);
+    let id = ids.remove(0);
+    assert_ne!(id, place);
+    assert_eq!(app.ask(json!({"act":"read","id":place})).unwrap(), note);
     // Our line stands among those of the other program, which still finds its own.
     let source = fs::read_to_string(&path).unwrap();
     assert!(!source.to_ascii_lowercase().contains("quirehut"));
@@ -363,7 +370,8 @@ fn a_thousand_foreign_notes_stay_a_thousand_files_with_their_words() {
         let mut note = app.read(item).unwrap();
         note["text"] = json!(format!("{}!", note["text"].as_str().unwrap()));
         let saved = app.save(&note).unwrap();
-        assert_eq!((&saved["id"], &saved["text"]), (&note["id"], &note["text"]));
+        assert_eq!(saved["text"], note["text"]);
+        assert_eq!(app.read(&saved).unwrap(), saved);
     }
     let files = fs::read_dir(&app.folder)
         .unwrap()
@@ -380,6 +388,234 @@ fn a_thousand_foreign_notes_stay_a_thousand_files_with_their_words() {
             i % 5 > 1,
             "one kind of line end"
         );
+    }
+}
+
+fn names(list: &Value) -> Vec<String> {
+    let mut names: Vec<String> = list["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["title"].as_str().unwrap().to_owned())
+        .collect();
+    names.sort();
+    names
+}
+fn titled(list: &Value, title: &str) -> Value {
+    let all = list["notes"].as_array().unwrap();
+    all.iter().find(|n| n["title"] == title).unwrap().clone()
+}
+fn history(app: &Book, note: &Value) -> Vec<String> {
+    let list = app.ask(json!({"act":"versions","id":note["id"]})).unwrap();
+    let read = |v: &Value| {
+        app.ask(json!({"act":"readVersion","id":note["id"],"key":v["key"]}))
+            .unwrap()
+    };
+    let mut texts: Vec<String> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| read(v)["text"].as_str().unwrap().to_owned())
+        .collect();
+    texts.sort();
+    texts
+}
+
+#[test]
+fn reminders_and_links_follow_a_foreign_note_to_its_own_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = Book::new(dir.path());
+    fs::write(app.folder.join("Alpha.md"), "First").unwrap();
+    let mut alpha = app.read(&app.choose()["notes"][0]).unwrap();
+    let place = alpha["id"].clone();
+    let mut other = draft("Other");
+    let link = |id: &Value| json!({"version":1,"note":id,"alias":"Alpha"}).to_string();
+    other["links"] = json!([link(&place), "something else"]);
+    let other = app.save(&other).unwrap();
+    let reminders = |ask: Value| {
+        let command = serde_json::from_value(json!({"do":"reminders","ask":ask})).unwrap();
+        match app.broker.run(command).unwrap() {
+            Reply::Json(v) => v,
+            _ => unreachable!(),
+        }
+    };
+    for (id, note) in [("a", &place), ("b", &other["id"])] {
+        reminders(
+            json!({"act":"save","reminder":{"id":id,"note":note,"title":"Read","date":"2099-04-04",
+            "time":null,"zone":"UTC","repeat":"once","state":"waiting","laterUntil":null,"shown":[]}}),
+        );
+    }
+    alpha["text"] = json!("Second");
+    let saved = app.save(&alpha).unwrap();
+    assert_ne!(saved["id"], place);
+    let list = reminders(json!({"act":"list"}));
+    assert_eq!(list[0]["note"], saved["id"]);
+    assert_eq!(list[1]["note"], other["id"]);
+    let other = app.read(&other).unwrap();
+    let links = other["links"].as_array().unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(links[0].as_str().unwrap()).unwrap()["note"],
+        saved["id"]
+    );
+    assert_eq!(links[1], "something else");
+    assert_eq!(history(&app, &saved), ["First"]);
+}
+
+#[test]
+fn a_new_file_in_the_place_of_a_saved_note_hides_nothing_and_has_no_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = Book::new(dir.path());
+    // The disk gives the place of a replaced file to the next one. This is what earlier versions left behind.
+    fs::write(app.folder.join("N.md"), "New words").unwrap();
+    let place = app.choose()["notes"][0]["id"].as_str().unwrap().to_owned();
+    let head = |title: &str| {
+        format!(
+            "---\nnote: {{\"id\":\"{place}\",\"title\":\"{title}\",\"tags\":[],\"pinned\":false,\"links\":[]}}\n---\n"
+        )
+    };
+    fs::write(app.folder.join("Alpha.md"), format!("{}Own words", head("Alpha"))).unwrap();
+    let versions = app.folder.join(".versions").join(&place);
+    fs::create_dir_all(&versions).unwrap();
+    let first = versions.join(format!("snapshot-{}.md", "0".repeat(32)));
+    fs::write(&first, format!("{}Before", head("Alpha"))).unwrap();
+    for _ in 0..2 {
+        // It makes no difference whether the notebook was open before.
+        let next = Book::new(dir.path());
+        for app in [&app, &next] {
+            let list = app.ask(json!({"act":"list"})).unwrap();
+            assert_eq!(names(&list), ["Alpha", "N"]);
+            assert_eq!(list["unread"], Value::Null);
+            assert_eq!(titled(&list, "Alpha")["id"], place);
+            assert_eq!(app.read(&titled(&list, "Alpha")).unwrap()["text"], "Own words");
+            assert_eq!(app.read(&titled(&list, "N")).unwrap()["text"], "New words");
+            assert_eq!(history(app, &titled(&list, "Alpha")), ["Before"]);
+            assert!(history(app, &titled(&list, "N")).is_empty());
+        }
+    }
+    let list = app.ask(json!({"act":"list"})).unwrap();
+    let mut new = app.read(&titled(&list, "N")).unwrap();
+    new["text"] = json!("New words!");
+    let new = app.save(&new).unwrap();
+    let next = Book::new(dir.path());
+    let list = next.ask(json!({"act":"list"})).unwrap();
+    assert_eq!(names(&list), ["Alpha", "N"]);
+    assert_eq!(titled(&list, "N")["id"], new["id"]);
+    assert_eq!(history(&next, &new), ["New words"]);
+    assert_eq!(history(&next, &titled(&list, "Alpha")), ["Before"]);
+}
+
+#[test]
+fn two_saved_notes_with_one_id_are_both_shown_and_get_their_own_histories() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = Book::new(dir.path());
+    let id = "ab".repeat(16);
+    let file = |title: &str, text: &str| {
+        format!("---\nnote: {{\"id\":\"{id}\",\"title\":\"{title}\",\"tags\":[],\"pinned\":false,\"links\":[]}}\n---\n{text}")
+    };
+    fs::write(app.folder.join("Alpha.md"), file("Alpha", "Alpha now")).unwrap();
+    fs::write(app.folder.join("New.md"), file("New", "New now")).unwrap();
+    let versions = app.folder.join(".versions").join(&id);
+    fs::create_dir_all(&versions).unwrap();
+    for (key, title, text) in [
+        ("0", "Alpha", "Alpha 1"),
+        ("1", "Alpha", "Alpha 2"),
+        ("2", "New", "New 1"),
+    ] {
+        let name = format!("snapshot-{}.md", key.repeat(32));
+        fs::write(versions.join(name), file(title, text)).unwrap();
+    }
+    let list = app.choose();
+    assert_eq!(names(&list), ["Alpha", "New"]);
+    let (alpha, new) = (titled(&list, "Alpha"), titled(&list, "New"));
+    assert_ne!(alpha["id"], new["id"]);
+    assert_eq!(history(&app, &alpha), ["Alpha 1", "Alpha 2"]);
+    assert_eq!(history(&app, &new), ["New 1"]);
+    // The one that stands aside can be deleted, brought back and saved as any other.
+    let aside = if alpha["id"] == id { &new } else { &alpha };
+    let gone = app
+        .ask(json!({"act":"delete","id":aside["id"],"revision":aside["revision"]}))
+        .unwrap();
+    assert_eq!(names(&app.ask(json!({"act":"list"})).unwrap()).len(), 1);
+    app.ask(json!({"act":"restore","id":gone["id"]})).unwrap();
+    for title in ["Alpha", "New"] {
+        let list = app.ask(json!({"act":"list"})).unwrap();
+        let mut note = app.read(&titled(&list, title)).unwrap();
+        note["text"] = json!(format!("{title} later"));
+        app.save(&note).unwrap();
+    }
+    let next = Book::new(dir.path());
+    let list = next.ask(json!({"act":"list"})).unwrap();
+    assert_eq!(names(&list), ["Alpha", "New"]);
+    assert_eq!(
+        history(&next, &titled(&list, "Alpha")),
+        ["Alpha 1", "Alpha 2", "Alpha now"]
+    );
+    assert_eq!(history(&next, &titled(&list, "New")), ["New 1", "New now"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_in_trouble_for_a_moment_keeps_the_open_note_savable() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = Book::new(dir.path());
+    app.choose();
+    let mut note = app.save(&draft("Cart")).unwrap();
+    std::os::unix::fs::symlink(dir.path(), app.folder.join("Deleted")).unwrap();
+    assert!(app.ask(json!({"act":"list"})).is_err());
+    for text in ["While it lasts", "And after it"] {
+        note["text"] = json!(text);
+        note = app.save(&note).unwrap();
+        assert_eq!(app.read(&note).unwrap()["text"], text);
+        let _ = fs::remove_file(app.folder.join("Deleted"));
+    }
+    assert_eq!(app.ask(json!({"act":"list"})).unwrap()["notes"][0]["id"], note["id"]);
+}
+
+#[test]
+fn the_properties_of_another_program_stay_the_first_thing_in_its_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = Book::new(dir.path());
+    let files = [
+        ("A", "\u{feff}---\r\ntags: [x]\r\n---\r\nWords"),
+        ("B", "---\nnote: my own field\ntags: [x]\n---\nWords"),
+        ("C", "---\nnote : {\"id\": 1}\nnote-entry: mine\n---\nWords"),
+        ("D", "\u{feff}Words"),
+    ];
+    for (name, text) in files {
+        fs::write(app.folder.join(format!("{name}.md")), text).unwrap();
+    }
+    let list = app.choose();
+    for (name, text) in files {
+        let mut note = app.read(&titled(&list, name)).unwrap();
+        assert_eq!(note["text"], text);
+        for _ in 0..2 {
+            note["pinned"] = json!(!note["pinned"].as_bool().unwrap());
+            note = app.save(&note).unwrap();
+            assert_eq!(note["text"], text);
+        }
+        note["title"] = json!(format!("{name}2"));
+        note = app.save(&note).unwrap();
+        let source = fs::read_to_string(app.folder.join(format!("{name}2.md"))).unwrap();
+        assert_eq!(source.matches('\u{feff}').count(), text.matches('\u{feff}').count());
+        assert_eq!(source.starts_with('\u{feff}'), text.starts_with('\u{feff}'));
+        if ["A", "B"].contains(&name) {
+            // One block, with everything the other program wrote in it.
+            assert_eq!(
+                source
+                    .lines()
+                    .filter(|l| l.trim_start_matches('\u{feff}') == "---")
+                    .count(),
+                2
+            );
+            let block = source.split("---").nth(1).unwrap();
+            assert!(block.contains("tags: [x]"));
+            assert!(name == "A" || block.contains("note: my own field") && block.contains("note-entry: {"));
+        }
+    }
+    let again = Book::new(dir.path());
+    let list = again.ask(json!({"act":"list"})).unwrap();
+    for (name, text) in files {
+        assert_eq!(again.read(&titled(&list, &format!("{name}2"))).unwrap()["text"], text);
     }
 }
 
