@@ -18,12 +18,13 @@ pub fn answer(input: &Input, ask: &MediaAsk) -> Result<Value> {
             if source.width == 0 || !readable(source.codec()) {
                 return Ok(json!([]));
             }
-            let end = if *end > 0. {
+            let end = if end.is_finite() && *end > 0. {
                 end.min(source.duration)
             } else {
                 source.duration
             };
-            Ok(json!(mend::film(&source, *count, start.max(0.), end)?))
+            let start = if start.is_finite() { start.clamp(0., end) } else { 0. };
+            Ok(json!(mend::film(&source, *count, start, end)?))
         }
         MediaAsk::Wave { points } => Ok(json!(wave(&source, (*points).clamp(16, 4000) as usize)?)),
     }
@@ -131,4 +132,46 @@ fn wave(source: &Source, points: usize) -> Result<Vec<u8>> {
         .into_iter()
         .map(|p| (p as f64 / 32768. * 100.).ceil().min(100.) as u8)
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn film_strip_clamps_inverted_and_non_finite_ranges() {
+        if !super::super::available() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("clip.mp4");
+        let mut cmd = engine("ffmpeg").unwrap();
+        cmd.args([
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=s=64x64:r=10:d=1",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-y",
+        ])
+        .arg(&file);
+        assert!(cmd.status().unwrap().success());
+        let input = Input {
+            path: file,
+            ..Default::default()
+        };
+        for (start, end) in [(f64::INFINITY, 1.0), (10.0, 0.5), (f64::NAN, f64::INFINITY)] {
+            let frames = answer(&input, &MediaAsk::Film { count: 2, start, end }).unwrap();
+            let list = frames.as_array().unwrap();
+            assert_eq!(list.len(), 2);
+            assert!(
+                list.iter()
+                    .all(|v| v.as_str().is_some_and(|s| s.starts_with("data:image/jpeg;base64,"))),
+                "expected valid frames for start={start}, end={end}, got {list:?}"
+            );
+        }
+    }
 }
