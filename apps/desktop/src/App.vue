@@ -63,14 +63,14 @@ const pins = computed(() =>
 );
 const narrow = ref(false),
   inCare = computed(() => active.value.kind === 'tool' && active.value.tool === 'system-care'),
-  inStudio = computed(() => active.value.kind === 'tool' && active.value.tool === 'notes'),
+  inStudio = computed(() => active.value.kind === 'tool' && ['document-studio', 'notes'].includes(active.value.tool)),
   collapsed = computed(() => inStudio.value || inCare.value || settings.sidebarCollapsed || narrow.value),
   showAmbient = computed(() => {
     const cur = active.value;
     if (cur.kind === 'home') return true;
     if (cur.kind === 'history') return history.value.length === 0;
     if (cur.kind === 'tool') {
-      const dense = ['developer-tools', 'data-studio', 'system-care', 'files', 'capture', 'markdown-studio', 'notes'];
+      const dense = ['developer-tools', 'data-studio', 'document-studio', 'system-care', 'files', 'capture', 'markdown-studio', 'notes'];
       return !cur.files.length && !dense.includes(cur.tool);
     }
     return false;

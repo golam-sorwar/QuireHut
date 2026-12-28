@@ -1,4 +1,5 @@
 /** Application state shared by the views. Documents and results stay on the native side. */
+import { isDocument } from '@/documents/kinds';
 import { acceptMonitor, background, loadMonitor } from '@/lib/system-care/maintenance/background';
 import type { Capabilities } from '@/bindings/Capabilities';
 import type { FfError } from '@/bindings/FfError';
@@ -13,7 +14,7 @@ import type { Session } from '@/bindings/Session';
 import type { Unsaved } from '@/bindings/Unsaved';
 import type { Settings } from '@/bindings/Settings';
 import { computed, reactive, ref, shallowReactive, shallowRef, toRaw, watch, watchEffect } from 'vue';
-import { asError, call, listen, windowDo, windowStays } from './bridge';
+import { asError, call, listen, onVisit, windowDo, windowStays } from './bridge';
 import { explain, note } from './format';
 import type { IconName } from './icons';
 import { remembered } from './languages';
@@ -371,7 +372,7 @@ export function openTool(tool: string, files: OpenedFile[] = [], values: Values 
   const open = tabs.find((x) => x.kind === 'tool' && x.tool === tool && !chosen.length);
   if (
     open?.kind === 'tool' &&
-    (tool === 'notes' || tool === 'files' || tool === 'developer-tools' || tool === 'data-studio' || tool === 'capture' || tool === 'system-care')
+    (tool === 'notes' || tool === 'document-studio' || tool === 'files' || tool === 'developer-tools' || tool === 'data-studio' || tool === 'capture' || tool === 'system-care')
   ) {
     if (Object.keys(values).length) open.values = { ...open.values, ...values };
     activeId.value = open.id;
@@ -538,6 +539,13 @@ export async function openFiles(files: OpenedFile[], mode = '', again = false, v
       // The same handle is the document already open, including unsaved edits.
       // `again` is the explicit "open the file on disk" action.
       if (!again && raw.handle) {
+        const opened = tabs.find(
+          (t) => t.kind === 'tool' && t.tool === 'document-studio' && t.files[0]?.handle === raw.handle,
+        );
+        if (opened) {
+          activeId.value = opened.id;
+          continue;
+        }
         const existing = tabs.find((t) => t.kind === 'document' && t.file.handle === raw.handle);
         if (existing?.kind === 'document') {
           focusMode(existing, mode, visual);
@@ -572,7 +580,9 @@ export async function openFiles(files: OpenedFile[], mode = '', again = false, v
   const markdown = (f: OpenedFile) => f.info?.type === 'document' && f.info.format === 'md',
     office = documents.filter((f) => !markdown(f));
   for (const f of documents.filter(markdown)) openTool('markdown-studio', [f]);
-  if (office.length) openTool('office-to-pdf', office);
+  for (const f of office.filter((f) => isDocument(f.name))) openTool('document-studio', [f]);
+  const other = office.filter((f) => !isDocument(f.name));
+  if (other.length) openTool('office-to-pdf', other);
   if (video.length || audio.length || office.length) void refreshHistory();
 }
 export async function openDocument(f: OpenedFile, mode = '', visual = false): Promise<void> {
@@ -720,6 +730,8 @@ export const history = ref<HistoryItem[]>([]);
 export async function refreshHistory(): Promise<void> {
   history.value = settings.keepRecents ? await call('history').catch(() => []) : [];
 }
+/** Studios whose start page lists recent files. The page stays in memory while another tab is in front. */
+const startPages = ['data-studio', 'document-studio', 'markdown-studio'];
 /** Shows a file of the history: here when there is an editor for it, otherwise in the computer's own program. */
 export async function reopen(h: HistoryItem): Promise<void> {
   if (!h.file) return;
@@ -727,7 +739,10 @@ export async function reopen(h: HistoryItem): Promise<void> {
     openTool('data-studio', [h.file]);
     return;
   }
-  if (/\.(pdf|jpe?g|jfif|png|webp|avif|hei[cf]|tiff?|bmp|gif|ico|svg|psd|md|markdown|mdown|mkd)$/i.test(h.name))
+  if (
+    isDocument(h.name) ||
+    /\.(pdf|jpe?g|jfif|png|webp|avif|hei[cf]|tiff?|bmp|gif|ico|svg|psd|md|markdown|mdown|mkd)$/i.test(h.name)
+  )
     await openFiles([h.file]);
   else {
     const handle = h.file.handle;
@@ -875,6 +890,10 @@ export async function start(): Promise<void> {
     const r = document.documentElement;
     r.dataset.theme = settings.theme;
     r.dataset.motion = settings.motion;
+  });
+  onVisit(() => void refreshHistory());
+  watch(active, (t) => {
+    if (t.kind === 'tool' && startPages.includes(t.tool) && !t.files.length) void refreshHistory();
   });
   await listening;
   void loadMonitor();

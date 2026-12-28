@@ -1,0 +1,169 @@
+import { computed, shallowRef, type Ref } from 'vue';
+import type { MenuEntry } from '@/components/work/action';
+import { label as keyLabel } from '@/lib/shortcuts';
+import type { WordEditor } from './editor';
+import { alignItems, gapItems, highlightItems, spacingItems, styleItems, textItems, type Formatting } from './formatting';
+import type { Appearance } from './layout';
+
+interface Actions {
+  file: boolean;
+  pending: Ref<number>;
+  rail: Ref<boolean>;
+  pages: Ref<boolean>;
+  panel: Ref<boolean>;
+  canInsert: Ref<boolean>;
+  canSetPaper: Ref<boolean>;
+  canWriteLetters: Ref<boolean>;
+  save: (format?: string) => Promise<boolean>;
+  close: () => void;
+  find: () => void;
+  showPages: (on: boolean) => void;
+  toggleReview: () => void;
+  quiet: Ref<boolean>;
+  setPaper: () => void;
+  picture: () => void;
+  table: () => void;
+  note: (kind: 'Link' | 'Footnote') => void;
+  contents: () => void;
+  letters: () => void;
+  older: () => void;
+  resolveAll: (accept: boolean) => void;
+}
+/** Every command of the Word editor, once, under the menu where Word users look for it. */
+export function wordMenus(editor: WordEditor, a: Actions) {
+  const { ready, busy, back, forward, canFormat, activeFormat, selected, mode } = editor;
+  const { undo, mark, format, listStyle, append, indent, clear } = editor;
+  const { pending, rail, pages, panel, canInsert, canSetPaper, canWriteLetters } = a;
+  const copied = shallowRef<Appearance>();
+  const formatting = computed<Formatting | undefined>(() =>
+    activeFormat.value ? { block: activeFormat.value, disabled: !canFormat.value, apply: mark, change: format } : undefined,
+  );
+  return computed<Record<string, MenuEntry[]>>(() => {
+    const list = (kind: Parameters<typeof listStyle>[0], label: string, icon: MenuEntry['icon']): MenuEntry => ({
+      label,
+      icon,
+      disabled: !canFormat.value,
+      ...(kind === 'bullet' || kind === 'number' ? { checked: selected.value?.list?.kind === kind } : {}),
+      run: () => listStyle(kind),
+    });
+    const f = formatting.value;
+    return {
+      File: [
+        { label: 'Save a Word copy', icon: 'save', keys: keyLabel('Mod+S'), run: () => void a.save(), disabled: !ready.value },
+        {
+          label: 'Export',
+          icon: 'extract',
+          disabled: !ready.value,
+          items: (['pdf', 'html', 'md', 'txt'] as const).map((format) => ({
+            label: 'Export ' + (format === 'md' ? 'Markdown' : format.toUpperCase()),
+            icon: 'doc' as const,
+            run: () => void a.save(format),
+            disabled: !ready.value,
+          })),
+        },
+        ...(canSetPaper.value
+          ? [
+              {
+                label: 'Page setup',
+                icon: 'settings' as const,
+                divide: true,
+                run: () => a.setPaper(),
+                disabled: !ready.value,
+              },
+            ]
+          : []),
+        ...(a.file
+          ? []
+          : [{ label: 'Return to documents', icon: 'left' as const, divide: true, run: a.close, disabled: busy.value }]),
+      ],
+      Edit: [
+        { label: 'Undo', icon: 'undo', keys: keyLabel('Mod+Z'), run: () => undo(), disabled: busy.value || !back.value.length },
+        {
+          label: 'Redo',
+          icon: 'redo',
+          keys: keyLabel('Mod+Shift+Z'),
+          run: () => undo(true),
+          disabled: busy.value || !forward.value.length,
+        },
+        { label: 'Find and replace', icon: 'search', keys: keyLabel('Mod+F'), divide: true, run: a.find },
+      ],
+      View: [
+        { label: 'Outline', icon: 'sidebar', checked: rail.value, run: () => (rail.value = !rail.value) },
+        { label: 'Show pages', icon: 'book', checked: pages.value, run: () => a.showPages(!pages.value), disabled: !ready.value },
+        { label: 'Review', icon: 'note', checked: panel.value && !pages.value, run: a.toggleReview },
+        { label: 'Focus on writing', icon: 'edit-text', checked: a.quiet.value, run: () => (a.quiet.value = !a.quiet.value) },
+        ...(a.file ? [{ label: 'Original pages', icon: 'doc' as const, divide: true, run: a.close, disabled: busy.value }] : []),
+      ],
+      Insert: [
+        { label: 'Insert picture', icon: 'image', run: a.picture, disabled: !canInsert.value },
+        { label: 'Insert table', icon: 'table', run: a.table, disabled: !canInsert.value },
+        {
+          label: 'Link',
+          icon: 'link',
+          keys: keyLabel('Mod+K'),
+          run: () => a.note('Link'),
+          disabled: !canFormat.value,
+        },
+        { label: 'Footnote', icon: 'note', run: () => a.note('Footnote'), disabled: !canFormat.value },
+        { label: 'Contents list', icon: 'numbers', run: a.contents, disabled: !canInsert.value },
+        {
+          label: 'Page break before',
+          icon: 'page-break',
+          divide: true,
+          checked: !!f?.block.format?.pageBreak,
+          run: () => mark({ pageBreak: !selected.value?.format?.pageBreak }),
+          disabled: !canFormat.value,
+        },
+        { label: 'Add paragraph', icon: 'plus', run: append, disabled: !ready.value },
+      ],
+      Format: f
+        ? [
+            { label: 'Text', icon: 'bold', items: textItems(f) },
+            { label: 'Highlight', icon: 'highlight', items: highlightItems(f) },
+            { label: 'Paragraph style', icon: 'text', items: styleItems(f) },
+            { label: 'Alignment', icon: 'align-left', items: alignItems(f) },
+            { label: 'Line spacing', icon: 'line-space', items: [...spacingItems(f), ...gapItems(f)] },
+            { label: 'Indent more', icon: 'indent-more', disabled: !canFormat.value, run: () => indent(1) },
+            { label: 'Indent less', icon: 'indent-less', disabled: !canFormat.value, run: () => indent(-1) },
+            { label: 'Clear formatting', icon: 'clear-format', disabled: !canFormat.value, run: clear },
+            {
+              label: 'Lists',
+              icon: 'bullets',
+              items: [
+                list('bullet', 'Bulleted list', 'bullets'),
+                list('number', 'Numbered list', 'numbers'),
+                { ...list('deeper', 'Increase list level', 'indent-more'), divide: true },
+                list('less', 'Decrease list level', 'indent-less'),
+              ],
+            },
+            {
+              label: 'Copy formatting',
+              icon: 'roller',
+              divide: true,
+              run: () => (copied.value = { ...activeFormat.value?.format }),
+              disabled: f.disabled,
+            },
+            {
+              label: 'Paste formatting',
+              icon: 'paste',
+              run: () => mark({ ...copied.value }),
+              disabled: !copied.value || f.disabled,
+            },
+          ]
+        : [],
+      Tools: [
+        { label: 'Letters from a list', icon: 'copy', run: () => a.letters(), disabled: !canWriteLetters.value },
+        { label: 'Compare with earlier DOCX', icon: 'compare', run: a.older, disabled: !ready.value },
+        {
+          label: 'Suggest changes while writing',
+          icon: 'pen',
+          divide: true,
+          checked: mode.value === 'suggest',
+          run: () => (mode.value = mode.value === 'suggest' ? 'edit' : 'suggest'),
+        },
+        { label: 'Accept all', icon: 'check', run: () => a.resolveAll(true), disabled: !pending.value || busy.value },
+        { label: 'Refuse all', icon: 'close', run: () => a.resolveAll(false), disabled: !pending.value || busy.value },
+      ],
+    };
+  });
+}

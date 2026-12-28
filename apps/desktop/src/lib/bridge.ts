@@ -284,6 +284,7 @@ interface Results {
   openPlace: OpenedFile;
   findPlace: FileRefStatus;
   notebook: unknown;
+  officePreview: unknown;
   reminders: unknown;
   runTool: unknown;
   previewRename: RenamePreviewItem[];
@@ -392,6 +393,18 @@ const chosenNothing: Partial<Record<Command['do'], unknown>> = {
 };
 let choosing = false;
 
+/** Tool requests that read a whole file to show it. Scrolling and looking up cells are not on this list. */
+const opens = ['table.open', 'words.read', 'data.import', 'devtools.open'];
+function visits(c: Command): boolean {
+  if (c.do === 'runTool') return !!c.saveGrant || (opens.includes(c.kind) && c.handles.length > 0);
+  return c.do === 'saveSession' || c.do === 'saveDrafts' || c.do === 'zipDrafts';
+}
+let visited = () => {};
+/** Calls back after a request that opened or saved a file, so lists of these files can follow. */
+export function onVisit(f: () => void): void {
+  visited = f;
+}
+
 export async function call<K extends Exclude<Command['do'], Drawn>>(
   name: K,
   ...args: object extends Args<K> ? [Args<K>?] : [Args<K>]
@@ -400,6 +413,7 @@ export async function call<K extends Exclude<Command['do'], Drawn>>(
     const command = { do: name, ...args[0] } as Command;
     const result = (await send(command, false)) as Results[K];
     recordChange(command, result);
+    if (visits(command)) visited();
     return result;
   }
   // A second click while the window is on its way must not put another one behind it.

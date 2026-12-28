@@ -2,6 +2,14 @@
   "groups": ["Edit PDF", "Organise pages", "Convert", "Images", "Video Tools", "Audio Tools", "Protect and review", "Automate"],
   "tools": [
     {
+      "id": "document-studio",
+      "name": "Document Studio",
+      "group": "Automate",
+      "view": "page",
+      "aliases": "read office document preview docx odt rtf pptx presentation",
+      "mode": ""
+    },
+    {
       "id": "notes",
       "name": "Notes & Reminders",
       "group": "Automate",

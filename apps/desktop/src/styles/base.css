@@ -779,6 +779,12 @@ input::-webkit-inner-spin-button {
   --light: #fdf1dc;
   --accent: #8a5200;
 }
+[data-studio='document'] {
+  --start: #4b82f5;
+  --end: #2350bd;
+  --light: #e6edff;
+  --accent: #2350bd;
+}
 :root[data-theme='dark'] [data-studio] {
   --accent: color-mix(in srgb, var(--start), white 55%);
   --light: color-mix(in srgb, var(--panel), var(--start) 26%);
@@ -793,4 +799,9 @@ input::-webkit-inner-spin-button {
 :root[data-theme='contrast'] [data-studio] {
   --accent: var(--ink);
   --light: var(--tint);
+}
+
+/* A selection over several paragraphs of a Word copy. Only the window can paint it letter for letter. */
+::highlight(word-selection) {
+  background-color: rgb(5 99 193 / 28%);
 }

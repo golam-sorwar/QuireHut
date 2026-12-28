@@ -43,7 +43,9 @@ export function destinations(
   const result: Destination[] = [];
   if (input.place || input.text || input.table || input.picture) result.push('note');
   if (input.place && !input.table) result.push('reminder');
+  if (input.markdown || input.table || input.text || input.picture) result.push('document');
   if (input.linked) result.push('linked');
+  if (input.letters) result.push('letters');
   return result;
 }
 export function checkedTable(rows?: string[][]) {

@@ -4,12 +4,13 @@ import type { NoteFile } from '@/bindings/NoteFile';
 import AppIcon from '@/components/AppIcon.vue';
 import ModalDialog from '@/components/ModalDialog.vue';
 import AddToNote from '@/notes/links/AddToNote.vue';
-import { label } from '@/notes/links/place';
+import { decodeLink, label } from '@/notes/links/place';
 import { notebook } from '@/notes/notebook';
+import { call } from '@/lib/bridge';
 import { activeId } from '@/lib/store';
 import { bounds, readTable } from '@/lib/sendTo/linkedTable';
 import { checkedTable, destinations, labels, picturePayload, tableText, type Transfer, type Destination } from '@/lib/sendTo';
-import { reminderInput, rememberOrigin } from '@/lib/sendTo/route';
+import { reminderInput, rememberOrigin, toWord } from '@/lib/sendTo/route';
 const props = defineProps<Transfer>();
 const shown = ref(false),
   busy = ref(false),
@@ -89,6 +90,7 @@ async function body() {
 async function run(target: Destination) {
   if (busy.value || !options.value.includes(target) || owner !== activeId.value) return;
   error.value = '';
+  const from = origin();
   if (target === 'note' || target === 'reminder') {
     remind = target === 'reminder';
     shown.value = false;
@@ -98,13 +100,27 @@ async function run(target: Destination) {
   }
   busy.value = true;
   try {
-    if (target === 'linked') {
-      shown.value = false;
-      await nextTick();
-      add.value?.start();
-    }
+    const name = title.value.slice(0, 240);
+    if (target === 'letters') toWord({ name, lettersFrom: props.file });
+    else if (target === 'linked' && props.file) {
+      const { file, cells, sheet, reading } = props;
+      const rows = await selected(true);
+      const id = await call('linkFile', { handle: file.handle });
+      const place = decodeLink(
+        JSON.stringify({ version: 1, key: crypto.randomUUID(), id, name: file.name, cells, sheet, table: rows, reading }),
+      );
+      if (!place) throw Error();
+      toWord({ name, rows, place });
+    } else if (props.picture) toWord({ name, picture: await chart(), markdown: name });
+    else if (hasTable.value) toWord({ name, rows: await selected() });
+    else toWord({ name, markdown: props.markdown?.() ?? props.text?.() ?? '' });
+    rememberOrigin(from);
+    shown.value = false;
   } catch (e) {
-    error.value = e instanceof RangeError ? 'Choose a smaller selection.' : 'That could not be sent.';
+    error.value =
+      e instanceof RangeError
+        ? 'Choose up to 100 rows, 16 columns and 1,000 cells, or a smaller picture.'
+        : 'Couldn’t send this selection. Check the source and try again.';
   } finally {
     busy.value = false;
   }
