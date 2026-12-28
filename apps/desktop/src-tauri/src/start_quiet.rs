@@ -46,6 +46,9 @@ fn invalid() -> io::Error {
 
 fn preference(_app: &tauri::AppHandle, enabled: Option<bool>) -> io::Result<bool> {
     let path = std::env::current_exe()?;
+    // An AppImage runs from a folder that is gone after the program ends. The file itself stays.
+    #[cfg(target_os = "linux")]
+    let path = _app.env().appimage.map_or(path, std::path::PathBuf::from);
     let executable = path.to_str().ok_or_else(invalid)?;
     #[cfg(target_os = "windows")]
     {
