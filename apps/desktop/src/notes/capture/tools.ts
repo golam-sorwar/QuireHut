@@ -1,9 +1,9 @@
-import { call, draw, nativeCaptureCapabilities, nativeCaptureShot } from '@/lib/bridge';
+import { call, nativeCaptureCapabilities, nativeCaptureShot } from '@/lib/bridge';
 import { application, support, takePicture, textOf, webview } from '@/lib/capture';
 import { identify, settings } from '@/lib/store';
 import { guess, lines, toTable, values } from '@/lib/markdown/paste';
 import { MOST_COLUMNS } from '@/lib/markdown/table';
-import { pastedPicture } from '../pictures';
+import { keepFile } from '../pictures';
 
 export function pastedTable(text: string) {
   const divider = guess(text);
@@ -18,8 +18,12 @@ export function pastedTable(text: string) {
 export async function pictureText() {
   const [file] = await call('pickFiles', { many: false, kinds: ['image'] });
   if (!file) return;
+  return readText(file.handle);
+}
+/** The words in a picture, read on this computer. */
+export async function readText(handle: string) {
   const page = await call('recognise', {
-    handle: file.handle,
+    handle,
     page: 0,
     languages: [...settings.ocrLanguages],
     profile: settings.ocrProfile,
@@ -48,23 +52,9 @@ export async function screenshot(mode: 'area' | 'screen') {
   try {
     const file = await identify(shot.file);
     if (file.error || file.info?.type !== 'image') throw Error();
-    const { session } = await call('open', { handle: file.handle });
-    try {
-      const pixels = await draw('preview', { session, steps: [], max: 4096, extras: [] });
-      const canvas = document.createElement('canvas');
-      canvas.width = pixels.width;
-      canvas.height = pixels.height;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) throw Error();
-      ctx.putImageData(new ImageData(pixels.data, pixels.width, pixels.height), 0, 0);
-      const png = await new Promise<Blob>((resolve, reject) =>
-        canvas.toBlob((blob) => (blob ? resolve(blob) : reject()), 'image/png'),
-      );
-      if (png.size > 8 * 1024 * 1024) throw Error();
-      return await pastedPicture(new File([png], 'Screenshot.png', { type: 'image/png' }));
-    } finally {
-      await call('close', { session }).catch(() => undefined);
-    }
+    // A screenshot stays sharp: it is only made smaller when it does not fit.
+    const { reference } = await keepFile(file.handle, file.name, file.bytes);
+    return '![Picture](' + reference + ')';
   } finally {
     await application.drop(shot.take).catch(() => undefined);
   }

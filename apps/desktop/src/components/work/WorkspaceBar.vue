@@ -106,7 +106,7 @@ function leave(event: FocusEvent) {
   min-width: min(120px, 100%);
 }
 h1 {
-  font-size: 17px;
+  font-size: 16px;
 }
 p {
   font-size: 12px;

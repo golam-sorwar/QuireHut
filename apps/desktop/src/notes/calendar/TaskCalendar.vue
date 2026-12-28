@@ -164,7 +164,7 @@ header {
   margin-bottom: 12px;
 }
 h2 {
-  font-size: 17px;
+  font-size: 16px;
 }
 h3 {
   margin: 16px 0 8px;
@@ -242,7 +242,7 @@ h3 {
 .event {
   display: block;
   width: 100%;
-  padding: 4px 6px;
+  padding: 4px 8px;
   margin-bottom: 4px;
   text-align: left;
   background: var(--warn-tint);

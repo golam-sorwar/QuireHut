@@ -36,6 +36,8 @@ pub struct Format {
     pub indent: f64,
     /// Degrees against the clock; 255 for letters below each other.
     pub turn: i32,
+    /// Whether a yes or no is shown as a tick box.
+    pub tick: bool,
     pub fill: Option<Fill>,
     /// Top, right, bottom, left.
     pub edges: [Option<Edge>; 4],
@@ -50,6 +52,7 @@ impl Default for Format {
             valign: 1.0,
             wrap: false,
             shrink: false,
+            tick: false,
             indent: 0.0,
             turn: 0,
             fill: None,

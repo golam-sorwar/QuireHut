@@ -27,6 +27,7 @@ export const bare: Style = {
   colour: 'auto',
   wrap: false,
   turn: 0,
+  tick: false,
   borderTop: 'none',
   borderRight: 'none',
   borderBottom: 'none',

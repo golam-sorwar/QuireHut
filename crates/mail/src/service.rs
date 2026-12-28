@@ -37,6 +37,8 @@ pub struct MailService {
     runtimes: Mutex<HashMap<String, Runtime>>,
     statuses: Mutex<HashMap<String, MailServiceStatus>>,
     counter: AtomicU64,
+    rules: Mutex<()>,
+    pub(crate) large_messages: Arc<smtp::LargeMessages>,
 }
 
 fn random_value(seed: &str) -> String {
@@ -138,6 +140,8 @@ impl MailService {
             runtimes: Mutex::new(HashMap::new()),
             statuses: Mutex::new(HashMap::new()),
             counter: AtomicU64::new(1),
+            rules: Mutex::new(()),
+            large_messages: Default::default(),
         }))
     }
 
@@ -1020,7 +1024,21 @@ impl MailService {
         })
     }
 
-    /// Called by the SMTP listener after accepting a message.
+    /// One session at a time decides whether a rule applies and records what happened. Nothing to wait for without
+    /// rules. Announce only after this ends, because whoever listens may use the service.
+    pub(crate) fn rules_turn(&self, project: &MailProject) -> Option<std::sync::MutexGuard<'_, ()>> {
+        project
+            .simulations
+            .iter()
+            .any(|r| r.enabled)
+            .then(|| self.rules.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    pub(crate) fn announce(&self, project: &MailProject, kind: &str) {
+        self.emit(&project.id, kind);
+    }
+
+    /// Called by the SMTP listener after accepting a message. The caller announces it.
     pub(crate) fn capture(
         &self,
         project: &MailProject,
@@ -1044,15 +1062,11 @@ impl MailService {
                 size: raw.len() as u64,
             },
         );
-        drop(store);
-        self.emit(&project.id, "message");
-        self.emit(&project.id, "attempt");
         Ok(msg)
     }
 
-    pub(crate) fn attempt(&self, project: &MailProject, attempt: NewAttempt<'_>) {
+    pub(crate) fn record_attempt(&self, project: &MailProject, attempt: NewAttempt<'_>) {
         let _ = self.store().insert_attempt(&project.id, &attempt);
-        self.emit(&project.id, "attempt");
     }
 
     pub(crate) fn attempt_hits(&self, project: &str, rule: &str) -> u32 {

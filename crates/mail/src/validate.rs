@@ -1,5 +1,5 @@
 //! Local validation, link inspection and developer helpers for captured emails.
-use crate::mime::{ParsedAttachment, ParsedMail};
+use crate::mime::{decode_entities, ParsedAttachment, ParsedMail};
 use crate::{MailLink, MailValidation};
 use regex::Regex;
 use std::collections::HashSet;
@@ -154,42 +154,36 @@ pub fn verification_codes(parsed: &ParsedMail) -> Vec<String> {
     extract_codes(parsed).0
 }
 
+/// Web addresses that hold one of the words, as a person or a test can open them.
+fn links_about(links: &[MailLink], words: &[&str]) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for link in links.iter().filter(|l| l.kind != "image") {
+        // HTML writes `&` as `&amp;`, and an address copied like that loses its token.
+        let url = if link.context == "text" {
+            link.url.clone()
+        } else {
+            decode_entities(&link.url)
+        };
+        let lower = url.to_ascii_lowercase();
+        if lower.starts_with("http") && words.iter().any(|w| lower.contains(w)) && !out.contains(&url) {
+            out.push(url);
+        }
+        if out.len() == 20 {
+            break;
+        }
+    }
+    out
+}
+
 pub fn reset_links(links: &[MailLink]) -> Vec<String> {
-    links
-        .iter()
-        .filter(|l| {
-            l.kind != "image" && {
-                let lower = l.url.to_ascii_lowercase();
-                lower.starts_with("http")
-                    && (lower.contains("reset")
-                        || lower.contains("recover")
-                        || lower.contains("set-password")
-                        || lower.contains("password"))
-            }
-        })
-        .map(|l| l.url.clone())
-        .take(20)
-        .collect()
+    links_about(links, &["reset", "recover", "password"])
 }
 
 pub fn activation_links(links: &[MailLink]) -> Vec<String> {
-    links
-        .iter()
-        .filter(|l| {
-            l.kind != "image" && {
-                let lower = l.url.to_ascii_lowercase();
-                lower.starts_with("http")
-                    && (lower.contains("verify")
-                        || lower.contains("activate")
-                        || lower.contains("confirm")
-                        || lower.contains("validate")
-                        || lower.contains("invite")
-                        || lower.contains("signup"))
-            }
-        })
-        .map(|l| l.url.clone())
-        .take(20)
-        .collect()
+    links_about(
+        links,
+        &["verify", "activate", "confirm", "validate", "invite", "signup"],
+    )
 }
 
 fn broken_html(html: &str) -> Option<String> {

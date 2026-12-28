@@ -327,14 +327,14 @@ fn page_setup_for_new_documents_is_local_escaped_and_preserved_on_reopen() {
     let mut state = read(None).unwrap();
     state.blocks[0].text = "First page".into();
     let options = page::Paper {
-        size: "A4".into(),
-        landscape: true,
-        margin: 18,
-        header: "Library & Museum".into(),
-        footer: "<Draft>".into(),
-        numbers: true,
+        width: 16838,
+        height: 11906,
+        top: 1020,
+        headers: said("Library & Museum", false),
+        footers: said("<Draft>", true),
+        ..Default::default()
     };
-    state.blocks[0].paper = Some(options.clone());
+    state.blocks[0].paper = Some(options);
     let file = write(None, &state, true).unwrap();
     let parts = unpack(&file).unwrap();
     let source = xml(&parts, MAIN).unwrap();
@@ -349,10 +349,48 @@ fn page_setup_for_new_documents_is_local_escaped_and_preserved_on_reopen() {
     reopened.blocks[0].text = "Second version".into();
     let changed = unpack(&write(Some(&file), &reopened, true).unwrap()).unwrap();
     assert_eq!(xml(&changed, "word/footer1.xml").unwrap(), footer);
-    reopened.blocks[0].paper = Some(options);
-    assert!(write(Some(&file), &reopened, true).is_err());
-    state.blocks[0].paper.as_mut().unwrap().margin = 80;
+    // The same pages again, as if they were set by hand, write the same document.
+    reopened.blocks[0].paper = reopened.setup.clone();
+    let again = unpack(&write(Some(&file), &reopened, true).unwrap()).unwrap();
+    assert_eq!(xml(&again, MAIN).unwrap(), xml(&changed, MAIN).unwrap());
+    state.blocks[0].paper.as_mut().unwrap().left = 16000;
     assert!(write(None, &state, true).is_err());
+}
+
+/// A header or footer of one line, with the number of the page behind it.
+pub(super) fn said(text: &str, number: bool) -> edges::Edges {
+    let piece = |text: &str, field: Option<&str>| rich::Piece {
+        text: text.into(),
+        field: field.map(Into::into),
+        ..Default::default()
+    };
+    let mut left = vec![piece(text, None)];
+    if number {
+        left.push(piece("1", Some("page")));
+    }
+    edges::Edges {
+        usual: Some(edges::Edge {
+            lines: vec![edges::Line {
+                left,
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+pub(super) fn words_of(e: &edges::Edges) -> String {
+    let line = |l: &edges::Line| {
+        [&l.left, &l.middle, &l.right]
+            .map(|z| z.iter().map(|p| p.text.as_str()).collect::<String>())
+            .join("|")
+    };
+    e.usual
+        .iter()
+        .flat_map(|e| &e.lines)
+        .map(line)
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 fn with_body(body: &str) -> Vec<u8> {
@@ -434,13 +472,12 @@ fn existing_table_text_edits_keep_borders_and_unmodified_cells() {
 fn sections_lists_links_and_footnotes_roundtrip_without_replacing_the_body() {
     let file = with_body(r#"<w:p><w:r><w:t>First</w:t></w:r></w:p><w:sectPr><w:cols w:num="2"/></w:sectPr>"#);
     let mut state = read(Some(&file)).unwrap();
-    state.blocks[0].section = Some(page::Paper {
-        size: "Letter".into(),
-        landscape: false,
-        margin: 20,
-        header: "Campus".into(),
-        footer: "Visit".into(),
-        numbers: true,
+    state.blocks[0].paper = Some(page::Paper {
+        width: 11906,
+        height: 16838,
+        headers: said("Campus", false),
+        footers: said("Visit", true),
+        ..state.setup.clone().unwrap()
     });
     state.blocks.push(serde_json::from_value(serde_json::json!({"text":"Read more","list":{"kind":"number","level":2},"runs":[{"text":"Read "},{"text":"more","link":"https://example.org/a?b=1&c=2","footnote":"See the index"}]})).unwrap());
     let file = write(Some(&file), &state, true).unwrap();
@@ -455,7 +492,7 @@ fn sections_lists_links_and_footnotes_roundtrip_without_replacing_the_body() {
     assert!(xml(&parts, "word/footnotes.xml").unwrap().contains("See the index"));
     assert!(xml(&parts, "word/numbering.xml").unwrap().contains("decimal"));
     let state = read(Some(&file)).unwrap();
-    assert_eq!(state.setup.unwrap().header, "Campus");
+    assert_eq!(words_of(&state.setup.unwrap().headers), "Campus||");
     assert_eq!(state.blocks[1].list.as_ref().unwrap().level, 2);
     assert!(!state.blocks[1].locked);
     assert_eq!(state.blocks[1].runs[1].footnote.as_deref(), Some("See the index"));
@@ -483,21 +520,20 @@ fn unsafe_links_are_never_written_to_a_relationship_part() {
 #[test]
 fn changing_only_the_header_on_an_existing_copy_updates_the_part() {
     let mut state = read(None).unwrap();
-    let mut paper = page::Paper {
-        size: "A4".into(),
-        landscape: false,
-        margin: 20,
-        header: "Before".into(),
-        footer: String::new(),
-        numbers: false,
-    };
-    state.blocks[0].paper = Some(paper.clone());
+    state.blocks[0].paper = Some(page::Paper {
+        headers: said("Before", false),
+        ..Default::default()
+    });
     let saved = write(None, &state, true).unwrap();
     let mut state = read(Some(&saved)).unwrap();
-    paper.header = "After".into();
-    state.blocks[0].section = Some(paper);
+    let mut paper = state.setup.clone().unwrap();
+    paper.headers.usual.as_mut().unwrap().lines[0].left[0].text = "After".into();
+    state.blocks[0].paper = Some(paper);
     let revised = write(Some(&saved), &state, true).unwrap();
-    assert_eq!(read(Some(&revised)).unwrap().setup.unwrap().header, "After");
+    assert_eq!(
+        words_of(&read(Some(&revised)).unwrap().setup.unwrap().headers),
+        "After||"
+    );
     assert_eq!(
         xml(&unpack(&saved).unwrap(), MAIN).unwrap(),
         xml(&unpack(&revised).unwrap(), MAIN).unwrap()
@@ -620,10 +656,13 @@ fn rich_document_fidelity_keeps_untouched_paragraphs_header_footer_table_and_pic
     let mut state = read(Some(&original)).unwrap();
     // Header, footer, page number and page geometry resolved.
     let setup = state.setup.as_ref().unwrap();
-    assert_eq!(setup.size, "Letter");
-    assert_eq!(setup.header, "Annual Report");
-    assert_eq!(setup.footer, "Draft");
-    assert!(setup.numbers);
+    assert_eq!((setup.width, setup.height), (12240, 15840));
+    assert_eq!(
+        [setup.top, setup.right, setup.bottom, setup.left],
+        [1440, 1080, 1440, 1080]
+    );
+    assert_eq!(words_of(&setup.headers), "Annual Report||");
+    assert_eq!(words_of(&setup.footers), "Draft  1||");
 
     // Visual styles resolved from theme + styles + direct properties.
     let styles = state.styles.as_ref().unwrap();
@@ -722,7 +761,7 @@ fn rich_document_fidelity_keeps_untouched_paragraphs_header_footer_table_and_pic
         Some("https://example.org/docs")
     );
     assert_eq!(reopened.blocks[3].list.as_ref().unwrap().level, 1);
-    assert_eq!(reopened.setup.unwrap().header, "Annual Report");
+    assert_eq!(words_of(&reopened.setup.unwrap().headers), "Annual Report||");
 }
 
 fn plain(text: &str) -> Block {

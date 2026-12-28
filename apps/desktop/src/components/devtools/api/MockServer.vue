@@ -4,6 +4,8 @@ import type { ApiProject } from '@/bindings/ApiProject';
 import type { MockRoute } from '@/bindings/MockRoute';
 import type { ApiField } from '@/bindings/ApiField';
 import AppIcon from '@/components/AppIcon.vue';
+import EmptyScreen from '@/components/work/EmptyScreen.vue';
+import AreaList from './AreaList.vue';
 import { addressCredential, methods, pastedField, sensitive, unsafeRoute } from './request';
 import { fieldSteps } from './path';
 import { mock, refresh, reset, routesFromRequests, start } from './mock';
@@ -33,6 +35,14 @@ watch(
 const selectedTable = ref(0);
 const source = computed(() => props.project.samples.tables[selectedTable.value] ?? props.project.samples.tables[0]);
 const route = computed(() => props.project.routes[active.value]);
+const query = ref('');
+const found = computed(() => {
+  const words = query.value.trim().toLowerCase();
+  return props.project.routes
+    .map((item, index) => ({ item, index, path: addressCredential(item.path) ? 'Check the path' : item.path }))
+    .filter(({ item, path }) => [item.method, path, item.status, item.table].join(' ').toLowerCase().includes(words));
+});
+const locked = computed(() => !!mock.port || mock.busy);
 const errors: Record<number, string> = {
   400: 'Bad request',
   401: 'Unauthorized',
@@ -125,6 +135,7 @@ function add(method = 'GET', path = '/items', table: string | null = null) {
   };
   props.project.routes.push(row);
   active.value = props.project.routes.length - 1;
+  query.value = '';
 }
 function tableRoutes() {
   const table = source.value?.name;
@@ -175,67 +186,81 @@ function launch() {
 </script>
 <template>
   <div class="server">
-    <div v-if="mock.port" class="line">
-      <strong>Server running</strong>
-      <button class="btn" type="button" :disabled="mock.busy" @click="reset">Reset data</button>
-      <span class="hint">Reset restores the original sample rows. Stop the server to change routes.</span>
-    </div>
-    <div v-else class="line">
-      <label class="inline"
-        >Port
-        <input class="input num" aria-label="Port" type="number" min="0" max="65535" step="1" v-model.number="port" required
-      /></label>
-      <button class="btn" type="button" @click="launch" :disabled="mock.busy || !project.routes.length || blocked">
-        {{ mock.busy ? 'Starting…' : 'Start server' }}
+    <AreaList
+      v-model:query="query"
+      title="Routes"
+      label="Routes"
+      search="Search routes"
+      add="Add route"
+      :full="locked || project.routes.length >= 200"
+      empty="No routes yet"
+      detail="A route says which reply an address gives."
+      :total="project.routes.length"
+      :found="found.length"
+      :chosen="active"
+      @add="add()"
+    >
+      <button
+        v-for="{ item, index, path } in found"
+        :key="index"
+        class="branch"
+        type="button"
+        :title="path"
+        :aria-pressed="index === active"
+        @click="active = index"
+      >
+        <span class="at">{{ index + 1 }}</span><b :data-method="item.method">{{ item.method }}</b
+        ><span class="clip">{{ path }}</span
+        ><span class="count"
+          >{{ item.when?.length ? item.when.length + (item.when.length === 1 ? ' rule · ' : ' rules · ') : ''
+          }}{{ item.status }}</span
+        >
       </button>
-      <span class="hint">Use 0 for a free port. Only local clients can connect.</span>
-    </div>
-    <div class="columns">
-      <section class="pane" aria-label="Routes">
-        <div class="line">
-          <h3>Routes</h3>
-          <button class="btn" type="button" :disabled="!!mock.port || mock.busy || project.routes.length >= 200" @click="add()">
-            <AppIcon name="plus" :size="16" />Add route
-          </button>
-        </div>
+    </AreaList>
+    <div class="details scroll">
+      <div v-if="mock.port" class="line">
+        <strong>Server running</strong>
+        <button class="btn" type="button" :disabled="mock.busy" @click="reset">Reset data</button>
+        <span class="hint">Reset restores the original sample rows. Stop the server to change routes.</span>
+      </div>
+      <div v-else class="line">
+        <label class="inline"
+          >Port
+          <input class="input num" aria-label="Port" type="number" min="0" max="65535" step="1" v-model.number="port" required
+        /></label>
+        <button class="btn primary" type="button" @click="launch" :disabled="mock.busy || !project.routes.length || blocked">
+          {{ mock.busy ? 'Starting…' : 'Start server' }}
+        </button>
+        <span class="hint">Use 0 for a free port. Only programs on this computer can connect.</span>
+      </div>
+      <div v-if="!mock.port" class="line">
         <button
           type="button"
           class="btn"
           aria-label="Create routes from requests"
-          :disabled="!!mock.port || mock.busy || !project.requests.length || project.routes.length >= 200"
+          title="Uses the paths of your requests"
+          :disabled="locked || !project.requests.length || project.routes.length >= 200"
           @click="importRoutes"
         >
           Create routes from requests
         </button>
-        <p class="hint">Use the paths from imported OpenAPI requests or your own requests. The first matching route wins.</p>
-        <p role="status" v-if="note">{{ note }}</p>
-        <div v-if="source" class="line">
-          <select class="select grow" v-model="selectedTable" aria-label="Route table">
+        <template v-if="source">
+          <select class="select" v-model="selectedTable" aria-label="Route table">
             <option v-for="(table, i) in project.samples.tables" :key="i" :value="i">{{ table.name }}</option>
           </select>
-          <button class="btn" type="button" :disabled="!!mock.port || mock.busy" @click="tableRoutes">Add table routes</button>
-        </div>
-        <p v-else class="hint">Create sample data to serve records, or add a route for a fixed response.</p>
-        <div class="route-list scroll">
           <button
-            v-for="(item, index) in project.routes"
-            :key="index"
-            class="item"
+            class="btn"
             type="button"
-            :aria-pressed="index === active"
-            @click="active = index"
+            title="A table route finds a row by its id. GET accepts page and limit"
+            :disabled="locked"
+            @click="tableRoutes"
           >
-            <span>{{ index + 1 }}</span><strong :data-method="item.method">{{ item.method }}</strong
-            ><span class="clip">{{ addressCredential(item.path) ? 'Check the path' : item.path }}</span
-            ><span class="hint"
-              >{{ item.when?.length ? item.when.length + (item.when.length === 1 ? ' rule · ' : ' rules · ') : ''
-              }}{{ item.status }}</span
-            >
+            Add table routes
           </button>
-        </div>
-        <p v-if="source" class="hint">Table routes use the id field to find a row. GET accepts page and limit.</p>
-      </section>
-      <fieldset v-if="route" class="pane" :disabled="!!mock.port || mock.busy">
+        </template>
+      </div>
+      <p role="status" v-if="note">{{ note }}</p>
+      <fieldset v-if="route" class="pane" :disabled="locked">
         <div class="line">
           <select class="select method" :data-method="route.method" aria-label="Route method" v-model="route.method">
             <option v-for="method in methods" :key="method">{{ method }}</option>
@@ -255,7 +280,14 @@ function launch() {
           >
             Duplicate route
           </button>
-          <button type="button" class="btn quiet" aria-label="Move route up" :disabled="active === 0" @click="move(-1)">
+          <button
+            type="button"
+            class="btn quiet"
+            aria-label="Move route up"
+            title="The first route that fits a request answers it"
+            :disabled="active === 0"
+            @click="move(-1)"
+          >
             Move up
           </button>
           <button
@@ -382,49 +414,60 @@ function launch() {
           Add response header
         </button>
       </fieldset>
-      <p v-else class="hint">
-        Add a route, choose the reply, then start the server. Changes to records last until reset or stop.
-      </p>
+      <EmptyScreen
+        v-else
+        sentence="Let this computer answer"
+        detail="Add a route, choose the reply, then start the server. Sample data can serve records."
+      />
+      <section v-if="mock.port" class="pane">
+        <div class="line">
+          <h3>Recent requests</h3>
+          <span class="hint">Last 200. Only route templates and status are kept.</span>
+          <button class="btn quiet" type="button" @click="refresh">Refresh</button>
+        </div>
+        <p v-if="!mock.activity.length" class="hint">No requests yet. Send one from Requests.</p>
+        <ol v-else class="activity scroll">
+          <li v-for="(entry, i) in mock.activity" :key="i" class="line">
+            <strong :data-method="entry.method">{{ entry.method }}</strong><span>{{ entry.route }}</span
+            ><span class="num">{{ entry.status }}</span>
+          </li>
+        </ol>
+      </section>
     </div>
-    <section v-if="mock.port" class="pane">
-      <div class="line">
-        <h3>Recent requests</h3>
-        <span class="hint">Last 200. Only route templates and status are kept.</span>
-        <button class="btn quiet" type="button" @click="refresh">Refresh</button>
-      </div>
-      <p v-if="!mock.activity.length" class="hint">No requests yet. Send one from Requests.</p>
-      <ol v-else class="activity scroll">
-        <li v-for="(entry, i) in mock.activity" :key="i" class="line">
-          <strong :data-method="entry.method">{{ entry.method }}</strong><span>{{ entry.route }}</span
-          ><span class="num">{{ entry.status }}</span>
-        </li>
-      </ol>
-    </section>
   </div>
 </template>
 <style scoped>
-.server,
+.server {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+.details {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  padding: 16px;
+}
 .pane {
   display: grid;
+  flex: none;
   grid-template-columns: minmax(0, 1fr);
   gap: 12px;
   min-width: 0;
-}
-.columns {
-  display: grid;
-  grid-template-columns: minmax(230px, 2fr) minmax(0, 3fr);
-  gap: 12px;
-  align-items: start;
-}
-.pane {
-  padding: 8px 0;
+  margin: 0;
+  padding: 16px 0 8px;
   border: 0;
   border-top: 1px solid var(--line);
+}
+h3 {
   margin: 0;
+  font-size: 14px;
 }
 .line,
-.inline,
-.item {
+.inline {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -446,50 +489,31 @@ function launch() {
   flex: 1 1 124px;
   min-width: 0;
 }
-.route-list,
 .activity {
   max-height: 270px;
   min-width: 0;
 }
-.item {
-  padding: 8px;
-  border-radius: var(--r);
-  width: 100%;
-  font-size: 13px;
+.branch b {
+  flex: none;
+  font-size: 12px;
 }
-.item[aria-pressed='true'] {
-  color: var(--api-ink);
-  background: var(--api-soft);
-  box-shadow: inset 3px 0 var(--api-accent);
-}
-.item .hint {
-  margin-left: auto;
+.at {
+  flex: none;
+  min-width: 1ch;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 textarea {
   width: 100%;
   resize: vertical;
   font: 13px/1.5 var(--mono);
 }
+.pane > .btn {
+  justify-self: start;
+}
 .warning {
   color: var(--warn);
   font-size: 13px;
-}
-@container (max-width:640px) {
-  .columns {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-[data-method='GET'] {
-  color: var(--tint-ink);
-}
-[data-method='POST'] {
-  color: var(--warn);
-}
-[data-method='PUT'],
-[data-method='PATCH'] {
-  color: var(--api-blue);
-}
-[data-method='DELETE'] {
-  color: var(--danger);
 }
 </style>

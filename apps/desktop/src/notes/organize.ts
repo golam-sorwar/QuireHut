@@ -53,6 +53,16 @@ export function glance(title: string, text: string): string {
   }
   return first;
 }
+/** The title of a note that has none of its own: the first line with words, cut after a word when it is long. */
+export function firstLine(text: string): string {
+  const line = glance('', text);
+  return line.length <= 80
+    ? line
+    : line
+        .slice(0, 81)
+        .replace(/\s+\S*$/, '')
+        .slice(0, 80);
+}
 /** What the list says about a note that was just saved, until the folder is read again. */
 export function factOf(note: NoteFile): Fact {
   const tasks = readTasks(note),

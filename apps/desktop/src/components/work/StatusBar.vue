@@ -82,7 +82,7 @@ function choose(event: Event) {
 }
 .status-bar :deep(.btn) {
   min-height: 26px;
-  padding: 0 6px;
+  padding: 0 8px;
   font-size: var(--text-s);
 }
 .zoom select {

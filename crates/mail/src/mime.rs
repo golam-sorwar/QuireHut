@@ -1,12 +1,20 @@
 //! Small, bounded MIME reader for captured test emails.
-use base64::{engine::general_purpose::STANDARD, Engine as _};
+use base64::alphabet;
+use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
+use base64::Engine as _;
 use regex::Regex;
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashSet};
+use std::sync::OnceLock;
 
 pub const MAX_PARTS: usize = 200;
 pub const MAX_DEPTH: usize = 12;
 pub const MAX_HEADER_BYTES: usize = 1 << 20;
+const MAX_HEADERS: usize = 500;
+const MAX_LINKS: usize = 500;
+const MAX_LINK_TEXT_CHARS: usize = 1000;
+const MAX_NAME_BYTES: usize = 200;
+const MAX_EXTENSION_BYTES: usize = 20;
 
 #[derive(Debug, Clone, Default)]
 pub struct ParsedAttachment {
@@ -69,44 +77,108 @@ fn headers_all<'a>(headers: &'a [(String, String)], name: &str) -> Vec<&'a str> 
         .collect()
 }
 
-pub fn split_headers(raw: &[u8]) -> (Vec<(String, String)>, &[u8]) {
-    let limit = raw.len().min(MAX_HEADER_BYTES);
-    let window = &raw[..limit];
-    let mut at = None;
-    for i in 0..window.len() {
-        if i + 3 < window.len() && &window[i..i + 4] == b"\r\n\r\n" {
-            at = Some((i, i + 4));
-            break;
+/// Where the headers stop and where the body starts. An empty first line means that there are no headers.
+fn header_end(raw: &[u8]) -> Option<(usize, usize)> {
+    let window = &raw[..raw.len().min(MAX_HEADER_BYTES)];
+    let mut start = 0;
+    while let Some(at) = window[start..].iter().position(|b| *b == b'\n') {
+        let next = start + at + 1;
+        if matches!(&window[start..next], b"\n" | b"\r\n") {
+            return Some((start, next));
         }
-        if i + 1 < window.len() && &window[i..i + 2] == b"\n\n" {
-            at = Some((i, i + 2));
-            break;
-        }
+        start = next;
     }
-    let (head, body) = match at {
+    None
+}
+
+pub fn split_headers(raw: &[u8]) -> (Vec<(String, String)>, &[u8]) {
+    let (head, body) = match header_end(raw) {
         Some((end, body)) => (&raw[..end], &raw[body..]),
-        None => (raw, &raw[raw.len()..]),
+        None => (&raw[..raw.len().min(MAX_HEADER_BYTES)], &raw[raw.len()..]),
     };
     let text = String::from_utf8_lossy(head);
     let mut headers: Vec<(String, String)> = vec![];
+    // The continuation of a line that was left out must not end up in the header before it.
+    let mut kept = false;
     for line in text.replace("\r\n", "\n").split('\n') {
         if line.is_empty() {
             continue;
         }
         if line.starts_with(' ') || line.starts_with('\t') {
-            if let Some(last) = headers.last_mut() {
+            if let Some(last) = headers.last_mut().filter(|_| kept) {
                 last.1.push(' ');
                 last.1.push_str(line.trim());
             }
             continue;
         }
+        kept = false;
         if let Some((name, value)) = line.split_once(':') {
-            if headers.len() < 500 {
+            if headers.len() < MAX_HEADERS {
                 headers.push((name.trim().to_string(), value.trim().to_string()));
+                kept = true;
             }
         }
     }
     (headers, body)
+}
+
+/// Control characters have no place in a value of one line. Encoded words can hide line breaks.
+fn one_line(value: &str) -> String {
+    value.chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
+}
+
+/// Makes the name of an attachment one safe file name on every system, without a folder in it.
+/// The raw source keeps the name as it was sent.
+pub fn safe_filename(name: &str) -> String {
+    let clean: String = name
+        .chars()
+        .map(|c| {
+            // Marks that turn the direction of text can make a program look like a document.
+            let turns =
+                matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
+            if c.is_control() || turns || "<>:\"/\\|?*".contains(c) {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let clean = clean.trim_start().trim_end_matches(['.', ' ']);
+    let (stem, extension) = match clean.rfind('.') {
+        Some(at) if at > 0 && clean.len() - at <= MAX_EXTENSION_BYTES => clean.split_at(at),
+        _ => (clean, ""),
+    };
+    let mut stem = stem.to_string();
+    // Windows opens a device for these names, whatever follows the first dot.
+    let device = clean.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
+    let numbered = |port: &str| {
+        device
+            .strip_prefix(port)
+            .is_some_and(|n| n.len() == 1 && n.bytes().all(|b| b.is_ascii_digit()))
+    };
+    if ["CON", "PRN", "AUX", "NUL"].contains(&device.as_str()) || numbered("COM") || numbered("LPT") {
+        stem.insert(0, '_');
+    }
+    while stem.len() > MAX_NAME_BYTES {
+        stem.pop();
+    }
+    if stem.is_empty() {
+        return "attachment".into();
+    }
+    format!("{stem}{extension}")
+}
+
+/// A type that is safe to repeat in a header. Anything else becomes plain bytes.
+pub fn safe_content_type(kind: &str) -> String {
+    let token = |s: &str| {
+        !s.is_empty()
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"!#$&-^_.+".contains(&b))
+    };
+    match kind.split_once('/') {
+        Some((a, b)) if kind.len() <= 255 && token(a) && token(b) => kind.to_string(),
+        _ => "application/octet-stream".into(),
+    }
 }
 
 fn push_warning(state: &mut ParsedMail, msg: &str) {
@@ -133,8 +205,7 @@ fn percent_decode_bytes(input: &str) -> Vec<u8> {
     out
 }
 
-fn decode_rfc2231_value(raw: &str) -> String {
-    let v = raw.trim().trim_matches('"');
+fn decode_rfc2231_value(v: &str) -> String {
     if let Some((cs, rest)) = v.split_once('\'') {
         if let Some((_lang, encoded)) = rest.split_once('\'') {
             let bytes = percent_decode_bytes(encoded);
@@ -144,39 +215,102 @@ fn decode_rfc2231_value(raw: &str) -> String {
     String::from_utf8_lossy(&percent_decode_bytes(v)).into_owned()
 }
 
+/// Splits at a mark that is not inside a quoted string.
+fn split_unquoted(value: &str, mark: char) -> Vec<&str> {
+    let (mut out, mut start, mut quoted, mut escaped) = (vec![], 0, false, false);
+    for (at, c) in value.char_indices() {
+        if escaped {
+            escaped = false;
+        } else if quoted && c == '\\' {
+            escaped = true;
+        } else if c == '"' {
+            quoted = !quoted;
+        } else if c == mark && !quoted {
+            out.push(&value[start..at]);
+            start = at + c.len_utf8();
+        }
+    }
+    out.push(&value[start..]);
+    out
+}
+
+/// Takes the quotes off. A backslash only escapes a quote or itself, because some programs send Windows paths.
+fn strip_quotes(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut chars = value.trim().chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => {}
+            '\\' => out.push(chars.next_if(|n| matches!(n, '"' | '\\')).unwrap_or(c)),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// Joins a value that was sent in numbered pieces (RFC 2231).
+fn join_pieces(pieces: &BTreeMap<usize, (bool, String)>) -> Option<String> {
+    let (first_encoded, first) = pieces.get(&0)?;
+    let mut charset = None;
+    let mut bytes = vec![];
+    for (at, (number, (encoded, value))) in pieces.iter().enumerate() {
+        if at != *number {
+            break;
+        }
+        let mut value = value.as_str();
+        if at == 0 && *first_encoded {
+            let mut parts = first.splitn(3, '\'');
+            if let (Some(cs), Some(_language), Some(rest)) = (parts.next(), parts.next(), parts.next()) {
+                charset = Some(cs);
+                value = rest;
+            }
+        }
+        if *encoded {
+            bytes.extend(percent_decode_bytes(value));
+        } else {
+            bytes.extend_from_slice(value.as_bytes());
+        }
+    }
+    Some(decode_bytes(&bytes, charset))
+}
+
 fn param(header: &str, key: &str) -> Option<String> {
-    let lower_key = key.to_ascii_lowercase();
-    let ext_key = format!("{lower_key}*");
-    let mut parts = header.split(';').map(str::trim);
-    let _main = parts.next()?;
-    let mut plain = None;
-    let mut ext = None;
-    for p in parts {
-        if let Some((k, v)) = p.split_once('=') {
-            let lk = lower(k);
-            let v = v.trim();
-            if lk == ext_key {
-                ext = Some(decode_rfc2231_value(v));
-            } else if lk == lower_key {
-                let v = if v.len() >= 2
-                    && ((v.starts_with('"') && v.ends_with('"')) || (v.starts_with('<') && v.ends_with('>')))
-                {
-                    &v[1..v.len() - 1]
-                } else {
-                    v
-                };
-                plain = Some(v.to_string());
+    let (mut plain, mut encoded, mut pieces) = (None, None, BTreeMap::new());
+    for p in split_unquoted(header, ';').into_iter().skip(1) {
+        let Some((k, v)) = p.split_once('=') else {
+            continue;
+        };
+        let k = lower(k);
+        let Some(form) = k.strip_prefix(key) else {
+            continue;
+        };
+        let v = v.trim();
+        if form.is_empty() {
+            let bare = v.strip_prefix('<').and_then(|v| v.strip_suffix('>'));
+            plain = Some(bare.map_or_else(|| strip_quotes(v), str::to_string));
+        } else if form == "*" {
+            encoded = Some(decode_rfc2231_value(&strip_quotes(v)));
+        } else if let Some(number) = form.strip_prefix('*') {
+            let (number, percent) = number.strip_suffix('*').map_or((number, false), |n| (n, true));
+            if let Ok(number) = number.parse::<usize>() {
+                pieces.entry(number).or_insert_with(|| (percent, strip_quotes(v)));
             }
         }
     }
-    ext.or(plain)
+    encoded.or_else(|| join_pieces(&pieces)).or(plain)
 }
 
 fn content_type(headers: &[(String, String)]) -> String {
-    header(headers, "Content-Type")
-        .map(|v| v.split(';').next().unwrap_or("text/plain").trim().to_ascii_lowercase())
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| "text/plain".into())
+    let kind = header(headers, "Content-Type")
+        .and_then(|v| v.split(|c: char| c == ';' || c.is_whitespace()).next())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    // A type without a subtype is not valid and means plain text (RFC 2045, 5.2).
+    if kind.contains('/') {
+        safe_content_type(&kind)
+    } else {
+        "text/plain".into()
+    }
 }
 
 fn charset(headers: &[(String, String)]) -> Option<String> {
@@ -191,63 +325,109 @@ const CP1252_HIGH: [char; 32] = [
     '\u{203A}', '\u{0153}', '\u{FFFD}', '\u{017E}', '\u{0178}',
 ];
 
+#[derive(Clone, Copy, PartialEq)]
+enum Charset {
+    Utf8,
+    Windows1252,
+    Latin1,
+    Latin9,
+    Other,
+}
+
+fn known_charset(charset: Option<&str>) -> Charset {
+    // An encoded word can name a language after a star.
+    let name = charset.unwrap_or("").split('*').next().unwrap_or("").trim();
+    let name = name.to_ascii_lowercase().replace('_', "-");
+    match name.as_str() {
+        "" | "utf-8" | "utf8" | "us-ascii" | "ascii" | "ansi-x3.4-1968" => Charset::Utf8,
+        "1252" | "win-1252" => Charset::Windows1252,
+        n if n.contains("windows-1252") || n.contains("cp1252") => Charset::Windows1252,
+        "iso-8859-1" | "iso8859-1" | "iso-8859-1:1987" | "latin1" | "latin-1" | "l1" | "cp819" => Charset::Latin1,
+        "iso-8859-15" | "iso8859-15" | "latin9" | "latin-9" => Charset::Latin9,
+        _ => Charset::Other,
+    }
+}
+
+/// Whether text would come out wrong, because its character set is not one that can be read here.
+fn unreadable(bytes: &[u8], charset: Option<&str>) -> bool {
+    known_charset(charset) == Charset::Other && bytes.iter().any(|b| !b.is_ascii() || matches!(b, 0 | 0x1B))
+}
+
 fn decode_bytes(bytes: &[u8], charset: Option<&str>) -> String {
-    let cs = charset.unwrap_or("utf-8").trim().to_ascii_lowercase();
-    if cs.contains("windows-1252") || cs.contains("cp1252") || cs == "win-1252" || cs == "1252" {
-        return bytes
-            .iter()
-            .map(|&b| {
-                if (0x80..=0x9F).contains(&b) {
-                    CP1252_HIGH[(b - 0x80) as usize]
-                } else {
-                    b as char
-                }
-            })
-            .collect();
-    }
-    if cs.contains("latin") || cs.contains("iso-8859-1") {
-        return bytes.iter().map(|&b| b as char).collect();
-    }
-    String::from_utf8_lossy(bytes).into_owned()
-}
-
-fn decode_base64_checked(input: &str) -> (Vec<u8>, bool) {
-    let clean: String = input.chars().filter(|c| !c.is_whitespace()).collect();
-    if clean.is_empty() {
-        return (Vec::new(), false);
-    }
-    let mut s = clean;
-    while !s.len().is_multiple_of(4) {
-        s.push('=');
-    }
-    match STANDARD.decode(s.as_bytes()) {
-        Ok(bytes) => (bytes, false),
-        Err(_) => (Vec::new(), true),
+    let single = |change: fn(u8) -> char| bytes.iter().map(|&b| change(b)).collect();
+    match known_charset(charset) {
+        Charset::Windows1252 => single(|b| match b {
+            0x80..=0x9F => CP1252_HIGH[(b - 0x80) as usize],
+            _ => b as char,
+        }),
+        Charset::Latin1 => single(|b| b as char),
+        Charset::Latin9 => single(|b| match b {
+            0xA4 => '€',
+            0xA6 => 'Š',
+            0xA8 => 'š',
+            0xB4 => 'Ž',
+            0xB8 => 'ž',
+            0xBC => 'Œ',
+            0xBD => 'œ',
+            0xBE => 'Ÿ',
+            _ => b as char,
+        }),
+        Charset::Utf8 | Charset::Other => String::from_utf8_lossy(bytes).into_owned(),
     }
 }
 
-fn decode_base64(input: &str) -> Vec<u8> {
-    decode_base64_checked(input).0
+/// Senders leave out padding, or leave loose bits at the end.
+const BASE64: GeneralPurpose = GeneralPurpose::new(
+    &alphabet::STANDARD,
+    GeneralPurposeConfig::new()
+        .with_decode_allow_trailing_bits(true)
+        .with_decode_padding_mode(DecodePaddingMode::Indifferent),
+);
+
+/// Reads as much as possible and returns whether something was wrong. Other characters are skipped (RFC 2045, 6.8).
+fn decode_base64_checked(input: &[u8]) -> (Vec<u8>, bool) {
+    let mut damaged = false;
+    let mut clean = Vec::with_capacity(input.len());
+    for &b in input {
+        if b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=') {
+            clean.push(b);
+        } else if !b.is_ascii_whitespace() {
+            damaged = true;
+        }
+    }
+    let mut out = Vec::with_capacity(clean.len() / 4 * 3);
+    // Padding ends a block, and some programs send several blocks after each other.
+    for block in clean.split(|b| *b == b'=') {
+        let mut whole = block;
+        if block.len() % 4 == 1 {
+            damaged = true;
+            whole = &block[..block.len() - 1];
+        }
+        damaged |= BASE64.decode_vec(whole, &mut out).is_err();
+    }
+    (out, damaged)
 }
 
-fn decode_quoted_printable(input: &str) -> Vec<u8> {
-    let bytes = input.as_bytes();
+fn decode_quoted_printable(bytes: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'=' {
-            if i + 2 < bytes.len() && bytes[i + 1] == b'\r' && bytes[i + 2] == b'\n' {
-                i += 3;
+            let rest = &bytes[i + 1..];
+            // Blanks after a soft line break were added on the way and do not count.
+            let blanks = rest.iter().take_while(|b| matches!(b, b' ' | b'\t')).count();
+            let end = match &rest[blanks..] {
+                [] => Some(0),
+                [b'\n', ..] => Some(1),
+                [b'\r', b'\n', ..] => Some(2),
+                _ => None,
+            };
+            if let Some(end) = end {
+                i += 1 + blanks + end;
                 continue;
             }
-            if i + 1 < bytes.len() && bytes[i + 1] == b'\n' {
-                i += 2;
-                continue;
-            }
-            if i + 2 < bytes.len() {
-                let hi = (bytes[i + 1] as char).to_digit(16);
-                let lo = (bytes[i + 2] as char).to_digit(16);
-                if let (Some(h), Some(l)) = (hi, lo) {
+            if let [h, l, ..] = rest {
+                if let (Some(h), Some(l)) = ((*h as char).to_digit(16), (*l as char).to_digit(16)) {
                     out.push(((h << 4) | l) as u8);
                     i += 3;
                     continue;
@@ -263,9 +443,9 @@ fn decode_quoted_printable(input: &str) -> Vec<u8> {
 fn decode_transfer_checked(headers: &[(String, String)], body: &[u8]) -> (Vec<u8>, bool) {
     let enc = lower(header(headers, "Content-Transfer-Encoding").unwrap_or(""));
     if enc.contains("base64") {
-        decode_base64_checked(&String::from_utf8_lossy(body))
+        decode_base64_checked(body)
     } else if enc.contains("quoted-printable") {
-        (decode_quoted_printable(&String::from_utf8_lossy(body)), false)
+        (decode_quoted_printable(body), false)
     } else {
         (body.to_vec(), false)
     }
@@ -294,10 +474,12 @@ fn split_multipart<'a>(body: &'a [u8], boundary: &str) -> Vec<&'a [u8]> {
             end -= 1;
         }
         let line = &body[line_start..end];
-        let trimmed = line.strip_suffix(b" ").unwrap_or(line);
-        let is_marker = trimmed.starts_with(mb)
-            && (trimmed.len() == mb.len() || trimmed[mb.len()..].starts_with(b"--") || trimmed[mb.len()] == b' ');
-        if is_marker {
+        // Only blanks may follow the marker, and two hyphens when it is the last one.
+        let last = line.strip_prefix(mb).and_then(|rest| {
+            let (last, rest) = rest.strip_prefix(b"--").map_or((false, rest), |rest| (true, rest));
+            rest.iter().all(|b| matches!(b, b' ' | b'\t')).then_some(last)
+        });
+        if let Some(last) = last {
             if let Some(start) = current_start.take() {
                 let mut part_end = line_start;
                 if part_end > start && body[part_end - 1] == b'\n' {
@@ -310,7 +492,11 @@ fn split_multipart<'a>(body: &'a [u8], boundary: &str) -> Vec<&'a [u8]> {
                     parts.push(&body[start..part_end]);
                 }
             }
-            if !trimmed[mb.len()..].starts_with(b"--") {
+            // One part more than the limit is enough to report that parts were left out.
+            if parts.len() > MAX_PARTS {
+                return parts;
+            }
+            if !last {
                 current_start = Some((line_end + 1).min(body.len()));
             }
         }
@@ -328,6 +514,8 @@ fn split_multipart<'a>(body: &'a [u8], boundary: &str) -> Vec<&'a [u8]> {
     parts
 }
 
+const LONG_HEADERS: &str = "Message headers exceeded the 1 MiB parser limit; inspect the raw source.";
+
 fn parse_part(headers: &[(String, String)], body: &[u8], depth: usize, state: &mut ParsedMail, parts_seen: &mut usize) {
     if depth > MAX_DEPTH {
         push_warning(
@@ -336,18 +524,14 @@ fn parse_part(headers: &[(String, String)], body: &[u8], depth: usize, state: &m
         );
         return;
     }
-    if *parts_seen >= MAX_PARTS {
-        push_warning(
-            state,
-            "Message exceeded the maximum MIME part count (200); remaining parts were left in the raw source.",
-        );
-        return;
-    }
     *parts_seen += 1;
     let ctype = content_type(headers);
     if ctype.starts_with("multipart/") {
-        if let Some(boundary) = header(headers, "Content-Type").and_then(|v| param(v, "boundary")) {
-            let parts = split_multipart(body, &boundary);
+        let boundary = header(headers, "Content-Type")
+            .and_then(|v| param(v, "boundary"))
+            .filter(|b| !b.trim().is_empty());
+        if let Some(boundary) = boundary {
+            let parts = split_multipart(body, boundary.trim_end());
             if parts.is_empty() && !body.trim_ascii().is_empty() {
                 push_warning(
                     state,
@@ -355,7 +539,17 @@ fn parse_part(headers: &[(String, String)], body: &[u8], depth: usize, state: &m
                 );
             }
             for part in parts {
+                if *parts_seen >= MAX_PARTS {
+                    push_warning(
+                        state,
+                        "Message exceeded the maximum MIME part count (200); remaining parts were left in the raw source.",
+                    );
+                    break;
+                }
                 let (h, b) = split_headers(part);
+                if part.len() > MAX_HEADER_BYTES && b.is_empty() {
+                    push_warning(state, LONG_HEADERS);
+                }
                 parse_part(&h, b, depth + 1, state, parts_seen);
             }
         } else {
@@ -373,23 +567,31 @@ fn parse_part(headers: &[(String, String)], body: &[u8], depth: usize, state: &m
             "A base64-encoded part could not be decoded cleanly; inspect the raw source.",
         );
     }
+    let encoding = lower(header(headers, "Content-Transfer-Encoding").unwrap_or(""));
+    if !["", "7bit", "8bit", "binary"].contains(&encoding.as_str())
+        && !encoding.contains("base64")
+        && !encoding.contains("quoted-printable")
+    {
+        push_warning(
+            state,
+            "A part uses a transfer encoding that is not supported and is shown as it was sent.",
+        );
+    }
     let disposition = lower(header(headers, "Content-Disposition").unwrap_or(""));
     let filename = header(headers, "Content-Disposition")
         .and_then(|v| param(v, "filename"))
         .or_else(|| header(headers, "Content-Type").and_then(|v| param(v, "name")))
         .map(|v| decode_mime_words(&v))
+        .filter(|v| !v.is_empty())
+        .map(|v| safe_filename(&v))
         .unwrap_or_default();
     let content_id = header(headers, "Content-ID")
         .map(|v| v.trim().trim_matches(|c| c == '<' || c == '>').trim().to_string())
         .unwrap_or_default();
     let is_rfc822 = ctype == "message/rfc822";
-    let is_attachment = is_rfc822
-        || disposition.starts_with("attachment")
-        || (!filename.is_empty() && !ctype.starts_with("text/plain") && !ctype.starts_with("text/html"))
-        || (ctype.starts_with("application/")
-            || ctype.starts_with("image/")
-            || ctype.starts_with("audio/")
-            || ctype.starts_with("video/"));
+    // Every other type is listed as a file, so that nothing in the message goes missing without a word.
+    let is_text = ctype.starts_with("text/plain") || ctype.starts_with("text/html");
+    let is_attachment = disposition.starts_with("attachment") || !is_text;
     let is_inline_image = ctype.starts_with("image/") && (disposition.starts_with("inline") || !content_id.is_empty());
     if is_attachment || is_inline_image {
         if !raw_decoded.is_empty() || !filename.is_empty() || !content_id.is_empty() {
@@ -400,7 +602,7 @@ fn parse_part(headers: &[(String, String)], body: &[u8], depth: usize, state: &m
                     } else if content_id.is_empty() {
                         "attachment".into()
                     } else {
-                        format!("{content_id}.{}", ctype.split('/').nth(1).unwrap_or("bin"))
+                        safe_filename(&format!("{content_id}.{}", ctype.split('/').nth(1).unwrap_or("bin")))
                     }
                 } else {
                     filename
@@ -413,7 +615,13 @@ fn parse_part(headers: &[(String, String)], body: &[u8], depth: usize, state: &m
         }
         return;
     }
-    if ctype.starts_with("text/plain") || ctype.is_empty() {
+    if unreadable(&raw_decoded, charset(headers).as_deref()) {
+        push_warning(
+            state,
+            "A part uses a character set that is not supported, so some letters may be wrong; inspect the raw source.",
+        );
+    }
+    if ctype.starts_with("text/plain") {
         let text = decode_bytes(&raw_decoded, charset(headers).as_deref());
         if !state.has_plain || state.text.is_empty() {
             state.has_plain = true;
@@ -429,6 +637,11 @@ fn parse_part(headers: &[(String, String)], body: &[u8], depth: usize, state: &m
         let html = decode_bytes(&raw_decoded, charset(headers).as_deref());
         if state.html.is_empty() {
             state.html = html;
+        } else if !html.trim().is_empty() {
+            push_warning(
+                state,
+                "Only the first HTML part is shown; inspect the raw source for the others.",
+            );
         }
         state.has_html = true;
         if state.encoding.is_empty() {
@@ -437,187 +650,299 @@ fn parse_part(headers: &[(String, String)], body: &[u8], depth: usize, state: &m
     }
 }
 
+fn regex(cell: &'static OnceLock<Option<Regex>>, pattern: &str) -> Option<&'static Regex> {
+    cell.get_or_init(|| Regex::new(pattern).ok()).as_ref()
+}
+
+/// Encoded words that follow each other. Their bytes are read together, because a character can be cut in two.
+struct Words<'a> {
+    source: &'a str,
+    charset: &'a str,
+    bytes: Vec<u8>,
+}
+
+impl Words<'_> {
+    fn finish(self, out: &mut String) {
+        if unreadable(&self.bytes, Some(self.charset)) {
+            out.push_str(self.source);
+        } else {
+            out.push_str(&decode_bytes(&self.bytes, Some(self.charset)));
+        }
+    }
+}
+
 fn decode_mime_words(value: &str) -> String {
-    let re = Regex::new(r"=\?([^?]+)\?([bBqQ])\?([^?]*)\?=").ok();
-    let Some(re) = re else {
+    static WORD: OnceLock<Option<Regex>> = OnceLock::new();
+    let Some(re) = regex(&WORD, r"=\?([^?\s]+)\?([bBqQ])\?([^?]*)\?=").filter(|_| value.contains("=?")) else {
         return value.to_string();
     };
-    re.replace_all(value, |caps: &regex::Captures| {
-        let cs = caps.get(1).map(|m| m.as_str().to_string());
-        let enc = caps.get(2).map(|m| m.as_str().to_ascii_lowercase()).unwrap_or_default();
-        let text = caps.get(3).map(|m| m.as_str()).unwrap_or("");
-        let bytes = if enc == "b" {
-            decode_base64(text)
-        } else {
-            let q = text.replace('_', " ");
-            decode_quoted_printable(&q)
-        };
-        decode_bytes(&bytes, cs.as_deref())
-    })
-    .into_owned()
-}
-
-fn parse_addresses(value: &str) -> Vec<String> {
-    let mut out = vec![];
-    let decoded = decode_mime_words(value);
-    for raw in decoded.split(',') {
-        let raw = raw.trim();
-        if raw.is_empty() {
+    let mut out = String::with_capacity(value.len());
+    let mut words: Option<Words> = None;
+    let (mut start, mut end) = (0, 0);
+    for caps in re.captures_iter(value) {
+        let (Some(whole), Some(cs), Some(kind), Some(text)) = (caps.get(0), caps.get(1), caps.get(2), caps.get(3))
+        else {
             continue;
-        }
-        let addr = if let (Some(a), Some(b)) = (raw.rfind('<'), raw.rfind('>')) {
-            if b > a + 1 {
-                raw[a + 1..b].trim().to_string()
-            } else {
-                raw.to_string()
-            }
-        } else {
-            raw.to_string()
         };
-        let addr = addr.trim().trim_matches('"').to_string();
-        if !addr.is_empty() {
-            out.push(addr);
-        }
-    }
-    out
-}
-
-fn display_name(value: &str) -> String {
-    let decoded = decode_mime_words(value);
-    if let Some(at) = decoded.rfind('<') {
-        decoded[..at].trim().trim_matches('"').trim().to_string()
-    } else {
-        String::new()
-    }
-}
-
-fn plain_from_html(html: &str) -> String {
-    let mut s = html.to_string();
-    for (re, rep) in [
-        (r"(?is)<(script|style|head|title)\b[^>]*>.*?</\1\s*>", " "),
-        (r"(?i)<br\s*/?>", "\n"),
-        (r"(?i)</(p|div|tr|li|h[1-6])>", "\n"),
-        (r"(?s)<[^>]+>", " "),
-    ] {
-        if let Ok(r) = Regex::new(re) {
-            s = r.replace_all(&s, rep).into_owned();
-        }
-    }
-    let mut out = String::with_capacity(s.len());
-    for (i, part) in s.split('&').enumerate() {
-        if i > 0 {
-            let (name, rest) = match part.find(';') {
-                Some(p) => (&part[..p], &part[p + 1..]),
-                None => (part, ""),
-            };
-            let decoded = match name.to_ascii_lowercase().as_str() {
-                "amp" => Some('&'),
-                "lt" => Some('<'),
-                "gt" => Some('>'),
-                "quot" => Some('"'),
-                "apos" | "#39" => Some('\''),
-                "nbsp" => Some(' '),
-                _ => None,
-            };
-            match decoded {
-                Some(c) => {
-                    out.push(c);
-                    out.push_str(rest);
-                }
-                None => {
-                    out.push('&');
-                    out.push_str(part);
-                }
-            }
+        let gap = &value[end..whole.start()];
+        let (bytes, damaged) = if kind.as_str().eq_ignore_ascii_case("b") {
+            decode_base64_checked(text.as_str().as_bytes())
         } else {
-            out.push_str(part);
-        }
-    }
-    let collapse = Regex::new(r"[ \t\f\v]+").ok();
-    let lines = Regex::new(r"\n\s*\n+").ok();
-    if let Some(r) = collapse {
-        out = r.replace_all(&out, " ").into_owned();
-    }
-    if let Some(r) = lines {
-        out = r.replace_all(&out, "\n").into_owned();
-    }
-    out.trim().to_string()
-}
-
-fn extract_links(html: &str, text: &str) -> Vec<ExtractedLink> {
-    let mut out: Vec<ExtractedLink> = vec![];
-    let mut seen = HashMap::new();
-    let href_re = Regex::new(r#"(?is)<a\b[^>]*\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))[^>]*>(.*?)</a\s*>"#).ok();
-    if let Some(re) = href_re {
-        for cap in re.captures_iter(html) {
-            let url = cap
-                .get(1)
-                .or_else(|| cap.get(2))
-                .or_else(|| cap.get(3))
-                .map(|m| m.as_str().trim().to_string())
-                .unwrap_or_default();
-            let label = cap.get(4).map(|m| plain_from_html(m.as_str())).unwrap_or_default();
-            if url.is_empty() {
-                continue;
+            (
+                decode_quoted_printable(text.as_str().replace('_', " ").as_bytes()),
+                false,
+            )
+        };
+        // A blank between two encoded words is only there to separate them (RFC 2047, 6.2).
+        let follows = words.is_some() && !damaged && gap.trim().is_empty();
+        match &mut words {
+            Some(w) if follows && w.charset.eq_ignore_ascii_case(cs.as_str()) => {
+                w.bytes.extend(bytes);
+                w.source = &value[start..whole.end()];
             }
-            if *seen.entry(url.clone()).or_insert(0) == 0 {
-                seen.insert(url.clone(), 1);
-                out.push(ExtractedLink {
-                    url,
-                    text: label,
-                    kind: "link".into(),
-                    context: "html".into(),
-                });
-            }
-        }
-    }
-    let img_re = Regex::new(r#"(?is)<img\b[^>]*\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))[^>]*>"#).ok();
-    if let Some(re) = img_re {
-        for cap in re.captures_iter(html) {
-            let url = cap
-                .get(1)
-                .or_else(|| cap.get(2))
-                .or_else(|| cap.get(3))
-                .map(|m| m.as_str().trim().to_string())
-                .unwrap_or_default();
-            if url.is_empty() {
-                continue;
-            }
-            if *seen.entry(url.clone()).or_insert(0) == 0 {
-                seen.insert(url.clone(), 1);
-                out.push(ExtractedLink {
-                    url,
-                    text: String::new(),
-                    kind: "image".into(),
-                    context: "html".into(),
-                });
-            }
-        }
-    }
-    let url_re =
-        Regex::new(r#"(?i)\b(?:https?://\[[0-9a-f:.]+\][^\s<>"')\]]*|(?:https?://|mailto:)[^\s<>"')\]]+)"#).ok();
-    if let Some(re) = url_re {
-        for hay in [text, html] {
-            for m in re.find_iter(hay) {
-                let url = m.as_str().trim_end_matches(['.', ',', ';']).to_string();
-                if *seen.entry(url.clone()).or_insert(0) == 0 {
-                    seen.insert(url.clone(), 1);
-                    out.push(ExtractedLink {
-                        url,
-                        text: String::new(),
-                        kind: "text".into(),
-                        context: if hay == text { "text" } else { "html-text" }.into(),
+            _ => {
+                if let Some(w) = words.take() {
+                    w.finish(&mut out);
+                }
+                if !follows {
+                    out.push_str(gap);
+                }
+                if damaged {
+                    out.push_str(whole.as_str());
+                } else {
+                    start = whole.start();
+                    words = Some(Words {
+                        source: whole.as_str(),
+                        charset: cs.as_str(),
+                        bytes,
                     });
                 }
             }
         }
+        end = whole.end();
     }
-    out.truncate(500);
+    if let Some(w) = words {
+        w.finish(&mut out);
+    }
+    out.push_str(&value[end..]);
     out
 }
 
 pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Splits a list of addresses at the commas that are not in a name, a comment or an address.
+/// Returns nothing when a quote or bracket stays open, because then the marks cannot be trusted.
+fn split_addresses(value: &str) -> Option<Vec<&str>> {
+    let grouped = value.contains(';');
+    let (mut out, mut start) = (vec![], 0);
+    let (mut quoted, mut angle, mut square, mut comments, mut escaped) = (false, false, false, 0usize, false);
+    for (at, c) in value.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match c {
+            '\\' if quoted || comments > 0 => escaped = true,
+            '"' if comments == 0 => quoted = !quoted,
+            _ if quoted => {}
+            '(' if !angle => comments += 1,
+            ')' if comments > 0 => comments -= 1,
+            _ if comments > 0 => {}
+            '<' => angle = true,
+            '>' => angle = false,
+            '[' => square = true,
+            ']' => square = false,
+            _ if angle || square => {}
+            ',' | ';' => {
+                out.push(&value[start..at]);
+                start = at + 1;
+            }
+            // The name of a group is not an address.
+            ':' if grouped => start = at + 1,
+            _ => {}
+        }
+    }
+    out.push(&value[start..]);
+    (!quoted && !angle && !square && comments == 0).then_some(out)
+}
+
+fn without_comments(value: &str) -> String {
+    let (mut out, mut depth, mut quoted) = (String::new(), 0usize, false);
+    for c in value.chars() {
+        match c {
+            '"' if depth == 0 => {
+                quoted = !quoted;
+                out.push(c);
+            }
+            '(' if !quoted => depth += 1,
+            ')' if !quoted && depth > 0 => depth -= 1,
+            _ if depth == 0 => out.push(c),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The names and addresses in a header. Encoded words are read after the split, because they can hold a comma.
+fn mailboxes(value: &str) -> Vec<(String, String)> {
+    let mut out = vec![];
+    for raw in split_addresses(value).unwrap_or_else(|| value.split(',').collect()) {
+        let raw = raw.trim();
+        let (name, address) = match (raw.rfind('<'), raw.rfind('>')) {
+            (Some(a), Some(b)) if b > a + 1 => (&raw[..a], raw[a + 1..b].to_string()),
+            _ => ("", without_comments(raw)),
+        };
+        let address = one_line(&decode_mime_words(address.trim()));
+        let address = address.trim();
+        let address = address
+            .strip_prefix('"')
+            .and_then(|a| a.strip_suffix('"'))
+            .unwrap_or(address);
+        if !address.is_empty() {
+            let name = one_line(&decode_mime_words(&strip_quotes(name)));
+            out.push((name.trim().to_string(), address.to_string()));
+        }
+    }
+    out
+}
+
+fn parse_addresses(value: &str) -> Vec<String> {
+    mailboxes(value).into_iter().map(|(_, address)| address).collect()
+}
+
+/// Reads one HTML character reference at the start of the text, and says how long it is.
+fn entity(text: &str) -> Option<(char, usize)> {
+    let end = text.bytes().take(12).position(|b| b == b';')?;
+    let name = text[1..end].to_ascii_lowercase();
+    let c = match name.as_str() {
+        "amp" => '&',
+        "lt" => '<',
+        "gt" => '>',
+        "quot" => '"',
+        "apos" => '\'',
+        "nbsp" => ' ',
+        _ => {
+            let number = name.strip_prefix('#')?;
+            let code = match number.strip_prefix('x') {
+                Some(hex) => u32::from_str_radix(hex, 16),
+                None => number.parse(),
+            };
+            match char::from_u32(code.ok()?)? {
+                '\u{A0}' => ' ',
+                c if c.is_control() && !matches!(c, '\n' | '\t') => return None,
+                c => c,
+            }
+        }
+    };
+    Some((c, end + 1))
+}
+
+/// Text as a person reads it. HTML writes `&` and other characters in another way.
+pub(crate) fn decode_entities(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('&') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let (c, length) = entity(rest).unwrap_or(('&', 1));
+        out.push(c);
+        rest = &rest[length..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn plain_from_html(html: &str) -> String {
+    static HIDDEN: OnceLock<Option<Regex>> = OnceLock::new();
+    static BREAK: OnceLock<Option<Regex>> = OnceLock::new();
+    static BLOCK: OnceLock<Option<Regex>> = OnceLock::new();
+    static TAG: OnceLock<Option<Regex>> = OnceLock::new();
+    static BLANKS: OnceLock<Option<Regex>> = OnceLock::new();
+    static EMPTY: OnceLock<Option<Regex>> = OnceLock::new();
+    let replace = |text: &str, re: Option<&Regex>, by: &str| match re {
+        Some(re) => re.replace_all(text, by).into_owned(),
+        None => text.to_string(),
+    };
+    // What a reader never sees: comments, styles, scripts and the head.
+    let hidden = r"(?is)<!--.*?-->|<script\b[^>]*>.*?</script\s*>|<style\b[^>]*>.*?</style\s*>|<head\b[^>]*>.*?</head\s*>|<title\b[^>]*>.*?</title\s*>";
+    let s = replace(html, regex(&HIDDEN, hidden), " ");
+    let s = replace(&s, regex(&BREAK, r"(?i)<br\s*/?>"), "\n");
+    let s = replace(&s, regex(&BLOCK, r"(?i)</(p|div|tr|li|h[1-6])>"), "\n");
+    let s = decode_entities(&replace(&s, regex(&TAG, r"(?s)<[^>]+>"), " "));
+    let s = replace(&s, regex(&BLANKS, r"[ \t\f\v]+"), " ");
+    replace(&s, regex(&EMPTY, r"\n\s*\n+"), "\n").trim().to_string()
+}
+
+/// The links of a message, each once and up to a limit.
+#[derive(Default)]
+struct Links {
+    found: Vec<ExtractedLink>,
+    seen: HashSet<String>,
+    more: bool,
+}
+
+impl Links {
+    /// Returns false when there is no room for another link.
+    fn add(&mut self, url: &str, text: impl FnOnce() -> String, kind: &str, context: &str) -> bool {
+        if url.is_empty() || self.seen.contains(url) {
+            return true;
+        }
+        if self.found.len() >= MAX_LINKS {
+            self.more = true;
+            return false;
+        }
+        self.seen.insert(url.to_string());
+        self.found.push(ExtractedLink {
+            url: url.to_string(),
+            text: text(),
+            kind: kind.into(),
+            context: context.into(),
+        });
+        true
+    }
+}
+
+/// Addresses stay exactly as the HTML writes them, because the page finds each link again by its address.
+fn extract_links(html: &str, text: &str) -> Links {
+    static HREF: OnceLock<Option<Regex>> = OnceLock::new();
+    static IMAGE: OnceLock<Option<Regex>> = OnceLock::new();
+    static ADDRESS: OnceLock<Option<Regex>> = OnceLock::new();
+    let href = regex(
+        &HREF,
+        r#"(?is)<a\b[^>]*\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))[^>]*>(.*?)</a\s*>"#,
+    );
+    let image = regex(
+        &IMAGE,
+        r#"(?is)<img\b[^>]*\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))[^>]*>"#,
+    );
+    let address = regex(
+        &ADDRESS,
+        r#"(?i)\b(?:https?://\[[0-9a-f:.]+\][^\s<>"')\]]*|(?:https?://|mailto:)[^\s<>"')\]]+)"#,
+    );
+    let mut links = Links::default();
+    for (re, kind) in [(href, "link"), (image, "image")] {
+        for cap in re.into_iter().flat_map(|re| re.captures_iter(html)) {
+            let url = cap.get(1).or_else(|| cap.get(2)).or_else(|| cap.get(3));
+            let label = || {
+                let inner = cap.get(4).map_or("", |m| m.as_str());
+                plain_from_html(inner).chars().take(MAX_LINK_TEXT_CHARS).collect()
+            };
+            if !links.add(url.map_or("", |m| m.as_str().trim()), label, kind, "html") {
+                return links;
+            }
+        }
+    }
+    for (hay, context) in [(text, "text"), (html, "html-text")] {
+        for m in address.into_iter().flat_map(|re| re.find_iter(hay)) {
+            let url = m.as_str().trim_end_matches(['.', ',', ';']);
+            if !links.add(url, String::new, "text", context) {
+                return links;
+            }
+        }
+    }
+    links
 }
 
 pub fn parse_mail(raw: &[u8]) -> ParsedMail {
@@ -626,21 +951,17 @@ pub fn parse_mail(raw: &[u8]) -> ParsedMail {
         headers: headers.clone(),
         ..Default::default()
     };
-    if headers.len() >= 500 {
+    if headers.len() >= MAX_HEADERS {
         push_warning(
             &mut mail,
             "Message exceeded the 500-header display limit; extra headers stay in the raw source.",
         );
     }
     if raw.len() > MAX_HEADER_BYTES && body.is_empty() {
-        push_warning(
-            &mut mail,
-            "Message headers exceeded the 1 MiB parser limit; inspect the raw source.",
-        );
+        push_warning(&mut mail, LONG_HEADERS);
     }
     if let Some(v) = header(&headers, "From") {
-        mail.from_name = display_name(v);
-        mail.from_address = parse_addresses(v).into_iter().next().unwrap_or_default();
+        (mail.from_name, mail.from_address) = mailboxes(v).into_iter().next().unwrap_or_default();
     }
     mail.to = headers_all(&headers, "To")
         .into_iter()
@@ -658,7 +979,7 @@ pub fn parse_mail(raw: &[u8]) -> ParsedMail {
         .into_iter()
         .flat_map(parse_addresses)
         .collect();
-    mail.subject = decode_mime_words(header(&headers, "Subject").unwrap_or("")).replace(['\r', '\n'], " ");
+    mail.subject = one_line(&decode_mime_words(header(&headers, "Subject").unwrap_or("")));
     mail.message_id = header(&headers, "Message-ID")
         .or_else(|| header(&headers, "Message-Id"))
         .unwrap_or("")
@@ -710,7 +1031,14 @@ pub fn parse_mail(raw: &[u8]) -> ParsedMail {
         .chars()
         .take(220)
         .collect();
-    mail.links = extract_links(&mail.html, &mail.text);
+    let links = extract_links(&mail.html, &mail.text);
+    if links.more {
+        push_warning(
+            &mut mail,
+            "Only the first 500 links are listed; inspect the raw source for the others.",
+        );
+    }
+    mail.links = links.found;
     let mut h = Sha256::new();
     h.update(mail.subject.as_bytes());
     h.update(b"\n");

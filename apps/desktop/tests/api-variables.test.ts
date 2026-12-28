@@ -5,6 +5,7 @@ import ApiStudio from '@/components/devtools/api/ApiWorkspace.vue';
 import { withCaptured } from '@/components/devtools/api/checks';
 import { blankProject, prepare, usedVariables, type Secrets } from '@/components/devtools/api/request';
 import * as bridge from '@/lib/bridge';
+import { fromMenu } from './api-menu';
 
 beforeEach(() => localStorage.clear());
 afterEach(() => vi.restoreAllMocks());
@@ -21,11 +22,7 @@ async function open() {
     return input?.ask?.act === 'open' ? project : {};
   }) as never);
   const w = mount(ApiStudio, { attachTo: document.body });
-  await w
-    .findAll('button')
-    .find((b) => b.text().trim() === 'Open project')!
-    .trigger('click');
-  await flushPromises();
+  await fromMenu(w, 'File', 'Open project');
   const chip = (name: string) => w.findAll('.used').find((c) => c.text().includes(name));
   return { w, chip };
 }

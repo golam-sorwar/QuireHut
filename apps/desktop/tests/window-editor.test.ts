@@ -2,6 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { defineComponent, h, ref } from 'vue';
 import { settings } from '@/lib/store';
+import { usual } from '@/spreadsheet/numbers';
 import { windowEditor, type State } from '@/spreadsheet/windowEditor';
 
 const call = vi.hoisted(() => vi.fn());
@@ -49,6 +50,7 @@ function start() {
           error: ref(''),
           message: ref(''),
           allowed: () => true,
+          numbers: () => usual,
           refresh: async () => {},
           reopen: async (name: string) => void reopened.push(name),
           replaced: () => {},

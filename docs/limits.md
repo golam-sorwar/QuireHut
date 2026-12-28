@@ -20,10 +20,12 @@ Large batches wait their turn. **Settings → General → Speed** decides how ma
 ## Sheets, letters and notes
 
 - A summary can show up to 400 row groups and 24 column groups. Filter the rows first if there are more.
+- A sheet can have up to 100 saved views. Views that are not in a workbook are remembered for the last 200 spreadsheets.
+- A sheet can have up to 8 slicers. A column needs 1,000 or fewer different values for one.
 - A linked table in a note can contain up to 200 cells, 50 rows, 16 columns and 16 KB of values.
 - The answer to a request of up to 100,000 characters can go to a note. Open a longer one as a sheet, or save it as a file.
 - Edit a Word copy up to 32 MB with up to 10,000 paragraphs and objects and 2,097,152 bytes of text. Very detailed formatting can reach the limit sooner. Split longer documents. Use up to 1,000 recipients per letter list.
-- Bring in up to 2,000 notes and 32 MB at a time. Split larger exports. A note keeps up to 50 earlier versions for 30 days.
+- Bring in up to 2,000 notes and 32 MB at a time. Split larger exports. A table in an imported file keeps its first 1,000 rows and 50 columns, and one note takes up to 100 pictures. A note keeps up to 50 earlier versions for 30 days.
 
 ## JSON Studio
 
@@ -41,11 +43,13 @@ Use a text file up to 2,097,152 bytes with at most 100,000 values. For a larger 
 
 ## Sample records and local requests
 
-Use up to 100,000 sample rows and five million cells across all tables. A project can use up to 4,194,304 bytes and an imported collection up to 2,097,152 bytes. Keep typed bodies within 1,048,576 bytes. Each file and answer can use up to 104,857,600 bytes. You can run up to 10,000 requests with up to 50 rows at once. Set the wait between 1 and 300 seconds. Live keeps up to 10,000 messages or 33,554,432 bytes, whichever fills first. The mock server accepts up to 200 routes and shows the latest 200 requests.
+Use up to 100,000 sample rows and five million cells across all tables. A project can use up to 4,194,304 bytes and an imported collection up to 2,097,152 bytes. Keep typed bodies within 1,048,576 bytes. Each file and answer can use up to 104,857,600 bytes. You can run up to 10,000 requests with up to 50 rows at once. Set the wait between 1 and 300 seconds. Live keeps up to 10,000 messages or 33,554,432 bytes, whichever fills first. The console shows the last 200 requests. The mock server accepts up to 200 routes and shows the latest 200 requests.
 
 For local tests run from the command line, choose a CSV, TSV or XLSX file up to 8,388,608 bytes with up to 256 columns. Give each column a different heading. Multiply the number of data rows by the number of requests in the project. Keep the total at or below 10,000. Split larger lists into separate runs.
 
 ## Email Sandbox
+
+One mailbox can have up to 128 connections at a time. The body of a request to the local API can be up to 1,048,576 bytes. A message can have up to 1,000 different recipients. QuireHut handles four messages larger than 1,048,576 bytes at once. If another large message waits longer than 30 seconds, the sender receives a temporary error and can try again.
 
 One test message can be up to 52,428,800 bytes, including the message text and encoded attachments. The saved files can be smaller than the message that carried them. A message with a single line longer than 2,097,152 bytes is refused with an error your app can read.
 
@@ -116,6 +120,7 @@ A **Largest file allowed** that you set is never exceeded. If a picture can't be
 | Saving several Excel sheets together | Up to 32 changed sheets and 900,000 bytes of changes in all. Large workbooks support changes to cells across sheets. Some layout changes need a smaller copy | Save and reopen a copy between groups |
 | Filling a long formula column | One column below the heading in an unsorted, unfiltered CSV or TSV. Use numbers from the same row, through row 1,048,576 | Restore the original order and clear filters first |
 | Reshaping tables | Up to 24 steps, 64 additional files, 1,024 columns, 2,100,000 cells and 50,331,648 bytes of text | Work in smaller groups |
+| Pictures on a sheet | Up to 200 are shown. A new one can have 24 MB and 60 million pixels, and the workbook 31 MB with it | The others stay in the file. Make a large picture smaller first |
 | Summary charts | Up to 12 groups with totals | Narrow the summary first |
 | Decimals shown in a cell | Up to 10 | The cell keeps its full value |
 | Saving spreadsheet values as Excel | Up to 1,048,576 rows and 16,384 columns | Export smaller selections |
@@ -127,7 +132,7 @@ A **Largest file allowed** that you set is never exceeded. If a picture can't be
 | Page breaks set by hand | 1,000 on a sheet. A sheet with more keeps them, but they can't be changed | Change them in Excel |
 | Changes to rules, checks, names, protection, pages and new sheets | 200 in one workbook, or 1 GB of working copies | Save a copy and go on there |
 | Tables in a Word copy | Up to 100 rows, 16 columns, 1,000 cells and 524,288 bytes of text | Divide a long table |
-| Word page settings | A4, Letter or Legal with margins of 15 to 45 mm. Up to 120 characters each for a simple header and footer | Shorten the text or keep the current layout |
+| Word page settings | Paper from 13 to 558 mm wide and high, with at least 20 mm of room for text. 12 lines and 2,000 letters for a header or footer | Choose smaller margins, or shorten the header |
 | Word pictures | Up to eight added pictures in one copy | Save the copy and open it to add more |
 | Recovery for Word and spreadsheets | Up to 64 drafts together for seven days. A Word draft can use 8,388,608 bytes and a sheet draft 1,048,576 bytes | Save a copy before closing |
 | Saved searches | 64 per notebook | Remove a search to make room |

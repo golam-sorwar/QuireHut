@@ -1,6 +1,6 @@
 //! The page for printing, protection and names. Everything that a file says besides is kept as it is.
 use super::{metadata::part, *};
-use crate::workbook::aside::{page, AREA, FIELDS, PAPERS, TITLES};
+use crate::workbook::aside::{page, AREA, FIELDS, NOTES, PAPERS, TITLES};
 
 /// The page as the screen shows it. A header with fonts or pictures can't be shown and is left alone.
 #[derive(Deserialize, Debug, Clone, Default)]
@@ -21,6 +21,14 @@ pub(super) struct Page {
     first: Option<u32>,
     header: Option<[String; 3]>,
     footer: Option<[String; 3]>,
+    /// Whether the first page and the even pages have texts of their own.
+    own: [bool; 2],
+    first_header: Option<[String; 3]>,
+    first_footer: Option<[String; 3]>,
+    even_header: Option<[String; 3]>,
+    even_footer: Option<[String; 3]>,
+    /// Where the comments of the cells are printed, if at all.
+    notes: Option<String>,
     /// Rows and columns that end a page.
     breaks: Vec<usize>,
     column_breaks: Vec<usize>,
@@ -172,18 +180,41 @@ impl Page {
             attrs.push(("firstPageNumber", self.first.map(|n| n.to_string())));
             attrs.push(("useFirstPageNumber", flag(self.first.is_some())));
         }
+        if self.notes != was.notes {
+            let place = |own: &String| {
+                NOTES
+                    .iter()
+                    .find(|n| n.0 == own)
+                    .map(|n| n.1.to_owned())
+                    .ok_or_else(wrong)
+            };
+            attrs.push(("cellComments", self.notes.as_ref().map(place).transpose()?));
+        }
         if !attrs.is_empty() {
             set("pageSetup", &|src, root| with(src, root, "pageSetup", &attrs))?;
         }
         // Nothing is said about a text that can't be shown.
-        let header = self.header.as_ref().filter(|_| self.header != was.header);
-        let footer = self.footer.as_ref().filter(|_| self.footer != was.footer);
-        if header.is_some() || footer.is_some() {
+        let texts = [
+            ("oddHeader", &self.header, &was.header),
+            ("oddFooter", &self.footer, &was.footer),
+            ("evenHeader", &self.even_header, &was.even_header),
+            ("evenFooter", &self.even_footer, &was.even_footer),
+            ("firstHeader", &self.first_header, &was.first_header),
+            ("firstFooter", &self.first_footer, &was.first_footer),
+        ]
+        .map(|(name, now, old)| (name, now.as_ref().filter(|_| now != old)));
+        if self.own != was.own || texts.iter().any(|t| t.1.is_some()) {
             set("headerFooter", &|src, root| {
                 let old = root.kid("headerFooter");
-                // The two come first, in this order.
+                let own: Vec<_> = ["differentFirst", "differentOddEven"]
+                    .into_iter()
+                    .enumerate()
+                    .filter(|(i, _)| self.own[*i] != was.own[*i])
+                    .map(|(i, name)| (name, flag(self.own[i])))
+                    .collect();
+                // They stand in this order.
                 let mut body = String::new();
-                for (name, text) in [("oddHeader", header), ("oddFooter", footer)] {
+                for (name, text) in texts {
                     match text {
                         None => body.push_str(old.and_then(|o| o.kid(name)).map_or("", |n| &src[n.range()])),
                         Some(t) if t.iter().all(String::is_empty) => {}
@@ -191,17 +222,14 @@ impl Page {
                     }
                 }
                 let Some(old) = old else {
-                    return Ok(if body.is_empty() {
+                    let own: String = own.iter().map(|(name, _)| format!(r#" {name}="1""#)).collect();
+                    return Ok(if body.is_empty() && own.is_empty() {
                         body
                     } else {
-                        format!("<headerFooter>{body}</headerFooter>")
+                        format!("<headerFooter{own}>{body}</headerFooter>")
                     });
                 };
-                let rest = old.children().filter(|n| n.is_element());
-                for n in rest.filter(|n| !n.is("oddHeader") && !n.is("oddFooter")) {
-                    body.push_str(&src[n.range()]);
-                }
-                Ok(format!("{}{body}</headerFooter>", opening(src, old, &[])?))
+                Ok(format!("{}{body}</headerFooter>", opening(src, old, &own)?))
             })?;
         }
         for (name, list, before, most) in [

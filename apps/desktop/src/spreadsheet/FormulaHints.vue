@@ -48,7 +48,7 @@ const coloured = computed(() => parts.value.some((t) => t.colour !== undefined))
   white-space: nowrap;
   overflow-x: auto;
   background: var(--panel);
-  padding: 3px 12px;
+  padding: 4px 12px;
   border-bottom: 1px solid var(--line);
   font-size: 13px;
 }
@@ -92,6 +92,6 @@ mark {
   font-weight: 650;
   background: var(--tint);
   border-radius: 3px;
-  padding: 1px 3px;
+  padding: 1px 4px;
 }
 </style>

@@ -12,8 +12,8 @@ onMounted(() => {
   remove = row?.add({
     rank: props.rank,
     shown,
-    // A hidden group has no width of its own, so the last one is kept.
-    width: () => (width = box.value?.offsetWidth || width),
+    // A hidden group has no width of its own, and one in the open row has lost its line. The last one is kept.
+    width: () => (width = (width && row.all.value ? 0 : box.value?.offsetWidth) || width),
   });
 });
 onBeforeUnmount(() => remove?.());

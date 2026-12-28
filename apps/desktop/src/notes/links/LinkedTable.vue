@@ -129,7 +129,7 @@ async function apply() {
   max-height: 42vh;
   overflow: auto;
   max-width: 100%;
-  margin-block: 6px;
+  margin-block: 4px;
   min-width: 0;
 }
 table {

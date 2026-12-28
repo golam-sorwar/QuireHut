@@ -1,7 +1,7 @@
 import type { CSSProperties } from 'vue';
 import type { Place } from '@/notes/links/place';
 import type { WordInput } from './inbox';
-import type { Block, Look, BorderLook, PageLook, Paper } from './review';
+import type { Block, Look, Book, BorderLook, PageLook, Paper } from './review';
 
 export interface Appearance {
   bold?: boolean;
@@ -254,23 +254,17 @@ export function blockStyle(b: Block, base?: Look): CSSProperties {
   }
   return out;
 }
-export function pageStyle(page?: PageLook, setup?: Paper, normal?: Look): CSSProperties {
+export function pageStyle(page?: PageLook, setup?: Paper, normal?: Look, book?: Book): CSSProperties {
   let widthPt = page?.widthPt ?? 595.3;
   let heightPt = page?.heightPt ?? 841.9;
   let marginPt: [number, number, number, number] = page?.marginPt ?? [72, 72, 72, 72];
   if (setup) {
-    const sizes: Record<Paper['size'], [number, number]> = {
-      A4: [595.3, 841.9],
-      Letter: [612, 792],
-      Legal: [612, 1008],
-    };
-    const pair = sizes[setup.size] ?? sizes.A4;
-    widthPt = setup.landscape ? pair[1] : pair[0];
-    heightPt = setup.landscape ? pair[0] : pair[1];
-    const m = (setup.margin * 72) / 25.4;
-    marginPt = [m, m, m, m];
+    widthPt = setup.width / 20;
+    heightPt = setup.height / 20;
+    // The header and the footer stand in the margin, and keep the text at its distance by their own height.
+    marginPt = [setup.head / 20, setup.right / 20, setup.foot / 20, (setup.left + setup.binding) / 20];
   }
-  const bg = safeHex(page?.background) ?? '#ffffff';
+  const bg = safeHex(book ? book.color : page?.background) ?? '#ffffff';
   const css: CSSProperties = {
     width: `${Math.round(widthPt * (96 / 72))}px`,
     minHeight: `${Math.round(heightPt * (96 / 72) * 0.65)}px`,
@@ -282,6 +276,15 @@ export function pageStyle(page?: PageLook, setup?: Paper, normal?: Look): CSSPro
   if (normal?.sizePt) css.fontSize = normal.sizePt + 'pt';
   if (normal?.lineHeight) css.lineHeight = normal.lineHeight;
   return css;
+}
+/** The border around the page, at the place where Word draws it. */
+export function frame(paper?: Paper): CSSProperties {
+  if (!paper?.border) return {};
+  const look = { double: 'double', dashed: 'dashed', dotted: 'dotted' }[paper.border.style] ?? 'solid';
+  return {
+    outline: `${Math.max(1, Math.round(paper.border.width / 6))}px ${look} ${safeHex(paper.border.color) ?? '#1a1d24'}`,
+    outlineOffset: '-32px',
+  };
 }
 export function fromInput(input: WordInput): Block[] {
   if (input.blocks) return input.blocks;

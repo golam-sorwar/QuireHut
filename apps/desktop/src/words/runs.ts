@@ -1,5 +1,5 @@
 import { clipboardLooks } from './clipboard';
-import { heading, paragraph, parts, tableBlock, type Appearance } from './layout';
+import { heading, paragraph, parts, tableBlock, type Appearance, type Picture } from './layout';
 import { words } from './clean';
 import type { Block } from './review';
 
@@ -9,6 +9,10 @@ export interface Piece {
   format?: Appearance;
   link?: string;
   footnote?: string;
+  /** Something in a header or footer that is worked out, such as the number of the page. */
+  field?: string;
+  /** A picture in a header or footer. One of the file is only shown, and stays as it is there. */
+  picture?: Picture;
 }
 export interface Span {
   start: number;
@@ -26,7 +30,12 @@ export function pieces(b: Block): Piece[] {
 }
 function same(a: Piece, b: Piece) {
   return (
-    !a.footnote && a.origin === b.origin && a.link === b.link && JSON.stringify(a.format ?? {}) === JSON.stringify(b.format ?? {})
+    !a.footnote &&
+    !a.field &&
+    !b.field &&
+    a.origin === b.origin &&
+    a.link === b.link &&
+    JSON.stringify(a.format ?? {}) === JSON.stringify(b.format ?? {})
   );
 }
 function assemble(b: Block, runs: Piece[]): Block {
@@ -121,26 +130,37 @@ function beside(b: Block): Block {
     ...(like === undefined ? {} : { like }),
   };
 }
+function ending(b: Block, ends: Block['ends']): Block {
+  if (b.ends === ends) return b;
+  const next = { ...b };
+  if (ends) next.ends = ends;
+  else delete next.ends;
+  return next;
+}
 /** The half with the words stays the paragraph of the file. */
 export function split(b: Block, at: number): [Block, Block] {
   const other = beside(b);
   if (!at && b.text) {
     const kept = { ...b, format: { ...b.format, pageBreak: undefined } };
     delete kept.paper;
-    delete kept.section;
+    delete kept.book;
     return [b.runs?.length ? assemble(other, []) : other, kept];
   }
-  const right = { ...other, text: b.text.slice(at), format: { ...b.format, pageBreak: undefined } };
-  if (!b.runs?.length) return [{ ...b, text: b.text.slice(0, at) }, right];
-  return [assemble(b, portion(b, 0, at)), assemble(right, portion(b, at))];
+  const right: Block = { ...other, text: b.text.slice(at), format: { ...b.format, pageBreak: undefined } };
+  const left = ending(b, undefined);
+  // The end of a section stays behind the last of its words.
+  if (b.ends) right.ends = b.ends;
+  if (!b.runs?.length) return [{ ...left, text: b.text.slice(0, at) }, right];
+  return [assemble(left, portion(b, 0, at)), assemble(right, portion(b, at))];
 }
 /** Without words of its own, a paragraph gives way to the other one and its look. */
 export function merge(left: Block, right: Block): Block {
-  if (!right.text) return left;
+  if (!right.text) return ending(left, right.ends);
   if (!left.text) return right;
+  const both = ending(left, right.ends);
   if (!left.runs?.length && !right.runs?.length && same(pieces(left)[0]!, pieces(right)[0]!))
-    return { ...left, text: left.text + right.text };
-  return assemble(left, [...pieces(left), ...pieces(right)]);
+    return { ...both, text: left.text + right.text };
+  return assemble(both, [...pieces(left), ...pieces(right)]);
 }
 export function valid(blocks: Block[], range: Span, structural = false) {
   return (
@@ -173,11 +193,12 @@ export function pasteLines(target: Block, at: number, items: Block[]): Block[] {
     Object.assign(plain, { ...heading(plain, 0), heading: undefined });
   }
   const last = items.length - 1;
-  return items.map((item, i) => {
+  const lines = items.map((item, i) => {
     if (!i) return left.text ? merge(left, item) : dress(left, item);
     if (i < last || !right.text) return dress(plain, item);
     return item.text ? merge(dress({ ...right, runs: undefined }, item), right) : right;
   });
+  return lines.map((b, i) => ending(b, i === last ? target.ends : undefined));
 }
 export function rangeStyle(blocks: Block[], s: Span, style: Mark): Block[] | undefined {
   if (!valid(blocks, s)) return;

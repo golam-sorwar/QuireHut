@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Email Sandbox queues large messages when several senders connect at once. It also reads more international names and keeps incomplete messages out of the inbox.
 - Open Browser with a customizable new tab, local suggestions, private tabs and keyboard navigation. Resources can release inactive Reader Mode pages while keeping interactive work loaded.
 - Try interactive HTTPS pages and isolated local projects in the Linux development preview. Search inside a page, mute a site or test a live update without reloading the project.
 - Keep your sign-in when you enter another address in an interactive Linux preview tab. Choose a new session to use a second account, give each tab a name and reset one without closing the other.
@@ -10,6 +11,8 @@
 - Save a direct HTTPS attachment in the Linux development preview. Track or cancel the transfer in Resources. Existing files stay intact.
 - Review selected text in a writing popup. Use basic edits or explicitly choose an installed local Ollama model. The Linux preview also supports selected plain website fields. Check a suggestion before replacing text and use Undo to restore it.
 - The four studios share one look: the same places for menus, tools and the status line, one colour for each studio, and tools that fold into **Show all tools** only when they do not fit.
+- Text sizes and spaces are the same in all four studios.
+- **Show all tools** no longer opens and closes by itself at some window widths.
 - Write in Notes & Reminders as you read: headings, lists, ticks, tables and pictures look finished while you type. **View → Show source** brings the signs back. Lines you don't touch stay exactly as they are in the file.
 - Type **/** in a note to insert a heading, list, table, picture or drawing, and **[[** to link another note. Tools appear above chosen words. Drag a paragraph or move it with **Alt** and the arrow keys. Tick a task with **Ctrl+Enter** (**⌘Enter** on Mac).
 - A note made by another program is now changed in its own file. Its first text is kept in **Version history**, and its own properties stay as they are.
@@ -18,10 +21,34 @@
 - Sort and group the note list, see small pictures in it, use folders inside folders, and choose several notes to move, tag, pin, print or delete them together.
 - Add a task in one line, such as **Call Aoife tomorrow at 3, every week**. The date, time, repeat and reminder are filled in. Drag a task to another day. **Tonight at 9** means 21:00. A tick finishes the reminder too, and opening the task again brings it back. A task that repeats gets its next date wherever you tick it. The arrow beside **Later** offers several times.
 - Print a note or save it as PDF, Word, a web page or Markdown, with its pictures. Several chosen notes become one document.
+- **Import notes** also reads Word, Excel, PowerPoint, PDF, HTML, text and CSV files, alone, in a ZIP file or in a whole folder. Each file becomes a note with its headings, lists, tables, links and pictures. What had to be left out is named.
 - Drop pictures and files into a note. New templates: shopping list, lesson and visit. Any note can serve as a template.
+- The first line of a new note becomes its title, and a note without a word is no longer kept.
+- Drop a Word, Excel, PowerPoint, web or text file on a note and put its content in, or keep it as an attached file. A PDF shows its first page. Large pictures come in as a smaller copy instead of being refused.
+- Resize a picture in a note, give it a caption, put it beside another one, see it in full size, and take the text out of it. The search finds words in pictures.
+- Choose keys for a quick note from any program in **Settings → Shortcuts**. A small window opens while QuireHut is running.
 - The board opens much faster in a notebook with thousands of notes.
+- Put tick boxes into spreadsheet cells and tick them with a click or the space bar. Dropdown lists open in the cell, and each value can have its own colour.
+- Group rows or columns of an Excel file and fold them away with one click. Groups from other programs work too.
+- See the pictures of an Excel file on its sheet, and put a picture into a cell with **Insert → Picture in this cell…**. It moves and resizes with the cell. Drag it or use the arrow keys, and describe it for people who can’t see it. The place and the camera of a photo are left out of the workbook.
+- Turn cells of an Excel file into a table with **Insert → Table**. It has a name, headings with filters in Excel, 28 looks in the colours of the workbook, and a kind for each column. It grows when you add rows or columns.
+- A new word in the heading of an Excel table now reaches the table itself and the formulas that use it. Before, Excel could offer to repair the saved copy.
+- Rows and columns can be added, moved and deleted in workbooks that have tables.
+- Drag the page breaks of a spreadsheet before you print. Print all sheets at once, give the first page its own header, repeat columns, and list the comments at the end.
+- Rows at the end of a printed page are no longer cut off when lines between cells are on.
+- Colour every second row of a spreadsheet with one click.
+- Save what you filtered and sorted in a spreadsheet as a view with a name, and return to it with one click. Excel files keep their views, and Excel 365 shows them too.
+- Filter a spreadsheet with slicers: buttons for the values of a column, which the summary and its chart follow.
+- Show one large number with its name, and how it differs from a second one. It can become cells with live formulas in an Excel file, or a picture.
+- The chart of a summary keeps its kind, title and colours while you filter.
+- Choose a decimal comma, the sign for thousands and the order of dates for one spreadsheet in **File → Settings of this file**. The file keeps its values.
+- Let an Excel file calculate only when you choose **Calculate now** or press **F9**.
+- Filter buttons of an Excel file stay with their columns when you add or delete a column before them.
+- Summaries and filters by month, quarter or year work with Excel dates shown in any form, such as 3/14/2024.
 - Zoom sits at the bottom right in spreadsheets and Word copies. **Fit width** shows the whole width of a page. A page is made smaller by itself when the window is narrow.
 - API Studio has a slim bar for requests, environments, the mock server, live messages, sample data and history. **Try an example** gives a first answer on this computer. Paste a cURL command into the address to fill in a request.
+- In API Studio each area shows its list in the same place, with a search and a **+**. **Save** stands beside **Send** and says when there is nothing to save. New, Open and Export are in the **File** menu.
+- **Console** on the last line of API Studio lists the requests of this session and what went wrong, with secret values covered. The same line says whether requests may leave this computer.
 - Read an answer in API Studio as text, raw, as a table, as a page or as a list that folds. Search it, copy the path of an entry and compare it with an earlier answer or an example. The answer can stand beside or below the request.
 - API Studio shows the variables a request uses with their values and marks the missing ones before you send. Two opening braces offer your variables. GraphQL requests can list the fields of the server, and a run shows a small chart of its times.
 - When an API project can't be opened, the message names the line or the request to look at. Ctrl+S or ⌘S saves the project, including the field you are typing in.
@@ -31,6 +58,8 @@
 - A Word file opens ready to write in. The first change makes a copy, and the original stays as it is. **View → Original pages** shows the file as it was.
 - Select across paragraphs with the mouse in a Word copy. A small toolbar appears beside the selection. Type **/** to insert a heading, list, table, picture, page break or contents list.
 - Strikethrough, superscript, subscript, indents, space before and after a paragraph, and **Clear formatting** are new in Word copies. The style list shows how each style looks.
+- Page setup in Word copies has its own top, bottom, left and right margin, many paper sizes and your own, columns, borders, a page colour and a watermark, with a small live picture. Each section of a file can have its own pages, and you can start a new one with **Insert → Section break**.
+- Write headers and footers right on the page: left, middle and right, with bold, colours, a logo, the date, the title and more. The first page, odd and even pages and each section can differ. **Insert → Page numbers** offers places, looks and a number to start with. For books, margins can be mirrored.
 - A contents list follows the headings while you write. The saved file has the right page numbers, and Word can update the list too.
 - Undo takes back typed words one at a time instead of letters. Drag the corner of a picture to resize it. The status line shows the number of pages. **View → Focus on writing** hides the tools.
 - Start a document from a letter, report, minutes, CV or invoice.

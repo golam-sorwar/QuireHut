@@ -226,7 +226,7 @@ const line = computed(() => ['Column', 'Bar', 'Line', 'Scatter'].includes(look.v
 .kinds {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(84px, 1fr));
-  gap: 6px;
+  gap: 8px;
 }
 .kinds button {
   height: auto;
@@ -271,7 +271,7 @@ const line = computed(() => ['Column', 'Bar', 'Line', 'Scatter'].includes(look.v
 }
 fieldset {
   display: grid;
-  gap: 6px;
+  gap: 8px;
   min-width: 0;
   margin: 0;
   padding: 0;

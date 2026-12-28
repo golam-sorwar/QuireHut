@@ -689,6 +689,8 @@ pub struct SheetLook {
     pub wrap: bool,
     /// Degrees the text turns to the left. 255 stands for letters under one another.
     pub turn: i32,
+    /// Whether a yes or no is shown as a tick box.
+    pub tick: bool,
     /// The lines at the top, right, bottom and left, such as `thin #000000`.
     pub edges: [Option<String>; 4],
 }

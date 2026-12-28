@@ -48,6 +48,7 @@ function notebook(ask: NotebookAsk): unknown {
     files.set(id, saved);
     return saved;
   }
+  if (ask.act === 'delete') return files.delete(ask.id);
   if (ask.act === 'relink') {
     relinks.push({ id: ask.id, from: ask.from, to: ask.to });
     return { changed: [], failed: 0 };
@@ -199,6 +200,56 @@ describe('writing in the finished look', () => {
     expect(app.text()).not.toContain('Saved a copy');
     // The list shows it once.
     expect(app.findAll('button, [role="option"]').filter((b) => b.text().startsWith('One'))).toHaveLength(1);
+  });
+});
+
+describe('a new note', () => {
+  const list = () => app.findAll('.inbox .entry').map((b) => b.attributes('aria-label'));
+  const clear = async () => {
+    const el = page().element;
+    el.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, bubbles: true, cancelable: true }));
+    el.dispatchEvent(new InputEvent('beforeinput', { inputType: 'deleteContentBackward', bubbles: true, cancelable: true }));
+    await flushPromises();
+  };
+  it('takes its title from the first line until a person writes another one', async () => {
+    await open();
+    await go('New note');
+    type('# Shopping for **Friday**');
+    await save();
+    expect(title().element.value).toBe('Shopping for Friday');
+    type('\nMilk');
+    await save();
+    expect(title().element.value).toBe('Shopping for Friday');
+    await title().setValue('Party');
+    type(' and bread');
+    await save();
+    expect(title().element.value).toBe('Party');
+    await vi.waitFor(() =>
+      expect([...files.values()].at(-1)).toMatchObject({ title: 'Party', text: '# Shopping for **Friday**\nMilk and bread' }),
+    );
+    // Without a title of its own it goes by its first line again.
+    await title().setValue('');
+    await save();
+    expect(title().element.value).toBe('Shopping for Friday');
+  });
+  it('leaves the title of a note alone that was there before', async () => {
+    files.set('a'.repeat(32), make('a', '', 'First'));
+    await open();
+    type(' words');
+    await save();
+    expect(file('a').title).toBe('');
+  });
+  it('is not kept when nobody wrote in it', async () => {
+    await open();
+    await go('New note');
+    type('x');
+    await save();
+    expect(list()).toHaveLength(3);
+    await clear();
+    await save();
+    await go('Two');
+    expect(list()).toEqual(['One', 'Two']);
+    expect(files.size).toBe(2);
   });
 });
 

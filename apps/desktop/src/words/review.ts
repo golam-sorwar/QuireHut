@@ -1,13 +1,57 @@
 import { words } from './clean';
 import { typed, type Piece } from './runs';
 import type { Appearance, Grid, Picture } from './layout';
+/** The pages of one section. All sizes are twentieths of a point, as Word writes them. */
 export interface Paper {
-  size: 'A4' | 'Letter' | 'Legal';
-  landscape: boolean;
-  margin: number;
-  header: string;
-  footer: string;
-  numbers: boolean;
+  /** The section of the file it comes from. What is not listed here is copied from it. */
+  origin?: number;
+  width: number;
+  height: number;
+  /** Below zero at the top or bottom, a long header does not move the text. */
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
+  binding: number;
+  /** From the edge of the paper to the header and to the footer. */
+  head: number;
+  foot: number;
+  columns: number;
+  gap: number;
+  divided: boolean;
+  vertical?: string | undefined;
+  border?: { style: string; width: number; color: string } | undefined;
+  start?: string | undefined;
+  numberFrom?: number | undefined;
+  numberFormat?: string | undefined;
+  /** The first page of the section has a header and a footer of its own. */
+  firstPage: boolean;
+  headers: Edges;
+  footers: Edges;
+}
+export type EdgeKind = 'usual' | 'first' | 'even';
+export type Edges = Partial<Record<EdgeKind, Edge | undefined>>;
+export interface Line {
+  left: Piece[];
+  middle: Piece[];
+  right: Piece[];
+}
+/** A header or a footer. */
+export interface Edge {
+  part?: string;
+  lines: Line[];
+  /** A line between it and the text. */
+  rule: boolean;
+  watermark?: string | undefined;
+  /** It has something that is not changed here. `shown` are its words. */
+  kept: boolean;
+  shown?: string;
+}
+/** What holds for all pages. */
+export interface Book {
+  color?: string | undefined;
+  mirrored: boolean;
+  evenPages: boolean;
 }
 export interface Block {
   source?: number;
@@ -16,11 +60,13 @@ export interface Block {
   origin?: number;
   runs?: Piece[];
   beforeRuns?: Piece[];
-  section?: Paper;
+  /** A section ends with this paragraph. These are its pages. */
+  ends?: Paper;
   /** `id` is the list of the file. Lines with the same one are counted together. */
   list?: { kind: 'number' | 'bullet'; level: number; id?: number };
-  /** New-document settings live on block zero to share undo and preview snapshots. */
+  /** The pages of the last section and of the whole document live on block zero, to share undo and previews. */
   paper?: Paper;
+  book?: Book;
   text: string;
   locked: boolean;
   hidden?: boolean;
@@ -102,6 +148,7 @@ export interface Visuals {
 }
 export interface Review {
   setup?: Paper;
+  book?: Book;
   blocks: Block[];
   revision: string;
   comments: boolean;

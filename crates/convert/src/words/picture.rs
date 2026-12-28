@@ -3,6 +3,9 @@ use super::{append, bad, large, rels, set, tree, x, xml, Parts, Result, REL, REL
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::{Deserialize, Serialize};
 
+/// English units in a pixel.
+const EMU: u64 = 9525;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Picture {
     pub data: String,
@@ -53,19 +56,26 @@ pub(super) fn text(out: &mut String, picture: &Picture, format: &str) -> Result<
     }
     Ok(())
 }
-pub(super) fn add(parts: &mut Parts, picture: &Picture, id: u64) -> Result<String> {
+/// The run that shows a picture, and its clean bytes. `tall` is the most it can take of the page, in English units.
+pub(super) fn drawn(picture: &Picture, id: u64, rid: &str, tall: u64) -> Result<(String, Vec<u8>)> {
     let (clean, width, height) = checked(picture)?;
-    let cx = u64::from(picture.width) * 9525;
+    let cx = u64::from(picture.width) * EMU;
     let cy = cx * u64::from(height) / u64::from(width);
-    if cy > 9_500_000 {
+    if cy > tall {
         return Err(super::FfError::invalid("Reduce the picture width to fit on a page."));
     }
-    if !super::has(parts, RELS) {
-        set(parts, RELS, rels(&[]))
+    let desc = x(&picture.description);
+    let run = format!(
+        r#"<w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" xmlns:r="{REL}"><wp:extent cx="{cx}" cy="{cy}"/><wp:docPr id="{id}" name="Picture {id}" descr="{desc}"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="{id}" name="Picture {id}" descr="{desc}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="{rid}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"#
+    );
+    Ok((run, clean))
+}
+/// Puts the bytes into the package. `beside` lists what the part with the picture uses.
+pub(super) fn keep(parts: &mut Parts, beside: &str, rid: &str, target: &str, clean: Vec<u8>) -> Result<()> {
+    if !super::has(parts, beside) {
+        set(parts, beside, rels(&[]))
     }
-    let rid = format!("rPicture{id}");
-    let target = format!("media/picture{id}.png");
-    if super::has(parts, &format!("word/{target}")) || xml(parts, RELS)?.contains(&rid) {
+    if super::has(parts, &format!("word/{target}")) || xml(parts, beside)?.contains(&format!("\"{rid}\"")) {
         return Err(bad());
     }
     if !tree(xml(parts, TYPES)?)?
@@ -81,15 +91,35 @@ pub(super) fn add(parts: &mut Parts, picture: &Picture, id: u64) -> Result<Strin
     }
     append(
         parts,
-        RELS,
+        beside,
         "Relationships",
         &format!("<Relationship Id=\"{rid}\" Type=\"{REL}/image\" Target=\"{target}\"/>"),
     )?;
     parts.push((format!("word/{target}"), clean));
-    let desc = x(&picture.description);
-    Ok(format!(
-        r#"<w:p><w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" xmlns:r="{REL}"><wp:extent cx="{cx}" cy="{cy}"/><wp:docPr id="{id}" name="Picture {id}" descr="{desc}"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="{id}" name="Picture {id}" descr="{desc}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="{rid}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#
-    ))
+    Ok(())
+}
+pub(super) fn add(parts: &mut Parts, picture: &Picture, id: u64) -> Result<String> {
+    let rid = format!("rPicture{id}");
+    let (run, clean) = drawn(picture, id, &rid, 9_500_000)?;
+    keep(parts, RELS, &rid, &format!("media/picture{id}.png"), clean)?;
+    Ok(format!("<w:p>{run}</w:p>"))
+}
+/// A picture of the file as it is shown while writing, small and without anything else that is in it.
+pub(super) fn small(data: &[u8], width: Option<u64>, description: &str) -> Option<Picture> {
+    if data.len() > 4 << 20 {
+        return None;
+    }
+    let picture = prepare(data).ok()?;
+    let bytes = STANDARD.decode(&picture.data).ok()?;
+    let image = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png).ok()?;
+    let mut clean = std::io::Cursor::new(Vec::new());
+    let shown = image.thumbnail(image.width().min(320), image.height().min(320));
+    shown.write_to(&mut clean, image::ImageFormat::Png).ok()?;
+    Some(Picture {
+        data: STANDARD.encode(clean.into_inner()),
+        width: width.map_or(picture.width, |w| (w / EMU).clamp(8, 600) as u32),
+        description: description.chars().take(300).collect(),
+    })
 }
 
 /// Embed a static, oriented PNG without camera metadata. The page tells the

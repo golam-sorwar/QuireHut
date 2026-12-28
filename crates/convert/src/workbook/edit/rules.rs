@@ -123,7 +123,13 @@ pub(super) fn colour(
 ) -> Result<String> {
     let doc = tree(src)?;
     let root = doc.root_element();
-    let mut changes = make_room(root)?;
+    // Stripes are a background. Every other rule stays above them.
+    let under = kind == "stripes";
+    let (mut changes, priority) = if under {
+        (Vec::new(), last(root)?.checked_add(1).ok_or_else(large)?)
+    } else {
+        (make_room(root, 1)?, 1)
+    };
     let start = target.split_once(':').ok_or_else(invalid)?.0;
     let bound = |v: &str| -> Result<String> { Ok(format!("<formula>{}</formula>", formula::number(v)?)) };
     let (definition, formulas) = match kind {
@@ -145,6 +151,14 @@ pub(super) fn colour(
         }
         "above" => (r#"type="aboveAverage""#.into(), String::new()),
         "below" => (r#"type="aboveAverage" aboveAverage="0""#.into(), String::new()),
+        "stripes" => {
+            // The second row is the first with a colour. The rows keep taking turns when some are added or sorted.
+            let row = crate::builtin::xlsx::cell_at(start).ok_or_else(invalid)?.0;
+            (
+                r#"type="expression""#.into(),
+                format!("<formula>MOD(ROW(),2)={}</formula>", row % 2),
+            )
+        }
         "contains"
             if !value.is_empty() && value.encode_utf16().count() <= 255 && !value.chars().any(char::is_control) =>
         {
@@ -161,7 +175,7 @@ pub(super) fn colour(
         _ => return Err(invalid()),
     };
     let item = format!(
-        r#"<conditionalFormatting sqref="{target}"><cfRule {definition} dxfId="{style}" priority="1">{formulas}</cfRule></conditionalFormatting>"#
+        r#"<conditionalFormatting sqref="{target}"><cfRule {definition} dxfId="{style}" priority="{priority}">{formulas}</cfRule></conditionalFormatting>"#
     );
     let at = position(root)?;
     changes.push((at..at, item));
@@ -189,25 +203,31 @@ pub(super) fn scale(kind: &str, fill: &str, colours: &[String]) -> Result<Option
         _ => None,
     })
 }
-/// The newest rule comes first, as in Excel. Otherwise an older one could hide what was just added.
-fn make_room(root: El) -> Result<Vec<(std::ops::Range<usize>, String)>> {
-    let mut changes = Vec::new();
-    // The rules that newer versions of Excel add in a place of their own count in the same order.
+/// Where the order of each rule is written. Newer versions of Excel add rules in a place of their own, and those count
+/// in the same order.
+fn orders(root: El) -> Result<Vec<(std::ops::Range<usize>, i32)>> {
     let newer = root.kids("extLst").flat_map(|e| e.descendants());
     let rules = root.kids("conditionalFormatting").flat_map(|f| f.kids("cfRule"));
-    for rule in rules.chain(newer.filter(|n| n.is("cfRule"))) {
-        if let Some(old) = rule.attribute_node("priority") {
-            let next = old.value().parse::<i32>().map_err(|_| unsupported())?;
-            let next = next.checked_add(1).ok_or_else(large)?;
-            changes.push((old.range(), format!(r#"priority="{next}""#)));
-        }
-    }
-    Ok(changes)
+    rules
+        .chain(newer.filter(|n| n.is("cfRule")))
+        .filter_map(|rule| rule.attribute_node("priority"))
+        .map(|old| Ok((old.range(), old.value().parse().map_err(|_| unsupported())?)))
+        .collect()
+}
+fn last(root: El) -> Result<i32> {
+    Ok(orders(root)?.into_iter().map(|(_, n)| n).max().unwrap_or(0).max(0))
+}
+/// The newest rule comes first, as in Excel. Otherwise an older one could hide what was just added.
+fn make_room(root: El, by: i32) -> Result<Vec<(std::ops::Range<usize>, String)>> {
+    orders(root)?
+        .into_iter()
+        .map(|(at, n)| Ok((at, format!(r#"priority="{}""#, n.checked_add(by).ok_or_else(large)?))))
+        .collect()
 }
 pub(super) fn graded(src: &str, target: &str, scale: &Scale) -> Result<String> {
     let doc = tree(src)?;
     let root = doc.root_element();
-    let mut changes = make_room(root)?;
+    let mut changes = make_room(root, 1)?;
     let edge = |kind: &str| format!(r#"<cfvo type="{kind}"/>"#);
     let rgb = |c: &String| format!(r#"<color rgb="FF{c}"/>"#);
     let (kind, body) = match scale {
@@ -236,6 +256,49 @@ pub(super) fn graded(src: &str, target: &str, scale: &Scale) -> Result<String> {
     let at = position(root)?;
     changes.push((at..at, item));
     patch(src, changes)
+}
+
+/// Gives each word of a list its own colour. The words come with the number of their look.
+pub(super) fn coloured(src: &str, target: &str, words: &[(&str, usize)]) -> Result<String> {
+    if words.is_empty() {
+        return Ok(src.to_owned());
+    }
+    let doc = tree(src)?;
+    let root = doc.root_element();
+    let mut changes = make_room(root, i32::try_from(words.len()).map_err(|_| large())?)?;
+    let mut rules = String::new();
+    for (i, (word, style)) in words.iter().enumerate() {
+        // A number that is chosen from a list is kept as a number.
+        let value = match word.parse::<f64>() {
+            Ok(n) if n.is_finite() => n.to_string(),
+            _ => format!("\"{word}\""),
+        };
+        rules.push_str(&format!(
+            r#"<cfRule type="cellIs" operator="equal" dxfId="{style}" priority="{}"><formula>{}</formula></cfRule>"#,
+            i + 1,
+            x(&value)
+        ));
+    }
+    let at = position(root)?;
+    let item = format!(r#"<conditionalFormatting sqref="{target}">{rules}</conditionalFormatting>"#);
+    changes.push((at..at, item));
+    patch(src, changes)
+}
+/// Takes the colours away that the words of a list have in exactly these cells. Every other rule stays.
+pub(super) fn plain_words(src: &str, target: &str) -> Result<String> {
+    let doc = tree(src)?;
+    let root = doc.root_element();
+    let hole = crate::builtin::xlsx::area(target);
+    let here = |n: &El| hole.is_some() && n.at("sqref").and_then(crate::builtin::xlsx::area) == hole;
+    let lists = root.kids("dataValidations").flat_map(|l| l.kids("dataValidation"));
+    let text = lists.filter(here).find_map(|c| c.kid("formula1")).map(|f| f.words());
+    let Some(words) = text.as_deref().and_then(crate::workbook::aside::listed_words) else {
+        return Ok(src.to_owned());
+    };
+    let of_list = |rule: El| crate::workbook::aside::word_of(rule).is_some_and(|w| words.contains(&w));
+    let groups = root.kids("conditionalFormatting").filter(here);
+    let gone = groups.filter(|g| g.kids("cfRule").all(of_list));
+    patch(src, gone.map(|g| (g.range(), String::new())).collect())
 }
 
 /// What may be typed into cells. Dates come as year, month and day.

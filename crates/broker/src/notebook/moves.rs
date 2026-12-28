@@ -127,6 +127,7 @@ impl Broker {
     pub(super) fn open_book(&self, folder: PathBuf) -> Book {
         let mut book = Book::new(folder);
         book.moves.config = Some(self.config().to_owned());
+        book.seen = super::seen::Seen::open(self.config(), &book.folder);
         // An id from before means the same note as long as the app runs, also in another folder.
         book.known = self.note_ids();
         self.follow(&mut book);

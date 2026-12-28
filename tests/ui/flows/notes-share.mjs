@@ -35,6 +35,8 @@ export default async function notesShare({ page, view, home, answer, drop, shot 
 
   // A picture comes into the text, another file is linked, and one that cannot be used is named.
   await drop(join(home, 'Bed [1].png'), join(home, 'Seeds.csv'), join(home, 'Wrong.png'));
+  const question = page.getByRole('dialog', { name: 'Add Seeds.csv' });
+  await question.getByRole('button', { name: /^Keep it as an attached file/ }).click();
   await field.locator('img[alt^="Bed"]').waitFor();
   await view().getByText('Not added: Wrong.png').waitFor();
   await until(() => read('Garden').includes('Seeds.csv'), 'the file is linked from the note');

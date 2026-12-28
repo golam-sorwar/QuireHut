@@ -121,7 +121,7 @@ export default async function apiFullRun({ page, view, tool, press, shot, answer
     await view().getByText('Sign-in settings updated.', { exact: false }).waitFor();
 
     // Request 2: GET /orders/{{order_id}}, checks status equals "confirmed".
-    await view().getByRole('button', { name: 'Add request', exact: true }).click();
+    await view().getByRole('button', { name: 'New request', exact: true }).click();
     await field('Request name').fill('Get order');
     await field('Method').selectOption('GET');
     await field('Address').fill(host + '/orders/{{order_id}}');

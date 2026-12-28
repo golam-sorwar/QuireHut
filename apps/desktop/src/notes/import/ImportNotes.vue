@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, shallowRef } from 'vue';
-import { call } from '@/lib/bridge';
+import { asError, call } from '@/lib/bridge';
 import ModalDialog from '@/components/ModalDialog.vue';
 import { notebook, problem } from '../notebook';
 
@@ -43,11 +43,19 @@ async function run(action: () => Promise<void>) {
     busy.value = false;
   }
 }
-function choose() {
+/** What a folder holds besides notes, such as videos, is not looked at. */
+const readable = 'docx xlsx xlsm ods csv tsv pptx pdf html htm txt md json enex zip'.split(' ');
+function choose(folder = false) {
   void run(async () => {
-    const files = await call('pickFiles', { many: true, kinds: ['file'], any: true });
-    if (!files.length) return;
-    preview.value = await notebook<Preview>({ act: 'previewImport', handles: files.map((f) => f.handle) });
+    const picked = folder
+      ? await call('pickInputFolder', { recursive: true, only: readable }).catch((e) => {
+          if (asError(e).code !== 'unsupportedFormat') throw e;
+          error.value = 'This folder has no files that can become notes.';
+          return [];
+        })
+      : await call('pickFiles', { many: true, kinds: ['file'], any: true });
+    if (!picked.length) return;
+    preview.value = await notebook<Preview>({ act: 'previewImport', handles: picked.map((f) => f.handle).filter(Boolean) });
     step.value = 'preview';
     limit.value = 80;
   });
@@ -79,17 +87,18 @@ defineExpose({ open, batch });
     <div class="stack contents" :aria-busy="busy">
       <template v-if="step === 'choose'">
         <p>
-          Choose a Notion Markdown or Google Keep JSON export in a ZIP file, or choose ENEX, Markdown or Keep JSON files. Import
-          up to 2,000 notes and 32 MiB at a time.
+          Choose Word, Excel, PowerPoint, PDF, HTML, text, CSV or Markdown files. Each one becomes a note. Exports from Notion
+          (Markdown), Google Keep (JSON) and Evernote (ENEX) work too. Files can be in a ZIP file or in a folder. Import up to
+          2,000 notes and 32 MiB at a time.
         </p>
         <p class="muted">Review the notes before adding copies to this notebook. Your exports stay unchanged.</p>
         <p v-if="batch">Starting a new import replaces the option to undo your last import.</p>
       </template>
       <template v-else-if="step === 'preview' && preview">
-        <strong>{{ amount(preview.notes.length, 'note') }} to add · {{ preview.skipped.length }} skipped</strong>
+        <strong>{{ amount(preview.notes.length, 'note') }} to add · {{ preview.skipped.length }} left out</strong>
         <div class="scroll items" tabindex="0" aria-label="Import preview">
           <template v-if="preview.skipped.length">
-            <h3>Could not read</h3>
+            <h3>Left out</h3>
             <p v-for="(reason, i) in preview.skipped.slice(0, limit)" :key="i">{{ reason }}</p>
           </template>
           <div v-for="(n, i) in preview.notes.slice(0, limit)" :key="i" class="entry">
@@ -121,8 +130,9 @@ defineExpose({ open, batch });
       <p role="alert" v-if="error">{{ error }}</p>
       <div class="actions">
         <button class="btn" type="button" :disabled="busy" @click="close">{{ step === 'result' ? 'Close' : 'Cancel' }}</button>
-        <button class="btn primary" v-if="step === 'choose'" type="button" :disabled="busy" @click="choose">
-          Choose exports
+        <button class="btn" v-if="step === 'choose'" type="button" :disabled="busy" @click="choose(true)">Choose a folder</button>
+        <button class="btn primary" v-if="step === 'choose'" type="button" :disabled="busy" @click="choose()">
+          Choose files
         </button>
         <button
           class="btn primary"
@@ -152,7 +162,7 @@ defineExpose({ open, batch });
 .entry {
   display: grid;
   gap: 4px;
-  padding-block: 10px;
+  padding-block: 8px;
   border-bottom: 1px solid var(--line);
 }
 .entry .muted {

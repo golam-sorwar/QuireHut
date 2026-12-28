@@ -16,6 +16,10 @@ provide(toolRow, {
     return () => (groups.value = groups.value.filter((g) => g !== group));
   },
 });
+/** The button that shows the rest, with a little room around it. */
+const MORE = 31;
+/** A line with its margins and the gap. The open row hides it, but it counts, or the row would open and close in turn. */
+const LINE = 10;
 function measure() {
   const room = row.value?.clientWidth ?? 0;
   // Nothing has a size before the page is laid out, or in a tab that is not shown.
@@ -24,9 +28,9 @@ function measure() {
   // Tools outside a group always stay, so their room is taken first. An empty stretch gives way.
   for (const el of row.value!.children)
     if (!el.matches('.tool-group, .more, .grow'))
-      sizes.push({ rank: 0, width: (el as HTMLElement).offsetWidth + (el.matches('.separator') ? 7 : 1) });
+      sizes.push({ rank: 0, width: el.matches('.separator') ? LINE : (el as HTMLElement).offsetWidth + 1 });
   let gone = fitting(sizes, room);
-  if (gone.size) gone = fitting(sizes, room - 40);
+  if (gone.size) gone = fitting(sizes, room - MORE);
   for (const g of groups.value) g.shown.value = !gone.has(g.rank);
   hidden.value = !!gone.size;
 }
@@ -94,7 +98,7 @@ onBeforeUnmount(() => {
 }
 .tool-row :deep(.btn) {
   min-width: 28px;
-  padding: 0 5px;
+  padding: 0 4px;
   color: inherit;
   background: transparent;
   border-color: transparent;
@@ -113,7 +117,7 @@ onBeforeUnmount(() => {
   box-shadow: var(--shadow-1);
 }
 .tool-row :deep(.separator) {
-  margin: 0 3px;
+  margin: 0 4px;
 }
 .tool-row :deep(:is(select, input[type='number'])) {
   flex: none;

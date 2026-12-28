@@ -2,7 +2,11 @@
 import type { MdCitation } from "./MdCitation";
 import type { MdLinkForm } from "./MdLinkForm";
 
-export type MdInlineKind = { "type": "text" } | { "type": "code" } | { "type": "emphasis" } | { "type": "strong" } | { "type": "strike" } | { "type": "highlight" } | { "type": "raised" } | { "type": "lowered" } | { "type": "link", to: string, title: string, form: MdLinkForm, } | { "type": "image", title: string, asset: number, form: MdLinkForm, } | { "type": "maths", display: boolean, } | { "type": "soft-break" } | { "type": "hard-break" } | { "type": "html" } | { "type": "note", label: string, number: number, 
+export type MdInlineKind = { "type": "text" } | { "type": "code" } | { "type": "emphasis" } | { "type": "strong" } | { "type": "strike" } | { "type": "highlight" } | { "type": "raised" } | { "type": "lowered" } | { "type": "link", to: string, title: string, form: MdLinkForm, } | { "type": "image", title: string, asset: number, form: MdLinkForm, 
+/**
+ * Percent of the line, for a picture that shares it with others. One on its own has it in the attributes.
+ */
+width: number | null, } | { "type": "maths", display: boolean, } | { "type": "soft-break" } | { "type": "hard-break" } | { "type": "html" } | { "type": "note", label: string, number: number, 
 /**
  * How often the note was used before.
  */

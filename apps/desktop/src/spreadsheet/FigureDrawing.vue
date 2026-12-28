@@ -179,7 +179,7 @@ const tip = computed(() => {
 }
 svg {
   display: block;
-  font-size: 11px;
+  font-size: 12px;
   fill: currentColor;
   font-variant-numeric: tabular-nums;
 }
@@ -229,7 +229,7 @@ svg {
   display: grid;
   gap: 2px;
   max-width: 60%;
-  padding: 6px 10px;
+  padding: 4px 12px;
   pointer-events: none;
   color: var(--muted);
   font-size: 12px;
@@ -245,7 +245,7 @@ svg {
 .tip span {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
 }
 .tip i {
   width: 10px;

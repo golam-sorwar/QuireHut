@@ -38,8 +38,10 @@ const props = withDefaults(
     /** What lies on the cells. The grid scrolls far enough to reach all of it. */
     floats?: readonly (Spot & { width: number; height: number })[];
     menu?: readonly { label: string; run: () => void }[];
+    /** Room that the heading of each row keeps for its `rail`, in pixels. */
+    rail?: number;
   }>(),
-  { label: 'Table', rowLabel: String, columnLabel: columnName, zoom: 100, frozenRows: 0, frozenColumns: 0 },
+  { label: 'Table', rowLabel: String, columnLabel: columnName, zoom: 100, frozenRows: 0, frozenColumns: 0, rail: 0 },
 );
 const emit = defineEmits<{
   freeze: [rows: number, columns: number];
@@ -109,7 +111,7 @@ const autoWidths = computed(() => {
   return result;
 });
 const edges = computed(() => {
-  const offsets = [Math.max(52, Math.ceil(String(props.rows).length * fontSize.value * 0.68) + 16)];
+  const offsets = [props.rail + Math.max(52, Math.ceil(String(props.rows).length * fontSize.value * 0.68) + 16)];
   for (let c = 1; c <= props.columns; c++) {
     const fileWidth = props.widths?.[c - 1];
     const base = fileWidth != null && Number.isFinite(fileWidth) && fileWidth > 0 ? fileWidth : (autoWidths.value[c - 1] ?? 120);
@@ -145,6 +147,39 @@ watch(
 );
 const xOf = (c: number) => start(c) - (c <= horizontal.value.fixed ? 0 : horizontal.value.offset);
 const yOf = (r: number) => r * line.value - (r <= vertical.value.fixed ? 0 : vertical.value.top);
+/** The parts of the grid that scroll as one, for something that lies on frozen cells too, and then all of them together. */
+const panes = computed(() => {
+  const [left, top, down, across] = [edges.value[0]!, line.value, vertical.value.fixed, horizontal.value.fixed];
+  const right = edges.value[across]!,
+    low = (down + 1) * line.value;
+  const box = (x: number, y: number, x2?: number, y2?: number) => ({
+    left: x + 'px',
+    top: y + 'px',
+    ...(x2 === undefined ? { right: 0 } : { width: x2 - x + 'px' }),
+    ...(y2 === undefined ? { bottom: 0 } : { height: y2 - y + 'px' }),
+    '--back': `translate(${-x}px, ${-y}px)`,
+  });
+  return [
+    { rows: false, columns: false, box: box(right, low) },
+    ...(down ? [{ rows: true, columns: false, box: box(right, top, undefined, low) }] : []),
+    ...(across ? [{ rows: false, columns: true, box: box(left, low, right) }] : []),
+    ...(down && across ? [{ rows: true, columns: true, box: box(left, top, right, low) }] : []),
+    { rows: false, columns: false, over: true, box: box(left, top) },
+  ];
+});
+/** How things on the cells are placed in one of these parts. */
+const paper = ({ rows, columns, over }: { rows: boolean; columns: boolean; over?: boolean }) => ({
+  pane: { rows, columns, over },
+  left: over ? xOf : (c: number) => start(c) - (columns ? 0 : horizontal.value.offset),
+  top: over ? yOf : (r: number) => r * line.value - (rows ? 0 : vertical.value.top),
+  wide: (c: number) => start(c + 1) - start(c),
+  line: line.value,
+  cellAt,
+  scale: scale.value,
+  fixed: { rows: vertical.value.fixed, columns: horizontal.value.fixed },
+  width: width.value,
+  height: height.value,
+});
 /** The empty paper below the last row has its lines where the columns end. */
 const lines = computed(() => {
   const stops = horizontal.value.cols.map((c) => xOf(c) + size(c)).sort((a, b) => a - b);
@@ -393,11 +428,14 @@ function key(event: KeyboardEvent) {
   } else if (ctrl && key.toLowerCase() === 'c') requestCopy();
   else if (ctrl && key.toLowerCase() === 'a') select(0, 0);
   else if (key === ' ' && (shiftKey || ctrl)) select(ctrl ? 0 : r, shiftKey ? 0 : c);
+  // Alt and Shift with an arrow belongs to the sheet, such as for groups.
+  else if (altKey && shiftKey && key.startsWith('Arrow')) return;
   else if (altKey && (key === 'ArrowLeft' || key === 'ArrowRight')) {
     resize(c, size(c) + (key === 'ArrowLeft' ? -16 : 16));
     reveal();
   } else {
-    const dr = key === 'ArrowUp' ? -1 : key === 'ArrowDown' ? 1 : 0;
+    // Alt with an arrow up or down belongs to what is in the cell, such as a list.
+    const dr = altKey ? 0 : key === 'ArrowUp' ? -1 : key === 'ArrowDown' ? 1 : 0;
     const dc = key === 'ArrowLeft' ? -1 : key === 'ArrowRight' ? 1 : 0;
     if (dr || dc) {
       if (ctrl && props.nextFilled) {
@@ -635,10 +673,11 @@ function move(e: PointerEvent) {
             @contextmenu.prevent="context($event, r, c)"
           >
             <template v-if="!r && c">
-              <span class="clip heading-text">{{ columnLabel(c) }}</span>
+              <slot name="rail" :row="0" :column="c" /><span class="clip heading-text">{{ columnLabel(c) }}</span>
               <span class="handle" aria-hidden="true" @pointerdown.stop="down($event, r, c, true)" @dblclick.stop="fit(c)"></span>
             </template>
             <template v-else-if="r && !c"
+              ><span v-if="rail" class="rail" :style="{ width: rail + 'px' }"><slot name="rail" :row="r" :column="0" /></span
               ><span class="clip heading-text">{{ rowLabel(r) }}</span></template
             >
             <template v-else-if="r && c">
@@ -664,6 +703,17 @@ function move(e: PointerEvent) {
             <span v-else class="corner"></span>
           </div>
         </div>
+        <template v-if="$slots.pane && populated">
+          <div
+            v-for="p in panes"
+            :key="[p.rows, p.columns, p.over].join()"
+            class="floats pane"
+            role="presentation"
+            :style="p.box"
+          >
+            <div role="presentation"><slot name="pane" :paper="paper(p)" :start="start" /></div>
+          </div>
+        </template>
         <div
           v-if="$slots.float && populated"
           class="floats"
@@ -791,6 +841,14 @@ function move(e: PointerEvent) {
   overflow: hidden;
   pointer-events: none;
 }
+/* Above the cells that are frozen. Nothing in here can be scrolled by moving to it with the keyboard. */
+.pane {
+  z-index: 1;
+  overflow: clip;
+}
+.pane > div {
+  transform: var(--back);
+}
 /* Only the part beside the headings takes the pointer, so that no cell is covered. */
 .freeze-line {
   position: absolute;
@@ -853,6 +911,14 @@ function move(e: PointerEvent) {
 }
 .row-heading {
   padding: 0 6px;
+}
+.row-heading:has(.rail) {
+  padding-left: 0;
+}
+.rail {
+  position: relative;
+  flex: none;
+  align-self: stretch;
 }
 .heading-text {
   display: block;

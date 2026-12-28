@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import RunChart from './RunChart.vue';
 import SendTo from '@/components/work/SendTo.vue';
-import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
+import { computed, inject, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 import type { ApiProject } from '@/bindings/ApiProject';
-import { call } from '@/lib/bridge';
+import { asError, call } from '@/lib/bridge';
+import { explain } from '@/lib/format';
 import { defaultImportOptions, type DataTable } from '@/lib/data';
 import { openReviewedTable } from '@/lib/store';
 import { releaseReply, reviewRun, runLimit, runRows, type RunResult } from './runner';
@@ -12,6 +13,7 @@ import { answerTable } from './answerTable';
 import { cancelApi, sendApi } from './dispatch';
 import type { Secrets } from './request';
 import type { Reply } from './checks';
+import { sessionKey } from './session';
 
 const props = defineProps<{
   project: ApiProject;
@@ -53,6 +55,7 @@ const page = ref(0),
   pageSize = 100;
 const visible = computed(() => rows.value.slice(page.value * pageSize, (page.value + 1) * pageSize));
 const description = computed(() => summary(rows.value));
+const log = inject(sessionKey, undefined)?.log;
 const active = new Set<string>();
 const failures = new Map<RunResult, Reply>();
 const saving = ref(false);
@@ -185,6 +188,8 @@ async function start() {
   const table = answerTable();
   const runId = crypto.randomUUID();
   let failed = false;
+  type Line = NonNullable<ReturnType<NonNullable<typeof log>['add']>>;
+  const lines = new WeakMap<Reply, Line>();
   try {
     rows.value = await runRows(
       props.project,
@@ -193,16 +198,23 @@ async function start() {
       plan.batch,
       props.secrets,
       parallel.value,
-      async (request, secrets) => {
+      async (request, secrets, preview) => {
         const operation = crypto.randomUUID();
+        const line = log?.add(preview, secrets);
         active.add(operation);
         try {
-          return await sendApi(request, secrets, operation, props.environmentId ?? environment.value.name, {
+          const reply = await sendApi(request, secrets, operation, props.environmentId ?? environment.value.name, {
             protected: environment.value.protected,
             run: true,
             hosts: plan.hosts,
             runId,
           });
+          line?.answered(reply);
+          if (line) lines.set(reply, line);
+          return reply;
+        } catch (e) {
+          line?.failed(cancelled.value ? 'Cancelled' : explain(asError(e)).title);
+          throw e;
         } finally {
           active.delete(operation);
         }
@@ -212,6 +224,7 @@ async function start() {
         progress.value++;
         table.collect(row, reply, secrets);
         if (reply) {
+          if (!row.ok) lines.get(reply)?.failed(row.problem);
           if (!row.ok && failures.size < 100 && reply.body.length <= 65536) failures.set(row, reply);
           else void releaseReply(reply);
         }
@@ -422,7 +435,7 @@ onBeforeUnmount(() => {
 }
 .setup,
 .output {
-  padding: 18px;
+  padding: 16px;
 }
 .setup {
   border-right: 1px solid var(--line);
@@ -430,7 +443,7 @@ onBeforeUnmount(() => {
 }
 label {
   display: grid;
-  gap: 6px;
+  gap: 8px;
   min-width: 0;
 }
 .select,
@@ -441,7 +454,7 @@ label {
 .counts {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
+  gap: 8px;
 }
 .reports,
 .toggle {
@@ -461,7 +474,7 @@ table {
 th,
 td {
   border-bottom: 1px solid var(--line);
-  padding: 5px;
+  padding: 4px;
 }
 th:not(:nth-child(2)),
 td:not(:nth-child(2)) {
@@ -477,13 +490,13 @@ td .btn {
 ol,
 ul {
   margin: 0;
-  padding-left: 22px;
+  padding-left: 24px;
 }
 ol {
   max-height: 150px;
 }
 li {
-  margin-block: 5px;
+  margin-block: 4px;
   overflow-wrap: anywhere;
 }
 ol b {

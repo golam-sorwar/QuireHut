@@ -7,6 +7,7 @@ import type { ApiUpload } from '@/bindings/ApiUpload';
 import { remembered } from '@/components/work/panels';
 import { native } from '@/lib/bridge';
 import { checksFor, withCaptured } from './checks';
+import { createConsole } from './console';
 import { mock } from './mock';
 import {
   blankProject,
@@ -35,6 +36,7 @@ export function createSession() {
     tab = ref<Section>('Query');
   const project = ref(blankProject());
   const generation = ref(0);
+  const log = createConsole();
   const credentials: Secrets = reactive(new Map());
   const selected = ref(0),
     environment = ref(0);
@@ -113,8 +115,7 @@ export function createSession() {
     sidebar = ref(false),
     list = remembered<boolean>('api.list', true),
     hidden = ref(new Set<string>()),
-    query = ref(''),
-    searching = ref(false);
+    query = ref('');
   const rename = ref<TreeRow>(),
     renamed = ref('');
   const checks = computed(() => project.value.checks?.[selected.value] ?? []);
@@ -225,12 +226,13 @@ export function createSession() {
   }
   function edit() {
     openList();
+    // A search that leaves the request out would hide its name.
+    if (!groups.value.some((row) => row.index === selected.value)) query.value = '';
     editing.value = selected.value;
   }
   const finding = ref(0);
   function find() {
     openList();
-    searching.value = true;
     void nextTick(() => finding.value++);
   }
   function setFolder(event: Event) {
@@ -337,6 +339,7 @@ export function createSession() {
     tab,
     project,
     generation,
+    log,
     credentials,
     known,
     selected,
@@ -362,7 +365,6 @@ export function createSession() {
     editing,
     hidden,
     query,
-    searching,
     rename,
     renamed,
     checks,

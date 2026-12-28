@@ -25,11 +25,16 @@ pub mod edit;
 mod excel;
 pub mod formula;
 pub mod give_back;
+pub mod lines;
 mod others;
+mod outline;
+pub mod photo;
 pub mod save;
 pub mod store;
 pub mod stream_save;
 pub mod summary;
+mod tables;
+pub mod views;
 
 pub const MAX_BYTES: usize = 256 << 20;
 const MAX_CELLS: usize = 5_000_000;
@@ -308,6 +313,11 @@ struct Book<'a> {
     late: bool,
     sheets: Vec<(SheetInfo, String)>,
     notices: Vec<String>,
+    /// The bytes that new pictures can use, by their name, and the parts that were made with them.
+    media: edit::Media,
+    made: std::collections::BTreeMap<String, String>,
+    /// Nothing will be written.
+    trial: bool,
 }
 
 impl<'a> Book<'a> {
@@ -364,6 +374,9 @@ impl<'a> Book<'a> {
             late,
             sheets,
             notices,
+            media: Default::default(),
+            made: Default::default(),
+            trial: false,
         })
     }
 
@@ -540,7 +553,7 @@ fn dimensions(root: El, enforce_limit: bool) -> Result<(usize, usize)> {
 type LookKey = (
     Rc<str>,
     u64,
-    [bool; 5],
+    [bool; 6],
     Rgb,
     Option<Rgb>,
     [&'static str; 2],
@@ -586,7 +599,7 @@ fn look(cell: &Cell, styles: &mut HashMap<LookKey, usize>, looks: &mut Vec<Sheet
     let key = (
         font.family.clone(),
         font.size.to_bits(),
-        [font.bold, font.italic, underline, strike, f.wrap],
+        [font.bold, font.italic, underline, strike, f.wrap, f.tick],
         font.colour,
         fill,
         [align, valign],
@@ -614,6 +627,7 @@ fn look(cell: &Cell, styles: &mut HashMap<LookKey, usize>, looks: &mut Vec<Sheet
         valign: valign.into(),
         wrap: f.wrap,
         turn: f.turn,
+        tick: f.tick,
         edges,
     });
     styles.insert(key, index);
@@ -737,6 +751,7 @@ impl Delimited {
             valign: "bottom".into(),
             wrap: false,
             turn: 0,
+            tick: false,
             edges: Default::default(),
         };
         Ok(SheetContent {

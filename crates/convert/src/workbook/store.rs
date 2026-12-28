@@ -4,6 +4,7 @@ use super::{
     csv,
     edit::{shift_formula_changes, shift_rect, Change},
     excel, missing, others,
+    outline::{Group, Levels},
 };
 use crate::{builtin::numbers, data::transform};
 use ff_core::{
@@ -76,6 +77,7 @@ struct LayoutSnapshot {
     hidden_columns: Vec<usize>,
     merged: Vec<[usize; 4]>,
     widths: Vec<f64>,
+    levels: [Levels; 2],
     frozen_rows: usize,
     frozen_columns: usize,
     heading: usize,
@@ -169,6 +171,8 @@ pub struct Store {
     pub fill: Option<Fill>,
     pub bulk: Vec<BulkStep>,
     layout: Option<Box<LayoutView>>,
+    /// The groups of the rows and of the columns, where they are now.
+    pub(super) levels: [Levels; 2],
     /// Array anchors and their last cells, both in one-based file coordinates.
     pub spill_ends: HashMap<(usize, usize), (usize, usize)>,
     changes: HashMap<(usize, usize), SheetCell>,
@@ -275,6 +279,7 @@ impl Store {
             fill: None,
             bulk: Vec::new(),
             layout: None,
+            levels: Default::default(),
             spill_ends: HashMap::new(),
             changes: HashMap::new(),
             sparse: HashMap::new(),
@@ -357,6 +362,7 @@ impl Store {
             hidden_columns: self.sheet.hidden_columns.clone(),
             merged: self.sheet.merged.clone(),
             widths: self.sheet.widths.clone(),
+            levels: self.levels.clone(),
             frozen_rows: self.sheet.frozen_rows,
             frozen_columns: self.sheet.frozen_columns,
             heading: self.heading,
@@ -372,6 +378,7 @@ impl Store {
         self.sheet.hidden_columns = snap.hidden_columns.clone();
         self.sheet.merged = snap.merged.clone();
         self.sheet.widths = snap.widths.clone();
+        self.levels = snap.levels.clone();
         self.sheet.frozen_rows = snap.frozen_rows;
         self.sheet.frozen_columns = snap.frozen_columns;
         self.heading = snap.heading;
@@ -517,6 +524,7 @@ impl Store {
                                 }
                             }
                         }
+                        self.levels[0].follow(ch);
                         lv.row_shifts.push(ch);
                         lv.all_shifts.push(ch);
                     }
@@ -589,6 +597,7 @@ impl Store {
                                 self.sheet.frozen_columns += 1;
                             }
                         }
+                        self.levels[1].follow(ch);
                         lv.col_shifts.push(ch);
                         lv.all_shifts.push(ch);
                     }
@@ -626,6 +635,25 @@ impl Store {
                             self.sheet.hidden_columns.retain(|&c| c != at);
                         } else {
                             self.sheet.hidden_columns.clear();
+                        }
+                    }
+                    "fold" => {
+                        let (first, last) = (step_usize(step, "first")?, step_usize(step, "last")?);
+                        let rows = step["rows"] == true;
+                        let most = if rows { lv.row_count } else { lv.col_count };
+                        if first == 0 || last < first || last > most {
+                            return Err(FfError::invalid("Choose a group of this sheet."));
+                        }
+                        let (levels, hidden) = if rows {
+                            (&mut self.levels[0], &mut self.sheet.hidden_rows)
+                        } else {
+                            (&mut self.levels[1], &mut self.sheet.hidden_columns)
+                        };
+                        levels.fold(first, last, step["closed"] == true, hidden);
+                        if step["closed"] == true && hidden.len() >= most {
+                            return Err(FfError::invalid(
+                                "Keep one row or column outside of the group, so that the sheet still shows something.",
+                            ));
                         }
                     }
                     "merge" => {
@@ -752,9 +780,10 @@ impl Store {
                             info.hidden = false;
                         }
                     }
-                    "dataCheck" | "clearRules" | "name" | "columnWidths" | "pageSetup" | "protect" => {}
-                    "choiceList" | "colourRule" | "link" | "note" | "chart" | "fill" | "bulkPaste" | "bulkFill"
-                    | "bulkReplace" => {}
+                    "group" | "dataCheck" | "clearRules" | "name" | "columnWidths" | "pageSetup" | "protect"
+                    | "view" => {}
+                    "choiceList" | "colourRule" | "link" | "note" | "chart" | "picture" | "fill" | "bulkPaste"
+                    | "bulkFill" | "bulkReplace" => {}
                     _ => return Err(FfError::invalid("Unsupported layout action.")),
                 }
             }
@@ -771,6 +800,14 @@ impl Store {
         self.layout = Some(lv);
         Ok(())
     }
+    /// The groups that the rows, or the columns, fold away with.
+    pub fn groups(&self, rows: bool) -> Vec<Group> {
+        if rows {
+            self.levels[0].groups(&self.sheet.hidden_rows)
+        } else {
+            self.levels[1].groups(&self.sheet.hidden_columns)
+        }
+    }
     pub fn heading(&self) -> usize {
         self.heading
     }
@@ -781,8 +818,21 @@ impl Store {
     pub fn source_name(&self) -> &str {
         self.layout.as_ref().map_or(&self.sheet.name, |l| &l.snapshot.name)
     }
+    /// Whether the workbook asks to be calculated only by hand.
+    pub fn manual(&self) -> bool {
+        self.excel.as_ref().is_some_and(|l| l.aside.manual)
+    }
     pub fn has_formulas(&self) -> bool {
         self.excel.as_ref().is_some_and(excel::Layout::has_formulas)
+    }
+    /// Whether no formula of the sheet has a result. Some programs write workbooks without calculating them.
+    pub fn unsolved(&self) -> bool {
+        let all = self
+            .excel
+            .as_ref()
+            .map(|x| x.formula_positions(10_000))
+            .unwrap_or_default();
+        !all.is_empty() && all.iter().all(|(r, c)| self.value(*r, *c).is_empty())
     }
     pub fn sheet(&self) -> &SheetContent {
         &self.sheet
@@ -929,6 +979,51 @@ impl Store {
     /// The highest number that something on the drawing of the sheet has, also what is not listed.
     pub fn drawn(&self) -> u64 {
         self.excel.as_ref().map_or(0, |e| e.drawn)
+    }
+    /// The pictures of the sheet in the file, and how many more it has than are listed.
+    pub fn pictures(&self) -> (&[Value], usize) {
+        self.excel.as_ref().map_or((&[], 0), |e| (&e.pictures, e.unlisted))
+    }
+    /// The height of a row and the width of a column that say nothing about it, in pixels.
+    pub(super) fn usual(&self) -> (f64, f64) {
+        self.excel
+            .as_ref()
+            .map_or((20., 64.), |e| (e.heights.usual(), e.usual_width))
+    }
+    /// Where a row or column was in the file, also past the last one that is used.
+    fn was(&self, line: usize, rows: bool) -> Option<usize> {
+        let Some(lv) = &self.layout else { return Some(line) };
+        let shifts = if rows { &lv.row_shifts } else { &lv.col_shifts };
+        let back = shifts.iter().rev().try_fold(line + 1, |n, s| s.reverse_remap(n));
+        back?.checked_sub(1)
+    }
+    /// How many rows and columns there are until the last one with a size of its own.
+    pub(super) fn extent(&self) -> (usize, usize) {
+        let own = self
+            .excel
+            .as_ref()
+            .map_or((0, 0), |e| (e.heights.end(), e.widths.len()));
+        let more = self
+            .layout
+            .as_ref()
+            .map_or((0, 0), |lv| (lv.row_shifts.len(), lv.col_shifts.len()));
+        (self.rows().max(own.0 + more.0), self.columns().max(own.1 + more.1))
+    }
+    /// How high the file says that a row is, also when it moved since.
+    pub(super) fn height(&self, row: usize) -> f64 {
+        let at = self.was(row, true);
+        let known = self.excel.as_ref().and_then(|e| Some(e.heights.of(at?)));
+        known.unwrap_or_else(|| self.usual().0)
+    }
+    /// How wide a column is, also one that was hidden in the file.
+    pub(super) fn width(&self, col: usize) -> f64 {
+        let own = self.sheet.widths.get(col).copied().filter(|w| *w > 0.);
+        let kept = || {
+            let (e, at) = (self.excel.as_ref()?, self.was(col, false)?);
+            let far = e.widths.get(at).copied().filter(|w| *w > 0.);
+            far.or_else(|| e.folded.get(&at).copied())
+        };
+        own.or_else(kept).unwrap_or_else(|| self.usual().1)
     }
     pub fn comment(&self, row: usize, col: usize) -> Option<&str> {
         let (r, c) = match &self.layout {

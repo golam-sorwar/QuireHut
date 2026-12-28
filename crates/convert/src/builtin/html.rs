@@ -215,7 +215,7 @@ impl Dom {
         self.0[parent].kids.push(n);
     }
     /// All text inside an element.
-    fn inside(&self, n: usize) -> String {
+    pub(crate) fn inside(&self, n: usize) -> String {
         let mut out = self.0[n].text.clone();
         for k in &self.0[n].kids {
             out += &self.inside(*k);

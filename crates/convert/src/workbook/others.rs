@@ -99,6 +99,7 @@ impl Store {
             valign: "bottom".into(),
             wrap: false,
             turn: 0,
+            tick: false,
             edges: Default::default(),
         });
         // Existing structured readers sometimes synthesize headings for records numbered from

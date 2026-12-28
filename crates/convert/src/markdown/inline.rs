@@ -217,7 +217,7 @@ fn words(n: &Node, src: &str, x: &MdExtensions, in_link: bool, out: &mut Vec<Nod
                 };
                 (e, kind, rest[..e].to_owned(), vec![])
             })
-        } else if x.citations && rest.starts_with('@') {
+        } else if x.citations && rest.starts_with('@') && !escaped(&src[..base + i]) {
             let e = 1 + key(&rest[1..]);
             let name = &rest[1..e];
             let target = ["fig:", "tbl:", "eq:", "sec:"]
@@ -258,6 +258,10 @@ fn words(n: &Node, src: &str, x: &MdExtensions, in_link: bool, out: &mut Vec<Nod
     if from < t.len() {
         out.push(Node::text(MdRange::new(base + from, base + t.len()), &t[from..]));
     }
+}
+/// Whether the backslash before a sign is meant for it and not itself taken as a sign.
+fn escaped(before: &str) -> bool {
+    before.bytes().rev().take_while(|b| *b == b'\\').count() % 2 == 1
 }
 /// What a raised or lowered part is made of. Paths and faces such as `^_^` hold other signs.
 fn small(c: char) -> bool {
@@ -357,6 +361,27 @@ pub(super) fn attributes(s: &str) -> Option<(MdAttributes, usize)> {
         }
     }
     (a != MdAttributes::default()).then_some((a, at + 2))
+}
+/// Takes `{width=50%}` from behind the pictures of a line. Anything else in braces stays as it is written.
+pub(super) fn widths(nodes: &mut Vec<Node>, src: &str) {
+    for i in 1..nodes.len() {
+        let [before, n] = &mut nodes[i - 1..=i] else { continue };
+        let Kind::Image { width, .. } = &mut before.kind else {
+            continue;
+        };
+        if !n.verbatim(src) {
+            continue;
+        }
+        let Some((a, len)) = attributes(&n.text) else { continue };
+        let percent = a.get("width").and_then(|w| w.strip_suffix('%')?.parse::<u8>().ok());
+        let Some(p) = percent.filter(|p| (1..=100).contains(p) && a.pairs.len() == 1 && a.classes.is_empty()) else {
+            continue;
+        };
+        *width = Some(p);
+        n.text.drain(..len);
+        n.range.start += len as u32;
+    }
+    nodes.retain(|n| n.kind != Kind::Text || !n.text.is_empty());
 }
 /// Takes attributes from the end of a line.
 pub(super) fn trailing(nodes: &mut Vec<Node>, src: &str) -> Option<MdAttributes> {

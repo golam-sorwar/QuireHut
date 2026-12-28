@@ -8,6 +8,8 @@ fn main() {
             "pixels",
             "take",
             "ready",
+            "quick_key",
+            "quick_note",
             "leave",
             "stay",
             "hide",

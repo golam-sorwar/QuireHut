@@ -1,0 +1,6 @@
+{
+  "identifier": "quick-note",
+  "description": "The small window can only keep one new note and hear that it is being closed.",
+  "windows": ["quick-note"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten", "allow-quick-note"]
+}

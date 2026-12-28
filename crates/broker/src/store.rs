@@ -255,6 +255,14 @@ fn workspace(root: &Path) -> Result<(PathBuf, fs::File)> {
     Ok((dir, f))
 }
 
+/// The endings that a screen asks for. None would mean every file.
+fn endings(only: &[String]) -> Result<Vec<&str>> {
+    let plain = |x: &String| (1..=12).contains(&x.len()) && x.bytes().all(|b| b.is_ascii_alphanumeric());
+    if only.is_empty() || only.len() > 40 || !only.iter().all(plain) {
+        return Err(FfError::invalid("choose the kinds of files to offer"));
+    }
+    Ok(only.iter().map(String::as_str).collect())
+}
 impl Broker {
     /// The mailbox, opened when it is first needed. It is tried again each time, so that it comes back as soon as the
     /// program that held it has closed.
@@ -1957,21 +1965,27 @@ impl Broker {
                     e.clear();
                 }
                 if let Some(only) = &only {
-                    let plain =
-                        |x: &String| (1..=12).contains(&x.len()) && x.bytes().all(|b| b.is_ascii_alphanumeric());
-                    // No endings would mean every file.
-                    if only.is_empty() || only.len() > 40 || !only.iter().all(plain) {
-                        return Err(FfError::invalid("choose the kinds of files to offer"));
-                    }
-                    e = only.iter().map(String::as_str).collect();
+                    e = endings(only)?;
                 }
                 to_json(self.add(self.shell.pick_files(many, &e)))
             }
-            Command::PickInputFolder { recursive } => to_json(
-                self.shell
-                    .pick_folder()
-                    .map_or(vec![], |d| self.add_folder(&d, recursive)),
-            ),
+            Command::PickInputFolder { recursive, only } => {
+                let only = only.as_deref().map(endings).transpose()?;
+                let Some(d) = self.shell.pick_folder() else {
+                    return to_json(Vec::<OpenedFile>::new());
+                };
+                let wanted = |p: &Path| match (&only, p.extension()) {
+                    (None, _) => files::supported(p),
+                    (Some(only), Some(e)) => only.iter().any(|o| e.eq_ignore_ascii_case(o)),
+                    (Some(_), None) => false,
+                };
+                let paths = files::collect_only(&d, recursive, None, wanted).unwrap_or_default();
+                // Nothing at all would look as if no folder was chosen.
+                if only.is_some() && paths.is_empty() {
+                    return Err(FfError::unsupported("the folder has no such files"));
+                }
+                to_json(self.add_from(paths, fs::canonicalize(d).ok()))
+            }
             Command::PickFolder => to_json(self.shell.pick_folder().map(|p| self.grant(Allowed::Folder(p)))),
             Command::PickSave { name } => to_json(
                 self.shell
@@ -2127,14 +2141,17 @@ impl Broker {
                     }
                     return self.sheet_draft(&handles, &params);
                 }
+                if kind == "sheet.kept" {
+                    if save_grant.is_some() {
+                        return Err(FfError::PermissionDenied);
+                    }
+                    return self.sheet_kept(&handles, &params);
+                }
                 if matches!(kind.as_str(), "sheet.edit" | "sheet.check" | "table.save") {
                     return self.sheet_edit(&kind, &handles, params, save_grant.as_deref());
                 }
                 let table = if kind.starts_with("table.") {
-                    let handle = handles.first().ok_or_else(|| missing("workbook"))?;
-                    if handles.len() > 1 && (kind != "table.shape" || handles.len() > 65) {
-                        return Err(missing("workbook"));
-                    }
+                    let handle = crate::sheet::workbook(&kind, &handles, &params).ok_or_else(|| missing("workbook"))?;
                     let grant = save_grant.as_ref().map(|g| self.allowed(g)).transpose()?;
                     crate::sheet::validate_job(&kind, grant.as_ref())?;
                     if kind == "table.export" {
@@ -2165,7 +2182,10 @@ impl Broker {
                         revision: String::new(),
                     })?);
                 }
-                let inputs: Vec<Input> = refs.iter().map(Self::input).collect();
+                let mut inputs: Vec<Input> = refs.iter().map(Self::input).collect();
+                if kind == "table.history" && params["act"] == "restore" {
+                    inputs.extend(crate::sheet::pictures::kept(self.config(), &params["steps"])?);
+                }
                 let guards: Vec<(PathBuf, Identity)> =
                     refs.iter().map(|f| (f.path.clone(), f.identity.clone())).collect();
                 let staged = save_grant.as_ref().map(|_| self.scratch.join(id()));
@@ -3485,6 +3505,7 @@ impl Broker {
                 }
                 if previous.keep_recents && !settings.keep_recents {
                     self.clear_note_recents()?;
+                    crate::sheet::kept::clear(self.config())?;
                 }
                 if !settings.keep_unsaved {
                     let _guard = self.api_draft.lock().unwrap_or_else(|e| e.into_inner());
@@ -3555,6 +3576,7 @@ impl Broker {
             Command::ClearHistory => {
                 self.clear_note_recents()?;
                 self.api_history.clear()?;
+                crate::sheet::kept::clear(self.config())?;
                 self.history.clear();
                 done()
             }
@@ -3632,6 +3654,7 @@ impl Broker {
             Command::ClearPlaces { review } => {
                 let _turn = self.reading.approve(review.as_ref())?;
                 self.reading.clear()?;
+                crate::sheet::kept::clear(self.config())?;
                 done()
             }
             Command::OpenFile { handle } => {

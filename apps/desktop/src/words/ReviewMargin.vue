@@ -161,10 +161,10 @@ h2 {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 6px 9px;
+  padding: 4px 8px;
   border-radius: 7px;
   background: var(--sunken);
-  margin: 0 0 9px;
+  margin: 0 0 8px;
 }
 small {
   font-size: 12px;
@@ -181,7 +181,7 @@ textarea {
 }
 .card {
   margin-top: 12px;
-  padding: 10px 12px;
+  padding: 8px 12px;
   border: 1px solid var(--line);
   border-left: 3px solid var(--blue);
   border-radius: 8px;
@@ -217,7 +217,7 @@ textarea {
   background: var(--blue);
   color: var(--panel);
   font-weight: 600;
-  font-size: 10px;
+  font-size: 12px;
   border-radius: 50%;
 }
 .suggestion .badge {
@@ -228,7 +228,7 @@ textarea {
   font-weight: 500;
   min-height: 26px;
   border: none;
-  padding: 1px 5px;
+  padding: 1px 4px;
   background: none;
   border-radius: 5px;
 }

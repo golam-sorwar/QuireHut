@@ -59,6 +59,59 @@ fn every_colour_rule_shows_the_cells_that_excel_would_colour() {
     }
 }
 #[test]
+fn rows_take_turns_and_every_other_rule_stays_above_the_stripes() {
+    let source = sheet("Score\n10\n20\n30\n40\n50\n");
+    let top = on(
+        "colourRule",
+        [2, 1, 6, 1],
+        json!({"kind":"top","value":"1","fill":"#ff0000"}),
+    );
+    let low = on(
+        "colourRule",
+        [2, 1, 6, 1],
+        json!({"kind":"bottom","value":"1","fill":"#00ff00"}),
+    );
+    let stripes = |first: usize| {
+        on(
+            "colourRule",
+            [first, 1, 6, 1],
+            json!({"kind":"stripes","fill":"#e8eef7"}),
+        )
+    };
+    let filled = |bytes: &[u8]| -> Vec<(usize, String)> {
+        let tones = store(bytes).tones();
+        tones
+            .into_iter()
+            .filter_map(|(p, t)| Some((p.0 + 1, t.fill?)))
+            .collect()
+    };
+    let own = |rows: &[usize]| -> Vec<(usize, String)> { rows.iter().map(|r| (*r, "#e8eef7".into())).collect() };
+    let made_with_stripes = steps(&source, "Data", json!([stripes(2)])).unwrap();
+    assert_eq!(filled(&made_with_stripes), own(&[3, 5]));
+    assert_eq!(
+        filled(&steps(&source, "Data", json!([stripes(1)])).unwrap()),
+        own(&[2, 4, 6])
+    );
+    let made = steps(&source, "Data", json!([low, stripes(1), top])).unwrap();
+    let mut wanted = own(&[4]);
+    wanted.insert(0, (2, "#00ff00".into()));
+    wanted.push((6, "#ff0000".into()));
+    assert_eq!(filled(&made), wanted);
+    // What other programs write for the same thing.
+    for (formula, rows) in [
+        ("ISEVEN(ROW())", &[2, 4, 6][..]),
+        ("isodd( row() )", &[3, 5]),
+        ("MOD(ROW(),3)=0", &[3, 6]),
+        ("MOD(COLUMN(),2)=1", &[2, 3, 4, 5, 6]),
+        ("MOD(ROW(),0)=0", &[]),
+        ("MOD(ROW()+A1,2)=0", &[]),
+    ] {
+        let made = by_hand(&made_with_stripes, ("MOD(ROW(),2)=1", formula), "");
+        assert!(parts_of(&made)["xl/worksheets/sheet1.xml"].contains(formula));
+        assert_eq!(filled(&made), own(rows), "{formula}");
+    }
+}
+#[test]
 fn the_newest_colour_rule_comes_first() {
     let source = sheet("Score\n10\n20\n");
     let bars = on(
@@ -172,7 +225,8 @@ fn the_page_is_read_as_it_was_set_and_follows_the_rows() {
     let source = sheet("Item,Number\nA,1\nB,2\nC,3\nD,4\n");
     let page = json!({"paper":"a4","landscape":true,"scale":100,"fit":[1,0],"margins":[20.0,15.0,20.0,15.0],
         "grid":true,"headings":false,"centre":[true,false],"across":false,"first":3,
-        "header":["","Page {page} of {pages}","R&D"],"footer":["2024","",""],"breaks":[3],"columnBreaks":[],
+        "header":["","Page {page} of {pages}","R&D"],"footer":["2024","",""],"own":[true,false],"firstHeader":["","Cover",""],"firstFooter":["","",""],
+        "evenHeader":["","",""],"evenFooter":["","",""],"notes":"end","breaks":[3],"columnBreaks":[],
         "area":[1,1,5,2],"titleRows":[1,1],"titleColumns":null});
     let made = steps(&source, "Data", json!([{"op":"pageSetup","page":page}])).unwrap();
     let mut read = store(&made).aside_summary(&[])["page"].clone();
@@ -181,6 +235,12 @@ fn the_page_is_read_as_it_was_set_and_follows_the_rows() {
     read["footer"][0] = json!("2024");
     assert_eq!(read, page);
     let parts = parts_of(&made);
+    let xml = &parts["xl/worksheets/sheet1.xml"];
+    assert!(xml.contains(r#"<headerFooter differentFirst="1"><oddHeader>"#) && xml.contains(r#"cellComments="atEnd""#));
+    assert!(
+        xml.contains("</oddFooter><firstHeader>&amp;CCover</firstHeader></headerFooter>"),
+        "{xml}"
+    );
     let index = &parts["xl/workbook.xml"];
     assert!(index.contains(r#"<definedName name="_xlnm.Print_Titles" localSheetId="0">'Data'!$1:$1</definedName>"#));
     // Rows of one batch are counted as they were before it.
@@ -206,6 +266,7 @@ fn the_page_is_read_as_it_was_set_and_follows_the_rows() {
     for (key, value) in [
         ("scale", json!(5)),
         ("paper", json!("wall")),
+        ("notes", json!("somewhere")),
         ("fit", json!([0, 0])),
         ("titleRows", json!([3, 1])),
         ("margins", json!([-1, 0, 0, 0])),
@@ -235,6 +296,23 @@ fn a_header_with_a_font_or_picture_stays_when_the_page_changes() {
     let made = steps(&source, "Data", json!([{"op":"pageSetup","page":page}])).unwrap();
     let xml = &parts_of(&made)["xl/worksheets/sheet1.xml"];
     assert!(xml.contains(r#"<oddHeader>&amp;C&amp;"Arial,Bold"Plan</oddHeader><oddFooter>&amp;C&amp;P</oddFooter><firstFooter>x</firstFooter>"#), "{xml}");
+    // The first page can be like the others again. Its text waits in the file, as in Excel.
+    assert_eq!(
+        (&page["own"], &page["firstFooter"]),
+        (&json!([true, false]), &json!(["", "x", ""]))
+    );
+    page["own"] = json!([false, true]);
+    page["evenFooter"] = json!(["{page}", "", ""]);
+    let made = steps(&source, "Data", json!([{"op":"pageSetup","page":page}])).unwrap();
+    let xml = &parts_of(&made)["xl/worksheets/sheet1.xml"];
+    assert!(
+        xml.contains(r#"<headerFooter differentOddEven="1"><oddHeader>"#),
+        "{xml}"
+    );
+    assert!(
+        xml.contains("<evenFooter>&amp;L&amp;P</evenFooter><firstFooter>x</firstFooter>"),
+        "{xml}"
+    );
 }
 #[test]
 fn a_protected_sheet_takes_only_what_was_left_open() {
@@ -768,4 +846,62 @@ fn a_part_of_a_list_can_go_when_its_source_is_the_same_for_every_cell() {
         let step = on("clearRules", [2, 2, 2, 2], json!({"what":"checks"}));
         assert_eq!(steps(&made, "Data", json!([step])).is_ok(), fixed, "{from}");
     }
+}
+
+#[test]
+fn each_word_of_a_list_can_have_its_own_colour() {
+    let source = sheet("Task,State,Other\nA,Open,\nB,done,\nC,,\nD,Late,\n");
+    // A number chosen from a list is a number.
+    let five = json!([{"row":4,"column":2,"kind":"number","value":"5"}]);
+    let source = super::tests::save(&source, "a.xlsx", "Data", five).unwrap().1;
+    let area = [2, 2, 6, 2];
+    let list = |words: &str, colours: Value| {
+        on(
+            "dataCheck",
+            area,
+            json!({"kind":"words","from":words,"colours":colours}),
+        )
+    };
+    let filled = |bytes: &[u8]| -> Vec<(usize, String)> {
+        let tones = store(bytes).tones();
+        tones
+            .into_iter()
+            .filter_map(|(p, t)| Some((p.0 + 1, t.fill?)))
+            .collect()
+    };
+    let choices = |bytes: &[u8]| store(bytes).check_shown(5, 1, &[])["choices"].clone();
+    let own = on(
+        "colourRule",
+        area,
+        json!({"kind":"contains","value":"late","fill":"#0000ff"}),
+    );
+    let first = list("Open\nDone\n5\nLate", json!(["#ff0000", "#00ff00", "#ff0000", ""]));
+    let made = steps(&source, "Data", json!([own, first])).unwrap();
+    let red = |row: usize| (row, "#ff0000".to_owned());
+    let (green, blue) = ((3, "#00ff00".to_owned()), (5, "#0000ff".to_owned()));
+    assert_eq!(filled(&made), [red(2), green, red(4), blue.clone()]);
+    // An empty cell of the list offers the words with their colours.
+    assert_eq!(
+        choices(&made),
+        json!([{"text":"Open","fill":"#ff0000"},{"text":"Done","fill":"#00ff00"},{"text":"5","fill":"#ff0000"},{"text":"Late"}])
+    );
+    let xml = &parts_of(&made)["xl/worksheets/sheet1.xml"];
+    assert!(
+        xml.contains(r#"<formula>&quot;Open&quot;</formula>"#) && xml.contains("<formula>5</formula>"),
+        "{xml}"
+    );
+    // Words that look the same share their look.
+    assert_eq!(parts_of(&made)["xl/styles.xml"].matches("<dxf>").count(), 3);
+    // A new list takes the place of the old one with its colours. Rules made by hand stay.
+    let next = steps(&made, "Data", json!([list("Open\nLate", json!(["", ""]))])).unwrap();
+    assert_eq!(filled(&next), std::slice::from_ref(&blue));
+    assert_eq!(choices(&next), json!([{"text":"Open"},{"text":"Late"}]));
+    let gone = steps(&made, "Data", json!([on("clearRules", area, json!({"what":"checks"}))])).unwrap();
+    assert_eq!(filled(&gone), std::slice::from_ref(&blue));
+    // Without a list a rule for one word is a rule like any other.
+    let lone = on("colourRule", area, json!({"kind":"equal","value":"5","fill":"#ff0000"}));
+    let made = steps(&source, "Data", json!([lone, list("Open\nLate", json!([]))])).unwrap();
+    let gone = steps(&made, "Data", json!([on("clearRules", area, json!({"what":"checks"}))])).unwrap();
+    assert_eq!(filled(&gone), [red(4)]);
+    assert!(steps(&source, "Data", json!([list("Open", json!(["red"]))])).is_err());
 }

@@ -275,6 +275,7 @@ struct Reader<'a, 'b> {
     tab: f64,
     compat: i64,
     mirrored: bool,
+    bound: bool,
     /// Only the larger of two spaces between paragraphs counts.
     larger: bool,
     ground: bool,
@@ -331,6 +332,7 @@ pub fn read(b: &[u8], ink: &mut Ink) -> Result<Story> {
         tab: 36.0,
         compat: 12,
         mirrored: false,
+        bound: false,
         larger: true,
         ground: false,
         fields: vec![],
@@ -432,6 +434,7 @@ pub fn read(b: &[u8], ink: &mut Ink) -> Result<Story> {
     Ok(Story {
         notes: std::mem::take(&mut r.notes),
         mirrored: r.mirrored,
+        bound: r.bound,
         sections,
         collapse: r.larger,
     })
@@ -519,6 +522,7 @@ impl<'b> Reader<'_, 'b> {
             self.tab = t.max(1.0);
         }
         self.mirrored = e.flag("evenAndOddHeaders").unwrap_or(false);
+        self.bound = e.flag("mirrorMargins").unwrap_or(false);
         self.ground = e.flag("displayBackgroundShape").unwrap_or(false);
         if let Some(c) = e.kid("compat") {
             let m = c

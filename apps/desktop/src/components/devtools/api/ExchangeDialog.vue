@@ -208,14 +208,14 @@ textarea.private {
 }
 .preview li,
 .warnings li {
-  margin-block: 5px;
+  margin-block: 4px;
 }
 .preview .hint {
   display: block;
 }
 .warnings {
   color: var(--warn);
-  padding-left: 22px;
+  padding-left: 24px;
   margin: 0;
 }
 .actions {

@@ -72,6 +72,15 @@ pub fn supported(p: &Path) -> bool {
 /// Fails only when the folder itself can't be read, for example because its drive is gone.
 /// `skip` is a folder for results, so work on a folder never picks up what it made before.
 pub fn collect(root: &Path, recursive: bool, skip: Option<&Path>) -> std::io::Result<Vec<PathBuf>> {
+    collect_only(root, recursive, skip, supported)
+}
+/// The same with a choice of files, such as the exports that become notes.
+pub fn collect_only(
+    root: &Path,
+    recursive: bool,
+    skip: Option<&Path>,
+    wanted: impl Fn(&Path) -> bool,
+) -> std::io::Result<Vec<PathBuf>> {
     fs::read_dir(root)?;
     let skip = skip.and_then(|s| fs::canonicalize(s).ok());
     let (mut out, mut seen, mut todo) = (vec![], HashSet::new(), vec![root.to_path_buf()]);
@@ -90,7 +99,7 @@ pub fn collect(root: &Path, recursive: bool, skip: Option<&Path>) -> std::io::Re
                 if recursive {
                     todo.push(p);
                 }
-            } else if m.is_file() && supported(&p) {
+            } else if m.is_file() && wanted(&p) {
                 out.push(p);
             }
         }

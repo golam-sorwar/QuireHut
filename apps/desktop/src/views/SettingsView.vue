@@ -15,9 +15,10 @@ import LanguageManager from '@/components/LanguageManager.vue';
 import ModalDialog from '@/components/ModalDialog.vue';
 import SegmentedControl from '@/components/SegmentedControl.vue';
 import ToggleSwitch from '@/components/ToggleSwitch.vue';
-import { asError, call } from '@/lib/bridge';
+import { asError, call, quickKey } from '@/lib/bridge';
 import { settingsAt } from '@/lib/components';
 import { bytes, notesLocked, plural } from '@/lib/format';
+import { usualWay } from '@/notes/write/dropped';
 import type { IconName } from '@/lib/icons';
 import { languages, refreshLanguages } from '@/lib/languages';
 import { combo, commands, label, pressed, type CommandName } from '@/lib/shortcuts';
@@ -67,6 +68,7 @@ const set = <K extends keyof Settings>(k: K) =>
       void saveSettings({ [k]: v } as Partial<Settings>);
     },
   });
+const droppedFiles = usualWay();
 const theme = set('theme'),
   motion = set('motion'),
   units = set('units'),
@@ -259,7 +261,7 @@ onMounted(() => {
   author.value = settings.author;
 });
 const taking = ref<CommandName | null>(null);
-function take(e: KeyboardEvent, c: CommandName) {
+async function take(e: KeyboardEvent, c: CommandName) {
   if (taking.value !== c || ['Control', 'Shift', 'Alt', 'Meta', 'Tab'].includes(e.key)) return;
   e.preventDefault();
   e.stopPropagation();
@@ -276,6 +278,14 @@ function take(e: KeyboardEvent, c: CommandName) {
   if (clash) {
     notify('Already in use', `${label(p)} belongs to ${commands[clash][0]}.`, 'error');
     return;
+  }
+  if (c === 'quick-note') {
+    if (!/^(Mod|Alt)\+/.test(p)) return notify('Add Ctrl or Alt', 'These keys work in every program.', 'error');
+    if (!(await quickKey(p))) {
+      taking.value = null;
+      void quickKey(settings.shortcuts[c] ?? null);
+      return notify('These keys can’t be used', 'Another program may have them, or this computer doesn’t allow it.', 'error');
+    }
   }
   const next = { ...settings.shortcuts };
   if (p === commands[c][1]) delete next[c];
@@ -431,6 +441,21 @@ const parts = computed(() => {
                   </div>
                   <div class="item">
                     <div>
+                      <h3>Files dropped on a note</h3>
+                      <p>Word, Excel, PowerPoint, web and text files.</p>
+                    </div>
+                    <SegmentedControl
+                      v-model="droppedFiles"
+                      label="Files dropped on a note"
+                      :options="[
+                        { value: 'ask', label: 'Ask' },
+                        { value: 'content', label: 'Put the content in' },
+                        { value: 'attach', label: 'Attach' },
+                      ]"
+                    />
+                  </div>
+                  <div class="item">
+                    <div>
                       <h3>When a name is already used</h3>
                       <p>The starting choice when a new file would use a name that is already there.</p>
                     </div>
@@ -550,6 +575,7 @@ const parts = computed(() => {
                       (() => {
                         const n = { ...settings.shortcuts };
                         delete n[id];
+                        if (id === 'quick-note') void quickKey(null);
                         void saveSettings({ shortcuts: n });
                       })()
                     "
@@ -564,7 +590,7 @@ const parts = computed(() => {
                     @keydown="take($event, id)"
                     @blur="taking = null"
                   >
-                    {{ taking === id ? 'Press keys' : label(combo(id)) }}
+                    {{ taking === id ? 'Press keys' : label(combo(id)) || 'Off' }}
                   </button>
                 </div>
               </div>

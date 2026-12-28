@@ -6,6 +6,27 @@ use super::xlsx::{cell_at, mix};
 use std::{cmp::Ordering, collections::HashMap};
 
 type At = (usize, usize);
+/// Rows or columns that take turns: whether columns are meant, how many make a round, and which of them counts.
+fn turns(formula: &str) -> Option<(bool, usize, usize)> {
+    let f: String = formula.chars().filter(|c| !c.is_whitespace()).collect();
+    let f = f.to_ascii_uppercase();
+    let own = |s: &str| match s {
+        "ROW()" => Some(false),
+        "COLUMN()" => Some(true),
+        _ => None,
+    };
+    let even = |s: &str| own(s.strip_suffix(')')?);
+    if let Some(s) = f.strip_prefix("ISEVEN(") {
+        return Some((even(s)?, 2, 0));
+    }
+    if let Some(s) = f.strip_prefix("ISODD(") {
+        return Some((even(s)?, 2, 1));
+    }
+    let (what, rest) = f.strip_prefix("MOD(")?.split_once(',')?;
+    let (round, which) = rest.split_once(")=")?;
+    let (round, which) = (round.parse().ok()?, which.parse().ok()?);
+    (round > 0).then_some((own(what)?, round, which))
+}
 pub(crate) enum Effect {
     /// A colour of a scale.
     Fill(Rgb),
@@ -147,6 +168,14 @@ pub(crate) fn judge(
         }
         _ => false,
     };
+    if kind == "expression" {
+        if let Some((columns, round, which)) = formulas.first().and_then(|f| turns(f)) {
+            let own = |p: &At| if columns { p.1 } else { p.0 } + 1;
+            let look = at.iter().filter(|p| own(p) % round == which);
+            answer.effects.extend(look.map(|p| (*p, Effect::Look)));
+            return Ok(answer);
+        }
+    }
     if !judged {
         return Err("conditional colours that depend on a formula");
     }

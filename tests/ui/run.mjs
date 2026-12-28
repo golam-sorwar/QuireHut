@@ -6,7 +6,19 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -140,7 +152,9 @@ async function reachable(page, what) {
           if (/auto|scroll/.test(getComputedStyle(p).overflowX) && p.scrollWidth > p.clientWidth) return false;
         return true;
       })
-      .map((e) => `${e.getAttribute('aria-label') ?? e.textContent.trim()} ends at ${Math.round(e.getBoundingClientRect().right)}`),
+      .map(
+        (e) => `${e.getAttribute('aria-label') ?? e.textContent.trim()} ends at ${Math.round(e.getBoundingClientRect().right)}`,
+      ),
   );
   assert.deepEqual(out, [], what);
 }
@@ -171,7 +185,8 @@ const flows = {
     await page.waitForFunction(() => document.getElementById('devtool-panel')?.clientWidth === innerWidth);
     const navigation = page.locator('.app > .side, .app > .skip, .app > .main > .tabs');
     assert.equal(await navigation.count(), 3);
-    for (const control of await navigation.all()) assert.ok(await control.isHidden(), 'Expanded workspace hides background navigation from the keyboard');
+    for (const control of await navigation.all())
+      assert.ok(await control.isHidden(), 'Expanded workspace hides background navigation from the keyboard');
     await shot('studio-expanded');
     await input.press('Escape');
     for (const control of await navigation.all()) assert.ok(await control.isVisible(), 'Restore brings navigation back');
@@ -261,30 +276,41 @@ const flows = {
     const active = care.getByRole('tabpanel');
     const back = () => active.getByTestId('sc-task-back').click();
     const chooseTask = (id) => active.getByTestId('sc-task-' + id).click();
-    const room = (label) => care.getByRole('tab', { name:label, exact:true }).click();
-    const tools = async label => {
+    const room = (label) => care.getByRole('tab', { name: label, exact: true }).click();
+    const tools = async (label) => {
       await room(label);
       await active.getByTestId('sc-all-tools').click();
     };
     await active.getByTestId('sc-start-check').waitFor();
-    assert.equal(await care.getByRole('tab').count(),8);
+    assert.equal(await care.getByRole('tab').count(), 8);
     await page.waitForTimeout(460);
     await shot('care-cleanup');
     await care.getByRole('button', { name: 'Expand workspace' }).click();
-    for (const [width, height] of [[1790, 1135],[2560, 1400]]) {
+    for (const [width, height] of [
+      [1790, 1135],
+      [2560, 1400],
+    ]) {
       await page.setViewportSize({ width, height });
-      const tabs=await care.getByRole('tablist').boundingBox();
-      const panel=await active.boundingBox();
-      assert.ok(tabs.x<=32&&panel.x>=tabs.x+tabs.width-1&&width-panel.x-panel.width<=32,'navigation and content fill the workspace');
-      assert.ok(await care.getByRole('tablist').evaluate(el=>el.clientHeight>=el.scrollHeight-1));
+      const tabs = await care.getByRole('tablist').boundingBox();
+      const panel = await active.boundingBox();
+      assert.ok(
+        tabs.x <= 32 && panel.x >= tabs.x + tabs.width - 1 && width - panel.x - panel.width <= 32,
+        'navigation and content fill the workspace',
+      );
+      assert.ok(await care.getByRole('tablist').evaluate((el) => el.clientHeight >= el.scrollHeight - 1));
     }
     await shot('care-wide');
     await care.getByRole('button', { name: 'Restore workspace' }).click();
     await page.setViewportSize({ width: 1440, height: 900 });
-    for(const [name,size] of [['.cache',1010],['.gradle/caches',2052],['.cargo/registry/cache',1350],['Downloads',4120]]){
-      const target=join(home,name);
-      mkdirSync(target,{recursive:true});
-      writeFileSync(join(target,'Measure.pdf'),Buffer.alloc(size));
+    for (const [name, size] of [
+      ['.cache', 1010],
+      ['.gradle/caches', 2052],
+      ['.cargo/registry/cache', 1350],
+      ['Downloads', 4120],
+    ]) {
+      const target = join(home, name);
+      mkdirSync(target, { recursive: true });
+      writeFileSync(join(target, 'Measure.pdf'), Buffer.alloc(size));
     }
     // Only the isolated test account has these invented cache contents.
     const cacheDir = join(home, '.npm', '_cacache', 'content-v2', 'sha512', 'aa', 'bb');
@@ -298,8 +324,8 @@ const flows = {
     await page.keyboard.press('Enter');
     await active.getByTestId('sc-results').waitFor();
     assert.equal(await active.locator('article.result').count(), 5);
-    assert(await active.getByRole('button',{name:'Fix it'}).isVisible());
-    assert.equal(await active.getByTestId('sc-check-apply').count(),0);
+    assert(await active.getByRole('button', { name: 'Fix it' }).isVisible());
+    assert.equal(await active.getByTestId('sc-check-apply').count(), 0);
     await page.waitForTimeout(500);
     await shot('care-check');
     await page.setViewportSize({ width: 1024, height: 640 });
@@ -307,11 +333,16 @@ const flows = {
     await shot('care-results-small');
     const warnings = active.getByTestId('sc-warning-choice');
     await warnings.getByRole('button', { name: 'No', exact: true }).click();
-    await warnings.waitFor({state:'hidden'});
-    assert(await active.evaluate((el) => {
-      const row = el.querySelector('.links');
-      return [...el.querySelectorAll('article.result button')].every((b) => b.getBoundingClientRect().bottom <= row.getBoundingClientRect().top + 1);
-    }), 'every result action must be clear of the plan bar');
+    await warnings.waitFor({ state: 'hidden' });
+    assert(
+      await active.evaluate((el) => {
+        const row = el.querySelector('.links');
+        return [...el.querySelectorAll('article.result button')].every(
+          (b) => b.getBoundingClientRect().bottom <= row.getBoundingClientRect().top + 1,
+        );
+      }),
+      'every result action must be clear of the plan bar',
+    );
     await active.getByTestId('sc-check-performance').click();
     await active.getByTestId('sc-process-memoryBytes').waitFor();
     await care.getByTestId('sc-return').click();
@@ -329,20 +360,23 @@ const flows = {
       await room('Space');
       await active.getByTestId('sc-folder-prompt').waitFor();
       await active.getByTestId('sc-decline-folders').click();
-      await active.getByTestId('sc-folder-prompt').waitFor({state:'hidden'});
+      await active.getByTestId('sc-folder-prompt').waitFor({ state: 'hidden' });
       await care.getByTestId('sc-space-preferences').click();
-      const access=page.getByTestId('sc-home-choice');
+      const access = page.getByTestId('sc-home-choice');
       assert(!(await access.isChecked()));
       // The first map appears promptly. The deep pass also measures system
       // folders on the runner and has its own five-minute broker budget.
-      const completedMap = page.waitForResponse(response => {
-        if (!response.url().endsWith('/call')) return false;
-        const request = response.request().postDataJSON();
-        return request?.do === 'careSpaceDeep' && request.personal && request.libraries;
-      }, { timeout: 310000 });
+      const completedMap = page.waitForResponse(
+        (response) => {
+          if (!response.url().endsWith('/call')) return false;
+          const request = response.request().postDataJSON();
+          return request?.do === 'careSpaceDeep' && request.personal && request.libraries;
+        },
+        { timeout: 310000 },
+      );
       await access.check();
-      await page.getByRole('dialog').getByRole('button',{name:'Done'}).click();
-      const hidden=active.getByTestId('sc-hidden-open');
+      await page.getByRole('dialog').getByRole('button', { name: 'Done' }).click();
+      const hidden = active.getByTestId('sc-hidden-open');
       await hidden.waitFor();
       const response = await completedMap;
       assert.equal(response.status(), 200, 'the opted-in map finished');
@@ -351,7 +385,9 @@ const flows = {
       assert(map.space.hidden?.length > 0, 'the completed map includes the hidden fixtures');
       const measured = map.space.hidden.reduce((total, row) => total + row.allocated, 0);
       assert.equal(map.space.visible + measured + map.space.unknown, map.capacity - map.free);
-      await page.waitForFunction(()=>document.querySelector('[data-testid="sc-hidden-open"]')?.textContent.includes('hidden places'));
+      await page.waitForFunction(() =>
+        document.querySelector('[data-testid="sc-hidden-open"]')?.textContent.includes('hidden places'),
+      );
       await hidden.click();
       await active.getByTestId('sc-hidden').waitFor();
       await active.getByText('What happens if it goes?').waitFor();
@@ -360,33 +396,33 @@ const flows = {
       await active.getByTestId('sc-space-tools').click();
       await page.waitForTimeout(410);
       await shot('care-drive');
-      const downloaded=join(home,'Downloads','Measure.pdf');
-      const organised=join(home,'Downloads','Documents','Measure.pdf');
-      const hash=digest(downloaded);
-      const tidy=active.getByRole('region',{name:'Organise Downloads'});
+      const downloaded = join(home, 'Downloads', 'Measure.pdf');
+      const organised = join(home, 'Downloads', 'Documents', 'Measure.pdf');
+      const hash = digest(downloaded);
+      const tidy = active.getByRole('region', { name: 'Organise Downloads' });
       await active.getByTestId('sc-space-action-tidy').click();
-      await tidy.getByRole('button',{name:'Choose files in Downloads'}).click();
-      const selected=tidy.getByLabel('Move Measure.pdf');
+      await tidy.getByRole('button', { name: 'Choose files in Downloads' }).click();
+      const selected = tidy.getByLabel('Move Measure.pdf');
       await selected.waitFor();
       assert(!(await selected.isChecked()));
       await selected.check();
-      await tidy.getByRole('button',{name:'Review selection'}).click();
+      await tidy.getByRole('button', { name: 'Review selection' }).click();
       assert(!existsSync(organised));
       await shot('care-downloads-review');
-      await tidy.getByRole('button',{name:'Move 1 file',exact:true}).click();
+      await tidy.getByRole('button', { name: 'Move 1 file', exact: true }).click();
       await tidy.getByText('Results in Downloads').waitFor();
       assert(!existsSync(downloaded));
-      assert.equal(digest(organised),hash);
-      await tidy.getByRole('button',{name:'Review undo'}).click();
+      assert.equal(digest(organised), hash);
+      await tidy.getByRole('button', { name: 'Review undo' }).click();
       await tidy.getByLabel('Return Measure.pdf').check();
-      await tidy.getByRole('button',{name:'Review selection'}).click();
-      await tidy.getByRole('button',{name:'Return 1 file',exact:true}).click();
+      await tidy.getByRole('button', { name: 'Review selection' }).click();
+      await tidy.getByRole('button', { name: 'Return 1 file', exact: true }).click();
       await tidy.getByText('Results in Downloads').waitFor();
       assert(!existsSync(organised));
-      assert.equal(digest(downloaded),hash);
+      assert.equal(digest(downloaded), hash);
       await active.getByTestId('sc-space-action-tidy').click();
       await room('Overview');
-      assert(await entry.isChecked(),'room changes preserve the shared selection');
+      assert(await entry.isChecked(), 'room changes preserve the shared selection');
       await shot('care-review');
       await active.getByTestId('sc-review-plan').click();
       const move = active.getByTestId('sc-check-apply');
@@ -399,7 +435,10 @@ const flows = {
       assert(!existsSync(cacheFile));
       await shot('care-receipt');
       await active.getByTestId('sc-check-undo').click();
-      await active.getByTestId('sc-check-outcome').getByText(/1 restored/).waitFor();
+      await active
+        .getByTestId('sc-check-outcome')
+        .getByText(/1 restored/)
+        .waitFor();
       assert.equal(digest(cacheFile), original);
     }
     await active.getByRole('button', { name: 'Done', exact: true }).click();
@@ -415,7 +454,10 @@ const flows = {
       writeFileSync(cacheFile, 'Different cache');
       const replacement = digest(cacheFile);
       await active.getByTestId('sc-check-apply').click();
-      await active.getByTestId('sc-check-outcome').getByText(/1 skipped/).waitFor();
+      await active
+        .getByTestId('sc-check-outcome')
+        .getByText(/1 skipped/)
+        .waitFor();
       assert.equal(digest(cacheFile), replacement);
       assert.equal(digest(join(out, 'Earlier cache')), original);
       assert.equal(await active.getByTestId('sc-check-undo').count(), 0);
@@ -429,7 +471,11 @@ const flows = {
     await active.getByText('Check cancelled').waitFor();
     await active.getByRole('button', { name: 'Done', exact: true }).click();
     assert.equal(digest(cacheFile), original);
-    const iconMotion = (selector) => care.locator(selector).first().evaluate(icon => getComputedStyle(icon).animationName);
+    const iconMotion = (selector) =>
+      care
+        .locator(selector)
+        .first()
+        .evaluate((icon) => getComputedStyle(icon).animationName);
     await page.emulateMedia({ reducedMotion: 'no-preference' });
     await room('Clean up');
     assert.equal(await iconMotion('[aria-selected=true] > .care-object'), 'care-arrive');
@@ -506,7 +552,11 @@ const flows = {
     await shot('care-undo');
     await care.getByTestId('sc-clean-undo').click();
     await page.getByTestId('sc-clean-confirm').click();
-    await care.getByTestId('sc-clean-results').getByText(/Restored/).first().waitFor();
+    await care
+      .getByTestId('sc-clean-results')
+      .getByText(/Restored/)
+      .first()
+      .waitFor();
     assert.equal(digest(copy), before);
     await care.getByRole('tab', { name: 'Clean up' }).press('ArrowDown');
     await care.getByTestId('sc-storage-panel').waitFor();
@@ -514,12 +564,12 @@ const flows = {
     await care.getByTestId('sc-choose-folder').click();
     await care.getByText('Example.txt', { exact: true }).waitFor();
     assert(await care.getByLabel('Include subfolders').isChecked());
-    await care.getByText('Subfolder',{exact:true}).waitFor();
+    await care.getByText('Subfolder', { exact: true }).waitFor();
     await care.getByLabel('Include subfolders').uncheck();
-    await care.getByText('Subfolder',{exact:true}).waitFor({state:'hidden'});
+    await care.getByText('Subfolder', { exact: true }).waitFor({ state: 'hidden' });
     await care.getByLabel('Include subfolders').check();
     await care.getByText('Subfolder', { exact: true }).waitFor();
-    assert(!((await care.innerText()).includes('Nested.txt')));
+    assert(!(await care.innerText()).includes('Nested.txt'));
     assert(!(await care.innerText()).includes(dir));
     await shot('care-storage');
     await active.getByRole('button', { name: /Inspect Example.txt/ }).click();
@@ -552,58 +602,64 @@ const flows = {
     await shot('care-archive');
     await answer(archive);
     await active.getByTestId('sc-archive-content').click();
-    const compared=active.getByRole('table',{name:'Archive content comparison'});
-    await compared.getByText('Same content as',{exact:false}).waitFor();
-    assert.match(await compared.innerText(),/Archive[.]txt/);
+    const compared = active.getByRole('table', { name: 'Archive content comparison' });
+    await compared.getByText('Same content as', { exact: false }).waitFor();
+    assert.match(await compared.innerText(), /Archive[.]txt/);
     assert(!(await compared.innerText()).includes(archive));
-    assert.equal(digest(join(archive,'Archive.txt')),before);
+    assert.equal(digest(join(archive, 'Archive.txt')), before);
     await shot('care-archive-verified');
     await back();
     await chooseTask('copies');
     await care.getByTestId('sc-compare').click();
-    await care.getByTestId('sc-duplicates').getByText(/No exact matches found/).waitFor();
+    await care
+      .getByTestId('sc-duplicates')
+      .getByText(/No exact matches found/)
+      .waitFor();
     if (process.platform !== 'win32') {
-      const another = join(dir,'Subfolder','Other.txt');
-      writeFileSync(another,'saved');
-      const second=join(dir,'Second.txt');
-      const keeper=join(dir,'Subfolder','Nested.txt');
-      writeFileSync(second,'other');
-      const otherHash=digest(keeper);
+      const another = join(dir, 'Subfolder', 'Other.txt');
+      writeFileSync(another, 'saved');
+      const second = join(dir, 'Second.txt');
+      const keeper = join(dir, 'Subfolder', 'Nested.txt');
+      writeFileSync(second, 'other');
+      const otherHash = digest(keeper);
       await active.getByTestId('sc-compare').click();
-      const matches=active.getByTestId('sc-duplicates');
-      const disclosures=matches.locator('details.match summary');
+      const matches = active.getByTestId('sc-duplicates');
+      const disclosures = matches.locator('details.match summary');
       await disclosures.nth(1).waitFor();
       await disclosures.first().click();
       await disclosures.nth(1).click();
-      const extra=matches.getByRole('checkbox',{name:/Move Other.txt/});
+      const extra = matches.getByRole('checkbox', { name: /Move Other.txt/ });
       assert(await extra.isDisabled());
-      await matches.getByRole('radio',{name:/Keep Example.txt/}).check();
+      await matches.getByRole('radio', { name: /Keep Example.txt/ }).check();
       assert(!(await extra.isChecked()));
       await extra.check();
-      await matches.getByRole('radio',{name:/Keep Nested.txt/}).check();
-      await matches.getByRole('checkbox',{name:/Move Second.txt/}).check();
+      await matches.getByRole('radio', { name: /Keep Nested.txt/ }).check();
+      await matches.getByRole('checkbox', { name: /Move Second.txt/ }).check();
       await matches.getByTestId('sc-review-exact').click();
       await active.getByTestId('sc-review-plan').click();
-      const keepers=await active.getByTestId('sc-confirm-keeper').allInnerTexts();
-      assert.equal(keepers.length,2);
-      assert.match(keepers.join(' '),/Keep .*Example[.]txt/);
-      assert.match(keepers.join(' '),/Keep .*Nested[.]txt/);
-      assert.equal(digest(second),otherHash);
-      assert.equal(digest(another),before);
+      const keepers = await active.getByTestId('sc-confirm-keeper').allInnerTexts();
+      assert.equal(keepers.length, 2);
+      assert.match(keepers.join(' '), /Keep .*Example[.]txt/);
+      assert.match(keepers.join(' '), /Keep .*Nested[.]txt/);
+      assert.equal(digest(second), otherHash);
+      assert.equal(digest(another), before);
       await active.getByTestId('sc-check-closed').check();
       await active.getByTestId('sc-check-apply').click();
       await active.getByTestId('sc-check-finished').waitFor();
       assert(!existsSync(another));
       assert(!existsSync(second));
-      assert.equal(digest(keeper),otherHash);
-      assert.equal(digest(join(dir,'Example.txt')),before);
+      assert.equal(digest(keeper), otherHash);
+      assert.equal(digest(join(dir, 'Example.txt')), before);
       await active.getByTestId('sc-check-undo').click();
-      await active.getByTestId('sc-check-outcome').getByText(/2 restored/).waitFor();
-      assert.equal(digest(another),before);
-      assert.equal(digest(second),otherHash);
-      assert.equal(digest(keeper),otherHash);
+      await active
+        .getByTestId('sc-check-outcome')
+        .getByText(/2 restored/)
+        .waitFor();
+      assert.equal(digest(another), before);
+      assert.equal(digest(second), otherHash);
+      assert.equal(digest(keeper), otherHash);
       await shot('care-verified-copy');
-      await active.getByRole('button',{name:'Done',exact:true}).click();
+      await active.getByRole('button', { name: 'Done', exact: true }).click();
     }
     await tools('Speed');
     await chooseTask('activity');
@@ -619,19 +675,21 @@ const flows = {
     await orderByMemory.click();
     assert.equal(await orderByMemory.getAttribute('aria-pressed'), 'true');
     // The busiest app may have started between readings. Compare the same named group.
-    const processNames = active.getByRole('group',{name:'Process groups'}).locator('.name bdi');
-    assert(await processNames.count() > 0 && await processNames.count() <= 10);
+    const processNames = active.getByRole('group', { name: 'Process groups' }).locator('.name bdi');
+    assert((await processNames.count()) > 0 && (await processNames.count()) <= 10);
     const beforeSample = await processNames.allTextContents();
     const resample = active.getByTestId('sc-process-check');
     await resample.click();
     await until(async () => await resample.isEnabled(), 'the second sample finishes');
-    const common = (await processNames.allTextContents()).find(name => beforeSample.includes(name));
+    const common = (await processNames.allTextContents()).find((name) => beforeSample.includes(name));
     assert(common, 'at least one running app persisted across both samples');
     // New readings arrive every two seconds and change the order. Find the app by its name, not by its place.
     // Without a figure for the whole computer the first app is open already, and a click would close it.
-    const chosen = active.getByRole('group',{name:'Process groups'}).getByRole('button')
+    const chosen = active
+      .getByRole('group', { name: 'Process groups' })
+      .getByRole('button')
       .filter({ has: page.getByText(common, { exact: true }) });
-    if (await chosen.getAttribute('aria-expanded') !== 'true') await chosen.click();
+    if ((await chosen.getAttribute('aria-expanded')) !== 'true') await chosen.click();
     await chosen.and(page.locator('[aria-expanded="true"]')).waitFor();
     await active.getByTestId('sc-process-change').waitFor();
     await shot('care-processes');
@@ -647,7 +705,10 @@ const flows = {
     await care.getByTestId('sc-maintenance-output').fill('9');
     await care.getByTestId('sc-maintenance-temporary').fill('5');
     await care.getByTestId('sc-maintenance-check').click();
-    await care.getByTestId('sc-maintenance-result').getByText(/No space reserved/).waitFor();
+    await care
+      .getByTestId('sc-maintenance-result')
+      .getByText(/No space reserved/)
+      .waitFor();
     await back();
     await chooseTask('reminders');
     await care.getByTestId('sc-maintenance-start').click();
@@ -677,28 +738,38 @@ const flows = {
     await care.getByLabel('Filter by name').fill('Example');
     assert.equal(await care.getByText('Subfolder', { exact: true }).count(), 0);
     await care.getByTestId('sc-clear-folder').click();
-    await care.getByTestId('sc-clear-folder').waitFor({state:'hidden'});
+    await care.getByTestId('sc-clear-folder').waitFor({ state: 'hidden' });
     assert(!(await care.innerText()).includes('Example.txt'));
     await care.getByRole('button', { name: 'Expand workspace' }).click();
     await page.keyboard.press('Escape');
     await care.getByRole('button', { name: 'Expand workspace' }).waitFor();
     assert(await care.locator('.workspace-size').evaluate((b) => b === document.activeElement));
-    for (const [width, height] of [[1440, 900], [1024, 640]]) {
+    for (const [width, height] of [
+      [1440, 900],
+      [1024, 640],
+    ]) {
       await page.setViewportSize({ width, height });
-      for (const label of ['Overview','Clean up','Space','Apps','Speed','Privacy','Fix it','Safety Net']) {
+      for (const label of ['Overview', 'Clean up', 'Space', 'Apps', 'Speed', 'Privacy', 'Fix it', 'Safety Net']) {
         await room(label);
-        await active.evaluate((el) => { el.scrollTop = 0; });
+        await active.evaluate((el) => {
+          el.scrollTop = 0;
+        });
         await page.waitForTimeout(460);
         assert(await active.evaluate((el) => el.scrollWidth <= el.clientWidth + 1), label + ' needs horizontal scrolling');
         assert(await care.evaluate((el) => el.scrollWidth <= el.clientWidth + 1), 'Computer Care header overflows');
-        assert(await care.getByRole('tablist').evaluate(el=>el.clientHeight>=el.scrollHeight-1));
-        assert(await active.locator('img.care-object').evaluateAll(imgs=>imgs.some(img=>img.complete&&img.naturalWidth&&img.clientWidth>32)),label+' needs an icon');
-        await shot('care-' + width + '-' + label.toLowerCase().replaceAll(' ',''));
+        assert(await care.getByRole('tablist').evaluate((el) => el.clientHeight >= el.scrollHeight - 1));
+        assert(
+          await active
+            .locator('img.care-object')
+            .evaluateAll((imgs) => imgs.some((img) => img.complete && img.naturalWidth && img.clientWidth > 32)),
+          label + ' needs an icon',
+        );
+        await shot('care-' + width + '-' + label.toLowerCase().replaceAll(' ', ''));
       }
     }
     await care.getByTestId('sc-ask').click();
     await page.getByRole('dialog').getByRole('searchbox').fill('My laptop is full');
-    await page.getByRole('dialog').getByRole('button',{name:'Open Space'}).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Open Space' }).click();
     await active.getByTestId('sc-drive-map').waitFor();
     await care.getByTestId('sc-device').click();
     const device = page.getByRole('dialog', { name: 'Device info' });
@@ -721,17 +792,43 @@ const flows = {
     await care.getByTestId('sc-background-state').filter({ hasText: /^Off$/ }).waitFor();
 
     // Test the interface with invented entries only. Never invoke an installed app or its installer.
-    const demo = { name: 'Example Studio', method: 'trash', detail: 'macOS app · This account · Move to Trash', state: 'ready', plan: 'demo-review', leftovers: false };
+    const demo = {
+      name: 'Example Studio',
+      method: 'trash',
+      detail: 'macOS app · This account · Move to Trash',
+      state: 'ready',
+      plan: 'demo-review',
+      leftovers: false,
+    };
     const calls = [];
     await page.route('**/call', async (route) => {
       const command = route.request().postDataJSON();
-      if (command.do === 'careApps') return route.fulfill({ json: { observedAt: Date.now(), sources: [
-        { label: 'Applications', account: true, kind: 'app', state: 'checked', skipped: 0,
-          entries: [{ name: demo.name, version: '2.0', modified: null, token: 'demo-entry' }] },
-      ] } });
-      if (command.do === 'careCaches') return route.fulfill({ json: {
-        plan: 'demo-cache', items: [], limited: false, skipped: 0, sources: [],
-      } });
+      if (command.do === 'careApps')
+        return route.fulfill({
+          json: {
+            observedAt: Date.now(),
+            sources: [
+              {
+                label: 'Applications',
+                account: true,
+                kind: 'app',
+                state: 'checked',
+                skipped: 0,
+                entries: [{ name: demo.name, version: '2.0', modified: null, token: 'demo-entry' }],
+              },
+            ],
+          },
+        });
+      if (command.do === 'careCaches')
+        return route.fulfill({
+          json: {
+            plan: 'demo-cache',
+            items: [],
+            limited: false,
+            skipped: 0,
+            sources: [],
+          },
+        });
       if (command.do.startsWith('careApp')) {
         calls.push(command.do);
         return route.fulfill({ json: command.do === 'careAppDismiss' ? null : demo });
@@ -750,7 +847,11 @@ const flows = {
     await care.getByTestId('sc-app-review').click();
     assert(await page.getByTestId('sc-app-submit').isDisabled());
     await page.getByTestId('sc-app-saved').check();
-    assert.equal(await page.getByTestId('sc-app-confirmation').count(),0,'Moving a reviewed app to Trash needs the checkbox and normal confirmation');
+    assert.equal(
+      await page.getByTestId('sc-app-confirmation').count(),
+      0,
+      'Moving a reviewed app to Trash needs the checkbox and normal confirmation',
+    );
     assert(await page.getByTestId('sc-app-submit').isEnabled());
     await shot('care-uninstall-preview');
     await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
@@ -770,18 +871,45 @@ const flows = {
     // A very large category beside small ones used to cover the details.
     // Keep this separate from the real, permission-gated storage check above.
     const breakdown = [
-      ['Other files',2680000000], ['Documents',318000000], ['Pictures',153000000],
-      ['Archives',66100000], ['Movies',47000000], ['Music',20000], ['Fonts',480],
-    ].map(([name,logical])=>({ name, logical, allocated: logical, files: 1 }));
-    const total = breakdown.reduce((n, item)=>n+item.logical,0);
-    const downloadsMap = { logical: total, allocated: total, free: 37000000000, capacity: 494000000000,
-      files: breakdown.length, directories: 1, samePool: true, skipped: 3, linked: 2, truncated: true,
-      rows: [{name:'Downloads', directory: true, files: breakdown.length, skipped: 0, logical: total, allocated: total, breakdown}],
-      space: { continuing: false, visible: total, cacheBytes:0, identified:total, unknown:457000000000-total,
-        additional:null, overlap:false, reasons:['Desktop','Documents'],volumes:[],cloud:0 }
+      ['Other files', 2680000000],
+      ['Documents', 318000000],
+      ['Pictures', 153000000],
+      ['Archives', 66100000],
+      ['Movies', 47000000],
+      ['Music', 20000],
+      ['Fonts', 480],
+    ].map(([name, logical]) => ({ name, logical, allocated: logical, files: 1 }));
+    const total = breakdown.reduce((n, item) => n + item.logical, 0);
+    const downloadsMap = {
+      logical: total,
+      allocated: total,
+      free: 37000000000,
+      capacity: 494000000000,
+      files: breakdown.length,
+      directories: 1,
+      samePool: true,
+      skipped: 3,
+      linked: 2,
+      truncated: true,
+      rows: [
+        { name: 'Downloads', directory: true, files: breakdown.length, skipped: 0, logical: total, allocated: total, breakdown },
+      ],
+      space: {
+        continuing: false,
+        visible: total,
+        cacheBytes: 0,
+        identified: total,
+        unknown: 457000000000 - total,
+        additional: null,
+        overlap: false,
+        reasons: ['Desktop', 'Documents'],
+        volumes: [],
+        cloud: 0,
+      },
     };
-    await page.route('**/call', route => route.request().postDataJSON().do === 'careSpace'
-      ? route.fulfill({ json: downloadsMap }) : route.fallback());
+    await page.route('**/call', (route) =>
+      route.request().postDataJSON().do === 'careSpace' ? route.fulfill({ json: downloadsMap }) : route.fallback(),
+    );
     await page.setViewportSize({ width: 1309, height: 914 });
     await page.reload();
     await page.getByRole('heading', { level: 1 }).waitFor();
@@ -796,26 +924,42 @@ const flows = {
     await page.keyboard.press('Enter');
     await active.getByRole('button', { name: 'Hide details' }).waitFor();
     assert.equal(await blocks.getByRole('button').count(), 6);
-    for (const [width, height] of [[1309, 914], [1024, 640], [1800, 1020]]) {
+    for (const [width, height] of [
+      [1309, 914],
+      [1024, 640],
+      [1800, 1020],
+    ]) {
       await page.setViewportSize({ width, height });
-      const issues = await blocks.evaluate(async canvas => {
+      const issues = await blocks.evaluate(async (canvas) => {
         await document.fonts.ready;
-        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
         const bounds = canvas.getBoundingClientRect();
-        const seen = [], issues = [];
+        const seen = [],
+          issues = [];
         for (const tile of canvas.querySelectorAll('button')) {
           const box = tile.getBoundingClientRect();
           const name = tile.getAttribute('aria-label');
-          const inside = (a, b) => a.top >= b.top - 1 && a.bottom <= b.bottom + 1 &&
-            a.left >= b.left - 1 && a.right <= b.right + 1;
+          const inside = (a, b) =>
+            a.top >= b.top - 1 && a.bottom <= b.bottom + 1 && a.left >= b.left - 1 && a.right <= b.right + 1;
           if (!inside(box, bounds) || box.width < 32 || box.height < 32) issues.push('Outside map: ' + name);
-          if (seen.some(r => Math.min(r.right, box.right) - Math.max(r.left, box.left) > 1 &&
-              Math.min(r.bottom, box.bottom) - Math.max(r.top, box.top) > 1)) issues.push('Overlap: ' + name);
+          if (
+            seen.some(
+              (r) =>
+                Math.min(r.right, box.right) - Math.max(r.left, box.left) > 1 &&
+                Math.min(r.bottom, box.bottom) - Math.max(r.top, box.top) > 1,
+            )
+          )
+            issues.push('Overlap: ' + name);
           seen.push(box);
           const face = tile.firstElementChild.getBoundingClientRect();
           for (const el of tile.querySelectorAll('bdi, small')) {
-            if (!inside(el.getBoundingClientRect(), face) || !el.clientHeight || el.scrollHeight > el.clientHeight + 1 ||
-                el.scrollWidth > el.clientWidth + 1) issues.push('Clipped: ' + el.textContent);
+            if (
+              !inside(el.getBoundingClientRect(), face) ||
+              !el.clientHeight ||
+              el.scrollHeight > el.clientHeight + 1 ||
+              el.scrollWidth > el.clientWidth + 1
+            )
+              issues.push('Clipped: ' + el.textContent);
           }
         }
         return issues;
@@ -892,7 +1036,9 @@ const flows = {
     await view().getByTestId('tool-tab-codes').click();
     await press('Load example');
     await view().getByTestId('code-image').waitFor();
-    await view().getByText(/468 px total/).waitFor();
+    await view()
+      .getByText(/468 px total/)
+      .waitFor();
     await press('Link or text');
     await view().locator('#u08-url').fill('Offline example');
     await view().getByTestId('code-image').waitFor();
@@ -966,7 +1112,10 @@ const flows = {
     // Strict invalid UTF-8 decoding reports error without silent replacement characters.
     await ws.getByTestId('b64-decode-btn').click();
     await input.fill('////');
-    await ws.getByTestId('transform-error').filter({ hasText: /not valid UTF-8/i }).waitFor();
+    await ws
+      .getByTestId('transform-error')
+      .filter({ hasText: /not valid UTF-8/i })
+      .waitFor();
     assert.equal(await ws.getByTestId('copy-output-btn').isDisabled(), true);
 
     // Restore original encode state and check separate drafts across merged modes.
@@ -1004,8 +1153,10 @@ const flows = {
     await ws.getByTestId('tool-tab-codes').click();
     await ws.getByTestId('mode-tab-batch').click();
     const csv = join(out, 'items.csv');
-    const labels = Array.from({ length: 10 }, (_, n) =>
-      (n === 2 || n === 5 ? '4006381333932' : '4006381333931') + ',Item ' + (n + 1) + ',1');
+    const labels = Array.from(
+      { length: 10 },
+      (_, n) => (n === 2 || n === 5 ? '4006381333932' : '4006381333931') + ',Item ' + (n + 1) + ',1',
+    );
     writeFileSync(csv, ['payload,label,copies', ...labels].join('\n'));
     const original = digest(csv);
     await answer(csv);
@@ -1021,11 +1172,15 @@ const flows = {
     await press('Export PDF…');
     await status.filter({ hasText: 'Saved 8 labels on 2 PDF pages. Excluded rows: 2.' }).waitFor();
     assert.equal(digest(csv), original);
-    const read = (n) => execFileSync('pdftotext', ['-f', n, '-l', n, pdf, '-']).toString().match(/Item \d+/g)?.sort();
-    assert.deepEqual(read('1'), ['Item 1','Item 2','Item 4','Item 5','Item 7','Item 8']);
-    assert.deepEqual(read('2'), ['Item 10','Item 9']);
+    const read = (n) =>
+      execFileSync('pdftotext', ['-f', n, '-l', n, pdf, '-'])
+        .toString()
+        .match(/Item \d+/g)
+        ?.sort();
+    assert.deepEqual(read('1'), ['Item 1', 'Item 2', 'Item 4', 'Item 5', 'Item 7', 'Item 8']);
+    assert.deepEqual(read('2'), ['Item 10', 'Item 9']);
     const crop = join(out, 'label');
-    execFileSync('pdftoppm', ['-png','-r','150','-singlefile','-x','0','-y','0','-W','620','-H','590',pdf,crop]);
+    execFileSync('pdftoppm', ['-png', '-r', '150', '-singlefile', '-x', '0', '-y', '0', '-W', '620', '-H', '590', pdf, crop]);
     await ws.getByTestId('mode-tab-create').click();
     await press('Load example');
     await ws.getByTestId('mode-tab-check').click();
@@ -1035,35 +1190,42 @@ const flows = {
 
     await ws.getByTestId('mode-tab-batch').click();
     await ws.getByLabel('Batch code type').selectOption('qr');
-    await ws.getByRole('combobox', {name:'Paper',exact:true}).selectOption('letter');
+    await ws.getByRole('combobox', { name: 'Paper', exact: true }).selectOption('letter');
     await ws.getByLabel('First slot').fill('6');
-    await ws.getByLabel('Batch records').fill(JSON.stringify([{payload:'https://example.test/',label:'Café',copies:2}]));
+    await ws.getByLabel('Batch records').fill(JSON.stringify([{ payload: 'https://example.test/', label: 'Café', copies: 2 }]));
     await ws.getByText('Page 1 of 2').waitFor();
-    const letter = join(out,'letter.pdf');
+    const letter = join(out, 'letter.pdf');
     await answer(letter);
     await press('Export PDF…');
-    await until(()=>existsSync(letter),'two pages on a partially used sheet');
-    assert.match(execFileSync('pdfinfo',[letter]).toString(),/Page size:\s+612 x 792 pts/);
-    assert.deepEqual(execFileSync('pdftotext',[letter,'-']).toString().trim().split(/\s+/),['Café','Café']);
+    await until(() => existsSync(letter), 'two pages on a partially used sheet');
+    assert.match(execFileSync('pdfinfo', [letter]).toString(), /Page size:\s+612 x 792 pts/);
+    assert.deepEqual(execFileSync('pdftotext', [letter, '-']).toString().trim().split(/\s+/), ['Café', 'Café']);
     // Cancel a substantial job after the worker starts. The old destination must remain intact.
-    const stopped = join(out,'cancelled.pdf');
-    writeFileSync(stopped,'keep this file');
-    const many = join(out,'many.json');
-    writeFileSync(many,JSON.stringify(Array.from({length:500},(_,i)=>({payload:'abc'.repeat(250)+i}))));
+    const stopped = join(out, 'cancelled.pdf');
+    writeFileSync(stopped, 'keep this file');
+    const many = join(out, 'many.json');
+    writeFileSync(many, JSON.stringify(Array.from({ length: 500 }, (_, i) => ({ payload: 'abc'.repeat(250) + i }))));
     await answer(many);
     await press('Open CSV or JSON…');
-    await status.filter({hasText:'Opened many.json'}).waitFor();
+    await status.filter({ hasText: 'Opened many.json' }).waitFor();
     await answer(stopped);
     await press('Export PDF…');
     await press('Cancel export');
-    await status.filter({hasText:'Cancelled'}).waitFor();
-    assert.equal(readFileSync(stopped,'utf8'),'keep this file');
+    await status.filter({ hasText: 'Cancelled' }).waitFor();
+    assert.equal(readFileSync(stopped, 'utf8'), 'keep this file');
     await press('Clear');
     await ws.getByTestId('tool-tab-logs-env').click();
     await ws.getByTestId('mode-tab-logs').click();
     const log = join(out, 'large.log');
-    writeFileSync(log, Buffer.from('\ufeffERROR start token=PRIVATE_TEST\r\n' +
-      ('INFO ' + 'x'.repeat(100) + '\n').repeat(12000) + 'ERROR café 📚 at end\n  at test\n', 'utf16le'));
+    writeFileSync(
+      log,
+      Buffer.from(
+        '\ufeffERROR start token=PRIVATE_TEST\r\n' +
+          ('INFO ' + 'x'.repeat(100) + '\n').repeat(12000) +
+          'ERROR café 📚 at end\n  at test\n',
+        'utf16le',
+      ),
+    );
     const before = digest(log);
     await answer(log);
     await press('Open');
@@ -1081,46 +1243,50 @@ const flows = {
     await answer(report);
     await press('Save all matches…');
     await status.filter({ hasText: 'Saved 2 masked events' }).waitFor();
-    const text = readFileSync(report,'utf8');
+    const text = readFileSync(report, 'utf8');
     assert.match(text, /ERROR start/);
     assert.match(text, /café 📚 at end\n  at test/);
     assert.doesNotMatch(text, /PRIVATE_TEST|INFO/);
-    assert.equal(digest(log),before);
-    writeFileSync(log,'changed');
+    assert.equal(digest(log), before);
+    writeFileSync(log, 'changed');
     await press('Next section');
     await status.filter({ hasText: 'file changed' }).waitFor();
 
     await ws.getByTestId('tool-tab-text').click();
     await ws.getByTestId('options-btn').click();
     await ws.getByLabel('Open text encoding').selectOption('windows-1252');
-    const legacy = join(out,'legacy.txt');
-    writeFileSync(legacy,Buffer.from([0x80,13,10,0x63,0x61,0x66,0xe9]));
+    const legacy = join(out, 'legacy.txt');
+    writeFileSync(legacy, Buffer.from([0x80, 13, 10, 0x63, 0x61, 0x66, 0xe9]));
     await answer(legacy);
     await press('Open');
-    await status.filter({hasText:'Windows-1252'}).waitFor();
+    await status.filter({ hasText: 'Windows-1252' }).waitFor();
     await ws.getByLabel('Save text encoding').selectOption('utf-16be');
-    const converted = join(out,'converted.txt');
+    const converted = join(out, 'converted.txt');
     await answer(converted);
     await press('Save input as…');
-    await until(()=>existsSync(converted),'save big-endian text');
-    assert.deepEqual(readFileSync(converted),Buffer.from('\ufeff€\r\ncafé','utf16le').swap16());
+    await until(() => existsSync(converted), 'save big-endian text');
+    assert.deepEqual(readFileSync(converted), Buffer.from('\ufeff€\r\ncafé', 'utf16le').swap16());
     await ws.getByLabel('Save text encoding').selectOption('iso-8859-1');
-    const untouched = join(out,'unchanged.txt');
-    writeFileSync(untouched,'preserved');
+    const untouched = join(out, 'unchanged.txt');
+    writeFileSync(untouched, 'preserved');
     await answer(untouched);
     await press('Save input as…');
-    await status.filter({hasText:'cannot be saved'}).waitFor();
-    assert.equal(readFileSync(untouched,'utf8'),'preserved');
-    await page.setViewportSize({width:1024,height:640});
-    await reachable(page,'file encoding options');
+    await status.filter({ hasText: 'cannot be saved' }).waitFor();
+    assert.equal(readFileSync(untouched, 'utf8'), 'preserved');
+    await page.setViewportSize({ width: 1024, height: 640 });
+    await reachable(page, 'file encoding options');
     await ws.getByTestId('tool-tab-codes').click();
     await ws.getByTestId('mode-tab-batch').click();
-    await reachable(page,'sheet controls');
+    await reachable(page, 'sheet controls');
   },
 
   async 'reviewed-ledger'({ page, answer, tool, choose, press, view, home, out }) {
-    const pdf = join(home, 'ledger.pdf'), xlsx = join(home, 'orders.xlsx');
-    execFileSync('python3', ['-I', '-c', `
+    const pdf = join(home, 'ledger.pdf'),
+      xlsx = join(home, 'orders.xlsx');
+    execFileSync('python3', [
+      '-I',
+      '-c',
+      `
 import sys, runpy
 from openpyxl import Workbook
 script, pdf, xlsx = sys.argv[1:]
@@ -1132,7 +1298,11 @@ rows[1][2] = '9007199254740999'
 for row in rows: sheet.active.append(row)
 sheet.active.append(['000009','', '9007199254740997', '', ''])
 sheet.save(xlsx)
-`, join(root, 'tests/fixtures/ledger.py'), pdf, xlsx]);
+`,
+      join(root, 'tests/fixtures/ledger.py'),
+      pdf,
+      xlsx,
+    ]);
     const before = [digest(pdf), digest(xlsx)];
     await tool('Choose tables in a PDF');
     await choose(pdf);
@@ -1154,7 +1324,11 @@ sheet.save(xlsx)
     await answer(report);
     await press('Save Excel workbook');
     await until(() => existsSync(report), 'exported Excel workbook');
-    const entries = JSON.parse(execFileSync('python3', ['-I', '-c', `
+    const entries = JSON.parse(
+      execFileSync('python3', [
+        '-I',
+        '-c',
+        `
 import json,sys
 from openpyxl import load_workbook
 book = load_workbook(sys.argv[1])
@@ -1162,7 +1336,10 @@ def records(name):
     rows = list(book[name].values)
     return [dict(zip(rows[0], row)) for row in rows[1:]]
 print(json.dumps(dict(exceptions=records('Exceptions'), matched=records('Matched'), decisions=records('Decisions'))))
-`, report]).toString());
+`,
+        report,
+      ]).toString(),
+    );
     assert.equal(entries.exceptions.length, 1);
     assert.equal(entries.exceptions[0].Key, '000009');
     assert.match(entries.exceptions[0]['Right Values'], /Column 3=9007199254740997/);
@@ -1196,8 +1373,8 @@ print(json.dumps(dict(exceptions=records('Exceptions'), matched=records('Matched
     await tab('Transform (0)');
     await view().getByLabel('Transform operation').selectOption('sort');
     await view().getByLabel('Target column').selectOption('Amount');
-    const checkpoint = page.waitForResponse((response) =>
-      response.url().endsWith('/call') && response.request().postDataJSON()?.do === 'keepReview',
+    const checkpoint = page.waitForResponse(
+      (response) => response.url().endsWith('/call') && response.request().postDataJSON()?.do === 'keepReview',
     );
     await press('Add step');
     const match = view().getByRole('button', { name: 'Match columns', exact: true });
@@ -1207,7 +1384,9 @@ print(json.dumps(dict(exceptions=records('Exceptions'), matched=records('Matched
     await page.getByRole('heading', { name: 'Changes that weren’t saved' }).waitFor();
     await page.getByRole('button', { name: /^Open .* with its changes$/ }).click();
     await view().getByRole('tab', { name: 'Transform (1)', exact: true }).waitFor();
-    await view().getByText(/Steps are unsaved/).waitFor();
+    await view()
+      .getByText(/Steps are unsaved/)
+      .waitFor();
     assert.equal(await match.isDisabled(), true, 'restart must not apply a queued sort');
     await press('Apply preview');
     await match.click();
@@ -1223,7 +1402,10 @@ print(json.dumps(dict(exceptions=records('Exceptions'), matched=records('Matched
     assert.equal(summary.changed, 1);
     assert.equal(entries.length, 2);
     const group = entries.find((e) => e.status === 'ambiguous');
-    assert.deepEqual(group.leftValues, [{ ID: '007', Amount: '10' }, { ID: '007', Amount: '20' }]);
+    assert.deepEqual(group.leftValues, [
+      { ID: '007', Amount: '10' },
+      { ID: '007', Amount: '20' },
+    ]);
     assert.deepEqual(group.rightValues, [{ ID: '007', Amount: '10' }]);
     const changed = entries.find((e) => e.status === 'changed');
     assert.deepEqual(changed.leftValues, [{ ID: '9007199254740993', Amount: '30' }]);
@@ -1231,8 +1413,13 @@ print(json.dumps(dict(exceptions=records('Exceptions'), matched=records('Matched
     assert.equal(digest(source), before);
     await tab('1. Open');
     await press('Paste cells into first table');
-    await page.getByRole('dialog', { name: 'Discard your transform steps?' }).getByRole('button', { name: 'Keep reviewing' }).click();
-    await view().getByText(/Steps are unsaved/).waitFor();
+    await page
+      .getByRole('dialog', { name: 'Discard your transform steps?' })
+      .getByRole('button', { name: 'Keep reviewing' })
+      .click();
+    await view()
+      .getByText(/Steps are unsaved/)
+      .waitFor();
     await press('Undo');
     assert.equal(await match.isDisabled(), true);
     assert.equal(await view().getByRole('tab', { name: '4. Save' }).isDisabled(), true);
@@ -1247,7 +1434,9 @@ print(json.dumps(dict(exceptions=records('Exceptions'), matched=records('Matched
     });
     await answer(recipe);
     await press('Load steps');
-    await view().getByText(/Steps loaded/).waitFor();
+    await view()
+      .getByText(/Steps loaded/)
+      .waitFor();
     await press('Apply preview');
     await view().getByLabel('Applied transform steps').waitFor();
     assert.equal(digest(source), before);
@@ -1292,7 +1481,10 @@ print(json.dumps(dict(exceptions=records('Exceptions'), matched=records('Matched
       .click();
     // The open picture comes along and is shown, until another one is chosen.
     await view().locator('canvas').first().waitFor();
-    assert.deepEqual(notices.filter((n) => /no longer available/.test(n)), []);
+    assert.deepEqual(
+      notices.filter((n) => /no longer available/.test(n)),
+      [],
+    );
     await view().getByRole('button', { name: 'Choose another image' }).click();
     await answer('portrait.jpg');
     await view().getByRole('button', { name: 'Choose a file' }).click();
@@ -1329,7 +1521,9 @@ print(json.dumps(dict(exceptions=records('Exceptions'), matched=records('Matched
     await lossless.click();
     assert.equal(await limit.inputValue(), '');
     await tab('Resize');
-    await view().getByRole('button', { name: /^Shop picture/ }).click();
+    await view()
+      .getByRole('button', { name: /^Shop picture/ })
+      .click();
     await tab('Export');
     assert.equal(await lossless.getAttribute('aria-checked'), 'true');
     await tab('Resize');
@@ -1399,14 +1593,19 @@ print(json.dumps(dict(exceptions=records('Exceptions'), matched=records('Matched
     await answer(photo);
     await tool('Resize image', 'Resize', 2);
     await view().getByLabel('Ready-made sizes').selectOption({ label: 'ID photo upload, 600 × 600 px JPG under 200 KB' });
-    await view().getByRole('radio', { name: /Add borders/ }).click();
+    await view()
+      .getByRole('radio', { name: /Add borders/ })
+      .click();
     await page.getByRole('button', { name: /^Save \d+ × \d+ for later$/ }).click();
     await page.getByLabel('Name for this size').fill('Visa portal');
     await page.getByRole('switch', { name: /^With format, size limit/ }).waitFor();
     await page.getByRole('button', { name: 'Save', exact: true }).click();
     await page.getByRole('button', { name: /Visa portal\s*600 × 600, JPG, up to 200 KB/ }).waitFor();
     await page.getByRole('button', { name: 'Reset' }).click();
-    await page.getByRole('button', { name: /Visa portal/ }).first().click();
+    await page
+      .getByRole('button', { name: /Visa portal/ })
+      .first()
+      .click();
     const save = page.getByRole('button', { name: 'Save a copy' });
     await page.waitForFunction(() => /600 × 600/.test(document.querySelector('.host .total')?.textContent ?? ''));
     await page.locator('.total').getByText(/KB/).waitFor({ timeout: 60000 });
@@ -1416,8 +1615,13 @@ print(json.dumps(dict(exceptions=records('Exceptions'), matched=records('Matched
     const facts = view().locator('.facts');
     await facts.getByText(/of the pixels differ, by [\d.]+ of 255 on average/).waitFor({ timeout: 60000 });
     for (const z of [100, 200, 400]) {
-      await view().getByRole('button', { name: `${z}%`, exact: true }).first().click();
-      await view().getByRole('button', { name: `${z}%`, exact: true, pressed: true }).waitFor();
+      await view()
+        .getByRole('button', { name: `${z}%`, exact: true })
+        .first()
+        .click();
+      await view()
+        .getByRole('button', { name: `${z}%`, exact: true, pressed: true })
+        .waitFor();
     }
     const both = view().locator('.compare').getByLabel('Picture area');
     // Moving one moves the other, even before the second has told that it came to the same place.
@@ -1442,7 +1646,10 @@ print(json.dumps(dict(exceptions=records('Exceptions'), matched=records('Matched
     await page.getByRole('button', { name: 'Edit', exact: true }).click();
 
     await page.getByRole('button', { name: 'Copy picture' }).click();
-    await until(async () => (await log()).some((l) => l.startsWith('picture 600 600 [255, 255, 255, 255]')), 'the picture is copied');
+    await until(
+      async () => (await log()).some((l) => l.startsWith('picture 600 600 [255, 255, 255, 255]')),
+      'the picture is copied',
+    );
     await page.getByRole('button', { name: 'Copy file' }).click();
     await until(async () => (await log()).some((l) => /^file .*phone-600x600\.jpg$/.test(l)), 'the file is copied');
 
@@ -1542,7 +1749,10 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     await steps.getByRole('button', { name: 'Open in Spreadsheet Studio' }).press('Enter');
     await page.locator('.host:visible [role=grid]').getByRole('gridcell').filter({ hasText: /\S/ }).first().waitFor();
     assert.deepEqual(readdirSync(out), [], 'the table reaches Spreadsheet Studio before saving');
-    await page.getByRole('button', { name: /^Back to / }).first().press('Enter');
+    await page
+      .getByRole('button', { name: /^Back to / })
+      .first()
+      .press('Enter');
     await saveAs('ledger.xlsx');
     await visit();
     await past.getByRole('region', { name: 'Today' }).waitFor();
@@ -1730,7 +1940,9 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     await page.getByRole('button', { name: 'Close survey.pdf' }).click();
     await tool('Page numbers');
     await answer('survey.pdf');
-    await view().getByRole('button', { name: /^Choose/ }).click();
+    await view()
+      .getByRole('button', { name: /^Choose/ })
+      .click();
     await view().getByRole('button', { name: 'Add numbers' }).click();
     await answer(join(out, 'numbered.pdf'));
     await view()
@@ -1786,7 +1998,10 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
             if (track.readyState === 'ended') return clearInterval(timer);
             if (writer.desiredSize <= 0) return;
             const frame = new VideoFrame(pixels, {
-              format: 'RGBA', codedWidth: c.width, codedHeight: c.height, timestamp: Math.round(performance.now() * 1000),
+              format: 'RGBA',
+              codedWidth: c.width,
+              codedHeight: c.height,
+              timestamp: Math.round(performance.now() * 1000),
             });
             try {
               await writer.write(frame);
@@ -1865,7 +2080,10 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     await view().getByRole('radio', { name: 'Record video' }).click();
     const state = view().getByTestId('recording-state');
     await view().getByRole('button', { name: 'Start recording' }).click();
-    await state.getByRole('status').filter({ hasText: /^Recording$/ }).waitFor();
+    await state
+      .getByRole('status')
+      .filter({ hasText: /^Recording$/ })
+      .waitFor();
     await state.getByRole('timer').waitFor();
     assert.equal(await state.getByRole('status').getByRole('timer').count(), 0);
     await page.waitForTimeout(2500);
@@ -1913,33 +2131,36 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     await answer(join(out, 'area.mp4'));
     await view().getByRole('button', { name: 'Save recording…' }).click();
     await until(() => existsSync(join(out, 'area.mp4')), 'the saved area recording', 100);
-    const heard = await page.evaluate(async (data) => {
-      const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
-      // Frames are read from the page's own player, which shows the file the application holds.
-      const player = document.querySelector('video[aria-label="The recording"]');
-      player.muted = true;
-      await player.play();
-      await new Promise((ok) => setTimeout(ok, 500));
-      const c = new OffscreenCanvas(player.videoWidth, player.videoHeight).getContext('2d');
-      c.drawImage(player, 0, 0);
-      const sound = await new OfflineAudioContext(1, 1, 48000).decodeAudioData(bytes.buffer);
-      const all = sound.getChannelData(0).subarray(24000, 72000);
-      // How loud one pitch is in one second of the decoded sound.
-      const at = (hertz) => {
-        const k = 2 * Math.cos((2 * Math.PI * hertz) / sound.sampleRate);
-        let a = 0,
-          b = 0;
-        for (const v of all) [a, b] = [v + k * a - b, a];
-        return Math.sqrt(a * a + b * b - k * a * b) / (all.length / 2);
-      };
-      return {
-        size: [player.videoWidth, player.videoHeight],
-        middle: [...c.getImageData(80, 30, 1, 1).data],
-        computer: at(440),
-        microphone: at(1000),
-        neither: at(2500),
-      };
-    }, readFileSync(join(out, 'area.mp4')).toString('base64'));
+    const heard = await page.evaluate(
+      async (data) => {
+        const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
+        // Frames are read from the page's own player, which shows the file the application holds.
+        const player = document.querySelector('video[aria-label="The recording"]');
+        player.muted = true;
+        await player.play();
+        await new Promise((ok) => setTimeout(ok, 500));
+        const c = new OffscreenCanvas(player.videoWidth, player.videoHeight).getContext('2d');
+        c.drawImage(player, 0, 0);
+        const sound = await new OfflineAudioContext(1, 1, 48000).decodeAudioData(bytes.buffer);
+        const all = sound.getChannelData(0).subarray(24000, 72000);
+        // How loud one pitch is in one second of the decoded sound.
+        const at = (hertz) => {
+          const k = 2 * Math.cos((2 * Math.PI * hertz) / sound.sampleRate);
+          let a = 0,
+            b = 0;
+          for (const v of all) [a, b] = [v + k * a - b, a];
+          return Math.sqrt(a * a + b * b - k * a * b) / (all.length / 2);
+        };
+        return {
+          size: [player.videoWidth, player.videoHeight],
+          middle: [...c.getImageData(80, 30, 1, 1).data],
+          computer: at(440),
+          microphone: at(1000),
+          neither: at(2500),
+        };
+      },
+      readFileSync(join(out, 'area.mp4')).toString('base64'),
+    );
     assert.deepEqual(heard.size, [160, 60]);
     assert.ok(heard.middle[0] > 180 && heard.middle[1] < 80, JSON.stringify(heard));
     assert.ok(heard.computer > 0.1 && heard.microphone > 0.1 && heard.neither < 0.02, JSON.stringify(heard));
@@ -2688,8 +2909,15 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
       await until(() => done().length === n, `${n} documents`, 60000);
       const all = done().map((f) => join(made, f));
       const count = (f) => all.filter(f).length;
-      assert.equal(count((f) => /jpeg/.test(execFileSync('pdfimages', ['-list', f]).toString())), n / 2, 'the picture is there');
-      assert.equal(count((f) => /Cherry[^]*Plum/.test(execFileSync('pdftotext', ['-layout', f, '-']).toString())), n / 2);
+      assert.equal(
+        count((f) => /jpeg/.test(execFileSync('pdfimages', ['-list', f]).toString())),
+        n / 2,
+        'the picture is there',
+      );
+      assert.equal(
+        count((f) => /Cherry[^]*Plum/.test(execFileSync('pdftotext', ['-layout', f, '-']).toString())),
+        n / 2,
+      );
     };
     await good(2);
     await side.getByRole('button', { name: 'Save as recipe' }).click();
@@ -2750,7 +2978,10 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     const consent = side.getByRole('checkbox', { name: /Replace the listed files/ });
     const copy = side.getByRole('button', { name: 'Copy 12 files' });
     await consent.waitFor();
-    await page.getByRole('list', { name: 'Files at the destination' }).getByText(/photo 3[.]raw/).waitFor();
+    await page
+      .getByRole('list', { name: 'Files at the destination' })
+      .getByText(/photo 3[.]raw/)
+      .waitFor();
     assert.ok(await copy.isDisabled(), 'replacement requires explicit consent');
     await consent.check();
     await policy.selectOption('skip');
@@ -2761,7 +2992,10 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     await consent.check();
     writeFileSync(target, 'after!');
     await copy.click();
-    await until(async () => (await consent.isVisible()) && !(await consent.isChecked()), 'changed destination needs another review');
+    await until(
+      async () => (await consent.isVisible()) && !(await consent.isChecked()),
+      'changed destination needs another review',
+    );
     assert.equal(readFileSync(target, 'utf8'), 'after!');
     assert.ok(await copy.isDisabled());
     await consent.check();
@@ -3257,11 +3491,14 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
   /** A missing language keeps its place, files are tried before they are kept, and nothing else stands in. */
   async languages({ page, answer, shot, out, post, tool, choose, press, view, told }) {
     const model = ['/usr/share/tesseract-ocr/5', '/opt/homebrew/share', '/usr/local/share']
-      .map((dir) => join(dir, 'tessdata/por.traineddata')).find((file) => existsSync(file));
+      .map((dir) => join(dir, 'tessdata/por.traineddata'))
+      .find((file) => existsSync(file));
     assert.ok(model, 'this flow needs the Portuguese model of the system');
     const { installed, models } = await post('/call', { do: 'languages' });
-    const missing = models.filter((m) =>
-      m.kind === 'language' && m.files.length && !installed.some((i) => i.id === m.id) && !['eng', 'ben', 'por'].includes(m.id));
+    const missing = models.filter(
+      (m) =>
+        m.kind === 'language' && m.files.length && !installed.some((i) => i.id === m.id) && !['eng', 'ben', 'por'].includes(m.id),
+    );
     const first = missing.find((m) => m.id === 'cym') ?? missing[0];
     const second = missing.find((m) => m.id === 'gle' && m !== first) ?? missing.find((m) => m !== first);
     assert.ok(first && second, 'two absent OCR models are needed for missing-language checks');
@@ -3278,7 +3515,9 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     await press('Recognise text');
     await view().getByText(`Text recognition for ${first.name} isn’t installed`).waitFor();
     await press('Back to settings');
-    await view().getByRole('button', { name: `Remove ${first.name}` }).click();
+    await view()
+      .getByRole('button', { name: `Remove ${first.name}` })
+      .click();
     const add = view().getByRole('searchbox', { name: 'Add a language' });
     await add.fill('bangla');
     await page.keyboard.press('Enter');
@@ -3822,7 +4061,8 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     for (let i = 0; i < 20; i++) await page.keyboard.press('ControlOrMeta+z');
     await until(async () => (await text.inputValue()).replaceAll('\n', '\r\n') === before.toString(), 'everything is taken back');
     await view().getByText('Saved', { exact: true }).waitFor();
-    for (let i = 0; i < 20 && !/Hello/.test(await text.inputValue()); i++) await page.keyboard.press(process.platform === 'darwin' ? 'Meta+Shift+z' : 'ControlOrMeta+y');
+    for (let i = 0; i < 20 && !/Hello/.test(await text.inputValue()); i++)
+      await page.keyboard.press(process.platform === 'darwin' ? 'Meta+Shift+z' : 'ControlOrMeta+y');
 
     // Letters put together by an input method come as one step, and nothing disturbs them before that.
     const ime = await page.context().newCDPSession(page),
@@ -3951,10 +4191,19 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     writeFileSync(join(home, 'handed.markdown'), '# Handed over\n');
     await drop(join(home, 'handed.markdown'));
     await view().getByRole('document').getByRole('heading', { name: 'Handed over' }).waitFor();
-    assert.equal(await page.getByRole('navigation', { name: 'Open work' }).getByRole('button', { name: /^Switch to (handed|copy)/ }).count(), 2);
+    assert.equal(
+      await page
+        .getByRole('navigation', { name: 'Open work' })
+        .getByRole('button', { name: /^Switch to (handed|copy)/ })
+        .count(),
+      2,
+    );
     // Only a drop asks to insert a picture into the note. Opening it from the system gets a separate tab.
     await drop('valley.png');
-    await page.getByRole('dialog', { name: 'Put this picture beside the document?' }).getByRole('button', { name: 'Cancel' }).click();
+    await page
+      .getByRole('dialog', { name: 'Put this picture beside the document?' })
+      .getByRole('button', { name: 'Cancel' })
+      .click();
     const sheet = join(home, 'Test #1.CSV');
     writeFileSync(sheet, 'Name,Count\nPine,3\n');
     await post('/open', [join(fx, 'valley.png'), sheet, join(fx, 'survey.pdf')]);
@@ -4408,7 +4657,13 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     }
     await live.getByText(/wasn’t found/).waitFor();
     await page.waitForTimeout(300);
-    assert.equal(await view().locator('.source').evaluate((e) => e.scrollTop), 0, 'the source stays where it was');
+    assert.equal(
+      await view()
+        .locator('.source')
+        .evaluate((e) => e.scrollTop),
+      0,
+      'the source stays where it was',
+    );
     await shot('md-missing');
     await answer(join(home, 'notes', 'pictures', 'hills.jpg'));
     await live.getByRole('button', { name: 'Relink…' }).click();
@@ -4460,10 +4715,7 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
 
     // The look is remembered.
     await view().getByRole('button', { name: 'How it looks' }).click();
-    await view()
-      .locator('.look')
-      .getByText('Dim other paragraphs', { exact: true })
-      .click();
+    await view().locator('.look').getByText('Dim other paragraphs', { exact: true }).click();
     await shot('md-look');
     await until(async () => (await view().locator('.source.focusing').count()) === 1, 'other paragraphs are dimmed');
     await view().getByRole('button', { name: 'Only the text' }).click();
@@ -4483,7 +4735,13 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     await studio();
     await view().getByRole('heading', { name: 'Markdown Studio' }).waitFor();
     await studio();
-    assert.equal(await page.getByRole('navigation', { name: 'Open work' }).getByRole('button', { name: 'Switch to Markdown Studio' }).count(), 1);
+    assert.equal(
+      await page
+        .getByRole('navigation', { name: 'Open work' })
+        .getByRole('button', { name: 'Switch to Markdown Studio' })
+        .count(),
+      1,
+    );
     await page.getByRole('navigation', { name: 'Open work' }).getByRole('button', { name: 'Switch to first.md' }).click();
 
     // A link leads to the document beside this one.
@@ -4584,7 +4842,10 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
       await other.waitFor({ state: 'hidden' });
       assert.ok(readFileSync(join(home, name)).toString('latin1').startsWith(start), name);
     }
-    const entries = execFileSync('unzip', ['-Z1', join(home, 'harvest.zip')]).toString().trim().split(/\r?\n/);
+    const entries = execFileSync('unzip', ['-Z1', join(home, 'harvest.zip')])
+      .toString()
+      .trim()
+      .split(/\r?\n/);
     const hills = entries.find((n) => n.endsWith('hills.jpg'));
     assert.ok(hills);
     assert.deepEqual(execFileSync('unzip', ['-p', join(home, 'harvest.zip'), hills]), readFileSync(picture));
@@ -5060,8 +5321,7 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
       await page.keyboard.press('Tab');
       reached.add(
         await page.evaluate(
-          () =>
-            document.activeElement?.getAttribute('aria-label')?.trim() || document.activeElement?.textContent?.trim(),
+          () => document.activeElement?.getAttribute('aria-label')?.trim() || document.activeElement?.textContent?.trim(),
         ),
       );
       if (i === 8) await shot('focus');
@@ -5073,7 +5333,13 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
   },
   /** Every bar of tools: icons alone in a small window, each name beside its icon in a large one, and never cut off. */
   async 'tool-bars'({ page, answer, shot, tool, view, studio, choose, press }) {
-    const sizes = [[900, 600], [1024, 640], [1280, 800], [1512, 900], [1720, 1000]];
+    const sizes = [
+      [900, 600],
+      [1024, 640],
+      [1280, 800],
+      [1512, 900],
+      [1720, 1000],
+    ];
     const check = async (what, bars, row = true) => {
       const named = [];
       for (const [width, height] of sizes) {
@@ -5081,20 +5347,29 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
         await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
         const found = await view().evaluate((host) => {
           const shown = (e) => e.getClientRects().length > 0;
-          return [...host.querySelectorAll('[class*="fit-"]')].filter((bar) => shown(bar) && bar.querySelector('.bar-word')).map((bar) => {
-            const edge = bar.getBoundingClientRect();
-            return {
-              rows: new Set([...bar.querySelectorAll('button')].filter(shown).filter((e) => !e.closest('.menu')).map((e) => Math.round((e.getBoundingClientRect().top + e.getBoundingClientRect().bottom) / 12))).size,
-              cut: [...bar.querySelectorAll('button')].filter(shown).filter((e) => e.getBoundingClientRect().right > edge.right + 1).length,
-              tools: [...bar.querySelectorAll('button:has(.bar-word)')].filter(shown).map((e) => ({
-                name: e.getAttribute('aria-label') ?? '',
-                hint: e.title,
-                icon: [...e.querySelectorAll('svg')].some(shown),
-                word: [...e.querySelectorAll('span.bar-word')].some(shown),
-                weight: getComputedStyle(e).fontWeight,
-              })),
-            };
-          });
+          return [...host.querySelectorAll('[class*="fit-"]')]
+            .filter((bar) => shown(bar) && bar.querySelector('.bar-word'))
+            .map((bar) => {
+              const edge = bar.getBoundingClientRect();
+              return {
+                rows: new Set(
+                  [...bar.querySelectorAll('button')]
+                    .filter(shown)
+                    .filter((e) => !e.closest('.menu'))
+                    .map((e) => Math.round((e.getBoundingClientRect().top + e.getBoundingClientRect().bottom) / 12)),
+                ).size,
+                cut: [...bar.querySelectorAll('button')]
+                  .filter(shown)
+                  .filter((e) => e.getBoundingClientRect().right > edge.right + 1).length,
+                tools: [...bar.querySelectorAll('button:has(.bar-word)')].filter(shown).map((e) => ({
+                  name: e.getAttribute('aria-label') ?? '',
+                  hint: e.title,
+                  icon: [...e.querySelectorAll('svg')].some(shown),
+                  word: [...e.querySelectorAll('span.bar-word')].some(shown),
+                  weight: getComputedStyle(e).fontWeight,
+                })),
+              };
+            });
         });
         assert.equal(found.length, bars, `${what} at ${width}px`);
         for (const { cut, rows, tools } of found) {
@@ -5139,20 +5414,30 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     await check('json-studio', 1);
     await view().getByTestId('tool-tab-utilities').click();
     await check('developer', 1);
-    await view().getByRole('tab', { name: /Email Sandbox/ }).click();
+    await view()
+      .getByRole('tab', { name: /Email Sandbox/ })
+      .click();
     await view().getByRole('searchbox', { name: 'Search emails' }).waitFor();
     // This screen shows icons alone at every size, so each needs a name and a hint.
     for (const [width, height] of sizes) {
       await page.setViewportSize({ width, height });
       await page.waitForTimeout(150);
       for (const bar of ['.mail-nav', '.mail-tools']) {
-        const { edge, tools } = await view().locator(bar).evaluate((host) => ({
-          edge: host.getBoundingClientRect().right,
-          tools: [...host.querySelectorAll('button')].map((e) => {
-            const at = e.getBoundingClientRect();
-            return { name: e.getAttribute('aria-label') ?? '', hint: e.title, icon: !!e.querySelector('svg'), right: at.right, middle: Math.round((at.top + at.bottom) / 12) };
-          }),
-        }));
+        const { edge, tools } = await view()
+          .locator(bar)
+          .evaluate((host) => ({
+            edge: host.getBoundingClientRect().right,
+            tools: [...host.querySelectorAll('button')].map((e) => {
+              const at = e.getBoundingClientRect();
+              return {
+                name: e.getAttribute('aria-label') ?? '',
+                hint: e.title,
+                icon: !!e.querySelector('svg'),
+                right: at.right,
+                middle: Math.round((at.top + at.bottom) / 12),
+              };
+            }),
+          }));
         assert.ok(tools.length >= 4, `email: ${bar} is missing tools at ${width}px`);
         assert.equal(new Set(tools.map((t) => t.middle)).size, 1, `email: ${bar} takes a second row at ${width}px`);
         for (const t of tools) {
@@ -5173,7 +5458,10 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
   },
 
   async 'small-window'({ page, answer, shot, tool, view }) {
-    for (const [width, height] of [[1440, 900], [900, 600]]) {
+    for (const [width, height] of [
+      [1440, 900],
+      [900, 600],
+    ]) {
       await page.setViewportSize({ width, height });
       await page.getByRole('button', { name: 'All tools' }).first().click();
       await page.locator('.tool-item').first().waitFor();
@@ -5237,23 +5525,39 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     assert.ok(add.y + add.height <= box.y + box.height, 'the button hangs out of the file area');
     // The tab that was just opened is on screen, and the keyboard goes on in it.
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
-    for (const name of ['Compress PDF', 'Check document', 'Compress image', 'Scan from a device', 'Copy files safely', 'Build a form', 'Compare documents', 'Prepare for upload', 'Clean before sharing']) await tool(name);
+    for (const name of [
+      'Compress PDF',
+      'Check document',
+      'Compress image',
+      'Scan from a device',
+      'Copy files safely',
+      'Build a form',
+      'Compare documents',
+      'Prepare for upload',
+      'Clean before sharing',
+    ])
+      await tool(name);
     await page.waitForTimeout(300);
     const [row, last] = [
       await page.getByRole('navigation', { name: 'Open work' }).boundingBox(),
-      await page.getByRole('navigation', { name: 'Open work' }).getByRole('button', { name: 'Switch to Clean before sharing' }).boundingBox(),
+      await page
+        .getByRole('navigation', { name: 'Open work' })
+        .getByRole('button', { name: 'Switch to Clean before sharing' })
+        .boundingBox(),
     ];
     assert.ok(last.x >= row.x && last.x + last.width <= row.x + row.width + 1, 'the open tab is out of sight');
     assert.equal(await page.evaluate(() => document.activeElement?.id), 'main');
   },
 
   async 'email-sandbox'({ page, shot, tool, view, log }) {
-    const basePort = 30000 + (Number(process.env.FF_PORT) || 4820) % 10000;
+    const basePort = 30000 + ((Number(process.env.FF_PORT) || 4820) % 10000);
     const smtpPort = basePort + 100;
     const apiPort = basePort + 101;
     await page.setViewportSize({ width: 1280, height: 800 });
     await tool('Developer Tools');
-    await view().getByRole('tab', { name: /Email Sandbox/ }).click();
+    await view()
+      .getByRole('tab', { name: /Email Sandbox/ })
+      .click();
     // The state is read from the service first.
     await view().getByTestId('mail-status').filter({ hasText: 'Stopped' }).waitFor();
     assert.match(await view().getByTestId('mail-smtp-status').innerText(), /SMTP: Stopped/);
@@ -5276,11 +5580,13 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
 
     // Start capture and send two synthetic sample emails.
     await view().getByTestId('mail-start-stop').click();
-    await page.waitForFunction(
-      () => document.querySelector('[data-testid="mail-smtp-status"]')?.textContent?.includes('Running'),
+    await page.waitForFunction(() =>
+      document.querySelector('[data-testid="mail-smtp-status"]')?.textContent?.includes('Running'),
     );
     await view().getByTestId('mail-send-sample').click();
-    await view().getByText(/Sample captured/).waitFor();
+    await view()
+      .getByText(/Sample captured/)
+      .waitFor();
     await view().getByTestId('mail-send-sample').click();
     await view().getByRole('button', { name: /Inbox/ }).click();
     await page.waitForFunction(() => document.querySelectorAll('.mail-row').length >= 2);
@@ -5309,13 +5615,13 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     assert.ok((await panel.boundingBox()).width > previous.width);
     assert.ok(await view().getByTestId('mail-compare-widths').isChecked());
     assert.equal(await frame.count(), 2);
-    assert.ok(await frame.first().isVisible() && await frame.last().isVisible());
+    assert.ok((await frame.first().isVisible()) && (await frame.last().isVisible()));
     await shot('email-sandbox-expanded');
     await view().getByRole('button', { name: 'Restore workspace' }).click();
     assert.equal((await panel.boundingBox()).width, previous.width);
     assert.ok(await view().getByTestId('mail-compare-widths').isChecked());
     assert.equal(await frame.count(), 2);
-    assert.ok(await frame.first().isVisible() && await frame.last().isVisible());
+    assert.ok((await frame.first().isVisible()) && (await frame.last().isVisible()));
     for (const tab of ['text', 'html', 'headers', 'raw', 'checks', 'spam', 'tools', 'preview']) {
       await view().getByTestId(`mail-detail-tab-${tab}`).click();
     }
@@ -5360,10 +5666,14 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
       socket.on('error', fail);
     });
     await view().locator('.mail-row-main', { hasText: 'Confirm your address' }).first().click();
-    const opened = async () => (await log()).filter((l) => l.startsWith('link ') || l.startsWith('lookup ') || l.startsWith('visit '));
+    const opened = async () =>
+      (await log()).filter((l) => l.startsWith('link ') || l.startsWith('lookup ') || l.startsWith('visit '));
     // Links stay strictly copy-only and never open a browser or trigger DNS/network calls.
     await view().getByRole('button', { name: 'Copy link: Confirm', exact: true }).click();
-    await page.getByText(/Copied/i).first().waitFor();
+    await page
+      .getByText(/Copied/i)
+      .first()
+      .waitFor();
     await view().getByRole('button', { name: 'Copy link: https://example.org/login' }).click();
     await page.getByText('This link goes somewhere else').waitFor();
     await page.getByRole('button', { name: 'Copy target' }).click();
@@ -5373,10 +5683,15 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     await shot('email-sandbox-links');
     const cutOff = await view()
       .locator('.detail-tabs')
-      .evaluate((e) => [...e.children].filter((t) => t.getBoundingClientRect().right > e.getBoundingClientRect().right + 1).length);
+      .evaluate(
+        (e) => [...e.children].filter((t) => t.getBoundingClientRect().right > e.getBoundingClientRect().right + 1).length,
+      );
     assert.equal(cutOff, 0, 'every tab of an email is in view');
 
-    await view().getByTestId('mail-files').getByRole('button', { name: /Preview/ }).click();
+    await view()
+      .getByTestId('mail-files')
+      .getByRole('button', { name: /Preview/ })
+      .click();
     const stage = page.getByTestId('mail-attachment-stage');
     await stage.locator('img').waitFor();
     for (const [width, height] of [
@@ -5385,7 +5700,10 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
     ]) {
       await page.setViewportSize({ width, height });
       await until(
-        () => stage.evaluate((e) => e.scrollWidth <= e.clientWidth && e.scrollHeight <= e.clientHeight && e.clientWidth > innerWidth * 0.8),
+        () =>
+          stage.evaluate(
+            (e) => e.scrollWidth <= e.clientWidth && e.scrollHeight <= e.clientHeight && e.clientWidth > innerWidth * 0.8,
+          ),
         `the page fits at ${width}`,
       );
     }
@@ -5433,8 +5751,8 @@ d = np.abs(a - b); print(a.shape == b.shape, d.mean() < 1.5, (np.maximum(a[..., 
 
     // Stop sandbox cleanly.
     await view().getByTestId('mail-start-stop').click();
-    await page.waitForFunction(
-      () => document.querySelector('[data-testid="mail-smtp-status"]')?.textContent?.includes('Stopped'),
+    await page.waitForFunction(() =>
+      document.querySelector('[data-testid="mail-smtp-status"]')?.textContent?.includes('Stopped'),
     );
   },
 };
@@ -5541,6 +5859,7 @@ const expected = `
   studio-budget workbook-edit workbook-fill workbook-layout workbook-live-layout workbook-million sheet-window spreadsheet-calculate spreadsheet-compare spreadsheet-print spreadsheet-repeat spreadsheet-rules spreadsheet-summary spreadsheet-tidy spreadsheet-visible
   document-formatting document-letter document-letters document-random document-review document-runs document-search document-writing linked-places linked-table notes-finished notes-import notes-order notes-share old-profile quick-note reminder-restart send-to studio-design studio-starts studios-together weekly-plan workspace-opening
   feature-fixtures api-keyboard answer-sheet api-answers api-first api-project api-run api-full-run api-workflow workspace-keys
+  document-sections note-files spreadsheet-ticks spreadsheet-groups spreadsheet-pages spreadsheet-pictures spreadsheet-table spreadsheet-views spreadsheet-slicers spreadsheet-number spreadsheet-settings
 `
   .trim()
   .split(/\s+/);

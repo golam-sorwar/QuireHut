@@ -199,7 +199,7 @@ fieldset {
 }
 legend {
   font-weight: 600;
-  margin-bottom: 10px;
+  margin-bottom: 8px;
 }
 label {
   display: grid;

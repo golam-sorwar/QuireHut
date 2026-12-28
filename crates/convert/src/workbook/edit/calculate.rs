@@ -26,7 +26,7 @@ struct Values {
 fn bad() -> FfError {
     FfError::invalid("Check the formula, its arguments and its cell references.")
 }
-fn import_strings(book: &mut Book) -> Result<Vec<String>> {
+pub(super) fn import_strings(book: &mut Book) -> Result<Vec<String>> {
     let Some(path) = book
         .rels
         .values()
@@ -39,7 +39,7 @@ fn import_strings(book: &mut Book) -> Result<Vec<String>> {
     let doc = tree(&src)?;
     Ok(doc.root_element().kids("si").map(inline_text).collect())
 }
-fn inline_text(n: El) -> String {
+pub(super) fn inline_text(n: El) -> String {
     n.descendants()
         .filter(|c| {
             c.is_element() && c.tag_name().name() == "t" && !c.ancestors().any(|a| a.tag_name().name() == "rPh")

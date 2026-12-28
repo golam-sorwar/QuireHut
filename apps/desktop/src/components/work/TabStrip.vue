@@ -123,8 +123,8 @@ function onKeydown(event: KeyboardEvent) {
   min-width: 0;
 }
 .tab-strip.underline {
-  gap: 14px;
-  padding: 0 14px;
+  gap: 12px;
+  padding: 0 12px;
   border-bottom: 1px solid var(--line);
   overflow-x: auto;
   scrollbar-width: thin;
@@ -138,7 +138,7 @@ function onKeydown(event: KeyboardEvent) {
   flex: none;
 }
 .tab-strip.underline .tab-item {
-  padding: 6px 1px 9px;
+  padding: 8px 1px 8px;
   border: 0;
   border-bottom: 2px solid transparent;
   border-radius: 0;
@@ -165,9 +165,9 @@ function onKeydown(event: KeyboardEvent) {
   border-radius: 4px;
 }
 .tab-badge {
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1;
-  padding: 2px 6px;
+  padding: 2px 4px;
   border-radius: 999px;
   background: var(--sunken);
   color: var(--muted);

@@ -35,6 +35,15 @@ describe('words of a line as they are read', () => {
       [' c', 'strong'],
     ]);
   });
+  it('reads raised and lowered words, also inside of each other', () => {
+    expect(looks('x<sup>2</sup> H<sub>**2**</sub>O')).toEqual([
+      ['x', ''],
+      ['2', 'sup'],
+      [' H', ''],
+      ['2', 'sub+strong'],
+      ['O', ''],
+    ]);
+  });
   it('leaves what is no pair as it is written', () => {
     for (const s of [
       '2 * 3 * 4',
@@ -45,6 +54,8 @@ describe('words of a line as they are read', () => {
       '[](empty)',
       '`one',
       '<u></u>',
+      '<sup>1',
+      '<sup>1</sub>',
       '~a~',
       '$a*b*c$',
       '<b>x</b>',
@@ -87,6 +98,8 @@ describe('words of a line as they are read', () => {
       '](b "c")',
       '<u>',
       '</u>',
+      '<sup>',
+      '</sup>',
       '<br>',
       '<https://a.b>',
       '\\',
@@ -123,7 +136,23 @@ describe('words of a line as they are read', () => {
   });
   it('reads a very long line quickly, also when it is written to take long', () => {
     const start = performance.now();
-    for (const bit of ['[', '[[', '`[', '[`', '[[a', '[*', '<u>', '<u></u', '`>[<a ', '![', '<!--', '*a**', '$']) {
+    for (const bit of [
+      '[',
+      '[[',
+      '`[',
+      '[`',
+      '[[a',
+      '[*',
+      '<u>',
+      '<u></u',
+      '<sup>',
+      '<sup></sup',
+      '`>[<a ',
+      '![',
+      '<!--',
+      '*a**',
+      '$',
+    ]) {
       const s = bit.repeat(Math.floor(19_990 / bit.length));
       expect(serialize(parse(s)) === s, bit).toBe(true);
     }

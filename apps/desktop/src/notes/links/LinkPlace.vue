@@ -92,7 +92,7 @@ async function add() {
 </template>
 <style scoped>
 form {
-  gap: 14px;
+  gap: 12px;
 }
 .name {
   overflow-wrap: anywhere;

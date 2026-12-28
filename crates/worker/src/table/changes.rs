@@ -1,3 +1,4 @@
+mod pictures;
 use super::*;
 use ff_convert::workbook::{
     edit::{self, Figure},
@@ -15,8 +16,12 @@ pub(super) struct Book {
     revision: u64,
     filling: Option<Fill>,
     stages: Vec<Stage>,
+    /// What formulas show in a workbook that is calculated by hand.
+    held: held::Held,
     /// How many stages the last saved copy had.
     saved_stages: usize,
+    /// The bytes of new pictures, which the steps only name.
+    media: edit::Media,
 }
 /// A working copy with every change up to a new sheet. The new sheet is a real one in it, so it can be used like
 /// any other. Undo goes back to the copy before.
@@ -453,6 +458,7 @@ impl Layer {
         let view = p["view"] == true;
         let mut replacements = Vec::with_capacity(edits.len());
         let mut seen = HashSet::new();
+        let mut typed = vec![];
         for change in edits {
             let (r, c) = coord(change)?;
             let key = if view {
@@ -470,6 +476,7 @@ impl Layer {
             if let (Some(kind), value) = (change["kind"].as_str(), change["value"].as_str().unwrap_or("")) {
                 if !again {
                     a.store.check_typed(at.0, at.1, kind, value)?;
+                    typed.push(((at.0 + 1, at.1 + 1), kind, value, replacements.len()));
                 }
             }
             if change["kind"].is_string() {
@@ -525,6 +532,12 @@ impl Layer {
             }
             replacements.push((key, Some(entry)));
         }
+        let headings: Vec<_> = typed.iter().map(|&(at, kind, value, _)| (at, kind, value)).collect();
+        for i in a.store.headings_typed(&headings)? {
+            if let Some(entry) = &mut replacements[typed[i].3].1 {
+                entry["kind"] = json!("text");
+            }
+        }
         Ok(Delta {
             version,
             replacements,
@@ -543,16 +556,16 @@ fn sync_active_layout(a: &mut Active, steps: &[Value]) -> Result<()> {
     } else {
         a.store.apply_live_layout(steps)?;
     }
-    a.cols = (0..a.store.columns())
-        .filter(|c| !a.store.hidden_columns().contains(&(c + 1)))
-        .collect();
+    // A folded group can hide very many rows.
+    let columns: HashSet<_> = a.store.hidden_columns().iter().copied().collect();
+    a.cols = (0..a.store.columns()).filter(|c| !columns.contains(&(c + 1))).collect();
     a.order = (0..a.store.rows() as u32)
         .filter(|&r| !a.store.hides_row(r as usize + 1))
         .collect();
     a.heading = heading_rows(&a.order, a.store.heading());
     Ok(())
 }
-fn excel(a: &Active) -> bool {
+pub(super) fn excel(a: &Active) -> bool {
     matches!(a.store.summary().kind.as_str(), "xlsx" | "xlsm")
 }
 /// The chart that fits the chosen cells best, or the filled cells around a single one.
@@ -747,10 +760,77 @@ fn adds(step: &Value) -> bool {
 /// Steps that are written into the working copy at once, so the screen shows what the file says.
 fn settles(step: &Value) -> bool {
     match step["op"].as_str() {
-        Some("dataCheck" | "clearRules" | "name" | "columnWidths" | "pageSetup" | "protect") => true,
+        Some(
+            "dataCheck" | "clearRules" | "name" | "columnWidths" | "pageSetup" | "protect" | "group" | "view"
+            | "calcMode",
+        ) => true,
+        Some("table" | "changeTable" | "dropTable") => true,
         Some("colourRule") => !matches!(step["kind"].as_str(), Some("less" | "greater" | "contains")),
         _ => false,
     }
+}
+/// The filled cells around one, up to the next empty row and column, without the titles above them. Rows and columns are counted from one.
+fn filled_around(s: &Store, row: usize, column: usize) -> (usize, usize, usize, usize) {
+    let filled = |r: usize, c: usize| r <= s.rows() && c <= s.columns() && !s.raw(r - 1, c - 1).trim().is_empty();
+    let (mut a, mut b, mut c, mut d) = (row, column, row, column);
+    loop {
+        let before = (a, b, c, d);
+        let line = |r: usize| (b.saturating_sub(1).max(1)..=d + 1).any(|k| filled(r, k));
+        while a > 1 && line(a - 1) {
+            a -= 1;
+        }
+        while line(c + 1) {
+            c += 1;
+        }
+        let side = |k: usize| (a.saturating_sub(1).max(1)..=c + 1).any(|r| filled(r, k));
+        while b > 1 && side(b - 1) {
+            b -= 1;
+        }
+        while side(d + 1) {
+            d += 1;
+        }
+        if before == (a, b, c, d) {
+            // Titles above the headings stand alone in their rows.
+            let lone = |r: &usize| (b..=d).filter(|&k| filled(*r, k)).count() == 1;
+            a = (a..=row).find(|r| !lone(r)).unwrap_or(a);
+            return (a, b, c, d);
+        }
+    }
+}
+/// A step for a table with the words that the screen shows in its first row, so that a day stays a day.
+fn with_headings(s: &Store, step: &Value) -> Result<Value> {
+    let at = |v: &Value| v.as_u64().map(|n| n as usize).filter(|n| *n > 0).ok_or_else(bad);
+    let (row, first, last) = if step["op"] == "table" {
+        (
+            at(&step["firstRow"])?,
+            at(&step["firstColumn"])?,
+            at(&step["lastColumn"])?,
+        )
+    } else if step["area"].is_null() {
+        return Ok(step.clone());
+    } else {
+        (at(&step["area"][0])?, at(&step["area"][1])?, at(&step["area"][3])?)
+    };
+    if last < first || last > 16_384 {
+        return Err(bad());
+    }
+    let mut step = step.clone();
+    let mut area = (row, first, at(&step["lastRow"]).unwrap_or(row), last);
+    if step["op"] == "table" && (area.0, area.1) == (area.2, area.3) {
+        area = filled_around(s, row, first);
+        (step["firstRow"], step["firstColumn"]) = (json!(area.0), json!(area.1));
+        (step["lastRow"], step["lastColumn"]) = (json!(area.2), json!(area.3));
+    }
+    let (row, first, _, last) = area;
+    let shown = |c: usize| {
+        if row <= s.rows() && c <= s.columns() {
+            s.value(row - 1, c - 1).chars().take(256).collect()
+        } else {
+            String::new()
+        }
+    };
+    step["shown"] = json!((first..=last).map(shown).collect::<Vec<String>>());
+    Ok(step)
 }
 /// Steps that a very large workbook can take. It is written while it is read, so nothing else can change in it.
 fn streams(step: &Value) -> bool {
@@ -793,7 +873,7 @@ impl Book {
             .map(|(name, l)| json!({"sheet":name,"edits":l.edits(),"steps":l.steps}))
             .collect()
     }
-    fn stage(input: &Input, applied: Vec<Value>) -> Result<Stage> {
+    fn stage(input: &Input, applied: Vec<Value>, media: &edit::Media) -> Result<Stage> {
         let file = tempfile::Builder::new()
             .prefix("sheet-stage-")
             .tempfile()?
@@ -811,7 +891,12 @@ impl Book {
             )?;
             edit::paste(&input.path, &input.name, sheet, cells, &file)?;
         } else {
-            edit::run(&input.path, &input.name, &request(&applied), Some(&file))?;
+            edit::run_with(&input.path, &input.name, &request(&applied), media.clone(), Some(&file))?;
+        }
+        if file.metadata()?.len() > 32 << 20 {
+            return Err(FfError::invalid(
+                "The workbook would be too large to go on with here. Save a copy without the largest changes.",
+            ));
         }
         Ok(Stage {
             file,
@@ -821,7 +906,14 @@ impl Book {
         })
     }
     /// A working copy with all changes but the last, and one with that change too.
-    fn two_stages(input: &Input, mut applied: Vec<Value>, sheet: &str, named: &str, last: Value) -> Result<Vec<Stage>> {
+    fn two_stages(
+        input: &Input,
+        mut applied: Vec<Value>,
+        sheet: &str,
+        named: &str,
+        last: Value,
+        media: &edit::Media,
+    ) -> Result<Vec<Stage>> {
         let paste = last["op"] == "paste";
         for own in applied.iter_mut().filter(|s| !paste && s["sheet"] == sheet) {
             own["steps"].as_array_mut().and_then(Vec::pop);
@@ -836,14 +928,14 @@ impl Book {
             json!({"sheet":named,"edits":[],"steps":[last]})
         }];
         if applied.is_empty() {
-            return Ok(vec![Self::stage(input, last)?]);
+            return Ok(vec![Self::stage(input, last, media)?]);
         }
-        let first = Self::stage(input, applied)?;
+        let first = Self::stage(input, applied, media)?;
         let next = Input {
             path: first.file.to_path_buf(),
             ..input.clone()
         };
-        let mut second = Self::stage(&next, last)?;
+        let mut second = Self::stage(&next, last, media)?;
         second.joined = true;
         Ok(vec![first, second])
     }
@@ -866,6 +958,7 @@ impl Book {
     }
     fn unstage(&mut self) -> Result<Value> {
         let last = self.stages.pop().ok_or_else(bad)?;
+        self.held = Default::default();
         if last.joined {
             self.stages.pop();
         }
@@ -884,6 +977,7 @@ impl Book {
     }
     fn push(&mut self, stage: Stage) {
         self.stages.push(stage);
+        self.held = Default::default();
         if self.saved_stages >= self.stages.len() {
             self.saved_stages = usize::MAX;
         }
@@ -902,6 +996,7 @@ impl Book {
             .ok_or_else(bad)?;
         let mut next = Book {
             revision: self.revision,
+            media: self.media.clone(),
             ..Default::default()
         };
         let mut reopen = a.store.source_name().to_owned();
@@ -918,7 +1013,7 @@ impl Book {
                 name.clone_into(&mut reopen);
             }
             next.room(1, 2 * STAGED)?;
-            let stage = Self::stage(&next.input(input), applied.clone())?;
+            let stage = Self::stage(&next.input(input), applied.clone(), &next.media)?;
             next.push(stage);
         }
         for sheet in book["sheets"].as_array().into_iter().flatten() {
@@ -1026,14 +1121,14 @@ impl Book {
             .map(|(name, l)| json!({"sheet":name,"edits":l.edits(),"steps":l.steps}))
             .collect()
     }
-    pub(super) fn load(&self, a: &mut Active, input: &Input) -> Result<()> {
+    pub(super) fn load(&mut self, a: &mut Active, input: &Input) -> Result<()> {
         if !a.preview {
             let others = self.others(&a.store);
             if let Some(layer) = self.sheets.get(a.store.source_name()) {
                 if layer.steps.iter().any(|s| s["op"] != "fill") {
                     sync_active_layout(a, &layer.steps)?;
                 }
-                layer.rebuild(&mut a.store, None, input, &others)?
+                layer.rebuild(&mut a.store, None, input, &others)?;
             } else if !others.is_empty()
                 && a.store
                     .summary()
@@ -1041,8 +1136,9 @@ impl Book {
                     .iter()
                     .any(|info| info.name == a.store.name() && !info.hidden)
             {
-                Layer::default().rebuild(&mut a.store, None, input, &others)?
+                Layer::default().rebuild(&mut a.store, None, input, &others)?;
             }
+            self.held.keep(&mut a.store, false);
         }
         Ok(())
     }
@@ -1184,7 +1280,7 @@ impl Book {
         "sourceColumns":a.cols.iter().map(|&c|c+1).collect::<Vec<_>>(),
         "widths":a.cols.iter().map(|&c|s.widths().get(c).copied().unwrap_or_default()).collect::<Vec<_>>(),
         "headings":headings,"frozen":s.frozen_columns(),"frozenRows":s.frozen_rows(),
-        "name":s.name(),"book":s.summary(),"merged":s.merged(),"aside":s.aside_summary(&self.moves(s)),
+        "name":s.name(),"book":s.summary(),"merged":s.merged(),"aside":s.aside_summary(&self.moves(s)),"waiting":self.held.waiting,
         "steps":layer.map(|l|&l.steps)})
     }
     pub(super) fn handle(
@@ -1222,7 +1318,7 @@ impl Book {
                 save::edited(path, &a.store, edits)?;
                 return Ok(json!({"bytes":path.metadata()?.len()}));
             }
-            return edit::run(&input.path, &input.name, &request(&sheets), out);
+            return edit::run_with(&input.path, &input.name, &request(&sheets), self.media.clone(), out);
         }
         if kind == "table.history" && p["act"] == "saved" {
             for layer in self.sheets.values_mut() {
@@ -1312,6 +1408,11 @@ impl Book {
         if kind == "table.change" || p["act"] == "restore" {
             a.store.changeable()?;
         }
+        if kind == "table.change" && op == "calculate" {
+            layer.rebuild(&mut a.store, None, input, &others)?;
+            self.held.calculate(&mut a.store);
+            return self.settle(a);
+        }
         let mut candidate = None;
         let version = self.revision + 1;
         if op != "continueFill" {
@@ -1389,8 +1490,28 @@ impl Book {
             }
         } else if kind == "table.change" && op == "layout" {
             let step = p.get("step").filter(|v| v.is_object()).ok_or_else(bad)?;
-            let beside = matches!(step["op"].as_str(), Some("chart" | "link" | "note"));
-            if a.store.protected() && !matches!(step["op"].as_str(), Some("protect" | "pageSetup" | "name")) {
+            let headed;
+            let step = match step["op"].as_str() {
+                Some("table" | "changeTable") => {
+                    headed = with_headings(&a.store, step)?;
+                    &headed
+                }
+                _ => step,
+            };
+            if step["op"] == "merge" {
+                let at = |k: &str| step[k].as_u64().map(|n| n as usize).ok_or_else(bad);
+                let area = [at("firstRow")?, at("firstColumn")?, at("lastRow")?, at("lastColumn")?];
+                if a.store.in_table(area) {
+                    return Err(FfError::invalid("The cells of a table can't be merged."));
+                }
+            }
+            let beside = matches!(
+                step["op"].as_str(),
+                Some("chart" | "picture" | "link" | "note" | "view" | "calcMode")
+            );
+            if a.store.protected()
+                && !matches!(step["op"].as_str(), Some("protect" | "pageSetup" | "name" | "calcMode"))
+            {
                 return Err(edit::protected());
             }
             if settles(step) && !excel(a) || a.store.needs_stream_save() && !streams(step) {
@@ -1420,8 +1541,9 @@ impl Book {
             for step in layer.steps.iter().chain([step]) {
                 count.add(step)?;
             }
-            // Neither a large paste nor a link on another sheet can be moved while it is only a change.
-            let staged = is_move && (leads || !a.store.bulk().is_empty());
+            // Neither a large paste nor a link on another sheet can be moved while it is only a change. A table gets
+            // a new heading with a new column.
+            let staged = is_move && (leads || !a.store.bulk().is_empty() || a.store.has_tables());
             let mut steps = Vec::with_capacity(layer.steps.len() + 1);
             if is_move && !staged {
                 for existing in &layer.steps {
@@ -1446,6 +1568,12 @@ impl Book {
                 }
                 let same = |v: &Value| ["op", "firstRow", "firstColumn"].iter().all(|k| v[*k] == step[*k]);
                 steps.retain(|v| !same(v));
+            } else if step["op"] == "fold" {
+                // Only how a group is now counts, however often it was opened and closed.
+                let same = |v: &Value| ["op", "rows", "first", "last"].iter().all(|k| v[*k] == step[*k]);
+                steps.retain(|v| !same(v));
+            } else if step["op"] == "picture" {
+                last = pictures::joined(&mut steps, step);
             } else if step["op"] == "chart" {
                 edit::chart_checked(step)?;
                 let old = steps.iter().position(|v| v["op"] == "chart" && v["id"] == step["id"]);
@@ -1553,7 +1681,7 @@ impl Book {
         step.swap(layer);
         let others = self.others(&a.store);
         let layer = self.sheets.entry(a.store.source_name().to_owned()).or_default();
-        let layout_touched = step.steps.is_some();
+        let (layout_touched, moved) = (step.steps.is_some(), step.movement.is_some());
         let has_layout = layer.steps.iter().any(|s| s["op"] != "fill");
         let adding = layout_touched && layer.steps.iter().any(|s| adds(s) || settles(s));
         let staged = step.staged.clone();
@@ -1567,7 +1695,7 @@ impl Book {
         let apply = (|| -> Result<Vec<Stage>> {
             if let Some(last) = staged.filter(|_| excel(a)) {
                 room?;
-                return Self::two_stages(input, applied, a.store.source_name(), &named, last);
+                return Self::two_stages(input, applied, a.store.source_name(), &named, last, &self.media);
             }
             if !layer.steps.is_empty() {
                 if matches!(a.store.summary().kind.as_str(), "csv" | "tsv") {
@@ -1576,7 +1704,7 @@ impl Book {
                     }
                 } else if adding {
                     room?;
-                    return Ok(vec![Self::stage(input, applied)?]);
+                    return Ok(vec![Self::stage(input, applied, &self.media)?]);
                 } else if layout_touched && has_layout && !a.store.needs_stream_save() {
                     // Validate against the same protected parts and relationships as Save.
                     edit::run(
@@ -1641,6 +1769,12 @@ impl Book {
             self.sheets = same.map(|a| a.sheets).unwrap_or_default();
             return Ok(json!({"revision":self.revision,"reopen":name}));
         }
+        // The results of cells that moved are somewhere else now, so all are new.
+        self.held.keep(&mut a.store, moved);
+        self.settle(a)
+    }
+    /// The cells are other ones now, and the filter is asked again.
+    fn settle(&mut self, a: &mut Active) -> Result<Value> {
         self.revision += 1;
         if let Some(q) = a.query.take() {
             if q.sort.is_empty() && q.filters.is_empty() {
@@ -1962,6 +2096,9 @@ mod tests {
             (&data["data"][0]["notes"], &data["data"][1]["notes"]),
             (&json!([]), &json!([2]))
         );
+        let window = json!({"rows":[4],"columns":[1,2],"remarks":true});
+        let data = s.run("table.window", &file, &window, None).unwrap();
+        assert_eq!(data["data"][0]["remarks"], json!({"2":"Ask Kim"}));
         let out = dir.path().join("out.xlsx");
         s.run("table.save", &file, &json!({}), Some(&out)).unwrap();
         let copy = Store::open(File::open(&out).unwrap(), "out.xlsx", "", &Default::default()).unwrap();
@@ -3271,6 +3408,301 @@ mod tests {
         );
     }
 
+    #[test]
+    fn groups_on_the_screen_are_the_groups_of_the_saved_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = (1..13).fold(String::new(), |all, i| all + &format!("a{i},{i},c{i},d{i},e{i},f{i}\n"));
+        let input = |name: &str| Input {
+            path: dir.path().join(name),
+            name: name.into(),
+            ..Default::default()
+        };
+        let (csv, file, out) = (input("a.csv"), input("a.xlsx"), input("b.xlsx"));
+        std::fs::write(&csv.path, text).unwrap();
+        let mut first = Window::default();
+        let p = json!({"edits":[{"row":1,"column":1,"kind":"text","value":"a"}]});
+        first.run("table.change", &csv, &p, None).unwrap();
+        first.run("table.save", &csv, &json!({}), Some(&file.path)).unwrap();
+        // What a person sees: the groups, and which rows and columns are there.
+        let seen = |of: &Input, s: &mut Window| {
+            let open = s.run("table.open", of, &json!({}), None).unwrap();
+            let text = |r: usize, s: &mut Window| {
+                let p = json!({"rows":[r],"columns":[1],"full":true});
+                s.run("table.window", of, &p, None).unwrap()["data"][0]["source"].clone()
+            };
+            let rows: Vec<_> = (1..=open["rows"].as_u64().unwrap() as usize)
+                .map(|r| text(r, s))
+                .collect();
+            (open["aside"]["groups"].clone(), rows, open["sourceColumns"].clone())
+        };
+        let mut n = 7u64;
+        let mut pick = |most: usize| {
+            n = n
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (n >> 33) as usize % most
+        };
+        let (mut done, mut folded) = (0, 0);
+        for _ in 0..60 {
+            let mut s = Window::default();
+            let mut before = vec![];
+            for _ in 0..12 {
+                let (groups, ..) = seen(&file, &mut s);
+                let rows = pick(2) == 0;
+                let list = groups[if rows { "rows" } else { "columns" }]
+                    .as_array()
+                    .unwrap()
+                    .clone();
+                let (a, b) = (pick(6) + 1, pick(6) + 1);
+                let name = |op: &str| format!("{op}{}", if rows { "Row" } else { "Column" });
+                let step = match pick(8) {
+                    0 => json!({"op":name("insert"),"at":a}),
+                    1 => json!({"op":name("delete"),"at":a}),
+                    2 => json!({"op":name("move"),"at":a,"to":b}),
+                    3 => json!({"op":"group","rows":rows,"first":a.min(b),"last":a.max(b),"off":true}),
+                    4 | 5 => json!({"op":"group","rows":rows,"first":a.min(b),"last":a.max(b)}),
+                    _ if list.is_empty() => continue,
+                    _ => {
+                        let g = &list[pick(list.len())];
+                        folded += 1;
+                        json!({"op":"fold","rows":rows,"first":g["first"],"last":g["last"],"closed":g["folded"] != true})
+                    }
+                };
+                let state = seen(&file, &mut s);
+                // Some are refused, such as a row that is moved out of a folded group. Then nothing changes.
+                match s.run("table.change", &file, &json!({"operation":"layout","step":step}), None) {
+                    Ok(_) => {
+                        before.push(state);
+                        done += 1;
+                    }
+                    Err(_) => {
+                        assert_eq!(seen(&file, &mut s), state, "{step}");
+                        continue;
+                    }
+                }
+                s.run("table.save", &file, &json!({}), Some(&out.path)).unwrap();
+                // An empty last row or column is not counted any more in the copy.
+                let (copy, here) = (seen(&out, &mut Window::default()), seen(&file, &mut s));
+                assert_eq!(copy.0, here.0, "{step}");
+                let both = |a: &[Value], b: &[Value]| {
+                    let most = a.last().and_then(Value::as_u64).min(b.last().and_then(Value::as_u64));
+                    let upto = |l: &[Value]| l.iter().filter(|n| n.as_u64() <= most).cloned().collect::<Vec<_>>();
+                    assert_eq!(upto(a), upto(b), "{step}");
+                };
+                both(&copy.1, &here.1);
+                both(copy.2.as_array().unwrap(), here.2.as_array().unwrap());
+            }
+            for state in before.iter().rev() {
+                s.run("table.history", &file, &json!({"act":"undo"}), None).unwrap();
+                assert_eq!(&seen(&file, &mut s), state);
+            }
+        }
+        assert!(done > 300 && folded > 50, "{done} {folded}");
+    }
+    #[test]
+    fn tables_on_the_screen_are_the_tables_of_the_saved_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = |name: &str| Input {
+            path: dir.path().join(name),
+            name: name.into(),
+            ..Default::default()
+        };
+        let (csv, file, out) = (input("a.csv"), input("a.xlsx"), input("b.xlsx"));
+        std::fs::write(
+            &csv.path,
+            "Title,,,,\nMore,,,,\nName,Day,2026,,Sum\nAnn,2,3,4,5\nBen,2,3,4,5\nCara,2,3,4,5\n",
+        )
+        .unwrap();
+        let mut first = Window::default();
+        let p = json!({"edits":[{"row":1,"column":1,"kind":"text","value":"Title"}]});
+        first.run("table.change", &csv, &p, None).unwrap();
+        first.run("table.save", &csv, &json!({}), Some(&file.path)).unwrap();
+        // The tables with the words that the cells of their headings show.
+        let seen = |of: &Input, s: &mut Window| {
+            let open = s.run("table.open", of, &json!({}), None).unwrap();
+            let list = open["aside"]["tables"]["list"].clone();
+            let mut heads = vec![];
+            for t in list.as_array().unwrap() {
+                let n = |i: usize| t["area"][i].as_u64().unwrap();
+                let columns: Vec<u64> = (n(1)..=n(3)).collect();
+                let p = json!({"rows":[n(0)],"columns":columns});
+                let row = s.run("table.window", of, &p, None).unwrap()["data"][0].clone();
+                assert_eq!(row["values"], t["columns"]);
+                heads.push(row["values"].clone());
+            }
+            (list, heads)
+        };
+        let layout = |s: &mut Window, step: Value| {
+            s.run("table.change", &file, &json!({"operation":"layout","step":step}), None)
+        };
+        let kind = |s: &mut Window, kind: &str, value: &str, column: usize| {
+            let p = json!({"edits":[{"row":3,"column":column,"kind":kind,"value":value}]});
+            s.run("table.change", &file, &p, None)
+        };
+        let mut s = Window::default();
+        s.run("table.open", &file, &json!({}), None).unwrap();
+        // One cell stands for all filled cells around it.
+        let one = json!({"op":"table","firstRow":5,"firstColumn":3,"lastRow":5,"lastColumn":3});
+        layout(&mut s, one).unwrap();
+        let (list, heads) = seen(&file, &mut s);
+        assert_eq!(list[0]["area"], json!([3, 1, 6, 5]));
+        assert_eq!(heads[0], json!(["Name", "Day", "2026", "Column4", "Sum"]));
+        let p = json!({"rows":[3, 4, 1],"columns":[1]});
+        let under = s.run("table.window", &file, &p, None).unwrap()["data"].clone();
+        assert_eq!(under[0]["under"]["1"]["bold"], true);
+        assert!(under[1]["under"]["1"]["fill"].is_string() && under[2]["under"]["1"].is_null());
+        // A heading is a word, there is one for each column, and no two are the same.
+        kind(&mut s, "number", "2027", 3).unwrap();
+        for (k, v) in [("text", "NAME"), ("text", ""), ("clear", ""), ("formula", "=1+1")] {
+            assert!(kind(&mut s, k, v, 2).is_err(), "{k} {v}");
+        }
+        let merge = json!({"op":"merge","firstRow":4,"firstColumn":1,"lastRow":4,"lastColumn":2});
+        assert!(layout(&mut s, merge).is_err());
+        s.run("table.save", &file, &json!({}), Some(&out.path)).unwrap();
+        assert_eq!(seen(&out, &mut Window::default()).1[0][2], "2027");
+        // Whatever is changed after that, the copy has the tables that are on the screen.
+        let mut n = 11u64;
+        let mut pick = |most: usize| {
+            n = n
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (n >> 33) as usize % most
+        };
+        let mut done = 0;
+        for _ in 0..12 {
+            let mut s = Window::default();
+            let mut before = vec![];
+            for _ in 0..12 {
+                let (list, _) = seen(&file, &mut s);
+                let (a, b, c, d) = (pick(8) + 1, pick(6) + 1, pick(8) + 1, pick(6) + 1);
+                let area = json!([a.min(c), b.min(d), a.max(c), b.max(d)]);
+                let name = list[pick(2)]["name"].clone();
+                let step = match pick(10) {
+                    0 => json!({"op":"insertRow","at":a}),
+                    1 => json!({"op":"deleteRow","at":a}),
+                    2 => json!({"op":"insertColumn","at":b}),
+                    3 => json!({"op":"deleteColumn","at":b}),
+                    4 => json!({"op":"moveColumn","at":b,"to":d}),
+                    5 => json!({"op":"moveRow","at":a,"to":c}),
+                    6 if name.is_string() => json!({"op":"changeTable","table":name,"area":area}),
+                    7 if name.is_string() => json!({"op":"dropTable","table":name}),
+                    _ => json!({"op":"table","firstRow":area[0],"firstColumn":area[1],"lastRow":area[2],
+                        "lastColumn":area[3]}),
+                };
+                let state = seen(&file, &mut s);
+                if layout(&mut s, step.clone()).is_err() {
+                    assert_eq!(seen(&file, &mut s), state, "{step}");
+                    continue;
+                }
+                before.push(state);
+                done += 1;
+                s.run("table.save", &file, &json!({}), Some(&out.path)).unwrap();
+                assert_eq!(seen(&out, &mut Window::default()), seen(&file, &mut s), "{step}");
+            }
+            for state in before.iter().rev() {
+                s.run("table.history", &file, &json!({"act":"undo"}), None).unwrap();
+                assert_eq!(&seen(&file, &mut s), state);
+            }
+        }
+        assert!(done > 50, "{done}");
+    }
+    #[test]
+    fn a_new_row_in_a_group_of_a_very_large_sheet_belongs_to_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let row = |n: usize| {
+            let level = if (5..=8).contains(&n) {
+                r#" outlineLevel="1""#
+            } else {
+                ""
+            };
+            format!(r#"<row r="{n}"{level}><c r="A{n}"><v>{n}</v></c></row>"#)
+        };
+        let data: String = (1..12).map(row).collect();
+        let input = Input {
+            path: dir.path().join("big.xlsx"),
+            name: "big.xlsx".into(),
+            ..Default::default()
+        };
+        // The other sheet makes the file so large that it is written while it is read.
+        let much = format!("<sheetData>{}</sheetData>", " ".repeat(33 << 20));
+        let book = made_sheets(format!("<sheetData>{data}</sheetData>"), &much, "");
+        std::fs::write(&input.path, book).unwrap();
+        let out = dir.path().join("out.xlsx");
+        let mut s = Window::default();
+        s.run("table.open", &input, &json!({}), None).unwrap();
+        let step = json!({"operation":"layout","step":{"op":"insertRow","at":6}});
+        s.run("table.change", &input, &step, None).unwrap();
+        s.run("table.save", &input, &json!({}), Some(&out)).unwrap();
+        let copy = Store::open(File::open(&out).unwrap(), "out.xlsx", "", &Default::default()).unwrap();
+        let groups: Vec<_> = copy.groups(true).iter().map(|g| (g.first, g.last)).collect();
+        assert_eq!(groups, [(5, 9)]);
+        let fold = json!({"operation":"layout","step":{"op":"fold","rows":true,"first":5,"last":9,"closed":true}});
+        let said = s.run("table.change", &input, &fold, None).unwrap_err().to_string();
+        assert!(said.contains("ordinary size"), "{said}");
+    }
+    #[test]
+    fn tick_boxes_are_kept_by_every_way_to_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = |name: &str| Input {
+            path: dir.path().join(name),
+            name: name.into(),
+            ..Default::default()
+        };
+        let change = |from: &Input, to: &Input, edits: Value| {
+            let mut s = Window::default();
+            s.run("table.change", from, &json!({"edits":edits}), None).unwrap();
+            let drawn = s.run("table.window", from, &json!({"rows":[2],"columns":[2]}), None);
+            s.run("table.save", from, &json!({}), Some(&to.path)).unwrap();
+            drawn.unwrap()["data"][0].clone()
+        };
+        let boxes = |of: &Input| {
+            let store = Store::open(File::open(&of.path).unwrap(), &of.name, "", &Default::default()).unwrap();
+            let looks = store.looks();
+            let cells = (1..4).map(|r| store.details(r, 1));
+            cells
+                .map(|c| (c.kind == ff_core::SheetKind::Boolean && looks[c.look].tick).then_some(c.text))
+                .collect::<Vec<_>>()
+        };
+        let [on, off] = ["TRUE", "FALSE"].map(|s| Some(s.to_owned()));
+        let tick = |row: usize, value: &str| json!({"row":row,"column":2,"kind":"boolean","value":value,"style":{"tick":true}});
+        // A sheet of more than 50,000 rows is written while it is read.
+        for rows in [4, 50_005] {
+            let (csv, plain, first, second) = (
+                input("list.csv"),
+                input("plain.xlsx"),
+                input("first.xlsx"),
+                input("second.xlsx"),
+            );
+            let text = (1..rows).fold("Task,Done\n".to_owned(), |all, i| all + &format!("{i},\n"));
+            std::fs::write(&csv.path, text).unwrap();
+            let drawn = change(&csv, &first, json!([tick(2, "TRUE")]));
+            assert_eq!(drawn["extra"]["2"]["tick"], true);
+            assert_eq!(boxes(&first), [on.clone(), None, None]);
+            // The second file says already what a tick box is, and this one does not.
+            change(
+                &first,
+                &second,
+                json!([tick(3, "FALSE"), {"row":4,"column":2,"kind":"boolean","value":"TRUE"}]),
+            );
+            assert_eq!(boxes(&second), [on.clone(), off.clone(), None]);
+            change(
+                &csv,
+                &plain,
+                json!([{"row":3,"column":2,"kind":"boolean","value":"TRUE","style":{"bold":true}}]),
+            );
+            change(
+                &plain,
+                &first,
+                json!([tick(2, "FALSE"), {"row":3,"column":2,"style":{"tick":true}}]),
+            );
+            assert_eq!(boxes(&first), [off.clone(), on.clone(), None]);
+            // Without its box a cell shows its value again.
+            change(&first, &second, json!([{"row":2,"column":2,"style":{"tick":false}}]));
+            assert_eq!(boxes(&second), [None, on.clone(), None]);
+            change(&first, &second, json!([{"row":3,"column":2,"style":{"reset":true}}]));
+            assert_eq!(boxes(&second), [off.clone(), None, None]);
+        }
+    }
     #[test]
     fn p1b_large_streaming_workbook_edits_layout_undo_redo_save_reopen() {
         let dir = tempfile::tempdir().unwrap();

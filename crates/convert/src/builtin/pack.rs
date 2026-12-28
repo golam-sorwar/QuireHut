@@ -54,6 +54,10 @@ impl<'a> Pack<'a> {
         self.left = self.left.saturating_sub(v.len() as u64);
         ((v.len() as u64) < most).then_some(v)
     }
+    /// Whether a part has exactly this name, with the same capital letters.
+    pub fn has(&self, name: &str) -> bool {
+        self.z.index_for_name(name).is_some()
+    }
     /// Whether parts may be read a second time without using up what the document itself needs.
     pub fn roomy(&self) -> bool {
         self.left > TOTAL / 2

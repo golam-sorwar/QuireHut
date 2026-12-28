@@ -4,9 +4,11 @@ import type { ApiField } from '@/bindings/ApiField';
 import type { ApiEnvironment } from '@/bindings/ApiEnvironment';
 import type { ApiRequest } from '@/bindings/ApiRequest';
 import AppIcon from '@/components/AppIcon.vue';
+import EmptyScreen from '@/components/work/EmptyScreen.vue';
 import { call, native } from '@/lib/bridge';
 import { bytes } from '@/lib/format';
 import { copyToClipboard } from '@/lib/devtools';
+import AreaList from './AreaList.vue';
 import FieldList from './FieldList.vue';
 import { blankRequest, prepare, type Secrets } from './request';
 import { displayTarget, enabled } from './dispatch';
@@ -286,155 +288,191 @@ onBeforeUnmount(() => {
 </script>
 <template>
   <section class="live" aria-label="Live connections">
-    <div class="line" role="group" aria-label="Connection type">
-      <button
-        class="btn quiet"
-        type="button"
-        v-for="(label, id) in modes"
-        :key="id"
-        :aria-pressed="mode === id"
-        :disabled="!!operation"
-        @click="choose(id)"
-      >
-        {{ label }}
-      </button>
-      <span class="hint" role="status">{{ operation ? (busy ? 'Working…' : 'Connected') : 'Disconnected' }}</span>
-    </div>
-    <div class="line">
-      <template v-if="mode === 'inbox'">
-        <template v-if="activePort"
-          ><strong class="selectable">{{ address }}</strong
-          ><button class="btn" type="button" @click="copy">Copy address</button></template
+    <AreaList
+      v-model:query="query"
+      :title="filtered.length.toLocaleString('en-US') + (filtered.length === 1 ? ' message' : ' messages')"
+      label="Message list"
+      search="Filter messages"
+      empty="No messages yet"
+      detail="They appear here while you are connected."
+      :total="messages.length"
+      :found="filtered.length"
+    >
+      <template #actions>
+        <button
+          type="button"
+          class="btn quiet"
+          title="Save messages"
+          aria-label="Save messages"
+          :disabled="!filtered.length || saving"
+          @click="save"
         >
-        <template v-else>
-          <label
-            >Port<input
-              type="number"
-              class="input num"
-              aria-label="Inbox port"
-              min="0"
-              max="65535"
-              v-model.number="port"
-              :disabled="!!operation"
-          /></label>
-          <label
-            >Status<input
-              type="number"
-              class="input num"
-              aria-label="Inbox status"
-              min="200"
-              max="599"
-              v-model.number="status"
-              :disabled="!!operation"
-          /></label>
-          <input
-            class="input grow"
-            aria-label="Inbox answer"
-            v-model="body"
-            placeholder="Answer text"
-            autocomplete="off"
-            :disabled="!!operation"
-          />
-        </template>
+          <AppIcon name="save" :size="18" />
+        </button>
+        <button
+          type="button"
+          class="btn quiet"
+          title="Clear messages"
+          aria-label="Clear messages"
+          :disabled="!messages.length"
+          @click="reset"
+        >
+          <AppIcon name="trash" :size="18" />
+        </button>
       </template>
-      <input
-        v-else
-        class="input grow url"
-        aria-label="Live address"
-        v-model="addresses[mode]"
-        :disabled="!!operation"
-        autocomplete="off"
-        spellcheck="false"
-      />
-      <button v-if="operation" type="button" class="btn" @click="disconnect">
-        {{ mode === 'inbox' ? 'Stop inbox' : 'Disconnect' }}
-      </button>
-      <button v-else type="button" class="btn primary" @click="connect">
-        {{ mode === 'inbox' ? 'Start inbox' : 'Connect' }}
-      </button>
-    </div>
-    <details v-if="mode !== 'inbox' && !operation">
-      <summary>Headers · {{ headers.length }}</summary>
-      <FieldList :fields="headers" :secrets="credentials" label="Live header" />
-    </details>
-    <p v-else-if="mode === 'inbox' && !activePort" class="hint">Use port 0 to choose a free port on this computer.</p>
-    <p v-if="problem" role="alert" class="problem">{{ problem }}</p>
-    <p v-else-if="message" role="status" class="hint">{{ message }}</p>
-    <div class="line">
-      <strong>{{ filtered.length.toLocaleString('en-US') }} messages</strong>
-      <input class="input grow" type="search" aria-label="Filter messages" placeholder="Filter messages" v-model="query" />
-      <button type="button" class="btn" :disabled="!filtered.length || saving" @click="save">Save messages</button>
-      <button type="button" class="btn quiet" :disabled="!messages.length" @click="reset">Clear</button>
-    </div>
-    <div class="main">
-      <div
-        ref="box"
-        class="messages scroll"
-        tabindex="0"
-        aria-label="Live messages"
-        @scroll="scroll = ($event.target as HTMLElement).scrollTop"
-      >
-        <div v-if="!filtered.length" class="empty">
-          {{ query ? 'No matching messages.' : 'Messages will appear here. Leaving Live closes this connection.' }}
-        </div>
-        <div :style="{ height: filtered.length * rowHeight + 'px' }">
-          <div :style="{ transform: 'translateY(' + first * rowHeight + 'px)' }">
-            <button
-              v-for="m in visible"
-              :key="m.id"
-              type="button"
-              class="entry"
-              :data-message="m.id"
-              :aria-pressed="m.id === selected"
-              @click="selected = m.id"
-            >
-              <AppIcon name="arrow" :size="16" :class="{ received: m.kind !== 'sent' }" />
-              <span class="sr">{{ m.kind === 'sent' ? 'Sent' : 'Received' }}</span>
-              <span class="clip">{{ m.method }} {{ m.path }} {{ m.text }}</span>
-              <time>{{ clock.format(m.at) }}</time>
-              <span class="hint">{{ sizeOf(m.text) }}</span>
-            </button>
+      <template #rows>
+        <div
+          ref="box"
+          class="messages scroll"
+          tabindex="0"
+          aria-label="Live messages"
+          @scroll="scroll = ($event.target as HTMLElement).scrollTop"
+        >
+          <div :style="{ height: filtered.length * rowHeight + 'px' }">
+            <div :style="{ transform: 'translateY(' + first * rowHeight + 'px)' }">
+              <button
+                v-for="m in visible"
+                :key="m.id"
+                type="button"
+                class="entry"
+                :data-message="m.id"
+                :aria-pressed="m.id === selected"
+                @click="selected = m.id"
+              >
+                <AppIcon name="arrow" :size="16" :class="{ received: m.kind !== 'sent' }" />
+                <span class="sr">{{ m.kind === 'sent' ? 'Sent' : 'Received' }}</span>
+                <span class="clip">{{ m.method }} {{ m.path }} {{ m.text }}</span>
+                <time>{{ clock.format(m.at) }}</time>
+              </button>
+            </div>
           </div>
         </div>
+      </template>
+    </AreaList>
+    <div class="details scroll">
+      <div class="line" role="group" aria-label="Connection type">
+        <button
+          class="btn quiet"
+          type="button"
+          v-for="(label, id) in modes"
+          :key="id"
+          :aria-pressed="mode === id"
+          :disabled="!!operation"
+          @click="choose(id)"
+        >
+          {{ label }}
+        </button>
+        <span class="hint" role="status">{{ operation ? (busy ? 'Working…' : 'Connected') : 'Disconnected' }}</span>
       </div>
-      <aside v-if="current" class="inspect scroll">
+      <div class="line">
+        <template v-if="mode === 'inbox'">
+          <template v-if="activePort"
+            ><strong class="selectable">{{ address }}</strong
+            ><button class="btn" type="button" @click="copy">Copy address</button></template
+          >
+          <template v-else>
+            <label
+              >Port<input
+                type="number"
+                class="input num"
+                aria-label="Inbox port"
+                min="0"
+                max="65535"
+                v-model.number="port"
+                :disabled="!!operation"
+            /></label>
+            <label
+              >Status<input
+                type="number"
+                class="input num"
+                aria-label="Inbox status"
+                min="200"
+                max="599"
+                v-model.number="status"
+                :disabled="!!operation"
+            /></label>
+            <input
+              class="input grow"
+              aria-label="Inbox answer"
+              v-model="body"
+              placeholder="Answer text"
+              autocomplete="off"
+              :disabled="!!operation"
+            />
+          </template>
+        </template>
+        <input
+          v-else
+          class="input grow url"
+          aria-label="Live address"
+          v-model="addresses[mode]"
+          :disabled="!!operation"
+          autocomplete="off"
+          spellcheck="false"
+        />
+        <button v-if="operation" type="button" class="btn" @click="disconnect">
+          {{ mode === 'inbox' ? 'Stop inbox' : 'Disconnect' }}
+        </button>
+        <button v-else type="button" class="btn primary" @click="connect">
+          {{ mode === 'inbox' ? 'Start inbox' : 'Connect' }}
+        </button>
+      </div>
+      <details v-if="mode !== 'inbox' && !operation">
+        <summary>Headers · {{ headers.length }}</summary>
+        <FieldList :fields="headers" :secrets="credentials" label="Live header" />
+      </details>
+      <p v-else-if="mode === 'inbox' && !activePort" class="hint">Use port 0 to choose a free port on this computer.</p>
+      <p v-if="problem" role="alert" class="problem">{{ problem }}</p>
+      <p v-else-if="message" role="status" class="hint">{{ message }}</p>
+      <article v-if="current" class="message">
         <div class="line">
-          <strong class="grow">{{ current.method || current.kind }} {{ current.path }}</strong
-          ><button type="button" class="btn quiet" aria-label="Close message" @click="selected = undefined">
+          <strong class="grow">{{ current.method || (current.kind === 'sent' ? 'Sent' : 'Received') }} {{ current.path }}</strong>
+          <span class="hint">{{ clock.format(current.at) }} · {{ sizeOf(current.text) }}</span>
+          <button type="button" class="btn quiet" title="Close message" aria-label="Close message" @click="selected = undefined">
             <AppIcon name="close" :size="16" />
           </button>
         </div>
-        <pre class="selectable">{{ current.text }}</pre>
-        <button v-if="nextRequest" type="button" class="btn" @click="emit('replay', nextRequest)">Send again</button>
-        <p v-if="nextRequest" class="hint">
-          Review the local address and press Send in the request editor. Original headers stay here.
-        </p>
-      </aside>
-    </div>
-    <div v-if="mode === 'ws'" class="line">
-      <textarea
-        class="input grow"
-        aria-label="Message text"
-        v-model="draft"
-        placeholder="Write a message"
-        rows="2"
-        autocomplete="off"
-        @keydown.ctrl.enter.prevent="send"
-        @keydown.meta.enter.prevent="send"
-      ></textarea>
-      <button class="btn" type="button" @click="send" :disabled="!operation || busy || !draft">Send message</button>
+        <pre class="selectable scroll" tabindex="0" aria-label="Message">{{ current.text }}</pre>
+        <div v-if="nextRequest" class="line">
+          <button type="button" class="btn" @click="emit('replay', nextRequest)">Send again</button>
+          <span class="hint grow">Opens it as a request to this computer. The original headers stay here.</span>
+        </div>
+      </article>
+      <EmptyScreen
+        v-else
+        :sentence="messages.length ? 'Choose a message to read it' : operation ? 'Waiting for messages' : 'Listen to a server'"
+        detail="Leaving Live closes the connection."
+      />
+      <div v-if="mode === 'ws'" class="line">
+        <textarea
+          class="input grow"
+          aria-label="Message text"
+          v-model="draft"
+          placeholder="Write a message"
+          rows="2"
+          autocomplete="off"
+          @keydown.ctrl.enter.prevent="send"
+          @keydown.meta.enter.prevent="send"
+        ></textarea>
+        <button class="btn" type="button" @click="send" :disabled="!operation || busy || !draft">Send message</button>
+      </div>
     </div>
   </section>
 </template>
 <style scoped>
 .live {
   display: flex;
-  flex-direction: column;
   flex: 1;
   min-width: 0;
+  min-height: 0;
+}
+.details {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
   gap: 12px;
-  padding: 14px;
-  overflow: auto;
+  min-width: 0;
+  padding: 16px;
 }
 .line,
 label {
@@ -461,26 +499,20 @@ summary {
 }
 details[open] {
   display: grid;
-  gap: 10px;
-}
-.main {
-  min-height: 150px;
-  flex: 1;
-  display: flex;
-  border-block: 1px solid var(--line);
+  gap: 12px;
 }
 .messages {
   flex: 1;
-  min-width: 0;
+  min-height: 0;
 }
 .entry {
   display: grid;
-  grid-template-columns: 20px minmax(0, 1fr) auto 70px;
-  gap: 10px;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  gap: 8px;
   align-items: center;
   width: 100%;
   height: 40px;
-  padding: 0 10px;
+  padding: 0 16px;
   text-align: left;
   background: none;
   border: 0;
@@ -498,12 +530,17 @@ details[open] {
 }
 time {
   color: var(--muted);
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
-.inspect {
-  width: min(360px, 45%);
-  padding: 10px;
-  border-left: 1px solid var(--line);
+.message {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 120px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
 }
 pre,
 .url,
@@ -512,12 +549,10 @@ textarea,
   font: 13px/1.6 var(--mono);
 }
 pre {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-}
-.empty {
-  padding: 30px;
-  text-align: center;
-  color: var(--muted);
 }
 </style>

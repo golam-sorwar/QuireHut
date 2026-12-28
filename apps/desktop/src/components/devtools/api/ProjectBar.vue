@@ -127,7 +127,7 @@ button[aria-selected='true'] {
     display: none;
   }
   button {
-    padding: 9px 0;
+    padding: 8px 0;
   }
 }
 @media (max-height: 560px) {
@@ -138,7 +138,7 @@ button[aria-selected='true'] {
     display: none;
   }
   button {
-    padding: 9px 0;
+    padding: 8px 0;
   }
 }
 </style>

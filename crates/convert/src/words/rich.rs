@@ -18,12 +18,20 @@ pub struct Piece {
     pub link: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub footnote: Option<String>,
+    /// Something in a header or footer that is worked out, such as the number of the page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field: Option<String>,
+    /// A picture in a header or footer. One of the file is only shown small, and keeps its bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<super::picture::Picture>,
 }
 const FOOT: &str = "word/footnotes.xml";
 
 #[derive(Default)]
 pub(super) struct Extras {
     pub lists: Lists,
+    /// The pages of each section of the file, by the place where it stands.
+    pub sections: HashMap<usize, super::page::Paper>,
     links: HashMap<String, String>,
     notes: HashMap<i32, String>,
     highest: i32,
@@ -33,7 +41,7 @@ pub(super) struct Extras {
     relationships: String,
     footnotes: String,
 }
-fn safe_link(s: &str) -> bool {
+pub(crate) fn safe_link(s: &str) -> bool {
     if s.len() > 2048
         || s.chars()
             .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '\\' | '"' | '<' | '>'))
@@ -166,9 +174,6 @@ impl Extras {
         let mut pieces: Vec<Piece> = Vec::new();
         for child in n.children().filter(Node::is_element) {
             if child.has_tag_name((W, "pPr")) {
-                if child.descendants().any(|c| c.has_tag_name((W, "sectPr"))) {
-                    return false;
-                }
                 continue;
             }
             let link = if child.has_tag_name((W, "hyperlink")) {
@@ -388,6 +393,9 @@ impl Writer<'_, '_> {
             return Err(bad());
         }
         for p in &block.runs {
+            if p.field.is_some() {
+                return Err(bad());
+            }
             let old = p
                 .origin
                 .map(|i| self.origins.get(&i).copied().ok_or_else(bad))

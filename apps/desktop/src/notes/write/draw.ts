@@ -48,6 +48,8 @@ const names: Record<Look, string> = {
   strike: 's',
   mark: 'mark',
   under: 'u',
+  sup: 'sup',
+  sub: 'sub',
   code: 'code',
   link: 'span',
 };
@@ -80,7 +82,13 @@ function words(host: HTMLElement, list: readonly Leaf[], shift: number, shows: S
       box.contentEditable = 'false';
       bit(into, NOTHING, l.at, 0, true);
       into.append(box);
-      shows.picture(box, l.to ?? '', l.text);
+      if (l.width) box.style.width = l.width + '%';
+      const image = l.caption ? box.appendChild(document.createElement('span')) : box;
+      if (l.caption) {
+        box.classList.add('captioned');
+        box.appendChild(document.createElement('small')).textContent = l.caption;
+      }
+      shows.picture(image, l.to ?? '', l.text);
       bit(into, NOTHING, l.at + l.src.length, 0, true);
     } else if (l.kind === 'note' || l.address) {
       const el = document.createElement('span');

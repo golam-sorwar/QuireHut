@@ -17,7 +17,7 @@ import type { Session } from '@/bindings/Session';
 import type { Unsaved } from '@/bindings/Unsaved';
 import type { Settings } from '@/bindings/Settings';
 import { computed, reactive, ref, shallowReactive, shallowRef, toRaw, watch, watchEffect } from 'vue';
-import { asError, call, listen, listenStudioHandoff, openBrowser, onVisit, windowDo, windowStays } from './bridge';
+import { asError, call, listen, listenStudioHandoff, openBrowser, onVisit, quickKeyTaken, windowDo, windowStays } from './bridge';
 import { explain, note } from './format';
 import type { IconName } from './icons';
 import { remembered } from './languages';
@@ -972,6 +972,16 @@ export async function start(): Promise<void> {
   await listening;
   void loadMonitor();
   void windowDo('ready');
+  void quickKeyTaken(settings.shortcuts['quick-note']).then(
+    (taken) =>
+      taken &&
+      notify(
+        'The keys for a quick note don’t work',
+        'Another program has them now, or this computer doesn’t allow them. Choose others in Settings.',
+        'info',
+        { label: 'Open Settings', run: () => show('settings') },
+      ),
+  );
   void refreshHistory();
   leftovers.value = await call('unsaved').catch(() => []);
   await tellRestoredNames();

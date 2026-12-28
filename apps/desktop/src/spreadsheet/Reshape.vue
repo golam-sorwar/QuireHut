@@ -157,7 +157,7 @@ fieldset {
 }
 .item {
   border-left: 3px solid var(--action);
-  padding-left: 6px;
+  padding-left: 8px;
 }
 label,
 .input {

@@ -5,11 +5,12 @@ import type { SheetCell } from '@/bindings/SheetCell';
 import type { WorkbookSummary } from '@/bindings/WorkbookSummary';
 import type { GridRange } from '@/components/grid/grid';
 import type WorkGrid from '@/components/grid/WorkGrid.vue';
-import { AppError, call } from '@/lib/bridge';
+import { call } from '@/lib/bridge';
 import { unsaved, savers, settings } from '@/lib/store';
 import { useShortcuts } from '@/lib/shortcuts';
-import { readFailure } from './read';
+import { reason } from './read';
 import type { Aside } from './aside';
+import { isUsual, plainBlock, readTyped, showCell, type Numbers } from './numbers';
 import { typed, pasted, nextValue, shifted, type Edit, type Style } from './edit';
 
 export interface State {
@@ -54,10 +55,12 @@ export interface State {
   /** Too large for changes that touch more than cells, rows and simple rules. */
   large?: boolean;
   heading: number;
+  /** How many formulas show an earlier result, in a workbook that is calculated by hand. */
+  waiting?: number;
 }
 type Draft = { edits: Edit[]; steps?: unknown[] };
 type Field = { cell: SheetCell; style?: Style; source: number; open?: boolean };
-type Request = <T>(name: string, params?: Record<string, unknown>, grant?: string) => Promise<T | undefined>;
+type Request = <T>(name: string, params?: Record<string, unknown>, grant?: string, others?: string[]) => Promise<T | undefined>;
 interface Options {
   id?: string;
   file: OpenedFile;
@@ -70,6 +73,8 @@ interface Options {
   error: Ref<string>;
   message: Ref<string>;
   allowed: () => boolean;
+  /** How numbers and dates are typed and shown in this file. */
+  numbers: () => Numbers;
   refresh: (state: State) => Promise<void>;
   /** The sheets are other ones now. Shows this one. */
   reopen: (sheet: string) => Promise<void>;
@@ -101,12 +106,7 @@ export function windowEditor(o: Options) {
   const privateSheets = new Set<string>();
   const attempted = new Set<string>();
   function fail(e: unknown) {
-    o.error.value =
-      e instanceof AppError && 'detail' in e.info
-        ? e.info.detail
-        : e instanceof Error && !(e instanceof AppError)
-          ? e.message
-          : readFailure(e);
+    o.error.value = reason(e);
   }
   const send = (sheet: string, act: 'save' | 'clear' | 'read', data?: Draft) =>
     call('runTool', { kind: 'sheet.draft', handles: [o.file.handle], params: { act, sheet, ...data } });
@@ -220,8 +220,9 @@ export function windowEditor(o: Options) {
       }
     },
   );
-  async function update(name: string, params: Record<string, unknown>) {
-    let next = await o.ask<State & { progress?: number }>(name, params);
+  /** `others` are more files that the change needs, such as a picture. */
+  async function update(name: string, params: Record<string, unknown>, others?: string[]) {
+    let next = await o.ask<State & { progress?: number }>(name, params, undefined, others);
     try {
       while (next?.progress && alive) {
         progress.value = next.progress;
@@ -241,13 +242,15 @@ export function windowEditor(o: Options) {
     if (next.reopen !== undefined) {
       recovered.value = undefined;
       if (state.value) state.value = { ...state.value, revision: next.revision, steps: [] };
-      return await o.reopen(next.reopen);
+      await o.reopen(next.reopen);
+      return;
     }
     state.value = next;
     if (settings.keepUnsaved && !recovery && !recoveryError.value) recovery = setTimeout(() => void checkpoint(), 1600);
     await o.refresh(next);
+    return next;
   }
-  async function run(operation: () => Promise<void>, restoring = false, stay = false) {
+  async function run(operation: () => Promise<unknown>, restoring = false, stay = false) {
     if (locked.value || (!editable.value && !restoring)) return false;
     changing.value = true;
     o.error.value = o.message.value = '';
@@ -313,7 +316,7 @@ export function windowEditor(o: Options) {
         return;
       if (data.open === false) return refuse();
       const c = data.cell,
-        raw = c.raw ?? c.text;
+        raw = showCell(c.raw ?? c.text, c.kind, o.numbers());
       const initial = c.formula ? '=' + c.formula.replace(/^=/, '') : c.kind === 'text' && /^[=']/.test(raw) ? "'" + raw : raw;
       draft.value = { row, column, initial, text: initial };
       focusLine();
@@ -342,7 +345,10 @@ export function windowEditor(o: Options) {
     const d = draft.value;
     if (!d) return true;
     if (locked.value) return false;
-    if (d.text !== d.initial && !(await run(() => change([{ row: d.row, column: d.column, ...typed(d.text, true) }])))) {
+    if (
+      d.text !== d.initial &&
+      !(await run(() => change([{ row: d.row, column: d.column, ...readTyped(d.text, true, o.numbers()) }])))
+    ) {
       focusLine();
       return false;
     }
@@ -390,7 +396,10 @@ export function windowEditor(o: Options) {
     const { firstRow, firstColumn } = o.range.value;
     if (text.length > 64 * 1024 * 1024) throw Error('Choose a smaller block. Bulk paste supports up to 64 MB.');
     const large = text.length > 900000 || estimatedCells(text) > 10000,
-      lines = large ? [] : pasted(text);
+      own = !isUsual(o.numbers());
+    if (large && own)
+      throw Error('Paste up to 10,000 cells, or choose the usual form of numbers in File → Settings of this file first.');
+    const lines = large ? [] : pasted(text);
     // A block that goes on below or beside the used part of an Excel file makes the sheet larger.
     const beyond =
       /\.xls[xm]$/i.test(o.file.name) &&
@@ -398,28 +407,31 @@ export function windowEditor(o: Options) {
       (firstRow + lines.length - 1 > (state.value.rows ?? Infinity) ||
         firstColumn + Math.max(...lines.map((l) => l.length)) - 1 > (state.value.columns ?? Infinity));
     if (large || beyond) {
-      return update('change', { operation: 'paste', row: firstRow, column: firstColumn, text, formulas });
+      const block = own ? plainBlock(lines, formulas, o.numbers()) : text;
+      return update('change', { operation: 'paste', row: firstRow, column: firstColumn, text: block, formulas });
     }
     return change(
       lines.flatMap((fields, i) =>
         fields.map((value, j) => ({
           row: firstRow + i,
           column: firstColumn + j,
-          ...typed(value, formulas && value.startsWith('=')),
+          ...(formulas && value.startsWith('=') ? typed(value, true) : readTyped(value, false, o.numbers())),
         })),
       ),
     );
   }
   /** Writes the parts of split texts from the first selected cell on, also past the last column. */
-  const putParts = (parts: string[][], read = (value: string, _column: number): Partial<Edit> => typed(value, false)) =>
+  const putParts = (
+    parts: string[][],
+    read = (value: string, _column: number): Partial<Edit> => readTyped(value, false, o.numbers()),
+  ) =>
     run(() => {
       const { firstRow, firstColumn } = o.range.value;
       const from = parts.findIndex((p) => p.length),
         lines = parts.slice(from);
       const wide = Math.max(...lines.map((l) => l.length));
       if (firstColumn + wide - 1 > (state.value?.columns ?? Infinity) && /\.xls[xm]$/i.test(o.file.name)) {
-        const quote = (s: string) => (/[\t\n\r"]/.test(s) ? '"' + s.replaceAll('"', '""') + '"' : s);
-        const text = lines.map((l) => l.map(quote).join('\t')).join('\n');
+        const text = plainBlock(lines, false, o.numbers());
         return update('change', { operation: 'paste', row: firstRow + from, column: firstColumn, text, formulas: false });
       }
       return change(
@@ -430,8 +442,8 @@ export function windowEditor(o: Options) {
     run(
       () => update('change', { operation: 'layout', step, ...(edits.length ? { view: true, edits } : {}) }),
       false,
-      // A chart may lie far from the selected cell.
-      step.op === 'chart',
+      // A chart or a picture may lie far from the selected cell.
+      step.op === 'chart' || step.op === 'picture',
     );
   function block(firstRow: number, fn: (row: number, column: number) => Partial<Edit>) {
     const { firstColumn, lastColumn, lastRow } = o.range.value;
@@ -527,6 +539,8 @@ export function windowEditor(o: Options) {
         : o.file.name.replace(/\.[^.]+$/, '') + '-copy.' + (/\.xlsm$/i.test(o.file.name) ? 'xlsm' : 'xlsx');
       const chosen = await call('pickSave', { name });
       if (!chosen || !alive) return;
+      // As in Excel, a copy never holds results that wait.
+      if (state.value?.waiting) await update('change', { operation: 'calculate' });
       const reply = await o.ask<{ bytes: number; file?: OpenedFile; pending?: number }>(
         'save',
         { replace: original },

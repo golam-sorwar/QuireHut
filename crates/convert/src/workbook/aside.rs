@@ -3,6 +3,7 @@
 use super::{
     edit::{shift_break, shift_condition, shift_rect, step_change, Change},
     store::Store,
+    views::Views,
 };
 use crate::builtin::{
     conditions::{judge, Effect},
@@ -164,7 +165,7 @@ pub struct Tone {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bar: Option<(f64, String, bool)>,
 }
-fn hex([r, g, b]: Rgb) -> String {
+pub(super) fn hex([r, g, b]: Rgb) -> String {
     format!("#{r:02x}{g:02x}{b:02x}")
 }
 
@@ -207,6 +208,32 @@ pub(super) struct Aside {
     unlocked: Vec<bool>,
     /// Names with what they stand for, as the workbook writes them.
     pub names: Vec<(String, String)>,
+    pub views: Views,
+    /// The workbook is calculated only when a person asks for it.
+    pub manual: bool,
+}
+/// A word as Excel compares it: without regard to capitals, and a number by its value.
+fn plain(word: &str) -> String {
+    let word = word.trim();
+    match word.parse::<f64>() {
+        Ok(n) if n.is_finite() => n.to_string(),
+        _ => word.to_lowercase(),
+    }
+}
+/// The words of a list that stands in the check itself.
+pub(super) fn listed_words(formula: &str) -> Option<Vec<String>> {
+    let words = formula.trim().strip_prefix('"')?.strip_suffix('"')?;
+    Some(words.split(',').map(plain).collect())
+}
+/// The word or number that a rule waits for, when it colours the cells that are equal to one.
+pub(super) fn word_of(rule: El) -> Option<String> {
+    let equal = rule.at("type") == Some("cellIs") && rule.at("operator") == Some("equal");
+    let formula = rule.kid("formula").filter(|_| equal)?.words();
+    let word = formula.trim();
+    match word.strip_prefix('"').and_then(|w| w.strip_suffix('"')) {
+        Some(text) => Some(plain(&text.replace("\"\"", "\""))),
+        None => word.parse::<f64>().is_ok().then(|| plain(word)),
+    }
 }
 fn key(e: El) -> String {
     e.attributes().map(|a| format!("{}={} ", a.name(), a.value())).collect()
@@ -312,6 +339,8 @@ impl Aside {
             "password": self.protected == Some(true),
             "page": page,
             "newerChecks": self.newer,
+            "views": self.views.summary(moved),
+            "manual": self.manual,
             "names": names.collect::<Vec<_>>(),
             "rules": listed(&mut self.rules.iter().map(|r| areas(&r.areas))),
             "checks": listed(&mut self.checks.iter().map(|c| areas(&c.areas))),
@@ -449,6 +478,9 @@ pub(crate) fn page(root: El, print: &[(String, String)]) -> Value {
         .filter(|p| p.at("useFirstPageNumber").is_some_and(on))
         .and_then(|p| p.whole("firstPageNumber"));
     let pages = |k: &str| at(k).unwrap_or(1).clamp(0, 32_767);
+    let own = ["differentFirst", "differentOddEven"].map(|k| texts.and_then(|t| t.at(k)).is_some_and(on));
+    let notes = setup.and_then(|p| p.at("cellComments"));
+    let notes = NOTES.iter().find(|n| Some(n.1) == notes).map(|n| n.0);
     let mut out = json!({
         "paper": paper,
         "landscape": setup.and_then(|p| p.at("orientation")) == Some("landscape"),
@@ -462,6 +494,12 @@ pub(crate) fn page(root: El, print: &[(String, String)]) -> Value {
         "first": first.filter(|n| u32::try_from(*n).is_ok()),
         "header": sections(&text("oddHeader")),
         "footer": sections(&text("oddFooter")),
+        "own": own,
+        "firstHeader": sections(&text("firstHeader")),
+        "firstFooter": sections(&text("firstFooter")),
+        "evenHeader": sections(&text("evenHeader")),
+        "evenFooter": sections(&text("evenFooter")),
+        "notes": notes,
         "breaks": row_breaks,
         "columnBreaks": column_breaks,
         "area": print_area,
@@ -505,6 +543,8 @@ fn sections(text: &str) -> Option<[String; 3]> {
     }
     Some(out)
 }
+/// Where the comments of the cells are printed.
+pub(crate) const NOTES: [(&str, &str); 2] = [("end", "atEnd"), ("shown", "asDisplayed")];
 pub(crate) const FIELDS: [(char, &str); 6] = [
     ('P', "{page}"),
     ('N', "{pages}"),
@@ -540,8 +580,20 @@ impl Store {
     }
     /// The other sheets are told with their steps that are not in the file yet.
     pub fn aside_summary(&self, others: &[(String, Value)]) -> Value {
-        self.aside()
-            .map_or(Value::Null, |a| a.summary(self.source_name(), self.shifts(), others))
+        self.aside().map_or(Value::Null, |a| {
+            let mut said = a.summary(self.source_name(), self.shifts(), others);
+            let [rows, columns] = &self.levels;
+            said["groups"] = json!({
+                "rows": self.groups(true),
+                "columns": self.groups(false),
+                "before": [rows.before, columns.before],
+                "more": rows.too_many() || columns.too_many(),
+            });
+            if let Some(excel) = &self.excel {
+                said["tables"] = excel.tables.summary();
+            }
+            said
+        })
     }
     /// Whether one of these cells, counted from 1, has a check. The checks of a newer Excel can be anywhere.
     pub fn has_check(&self, [top, left, bottom, right]: [usize; 4]) -> bool {
@@ -617,10 +669,17 @@ impl Store {
         Some(Source::Cells([a, b, last, d]))
     }
     /// The values a cell can be given: the words of a list, or the cells of this sheet it names.
-    fn choices(&self, check: &Check) -> Option<Vec<Value>> {
+    fn choices(&self, check: &Check, at: (usize, usize)) -> Option<Vec<Value>> {
         // The words are read as they would be typed. A cell says itself what it holds.
         Some(match self.source(check)? {
-            Source::Words(words) => words.split(',').map(|w| json!({"text":w.trim()})).collect(),
+            Source::Words(words) => {
+                let colours = self.word_colours(at);
+                let item = |w: &str| match colours.get(&plain(w)) {
+                    Some(fill) => json!({"text":w,"fill":fill}),
+                    None => json!({"text":w}),
+                };
+                words.split(',').map(|w| item(w.trim())).collect()
+            }
             Source::Cells([a, b, c, d]) => (a..=c)
                 .flat_map(|r| (b..=d).map(move |c| (r, c)))
                 .filter(|&(r, c)| !self.value(r, c).is_empty())
@@ -630,6 +689,27 @@ impl Store {
                 })
                 .collect(),
         })
+    }
+    /// The colours that rules give to single words in this cell. The first rule for a word counts.
+    fn word_colours(&self, (row, col): (usize, usize)) -> HashMap<String, String> {
+        let mut out = HashMap::new();
+        let Some(aside) = self.aside() else { return out };
+        let here = |a: &&Rule| {
+            a.areas
+                .iter()
+                .any(|a| (a[0]..=a[2]).contains(&row) && (a[1]..=a[3]).contains(&col))
+        };
+        for rule in aside.rules.iter().filter(here) {
+            let Ok(doc) = tree(&rule.xml) else { continue };
+            let rule = doc.root_element();
+            let look = rule
+                .whole("dxfId")
+                .and_then(|i| aside.looks.get(usize::try_from(i).ok()?));
+            if let Some((word, fill)) = word_of(rule).zip(look.and_then(|l| l.fill.clone())) {
+                out.entry(word).or_insert(fill);
+            }
+        }
+        out
     }
     /// The kind of a cell and its value, written as it would be typed. A day comes as year, month and day.
     fn held(&self, row: usize, col: usize) -> (&'static str, String) {
@@ -685,7 +765,7 @@ impl Store {
         };
         let now = |bound: &str| scoped(self.bound_now(check, bound), changes(others));
         json!({"kind":check.kind,"how":check.how,"from":now(&check.first),"to":now(&check.second),"title":check.title,
-            "message":check.message,"hint":check.hint,"choices":self.choices(check)})
+            "message":check.message,"hint":check.hint,"choices":self.choices(check, (row, col))})
     }
     /// Refuses a value that the check of its cell does not allow. A check that can't be judged here lets it pass.
     pub fn check_typed(&self, row: usize, col: usize, kind: &str, value: &str) -> Result<()> {

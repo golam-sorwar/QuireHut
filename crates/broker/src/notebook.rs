@@ -4,6 +4,7 @@ mod import;
 mod moves;
 mod preferences;
 mod relink;
+mod seen;
 mod versions;
 use crate::{settings, store::to_json, Broker, Reply};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
@@ -64,6 +65,9 @@ pub enum NotebookAsk {
     PreviewImport {
         handles: Vec<String>,
     },
+    Contents {
+        handle: String,
+    },
     Import {
         token: String,
     },
@@ -77,6 +81,16 @@ pub enum NotebookAsk {
         data: String,
     },
     Image {
+        reference: String,
+    },
+    /// Keeps the words of a picture for the search. Without words it tells whether the picture was read before.
+    PictureWords {
+        reference: String,
+        #[ts(optional)]
+        words: Option<String>,
+    },
+    /// Opens a picture of the notebook as a file, to read its words or to look at it.
+    OpenPicture {
         reference: String,
     },
     /// Copies a picture that a person chose or dropped into the notebook.
@@ -123,6 +137,7 @@ pub(crate) struct Notebook(Mutex<Option<Book>>);
 struct Entry {
     preview: NoteFile,
     search: String,
+    pictures: Vec<String>,
     deleted: bool,
     fact: Option<Fact>,
     /// The file as it was read. Nothing when it had only just changed, as a second change could then look the same.
@@ -141,6 +156,7 @@ impl Entry {
         Self {
             preview,
             search: format!("{}\n{}\n{}", note.title, note.tags.join("\n"), note.text).to_lowercase(),
+            pictures: seen::pictures(&note.text),
             deleted,
             fact: Fact::of(note),
             file: settled.then(|| identity.clone()),
@@ -173,6 +189,7 @@ struct Book {
     /// The same for as long as the notebook is open, for a page that still asks with the first one.
     known: HashMap<String, String>,
     moves: moves::Moves,
+    seen: seen::Seen,
 }
 
 #[derive(Default, Serialize)]
@@ -558,6 +575,7 @@ impl Book {
             moved: vec![],
             known: HashMap::new(),
             moves: Default::default(),
+            seen: Default::default(),
         }
     }
 
@@ -580,7 +598,13 @@ impl Book {
         if query.is_empty() || !self.refreshed.is_some_and(|t| t.elapsed().as_secs() < 30) {
             self.unread = self.scan()?;
         }
-        for entry in self.cache.values().filter(|e| e.search.contains(&query)) {
+        let shown = if query.is_empty() {
+            vec![]
+        } else {
+            self.seen.having(&query)
+        };
+        let has = |e: &&Entry| e.search.contains(&query) || e.pictures.iter().any(|p| shown.contains(&p.as_str()));
+        for entry in self.cache.values().filter(has) {
             results.add(entry);
         }
         results.unread = self.unread;
@@ -602,7 +626,11 @@ impl Book {
                 continue;
             }
             left -= size;
-            if let Some(words) = read_note(path).ok().and_then(|(_, n)| hit(&n.title, &n.text, query)) {
+            let words = read_note(path).ok().and_then(|(_, n)| {
+                let picture = || self.seen.line(&seen::pictures(&n.text), query);
+                hit(&n.title, &n.text, query).or_else(picture)
+            });
+            if let Some(words) = words {
                 let facts = results.facts.get_or_insert_default();
                 facts.entry(note.id.clone()).or_default().hit = Some(words);
             }
@@ -925,7 +953,8 @@ fn keep_picture(folder: &Path, bytes: &[u8], ext: &str) -> Result<String> {
     Ok(format!("assets/{name}"))
 }
 
-fn image_data(folder: &Path, reference: &str) -> Result<String> {
+/// The place, the kind and the content of a picture that belongs to the notebook.
+fn own_picture(folder: &Path, reference: &str) -> Result<(PathBuf, String, Vec<u8>)> {
     let invalid = || FfError::invalid("This picture is not in the notebook.");
     let name = reference.strip_prefix("assets/").ok_or_else(invalid)?;
     let (id, ext) = name.split_once('.').ok_or_else(invalid)?;
@@ -934,10 +963,15 @@ fn image_data(folder: &Path, reference: &str) -> Result<String> {
     }
     let dir = folder.join("assets");
     check_folder(&dir)?;
-    let (_, bytes) = read_bytes(&dir.join(name), PICTURE)?;
+    let path = dir.join(name);
+    let (_, bytes) = read_bytes(&path, PICTURE)?;
     if ext != picture_extension(&bytes)? {
         return Err(invalid());
     }
+    Ok((path, ext.to_owned(), bytes))
+}
+fn image_data(folder: &Path, reference: &str) -> Result<String> {
+    let (_, ext, bytes) = own_picture(folder, reference)?;
     Ok(format!("data:image/{ext};base64,{}", STANDARD.encode(bytes)))
 }
 
@@ -981,6 +1015,7 @@ impl Broker {
                 last_note,
             } => self.remember_note(book, key, searches, last_note),
             NotebookAsk::PreviewImport { handles } => self.preview_notes(book, handles),
+            NotebookAsk::Contents { handle } => self.contents(book, handle),
             NotebookAsk::Import { token } => book.import(&token),
             NotebookAsk::UndoImport { token } => book.undo_import(&token),
             NotebookAsk::Versions { id } => to_json(book.versions(&id)?),
@@ -1012,6 +1047,18 @@ impl Broker {
             }
             NotebookAsk::Place { session } => to_json(self.place_notes(&session, &book.folder)?),
             NotebookAsk::Image { reference } => to_json(image_data(&book.folder, &reference)?),
+            NotebookAsk::PictureWords { reference, words } => {
+                let (file, ..) = own_picture(&book.folder, &reference)?;
+                let id = &reference["assets/".len()..][..32];
+                if let Some(words) = words {
+                    book.seen.keep(id, &file, &words)?;
+                }
+                to_json(book.seen.knows(id, &file))
+            }
+            NotebookAsk::OpenPicture { reference } => {
+                let (path, ..) = own_picture(&book.folder, &reference)?;
+                to_json(self.add(vec![path]).pop().ok_or(FfError::InputChanged)?)
+            }
         };
         self.follow(book);
         drop(active);

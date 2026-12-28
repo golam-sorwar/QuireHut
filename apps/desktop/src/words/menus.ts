@@ -7,6 +7,8 @@ import type { Appearance } from './layout';
 
 interface Actions {
   file: boolean;
+  /** A header or footer is open. Only the looks of letters can change there. */
+  inEdge: Ref<boolean>;
   pending: Ref<number>;
   rail: Ref<boolean>;
   pages: Ref<boolean>;
@@ -21,6 +23,9 @@ interface Actions {
   toggleReview: () => void;
   quiet: Ref<boolean>;
   setPaper: () => void;
+  edge: (part: 'headers' | 'footers') => void;
+  numbers: () => void;
+  divide: () => void;
   picture: () => void;
   table: () => void;
   note: (kind: 'Link' | 'Footnote') => void;
@@ -38,7 +43,9 @@ export function wordMenus(editor: WordEditor, a: Actions) {
   const { pending, rail, pages, panel, canInsert, canSetPaper, canWriteLetters } = a;
   const copied = shallowRef<Appearance>();
   const formatting = computed<Formatting | undefined>(() =>
-    activeFormat.value ? { block: activeFormat.value, disabled: !canFormat.value, apply: mark, change: format } : undefined,
+    activeFormat.value
+      ? { block: activeFormat.value, disabled: !canFormat.value && !a.inEdge.value, apply: mark, change: format }
+      : undefined,
   );
   return computed<Record<string, MenuEntry[]>>(() => {
     const list = (kind: Parameters<typeof listStyle>[0], label: string, icon: MenuEntry['icon']): MenuEntry => ({
@@ -49,6 +56,7 @@ export function wordMenus(editor: WordEditor, a: Actions) {
       run: () => listStyle(kind),
     });
     const f = formatting.value;
+    const p = f && { ...f, disabled: f.disabled || a.inEdge.value };
     return {
       File: [
         { label: 'Save a Word copy', icon: 'save', keys: keyLabel('Mod+S'), run: () => void a.save(), disabled: !ready.value },
@@ -68,7 +76,7 @@ export function wordMenus(editor: WordEditor, a: Actions) {
           ? [
               {
                 label: 'Page setup',
-                icon: 'settings' as const,
+                icon: 'page' as const,
                 divide: true,
                 run: () => a.setPaper(),
                 disabled: !ready.value,
@@ -117,43 +125,63 @@ export function wordMenus(editor: WordEditor, a: Actions) {
           run: () => mark({ pageBreak: !selected.value?.format?.pageBreak }),
           disabled: !canFormat.value,
         },
-        { label: 'Add paragraph', icon: 'plus', run: append, disabled: !ready.value },
+        ...(canSetPaper.value
+          ? [
+              {
+                label: 'Section break',
+                icon: 'page-break' as const,
+                disabled: !ready.value,
+                run: a.divide,
+              },
+              {
+                label: 'Header',
+                icon: 'edge-top' as const,
+                divide: true,
+                disabled: !ready.value,
+                run: () => a.edge('headers'),
+              },
+              { label: 'Footer', icon: 'edge-bottom' as const, disabled: !ready.value, run: () => a.edge('footers') },
+              { label: 'Page numbers', icon: 'hash' as const, disabled: !ready.value, run: a.numbers },
+            ]
+          : []),
+        { label: 'Add paragraph', icon: 'plus', divide: true, run: append, disabled: !ready.value },
       ],
-      Format: f
-        ? [
-            { label: 'Text', icon: 'bold', items: textItems(f) },
-            { label: 'Highlight', icon: 'highlight', items: highlightItems(f) },
-            { label: 'Paragraph style', icon: 'text', items: styleItems(f) },
-            { label: 'Alignment', icon: 'align-left', items: alignItems(f) },
-            { label: 'Line spacing', icon: 'line-space', items: [...spacingItems(f), ...gapItems(f)] },
-            { label: 'Indent more', icon: 'indent-more', disabled: !canFormat.value, run: () => indent(1) },
-            { label: 'Indent less', icon: 'indent-less', disabled: !canFormat.value, run: () => indent(-1) },
-            { label: 'Clear formatting', icon: 'clear-format', disabled: !canFormat.value, run: clear },
-            {
-              label: 'Lists',
-              icon: 'bullets',
-              items: [
-                list('bullet', 'Bulleted list', 'bullets'),
-                list('number', 'Numbered list', 'numbers'),
-                { ...list('deeper', 'Increase list level', 'indent-more'), divide: true },
-                list('less', 'Decrease list level', 'indent-less'),
-              ],
-            },
-            {
-              label: 'Copy formatting',
-              icon: 'roller',
-              divide: true,
-              run: () => (copied.value = { ...activeFormat.value?.format }),
-              disabled: f.disabled,
-            },
-            {
-              label: 'Paste formatting',
-              icon: 'paste',
-              run: () => mark({ ...copied.value }),
-              disabled: !copied.value || f.disabled,
-            },
-          ]
-        : [],
+      Format:
+        f && p
+          ? [
+              { label: 'Text', icon: 'bold', items: textItems(f) },
+              { label: 'Highlight', icon: 'highlight', items: highlightItems(f) },
+              { label: 'Paragraph style', icon: 'text', items: styleItems(p) },
+              { label: 'Alignment', icon: 'align-left', items: alignItems(p) },
+              { label: 'Line spacing', icon: 'line-space', items: [...spacingItems(p), ...gapItems(p)] },
+              { label: 'Indent more', icon: 'indent-more', disabled: !canFormat.value, run: () => indent(1) },
+              { label: 'Indent less', icon: 'indent-less', disabled: !canFormat.value, run: () => indent(-1) },
+              { label: 'Clear formatting', icon: 'clear-format', disabled: !canFormat.value, run: clear },
+              {
+                label: 'Lists',
+                icon: 'bullets',
+                items: [
+                  list('bullet', 'Bulleted list', 'bullets'),
+                  list('number', 'Numbered list', 'numbers'),
+                  { ...list('deeper', 'Increase list level', 'indent-more'), divide: true },
+                  list('less', 'Decrease list level', 'indent-less'),
+                ],
+              },
+              {
+                label: 'Copy formatting',
+                icon: 'roller',
+                divide: true,
+                run: () => (copied.value = { ...activeFormat.value?.format }),
+                disabled: f.disabled,
+              },
+              {
+                label: 'Paste formatting',
+                icon: 'paste',
+                run: () => mark({ ...copied.value }),
+                disabled: !copied.value || f.disabled,
+              },
+            ]
+          : [],
       Tools: [
         { label: 'Remind me', icon: 'bell', run: a.remind, disabled: !ready.value },
         { label: 'Letters from a list', icon: 'copy', run: () => a.letters(), disabled: !canWriteLetters.value },

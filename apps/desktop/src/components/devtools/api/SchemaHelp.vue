@@ -19,7 +19,7 @@ import { useSession } from './session';
 const props = defineProps<{ blocked: boolean }>();
 const emit = defineEmits<{ insert: [text: string, group: Entry['group']] }>();
 const session = useSession();
-const { project, selected, request, active, environment, environmentId, credentials, captures, ready } = session;
+const { project, selected, request, active, environment, environmentId, credentials, captures, ready, log } = session;
 const fields = shallowRef(read.get(toRaw(request.value))),
   problem = ref(''),
   query = ref(''),
@@ -54,10 +54,12 @@ async function ask() {
     return;
   }
   operation.value = crypto.randomUUID();
+  const line = log.add(input.preview, input.secrets);
   try {
     const first = await sendApi(input.request, input.secrets, operation.value, environmentId.value, {
       protected: active.value.protected,
     });
+    line.answered(first);
     const reply = await wholeReply(first, () => closed).finally(() => releaseReply(first));
     if (closed) return;
     const list = readSchema(reply.body);
@@ -67,6 +69,7 @@ async function ask() {
       read.set(target, fields.value);
     }
   } catch (e) {
+    line.failed(explain(asError(e)).title);
     if (!closed) problem.value = explain(asError(e)).title;
   } finally {
     operation.value = '';
@@ -168,7 +171,7 @@ ul {
   display: flex;
   flex: 1;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   min-width: 0;
   min-height: 28px;
   padding: 0 4px;

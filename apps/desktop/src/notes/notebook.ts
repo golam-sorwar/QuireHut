@@ -6,6 +6,7 @@ import { call, asError } from '@/lib/bridge';
 import { explain } from '@/lib/format';
 import { ask, Desk } from '@/lib/markdown/desk';
 import { unsaved } from '@/lib/store';
+import { firstLine } from './organize';
 
 /** What a list knows about a note without opening it. */
 export interface Fact {
@@ -65,6 +66,9 @@ export function useDraft(tab: string, saved: (note: NoteFile, before?: NoteFile)
   const theirs = shallowRef<NoteFile>();
   /** The note as it was last read or written, to tell a real change of the file from a touched one. */
   let base: NoteFile | undefined;
+  /** The open note was made in this sitting. Its first line is its title until a person writes another one. */
+  const made = ref(false);
+  let unnamed = false;
   const same = (a: NoteFile, b: NoteFile) =>
     a.text === b.text &&
     a.title === b.title &&
@@ -81,6 +85,7 @@ export function useDraft(tab: string, saved: (note: NoteFile, before?: NoteFile)
   function change(fields?: Partial<NoteFile>) {
     if (!note.value) return;
     if (fields) note.value = { ...note.value, ...fields };
+    if (fields?.title !== undefined) unnamed = made.value && !fields.title.trim();
     dirty.value = true;
     clearTimeout(timer);
     // Only the body has Markdown draft recovery while the user is typing.
@@ -114,7 +119,7 @@ export function useDraft(tab: string, saved: (note: NoteFile, before?: NoteFile)
     note.value = undefined;
     desk.value = undefined;
     failure.value = '';
-    dirty.value = false;
+    dirty.value = made.value = unnamed = false;
   }
   let stopped = false;
   /** Opens a note. With `still`, only when that is true once everything is ready. Until then the old one can be written in. */
@@ -130,6 +135,7 @@ export function useDraft(tab: string, saved: (note: NoteFile, before?: NoteFile)
     desk.value = editor;
     note.value = base = next;
     tags.value = next.tags.join(', ');
+    made.value = unnamed = !file;
     editor.heard.add(() => change());
     return true;
   }
@@ -144,7 +150,9 @@ export function useDraft(tab: string, saved: (note: NoteFile, before?: NoteFile)
         clearTimeout(timer);
         await desk.value.flush();
         if (!desk.value || !note.value || stopped) return false;
-        const snapshot: NoteFile = { ...note.value, text: desk.value.lines.all() };
+        const text = desk.value.lines.all();
+        if (unnamed) note.value = { ...note.value, title: firstLine(text) };
+        const snapshot: NoteFile = { ...note.value, text };
         if (copy) Object.assign(snapshot, { id: '', revision: '', modified: 0 });
         dirty.value = false;
         let result: NoteFile;
@@ -236,5 +244,5 @@ export function useDraft(tab: string, saved: (note: NoteFile, before?: NoteFile)
     close();
     if (unsaved.get(tab) === hasChanges) unsaved.delete(tab);
   });
-  return { theirs, settle, look, note, desk, edit, close, change, save, saving, dirty, failure, copied, tags, setTags };
+  return { made, theirs, settle, look, note, desk, edit, close, change, save, saving, dirty, failure, copied, tags, setTags };
 }

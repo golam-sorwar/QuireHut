@@ -38,6 +38,9 @@ pub enum Command {
     PickInputFolder {
         #[serde(default)]
         recursive: bool,
+        /// The only endings to take, as for `PickFiles`.
+        #[serde(default)]
+        only: Option<Vec<String>>,
     },
     PickFolder,
     PickSave {

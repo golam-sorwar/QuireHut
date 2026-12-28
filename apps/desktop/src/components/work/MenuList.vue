@@ -108,7 +108,7 @@ function key(e: KeyboardEvent) {
   gap: 1px;
   min-width: 236px;
   max-height: min(70vh, 560px);
-  padding: 6px;
+  padding: 8px;
   color: var(--ink);
   background: var(--panel);
   border: 1px solid var(--line);
@@ -123,10 +123,10 @@ function key(e: KeyboardEvent) {
 button {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   width: 100%;
   min-height: 30px;
-  padding: 4px 10px 4px 6px;
+  padding: 4px 12px 4px 8px;
   color: inherit;
   background: none;
   border: 0;
@@ -155,7 +155,7 @@ button:disabled {
 }
 kbd,
 small {
-  margin-left: 18px;
+  margin-left: 16px;
   color: var(--muted);
   font: inherit;
   font-size: 12px;

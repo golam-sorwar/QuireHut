@@ -56,13 +56,13 @@ const kept = computed(() => [...(captures.value.get(environment.value)?.keys() ?
   width: auto;
   max-width: 150px;
   height: 32px;
-  padding: 4px 26px 4px 8px;
+  padding: 4px 24px 4px 8px;
   border-color: var(--line);
   font-size: 13px;
 }
 .environment :deep(.drop) {
   min-height: 32px;
-  padding: 0 6px;
+  padding: 0 8px;
 }
 .peek {
   display: grid;
@@ -72,7 +72,7 @@ const kept = computed(() => [...(captures.value.get(environment.value)?.keys() ?
 dl {
   display: grid;
   grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
-  gap: 6px 12px;
+  gap: 8px 12px;
   max-height: 40vh;
   margin: 0;
   overflow: auto;

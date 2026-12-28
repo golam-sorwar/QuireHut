@@ -29,9 +29,11 @@ it('offers colour rules with a preview and asks only for the values each one nee
   const pick = (name: string) => w.findAll('button').find((b) => b.text().includes(name) || b.attributes('aria-label') === name)!;
   await pick('Red to green').trigger('click');
   await pick('Blue bars').trigger('click');
+  await pick('Green stripes on every second row').trigger('click');
   expect(w.emitted('rule')!.flat()).toEqual([
     { kind: 'scale', colours: ['#f28b82', '#fff2b3', '#81c995'] },
     { kind: 'bars', fill: '#6fa8ec' },
+    { kind: 'stripes', fill: '#e5f4ea' },
   ]);
   await w.get('select').setValue('between');
   await w.get('[aria-label="From"]').setValue('1');
@@ -81,6 +83,47 @@ it('keeps what was typed for a cell when its check arrives late, and shows the c
   expect(words()).toBe('North\nSouth');
   w.unmount();
 });
+it('gives the values of a list their own colours and keeps those that it does not know', async () => {
+  const check = {
+    ...{ kind: 'list', how: 'between', from: '"Open,Closed"', to: '', title: '', message: '', hint: '' },
+    choices: [{ text: 'Open', fill: '#123456' }, { text: 'Closed' }],
+  };
+  const w = mount(ChecksPanel, { props: { address: 'C2', busy: false, check, list: true } });
+  const colour = (word: string) => w.get<HTMLSelectElement>(`[aria-label="Colour of ${word}"]`);
+  expect(colour('Open').element.selectedOptions[0]!.text).toBe('Own colour');
+  await w.get('textarea').setValue('Late\nOpen\n\nClosed\nOpen');
+  await colour('Closed').setValue('#c4e7cd');
+  await w.get('form').trigger('submit');
+  const from = 'Late\nOpen\nClosed';
+  expect(w.emitted('check')![0]).toEqual([{ kind: 'words', from, colours: ['', '#123456', '#c4e7cd'], message: '' }]);
+  const all = w.findAll('button').find((b) => b.text() === 'Give each value a colour')!;
+  await all.trigger('click');
+  expect(colour('Late').element.value).toBe('#f8c9c4');
+  expect(colour('Open').element.value).toBe('#123456');
+  expect(all.attributes('disabled')).toBeDefined();
+  await w.setProps({ check: { ...check, kind: 'whole', from: '1', choices: null } });
+  expect((w.get('select').element as HTMLSelectElement).value).toBe('words');
+  w.unmount();
+});
+it('keeps what was typed when the check of the cells arrives late', async () => {
+  const check = {
+    ...{ kind: 'list', how: 'between', from: '"Open,Closed"', to: '', title: '', message: '', hint: '' },
+    choices: null,
+  };
+  const w = mount(ChecksPanel, { props: { address: 'C2', busy: false, list: true } });
+  const words = () => w.get('textarea').element.value;
+  await w.get('textarea').setValue('Late');
+  await w.setProps({ check: null });
+  expect(words()).toBe('Late');
+  await w.setProps({ check });
+  expect(words()).toBe('Late');
+  // Other cells without a check can take it. Cells with one show their own.
+  await w.setProps({ address: 'D2', check: undefined });
+  expect(words()).toBe('Late');
+  await w.setProps({ check: { ...check } });
+  expect(words()).toBe('Open\nClosed');
+  w.unmount();
+});
 it('offers to remove a check that it can not show', async () => {
   const w = mount(ChecksPanel, { props: { address: 'C2', busy: false } });
   expect(w.text()).not.toContain('Remove the check');
@@ -123,7 +166,14 @@ describe('print preview', () => {
   const open = (more: Record<string, unknown> = {}) =>
     mount(PrintSheet, {
       attachTo: document.body,
-      props: { address: 'A1:A9', keeps: true, busy: false, read: async () => data(200), keep: async () => true, ...more },
+      props: {
+        address: 'A1:A9',
+        keeps: true,
+        busy: false,
+        read: async () => [{ data: data(200), page: null }],
+        keep: async () => true,
+        ...more,
+      },
     });
   it('turns the pages, repeats the heading and prints what it shows', async () => {
     const w = open();
@@ -148,6 +198,13 @@ describe('print preview', () => {
     await flushPromises();
     expect(w.emitted('close')).toHaveLength(1);
     expect(document.getElementById('sheets')).toBeNull();
+    w.unmount();
+  });
+  it('shows a header while it is typed', async () => {
+    const w = open();
+    await flushPromises();
+    await w.get('[aria-label="Header, middle"]').setValue('Our trip');
+    expect(w.get('.sheet-page header').text()).toBe('Our trip');
     w.unmount();
   });
   it('starts with the page of the workbook and keeps what it can’t show', async () => {
@@ -183,11 +240,16 @@ describe('print preview', () => {
     w.unmount();
   });
   it('puts all columns on one page when the file asks for nothing else and they stay readable', async () => {
-    const wide = (n: number) => async () => ({
-      ...data(3),
-      columns: Array.from({ length: n }, (_, i) => ({ source: i + 1, width: 100 })),
-      rows: data(3).rows.map((row) => ({ ...row, cells: Array.from({ length: n }, () => row.cells[0]!) })),
-    });
+    const wide = (n: number) => async () => [
+      {
+        page: null,
+        data: {
+          ...data(3),
+          columns: Array.from({ length: n }, (_, i) => ({ source: i + 1, width: 100 })),
+          rows: data(3).rows.map((row) => ({ ...row, cells: Array.from({ length: n }, () => row.cells[0]!) })),
+        },
+      },
+    ];
     for (const [columns, page, size] of [
       [10, undefined, 'width'],
       [30, undefined, 'full'],
@@ -198,6 +260,59 @@ describe('print preview', () => {
       expect(w.findAll('select').at(3)!.element.value).toBe(size);
       w.unmount();
     }
+  });
+  it('moves, adds and removes the ends of pages with the keyboard and the pointer', async () => {
+    const keep = vi.fn().mockResolvedValue(true);
+    const page = { ...plainPage(), paper: 'a4' as const, breaks: [10] };
+    const w = open({ page, keep, read: async () => [{ data: data(30), page }] });
+    await flushPromises();
+    const press = (name: string) =>
+      w
+        .findAll('button')
+        .find((b) => b.text() === name)!
+        .trigger('click');
+    const lines = () => w.findAll('[role=separator]').map((l) => l.attributes('aria-label'));
+    await press('Page breaks');
+    expect(lines()).toEqual(['Page ends after row 10']);
+    await w.get('[role=separator]').trigger('keydown', { key: 'ArrowUp' });
+    expect(lines()).toEqual(['Page ends after row 9']);
+    await press('Break between rows');
+    expect(lines()).toEqual(['Page ends after row 9', 'Page ends after row 19']);
+    await w.findAll('[role=separator]')[1]!.trigger('keydown', { key: 'Delete' });
+    // The rows are 20 high here, below 20 for the names of the columns.
+    const line = w.get('[role=separator]');
+    await line.trigger('pointerdown', { button: 0, clientY: 200 });
+    await line.trigger('pointermove', { clientY: 20 + 5 * 20 + 3 });
+    await line.trigger('pointerup');
+    expect(lines()).toEqual(['Page ends after row 5']);
+    await press('Keep with the workbook');
+    expect(keep.mock.calls[0]![0].breaks).toEqual([5]);
+    await line.trigger('pointerdown', { button: 0, clientY: 100 });
+    await line.trigger('pointermove', { clientY: -50 });
+    await line.trigger('pointerup');
+    expect(lines()).toEqual([]);
+    // A size that decides itself leaves nothing to move.
+    await w.findAll('select').at(3)!.setValue('page');
+    expect(w.text()).toContain('The chosen size decides where pages end');
+    w.unmount();
+  });
+  it('prints all sheets, each with its own page', async () => {
+    const read = vi.fn(async (scope: string) => {
+      const one = { data: data(3), page: null };
+      const other = { ...plainPage(), paper: 'a4', landscape: true, firstHeader: ['Cover', '', ''], own: [true, false] };
+      return scope === 'file' ? [one, { data: { ...data(80), sheet: 'Costs' }, page: other }] : [one];
+    });
+    const w = open({ read, sheet: 'Plan', several: true, page: { ...plainPage(), paper: 'a4' } });
+    await flushPromises();
+    await w.get('select').setValue('file');
+    await flushPromises();
+    expect(read).toHaveBeenLastCalledWith('file');
+    expect(w.text()).toContain('Here you change the page of “Plan”');
+    expect(w.text()).toMatch(/Page 1 of [4-6]/);
+    await w.get('[aria-label="Next page"]').trigger('click');
+    expect(w.get('.sheet-page header').text()).toBe('Cover');
+    expect(w.get<HTMLElement>('.sheet-page').element.style.width).toBe('297mm');
+    w.unmount();
   });
   it('says what is wrong instead of printing nothing', async () => {
     const w = open({ read: async () => Promise.reject(new Error('Choose a smaller selection.')) });
@@ -339,6 +454,56 @@ describe('a workbook with rules', () => {
       expect(changes().at(-1)!.edits).toEqual([{ row: 1, column: 1, ...value }]);
       one.unmount();
     }
+  });
+  it('writes the chosen value also while the cell is being read again', async () => {
+    const cell = { text: 'Open', raw: 'Open', kind: 'text', formula: null, look: 0 };
+    const w = await open({}, { check: { kind: 'list', choices: [{ text: 'Open' }, { text: 'Closed' }] }, cell });
+    await w.get('[role=grid]').trigger('keydown', { key: 'ArrowDown', altKey: true });
+    await flushPromises();
+    const values = [...document.querySelectorAll<HTMLElement>('[aria-label="Values"] button')];
+    expect(values.map((b) => b.textContent!.trim())).toEqual(['Open', 'Closed']);
+    const answer = call.getMockImplementation()!;
+    call.mockImplementation((name, p) => (p.kind === 'table.cell' ? new Promise(() => {}) : answer(name, p)));
+    w.getComponent(WorkGrid).vm.$emit('update:selection', { firstRow: 1, lastRow: 1, firstColumn: 1, lastColumn: 1 });
+    await flushPromises();
+    expect(w.find('[aria-label="Choose cell value"]').exists()).toBe(false);
+    values[1]!.click();
+    await flushPromises();
+    expect(changes().at(-1)!.edits).toEqual([{ row: 1, column: 1, kind: 'text', value: 'Closed' }]);
+    w.unmount();
+  });
+  it('folds groups from their buttons, the menu and the keyboard', async () => {
+    const rows = [
+      { first: 2, last: 4, level: 1, folded: false },
+      { first: 3, last: 3, level: 2, folded: true },
+    ];
+    const aside = { protected: false, password: false, page: null, names: [], rules: [], checks: [] };
+    const w = await open({
+      aside: { ...aside, groups: { rows, columns: [{ ...rows[0]!, first: 1, last: 1 }], before: [false, false] } },
+    });
+    await w.get('[aria-label="Fold rows 2 to 4"]').trigger('click');
+    await flushPromises();
+    expect(changes().at(-1)!.step).toEqual({ op: 'fold', rows: true, first: 2, last: 4, closed: true });
+    await w.get('[aria-label="Show rows 3 to 3"]').trigger('click');
+    await flushPromises();
+    expect(changes().at(-1)!.step).toMatchObject({ first: 3, last: 3, closed: false });
+    await w.get('[aria-label="Fold columns A to A"]').trigger('click');
+    await flushPromises();
+    expect(changes().at(-1)!.step).toMatchObject({ rows: false, first: 1, last: 1, closed: true });
+    const grid = w.get('[role=grid]');
+    await grid.trigger('keydown', { key: 'ArrowRight', altKey: true, shiftKey: true });
+    await flushPromises();
+    expect(changes().at(-1)!.step).toMatchObject({ op: 'group', rows: true, first: 1, last: 1 });
+    expect(run(w, 'ungroupRows')!.disabled).toBe(true);
+    await grid.trigger('keydown', { key: 'ArrowDown' });
+    await flushPromises();
+    await grid.trigger('keydown', { key: 'ArrowLeft', altKey: true, shiftKey: true });
+    await flushPromises();
+    expect(changes().at(-1)!.step).toMatchObject({ op: 'group', first: 2, last: 2, off: true });
+    await grid.trigger('keydown', { key: 'ArrowUp', altKey: true, shiftKey: true });
+    await flushPromises();
+    expect(changes().at(-1)!.step).toMatchObject({ op: 'fold', first: 2, last: 4, closed: true });
+    w.unmount();
   });
   it('offers no links, comments or charts when the worker says that the file is too large', async () => {
     const w = await open({ state: { ...base().state, large: true } });

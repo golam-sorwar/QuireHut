@@ -19,7 +19,7 @@ import { tickTasks } from './ticks';
 import { boxAt, noteText, regionAt, shapeOf, tableAt, type Text as Note } from './shapes';
 
 const props = defineProps<{ desk: Desk; picture: (box: HTMLElement, address: string, alt: string) => void }>();
-const emit = defineEmits<{ pasted: [ClipboardEvent]; key: [KeyboardEvent]; follow: [leaf: Leaf] }>();
+const emit = defineEmits<{ pasted: [ClipboardEvent]; key: [KeyboardEvent]; follow: [leaf: Leaf]; full: [] }>();
 const d = props.desk,
   l = d.lines;
 /** Lines that are drawn before and behind the visible ones, and how many are drawn without looking. */
@@ -545,6 +545,20 @@ function down(e: PointerEvent) {
 }
 function press(e: MouseEvent) {
   if (e.target instanceof HTMLInputElement) return e.preventDefault();
+  const pic = (e.target as HTMLElement).closest<HTMLElement>('.pic');
+  if (pic && !e.button) {
+    // A click takes the picture as a whole, and what can be done with it appears.
+    e.preventDefault();
+    const start = offsetOf(pic.previousSibling!, 0);
+    if (start === null) return;
+    root.value!.focus({ preventScroll: true });
+    backward = false;
+    choose({ start, end: start });
+    select();
+    later();
+    if (e.detail === 2) emit('full');
+    return;
+  }
   if (e.detail !== 3 || e.button) return;
   // Three clicks take the words of a line, not the start of the next one.
   e.preventDefault();
@@ -680,6 +694,20 @@ function focus() {
   select();
   reveal();
 }
+/** The box of the picture that starts at a place in the source. */
+function pictureBox(start: number): HTMLElement | undefined {
+  if (start < 0) return;
+  const line = l.line(start),
+    u = unitOf(line),
+    at = start - l.start(line);
+  for (const h of u?.holders ?? []) {
+    if (u!.from + h.row !== line) continue;
+    for (const b of h.bits) {
+      const next = b.node.nextSibling;
+      if (b.at === at && b.whole && next instanceof HTMLElement && next.classList.contains('pic')) return next;
+    }
+  }
+}
 /** The unit under a height on the screen, for moving it with the mouse. */
 const unitAt = (y: number) =>
   units.find((u) => {
@@ -699,6 +727,7 @@ defineExpose({
   here,
   caret: () => box(d.selection.value.end),
   unitAt,
+  pictureBox,
   bounds: () => body.value?.getBoundingClientRect(),
   scroller: () => scroller,
   reveal,
@@ -888,7 +917,7 @@ defineExpose({
 }
 .sheet :deep(:is(th, td)) {
   border: 1px solid var(--line-strong);
-  padding: 6px 10px;
+  padding: 4px 12px;
   min-width: 56px;
   text-align: left;
   vertical-align: top;
@@ -910,6 +939,19 @@ defineExpose({
   max-width: 100%;
   max-height: 480px;
   border-radius: 8px;
+}
+.sheet :deep(.pic[style] img) {
+  width: 100%;
+  max-height: none;
+}
+.sheet :deep(.captioned) {
+  text-align: center;
+}
+.sheet :deep(.captioned > :is(span, small)) {
+  display: block;
+}
+.sheet :deep(.captioned > small) {
+  padding-top: 4px;
 }
 .sheet :deep(.pic:not(:has(img))) {
   border: 1px dashed var(--line-strong);

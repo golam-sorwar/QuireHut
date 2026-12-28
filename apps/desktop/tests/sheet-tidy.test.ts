@@ -61,7 +61,7 @@ it('keeps a paper size of the workbook that has no name here', async () => {
   const keep = vi.fn((_: Page) => Promise.resolve(true));
   const data = { rows: [], columns: [], titleRows: [], titleColumns: [], most: 0, file: 'a.xlsx', sheet: 'Data' };
   const print = mount(PrintSheet, {
-    props: { page, address: 'A1', keeps: true, busy: false, read: () => Promise.resolve(data), keep },
+    props: { page, address: 'A1', keeps: true, busy: false, read: () => Promise.resolve([{ data, page: null }]), keep },
     global: { stubs: { teleport: true } },
   });
   await flushPromises();

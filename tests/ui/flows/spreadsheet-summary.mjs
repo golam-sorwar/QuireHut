@@ -53,7 +53,7 @@ export default async function spreadsheetSummary({ page, home, out, post, press,
   assert.equal(await digits(total), 4000);
   assert.equal(await grid.getAttribute('aria-rowcount'), '4002');
   await press('Chart');
-  assert.equal(await pane.locator('.chart-previews button').count(),6);
+  assert.equal(await pane.locator('.chart-previews button').count(),7);
   await pane.getByLabel('Chart type').selectOption({ label: 'Line' });
   const svg = join(out, 'sales.svg');
   await answer(svg);

@@ -31,6 +31,19 @@ struct Change {
     fill: Option<Fill>,
     edges: [Option<Edge>; 4],
 }
+/// What a ready-made table paints: its head with the letters, the two bands, the letters of the body, and the lines
+/// around and between the cells.
+pub(crate) struct TableColours<'n> {
+    kind: &'n str,
+    set: usize,
+    accent: Rgb,
+    pub head: Option<Rgb>,
+    pub letters: Rgb,
+    pub bands: [Option<Rgb>; 2],
+    pub body: Option<Rgb>,
+    pub outer: Option<Edge>,
+    pub inner: Option<Edge>,
+}
 #[derive(Default)]
 struct Styles {
     fonts: Vec<Font>,
@@ -42,6 +55,28 @@ struct Styles {
     changes: Vec<Change>,
     own: Vec<Rgb>,
     palette: Palette,
+    /// Which of the additions to formats are tick boxes.
+    ticks: Vec<bool>,
+}
+/// Which additions to the formats of cells show a tick box, in the order the formats count them.
+pub(crate) fn ticks(root: El) -> Vec<bool> {
+    let bags: Vec<El> = root.kids("bag").collect();
+    let next = |bag: El, key: &str| -> Option<El> {
+        let id = bag.kids("bagId").find(|b| b.at("k") == Some(key))?;
+        bags.get(id.words().trim().parse::<usize>().ok()?).copied()
+    };
+    let list = bags.iter().find(|b| b.at("type") == Some("XFComplements"));
+    let list = list.and_then(|b| b.kids("a").find(|a| a.at("k") == Some("MappedFeaturePropertyBags")));
+    list.into_iter()
+        .flat_map(|a| a.kids("bagId"))
+        .map(|id| {
+            let bag = id.words().trim().parse::<usize>().ok().and_then(|i| bags.get(i));
+            let control = bag
+                .and_then(|b| next(*b, "XFControls"))
+                .and_then(|b| next(b, "CellControl"));
+            control.is_some_and(|b| b.at("type") == Some("Checkbox"))
+        })
+        .collect()
 }
 /// Letters and number of a cell such as B7, counted from zero as row and column.
 pub fn cell_at(s: &str) -> Option<(usize, usize)> {
@@ -153,6 +188,102 @@ fn paper(n: i64) -> (f64, f64) {
 }
 
 impl Styles {
+    /// The colours of a table with one of the ready-made names of Excel.
+    fn table<'n>(&self, name: &'n str) -> Option<TableColours<'n>> {
+        let name = name.strip_prefix("TableStyle")?;
+        let at = name.find(|c: char| c.is_ascii_digit()).unwrap_or(name.len());
+        let (kind, n) = (&name[..at], name[at..].parse::<usize>().unwrap_or(1).max(1));
+        let accent = match (n - 1) % 7 {
+            0 => self.palette.named("dk1"),
+            k => self.palette.named(&format!("accent{k}")),
+        }
+        .unwrap_or([79, 129, 189]);
+        let set = (n - 1) / 7;
+        let line = |c: Rgb, w: f64| Edge {
+            width: w,
+            colour: c,
+            rule: Rule::Single,
+            gap: 0.0,
+        };
+        let light = |by: f64| {
+            if accent == [0; 3] {
+                lighter(accent, by * 0.85 + 0.12)
+            } else {
+                lighter(accent, by)
+            }
+        };
+        // Head fill and letters, bands, body, and lines around and between.
+        let (head, letters, bands, body, outer, inner) = match (kind, set) {
+            ("Light", 0) => (None, [0; 3], [Some(light(0.8)), None], None, None, None),
+            ("Light", 1) => (
+                Some(accent),
+                [255; 3],
+                [None, None],
+                None,
+                Some(line(accent, 0.75)),
+                Some(line(accent, 0.75)),
+            ),
+            ("Light", _) => (
+                None,
+                [0; 3],
+                [Some(light(0.8)), None],
+                None,
+                Some(line(accent, 0.75)),
+                Some(line(accent, 0.75)),
+            ),
+            ("Medium", 0) => (
+                Some(accent),
+                [255; 3],
+                [Some(light(0.8)), None],
+                None,
+                Some(line(light(0.4), 0.75)),
+                Some(line(light(0.4), 0.75)),
+            ),
+            ("Medium", 1) => (
+                Some(accent),
+                [255; 3],
+                [Some(light(0.6)), Some(light(0.8))],
+                None,
+                None,
+                Some(line([255; 3], 0.75)),
+            ),
+            ("Medium", 2) => (
+                Some(accent),
+                [255; 3],
+                [Some([217; 3]), None],
+                None,
+                Some(line([0; 3], 1.5)),
+                None,
+            ),
+            ("Medium", _) => (
+                Some(light(0.8)),
+                [0; 3],
+                [Some(light(0.6)), Some(light(0.8))],
+                None,
+                Some(line(light(0.4), 0.75)),
+                Some(line(light(0.4), 0.75)),
+            ),
+            _ => (
+                Some([0; 3]),
+                [255; 3],
+                [Some(lighter(accent, -0.25)), Some(accent)],
+                Some([255; 3]),
+                None,
+                None,
+            ),
+        };
+        Some(TableColours {
+            kind,
+            set,
+            accent,
+            head,
+            letters,
+            bands,
+            body,
+            outer,
+            inner,
+        })
+    }
     fn colour(&self, e: El) -> Option<Rgb> {
         let c = if let Some(v) = e.at("rgb") {
             hex(v)?
@@ -343,6 +474,10 @@ impl Styles {
                 let (edges, cross) = self.edges.get(n("borderId")).copied().unwrap_or_default();
                 let look = looks.get(n("fontId")).or(looks.first()).cloned().unwrap_or_default();
                 let turn = a.and_then(|a| a.whole("textRotation")).unwrap_or(0);
+                let added = x.kid("extLst").into_iter().flat_map(|l| l.kids("ext"));
+                let tick = added
+                    .filter_map(|e| usize::try_from(e.kid("xfComplement")?.whole("i")?).ok())
+                    .any(|i| self.ticks.get(i) == Some(&true));
                 let f = Format {
                     side: match at("horizontal") {
                         Some("left") => Side::Is(Align::Start),
@@ -367,6 +502,7 @@ impl Styles {
                         91..=180 => 90 - turn as i32,
                         t => t.clamp(0, 90) as i32,
                     },
+                    tick,
                     fill: self.fills.get(n("fillId")).cloned().flatten(),
                     edges,
                     cross,
@@ -496,6 +632,9 @@ pub(crate) fn formats(pack: &mut Pack, rels: &Rels, ink: &mut Ink) -> Result<For
             styles.palette.theme = Rc::new(Theme::read(d.root_element()));
         }
     }
+    if let Some(t) = part("FeaturePropertyBag").and_then(|p| pack.text(&p)) {
+        styles.ticks = tree(&t).map_or_else(|_| vec![], |d| ticks(d.root_element()));
+    }
     let t = part("styles")
         .and_then(|p| pack.text(&p))
         .unwrap_or_else(|| "<a/>".into());
@@ -593,6 +732,9 @@ impl Formats {
     }
     pub(crate) fn colour(&self, e: El) -> Option<Rgb> {
         self.styles.colour(e)
+    }
+    pub(crate) fn table<'n>(&self, name: &'n str) -> Option<TableColours<'n>> {
+        self.styles.table(name)
     }
     /// What each look of a conditional rule sets: bold, italic, underlined, struck through and its colour. With a
     /// shade only the first colour is given.
@@ -961,92 +1103,28 @@ impl Reader<'_, '_> {
     fn table(&mut self, e: El, s: &mut Sheet) {
         let Some(a) = e.at("ref").and_then(area) else { return };
         let Some(i) = e.kid("tableStyleInfo") else { return };
-        let Some(name) = i.at("name").and_then(|n| n.strip_prefix("TableStyle")) else {
+        let Some(colours) = i.at("name").and_then(|n| self.styles.table(n)) else {
             if i.at("name").is_some() {
                 self.ink.miss("ready-made colours of a table");
             }
             return;
         };
-        let at = name.find(|c: char| c.is_ascii_digit()).unwrap_or(name.len());
-        let (kind, n) = (&name[..at], name[at..].parse::<usize>().unwrap_or(1).max(1));
-        let accent = match (n - 1) % 7 {
-            0 => self.styles.palette.named("dk1"),
-            k => self.styles.palette.named(&format!("accent{k}")),
-        }
-        .unwrap_or([79, 129, 189]);
-        let set = (n - 1) / 7;
+        let TableColours {
+            kind,
+            set,
+            accent,
+            head,
+            letters,
+            bands,
+            body,
+            outer,
+            inner,
+        } = colours;
         let line = |c: Rgb, w: f64| Edge {
             width: w,
             colour: c,
             rule: Rule::Single,
             gap: 0.0,
-        };
-        let light = |by: f64| {
-            if accent == [0; 3] {
-                lighter(accent, by * 0.85 + 0.12)
-            } else {
-                lighter(accent, by)
-            }
-        };
-        // Head fill and letters, bands, body, and lines around and between.
-        let (head, letters, bands, body, outer, inner) = match (kind, set) {
-            ("Light", 0) => (None, [0; 3], [Some(light(0.8)), None], None, None, None),
-            ("Light", 1) => (
-                Some(accent),
-                [255; 3],
-                [None, None],
-                None,
-                Some(line(accent, 0.75)),
-                Some(line(accent, 0.75)),
-            ),
-            ("Light", _) => (
-                None,
-                [0; 3],
-                [Some(light(0.8)), None],
-                None,
-                Some(line(accent, 0.75)),
-                Some(line(accent, 0.75)),
-            ),
-            ("Medium", 0) => (
-                Some(accent),
-                [255; 3],
-                [Some(light(0.8)), None],
-                None,
-                Some(line(light(0.4), 0.75)),
-                Some(line(light(0.4), 0.75)),
-            ),
-            ("Medium", 1) => (
-                Some(accent),
-                [255; 3],
-                [Some(light(0.6)), Some(light(0.8))],
-                None,
-                None,
-                Some(line([255; 3], 0.75)),
-            ),
-            ("Medium", 2) => (
-                Some(accent),
-                [255; 3],
-                [Some([217; 3]), None],
-                None,
-                Some(line([0; 3], 1.5)),
-                None,
-            ),
-            ("Medium", _) => (
-                Some(light(0.8)),
-                [0; 3],
-                [Some(light(0.6)), Some(light(0.8))],
-                None,
-                Some(line(light(0.4), 0.75)),
-                Some(line(light(0.4), 0.75)),
-            ),
-            _ => (
-                Some([0; 3]),
-                [255; 3],
-                [Some(lighter(accent, -0.25)), Some(accent)],
-                Some([255; 3]),
-                None,
-                None,
-            ),
         };
         let heads = e.whole("headerRowCount").unwrap_or(1).clamp(0, 1) as usize;
         let totals = e.whole("totalsRowCount").unwrap_or(0).clamp(0, 1) as usize;

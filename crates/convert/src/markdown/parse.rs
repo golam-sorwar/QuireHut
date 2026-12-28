@@ -319,6 +319,12 @@ impl<'a> Build<'a> {
         let Some(first) = nodes.iter().position(solid) else {
             return;
         };
+        if self.x.attributes && count > 1 {
+            let pictures = |n: &&Node| matches!(n.kind, Kind::Image { .. });
+            if count > 2 || nodes.iter().filter(pictures).count() > 1 {
+                inline::widths(nodes, self.src);
+            }
+        }
         if count > 1 + extra {
             return;
         }
@@ -696,6 +702,7 @@ impl<'a> Build<'a> {
                         title: title.to_string(),
                         asset,
                         form: form(link_type),
+                        width: None,
                     },
                     r,
                 );

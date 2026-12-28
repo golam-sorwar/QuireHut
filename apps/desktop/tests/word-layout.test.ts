@@ -4,6 +4,10 @@ import WordReview from '@/words/WordReview.vue';
 import { incoming } from '@/words/inbox';
 import DocumentStudio from '@/views/DocumentStudio.vue';
 import { unsaved, savers } from '@/lib/store';
+import { emptyEdge, emptyLine, plainPaper } from '@/words/paper';
+import type { Line } from '@/words/review';
+
+const edge = (line: Partial<Line>) => ({ ...emptyEdge(), lines: [{ ...emptyLine(), ...line }] });
 const call = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/bridge', async (real) => ({ ...(await real<typeof import('@/lib/bridge')>()), call }));
 function setup() {
@@ -97,10 +101,7 @@ it('applies new page settings as one undoable change shared by PDF preview and D
   await ui.get('[aria-label="Page setup"]').trigger('click');
   await flushPromises();
   const dialog = document.querySelector('[role=dialog]')!;
-  const header = dialog.querySelector<HTMLInputElement>('[aria-label="Header"]')!;
-  header.value = 'Library & Museum';
-  header.dispatchEvent(new Event('input'));
-  dialog.querySelector<HTMLInputElement>('[aria-label="Landscape"]')!.click();
+  [...dialog.querySelectorAll<HTMLElement>('[role=radio]')].find((b) => b.textContent === 'Wide')!.click();
   dialog.querySelector<HTMLElement>('button[type=submit]')!.click();
   await flushPromises();
   expect(unsaved.get('words')?.()).toBe(true);
@@ -116,7 +117,7 @@ it('applies new page settings as one undoable change shared by PDF preview and D
       expect.objectContaining({
         kind,
         params: expect.objectContaining({
-          blocks: [expect.objectContaining({ paper: expect.objectContaining({ header: 'Library & Museum', landscape: true }) })],
+          blocks: [expect.objectContaining({ paper: expect.objectContaining({ width: 16838, height: 11906 }) })],
         }),
       }),
     );
@@ -130,7 +131,13 @@ it('renders document fonts, sizes, colours, spacing, header, footer, nested list
       return {
         revision: 'rich',
         comments: true,
-        setup: { size: 'Letter', landscape: false, margin: 20, header: 'Annual Report', footer: 'Draft', numbers: true },
+        setup: {
+          ...plainPaper(),
+          width: 12240,
+          height: 15840,
+          headers: { usual: edge({ left: [{ text: 'Annual Report' }] }) },
+          footers: { usual: edge({ left: [{ text: 'Draft' }], right: [{ text: '1', field: 'page' }] }) },
+        },
         styles: {
           page: { widthPt: 612, heightPt: 792, marginPt: [54, 54, 54, 54] },
           normal: { font: 'Calibri', sizePt: 11, color: '112233', lineHeight: '1.15' },
@@ -216,8 +223,8 @@ it('renders document fonts, sizes, colours, spacing, header, footer, nested list
   const paper = ui.get('article.paper-sheet');
   expect(paper.attributes('style')).toMatch(/background-color:\s*(#ffffff|rgb\(255,\s*255,\s*255\))/i);
   expect(paper.attributes('style')).toContain('Calibri');
-  expect(ui.get('.paper-header').text()).toBe('Annual Report');
-  expect(ui.get('.paper-footer').text()).toContain('Draft');
+  expect(ui.get('[aria-label=Header]').text()).toBe('Annual Report');
+  expect(ui.get('[aria-label=Footer]').text()).toContain('Draft');
 
   const h1 = ui.get('[data-at="0"]');
   expect(h1.attributes('style')).toContain('Georgia');

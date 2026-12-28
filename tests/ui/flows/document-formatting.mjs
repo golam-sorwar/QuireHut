@@ -91,7 +91,7 @@ export default async function documentFormatting({ home, out, post, answer, view
   await menu('File', 'Page setup');
   const dialog = page.getByRole('dialog', { name: 'Page setup' });
   assert.equal(await dialog.getByLabel('Paper size').inputValue(), 'Letter');
-  assert.equal(await dialog.getByLabel('Landscape').isChecked(), false);
+  assert.equal(await dialog.getByRole('radio', { name: 'Wide' }).getAttribute('aria-checked'), 'false');
   await page.keyboard.press('Escape');
   await dialog.waitFor({ state: 'detached' });
   await tool('Document Studio');
@@ -133,12 +133,47 @@ export default async function documentFormatting({ home, out, post, answer, view
   await page.evaluate((name) => (document.documentElement.dataset.theme = name), before);
   await menu('File', 'Page setup');
   await dialog.getByLabel('Paper size').selectOption('Letter');
-  await dialog.getByLabel('Landscape').check();
-  await dialog.getByLabel('Margins in mm').fill('20');
-  await dialog.getByLabel('Header', { exact: true }).fill('Library & Museum');
-  await dialog.getByLabel('Footer', { exact: true }).fill('Draft');
-  await dialog.getByLabel('Add page numbers to the footer').check();
-  await dialog.getByRole('button', { name: 'Apply page setup' }).press('Enter');
+  await dialog.getByRole('radio', { name: 'Wide' }).click();
+  for (const [side, size] of [
+    ['Top', '20'],
+    ['Bottom', '25'],
+    ['Left', '30'],
+    ['Right', '15'],
+  ])
+    await dialog.getByLabel(side + ' (mm)', { exact: true }).fill(size);
+  // The page would have no room for words.
+  await dialog.getByLabel('Left (mm)', { exact: true }).fill('250');
+  await dialog
+    .getByRole('alert')
+    .getByText(/less than 20 mm/)
+    .waitFor();
+  await dialog.getByLabel('Left (mm)', { exact: true }).fill('30');
+  await shot('document-page-setup');
+  await dialog.getByRole('tab', { name: 'Look and columns' }).click();
+  await dialog.getByLabel('Watermark').fill('Draft');
+  await dialog.getByLabel('Page border').selectOption('Line');
+  await shot('document-page-look');
+  await dialog.getByRole('button', { name: 'Apply', exact: true }).press('Enter');
+  // The header is written where it is printed. Its tools are those of the text.
+  const header = editor.getByRole('group', { name: 'Header', exact: true }),
+    footer = editor.getByRole('group', { name: 'Footer', exact: true });
+  await header.dblclick();
+  await header.getByRole('textbox', { name: 'Header, left' }).pressSequentially('Library & Museum');
+  await page.keyboard.press('ControlOrMeta+b');
+  await header.getByRole('textbox', { name: 'Header, right' }).click();
+  await header.getByRole('button', { name: 'Insert into the page edge' }).click();
+  await page.getByRole('button', { name: 'Author', exact: true }).click();
+  await shot('document-header');
+  await page.keyboard.press('Escape');
+  await footer.dblclick();
+  await footer.getByRole('textbox', { name: 'Footer, left' }).pressSequentially('Draft');
+  await page.keyboard.press('Escape');
+  await menu('Insert', 'Page numbers');
+  const numbers = page.getByRole('dialog', { name: 'Page numbers' });
+  await numbers.getByLabel('Side').selectOption('Right');
+  await numbers.getByLabel('Look').selectOption('Page 1 of 5');
+  await numbers.getByRole('button', { name: 'Add numbers' }).click();
+  await shot('document-numbers');
   await enter('Show pages');
   await editor.getByText('1 of 2', { exact: true }).waitFor({ timeout: 30000 });
   await shot('document-paper');
@@ -158,9 +193,13 @@ export default async function documentFormatting({ home, out, post, answer, view
       'from docx import Document',
       'section=Document(sys.argv[1]).sections[0]',
       'assert section.page_width.inches==11 and section.page_height.inches==8.5',
-      'assert section.header.paragraphs[0].text=="Library & Museum"',
-      'assert " PAGE " in section.footer.paragraphs[0]._p.xml',
-      'assert abs(section.top_margin.mm-20)<0.02',
+      'head=section.header.paragraphs[0]',
+      'assert head.text.startswith("Library & Museum"), head.text',
+      'assert next(r for r in head.runs if r.text).bold and "AUTHOR" in head._p.xml',
+      'assert "PAGE" in section.footer.paragraphs[0]._p.xml and "NUMPAGES" in section.footer.paragraphs[0]._p.xml',
+      'assert \'string="Draft"\' in section.header._element.xml',
+      'sides=[section.top_margin,section.bottom_margin,section.left_margin,section.right_margin]',
+      'assert [round(s.mm) for s in sides]==[20,25,30,15], sides',
       'd=subprocess.check_output(["pdftotext",sys.argv[2],"-"]).decode().split("\\f")[:-1]',
       'assert len(d)==2',
       'about=subprocess.check_output(["pdfinfo","-f","1","-l","2",sys.argv[2]]).decode()',
@@ -169,7 +208,7 @@ export default async function documentFormatting({ home, out, post, answer, view
       'for number,(p,(width,height)) in enumerate(zip(d,sizes),1):',
       '    assert abs(float(width)-792)<1 and abs(float(height)-612)<1, sizes',
       '    text=" ".join(p.split())',
-      '    assert "Library & Museum" in text and "Draft "+str(number) in text, text',
+      '    assert "Library & Museum" in text and f"Page {number} of 2" in text, text',
     ].join('\n'),
     paper,
     print,

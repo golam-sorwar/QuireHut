@@ -65,7 +65,7 @@ onBeforeUnmount(() => (active = false));
 </template>
 <style scoped>
 .pages {
-  padding: 14px;
+  padding: 16px;
   background: var(--panel);
   overflow: auto;
   width: 39%;
@@ -76,13 +76,13 @@ header,
 .tools {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   flex-wrap: wrap;
   justify-content: space-between;
   margin-bottom: 8px;
 }
 h2 {
-  font-size: 15px;
+  font-size: 14px;
 }
 img {
   display: block;

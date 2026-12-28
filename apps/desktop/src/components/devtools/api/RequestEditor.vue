@@ -7,6 +7,7 @@ import { label } from '@/lib/shortcuts';
 import BodyEditor from './BodyEditor.vue';
 import CheckEditor from './CheckEditor.vue';
 import FieldList from './FieldList.vue';
+import SaveButton from './SaveButton.vue';
 import SchemaHelp from './SchemaHelp.vue';
 import SignIn from './SignIn.vue';
 import VariableChips from './VariableChips.vue';
@@ -17,8 +18,8 @@ import { languages, methods, readyRequest, snippets, type Language } from './req
 import { placeField } from './schema';
 import { sections, useSession, type Section } from './session';
 /** One request: its address and everything that is sent with it. */
-defineProps<{ blocked: boolean; cancelled: boolean; destination: string }>();
-const emit = defineEmits<{ send: []; cancel: [] }>();
+defineProps<{ blocked: boolean; cancelled: boolean; destination: string; clean: boolean }>();
+const emit = defineEmits<{ send: []; cancel: []; save: [] }>();
 const pendingFormat = defineModel<string>('format', { required: true });
 const session = useSession();
 const {
@@ -64,7 +65,7 @@ const marks = computed<Partial<Record<Section, string>>>(() => {
   return {
     Query: number(r.query.length),
     Headers: number(r.headers.length),
-    Body: dot(r.body || r.fields?.length || uploads.value.length),
+    Body: dot(r.body || r.variables || r.fields?.length || uploads.value.length),
     'Sign-in': dot(sign && sign.kind !== 'none'),
     Checks: number(checks.value.length - kept),
     'Before and after': number(kept),
@@ -209,6 +210,7 @@ async function copyCode() {
       >
         <AppIcon :name="sending ? 'close' : 'play'" :size="15" />{{ sending ? 'Cancel' : 'Send' }}
       </button>
+      <SaveButton :clean="clean" @save="emit('save')" />
     </div>
 
     <VariableChips />
@@ -222,7 +224,7 @@ async function copyCode() {
           class="btn quiet"
           :data-count="marks[part]"
           :aria-label="part"
-          :title="marks[part] ? part + ' · ' + marks[part] : part"
+          :title="marks[part] === undefined ? part : part + ' · ' + (marks[part] || 'Has content')"
           :aria-pressed="tab === part"
           @click="tab = part"
         >
@@ -364,7 +366,7 @@ async function copyCode() {
 .tab .btn {
   min-width: 0;
   min-height: 36px;
-  padding: 0 6px;
+  padding: 0 8px;
   color: var(--muted);
   background: none;
   border: 0;
@@ -412,7 +414,7 @@ async function copyCode() {
 }
 .address {
   flex: none;
-  padding: 12px 14px 8px;
+  padding: 12px 16px 8px;
 }
 .address .select {
   width: 98px;
@@ -431,7 +433,7 @@ async function copyCode() {
 .address .input {
   height: 36px;
 }
-.address .btn {
+.address .btn.primary {
   min-width: 78px;
 }
 
@@ -462,8 +464,8 @@ async function copyCode() {
   font: 13px/1.6 var(--mono);
 }
 .tokens .variable {
-  padding: 2px 6px;
-  margin-right: 6px;
+  padding: 2px 8px;
+  margin-right: 8px;
   border-radius: 4px;
   color: var(--api-ink);
   background: var(--api-soft);
@@ -486,7 +488,7 @@ async function copyCode() {
   font-size: 12px;
   width: auto;
   min-width: 74px;
-  padding: 3px 24px 4px 3px;
+  padding: 4px 24px 4px 4px;
   border: 0;
   color: var(--tint-ink);
 }
@@ -494,7 +496,7 @@ async function copyCode() {
   display: flex;
   align-items: center;
   margin-left: auto;
-  padding-right: 14px;
+  padding-right: 16px;
 }
 /* The kind of body goes to a line of its own before a section does. */
 .sections {
@@ -512,7 +514,7 @@ async function copyCode() {
   .sections .section-tabs {
     flex-grow: 1;
     justify-content: space-between;
-    gap: 0 3px;
+    gap: 0 4px;
     max-width: 560px;
   }
 }
@@ -574,17 +576,22 @@ async function copyCode() {
   margin: 0;
   flex: 1;
 }
-@container editor (max-width: 420px) {
+@container editor (max-width: 480px) {
   .address .select {
     width: 84px;
   }
+  .address .btn svg {
+    display: none;
+  }
   .address .btn {
+    padding: 8px;
+  }
+  .address .btn.primary {
     min-width: 60px;
-    padding: 6px;
   }
   .address {
     padding-inline: 8px;
-    gap: 6px;
+    gap: 8px;
   }
 }
 </style>

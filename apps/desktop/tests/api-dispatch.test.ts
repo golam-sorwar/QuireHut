@@ -5,7 +5,10 @@ import * as dispatch from '@/components/devtools/api/dispatch';
 import ApiStudio from '@/components/devtools/api/ApiWorkspace.vue';
 import type { ApiProject } from '@/bindings/ApiProject';
 const marker = 'only-during-the-test';
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  dispatch.enabled.value = false;
+  vi.restoreAllMocks();
+});
 const reply = { status: 200, body: '{}', headers: [] as [string, string][], elapsed: 2, bytes: 2 };
 function setup() {
   const saved: ApiProject[] = [];
@@ -66,6 +69,11 @@ it('previews the target without sending and cancels an active request by operati
   send.mockReturnValue(pending);
   try {
     await get('Address').setValue('http://api.example.test/books');
+    // Until a person allows it, nothing goes there. The last line says so instead of naming it as the destination.
+    expect(w.text()).toContain('This computer only · api.example.test is not allowed');
+    expect(w.text()).not.toContain('Sends to');
+    dispatch.enabled.value = true;
+    await flushPromises();
     expect(w.text()).toContain('Sends to api.example.test');
     expect(w.text()).toContain('Not encrypted');
     expect(send).not.toHaveBeenCalled();
@@ -111,13 +119,14 @@ it('keeps the original send target visible while the user changes requests', asy
     }),
   );
   try {
+    dispatch.enabled.value = true;
     await get('Address').setValue('https://api.example.test/items');
     await press('Send request');
     await press('New request');
     expect(w.text()).toContain('Sends to api.example.test');
     done(reply);
     await flushPromises();
-    expect(w.text()).toContain('Sends to this computer');
+    expect(w.text()).toContain('Sends to this computer · Other servers allowed');
   } finally {
     w.unmount();
   }

@@ -6,6 +6,7 @@ import ModalDialog from '@/components/ModalDialog.vue';
 import type { OpenedFile } from '@/bindings/OpenedFile';
 import HighlightCells from './HighlightCells.vue';
 import SheetToolbar from './SheetToolbar.vue';
+import TickBox from './TickBox.vue';
 import { nameOf, sheetMenus, styleOf, type CommandId, type Handler, type Handlers } from './commands';
 import type { StyleOf } from './borders';
 import { drawn } from './highlight';
@@ -355,6 +356,12 @@ const sample = computed(() => {
     ),
   );
 });
+/** A yes or no that the file shows as a tick box. */
+function boxed(r: number, c: number) {
+  const view = props.view;
+  const data = view.cell(view.rows[r - 1]!, view.columns[c - 1]!);
+  return data?.kind === 'boolean' && !!view.sheet.looks[data.look]?.tick;
+}
 function style(r: number, c: number) {
   const view = props.view;
   const row = view.rows[r - 1]!,
@@ -594,7 +601,7 @@ function sheetKey(e: KeyboardEvent, index: number) {
             ><template v-if="view.preview && view.mark?.(view.rows[row - 1]!, view.columns[column - 1]!)"
               ><del>{{ text }}</del> →
               <strong>{{ view.preview(view.rows[row - 1]!, view.columns[column - 1]!) || 'Empty' }}</strong></template
-            ><template v-else>{{ text }}</template></span
+            ><TickBox v-else-if="boxed(row, column)" :on="text === 'TRUE'" still /><template v-else>{{ text }}</template></span
           ></template
         >
       </WorkGrid>
@@ -700,7 +707,7 @@ function sheetKey(e: KeyboardEvent, index: number) {
 </template>
 <style scoped>
 .edit-hint {
-  padding: 5px 16px;
+  padding: 4px 16px;
   color: var(--muted);
 }
 .edit-hint[role='alert'] {
@@ -841,7 +848,7 @@ function sheetKey(e: KeyboardEvent, index: number) {
 }
 .entry:has(.filter-heading) {
   position: relative;
-  padding-right: 20px;
+  padding-right: 24px;
 }
 .bottom {
   display: flex;

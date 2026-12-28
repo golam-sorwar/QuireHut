@@ -45,6 +45,8 @@ const actions = {
   showSheet: 'Show hidden sheet',
 };
 type Op = keyof typeof actions;
+/** Changes that are made elsewhere and only listed here. */
+const others: Record<string, string> = { fold: 'Fold or show a group', link: 'Link', note: 'Comment', chart: 'Chart' };
 const streamingBlocked = new Set<Op>([
   'insertColumn',
   'deleteColumn',
@@ -172,7 +174,8 @@ function add() {
         ><strong>Workbook changes</strong>
         <ol>
           <li v-for="(step, i) in steps" :key="i">
-            {{ actions[step.op as Op] ?? step.op }} {{ step.name ?? step.at ?? '' }}{{ step.to ? ' → ' + step.to : '' }}
+            {{ actions[step.op as Op] ?? others[step.op] ?? step.op }} {{ step.name ?? step.at ?? ''
+            }}{{ step.to ? ' → ' + step.to : '' }}
           </li>
         </ol>
         <button type="button" class="btn" :disabled="locked || !editor.state.value?.canUndo" @click="editor.undo()">

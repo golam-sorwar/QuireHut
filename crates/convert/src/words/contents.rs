@@ -278,20 +278,6 @@ pub(super) fn write(
     out.push_str("</w:sdtContent></w:sdt>");
     Ok(out)
 }
-/// The room between the margins of the last section.
-pub(super) fn room(section: Option<Node<'_, '_>>) -> u32 {
-    let number = |tag: &str, name: &str| -> Option<u32> {
-        section?
-            .children()
-            .find(|n| n.has_tag_name((W, tag)))?
-            .attribute((W, name))?
-            .parse()
-            .ok()
-    };
-    let width = number("pgSz", "w").unwrap_or(11906);
-    let sides = number("pgMar", "left").unwrap_or(1440) + number("pgMar", "right").unwrap_or(1440);
-    width.saturating_sub(sides).clamp(1440, 31680)
-}
 /// The list in a copy without pages.
 pub(super) fn text(list: &Contents, blocks: &[Block], format: &str) -> String {
     let headings = wanted(list, blocks);

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { copyFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
 
 export default async function notesImport({ page, view, home, answer, post, shot, fx }) {
   const notebook = join(home, 'Notebook');
@@ -23,7 +23,10 @@ with zipfile.ZipFile(sys.argv[1], 'x') as out:
     zip,
     image,
   ]);
-  writeFileSync(evernote, '<en-export><note><title>Annual meeting</title><created>20240229T100000Z</created><content><![CDATA[<en-note>Bring forms</en-note>]]></content></note></en-export>');
+  writeFileSync(
+    evernote,
+    '<en-export><note><title>Annual meeting</title><created>20240229T100000Z</created><content><![CDATA[<en-note>Bring forms</en-note>]]></content></note></en-export>',
+  );
   const originals = [zip, evernote].map((path) => readFileSync(path));
   const read = () => post('/call', { do: 'notebook', ask: { act: 'list' } });
   const button = (name, where = view()) => where.getByRole('button', { name, exact: true }).filter({ visible: true }).first();
@@ -64,11 +67,24 @@ with zipfile.ZipFile(sys.argv[1], 'x') as out:
   assert.equal(before[0].text, 'First draft');
   await enter('File');
   await enter('Import notes…');
+  // A folder gives the same preview as its files. What can't become a note is not counted.
+  const both = join(home, 'Exports');
+  mkdirSync(both, { recursive: true });
+  for (const path of [zip, evernote]) copyFileSync(path, join(both, basename(path)));
+  writeFileSync(join(both, 'Film.mp4'), 'no film');
+  await answer(both);
+  await enter('Choose a folder', dialog);
+  await button('Import 4 notes', dialog).waitFor();
+  assert.ok(!(await dialog.innerText()).includes('Film'));
+  await enter('Cancel', dialog);
+  await enter('File');
+  await enter('Import notes…');
   await answer(zip, evernote);
-  await enter('Choose exports', dialog);
+  await enter('Choose files', dialog);
   await button('Import 4 notes', dialog).waitFor();
   const preview = await dialog.innerText();
-  for (const title of ['Campus visit', 'Reading list', 'Kitchen list', 'Annual meeting', 'Broken.json']) assert.ok(preview.includes(title), title);
+  for (const title of ['Campus visit', 'Reading list', 'Kitchen list', 'Annual meeting', 'Broken.json'])
+    assert.ok(preview.includes(title), title);
   assert.match(preview, /1 picture/);
   assert.equal((await read()).notes.length, 1);
   await shot('note-import');

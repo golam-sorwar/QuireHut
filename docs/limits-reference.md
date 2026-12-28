@@ -43,17 +43,26 @@ The [everyday page](limits.md) lists the limits people meet. This one names ever
 | 50,000 groups of cells for all checks of a sheet | safety measure | `crates/convert/src/workbook/aside.rs` `GROUPS: usize = 50_000` | Use one check for cells that stand together |
 | 1,000 page breaks and 1,000 pages for a fitted print | safety measure | `crates/convert/src/workbook/edit/page.rs` `v.len() <= 1000` and `a <= 1000 && b <= 1000` | Change them in Excel. What was not changed stays as it is |
 | 200 changes to rules, checks, names, protection, pages and new sheets, or 1 GiB of working copies | safety measure | `crates/worker/src/table/changes.rs` `STAGES: usize = 200` and `STAGED: u64 = 1 << 30` | Save a copy and go on there |
-| Up to 50,000 cells and 1,000 pages in one print | safety measure | `apps/desktop/src/spreadsheet/LargeWorkbook.vue` `count * columns.length > 50000` and `apps/desktop/src/spreadsheet/pages.ts` `plan.pages.length > 1000` | Print a smaller part |
+| Up to 50,000 cells and 1,000 pages in one print | safety measure | `apps/desktop/src/spreadsheet/paper.ts` `MOST = 50_000` and `apps/desktop/src/spreadsheet/pages.ts` `pages.length > 1000` | Print a smaller part |
 | Paste special for up to 10,000 copied cells | safety measure | `apps/desktop/src/spreadsheet/LargeWorkbook.vue` `h * w > 10000` | Copy a smaller part |
 | Split text and remove duplicates for up to 10,000 cells and 50 parts | safety measure | `apps/desktop/src/spreadsheet/TidyPanel.vue` `rows * props.columns > 10000` and `most > 50` | Choose fewer rows, or use Clean for a text table |
 | 1,024 bytes per formula and up to 24 nested evaluations | safety measure | `crates/convert/src/workbook/edit/calculate.rs` `self.visiting.len() >= 24` and `expr.len() > 1024` | Shorten the expression or split the calculation |
 | Up to 10 decimals in a cell format | safety measure | `crates/convert/src/workbook/edit/styles.rs` `places > 10` | The cell keeps its full value |
 | Up to 10,000 cells in an array result | safety measure | `crates/convert/src/workbook/edit/calculate.rs` `input.items.len() > 10000` | Choose a smaller result range |
 | Up to 1,000 individual formula warnings | display | `crates/convert/src/workbook/edit/calculate.rs` `marked.len() < 1000` | Recalculate the workbook in Excel |
+| Groups of rows and columns: 7 levels, 50,000 rows in one step, 2,000 groups of rows and as many of columns shown | format, safety measure | `crates/convert/src/workbook/outline.rs` `DEEPEST`, `GROUPS`; `crates/convert/src/workbook/edit/levels.rs` `50_000` | Group in smaller steps. A sheet with more groups shows none, and the file keeps them |
+| Saved views: 100 for each sheet, 32 filters, 1,000 chosen values, 5 sort columns, names of 64 characters | safety measure | `crates/convert/src/workbook/views.rs` `VIEWS: usize = 100`, `FILTERS: usize = 32`, `VALUES: usize = 1_000` and `SORTS: usize = 5` | Delete a view or choose fewer values |
+| Views on this computer for 200 spreadsheets, 256 KB each and 8 MB together | safety measure | `crates/broker/src/sheet/kept.rs` `FILES: usize = 200`, `ONE: usize = 256 << 10` and `ALL: usize = 8 << 20` | The spreadsheet used longest ago goes first |
+| Slicers: 8 for each sheet, 1,000 different values in a column | safety measure | `crates/worker/src/table/slices.rs` `COLUMNS: usize = 8`, `crates/convert/src/workbook/views.rs` `VALUES: usize = 1_000`, `apps/desktop/src/spreadsheet/slicers.ts` `MOST_SLICERS` | Close a slicer, or use the filter |
 | One large CSV or TSV formula fill up to worksheet row 1,048,576 and 64 MiB of result text | safety measure | `crates/convert/src/workbook/store/fill.rs` `end >= 1048576` and `self.bytes.len() > 64 << 20` | Split the input and keep original order |
 | Clean copy up to 24 steps and 64 additional files | safety measure | `crates/worker/src/table/shape.rs` `steps.len() > 24` and `files.len() > 64` | Split the operation |
 | Each additional source up to 64 MiB | safety measure | `crates/worker/src/table/shape.rs` `file.metadata()?.len() > 64 << 20` | Split the source |
 | Reshape up to 1,024 columns, 2,100,000 cells and 48 MiB of values | safety measure | `crates/worker/src/table/shape.rs` `names.len() > 1024` and `row.len() > 2_100_000` | Filter before reshaping |
+| 200 pictures shown on a sheet | safety measure | `crates/convert/src/workbook/edit/picture.rs` `MOST: usize = 200` | The others stay in the file |
+| Pictures up to 24 MiB and 60 million pixels, shown or inserted on a sheet | safety measure | `crates/convert/src/workbook/photo.rs` `BYTES: u64 = 24 << 20` and `PIXELS: u64 = 60` | Make the picture smaller |
+| New pictures on a sheet get up to 2,560 pixels and 4 MiB | safety measure | `crates/convert/src/workbook/photo.rs` `SIDE: u32 = 2560` and `KEPT: usize = 4 << 20` | Larger ones are made smaller |
+| 64 MiB of new pictures in an open workbook, and 31 MiB for the workbook with them | safety measure | `crates/worker/src/table/changes/pictures.rs` `KEPT_BYTES: usize = 64 << 20` and `WORKBOOK: u64 = 31 << 20` | Save a copy and go on there |
+| Up to 1,000 characters describe a picture on a sheet | safety measure | `crates/convert/src/workbook/edit/picture.rs` `WORDS: usize = 1000` | Write the rest in a cell |
 | Up to 12 groups with totals in a summary chart | display | `apps/desktop/src/spreadsheet/SummaryChart.vue` `slice(0, 12)` | Filter the summary |
 | Excel chart writer up to 1,000 labels and 12 series | safety measure | `crates/convert/src/workbook/edit/chart.rs` `!(1..=1000).contains(&n)` and `!(1..=12).contains(&series)` | Reduce the series or labels |
 | Excel value export up to 1,048,576 rows and 16,384 columns | format limit | `crates/convert/src/workbook/give_back.rs` `self.cols.len() > 16384` and `self.rows.len() > 1048576` | Split the selection |
@@ -64,6 +73,7 @@ The [everyday page](limits.md) lists the limits people meet. This one names ever
 | Up to 64 saved searches per notebook | safety measure | `crates/broker/src/notebook/preferences.rs` `searches.len() <= 64` | Remove a saved search |
 | Response to sheet up to 100 MiB, 512 record fields and 50 million cells | safety measure | `crates/worker/src/api_table.rs` `LIMIT: usize = 100 << 20` and `columns.len().saturating_mul(count) > 50_000_000` | Choose fewer records |
 | Indexed CSV and TSV input up to 1 GiB | safety measure | `crates/convert/src/workbook/store.rs` `MAX_BYTES: usize = 1 << 30` | Split the file |
+| Up to 500 tables on one sheet, with headings of up to 255 letters | format limit for the headings, safety measure for the number | `crates/convert/src/workbook/tables.rs` `const LONGEST: usize = 255;` and `crates/convert/src/workbook/edit/tables.rs` `const MOST: usize = 500;` | Use another sheet or a shorter heading |
 | Indexed tables up to five million rows | safety measure | `crates/convert/src/workbook/store.rs` `MAX_ROWS: usize = 5_000_000` | Split the input |
 | Private page notes up to 300 characters | safety measure | `crates/broker/src/places.rs` `MAX_NOTE_CHARS: usize = 300` | Link a notebook entry |
 | Calendar files up to 2 MiB | safety measure | `crates/worker/src/calendar.rs` `LIMIT: usize = 2 * 1024 * 1024` | Split the calendar |
@@ -75,8 +85,10 @@ The [everyday page](limits.md) lists the limits people meet. This one names ever
 | Up to 10,000 runs per rewritten paragraph | safety measure | `crates/convert/src/words/rich.rs` `block.runs.len() > 10000` | Split the paragraph |
 | Links up to 2,048 bytes and footnotes up to 4,096 bytes | safety measure | `crates/convert/src/words/rich.rs` `s.len() > 2048` and `text.len() > 4096` | Shorten the target or note |
 | Nine list levels | format limit | `crates/convert/src/words/lists.rs` `list.level > 8` | Reduce nesting |
-| A4, Letter or Legal with 15–45 mm margins | safety measure | `crates/convert/src/words/page.rs` `!(15..=45).contains(&paper.margin)` | Use a supported size and margin |
-| 120 characters per simple header or footer | safety measure | `crates/convert/src/words/page.rs` `text.chars().count() > 120` | Shorten the wording |
+| Paper from 13 to 558 mm, with 20 mm of room for text | format limit: Word opens no other size | `crates/convert/src/words/page.rs` `LEAST` | Choose smaller margins or a larger paper |
+| 8,000 letters per picture and 5,000 pictures for the search in notes | safety measure | `crates/broker/src/notebook/seen.rs` `LETTERS`, `PICTURES` | The oldest pictures are forgotten first. Open the note again to have them read |
+| 12 lines and 2,000 letters in a header or footer | safety measure | `crates/convert/src/words/edges.rs` `LINES`, `LETTERS` | Shorten the text. A longer one in a file is kept as it is |
+| 7 cm height for a new picture in a header or footer, and 12 pictures of the file shown while writing | safety measure | `crates/convert/src/words/edges.rs` `TALL`, `SHOWN` | Choose a smaller size. Pictures that are not shown stay in the file |
 | Eight pictures added per Word copy | safety measure | `crates/convert/src/words.rs` `pictures > 8` | Open the saved copy to add more |
 | 200 undo steps in the Word editor | display | `apps/desktop/src/words/editor.ts` `back.value.slice(-199)` | Save intermediate copies |
 | Pasted text up to 2,000,000 UTF-16 units and 10,000 rows | safety measure | `apps/desktop/src/words/runs.ts` `text.length > 2_000_000` and `rows.length > 10000` | Paste in parts |
@@ -85,6 +97,14 @@ The [everyday page](limits.md) lists the limits people meet. This one names ever
 | 400 row groups per summary | display | `crates/convert/src/workbook/summary.rs` `convention), 400` | Filter the rows |
 | 24 column groups per summary | display | `crates/convert/src/workbook/summary.rs` `WIDTH: usize = 24` | Choose fewer columns |
 | 32 MiB note import | safety measure | `crates/convert/src/notes_import.rs` `MAX: usize = 32 << 20` | Split the export |
+| 1,000 rows and 50 columns per table in an imported file | safety measure | `crates/convert/src/words/flow.rs` `ROWS: usize = 1_000` and `COLUMNS: usize = 50` | Open the file as a spreadsheet |
+| 2 MiB of text per imported file | safety measure | `crates/convert/src/words/flow.rs` `BODY: usize = 2 << 20` | Split the file |
+| 12 MiB of Word text with its marks per imported file | safety measure | `crates/convert/src/words/gather.rs` `MAIN: usize = 12 << 20` | Split the file |
+| 256 MiB per unpacked Office file and 1 GiB together per import | safety measure | `crates/convert/src/notes_import/files.rs` `UNPACKED: u64 = 256 << 20` and `ROOM: u64 = 1 << 30` | Import fewer files at a time |
+| 1,000 PDF pages per imported file | safety measure | `crates/convert/src/notes_import/pdf.rs` `PAGES: usize = 1_000` | Split the PDF |
+| 2,000 slides per imported file | safety measure | `crates/convert/src/notes_import/slides.rs` `SLIDES: usize = 2_000` | Split the presentation |
+| 400 million points of pictures written again per import | safety measure | `crates/convert/src/notes_import/pictures.rs` `POINTS: u64 = 400_000_000` | Reduce the pictures first |
+| 100 pictures per imported note | safety measure | `crates/convert/src/notes_import/files.rs` `d.pictures.len() >= 100` | Split the file |
 | 2,000 imported notes | safety measure | `crates/convert/src/notes_import.rs` `COUNT: usize = 2_000` | Import several batches |
 | 50 previous versions per note | safety measure | `crates/broker/src/notebook/versions.rs` `KEEP: usize = 50` | Keep a separate copy |
 | 200 cells per linked table | safety measure | `crates/worker/src/table.rs` `height * width > 200` | Link a smaller selection |
@@ -104,6 +124,7 @@ The [everyday page](limits.md) lists the limits people meet. This one names ever
 | Collection import up to 2 MiB | safety measure | `crates/worker/src/api_import.rs` `LIMIT: usize = 2 << 20` | Split the collection |
 | File and response up to 100 MiB each | safety measure | `crates/broker/src/api_transfer.rs` `MAX: u64 = 100 << 20` | Transfer smaller parts |
 | 500 history entries | display | `crates/broker/src/api_history.rs` `LIMIT: usize = 500` | Save a report |
+| 200 requests in the console | display | `apps/desktop/src/components/devtools/api/console.ts` `consoleLines = 200` | Turn on History for older ones |
 | 10,000 requests and 50 concurrent rows | safety measure | `apps/desktop/src/components/devtools/api/runner.ts` `runLimit = 10000` | Split the input |
 | Local CLI data file up to 8 MiB and 10,000 requests across all rows | safety measure | `crates/cli/src/api.rs` `input.path.metadata()?.len() > 8 << 20` and `saturating_mul(count) > 10000` | Use smaller batches |
 | Up to 256 CLI data columns, 128 bytes per heading and 1 MiB per cell | safety measure | `crates/cli/src/api.rs` `names.len() > 256` and `cell.len() > 1 << 20` | Keep only needed columns and shorten large values |
@@ -115,6 +136,10 @@ The [everyday page](limits.md) lists the limits people meet. This one names ever
 | Limit | Kind | Where | Why, and what to do |
 | --- | --- | --- | --- |
 | SMTP message up to 50 MiB | safety measure | `crates/mail/src/smtp.rs` `MAX_MESSAGE_BYTES: usize = 50 << 20` | Allow for encoded attachments and headers |
+| API request body up to 1 MiB | safety measure | `crates/mail/src/api.rs` `MAX_BODY_BYTES` | Send a smaller request body |
+| Up to 128 connections per SMTP listener | safety measure | `crates/mail/src/smtp.rs` `MAX_CONNECTIONS` | Retry after another connection closes |
+| Up to 1,000 distinct recipients per message | safety measure | `crates/mail/src/smtp.rs` `MAX_RECIPIENTS` | Split larger lists |
+| Four messages over 1 MiB at once | safety measure | `crates/mail/src/smtp.rs` `MAX_LARGE_MESSAGES`, `LARGE_MESSAGE_BYTES`, `LARGE_WAIT` | Retry if a 30-second wait ends with SMTP 452 |
 | One line of an SMTP message up to 2 MiB | safety measure | `crates/mail/src/smtp.rs` `MAX_DATA_LINE_BYTES: usize = 2 << 20` | The sender gets error 500 and the attempt is listed. Wrap long lines, as mail libraries do |
 | Embedded image up to 2 MiB | safety measure | `crates/mail/src/store.rs` `MAX_INLINE_IMAGE_BYTES: usize = 2 << 20` | Use a smaller image |
 | Embedded images up to 10 MiB combined | safety measure | `crates/mail/src/store.rs` `MAX_TOTAL_INLINE_BYTES: usize = 10 << 20` | Reduce image sizes |

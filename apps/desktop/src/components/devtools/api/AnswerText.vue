@@ -145,8 +145,8 @@ function step(by: number) {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin: -10px -12px 8px;
-  padding: 6px 12px;
+  margin: -8px -12px 8px;
+  padding: 4px 12px;
   background: var(--panel);
   border-bottom: 1px solid var(--line);
 }
@@ -158,7 +158,7 @@ function step(by: number) {
 }
 .btn {
   min-height: 32px;
-  padding: 0 7px;
+  padding: 0 8px;
 }
 .code {
   display: flex;
@@ -179,7 +179,7 @@ pre {
   overflow-wrap: anywhere;
 }
 .numbers {
-  padding-right: 10px;
+  padding-right: 12px;
   color: var(--muted);
   border-right: 1px solid var(--line);
   text-align: right;

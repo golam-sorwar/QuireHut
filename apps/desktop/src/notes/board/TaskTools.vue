@@ -76,7 +76,7 @@ const folder = defineModel<string>('folder', { required: true }),
   flex: none;
   align-items: center;
   height: 32px;
-  padding-left: 6px;
+  padding-left: 8px;
   border-radius: var(--r-s);
 }
 .pick:hover,

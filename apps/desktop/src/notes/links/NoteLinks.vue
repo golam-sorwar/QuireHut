@@ -7,10 +7,11 @@ import { nameOf, problem } from '../notebook';
 import { openLinked } from '../jump';
 import { decodeLink, label, type Place } from './place';
 import LinkedTable from './LinkedTable.vue';
+import { kept } from './firstPage';
 import { picture } from './previews';
 
 const props = defineProps<LinkedNote & { /** Notes are offered at the cursor instead. */ quiet?: boolean }>();
-const emit = defineEmits<{ links: [links: string[]]; focus: []; open: [id: string] }>();
+const emit = defineEmits<{ links: [links: string[]]; focus: []; open: [id: string]; text: [handle: string] }>();
 const { targets, sources, matches, selected, select, key, pick } = useWiki(
   props,
   (links) => emit('links', links),
@@ -64,6 +65,23 @@ async function visit(index: number, raw: string, place: Place, find = false) {
     if (mine === serial) busy.value = false;
   }
 }
+/** Files whose words can stand in a note. A place inside a file only leads there. */
+const readable = (p: Place) =>
+  !p.page && !p.cells && !p.quote && !p.request && /\.(?:pdf|docx|xlsx|xlsm|ods|csv|tsv|pptx|html?|txt)$/i.test(p.name);
+async function putText(raw: string, place: Place) {
+  if (busy.value) return;
+  reset();
+  const mine = serial;
+  busy.value = true;
+  try {
+    const file = await call('openPlace', { id: place.id });
+    if (serial === mine && props.note.links.includes(raw)) emit('text', file.handle);
+  } catch (e) {
+    if (serial === mine) error.value = problem(e);
+  } finally {
+    if (serial === mine) busy.value = false;
+  }
+}
 function replace(index: number, raw: string, place: Place) {
   if (props.note.links[index] !== raw) return;
   const next = JSON.stringify({ version: 1, ...place });
@@ -115,7 +133,7 @@ function remove(index: number, raw: string) {
     <h3>Linked places</h3>
     <div v-for="{ place, index, raw } of places" :key="index">
       <button type="button" class="card" :aria-label="label(place)" @click="visit(index, raw, place)" :disabled="busy">
-        <img v-if="picture(place)?.image" :src="picture(place)?.image" alt="" />
+        <img v-if="picture(place)?.image ?? kept(place)" :src="picture(place)?.image ?? kept(place)" alt="" />
         <span v-else-if="picture(place)?.rows" class="sample" aria-hidden="true">
           <span v-for="(row, i) of picture(place)!.rows" :key="i"
             ><span v-for="(value, j) of row" :key="j" class="clip">{{ value }}</span></span
@@ -128,8 +146,12 @@ function remove(index: number, raw: string) {
           <span class="muted" v-else-if="place.cells">{{
             place.cells.includes(':') ? 'Opens the selected range' : 'Opens the sheet at this cell'
           }}</span>
+          <span class="muted" v-else-if="place.pages">{{ place.pages === 1 ? '1 page' : place.pages + ' pages' }}</span>
         </span>
         <span class="btn">Open</span>
+      </button>
+      <button v-if="readable(place)" type="button" class="btn quiet" :disabled="busy" @click="putText(raw, place)">
+        Put the text in the note
       </button>
       <LinkedTable v-if="place.table" :key="place.key" :place="place" :save="props.save" @apply="replace(index, raw, $event)" />
       <div v-if="repair === index" role="alert" class="row wrap repair">

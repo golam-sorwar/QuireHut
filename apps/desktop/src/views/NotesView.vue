@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch } from 'vue';
 import type { NoteFile } from '@/bindings/NoteFile';
+import { call } from '@/lib/bridge';
 import AppIcon from '@/components/AppIcon.vue';
 import type { MenuEntry, WorkAction } from '@/components/work/action';
 import ContextMenu from '@/components/work/ContextMenu.vue';
@@ -25,6 +26,7 @@ import { useLinkTarget } from '@/notes/links/target';
 import NoteEntries from '@/notes/list/NoteList.vue';
 import NotePlaces from '@/notes/list/NotePlaces.vue';
 import AskStart from '@/notes/reminders/AskStart.vue';
+import { alerts } from '@/notes/reminders/schedule';
 import { matchTasks } from '@/notes/reminders/tasks';
 import { useRelinking } from '@/notes/links/relinking';
 import { useNotes } from '@/notes/list/notes';
@@ -38,7 +40,8 @@ import QuietStart from '@/notes/QuietStart.vue';
 import VersionHistory from '@/notes/VersionHistory.vue';
 import ShareNotes from '@/notes/share/ShareNotes.vue';
 import { fresh, own } from '@/notes/templates';
-import { useDropped } from '@/notes/write/dropped';
+import { contents, useDropped } from '@/notes/write/dropped';
+import DroppedFiles from '@/notes/write/DroppedFiles.vue';
 import NoteEditor from '@/notes/write/NoteEditor.vue';
 import NoteTools from '@/notes/write/NoteTools.vue';
 import { useWriting } from '@/notes/write/writing';
@@ -151,8 +154,15 @@ const { preview, drawing, pasteError, pasteText, insert, putPaste, putTable } = 
 
 // ---- opening ----
 const editor = useTemplateRef<InstanceType<typeof NoteEditor>>('editor');
+/** A new note that was left without a word is not kept. */
+const forgotten = () => {
+  const n = note.value;
+  const used = n && (n.title || n.text.trim() || n.tags.length || n.links.length || n.pinned);
+  return n?.id && draft.made.value && !used && !alerts.value.some((r) => r.note === n.id) ? n : undefined;
+};
 async function show(id?: string) {
   pasteError.value = '';
+  const empty = forgotten();
   const file = id ? await notebook<NoteFile>({ act: 'read', id }) : undefined;
   if (file && books.value?.deleted.some((n) => n.id === file.id)) {
     close();
@@ -163,16 +173,18 @@ async function show(id?: string) {
     deleted.value = undefined;
     preview.value = false;
   }
+  if (empty && empty.id !== id) {
+    await notebook({ act: 'delete', id: empty.id, revision: empty.revision });
+    books.value = await notebook<NoteList>({ act: 'list' });
+  }
 }
-function open(id?: string, titleFirst = false) {
+function open(id?: string) {
   return run(async () => {
     await show(id);
     view.value = 'Notes';
     if (!id) reset();
     region.value = 'editor';
-  }, !titleFirst).then(() => {
-    if (titleFirst) editor.value?.title();
-  });
+  }, true);
 }
 function route() {
   if (props.quick) return quickNote();
@@ -265,12 +277,12 @@ const howSaved = ref(!!props.newNote),
 const capture = useTemplateRef<InstanceType<typeof QuickNote>>('capture'),
   organizer = useTemplateRef<InstanceType<typeof ImportNotes>>('organizer'),
   pictureInput = useTemplateRef<HTMLInputElement>('pictureInput');
-function create(event?: MouseEvent) {
+function create() {
   if (view.value !== 'Notes') {
     planner.value?.create();
     return;
   }
-  void open(undefined, !!event?.detail);
+  void open();
 }
 function template(title: string, text: string, tags: string[] = []) {
   void run(async () => {
@@ -413,6 +425,7 @@ const studio: Studio = {
   undoImport: () => !!organizer.value?.batch,
   search: focusSearch,
   picture: () => pictureInput.value?.click(),
+  file: () => void pickFiles(),
   place: () => (linkOpen.value = true),
   template,
   daily,
@@ -453,13 +466,52 @@ function noteMenu(event: MouseEvent | KeyboardEvent, item: NoteList['notes'][num
   void rowMenu.value?.show(event, all);
 }
 
-useDropped(front, {
+const putWords = (words: string) => (writing.field.value?.put ? writing.field.value.put(words) : insert(words));
+const putBlock = (words: string) => void writing.insertBlock(words);
+const files = useDropped(front, {
   open: () => view.value === 'Notes' && !!note.value && !preview.value && !sharing.value,
   run,
-  put: (words) => (writing.field.value?.put ? writing.field.value.put(words) : insert(words)),
+  put: putWords,
+  block: putBlock,
   link,
   said: (message) => (pasteError.value = message),
+  async apart(handles) {
+    const { token, notes, skipped } = await notebook<{ token: string; notes: unknown[]; skipped: string[] }>({
+      act: 'previewImport',
+      handles,
+    });
+    if (notes.length) {
+      const { count: made } = await notebook<{ count: number }>({ act: 'import', token });
+      books.value = await notebook<NoteList>({ act: 'list' });
+      relinked.value = 'Added ' + count(made) + '.';
+    }
+    const more = skipped.length - 3;
+    if (skipped.length)
+      pasteError.value =
+        (notes.length ? 'Left out: ' : 'No note was added. ') +
+        skipped
+          .slice(0, 3)
+          .map((s) => s.replace(/\.?$/, '.'))
+          .join(' ') +
+        (more > 0 ? ` And ${more} more.` : '');
+  },
 });
+async function pickFiles() {
+  try {
+    const chosen = await call('pickFiles', { many: true, kinds: ['file'] });
+    if (chosen.length) files.take(chosen);
+  } catch (e) {
+    error.value = problem(e);
+  }
+}
+/** Puts the words of a linked file under those of the note. */
+function wordsOf(handle: string) {
+  void run(async () => {
+    const { text, leftOut } = await contents(handle);
+    putBlock(text.trim());
+    if (leftOut.length) pasteError.value = 'Left out: ' + leftOut.slice(0, 3).join(', ');
+  }, true);
+}
 useShortcuts({ save: () => void saveAll(), find: focusSearch });
 watch(() => props.routeSerial, route);
 watch(front, (on) => {
@@ -527,6 +579,12 @@ onBeforeUnmount(() => window.removeEventListener('focus', lookAgain));
           insert('[[');
         "
       />
+      <DroppedFiles
+        v-if="files.asking.value"
+        :names="files.asking.value.map((f) => f.name)"
+        @pick="files.pick"
+        @close="files.dismiss()"
+      />
       <DrawingDialog
         v-if="drawing && desk"
         :desk="desk"
@@ -535,7 +593,7 @@ onBeforeUnmount(() => window.removeEventListener('focus', lookAgain));
           (item) => {
             drawing = false;
             const words = written(item).replace('\u0001', '');
-            if (!writing.insertBlock(words)) insert('\n' + words + '\n');
+            putBlock(words);
           }
         "
       />
@@ -543,12 +601,13 @@ onBeforeUnmount(() => window.removeEventListener('focus', lookAgain));
         ref="pictureInput"
         type="file"
         hidden
-        accept="image/png,image/jpeg,image/webp"
+        accept="image/*"
+        multiple
         aria-label="Picture file"
         @change="
           (e) => {
             const el = e.target as HTMLInputElement;
-            if (el.files?.[0]) writing.attach(el.files[0]);
+            if (el.files?.length) writing.attach([...el.files]);
             el.value = '';
           }
         "
@@ -709,10 +768,12 @@ onBeforeUnmount(() => window.removeEventListener('focus', lookAgain));
           :busy="busy"
           @open="open"
           @picture="pictureInput?.click()"
+          @file="pickFiles"
           @place="linkOpen = true"
           @remind="remind"
           @renamed="titles.follow()"
           @leave="tools?.focus()"
+          @text="wordsOf"
           @due="due = $event"
           @done="done = $event"
         />
@@ -754,7 +815,7 @@ onBeforeUnmount(() => window.removeEventListener('focus', lookAgain));
 }
 [role='status'] + .notebook-status {
   border-left: 1px solid var(--line);
-  padding-left: 14px;
+  padding-left: 16px;
 }
 .regions {
   display: grid;
@@ -791,7 +852,7 @@ onBeforeUnmount(() => window.removeEventListener('focus', lookAgain));
   font-size: 13px;
   border-radius: 6px;
   color: var(--muted);
-  padding: 6px 12px;
+  padding: 4px 12px;
 }
 .modes button[aria-pressed='true'] {
   color: var(--warn);
@@ -824,7 +885,7 @@ onBeforeUnmount(() => window.removeEventListener('focus', lookAgain));
 }
 @container (max-width:1100px) {
   .modes button {
-    padding: 6px 8px;
+    padding: 4px 8px;
     gap: 4px;
   }
   .filter {
@@ -839,7 +900,7 @@ onBeforeUnmount(() => window.removeEventListener('focus', lookAgain));
     display: none;
   }
   .modes button {
-    padding: 6px;
+    padding: 8px;
   }
   .filter {
     width: 128px;
@@ -848,7 +909,7 @@ onBeforeUnmount(() => window.removeEventListener('focus', lookAgain));
 /* The menus need the room up to here. Below, the header gives them a line of their own. */
 @container (max-width:720px) {
   .modes button {
-    padding: 6px 4px;
+    padding: 4px 4px;
   }
   .filter {
     padding-inline: 8px;

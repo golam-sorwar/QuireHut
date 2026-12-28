@@ -51,13 +51,13 @@ const others = computed(() => ready.value.missing.filter((name) => !chips.value.
   flex-wrap: wrap;
   gap: 4px 8px;
   max-height: 64px;
-  padding: 0 14px 8px;
+  padding: 0 16px 8px;
   overflow: auto;
 }
 .used {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   min-width: 0;
   max-width: 100%;
   min-height: 24px;

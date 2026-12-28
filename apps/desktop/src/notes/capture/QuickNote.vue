@@ -139,8 +139,8 @@ async function add(kind: 'picture' | 'screenshot' | 'text', file?: File) {
   busy.value = true;
   try {
     if (kind !== 'text' && !props.chosen && !(await folder())) return;
-    if (file && (file.size > 8 * 1024 * 1024 || !['image/png', 'image/jpeg', 'image/webp'].includes(file.type))) {
-      failure.value = 'Paste a PNG, JPEG or WebP picture up to 8 MB.';
+    if (file && !file.type.startsWith('image/')) {
+      failure.value = 'Only pictures can be pasted here.';
       return;
     }
     const value = file
@@ -229,7 +229,7 @@ function paste(e: ClipboardEvent) {
   gap: 8px;
 }
 .quick {
-  gap: 7px;
+  gap: 8px;
 }
 .quick-tools {
   gap: 4px;
@@ -243,7 +243,7 @@ function paste(e: ClipboardEvent) {
   font-size: 12px;
 }
 .quick textarea {
-  font-size: 15px;
+  font-size: 14px;
 }
 textarea {
   width: 100%;

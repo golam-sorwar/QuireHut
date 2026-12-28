@@ -7,37 +7,83 @@ use base64::{engine::general_purpose::STANDARD, Engine as _};
 use ff_core::{FfError, Result};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 const MAX_MESSAGE_BYTES: usize = 50 << 20;
 const MAX_LINE_BYTES: usize = 16 << 10;
 const MAX_DATA_LINE_BYTES: usize = 2 << 20;
+const MAX_CONNECTIONS: usize = 128;
+const MAX_RECIPIENTS: usize = 1000;
+/// Only a few messages above this size are held in memory at the same time.
+const LARGE_MESSAGE_BYTES: usize = 1 << 20;
+const MAX_LARGE_MESSAGES: usize = 4;
+const LARGE_WAIT: Duration = Duration::from_secs(30);
 const READ_TIMEOUT: Duration = Duration::from_secs(300);
+const STOP_CHECK: Duration = Duration::from_millis(200);
+const STOP_WAIT: Duration = Duration::from_secs(1);
 const SKIP_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Turns for large messages, so that many big senders at once cannot use up the memory.
+#[derive(Default)]
+pub(crate) struct LargeMessages {
+    active: Mutex<usize>,
+    freed: Condvar,
+}
+
+struct LargeTurn(Arc<LargeMessages>);
+
+impl LargeMessages {
+    /// Waits for a turn. Returns nothing when the wait takes too long or the service stops.
+    fn turn(self: &Arc<Self>, stop: &AtomicBool, wait: Duration) -> Option<LargeTurn> {
+        let until = Instant::now() + wait;
+        let mut active = self.active.lock().unwrap_or_else(|e| e.into_inner());
+        while *active >= MAX_LARGE_MESSAGES {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() || stop.load(Ordering::Relaxed) {
+                return None;
+            }
+            active = self
+                .freed
+                .wait_timeout(active, left.min(STOP_CHECK))
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+        *active += 1;
+        Some(LargeTurn(self.clone()))
+    }
+}
+
+impl Drop for LargeTurn {
+    fn drop(&mut self) {
+        *self.0.active.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+        self.0.freed.notify_one();
+    }
+}
 
 pub fn serve(listener: TcpListener, service: Arc<MailService>, project: MailProject, stop: Arc<AtomicBool>) {
     if listener.set_nonblocking(true).is_err() {
         return;
     }
-    let active = Arc::new(AtomicU32::new(0));
+    let connections = Arc::new(());
     while !stop.load(Ordering::Relaxed) {
         match listener.accept() {
             Ok((stream, peer)) => {
-                if active.load(Ordering::Relaxed) >= 128 {
+                if Arc::strong_count(&connections) > MAX_CONNECTIONS {
                     let mut s = stream;
                     let _ = s.write_all(b"421 4.7.0 Too many connections\r\n");
                     continue;
                 }
-                active.fetch_add(1, Ordering::Relaxed);
+                // Dropped with the thread, even when it panics, so that the place is always given back.
+                let slot = connections.clone();
                 let svc = service.clone();
                 let proj = project.clone();
                 let flag = stop.clone();
-                let count = active.clone();
-                std::thread::spawn(move || {
+                // Without a new thread this client is turned away, and the listener goes on.
+                let _ = std::thread::Builder::new().spawn(move || {
+                    let _slot = slot;
                     let _ = handle_client(stream, peer.ip().to_string(), svc, proj, flag);
-                    count.fetch_sub(1, Ordering::Relaxed);
                 });
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -46,11 +92,46 @@ pub fn serve(listener: TcpListener, service: Arc<MailService>, project: MailProj
             Err(_) => std::thread::sleep(Duration::from_millis(100)),
         }
     }
+    wait_for_clients(&connections);
 }
 
+/// Gives idle clients a moment to be sent away. Each one holds the mailbox, which could not be opened again until then.
+pub(crate) fn wait_for_clients(connections: &Arc<()>) {
+    let until = Instant::now() + STOP_WAIT;
+    while Arc::strong_count(connections) > 1 && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Waits until a client says something or hangs up. Returns false when the service stops first.
+pub(crate) fn wait_for_client(
+    reader: &mut BufReader<TcpStream>,
+    stop: &AtomicBool,
+    limit: Duration,
+) -> std::io::Result<bool> {
+    use std::io::ErrorKind::{Interrupted, TimedOut, WouldBlock};
+    if !reader.buffer().is_empty() {
+        return Ok(true);
+    }
+    let until = Instant::now() + limit;
+    let _ = reader.get_ref().set_read_timeout(Some(STOP_CHECK));
+    let spoke = loop {
+        if stop.load(Ordering::Relaxed) {
+            break Ok(false);
+        }
+        match reader.fill_buf() {
+            Ok(_) => break Ok(true),
+            Err(e) if matches!(e.kind(), Interrupted | TimedOut | WouldBlock) && Instant::now() < until => {}
+            Err(e) => break Err(e),
+        }
+    };
+    let _ = reader.get_ref().set_read_timeout(Some(limit));
+    spoke
+}
+
+/// Sends the line in one piece. Two small packets make the other side wait before it answers.
 fn write_line(stream: &mut TcpStream, line: &str) -> std::io::Result<()> {
-    stream.write_all(line.as_bytes())?;
-    stream.write_all(b"\r\n")?;
+    stream.write_all(format!("{line}\r\n").as_bytes())?;
     stream.flush()
 }
 
@@ -231,6 +312,32 @@ enum Stage {
     Data,
 }
 
+/// Finds the rule that makes this message fail and records the failure. The caller holds the turn for rules,
+/// so that two messages cannot both be the last one that a rule fails.
+fn fail_by_rule(
+    service: &MailService,
+    project: &MailProject,
+    sender: &str,
+    (matched, recorded): (&[String], &[String]),
+    subject: &str,
+    stage: Stage,
+) -> Option<MailSimulationRule> {
+    let rule = failure_rule(service, project, sender, matched, subject, stage)?;
+    let (code, _, text) = rejection_for(rule.kind);
+    let interrupted = rule.kind == MailFailureKind::ConnectionInterruption;
+    let rejection = Rejection {
+        outcome: if interrupted { "disconnected" } else { "rejected" },
+        code,
+        reason: match stage {
+            Stage::Auth => "Simulated authentication failure",
+            _ => text,
+        },
+        rule_id: Some(&rule.id),
+    };
+    service.record_attempt(project, rejection.attempt(sender, recorded, subject));
+    Some(rule)
+}
+
 fn sleep_delay(flag: &AtomicBool, ms: u32) {
     let mut left = ms.min(60_000);
     while left > 0 && !flag.load(Ordering::Relaxed) {
@@ -264,6 +371,19 @@ struct Session {
     rcpts: Vec<String>,
 }
 
+impl Session {
+    /// A greeting also ends a message that was begun (RFC 5321, 4.1.4).
+    fn greet(&mut self, name: &str) {
+        self.helo = name.chars().take(120).collect();
+        self.reset();
+    }
+
+    fn reset(&mut self) {
+        self.mail_from = None;
+        self.rcpts.clear();
+    }
+}
+
 fn handle_client(
     stream: TcpStream,
     remote_addr: String,
@@ -274,6 +394,7 @@ fn handle_client(
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
+    let _ = stream.set_nodelay(true);
     let mut writer = stream.try_clone()?;
     let mut reader = BufReader::new(stream);
     write_line(&mut writer, "220 QuireHut Email Sandbox ESMTP ready")?;
@@ -285,7 +406,7 @@ fn handle_client(
         rcpts: vec![],
     };
     loop {
-        if stop.load(Ordering::Relaxed) {
+        if stop.load(Ordering::Relaxed) || !wait_for_client(&mut reader, &stop, READ_TIMEOUT)? {
             let _ = write_line(&mut writer, "421 4.3.0 Service stopping");
             break;
         }
@@ -312,7 +433,7 @@ fn handle_client(
         let arg = split.next().unwrap_or("").trim().to_string();
         match cmd.as_str() {
             "EHLO" => {
-                sess.helo = arg.chars().take(120).collect();
+                sess.greet(&arg);
                 let mut lines = vec![
                     "250-QuireHut Email Sandbox".to_string(),
                     "250-8BITMIME".to_string(),
@@ -328,13 +449,12 @@ fn handle_client(
                 }
             }
             "HELO" => {
-                sess.helo = arg.chars().take(120).collect();
+                sess.greet(&arg);
                 write_line(&mut writer, "250 QuireHut Email Sandbox")?;
             }
             "NOOP" => write_line(&mut writer, "250 2.0.0 OK")?,
             "RSET" => {
-                sess.mail_from = None;
-                sess.rcpts.clear();
+                sess.reset();
                 write_line(&mut writer, "250 2.0.0 Reset")?;
             }
             "HELP" => write_line(
@@ -406,35 +526,26 @@ fn handle_client(
                     continue;
                 }
                 let sender = sess.mail_from.clone().unwrap_or_default();
-                let recips = vec![addr.clone()];
-                if let Some(rule) = failure_rule(&service, &project, &sender, &recips, "", Stage::Recipient) {
-                    let hits = service.attempt_hits(&project.id, &rule.id);
-                    if !rule_consumed_for_reject(&rule, hits) {
-                        let (code, _enh, text) = rejection_for(rule.kind);
-                        let mut tried = sess.rcpts.clone();
-                        if !tried.contains(&addr) {
-                            tried.push(addr.clone());
-                        }
-                        record_reject(
-                            &service,
-                            &project,
-                            &sender,
-                            &tried,
-                            "",
-                            Rejection {
-                                outcome: "rejected",
-                                code,
-                                reason: text,
-                                rule_id: Some(&rule.id),
-                            },
-                        );
-                        write_line(&mut writer, &format!("{code} {} {text}", _enh))?;
-                        continue;
-                    }
+                let recips = [addr.clone()];
+                let mut tried = sess.rcpts.clone();
+                if !tried.contains(&addr) {
+                    tried.push(addr);
                 }
-                if !sess.rcpts.contains(&addr) {
-                    sess.rcpts.push(addr);
+                let failed = {
+                    let _turn = service.rules_turn(&project);
+                    fail_by_rule(&service, &project, &sender, (&recips, &tried), "", Stage::Recipient)
+                };
+                if let Some(rule) = failed {
+                    service.announce(&project, "attempt");
+                    let (code, enhanced, text) = rejection_for(rule.kind);
+                    write_line(&mut writer, &format!("{code} {enhanced} {text}"))?;
+                    continue;
                 }
+                if tried.len() > MAX_RECIPIENTS {
+                    write_line(&mut writer, "452 4.5.3 Too many recipients in one message")?;
+                    continue;
+                }
+                sess.rcpts = tried;
                 write_line(&mut writer, "250 2.1.5 Recipient OK")?;
             }
             "DATA" => {
@@ -446,6 +557,8 @@ fn handle_client(
                 let mut raw: Vec<u8> = Vec::new();
                 let mut too_big = false;
                 let mut line_too_long = false;
+                let mut large = None;
+                let mut busy = false;
                 let mut ended = true;
                 loop {
                     let buf = match read_line_bounded(&mut reader, MAX_DATA_LINE_BYTES) {
@@ -464,16 +577,23 @@ fn handle_client(
                     } else if buf.ends_with(b"\n") {
                         &buf[..buf.len() - 1]
                     } else {
-                        &buf[..]
+                        // The connection ended inside a line, so the message is not complete.
+                        return Ok(());
                     };
                     if line == b"." {
                         break;
                     }
                     let line = if line.starts_with(b"..") { &line[1..] } else { line };
-                    if !too_big {
-                        if raw.len() + line.len() + 2 > MAX_MESSAGE_BYTES {
-                            too_big = true;
-                            raw.clear();
+                    if !too_big && !busy {
+                        let size = raw.len() + line.len() + 2;
+                        if size > LARGE_MESSAGE_BYTES && large.is_none() {
+                            large = service.large_messages.turn(&stop, LARGE_WAIT);
+                            busy = large.is_none();
+                        }
+                        if size > MAX_MESSAGE_BYTES || busy {
+                            too_big = !busy;
+                            raw = Vec::new();
+                            large = None;
                         } else {
                             raw.extend_from_slice(line);
                             raw.extend_from_slice(b"\r\n");
@@ -500,8 +620,25 @@ fn handle_client(
                     if !ended {
                         break;
                     }
-                    sess.mail_from = None;
-                    sess.rcpts.clear();
+                    sess.reset();
+                    continue;
+                }
+                if busy {
+                    record_reject(
+                        &service,
+                        &project,
+                        &sender,
+                        &rcpts,
+                        "",
+                        Rejection {
+                            outcome: "rejected",
+                            code: 452,
+                            reason: "Too many large messages at once",
+                            rule_id: None,
+                        },
+                    );
+                    write_line(&mut writer, "452 4.3.1 Too many large messages at once, try again")?;
+                    sess.reset();
                     continue;
                 }
                 if too_big {
@@ -519,8 +656,7 @@ fn handle_client(
                         },
                     );
                     write_line(&mut writer, "552 5.3.4 Message exceeds the 50 MB sandbox limit")?;
-                    sess.mail_from = None;
-                    sess.rcpts.clear();
+                    sess.reset();
                     continue;
                 }
                 let parsed = parse_mail(&raw);
@@ -528,40 +664,18 @@ fn handle_client(
                 if let Some(rule) = slow_rule(&service, &project, &sender, &rcpts, &subject) {
                     sleep_delay(&stop, if rule.delay_ms == 0 { 2000 } else { rule.delay_ms });
                 }
-                if let Some(rule) = failure_rule(&service, &project, &sender, &rcpts, &subject, Stage::Data) {
-                    let (code, _enh, text) = rejection_for(rule.kind);
+                // Held until the message is counted, because rules look at the messages before this one.
+                let turn = service.rules_turn(&project);
+                let both = (rcpts.as_slice(), rcpts.as_slice());
+                if let Some(rule) = fail_by_rule(&service, &project, &sender, both, &subject, Stage::Data) {
+                    drop(turn);
+                    service.announce(&project, "attempt");
                     if rule.kind == MailFailureKind::ConnectionInterruption {
-                        record_reject(
-                            &service,
-                            &project,
-                            &sender,
-                            &rcpts,
-                            &subject,
-                            Rejection {
-                                outcome: "disconnected",
-                                code: 0,
-                                reason: text,
-                                rule_id: Some(&rule.id),
-                            },
-                        );
                         return Ok(());
                     }
-                    record_reject(
-                        &service,
-                        &project,
-                        &sender,
-                        &rcpts,
-                        &subject,
-                        Rejection {
-                            outcome: "rejected",
-                            code,
-                            reason: text,
-                            rule_id: Some(&rule.id),
-                        },
-                    );
-                    let _ = write_line(&mut writer, &format!("{code} {} {text}", _enh));
-                    sess.mail_from = None;
-                    sess.rcpts.clear();
+                    let (code, enhanced, text) = rejection_for(rule.kind);
+                    let _ = write_line(&mut writer, &format!("{code} {enhanced} {text}"));
+                    sess.reset();
                     continue;
                 }
                 let envelope = MailEnvelope {
@@ -573,8 +687,12 @@ fn handle_client(
                     received_at: iso_ms(now_ms()),
                     tls: false,
                 };
-                match service.capture(&project, &raw, &parsed, &envelope) {
+                let captured = service.capture(&project, &raw, &parsed, &envelope);
+                drop(turn);
+                match captured {
                     Ok(msg) => {
+                        service.announce(&project, "message");
+                        service.announce(&project, "attempt");
                         write_line(&mut writer, &format!("250 2.0.0 OK captured as message #{}", msg.id))?;
                     }
                     Err(e) => {
@@ -594,8 +712,7 @@ fn handle_client(
                         write_line(&mut writer, "451 4.3.0 Could not store the message")?;
                     }
                 }
-                sess.mail_from = None;
-                sess.rcpts.clear();
+                sess.reset();
             }
             _ => write_line(&mut writer, "500 5.5.1 Unknown command")?,
         }
@@ -603,21 +720,27 @@ fn handle_client(
     Ok(())
 }
 
-fn rule_consumed_for_reject(rule: &MailSimulationRule, hits: u32) -> bool {
-    if rule.kind == MailFailureKind::RateLimit {
-        return rule.fail_times.is_some_and(|n| hits >= n);
-    }
-    match rule.kind {
-        MailFailureKind::RetryThenSuccess | MailFailureKind::SelectedMessage => hits >= rule.fail_times.unwrap_or(1),
-        _ => rule.fail_times.is_some_and(|n| hits >= n),
-    }
-}
-
 struct Rejection<'a> {
     outcome: &'a str,
     code: u16,
     reason: &'a str,
     rule_id: Option<&'a str>,
+}
+
+impl<'a> Rejection<'a> {
+    fn attempt(&self, from: &'a str, to: &'a [String], subject: &'a str) -> crate::store::NewAttempt<'a> {
+        crate::store::NewAttempt {
+            from,
+            to,
+            subject,
+            outcome: self.outcome,
+            code: self.code,
+            reason: self.reason,
+            rule_id: self.rule_id,
+            message_id: None,
+            size: 0,
+        }
+    }
 }
 
 fn record_reject(
@@ -628,20 +751,8 @@ fn record_reject(
     subject: &str,
     rejection: Rejection<'_>,
 ) {
-    service.attempt(
-        project,
-        crate::store::NewAttempt {
-            from: sender,
-            to: recipients,
-            subject,
-            outcome: rejection.outcome,
-            code: rejection.code,
-            reason: rejection.reason,
-            rule_id: rejection.rule_id,
-            message_id: None,
-            size: 0,
-        },
-    );
+    service.record_attempt(project, rejection.attempt(sender, recipients, subject));
+    service.announce(project, "attempt");
 }
 
 fn read_auth_line(reader: &mut BufReader<TcpStream>, writer: &mut TcpStream) -> std::io::Result<Option<String>> {
@@ -711,20 +822,12 @@ fn handle_auth(
         write_line(writer, "504 5.5.4 Unsupported authentication method")?;
         return Ok(true);
     };
-    if let Some(rule) = failure_rule(service, project, &user, &[], "", Stage::Auth) {
-        record_reject(
-            service,
-            project,
-            &user,
-            &[],
-            "",
-            Rejection {
-                outcome: "rejected",
-                code: 535,
-                reason: "Simulated authentication failure",
-                rule_id: Some(&rule.id),
-            },
-        );
+    let failed = {
+        let _turn = service.rules_turn(project);
+        fail_by_rule(service, project, &user, (&[], &[]), "", Stage::Auth)
+    };
+    if failed.is_some() {
+        service.announce(project, "attempt");
         write_line(writer, "535 5.7.8 Authentication credentials invalid (simulated)")?;
         return Ok(true);
     }
@@ -1041,6 +1144,27 @@ mod tests {
         ] {
             assert!(read_reply(&mut value.as_bytes()).is_err());
         }
+    }
+    #[test]
+    fn large_messages_take_turns_and_a_wait_ends() {
+        let large = Arc::new(LargeMessages::default());
+        let stop = AtomicBool::new(false);
+        let short = Duration::from_millis(50);
+        let mut turns: Vec<_> = (0..MAX_LARGE_MESSAGES)
+            .map(|_| large.turn(&stop, short).unwrap())
+            .collect();
+        assert!(large.turn(&stop, short).is_none());
+        std::thread::scope(|s| {
+            let waiting = s.spawn(|| large.turn(&stop, Duration::from_secs(20)).is_some());
+            std::thread::sleep(short);
+            turns.pop();
+            assert!(waiting.join().unwrap());
+        });
+        turns.push(large.turn(&stop, short).unwrap());
+        stop.store(true, Ordering::Relaxed);
+        let started = Instant::now();
+        assert!(large.turn(&stop, Duration::from_secs(20)).is_none());
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
     #[test]
     fn local_connections_use_the_same_literal_address_as_the_listener() {

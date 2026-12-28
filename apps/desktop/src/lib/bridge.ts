@@ -669,6 +669,28 @@ export async function openBrowser() {
   return invoke<void>('open_browser', theme ? { theme } : {});
 }
 
+/** The keys that open the small window over other programs. False when they can't be used there. */
+export async function quickKey(keys: string | null): Promise<boolean> {
+  if (!native) return false;
+  const { invoke } = await import('@tauri-apps/api/core');
+  return invoke<boolean>('quick_key', { keys }).catch(() => false);
+}
+/** Tells when the keys that open the small window belong to another program since QuireHut was last open. */
+export async function quickKeyTaken(keys: string | undefined): Promise<boolean> {
+  return native && !!keys && !(await quickKey(keys));
+}
+/** Keeps the words of the small window as a note and closes it. `show` brings the large window to the front. */
+export async function quickNote(title: string, text: string, show = false): Promise<void> {
+  if (!native) return;
+  const { invoke } = await import('@tauri-apps/api/core');
+  await invoke('quick_note', { title, text, show });
+}
+export async function onQuickClose(handler: () => void): Promise<() => void> {
+  if (!native) return () => undefined;
+  const { listen: on } = await import('@tauri-apps/api/event');
+  return on('quick-close', handler);
+}
+
 /** A read has no argument. Only the installed application knows its login item. */
 export async function quietStart(enabled?: boolean): Promise<{ enabled: boolean; available: boolean }> {
   if (!native) return { enabled: false, available: false };

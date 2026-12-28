@@ -1,11 +1,25 @@
-import { afterEach, describe, expect, it } from 'vitest';
-import { plainPage, tint } from '@/spreadsheet/aside';
-import { plan, sheetPage, split, words, type PrintData } from '@/spreadsheet/pages';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { plainPage, tint, type Page } from '@/spreadsheet/aside';
+import {
+  endsOf,
+  pagesOf,
+  plan,
+  printSheet,
+  remarkPart,
+  sheetPage,
+  split,
+  words,
+  type Part,
+  type PrintData,
+} from '@/spreadsheet/pages';
 import { moved } from '@/spreadsheet/edit';
 import { formatOf, special, type Copied } from '@/spreadsheet/special';
 import { areasOf, explained, helpFor } from '@/spreadsheet/functions';
 import { splitTexts, withoutRepeats } from '@/spreadsheet/tidy';
 import { drawn } from '@/spreadsheet/highlight';
+
+const windowDo = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
+vi.mock('@/lib/bridge', async (real) => ({ ...(await real<typeof import('@/lib/bridge')>()), windowDo }));
 
 const data = (rows: number, columns: number, more: Partial<PrintData> = {}): PrintData => ({
   file: 'Plan.xlsx',
@@ -84,13 +98,83 @@ describe('pages of a sheet', () => {
     page.footer = ['', '', '{page} of {pages}'];
     const sheet = data(2, 2);
     sheet.rows[0]!.cells[0]!.text = '<img src=x onerror=alert(1)>';
-    const paper = sheetPage(sheet, page, plan(sheet, page, heights(2)), 0);
+    const paper = sheetPage({ data: sheet, page, plan: plan(sheet, page, heights(2)) }, 0, { number: 4, total: 1, start: true });
     expect(paper.querySelector('img')).toBeNull();
     expect(paper.textContent).toContain('<img src=x');
     expect(paper.querySelector('header')!.textContent).toBe('Data');
     expect(paper.querySelector('footer')!.textContent).toBe('4 of 1');
     expect([...paper.querySelectorAll('.names td')].map((c) => c.textContent)).toEqual(['', 'A', 'B']);
     expect(words('{file} {other}', { page: 1, pages: 2, sheet: 's', file: '{page}' })).toBe('{page} {other}');
+  });
+});
+describe('pages of a file', () => {
+  const part = (sheet: string, rows: number, more: Partial<Page> = {}, remarks?: PrintData['remarks']): Part => {
+    const page = { ...plainPage(), paper: 'a4' as const, ...more };
+    const cells = data(rows, 1, { sheet, ...(remarks ? { remarks } : {}) });
+    return { data: cells, page, plan: plan(cells, page, heights(rows)) };
+  };
+  it('counts on over all sheets, and starts again where a sheet says so', () => {
+    const parts = [part('A', 60), part('B', 5), part('C', 60, { first: 10 })];
+    const all = pagesOf(parts);
+    expect(all.map((p) => [p.part.data.sheet, p.spot.number, p.spot.start])).toEqual([
+      ['A', 1, true],
+      ['A', 2, false],
+      ['B', 3, true],
+      ['C', 10, true],
+      ['C', 11, false],
+    ]);
+    expect(all.every((p) => p.spot.total === 5)).toBe(true);
+  });
+  it('gives the first page and the even pages their own texts', () => {
+    const own = part('A', 130, {
+      own: [true, true],
+      header: ['', 'all', ''],
+      firstHeader: ['', 'cover', ''],
+      evenHeader: ['{page}', '', ''],
+    });
+    const header = ({ part: p, index, spot }: ReturnType<typeof pagesOf>[number]) =>
+      sheetPage(p, index, spot).querySelector('header')?.textContent;
+    expect(pagesOf([own]).map(header)).toEqual(['cover', '2', 'all']);
+    own.page.own = [false, false];
+    expect(pagesOf([own]).map(header)).toEqual(['all', 'all', 'all']);
+  });
+  it('lists the comments after the cells when that is asked for', () => {
+    const remarks = [{ at: 'B4', text: '<b>Ask Kim</b>' }];
+    const plain = part('A', 5, {}, remarks);
+    expect(remarkPart(plain.data, plain.page)).toBeUndefined();
+    const list = remarkPart(plain.data, { ...plain.page, notes: 'end', footer: ['', '{page}', ''] })!;
+    const last = pagesOf([plain, list]).at(-1)!;
+    expect(last.spot).toEqual({ number: 2, total: 2, start: false });
+    const paper = sheetPage(last.part, last.index, last.spot);
+    expect(paper.querySelector('td b')).toBeNull();
+    expect(paper.textContent).toBe('B4<b>Ask Kim</b>2');
+  });
+  it('ends a page at a break whose row is hidden, and never prints a repeated heading alone', () => {
+    const page = { ...plainPage(), breaks: [3] };
+    const some = data(6, 1);
+    some.rows = some.rows.filter((r) => r.source !== 3);
+    expect([...endsOf(some, page).rows]).toEqual([1]);
+    const chosen = data(20, 1, { titleRows: [0] });
+    chosen.rows = chosen.rows.filter((r) => r.source === 1 || r.source > 9);
+    expect([...endsOf(chosen, page).rows]).toEqual([]);
+    // In another order of the rows only the row itself counts.
+    some.rows.reverse();
+    expect([...endsOf(some, page).rows]).toEqual([]);
+  });
+  it('prints sheets of both directions on one kind of paper', async () => {
+    windowDo.mockImplementationOnce(async () => {
+      const papers = [...document.querySelectorAll<HTMLElement>('#sheets > .sheet-page')];
+      expect(papers.map((p) => [p.style.width, p.style.height])).toEqual([
+        ['210mm', '297mm'],
+        ['210mm', '297mm'],
+      ]);
+      expect(papers[1]!.querySelector<HTMLElement>('.sheet-page')!.style.transform).toBe(
+        'translateX(210mm) scale(1) rotate(90deg)',
+      );
+      window.dispatchEvent(new Event('afterprint'));
+    });
+    await printSheet([part('A', 3), part('B', 3, { landscape: true })]);
+    expect(windowDo).toHaveBeenCalledTimes(1);
   });
 });
 describe('paste special', () => {

@@ -32,6 +32,10 @@ Undo affects the open document. To check a file on disk, [find the saved copy](h
 | --- | --- | --- |
 | Find in a sheet or document preview | ⌘F | Ctrl+F |
 | Jump to the end of the filled cells in a sheet | ⌘ with an arrow | Ctrl with an arrow |
+| Tick or clear the selected tick boxes | Space | Space |
+| Open the values of a dropdown list | ⌥↓ | Alt+↓ |
+| Group or ungroup the selected rows, or columns when whole columns are selected | ⌥⇧→, ⌥⇧← | Alt+Shift+→, Alt+Shift+← |
+| Fold or show the group around the selection | ⌥⇧↑ | Alt+Shift+↑ |
 | Select the current spreadsheet row with the grid in focus | Shift+Space | Shift+Space |
 | Check the selection before printing | ⌘P | Ctrl+P |
 | Bold, italic or underline in selected cells or Word text | ⌘B, ⌘I, ⌘U | Ctrl+B, Ctrl+I, Ctrl+U |
@@ -40,6 +44,7 @@ Undo affects the open document. To check a file on disk, [find the saved copy](h
 | Clear the selected cells | Delete | Delete |
 | Link in a cell of an Excel file | ⌘K | Ctrl+K |
 | Comment on a cell of an Excel file | Shift+F2 | Shift+F2 |
+| Calculate a workbook that waits for it | F9 | F9 |
 | Undo in a sheet or Word copy | ⌘Z | Ctrl+Z |
 | Redo in a sheet or Word copy | ⌘⇧Z | Ctrl+Shift+Z or Ctrl+Y |
 | Add a link to selected Word text | ⌘K | Ctrl+K |

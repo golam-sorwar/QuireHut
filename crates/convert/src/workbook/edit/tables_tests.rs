@@ -1,0 +1,347 @@
+use super::advanced_tests::steps;
+use super::*;
+use crate::workbook::{store::Store, tables::Table};
+
+const SHEET: &str = "xl/worksheets/sheet1.xml";
+fn sheet(text: &str) -> Vec<u8> {
+    from_text(text.as_bytes(), "csv", &Default::default()).unwrap()
+}
+fn sales() -> Vec<u8> {
+    sheet("Name,Region,Total\nAnn,North,10\nBen,South,20\nCara,North,30\n,,\nend,,\n")
+}
+fn made(source: &[u8], area: [usize; 4], wish: Value) -> Result<Vec<u8>> {
+    let [a, b, c, d] = area;
+    let step = json!({"op":"table","firstRow":a,"firstColumn":b,"lastRow":c,"lastColumn":d,"wish":wish});
+    steps(source, "Data", json!([step]))
+}
+fn typed(file: &[u8], edits: Value) -> Result<Vec<u8>> {
+    let dir = tempfile::tempdir()?;
+    let out = dir.path().join("copy.xlsx");
+    let params = json!({"sheet":"Data","edits":edits,"editsAfterLayout":true});
+    prepare(file, "a.xlsx", &params, None, Some(&out))?;
+    Ok(std::fs::read(out)?)
+}
+fn store(file: &[u8]) -> Store {
+    Store::open(Cursor::new(file.to_vec()), "a.xlsx", "Data", &Default::default()).unwrap()
+}
+fn text(file: &[u8], path: &str) -> String {
+    read_text(&mut Book::open(file).unwrap(), path).unwrap()
+}
+/// The tables of the first sheet, after a check that each says the same as its cells.
+fn tables(file: &[u8]) -> Vec<Table> {
+    let mut book = Book::open(file).unwrap();
+    let names = book.pack.names();
+    let types = read_text(&mut book, "[Content_Types].xml").unwrap();
+    let mut listed = vec![];
+    let rels = "xl/worksheets/_rels/sheet1.xml.rels".to_owned();
+    if names.contains(&rels) {
+        let rels = read_text(&mut book, &rels).unwrap();
+        let doc = tree(&rels).unwrap();
+        for r in doc.root_element().kids("Relationship") {
+            if r.at("Type").unwrap().ends_with("/table") {
+                listed.push((
+                    r.at("Id").unwrap().to_owned(),
+                    attach::full(r.at("Target").unwrap()).unwrap(),
+                ));
+            }
+        }
+    }
+    let own = read_text(&mut book, SHEET).unwrap();
+    let doc = tree(&own).unwrap();
+    let parts: Vec<_> = doc.root_element().kids("tableParts").collect();
+    let ids: Vec<_> = parts
+        .iter()
+        .flat_map(|p| p.kids("tablePart"))
+        .map(|t| t.rel("id").unwrap())
+        .collect();
+    assert_eq!(ids.len(), listed.len());
+    assert!(parts.is_empty() == listed.is_empty() && listed.iter().all(|(id, _)| ids.contains(&id.as_str())));
+    let files = names.iter().filter(|n| n.starts_with("xl/tables/")).count();
+    assert_eq!(files, listed.len(), "{names:?}");
+    let shown = store(file);
+    let mut out: Vec<Table> = vec![];
+    let mut numbers = HashSet::new();
+    for (_, path) in &listed {
+        assert!(types.contains(&format!("PartName=\"/{path}\"")));
+        let src = read_text(&mut book, path).unwrap();
+        let doc = tree(&src).unwrap();
+        let root = doc.root_element();
+        let table = Table::read(root).unwrap_or_else(|| panic!("{src}"));
+        assert!(numbers.insert(root.at("id").unwrap().to_owned()));
+        let [a, b, c, d] = table.area;
+        assert!(c > a);
+        assert_eq!(root.kid("autoFilter").unwrap().at("ref"), root.at("ref"));
+        let list = root.kid("tableColumns").unwrap();
+        assert_eq!(list.at("count").unwrap(), (d - b + 1).to_string());
+        let ids: HashSet<_> = list.kids("tableColumn").map(|c| c.at("id").unwrap()).collect();
+        assert_eq!(ids.len(), table.columns.len());
+        let unlike: HashSet<_> = table.columns.iter().map(|c| c.to_lowercase()).collect();
+        assert_eq!(unlike.len(), table.columns.len());
+        for (i, name) in table.columns.iter().enumerate() {
+            assert_eq!(shown.value(a - 1, b - 1 + i), name.as_str(), "{src}");
+            assert!(!name.trim().is_empty());
+        }
+        assert!(out.iter().all(|t| !t.meets(table.area) && t.name != table.name));
+        out.push(table);
+    }
+    out.sort_by_key(|t| t.area);
+    out
+}
+#[test]
+fn a_table_has_the_words_of_its_first_row_as_headings() {
+    let file = made(
+        &sales(),
+        [1, 1, 4, 3],
+        json!({"name":"Sales","look":"TableStyleLight9","first":true}),
+    )
+    .unwrap();
+    let list = tables(&file);
+    assert_eq!(list.len(), 1);
+    assert_eq!((list[0].name.as_str(), list[0].area), ("Sales", [1, 1, 4, 3]));
+    assert_eq!(list[0].columns, ["Name", "Region", "Total"]);
+    assert_eq!(
+        (list[0].look.as_str(), list[0].marks),
+        ("TableStyleLight9", [true, true, false])
+    );
+    // Only the sheet and what lists its parts change.
+    let mut before = Book::open(&sales()).unwrap().pack.names();
+    let mut after = Book::open(&file).unwrap().pack.names();
+    before.sort();
+    after.retain(|n| !n.contains("table") && !n.ends_with("sheet1.xml.rels"));
+    after.sort();
+    assert_eq!(before, after);
+    let store = store(&file);
+    assert!(store.has_tables() && store.in_table([4, 3, 9, 9]) && !store.in_table([5, 1, 9, 9]));
+    assert_eq!(store.value(1, 0), "Ann");
+}
+#[test]
+fn empty_and_double_headings_get_a_name_and_numbers_become_words() {
+    let source = sheet("Name,,name,,Column2,\na,b,c,d,e,f\n");
+    let source = typed(&source, json!([{"row":1,"column":4,"kind":"number","value":"2026"}])).unwrap();
+    let step = json!({"op":"table","firstRow":1,"firstColumn":1,"lastRow":1,"lastColumn":6,"shown":["","","","2 026"]});
+    let file = steps(&source, "Data", json!([step])).unwrap();
+    let list = tables(&file);
+    assert_eq!(
+        list[0].columns,
+        ["Name", "Column3", "name2", "2 026", "Column2", "Column4"]
+    );
+    assert_eq!((list[0].name.as_str(), list[0].area), ("Table1", [1, 1, 2, 6]));
+    let long = "x".repeat(300);
+    let file = made(&sheet(&format!("{long},{long}\n1,2\n")), [1, 1, 2, 2], json!({})).unwrap();
+    assert!(tables(&file)[0].columns.iter().all(|c| c.len() <= 255));
+}
+#[test]
+fn cells_that_a_table_can_not_have_are_refused() {
+    let file = made(&sales(), [1, 1, 4, 3], json!({"name":"Sales"})).unwrap();
+    for (area, wish) in [
+        ([4, 3, 6, 4], json!({})),
+        ([5, 1, 6, 1], json!({"name":"sales"})),
+        ([5, 1, 6, 1], json!({"name":"A1"})),
+        ([5, 1, 6, 1], json!({"name":"two words"})),
+        ([5, 1, 6, 1], json!({"look":"TableStyleMedium99"})),
+        ([5, 1, 6, 1], json!({"look":"Mine\"/>"})),
+        ([6, 1, 5, 1], json!({})),
+        ([1_048_576, 1, 1_048_576, 1], json!({})),
+    ] {
+        assert!(made(&file, area, wish.clone()).is_err(), "{area:?} {wish}");
+    }
+    let merged = json!([{"op":"merge","firstRow":5,"firstColumn":2,"lastRow":5,"lastColumn":3}]);
+    let file = steps(&file, "Data", merged).unwrap();
+    assert!(made(&file, [5, 1, 6, 2], json!({})).is_err());
+    let inside = json!([{"op":"merge","firstRow":4,"firstColumn":3,"lastRow":4,"lastColumn":4}]);
+    assert!(steps(&file, "Data", inside).is_err());
+    let formula = typed(&sales(), json!([{"row":1,"column":4,"kind":"formula","value":"=1+1"}])).unwrap();
+    assert!(made(&formula, [1, 1, 4, 4], json!({})).is_err());
+    let locked = steps(&sales(), "Data", json!([{"op":"protect","on":true}])).unwrap();
+    assert!(made(&locked, [1, 1, 4, 3], json!({})).is_err());
+}
+#[test]
+fn a_new_word_in_a_heading_reaches_its_table_and_the_formulas() {
+    let file = made(&sales(), [1, 1, 4, 3], json!({"name":"Sales"})).unwrap();
+    let formula = r##"SUM(Sales[Total])+Sales[[#Totals],[Total]]+SUM(Sales[[Region]:[total]])&amp;"Sales[Total]""##;
+    let row = format!(r#"<row r="9"><c r="B9"><f>{formula}</f><v>60</v></c></row></sheetData>"#);
+    let src = text(&file, SHEET).replacen("</sheetData>", &row, 1);
+    let file = replaced(&file, SHEET, &src);
+    let edit = json!([{"row":1,"column":3,"kind":"text","value":"Sum [EUR]"},{"row":1,"column":2,"kind":"number","value":"7"}]);
+    let next = typed(&file, edit).unwrap();
+    assert_eq!(tables(&next)[0].columns, ["Name", "7", "Sum [EUR]"]);
+    let now =
+        r##"SUM(Sales[Sum '[EUR']])+Sales[[#Totals],[Sum '[EUR']]]+SUM(Sales[[7]:[Sum '[EUR']]])&amp;"Sales[Total]""##;
+    assert!(text(&next, SHEET).contains(now), "{}", text(&next, SHEET));
+    for (kind, value) in [("clear", ""), ("text", " "), ("text", "name"), ("formula", "=1+1")] {
+        let edit = json!([{"row":1,"column":3,"kind":kind,"value":value}]);
+        assert!(typed(&file, edit).is_err(), "{kind} {value}");
+    }
+    // Two headings can change places in one step.
+    let swap =
+        json!([{"row":1,"column":1,"kind":"text","value":"Region"},{"row":1,"column":2,"kind":"text","value":"Name"}]);
+    assert_eq!(
+        tables(&typed(&file, swap).unwrap())[0].columns,
+        ["Region", "Name", "Total"]
+    );
+    // A new line is written as a code in the table.
+    let lines = json!([{"row":1,"column":1,"kind":"text","value":"Full\nname _x000a_ <&\""}]);
+    assert_eq!(
+        tables(&typed(&file, lines).unwrap())[0].columns[0],
+        "Full\nname _x000a_ <&\""
+    );
+}
+/// The same workbook with another text in one part.
+fn replaced(file: &[u8], path: &str, text: &str) -> Vec<u8> {
+    let mut parts = super::advanced_tests::parts_of(file);
+    assert!(parts.insert(path.to_owned(), text.to_owned()).is_some());
+    let parts: Vec<_> = parts.into_iter().map(|(n, t)| (n, t.into_bytes())).collect();
+    crate::ooxml::package(&parts).unwrap()
+}
+#[test]
+fn rows_and_columns_go_in_and_out_of_a_table() {
+    let file = made(&sales(), [1, 1, 4, 3], json!({"name":"Sales"})).unwrap();
+    let after = |step: Value| tables(&steps(&file, "Data", json!([step])).unwrap()).remove(0);
+    let refused = |step: Value| steps(&file, "Data", json!([step])).unwrap_err().to_string();
+    assert_eq!(after(json!({"op":"insertRow","at":1})).area, [2, 1, 5, 3]);
+    assert_eq!(after(json!({"op":"insertRow","at":2})).area, [1, 1, 5, 3]);
+    assert_eq!(after(json!({"op":"insertRow","at":5})).area, [1, 1, 4, 3]);
+    assert_eq!(after(json!({"op":"deleteRow","at":4})).area, [1, 1, 3, 3]);
+    assert_eq!(after(json!({"op":"moveRow","at":2,"to":4})).area, [1, 1, 4, 3]);
+    assert_eq!(after(json!({"op":"moveRow","at":6,"to":1})).area, [2, 1, 5, 3]);
+    let wider = after(json!({"op":"insertColumn","at":2}));
+    assert_eq!(
+        (wider.area, wider.columns.join(",")),
+        ([1, 1, 4, 4], "Name,Column1,Region,Total".into())
+    );
+    assert_eq!(after(json!({"op":"insertColumn","at":1})).area, [1, 2, 4, 4]);
+    let less = after(json!({"op":"deleteColumn","at":2}));
+    assert_eq!((less.area, less.columns.join(",")), ([1, 1, 4, 2], "Name,Total".into()));
+    let moved = after(json!({"op":"moveColumn","at":1,"to":3}));
+    assert_eq!(
+        (moved.area, moved.columns.join(",")),
+        ([1, 1, 4, 3], "Region,Total,Name".into())
+    );
+    assert!(refused(json!({"op":"deleteRow","at":1})).contains("headings"));
+    assert!(refused(json!({"op":"moveRow","at":1,"to":3})).contains("headings"));
+    assert!(refused(json!({"op":"moveRow","at":6,"to":3})).contains("Add a new one"));
+    assert!(refused(json!({"op":"moveRow","at":3,"to":6})).contains("inside of the table"));
+    let two = steps(
+        &file,
+        "Data",
+        json!([{"op":"deleteRow","at":2},{"op":"deleteRow","at":3}]),
+    )
+    .unwrap();
+    assert_eq!(tables(&two)[0].area, [1, 1, 2, 3]);
+    assert!(steps(&two, "Data", json!([{"op":"deleteRow","at":2}])).is_err());
+}
+#[test]
+fn a_column_that_a_formula_uses_stays_in_its_table() {
+    let file = made(&sales(), [1, 1, 4, 3], json!({"name":"Sales"})).unwrap();
+    let names = r#"<definedNames><definedName name="All">SUM(Sales[Total])</definedName></definedNames>"#;
+    let index = text(&file, "xl/workbook.xml").replace("</sheets>", &format!("</sheets>{names}"));
+    let file = replaced(&file, "xl/workbook.xml", &index);
+    assert!(steps(&file, "Data", json!([{"op":"deleteColumn","at":3}])).is_err());
+    assert!(steps(&file, "Data", json!([{"op":"deleteColumn","at":2}])).is_ok());
+    assert!(steps(&file, "Data", json!([{"op":"dropTable","table":"Sales"}])).is_err());
+    let step = |more: Value| {
+        let mut step = json!({"op":"changeTable","table":"SALES"});
+        for (k, v) in more.as_object().unwrap() {
+            step[k] = v.clone();
+        }
+        steps(&file, "Data", json!([step]))
+    };
+    assert!(step(json!({"area":[1,1,4,2]})).is_err());
+    let named = step(json!({"wish":{"name":"Orders","look":"","bands":false}})).unwrap();
+    assert!(text(&named, "xl/workbook.xml").contains("SUM(Orders[Total])"));
+    let own = &tables(&named)[0];
+    assert_eq!(
+        (own.name.as_str(), own.look.as_str(), own.marks[0]),
+        ("Orders", "", false)
+    );
+    assert!(step(json!({"wish":{"name":"all"}})).is_err());
+}
+#[test]
+fn a_table_takes_in_new_cells_and_goes_without_its_contents() {
+    let file = made(&sales(), [1, 1, 3, 2], json!({"name":"Sales"})).unwrap();
+    let sized = |area: [usize; 4]| steps(&file, "Data", json!([{"op":"changeTable","table":"Sales","area":area}]));
+    let wide = sized([1, 1, 5, 4]).unwrap();
+    assert_eq!(tables(&wide)[0].columns, ["Name", "Region", "Total", "Column1"]);
+    assert_eq!(tables(&sized([1, 2, 2, 3]).unwrap())[0].columns, ["Region", "Total"]);
+    assert!(sized([2, 1, 5, 2]).is_err() && sized([1, 3, 5, 4]).is_err());
+    let gone = steps(&file, "Data", json!([{"op":"dropTable","table":"Sales"}])).unwrap();
+    assert!(tables(&gone).is_empty());
+    assert_eq!(store(&gone).value(1, 0), "Ann");
+    assert!(steps(&gone, "Data", json!([{"op":"dropTable","table":"Sales"}])).is_err());
+    // Made and taken away in one step, nothing is left.
+    let both = json!([{"op":"table","firstRow":1,"firstColumn":1,"lastRow":3,"lastColumn":1,"wish":{"name":"T_1"}},{"op":"dropTable","table":"T_1"}]);
+    assert!(tables(&steps(&sales(), "Data", both).unwrap()).is_empty());
+}
+#[test]
+fn the_colours_of_a_table_lie_under_its_cells() {
+    let file = made(&sales(), [1, 1, 4, 3], json!({"last":true})).unwrap();
+    let own = store(&file);
+    let head = own.table_tone(0, 0).unwrap();
+    assert!(head.fill.is_some() && head.colour.as_deref() == Some("#ffffff") && head.bold == Some(true));
+    assert!(own.table_tone(1, 0).unwrap().fill.is_some());
+    assert_eq!(own.table_tone(2, 0), None);
+    assert_eq!(own.table_tone(2, 2).unwrap().bold, Some(true));
+    assert_eq!(own.table_tone(4, 0), None);
+    let said = own.aside_summary(&[]);
+    assert_eq!(said["tables"]["list"][0]["area"], json!([1, 1, 4, 3]));
+    assert_eq!(said["tables"]["looks"].as_array().unwrap().len(), 28);
+}
+#[test]
+fn a_filter_of_the_sheet_gives_way_only_when_it_hides_nothing() {
+    let src = text(&sales(), SHEET);
+    let with = |inner: &str| {
+        let filter = format!(r#"</sheetData><autoFilter ref="A1:C4">{inner}</autoFilter>"#);
+        replaced(&sales(), SHEET, &src.replacen("</sheetData>", &filter, 1))
+    };
+    let file = made(&with(""), [1, 1, 4, 3], json!({})).unwrap();
+    assert!(!text(&file, SHEET).contains("autoFilter") && tables(&file).len() == 1);
+    let used = r#"<filterColumn colId="0"><filters><filter val="Ann"/></filters></filterColumn>"#;
+    assert!(made(&with(used), [1, 1, 4, 3], json!({})).is_err());
+    assert_eq!(tables(&made(&with(used), [5, 1, 6, 3], json!({})).unwrap()).len(), 1);
+}
+#[test]
+fn many_random_changes_leave_every_table_whole() {
+    let mut seed = 7u64;
+    let mut next = |most: usize| {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 33) as usize % most
+    };
+    let mut file = sheet("a,b,c,,e\n1,2,3,4,5\n1,2,3,4,5\n1,2,3,4,5\nf,g,h,a,a\n1,2,3,4,5\n6,7,8,9,0\n");
+    let (mut went, mut refused, mut most) = (0, 0, 0);
+    for turn in 0..400 {
+        let (a, b, c, d) = (1 + next(9), 1 + next(6), 1 + next(9), 1 + next(6));
+        let name = tables(&file).get(next(3)).map_or("none".to_owned(), |t| t.name.clone());
+        let area = [a.min(c), b.min(d), a.max(c), b.max(d)];
+        let result = match next(11) {
+            0 | 1 => made(&file, area, json!({"bands":turn % 2 == 0})),
+            2 => typed(
+                &file,
+                json!([{"row":a,"column":b,"kind":"text","value":format!("w{}", next(5))}]),
+            ),
+            n => {
+                let step = match n {
+                    3 => json!({"op":"insertRow","at":a}),
+                    4 => json!({"op":"deleteRow","at":a}),
+                    5 => json!({"op":"insertColumn","at":b}),
+                    6 => json!({"op":"deleteColumn","at":b}),
+                    7 => json!({"op":"moveColumn","at":b,"to":d}),
+                    8 => json!({"op":"moveRow","at":a,"to":c}),
+                    9 => json!({"op":"changeTable","table":name,"area":area,"wish":{"name":format!("N_{}", next(4))}}),
+                    _ => json!({"op":"dropTable","table":name}),
+                };
+                steps(&file, "Data", json!([step]))
+            }
+        };
+        match result {
+            Ok(done) => {
+                file = done;
+                went += 1;
+                most = most.max(tables(&file).len());
+            }
+            Err(_) => refused += 1,
+        }
+    }
+    assert!(went > 100 && refused > 20 && most > 1, "{went} {refused} {most}");
+}
