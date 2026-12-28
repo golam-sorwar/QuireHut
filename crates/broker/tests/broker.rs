@@ -695,7 +695,9 @@ fn scan_tiles_match_direct_rendering_across_zoom_edits_and_undo() {
             if let Some(full) = &full {
                 let pixels = &full[full.len() - w * h * 4..];
                 let cropped = &actual[actual.len() - 300 * 256 * 4..];
-                for (i, row) in cropped.chunks_exact(300 * 4).enumerate() {
+                let (rows, remainder) = cropped.as_chunks::<{ 300 * 4 }>();
+                assert!(remainder.is_empty());
+                for (i, row) in rows.iter().enumerate() {
                     let start = ((y + i) * w + x) * 4;
                     assert!(
                         row == &pixels[start..start + row.len()],
