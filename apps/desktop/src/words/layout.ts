@@ -221,7 +221,7 @@ export function pageStyle(page?: PageLook, setup?: Paper, normal?: Look): CSSPro
   }
   const bg = safeHex(page?.background) ?? '#ffffff';
   const css: CSSProperties = {
-    width: `min(100%, ${Math.round(widthPt * (96 / 72))}px)`,
+    width: `${Math.round(widthPt * (96 / 72))}px`,
     minHeight: `${Math.round(heightPt * (96 / 72) * 0.65)}px`,
     padding: marginPt.map((v) => `${Math.round(v * 10) / 10}pt`).join(' '),
     backgroundColor: bg,

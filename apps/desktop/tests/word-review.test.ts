@@ -7,6 +7,8 @@ const call = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/bridge', async (real) => ({ ...(await real<typeof import('@/lib/bridge')>()), call }));
 const file = { handle: 'handle', name: 'Letter.docx' } as OpenedFile;
 async function setup() {
+  // An open margin is remembered for the next document, so each test starts with a new person.
+  localStorage.clear();
   call.mockReset().mockImplementation(async (op, args) => {
     if (op === 'pickSave') return { grant: 'grant' };
     if (op === 'pickFiles') return [{ ...file, handle: 'older' }];

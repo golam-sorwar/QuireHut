@@ -36,22 +36,25 @@ export const oneOnly = 1200;
 export function usePanels<Name extends string>(studio: string, names: readonly Name[], width = () => window.innerWidth) {
   const order: Name[] = [];
   const state = Object.fromEntries(names.map((n) => [n, remembered(studio + '.' + n, false)])) as Record<Name, Ref<boolean>>;
+  const shown = Object.fromEntries(names.map((n) => [n, ref(state[n].value)])) as Record<Name, Ref<boolean>>;
   for (const n of names) if (state[n].value) order.push(n);
-  function set(name: Name, on: boolean) {
+  /** `keep` is false when the studio opens a panel by itself. The person's own choice stays for the next file. */
+  function set(name: Name, on: boolean, keep = true) {
     const at = order.indexOf(name);
     if (at >= 0) order.splice(at, 1);
     if (on) order.push(name);
-    state[name].value = on;
+    if (keep) state[name].value = on;
+    shown[name].value = on;
     settle();
   }
   function settle() {
     if (width() >= oneOnly) return;
-    for (const n of order.splice(0, Math.max(0, order.length - 1))) state[n].value = false;
+    for (const n of order.splice(0, Math.max(0, order.length - 1))) shown[n].value = false;
   }
   onMounted(() => {
     settle();
     window.addEventListener('resize', settle);
   });
   onBeforeUnmount(() => window.removeEventListener('resize', settle));
-  return { state, set, toggle: (name: Name) => set(name, !state[name].value) };
+  return { state: shown, set, toggle: (name: Name) => set(name, !shown[name].value) };
 }

@@ -4,6 +4,34 @@ import type { Reminder } from '@/bindings/Reminder';
 import { localDate } from './dates';
 
 export const folderOf = (n: NoteFile) => n.tags.find((t) => t.startsWith('folder/') && t.length > 7)?.slice(7) ?? '';
+/** The first line that says more than the title does, without the Markdown signs. The list from the folder follows the
+ * same rule in crates/broker/src/notebook.rs. */
+export function glance(title: string, text: string): string {
+  let first = '';
+  for (const line of text.split(/\r?\n/)) {
+    const words = Array.from(
+      line
+        .trim()
+        .replace(/^[#>]+/, '')
+        .trimStart()
+        .replace(/^[-*+] /, '')
+        .replace(/^\[[ xX]\] /, '')
+        .slice(0, 400),
+    )
+      .slice(0, 200)
+      .join('')
+      .replace(/\*\*|\[\[|\]\]/g, '')
+      .replace(/[*`|]/g, ' ')
+      .trim()
+      .split(/\s+/)
+      .join(' ');
+    if (!/[\p{L}\p{N}]/u.test(words)) continue;
+    const short = Array.from(words).slice(0, 160).join('');
+    if (short !== title.trim()) return short;
+    first = short;
+  }
+  return first;
+}
 export function groupsOf(notes: NoteFile[]) {
   const tags = new Map<string, number>(),
     folders = new Map<string, number>();

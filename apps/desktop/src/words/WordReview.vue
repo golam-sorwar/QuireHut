@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
 import type { OpenedFile } from '@/bindings/OpenedFile';
 import type { Warning } from '@/bindings/Warning';
 import { call, asError } from '@/lib/bridge';
@@ -85,15 +85,46 @@ const mode = ref('edit'),
 const panels = usePanels('document', ['outline', 'review']);
 const rail = computed({ get: () => panels.state.outline.value, set: (on) => panels.set('outline', on) });
 const panel = computed({ get: () => panels.state.review.value, set: (on) => panels.set('review', on) });
-const zoom = remembered<number>('document.zoom', 100);
+const kept = remembered<number>('document.zoom', 100),
+  narrowed = ref<number>();
+/** The person's own zoom. In a narrow window a page is made smaller to fit, without forgetting that choice. */
+const zoom = computed({
+  get: () => narrowed.value ?? kept.value,
+  set: (n: number) => {
+    narrowed.value = undefined;
+    kept.value = n;
+  },
+});
 const canvas = ref<HTMLElement>();
-function fitWidth() {
-  const sheet = page.value,
-    room = canvas.value;
-  if (!sheet || !room) return;
-  const natural = (sheet.getBoundingClientRect().width * 100) / zoom.value;
-  if (natural) zoom.value = Math.max(50, Math.min(200, Math.floor(((room.clientWidth - 48) * 100) / natural)));
+/** The zoom at which the whole width of the paper can be seen. */
+function widest() {
+  const room = canvas.value;
+  if (!room?.clientWidth) return;
+  const edges = getComputedStyle(room);
+  const free = room.clientWidth - parseFloat(edges.paddingLeft) - parseFloat(edges.paddingRight);
+  return Math.max(50, Math.min(200, Math.floor((free * 100) / parseFloat(String(paperStyle.value.width)))));
 }
+function fitWidth() {
+  zoom.value = widest() ?? zoom.value;
+}
+let resized: ResizeObserver | undefined;
+onMounted(() => {
+  if (typeof ResizeObserver === 'undefined' || !canvas.value) return;
+  let before = 0;
+  resized = new ResizeObserver(() => {
+    // A scroll bar that comes or goes also changes the room, but it must not undo a chosen zoom.
+    const wide = canvas.value?.offsetWidth ?? 0;
+    if (wide === before) return;
+    before = wide;
+    narrow();
+  });
+  resized.observe(canvas.value);
+});
+function narrow() {
+  const most = widest();
+  narrowed.value = most && kept.value <= 100 && most < kept.value ? most : undefined;
+}
+onBeforeUnmount(() => resized?.disconnect());
 const draft = ref(''),
   query = ref(''),
   page = ref<HTMLElement>(),
@@ -114,6 +145,7 @@ const changes = computed(() =>
   blocks.value.map((block, i) => ({ block, i })).filter(({ block }) => block.before !== undefined || block.comment),
 );
 const pending = computed(() => changes.value.filter(({ block }) => block.before !== undefined).length);
+const paragraphs = computed(() => blocks.value.filter((b) => !b.table && !b.picture).length);
 const words = computed(() => blocks.value.reduce((sum, b) => sum + (b.text.match(/\S+/gu)?.length ?? 0), 0));
 const list = computed(() =>
   blocks.value
@@ -172,7 +204,7 @@ onMounted(async () => {
     loaded.value = doc;
     saved.value = doc.blocks;
     // The margin opens by itself only for a file that has something in it.
-    panel.value = !!doc.notes?.length || doc.blocks.some((b) => b.before !== undefined || b.comment);
+    if (doc.notes?.length || doc.blocks.some((b) => b.before !== undefined || b.comment)) panels.set('review', true, false);
     blocks.value = props.input ? fromInput(props.input) : doc.blocks;
     if (props.input?.lettersFrom) letters.value = true;
     index.value = Math.max(0, blocks.value.findIndex(paragraph));
@@ -269,6 +301,8 @@ const bullet = computed(() => markers(blocks.value));
 const currentSetup = computed(() => blocks.value[0]?.section ?? blocks.value[0]?.paper ?? loaded.value?.setup);
 const normalLook = computed<Look | undefined>(() => loaded.value?.styles?.normal);
 const paperStyle = computed(() => pageStyle(loaded.value?.styles?.page, currentSetup.value, normalLook.value));
+/** Another paper can be wider than the one before. */
+watch(() => String(paperStyle.value.width), narrow, { flush: 'post' });
 function blockLookOf(b: Block): BlockLook | undefined {
   return b.source !== undefined ? (loaded.value?.styles?.blocks?.[b.source] ?? undefined) : undefined;
 }
@@ -1203,8 +1237,7 @@ function toggleReview() {
     </div>
     <StatusBar v-model:zoom="zoom" :fit="fitWidth">
       <span>{{ words.toLocaleString() }} {{ words === 1 ? 'word' : 'words' }}</span>
-      <span>{{ blocks.length.toLocaleString() }} {{ blocks.length === 1 ? 'paragraph' : 'paragraphs' }}</span>
-      <template #right><span class="clip">Shift + ↓ selects more paragraphs</span></template>
+      <span>{{ paragraphs.toLocaleString() }} {{ paragraphs === 1 ? 'paragraph' : 'paragraphs' }}</span>
     </StatusBar>
     <ModalDialog v-if="available && loaded" title="Recover unsaved changes?" @close="resume">
       <p>An earlier editing session left a copy on this computer. The original stays unchanged.</p>
@@ -1376,7 +1409,6 @@ article.paper-sheet {
   display: flex;
   flex-direction: column;
   min-height: 100%;
-  max-width: 100%;
   margin: auto;
   box-sizing: border-box;
   background: #ffffff;

@@ -3,7 +3,7 @@
 ## Unreleased
 
 - The four studios share one look: the same places for menus, tools and the status line, one colour for each studio, and tools that fold into **Show all tools** only when they do not fit.
-- Zoom sits at the bottom right in spreadsheets and Word copies. **Fit width** shows a whole page of a Word copy.
+- Zoom sits at the bottom right in spreadsheets and Word copies. **Fit width** shows the whole width of a page. A page is made smaller by itself when the window is narrow.
 - Right-click a note or a request for its menu. Side panels keep their width, and a Word copy opens its review margin only when there is something in it.
 - Notes and its task views use icons in the toolbar, with words where an icon alone is not clear. The note list shows the first line after the title instead of the title again.
 - Save now waits for a spreadsheet edit that is still finishing. Before, pressing it at that moment did nothing. The recovery copy no longer reports a fault when an edit overtakes it.

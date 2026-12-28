@@ -75,12 +75,14 @@ with zipfile.ZipFile(sys.argv[1], 'x') as out:
   const lunch = imported.find((n) => n.title === 'Kitchen list');
   assert.equal(lunch.modified, 1709200800000);
   assert.deepEqual(lunch.tags, ['school']);
-  assert.match(lunch.text, /\[x\] Print names/);
+  // The list shows the words alone. The tick has to be in the file.
+  assert.equal(lunch.text, 'Print names');
   const campus = imported.find((n) => n.title === 'Campus visit');
   const reading = imported.find((n) => n.title === 'Reading list');
   assert.equal(JSON.parse(campus.links[0]).note, reading.id);
   const files = readdirSync(notebook).filter((f) => f.endsWith('.md'));
   assert.equal(files.length, 5);
+  assert.ok(files.some((f) => /^- \[x\] Print names$/m.test(readFileSync(join(notebook, f), 'utf8'))));
   assert.ok(files.some((f) => readFileSync(join(notebook, f), 'utf8').includes('[[Reading list]]')));
   const assets = join(notebook, 'assets');
   const pictures = readdirSync(assets);

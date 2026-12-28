@@ -78,8 +78,18 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
   row-gap: var(--gap-1);
 }
+/* It stays in sight when even the tools that never fold are wider than the row. */
 .more {
+  position: sticky;
+  right: 0;
+  z-index: 1;
   margin-left: auto;
+}
+.tool-row :deep(.btn.more) {
+  background: var(--sunken);
+}
+.tool-row.all :deep(.separator) {
+  display: none;
 }
 .tool-row :deep(.btn) {
   min-width: 28px;

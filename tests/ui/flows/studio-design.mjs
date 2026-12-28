@@ -98,6 +98,25 @@ export default async function studioDesign({ page, tool, view, post, home, answe
         }
       }
     }
+    // The sizes of a window whose text is twice as large. What folds must still have its button in sight.
+    for (const [width, height] of [
+      [720, 450],
+      [512, 320],
+    ]) {
+      await page.setViewportSize({ width, height });
+      await page.waitForTimeout(200);
+      const more = view().getByRole('button', { name: 'Show all tools', exact: true });
+      if (await more.count()) {
+        const box = await more.boundingBox();
+        assert.ok(box.x + box.width <= width, `Show all tools is in sight: ${kind} at ${width}`);
+      }
+      const bar = await view().locator('.status-bar').evaluate((el) => {
+        const last = el.querySelector('[aria-label="Zoom in"]')?.getBoundingClientRect().right ?? 0;
+        return { wide: el.scrollWidth - el.clientWidth, last };
+      });
+      assert.ok(bar.wide <= 1 && bar.last <= width, `The last line fits: ${kind} at ${width}`);
+    }
+    await page.setViewportSize({ width: 1440, height: 900 });
     await shot('design-' + kind);
     if (rightClick[kind]) await rightClick[kind]();
   }

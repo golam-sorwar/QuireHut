@@ -52,7 +52,7 @@ Spreadsheet Studio, Document Studio, Notes & Reminders and API Studio look and w
 | `StudioHeader` | File name with its state, menus, search for a function, and one main button |
 | `ToolRow`, `ToolGroup`, `ToolButton` | The one row of tools. Groups with a higher `rank` leave a narrow row first and wait behind **Show all tools** |
 | `MenuList`, `DropMenu`, `ColourMenu`, `ContextMenu` | Every menu, including the one for a right click |
-| `SidePanel` with `size`, `usePanels`, `remembered` | Panels that keep their width and whether they were open. Below 1200 px at most one is open |
+| `SidePanel` with `size`, `usePanels`, `remembered` | Panels that keep their width and whether they were open. Below 1200 px at most one is open. API Studio and Spreadsheet Studio keep the open panel only until the tab is closed |
 | `StatusBar` | The last line: facts on the left, zoom on the right |
 | `EmptyScreen` | Empty, loading, nothing found, error, read-only and offline |
 

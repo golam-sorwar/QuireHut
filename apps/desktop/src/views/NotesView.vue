@@ -30,7 +30,7 @@ import { MOST_COLUMNS } from '@/lib/markdown/table';
 import ImportNotes from '@/notes/import/ImportNotes.vue';
 import LinkPlace from '@/notes/links/LinkPlace.vue';
 import { alerts } from '@/notes/reminders/schedule';
-import { folderOf, groupsOf, relative, reminderLabel } from '@/notes/organize';
+import { folderOf, glance, groupsOf, relative, reminderLabel } from '@/notes/organize';
 import VersionHistory from '@/notes/VersionHistory.vue';
 import QuickNote from '@/notes/capture/QuickNote.vue';
 import NotePreview from '@/notes/NotePreview.vue';
@@ -131,7 +131,10 @@ function create(event?: MouseEvent) {
 }
 function format(command: MdCommand) {
   if (!desk.value || preview.value) return;
-  void desk.value.command(command).then(() => source.value?.focus());
+  void desk.value
+    .command(command)
+    .catch(() => (error.value = 'This cannot be done here. Choose whole lines without a line break inside and try again.'))
+    .then(() => source.value?.focus());
 }
 function insert(text: string) {
   const editor = desk.value;
@@ -446,10 +449,9 @@ watch([query, filter, tag, folder], () => {
 });
 function saved(n: NoteFile) {
   if (!books.value) return;
-  const first = n.text.split(/\r?\n/).find((s) => s.trim()) ?? '';
   books.value = {
     ...books.value,
-    notes: [{ ...n, text: first.slice(0, 160) }, ...books.value.notes.filter((old) => old.id !== n.id)],
+    notes: [{ ...n, text: glance(n.title, n.text) }, ...books.value.notes.filter((old) => old.id !== n.id)],
   };
   find();
 }
@@ -561,6 +563,9 @@ function remove() {
     region.value = 'list';
     books.value = await notebook<NoteList>({ act: 'list' });
     find();
+    // The note that had the keyboard is gone. The next one takes it.
+    await nextTick();
+    if (document.activeElement === document.body) (list.value?.querySelector<HTMLElement>('.entry') ?? search.value)?.focus();
   });
 }
 function restore() {
@@ -782,6 +787,8 @@ onBeforeUnmount(() => {
               v-for="name in modes"
               :key="name"
               type="button"
+              :title="name"
+              :aria-label="name"
               :aria-pressed="view === name"
               :disabled="busy || planner?.busy"
               @click="switchTo(name)"
@@ -789,7 +796,7 @@ onBeforeUnmount(() => {
               <AppIcon
                 :size="16"
                 :name="name === 'Notes' ? 'note' : name === 'Today' ? 'check' : name === 'Board' ? 'grid' : 'calendar'"
-              />{{ name }}
+              /><span>{{ name }}</span>
             </button>
           </div>
         </template>
@@ -882,7 +889,9 @@ onBeforeUnmount(() => {
                   @click="remove"
                 />
               </ToolGroup>
-              <ToolButton name="Save" hint="Save now" icon="save" combo="Mod+S" :disabled="saving || !dirty" @click="save()" />
+              <button class="btn quiet" title="Save now" :disabled="saving || !dirty" @click="save()">
+                <AppIcon name="save" :size="18" />Save
+              </button>
               <button
                 ref="mode"
                 class="btn quiet"
@@ -1456,9 +1465,6 @@ article:has(.linked) > :deep(.source) {
     padding: 6px 8px;
     gap: 4px;
   }
-  .modes button svg {
-    display: none;
-  }
   .filter {
     width: 128px;
   }
@@ -1478,6 +1484,9 @@ article:has(.linked) > :deep(.source) {
 @container (max-width:900px) {
   .modes {
     gap: 0;
+  }
+  .modes span {
+    display: none;
   }
   .modes button {
     padding: 6px;

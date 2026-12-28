@@ -441,6 +441,15 @@ When filling a form in the document, the panel lists required fields, values tha
 
 **Batch** runs the same steps on many files. One damaged file doesn't stop the rest. Save the steps as a recipe to reuse them, or attach them to a folder so new files are handled while the application is open.
 
+## The four studios
+
+Spreadsheet, Document, Notes and API Studio have the same places. The name and what is saved stand at the top, then the menus and one row of tools. The last line shows facts about your work and, for spreadsheets and Word copies, the zoom.
+
+- Tools that do not fit wait behind **Show all tools** (•••). Every command is also in a menu. **Find a function** beside the menus searches them by name.
+- Choose **Fit width** in the zoom list to see the whole width of a page.
+- Right-click a note, a request or a sheet tab for its menu. With the keyboard, press Shift + F10.
+- Drag the edge of a side panel to make it wider. It keeps that width. In a narrow window only one panel is open.
+
 ## Document Studio
 
 Open a Word file to see its pages. Press **Ctrl+F** (**⌘F** on Mac) to find a phrase. Check the preview for differences in fonts and page breaks. See [supported documents](formats.md#documents) if a file needs LibreOffice.

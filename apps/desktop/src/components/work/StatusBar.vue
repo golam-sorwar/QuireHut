@@ -74,9 +74,11 @@ function choose(event: Event) {
   white-space: nowrap;
 }
 .right {
-  flex: none;
   gap: var(--gap-3);
   max-width: 60%;
+}
+.zoom {
+  flex: none;
 }
 .status-bar :deep(.btn) {
   min-height: 26px;

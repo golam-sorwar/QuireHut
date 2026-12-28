@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, ref, shallowRef, useTemplateRef } from 'vue';
+import { nextTick, onBeforeUnmount, ref, shallowRef, useTemplateRef } from 'vue';
 import type { MenuEntry } from './action';
 import { useDismiss } from './dismiss';
 import MenuList from './MenuList.vue';
@@ -47,6 +47,9 @@ useDismiss(
   () => [panel.value],
   hide,
 );
+// What it belongs to moves with the window, so it would stand beside something else.
+window.addEventListener('resize', hide);
+onBeforeUnmount(() => window.removeEventListener('resize', hide));
 defineExpose({ show });
 </script>
 <template>

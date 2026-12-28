@@ -1,6 +1,7 @@
 import { enableAutoUnmount, mount } from '@vue/test-utils';
 import { defineComponent, h, nextTick } from 'vue';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { glance } from '@/notes/organize';
 import ContextMenu from '@/components/work/ContextMenu.vue';
 import EmptyScreen from '@/components/work/EmptyScreen.vue';
 import SidePanel from '@/components/work/SidePanel.vue';
@@ -136,4 +137,16 @@ it('says what is so and what to do next in every state', () => {
   });
   expect(failed.attributes('role')).toBe('alert');
   expect(failed.text()).toContain('Line 3');
+});
+
+describe('the line a note is known by', () => {
+  // The same cases as in crates/broker/src/notebook.rs, so that both lists agree.
+  it.each([
+    ['Garden', '# Garden\n\nWhat to do *before* spring.', 'What to do before spring.'],
+    ['Garden', '# Garden\n', 'Garden'],
+    ['Shopping', '- [ ] **Milk** and [[Bread]]', 'Milk and Bread'],
+    ['Hours', '| --- | ---: |\n| Work | 6 |', 'Work 6'],
+    ['Mine', 'snake_case stays', 'snake_case stays'],
+    ['Empty', '\n---\n', ''],
+  ])('%s: %j', (title, text, line) => expect(glance(title, text)).toBe(line));
 });
