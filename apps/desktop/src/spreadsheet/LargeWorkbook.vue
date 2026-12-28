@@ -553,7 +553,8 @@ function fail(e: unknown) {
   error.value = readFailure(e);
 }
 async function ask<T>(name: string, params: Record<string, unknown> = {}, saveGrant?: string, others: string[] = []) {
-  const now = version;
+  const now = version,
+    known = state.value?.revision;
   const v = (await call('runTool', {
     kind: 'table.' + name,
     handles: [props.file.handle, ...others],
@@ -562,16 +563,29 @@ async function ask<T>(name: string, params: Record<string, unknown> = {}, saveGr
       query: { filters: filters.value, sort: sort.value },
       version,
       preview: partial.value,
-      revision: state.value?.revision,
+      revision: known,
       ...params,
     },
     saveGrant,
   }).catch((e: unknown) => {
     const failure = asError(e);
-    if (alive && 'detail' in failure && failure.detail.startsWith('The workbook session changed')) void editor.lost();
+    if (alive && 'detail' in failure && failure.detail.startsWith('The workbook session changed')) {
+      // An edit that overtook a question makes its answer useless, nothing more. The edits are still there.
+      const reads = ['window', 'cell', 'selection', 'draft'].includes(name);
+      if (reads && (changing.value || known !== state.value?.revision)) return void readAgain();
+      void editor.lost();
+    }
     throw e;
-  })) as T & { version: number };
-  if (alive && v.version === now && version === now) return v;
+  })) as (T & { version: number }) | undefined;
+  if (alive && v?.version === now && version === now) return v;
+}
+function readAgain() {
+  if (changing.value) pendingView = pendingSelection = true;
+  else {
+    ++windowId;
+    void refreshCells();
+    void showSelection();
+  }
 }
 function store(data: Data, cols: number[]) {
   // Grow only from windows already on screen. The grid retains manual overrides.
@@ -1077,6 +1091,8 @@ function apply(next: Filter[], ordering: Sort[], done?: () => void) {
       query: { filters: next, sort: ordering },
     });
     if (!data || !meta.value) return;
+    // Charts and pictures have other places when the rows below them do.
+    chartsOf = '';
     filters.value = next;
     sort.value = ordering;
     meta.value = { ...meta.value, rows: data.rows, usedRows: data.usedRows, heading: data.heading };

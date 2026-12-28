@@ -144,7 +144,9 @@ export function windowEditor(o: Options) {
     if (changing.value) return later();
     try {
       const data = await o.ask<Draft>('draft', { whole });
-      if (!data || revision !== state.value?.revision || !alive) return;
+      if (!alive) return;
+      if (!data && (changing.value || revision !== state.value?.revision)) return later();
+      if (!data || revision !== state.value?.revision) return;
       const book = (data.steps?.[0] as { op?: string } | undefined)?.op === 'book',
         name = book ? BOOK : o.sheet();
       if (data.edits.some((e) => sensitive.test(e.value ?? '')) || (book && sensitive.test(JSON.stringify(data.steps)))) {

@@ -225,5 +225,12 @@ it('a chosen picture goes into the selected cell by its handle and can be descri
   const steps = call.mock.calls.filter(([, p]) => p?.kind === 'table.change').map(([, p]) => p.params.step);
   expect(steps.at(-1)).toEqual({ op: 'picture', id: 1, text: 'A harbour' });
   expect(w.get('.picture[tabindex]').attributes('aria-label')).toBe('A harbour');
+  // Rows in another order take their pictures along, so the places are asked for again.
+  const placed = () => call.mock.calls.filter(([, p]) => p?.kind === 'table.window' && p.params.charts).length;
+  const before = placed();
+  await click('Data');
+  await click('Sort ascending');
+  expect(call.mock.calls.some(([, p]) => p?.kind === 'table.view')).toBe(true);
+  expect(placed()).toBe(before + 1);
   w.unmount();
 });
