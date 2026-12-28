@@ -2,6 +2,8 @@
 # Exercise the release gates with local files and a stand-in for GitHub. No repository access.
 set -euo pipefail
 unset CONTROLLER
+# GitHub Actions sets GITHUB_ACTOR to the pusher. Owner-path cases must name the owner.
+export GITHUB_ACTOR=golam-sorwar
 export TEST_DIR
 TEST_DIR=$(mktemp -d)
 trap 'rm -rf "$TEST_DIR"' EXIT
