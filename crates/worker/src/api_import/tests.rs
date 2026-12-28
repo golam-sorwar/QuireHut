@@ -69,6 +69,18 @@ fn curl_is_inert_and_sensitive_body_values_become_named_empty_slots() {
 }
 
 #[test]
+fn a_command_copied_from_a_browser_is_read_without_its_cookies() {
+    let p = read(
+        "curl 'http://localhost/a' \\\n  -H 'Accept: application/json' \\\n  -b 'session=synthetic-only' \\\n  -A 'Test 1' -L --compressed",
+    );
+    let r = &p["project"]["requests"][0];
+    assert_eq!(r["address"], "http://localhost/a");
+    assert_eq!(r["headers"][0]["value"], "application/json");
+    assert_eq!(r["headers"][1], json!({"kind":"secret","name":"Cookie"}));
+    assert_eq!(r["headers"][2]["value"], "Test 1");
+}
+
+#[test]
 fn openapi_json_and_bounded_yaml_are_read_without_resolving_references() {
     let p = read(
         r#"{"openapi":"3.1.0","paths":{"/books/{id}":{"get":{"summary":"Get book","tags":["Books"],"parameters":[{"in":"query","name":"limit","example":20}]}}}}"#,

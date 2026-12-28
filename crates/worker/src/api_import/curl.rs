@@ -83,6 +83,13 @@ pub(super) fn request(source: &str) -> Result<Value> {
                 }
             }
             "--url" if url.is_none() => url = Some(next()?),
+            "-b" | "--cookie" => {
+                let _ = next()?;
+                headers.push(json!({"key":"Cookie","type":"secret"}));
+            }
+            "-A" | "--user-agent" => headers.push(json!({"key":"User-Agent","value":next()?})),
+            // Browsers add these to a copied command. They change what curl shows, not what it sends.
+            "--compressed" | "-L" | "--location" | "-i" | "--include" | "-v" | "--verbose" => {}
             "-s" | "--silent" | "-S" | "--show-error" | "-sS" => {}
             _ if option.starts_with("-X") => method = Some(&option[2..]),
             _ if url.is_none() && (option.starts_with("http://") || option.starts_with("https://")) => {
