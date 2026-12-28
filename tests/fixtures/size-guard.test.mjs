@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { duplicateLibraries } from '../../scripts/size-guard.mjs';
+import { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -9,6 +10,27 @@ import { fileURLToPath } from 'node:url';
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const guardScript = join(root, 'scripts/size-guard.mjs');
 const MiB = 1024 * 1024;
+
+test('installed library audit distinguishes duplicates, hard links and equal length files', async (t) => {
+  const { pkgDir } = makeFixture(t);
+  const original = join(pkgDir, 'a.so.1.0');
+  writeFileSync(original, 'one');
+  linkSync(original, join(pkgDir, 'alias.so'));
+  writeFileSync(join(pkgDir, 'b.dylib'), 'two');
+  writeFileSync(join(pkgDir, 'notes.txt'), 'one');
+  assert.deepEqual(await duplicateLibraries(pkgDir), []);
+  writeFileSync(join(pkgDir, 'c.DLL'), 'one');
+  assert.deepEqual(await duplicateLibraries(pkgDir), [{ original: 'a.so.1.0', file: 'c.DLL', bytes: 3 }]);
+});
+
+test('shipped Rust dependencies omit unused ONNX attention and ZIP encoders', () => {
+  // notices.mjs --check verifies this inventory against the resolved trees of all three platforms.
+  const { components } = JSON.parse(readFileSync(join(root, 'sbom.cdx.json'), 'utf8'));
+  const crates = new Set(components.filter((c) => c.purl?.startsWith('pkg:cargo/')).map((c) => c.name));
+  assert.ok(crates.has('tract-onnx') && crates.has('zip'));
+  assert.ok(!crates.has('tract-transformers'), 'The approved image models need no attention operators');
+  assert.ok(!crates.has('zopfli'), 'ZIP writers use the default Deflate level or store precompressed data');
+});
 
 function runGuard(args, env = process.env) {
   return spawnSync(process.execPath, [guardScript, ...args], {

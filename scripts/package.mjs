@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Builds installers for this computer: `node scripts/package.mjs [bundle,…]`.
 // On a Mac, Tauri signs and notarises when the owner's keys are in the environment. See docs/signing.md.
+import { duplicateLibraries } from './size-guard.mjs';
 import { execFileSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -144,7 +145,7 @@ if (localMac && requested.includes('app')) {
 // Leave any image that Tauri already signed and notarised intact.
 if (platform === 'linux') {
   if (requested.includes('deb')) repackDeb();
-  if (requested.includes('appimage')) repackAppImage();
+  if (requested.includes('appimage')) await repackAppImage();
 }
 
 // Keep the Finder layout and licence from Tauri. Write to a shadow so the original image stays
@@ -217,7 +218,7 @@ function repackDeb() {
 }
 
 // Re-packs Linux AppImage squashfs with xz compression and verifies byte-for-byte equality.
-function repackAppImage() {
+async function repackAppImage() {
   const dir = join(root, 'target/release/bundle/appimage');
   const files = readdirSync(dir).filter((file) => file.endsWith('.AppImage'));
   if (files.length !== 1) return;
@@ -234,6 +235,10 @@ function repackAppImage() {
   const repacked = join(work, 'repacked.AppImage');
   try {
     run('unsquashfs', ['-o', String(offset), '-d', before, appImage]);
+    // SquashFS shares duplicate blocks. Keep loader paths intact and report
+    // extra copies in the unpacked filesystem for the packaging review.
+    const copies = await duplicateLibraries(before);
+    if (copies.length) console.warn('Repeated AppImage libraries', copies);
     run('mksquashfs', [before, sqfs, '-comp', 'xz', '-b', '1048576', '-all-root', '-noappend', '-quiet']);
     const runtime = raw.subarray(0, offset);
     const body = readFileSync(sqfs);
