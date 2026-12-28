@@ -6,7 +6,12 @@ import { copyToClipboard } from '@/lib/devtools';
 import type { ApiProject } from '@/bindings/ApiProject';
 import { exportCollection, formats, type Collection, type Format } from './collection';
 import { projectProblem, type Secrets } from './request';
-const props = defineProps<{ project: ApiProject; environment: number; mode: 'import' | 'guide'; credentials: Secrets }>();
+const props = defineProps<{
+  project: ApiProject;
+  environment: number;
+  mode: 'import' | 'guide';
+  credentials: Secrets | readonly string[];
+}>();
 const emit = defineEmits<{ close: []; import: [data: Collection] }>();
 const input = ref(''),
   kind = ref<Format>('Markdown'),

@@ -20,6 +20,22 @@ pub(super) fn clean(name: &str) -> bool {
     name.len() <= 512 && !name.chars().any(char::is_control) && !text_has_secret(name)
 }
 
+/// Parts a text at the first `mark` that is not inside the name of a variable.
+fn split_outside(text: &str, mark: char) -> (&str, &str) {
+    let mut from = 0;
+    while let Some(at) = text[from..].find(mark).map(|i| from + i) {
+        let name = text[from..at].rfind("{{").map(|i| from + i);
+        let end = name
+            .filter(|&open| !text[open..at].contains("}}"))
+            .and_then(|_| text[at..].find("}}"));
+        match end {
+            Some(end) => from = at + end + 2,
+            None => return (&text[..at], &text[at + mark.len_utf8()..]),
+        }
+    }
+    (text, "")
+}
+
 fn decode(s: &str) -> Result<String> {
     let mut bytes = Vec::with_capacity(s.len());
     let mut input = s.bytes();
@@ -120,8 +136,8 @@ impl Import {
 
     pub(super) fn address(&mut self, raw: &str, request: &mut ApiRequest) -> Result<()> {
         // The part after # stays in a browser. It is never sent.
-        let raw = raw.split('#').next().unwrap_or_default();
-        let (raw, query) = raw.split_once('?').unwrap_or((raw, ""));
+        let (raw, _) = split_outside(raw, '#');
+        let (raw, query) = split_outside(raw, '?');
         let base = raw.trim();
         if base.is_empty()
             || base.len() > 16384

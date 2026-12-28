@@ -8,8 +8,9 @@ import { compactJson } from '@/lib/exact_json';
 import { limit, parse } from '@/lib/studio/document';
 import { validateSchema } from '@/lib/studio/schema';
 import { fieldSteps } from './path';
-import { asWritten, pastedField, sensitive } from './request';
+import { pastedField, sensitive } from './request';
 import { atPath } from './response';
+import { asWritten } from './variables';
 
 export interface Reply {
   status: number;

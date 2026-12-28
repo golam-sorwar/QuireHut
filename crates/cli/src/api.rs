@@ -6,7 +6,12 @@ use ff_core::{
 };
 use ff_jobs::Viewer;
 use serde_json::{json, Value};
-use std::{collections::HashMap, io::Write, path::PathBuf};
+use std::{
+    collections::{BTreeSet, HashMap},
+    io::Write,
+    path::PathBuf,
+    rc::Rc,
+};
 
 fn invalid() -> FfError {
     FfError::invalid("Check the API project, selected environment and local server addresses.")
@@ -48,54 +53,148 @@ fn secret(name: &str) -> Result<String> {
         .filter(|v| !v.is_empty())
         .ok_or_else(missing)
 }
-/// Fills in the variables of a text, and those inside their values. A variable that leads back to itself is refused.
-fn substitute(text: &str, variables: &Variables, hidden: &mut Vec<String>) -> Result<String> {
-    expand(text, variables, hidden, &mut vec![], &mut (4 << 20))
+/// How many variables may follow each other inside their values.
+const DEEPEST: usize = 16;
+
+#[derive(Clone, Copy)]
+enum Fault {
+    Missing,
+    Invalid,
 }
-fn expand<'a>(
-    text: &str,
-    variables: &'a Variables,
-    hidden: &mut Vec<String>,
-    through: &mut Vec<&'a str>,
-    budget: &mut usize,
-) -> Result<String> {
-    let mut rest = text;
-    let mut out = String::new();
-    while let Some((before, tail)) = rest.split_once("{{") {
-        let (name, after) = tail.split_once("}}").ok_or_else(missing)?;
-        out.push_str(before);
-        let (name, variable) = variables.get_key_value(name.trim()).ok_or_else(missing)?;
-        if through.len() >= 16 || through.contains(&name.as_str()) {
-            return Err(invalid());
+impl From<Fault> for FfError {
+    fn from(fault: Fault) -> Self {
+        match fault {
+            Fault::Missing => missing(),
+            Fault::Invalid => invalid(),
         }
-        *budget = budget.checked_sub(variable.text.len() + 1).ok_or_else(invalid)?;
-        if variable.as_is {
-            out.push_str(&variable.text);
-        } else {
-            through.push(name);
-            let value = expand(&variable.text, variables, hidden, through, budget)?;
-            through.pop();
-            if variable.secret && value != variable.text {
-                hidden.push(value.clone());
-            }
-            out.push_str(&value);
-        }
-        if out.len() > 1 << 20 {
-            return Err(invalid());
-        }
-        rest = after;
     }
-    out.push_str(rest);
-    Ok(out)
+}
+type Filled<T> = std::result::Result<T, Fault>;
+
+/// The next name between double braces, with the text in front of it and behind it. As in the app, what cannot be a name
+/// stays text.
+fn next_name(text: &str) -> Option<(&str, &str, &str)> {
+    let mut from = 0;
+    loop {
+        let open = from + text[from..].find("{{")?;
+        let tail = &text[open + 2..];
+        let end = tail.find(['{', '}'])?;
+        let name = tail[..end].trim();
+        let after = tail[end..].strip_prefix("}}");
+        if let Some(after) =
+            after.filter(|_| !name.is_empty() && !name.contains(['\r', '\n']) && name.encode_utf16().count() <= 128)
+        {
+            return Some((&text[..open], name, after));
+        }
+        // Three braces in a row can still end with the two that a name starts with.
+        from = open + 1;
+    }
 }
 
-fn prepare(project: &ApiProject, index: usize, vars: &Variables, hidden: &mut Vec<String>) -> Result<ApiRequest> {
+/// Fills in variables, and those inside their values. The value of each is worked out once, however often it is used.
+struct Reader<'a> {
+    variables: &'a Variables,
+    /// How many variables follow each other from this one on. A circle never ends, so it is found as a chain that is too long.
+    chain: HashMap<&'a str, usize>,
+    done: HashMap<&'a str, Filled<Rc<str>>>,
+    left: usize,
+}
+impl<'a> Reader<'a> {
+    fn new(variables: &'a Variables) -> Self {
+        let mut chain: HashMap<_, _> = variables.keys().map(|name| (name.as_str(), 1)).collect();
+        let mut longer: Vec<(&str, Vec<&str>)> = variables
+            .iter()
+            .filter(|(_, variable)| !variable.as_is)
+            .map(|(name, variable)| {
+                let mut inner = vec![];
+                let mut rest = variable.text.as_str();
+                while let Some((_, next, after)) = next_name(rest) {
+                    inner.push(next);
+                    rest = after;
+                }
+                (name.as_str(), inner)
+            })
+            .collect();
+        for n in 2..=DEEPEST + 1 {
+            longer.retain(|(_, inner)| inner.iter().any(|next| chain.get(next).is_some_and(|c| *c >= n - 1)));
+            for (name, _) in &longer {
+                chain.insert(name, n);
+            }
+        }
+        Self {
+            variables,
+            chain,
+            done: HashMap::new(),
+            left: 8 << 20,
+        }
+    }
+
+    fn fill(&mut self, text: &str) -> Filled<String> {
+        let mut rest = text;
+        let mut out = String::new();
+        while let Some((before, name, after)) = next_name(rest) {
+            let value = self.read(name)?;
+            self.left = self.left.checked_sub(value.len() + 16).ok_or(Fault::Invalid)?;
+            out.push_str(before);
+            out.push_str(&value);
+            if out.len() > 1 << 20 {
+                return Err(Fault::Invalid);
+            }
+            rest = after;
+        }
+        out.push_str(rest);
+        Ok(out)
+    }
+
+    fn read(&mut self, name: &str) -> Filled<Rc<str>> {
+        let (name, variable) = self.variables.get_key_value(name).ok_or(Fault::Missing)?;
+        if let Some(known) = self.done.get(name.as_str()) {
+            return known.clone();
+        }
+        let value = if variable.as_is {
+            Ok(variable.text.as_str().into())
+        } else if self.chain[name.as_str()] > DEEPEST {
+            Err(Fault::Invalid)
+        } else {
+            self.fill(&variable.text).map(Into::into)
+        };
+        self.done.insert(name, value.clone());
+        value
+    }
+}
+
+/// Every secret of the project that is set, as it was entered. An answer can hold one before a request uses it.
+fn entered(project: &ApiProject, variables: &Variables) -> Hidden {
+    let own = |field: &ApiField| match field {
+        ApiField::Secret { name } => Some(name.clone()),
+        ApiField::Plain { .. } => None,
+    };
+    let fields = project
+        .requests
+        .iter()
+        .flat_map(|r| r.query.iter().chain(&r.headers).chain(r.fields.iter().flatten()));
+    let slots = project
+        .requests
+        .iter()
+        .map(|r| &r.sign_in)
+        .chain(project.groups.iter().flatten().map(|g| &g.sign_in));
+    let slots = slots.flatten().filter(|s| s.kind != "none").map(|s| s.slot.clone());
+    fields
+        .filter_map(own)
+        .chain(slots)
+        .filter_map(|name| secret(&name).ok())
+        .chain(variables.values().filter(|v| v.secret).map(|v| v.text.clone()))
+        .collect()
+}
+type Hidden = BTreeSet<String>;
+
+fn prepare(project: &ApiProject, index: usize, vars: &mut Reader, hidden: &mut Hidden) -> Result<ApiRequest> {
     let mut r = project.requests[index].clone();
-    r.address = substitute(&r.address, vars, hidden)?;
+    r.address = vars.fill(&r.address)?;
     ff_mail::local_client::location(&r.address)?;
-    r.body = substitute(&r.body, vars, hidden)?;
+    r.body = vars.fill(&r.body)?;
     if let Some(value) = &mut r.variables {
-        *value = substitute(value, vars, hidden)?;
+        *value = vars.fill(value)?;
     }
     for field in r
         .query
@@ -105,12 +204,13 @@ fn prepare(project: &ApiProject, index: usize, vars: &Variables, hidden: &mut Ve
     {
         *field = match field {
             ApiField::Plain { name, value } => ApiField::Plain {
-                name: substitute(name, vars, hidden)?,
-                value: substitute(value, vars, hidden)?,
+                name: vars.fill(name)?,
+                value: vars.fill(value)?,
             },
             ApiField::Secret { name } => {
-                let value = secret(name)?;
-                hidden.push(value.clone());
+                // A secret can use variables here as it can in the app.
+                let value = vars.fill(&secret(name)?)?;
+                hidden.insert(value.clone());
                 ApiField::Plain {
                     name: name.clone(),
                     value,
@@ -134,8 +234,8 @@ fn prepare(project: &ApiProject, index: usize, vars: &Variables, hidden: &mut Ve
     });
     if let Some(s) = sign.filter(|s| s.kind != "none") {
         use base64::{engine::general_purpose::STANDARD, Engine};
-        let slot = secret(&s.slot)?;
-        hidden.push(slot.clone());
+        let slot = vars.fill(&secret(&s.slot)?)?;
+        hidden.insert(slot.clone());
         let (name, value) = match s.kind.as_str() {
             "key" => (s.header.as_deref().unwrap_or("X-API-Key"), slot),
             "bearer" => ("Authorization", format!("Bearer {slot}")),
@@ -152,7 +252,7 @@ fn prepare(project: &ApiProject, index: usize, vars: &Variables, hidden: &mut Ve
                 ))
             }
         };
-        hidden.push(value.clone());
+        hidden.insert(value.clone());
         r.headers
             .retain(|f| !matches!(f,ApiField::Plain{name:key,..} if key.eq_ignore_ascii_case(name)));
         r.headers.push(ApiField::Plain {
@@ -234,7 +334,7 @@ impl Write for Report {
     }
 }
 impl Report {
-    fn evaluate(&self, checks: &[ApiCheck], vars: &mut Variables, hidden: &[String]) -> bool {
+    fn evaluate(&self, checks: &[ApiCheck], vars: &mut Variables, hidden: &Hidden) -> bool {
         if checks.is_empty() {
             return (200..300).contains(&self.status);
         }
@@ -291,9 +391,10 @@ impl Report {
                                 && !["token", "key", "secret", "password", "auth", "cookie"]
                                     .iter()
                                     .any(|word| {
-                                        [c.field.as_str(), value]
-                                            .iter()
-                                            .any(|s| s.to_ascii_lowercase().contains(word))
+                                        // The names themselves, because a path can write a letter in another way.
+                                        let steps = ff_core::field_steps(&c.field);
+                                        let mut names = steps.iter().map(String::as_str).chain([value]);
+                                        names.any(|s| s.to_ascii_lowercase().contains(word))
                                     }) =>
                         {
                             vars.insert(value.to_owned(), Variable::as_is(text));
@@ -546,15 +647,10 @@ pub(super) fn run(options: Options) -> Result<bool> {
         ));
     }
     let mut vars = Variables::new();
-    let mut hidden = Vec::new();
     for f in &selected.variables {
         let (name, text, secret) = match f {
             ApiField::Plain { name, value } => (name, value.clone(), false),
-            ApiField::Secret { name } => {
-                let value = secret(name)?;
-                hidden.push(value.clone());
-                (name, value, true)
-            }
+            ApiField::Secret { name } => (name, secret(name)?, true),
         };
         vars.insert(
             name.trim().to_owned(),
@@ -574,6 +670,9 @@ pub(super) fn run(options: Options) -> Result<bool> {
         })
         .collect();
     let rows = records(&viewer, &options, project.requests.len(), &protected)?;
+    let secrets = entered(&project, &vars);
+    // What an answer may not be kept from: every secret as it was entered and as it is sent, for all requests and rows.
+    let mut hidden = secrets.clone();
     let mut suite = Suite::default();
     for (row, values) in rows.into_iter().enumerate() {
         let mut context = vars.clone();
@@ -585,8 +684,11 @@ pub(super) fn run(options: Options) -> Result<bool> {
                 suite.record(n, m, None);
                 continue;
             }
-            let mut secrets = hidden.clone();
-            let request = prepare(&project, i, &context, &mut secrets)?;
+            let request = {
+                let mut reader = Reader::new(&context);
+                hidden.extend(secrets.iter().filter_map(|text| reader.fill(text).ok()));
+                prepare(&project, i, &mut reader, &mut hidden)?
+            };
             let checks = project
                 .checks
                 .as_ref()
@@ -600,7 +702,7 @@ pub(super) fn run(options: Options) -> Result<bool> {
             }
             match send(request) {
                 Ok(report) => {
-                    let passed = report.evaluate(checks, &mut context, &secrets);
+                    let passed = report.evaluate(checks, &mut context, &hidden);
                     suite.record(n, m, Some((report.status, report.elapsed, passed)));
                     failed = !passed;
                 }

@@ -136,3 +136,80 @@ fn runs_every_table_row_and_writes_only_safe_junit_results() {
     assert!(std::fs::read_to_string(&pass).unwrap().contains("failures=\"0\""));
     server.join().unwrap();
 }
+
+#[test]
+fn a_secret_stays_hidden_in_the_form_it_is_sent_and_a_wide_project_ends_soon() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let asked = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
+    let seen = asked.clone();
+    std::thread::spawn(move || {
+        for client in listener.incoming() {
+            let mut client = client.unwrap();
+            let mut data = [0; 4096];
+            let n = client.read(&mut data).unwrap();
+            seen.lock()
+                .unwrap()
+                .push(String::from_utf8_lossy(&data[..n]).into_owned());
+            let body = r#"{"password":"synthetic-kept","got":"pw-lily-9","id":5}"#;
+            write!(
+                client,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+    });
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let request = |path: &str, headers: serde_json::Value| json!({"name":"One","method":"GET","address":format!("{url}{path}"),"query":[],"headers":headers,"format":"text","body":""});
+    let project = |variables: serde_json::Value, requests: Vec<serde_json::Value>, field: &str| {
+        json!({"format":2,"name":"Shop","environments":[{"name":"Local","variables":variables}],"requests":requests,
+            "samples":{"seed":0,"tables":[]},"routes":[],"checks":[[{"kind":"capture","field":field,"value":"kept"}]]})
+    };
+    let run = |project: serde_json::Value| {
+        std::fs::write(file.path(), project.to_string()).unwrap();
+        asked.lock().unwrap().clear();
+        let out = Command::new(env!("CARGO_BIN_EXE_quirehut-cli"))
+            .arg("api")
+            .arg(file.path())
+            .env("QUIREHUT_SECRET_TOKEN", "pw-{{user}}-9")
+            .env("QUIREHUT_SECRET_X_A", "v-{{user}}")
+            .env("QUIREHUT_SECRET_X_B", "a{{b")
+            .output()
+            .unwrap();
+        (out.status.code(), asked.lock().unwrap().clone())
+    };
+    let known = json!([{"kind":"secret","name":"token"},{"kind":"plain","name":"user","value":"lily"}]);
+    let chain = || vec![request("/a", json!([])), request("/b/{{kept}}", json!([]))];
+    let (code, sent) = run(project(known.clone(), chain(), "id"));
+    assert_eq!((code, sent.len()), (Some(0), 2));
+    assert!(sent[1].starts_with("GET /b/5 "));
+    // The first request does not use the secret, and its answer holds it all the same.
+    // A path can write a letter in another way.
+    for field in ["got", "password", r#"["pass\u0077ord"]"#] {
+        let (code, sent) = run(project(known.clone(), chain(), field));
+        assert_eq!((code, sent.len()), (Some(1), 1), "{field}");
+    }
+    // What cannot be a name is sent as it is written, in a secret as well.
+    let own = vec![request(
+        "/a",
+        json!([{"kind":"secret","name":"X-A"},{"kind":"secret","name":"X-B"},{"kind":"plain","name":"X-C","value":"{{{user}}}"}]),
+    )];
+    let (code, sent) = run(project(known, own, "id"));
+    assert_eq!(code, Some(0));
+    for line in ["X-A: v-lily\r\n", "X-B: a{{b\r\n", "X-C: {lily}\r\n"] {
+        assert!(
+            sent[0].to_ascii_lowercase().contains(&line.to_ascii_lowercase()),
+            "{}",
+            sent[0]
+        );
+    }
+
+    // Each of these uses the next one three times, which is more than five million steps when taken one by one.
+    let wide: Vec<_> = (0..16)
+        .map(|i| json!({"kind":"plain","name":format!("v{i}"),"value":if i < 15 { format!("{{{{v{}}}}}", i + 1).repeat(3) } else { String::new() }}))
+        .collect();
+    let (code, sent) = run(project(json!(wide), vec![request("/a{{v0}}", json!([]))], "id"));
+    assert_eq!((code, sent.len()), (Some(0), 1));
+    assert!(sent[0].starts_with("GET /a "));
+}

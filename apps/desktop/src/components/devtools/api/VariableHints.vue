@@ -21,7 +21,7 @@ const names = computed(() => {
   return [...all].filter(([name]) => name.toLowerCase().includes(q)).slice(0, 8);
 });
 const open = computed(() => !!field.value && names.value.length > 0);
-const start = (el: Field) => /\{\{\s*([^{}\r\n]*)$/.exec(el.value.slice(0, el.selectionStart ?? 0));
+const start = (el: Field) => /\{\{([^{}\r\n]*)$/.exec(el.value.slice(0, el.selectionStart ?? 0));
 function close() {
   field.value?.removeAttribute('aria-controls');
   field.value?.removeAttribute('aria-activedescendant');
@@ -41,7 +41,7 @@ async function look(event: Event) {
   if (!found) return close();
   if (field.value !== el) close();
   field.value = el;
-  typed.value = found[1]!;
+  typed.value = found[1]!.trimStart();
   at.value = 0;
   const box = el.getBoundingClientRect();
   let top = box.bottom + 4;

@@ -82,6 +82,15 @@ it('finds the place of a new field in a question', () => {
   expect(put('{ a { c | } }', 'd {\n    id\n  }')).toBe('{ a { c \n    d {\n      id\n    }|\n   } }');
   expect(put('query {\n  a(x: "{") # {\n}\n|')).toBe('query {\n  a(x: "{") # {\n  b|\n}\n');
   expect(put('query {}|')).toBe('query {\n  b|\n}');
+  // Outside the fields of an operation, the first one gets it: not a fragment, a comment or the value of an argument.
+  expect(put('{\n  a\n}\nfragment F on U {\n  id\n|}')).toBe('{\n  a\n  b|\n}\nfragment F on U {\n  id\n}');
+  expect(put('fragment F on U {\n  id\n}\nquery Q {\n  a\n}\n|')).toBe('fragment F on U {\n  id\n}\nquery Q {\n  a\n  b|\n}\n');
+  expect(put('query {\n  a\n} # }|')).toBe('query {\n  a\n  b|\n} # }');
+  expect(put('query ($a: In = {|b: 1}) {\n  x\n}')).toBe('query ($a: In = {b: 1}) {\n  x\n  b|\n}');
+  expect(put('{\n  a(x: {|y: 1})\n}')).toBe('{\n  a(x: {y: 1})\n  b|\n}');
+  expect(put('{\n  a # not | here }\n}')).toBe('{\n  a # not  here }\n  b|\n}');
+  expect(put('{\n  a\n}\nquery Q {\n  c|\n}')).toBe('{\n  a\n}\nquery Q {\n  c\n  b|\n}');
+  expect(put('query Q|')).toBe('query Q {\n  b|\n}');
 });
 it('asks the server for its fields only after a press and inserts a field', async () => {
   const sent: { body: string; method: string }[] = [];

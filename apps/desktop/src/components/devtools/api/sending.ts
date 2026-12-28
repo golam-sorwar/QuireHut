@@ -108,8 +108,8 @@ export function createSending(session: Session, waiting: () => boolean) {
       )
         return;
 
-      for (const [name, value] of captured) values.set(name, value);
-      captures.value.set(env, values);
+      // A new list, so that everything that was worked out from the old one is worked out again.
+      captures.value.set(env, new Map([...values, ...captured]));
     } catch (e) {
       if (target === request.value && scope === environmentId.value)
         problem.value = cancelled.value ? 'Request cancelled. Send again when ready.' : explain(asError(e)).title;
@@ -142,7 +142,7 @@ export function createSending(session: Session, waiting: () => boolean) {
       failure.value = 'Remove a route before adding more. A server can have up to 200 routes.';
       return;
     }
-    if (projectProblem({ ...project.value, routes: [route] }, session.credentials)) {
+    if (projectProblem({ ...project.value, routes: [route] }, session.known.value)) {
       failure.value = 'Remove secret values before creating a route.';
       return;
     }

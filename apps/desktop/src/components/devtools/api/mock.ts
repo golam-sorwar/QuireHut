@@ -63,7 +63,7 @@ export function routeFromAnswer(request: ApiRequest, reply: Reply): MockRoute | 
   if (typeof reply.body !== 'string') return null;
   if (new TextEncoder().encode(reply.body).length > 1024 * 1024) return null;
   const [address = ''] = request.address.trim().split(/[?#]/, 1);
-  let path = address.replace(/^https?:\/\/[^/]+/i, '').replace(/^\{\{\s*[^{}]+?\s*\}\}(?=\/|$)/, '') || '/';
+  let path = address.replace(/^https?:\/\/[^/]+/i, '').replace(/^\{\{[^{}]+\}\}(?=\/|$)/, '') || '/';
   path = path.replace(/\/\{\{\s*([\w.-]+)\s*\}\}(?=\/|$)/g, '/:$1');
   if (
     !address ||
