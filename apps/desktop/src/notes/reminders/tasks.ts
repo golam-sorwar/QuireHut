@@ -2,7 +2,7 @@ import type { NoteFile } from '@/bindings/NoteFile';
 import type { Reminder } from '@/bindings/Reminder';
 import { following, readTasks, update, type Task } from '../board/tasks';
 import { notebook, saveNote, touched } from '../notebook';
-import { alerts, end, finish, reopen, saveReminder } from './schedule';
+import { alerts, end, finish, reopen, rest, resting, saveReminder } from './schedule';
 
 /** An alert that belongs to a line in a note is known by its id. Its title says which line. */
 const sign = 'task-';
@@ -33,8 +33,11 @@ interface Change {
 const short = (title: string) => title.trim().slice(0, 240);
 const place = (t: { title: string; date: string; time?: string | null }) => [short(t.title), t.date, t.time ?? ''].join('\n');
 const isOpen = (t: Task) => t.column !== 'Done';
-/** Which line became which. Those that say the same come first, then those that at least have the same title or time. */
-function followed(old: Task[], now: Task[], renamed: Change['renamed']) {
+/**
+ * Which line became which. Those that say the same come first, then those that at least have the same title or time.
+ * `longer` is how many letters the note has more than before.
+ */
+function followed(old: Task[], now: Task[], renamed: Change['renamed'], longer: number) {
   const pairs = new Map<Task, Task>(),
     free = new Set(now);
   const by = (key: (t: Task, was: boolean) => string) => {
@@ -50,6 +53,13 @@ function followed(old: Task[], now: Task[], renamed: Change['renamed']) {
   by(place);
   by((t, was) => short(was && renamed && short(renamed.from) === short(t.title) ? renamed.to : t.title));
   by((t) => (t.date && t.time ? t.date + t.time : ''));
+  // When one line went and one came in its place, it was written anew. A date or a time that is missing now is only half
+  // written, so the alert stays as it is until the line is whole.
+  const gone = old.filter((t) => isOpen(t) && !pairs.has(t)),
+    came = [...free].filter(isOpen),
+    [was, is] = [gone[0], came[0]];
+  const here = was && is && (was.offset === is.offset || was.end + longer === is.end);
+  if (gone.length === 1 && came.length === 1 && here && (is.date || !was.date) && (is.time || !was.time)) pairs.set(was, is);
   return pairs;
 }
 let queue: Promise<unknown> = Promise.resolve();
@@ -64,10 +74,16 @@ async function match(note: NoteFile, { before, renamed, reversed }: Change) {
   if (!own.length) return;
   const old = before ? readTasks(before) : [],
     now = readTasks(note),
-    pairs = followed(old, now, renamed),
+    pairs = followed(old, now, renamed, note.text.length - (before?.text.length ?? 0)),
     /** Lines that did not already stand open in the note before. */
     fresh = new Set(now);
-  for (const [was, is] of pairs) if (isOpen(was)) fresh.delete(is);
+  /** Lines that were not open before, or had another title. */
+  const came = new Set(now);
+  for (const [was, is] of pairs) {
+    if (!isOpen(was)) continue;
+    fresh.delete(is);
+    if (short(was.title) === short(is.title) || (renamed && short(renamed.from) === short(was.title))) came.delete(is);
+  }
   // A line belongs to one alert, and an alert to one line.
   const taken = new Set<Task>();
   const first = (list: Iterable<Task>, fits: (t: Task) => boolean) => {
@@ -87,9 +103,17 @@ async function match(note: NoteFile, { before, renamed, reversed }: Change) {
     if (r.state === 'done' && t.date === r.date && time === r.time) steps.push(() => reopen({ ...r, title, repeat: t.repeat }));
     else steps.push(() => saveReminder({ ...r, title, date: t.date, time, repeat: t.repeat }));
   };
+  const pause = (r: Reminder, t: Task) => {
+    const title = short(t.title);
+    if (!resting(r) || title !== r.title) steps.push(() => rest({ ...r, title }));
+  };
   for (const r of own) {
-    const active = r.state !== 'done',
-      was = first(old, (t) => isOpen(t) === active && place(t) === place(r));
+    const rests = resting(r),
+      active = rests || r.state !== 'done';
+    const undated = (t: Task) => isOpen(t) && !t.date && short(t.title) === r.title;
+    const was = rests
+      ? (first(old, (t) => undated(t) && !!pairs.get(t)?.date) ?? first(old, undated))
+      : first(old, (t) => isOpen(t) === active && place(t) === place(r));
     const is = was
       ? pairs.get(was)
       : active || reversed
@@ -100,13 +124,20 @@ async function match(note: NoteFile, { before, renamed, reversed }: Change) {
       taken.add(is);
       goOn(r, is);
     } else if (!active) continue;
+    else if (is && isOpen(is)) {
+      taken.add(is);
+      pause(r, is);
+    } else if (rests && is) continue;
     else if (is && (!is.date || r.repeat === 'once')) steps.push(() => finish({ ...r, repeat: 'once' }));
     else loose.push({ r, was, is });
   }
   for (const { r, was, is } of loose) {
     const title = short(renamed && short(renamed.from) === r.title ? renamed.to : r.title);
-    const next = first(now, (t) => isOpen(t) && !!t.date && short(t.title) === title && (!before || fresh.has(t)));
+    const next = first(now, (t) => isOpen(t) && !!t.date && short(t.title) === title && (!before || came.has(t))),
+      bare = next || !before ? undefined : first(now, (t) => isOpen(t) && short(t.title) === title && came.has(t));
     if (next) goOn(r, next);
+    else if (bare) pause(r, bare);
+    else if (resting(r)) continue;
     // The rhythm goes on when only this one was done.
     else if (is) steps.push(() => saveReminder({ ...r, date: following(is).date }));
     else if (was && reversed) steps.push(() => end(r));

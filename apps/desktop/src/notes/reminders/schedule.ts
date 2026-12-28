@@ -65,10 +65,16 @@ export function finish(r: Reminder) {
 }
 /** Ends a reminder for good, also one that repeats. */
 export const end = (r: Reminder) => serial(() => put({ ...r, state: 'done', laterUntil: null }));
+/**
+ * A task without its date has nothing to ring for. Its reminder counts as done until the line gets a date again. A time
+ * for Later that is long over tells it from one that was finished.
+ */
+export const rest = (r: Reminder) => serial(() => put({ ...r, state: 'done', laterUntil: 0 }));
+export const resting = (r: Reminder) => r.state === 'done' && r.laterUntil === 0;
 /** Takes back that a reminder was done. One that already showed itself is due again. */
 export function reopen(r: Reminder) {
   const state = r.repeat === 'once' && r.shown.length ? 'due' : 'waiting';
-  return serial(() => put({ ...r, state })).then(() => check());
+  return serial(() => put({ ...r, state, laterUntil: null })).then(() => check());
 }
 /** Shows a reminder again after some minutes. One hour is what most people mean. */
 export function later(r: Reminder, now = Date.now(), minutes = 60) {
