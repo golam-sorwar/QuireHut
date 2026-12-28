@@ -234,10 +234,30 @@ export function cleanCommitMessage(text) {
   return message;
 }
 
-export function squashMessage(body) {
+export function squashMessage(body, commits = []) {
   const message = stripPromotional(body ?? '');
   assertCleanAttribution(message);
-  return message;
+  const seen = new Set(
+    message
+      .split(/\r?\n/)
+      .map((line) => line.trim().toLowerCase())
+      .filter(Boolean),
+  );
+  const credits = [];
+  for (const commit of commits) {
+    const text = typeof commit === 'string' ? commit : (commit?.commit?.message ?? '');
+    for (const line of text.split(/\r?\n/)) {
+      const credit = line.trim();
+      if (!isHumanCoauthor(credit)) continue;
+      const key = credit.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      credits.push(credit);
+    }
+  }
+  const combined = credits.length ? [message, credits.join('\n')].filter(Boolean).join('\n\n') : message;
+  assertCleanAttribution(combined);
+  return combined;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

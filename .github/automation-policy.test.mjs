@@ -81,6 +81,19 @@ test('promotional footers stay out of pull request bodies and squash messages', 
     squashMessage('Keep the reader smooth.\n\nCo-Authored-By: Ada Lovelace <ada@example.com>\n\n' + footer),
     'Keep the reader smooth.\n\nCo-Authored-By: Ada Lovelace <ada@example.com>',
   );
+  assert.equal(
+    squashMessage('Keep the reader smooth.', [
+      { commit: { message: 'Keep the reader smooth\n\nCo-Authored-By: Ada Lovelace <ada@example.com>' } },
+      { commit: { message: 'Keep the reader smooth\n\nCo-authored-by: Ada Lovelace <ada@example.com>' } },
+    ]),
+    'Keep the reader smooth.\n\nCo-Authored-By: Ada Lovelace <ada@example.com>',
+  );
+  assert.equal(
+    squashMessage('Keep the reader smooth.\n\nCo-Authored-By: Ada Lovelace <ada@example.com>', [
+      { commit: { message: 'Keep the reader smooth\n\nCo-Authored-By: Ada Lovelace <ada@example.com>' } },
+    ]),
+    'Keep the reader smooth.\n\nCo-Authored-By: Ada Lovelace <ada@example.com>',
+  );
   assert.equal(cleanCommitMessage('Keep the reader smooth.\n\nGenerated-with: Claude'), 'Keep the reader smooth.');
   assert.throws(() => checkPullRequestBody('Keep the reader smooth.\n\nCo-Authored-By: Cursor Agent <cursoragent@cursor.com>'));
 });

@@ -117,7 +117,7 @@ export async function merge(number, sha, base, auto = true, polls = 120, env = p
     assert.equal(get('commits/main').sha, base);
     const commit_title = squashTitle(pr.title, pr.number);
     assert(commit_title.length <= 72);
-    const commit_message = squashMessage(pr.body);
+    const commit_message = squashMessage(pr.body, commits);
     refreshPause(env, readPause);
     const result = get(path + '/merge', { sha, merge_method: 'squash', commit_title, commit_message }, 'PUT');
     assert.equal(result.merged, true);

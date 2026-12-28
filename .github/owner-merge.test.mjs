@@ -153,6 +153,12 @@ test('a squash merge keeps a clean title and a clean message', () => {
     squashMessage('Keep the reader smooth.\n\nCo-Authored-By: Ada Lovelace <ada@example.com>'),
     'Keep the reader smooth.\n\nCo-Authored-By: Ada Lovelace <ada@example.com>',
   );
+  assert.equal(
+    squashMessage('Keep the reader smooth.', [
+      { commit: { message: 'Keep the reader smooth\n\nCo-Authored-By: Ada Lovelace <ada@example.com>' } },
+    ]),
+    'Keep the reader smooth.\n\nCo-Authored-By: Ada Lovelace <ada@example.com>',
+  );
   assert.throws(() =>
     eligible(
       { ...pr, mergeable: true, body: 'Keep the reader smooth.\n\nCo-Authored-By: Cursor Agent <cursoragent@cursor.com>' },
@@ -250,7 +256,13 @@ test('a service-identity merge rechecks the live pause switch immediately before
         if (path.startsWith('actions/workflows/ci.yml/runs?')) return { workflow_runs: [run] };
         if (path === 'actions/runs/9/attempts/2/jobs?per_page=100') return { jobs: [check], total_count: 1 };
         if (path === 'pulls/7/commits?per_page=100')
-          return [{ author: { login: 'quirehut-bot[bot]' }, committer: { login: 'quirehut-bot[bot]' }, commit: { message: 'Keep the reader smooth' } }];
+          return [
+            {
+              author: { login: 'quirehut-bot[bot]' },
+              committer: { login: 'quirehut-bot[bot]' },
+              commit: { message: 'Keep the reader smooth\n\nCo-Authored-By: Ada Lovelace <ada@example.com>' },
+            },
+          ];
         if (path === 'commits/main') return { sha: base };
         throw new Error('Unexpected API query: ' + path);
       },
@@ -263,4 +275,45 @@ test('a service-identity merge rechecks the live pause switch immediately before
   );
   assert.equal(reads, 2);
   assert.deepEqual(writes, []);
+});
+
+test('a squash merge keeps human coauthor credits from the source commits', async () => {
+  const writes = [];
+  const open = {
+    ...pr,
+    mergeable: true,
+    commits: 1,
+    body: 'Keep the reader smooth.',
+  };
+  const merged = await merge(7, sha, base, true, 1, { GITHUB_ACTOR: owner }, {
+    readPause: () => {
+      throw new Error('owner emergency path');
+    },
+    api: (path, body, method) => {
+      if (method === 'PUT') {
+        writes.push(body);
+        return { merged: true, sha: 'c'.repeat(40) };
+      }
+      if (path === 'pulls/7') return writes.length ? { ...open, merge_commit_sha: 'c'.repeat(40) } : open;
+      if (path.startsWith('actions/workflows/ci.yml/runs?')) return { workflow_runs: [run] };
+      if (path === 'actions/runs/9/attempts/2/jobs?per_page=100') return { jobs: [check], total_count: 1 };
+      if (path === 'pulls/7/commits?per_page=100')
+        return [
+          {
+            author: { login: owner },
+            committer: { login: owner },
+            commit: { message: 'Keep the reader smooth\n\nCo-Authored-By: Ada Lovelace <ada@example.com>' },
+          },
+        ];
+      if (path === 'commits/main') return { sha: base };
+      throw new Error('Unexpected API query: ' + path);
+    },
+    gh: () =>
+      JSON.stringify({
+        data: { repository: { pullRequest: decision } },
+      }),
+  });
+  assert.equal(merged, 'c'.repeat(40));
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].commit_message, 'Keep the reader smooth.\n\nCo-Authored-By: Ada Lovelace <ada@example.com>');
 });
