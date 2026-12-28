@@ -600,42 +600,32 @@ impl Store {
         let lock = MailboxLock::acquire(dir)?;
         for suffix in ["", "-shm", "-wal", "-journal"] {
             let file = dir.join(format!("email-sandbox.sqlite{suffix}"));
-            match check_private_regular_file(&file)? {
-                Some(m) => {
-                    #[cfg(unix)]
-                    {
-                        use std::os::unix::fs::PermissionsExt;
-                        let fmode = m.permissions().mode() & 0o777;
-                        if fmode & 0o077 != 0 {
-                            fs::set_permissions(&file, fs::Permissions::from_mode(fmode & 0o600))?;
-                        }
-                        if suffix.is_empty() && (fmode & 0o600) != 0o600 {
-                            return Err(FfError::invalid(
-                                "Email sandbox database is read-only and was left untouched.",
-                            ));
-                        }
-                    }
-                    #[cfg(not(unix))]
-                    {
-                        if suffix.is_empty() && m.permissions().readonly() {
-                            return Err(FfError::invalid(
-                                "Email sandbox database is read-only and was left untouched.",
-                            ));
-                        }
-                    }
+            let existing = check_private_regular_file(&file)?;
+            #[cfg(unix)]
+            if let Some(m) = existing {
+                use std::os::unix::fs::PermissionsExt;
+                let fmode = m.permissions().mode() & 0o777;
+                if fmode & 0o077 != 0 {
+                    fs::set_permissions(&file, fs::Permissions::from_mode(fmode & 0o600))?;
                 }
-                None =>
-                {
-                    #[cfg(unix)]
-                    if suffix.is_empty() {
-                        use std::os::unix::fs::OpenOptionsExt;
-                        fs::OpenOptions::new()
-                            .write(true)
-                            .create_new(true)
-                            .mode(0o600)
-                            .open(&file)?;
-                    }
+                if suffix.is_empty() && (fmode & 0o600) != 0o600 {
+                    return Err(FfError::invalid(
+                        "Email sandbox database is read-only and was left untouched.",
+                    ));
                 }
+            } else if suffix.is_empty() {
+                use std::os::unix::fs::OpenOptionsExt;
+                fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(&file)?;
+            }
+            #[cfg(not(unix))]
+            if suffix.is_empty() && existing.as_ref().is_some_and(|m| m.permissions().readonly()) {
+                return Err(FfError::invalid(
+                    "Email sandbox database is read-only and was left untouched.",
+                ));
             }
         }
         let existed_non_empty = fs::metadata(&path).is_ok_and(|m| m.len() > 0);
