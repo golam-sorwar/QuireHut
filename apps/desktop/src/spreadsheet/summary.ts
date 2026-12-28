@@ -6,13 +6,20 @@ export interface Calculation {
   expression: string;
 }
 export type Compute = (config: Config, calculated: Calculation, grant?: string) => Promise<Aggregate | undefined>;
+export type Calc = 'sum' | 'count' | 'average' | 'smallest' | 'largest' | 'share' | 'shareRow' | 'shareColumn';
+/** One more value beside the first. */
+export interface Measure {
+  values: number;
+  calc: Calc;
+}
 export interface Config {
   calculated?: Calculation;
   rows: number;
   columns: number;
   values: number;
-  calc: 'sum' | 'count' | 'average' | 'smallest' | 'largest' | 'share';
+  calc: Calc;
   period: 'display' | 'month' | 'quarter' | 'year';
+  more?: Measure[];
 }
 export interface Detail {
   config: Config;
@@ -27,6 +34,55 @@ export interface Aggregate {
   total: number | null;
   skipped: number;
   count: number;
+}
+
+export const calcs: { id: Calc; label: string }[] = [
+  { id: 'sum', label: 'Sum' },
+  { id: 'count', label: 'Count rows' },
+  { id: 'average', label: 'Average' },
+  { id: 'smallest', label: 'Smallest' },
+  { id: 'largest', label: 'Largest' },
+  { id: 'share', label: '% of everything' },
+  { id: 'shareRow', label: '% of the row' },
+  { id: 'shareColumn', label: '% of the column' },
+];
+export const percent = (calc: Calc) => calc.startsWith('share');
+/** More values than this do not fit beside each other. */
+export const MOST_VALUES = 4;
+
+export interface Figures {
+  heads: { text: string; calc: Calc; column: string | null }[];
+  rows: { label: string; cells: (number | null)[] }[];
+  totals: (number | null)[];
+}
+/** Puts the answers for several values into one table. Each group of columns has every value next to the others. */
+export function together(measures: { name: string; calc: Calc; answer: Aggregate }[], cross: boolean): Figures {
+  const first = measures[0]!;
+  const several = measures.length > 1;
+  const union = (of: (a: Aggregate) => string[]) => [...new Set(measures.flatMap((m) => of(m.answer)))];
+  const columns = cross ? union((a) => a.columns) : [];
+  const found = measures.map((m) => new Map(m.answer.rows.map((r) => [r.label, r])));
+  const heads = [
+    ...columns.flatMap((column) =>
+      measures.map((m) => ({ text: (column || '(Empty)') + (several ? ' · ' + m.name : ''), calc: m.calc, column })),
+    ),
+    ...measures.map((m) => ({ text: several ? (cross ? 'Total · ' : '') + m.name : 'Total', calc: m.calc, column: null })),
+  ];
+  const line = (of: (i: number) => { values: (number | null)[]; total: number | null } | undefined) => [
+    ...columns.flatMap((column) =>
+      measures.map((m, i) => {
+        const at = m.answer.columns.indexOf(column);
+        return at < 0 ? null : (of(i)?.values[at] ?? null);
+      }),
+    ),
+    ...measures.map((_, i) => of(i)?.total ?? null),
+  ];
+  const labels = several ? union((a) => a.rows.map((r) => r.label)) : first.answer.rows.map((r) => r.label);
+  return {
+    heads,
+    rows: labels.map((label) => ({ label, cells: line((i) => found[i]!.get(label)) })),
+    totals: line((i) => ({ values: measures[i]!.answer.totals, total: measures[i]!.answer.total })),
+  };
 }
 
 export const SUMMARY_MIN_WIDTH = 260;

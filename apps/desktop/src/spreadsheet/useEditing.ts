@@ -1,3 +1,4 @@
+import type { StyleOf } from './borders';
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch, useTemplateRef } from 'vue';
 import type { OpenedFile } from '@/bindings/OpenedFile';
 import { AppError, call } from '@/lib/bridge';
@@ -7,7 +8,7 @@ import type { Highlight } from './highlight';
 import { readFailure } from './read';
 import { address, type SheetView } from './view';
 import { useWorkbookDraft } from './draft';
-import { createEditor, type LayoutStep, type Style } from './edit';
+import { createEditor, type LayoutStep } from './edit';
 
 export function useEditing(getView: () => SheetView, replaced: (file: OpenedFile) => void) {
   const active = ref(false),
@@ -195,7 +196,7 @@ export function useEditing(getView: () => SheetView, replaced: (file: OpenedFile
     void act(() => editor.value.paste(text, r, c));
   }
   const fill = (series = false) => act(() => editor.value.fill(series));
-  const format = (style: Style) => act(() => editor.value.style(style));
+  const format = (style: StyleOf) => act(() => editor.value.style(style));
   const layout = (step: LayoutStep) =>
     act(() => {
       editor.value.layout(step);

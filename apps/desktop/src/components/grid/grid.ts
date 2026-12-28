@@ -144,6 +144,14 @@ export function autoFitColumn(
   return clamp(Math.ceil(widest), min, max);
 }
 
+/** A cell and the distance from its corner, in the size of 100 %. */
+export interface Spot {
+  row: number;
+  column: number;
+  x: number;
+  y: number;
+}
+
 /** Find the first column whose right edge is past the target. Index zero is the row heading. */
 export function columnAt(edges: number[], x: number) {
   let l = 0,

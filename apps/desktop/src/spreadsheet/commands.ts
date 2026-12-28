@@ -1,6 +1,7 @@
 import type { IconName } from '@/lib/icons';
 import type { MenuEntry } from '@/components/work/action';
 import { label as keys } from '@/lib/shortcuts';
+import { borderKinds, borderStyle, turns, type StyleOf } from './borders';
 import type { Style } from './edit';
 
 /** What each command is called, its picture and its shortcut. Both spreadsheet screens share these. */
@@ -13,12 +14,13 @@ const names = {
   sendTo: ['Send to…', 'arrow'],
   addToNote: ['Add to note…', 'note'],
   csv: ['Save visible rows as CSV', 'doc'],
-  print: ['Print selection', 'print', 'Mod+P'],
+  print: ['Print…', 'print', 'Mod+P'],
   undo: ['Undo', 'undo', 'Mod+Z'],
   redo: ['Redo', 'redo', 'Mod+Shift+Z'],
   edit: ['Edit cell', 'pen', 'F2'],
   copy: ['Copy', 'copy', 'Mod+C'],
   pasteFormulas: ['Paste formulas…', 'paste'],
+  pasteSpecial: ['Paste special…', 'paste'],
   fill: ['Fill down', 'down', 'Mod+D'],
   series: ['Fill series', 'layers'],
   find: ['Find', 'search', 'Mod+F'],
@@ -43,10 +45,20 @@ const names = {
   columnEnd: ['Add column at right', 'column-right'],
   addSheet: ['New sheet…', 'plus-page'],
   choices: ['Dropdown list…', 'choices'],
+  link: ['Link…', 'link', 'Mod+K'],
+  comment: ['Comment…', 'note', 'Shift+F2'],
   merge: ['Merge selected cells', 'merge-cells'],
   unmerge: ['Unmerge cells', 'table'],
   highlight: ['Highlight cells…', 'highlight'],
-  colourRule: ['Colour rule…', 'fill-colour'],
+  colourRule: ['Colour rules…', 'fill-colour'],
+  split: ['Split text into columns…', 'column-right'],
+  dedupe: ['Remove duplicates…', 'layers'],
+  checks: ['Check typed values…', 'choices'],
+  names: ['Names…', 'text'],
+  protect: ['Protect this sheet', 'lock'],
+  unprotect: ['Turn off protection', 'unlock'],
+  unlock: ['Leave these cells open', 'unlock'],
+  lock: ['Lock these cells', 'lock'],
   copyLook: ['Copy formatting', 'roller'],
   pasteLook: ['Paste formatting', 'paste'],
   sortUp: ['Sort ascending', 'sort-up'],
@@ -58,6 +70,7 @@ const names = {
   compare: ['Compare two files', 'compare'],
   summary: ['Summary', 'table'],
   chart: ['Chart', 'chart'],
+  insertChart: ['Insert chart', 'chart'],
 } as const satisfies Record<string, readonly [string, IconName, string?]>;
 export type CommandId = keyof typeof names;
 export interface Handler {
@@ -82,7 +95,7 @@ export interface Formatting {
   /** The first selected cell as it is shown. */
   text: string;
   disabled: boolean;
-  apply: (style: Style) => void;
+  apply: (style: StyleOf) => void;
   /** Starts a formula with this function. */
   insert: (name: string) => void;
 }
@@ -172,6 +185,14 @@ export function placeItems({ look, disabled, apply }: Formatting): MenuEntry[] {
     run: () => apply({ valign }),
   }));
 }
+export function turnItems({ look, disabled, apply }: Formatting): MenuEntry[] {
+  return turns.map(([turn, label]) => ({
+    label,
+    disabled,
+    checked: (look.turn ?? 0) === turn,
+    run: () => apply({ turn }),
+  }));
+}
 export const textStyles = [
   ['bold', 'Bold', 'Mod+B'],
   ['italic', 'Italic', 'Mod+I'],
@@ -215,6 +236,7 @@ export function sheetMenus(h: Handlers, f?: Formatting, zoom?: { at: number; set
       'edit',
       'copy',
       'pasteFormulas',
+      'pasteSpecial',
       '-',
       'fill',
       'series',
@@ -239,7 +261,21 @@ export function sheetMenus(h: Handlers, f?: Formatting, zoom?: { at: number; set
       ...pick('-', 'reading'),
     ],
     Insert: [
-      ...pick('rowAbove', 'rowBelow', 'columnLeft', 'columnRight', 'rowEnd', 'columnEnd', '-', 'addSheet', 'choices'),
+      ...pick(
+        'rowAbove',
+        'rowBelow',
+        'columnLeft',
+        'columnRight',
+        'rowEnd',
+        'columnEnd',
+        '-',
+        'insertChart',
+        'link',
+        'comment',
+        '-',
+        'addSheet',
+        'choices',
+      ),
       ...(f ? group('Function', 'sigma', functionItems(f), true) : []),
     ],
     Format: f
@@ -265,18 +301,43 @@ export function sheetMenus(h: Handlers, f?: Formatting, zoom?: { at: number; set
             checked: !!f.look.wrap,
             run: () => f.apply({ wrap: !f.look.wrap }),
           },
-          {
-            label: 'Borders',
-            icon: 'borders' as const,
-            disabled: f.disabled,
-            checked: !!f.look.border,
-            run: () => f.apply({ border: !f.look.border }),
-          },
+          ...group('Turn text', 'rotate-left', turnItems(f)),
+          ...group(
+            'Borders',
+            'borders',
+            borderKinds.map(([kind, label]) => ({
+              label,
+              disabled: f.disabled,
+              run: () => f.apply(borderStyle(kind, 'thin #000000')),
+            })),
+          ),
           ...pick('-', 'merge', 'unmerge', '-', 'highlight', 'colourRule', '-', 'copyLook', 'pasteLook'),
           { label: 'Clear formatting', icon: 'clear-format' as const, disabled: f.disabled, run: () => f.apply(cleared) },
         ]
       : [],
-    Data: pick('sortUp', 'sortDown', 'filter', 'original', 'back', '-', 'clean', 'compare', '-', 'summary', 'chart'),
+    Data: pick(
+      'sortUp',
+      'sortDown',
+      'filter',
+      'original',
+      'back',
+      '-',
+      'clean',
+      'split',
+      'dedupe',
+      '-',
+      'checks',
+      'names',
+      'compare',
+      '-',
+      'summary',
+      'chart',
+      '-',
+      'protect',
+      'unprotect',
+      'unlock',
+      'lock',
+    ),
   };
 }
 

@@ -20,17 +20,19 @@ import {
   percent,
   placeItems,
   textStyles,
+  turnItems,
   type CommandId,
   type Formatting,
   type Handlers,
 } from './commands';
-import type { Style } from './edit';
+import BorderMenu from './BorderMenu.vue';
+import type { StyleOf } from './borders';
 const props = defineProps<{ commands: Handlers; formatting?: Formatting; painting?: boolean }>();
 const emit = defineEmits<{ paint: [] }>();
 const home = homeCurrency();
 const has = (...ids: CommandId[]) => ids.filter((id) => props.commands[id]);
 const first = computed(() => has('undo', 'redo', 'print'));
-const data = computed(() => has('chart', 'filter', 'summary', 'find'));
+const data = computed(() => has(props.commands.insertChart ? 'insertChart' : 'chart', 'filter', 'summary', 'find'));
 const work = computed(() => has('clean', 'compare'));
 const names = computed(() => {
   const now = props.formatting?.look.font;
@@ -45,7 +47,7 @@ const short: Partial<Record<CommandId, string>> = { compare: 'Compare' };
 const title = (id: CommandId) => short[id] ?? hintOf(id);
 const side = computed(() => props.formatting?.look.align ?? 'left');
 const place = computed(() => props.formatting?.look.valign ?? 'bottom');
-const apply = (style: Style) => props.formatting?.apply(style);
+const apply = (style: StyleOf) => props.formatting?.apply(style);
 </script>
 <template>
   <ToolRow class="tools">
@@ -196,17 +198,7 @@ const apply = (style: Style) => props.formatting?.apply(style);
         />
       </ToolGroup>
       <ToolGroup :rank="2" :line="false">
-        <button
-          type="button"
-          class="btn quiet"
-          title="Borders around each cell"
-          aria-label="Borders"
-          :aria-pressed="!!formatting.look.border"
-          :disabled="formatting.disabled"
-          @click="apply({ border: !formatting.look.border })"
-        >
-          <AppIcon name="borders" :size="18" />
-        </button>
+        <BorderMenu :disabled="formatting.disabled" @pick="apply" />
         <DropMenu
           v-if="commands.merge && commands.unmerge"
           label="Merge cells"
@@ -242,6 +234,7 @@ const apply = (style: Style) => props.formatting?.apply(style);
         >
           <AppIcon name="wrap-text" :size="18" />
         </button>
+        <DropMenu label="Turn text" icon="rotate-left" :disabled="formatting.disabled" :items="turnItems(formatting)" />
       </ToolGroup>
     </template>
     <span class="separator" />

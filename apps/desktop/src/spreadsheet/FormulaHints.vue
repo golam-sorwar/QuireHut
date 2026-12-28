@@ -1,14 +1,15 @@
 <script setup lang="ts">
 import { computed } from 'vue';
-import { references, suggestions } from './functions';
+import { helpFor, references, suggestions } from './functions';
 const props = defineProps<{ value: string }>();
 const emit = defineEmits<{ choose: [value: string] }>();
 const choices = computed(() => suggestions(props.value));
+const help = computed(() => helpFor(props.value));
 const parts = computed(() => references(props.value));
 const coloured = computed(() => parts.value.some((t) => t.colour !== undefined));
 </script>
 <template>
-  <div v-if="choices.length || coloured" class="formula-hints scroll">
+  <div v-if="choices.length || coloured || help" class="formula-hints scroll">
     <code v-if="coloured" aria-hidden="true"
       ><span v-for="(token, i) in parts" :key="i" :data-colour="token.colour">{{ token.text }}</span></code
     >
@@ -25,6 +26,16 @@ const coloured = computed(() => parts.value.some((t) => t.colour !== undefined))
         {{ choice }}
       </button>
     </div>
+    <p v-if="help" class="help">
+      <code
+        ><b>{{ help.name }}</b
+        >(<template v-for="(part, i) in help.takes" :key="i"
+          ><template v-if="i">, </template><mark v-if="i === help.at">{{ part }}</mark
+          ><template v-else>{{ part }}</template></template
+        >)</code
+      >
+      {{ help.use }}.
+    </p>
   </div>
 </template>
 <style scoped>
@@ -55,36 +66,32 @@ button {
   text-underline-offset: 2px;
 }
 [data-colour='0'] {
-  color: #1556b9;
+  color: var(--ref-0);
 }
 [data-colour='1'] {
-  color: #8e3398;
+  color: var(--ref-1);
 }
 [data-colour='2'] {
-  color: #086641;
+  color: var(--ref-2);
 }
 [data-colour='3'] {
-  color: #a33626;
+  color: var(--ref-3);
 }
 [data-colour='4'] {
-  color: #915909;
+  color: var(--ref-4);
 }
-[data-theme='dark'] [data-colour='0'] {
-  color: #9fc1ff;
+.help {
+  margin: 0;
+  color: var(--muted);
 }
-[data-theme='dark'] [data-colour='1'] {
-  color: #efb4ff;
-}
-[data-theme='dark'] [data-colour='2'] {
-  color: #8ee4c0;
-}
-[data-theme='dark'] [data-colour='3'] {
-  color: #ffb7ab;
-}
-[data-theme='dark'] [data-colour='4'] {
-  color: #ffd69c;
-}
-[data-theme='contrast'] [data-colour] {
+.help code {
   color: var(--ink);
+}
+mark {
+  color: inherit;
+  font-weight: 650;
+  background: var(--tint);
+  border-radius: 3px;
+  padding: 1px 3px;
 }
 </style>

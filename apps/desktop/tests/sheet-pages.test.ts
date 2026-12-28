@@ -1,0 +1,182 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import { plainPage, tint } from '@/spreadsheet/aside';
+import { plan, sheetPage, split, words, type PrintData } from '@/spreadsheet/pages';
+import { moved } from '@/spreadsheet/edit';
+import { special, type Copied } from '@/spreadsheet/special';
+import { areasOf, explained, helpFor } from '@/spreadsheet/functions';
+import { splitTexts, withoutRepeats } from '@/spreadsheet/tidy';
+import { drawn } from '@/spreadsheet/highlight';
+
+const data = (rows: number, columns: number, more: Partial<PrintData> = {}): PrintData => ({
+  file: 'Plan.xlsx',
+  sheet: 'Data',
+  most: 0,
+  titleRows: [],
+  titleColumns: [],
+  columns: Array.from({ length: columns }, (_, i) => ({ source: i + 1, width: 100 })),
+  rows: Array.from({ length: rows }, (_, r) => ({
+    source: r + 1,
+    cells: Array.from({ length: columns }, (_, c) => ({ text: `${r + 1}/${c + 1}` })),
+  })),
+  ...more,
+});
+const heights = (n: number) => Array.from({ length: n }, () => 20);
+afterEach(() => (document.body.innerHTML = ''));
+
+describe('pages of a sheet', () => {
+  it('puts every row on one page exactly once, and repeats the heading', () => {
+    expect(split([10, 10, 10, 10, 10], 30, [], new Set())).toEqual([
+      [0, 1, 2],
+      [3, 4],
+    ]);
+    expect(split([10, 10, 10, 10, 10], 30, [0], new Set())).toEqual([
+      [0, 1, 2],
+      [0, 3, 4],
+    ]);
+    expect(split([10, 10, 10, 10], 100, [], new Set([1]))).toEqual([
+      [0, 1],
+      [2, 3],
+    ]);
+    expect(split([10, 10, 10, 10, 10], 100, [0], new Set(), 2)).toEqual([
+      [0, 1, 2],
+      [0, 3, 4],
+    ]);
+    // A row that is higher than the page still gets one.
+    expect(split([10, 90, 10], 30, [], new Set())).toEqual([[0], [1], [2]]);
+    const all = plan(data(400, 20, { titleRows: [0] }), plainPage(), heights(400));
+    const seen = new Set(all.pages.flatMap((p) => p.rows.flatMap((r) => p.columns.map((c) => r + ',' + c))));
+    expect(seen.size).toBe(8000);
+    expect(all.pages.every((p) => p.rows[0] === 0)).toBe(true);
+    expect(all.cut).toBe(false);
+  });
+  it('makes the columns fit on one page, and never larger than they are', () => {
+    const page = { ...plainPage(), paper: 'a4' as const, fit: [1, 0] as [number, number] };
+    const wide = plan(data(100, 20), page, heights(100));
+    expect(wide.pages.every((p) => p.columns.length === 20)).toBe(true);
+    expect(wide.scale).toBeLessThan(0.4);
+    expect(wide.pages.length).toBeGreaterThan(0);
+    expect(plan(data(3, 2), page, heights(3)).scale).toBe(1);
+    const one = plan(data(200, 20), { ...page, fit: [1, 1] }, heights(200));
+    expect(one.pages).toHaveLength(1);
+  });
+  it('says when something is larger than the page', () => {
+    const big = data(2, 1, { columns: [{ source: 1, width: 5000 }] });
+    expect(plan(big, plainPage(), heights(2)).cut).toBe(true);
+  });
+  it('shows file text as text, with the header, the names and the page number', () => {
+    const page = { ...plainPage(), headings: true, first: 4 };
+    page.header = ['', '{sheet}', ''];
+    page.footer = ['', '', '{page} of {pages}'];
+    const sheet = data(2, 2);
+    sheet.rows[0]!.cells[0]!.text = '<img src=x onerror=alert(1)>';
+    const paper = sheetPage(sheet, page, plan(sheet, page, heights(2)), 0);
+    expect(paper.querySelector('img')).toBeNull();
+    expect(paper.textContent).toContain('<img src=x');
+    expect(paper.querySelector('header')!.textContent).toBe('Data');
+    expect(paper.querySelector('footer')!.textContent).toBe('4 of 1');
+    expect([...paper.querySelectorAll('.names td')].map((c) => c.textContent)).toEqual(['', 'A', 'B']);
+    expect(words('{file} {other}', { page: 1, pages: 2, sheet: 's', file: '{page}' })).toBe('{page} {other}');
+  });
+});
+describe('paste special', () => {
+  it('moves relative places and leaves fixed ones, texts and names alone', () => {
+    expect(moved('=A1+$B$2+C$3+$D4', 2, 1)).toBe('=B3+$B$2+D$3+$D6');
+    expect(moved('=SUM(A1:B2)&"A1"&LOG10(5)&Rate2024x', 1, 0)).toBe('=SUM(A2:B3)&"A1"&LOG10(5)&Rate2024x');
+    expect(moved("='Year A1'!A1+Data!B2", 1, 1)).toBe("='Year A1'!B2+Data!C3");
+    expect(() => moved('=A1', -1, 0)).toThrow('outside the sheet');
+  });
+  const cell = (kind: string, raw: string, formula: string | null = null) => ({ kind, raw, formula, style: { bold: true } });
+  const from: Copied = {
+    address: 'A1:B2',
+    row: 1,
+    column: 1,
+    widths: [80, 90],
+    rows: [
+      { source: 1, cells: [cell('text', '=x'), cell('number', '3')] },
+      { source: 2, cells: [cell('number', '6', 'B1*2'), cell('text', '')] },
+    ],
+  };
+  const at = { row: 5, column: 3, source: { r: 5, c: 3 } };
+  it('pastes the values, the formulas or the look', () => {
+    expect(special(from, at, 'values', false)).toEqual([
+      { row: 5, column: 3, kind: 'text', value: '=x' },
+      { row: 5, column: 4, kind: 'number', value: '3' },
+      { row: 6, column: 3, kind: 'number', value: '6' },
+      { row: 6, column: 4, kind: 'clear', value: '' },
+    ]);
+    expect(special(from, at, 'formulas', false)[2]).toEqual({ row: 6, column: 3, kind: 'formula', value: '=D5*2' });
+    const look = special(from, at, 'format', false);
+    expect(look.every((e) => e.kind === undefined && e.style!.bold && e.style!.fill === 'none')).toBe(true);
+  });
+  it('turns rows into columns, but no formulas', () => {
+    expect(special(from, at, 'values', true).map((e) => [e.row, e.column, e.value])).toEqual([
+      [5, 3, '=x'],
+      [5, 4, '6'],
+      [6, 3, '3'],
+      [6, 4, ''],
+    ]);
+    expect(() => special(from, at, 'all', true)).toThrow('Paste their values');
+  });
+});
+describe('help with formulas', () => {
+  it('follows the part that is being written', () => {
+    expect(helpFor('=VLOOKUP(A1,')).toMatchObject({ name: 'VLOOKUP', at: 1 });
+    expect(helpFor('=IF(SUM(A1:A3)>2,"a,b",')).toMatchObject({ name: 'IF', at: 2 });
+    expect(helpFor('=SUM(1,2,3,4,')).toMatchObject({ name: 'SUM', at: 2 });
+    expect(helpFor('=IF((A1+B1)*2,')).toMatchObject({ name: 'IF', at: 1 });
+    expect(helpFor('=SUM(A1)')).toBeUndefined();
+    expect(helpFor('=UNKNOWN(')).toBeUndefined();
+    expect(helpFor('sum(')).toBeUndefined();
+  });
+  it('finds the cells of this sheet and explains errors', () => {
+    expect(areasOf("=SUM(B3:A1)+Data!C4+'Other'!A1+$A$1", 'data')).toEqual([
+      { area: [1, 1, 3, 2], colour: 0 },
+      { area: [4, 3, 4, 3], colour: 1 },
+      { area: [1, 1, 1, 1], colour: 3 },
+    ]);
+    expect(explained('#DIV/0!')).toContain('zero');
+    expect(explained('Total')).toBeUndefined();
+  });
+});
+it('puts the colours of a rule over the look of a cell and keeps its lines', () => {
+  const look = drawn({ bold: true, fill: '#ffffff', underline: true, edges: ['thin #000000', null, null, null] });
+  const next = tint(look, { fill: '#ff0000', bold: false, strike: true, bar: [0.5, '#00ff00', false] });
+  expect(next).toMatchObject({ fill: '#ff0000', bold: false, line: 'underline line-through' });
+  expect((next.images as { backgroundSize: string }).backgroundSize).toBe('100% 1px, 50% 100%');
+  expect(tint(look, undefined)).toBe(look);
+});
+describe('tidy a selection', () => {
+  const cell = (raw: string, kind = 'text', formula: string | null = null) => ({ kind, raw, formula });
+  it('splits texts and keeps what is in quotation marks together', () => {
+    expect(splitTexts(['a, b,c', '"x, y", z', 'said "no", yes', ''], ',')).toEqual([
+      ['a', 'b', 'c'],
+      ['x, y', 'z'],
+      ['said "no"', 'yes'],
+      [''],
+    ]);
+    expect(splitTexts(['Ann  Maria Lee'], ' ')).toEqual([['Ann', 'Maria', 'Lee']]);
+    expect(splitTexts(['1 - 2'], ' - ')).toEqual([['1', '2']]);
+    expect(() => splitTexts(['a'], '')).toThrow('Choose the character');
+  });
+  it('takes repeated rows out and moves the others up, with their kinds', () => {
+    const rows = [
+      [cell('Ann'), cell('1', 'number')],
+      [cell('ann '), cell('1', 'number')],
+      [cell(''), cell('')],
+      [cell('Ben'), cell('0002')],
+    ];
+    expect(withoutRepeats(rows, [0, 1], { row: 5, column: 2 })).toEqual({
+      gone: 1,
+      edits: [
+        { row: 6, column: 2, kind: 'clear', value: '' },
+        { row: 6, column: 3, kind: 'clear', value: '' },
+        { row: 7, column: 2, kind: 'text', value: 'Ben' },
+        { row: 7, column: 3, kind: 'text', value: '0002' },
+        { row: 8, column: 2, kind: 'clear', value: '' },
+        { row: 8, column: 3, kind: 'clear', value: '' },
+      ],
+    });
+    expect(withoutRepeats(rows.slice(2), [0], { row: 1, column: 1 }).gone).toBe(0);
+    expect(() => withoutRepeats([[cell('1', 'number', 'A1')]], [0], { row: 1, column: 1 })).toThrow('formulas');
+  });
+});

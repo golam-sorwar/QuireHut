@@ -15,6 +15,9 @@ const look = (more = {}) => ({
   underline: false,
   strike: false,
   valign: 'bottom',
+  wrap: false,
+  turn: 0,
+  edges: [null, null, null, null],
   ...more,
 });
 const cells = [
@@ -27,6 +30,7 @@ let open: ReturnType<typeof mount> | undefined;
 afterEach(() => open?.unmount());
 async function screen() {
   const steps: Record<string, unknown>[] = [];
+  const kept: Record<string, Record<string, string>> = {};
   let revision = 0;
   const book = {
     sheets: [
@@ -72,6 +76,7 @@ async function screen() {
           row,
           source: row,
           values: cells[row - 1],
+          notes: [1, 2].filter((c) => kept[`${row}:${c}`]?.comment),
           styles: [
             ['text', row === 2 ? 1 : 0],
             [row > 1 && row < 4 ? 'number' : 'text', 0],
@@ -83,12 +88,20 @@ async function screen() {
       return {
         version,
         source: params.row,
+        ...kept[`${params.row}:${params.column}`],
         cell: { text, raw: text, kind: 'text', formula: null, look: params.row === 2 && params.column === 1 ? 1 : 0 },
       };
     }
     if (kind === 'table.change') {
       revision++;
+      if (params.step?.op === 'addSheet') {
+        book.sheets.push({ ...book.sheets[0]!, name: params.step.name });
+        return { version, revision, reopen: params.step.name };
+      }
       if (params.step) steps.push(params.step);
+      const { op, firstRow, firstColumn, text, address } = params.step ?? {};
+      if (op === 'note') kept[`${firstRow}:${firstColumn}`] = { comment: text };
+      if (op === 'link') kept[`${firstRow}:${firstColumn}`] = { link: address };
       return { version, ...state() };
     }
     return { version };
@@ -189,14 +202,14 @@ it('renames a sheet from its tab, keeps the new name on other sheets and reopens
   expect(call.mock.calls.filter(([, p]) => p.kind === 'table.open').at(-1)?.[1].params.sheet).toBe('List');
 });
 
-it('says what to do with a sheet that is not in the file yet', async () => {
+it('opens a sheet that is not in the file yet for work', async () => {
   const { w, press } = await screen();
   await press('New sheet');
   expect(w.get<HTMLInputElement>('[aria-label="Sheet name"]').element.value).toBe('Sheet1');
   await w.get('[role=dialog] form').trigger('submit');
   await flushPromises();
-  await w.get('[role=tab][aria-label="Sheet1, New"]').trigger('click');
-  expect(w.text()).toContain('Save a copy and open it to work on it.');
+  expect(call.mock.calls.filter(([, p]) => p.kind === 'table.open').at(-1)?.[1].params.sheet).toBe('Sheet1');
+  expect(w.get('[role=tab][aria-label="Sheet1"]').attributes('aria-selected')).toBe('true');
 });
 
 it('opens the File menu dialogs outside the toolbar, which can be folded away', async () => {
@@ -218,4 +231,61 @@ it('opens the File menu dialogs outside the toolbar, which can be folded away', 
     dialog!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     await flushPromises();
   }
+});
+
+const dialog = () => document.querySelector<HTMLElement>('dialog, [role=dialog]')!;
+async function fillIn(name: string, text: string) {
+  const field = dialog().querySelector<HTMLInputElement>(`[aria-label="${name}"]`)!;
+  field.value = text;
+  field.dispatchEvent(new Event('input', { bubbles: true }));
+  await flushPromises();
+  dialog()
+    .querySelector('form')!
+    .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  await flushPromises();
+}
+it('gives a cell a link and a comment, and takes them away', async () => {
+  const { w, grid, go, changes } = await screen();
+  await go('ArrowDown');
+  await grid.trigger('keydown', { key: 'k', ctrlKey: true });
+  await flushPromises();
+  await fillIn('Link address', 'not an address');
+  expect(dialog().textContent).toContain('Enter a web address');
+  expect(changes()).toHaveLength(0);
+  await fillIn('Link address', 'example.com/a');
+  expect(changes()[0]).toMatchObject({
+    step: { op: 'link', firstRow: 2, lastRow: 2, firstColumn: 1, lastColumn: 1, address: 'https://example.com/a' },
+    edits: [{ row: 2, column: 1, style: { underline: true, colour: '#0563c1' } }],
+  });
+  // The words of the cell stay.
+  expect(changes()[0].edits[0]).not.toHaveProperty('value');
+  await go();
+  expect(w.get('.follow').text()).toBe('Copy address');
+  await go('ArrowRight');
+  await grid.trigger('keydown', { key: 'F2', shiftKey: true });
+  await flushPromises();
+  await fillIn('Comment text', 'Ask Kim');
+  expect(changes()[1].step).toMatchObject({ op: 'note', firstRow: 2, firstColumn: 2, text: 'Ask Kim' });
+  await go();
+  expect(w.findAll('.noted')).toHaveLength(1);
+  await w.get('[aria-label="Comment: Ask Kim"]').trigger('click');
+  await flushPromises();
+  [...dialog().querySelectorAll('button')].find((b) => b.textContent!.includes('Remove'))!.click();
+  await flushPromises();
+  expect(changes()[2].step.text).toBe('');
+});
+
+it('makes the sheet larger for a block that goes below its last row', async () => {
+  const { grid, go, changes } = await screen();
+  const paste = async (text: string) => {
+    const event = new Event('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'clipboardData', { value: { getData: () => text } });
+    grid.element.dispatchEvent(event);
+    await flushPromises();
+  };
+  await go('ArrowDown', 'ArrowDown');
+  await paste('1\n2');
+  expect(changes()[0]).toMatchObject({ edits: [{ row: 3 }, { row: 4 }] });
+  await paste('1\n2\n3');
+  expect(changes()[1]).toMatchObject({ operation: 'paste', row: 3, column: 1, text: '1\n2\n3', formulas: false });
 });

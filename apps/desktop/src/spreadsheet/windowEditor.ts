@@ -1,3 +1,4 @@
+import type { StyleOf } from './borders';
 import { computed, ref, shallowRef, nextTick, onBeforeUnmount, watch, type Ref } from 'vue';
 import type { OpenedFile } from '@/bindings/OpenedFile';
 import type { SheetCell } from '@/bindings/SheetCell';
@@ -8,6 +9,7 @@ import { AppError, call } from '@/lib/bridge';
 import { unsaved, savers, settings } from '@/lib/store';
 import { useShortcuts } from '@/lib/shortcuts';
 import { readFailure } from './read';
+import type { Aside } from './aside';
 import { typed, pasted, nextValue, shifted, type Edit, type Style } from './edit';
 
 export interface State {
@@ -33,6 +35,10 @@ export interface State {
     values?: string[];
   }[];
   editedSheets: string[];
+  /** How many sheets were added or copied since the file was opened. */
+  stages?: number;
+  /** The sheet to show next, because the workbook got or lost one. */
+  reopen?: string;
   rows: number;
   usedRows?: number;
   columns?: number;
@@ -44,10 +50,11 @@ export interface State {
   name?: string;
   book?: WorkbookSummary;
   merged?: [number, number, number, number][];
+  aside?: Aside | null;
   heading: number;
 }
 type Draft = { edits: Edit[]; steps?: unknown[] };
-type Field = { cell: SheetCell; style?: Style; source: number };
+type Field = { cell: SheetCell; style?: Style; source: number; open?: boolean };
 type Request = <T>(name: string, params?: Record<string, unknown>, grant?: string) => Promise<T | undefined>;
 interface Options {
   id?: string;
@@ -62,8 +69,12 @@ interface Options {
   message: Ref<string>;
   allowed: () => boolean;
   refresh: (state: State) => Promise<void>;
+  /** The sheets are other ones now. Shows this one. */
+  reopen: (sheet: string) => Promise<void>;
   replaced: (file: OpenedFile) => void;
 }
+/** The recovery copy of the whole workbook. No sheet can have this name. */
+const BOOK = '*';
 const sensitive = /password|passphrase|secret|token|authorization|cookie|api[ _-]?key|private[ _-]?key|bearer\s/i;
 export function windowEditor(o: Options) {
   const state = shallowRef<State>();
@@ -112,9 +123,14 @@ export function windowEditor(o: Options) {
   async function checkpoint() {
     clearTimeout(recovery);
     recovery = undefined;
-    const name = o.sheet(),
+    const whole = !!state.value?.stages,
+      name = whole ? BOOK : o.sheet(),
       revision = state.value?.revision;
-    if (!settings.keepUnsaved || privateSheets.has(name) || !state.value?.editedSheets.includes(name)) {
+    if (!whole) keep(BOOK);
+    if (
+      !settings.keepUnsaved ||
+      (whole ? privateSheets.size || !state.value?.dirty : privateSheets.has(name) || !state.value?.editedSheets.includes(name))
+    ) {
       keep(name);
       return;
     }
@@ -126,10 +142,14 @@ export function windowEditor(o: Options) {
     try {
       const data = await o.ask<Draft>('draft');
       if (!data || revision !== state.value?.revision || !alive) return;
-      if (data.edits.some((e) => sensitive.test(e.value ?? ''))) {
+      if (data.edits.some((e) => sensitive.test(e.value ?? '')) || (whole && sensitive.test(JSON.stringify(data.steps)))) {
         recoveryError.value = 'Recovery is off for private fields. Save a copy regularly.';
         keep(name);
-      } else keep(name, data);
+      } else {
+        keep(name, data);
+        // The copy of the workbook has the changes of every sheet.
+        if (whole) for (const n of [...attempted]) if (n !== BOOK) keep(n);
+      }
     } catch {
       if (changing.value || revision !== state.value?.revision) return later();
       recoveryError.value = 'Recovery is unavailable. Save a copy regularly.';
@@ -140,16 +160,20 @@ export function windowEditor(o: Options) {
     const name = o.sheet();
     if (privateColumns) privateSheets.add(name);
     if (!settings.keepUnsaved || checked.has(name) || !o.allowed()) return;
+    const first = !checked.size;
     checked.add(name);
     if (privateColumns) {
       recoveryError.value = 'Recovery is off for private fields. Save a copy regularly.';
       return;
     }
     try {
-      const found = (await send(name, 'read')) as Draft | null;
-      if (alive && name === o.sheet() && (found?.edits?.length || found?.steps?.length)) {
+      if (next?.stages) return;
+      for (const key of first ? [BOOK, name] : [name]) {
+        const found = (await send(key, 'read')) as Draft | null;
+        if (!alive || name !== o.sheet() || !(found?.edits?.length || found?.steps?.length)) continue;
         recovered.value = found;
-        attempted.add(name);
+        attempted.add(key);
+        return;
       }
     } catch {
       recoveryError.value = 'Could not check for a recovery copy.';
@@ -160,6 +184,7 @@ export function windowEditor(o: Options) {
     recovery = undefined;
     recovered.value = undefined;
     keep(o.sheet());
+    keep(BOOK);
   }
   watch(
     () => settings.keepUnsaved,
@@ -188,11 +213,16 @@ export function windowEditor(o: Options) {
       stopFill = false;
     }
     if (!next || !alive) return;
+    if (next.reopen !== undefined) {
+      recovered.value = undefined;
+      if (state.value) state.value = { ...state.value, revision: next.revision, steps: [] };
+      return await o.reopen(next.reopen);
+    }
     state.value = next;
     if (settings.keepUnsaved && !recovery && !recoveryError.value) recovery = setTimeout(() => void checkpoint(), 1600);
     await o.refresh(next);
   }
-  async function run(operation: () => Promise<void>, restoring = false) {
+  async function run(operation: () => Promise<void>, restoring = false, stay = false) {
     if (locked.value || (!editable.value && !restoring)) return false;
     changing.value = true;
     o.error.value = o.message.value = '';
@@ -207,7 +237,7 @@ export function windowEditor(o: Options) {
       // Changing the notice or progress row resizes the viewport. Keep the
       // active end of a selection in reach, even at the last indexed row.
       await nextTick();
-      if (alive) o.grid.value?.reveal();
+      if (alive && !stay) o.grid.value?.reveal();
     }
   }
   const change = (edits: Edit[]) => update('change', { view: true, edits });
@@ -225,10 +255,20 @@ export function windowEditor(o: Options) {
   async function begin(text?: string) {
     if (!editable.value || locked.value || draft.value) return;
     o.error.value = o.message.value = '';
+    const refuse = () => void (o.error.value = 'This cell is protected. Turn off protection in the Data menu to change it.');
+    if (o.detail.value?.open === false) return refuse();
     const { firstRow: row, firstColumn: column } = o.range.value;
     if (text !== undefined) {
-      draft.value = { row, column, text };
+      const begun = (draft.value = { row, column, text });
       focusLine();
+      // Typing can begin before the cell was read. A protected one closes again.
+      if (state.value?.aside?.protected && !o.detail.value) {
+        const data = await o.ask<Field>('cell', { row, column }).catch(() => undefined);
+        if (alive && data?.open === false && draft.value?.row === begun.row && draft.value.column === begun.column) {
+          cancel();
+          refuse();
+        }
+      }
       return;
     }
     const id = ++ticket;
@@ -243,6 +283,7 @@ export function windowEditor(o: Options) {
         column !== o.range.value.firstColumn
       )
         return;
+      if (data.open === false) return refuse();
       const c = data.cell,
         raw = c.raw ?? c.text;
       const initial = c.formula ? '=' + c.formula.replace(/^=/, '') : c.kind === 'text' && /^[=']/.test(raw) ? "'" + raw : raw;
@@ -316,25 +357,56 @@ export function windowEditor(o: Options) {
     }
     return count + 1;
   }
-  function pasteBlock(text: string, formulas: boolean) {
+  const pasteBlock = (text: string, formulas: boolean) => run(() => putBlock(text, formulas));
+  function putBlock(text: string, formulas: boolean) {
     const { firstRow, firstColumn } = o.range.value;
     if (text.length > 64 * 1024 * 1024) throw Error('Choose a smaller block. Bulk paste supports up to 64 MB.');
-    if (text.length > 900000 || estimatedCells(text) > 10000) {
-      return run(() => update('change', { operation: 'paste', row: firstRow, column: firstColumn, text, formulas }));
+    const large = text.length > 900000 || estimatedCells(text) > 10000,
+      lines = large ? [] : pasted(text);
+    // A block that goes on below or beside the used part of an Excel file makes the sheet larger.
+    const beyond =
+      /\.xls[xm]$/i.test(o.file.name) &&
+      !!state.value &&
+      (firstRow + lines.length - 1 > (state.value.rows ?? Infinity) ||
+        firstColumn + Math.max(...lines.map((l) => l.length)) - 1 > (state.value.columns ?? Infinity));
+    if (large || beyond) {
+      return update('change', { operation: 'paste', row: firstRow, column: firstColumn, text, formulas });
     }
-    return run(() =>
-      change(
-        pasted(text).flatMap((fields, i) =>
-          fields.map((value, j) => ({
-            row: firstRow + i,
-            column: firstColumn + j,
-            ...typed(value, formulas && value.startsWith('=')),
-          })),
-        ),
+    return change(
+      lines.flatMap((fields, i) =>
+        fields.map((value, j) => ({
+          row: firstRow + i,
+          column: firstColumn + j,
+          ...typed(value, formulas && value.startsWith('=')),
+        })),
       ),
     );
   }
-  const layout = (step: Record<string, unknown>) => run(() => update('change', { operation: 'layout', step }));
+  /** Writes the parts of split texts from the first selected cell on, also past the last column. */
+  const putParts = (parts: string[][]) =>
+    run(() => {
+      const { firstRow, firstColumn } = o.range.value;
+      const from = parts.findIndex((p) => p.length),
+        lines = parts.slice(from);
+      const wide = Math.max(...lines.map((l) => l.length));
+      if (firstColumn + wide - 1 > (state.value?.columns ?? Infinity) && /\.xls[xm]$/i.test(o.file.name)) {
+        const quote = (s: string) => (/[\t\n\r"]/.test(s) ? '"' + s.replaceAll('"', '""') + '"' : s);
+        const text = lines.map((l) => l.map(quote).join('\t')).join('\n');
+        return update('change', { operation: 'paste', row: firstRow + from, column: firstColumn, text, formulas: false });
+      }
+      return change(
+        lines.flatMap((l, i) =>
+          l.map((value, j) => ({ row: firstRow + from + i, column: firstColumn + j, ...typed(value, false) })),
+        ),
+      );
+    });
+  const layout = (step: Record<string, unknown>, edits: Edit[] = []) =>
+    run(
+      () => update('change', { operation: 'layout', step, ...(edits.length ? { view: true, edits } : {}) }),
+      false,
+      // A chart may lie far from the selected cell.
+      step.op === 'chart',
+    );
   function block(firstRow: number, fn: (row: number, column: number) => Partial<Edit>) {
     const { firstColumn, lastColumn, lastRow } = o.range.value;
     if (firstRow > lastRow) throw Error('Select a starting cell and at least one row below it.');
@@ -345,7 +417,20 @@ export function windowEditor(o: Options) {
     return change(edits);
   }
   const clear = () => run(() => block(o.range.value.firstRow, () => typed('', false)));
-  const format = (style: Style) => run(() => block(o.range.value.firstRow, () => ({ style })));
+  const format = (style: StyleOf) =>
+    run(async () => {
+      const area = { ...o.range.value };
+      if (typeof style !== 'function') return block(area.firstRow, () => ({ style }));
+      const edits: Edit[] = [];
+      if ((area.lastColumn - area.firstColumn + 1) * (area.lastRow - area.firstRow + 1) > 10000)
+        throw Error('Choose up to 10,000 cells.');
+      for (let row = area.firstRow; row <= area.lastRow; row++)
+        for (let column = area.firstColumn; column <= area.lastColumn; column++) {
+          const own = style(row, column, area);
+          if (Object.keys(own).length) edits.push({ row, column, style: own });
+        }
+      if (edits.length) await change(edits);
+    });
   async function fill(series = false) {
     await run(async () => {
       const { firstRow, firstColumn, lastColumn, lastRow } = o.range.value;
@@ -506,6 +591,7 @@ export function windowEditor(o: Options) {
     pasteInLine,
     paste,
     pasteBlock,
+    putParts,
     clear,
     format,
     fill,

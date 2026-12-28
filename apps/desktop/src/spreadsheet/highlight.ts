@@ -1,3 +1,4 @@
+import { edgeImages, edgesOf, sides } from './borders';
 import type { SheetView } from './view';
 import type { Style } from './edit';
 import type { SheetLook } from '@/bindings/SheetLook';
@@ -119,6 +120,17 @@ export const points = (pixels: number) => {
   const n = Math.round(pixels * 0.75);
   return n >= 6 && n <= 96 ? n : undefined;
 };
+/** What a cell of a file has besides its font, colours and place. */
+export function fromFile(look: SheetLook): Style {
+  const style: Style = {};
+  if (look.wrap) style.wrap = true;
+  if (look.turn) style.turn = look.turn;
+  sides.forEach((side, i) => {
+    const line = look.edges?.[i];
+    if (line) style[`border${side}`] = line;
+  });
+  return style;
+}
 /** How a cell looks with its own changes on top of what the file says. */
 export function drawn(look: Partial<SheetLook> | undefined, local?: Style) {
   const base = local?.reset ? undefined : look;
@@ -130,6 +142,7 @@ export function drawn(look: Partial<SheetLook> | undefined, local?: Style) {
     colour: style.colour === 'auto' ? undefined : style.colour,
     pixels: local?.size ? (local.size * 4) / 3 : base?.size,
     line: line || undefined,
+    images: edgeImages(edgesOf(base?.edges, local)),
     place: local?.valign === 'bottom' ? 'end' : style.valign === 'top' ? 'start' : undefined,
   };
 }
@@ -152,6 +165,7 @@ export function appearance(view: SheetView, local?: Style): Style {
     result.underline = look.underline;
     result.strike = look.strike;
     if (look.valign === 'top' || look.valign === 'center') result.valign = look.valign;
+    Object.assign(result, fromFile(look));
   }
   return local?.reset ? { ...local } : { ...result, ...local };
 }

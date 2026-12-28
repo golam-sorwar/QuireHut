@@ -1,3 +1,4 @@
+import type { StyleOf } from './borders';
 import { shallowRef, ref } from 'vue';
 import type { SheetCell } from '@/bindings/SheetCell';
 import type { GridRange } from '@/components/grid/grid';
@@ -189,6 +190,15 @@ export type Style = {
   underline?: boolean;
   strike?: boolean;
   valign?: 'top' | 'center' | 'bottom';
+  /** The line of one side, such as `thin #000000` or `none`. */
+  borderTop?: string;
+  borderRight?: string;
+  borderBottom?: string;
+  borderLeft?: string;
+  /** Degrees to the left, or 255 for letters below each other. */
+  turn?: number;
+  /** Whether the cell stays closed on a protected sheet. */
+  locked?: boolean;
   /** Start again from a plain cell. */
   reset?: boolean;
 };
@@ -199,6 +209,19 @@ export type Edit = {
   value?: string;
   style?: Style;
 };
+/** Formulas keep their relative places when they are pasted somewhere else. */
+export function moved(formula: string, rows: number, columns: number): string {
+  return formula.replace(
+    /"(?:[^"]|"")*"|'(?:[^']|'')*'!|[A-Za-z_][A-Za-z_0-9.]*[!(]|\d+(?:\.\d+)?[Ee][+-]?\d+|(?<![A-Za-z0-9_.$])(\$?)([A-Za-z]{1,3})(\$?)(\d+)(?![A-Za-z0-9_.])/g,
+    (token, fixed?: string, name?: string, still?: string, row?: string) => {
+      if (!name) return token;
+      const r = still ? Number(row) : Number(row) + rows,
+        c = fixed ? columnIndexOf(name) : columnIndexOf(name) + columns;
+      if (r < 1 || r > 1048576 || c < 1 || c > 16384) throw Error('A formula would point outside the sheet here.');
+      return fixed + columnName(c) + still + r;
+    },
+  );
+}
 type Entry = { edit: Edit; cell: SheetCell };
 type Position = { row: number; column: number };
 type Delta = { key: string; before?: Entry; after: Entry };
@@ -918,7 +941,8 @@ export function createEditor(view: SheetView) {
     for (let r = area.firstRow; r <= area.lastRow; r++) {
       for (let c = area.firstColumn; c <= area.lastColumn; c++) {
         if (changes.length >= maxCells) throw limit();
-        changes.push({ ...position(r, c), ...fn(r, c) });
+        const edit = fn(r, c);
+        if (!edit.style || edit.kind || Object.keys(edit.style).length) changes.push({ ...position(r, c), ...edit });
       }
     }
     return change(changes);
@@ -1019,7 +1043,8 @@ export function createEditor(view: SheetView) {
       return Promise.resolve(change(updates)).then(() => updates.length);
     },
     clear: () => block(view.selection, () => typed('', false)),
-    style: (style: Style, range = view.selection) => block(range, () => ({ style })),
+    style: (style: StyleOf, range = view.selection) =>
+      block(range, (r, c) => ({ style: typeof style === 'function' ? style(r, c, range) : style })),
     paste(text: string, r: number, c: number) {
       const matrix = pasted(text);
       return change(matrix.flatMap((line, i) => line.map((value, j) => ({ ...position(r + i, c + j), ...typed(value, false) }))));

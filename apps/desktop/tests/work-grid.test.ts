@@ -104,6 +104,17 @@ describe('reading a grid', () => {
     await key('a', { metaKey: true });
     expect(selected()).toEqual(range(1, 1, 5, 4));
   });
+  it('jumps to the end of a filled block, then to the next one', async () => {
+    const { key, selected } = setup({ rows: 9, columns: 1, cell: (r: number) => ([1, 2, 3, 6, 7].includes(r) ? 'x' : '') });
+    for (const row of [3, 6, 7, 9]) {
+      await key('ArrowDown', { ctrlKey: true });
+      expect(selected()).toEqual(range(row, 1));
+    }
+    for (const row of [7, 6, 3, 1]) {
+      await key('ArrowUp', { ctrlKey: true });
+      expect(selected()).toEqual(range(row, 1));
+    }
+  });
   it('fits a windowed column using only the loaded rows, even at the bottom of a large sheet', async () => {
     let reads = 0;
     const { w, key } = setup({
