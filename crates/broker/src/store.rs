@@ -2119,7 +2119,9 @@ impl Broker {
                     refs.iter().map(|f| (f.path.clone(), f.identity.clone())).collect();
                 let staged = save_grant.as_ref().map(|_| self.scratch.join(id()));
                 let log_page = kind == "devtools.logPage";
-                if log_page {
+                // Words are only read from the file that was opened, and an answer about another one is thrown away.
+                let words = kind.starts_with("words.");
+                if log_page || words {
                     for (path, identity) in &guards {
                         identity.check(path)?;
                     }
@@ -2166,7 +2168,8 @@ impl Broker {
                         result = Err(FfError::Cancelled);
                     }
                 }
-                if (log_page || table.is_some()) && guards.iter().any(|(path, identity)| identity.check(path).is_err())
+                if (log_page || words || table.is_some())
+                    && guards.iter().any(|(path, identity)| identity.check(path).is_err())
                 {
                     result = Err(FfError::InputChanged);
                 }
@@ -3500,6 +3503,7 @@ impl Broker {
                         earlier: None,
                     });
                 }
+                f.identity.check(&f.path)?;
                 to_json(self.reading.set_places(&f.path, places)?)
             }
             Command::SetLastPlace { handle, page } => {

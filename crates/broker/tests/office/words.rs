@@ -102,3 +102,23 @@ fn a_word_copy_never_replaces_its_source_or_takes_a_wrong_ending() {
     assert!(tool(&a, "calendar.write", json!([]), text.clone(), grant(&a, "Tasks.txt")).is_err());
     tool(&a, "calendar.write", json!([]), text, grant(&a, "Tasks.ics")).unwrap();
 }
+
+#[test]
+fn a_word_file_that_changed_since_it_was_opened_is_neither_read_nor_copied() {
+    let a = app();
+    let file = letter(&a, "Letter.docx");
+    let handles = json!([file["handle"]]);
+    let read = tool(&a, "words.read", handles.clone(), json!({}), Value::Null).unwrap();
+    // Another program saves a valid document in its place.
+    let other = letter(&a, "Other.docx");
+    let mut bytes = std::fs::read(a.path("Other.docx")).unwrap();
+    bytes.extend(b"\0");
+    std::fs::write(a.path("Letter.docx"), &bytes).unwrap();
+    assert!(tool(&a, "words.read", json!([other["handle"]]), json!({}), Value::Null).is_ok());
+    let refused = tool(&a, "words.read", handles.clone(), json!({}), Value::Null);
+    assert!(matches!(refused, Err(FfError::InputChanged)), "{refused:?}");
+    let copy = json!({"revision":read["revision"],"blocks":read["blocks"],"comments":read["comments"],"format":"docx"});
+    let refused = tool(&a, "words.save", handles, copy, grant(&a, "Copy.docx"));
+    assert!(matches!(refused, Err(FfError::InputChanged)), "{refused:?}");
+    assert!(!a.path("Copy.docx").exists());
+}
