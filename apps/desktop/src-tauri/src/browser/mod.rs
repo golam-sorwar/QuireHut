@@ -3,6 +3,10 @@
 mod address;
 #[cfg(all(target_os = "linux", feature = "project-preview"))]
 mod attachments;
+#[cfg(all(target_os = "linux", feature = "project-preview"))]
+mod download_file;
+#[cfg(all(target_os = "linux", feature = "project-preview"))]
+mod downloads;
 mod editor;
 mod library;
 #[cfg(all(target_os = "linux", feature = "project-preview"))]
@@ -56,6 +60,10 @@ enum Action {
     #[cfg(all(target_os = "linux", feature = "project-preview"))]
     PageChanged(u64),
     #[cfg(all(target_os = "linux", feature = "project-preview"))]
+    DownloadChanged(u64),
+    #[cfg(all(target_os = "linux", feature = "project-preview"))]
+    Transfer(u64, bool),
+    #[cfg(all(target_os = "linux", feature = "project-preview"))]
     Shortcut(u64, char, bool),
     #[cfg(all(target_os = "linux", feature = "project-preview"))]
     Find(String),
@@ -81,6 +89,10 @@ enum Action {
 }
 
 fn command(s: &str) -> Option<Action> {
+    #[cfg(all(target_os = "linux", feature = "project-preview"))]
+    if let Some((op @ ("cancel-download" | "dismiss-download"), id)) = s.split_once(':') {
+        return Some(Action::Transfer(id.parse().ok()?, op == "cancel-download"));
+    }
     Some(match s {
         #[cfg(all(target_os = "linux", feature = "project-preview"))]
         "find-next" | "find-prev" | "find-close" => Action::Find(s.into()),
@@ -145,6 +157,24 @@ impl<V> Default for Tabs<V> {
 impl<V> Tabs<V> {
     fn prompt(&self, action: &Action) -> Option<&'static str> {
         match action {
+            Action::Exit
+                if self
+                    .readers
+                    .slots
+                    .iter()
+                    .any(|t| t.project.as_ref().is_some_and(|p| p.downloading())) =>
+            {
+                Some("downloads")
+            }
+            Action::Reader(readers::Command::Tab("close-tab", id))
+                if self
+                    .readers
+                    .slots
+                    .iter()
+                    .any(|t| t.id == *id && t.project.as_ref().is_some_and(|p| p.downloading())) =>
+            {
+                Some("download")
+            }
             Action::Reader(readers::Command::Tab("close-tab", id))
                 if self.readers.slots.iter().any(|t| t.id == *id && t.project.is_some()) =>
             {
@@ -629,6 +659,31 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                 return;
             }
             #[cfg(all(target_os = "linux", feature = "project-preview"))]
+            Event::UserEvent(Action::DownloadChanged(id) | Action::Transfer(id, _)) => {
+                let Some(tab) = tabs.readers.slots.iter().find(|t| t.id == id) else { return };
+                let Some(downloads) = tab.project.as_ref().and_then(|p| p.session.downloads.as_ref()) else {
+                    return;
+                };
+                let current = tabs.readers.active();
+                let hidden = (current.private || tab.private) && !(tabs.in_reader() && id == current.id);
+                if let Event::UserEvent(Action::Transfer(_, cancel)) = event {
+                    if !hidden && !tabs.dialog && (tabs.resources || current.id == id) {
+                        if cancel {
+                            downloads.cancel();
+                        } else {
+                            downloads.dismiss();
+                        }
+                    }
+                } else {
+                    downloads.acknowledge();
+                    if !hidden {
+                        let update = serde_json::json!({"id":id.to_string(),"download":downloads.snapshot()});
+                        let _ = toolbar.evaluate_script(&format!("window.downloadChanged?.({update})"));
+                    }
+                }
+                return;
+            }
+            #[cfg(all(target_os = "linux", feature = "project-preview"))]
             Event::UserEvent(Action::PageChanged(id)) => {
                 let Some(t) = tabs.readers.slots.iter().find(|t| t.id == id) else {
                     return;
@@ -772,7 +827,12 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
             Action::ResourceTick => {}
             Action::Memory(value) => tabs.accept_memory(value),
             #[cfg(all(target_os = "linux", feature = "project-preview"))]
-            Action::PageChanged(_) | Action::Matches(..) | Action::Find(_) | Action::Shortcut(..) => return,
+            Action::DownloadChanged(_)
+            | Action::Transfer(..)
+            | Action::PageChanged(_)
+            | Action::Matches(..)
+            | Action::Find(_)
+            | Action::Shortcut(..) => return,
             Action::Writing(editor::Event::Generate(_))
                 if tabs.library_open
                     || (editor.target.is_none() && (tabs.private() || tabs.readers.active().project.is_some())) =>

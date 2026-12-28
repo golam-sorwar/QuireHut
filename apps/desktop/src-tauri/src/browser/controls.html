@@ -39,6 +39,21 @@
     #zoom {display:flex;align-items:center;margin-left:auto;border:1px solid var(--line);border-radius:11px}
     #zoom button {font-size:12px;padding:7px}
     #zoom svg {width:16px;height:16px}
+    #downloadButton {background:var(--soft);color:var(--accent);font-variant-numeric:tabular-nums;gap:4px}
+    #downloadButton.failed {color:var(--warn);background:var(--amber)}
+    #downloads {margin-top:16px}
+    #downloads h2 {font-size:14px}
+    .transfer {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:4px 12px;border:1px solid var(--line);border-radius:14px;padding:12px 14px;background:var(--card);margin-top:8px;overflow-wrap:anywhere}
+    .transfer button {grid-column:2;grid-row:1/4;border:1px solid var(--line);font-size:13px}
+    .transfer strong {unicode-bidi:isolate}
+    .transfer small {font-size:12px;font-variant-numeric:tabular-nums}
+    .transfer progress {width:100%;height:8px;accent-color:var(--accent)}
+    .transfer p {grid-column:1/-1;font-size:13px}
+    .transfer .failed {color:var(--warn)}
+    @media(max-width:600px) {
+      #downloadButton {font-size:11px;gap:2px}
+      .transfer {padding:10px}
+    }
     #findButton {border-right:1px solid var(--line);border-radius:9px 0 0 9px}
     nav.finding>button,nav.finding>#zoom,nav.finding>strong {display:none}
     #findBar {display:flex;align-items:center;margin-left:auto;gap:2px;flex:0 0 min(68%,415px);min-width:220px}
@@ -203,6 +218,7 @@
   <symbol id="restore" viewBox="0 0 24 24"><path d="M4 10a8 8 0 1 1 1 7M4 4v6h6M12 8v5l3 2"/></symbol>
   <symbol id="speaker" viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4ZM17 9q3 3 0 6M20 6q5 6 0 12"/></symbol>
   <symbol id="silent" viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4ZM17 10l5 5m0-5-5 5"/></symbol>
+  <symbol id="download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></symbol>
   <symbol id="brand" viewBox="0 0 1024 1024">
   <rect x="16" y="16" width="992" height="992" rx="222" fill="white"/>
   <g transform="translate(-35 -13) scale(.82)">
@@ -224,6 +240,7 @@
   <button class="icon" data-action="new" aria-label="New tab" title="New tab"><svg aria-hidden="true"><use href="#plus"/></svg></button>
   <button class="icon" data-action="new-private" aria-label="New private tab" title="New private tab"><svg aria-hidden="true"><use href="#lock"/></svg></button>
   <div id="zoom" hidden>
+    <button id="downloadButton" hidden data-action="resources" aria-controls="downloads" aria-label="View download in Resources"><svg aria-hidden="true"><use href="#download"/></svg><span></span></button>
     <button id="findButton" aria-label="Find in page" title="Find in page" aria-controls="findBar" hidden><svg aria-hidden="true"><use href="#search"/></svg></button>
     <button id="zoomOut" data-action="zoom-out" aria-label="Zoom out" title="Zoom out"><svg aria-hidden="true"><use href="#minus"/></svg></button>
     <button data-action="zoom-reset" id="scale" title="Reset zoom">100%</button>
@@ -372,6 +389,10 @@
     </div>
   </details>
   <p id="resourceNotice" role="status" hidden></p>
+  <div id="downloads" role="region" aria-labelledby="downloadHeading" hidden>
+    <h2 id="downloadHeading" tabindex="-1">Downloads</h2>
+    <div id="transfers"></div>
+  </div>
   <label class="bar" id="tabFilterBar"><svg aria-hidden="true"><use href="#search"/></svg>
     <input id="tabFilter" type="search" autocomplete="off" spellcheck="false" placeholder="Find an open tab" aria-label="Find an open tab">
   </label>
@@ -611,6 +632,107 @@ function renderTabs(next) {
     else if (delta + active.offsetWidth > strip.clientWidth) strip.scrollLeft += delta + active.offsetWidth - strip.clientWidth;
   }
 }
+const downloadButton = byId('downloadButton');
+const downloadLabels = {choosing:'Save as…', receiving:'Downloading', verifying:'Verifying', done:'Saved', failed:'Failed', cancelled:'Cancelled'};
+const downloadRows = new Map();
+let displaySize;
+function downloadName(download) {
+  return download.name.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g,'') || 'Download';
+}
+function downloadSize(bytes) {
+  const units = ['B','KiB','MiB','GiB','TiB'];
+  let unit = 0;
+  while (bytes >= 1024 && unit < units.length - 1) {
+    bytes /= 1024;
+    unit++;
+  }
+  displaySize ??= new Intl.NumberFormat(undefined, {maximumFractionDigits:1});
+  return displaySize.format(bytes) + ' ' + units[unit];
+}
+function newDownloadRow(id) {
+  const row = element('div',null,'transfer');
+  const name = element('strong');
+  name.dir = 'auto';
+  const origin = element('small');
+  origin.dir = 'ltr';
+  const phase = element('span');
+  phase.setAttribute('role','status');
+  const size = element('span');
+  const info = element('small');
+  info.append(phase,size);
+  const progress = element('progress');
+  const message = element('p');
+  const action = element('button');
+  row.append(name,origin,info,progress,message,action);
+  byId('transfers').append(row);
+  const parts = {row,name,origin,phase,size,progress,message,action};
+  downloadRows.set(id,parts);
+  return parts;
+}
+// A transfer stays with its originating tab. Reuse its controls on updates
+// so keyboard focus and the user's edits elsewhere in the toolbar survive.
+function renderDownloadButton(active) {
+  const phase = active ? downloadLabels[active.phase] : '';
+  let label = phase;
+  if (active?.phase === 'receiving') {
+    label = active.total > active.bytes ? Math.floor(active.bytes / active.total * 100) + '%' : downloadSize(active.bytes);
+  }
+  downloadButton.hidden = !label;
+  downloadButton.classList.toggle('failed',active?.phase === 'failed');
+  downloadButton.querySelector('span').textContent = label;
+  const detail = phase === label ? phase : phase + ' · ' + label;
+  downloadButton.title = label ? 'View download in Resources · ' + detail + ' · ' + downloadName(active) : '';
+  downloadButton.setAttribute('aria-label',downloadButton.title || 'View download in Resources');
+}
+function renderDownloads(changed) {
+  const current = state.readers?.find(reader => reader.current);
+  if (!changed || changed === current) {
+    renderDownloadButton(current?.live && !byId('zoom').hidden && !state.siteSelection ? current.download : null);
+  }
+  if (!state.resources && !downloadRows.size) return;
+  const visible = new Set();
+  if (state.resources) for (const reader of state.readers ?? []) {
+    const {download, id} = reader;
+    if (!reader.live || !download || !Object.hasOwn(downloadLabels,download.phase)) continue;
+    if ((current?.private || reader.private) && reader !== current) continue;
+    visible.add(id);
+    if (changed && changed !== reader) continue;
+    const ui = downloadRows.get(id) ?? newDownloadRow(id);
+    const {phase,bytes,total} = download;
+    const pending = ['choosing','receiving','verifying'].includes(phase);
+    const name = downloadName(download);
+    const status = downloadLabels[phase];
+    ui.name.textContent = name;
+    ui.origin.textContent = download.origin;
+    if (ui.phase.textContent !== status) ui.phase.textContent = status;
+    ui.size.textContent = phase === 'choosing' ? '' : ' · ' + downloadSize(bytes) + (total > 0 ? ' of ' + downloadSize(total) : '');
+    ui.progress.hidden = phase !== 'receiving';
+    ui.progress.setAttribute('aria-label','Download progress · ' + name);
+    if (total > 0 && bytes <= total) {
+      ui.progress.max = total;
+      ui.progress.value = bytes;
+    } else ui.progress.removeAttribute('value');
+    ui.message.classList.toggle('failed',phase === 'failed');
+    ui.message.textContent = [download.message, phase === 'failed' ? 'Click the original link again to retry.' : ''].filter(Boolean).join(' ');
+    ui.message.hidden = !ui.message.textContent;
+    ui.action.dataset.action = (pending ? 'cancel-download:' : 'dismiss-download:') + id;
+    ui.action.textContent = pending ? 'Cancel' : 'Dismiss';
+    ui.action.setAttribute('aria-label',ui.action.textContent + ' download · ' + name);
+  }
+  for (const [id,ui] of downloadRows) {
+    if (visible.has(id)) continue;
+    if (document.activeElement === ui.action && state.resources) tabFilter.focus({preventScroll:true});
+    ui.row.remove();
+    downloadRows.delete(id);
+  }
+  byId('downloads').hidden = !visible.size;
+}
+window.downloadChanged = ({id, download}) => {
+  const owner = state?.readers?.find(reader => reader.id === id);
+  if (!owner?.live || (owner.private && !owner.current)) return;
+  owner.download = download;
+  if (owner.current || state.resources) renderDownloads(owner);
+};
 function renderPolicy(next) {
   if (!next.resources) return;
   const mode = next.policy ?? 'balanced';
@@ -645,7 +767,10 @@ window.updateResources = next => {
   if (!state || next.resources !== state.resources || next.active !== state.active) return;
   const changed = JSON.stringify(next.readers) !== JSON.stringify(state.readers);
   state.readers = next.readers;
-  if (changed) renderTabs(state);
+  if (changed) {
+    renderTabs(state);
+    renderDownloads();
+  }
   renderPolicy(next);
 };
 window.updatePage = ({id, nav, saved}) => {
@@ -795,6 +920,7 @@ function render(next, failed) {
   byId('privateHome').hidden = !home || !privateTab;
   byId('review').hidden = !review;
   byId('loading').hidden = !nav.loading || panel || web;
+  const openingDownloads = document.activeElement === downloadButton;
   const openedPanel = next.resources && byId('panel').hidden;
   byId('panel').hidden = !next.resources;
   reportPageError(web && live ? nav.message : '');
@@ -840,6 +966,7 @@ function render(next, failed) {
   startSearch.setCustomValidity('');
   address.title = address.value;
   address.setCustomValidity('');
+  renderDownloads();
   renderTabs(next);
   renderPolicy(next);
   renderStart(next, home && !privateTab);
@@ -847,7 +974,7 @@ function render(next, failed) {
   if (home && !editingStart && (!sameTab || byId('scratch')?.hidden)) focusAddress();
   window.writingRender?.(canWrite || siteSelection ? next : {...next, writing:false, ollama:false}, (home && canWrite) || siteSelection, !!next.writing && !privateTab);
   if (review) byId('question').focus();
-  if (openedPanel) tabFilter.focus({preventScroll:true});
+  if (openedPanel) (openingDownloads && !byId('downloads').hidden ? byId('downloadHeading') : tabFilter).focus({preventScroll:true});
   if (failed) {
     address.setCustomValidity('This page could not open. Close the window and try again.');
     address.reportValidity();

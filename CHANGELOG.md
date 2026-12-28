@@ -4,6 +4,7 @@
 
 - Open Browser with a customizable new tab, local suggestions, private tabs and keyboard navigation. Resources can release inactive Reader Mode pages while keeping interactive work loaded.
 - Try interactive HTTPS pages and isolated local projects in the Linux development preview. Search inside a page, mute a site or test a live update without reloading the project.
+- Save a direct HTTPS attachment in the Linux development preview. Track or cancel the transfer in Resources. Existing files stay intact.
 - Review selected text in a writing popup. Use basic edits or explicitly choose an installed local Ollama model. The Linux preview also supports selected plain website fields. Check a suggestion before replacing text and use Undo to restore it.
 
 ## 1.2.0 · Reading and next steps

@@ -117,6 +117,6 @@ Developers and IT can read the [technical details of these gaps](limitations-ref
 
 The standard Browser shows text and links in Reader Mode. Switching tabs can cancel a pending Reader request. Use your usual browser for sign-ins, downloads, meetings and screen sharing. QuireHut does not copy your login.
 
-The Linux preview opens some interactive sites. Each tab starts a temporary session. Closing it clears that session. Calls, camera, microphone and notifications are blocked. Only simple file controls on public pages can open the system picker. A site may receive a file as soon as you select it.
+The Linux preview opens some interactive sites. Each tab starts a temporary session. Closing it clears that session. Calls, camera, microphone and notifications are blocked. Only simple file controls on public pages can open the system picker. A site may receive a file as soon as you select it. Only direct attachment links in **Browse** support [saving a download](help.md#save-a-download-in-the-linux-preview).
 
 Right-click rewriting supports some plain text fields. Use the temporary draft for other fields and review the result before pasting. Browser and Writing Assistant can each be disabled. Only the guide can be removed and reinstalled separately.

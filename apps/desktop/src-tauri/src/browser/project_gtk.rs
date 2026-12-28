@@ -1,5 +1,6 @@
 use super::super::{
     attachments::Picker,
+    downloads::Downloads,
     local_proxy::{permitted, LocalProxy},
     public_proxy::PublicProxy,
     reader, Action, Host, Result,
@@ -23,6 +24,7 @@ pub(in crate::browser) struct Session {
     pub(in crate::browser) view: WebView,
     pub(in crate::browser) writing: Rc<Cell<bool>>,
     picker: Option<Rc<Picker>>,
+    pub(in crate::browser) downloads: Option<Rc<Downloads>>,
     _local: Option<LocalProxy>,
     _public: Option<PublicProxy>,
     failed: Rc<Cell<bool>>,
@@ -32,7 +34,18 @@ pub(in crate::browser) struct Session {
 }
 
 pub(super) fn supported(url: &Url) -> bool {
-    (permitted(url) || reader::allowed(url))
+    // Waiting for a native Save dialog in decide-destination and evaluating
+    // scripts in the named selection world both require WebKitGTK 2.40.
+    // SAFETY: these version getters have no parameters or initialization
+    // preconditions and return the version of the linked system library.
+    let version = unsafe {
+        (
+            webkit2gtk::ffi::webkit_get_major_version(),
+            webkit2gtk::ffi::webkit_get_minor_version(),
+        )
+    };
+    version >= (2, 40)
+        && (permitted(url) || reader::allowed(url))
         && std::env::var_os("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS").is_none()
         && ["/usr/bin/bwrap", "/usr/bin/xdg-dbus-proxy"]
             .iter()
@@ -80,8 +93,13 @@ impl Session {
             .ok_or("Missing network profile")?;
         let mut proxy = NetworkProxySettings::new(Some(&endpoint), &[]);
         manager.set_network_proxy_settings(NetworkProxyMode::Custom, Some(&mut proxy));
-        context.connect_download_started(|_, d| d.cancel());
         let view = WebView::with_context(&context);
+        let downloads = if live {
+            Some(Downloads::install(&context, &view, id, channel.clone()))
+        } else {
+            context.connect_download_started(|_, d| d.cancel());
+            None
+        };
         let settings = WebViewExt::settings(&view).ok_or("Missing project settings")?;
         settings.set_allow_file_access_from_file_urls(false);
         settings.set_allow_universal_access_from_file_urls(false);
@@ -150,16 +168,29 @@ impl Session {
         view.connect_script_dialog(|_, _| true);
         view.connect_show_notification(|_, _| true);
         let origin = url.clone();
-        view.connect_decide_policy(move |_, decision, kind| {
+        let transfers = downloads.clone();
+        view.connect_decide_policy(move |page, decision, kind| {
             let request = match kind {
                 PolicyDecisionType::NavigationAction => decision
                     .downcast_ref::<NavigationPolicyDecision>()
                     .and_then(|p| p.navigation_action())
-                    .and_then(|action| action.request()),
-                PolicyDecisionType::Response => decision
-                    .downcast_ref::<ResponsePolicyDecision>()
-                    .filter(|p| p.is_mime_type_supported())
-                    .and_then(|p| p.request()),
+                    .and_then(|mut action| {
+                        if let Some(downloads) = &transfers {
+                            downloads.navigation(page, &mut action);
+                        }
+                        action.request()
+                    }),
+                PolicyDecisionType::Response => {
+                    let response = decision.downcast_ref::<ResponsePolicyDecision>();
+                    if let (Some(downloads), Some(policy)) = (&transfers, response) {
+                        if downloads.response(page, policy) {
+                            return true;
+                        }
+                    }
+                    response
+                        .filter(|p| p.is_mime_type_supported())
+                        .and_then(|p| p.request())
+                }
                 _ => None,
             };
             if request.and_then(|r| r.uri()).is_some_and(|uri| within(&origin, &uri)) {
@@ -218,7 +249,11 @@ impl Session {
         });
         let error = failed.clone();
         let changed = notify.clone();
-        view.connect_load_failed(move |_, _, _, _| {
+        view.connect_load_failed(move |_, _, _, failure| {
+            if failure.matches(webkit2gtk::PolicyError::FrameLoadInterruptedByPolicyChange) {
+                changed();
+                return true;
+            }
             error.set(true);
             changed();
             true
@@ -242,6 +277,7 @@ impl Session {
             view,
             writing,
             picker,
+            downloads,
             _local: local,
             _public: public,
             failed,
@@ -306,6 +342,9 @@ impl Session {
     pub(super) fn show(&self, visible: bool) {
         if self.view.is_visible() != visible {
             if !visible {
+                if let Some(downloads) = &self.downloads {
+                    downloads.hide();
+                }
                 if let Some(picker) = &self.picker {
                     picker.cancel();
                 }
@@ -325,6 +364,9 @@ impl Drop for Session {
     fn drop(&mut self) {
         if let Some(picker) = &self.picker {
             picker.cancel();
+        }
+        if let Some(downloads) = &self.downloads {
+            downloads.cancel();
         }
         self.view.stop_loading();
         if let Some(container) = self.view.parent().and_then(|p| p.downcast::<gtk::Container>().ok()) {

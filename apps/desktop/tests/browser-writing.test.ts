@@ -32,7 +32,20 @@ function setup(writingEnabled = true, local = true) {
     rewriteApplied(): void;
     rewriteResult(value: { text: string; error: string }): void;
     closeWriting(): void;
-    checkDraft(mode?: 'window' | 'all' | 'tab' | 'reload' | 'project' | 'projects' | 'site' | 'sites' | 'reload-site'): void;
+    checkDraft(
+      mode?:
+        | 'window'
+        | 'all'
+        | 'tab'
+        | 'reload'
+        | 'project'
+        | 'projects'
+        | 'site'
+        | 'sites'
+        | 'reload-site'
+        | 'download'
+        | 'downloads',
+    ): void;
   };
   onTestFinished(() => dom.close());
   const sent: string[] = [];
@@ -109,6 +122,32 @@ describe('Browser Writing Assistant', () => {
     expect(el('closeDraft').hasAttribute('open')).toBe(false);
     expect(sent).toEqual(['ready', 'discard-draft']);
   });
+
+  it.each(['download', 'downloads'] as const)(
+    'protects unfinished files on %s and accepts one explicit decision',
+    async (mode) => {
+      const { dom, sent, el, click, draft } = setup();
+      dom.checkDraft(mode);
+      expect(el('closeDraft').hasAttribute('open')).toBe(true);
+      expect(el('closeDraftTitle').textContent).toContain(mode === 'download' ? 'close the tab' : 'close Browser');
+      expect(el('closeDraftMessage').textContent).toContain('Unfinished files');
+      expect(el('keepDraft').textContent).toBe('Keep open');
+      expect(el('discardDraft').textContent).toBe('Stop and close');
+      expect(sent).toEqual(['ready']);
+      click('discardDraft');
+      await dom.happyDOM.waitUntilComplete();
+      expect(sent).toEqual(['ready', 'discard-draft']);
+      draft.value = original;
+      dom.checkDraft(mode);
+      dom.checkDraft('window');
+      expect(el('closeDraftTitle').textContent).toContain('download');
+      click('keepDraft');
+      await dom.happyDOM.waitUntilComplete();
+      expect(sent).toEqual(['ready', 'discard-draft', 'keep-draft']);
+      expect(draft.value).toBe(original);
+      expect(el('closeDraft').hasAttribute('open')).toBe(false);
+    },
+  );
 
   it.each(['project', 'projects'] as const)('warns about ending temporary sessions on %s', async (mode) => {
     const { dom, sent, el, click } = setup();

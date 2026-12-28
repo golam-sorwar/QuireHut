@@ -63,6 +63,23 @@ impl Project {
         #[cfg(not(all(target_os = "linux", feature = "project-preview")))]
         let _ = enabled;
     }
+    pub fn downloading(&self) -> bool {
+        #[cfg(all(target_os = "linux", feature = "project-preview"))]
+        {
+            self.session.downloads.as_ref().is_some_and(|d| d.busy())
+        }
+        #[cfg(not(all(target_os = "linux", feature = "project-preview")))]
+        {
+            false
+        }
+    }
+    pub fn download(&self) -> serde_json::Value {
+        #[cfg(all(target_os = "linux", feature = "project-preview"))]
+        if let Some(downloads) = &self.session.downloads {
+            return downloads.snapshot();
+        }
+        serde_json::Value::Null
+    }
     pub fn live(&self) -> bool {
         self.start.scheme() == "https"
     }

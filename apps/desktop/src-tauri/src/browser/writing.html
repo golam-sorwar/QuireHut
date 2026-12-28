@@ -146,8 +146,13 @@
         mode === 'sites' ? 'All temporary sessions will end. Save unsaved work and copy any drafts before closing.' :
         'This temporary session will end. Save any unsaved changes before closing.';
     }
+    const downloading = mode === 'download' || mode === 'downloads';
+    if (downloading) {
+      get('closeDraftTitle').textContent = mode === 'downloads' ? 'Stop downloads and close Browser?' : 'Stop this download and close the tab?';
+      get('closeDraftMessage').textContent = 'Unfinished files and unsaved work will be lost. Keep open to finish saving.';
+    }
     get('keepDraft').textContent = reload ? 'Keep editing' : 'Keep open';
-    get('discardDraft').textContent = reload ? 'Discard and reload' : 'Discard and close';
+    get('discardDraft').textContent = downloading ? 'Stop and close' : reload ? 'Discard and reload' : 'Discard and close';
     // Escape should keep the draft, even if the previous prompt was discarded.
     closeDraft.returnValue = '';
     closeDraft.showModal();

@@ -130,6 +130,7 @@ impl<V> Readers<V> {
         (loaded, oldest)
     }
     pub fn describe(&self, focused: bool) -> Vec<serde_json::Value> {
+        let private = self.active().private;
         self.slots
             .iter()
             .map(|t| {
@@ -137,6 +138,11 @@ impl<V> Readers<V> {
                 let origin = t.project.as_ref().map(|p| p.origin());
                 let live = t.project.as_ref().is_some_and(|p| p.live());
                 let muted = t.project.as_ref().is_some_and(|p| p.muted());
+                let download = if (private || t.private) && !current {
+                    None
+                } else {
+                    t.project.as_ref().map(|p| p.download())
+                };
                 let title = if live {
                     origin.clone().unwrap_or_else(|| "Website".into())
                 } else if origin.is_some() {
@@ -145,7 +151,7 @@ impl<V> Readers<V> {
                     t.url().and_then(Url::host_str).unwrap_or("New tab").to_owned()
                 };
                 serde_json::json!({"id":t.id.to_string(),"title":title,"local":origin.is_some()&&!live,"origin":origin,
-                "live":live,"muted":muted,
+                "live":live,"muted":muted,"download":download,
                 "current":current,"private":t.private,"pinned":t.pinned,"keep":t.keep,
                 "loaded":t.loaded(),"blank":!t.loaded()&&t.url().is_none(),"eligible":t.eligible(current)})
             })

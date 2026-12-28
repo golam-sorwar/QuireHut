@@ -18,6 +18,7 @@ function setup() {
     render(snapshot: object, failed: boolean): void;
     updateResources(snapshot: object): void;
     updatePage(snapshot: object): void;
+    downloadChanged(event: { id: string; download: object | null }): void;
     findResult(result: { id: string; count: number }): void;
     rewriteResult(value: { text: string; error: string }): void;
   };
@@ -81,6 +82,135 @@ function setup() {
   sent.length = 0;
   return { dom, sent, click, el, action, key, address, reader, readers, nav, library, render };
 }
+
+describe('Native Browser downloads', () => {
+  const transfer = {
+    phase: 'receiving',
+    name: 'report.pdf',
+    origin: 'https://files.example.org',
+    bytes: 1024,
+    total: 4096,
+    message: '',
+  };
+
+  it('updates the live tab in place and shows a saved state only after native verification', () => {
+    const { dom, reader, render, el, address, click, sent } = setup();
+    const update = (download: object | null) => dom.downloadChanged({ id: reader.id, download });
+    update(transfer);
+    expect(el('#downloadButton').hidden).toBe(true);
+    render({ readers: [{ ...reader, live: true }] });
+    expect(el('#downloadButton').hidden).toBe(true);
+    address.focus();
+    address.value = 'my draft';
+    address.setSelectionRange(1, 3);
+    update({ ...transfer, phase: 'choosing' });
+    expect(el('#downloadButton').textContent).toContain('Save as');
+    update(transfer);
+    expect(el('#downloadButton').textContent).toBe('25%');
+    expect(el('#downloadButton').getAttribute('aria-label')).toContain('Downloading');
+    expect(dom.document.activeElement === address).toBe(true);
+    expect(address.value).toBe('my draft');
+    expect(address.selectionStart).toBe(1);
+    expect(address.selectionEnd).toBe(3);
+    update({ ...transfer, total: null });
+    expect(el('#downloadButton').textContent).toBe('1 KiB');
+    update({ ...transfer, bytes: 4096 });
+    expect(el('#downloadButton').textContent).not.toContain('Saved');
+    update({ ...transfer, phase: 'verifying' });
+    expect(el('#downloadButton').textContent).toBe('Verifying');
+    update({ ...transfer, phase: 'done' });
+    expect(el('#downloadButton').textContent).toBe('Saved');
+    expect(sent).toEqual([]);
+    click('#downloadButton');
+    expect(sent).toEqual(['resources']);
+    update(null);
+    expect(el('#downloadButton').hidden).toBe(true);
+  });
+
+  it('keeps focus and addresses the original tab while a background download progresses', () => {
+    const { dom, readers, render, el, click, sent, action } = setup();
+    const update = (download: object | null) => dom.downloadChanged({ id: '52', download });
+    const tabs = readers.map((r) => ({ ...r, live: true }));
+    render({ readers: tabs });
+    update(transfer);
+    expect(el('#downloadButton').hidden).toBe(true);
+    render({ resources: true, readers: tabs.map((r) => ({ ...r, download: r.current ? null : transfer })) });
+    expect(el('#downloads').hidden).toBe(false);
+    expect(el('#downloads').textContent).toContain('1 KiB of 4 KiB');
+    expect(el('#downloads').textContent).toContain(transfer.origin);
+    const cancel = el(action('cancel-download:52'));
+    cancel.focus();
+    update({ ...transfer, bytes: 2048, total: null });
+    expect(dom.document.activeElement === cancel).toBe(true);
+    expect(el('#downloads progress').hasAttribute('value')).toBe(false);
+    update({ ...transfer, phase: 'verifying' });
+    expect(el('#downloads progress').hidden).toBe(true);
+    expect(el('#downloads').textContent).toContain('Verifying');
+    expect(dom.document.activeElement === cancel).toBe(true);
+    cancel.click();
+    expect(sent).toEqual(['cancel-download:52']);
+    update({ ...transfer, phase: 'cancelled' });
+    expect(el('#downloads').textContent).toContain('Cancelled');
+    click(action('dismiss-download:52'));
+    expect(sent).toEqual(['cancel-download:52', 'dismiss-download:52']);
+    update(null);
+    expect(el('#downloads').hidden).toBe(true);
+    expect(el('#transfers').childElementCount).toBe(0);
+    update(null);
+    expect(sent).toHaveLength(2);
+  });
+
+  it('keeps names and errors inert and offers manual recovery without retrying or launching files', () => {
+    const { dom, reader, render, el, click, sent, action } = setup();
+    const download = {
+      ...transfer,
+      phase: 'failed',
+      name: '<img src=x> report\u202Efdp.exe',
+      message: '<a href="file:///tmp">Denied</a>',
+    };
+    render({ resources: true, readers: [{ ...reader, live: true, download }] });
+    expect(el('#downloads').textContent).toContain('<img src=x> reportfdp.exe');
+    expect(el('#downloads').textContent).toContain(download.message);
+    expect(el('#downloads').textContent).toContain('original link');
+    expect(dom.document.querySelector('#downloads img, #downloads a')).toBeNull();
+    expect(dom.document.querySelector(action('cancel-download:47'))).toBeNull();
+    expect(sent).toEqual([]);
+    click(action('dismiss-download:47'));
+    expect(sent).toEqual(['dismiss-download:47']);
+    render({ readers: [{ ...reader, id: '90', live: true }] });
+    dom.downloadChanged({ id: '47', download });
+    expect(el('#downloadButton').hidden).toBe(true);
+    expect(el('#downloads').textContent).not.toContain('report');
+  });
+
+  it('never shows another private tab’s download or mixes public and private transfers', () => {
+    const { dom, reader, render, el, sent } = setup();
+    const tabs = [reader, { ...reader, private: true, id: '51' }, { ...reader, private: true, id: '53' }];
+    const show = (current: string, resources = true) =>
+      render({
+        resources,
+        readers: tabs.map((r) => ({
+          ...r,
+          current: r.id === current,
+          live: true,
+          download: { ...transfer, name: r.id + '.pdf', origin: 'https://files' + r.id + '.example.org' },
+        })),
+      });
+    for (const id of ['51', '47', '53']) {
+      show(id);
+      expect(el('#downloads').textContent).toContain(id + '.pdf');
+      for (const other of tabs.filter((r) => r.id !== id)) {
+        dom.downloadChanged({ id: other.id, download: { ...transfer, name: 'background-secret.pdf' } });
+        expect(el('#downloads').textContent).not.toContain(other.id + '.pdf');
+        expect(el('#downloads').textContent).not.toContain('files' + other.id + '.example.org');
+        expect(el('#downloads').textContent).not.toContain('background-secret');
+      }
+    }
+    show('47', false);
+    expect(el('#transfers').childElementCount).toBe(0);
+    expect(sent).toEqual([]);
+  });
+});
 
 describe('Browser tabs and library', () => {
   it('starts on a local new tab without demonstration content and handles ordinary search terms', () => {

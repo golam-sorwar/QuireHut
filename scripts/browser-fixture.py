@@ -22,12 +22,21 @@ Check the native origin on the other site and verify Back. The loopback canary
 reports connections even if a WebSocket handshake or TLS negotiation fails.
 For a stale selection, enable the delayed edit before selecting the sentence.
 Open Rewrite, wait for the page edit, and check that Replace leaves it intact.
+
+Open Download checks or visit https://sample.example.org/downloads in the
+isolated test network. Save known text and compare all 28 bytes to DOWNLOAD
+below. Try an existing filename, check the original and retry with a new name.
+Cancel the slow transfer from Resources, then try the short response (8 of 28
+bytes). Neither should commit a file or leave staging behind. The automatic and
+embedded attempts should never trigger a save prompt. Fixture events describe
+the server side only. Inspect the destination separately.
 """
 import argparse
 import json
 import socket
 import ssl
 import threading
+import time
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -150,6 +159,7 @@ section h2 { margin:0 }
     · <a href="/redirect">Redirect to other site</a> · <a href="/local">Blocked redirect</a>
     · <a href="/class" target="_blank" rel="noopener">Blocked pop-up</a></p>
   <label><input id="edit" type="checkbox"> Simulate a page edit after 4 seconds</label>
+  <p><a href="/downloads">Download checks</a></p>
 </section>
 <script>
 document.getElementById('select').onclick = () => {
@@ -184,6 +194,35 @@ Promise.all(targets.map(probe)).then(results =>
 """
 
 
+DOWNLOADS = """<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Download checks</title>
+<style>
+:root { color-scheme: light dark; font: 16px system-ui, sans-serif }
+body { margin: 24px 32px }
+h1 { margin: 0 0 12px; font-size: 24px; line-height: 36px }
+a { display: block; width: fit-content; line-height: 48px }
+</style>
+<h1>Download checks</h1>
+<a href="/files/complete.txt">Save known text</a>
+<a href="/files/slow.txt">Slow transfer for cancellation</a>
+<a href="/files/truncated.txt">Truncated response</a>
+<a href="/automatic">Automatic and embedded attempts</a>
+<a href="/class">Back to classroom</a>
+</html>"""
+
+AUTOMATIC = """<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Automatic attempts</title>
+<p>Neither the embedded frame nor the scripted link should open a file dialog.</p>
+<iframe hidden title="Embedded attachment" src="/files/frame.txt"></iframe>
+<a hidden id="automatic" href="/files/scripted.txt">Scripted attachment</a>
+<script>setTimeout(() => document.getElementById('automatic').click(), 1500)</script>
+<a href="/downloads">Back to download checks</a>
+</html>"""
+
+DOWNLOAD = b"Verified fixture.\nLine two.\n"
+ATTACHMENTS = {f"/files/{name}.txt": name for name in ("complete", "slow", "truncated", "frame", "scripted")}
+
+
 def report(**entry):
     print(json.dumps(entry), flush=True)
 
@@ -207,6 +246,35 @@ class Canary(QuietHandler):
 
 
 class Classroom(QuietHandler):
+    def attachment(self, name):
+        slow = name == "slow"
+        chunk = DOWNLOAD * 512 if slow else DOWNLOAD
+        count = 64 if slow else 1
+        length = len(chunk) * count
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Disposition", f'attachment; filename="{name}.txt"')
+        self.send_header("Content-Length", str(length))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        if self.command == "HEAD":
+            return
+        report(stage="attachment", case=name, declared=length)
+        if name == "truncated":
+            chunk = chunk[:8]
+            self.close_connection = True
+        sent = 0
+        try:
+            for index in range(count):
+                if index:
+                    time.sleep(0.4)
+                self.wfile.write(chunk)
+                sent += len(chunk)
+        except (BrokenPipeError, ConnectionResetError, ssl.SSLError):
+            report(stage="disconnected", case=name, written=sent)
+            return
+        report(stage="response", case=name, written=sent)
+
     def reply(self, content, mime="text/plain", status=200):
         data = content.encode("utf-8")
         self.send_response(status)
@@ -224,6 +292,12 @@ class Classroom(QuietHandler):
             host = self.headers.get("Host", "").removesuffix(":443")
             if host not in HTTPS_HOSTS:
                 return self.reply("Fixture only", status=403)
+            if self.path in ATTACHMENTS:
+                return self.attachment(ATTACHMENTS[self.path])
+            if self.path in ("/downloads", "/automatic"):
+                page = DOWNLOADS if self.path == "/downloads" else AUTOMATIC
+                report(stage="downloads" if self.path == "/downloads" else "automatic")
+                return self.reply(page, "text/html; charset=utf-8")
             if self.path in ("/redirect", "/local"):
                 other = self.path == "/redirect"
                 report(stage="redirect", target="other" if other else "canary")

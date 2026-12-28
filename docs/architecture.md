@@ -107,7 +107,9 @@ Native tab state owns the views, zoom, Back and Forward lists and pinned positio
 
 ### Native Linux preview
 
-The optional project-preview build uses one sandboxed, temporary WebKitGTK context per interactive tab. The trusted address display follows the committed origin. Native loading and Find events update the relevant controls. Closing a tab drops its view and cancels its relay. The helper owns no persistent background service. See the [security boundary](security.md#browser-and-writing-boundary).
+The optional project-preview build uses one sandboxed, temporary WebKitGTK context per interactive tab. The trusted address display follows the committed origin. Native loading and Find events update the relevant controls. Closing a tab drops its view and cancels its relay. The helper owns no persistent background service.
+
+In a public session, WebKit handles a direct attachment on the existing connection. A native chooser supplies the destination. Verification runs off the UI thread in bounded chunks. Cancellation revokes the pending save before publication. Only a verified descriptor can be linked to a new name. A tab owns its current transfer and releases it on close. See the [security boundary](security.md#browser-and-writing-boundary).
 
 The right-click writing action reads supported plain controls in an isolated WebKit world. The trusted toolbar reviews the selected text and owns provider choice. The original field and value stay in the renderer for revision checks. The edit rechecks focus, URL, selection and field contents before inserting plain text with native Undo. A changed target keeps the suggestion available to copy. Markdown uses its own offline editor transaction.
 

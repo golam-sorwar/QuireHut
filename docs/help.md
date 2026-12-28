@@ -568,10 +568,18 @@ Open **Browser** from Home or All tools. The separate window starts on a local n
 Press Enter and check the destination. Remove private details before continuing.
 
 - **Reader Mode** shows text and links from public HTTPS pages without site scripts, cookies or external images.
-- **Open in default browser** uses that browser’s own sign-ins and privacy settings. QuireHut does not transfer your cookies. Use this option for downloads, meetings, sign-ins and complex attachment forms.
+- **Open in default browser** uses that browser’s own sign-ins and privacy settings. QuireHut does not transfer your cookies. Use this option for unsupported downloads, meetings, sign-ins and complex attachment forms.
 - **Browse** appears for eligible HTTPS sites in the optional Linux preview. It runs JavaScript and uses temporary cookies and site storage in a separate session for each tab. Sites may contact other services. Interactive browsing on macOS and Windows, real account sign-ins and website compatibility remain unverified.
 
 In the Linux preview, a simple file input on a public page can open a system picker. Confirm the site before choosing **Share with site**. A page may send the file immediately. Embedded forms and local project pages cannot use this picker. QuireHut does not submit a message for you.
+
+### Save a download in the Linux preview
+
+In **Browse**, click a direct link that the site sends as an attachment. Check the site in the save dialog, choose a new name in a local folder and select **Save copy**. An existing file is never replaced. Saved copies stay on disk even after you close a private tab.
+
+Select the download indicator to open **Resources**. You can check progress, cancel or switch tabs while the transfer continues. **Saved** means Browser read the file back and checked its size. It does not mean the file is safe to open. To retry a failed transfer, click the link again. Try a different name or local folder if saving fails.
+
+Use **Open in default browser** if no dialog appears. Redirects, generated links, embedded frames, Reader Mode and local development tabs cannot start a download here.
 
 ### Tabs and bookmarks
 
@@ -605,7 +613,7 @@ Only inactive Reader Mode pages with safe reload addresses can unload automatica
 
 ### Test a local project on Linux
 
-This developer preview is off in standard builds. It requires the **project-preview** build option, WebKitGTK sandbox support, Bubblewrap and xdg-dbus-proxy. If you only see **Open in default browser**, use that option for your project.
+This developer preview is off in standard builds. It requires the **project-preview** build option, WebKitGTK 2.40 or later with sandbox support, Bubblewrap and xdg-dbus-proxy. If you only see **Open in default browser**, use that option for your project.
 
 1. Run a trusted local HTTP project. Its first page must be HTML and each response must include the header `QuireHut-Project: allow`. To try the included development fixture, run `python3 scripts/browser-fixture.py` from the source folder.
 2. Enter the printed address in a normal Browser tab. Check the project and port before choosing **Open isolated session**. This sends the first request. The page can run scripts and make requests to that project.
