@@ -214,3 +214,10 @@ The [everyday page](limits.md) lists the limits people meet. This one names ever
 | Digits of a number in Excel: 15 | format limit | `crates/convert/src/values.rs` `whole.len() + part.len() > 15` | Longer ones stay text, so none is rounded |
 | Name of a sheet in Excel: 31 letters | format limit | `crates/convert/src/ooxml.rs` `.take(31)` | Excel refuses more |
 | Sentences compared with each other: 3,000 | safety measure | `crates/convert/src/digest.rs` `const COMPARED: usize = 3000` | Longer documents are compared by an even spread, and the result says so |
+
+## Browser preview
+
+- `apps/desktop/src-tauri/src/browser/reader.rs` accepts a 4,096-byte public URL, at most 64 public DNS results and a 1 MiB source. The reader bounds HTML complexity and rebuilt output. DNS, connection and request deadlines are 5, 7 and 20 seconds.
+- `apps/desktop/src-tauri/src/browser/library.rs` bounds the bookmark file and toolbar input from disk to 256 KiB. Optional history retains up to 100 distinct addresses in memory. `readers.rs` retains up to 20 eligible closed addresses for this session.
+- `apps/desktop/src-tauri/src/browser/writing.rs` bounds selections to 16,384 UTF-16 units, model names to 128 ASCII bytes and complete replies to 512 KiB with at most 32,768 UTF-16 units of suggestion text. Local connect and response deadlines are 2 and 60 seconds. There are no automatic retries.
+- `apps/desktop/src-tauri/src/features.rs` uses a fixed 512-byte header and a bounded 64 KiB local record. Practice notes are compared with the embedded text before use.

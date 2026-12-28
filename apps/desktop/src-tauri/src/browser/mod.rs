@@ -1,0 +1,796 @@
+//! System webviews in a separate process. Only the trusted toolbar receives IPC.
+//! Online documents are rebuilt from inert text in a script-free view.
+mod address;
+mod editor;
+mod library;
+mod navigation;
+mod reader;
+mod readers;
+mod writing;
+use navigation::{Navigation, Request};
+use std::borrow::Cow;
+use std::io::{BufRead, Read};
+use tao::{
+    dpi::LogicalSize,
+    event::{Event, WindowEvent},
+    event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
+    platform::run_return::EventLoopExtRunReturn,
+    window::{Window, WindowBuilder},
+};
+use wry::{http, NewWindowResponse, PermissionResponse, WebView, WebViewBuilder};
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Page {
+    Admin,
+    Student,
+    Guide,
+    Web,
+}
+const PAGES: [Page; 3] = [Page::Admin, Page::Student, Page::Guide];
+const BAR: u32 = 112;
+
+impl Page {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Admin => "Admin",
+            Self::Student => "Student",
+            Self::Guide => "Guide",
+            Self::Web => "Web",
+        }
+    }
+}
+
+enum Action {
+    Writing(editor::Event),
+    Navigate(Request),
+    Open(Page),
+    Close(Page),
+    Ready,
+    Reader(readers::Command),
+    Reload,
+    Resources,
+    Protect,
+    Unload,
+    Focus,
+    Edited(Page, bool),
+    KeepDraft,
+    DiscardDraft,
+    Exit,
+}
+
+fn command(s: &str) -> Option<Action> {
+    Some(match s {
+        "ready" => Action::Ready,
+        "keep-draft" => Action::KeepDraft,
+        "discard-draft" => Action::DiscardDraft,
+        "reload" => Action::Reload,
+        "resources" => Action::Resources,
+        "protect" => Action::Protect,
+        "unload" => Action::Unload,
+        "Admin" => Action::Open(Page::Admin),
+        "Student" => Action::Open(Page::Student),
+        "Guide" => Action::Open(Page::Guide),
+        "close-Admin" => Action::Close(Page::Admin),
+        "close-Student" => Action::Close(Page::Student),
+        "close-Guide" => Action::Close(Page::Guide),
+        _ => {
+            return editor::command(s)
+                .map(Action::Writing)
+                .or_else(|| navigation::parse(s).map(Action::Navigate))
+                .or_else(|| readers::parse(s).map(Action::Reader))
+        }
+    })
+}
+
+struct Tabs<V> {
+    views: [Option<V>; 3],
+    readers: readers::Readers<V>,
+    library_open: bool,
+    dirty: [bool; 2],
+    dialog: bool,
+    selected: Option<Page>,
+    resources: bool,
+    keep_guide: bool,
+    unloaded: bool,
+}
+
+impl<V> Default for Tabs<V> {
+    fn default() -> Self {
+        Self {
+            views: [None, None, None],
+            readers: Default::default(),
+            library_open: false,
+            dirty: [false; 2],
+            dialog: false,
+            selected: None,
+            resources: false,
+            keep_guide: false,
+            unloaded: false,
+        }
+    }
+}
+
+impl<V> Tabs<V> {
+    fn prompt(&self, action: &Action) -> Option<&'static str> {
+        match action {
+            Action::Exit => Some(if self.dirty.contains(&true) { "all" } else { "window" }),
+            Action::Close(page) if self.dirty.get(*page as usize) == Some(&true) => Some("tab"),
+            Action::Reload if self.selected.and_then(|page| self.dirty.get(page as usize)) == Some(&true) => {
+                Some("reload")
+            }
+            _ => None,
+        }
+    }
+    fn view(&self, page: Page) -> Option<&V> {
+        if page == Page::Web {
+            self.readers.active().view.as_ref()
+        } else {
+            self.views[page as usize].as_ref()
+        }
+    }
+    fn select(&mut self, page: Page, create: impl FnOnce() -> Result<V>) -> Result<()> {
+        let view = &mut self.views[page as usize];
+        if view.is_none() {
+            *view = Some(create()?);
+        }
+        if page == Page::Guide {
+            self.unloaded = false;
+        }
+        self.library_open = false;
+        self.selected = Some(page);
+        self.resources = false;
+        Ok(())
+    }
+
+    fn close(&mut self, page: Page) {
+        if let Some(flag) = self.dirty.get_mut(page as usize) {
+            *flag = false;
+        }
+        self.views[page as usize] = None;
+        if self.selected == Some(page) {
+            self.reveal();
+        }
+        if page == Page::Guide {
+            self.keep_guide = false;
+            self.unloaded = false;
+        }
+    }
+
+    // Only the static guide is safe to recreate. Opening Resources never makes
+    // the selected tab eligible, even if its native view is temporarily hidden.
+    fn can_unload(&self) -> bool {
+        self.views[Page::Guide as usize].is_some() && self.selected != Some(Page::Guide) && !self.keep_guide
+    }
+
+    fn unload(&mut self) {
+        if self.resources && self.can_unload() {
+            self.views[Page::Guide as usize] = None;
+            self.unloaded = true;
+        }
+    }
+
+    fn title(&self) -> String {
+        let name = if self.resources {
+            "Resources"
+        } else if self.library_open {
+            "Library"
+        } else {
+            self.selected.map(Page::name).unwrap_or("New tab")
+        };
+        let loaded =
+            self.views.iter().flatten().count() + self.readers.slots.iter().filter(|t| t.view.is_some()).count();
+        let unloaded = usize::from(self.unloaded)
+            + self
+                .readers
+                .slots
+                .iter()
+                .filter(|t| t.view.is_none() && t.url().is_some())
+                .count();
+        format!("QuireHut Browser · {name} · {loaded} loaded · {unloaded} unloaded")
+    }
+
+    fn snapshot(&self) -> serde_json::Value {
+        serde_json::json!({
+            "active": self.selected.map(Page::name),
+            "readers": self.readers.describe(self.in_reader()),
+            "canReopen": self.readers.can_reopen()&&!self.private(),
+            "libraryOpen":self.library_open,
+            "zoom":self.readers.active().zoom,
+            "resources": self.resources,
+            "loaded": PAGES.iter().filter(|&&p| self.views[p as usize].is_some()).map(|p| p.name()).collect::<Vec<_>>(),
+            "unloaded": self.unloaded,
+            "protected": self.keep_guide,
+            "eligible": self.can_unload()
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Document {
+    Toolbar,
+    Fixture(Page),
+}
+
+impl Document {
+    fn uri(self) -> &'static str {
+        match self {
+            Self::Toolbar => "qhcontrols://localhost/browser",
+            Self::Fixture(Page::Guide) => "qhfixture://localhost/guide",
+            Self::Fixture(_) => "qhfixture://localhost/app",
+        }
+    }
+
+    fn permits(self, url: &str) -> bool {
+        // WebView2 maps the local protocol to a synthetic origin.
+        #[cfg(windows)]
+        if url == format!("http://{}", self.uri().replace("://", ".")) {
+            return true;
+        }
+        self.uri() == url
+    }
+
+    fn serve(self, request: &http::Request<Vec<u8>>) -> http::Response<Cow<'static, [u8]>> {
+        if request.method() != http::Method::GET || request.uri() != self.uri() {
+            let mut denied = http::Response::default();
+            *denied.status_mut() = http::StatusCode::FORBIDDEN;
+            return denied;
+        }
+        let content: Cow<'static, [u8]> = match self {
+            Self::Toolbar => Cow::Owned(
+                include_str!("controls.html")
+                    .replace("<!--WRITING-->", include_str!("writing.html"))
+                    .into_bytes(),
+            ),
+            Self::Fixture(Page::Guide) => Cow::Borrowed(include_bytes!("guide.html")),
+            Self::Fixture(role) => Cow::Owned(include_str!("app.html").replace("@ROLE@", role.name()).into_bytes()),
+        };
+        let mut response = http::Response::new(content);
+        let headers = response.headers_mut();
+        headers.insert(
+            http::header::CONTENT_TYPE,
+            http::HeaderValue::from_static("text/html; charset=utf-8"),
+        );
+        headers.insert(http::header::CACHE_CONTROL, http::HeaderValue::from_static("no-store"));
+        headers.insert(http::header::CONTENT_SECURITY_POLICY, http::HeaderValue::from_static(
+            "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'; connect-src 'none'; worker-src 'none'"
+        ));
+        response
+    }
+}
+
+// GTK does not expose a cookie jar to custom schemes. Give the immutable
+// fixture a shared, reserved base origin without ever fetching that URL.
+#[cfg(target_os = "linux")]
+fn campus(view: &WebView, role: Page) {
+    use webkit2gtk::WebViewExt;
+    use wry::WebViewExtUnix;
+    view.webview().load_html(
+        &include_str!("app.html").replace("@ROLE@", role.name()),
+        Some("https://campus.invalid/app"),
+    );
+}
+
+struct Host {
+    window: Window,
+    #[cfg(target_os = "linux")]
+    header: gtk::Box,
+    #[cfg(target_os = "linux")]
+    body: gtk::Box,
+    #[cfg(windows)]
+    profiles: tempfile::TempDir,
+}
+
+impl Host {
+    fn new(window: Window) -> Result<Self> {
+        #[cfg(target_os = "linux")]
+        {
+            use gtk::prelude::*;
+            use tao::platform::unix::WindowExtUnix;
+            let root = window.default_vbox().ok_or("Missing window container")?;
+            let header = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            let body = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            root.pack_start(&header, true, true, 0);
+            root.pack_start(&body, true, true, 0);
+            header.show();
+            Ok(Self { window, header, body })
+        }
+        #[cfg(not(target_os = "linux"))]
+        Ok(Self {
+            window,
+            #[cfg(windows)]
+            profiles: tempfile::tempdir()?,
+        })
+    }
+
+    fn view(&self, document: Document, proxy: Option<EventLoopProxy<Action>>) -> Result<WebView> {
+        self.build(document, proxy, None)
+    }
+
+    fn build(
+        &self,
+        document: Document,
+        proxy: Option<EventLoopProxy<Action>>,
+        page: Option<(String, u64)>,
+    ) -> Result<WebView> {
+        #[cfg(windows)]
+        let mut context = {
+            let id = match document {
+                Document::Toolbar => "Toolbar",
+                Document::Fixture(p) => p.name(),
+            };
+            wry::WebContext::new(Some(self.profiles.path().join(id)))
+        };
+        #[cfg(windows)]
+        let builder = {
+            use wry::WebViewBuilderExtWindows;
+            // Do not inherit the framework's default switch disabling SmartScreen.
+            WebViewBuilder::new_with_web_context(&mut context).with_additional_browser_args("")
+        };
+        #[cfg(not(windows))]
+        let builder = WebViewBuilder::new();
+        let scheme = match document {
+            Document::Toolbar => "qhcontrols",
+            Document::Fixture(_) => "qhfixture",
+        };
+        let mut builder = builder
+            .with_incognito(true)
+            .with_devtools(false)
+            .with_clipboard(false)
+            .with_general_autofill_enabled(false)
+            .with_drag_drop_handler(|_| true)
+            .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
+            .with_permission_handler(|_| PermissionResponse::Deny)
+            .with_download_started_handler(|_, _| false);
+        let navigation = proxy.clone();
+        let permits = move |url: String| {
+            if let Document::Fixture(role @ (Page::Admin | Page::Student)) = document {
+                if matches!(url.as_str(), "qh-rewrite://changed/" | "qh-rewrite://restored/") {
+                    if let Some(channel) = &navigation {
+                        let _ = channel.send_event(Action::Edited(role, url == "qh-rewrite://changed/"));
+                    }
+                    return false;
+                }
+                if url == "qh-rewrite://selection/" {
+                    if let Some(channel) = &navigation {
+                        let _ = channel.send_event(Action::Writing(editor::Event::Review(role)));
+                    }
+                    return false;
+                }
+                #[cfg(target_os = "linux")]
+                return url == "about:blank" || url == "https://campus.invalid/app";
+            }
+            document.permits(&url)
+        };
+        if let Document::Fixture(role @ (Page::Admin | Page::Student)) = document {
+            if let Some(channel) = proxy.clone() {
+                builder = builder.with_on_page_load_handler(move |event, _| {
+                    if matches!(event, wry::PageLoadEvent::Finished) {
+                        let _ = channel.send_event(Action::Writing(editor::Event::Loaded(role)));
+                    }
+                });
+            }
+        }
+        #[cfg(target_os = "linux")]
+        if let Document::Fixture(role @ (Page::Admin | Page::Student)) = document {
+            use wry::WebViewBuilderExtUnix;
+            let view = builder.with_navigation_handler(permits).build_gtk(&self.body)?;
+            campus(&view, role);
+            return Ok(view);
+        }
+        if let Some((html, id)) = page {
+            let channel = proxy.ok_or("Missing navigation channel")?;
+            builder = builder
+                .with_javascript_disabled()
+                .with_navigation_handler(move |url| {
+                    if url.starts_with("qh-reader://open/?url=") && url.len() <= 16384 {
+                        let _ = channel.send_event(Action::Navigate(Request::Follow(id, url.clone())));
+                    }
+                    url == "about:blank"
+                })
+                .with_html(html);
+        } else {
+            builder = builder
+                .with_navigation_handler(permits)
+                .with_custom_protocol(scheme.into(), move |_, request| document.serve(&request))
+                .with_url(document.uri());
+            if let (Document::Toolbar, Some(proxy)) = (document, proxy) {
+                builder = builder.with_ipc_handler(move |request| {
+                    if document.permits(&request.uri().to_string()) {
+                        if let Some(action) = command(request.body()) {
+                            let _ = proxy.send_event(action);
+                        }
+                    }
+                });
+            }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            use wry::WebViewBuilderExtUnix;
+            Ok(builder.build_gtk(match document {
+                Document::Toolbar => &self.header,
+                Document::Fixture(_) => &self.body,
+            })?)
+        }
+        #[cfg(not(target_os = "linux"))]
+        Ok(builder.build_as_child(&self.window)?)
+    }
+
+    fn layout(&self, toolbar: &WebView, tabs: &Tabs<WebView>) -> Result<()> {
+        let current = tabs
+            .selected
+            .filter(|_| !tabs.resources && !tabs.library_open && !tabs.dialog);
+        let foreground = tabs.readers.active().id;
+        for tab in &tabs.readers.slots {
+            if let Some(view) = &tab.view {
+                view.set_visible(current == Some(Page::Web) && tab.id == foreground)?;
+            }
+        }
+        for page in PAGES {
+            if let Some(view) = &tabs.views[page as usize] {
+                view.set_visible(current == Some(page))?;
+            }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            use gtk::prelude::*;
+            use tao::platform::unix::WindowExtUnix;
+            let root = self.window.default_vbox().ok_or("Missing window container")?;
+            root.set_child_expand(&self.header, current.is_none());
+            self.header.set_height_request(BAR as i32);
+            self.body.set_visible(current.is_some());
+            let _ = toolbar;
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let size = self.window.inner_size().to_logical::<u32>(self.window.scale_factor());
+            let bounds = |y, height| wry::Rect {
+                position: tao::dpi::LogicalPosition::new(0, y).into(),
+                size: LogicalSize::new(size.width.max(1), height).into(),
+            };
+            toolbar.set_bounds(bounds(0, if current.is_some() { BAR } else { size.height.max(1) }))?;
+            if let Some(view) = current.and_then(|page| tabs.view(page)) {
+                view.set_bounds(bounds(BAR, size.height.saturating_sub(BAR).max(1)))?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn listen(proxy: EventLoopProxy<Action>) -> std::io::Result<()> {
+    std::thread::Builder::new().name("owner".into()).spawn(move || {
+        let mut input = std::io::stdin().lock();
+        let mut line = String::new();
+        loop {
+            line.clear();
+            if !matches!(input.by_ref().take(16).read_line(&mut line), Ok(1..)) {
+                // Close on an explicit stop, a broken pipe or loss of the owner.
+                let _ = proxy.send_event(Action::Exit);
+                return;
+            }
+            let action = match line.as_str() {
+                "focus\n" => Action::Focus,
+                "writing-on\n" => Action::Writing(editor::Event::Enable(true)),
+                "writing-off\n" => Action::Writing(editor::Event::Enable(false)),
+                _ => Action::Exit,
+            };
+            if proxy.send_event(action).is_err() {
+                return;
+            }
+        }
+    })?;
+    Ok(())
+}
+
+pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
+    let mut library = library::Library::new(root);
+    let mut events = EventLoopBuilder::<Action>::with_user_event().build();
+    let host = Host::new(
+        WindowBuilder::new()
+            .with_title("QuireHut Browser")
+            .with_inner_size(LogicalSize::new(1024, 700))
+            .with_min_inner_size(LogicalSize::new(560, 400))
+            .build(&events)?,
+    )?;
+    let toolbar = host.view(Document::Toolbar, Some(events.create_proxy()))?;
+    let mut tabs = Tabs::default();
+    host.layout(&toolbar, &tabs)?;
+    listen(events.create_proxy())?;
+    let mut started = false;
+    let mut pending: Option<Action> = None;
+    let proxy = events.create_proxy();
+    let mut nav = Navigation::default();
+    let mut editor = editor::Editor::default();
+    // Return so that the views are dropped before the host and its profile directory.
+    events.run_return(|event, _, flow| {
+        *flow = ControlFlow::Wait;
+        // A parent shutdown must always end the helper. Normal window close,
+        // reload and tab close go through one trusted, cancellable draft prompt.
+        let action = match event {
+            Event::WindowEvent {
+                event: WindowEvent::CloseRequested,
+                ..
+            } if started => Action::Exit,
+            Event::WindowEvent {
+                event: WindowEvent::CloseRequested,
+                ..
+            }
+            | Event::UserEvent(Action::Exit) => {
+                *flow = ControlFlow::Exit;
+                return;
+            }
+            Event::WindowEvent {
+                event: WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. },
+                ..
+            } => {
+                let _ = host.layout(&toolbar, &tabs);
+                return;
+            }
+            Event::UserEvent(Action::Edited(role, dirty)) => {
+                if tabs.view(role).is_some() {
+                    tabs.dirty[role as usize] = dirty;
+                }
+                return;
+            }
+            Event::UserEvent(Action::KeepDraft) => {
+                pending = None;
+                tabs.dialog = false;
+                let _ = host.layout(&toolbar, &tabs);
+                return;
+            }
+            Event::UserEvent(action) => action,
+            _ => return,
+        };
+        let action = if matches!(action, Action::DiscardDraft) {
+            let Some(confirmed) = pending.take() else { return };
+            tabs.dialog = false;
+            if matches!(confirmed, Action::Exit) {
+                *flow = ControlFlow::Exit;
+                return;
+            }
+            confirmed
+        } else {
+            if tabs.dialog
+                && !matches!(
+                    action,
+                    Action::Writing(editor::Event::Enable(_) | editor::Event::Loaded(_) | editor::Event::Result(..))
+                        | Action::Navigate(Request::Finished(..))
+                )
+            {
+                return;
+            }
+            if let Some(mode) = tabs.prompt(&action) {
+                tabs.dialog = true;
+                if host.layout(&toolbar, &tabs).is_err()
+                    || toolbar
+                        .evaluate_script(&format!("window.checkDraft('{mode}')"))
+                        .is_err()
+                {
+                    tabs.dialog = false;
+                    let _ = host.layout(&toolbar, &tabs);
+                } else {
+                    pending = Some(action);
+                }
+                return;
+            }
+            action
+        };
+        if matches!(&action,Action::Navigate(req) if nav.stale(req,&tabs)) {
+            return;
+        }
+        let mut failed = false;
+        let ready = matches!(action, Action::Ready);
+        let restore_focus = matches!(action, Action::Writing(editor::Event::Finish(_)));
+        if !matches!(action, Action::Writing(_) | Action::Focus | Action::Ready) {
+            editor.reset(&toolbar);
+        }
+        let interrupts = match &action {
+            Action::Reader(readers::Command::Tab(op, id)) => {
+                matches!(*op, "select-tab" | "duplicate-tab")
+                    || (*op == "close-tab" && tabs.in_reader() && tabs.readers.active().id == *id)
+            }
+            Action::Close(p) => tabs.selected == Some(*p),
+            Action::Reader(_) | Action::Open(_) | Action::Resources | Action::Reload => true,
+            _ => false,
+        };
+        if interrupts {
+            if nav.reviewing() && tabs.selected.is_none() && !tabs.resources && !tabs.library_open {
+                tabs.reveal();
+            }
+            nav.cancel();
+        }
+        match action {
+            Action::Writing(editor::Event::Generate(_))
+                if tabs.library_open || (editor.target.is_none() && tabs.private()) =>
+            {
+                return
+            }
+            Action::Writing(event) => {
+                if !editor.handle(event, &mut tabs, &toolbar, &proxy) {
+                    return;
+                }
+            }
+            Action::Navigate(req) => nav.handle(req, &mut tabs, &mut library, &proxy, |html, id| {
+                host.build(Document::Fixture(Page::Web), Some(proxy.clone()), Some((html, id)))
+            }),
+            Action::Reader(cmd) => nav.controls(cmd, &mut tabs, &mut library),
+            Action::Reload if tabs.selected == Some(Page::Web) => nav.reload(&mut tabs),
+            Action::Open(p) => {
+                failed = tabs
+                    .select(p, || host.view(Document::Fixture(p), Some(proxy.clone())))
+                    .is_err()
+            }
+            Action::Close(p) => tabs.close(p),
+            #[cfg(target_os = "linux")]
+            Action::Reload if matches!(tabs.selected, Some(Page::Admin | Page::Student)) => {
+                if let Some(role) = tabs.selected {
+                    if let Some(view) = &tabs.views[role as usize] {
+                        campus(view, role);
+                        tabs.dirty[role as usize] = false;
+                    }
+                }
+            }
+            Action::Reload => {
+                if let Some(view) = tabs.selected.and_then(|p| tabs.view(p)) {
+                    failed = view.reload().is_err();
+                    if !failed {
+                        if let Some(flag) = tabs.selected.and_then(|p| tabs.dirty.get_mut(p as usize)) {
+                            *flag = false;
+                        }
+                    }
+                }
+            }
+            Action::Resources => {
+                tabs.library_open = false;
+                tabs.resources = !tabs.resources;
+            }
+            Action::Protect => tabs.keep_guide = !tabs.keep_guide,
+            Action::Unload => tabs.unload(),
+            Action::Focus => {
+                host.window.set_minimized(false);
+                host.window.set_focus();
+                return;
+            }
+            Action::Edited(..) | Action::Ready | Action::Exit | Action::KeepDraft | Action::DiscardDraft => {}
+        }
+        if host.layout(&toolbar, &tabs).is_err() {
+            *flow = ControlFlow::Exit;
+            return;
+        }
+        host.window.set_title(&tabs.title());
+        let mut snapshot = tabs.snapshot();
+        if let Some(page) = editor.target {
+            // Show the source role and its trusted address behind the review.
+            snapshot["active"] = page.name().into();
+            snapshot["readers"] = tabs.readers.describe(false).into();
+        }
+        snapshot["nav"] = nav.snapshot(&tabs);
+        let private = tabs.private() && editor.target.is_none();
+        snapshot["library"] = if private {
+            serde_json::json!({"bookmarks":[],"history":[],"available":false,"saved":false,"recording":false})
+        } else {
+            library.snapshot(if tabs.selected == Some(Page::Web) {
+                tabs.readers.active().url()
+            } else {
+                None
+            })
+        };
+        snapshot["writing"] = (editor.enabled && !private).into();
+        snapshot["ollama"] = (editor.enabled && !private).into();
+        if toolbar
+            .evaluate_script(&format!("render({snapshot}, {failed})"))
+            .is_err()
+        {
+            *flow = ControlFlow::Exit;
+        } else if let Some(selection) = editor.selection.take() {
+            let _ = toolbar.focus();
+            let _ = toolbar.evaluate_script(&format!("window.rewriteSelection({selection})"));
+        } else if restore_focus {
+            if let Some(view) = tabs.selected.and_then(|page| tabs.view(page)) {
+                let _ = view.focus();
+                let _ = view.evaluate_script("document.getElementById('draft')?.focus()");
+            }
+        } else if !started && ready {
+            started = true;
+            println!("ready");
+        }
+    });
+    nav.cancel();
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::rc::Rc;
+
+    #[test]
+    fn closing_or_reloading_checks_the_right_draft() {
+        let mut tabs = Tabs::default();
+        tabs.select(Page::Admin, || Ok(())).unwrap();
+        tabs.dirty[0] = true;
+        assert_eq!(tabs.prompt(&Action::Reload), Some("reload"));
+        tabs.select(Page::Student, || Ok(())).unwrap();
+        assert_eq!(tabs.prompt(&Action::Reload), None);
+        assert_eq!(tabs.prompt(&Action::Close(Page::Student)), None);
+        assert_eq!(tabs.prompt(&Action::Close(Page::Admin)), Some("tab"));
+        assert_eq!(tabs.prompt(&Action::Exit), Some("all"));
+        tabs.close(Page::Admin);
+        assert_eq!(tabs.prompt(&Action::Exit), Some("window"));
+    }
+
+    #[test]
+    fn only_a_background_guide_can_be_released_and_its_view_is_recreated_on_demand() {
+        let mut tabs = Tabs::default();
+        for p in [Page::Admin, Page::Student, Page::Guide] {
+            tabs.select(p, || Ok(Rc::new(p))).unwrap();
+        }
+        let guide = Rc::downgrade(tabs.views[2].as_ref().unwrap());
+        tabs.resources = true;
+        tabs.unload();
+        assert!(guide.upgrade().is_some());
+        tabs.select(Page::Student, || panic!("existing view")).unwrap();
+        tabs.unload();
+        assert!(guide.upgrade().is_some());
+        tabs.keep_guide = true;
+        tabs.resources = true;
+        tabs.unload();
+        assert!(guide.upgrade().is_some());
+        tabs.keep_guide = false;
+        tabs.unload();
+        assert!(guide.upgrade().is_none());
+        assert_eq!(tabs.snapshot()["loaded"], serde_json::json!(["Admin", "Student"]));
+        assert!(tabs.unloaded);
+        assert_eq!(tabs.title(), "QuireHut Browser · Resources · 2 loaded · 1 unloaded");
+        assert!(tabs.select(Page::Guide, || Err("engine unavailable".into())).is_err());
+        assert!(tabs.unloaded);
+        assert_eq!(tabs.selected, Some(Page::Student));
+        tabs.select(Page::Guide, || Ok(Rc::new(Page::Guide))).unwrap();
+        assert!(!tabs.unloaded);
+        assert!(!tabs.resources);
+        tabs.close(Page::Guide);
+        assert_eq!(tabs.selected, None);
+        assert!(!tabs.can_unload());
+    }
+
+    #[test]
+    fn pages_and_controls_cannot_be_substituted_or_fetch_arbitrary_addresses() {
+        let doc = Document::Fixture(Page::Admin);
+        let path = doc.uri();
+        assert_eq!(Document::Fixture(Page::Student).uri(), path);
+        for url in [
+            "https://example.org",
+            "http://127.0.0.1:8080/",
+            "ipc://localhost/call",
+            "tauri://localhost",
+            "qhfixture://localhost/app?x",
+            "qhfixture://localhost/app/other",
+            "qhfixture://localhost@elsewhere/app",
+            Document::Toolbar.uri(),
+        ] {
+            assert!(!doc.permits(url));
+            let forbidden = http::Request::get(url).body(vec![]).unwrap();
+            assert_eq!(doc.serve(&forbidden).status(), http::StatusCode::FORBIDDEN);
+        }
+        // File URLs lack an HTTP authority, and fragments disappear before a
+        // request is formed. They must be refused at the navigation boundary.
+        for url in ["file:///tmp/test", "qhfixture://localhost/app#x"] {
+            assert!(!doc.permits(url));
+        }
+        let post = http::Request::post(path).body(vec![]).unwrap();
+        assert_eq!(doc.serve(&post).status(), http::StatusCode::FORBIDDEN);
+        let request = http::Request::get(path).body(vec![]).unwrap();
+        let response = doc.serve(&request);
+        assert!(response.status().is_success());
+        assert!(response.headers()[http::header::CONTENT_SECURITY_POLICY]
+            .to_str()
+            .unwrap()
+            .contains("connect-src 'none'"));
+        assert!(!Document::Toolbar.permits(path));
+        assert!(!String::from_utf8_lossy(response.body()).contains("ipc"));
+        for invalid in ["exit", "open", "focus", "Admin\n", "Admin 2", path, "launch", "file"] {
+            assert!(command(invalid).is_none());
+        }
+    }
+}

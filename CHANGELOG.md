@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Open Browser in a separate window. Compare two built-in practice sessions, unload the guide and review a destination before reading a public page.
+- Enable Writing Assistant in Settings. Select a passage in a Browser draft or practice reply, right-click and choose Rephrase. Review, regenerate or edit a suggestion before replacing text. Use the offline example or a trusted local Ollama model. Markdown source offers offline rewrites.
+
 ## 1.2.0 · Reading and next steps
 
 - See a quick preview while scanned PDF pages sharpen. The reader draws the visible area first and prepares more of the page in the direction you scroll.

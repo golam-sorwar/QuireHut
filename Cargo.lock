@@ -1511,6 +1511,7 @@ dependencies = [
  "cssparser",
  "foldhash",
  "html5ever",
+ "memchr",
  "precomputed-hash",
  "selectors",
  "tendril",
@@ -4888,14 +4889,18 @@ name = "quirehut-desktop"
 version = "1.2.0"
 dependencies = [
  "arboard",
+ "dom_query",
  "ff-broker",
  "ff-core",
  "flate2",
+ "gtk",
  "libc",
  "memmap2",
  "reqwest",
+ "rustls",
  "serde",
  "serde_json",
+ "tao",
  "tar",
  "tauri",
  "tauri-build",
@@ -4905,6 +4910,8 @@ dependencies = [
  "tauri-plugin-updater",
  "tempfile",
  "tokio",
+ "webkit2gtk",
+ "wry",
 ]
 
 [[package]]

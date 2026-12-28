@@ -1,0 +1,473 @@
+//! A single, explicitly approved HTTPS read. The engine receives a new inert
+//! document. It never navigates to the source or sees its response headers.
+use dom_query::{Document, NodeRef};
+use reqwest::{header, Client};
+use std::net::{IpAddr, SocketAddr};
+use std::time::Duration;
+use tauri::Url;
+
+// Bound the HTML parser's input, nesting, and expansion from relative links.
+const MAX_BYTES: usize = 1024 * 1024;
+const MAX_TAGS: usize = 8192;
+const TOO_LARGE: &str = "This page is too large or complex for text view.";
+const UNSUPPORTED: &str = "Text view supports UTF-8 web pages and plain text.";
+const BLOCKED: &str = "Choose a public HTTPS address without credentials or a custom port.";
+const UNAVAILABLE: &str = "Could not reach this site securely. Check the address and your connection.";
+
+pub fn allowed(url: &Url) -> bool {
+    if url.scheme() != "https"
+        || url.port().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.as_str().len() > 4096
+    {
+        return false;
+    }
+    let Some(domain) = url.domain() else {
+        return false;
+    };
+    let Some((_, suffix)) = domain.rsplit_once('.') else {
+        return false;
+    };
+    domain.len() <= 253
+        && domain.split('.').all(|label| {
+            (1..=63).contains(&label.len())
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+        && suffix.len() >= 2
+        && !matches!(
+            suffix,
+            "localhost"
+                | "local"
+                | "home"
+                | "lan"
+                | "internal"
+                | "corp"
+                | "localdomain"
+                | "intranet"
+                | "private"
+                | "onion"
+                | "arpa"
+                | "alt"
+                | "invalid"
+                | "test"
+                | "example"
+        )
+        && !url.query_pairs().any(|(key, _)| {
+            matches!(
+                key.to_ascii_lowercase().as_str(),
+                "token"
+                    | "access_token"
+                    | "id_token"
+                    | "refresh_token"
+                    | "api_key"
+                    | "apikey"
+                    | "key"
+                    | "password"
+                    | "secret"
+                    | "authorization"
+                    | "code"
+                    | "signature"
+                    | "session"
+            )
+        })
+}
+
+// Conservatively exclude special-use ranges, including translation, tunnel
+// and documentation space, even if a particular address might be reachable.
+fn public(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => !matches!(
+            v4.octets(),
+            [0 | 10 | 127 | 224..=255, ..]
+                | [100, 64..=127, ..]
+                | [169, 254, ..]
+                | [172, 16..=31, ..]
+                | [192, 168, ..]
+                | [192, 0, 0 | 2, _]
+                | [192, 31, 196, _]
+                | [192, 52, 193, _]
+                | [192, 88, 99, _]
+                | [192, 175, 48, _]
+                | [198, 18 | 19, ..]
+                | [198, 51, 100, _]
+                | [203, 0, 113, _]
+        ),
+        IpAddr::V6(v6) => {
+            let [a, b, c, ..] = v6.segments();
+            (0x2000..=0x3fff).contains(&a)
+                && !matches!(
+                    (a, b, c),
+                    (0x2001, 0..=0x1ff | 0xdb8, _) | (0x2002, _, _) | (0x2620, 0x4f, 0x8000) | (0x3fff, 0..=0xfff, _)
+                )
+        }
+    }
+}
+
+fn destinations(addresses: impl Iterator<Item = SocketAddr>) -> Result<Vec<SocketAddr>, &'static str> {
+    let found: Vec<_> = addresses.take(65).collect();
+    if found.is_empty() || found.len() > 64 || found.iter().any(|a| a.port() != 443 || !public(a.ip())) {
+        return Err(BLOCKED);
+    }
+    Ok(found)
+}
+
+// Even a name mismatch in the HTTP stack must not trigger a second DNS lookup.
+struct NoFallback;
+impl reqwest::dns::Resolve for NoFallback {
+    fn resolve(&self, _: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        Box::pin(async { Err(BLOCKED.into()) })
+    }
+}
+
+pub async fn read(mut url: Url) -> Result<String, &'static str> {
+    if !allowed(&url) {
+        return Err(BLOCKED);
+    }
+    url.set_fragment(None);
+    let domain = url.domain().ok_or(BLOCKED)?;
+    // The final dot avoids searching local DNS suffixes. Resolve exactly once
+    // and pin the approved answers while preserving the original TLS name.
+    let name = format!("{domain}.");
+    let answers = tokio::time::timeout(Duration::from_secs(5), tokio::net::lookup_host((name.as_str(), 443)))
+        .await
+        .map_err(|_| UNAVAILABLE)?
+        .map_err(|_| UNAVAILABLE)?;
+    let addresses = destinations(answers)?;
+    let client = Client::builder()
+        .https_only(true)
+        .no_proxy()
+        .no_gzip()
+        .no_deflate()
+        .no_brotli()
+        .no_zstd()
+        .referer(false)
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .dns_resolver(NoFallback)
+        .resolve_to_addrs(domain, &addresses)
+        .connect_timeout(Duration::from_secs(7))
+        .timeout(Duration::from_secs(20))
+        .build()
+        .map_err(|_| UNAVAILABLE)?;
+    let mut res = client
+        .get(url.clone())
+        .header(header::ACCEPT, "text/html, text/plain")
+        .header(header::ACCEPT_ENCODING, "identity")
+        .send()
+        .await
+        .map_err(|_| UNAVAILABLE)?;
+    if !res.remote_addr().is_some_and(|peer| addresses.contains(&peer)) {
+        return Err(BLOCKED);
+    }
+    if res.status().is_redirection() {
+        let target = res
+            .headers()
+            .get(header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| ticket(&url, s))
+            .ok_or("This site requested a redirect that text view cannot open.")?;
+        return Ok(format!("{START}<h1>Redirect requested</h1><p>This site points to another address. Review it before continuing.</p><a href=\"{target}\">Review destination</a>{END}"));
+    }
+    if res.status() != reqwest::StatusCode::OK {
+        return Err("The site did not return a readable page.");
+    }
+    let plain = plain_text(res.headers())?;
+    if res.content_length().is_some_and(|n| n > MAX_BYTES as u64) {
+        return Err(TOO_LARGE);
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = res.chunk().await.map_err(|_| UNAVAILABLE)? {
+        if chunk.len() > MAX_BYTES - bytes.len() {
+            return Err(TOO_LARGE);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    render(&url, std::str::from_utf8(&bytes).map_err(|_| UNSUPPORTED)?, plain)
+}
+
+fn plain_text(headers: &header::HeaderMap) -> Result<bool, &'static str> {
+    if headers.contains_key(header::CONTENT_DISPOSITION)
+        || headers.contains_key(header::CONTENT_ENCODING)
+        || headers.get_all(header::CONTENT_TYPE).iter().count() != 1
+    {
+        return Err(UNSUPPORTED);
+    }
+    let value = headers[header::CONTENT_TYPE].to_str().map_err(|_| UNSUPPORTED)?;
+    let mut parts = value.split(';').map(str::trim);
+    let mime = parts.next().ok_or(UNSUPPORTED)?;
+    for part in parts {
+        let (key, value) = part.split_once('=').ok_or(UNSUPPORTED)?;
+        if !key.trim().eq_ignore_ascii_case("charset")
+            || !matches!(
+                value.trim().trim_matches('"').to_ascii_lowercase().as_str(),
+                "utf-8" | "us-ascii"
+            )
+        {
+            return Err(UNSUPPORTED);
+        }
+    }
+    match mime.to_ascii_lowercase().as_str() {
+        "text/plain" => Ok(true),
+        "text/html" => Ok(false),
+        _ => Err(UNSUPPORTED),
+    }
+}
+
+const START: &str = r#"<!doctype html><html><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta name="referrer" content="no-referrer"><meta http-equiv="x-dns-prefetch-control" content="off">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root{color-scheme:light dark;--ink:#1b263b;--link:#0d5c36;--paper:#fcfdfc;--soft:#ecf4ef}
+@media(prefers-color-scheme:dark){:root{--ink:#e0eae5;--link:#65e8a4;--paper:#151e22;--soft:#233334}}
+body{margin:0 auto;padding:clamp(16px,5vw,56px);max-width:70ch;font:17px/1.65 system-ui,sans-serif;overflow-wrap:anywhere;color:var(--ink);background:var(--paper)}
+h1,h2,h3,h4,h5,h6{line-height:1.24;letter-spacing:-.02em;margin:1.4em 0 .45em}
+a{color:var(--link);text-underline-offset:.2em}a:focus-visible{outline:2px solid;outline-offset:3px}
+pre,code,blockquote{background:var(--soft);border-radius:6px;white-space:pre-wrap}
+pre,blockquote{padding:1em;margin:1em 0}code{font-size:.9em}table{display:block;overflow:auto;border-collapse:collapse}
+th,td{text-align:start;padding:.4em;border:1px solid var(--soft)}
+</style></head><body><main dir="auto">"#;
+const END: &str = "</main></body></html>";
+
+fn escape(text: &str, out: &mut String) {
+    for ch in text.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            _ => out.push(ch),
+        }
+    }
+}
+
+// Use an inert scheme so even a speculative connection cannot contact a
+// linked site. The native handler blocks navigation and asks for approval.
+fn ticket(base: &Url, href: &str) -> Option<String> {
+    if href.len() > 4096 || href.trim().is_empty() || href.chars().any(char::is_control) {
+        return None;
+    }
+    let dest = base.join(href).ok().filter(allowed)?;
+    let mut link = Url::parse("qh-reader://open/").ok()?;
+    link.query_pairs_mut().append_pair("url", dest.as_str());
+    Some(link.into())
+}
+
+fn append(
+    node: &NodeRef<'_>,
+    base: &Url,
+    out: &mut String,
+    depth: usize,
+    visible: &mut bool,
+) -> Result<(), &'static str> {
+    if depth > 80 || out.len() > MAX_BYTES * 2 {
+        return Err(TOO_LARGE);
+    }
+    if node.is_text() {
+        let text = node.text();
+        *visible |= !text.trim().is_empty();
+        escape(&text, out);
+        return Ok(());
+    }
+    let Some(name) = node.node_name() else { return Ok(()) };
+    let tag = match name.as_ref() {
+        "script" | "style" | "noscript" | "iframe" | "template" | "svg" | "math" | "object" | "embed" | "audio"
+        | "video" | "canvas" | "form" | "textarea" | "select" | "button" => return Ok(()),
+        "a" => {
+            if let Some(link) = node.attr("href").and_then(|href| ticket(base, &href)) {
+                out.push_str("<a href=\"");
+                out.push_str(&link);
+                out.push_str("\">");
+                "a"
+            } else {
+                ""
+            }
+        }
+        "br" | "hr" => {
+            out.push_str(if name.as_ref() == "br" { "<br>" } else { "<hr>" });
+            return Ok(());
+        }
+        tag @ ("h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "p" | "ul" | "ol" | "li" | "strong" | "em" | "b" | "i"
+        | "pre" | "code" | "blockquote" | "table" | "tr" | "th" | "td" | "div") => {
+            out.push('<');
+            out.push_str(tag);
+            out.push('>');
+            tag
+        }
+        _ => "",
+    };
+    for child in node.children_it(false) {
+        append(&child, base, out, depth + 1, visible)?;
+    }
+    if !tag.is_empty() {
+        out.push_str("</");
+        out.push_str(tag);
+        out.push('>');
+    }
+    Ok(())
+}
+
+fn render(base: &Url, text: &str, plain: bool) -> Result<String, &'static str> {
+    if text.len() > MAX_BYTES {
+        return Err(TOO_LARGE);
+    }
+    let mut out = String::from(START);
+    if plain {
+        out.push_str("<pre>");
+        escape(text, &mut out);
+        out.push_str("</pre>");
+    } else {
+        if text.matches('<').count() > MAX_TAGS {
+            return Err(TOO_LARGE);
+        }
+        let doc = Document::from(text);
+        let body = doc.select_single("body");
+        let mut visible = false;
+        append(
+            body.nodes().first().ok_or(UNSUPPORTED)?,
+            base,
+            &mut out,
+            0,
+            &mut visible,
+        )?;
+        if !visible {
+            return Err("This page has no readable text. It may require scripts or sign-in.");
+        }
+    }
+    if out.len() > MAX_BYTES * 2 {
+        return Err(TOO_LARGE);
+    }
+    out.push_str(END);
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn base() -> Url {
+        Url::parse("https://example.org/docs/start").unwrap()
+    }
+
+    #[test]
+    fn only_public_https_names_can_reach_resolution() {
+        assert!(allowed(&base()));
+        for value in [
+            "https://127.1",
+            "https://[::1]",
+            "https://example.org:8443",
+            "https://example.org./",
+            "https://localhost",
+            "https://mail.local",
+            "https://dev.internal",
+            "https://a.home.arpa",
+            "https://user:pass@example.org",
+            "https://example.org/a?access%5ftoken=secret",
+            "http://example.org",
+            "tauri://localhost",
+            "file:///tmp",
+            "javascript:void(0)",
+            "https://8.8.8.8",
+        ] {
+            assert!(!allowed(&Url::parse(value).unwrap()), "{value}");
+        }
+    }
+
+    #[test]
+    fn even_one_private_dns_answer_blocks_the_entire_request() {
+        let good = "1.1.1.1:443".parse::<SocketAddr>().unwrap();
+        assert_eq!(destinations([good].into_iter()).unwrap(), [good]);
+        assert!(public("2606:4700:4700::1111".parse().unwrap()));
+        assert!(destinations(std::iter::empty()).is_err());
+        for address in [
+            "0.0.0.0",
+            "127.0.0.1",
+            "10.0.0.1",
+            "169.254.169.254",
+            "172.20.1.1",
+            "192.168.1.1",
+            "100.64.1.1",
+            "198.18.0.1",
+            "203.0.113.1",
+            "224.0.0.1",
+            "255.255.255.255",
+            "::",
+            "::1",
+            "fe80::1",
+            "fd00::1",
+            "::ffff:7f00:1",
+            "64:ff9b::a00:1",
+            "2001:db8::1",
+            "2002::1",
+        ] {
+            let other = SocketAddr::new(address.parse().unwrap(), 443);
+            assert!(destinations([good, other].into_iter()).is_err(), "{address}");
+        }
+    }
+
+    #[test]
+    fn output_contains_only_inert_links_and_safe_text() {
+        let html = render(
+            &base(),
+            r#"<base href="https://other.example.net"><meta http-equiv="refresh" content="0">
+            <h1 onclick="x()">সবার জন্য</h1><p>&lt;script&gt; text &amp; symbols</p>
+            <script>secret</script><img src="local"><form>secret</form><iframe src="x"></iframe>
+            <a href="javascript:void(0)">Script</a><a href="file:///tmp">File</a><a href="https://127.1/">Local</a>
+            <a href="ref?x=1&amp;y=2" ping="hidden">Next</a>"#,
+            false,
+        )
+        .unwrap();
+        assert!(html.contains("default-src 'none'"));
+        assert!(html.contains("<h1>সবার জন্য</h1>"));
+        assert!(html.contains("&lt;script&gt; text &amp; symbols"));
+        for bad in [
+            "<script",
+            "<img",
+            "<iframe",
+            "onclick",
+            "secret",
+            "refresh",
+            "javascript:",
+            "ping=",
+            "https://",
+        ] {
+            assert!(!html.contains(bad), "{bad}");
+        }
+        let doc = Document::from(html.as_str());
+        let links = doc.select("a");
+        assert_eq!(links.nodes().len(), 1);
+        let link = Url::parse(&links.attr("href").unwrap()).unwrap();
+        assert_eq!(link.scheme(), "qh-reader");
+        assert_eq!(
+            link.query_pairs().next().unwrap().1,
+            "https://example.org/docs/ref?x=1&y=2"
+        );
+        assert!(!render(&base(), "<style>x</style>", true).unwrap().contains("<style>x"));
+    }
+
+    #[test]
+    fn attachments_encodings_and_pathological_documents_fail_closed() {
+        assert!(render(&base(), "<script>text()</script><div> </div>", false).is_err());
+        let mut h = header::HeaderMap::new();
+        assert!(plain_text(&h).is_err());
+        h.insert(header::CONTENT_TYPE, "text/html; charset=UTF-8".parse().unwrap());
+        assert_eq!(plain_text(&h), Ok(false));
+        h.insert(header::CONTENT_ENCODING, "gzip".parse().unwrap());
+        assert!(plain_text(&h).is_err());
+        h.remove(header::CONTENT_ENCODING);
+        h.insert(header::CONTENT_TYPE, "application/pdf".parse().unwrap());
+        assert!(plain_text(&h).is_err());
+        h.insert(header::CONTENT_TYPE, "text/plain".parse().unwrap());
+        assert_eq!(plain_text(&h), Ok(true));
+        h.insert(header::CONTENT_DISPOSITION, "attachment".parse().unwrap());
+        assert!(plain_text(&h).is_err());
+        assert_eq!(render(&base(), &"<div>".repeat(90), false).unwrap_err(), TOO_LARGE);
+        assert_eq!(
+            render(&base(), &"<br>".repeat(MAX_TAGS + 1), false).unwrap_err(),
+            TOO_LARGE
+        );
+    }
+}

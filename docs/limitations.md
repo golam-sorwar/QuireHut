@@ -112,3 +112,7 @@ Check suggested repairs before applying them. Changing formats can change the or
 - Real printers, scanners and screen readers still need testing.
 
 Developers and IT can read the [technical details of these gaps](limitations-reference.md).
+
+## Browser preview
+
+The two sign-ins belong to the sample app. The web reader supports multiple text tabs. Switching tabs can cancel a pending request. A private reader is a temporary tab without bookmarks, history recording, writing or restoration. Use your usual browser for interactive sites, local servers, downloads and sign-ins. QuireHut cannot change text in that other browser. Use the pen to draft a reply, then copy it back. The offline writing demo follows simple English rules. For local AI you need a running Ollama service with a suitable local model. Check every suggestion before using it.

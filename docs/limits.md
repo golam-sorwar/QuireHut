@@ -104,3 +104,7 @@ A **Largest file allowed** that you set is never exceeded. If a picture can't be
 | Markdown document | 32 MB | Divide it into chapters |
 
 If a file still doesn't open, see [troubleshooting](troubleshooting.md) or [what QuireHut can't do yet](limitations.md).
+
+## Browser preview
+
+Text view reads up to 1,048,576 bytes per web page and rejects unusually complex pages. Open larger pages in your usual browser. For writing, select up to 16,384 text units at a time. Some characters use two units. Suggestions can contain twice as many units. Choose a smaller passage if the limit is reached. These checks protect memory and keep editing responsive.

@@ -1,0 +1,211 @@
+// @vitest-environment node
+import { Window, type HTMLElement, type HTMLInputElement, type HTMLSelectElement, type HTMLTextAreaElement } from 'happy-dom';
+import { describe, expect, it, onTestFinished } from 'vitest';
+import toolbar from '../src-tauri/src/browser/controls.html?raw';
+import writing from '../src-tauri/src/browser/writing.html?raw';
+
+const selection = 'can you please check this payment before friday';
+const original = 'Keep 🌿 বাংলা.\n' + selection + '\nشكرا María';
+const suggestion = 'Could you please check this payment before Friday?';
+
+function setup(writingEnabled = true, local = true) {
+  function block(): never {
+    throw new Error('The writing controls must never fetch anything.');
+  }
+  const dom = new Window({
+    url: 'qhcontrols://localhost/browser',
+    settings: {
+      disableJavaScriptFileLoading: true,
+      fetch: { interceptor: { beforeAsyncRequest: block, beforeSyncRequest: block } },
+    },
+  }) as Window & {
+    render(snapshot: object, failed: boolean): void;
+    rewriteSelection(value: { text: string; editable: boolean }): void;
+    rewriteResult(value: { text: string; error: string }): void;
+    closeWriting(): void;
+    checkDraft(mode?: 'window' | 'all' | 'tab' | 'reload'): void;
+  };
+  onTestFinished(() => dom.close());
+  const sent: string[] = [];
+  Object.assign(dom, { ipc: { postMessage: (command: string) => sent.push(command) } });
+  // Execute just the two checked-in scripts, with neither a native bridge nor a provider.
+  dom.document.write(toolbar.replace('<!--WRITING-->', () => writing));
+  for (const script of dom.document.querySelectorAll('script')) dom.eval(script.textContent);
+  const el = <T extends HTMLElement = HTMLElement>(id: string) => dom.document.querySelector<T>('#' + id)!;
+  const click = (id: string) => el(id).click();
+  const draft = el<HTMLTextAreaElement>('draft');
+  const render = (writing: boolean, ollama: boolean) =>
+    dom.render(
+      {
+        writing,
+        ollama,
+        active: null,
+        resources: false,
+        loaded: [],
+        unloaded: false,
+        protected: false,
+        eligible: false,
+        nav: {
+          current: null,
+          serial: 1,
+          loading: false,
+          message: '',
+          review: null,
+          external: false,
+          back: false,
+          forward: false,
+        },
+      },
+      false,
+    );
+  render(writingEnabled, local);
+  expect(sent).toEqual(['ready']);
+  const select = () => {
+    click('writingButton');
+    draft.value = original;
+    const start = original.indexOf(selection);
+    draft.setSelectionRange(start, start + selection.length);
+  };
+  const localModel = () => {
+    const provider = el<HTMLSelectElement>('provider');
+    provider.value = 'local';
+    provider.dispatchEvent(new dom.Event('change'));
+    return el<HTMLInputElement>('modelName');
+  };
+  const reply = (text = suggestion, error = '') => dom.rewriteResult({ text, error });
+  return { dom, el, click, draft, sent, render, select, localModel, reply };
+}
+
+describe('Browser Writing Assistant', () => {
+  it('asks before discarding a draft even when the writing box is hidden', async () => {
+    const { dom, select, click, draft, sent, el } = setup();
+    select();
+    click('hideDraft');
+    dom.checkDraft();
+    expect(el('closeDraft').hasAttribute('open')).toBe(true);
+    click('keepDraft');
+    await dom.happyDOM.waitUntilComplete();
+    expect(sent.at(-1)).toBe('keep-draft');
+    expect(draft.value).toBe(original);
+    dom.checkDraft();
+    click('discardDraft');
+    await dom.happyDOM.waitUntilComplete();
+    expect(el('closeDraft').hasAttribute('open')).toBe(false);
+    expect(sent).toEqual(['ready', 'keep-draft', 'discard-draft']);
+  });
+
+  it('only skips an empty draft check when no practice replies need protection', () => {
+    const { dom, sent, el } = setup();
+    dom.checkDraft();
+    expect(el('closeDraft').hasAttribute('open')).toBe(false);
+    expect(sent).toEqual(['ready', 'discard-draft']);
+  });
+
+  it.each(['all', 'tab', 'reload'] as const)(
+    'protects edited practice replies on %s and accepts one decision per prompt',
+    async (mode) => {
+      const { dom, sent, el, click, draft } = setup();
+      dom.checkDraft(mode);
+      expect(el('closeDraft').hasAttribute('open')).toBe(true);
+      expect(el('closeDraft').textContent).toContain('practice');
+      expect(el('discardDraft').textContent).toBe(mode === 'reload' ? 'Discard and reload' : 'Discard and close');
+      expect(sent).toEqual(['ready']);
+      click('discardDraft');
+      await dom.happyDOM.waitUntilComplete();
+      expect(el('closeDraft').hasAttribute('open')).toBe(false);
+      expect(sent).toEqual(['ready', 'discard-draft']);
+      draft.value = original;
+      dom.checkDraft(mode);
+      expect(el('closeDraft').hasAttribute('open')).toBe(true);
+      expect(el('closeDraft').textContent?.includes('Browser draft')).toBe(mode === 'all');
+      click('keepDraft');
+      await dom.happyDOM.waitUntilComplete();
+      expect(sent).toEqual(['ready', 'discard-draft', 'keep-draft']);
+      expect(draft.value).toBe(original);
+    },
+  );
+
+  it('guides setup while disabled and hides unavailable providers', () => {
+    const { dom, el, click, render, sent } = setup(false, false);
+    click('writingButton');
+    expect(el('enableWriting').hidden).toBe(false);
+    expect(el('draftPanel').hidden).toBe(true);
+    dom.rewriteSelection({ text: selection, editable: true });
+    expect(el('rewritePopup').hasAttribute('open')).toBe(false);
+    render(true, false);
+    expect(el('localOption').hidden).toBe(true);
+    expect(sent).toEqual(['ready']);
+  });
+
+  it('reviews only the selected sentence, inserts literal text and undoes exactly one edit', () => {
+    const { dom, el, click, draft, sent, select, reply } = setup();
+    select();
+    draft.dispatchEvent(new dom.MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    click('phrase');
+    expect(el<HTMLTextAreaElement>('originalText').value).toBe(selection);
+    expect(sent).toEqual(['ready']);
+    click('generate');
+    expect(sent).toEqual(['ready', 'rewrite:' + JSON.stringify({ text: selection, action: 'rewrite', model: '' })]);
+    const text = '<b>' + suggestion + '</b>';
+    reply(text);
+    expect(draft.value).toBe(original);
+    click('replaceText');
+    expect(draft.value).toBe(original.replace(selection, text));
+    draft.dispatchEvent(new dom.KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true }));
+    expect(draft.value).toBe(original);
+  });
+
+  it('requires an installed model name, discloses loopback and never retries or switches providers on failure', () => {
+    const { select, click, draft, sent, localModel, reply, el } = setup();
+    select();
+    click('reviewDraft');
+    const model = localModel();
+    expect(el('localWarning').hidden).toBe(false);
+    expect(el('localWarning').textContent).toContain('127.0.0.1:11434');
+    for (const name of ['', 'a'.repeat(129), 'url/model', 'cloud:1', 'model:one:two']) {
+      model.value = name;
+      click('generate');
+      expect(sent).toEqual(['ready']);
+    }
+    model.value = 'example:1b';
+    click('generate');
+    reply('', 'Local model unavailable.');
+    expect(sent).toEqual(['ready', 'rewrite:' + JSON.stringify({ text: selection, action: 'rewrite', model: 'example:1b' })]);
+    expect(el('writerNotice').textContent).toContain('Local model unavailable.');
+    expect(draft.value).toBe(original);
+  });
+
+  it.each(['cancel', 'navigate', 'disable', 'edit', 'selection'])('cannot replace a stale selection after %s', (why) => {
+    const { dom, select, click, draft, el, reply, render } = setup();
+    select();
+    click('reviewDraft');
+    click('generate');
+    if (why === 'cancel') click('cancelRewrite');
+    if (why === 'navigate') dom.closeWriting();
+    if (why === 'disable') render(false, false);
+    // Even an edit followed by Undo must invalidate the original revision.
+    if (why === 'edit') draft.dispatchEvent(new dom.Event('input'));
+    if (why === 'selection') draft.setSelectionRange(0, 4);
+    reply();
+    expect(el('replaceText').hidden).toBe(true);
+    click('replaceText');
+    expect(draft.value).toBe(original);
+  });
+
+  it('allows Copy on a read-only sample and sends a replacement only for an explicitly accepted edit', () => {
+    const { dom, click, el, reply, sent } = setup();
+    dom.rewriteSelection({ text: selection, editable: false });
+    click('generate');
+    reply();
+    expect(el('copySuggestion').hidden).toBe(false);
+    expect(el('replaceText').hidden).toBe(true);
+    click('cancelRewrite');
+    expect(sent.at(-1)).toBe('dismiss');
+    dom.rewriteSelection({ text: selection, editable: true });
+    click('generate');
+    reply();
+    expect(sent.some((message) => message.startsWith('replace:'))).toBe(false);
+    click('replaceText');
+    expect(sent.at(-1)).toBe('replace:' + suggestion);
+  });
+});

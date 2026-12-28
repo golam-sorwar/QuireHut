@@ -560,3 +560,27 @@ A mirror checks that it can read the source and makes copies before deleting fil
 If the first folder holds only hidden or system files, nothing is deleted from the second. Check the names and reasons in the sync preview. Deleting more than half of either folder needs separate confirmation.
 
 For ambiguous reconciliation dates, choose the date order for each table. Check unresolved dates before accepting the result.
+
+## Browser and Writing Assistant
+
+Open **Browser** from Home or All tools. Enter a secure web address or a few search words, then press Enter. To search for one word, type a question mark, a space and the word. Check the destination before choosing **Read here**. This view shows text and links. For interactive sites or a local project, review the address and choose **Open in default browser**. Sign-ins stay with each browser.
+
+Choose **+** for another tab or the lock for a **Private reader**. In the toolbar, use Command on Mac or Control on Windows and Linux with T for a new tab, Shift+P for a private reader and Shift+T to review a recently closed public address. Switching away from a pending request can cancel it. A private tab has no access to the Library or writing tools. Sites can still see your requests.
+
+Use the star to bookmark a public page. **Library** searches saved addresses and offers optional history for this session. Query strings and fragments are left out, so check the address before opening it again. Clearing history also clears recently closed addresses. It leaves the Back and Forward lists of open tabs intact.
+
+**Resources** lets you move, pin, duplicate and close tabs. Pinning keeps a tab at the front. **Keep active** prevents unloading. To release a background page, choose **Unload** and review the address when you return. A page may have changed since your last visit. Private tabs, the selected page and addresses that could lose information on reload stay protected.
+
+To try the offline example, open **Admin** and **Student**. Sign in to the sample using its buttons. Switch between the tabs. Open **Guide**, switch back to another tab and choose **Resources → Unload inactive guide**. Select Guide again to restore it. **Keep active** prevents unloading.
+
+### Rephrase a selection
+
+1. In **Settings → Manage Features**, enable **Writing Assistant**. In Browser, choose the pen icon for a temporary draft or open a sample session and use **Practice reply**.
+2. Select the words you want to change. Right-click and choose **Rephrase**. Check **Original selection**. The rest of the draft stays in the editor.
+3. Choose **Offline demo** for simple English edits. For local AI, choose **Local Ollama** and enter a model name already installed in your own running service. Only use a local service you trust. It could pass your text on.
+4. Choose **Generate**. Check names, amounts, links and dates. Edit the suggestion, choose **Regenerate** for another attempt or **Cancel** to keep your text.
+5. Choose **Replace** to change the selection. Use **Undo** to restore it. **Copy** lets you use the suggestion elsewhere. You decide when to send your reply.
+
+The pen opens a writing box inside Browser. There is no separate writing page. For websites that open outside QuireHut, paste the passage into this box and copy the result back. In Markdown Studio, select plain text in the source view and choose **Rewrite** for offline edits.
+
+Copy any important draft before closing Browser or disabling it. The practice reply also resets on reload. Manage Features can disable either tool independently. Only the local copy of **Practice notes** can be removed and reinstalled offline. Its original stays in the application.

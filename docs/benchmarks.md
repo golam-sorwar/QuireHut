@@ -144,3 +144,18 @@ On Apple silicon with four build jobs and four test threads, 1,502 Rust tests to
 The two-package experiment missed the restoration test’s 60-second deadline on Linux with the optional models installed. CI now keeps imaging at level 2, runs that test on its own and uses level 1 only for resizing. The two-package compile times above do not measure this configuration.
 
 With the revised settings on Apple silicon, four nextest threads ran all 1,502 enabled tests in 157.7 seconds. This run used the local translation and restoration models and the media engine. The model installation and use test took 7.1 seconds. These times exclude compilation.
+
+## Browser preview on Linux
+
+This is a development check on x86-64 Linux 6.18.64 with WebKitGTK 2.52.6, Xvfb at 100% scaling, an isolated profile and external networking blocked. The debug builds used embedded desktop assets, no debug symbols and no incremental compilation. The original executable at fa7e3b3 was 91,205,120 bytes and the preview was 94,108,168 bytes. These numbers exclude other installer files.
+
+| Three runs per build | Median window appearance, range in ms | Median process tree PSS, range in MiB |
+| --- | --- | --- |
+| Original Home | 1,079 (737–1,113) | 230.14 (228.23–233.00) |
+| Preview Home with Browser closed | 614 (607–796) | 233.21 (229.79–234.00) |
+
+Home used the same display and profile settings. Window appearance means a visible window, without checking readiness. The memory reading followed a 14-second settling period. Each run had three one-second CPU samples, too few for the idle target. Runs were sequential with varying machine load. Neither a startup improvement nor a regression follows from those timings.
+
+For the helper run, use an isolated Linux X11 session with xdotool and run `python3 scripts/measure-browser.py target/debug/QuireHut --cycles 3`. The process tree includes the helper, view and network processes. Median time to the controls signal was 971 ms (812–1,244). Median total PSS was 170.56 MiB blank, 294.03 MiB with the two roles and Guide, 258.37 MiB after unloading Guide and 296.63 MiB after restoring it. The restored view was created in 46 ms (21–50). These checks measure view creation, not the first usable paint. The helper figures are standalone totals. They do not measure incremental cost with the editor open.
+
+An earlier prototype completed 30 cycles, including checks at 5, 30 and 60 seconds after final close with no helper descendants left. The later writing build needs the full packaged test on every platform before a release comparison. No competitor or hardware savings are inferred.

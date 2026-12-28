@@ -83,3 +83,9 @@ The maintainer reviews the private report, may ask for more detail and coordinat
 ## Release automation
 
 Publication requires an explicit owner dispatch on the current main commit. The controller checks the draft identity and signed updater payloads independently. The final publication job checks the release again before making it public. Failure recovery reads GitHub metadata and logs from the trusted workflow without running proposed code or retrying publication. A designated merge requires clean checks and any reviews required by the repository rules. Keep the metadata PR credential separate from the signing keys and limit it to this repository.
+
+## Browser preview
+
+The owner-approved web exception is limited to reviewed Browser destinations. The main window keeps its local navigation policy. Public HTML is parsed in the helper, rebuilt from allowed elements and escaped text and shown without JavaScript. No remote page gets IPC, native handles or a writing bridge. The helper uses ordinary user permissions. Separate processes and private pipes do not constitute a complete OS sandbox or authenticate a local executable against a malicious user. Report a profile crossover, private-service request or unrequested text disclosure privately.
+
+The explicit local writing option uses a fixed loopback destination and permits no redirects, proxy, fallback or automatic retry. A local listener can impersonate a service or forward text elsewhere. Only use a trusted installation with a local model. The adapter does not validate the installed model's identity. Selection review and the sensitive-text warning cannot identify every secret.

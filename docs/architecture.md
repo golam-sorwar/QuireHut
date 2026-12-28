@@ -96,3 +96,13 @@ The command line depends on the broker for read-only QuireHut Computer Care quer
 - The RSA implementation is not constant-time in every step. Someone would need to measure precisely on the same computer during the moment of signing. Moving to system keychains would remove the risk.
 - Windows workers are not cut off from the network by the system.
 - PDFs vary without limit. The test files are synthetic, so real documents will show cases these tests do not.
+
+## Browser process and writing
+
+The desktop loads feature choices before exposing launch actions. Only the main window can call the feature commands. The native registry atomically replaces a versioned per-user file containing choices and optional practice text. The bundled features have independent enable states. Removing practice text leaves a durable choice and an embedded source for offline reinstall.
+
+Browser launches the installed executable with a separate entry point before Tauri or the document broker starts. Private pipes carry readiness, focus, writing availability and shutdown. An ordinary close ends the event loop and drops the native views. Each practice session uses an ephemeral system webview. A third view holds the unloadable guide. Only trusted controls have a message handler. The inert reader uses its own native HTTPS client and a view without JavaScript.
+
+Native tab state owns each reading view, zoom and Back and Forward list. Unloading drops the view while retaining a reviewable public address. Selecting it again requires confirmation before a request. The helper receives a dedicated per-user directory for atomic bookmark writes. Session history is opt-in and memory only. Private tabs bypass the library and recently closed list.
+
+The practice reply asks for a selection review through one fixed navigation signal. No text is placed in its address. Native code reads the selected text from that packaged fixture only. The toolbar owns the model choice and review dialog. Selection and request revisions prevent stale replacements. Markdown uses its editor transaction and its own offline rules. No provider is started with the main application.

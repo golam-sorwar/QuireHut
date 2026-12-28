@@ -41,7 +41,10 @@ Clearing history or deleting a file does not securely erase a disk or its backup
 
 ## Network access
 
-Only two optional update actions can ever contact the internet, and both start switched off until you ask for them or turn them on:
+File tools keep working offline. You control these optional connections.
+
+- **Browser preview** starts with a local page. Typing sends nothing. Confirming a page or search can share your address, search words and normal connection information with the selected site or search engine. It may keep them. The text reader does not load site scripts, cookies or external images. Opening your usual browser uses its own settings and may contact other sites. Each reader keeps its Back and Forward list in memory while open. Browser can reopen up to 20 recently closed eligible addresses during this session. Optional session history starts off. Clearing history also clears recently closed addresses. Bookmarks persist in your local Browser data folder until removed. Saved addresses omit queries and fragments. A path can still contain private information. Private reader tabs skip bookmarks, recent history and reopening. They do not hide requests from the site or your network.
+- **Writing Assistant** starts off. The offline demo and Markdown rewrites stay in the application. In Browser, **Local Ollama** sends your reviewed selection, writing instruction and model settings to the service on this computer when you choose **Generate** or **Regenerate**. The service could store or forward them. Avoid sensitive information. QuireHut does not save a prompt history. Browser drafts are temporary. Other applications may be able to read text you copy.
 
 - **Checking for updates** and **downloading an update** contact GitHub Releases. GitHub receives normal request information such as your IP address. Both **Check automatically** and **Download in the background** start off under **Settings → Updates**. Your documents are never sent with these requests. [How updates work](help.md#updates).
 - File tools work locally. The release checks exercise local tasks. They cannot rule out every connection attempt on every system.

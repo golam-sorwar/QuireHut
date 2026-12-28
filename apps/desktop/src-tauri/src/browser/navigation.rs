@@ -1,0 +1,369 @@
+//! Navigation is initiated only by trusted controls. The reading view has no
+//! IPC, scripts or direct networking. A link can propose, never approve, a URL.
+use super::{
+    address::{classify, Intent},
+    library::Library,
+    reader,
+    readers::Command,
+    Action, Page, Tabs,
+};
+use tao::event_loop::EventLoopProxy;
+use tauri::Url;
+use wry::WebView;
+
+pub enum Request {
+    Submit(String, String),
+    Follow(u64, String),
+    Confirm(u64, bool),
+    Finished(u64, Result<String, &'static str>),
+    External,
+    Back,
+    Forward,
+    Cancel,
+}
+
+pub fn parse(input: &str) -> Option<Request> {
+    if input.len() > 8192 {
+        return None;
+    }
+    match input {
+        "cancel" => Some(Request::Cancel),
+        "external" => Some(Request::External),
+        "back" => Some(Request::Back),
+        "forward" => Some(Request::Forward),
+        _ => {
+            let (action, body) = input.split_once(':')?;
+            match action {
+                "visit" => {
+                    let (engine, query) = body.split_once(':')?;
+                    Some(Request::Submit(query.into(), engine.into()))
+                }
+                "read" | "outside" => Some(Request::Confirm(body.parse().ok()?, action == "outside")),
+                _ => None,
+            }
+        }
+    }
+}
+
+fn linked(input: &str) -> Option<Url> {
+    if input.len() > 16384 || !input.starts_with("qh-reader://open/?url=") {
+        return None;
+    }
+    let inner = Url::parse(input).ok()?;
+    let (_, value) = inner.query_pairs().next()?;
+    match classify(&value, "") {
+        Intent::Read(url) if reader::allowed(&url) => Some(url),
+        _ => None,
+    }
+}
+
+struct Review {
+    url: Url,
+    external: bool,
+    index: Option<usize>,
+}
+
+#[derive(Default)]
+pub struct Navigation {
+    serial: u64,
+    pending: Option<Review>,
+    task: Option<tokio::task::JoinHandle<()>>,
+    message: &'static str,
+}
+
+impl Navigation {
+    pub fn stale<V>(&self, req: &Request, tabs: &Tabs<V>) -> bool {
+        match req {
+            Request::Finished(id, _) => *id != self.serial || self.task.is_none(),
+            Request::Confirm(id, _) => *id != self.serial || self.task.is_some() || self.pending.is_none(),
+            Request::Follow(doc, _) => {
+                tabs.selected != Some(Page::Web)
+                    || tabs.resources
+                    || tabs.library_open
+                    || *doc != tabs.readers.active().document
+            }
+            _ => false,
+        }
+    }
+
+    pub fn reload(&mut self, tabs: &mut Tabs<WebView>) {
+        let t = tabs.readers.active();
+        if let Some(url) = t.url().cloned() {
+            self.review(Intent::Read(url), Some(t.index));
+            tabs.selected = None;
+        }
+    }
+
+    pub fn controls(&mut self, cmd: Command, tabs: &mut Tabs<WebView>, library: &mut Library) {
+        let url = match cmd {
+            Command::New(private) => {
+                tabs.start(private);
+                None
+            }
+            Command::Reopen => tabs.reopen(),
+            Command::Tab(op, id) => tabs.tab(op, id),
+            Command::Zoom(delta) => {
+                if tabs.selected != Some(Page::Web) {
+                    return;
+                }
+                let t = tabs.readers.active_mut();
+                let zoom = if delta == 0 {
+                    100
+                } else {
+                    (t.zoom + delta).clamp(50, 300)
+                };
+                if let Some(view) = &t.view {
+                    if view.zoom(f64::from(zoom) / 100.).is_ok() {
+                        t.zoom = zoom;
+                    } else {
+                        self.message = "Zoom is unavailable on this device.";
+                        tabs.selected = None;
+                    }
+                }
+                None
+            }
+            _ if tabs.private() => return,
+            Command::Library => {
+                tabs.resources = false;
+                tabs.library_open = !tabs.library_open;
+                None
+            }
+            Command::Saved(key) => {
+                if matches!(key.as_str(), "history-off" | "clear-history") {
+                    tabs.readers.forget();
+                }
+                let current = if tabs.selected == Some(Page::Web) {
+                    tabs.readers.active().url()
+                } else {
+                    None
+                };
+                match library.handle(&key, current) {
+                    Ok(url) => url,
+                    Err(message) => {
+                        self.message = message;
+                        tabs.resources = false;
+                        tabs.library_open = false;
+                        tabs.selected = None;
+                        None
+                    }
+                }
+            }
+        };
+        if let Some(url) = url {
+            if !tabs.in_reader() {
+                tabs.start(false);
+            }
+            let t = tabs.readers.active();
+            let index = (t.url() == Some(&url)).then_some(t.index);
+            self.review(Intent::Read(url), index);
+            tabs.resources = false;
+            tabs.library_open = false;
+            tabs.selected = None;
+        }
+    }
+    pub fn reviewing(&self) -> bool {
+        self.pending.is_some() || !self.message.is_empty()
+    }
+    pub fn cancel(&mut self) {
+        if let Some(task) = self.task.take() {
+            task.abort()
+        }
+        self.pending = None;
+        self.message = "";
+        self.serial = self.serial.wrapping_add(1);
+    }
+    pub fn snapshot<V>(&self, tabs: &Tabs<V>) -> serde_json::Value {
+        let t = tabs.readers.active();
+        serde_json::json!({
+            "current": tabs.in_reader().then(|| t.url()).flatten().map(Url::as_str),
+            "serial":self.serial,
+            "loading":self.task.is_some(),
+            "message":self.message,
+            "review":self.pending.as_ref().map(|p|p.url.as_str()),
+            "external":self.pending.as_ref().is_some_and(|p|p.external),
+            "back":tabs.in_reader() && t.index>0, "forward":tabs.in_reader() && t.index+1<t.history.len()
+        })
+    }
+
+    fn review(&mut self, intent: Intent, index: Option<usize>) {
+        self.cancel();
+        let external = matches!(intent, Intent::External(_));
+        let url = match intent {
+            Intent::Reject(message) => {
+                self.message = message;
+                return;
+            }
+            Intent::Read(url) | Intent::Search(url) if !reader::allowed(&url) => {
+                self.message = "This address is unavailable in reading view.";
+                return;
+            }
+            Intent::Read(url) | Intent::Search(url) | Intent::External(url) => url,
+        };
+        self.pending = Some(Review { url, external, index });
+    }
+
+    pub fn handle(
+        &mut self,
+        req: Request,
+        tabs: &mut Tabs<WebView>,
+        library: &mut Library,
+        proxy: &EventLoopProxy<Action>,
+        view: impl FnOnce(String, u64) -> super::Result<WebView>,
+    ) {
+        match req {
+            Request::Submit(input, engine) => {
+                if !tabs.in_reader() {
+                    tabs.start(false);
+                }
+                self.review(classify(&input, &engine), None)
+            }
+            Request::Follow(_, link) => {
+                if let Some(url) = linked(&link) {
+                    self.review(Intent::Read(url), None)
+                } else {
+                    self.message = "This link is unavailable in reading view.";
+                }
+            }
+            Request::External | Request::Back | Request::Forward => {
+                if !tabs.in_reader() {
+                    return;
+                }
+                let t = tabs.readers.active();
+                let target = match req {
+                    Request::Back => t.index.saturating_sub(1),
+                    Request::Forward => t.index + 1,
+                    _ => t.index,
+                };
+                if let Some(url) = t.history.get(target).cloned() {
+                    let intent = if matches!(req, Request::External) {
+                        Intent::External(url)
+                    } else {
+                        Intent::Read(url)
+                    };
+                    self.review(intent, Some(target));
+                }
+            }
+            Request::Confirm(id, outside) => {
+                if id != self.serial || self.task.is_some() {
+                    return;
+                }
+                let Some(review) = self.pending.as_ref() else { return };
+                if outside {
+                    let result = tauri_plugin_opener::open_url(review.url.as_str(), None::<&str>);
+                    self.cancel();
+                    tabs.reveal();
+                    if result.is_err() {
+                        self.message = "The default browser could not open this address.";
+                    }
+                    return;
+                }
+                if review.external {
+                    return;
+                }
+                let url = review.url.clone();
+                let channel = proxy.clone();
+                self.message = "";
+                // Create the network runtime only on explicit approval.
+                // Match the updater's pinned TLS backend. Revisit when both can
+                // migrate together without adding another native crypto library.
+                #[expect(deprecated, reason = "The existing ring provider lacks post-quantum support")]
+                let _ = rustls::crypto::ring::default_provider().install_default();
+                self.task = Some(tauri::async_runtime::handle().inner().spawn(async move {
+                    let result = reader::read(url).await;
+                    let _ = channel.send_event(Action::Navigate(Request::Finished(id, result)));
+                }));
+            }
+            Request::Finished(id, result) => {
+                if id != self.serial || self.task.take().is_none() {
+                    return;
+                }
+                let html = match result {
+                    Ok(html) => html,
+                    Err(error) => {
+                        self.message = error;
+                        return;
+                    }
+                };
+                let Ok(webview) = view(html, id) else {
+                    self.message = "Reading view could not start.";
+                    return;
+                };
+                let Some(review) = self.pending.take() else { return };
+                let t = tabs.readers.active_mut();
+                if t.zoom != 100 && webview.zoom(f64::from(t.zoom) / 100.).is_err() {
+                    t.zoom = 100;
+                }
+                if !t.private {
+                    library.visit(&review.url);
+                }
+                t.commit(webview, id, review.url, review.index);
+                tabs.reveal();
+                self.cancel();
+            }
+            Request::Cancel => {
+                self.cancel();
+                tabs.reveal();
+            }
+        }
+        // Expose the full trusted surface for confirmation or errors. No
+        // transient prompt is ever drawn over a live website.
+        if self.pending.is_some() || !self.message.is_empty() {
+            tabs.selected = None;
+            tabs.resources = false;
+            tabs.library_open = false;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn links_can_only_propose_public_https_destinations() {
+        let good = "qh-reader://open/?url=https%3A%2F%2Fwww.rust-lang.org%2F";
+        assert_eq!(linked(good).unwrap().as_str(), "https://www.rust-lang.org/");
+        for bad in [
+            "https://example.org",
+            "qh-reader://open/?url=file:///tmp/a",
+            "qh-reader://open/?url=http://localhost:8000",
+            "qh-reader://open/?url=tauri://localhost",
+            "qh-reader://open/?url=https://a:b@example.org",
+        ] {
+            assert!(linked(bad).is_none());
+        }
+        assert!(parse("outside:https://example.org").is_none());
+    }
+    #[test]
+    fn a_background_view_cannot_propose_links_or_complete_a_cancelled_request() {
+        let mut tabs = Tabs::default();
+        let mut nav = Navigation::default();
+        let url = Url::parse("https://example.org/help").unwrap();
+        tabs.readers.active_mut().commit((), 5, url.clone(), None);
+        tabs.reveal();
+        let follow = Request::Follow(5, "qh-reader://open/?url=https%3A%2F%2Fexample.org".into());
+        assert!(!nav.stale(&follow, &tabs));
+        tabs.library_open = true;
+        assert!(nav.stale(&follow, &tabs));
+        tabs.start(true);
+        tabs.readers.active_mut().commit((), 8, url, None);
+        tabs.reveal();
+        assert!(nav.stale(&follow, &tabs));
+        nav.review(classify("www.rust-lang.org", ""), None);
+        let id = nav.serial;
+        nav.cancel();
+        assert!(nav.stale(&Request::Finished(id, Ok("old".into())), &tabs));
+        assert!(nav.stale(&Request::Confirm(id, true), &tabs));
+    }
+
+    #[test]
+    fn cancelled_reviews_have_no_remaining_authority() {
+        let mut nav = Navigation::default();
+        nav.review(classify("www.rust-lang.org", ""), None);
+        assert!(nav.pending.is_some());
+        assert!(nav.task.is_none());
+        let id = nav.serial;
+        nav.cancel();
+        assert_ne!(nav.serial, id);
+        assert!(nav.pending.is_none());
+    }
+}

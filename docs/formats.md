@@ -120,3 +120,7 @@ Nothing else needs to be installed. If a file can't be saved in the format you c
 | Convert and extract audio | MP3, WAV, FLAC, AIFF, AAC, M4A, OGG, Opus | Convert an audio file or extract sound from a video |
 
 Developers and IT can read about [video encoders on each system](limitations-reference.md#video-encoders).
+
+## Browser preview
+
+**Read here** accepts simple public web pages and plain text in UTF-8 over HTTPS. Interactive forms, scripts and downloads need your usual browser. Writing Assistant returns plain text. The sample reply and temporary draft stay in Browser until you copy them.

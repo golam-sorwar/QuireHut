@@ -19,6 +19,7 @@ import {
   imageEdits,
   forgetUnsaved,
   leftovers,
+  manageFeatures,
   openSearched,
   openTool,
   openTransfer,
@@ -34,13 +35,18 @@ import {
   track,
 } from '@/lib/store';
 import { findAnything, type SearchRow } from '@/lib/search';
-import { homeTools, suited } from '@/lib/tools';
+import { homeTools, suited, toolById } from '@/lib/tools';
 import { openUpdates } from '@/lib/updates';
 const query = ref('');
 const searching = computed(() => query.value.trim().length > 0);
 const found = computed(() => findAnything(query.value, capabilities.value?.ocrLanguages ?? [], settings.ocrLanguages));
 const home = computed(() => homeTools(settings.favourites, settings.homeSet));
-const toolsShown = computed(() => [...home.value.chosen, ...home.value.popular]);
+const toolsShown = computed(() => {
+  const shown = [...home.value.chosen, ...home.value.popular];
+  const browser = toolById('browser');
+  if (browser && !shown.includes(browser)) shown.push(browser);
+  return shown;
+});
 const suggestions = computed(() => {
   const f = offeredFiles()[0];
   if (searching.value || f?.info?.type !== 'image' || (!f.info.hasGps && f.bytes <= 1_000_000)) return [];
@@ -63,7 +69,7 @@ async function discard() {
 }
 function openRow(r: SearchRow) {
   if ('tool' in r) openSearched(query.value, r.tool.id);
-  else if ('place' in r) r.place === 'updates' ? openUpdates() : show(r.place);
+  else if ('place' in r) r.place === 'features' ? manageFeatures() : r.place === 'updates' ? openUpdates() : show(r.place);
   else
     openCommand(
       query.value,
@@ -141,7 +147,7 @@ onMounted(refreshHistory);
       </div>
       <div class="say">
         <h1>{{ over ? 'Drop to open' : 'What would you like to work on?' }}</h1>
-        <p>Drop PDFs, pictures or documents anywhere here. Everything stays on this computer.</p>
+        <p>Drop PDFs, pictures or documents anywhere here. Your files stay on this computer.</p>
         <div class="entry">
           <div class="search" role="search">
             <AppIcon name="search" :size="20" />

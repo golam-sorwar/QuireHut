@@ -169,3 +169,9 @@ Native behaviour across macOS, Windows and Linux still needs verification on rea
 - **Printing** on a real printer.
 - **Memory at rest** is 211 MiB on Linux, slightly above the 200 MiB target.
 - **Performance** on the reference Mac and Windows laptop.
+
+## Browser and writing preview
+
+Reader tabs have separate navigation lists, optional session history and local bookmarks. Only one request can run at a time. It does not host active websites. HTTP and local project addresses need external opening after review. Only the packaged sample exercises two role stores. Site permissions, persistent profiles, regular downloads, arbitrary page editing, handoffs, split view and extensions are unavailable. Manual unloading is limited to the inactive Guide and eligible background reader pages. It never restores a private tab or an address containing a query. Shortcut coverage depends on the focused view.
+
+The local AI adapter is limited to Browser drafts and the packaged practice reply. Markdown edits use the rule-based demo. Rich fields and third-party sites do not receive a bridge. There is no hosted provider, remote restore or independent executable removal. Disabling a bundled tool leaves its code installed. The removable practice payload is plain text. Native packaged validation remains open on all platforms.

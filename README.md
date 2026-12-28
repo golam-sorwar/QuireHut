@@ -76,6 +76,10 @@ Choose the Debian package for Ubuntu 24.04 or Debian 13 and later. On other rece
 
 [Resize photos and scan pages](docs/tools.md#pictures-and-scans) · [Edit video and audio](docs/tools.md#capture-and-media) · [Process a folder](docs/tools.md#files-and-automation) · [Explore hidden space](docs/help.md#understand-hidden-space)
 
+### Browser and selection rewriting on the development branch
+
+The [Browser preview](docs/help.md#browser-and-writing-assistant) opens separately on demand. Try the included Admin and Student sessions offline or review a public HTTPS destination in text view. Enable Writing Assistant in Settings to rephrase selected words in a Browser draft. The offline demo needs no model. Local AI requires your own running Ollama service. Interactive websites still open in your usual browser.
+
 ## First steps
 
 **Need a PDF under 500 KB for an upload?** Try it with a sample file.

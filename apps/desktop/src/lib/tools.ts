@@ -1,3 +1,4 @@
+import { featureReady } from './features';
 import { mediaTools, readParts, readTimes } from './media';
 import { careAliases, FRESH_HOME, KEPT_HOME } from './navigate';
 /** Every tool in the catalogue. Form tools describe their settings and the operations they build. */
@@ -2245,14 +2246,28 @@ export const groups: Group[] = [
   'Protect and review',
   'Automate',
 ];
-const byId = new Map(tools.map((t) => [t.id, t]));
-export const toolById = (id: string): Tool | undefined => byId.get(id);
+// The Browser never accepts document handles or takes part in file recipes.
+const optional: Tool[] = [
+  {
+    id: 'browser',
+    name: 'Browser',
+    summary: 'Read web pages or try local test sessions',
+    aliases: 'web search website offline demo admin student test sessions',
+    view: 'page',
+    icon: 'browser',
+    group: 'Automate',
+    kinds: [],
+  },
+];
+const byId = new Map([...tools, ...optional].map((t) => [t.id, t]));
+export const toolById = (id: string): Tool | undefined => (featureReady(id) ? byId.get(id) : undefined);
 export const start = (fields: Field[]): Values => Object.fromEntries(fields.map((f) => [f.key, f.value]));
 
 /** Words match anywhere in the name, description or aliases; names rank first. */
 export function findTools(query: string): Tool[] {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
-  if (!words.length) return tools;
+  const available = [...tools, ...optional.filter((t) => featureReady(t.id))];
+  if (!words.length) return available;
   const score = (t: Tool): number => {
     // “sign pdf” asks for a tool that signs and takes PDFs, whether or not its words say “PDF”.
     const takesPdf = t.kinds.includes('pdf');
@@ -2276,7 +2291,7 @@ export function findTools(query: string): Tool[] {
     // The order of words matters in names such as “md to pdf”.
     return words.length > 1 && ` ${name}  ${t.aliases} `.includes(` ${words.join(' ')} `) ? total + 6 : total;
   };
-  return tools
+  return available
     .map((t): [Tool, number] => [t, score(t)])
     .filter((x) => x[1] > 0)
     .sort((a, z) => z[1] - a[1])

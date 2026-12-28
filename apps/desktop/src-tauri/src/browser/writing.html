@@ -1,0 +1,325 @@
+<style>
+  #scratch,.writer { color:var(--ink); background:var(--card); border:1px solid var(--line); border-radius:17px; box-shadow:var(--shadow); padding:18px; margin-bottom:22px }
+  .writer { margin:auto; width:min(480px,95vw); max-height:94vh; overflow:auto; box-shadow:0 12px 54px #071a1940 }
+  .writer::backdrop { background:#081d2438 }
+  #draftMenu { position:fixed; margin:0; width:194px; padding:6px; border-radius:13px }
+  #draftMenu::backdrop { background:transparent }
+  #draftMenu button { width:100%; justify-content:flex-start }
+  .writeLine {display:flex;align-items:center;justify-content:space-between;gap:7px;flex-wrap:wrap}
+  #scratch .buttons,.writer .buttons {margin-top:11px;gap:6px}
+  .writer textarea,#draft,.writer input,.writer select {width:100%;padding:9px 11px;font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:10px;display:block;max-width:none;height:auto}
+  .writer select {width:auto;flex:1}
+  .writer textarea,#draft {resize:vertical;min-height:62px;line-height:1.55}
+  .writer label,#scratch p,.writer p {display:block;font-size:13px;margin:9px 0}
+  .writer label {font-weight:600}
+  .writer textarea,.writer input {font-weight:400;margin-top:4px}
+  .writer h2 {display:flex;align-items:center;gap:8px}
+  .writer h2 svg {color:var(--accent)}
+  #writerNotice,#draftNotice {color:var(--warn)}
+  .writer button {font-size:13px;padding:8px 11px}
+  @media(prefers-reduced-motion:no-preference) {
+    .writer[open] {animation:appear .12s ease-out}
+    @keyframes appear {from{opacity:0;transform:translateY(4px)}}
+  }
+</style>
+<aside id="scratch" aria-label="Browser writing draft" hidden>
+  <div class="writeLine">
+    <strong class="kicker"><svg aria-hidden="true"><use href="#pen"/></svg>Writing Assistant</strong>
+    <button class="icon" id="hideDraft" aria-label="Hide draft"><svg aria-hidden="true"><use href="#cross"/></svg></button>
+  </div>
+  <p id="enableWriting">Enable Writing Assistant in Settings → Manage Features to use it here.</p>
+  <div id="draftPanel" hidden>
+    <p>Select words, then right-click or choose Rewrite. Copy your draft before closing Browser. It stays here only while the window is open.</p>
+    <textarea id="draft" rows="3" aria-label="Temporary draft" autocomplete="off" spellcheck="false" dir="auto" placeholder="Type or paste a draft, then select a passage…"></textarea>
+    <div class="buttons">
+      <button id="reviewDraft" class="primary"><svg aria-hidden="true"><use href="#pen"/></svg>Rewrite</button>
+      <button id="undoDraft" disabled>Undo rewrite</button>
+      <button id="copyDraft">Copy draft</button>
+    </div>
+    <p id="draftNotice" role="status"></p>
+  </div>
+</aside>
+<dialog id="closeDraft" class="writer" aria-labelledby="closeDraftTitle" aria-describedby="closeDraftMessage">
+  <h2 id="closeDraftTitle">Discard your Browser draft?</h2>
+  <p id="closeDraftMessage"></p>
+  <div class="buttons">
+    <button class="primary" id="keepDraft" autofocus>Keep open</button>
+    <button id="discardDraft">Discard and close</button>
+  </div>
+</dialog>
+<dialog id="draftMenu" class="writer" aria-label="Selected text">
+  <button id="phrase"><svg aria-hidden="true"><use href="#pen"/></svg>Rephrase</button>
+  <button id="shorten"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 5h16M4 12h12M4 19h8"/></svg>Shorten</button>
+  <button id="copySelection"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 5V3H3v13h2"/></svg>Copy</button>
+</dialog>
+<dialog class="writer" id="rewritePopup" aria-labelledby="writerTitle">
+  <div class="writeLine">
+    <h2 id="writerTitle"><svg aria-hidden="true"><use href="#pen"/></svg>Writing Assistant</h2>
+    <button class="icon" id="closeRewrite" aria-label="Close writing suggestion"><svg aria-hidden="true"><use href="#cross"/></svg></button>
+  </div>
+  <label>Original selection<textarea id="originalText" rows="2" readonly spellcheck="false" dir="auto"></textarea></label>
+  <div class="writeLine">
+    <select id="rewriteAction" aria-label="Writing action"><option value="rewrite">Rephrase</option><option value="shorten">Shorten</option></select>
+    <select id="provider" aria-label="Writing provider"><option value="demo">Offline demo</option><option id="localOption" value="local">Local Ollama</option></select>
+  </div>
+  <label id="modelField" hidden>Installed model name<input id="modelName" autocomplete="off" spellcheck="false" placeholder="Enter your model name"></label>
+  <p id="localWarning" hidden>Generate sends this selection and instruction to Ollama at 127.0.0.1:11434. Use only a trusted local model. A service can forward data. Remove private details first.</p>
+  <p id="demoWarning">The offline demo uses simple editing rules. It may leave some wording unchanged.</p>
+  <label id="suggestionField" hidden>Suggestion · edit before using<textarea id="suggestion" rows="3" autocomplete="off" spellcheck="false" dir="auto"></textarea></label>
+  <p role="status" id="writerNotice"></p>
+  <div class="buttons">
+    <button id="generate" class="primary">Generate</button>
+    <button id="replaceText" hidden>Replace</button>
+    <button id="copySuggestion" hidden>Copy</button>
+    <button id="cancelRewrite">Cancel</button>
+  </div>
+</dialog>
+<script>
+(() => {
+  const get = id => document.getElementById(id);
+  const emit = msg => window.ipc.postMessage(msg);
+  const scratch = get('scratch'), draft = get('draft'), menu = get('draftMenu'), popup = get('rewritePopup');
+  const original = get('originalText'), result = get('suggestion'), provider = get('provider'), action = get('rewriteAction');
+  const notice = get('writerNotice'), model = get('modelName'), draftNotice = get('draftNotice');
+  let enabled = false, local = false, home = false, opening = false;
+  let revision = 0, target = null, undo = null, pending = false;
+  get('home').before(scratch);
+  const closeDraft = get('closeDraft');
+  window.checkDraft = (mode = 'window') => {
+    if (closeDraft.open) return;
+    if (mode === 'window' && !draft.value.length) return emit('discard-draft');
+    const reload = mode === 'reload';
+    const closingWindow = mode === 'window' || mode === 'all';
+    get('closeDraftTitle').textContent = closingWindow ? 'Discard unsaved writing?' : 'Discard changes to your practice reply?';
+    const affected = mode === 'window' ? 'your Browser draft' :
+      draft.value.length ? 'your Browser draft and changes to practice replies' : 'changes to practice replies';
+    get('closeDraftMessage').textContent = closingWindow ?
+      'Closing Browser will discard ' + affected + '. Keep the window open to copy your text first.' :
+      (reload ? 'Reloading' : 'Closing') + ' this tab will reset the reply. Copy your changes first if you need them.';
+    get('keepDraft').textContent = reload ? 'Keep editing' : 'Keep open';
+    get('discardDraft').textContent = reload ? 'Discard and reload' : 'Discard and close';
+    // Escape should keep the draft, even if the previous prompt was discarded.
+    closeDraft.returnValue = '';
+    closeDraft.showModal();
+  };
+  get('keepDraft').onclick = () => closeDraft.close();
+  closeDraft.onclose = () => emit(closeDraft.returnValue === 'discard' ? 'discard-draft' : 'keep-draft');
+  get('discardDraft').onclick = () => closeDraft.close('discard');
+
+  function showDraft(show) {
+    scratch.hidden = !show;
+    get('writingButton').setAttribute('aria-expanded',String(show));
+    if (show && enabled) draft.focus();
+  }
+  get('writingButton').onclick = () => {
+    if (home) showDraft(scratch.hidden);
+    else {
+      opening = true;
+      emit('new');
+    }
+  };
+  get('hideDraft').onclick = () => showDraft(false);
+
+  function setBusy(busy) {
+    pending = busy;
+    for (const control of [provider,action,model,get('generate'),get('replaceText'),get('copySuggestion')]) control.disabled = busy;
+    result.readOnly = busy;
+    get('replaceText').classList.toggle('primary',!get('suggestionField').hidden);
+    get('generate').classList.toggle('primary',get('suggestionField').hidden);
+    get('generate').textContent = busy ? 'Generating…' : get('suggestionField').hidden ? 'Generate' : 'Regenerate';
+  }
+  function resetResult() {
+    get('localWarning').hidden = get('modelField').hidden = provider.value !== 'local';
+    get('demoWarning').hidden = !get('modelField').hidden;
+    get('suggestionField').hidden = get('replaceText').hidden = get('copySuggestion').hidden = true;
+    result.value = '';
+    notice.textContent = '';
+    setBusy(false);
+  }
+  provider.onchange = action.onchange = model.oninput = resetResult;
+  function clearPopup() {
+    if (popup.open) popup.close();
+    if (menu.open) menu.close();
+    target = null;
+    original.value = '';
+    resetResult();
+  }
+  window.closeWriting = () => {
+    clearPopup();
+    showDraft(false);
+  };
+  window.writingRender = (next, isHome) => {
+    home = isHome;
+    enabled = !!next.writing;
+    local = enabled && !!next.ollama;
+    get('localOption').disabled = get('localOption').hidden = !local;
+    get('enableWriting').hidden = enabled;
+    get('draftPanel').hidden = !enabled;
+    if (!enabled || !home) {
+      window.closeWriting();
+      if (!enabled) model.value = '';
+    }
+    if (opening && home) showDraft(true);
+    opening = false;
+  };
+  function dismiss() {
+    const fixture = target?.fixture;
+    clearPopup();
+    emit(fixture ? 'dismiss' : 'cancel-writing');
+    if (!fixture) draft.focus();
+  }
+  get('cancelRewrite').onclick = get('closeRewrite').onclick = dismiss;
+  popup.oncancel = event => {
+    event.preventDefault();
+    dismiss();
+  };
+  function selected() {
+    const start = draft.selectionStart, end = draft.selectionEnd;
+    return {start,end,revision,text:draft.value.slice(start,end),editable:true,fixture:false};
+  }
+  function current() {
+    return target && (target.fixture || (revision === target.revision && draft.selectionStart === target.start &&
+      draft.selectionEnd === target.end && draft.value.slice(target.start,target.end) === target.text));
+  }
+  function issue(text) {
+    if (!text.trim()) return 'Select some words first.';
+    if (text.length > 16384) return 'Select a shorter passage. Up to 16,384 text units fit at once.';
+    if (/\b(?:password|bearer|auth[_ -]?token|api[_ -]?key|passcode|otp|card number)(?:\s*[:=]\s*|\s+)\S+/i.test(text))
+      return 'This looks like a private credential. Remove it before continuing.';
+    return '';
+  }
+  function openPopup(selection, mode) {
+    if (!enabled || pending || popup.open) return;
+    if (menu.open) menu.close();
+    target = selection;
+    action.value = mode;
+    resetResult();
+    original.value = selection.text;
+    const warning = issue(selection.text);
+    notice.textContent = warning;
+    get('generate').disabled = !!warning;
+    popup.showModal();
+  }
+  window.rewriteSelection = ({text,editable}) => {
+    if (!enabled || typeof text !== 'string') return;
+    openPopup({text,editable:!!editable,fixture:true},'rewrite');
+  };
+  draft.oncontextmenu = event => {
+    const selection = selected();
+    if (!enabled || !selection.text.trim() || menu.open || popup.open) return;
+    event.preventDefault();
+    target = selection;
+    menu.showModal();
+    const box = draft.getBoundingClientRect();
+    menu.style.left = Math.max(4,Math.min(event.clientX || box.left, innerWidth-menu.offsetWidth-5)) + 'px';
+    menu.style.top = Math.max(4,Math.min(event.clientY || box.top, innerHeight-menu.offsetHeight-5)) + 'px';
+  };
+  menu.onclick = event => {
+    if (event.target === menu) menu.close();
+  };
+  menu.onclose = () => {if (!popup.open) target = null;};
+  get('phrase').onclick = () => openPopup(target,'rewrite');
+  get('shorten').onclick = () => openPopup(target,'shorten');
+  get('reviewDraft').onclick = () => {
+    const selection = selected();
+    draftNotice.textContent = issue(selection.text);
+    if (!draftNotice.textContent) openPopup(selection,'rewrite');
+  };
+  function copy(field, status) {
+    field.focus();
+    field.select();
+    let copied = false;
+    try { copied = document.execCommand('copy'); } catch {}
+    status.textContent = copied ? 'Copied.' : 'Use your system copy shortcut for the selected text.';
+  }
+  get('copyDraft').onclick = () => copy(draft,draftNotice);
+  get('copySelection').onclick = () => {
+    menu.close();
+    draft.focus();
+    let copied = false;
+    try { copied = document.execCommand('copy'); } catch {}
+    draftNotice.textContent = copied ? 'Copied.' : 'Use your system copy shortcut for the selected text.';
+  };
+  get('copySuggestion').onclick = () => copy(result,notice);
+
+  get('generate').onclick = () => {
+    if (!enabled || pending || !popup.open || !current()) {
+      notice.textContent = 'The selection changed. Cancel and select the words again.';
+      return;
+    }
+    const warning = issue(target.text);
+    if (warning) {notice.textContent = warning; return;}
+    const useModel = provider.value === 'local';
+    const name = useModel ? model.value.trim() : '';
+    if (useModel && (!local || name.length > 128 || /cloud|\.\./i.test(name) || !/^[A-Za-z0-9][A-Za-z0-9._-]*(?::[A-Za-z0-9][A-Za-z0-9._-]*)?$/.test(name))) {
+      notice.textContent = 'Enter a local model name with an optional tag. Cloud models and slashes are unavailable.';
+      return;
+    }
+    setBusy(true);
+    notice.textContent = '';
+    emit('rewrite:' + JSON.stringify({text:target.text,action:action.value,model:name}));
+  };
+  function checkResult() {
+    const stale = !current();
+    const valid = !!result.value.trim() && result.value.length <= 32768;
+    get('replaceText').hidden = !target?.editable || stale;
+    get('replaceText').disabled = !valid;
+    get('copySuggestion').disabled = !result.value;
+    const details = text => (text.match(/`[^`\r\n]+`|\S+/g) || []).filter(t => /[\d\p{Sc}\p{Lu}@_`]|:\/\//u.test(t)).join(' ');
+    notice.textContent = stale ? 'The selection changed. Copy the suggestion instead.' :
+      !valid ? 'Use a nonempty suggestion of up to 32,768 text units.' :
+      details(original.value) !== details(result.value) ? 'Check any changed names, dates, links, numbers and code before replacing.' :
+      result.value === original.value ? 'The wording is unchanged. You can edit it here.' : '';
+  }
+  result.oninput = checkResult;
+  window.rewriteResult = ({text,error}) => {
+    if (!popup.open || !pending || !target || !enabled) return;
+    setBusy(false);
+    if (error || typeof text !== 'string' || !text.trim() || text.length > 32768) {
+      notice.textContent = error || 'No usable suggestion was returned. Try a shorter selection.';
+      return;
+    }
+    result.value = text;
+    get('suggestionField').hidden = get('copySuggestion').hidden = false;
+    setBusy(false);
+    checkResult();
+  };
+
+  draft.oninput = () => {
+    revision++;
+    undo = null;
+    get('undoDraft').disabled = true;
+    draftNotice.textContent = '';
+  };
+  get('replaceText').onclick = () => {
+    if (!current() || !target.editable || pending || !result.value.trim() || result.value.length > 32768) return;
+    const replacement = result.value;
+    if (target.fixture) {
+      clearPopup();
+      emit('replace:' + replacement);
+      return;
+    }
+    const {start,end,text} = target;
+    clearPopup();
+    draft.focus();
+    draft.setRangeText(replacement,start,end,'select');
+    undo = {start,text,replacement,revision:++revision};
+    get('undoDraft').disabled = false;
+    draftNotice.textContent = 'Selection replaced. You can undo this edit.';
+  };
+  function undoRewrite() {
+    if (!undo || revision !== undo.revision) return;
+    const {start,text,replacement} = undo;
+    draft.setRangeText(text,start,start+replacement.length,'select');
+    draft.oninput();
+    draft.focus();
+  }
+  get('undoDraft').onclick = undoRewrite;
+  draft.onkeydown = event => {
+    if (undo && !event.isComposing && (event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === 'z') {
+      event.preventDefault();
+      undoRewrite();
+    }
+  };
+})();
+</script>

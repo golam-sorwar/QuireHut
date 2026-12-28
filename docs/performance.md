@@ -118,3 +118,7 @@ Use `FF_PROFILE=debug node scripts/measure.mjs --long` to sample memory after ea
 ## Continuous integration
 
 The [local build and test measurements](benchmarks.md#continuous-integration) cover Rust checks on Apple silicon. Hosted runners vary in speed and availability. The job summary separates waiting for a runner from time spent on the job. The compiler report records which libraries needed work even on a cache hit.
+
+## Browser preview
+
+In [three Linux development runs](benchmarks.md#browser-preview-on-linux), median Home memory was 233.21 MiB with Browser closed, compared with 230.14 MiB on the original build. Both missed the 200 MiB target in this environment. No separate Browser helper was present on Home. In the standalone Browser, median process memory fell from 294.03 to 258.37 MiB after unloading the inactive Guide. The role sessions stayed loaded. Packaged startup, steady idle use and real-site workloads are still unmeasured.

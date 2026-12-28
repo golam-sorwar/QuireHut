@@ -46,3 +46,11 @@ LibreOffice, Tesseract and veraPDF run only from fixed install locations, inside
 
 - RSA signing uses a pure Rust implementation. Timing attacks on it need precise local measurement, and keys are used only on this computer for a moment. See the [architecture](architecture.md).
 - `ttf-parser`, `rustybuzz`, `paste` and the `zbus` family are marked unmaintained in the RustSec database. Review current advisories against the locked versions before each release.
+
+## Browser and writing boundary
+
+A blank Browser and the packaged examples are local. A reviewed web destination uses a fresh HTTPS client with public DNS answers pinned to port 443, no proxy, cookies, automatic redirects or secondary resources. A link is reviewed again before opening. Pages are reconstructed as inert text with allowlisted formatting. The main Tauri navigation policy, file handles and worker permissions do not extend to Browser. An external browser uses its own cookies and security policy.
+
+Reader links carry a document revision. The helper ignores navigation from inactive or replaced views. A bookmarked, duplicated or restored address still requires a new review. Bookmarks are plain local addresses. Browser drops queries and fragments and rejects some sensitive-looking paths, but cannot detect every secret. The sample can signal an edited or restored draft without sending its text.
+
+The only writing request is an explicit generation to the fixed local Ollama endpoint. It contains selected text, a fixed instruction and model settings. Neither the surrounding draft nor a page address belongs in it. Page content cannot trigger a request. Plain-text output requires a separate replacement action and a matching selection. A local listener is a trust decision for the user. Model names alone cannot prove where a service runs inference.
