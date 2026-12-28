@@ -28,6 +28,9 @@ import WordPages from './WordPages.vue';
 import WordPaper from './WordPaper.vue';
 import InsertMenu from '@/components/work/InsertMenu.vue';
 import type { WorkAction } from '@/components/work/action';
+import SendTo from '@/components/work/SendTo.vue';
+import { plainText } from '@/lib/sendTo';
+import { chosenWords } from './selection';
 import SelectionBar from './SelectionBar.vue';
 import { slashMenu } from './slash';
 import { dragSelection } from './drag';
@@ -480,6 +483,13 @@ const pending = computed(() => blocks.value.filter((b) => b.before !== undefined
 const remarks = computed(
   () => blocks.value.filter((b) => b.before !== undefined || b.comment).length + (loaded.value?.notes?.length ?? 0),
 );
+const sendTo = useTemplateRef<InstanceType<typeof SendTo>>('sendTo');
+const chosen = () => chosenWords(blocks.value, editor.current());
+/** A link to the file keeps a short quote. Longer words, and those of a new document, go along as text. */
+const quote = computed(() => {
+  const text = span.value && props.file ? chosen() : '';
+  return text.length <= 200 ? text : '';
+});
 const menus = wordMenus(editor, {
   file: !!props.file,
   pending,
@@ -502,6 +512,8 @@ const menus = wordMenus(editor, {
   contents,
   letters: () => (letters.value = true),
   older,
+  sendTo: () => sendTo.value?.start(),
+  remind: () => void sendTo.value?.remindMe(),
   resolveAll: (accept) => change(blocks.value.map((b) => (b.before !== undefined ? resolve(b, accept) : b))),
 });
 function toggleReview() {
@@ -580,6 +592,16 @@ function toggleReview() {
               <option value="edit">Editing</option>
               <option value="suggest">Suggesting</option>
             </select>
+            <SendTo
+              v-if="ready"
+              ref="sendTo"
+              writing
+              :title="title"
+              :file="file"
+              :quote="quote || undefined"
+              :text="quote ? undefined : () => plainText(chosen())"
+              :task-words="chosen"
+            />
             <button
               class="btn quiet"
               title="Changes and comments"
@@ -854,6 +876,13 @@ function toggleReview() {
   </section>
 </template>
 <style scoped>
+/* On a smaller window the tools to insert something need this room more than the words beside two icons. */
+@media (max-width: 1500px) {
+  .writer :deep(.tool-row .send span),
+  .writer .tool-row .wide {
+    display: none;
+  }
+}
 .writer {
   display: flex;
   flex-direction: column;

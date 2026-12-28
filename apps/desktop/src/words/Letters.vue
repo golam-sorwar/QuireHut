@@ -4,8 +4,7 @@ import type { OpenedFile } from '@/bindings/OpenedFile';
 import type { Warning } from '@/bindings/Warning';
 import { asError, call } from '@/lib/bridge';
 import { endsIn, explain, note } from '@/lib/format';
-/** Spreadsheets whose rows another tool can read as a list. */
-const lists = ['xlsx', 'csv', 'tsv'];
+import { lists } from '@/spreadsheet/open';
 import ModalDialog from '@/components/ModalDialog.vue';
 import { paragraph as writable } from './layout';
 import type { Block } from './review';

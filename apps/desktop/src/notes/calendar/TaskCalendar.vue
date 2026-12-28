@@ -5,6 +5,8 @@ import { shift, byDate, type Task } from '../board/tasks';
 const props = defineProps<{ tasks: Task[]; now: string; period: 'Month' | 'Week'; compact?: boolean }>();
 const emit = defineEmits<{ create: [date: string]; edit: [Task]; drag: [Task]; drop: [date: string, time?: string] }>();
 const cursor = ref(props.now);
+/** Days that show every task. The others stop after twenty. */
+const full = ref<ReadonlySet<string>>(new Set());
 const format = (day: string, opts: Intl.DateTimeFormatOptions) =>
   new Date(day).toLocaleDateString(undefined, { ...opts, timeZone: 'UTC' });
 const week = computed(() => props.period === 'Week' && !props.compact);
@@ -106,7 +108,7 @@ const timed = (day: string, n: number) =>
         </button>
         <template v-if="!compact">
           <button
-            v-for="task in grouped.get(day)"
+            v-for="task in grouped.get(day)?.slice(0, full.has(day) ? undefined : 20)"
             :key="task.key"
             class="event clip"
             type="button"
@@ -116,6 +118,14 @@ const timed = (day: string, n: number) =>
             @click="emit('edit', task)"
           >
             {{ task.time }} {{ task.title }}
+          </button>
+          <button
+            v-if="!full.has(day) && (grouped.get(day)?.length ?? 0) > 20"
+            type="button"
+            class="btn quiet"
+            @click="full = new Set([...full, day])"
+          >
+            {{ grouped.get(day)!.length - 20 }} more
           </button>
         </template>
       </div>

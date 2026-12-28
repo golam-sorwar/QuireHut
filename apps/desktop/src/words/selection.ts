@@ -1,3 +1,4 @@
+import type { Block } from './review';
 import type { Span } from './runs';
 
 export function selection(el: HTMLElement, index: number): Span | undefined {
@@ -68,4 +69,14 @@ export function caretBox(el: HTMLElement, at: number): { left: number; top: numb
   const rect = mark.getClientRects()[0] ?? mark.getBoundingClientRect();
   twin.remove();
   return { left: rect.left, top: rect.top - el.scrollTop, bottom: rect.bottom - el.scrollTop };
+}
+
+/** The chosen words, or the paragraph at the cursor, as plain text. */
+export function chosenWords(blocks: readonly Block[], s: Span) {
+  const own = blocks.slice(s.start, s.end + 1).map((b) => b.text);
+  if (s.start !== s.end || s.from !== s.to) {
+    own[own.length - 1] = own.at(-1)?.slice(0, s.to) ?? '';
+    own[0] = own[0]?.slice(s.from) ?? '';
+  }
+  return own.join('\n').trim();
 }

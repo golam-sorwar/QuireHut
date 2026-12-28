@@ -7,7 +7,7 @@ import AppIcon from '@/components/AppIcon.vue';
 import ModalDialog from '@/components/ModalDialog.vue';
 import { call } from '@/lib/bridge';
 import { openReminder } from '@/lib/store';
-import { nameOf, notebook, problem, type NoteList } from '../notebook';
+import { nameOf, notebook, problem, type NoteList, saveNote } from '../notebook';
 import { label, excerpt, decodeLink, type Location } from './place';
 import { attached, ready } from './target';
 import { bounds, readTable } from '@/lib/sendTo/linkedTable';
@@ -26,7 +26,7 @@ const props = defineProps<{
   canLinkTable?: boolean;
   reading?: import('./place').Place['reading'];
 }>();
-const emit = defineEmits<{ added: [note: NoteFile, key?: string] }>();
+const emit = defineEmits<{ added: [note: NoteFile, key: string | undefined, created: boolean] }>();
 defineExpose({ start });
 const includeTable = ref(false);
 const target = shallowRef<Location>();
@@ -74,7 +74,7 @@ async function load(choose = false) {
     if (mine === request) loading.value = false;
   }
 }
-function start() {
+function start(name?: string) {
   includeTable.value = false;
   source = props.file?.handle ?? '';
   target.value = {
@@ -87,7 +87,7 @@ function start() {
   session = props.session;
   rows = props.sample?.slice(0, 2).map((r) => r.slice(0, 3));
   existing.value = query.value = '';
-  title.value = label(target.value).slice(0, 240);
+  title.value = (name || label(target.value)).slice(0, 240);
   include.value = true;
   void load();
 }
@@ -134,10 +134,7 @@ async function submit() {
       return;
     }
     const text = extra ? [note.text, extra].filter(Boolean).join('\n\n') : note.text;
-    const saved = await notebook<NoteFile>({
-      act: 'save',
-      note: { ...note, text, links: raw ? [...note.links, raw] : note.links },
-    });
+    const saved = await saveNote({ ...note, text, links: raw ? [...note.links, raw] : note.links });
     if (link) {
       const sourceSession = session,
         previewRows = rows;
@@ -147,7 +144,7 @@ async function submit() {
     saving.value = false;
     close();
     await nextTick();
-    emit('added', saved, link?.key);
+    emit('added', saved, link?.key, !chosen);
     openReminder(saved.id);
   } catch (e) {
     error.value = problem(e);
@@ -164,7 +161,7 @@ async function submit() {
     title="Add to note"
     aria-label="Add to note"
     aria-haspopup="dialog"
-    @click="start"
+    @click="start()"
   >
     <AppIcon name="note" :size="16" /><span class="note-caption">Add to note</span>
   </button>

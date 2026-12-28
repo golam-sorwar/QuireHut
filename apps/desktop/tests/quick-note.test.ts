@@ -23,6 +23,8 @@ let w: VueWrapper,
   reject = false;
 let notes: NoteFile[] = [];
 beforeEach(() => {
+  // These tests write into the source. What the finished look does is in notes-finished.test.ts.
+  localStorage.setItem('quirehut-studio-layout', JSON.stringify({ 'notes.source': true }));
   reject = false;
   saved.length = 0;
   notes = [];

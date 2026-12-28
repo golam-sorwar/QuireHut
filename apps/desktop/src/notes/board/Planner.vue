@@ -8,10 +8,13 @@ import ModalDialog from '@/components/ModalDialog.vue';
 import TaskCalendar from '../calendar/TaskCalendar.vue';
 import TodayList from '../today/TodayList.vue';
 import { writeCalendar, readCalendar } from '../calendar/ics';
-import { blank, columns, today, shift, taskLine, type Task, type Column, type Entry } from './tasks';
-import { folderOf } from '../organize';
+import { blank, columns, readTasks, today, shift, taskLine, type Task, type Column, type Entry } from './tasks';
+import { folderOf, inside } from '../organize';
 import { decodeLink, label } from '../links/place';
 import { useTasks } from './notebook';
+import QuickAdd from './QuickAdd.vue';
+import { remindTask } from '../reminders/tasks';
+import { report } from '@/lib/store';
 const props = defineProps<{
   view: 'Today' | 'Board' | 'Calendar';
   search: string;
@@ -39,7 +42,7 @@ const filtered = computed(() => {
   return tasks.value.filter(
     (t) =>
       (!props.tag || byId.value.get(t.note)?.tags.includes(props.tag)) &&
-      (!props.folder || folderOf(byId.value.get(t.note)!) === props.folder) &&
+      (!props.folder || inside(folderOf(byId.value.get(t.note)!), props.folder)) &&
       (!props.priority || t.priority === props.priority) &&
       (!q || t.title.toLowerCase().includes(q) || t.source.toLowerCase().includes(q)),
   );
@@ -98,6 +101,21 @@ async function submit() {
     issue.value = e instanceof Error ? e.message : problem(e);
   }
 }
+/** Puts a line into the note Tasks, which comes to be with the first one. */
+async function quickAdd(item: Entry, remind: boolean) {
+  const target = notes.value.find((n) => n.title.trim().toLowerCase() === 'tasks');
+  const saved = await append(target?.id ?? '', 'Tasks', taskLine(item));
+  if (!saved) return false;
+  const line = remind && readTasks(saved).findLast((t) => t.date === item.date && t.time === item.time);
+  if (line) await remindTask(line).catch(report);
+  return true;
+}
+function detail(item: Entry) {
+  create();
+  draft.value = { ...item };
+}
+/** Long columns come in parts, so that thousands of cards open as fast as ten. */
+const most = ref(100);
 function restoreBoardFocus(fromColumn: Column, key: string, laneIndex: number, keepInLane: boolean) {
   if (!keepInLane) {
     const moved = cards.value?.querySelector<HTMLButtonElement>('[data-task="' + key + '"]');
@@ -244,6 +262,7 @@ defineExpose({
         <AppIcon name="close" />
       </button>
     </div>
+    <QuickAdd :busy="busy" :add="quickAdd" @details="detail" />
     <div v-if="view === 'Board'" class="workspace">
       <div ref="cards" class="board scroll" tabindex="-1">
         <section
@@ -259,7 +278,7 @@ defineExpose({
             <i></i>{{ lane.name }} <span class="muted">{{ lane.tasks.length }}</span>
           </h2>
           <article
-            v-for="task in lane.tasks"
+            v-for="task in lane.tasks.slice(0, most)"
             :key="task.key"
             class="card"
             :class="{ finished: index === 2, nested: task.depth > 0, dragging: dragged === task }"
@@ -313,6 +332,7 @@ defineExpose({
               </button>
             </div>
           </article>
+          <button v-if="lane.tasks.length > most" type="button" class="btn wide" @click="most += 200">Show more tasks</button>
           <button class="btn quiet add" type="button" :aria-label="'Add a task to ' + lane.name" @click="create(now, lane.name)">
             <AppIcon name="plus" :size="16" />Add a task
           </button>

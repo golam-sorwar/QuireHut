@@ -1,9 +1,9 @@
 <script setup lang="ts">
+import BackToSource from '@/components/work/BackToSource.vue';
+import ReminderClock from '@/notes/reminders/ReminderClock.vue';
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, useTemplateRef, watch } from 'vue';
 import { batchPane, history, openTool, showRunning, working as busy } from '@/lib/store';
 import AmbientBackdrop from '@/components/AmbientBackdrop.vue';
-import BackToSource from '@/components/work/BackToSource.vue';
-import ReminderClock from '@/notes/reminders/ReminderClock.vue';
 import AppIcon from '@/components/AppIcon.vue';
 import AuthorCredit from '@/components/AuthorCredit.vue';
 import BrandMark from '@/components/BrandMark.vue';
@@ -21,6 +21,7 @@ import {
   closeTab,
   modeSetters,
   closing,
+  several,
   dismiss,
   hasUnsaved,
   isRunning,
@@ -38,6 +39,7 @@ import {
   type Tab,
 } from '@/lib/store';
 import { returnTo } from '@/lib/nextSteps';
+import { returns } from '@/lib/sendTo/route';
 import { toolById } from '@/lib/tools';
 import HomeView from '@/views/HomeView.vue';
 import TabHost from '@/views/TabHost.vue';
@@ -63,7 +65,9 @@ const pins = computed(() =>
 );
 const narrow = ref(false),
   inCare = computed(() => active.value.kind === 'tool' && active.value.tool === 'system-care'),
-  inStudio = computed(() => active.value.kind === 'tool' && ['document-studio', 'notes'].includes(active.value.tool)),
+  inStudio = computed(
+    () => active.value.kind === 'tool' && ['document-studio', 'data-studio', 'notes'].includes(active.value.tool),
+  ),
   collapsed = computed(() => inStudio.value || inCare.value || settings.sidebarCollapsed || narrow.value),
   showAmbient = computed(() => {
     const cur = active.value;
@@ -74,11 +78,11 @@ const narrow = ref(false),
         'developer-tools',
         'data-studio',
         'document-studio',
+        'notes',
         'system-care',
         'files',
         'capture',
         'markdown-studio',
-        'notes',
       ];
       return !cur.files.length && !dense.includes(cur.tool);
     }
@@ -88,7 +92,10 @@ const query = matchMedia('(max-width: 1100px)'),
   measure = () => {
     narrow.value = query.matches;
   };
-const previousTab = computed(() => tabs.find((t) => t.id === returnTo.get(active.value)));
+// One way back is enough. Work that was sent somewhere has its own.
+const previousTab = computed(() =>
+  returns.has(activeId.value) ? undefined : tabs.find((t) => t.id === returnTo.get(active.value)),
+);
 const files = computed(() => tabs.filter((t) => t.kind === 'document' || t.kind === 'tool'));
 const ordinals = computed(() => {
   const groups = new Map<string, string[]>();
@@ -452,6 +459,14 @@ const pinOpen = (id: string) =>
         >
           Keep working in the background</button
         ><button type="button" class="btn primary" autofocus @click="leaving = null">Keep open</button>
+      </div>
+    </ModalDialog>
+    <ModalDialog v-if="several" :title="'Open ' + several.count + ' files?'" @close="several.done('cancel')">
+      <p>Open each file in its own tab, or use Batch to apply the same steps to the files.</p>
+      <div class="actions">
+        <button type="button" class="btn" @click="several.done('cancel')">Cancel</button>
+        <button type="button" class="btn" @click="several.done('batch')">Use Batch</button>
+        <button type="button" class="btn primary" autofocus @click="several.done('all')">Open all</button>
       </div>
     </ModalDialog>
     <ModalDialog

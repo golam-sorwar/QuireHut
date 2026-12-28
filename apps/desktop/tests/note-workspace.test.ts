@@ -19,6 +19,8 @@ async function press(name: string) {
   await flushPromises();
 }
 beforeEach(() => {
+  // These tests write into the source. What the finished look does is in notes-finished.test.ts.
+  localStorage.setItem('quirehut-studio-layout', JSON.stringify({ 'notes.source': true }));
   notes = [
     { ...note, id: 'a', title: 'Reading', text: '- [ ] Read the chapter', tags: ['folder/Work', 'school'] },
     { ...note, id: 'b', title: today(), text: '- [ ] Prepare tea', tags: ['home'] },

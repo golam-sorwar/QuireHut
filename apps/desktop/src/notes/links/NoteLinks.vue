@@ -9,16 +9,16 @@ import { decodeLink, label, type Place } from './place';
 import LinkedTable from './LinkedTable.vue';
 import { picture } from './previews';
 
-const props = defineProps<LinkedNote>();
+const props = defineProps<LinkedNote & { /** Notes are offered at the cursor instead. */ quiet?: boolean }>();
 const emit = defineEmits<{ links: [links: string[]]; focus: []; open: [id: string] }>();
-const { targets, sources, matches, selected, select, key } = useWiki(
+const { targets, sources, matches, selected, select, key, pick } = useWiki(
   props,
   (links) => emit('links', links),
   () => emit('focus'),
 );
 const listId = `note-link-choices-${crypto.randomUUID().slice(0, 8)}`;
 const activeOptionId = computed(() => (matches.value.length ? `${listId}-option-${selected.value}` : undefined));
-defineExpose({ key, listId, activeOptionId });
+defineExpose({ key, pick, listId, activeOptionId });
 const places = computed(() =>
   props.note.links.flatMap((raw, index) => {
     const place = decodeLink(raw);
@@ -86,7 +86,7 @@ function remove(index: number, raw: string) {
 }
 </script>
 <template>
-  <section v-if="matches.length" class="linked choices" :aria-labelledby="listId + '-label'">
+  <section v-if="matches.length && !quiet" class="linked choices" :aria-labelledby="listId + '-label'">
     <h3 :id="listId + '-label'">Link to another note</h3>
     <div
       :id="listId"

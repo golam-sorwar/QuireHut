@@ -1,10 +1,28 @@
 <script setup lang="ts">
-import { computed, nextTick, useTemplateRef, watch } from 'vue';
+import { computed, nextTick, ref, shallowRef, useTemplateRef, watch } from 'vue';
 import AppIcon from '@/components/AppIcon.vue';
+import DueList from '../reminders/DueList.vue';
 import { groups, shift, type Task, type Entry } from '../board/tasks';
 const props = defineProps<{ tasks: Task[]; now: string }>();
 const emit = defineEmits<{ change: [Task, Partial<Entry>]; open: [string]; edit: [Task] }>();
 const days = computed(() => groups(props.tasks, props.now));
+/** Very long groups come in parts, so that thousands of tasks open as fast as ten. */
+const most = ref(100);
+const dragged = shallowRef<Task>(),
+  over = ref('');
+const dateOf = (name: string) => (name === 'Today' ? props.now : name === 'Tomorrow' ? shift(props.now, 1) : '');
+function hover(e: DragEvent, name: string) {
+  if (!dragged.value || !dateOf(name)) return;
+  e.preventDefault();
+  over.value = name;
+}
+function drop(name: string) {
+  const task = dragged.value,
+    date = dateOf(name);
+  dragged.value = undefined;
+  over.value = '';
+  if (task && date && task.date !== date) emit('change', task, { date });
+}
 const agenda = useTemplateRef<HTMLElement>('agenda');
 let pendingFocus: { group: string; index: number; action: 'done' | 'later' } | null = null;
 function act(group: string, index: number, task: Task, patch: Partial<Entry>, action: 'done' | 'later') {
@@ -37,12 +55,35 @@ watch(
 </script>
 <template>
   <div ref="agenda" class="agenda scroll" aria-label="Today" tabindex="-1">
-    <section v-for="group of days" :key="group.name" :data-group="group.name">
+    <DueList class="alerts" />
+    <section
+      v-for="group of days"
+      :key="group.name"
+      :aria-label="group.name"
+      :data-group="group.name"
+      :class="{ over: over === group.name }"
+      @dragover="hover($event, group.name)"
+      @dragleave.self="over = ''"
+      @drop.prevent="drop(group.name)"
+    >
       <h2 tabindex="-1">
         {{ group.name }} <span class="muted">{{ group.tasks.length }}</span>
       </h2>
       <TransitionGroup name="leave">
-        <div v-for="(task, index) in group.tasks" :key="task.key" class="row task" :data-priority="task.priority" data-task-row>
+        <div
+          v-for="(task, index) in group.tasks.slice(0, most)"
+          :key="task.key"
+          class="row task"
+          :data-priority="task.priority"
+          data-task-row
+          draggable="true"
+          title="Drag to Today or Tomorrow"
+          @dragstart="dragged = task"
+          @dragend="
+            dragged = undefined;
+            over = '';
+          "
+        >
           <span v-if="task.priority === 'high' || task.priority === 'low'" class="sr">{{
             task.priority === 'high' ? 'High priority' : 'Low priority'
           }}</span>
@@ -79,6 +120,7 @@ watch(
           </button>
         </div>
       </TransitionGroup>
+      <button v-if="group.tasks.length > most" type="button" class="btn wide" @click="most += 200">Show more tasks</button>
       <p v-if="!group.tasks.length" class="muted">{{ group.name === 'Overdue' ? 'Nothing overdue.' : 'No tasks scheduled.' }}</p>
     </section>
   </div>
@@ -93,6 +135,15 @@ watch(
 section {
   width: min(820px, 100%);
   margin: 0 auto 24px;
+}
+.alerts {
+  width: min(820px, 100%);
+  margin: 0 auto 24px;
+}
+.over {
+  outline: 2px dashed var(--warn);
+  outline-offset: 8px;
+  border-radius: var(--r);
 }
 h2 {
   display: flex;

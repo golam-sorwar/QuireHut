@@ -3,7 +3,7 @@ import { onBeforeUnmount, onMounted, ref, useTemplateRef } from 'vue';
 import NoticeLine from '@/components/work/NoticeLine.vue';
 import { type Desk, keyOf } from '@/lib/markdown/desk';
 import { build, places, type Shows } from '@/lib/markdown/preview';
-import { tick } from '@/lib/markdown/lists';
+import { tickTasks } from './write/ticks';
 import '@/markdown/reading.css';
 import { picture } from './pictures';
 import { Figures } from '@/lib/markdown/figures';
@@ -36,6 +36,15 @@ const shows: Shows = {
   },
 };
 let from = 0;
+/** Shows everything anew that was shown, with the focus on the same box. */
+async function again(box: number) {
+  const most = from;
+  from = 0;
+  body.value!.replaceChildren();
+  do await show();
+  while (from < most && more.value && !error.value);
+  body.value?.querySelectorAll('input')[box]?.focus();
+}
 async function show() {
   error.value = false;
   more.value = false;
@@ -51,7 +60,7 @@ async function show() {
       const piece = d.pieces.get(keyOf(part));
       if (!piece) throw new Error();
       const node = build(piece, shows);
-      // A tick changes one character, so the remaining offsets are stable.
+      // A tick changes one character, so the remaining offsets are stable, unless a task that repeats gets its next date.
       for (const row of node.querySelectorAll('li.task')) {
         const check = row.querySelector<HTMLInputElement>(':scope > input');
         const offset = places.get(row)?.[0];
@@ -60,8 +69,9 @@ async function show() {
         check.disabled = false;
         check.setAttribute('aria-label', row.textContent?.trim() || 'Checklist item');
         check.onchange = () => {
-          const change = tick(d.lines, at, at);
+          const change = tickTasks(d.lines, at);
           if (!change || !d.edit(change)) check.checked = !check.checked;
+          else if (change.edits.length > 1) void again([...body.value!.querySelectorAll('input')].indexOf(check));
         };
       }
       // Plain URLs remain text. Never follow a link out of a notebook.

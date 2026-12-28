@@ -8,6 +8,7 @@ import { localDate, scheduled } from '../dates';
 import { alerts, saveReminder, due, upcomingDates } from './schedule';
 import { decodeLink, label, type Place } from '../links/place';
 import { reminderLabel } from '../organize';
+import { ofPlace, ofTask, placeSign } from './tasks';
 import DueList from './DueList.vue';
 const props = defineProps<{ note: NoteFile | null; save: () => Promise<boolean> }>();
 const emit = defineEmits<{ due: [ids: string[]]; done: [ids: string[]] }>();
@@ -26,7 +27,9 @@ watch(
   { immediate: true },
 );
 const places = computed(() => props.note?.links.map(decodeLink).filter((p): p is Place => !!p) ?? []);
-const current = computed(() => alerts.value.find((r) => r.note === props.note?.id && r.state !== 'done'));
+const own = computed(() => alerts.value.filter((r) => r.note === props.note?.id && r.state !== 'done'));
+/** A line in a note can have its own alert, and so can a place in another file. The one of the whole note comes first. */
+const current = computed(() => own.value.find((r) => !ofTask(r) && !ofPlace(r)));
 const draft = ref<Reminder | null>(null),
   busy = ref(false);
 function choice(day: number) {
@@ -36,19 +39,23 @@ function choice(day: number) {
   r.date = new Date(Date.parse(today + 'T00:00:00Z') + day * 86400000).toISOString().slice(0, 10);
   r.time = day === 0 ? '15:00' : null;
 }
-async function open(key?: string) {
+async function change(r: Reminder) {
+  if (await props.save()) draft.value = { ...r };
+}
+/** `task` names something to do in another file. It never takes the place of an alert that the note already has. */
+async function open(key?: string, task?: string) {
   if (!props.note || !(await props.save())) return;
   await nextTick();
   const n = props.note;
   if (!n?.id) return;
-  if (current.value) {
+  if (current.value && task === undefined) {
     const place = places.value.find((p) => p.key === (key ?? current.value?.place))?.key;
     draft.value = { ...current.value, place };
     return;
   }
   draft.value = {
-    id: crypto.randomUUID(),
-    title: n.title || 'Untitled note',
+    id: (task === undefined ? '' : placeSign) + crypto.randomUUID(),
+    title: (task || n.title || 'Untitled note').slice(0, 240),
     date: '',
     time: null,
     repeat: 'once',
@@ -91,9 +98,12 @@ async function submit() {
 defineExpose({ open });
 </script>
 <template>
-  <div v-if="note && current" class="remind">
-    <button type="button" class="btn quiet" :disabled="!note.id && !note.title && !note.text" @click="open()">
+  <div v-if="note && own.length" class="remind">
+    <button v-if="current" type="button" class="btn quiet" :disabled="!note.id && !note.title && !note.text" @click="open()">
       {{ reminderLabel(current) }} · {{ current.repeat.charAt(0).toUpperCase() + current.repeat.slice(1) }}
+    </button>
+    <button v-for="r in own.filter((r) => r !== current)" :key="r.id" type="button" class="btn quiet clip" @click="change(r)">
+      {{ reminderLabel(r) }} · {{ r.title }}
     </button>
     <DueList v-if="note.id" :note="note.id" />
   </div>

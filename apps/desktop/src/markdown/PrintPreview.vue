@@ -90,7 +90,7 @@ const returned = () => {
 addEventListener('focus', returned);
 async function pickStyle() {
   try {
-    const f = (await call('pickFiles', { many: false, kinds: ['file'] }))[0];
+    const f = (await call('pickFiles', { many: false, kinds: ['file'], only: ['css'] }))[0];
     if (!f?.handle) return;
     if (/\.css$/i.test(f.name)) pages.style = f;
     else notify('Not a style file', 'Choose a file that ends with .css', 'error');

@@ -375,7 +375,6 @@ export function openTool(tool: string, files: OpenedFile[] = [], values: Values 
   if (
     open?.kind === 'tool' &&
     (tool === 'notes' ||
-      tool === 'document-studio' ||
       tool === 'files' ||
       tool === 'developer-tools' ||
       tool === 'data-studio' ||
@@ -526,7 +525,7 @@ export async function whileOpening(key: string, name: string, work: () => Promis
 
 /** A system request can arrive while a different file is asking for a password or permission to close. */
 function dialogPending(): boolean {
-  return !!(locked.value || closing.value || leaving.value);
+  return !!(locked.value || closing.value || leaving.value || several.value);
 }
 function waitForDialog(): Promise<void> {
   return new Promise((resolve) => {
@@ -538,7 +537,23 @@ function waitForDialog(): Promise<void> {
   });
 }
 
+export const several = shallowRef<{ count: number; done: (choice: 'all' | 'batch' | 'cancel') => void } | null>(null);
+export const batchFiles = shallowRef<OpenedFile[]>([]);
 export async function openFiles(files: OpenedFile[], mode = '', again = false, visual = false): Promise<void> {
+  if (files.length > 5) {
+    while (dialogPending()) await waitForDialog();
+    const choice = await new Promise<'all' | 'batch' | 'cancel'>((done) => {
+      several.value = { count: files.length, done };
+    });
+    several.value = null;
+    if (choice === 'cancel') return;
+    if (choice === 'batch') {
+      batchPane.value = 'setup';
+      batchFiles.value = files;
+      show('batch');
+      return;
+    }
+  }
   const documents: OpenedFile[] = [],
     video: OpenedFile[] = [],
     audio: OpenedFile[] = [];
@@ -588,7 +603,7 @@ export async function openFiles(files: OpenedFile[], mode = '', again = false, v
       report(e);
     }
   }
-  // Office and text files have no editor here; the useful next step is a PDF.
+  // Only direct conversion commands open a conversion form for a readable document.
   while (dialogPending()) await waitForDialog();
   if (video.length) openTool('convert-video', video);
   if (audio.length) openTool('convert-audio', audio);
@@ -743,8 +758,21 @@ export function openTransfer(id: string): void {
 
 /** Files that were opened and saved, from the newest. */
 export const history = ref<HistoryItem[]>([]);
-export async function refreshHistory(): Promise<void> {
-  history.value = settings.keepRecents ? await call('history').catch(() => []) : [];
+let reading: Promise<void> | null = null,
+  stale = false;
+/** Reads the list again. Requests that arrive meanwhile share one more reading, so an older answer never wins. */
+export function refreshHistory(): Promise<void> {
+  stale = true;
+  return (reading ??= readHistory());
+}
+async function readHistory(): Promise<void> {
+  while (stale) {
+    stale = false;
+    const list = await (settings.keepRecents ? call('history').catch(() => []) : []);
+    // The setting may have been turned off while the answer was on its way.
+    if (!stale) history.value = settings.keepRecents ? list : [];
+  }
+  reading = null;
 }
 /** Studios whose start page lists recent files. The page stays in memory while another tab is in front. */
 const startPages = ['data-studio', 'document-studio', 'markdown-studio'];
@@ -760,8 +788,14 @@ export async function reopen(h: HistoryItem): Promise<void> {
   )
     await openFiles([h.file]);
   else {
-    const handle = h.file.handle;
-    await whileOpening(handle, h.name, async () => void (await call('openFile', { handle }))).catch(report);
+    const f = h.file;
+    try {
+      await whileOpening(f.handle, h.name, async () => void (await call('openFile', { handle: f.handle })));
+    } catch (e) {
+      // Only some kinds may be handed to another program. The others open here.
+      if (asError(e).code === 'unsupportedFormat') await openFiles([f]);
+      else report(e);
+    }
   }
 }
 
@@ -862,6 +896,8 @@ export async function start(): Promise<void> {
       if (ended(state)) {
         waiting.get(job)?.forEach((f) => f());
         waiting.delete(job);
+        // Other screens read the list when they come to the front.
+        if (active.value.kind === 'history' || active.value.kind === 'home') void refreshHistory();
       }
     } else if (e.type === 'opened' || e.type === 'dropped') {
       if (e.type === 'dropped' && dropped.value) dropped.value(e.data);

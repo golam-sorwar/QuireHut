@@ -1,5 +1,6 @@
 import type { NoteFile } from '@/bindings/NoteFile';
 import type { RepeatRule } from '@/bindings/RepeatRule';
+import { Fence } from '../code';
 import { nextDates } from '../dates';
 
 export const columns = ['To do', 'Doing', 'Done'] as const;
@@ -64,19 +65,13 @@ const when = /(?:^|\s)(?:📅\s*)?(\d{4}-\d{2}-\d{2})(?:[ T]((?:[01]\d|2[0-3]):[
 const repeat = /(?:^|\s)@(daily|weekdays|weekly|monthly)(?::([12]?\d|3[01]))?(?=\s|$)/;
 const priority = /(?:^|\s)!(high|low)(?=\s|$)/;
 const doing = /(?:^|\s)@doing(?=\s|$)/;
-export function readTasks(note: NoteFile) {
+export function readTasks(note: Pick<NoteFile, 'id' | 'title' | 'text' | 'revision'>) {
   const result: Task[] = [];
   const stack: { indent: number; task: Task }[] = [];
-  let fence = '';
+  const fence = new Fence();
   for (const row of note.text.matchAll(/[^\n\r]+/g)) {
     const line = row[0];
-    const mark = /^\s*(`{3,}|~{3,})/.exec(line)?.[1];
-    if (mark) {
-      if (!fence) fence = mark;
-      else if (mark.startsWith(fence)) fence = '';
-      continue;
-    }
-    if (fence) continue;
+    if (fence.holds(line)) continue;
     const match = check.exec(line);
     if (!match) continue;
     const text = match[3]!,
@@ -117,7 +112,7 @@ export function readTasks(note: NoteFile) {
   }
   return result;
 }
-function following(task: Task) {
+export function following(task: Task) {
   if (task.repeat === 'monthly') {
     const when = new Date(task.date),
       anchor = task.anchor || when.getUTCDate();
@@ -126,6 +121,12 @@ function following(task: Task) {
     return { date: next.toISOString().slice(0, 10), anchor };
   }
   return { date: nextDates({ date: task.date, repeat: task.repeat, time: null, zone: 'UTC' }, task.date, 1)[0]!, anchor: 0 };
+}
+/** The line for the next date of a task that repeats. Ticking it anywhere puts this one below it. */
+export function nextLine(line: string, task = readTasks({ text: line, title: '', id: '', revision: '' })[0]): string | null {
+  if (!task?.date || task.repeat === 'once') return null;
+  const next = following(task);
+  return check.exec(line)![1]! + taskLine({ ...task, date: next.date, column: 'To do' }, next.anchor).slice(2);
 }
 export function update(note: NoteFile, task: Task, changes: Partial<Entry>) {
   if (task.note !== note.id || task.revision !== note.revision || note.text.slice(task.offset, task.end) !== task.line)
@@ -152,10 +153,13 @@ export function update(note: NoteFile, task: Task, changes: Partial<Entry>) {
     }
   }
   const before = note.text.slice(0, task.offset),
-    after = note.text.slice(task.end);
-  if (task.column !== 'Done' && next.column === 'Done' && next.repeat !== 'once' && next.date) {
-    const nextDate = following(next);
-    line += lineEnd(note.text) + prefix + taskLine({ ...next, date: nextDate.date, column: 'To do' }, nextDate.anchor).slice(2);
+    end = lineEnd(note.text);
+  let after = note.text.slice(task.end);
+  if ((task.column === 'Done') !== (next.column === 'Done')) {
+    const added = nextLine(line);
+    if (added && next.column === 'Done') line += end + added;
+    // Opened again, a task takes back the next one that its tick made, as long as nobody changed that.
+    else if (added && (after + end).startsWith(end + added + end)) after = after.slice(end.length + added.length);
   }
   return { ...note, text: before + line + after };
 }

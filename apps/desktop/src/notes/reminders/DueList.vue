@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, useTemplateRef } from 'vue';
-import { due, finish, later } from './schedule';
-import { openReminder, report } from '@/lib/store';
+import DropMenu from '@/components/work/DropMenu.vue';
+import AppIcon from '@/components/AppIcon.vue';
+import { due, later, tomorrow } from './schedule';
+import { finishBoth } from './tasks';
+import { notify, openReminder, report } from '@/lib/store';
 import type { Reminder } from '@/bindings/Reminder';
 import type { NoteFile } from '@/bindings/NoteFile';
 import { call } from '@/lib/bridge';
@@ -13,23 +16,41 @@ const announcement = ref('');
 const section = useTemplateRef<HTMLElement>('section');
 const heading = useTemplateRef<HTMLElement>('heading');
 const status = useTemplateRef<HTMLElement>('status');
+const times = (r: Reminder, index: number) => [
+  { label: 'In 10 minutes', run: () => void act(r, index, 'later', () => later(r, Date.now(), 10)) },
+  { label: 'In 1 hour', run: () => void act(r, index, 'later') },
+  { label: 'Tomorrow at ' + (r.time ?? '09:00'), run: () => void act(r, index, 'later', () => tomorrow(r)) },
+];
 async function follow(r: Reminder) {
   if (!r.note) return;
   if (r.place) {
     try {
       const note = (await call('notebook', { ask: { act: 'read', id: r.note } })) as NoteFile;
       const link = note.links.map(decodeLink).find((p) => p?.key === r.place);
-      if (link && (await call('placeStatus', { id: link.id })) === 'found') return await openLinked(link, note.id);
+      if (link) {
+        const status = await call('placeStatus', { id: link.id });
+        if (status === 'found') return await openLinked(link, note.id);
+        notify(
+          link.name + (status === 'missing' ? ' was moved or deleted' : ' has changed'),
+          'Press the link in the note, then Find the file.',
+          'error',
+        );
+      }
     } catch (e) {
       report(e);
     }
   }
   openReminder(r.note);
 }
-async function act(r: Reminder, index: number, action: 'later' | 'done') {
+/** Does what was chosen, says it and puts the keyboard on the next reminder. */
+async function act(
+  r: Reminder,
+  index: number,
+  action: 'later' | 'done',
+  run = () => (action === 'later' ? later(r) : finishBoth(r)),
+) {
   try {
-    if (action === 'later') await later(r);
-    else await finish(r);
+    await run();
     announcement.value = action === 'later' ? `Reminder snoozed: ${r.title}` : `Reminder marked done: ${r.title}`;
     await nextTick();
     const rows = section.value?.querySelectorAll<HTMLElement>('[data-due-row]');
@@ -66,6 +87,9 @@ async function act(r: Reminder, index: number, action: 'later' | 'done') {
       >
         Later
       </button>
+      <DropMenu :label="'Choose when to remind again: ' + r.title" :items="times(r, index)"
+        ><template #trigger><AppIcon name="chevron-down" :size="14" /></template
+      ></DropMenu>
       <button type="button" class="btn" data-action="done" :aria-label="'Mark done: ' + r.title" @click="act(r, index, 'done')">
         Done
       </button>

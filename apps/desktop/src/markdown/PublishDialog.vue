@@ -13,6 +13,8 @@ const props = defineProps<{
   desk: Desk;
   /** A selection that is saved as a picture. Without one, the whole document is saved. */
   part?: [number, number];
+  /** PDF is offered as well, where no pages are shown beside it. */
+  pdf?: boolean;
 }>();
 const emit = defineEmits<{ close: []; fix: [line: number] }>();
 const own = props.part
@@ -20,7 +22,7 @@ const own = props.part
         ['png', 'PNG picture'],
         ['jpeg', 'JPEG picture'],
       ]
-    : formats.filter(([f]) => f !== 'pdf'),
+    : formats.filter(([f]) => props.pdf || f !== 'pdf'),
   to = ref(props.part ? 'png' : 'docx'),
   pages = pagesOf(props.desk);
 const wrong = computed(() => Object.keys(wrongIn(pages)).length > 0);

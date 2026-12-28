@@ -74,6 +74,13 @@ watch(
 );
 const away = () => names.forEach((name) => field?.removeAttribute(name));
 onBeforeUnmount(away);
+/** A list that opens under a resting mouse is no choice of the mouse. Only moving it over the list is. */
+let mouse = '';
+function hover(e: PointerEvent, i: number) {
+  const now = e.clientX + ' ' + e.clientY;
+  if (mouse && mouse !== now) at.value = i;
+  mouse = now;
+}
 defineExpose({ key });
 </script>
 <template>
@@ -87,7 +94,7 @@ defineExpose({ key });
         class="choice"
         :aria-selected="i === at"
         @mousedown.prevent
-        @pointerenter="at = i"
+        @pointermove="hover($event, i)"
         @click="emit('pick', item)"
       >
         <AppIcon v-if="item.icon" :name="item.icon" :size="18" />{{ item.label }}

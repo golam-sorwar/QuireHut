@@ -1,6 +1,7 @@
 import { computed, ref } from 'vue';
 import type { Reminder } from '@/bindings/Reminder';
 import { call } from '@/lib/bridge';
+import { followIds, idNow } from '../notebook';
 import { dueDate, localDate, nextDates, scheduled } from '../dates';
 
 export const alerts = ref<Reminder[]>([]);
@@ -11,7 +12,12 @@ function serial(task: () => Promise<void>) {
   queue = result.catch(() => {});
   return result;
 }
+followIds((from, to) => {
+  alerts.value = alerts.value.map((r) => (r.note === from ? { ...r, note: to } : r));
+});
 async function put(reminder: Reminder, show = false) {
+  // The note may have got its own id while this waited.
+  if (reminder.note) reminder = { ...reminder, note: idNow(reminder.note) };
   const result = (await call('reminders', { ask: { act: show ? 'show' : 'save', reminder } })) as Reminder;
   alerts.value = [result, ...alerts.value.filter((item) => item.id !== reminder.id)];
 }
@@ -28,6 +34,8 @@ export function check(now = Date.now()) {
     }
   });
 }
+/** Set once a reminder with a time was saved, which is when it matters that QuireHut runs. */
+export const firstTimed = ref(false);
 export function saveReminder(r: Reminder) {
   return serial(() => {
     // The clock may have advanced, or the user may have picked Later, since the dialog opened.
@@ -41,7 +49,10 @@ export function saveReminder(r: Reminder) {
     )
       return put({ ...current, title: r.title, time: r.time, place: r.place });
     return put({ ...r, state: 'waiting', laterUntil: null, shown: [] });
-  }).then(() => check());
+  }).then(() => {
+    if (r.time) firstTimed.value = true;
+    return check();
+  });
 }
 export function upcomingDates(r: Reminder, now = Date.now()) {
   const today = localDate(now, r.zone);
@@ -52,6 +63,25 @@ export function upcomingDates(r: Reminder, now = Date.now()) {
 export function finish(r: Reminder) {
   return serial(() => put({ ...r, state: r.repeat === 'once' ? 'done' : 'waiting', laterUntil: null }));
 }
-export function later(r: Reminder, now = Date.now()) {
-  return serial(() => put({ ...r, state: 'waiting', laterUntil: now + 3600000 }));
+/** Ends a reminder for good, also one that repeats. */
+export const end = (r: Reminder) => serial(() => put({ ...r, state: 'done', laterUntil: null }));
+/**
+ * A task without its date has nothing to ring for. Its reminder counts as done until the line gets a date again. A time
+ * for Later that is long over tells it from one that was finished.
+ */
+export const rest = (r: Reminder) => serial(() => put({ ...r, state: 'done', laterUntil: 0 }));
+export const resting = (r: Reminder) => r.state === 'done' && r.laterUntil === 0;
+/** Takes back that a reminder was done. One that already showed itself is due again. */
+export function reopen(r: Reminder) {
+  const state = r.repeat === 'once' && r.shown.length ? 'due' : 'waiting';
+  return serial(() => put({ ...r, state, laterUntil: null })).then(() => check());
+}
+/** Shows a reminder again after some minutes. One hour is what most people mean. */
+export function later(r: Reminder, now = Date.now(), minutes = 60) {
+  return serial(() => put({ ...r, state: 'waiting', laterUntil: now + minutes * 60000 }));
+}
+/** Shows it again the next day at its own time. */
+export function tomorrow(r: Reminder, now = Date.now()) {
+  const next = new Date(Date.parse(localDate(now, r.zone)) + 86400000).toISOString().slice(0, 10);
+  return serial(() => put({ ...r, state: 'waiting', laterUntil: scheduled(r, next) }));
 }

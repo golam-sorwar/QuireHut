@@ -1,6 +1,6 @@
 import { flushPromises, mount } from '@vue/test-utils';
 import { beforeEach, expect, it, vi } from 'vitest';
-import { activeId, openFiles, tabs, reopen, closing, openTool, settings } from '@/lib/store';
+import { activeId, openFiles, tabs, reopen, closing, openTool, several, batchFiles, settings } from '@/lib/store';
 import type { OpenedFile } from '@/bindings/OpenedFile';
 import DocumentStudio from '@/views/DocumentStudio.vue';
 const call = vi.hoisted(() => vi.fn());
@@ -49,6 +49,12 @@ it('waits for the save question and opens each document once under its real name
   openTool('office-to-pdf', [file]);
   expect(tabs.at(-1)).toMatchObject({ tool: 'office-to-pdf' });
 });
+it('opens a spreadsheet only in Spreadsheet Studio, whatever its kind', async () => {
+  for (const [i, ending] of ['ods', 'xlsx', 'csv'].entries()) {
+    await openFiles([{ handle: ending, name: `Budget.${ending}`, info: null } as unknown as OpenedFile]);
+    expect(tabs.slice(1 + i)).toMatchObject([{ title: `Budget.${ending}`, tool: 'data-studio' }]);
+  }
+});
 it('offers only documents in the file window', async () => {
   call.mockResolvedValue([]);
   const ui = mount(DocumentStudio, { props: { id: 'start', files: [] } });
@@ -90,6 +96,17 @@ it('offers a retry when a preview cannot open', async () => {
   await flushPromises();
   expect(ui.text()).toContain('Letter.odt Preview');
   ui.unmount();
+});
+it('offers Batch before opening six tabs and carries all six files', async () => {
+  const files = Array.from({ length: 6 }, (_, i) => ({ ...file, handle: 'paper' + i }));
+  const opened = openFiles(files);
+  expect(several.value?.count).toBe(6);
+  expect(tabs).toHaveLength(1);
+  several.value!.done('batch');
+  await opened;
+  expect(batchFiles.value).toEqual(files);
+  expect(tabs.at(-1)).toMatchObject({ kind: 'batch' });
+  expect(call).not.toHaveBeenCalled();
 });
 
 const words = {

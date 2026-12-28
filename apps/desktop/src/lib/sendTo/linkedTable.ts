@@ -1,10 +1,6 @@
 import type { OpenedFile } from '@/bindings/OpenedFile';
 import { call } from '@/lib/bridge';
-function columnName(n: number): string {
-  let name = '';
-  for (let x = n; x > 0; x = Math.floor((x - 1) / 26)) name = String.fromCharCode(65 + ((x - 1) % 26)) + name;
-  return name;
-}
+import { columnName } from '@/components/grid/grid';
 import type { Place } from '@/notes/links/place';
 
 function position(value: string) {

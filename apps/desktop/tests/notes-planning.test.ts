@@ -97,6 +97,7 @@ it('previews a calendar before creating one new note and uses a save grant for e
 });
 
 it('opens the board from the shared note header and returns to a fresh copy of the changed note', async () => {
+  localStorage.setItem('quirehut-studio-layout', JSON.stringify({ 'notes.source': true }));
   const { default: NotesView } = await import('@/views/NotesView.vue');
   const app = mount(NotesView, { attachTo: document.body, props: { id: 'notes' } });
   await flushPromises();
