@@ -82,7 +82,22 @@ fn escaped(chars: &mut std::str::Chars) -> Result<String> {
                     bytes.push(number(chars, 16, 2)? as u8);
                     continue;
                 }
-                'u' => char::from_u32(number(chars, 16, 4)?).ok_or_else(invalid)?,
+                'u' => {
+                    let mut code = number(chars, 16, 4)?;
+                    // Browsers write a letter outside the first 65,536 as two halves.
+                    if (0xd800..0xdc00).contains(&code) {
+                        if !chars.as_str().starts_with("\\u") {
+                            return Err(invalid());
+                        }
+                        chars.nth(1);
+                        let low = number(chars, 16, 4)?
+                            .checked_sub(0xdc00)
+                            .filter(|v| *v < 0x400)
+                            .ok_or_else(invalid)?;
+                        code = 0x10000 + ((code - 0xd800) << 10) + low;
+                    }
+                    char::from_u32(code).ok_or_else(invalid)?
+                }
                 'U' => char::from_u32(number(chars, 16, 8)?).ok_or_else(invalid)?,
                 _ => return Err(invalid()),
             };

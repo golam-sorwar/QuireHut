@@ -97,11 +97,29 @@ fn a_command_keeps_what_a_shell_would_keep() {
     assert_eq!(r["method"], "PUT");
     assert_eq!(r["headers"][0]["value"], "x");
     assert_eq!(r["body"], "it's ! café\n");
+    assert_eq!(
+        request(r"curl http://localhost/a --data-raw $'\ud83d\ude00 \u2713'")["body"],
+        "😀 ✓"
+    );
+    // The name of a variable is not a part of the address.
+    let r = request("curl 'http://localhost/{{a#b?c}}/d?x={{e#f}}&y=1#top'");
+    assert_eq!(r["address"], "http://localhost/{{a#b?c}}/d");
+    assert_eq!(
+        r["query"],
+        json!([{"kind":"plain","name":"x","value":"{{e#f}}"},{"kind":"plain","name":"y","value":"1"}])
+    );
+    assert_eq!(
+        request("curl 'http://localhost/{{a#b'")["address"],
+        "http://localhost/{{a"
+    );
     // A value that looks like joined options stays a value.
     assert_eq!(request("curl -X POST -d -sSL http://localhost/a")["body"], "-sSL");
     for text in [
         "curl -sZ http://localhost/",
         r"curl $'http://localhost/\x00'",
+        r"curl http://localhost/ -d $'\ud83d'",
+        r"curl http://localhost/ -d $'\ud83d\u0041'",
+        r"curl http://localhost/ -d $'\xe9'",
         "curl $'http://localhost/",
         "curling http://localhost/",
     ] {
