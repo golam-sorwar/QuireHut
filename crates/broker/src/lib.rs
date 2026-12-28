@@ -92,4 +92,5 @@ mod reminders;
 pub use reminders::RemindersAsk;
 
 mod office_preview;
+mod word_draft;
 pub use office_preview::OfficePreviewAsk;

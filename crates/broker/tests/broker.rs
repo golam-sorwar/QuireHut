@@ -3278,3 +3278,8 @@ fn opened_csv_and_document_files_reach_recent_history() {
         .collect();
     assert!(names.contains(&"ledger.csv"), "expected ledger.csv in {names:?}");
 }
+
+#[path = "office/preview.rs"]
+mod office_preview;
+#[path = "office/words.rs"]
+mod office_words;

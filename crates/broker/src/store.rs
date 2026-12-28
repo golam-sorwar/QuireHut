@@ -111,6 +111,8 @@ pub struct Broker {
     /// Held while the reminders are written. Knows the ids that notes had before they got one of their own.
     pub(crate) reminder_write: Mutex<HashMap<String, String>>,
     pub(crate) notebook: crate::notebook::Notebook,
+    /// Held while the drafts of Word copies are read or written.
+    pub(crate) word_drafts: Mutex<()>,
     sheet_job: Mutex<Option<(String, bool)>>,
     /// The file being checked, then those whose check was given up before it began.
     checking: Mutex<(String, HashSet<String>)>,
@@ -314,6 +316,7 @@ impl Broker {
         let saved = history.clone();
         queue.on_saved(move |p| saved.add(p, Visit::Saved));
         let viewer = |s: &Path| Viewer::new(program.clone(), s.to_path_buf());
+        crate::word_draft::prune(&places.config, !settings.keep_unsaved)?;
         let recovery = Recovery::new(&places.cache, &run);
         if !settings.keep_unsaved {
             recovery.clear_inactive(&work)?;
@@ -332,6 +335,7 @@ impl Broker {
             sheets: viewer(&scratch),
             reminder_write: Mutex::default(),
             notebook: Default::default(),
+            word_drafts: Mutex::default(),
             sheet_job: Mutex::new(None),
             checking: Mutex::default(),
             reader: viewer(&scratch),
@@ -1717,17 +1721,46 @@ impl Broker {
         }
         r
     }
+    /// A Word copy, letters and a calendar are only written to a file whose ending says what it holds.
+    fn check_ending(&self, kind: &str, params: &Value, grant: &str) -> Result<()> {
+        let format = params["format"].as_str().unwrap_or_default();
+        let ending = match kind {
+            "words.save" if matches!(format, "docx" | "txt" | "md" | "pdf" | "html") => format,
+            "words.letters" if matches!(format, "docx" | "pdf") && params["layout"] == "separate" => "zip",
+            "words.letters" if matches!(format, "docx" | "pdf") => format,
+            "calendar.write" => "ics",
+            _ if kind.starts_with("words.") => return Err(FfError::PermissionDenied),
+            _ => return Ok(()),
+        };
+        match self.allowed(grant)? {
+            Allowed::File(to) if to.extension().is_some_and(|e| e.eq_ignore_ascii_case(ending)) => Ok(()),
+            _ => Err(FfError::invalid(format!("Choose a file ending in .{ending}."))),
+        }
+    }
     fn write_session(&self, s: &str, g: &str, replace: bool) -> Result<Reply> {
         let Allowed::File(to) = self.allowed(g)? else {
             return Err(FfError::invalid("choose a file name"));
         };
         let d = self.doc(s)?;
-        let own = self
-            .lock()
-            .sessions
-            .get(s)
-            .map(|x| x.file.clone())
-            .ok_or_else(|| missing("document"))?;
+        let (own, original) = {
+            let state = self.lock();
+            let own = state
+                .sessions
+                .get(s)
+                .map(|x| x.file.clone())
+                .ok_or_else(|| missing("document"))?;
+            (own, state.preview_sources.get(s).cloned())
+        };
+        // The pages of a preview are a private PDF. Neither it nor the document it shows is ever replaced by a copy.
+        if let Some(f) = &original {
+            keep_original(
+                &to,
+                &[
+                    (f.path.clone(), f.identity.clone()),
+                    (own.path.clone(), own.identity.clone()),
+                ],
+            )?;
+        }
         let same = Identity::of(&to).is_ok_and(|i| i.same_file(&own.identity)) || to == own.path;
         let (a, _) = self.viewer.ask(Some(&d), Ask::Goto { id: s.into(), at: d.at })?;
         if same {
@@ -1766,11 +1799,14 @@ impl Broker {
             to.parent().unwrap_or(Path::new(".")).to_path_buf(),
             to.file_name().unwrap_or_default().to_string_lossy().into_owned(),
         );
-        let guards: Vec<_> = if same || !changed {
+        let mut guards: Vec<_> = if same || !changed {
             vec![(own.path.clone(), own.identity.clone())]
         } else {
             vec![]
         };
+        if let Some(f) = original {
+            guards.push((f.path, f.identity));
+        }
         let digest = std::cell::Cell::new(None);
         let remember = |_: &Path, hash: &str| digest.set(Some(hash.to_owned()));
         let r = ff_export::publish_noted(
@@ -1866,10 +1902,27 @@ impl Broker {
 
     pub fn run(&self, c: Command) -> Result<Reply> {
         let done = || Ok(Reply::Json(Value::Null));
+        if let Command::RunTool {
+            kind,
+            params,
+            save_grant: Some(grant),
+            ..
+        } = &c
+        {
+            self.check_ending(kind, params, grant)?;
+        }
         match c {
             Command::Notebook { ask } => self.notebook(*ask),
             Command::OfficePreview { ask } => self.office_preview(*ask),
             Command::Reminders { ask } => self.reminders(*ask),
+            Command::RunTool {
+                kind,
+                handles,
+                params,
+                save_grant: None,
+            } if kind == "words.draft" => self.word_draft(&handles, &params),
+            // The answer holds whole notes and pictures. Only the notebook asks for it, and shows a summary.
+            Command::RunTool { kind, .. } if kind == "notes.preview" => Err(FfError::PermissionDenied),
             Command::Capabilities => {
                 let (a, _) = self.thumbs.ask(None, Ask::Capabilities)?;
                 let Answer::Capabilities(mut c) = a else {
@@ -2009,14 +2062,14 @@ impl Broker {
                         identity.check(path)?;
                     }
                 }
-                let sheet = kind == "devtools.sheet";
+                let sheet = matches!(kind.as_str(), "devtools.sheet" | "words.letters");
                 let worker = if sheet {
                     let grant = save_grant
                         .as_ref()
                         .ok_or_else(|| FfError::invalid("Choose a PDF destination."))?;
                     let mut job = self.sheet_job.lock().unwrap_or_else(|e| e.into_inner());
                     if job.is_some() {
-                        return Err(FfError::invalid("Wait for the current label PDF to finish."));
+                        return Err(FfError::invalid("Wait for the current letters or labels to finish."));
                     }
                     *job = Some((grant.clone(), false));
                     &self.sheets
@@ -2025,7 +2078,7 @@ impl Broker {
                 } else {
                     &self.thumbs
                 };
-                let is_data_import = kind == "data.import";
+                let is_visit = matches!(kind.as_str(), "data.import" | "words.read");
                 let ask = Ask::RunTool {
                     kind,
                     inputs,
@@ -2052,7 +2105,7 @@ impl Broker {
                     Ok(_) => Err(FfError::WorkerCrashed),
                     Err(e) => Err(e),
                 };
-                if answer.is_ok() && is_data_import {
+                if answer.is_ok() && is_visit {
                     let paths: Vec<PathBuf> = refs.iter().filter(|f| !f.copy).map(|f| f.path.clone()).collect();
                     self.history.add(&paths, Visit::Opened);
                 }
@@ -2155,12 +2208,13 @@ impl Broker {
             }
             Command::Close { session } => {
                 self.recovery.drop(&session);
-                let closed = {
+                let (closed, preview) = {
                     let mut state = self.lock();
-                    state.sessions.remove(&session).map(|s| {
+                    let closed = state.sessions.remove(&session).map(|s| {
                         let last = !state.sessions.values().any(|other| other.file.path == s.file.path);
                         (s.file.path, last)
-                    })
+                    });
+                    (closed, state.preview_sources.remove(&session))
                 };
                 if let Some((path, last)) = closed {
                     if last {
@@ -2168,6 +2222,9 @@ impl Broker {
                     }
                     if self.viewer.running() {
                         let _ = self.viewer.ask(None, Ask::Close { id: session });
+                    }
+                    if preview.is_some() {
+                        fs::remove_file(path)?;
                     }
                 }
                 done()
@@ -3217,6 +3274,7 @@ impl Broker {
                 if previous.keep_unsaved && !settings.keep_unsaved {
                     self.recovery.clear_inactive(&self.places.cache.join("work"))?;
                     self.batches.end_all();
+                    self.drop_word_drafts()?;
                 }
                 if previous.keep_unsaved != settings.keep_unsaved {
                     self.transfers
@@ -3228,6 +3286,9 @@ impl Broker {
                         return Err(e);
                     }
                     self.history.keep(settings.keep_recents);
+                    if !settings.keep_recents {
+                        self.clear_note_recents()?;
+                    }
                 }
                 {
                     // Invalidate capabilities before publishing a narrower choice. No
