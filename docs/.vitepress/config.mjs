@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vitepress'
 import { technical } from './audience.mjs'
 import { guides, metadata, repo, site } from './metadata.mjs'
@@ -72,15 +75,54 @@ export default defineConfig({
         state.tokens.splice(end, 0, block('</div>\n<PageCards />\n'))
         state.tokens.splice(start, 0, block('<div class="q-head">\n<PageKicker />\n'))
       })
+      const docsDir = fileURLToPath(new URL('..', import.meta.url))
+      const dimCache = new Map()
+      const readImageSize = (src) => {
+        if (dimCache.has(src)) return dimCache.get(src)
+        let dims = [2560, 1600]
+        try {
+          const clean = src.replace(/^\.?\//, '')
+          const buf = readFileSync(resolve(docsDir, clean))
+          if (buf.length >= 24 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+            dims = [buf.readUInt32BE(16), buf.readUInt32BE(20)]
+          } else if (buf.length >= 30 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') {
+            const chunk = buf.toString('ascii', 12, 16)
+            if (chunk === 'VP8X') {
+              dims = [1 + (buf[24] | (buf[25] << 8) | (buf[26] << 16)), 1 + (buf[27] | (buf[28] << 8) | (buf[29] << 16))]
+            } else if (chunk === 'VP8 ') {
+              dims = [buf.readUInt16LE(26) & 0x3fff, buf.readUInt16LE(28) & 0x3fff]
+            } else if (chunk === 'VP8L') {
+              const bits = buf.readUInt32LE(21)
+              dims = [(bits & 0x3fff) + 1, ((bits >> 14) & 0x3fff) + 1]
+            }
+          } else if (buf.length >= 4 && buf[0] === 0xff && buf[1] === 0xd8) {
+            let offset = 2
+            while (offset + 9 < buf.length) {
+              if (buf[offset] !== 0xff) break
+              const marker = buf[offset + 1]
+              if (marker === 0xc0 || marker === 0xc1 || marker === 0xc2) {
+                dims = [buf.readUInt16BE(offset + 7), buf.readUInt16BE(offset + 5)]
+                break
+              }
+              offset += 2 + buf.readUInt16BE(offset + 2)
+            }
+          }
+        } catch {
+          // Keep default dimensions if the image cannot be read.
+        }
+        dimCache.set(src, dims)
+        return dims
+      }
       const image = md.renderer.rules.image
       md.renderer.rules.image = (tokens, i, ...args) => {
         const token = tokens[i]
-        if (token.attrGet('src')?.includes('screenshots/')) {
+        const src = token.attrGet('src')
+        if (src?.includes('screenshots/')) {
           token.attrSet('loading', 'lazy')
           token.attrSet('decoding', 'async')
-          const editor = token.attrGet('src').endsWith('edit-pdf.webp')
-          token.attrSet('width', editor ? '2880' : '2560')
-          token.attrSet('height', editor ? '1800' : '1600')
+          const [w, h] = readImageSize(src)
+          token.attrSet('width', String(w))
+          token.attrSet('height', String(h))
         }
         return image(tokens, i, ...args)
       }
@@ -90,7 +132,7 @@ export default defineConfig({
     }
   },
   themeConfig: {
-    logo: '/quirehut.png',
+    logo: { src: '/quirehut.png', width: 24, height: 24, alt: '' },
     // The main navigation is theme/NavMenu.vue.
     sidebar: {
       ...Object.fromEntries(technical.map(name => ['/' + name, technicalPages])),
