@@ -21,7 +21,7 @@ Large batches wait their turn. **Settings → General → Speed** decides how ma
 
 - A summary can show up to 400 row groups and 24 column groups. Filter the rows first if there are more.
 - A linked table in a note can contain up to 200 cells, 50 rows, 16 columns and 16 KB of values.
-- An API answer of up to 100,000 characters can go to a note. Open a longer one as a sheet, or save it as a file.
+- The answer to a request of up to 100,000 characters can go to a note. Open a longer one as a sheet, or save it as a file.
 - Edit a Word copy up to 32 MB with up to 10,000 paragraphs and objects and 2,097,152 bytes of text. Very detailed formatting can reach the limit sooner. Split longer documents. Use up to 1,000 recipients per letter list.
 - Bring in up to 2,000 notes and 32 MB at a time. Split larger exports. A note keeps up to 50 earlier versions for 30 days.
 

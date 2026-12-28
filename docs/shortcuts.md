@@ -76,7 +76,7 @@ In [JSON Studio](developer-tools.md#json-studio), use these keys while working i
 | Process now | ⌘Enter | Ctrl+Enter |
 | Save the result | ⌘S | Ctrl+S |
 
-In [API Studio](developer-tools.md#api-studio), these keys work anywhere in the project.
+In [the request editor](developer-tools.md#api-studio), these keys work anywhere in the project.
 
 | Action | macOS | Windows and Linux |
 | --- | --- | --- |
