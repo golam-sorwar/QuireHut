@@ -70,6 +70,17 @@ it('shows the check a cell has and sends a new one with its message', async () =
   expect(w.emitted('check')![1]).toEqual([{ kind: 'date', how: 'greaterThan', from: '2025-01-31', message: 'Pick one' }]);
   w.unmount();
 });
+it('keeps what was typed for a cell when its check arrives late, and shows the check of the next cell', async () => {
+  const check = { kind: 'list', how: 'between', from: '"Open,Closed"', to: '', title: '', message: '', hint: '', choices: null };
+  const w = mount(ChecksPanel, { props: { address: 'C2', busy: false } });
+  const words = () => (w.get('textarea').element as HTMLTextAreaElement).value;
+  await w.get('textarea').setValue('Yes\nNo');
+  await w.setProps({ check });
+  expect(words()).toBe('Yes\nNo');
+  await w.setProps({ address: 'C3', check: { ...check, from: '"North,South"' } });
+  expect(words()).toBe('North\nSouth');
+  w.unmount();
+});
 it('offers to remove a check that it can not show', async () => {
   const w = mount(ChecksPanel, { props: { address: 'C2', busy: false } });
   expect(w.text()).not.toContain('Remove the check');

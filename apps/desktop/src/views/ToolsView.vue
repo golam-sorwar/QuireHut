@@ -12,7 +12,7 @@ const families = [
   'Image',
   'Media',
   'Markdown',
-  'Data',
+  'Spreadsheets',
   'Files',
   'Capture',
   'Developer',

@@ -533,7 +533,10 @@ function up() {
   if (filling && region.value.lastRow > anchor.value.r) emit('fill');
   filling = false;
 }
+/** A finger scrolls the sheet. Only a tap, which ends in a click, selects a cell. */
+let tapped = false;
 function down(e: PointerEvent, r: number, c: number, resizeColumn = false) {
+  tapped = e.pointerType === 'touch' && !resizeColumn;
   if (e.button !== 0 || !populated.value || e.pointerType === 'touch') return;
   e.preventDefault();
   menuAt.value = undefined;
@@ -628,6 +631,7 @@ function move(e: PointerEvent) {
             }"
             :style="{ left: xOf(c) + 'px', width: size(c) + 'px' }"
             @pointerdown="down($event, r, c)"
+            @click="tapped && populated && (focus(), select(r, c))"
             @contextmenu.prevent="context($event, r, c)"
           >
             <template v-if="!r && c">

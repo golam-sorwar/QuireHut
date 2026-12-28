@@ -70,7 +70,7 @@ function title(name: string) {
     tab.files = source.value ? [source.value] : [];
   }
 }
-async function load(file: OpenedFile, requested?: string, options = defaultImportOptions()) {
+async function load(file: OpenedFile, requested?: string, options = defaultImportOptions(), panel?: 'read') {
   if (view.value?.protectedEdits?.()) {
     notify('Save a copy or finish editing before opening a different sheet.');
     return;
@@ -88,7 +88,7 @@ async function load(file: OpenedFile, requested?: string, options = defaultImpor
   error.value = '';
   if (!requested || source.value !== file) available.value = undefined;
   attempted.value = requested;
-  if (file !== source.value) windowed.value = false;
+  if (file !== source.value || options.headerRow !== null) windowed.value = false;
   source.value = file;
   title(file.name);
   if (large.value) {
@@ -107,7 +107,7 @@ async function load(file: OpenedFile, requested?: string, options = defaultImpor
           : ((await call('runTool', {
               kind: 'sheet.summary',
               handles: [file.handle],
-              params: { options, windowed: true },
+              params: { options, windowed: options.headerRow === null },
             })) as WorkbookSummary & { windowed?: boolean });
     if (current === generation && 'windowed' in book && book.windowed) {
       windowed.value = true;
@@ -141,6 +141,7 @@ async function load(file: OpenedFile, requested?: string, options = defaultImpor
       screen.confirmed = true;
     } else if (!saved && [...book.notices, ...sheet.notices].some((n) => /encoding|quoted field|separator/i.test(n)))
       screen.panel = 'read';
+    if (panel) screen.panel = panel;
     view.value = screen;
   } catch (e) {
     if (current === generation) {
@@ -264,6 +265,7 @@ if (source.value && !comparing.value) void load(source.value);
           title(file.name);
         }
       "
+      @read="(name, options) => source && load(source, name, options, 'read')"
     />
     <div v-else-if="!view && !loading && error && alternative && available" class="start scroll">
       <form class="stack" @submit.prevent="source && load(source, alternative)">

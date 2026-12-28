@@ -3,7 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { nextTick } from 'vue';
 import type { OpenedFile } from '@/bindings/OpenedFile';
 import { recoveredReviews } from '@/lib/store';
-import type { DataTable, RecoveredReview } from '@/lib/data';
+import { defaultImportOptions, type DataTable, type RecoveredReview } from '@/lib/data';
+import LargeWorkbook from '@/spreadsheet/LargeWorkbook.vue';
 import SpreadsheetStudio from '@/views/SpreadsheetStudio.vue';
 import { book, sheet } from './workspace-examples';
 
@@ -396,6 +397,19 @@ it.each([1024, 524287, 524288, 90000000])('uses one worker viewport for ordinary
   expect(calls('table.preview')).toHaveLength(1);
   expect(calls('sheet.content')).toHaveLength(0);
   expect(w.text()).not.toContain('Edit cells');
+});
+
+it('opens the reading choices of a text file from the windowed screen', async () => {
+  call.mockResolvedValueOnce({ ...book, windowed: true });
+  const { w } = screen([{ ...opened, name: 'orders.csv' }]);
+  await flushPromises();
+  expect(calls('sheet.content')).toHaveLength(0);
+  const options = { ...defaultImportOptions(), headerRow: 0 };
+  w.getComponent(LargeWorkbook).vm.$emit('read', 'Orders', options);
+  await flushPromises();
+  expect(calls('sheet.summary').at(-1)?.[1].params).toEqual({ options, windowed: false });
+  expect(w.findComponent(LargeWorkbook).exists()).toBe(false);
+  expect(w.get('aside').text()).toContain('How was this read?');
 });
 
 it('inserts a row immediately from the Insert menu inside Spreadsheet Studio', async () => {

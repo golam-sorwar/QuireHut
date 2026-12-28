@@ -202,6 +202,32 @@ it('renames a sheet from its tab, keeps the new name on other sheets and reopens
   expect(call.mock.calls.filter(([, p]) => p.kind === 'table.open').at(-1)?.[1].params.sheet).toBe('List');
 });
 
+it('goes along the sheet tabs with the arrow keys and opens a sheet only when asked', async () => {
+  const { w } = await screen();
+  expect([...w.get('[role=tablist]').element.children].every((e) => e.getAttribute('role') === 'tab')).toBe(true);
+  const tab = (name: string) => w.get(`[role=tab][aria-label=${name}]`);
+  const opens = () => call.mock.calls.filter(([, p]) => p.kind === 'table.open' || p.kind === 'table.preview').length;
+  const before = opens();
+  expect([tab('List'), tab('Notes')].map((t) => t.attributes('tabindex'))).toEqual(['0', '-1']);
+  (tab('List').element as HTMLElement).focus();
+  for (const [key, name] of [
+    ['ArrowRight', 'Notes'],
+    ['ArrowRight', 'List'],
+    ['ArrowLeft', 'Notes'],
+    ['Home', 'List'],
+    ['End', 'Notes'],
+  ]) {
+    await w.get('[role=tab]:focus').trigger('keydown', { key });
+    expect(document.activeElement).toBe(tab(name!).element);
+  }
+  expect(opens()).toBe(before);
+  await tab('Notes').trigger('click');
+  await flushPromises();
+  expect([tab('List'), tab('Notes')].map((t) => t.attributes('tabindex'))).toEqual(['-1', '0']);
+  expect(tab('Notes').attributes('aria-selected')).toBe('true');
+  expect(document.activeElement).toBe(w.get('[role=grid]').element);
+});
+
 it('opens a sheet that is not in the file yet for work', async () => {
   const { w, press } = await screen();
   await press('New sheet');
