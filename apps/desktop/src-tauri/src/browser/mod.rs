@@ -658,6 +658,31 @@ impl Host {
                 gtk::Orientation::Vertical
             });
             self.body.set_homogeneous(split_active);
+            if split_active {
+                use wry::WebViewExtUnix;
+                let reorder = |widget: &gtk::Widget, pos: i32| {
+                    let mut child = widget.clone();
+                    while let Some(parent) = child.parent() {
+                        if parent.upcast_ref::<gtk::Widget>() == self.body.upcast_ref::<gtk::Widget>() {
+                            self.body.reorder_child(&child, pos);
+                            return;
+                        }
+                        child = parent;
+                    }
+                };
+                let place = |tab: &readers::Tab<WebView>, pos: i32| {
+                    if let Some(project) = &tab.project {
+                        project.reorder_in(&self.body, pos);
+                    }
+                    if let Some(view) = &tab.view {
+                        reorder(view.webview().upcast_ref::<gtk::Widget>(), pos);
+                    }
+                };
+                place(tabs.readers.active(), 0);
+                if let Some(sec) = tabs.readers.split_tab() {
+                    place(sec, 1);
+                }
+            }
             self.body.set_visible(current.is_some());
             let _ = toolbar;
         }
@@ -1194,7 +1219,7 @@ pub fn run(root: Option<std::path::PathBuf>) -> Result<()> {
                 ));
             }
         }
-        if !resource_update {
+        if !resource_update && !ready {
             let _ = session_store.save_from(&tabs);
         }
         snapshot["sitePrefs"] = site_prefs.snapshot_for(active_web_url.as_ref(), tabs.private());

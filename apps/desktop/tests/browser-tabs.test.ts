@@ -1455,4 +1455,82 @@ describe('Browser chrome Slice 1 theme, a11y, fixture gating, and streamlined re
     expect(el('#clearSitePrefs').hidden).toBe(true);
     expect(dom.document.activeElement).toBe(el('#library h1'));
   });
+
+  it('keeps keyboard focus on the tab strip after Sleep and Wake and guards cleared idleMinutes', () => {
+    const { dom, el, nav, sent, render, reader } = setup();
+    const baseReaders = [
+      { ...reader, id: '1', title: 'docs.example.org', current: true, loaded: true, canSuspend: false },
+      { ...reader, id: '2', title: 'wiki.example.org', current: false, loaded: true, canSuspend: true },
+    ];
+    render({ active: 'Web', resources: false, readers: baseReaders, nav: { ...nav, current: 'https://docs.example.org/' } });
+
+    // Focus Sleep on tab 2, click it, then re-render tab 2 as suspended -> focus lands on Wake for tab 2.
+    const sleepBtn = dom.document.querySelector('#tabs [data-action="suspend-tab:2"]') as unknown as HTMLButtonElement;
+    sleepBtn.focus();
+    sleepBtn.click();
+    render({
+      active: 'Web',
+      resources: false,
+      readers: [
+        baseReaders[0]!,
+        {
+          ...reader,
+          id: '2',
+          title: 'wiki.example.org',
+          current: false,
+          loaded: false,
+          suspended: true,
+          blank: false,
+          canSuspend: false,
+        },
+      ],
+      nav: { ...nav, current: 'https://docs.example.org/' },
+    });
+    const wakeBtn = dom.document.querySelector('#tabs [data-action="wake-tab:2"]') as unknown as HTMLButtonElement;
+    expect(dom.document.activeElement).toBe(wakeBtn);
+
+    // Click Wake on tab 2, then re-render tab 2 as active -> focus lands on tab 2's main tab button.
+    wakeBtn.click();
+    render({
+      active: 'Web',
+      resources: false,
+      readers: [
+        { ...reader, id: '1', title: 'docs.example.org', current: false, loaded: true, canSuspend: true },
+        { ...reader, id: '2', title: 'wiki.example.org', current: true, loaded: true, suspended: false, canSuspend: false },
+      ],
+      nav: { ...nav, current: 'https://wiki.example.org/' },
+    });
+    const tabBtn = dom.document.querySelector('#tabs [data-action="select-tab:2"]') as unknown as HTMLButtonElement;
+    expect(dom.document.activeElement).toBe(tabBtn);
+
+    // Clearing #idleMinutes sends idle:0 instead of idle:NaN.
+    render({ active: null, resources: true, policy: 'balanced', idleMinutes: 10, readers: baseReaders, nav });
+    const idleInput = el('#idleMinutes') as unknown as HTMLInputElement;
+    idleInput.value = '';
+    idleInput.dispatchEvent(new dom.window.Event('change'));
+    expect(sent).not.toContain('idle:NaN');
+    expect(sent).toContain('idle:0');
+  });
+
+  it('restores focus to Library filter when dismissing the previous session banner in Library', () => {
+    const { dom, el, nav, render, reader } = setup();
+    render({
+      active: null,
+      libraryOpen: true,
+      readers: [{ ...reader, id: '1', current: true, loaded: false, blank: true }],
+      session: { canRestore: true, tabCount: 2, restored: false, available: true },
+      nav,
+    });
+    el('#dismissSessionBtn').focus();
+    el('#dismissSessionBtn').click();
+    render({
+      active: null,
+      libraryOpen: true,
+      readers: [{ ...reader, id: '1', current: true, loaded: false, blank: true }],
+      session: { canRestore: false, tabCount: 0, restored: false, available: true },
+      nav,
+    });
+    expect(el('#sessionRestore').hidden).toBe(true);
+    expect(dom.document.activeElement).toBe(el('#filter'));
+  });
 });

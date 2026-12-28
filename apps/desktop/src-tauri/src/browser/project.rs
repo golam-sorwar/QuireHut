@@ -185,6 +185,11 @@ impl Project {
         self.session.set_bounds(rect).map_err(Into::into)
     }
 
+    #[cfg(target_os = "linux")]
+    pub fn reorder_in(&self, container: &gtk::Box, position: i32) {
+        self.session.reorder_in(container, position);
+    }
+
     pub fn zoom(&self, level: f64) {
         self.session.set_zoom(level);
     }

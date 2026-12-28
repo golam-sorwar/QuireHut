@@ -246,6 +246,8 @@ pub trait NativeSession {
     fn read_site_selection(&self, _serial: u64, _proxy: EventLoopProxy<Action>) {}
     #[cfg(feature = "project-preview")]
     fn finish_site_selection(&self, _serial: u64, _replacement: Option<String>, _proxy: EventLoopProxy<Action>) {}
+    #[cfg(target_os = "linux")]
+    fn reorder_in(&self, _container: &gtk::Box, _position: i32) {}
 }
 
 pub(crate) fn active() -> &'static dyn NativeSessionBackend {

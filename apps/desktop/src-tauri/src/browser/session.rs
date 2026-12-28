@@ -215,6 +215,10 @@ impl SessionStore {
         };
         let path = dir.join(FILE);
         let Some(session) = Self::collect(tabs) else {
+            // Preserve a prior saved session on disk while it is still pending restore or dismiss.
+            if self.previous.is_some() {
+                return Ok(());
+            }
             match fs::symlink_metadata(&path) {
                 Ok(meta) if meta.is_file() && !library::linked(&meta) => {
                     let _ = fs::remove_file(&path);
@@ -223,6 +227,8 @@ impl SessionStore {
             }
             return Ok(());
         };
+        // A real non-private session now supersedes any un-restored previous session.
+        self.previous = None;
         library::directory(dir, true).map_err(|_| ())?;
         match fs::symlink_metadata(&path) {
             Ok(meta) if !meta.is_file() || library::linked(&meta) => return Err(()),
@@ -271,6 +277,14 @@ impl SessionStore {
 
     pub(super) fn dismiss(&mut self) {
         self.previous = None;
+        if let Some(dir) = self.root.as_deref() {
+            let path = dir.join(FILE);
+            if let Ok(meta) = fs::symlink_metadata(&path) {
+                if meta.is_file() && !library::linked(&meta) {
+                    let _ = fs::remove_file(&path);
+                }
+            }
+        }
         self.notice = Some("Dismissed previous session.".into());
     }
 
@@ -419,5 +433,51 @@ mod tests {
         let mut store = SessionStore::new(Some(home.path().to_owned()));
         assert!(store.save_from(&tabs).is_err());
         assert_eq!(fs::read(&outside).unwrap(), b"untouched");
+    }
+
+    #[test]
+    fn startup_with_blank_tab_preserves_saved_session_until_dismissed_or_replaced() {
+        let home = tempfile::tempdir().unwrap();
+        let mut prev_tabs = Tabs::<()>::default();
+        prev_tabs
+            .readers
+            .active_mut()
+            .commit((), 1, Url::parse("https://docs.example.org/guide").unwrap(), None);
+        let mut writer = SessionStore::new(Some(home.path().to_owned()));
+        writer.save_from(&prev_tabs).unwrap();
+        let session_file = home.path().join("browser").join(FILE);
+        assert!(session_file.exists());
+
+        // Simulate fresh startup with a single blank tab and a save_from call.
+        let mut startup = SessionStore::new(Some(home.path().to_owned()));
+        let blank_tabs = Tabs::<()>::default();
+        startup.save_from(&blank_tabs).unwrap();
+        assert!(session_file.exists());
+        assert_eq!(startup.snapshot(false)["canRestore"], true);
+        assert_eq!(startup.snapshot(false)["tabCount"], 1);
+
+        // Quitting without restoring still leaves the saved session intact for the next launch.
+        let mut next_launch = SessionStore::new(Some(home.path().to_owned()));
+        assert_eq!(next_launch.snapshot(false)["canRestore"], true);
+
+        // Explicitly dismissing removes session-v1.json from disk.
+        next_launch.dismiss();
+        assert!(!session_file.exists());
+        assert_eq!(next_launch.snapshot(false)["canRestore"], false);
+
+        // Opening a real non-private tab replaces a pending previous session cleanly.
+        writer.save_from(&prev_tabs).unwrap();
+        let mut replacing = SessionStore::new(Some(home.path().to_owned()));
+        assert_eq!(replacing.snapshot(false)["canRestore"], true);
+        let mut live_tabs = Tabs::<()>::default();
+        live_tabs
+            .readers
+            .active_mut()
+            .commit((), 2, Url::parse("https://wiki.example.org/new").unwrap(), None);
+        replacing.save_from(&live_tabs).unwrap();
+        assert_eq!(replacing.snapshot(false)["canRestore"], false);
+        let mut after_replace = SessionStore::new(Some(home.path().to_owned()));
+        let saved = after_replace.take_previous().unwrap();
+        assert_eq!(saved.tabs[0].url, "https://wiki.example.org/new");
     }
 }

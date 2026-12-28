@@ -470,7 +470,7 @@
   <h1>Bookmarks and history</h1>
   <p id="libraryStatus"></p>
   <label class="bar"><svg aria-hidden="true"><use href="#search"/></svg>
-    <input id="filter" type="search" autocomplete="off" spellcheck="false" placeholder="Filter saved addresses" aria-label="Filter saved addresses">
+    <input id="filter" type="search" autocomplete="off" spellcheck="false" placeholder="Filter saved addresses and site preferences" aria-label="Filter saved addresses and site preferences">
   </label>
   <h2>Bookmarks</h2>
   <div id="bookmarks"></div>
@@ -513,7 +513,7 @@
     <label id="idleLabel">Idle suspension (minutes)
       <input id="idleMinutes" type="number" min="0" max="240" step="1" value="0" aria-describedby="idleHelp">
     </label>
-    <p id="idleHelp">Use 0 for the policy default (15 min Balanced, 3 min Save). Active and private tabs never auto-suspend.</p>
+    <p id="idleHelp">Use 0 for the memory mode default (15 min Balanced, 3 min Save), or 1–240 minutes to override it. Active, split-view, and private tabs never auto-suspend.</p>
     <label id="budgetLabel" hidden>Soft budget (MiB)
       <input id="budget" type="number" min="0" max="4294967295" step="1" required aria-describedby="budgetHelp">
     </label>
@@ -917,8 +917,22 @@ function renderTabs(next) {
   syncSession();
   if (next.resources) filterTabs();
   else tabFilter.value = '';
-  if (previous && previousGroup) Array.from(previousGroup.querySelectorAll('button'))
-    .find(button => button.dataset.action === previous)?.focus({preventScroll:true});
+  if (previous && previousGroup) {
+    const buttons = Array.from(previousGroup.querySelectorAll('button'));
+    const fallbacks = [previous];
+    const toggled = /^(suspend|wake)-tab:(\d+)$/.exec(previous);
+    if (toggled) {
+      const [, op, id] = toggled;
+      fallbacks.push((op === 'suspend' ? 'wake-tab:' : 'suspend-tab:') + id, 'select-tab:' + id);
+    }
+    for (const action of fallbacks) {
+      const target = buttons.find(button => button.dataset.action === action);
+      if (target) {
+        target.focus({preventScroll:true});
+        break;
+      }
+    }
+  }
   const strip = byId('tabs');
   if (!strip.querySelector('[role="tab"][tabindex="0"]')) {
     strip.querySelector('[role="tab"]')?.setAttribute('tabindex', '0');
@@ -1067,7 +1081,10 @@ budget.onkeydown = event => {
 const idleInput = byId('idleMinutes');
 idleInput.onchange = () => {
   if (!idleInput.reportValidity()) return;
-  send('idle:' + idleInput.valueAsNumber);
+  const mins = idleInput.value === '' ? 0 : idleInput.valueAsNumber;
+  if (!Number.isInteger(mins) || mins < 0 || mins > 240) return;
+  idleInput.value = String(mins);
+  send('idle:' + mins);
 };
 idleInput.onkeydown = event => {
   if (event.key === 'Enter' && idleInput.reportValidity()) idleInput.blur();
@@ -1410,8 +1427,14 @@ function render(next, failed) {
   studioStatus.textContent = showStudio ? noticeText : '';
   // Session Restore banner (visible on Home and Library for non-private tabs).
   const sessionInfo = next.session ?? {};
+  const restoreEl = byId('sessionRestore');
+  const hadRestoreFocus = restoreEl.contains(document.activeElement);
   const showRestore = !privateTab && Boolean(sessionInfo.canRestore) && (home || library);
-  byId('sessionRestore').hidden = !showRestore;
+  restoreEl.hidden = !showRestore;
+  if (hadRestoreFocus && !showRestore) {
+    if (library) byId('filter').focus({preventScroll:true});
+    else if (home) startSearch.focus({preventScroll:true});
+  }
   if (showRestore) {
     const n = Number(sessionInfo.tabCount) || 0;
     byId('sessionRestoreText').textContent =

@@ -498,6 +498,9 @@ impl NativeSession for Session {
     fn show(&self, visible: bool) {
         Session::show(self, visible)
     }
+    fn reorder_in(&self, container: &gtk::Box, position: i32) {
+        container.reorder_child(&self.view, position);
+    }
     fn set_zoom(&self, level: f64) {
         Session::zoom(self, level)
     }
