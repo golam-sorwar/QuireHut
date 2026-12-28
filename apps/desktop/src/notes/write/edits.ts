@@ -109,9 +109,27 @@ function fenced(list: Leaf[]): Leaf[] {
     }
   return known.size ? list.map((l) => ({ ...l, marks: l.marks.map((m) => known.get(m) ?? m) })) : list;
 }
+/**
+ * In a cell a pipe of code stands behind a backslash. Another one before it would make a pair of both, and the pipe
+ * would divide the cell. Code knows no way to write that, so such a pipe stands between two pieces of code.
+ */
+function apart(list: Leaf[]): Leaf[] {
+  let odd = false;
+  return list.map((l, i) => {
+    const code = l.marks.find((m) => m.look === 'code');
+    if (!code || !list[i - 1]?.marks.includes(code)) odd = false;
+    if (code && l.kind === 'sign' && odd) {
+      odd = false;
+      return { ...l, marks: l.marks.filter((m) => m !== code) };
+    }
+    const end = l.kind === 'text' ? /\\*$/.exec(l.src)![0].length : 0;
+    odd = (end % 2 === 1) !== (odd && end === l.src.length);
+    return l;
+  });
+}
 /** Writes leaves so that they read as they are meant. `sure` is false when no way of writing them does. */
 function settle(draft: Draft, cell: boolean, typed = false): { text: string; caret: number; sure: boolean } {
-  const first = { ...draft, list: fenced(draft.list) };
+  const first = { ...draft, list: fenced(cell ? apart(draft.list) : draft.list) };
   const made = ({ list, before }: Draft) => {
     const w = write(list),
       last = list[before - 1];
