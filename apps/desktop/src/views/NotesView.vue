@@ -24,10 +24,12 @@ import LinkPlace from '@/notes/links/LinkPlace.vue';
 import { useLinkTarget } from '@/notes/links/target';
 import NoteEntries from '@/notes/list/NoteList.vue';
 import NotePlaces from '@/notes/list/NotePlaces.vue';
+import AskStart from '@/notes/reminders/AskStart.vue';
+import { matchTasks } from '@/notes/reminders/tasks';
 import { useNotes } from '@/notes/list/notes';
 import { useSeveral } from '@/notes/list/several';
 import { noteMenus, taskMenus, type Studio } from '@/notes/menus';
-import { nameOf, notebook, problem, useDraft, type NoteList } from '@/notes/notebook';
+import { nameOf, notebook, problem, touched, useDraft, type NoteList } from '@/notes/notebook';
 import OtherVersion from '@/notes/OtherVersion.vue';
 import OrganizeNote from '@/notes/OrganizeNote.vue';
 import { folderOf } from '@/notes/organize';
@@ -42,6 +44,7 @@ const of = useNotes();
 const { books, due, done, query, groups, find, saved, reset } = of;
 const draft = useDraft(props.id, (n) => {
   saved(n);
+  void matchTasks(n).catch(() => {});
 });
 const { note, desk, edit, close, change, save, saving, dirty, failure, tags } = draft;
 useLinkTarget(save, (list, added) => {
@@ -132,6 +135,7 @@ async function lookAgain() {
     looking = false;
   }
 }
+watch(touched, () => void lookAgain());
 const writing = useWriting({
   desk,
   run,
@@ -435,6 +439,7 @@ onBeforeUnmount(() => window.removeEventListener('focus', lookAgain));
 </script>
 <template>
   <section class="notes notes-workspace" data-studio="notes" aria-label="Notes &amp; Reminders">
+    <AskStart />
     <QuietStart v-if="startup" @close="startup = false" />
     <QuickNote
       v-if="quickOpen"
@@ -691,7 +696,7 @@ onBeforeUnmount(() => window.removeEventListener('focus', lookAgain));
           <span class="clip notebook-status">Markdown files in {{ books?.folderName || 'your notebook' }}</span></span
         >
         <span v-else>Tasks come from your notes. A tick here is a tick there.</span>
-        <template #right><span class="clip">QuireHut reminds you while it is running.</span></template>
+        <template #right><span class="clip">Reminders arrive only while QuireHut is running.</span></template>
       </StatusBar>
     </template>
   </section>

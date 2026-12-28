@@ -28,6 +28,8 @@ export function check(now = Date.now()) {
     }
   });
 }
+/** Set once a reminder with a time was saved, which is when it matters that QuireHut runs. */
+export const firstTimed = ref(false);
 export function saveReminder(r: Reminder) {
   return serial(() => {
     // The clock may have advanced, or the user may have picked Later, since the dialog opened.
@@ -41,7 +43,10 @@ export function saveReminder(r: Reminder) {
     )
       return put({ ...current, title: r.title, time: r.time, place: r.place });
     return put({ ...r, state: 'waiting', laterUntil: null, shown: [] });
-  }).then(() => check());
+  }).then(() => {
+    if (r.time) firstTimed.value = true;
+    return check();
+  });
 }
 export function upcomingDates(r: Reminder, now = Date.now()) {
   const today = localDate(now, r.zone);
@@ -52,6 +57,12 @@ export function upcomingDates(r: Reminder, now = Date.now()) {
 export function finish(r: Reminder) {
   return serial(() => put({ ...r, state: r.repeat === 'once' ? 'done' : 'waiting', laterUntil: null }));
 }
-export function later(r: Reminder, now = Date.now()) {
-  return serial(() => put({ ...r, state: 'waiting', laterUntil: now + 3600000 }));
+/** Shows a reminder again after some minutes. One hour is what most people mean. */
+export function later(r: Reminder, now = Date.now(), minutes = 60) {
+  return serial(() => put({ ...r, state: 'waiting', laterUntil: now + minutes * 60000 }));
+}
+/** Shows it again the next day at its own time. */
+export function tomorrow(r: Reminder, now = Date.now()) {
+  const next = new Date(Date.parse(localDate(now, r.zone)) + 86400000).toISOString().slice(0, 10);
+  return serial(() => put({ ...r, state: 'waiting', laterUntil: scheduled(r, next) }));
 }
