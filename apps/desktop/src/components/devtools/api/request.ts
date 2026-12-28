@@ -255,7 +255,7 @@ export function projectProblem(project: ApiProject, values: Secrets | readonly s
 export function secretProblem(
   project: ApiProject,
   values: Secrets | readonly string[] = [],
-): { text: string; place: string } | undefined {
+): { text: string; place: string; unread?: boolean } | undefined {
   const snapshot = serializable(project);
   const known = values instanceof Map ? secretForms(project.environments, values) : values;
   const unsafe = (value: unknown) => holdsAny(value, known);
@@ -305,7 +305,9 @@ export function secretProblem(
   if (environment >= 0) return { text: move, place: nth('environment', environment) };
   // A harmless looking variable can hold a password. All requests in all environments share one limit, because a small file
   // can ask for more text than there is time for. A password is never as long as the longest value here.
-  const limit: Budget = { left: 16 << 20, longest: 65536 };
+  const limit: Budget = { left: 64 << 20, longest: 65536 };
+  // Reading the requests themselves is counted apart, so that a large but simple project is still read completely.
+  let length = 64 << 20;
   const readers = project.environments
     .filter((env) => env.variables.some((field) => field.kind === 'plain'))
     .map((env) => createReader(env, new Map(), limit));
@@ -317,9 +319,15 @@ export function secretProblem(
     if (!open.address && !open.body && !open.variables && ![open.query, open.headers, open.fields].some((l) => l?.length))
       continue;
     for (const reader of readers) {
-      limit.left -= size;
-      if (limit.left < 0) break;
       if (inlineCredential(complete(open, reader, true, limit))) return { text: move, place: nth('request', i) };
+      length -= size;
+      // What was not read could hold a password, so it is not saved as if it were checked.
+      if (limit.over || length < 0)
+        return {
+          text: 'Use fewer or shorter variables, so that this project can be checked for passwords.',
+          place: nth('request', i),
+          unread: true,
+        };
     }
   }
 }

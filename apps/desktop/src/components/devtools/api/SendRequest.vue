@@ -29,7 +29,8 @@ const props = defineProps<{
   busy: boolean;
   problem: string;
   /** Values that must not reach a file. */
-  secrets?: ReadonlyMap<unknown, string>;
+  /** Every form of a secret that must not reach a note. */
+  secrets?: readonly string[];
   curl: string;
   checks: ApiCheck[];
 }>();
@@ -220,7 +221,7 @@ async function copy(text: string) {
           title="API response"
           :records="listed && !openWhole ? () => table! : undefined"
           :open-sheet="openWhole"
-          :text="fitsNote(response) ? () => answerText(response!, doc, secrets?.values() ?? []) : undefined"
+          :text="fitsNote(response) ? () => answerText(response!, doc, secrets ?? []) : undefined"
         />
         <button
           v-if="listed"

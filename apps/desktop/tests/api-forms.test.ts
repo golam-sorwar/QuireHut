@@ -61,6 +61,16 @@ it('opens, edits and saves a small project whose variables stand for a very long
   project.requests[9]!.body = 'password={{word}}';
   quick(() => expect(projectProblem(project)).toContain('Look at request 10'));
 });
+it('refuses a project that is too large to be checked, and does not save it as if it were', () => {
+  const project = blankProject();
+  project.environments = [{ name: 'Local', variables: [plain('long', 'x'.repeat(60_000)), plain('word', 'synthetic-only')] }];
+  project.requests = Array.from({ length: 1500 }, () => ({ ...blankRequest(), address: 'http://127.0.0.1/{{long}}' }));
+  project.requests[1499]!.address = 'http://127.0.0.1/?password={{word}}';
+  quick(() => expect(projectProblem(project)).toMatch(/^Use fewer or shorter variables.+ Look at request 1\d{3}\.$/));
+  // With less to read, the password at the end is found.
+  project.requests.splice(0, 1000);
+  expect(projectProblem(project)).toMatch(/^Move passwords.+ Look at request 500\.$/);
+});
 it('looks for a password in every request of a large project', () => {
   const project = blankProject();
   project.environments = Array.from({ length: 10 }, (_, i) => ({

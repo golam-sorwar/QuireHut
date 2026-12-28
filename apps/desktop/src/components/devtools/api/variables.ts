@@ -25,7 +25,7 @@ const deepest = 16;
 const visit = 16;
 
 /** What may still be written, and how long one value may get. A short project can ask for more text than fits in memory. */
-export type Budget = { left: number; longest?: number };
+export type Budget = { left: number; longest?: number; over?: boolean };
 export const budget = (): Budget => ({ left: 8 << 20 });
 
 const faults = {
@@ -106,6 +106,7 @@ export function createReader(environment: ApiEnvironment, values: Secrets, limit
       const cost = visit + size + value.missing.size;
       length += size + next.length;
       if (cost > limit.left || length > longest) {
+        limit.over ||= cost > limit.left;
         large = true;
         break;
       }

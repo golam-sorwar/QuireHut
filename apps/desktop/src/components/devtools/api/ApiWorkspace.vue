@@ -189,7 +189,7 @@ async function apply(action: Change, recent?: OpenedFile) {
       if (secret) {
         await call('apiStudio', { ask: { act: 'closeProject', handle: picked.handle } });
         failure.value =
-          'This project contains a secret. Remove the value from the file before opening it.' +
+          (secret.unread ? secret.text : 'This project contains a secret. Remove the value from the file before opening it.') +
           (secret.place ? ' Look at ' + secret.place + '.' : '');
         return;
       }
@@ -563,7 +563,7 @@ onBeforeUnmount(() => {
             :busy="sending"
             :checks="checks"
             :curl="curl"
-            :secrets="credentials"
+            :secrets="known"
           />
         </aside>
       </div>
