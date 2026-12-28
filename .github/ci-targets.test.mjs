@@ -170,11 +170,8 @@ test('the test matrix, the builds and the heavy steps read the scope outputs and
   const workflow = execFileSync('cat', ['.github/workflows/ci.yml'], { encoding: 'utf8' });
   ok(workflow.includes("(needs.scope.outputs.route == 'frontend' || needs.scope.outputs.os_targets == 'linux')"));
   ok(workflow.includes('os_targets=all\\nheavy=run'));
-  const chosen = workflow.split('- name: Choose the packages to build\n')[1].split('      - name:')[0];
-  ok(chosen.includes('selection=(--workspace)'));
-  ok(chosen.includes('|| exit 1'));
   deepStrictEqual(
     [...workflow.matchAll(/cargo (?:build|test) --config \.github\/ci-profile\.toml --locked (\S+)/g)].map((m) => m[1]),
-    ['$SELECTION', '$SELECTION'],
+    ['--workspace', '--workspace'],
   );
 });

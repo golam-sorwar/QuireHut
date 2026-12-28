@@ -601,12 +601,11 @@ jobs:
           CACHE_EXACT: ${{ steps.rust.outputs.cache-hit }}
           CACHE_FOUND: ${{ steps.found.outputs.libraries }}
         run: node .github/ci-report.mjs summary
-  # Preflight already builds, tests and checks the formatting of the frontend on Ubuntu for this commit.
-  # The macOS and Windows legs repeated that work, so they no longer start. The job stays, so that the
-  # result job and the recovery rules keep the same shape, and it never runs.
+  # Preflight builds and tests the page on Ubuntu. A change to the page alone starts no other job on macOS and
+  # Windows, so its tests run there as well. The full route already runs them inside its test jobs.
   frontend:
     needs: [scope, preflight]
-    if: false
+    if: needs.scope.outputs.route == 'frontend' || needs.scope.outputs.route == 'frontend-tests'
     strategy:
       fail-fast: false
       matrix:
@@ -924,36 +923,17 @@ jobs:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ env.PLAYWRIGHT_VERSION }}
       # Built on its own first, as it is released: the tests turn on features that would hide a mistake here.
-      # A pull request that reaches only some packages builds those packages and what they depend on.
-      - name: Choose the packages to build
-        id: chosen
-        env:
-          PACKAGES: ${{ needs.scope.outputs.packages }}
-        run: |
-          selection=(--workspace)
-          case "$PACKAGES" in
-            all | none | '') ;;
-            *)
-              [[ "$PACKAGES" =~ ^(ff-[a-z0-9-]+|quirehut-desktop)(\ (ff-[a-z0-9-]+|quirehut-desktop))*$ ]] || exit 1
-              read -r -a names <<< "$PACKAGES"
-              selection=()
-              for name in "${names[@]}"; do selection+=(-p "$name"); done
-              ;;
-          esac
-          printf 'args=%s\n' "${selection[*]}" >> "$GITHUB_OUTPUT"
+      # Always the whole workspace: tests start programs of other packages, and the features name one of them.
       - name: Build the programs
         id: programs
         if: runner.os != 'Linux'
-        env:
-          SELECTION: ${{ steps.chosen.outputs.args }}
-        run: node .github/ci-report.mjs run "Build the programs" -- cargo build --config .github/ci-profile.toml --locked $SELECTION --timings $FEATURES
+        run: node .github/ci-report.mjs run "Build the programs" -- cargo build --config .github/ci-profile.toml --locked --workspace --timings $FEATURES
       # On Linux the browser is prepared while Cargo builds. The browser preparation never invokes Cargo,
       # and it starts only after the Linux packages are installed. Recovery may repeat this step only for a temporary download failure.
       - name: Build the programs and prepare the browser
         id: programs-linux
         if: runner.os == 'Linux'
         env:
-          SELECTION: ${{ steps.chosen.outputs.args }}
           PACKAGES: ${{ needs.scope.outputs.packages }}
           HEAVY: ${{ needs.scope.outputs.heavy }}
           BROWSER_CACHE_HIT: ${{ steps.browser.outputs.cache-hit }}
@@ -961,9 +941,7 @@ jobs:
       # Keep the workspace feature graph intact even when executing a subset of tests.
       - name: Build the tests
         if: runner.os != 'Linux' && needs.scope.outputs.packages != 'none'
-        env:
-          SELECTION: ${{ steps.chosen.outputs.args }}
-        run: node .github/ci-report.mjs run "Build the tests" -- cargo test --config .github/ci-profile.toml --locked $SELECTION --no-run $FEATURES
+        run: node .github/ci-report.mjs run "Build the tests" -- cargo test --config .github/ci-profile.toml --locked --workspace --no-run $FEATURES
       # Fails if an installation failed. It always runs, and has nothing to wait for on Linux.
       - name: Wait for the checkers
         wait-all:
@@ -978,12 +956,9 @@ jobs:
         env:
           # Every package, except in a pull request that cannot reach some of them. See ci-packages.mjs.
           PACKAGES: ${{ needs.scope.outputs.packages }}
-          SELECTION: ${{ steps.chosen.outputs.args }}
           HEAVY: ${{ needs.scope.outputs.heavy }}
           BROWSER_CACHE_HIT: ${{ steps.browser.outputs.cache-hit }}
-        run: |
-          [[ "$SELECTION" == --workspace || "$SELECTION" =~ ^-p\ (ff-[a-z0-9-]+|quirehut-desktop)(\ -p\ (ff-[a-z0-9-]+|quirehut-desktop))*$ ]] || exit 1
-          node .github/ci-parallel-runner.mjs tests
+        run: node .github/ci-parallel-runner.mjs tests
       - name: Save the browser
         if: runner.os == 'Linux' && github.ref == 'refs/heads/main' && steps.browser.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -1055,7 +1030,7 @@ jobs:
             (.website | required($site)) and (.preflight | required($app)) and
             (.["lint-linux"] | required($app and $s.route == "full")) and
             (.["lint-windows"] | required($app and $s.route == "full")) and
-            (.frontend.result == "skipped") and
+            (.frontend | required($s.route == "frontend" or $s.route == "frontend-tests")) and
             (.test | required($app and $s.route != "frontend-tests"))
           ' <<< "$CHECKS"
       - name: Report job queues separately from execution

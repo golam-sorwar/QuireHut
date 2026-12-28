@@ -67,18 +67,12 @@ const PACKAGE = /^(?:ff-[a-z0-9-]+|quirehut-desktop)$/;
 
 export function readInputs(env) {
   const packages = env.PACKAGES ?? '';
-  const selection = env.SELECTION ?? '';
   const heavy = env.HEAVY ?? '';
   const system = env.RUNNER_OS || { linux: 'Linux', win32: 'Windows', darwin: 'macOS' }[process.platform];
   if (!['Linux', 'Windows', 'macOS'].includes(system)) throw new Error(`unknown runner system ${system}`);
   if (packages === '') throw new Error('PACKAGES is missing');
   if (!['all', 'none'].includes(packages) && !packages.split(' ').every((name) => PACKAGE.test(name)))
     throw new Error(`invalid package selection: ${packages}`);
-  if (
-    selection !== '--workspace' &&
-    !/^-p (?:ff-[a-z0-9-]+|quirehut-desktop)(?: -p (?:ff-[a-z0-9-]+|quirehut-desktop))*$/.test(selection)
-  )
-    throw new Error(`invalid build selection: ${selection}`);
   if (heavy !== '' && !/^[a-z-]+$/.test(heavy)) throw new Error(`invalid heavy selection: ${heavy}`);
   if (env.HEAVY === undefined) throw new Error('HEAVY is missing');
   const features = (env.FEATURES ?? '').trim() ? env.FEATURES.trim().split(/\s+/) : [];
@@ -90,7 +84,6 @@ export function readInputs(env) {
   const browserCacheHit = !browserSelected ? 'not used' : cache === 'true' ? 'true' : 'false';
   return {
     packages,
-    selection: selection.split(' '),
     heavy,
     system,
     features,
@@ -595,12 +588,12 @@ async function buildMode(runner, inputs) {
   const programs = {
     name: 'Build the programs',
     steps: [
-      run('cargo', ['build', '--config', '.github/ci-profile.toml', '--locked', ...inputs.selection, '--timings', ...inputs.features]),
+      run('cargo', ['build', '--config', '.github/ci-profile.toml', '--locked', '--workspace', '--timings', ...inputs.features]),
     ],
   };
   const tests = {
     name: 'Build the tests',
-    steps: [run('cargo', ['test', '--config', '.github/ci-profile.toml', '--locked', ...inputs.selection, '--no-run', ...inputs.features])],
+    steps: [run('cargo', ['test', '--config', '.github/ci-profile.toml', '--locked', '--workspace', '--no-run', ...inputs.features])],
   };
   const browser = {
     name: 'Prepare the browser',
@@ -716,7 +709,7 @@ async function testsMode(runner, inputs) {
             '--config',
             '.github/ci-profile.toml',
             '--locked',
-            ...inputs.selection,
+            '--workspace',
             ...inputs.features,
             '--doc',
             '--no-fail-fast',

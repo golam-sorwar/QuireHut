@@ -7,7 +7,6 @@ import { delimiter, join } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { readWorkspace } from './ci-packages.mjs';
-import { readInputs } from './ci-parallel-runner.mjs';
 import { priorGreenCi } from './ci-preserve.mjs';
 
 const workflow = readFileSync('.github/workflows/ci.yml', 'utf8');
@@ -206,7 +205,7 @@ test('one Mac runs the complete lints before it builds and tests', () => {
   strictEqual(runs(clippy), true);
   for (const more of [{ os: 'Linux' }, { os: 'Windows' }, { route: 'mac' }])
     strictEqual(runs(clippy, more), false, JSON.stringify(more));
-  match(tests, /id: programs\n(?:        if: runner\.os != 'Linux'\n)?        env:\n          SELECTION: [^\n]*\n        run: node .* cargo build /);
+  match(tests, /id: programs\n(?:        if: runner\.os != 'Linux'\n)?        run: node .* cargo build /);
 
   // Its libraries go where the entry of the tests is taken from, so that the next run finds both.
   ok(!/CARGO_TARGET_DIR|--target-dir/.test(tests));
@@ -275,7 +274,7 @@ test('Mac and Windows install the checkers while Cargo builds, and no test start
   match(steps[first], /choco install -y nasm\n/);
   // Everything after this line may use the checkers. Nothing between them and this line does.
   const wait = at('        wait-all:\n');
-  ok(at('cargo test --config .github/ci-profile.toml --locked $SELECTION --no-run') < wait);
+  ok(at('cargo test --config .github/ci-profile.toml --locked --workspace --no-run') < wait);
   ok(!/continue-on-error|^        if:/m.test(steps[wait]));
   const checks = steps.flatMap((step, i) => (/fixtures\n|run: &fixtures/.test(step) ? [i] : []));
   deepStrictEqual(
@@ -692,8 +691,8 @@ test('each PR route requires all its jobs and production can never use a narrow 
     ['full', false, true, ['website']],
     ['full', true, true, ['website', 'preflight', 'lint-linux', 'lint-windows', 'test']],
     ['full', true, false, ['preflight', 'lint-linux', 'lint-windows', 'test']],
-    ['frontend', true, false, ['preflight', 'test']],
-    ['frontend-tests', true, false, ['preflight']],
+    ['frontend', true, false, ['preflight', 'frontend', 'test']],
+    ['frontend-tests', true, false, ['preflight', 'frontend']],
     ['mac', true, false, ['preflight', 'test']],
   ]) {
     const outputs = { app: String(app), site: String(site), route, packages: route === 'full' && app ? 'all' : 'none' };
@@ -1541,36 +1540,25 @@ test('a failed lint on Linux or Windows fails CI result', () => {
   ok(passed(needs));
   for (const job of ['lint-linux', 'lint-windows'])
     for (const result of ['failure', 'cancelled', 'skipped']) ok(!passed({ ...needs, [job]: { result } }), `${job} ${result}`);
-  // The frontend job never runs, so a run of it is not a result this gate knows.
+  // The full route tests the page inside its test jobs, so the frontend job must not have run.
   for (const result of ['success', 'failure', 'cancelled']) ok(!passed({ ...needs, frontend: { result } }), result);
 });
 
-test('the macOS and Windows frontend legs no longer repeat the Ubuntu preflight', () => {
+test('a change to the page alone is also tested on macOS and Windows', () => {
   const jobs = jobsOf(workflow);
-  strictEqual(valueOf(jobs.frontend, 'if'), 'false');
+  strictEqual(
+    valueOf(jobs.frontend, 'if'),
+    "needs.scope.outputs.route == 'frontend' || needs.scope.outputs.route == 'frontend-tests'",
+  );
+  deepStrictEqual([...jobs.frontend.matchAll(/\{ os: ([\w.-]+),/g)].map((m) => m[1]), ['macos-15', 'windows-2022']);
+  match(jobs.frontend, /pnpm build && pnpm test\n/);
+  ok(!/continue-on-error/.test(jobs.frontend));
   // Preflight still builds, tests and checks the formatting of the frontend on Ubuntu.
   const preflight = stepsOf(jobs.preflight).find((step) => step.includes('pnpm build && pnpm test && pnpm format:check'));
   ok(preflight);
   strictEqual(valueOf(jobs.preflight, 'runs-on'), 'ubuntu-24.04');
   strictEqual(valueOf(jobs.preflight, 'if'), "needs.scope.outputs.app == 'true'");
   ok(!/continue-on-error/.test(preflight));
-  for (const [route, test] of [
-    ['frontend', 'success'],
-    ['frontend-tests', 'skipped'],
-  ]) {
-    const outputs = { app: 'true', site: 'false', route, packages: 'none' };
-    const needs = {
-      scope: { result: 'success', outputs },
-      website: { result: 'skipped' },
-      preflight: { result: 'success' },
-      'lint-linux': { result: 'skipped' },
-      'lint-windows': { result: 'skipped' },
-      frontend: { result: 'skipped' },
-      test: { result: test },
-    };
-    ok(passed(needs), route);
-    for (const result of ['failure', 'cancelled', 'skipped']) ok(!passed({ ...needs, preflight: { result } }), `${route} ${result}`);
-  }
 });
 
 test('the website check runs only when the change reaches the site', () => {
@@ -1617,82 +1605,14 @@ test('workflow outputs written by printf end with actual newlines', () => {
   }
 });
 
-test('the chosen packages reach Cargo as valid build and test arguments', (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'chosen-packages-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const steps = stepsOf(jobsOf(workflow).test);
-  const named = (name) => {
-    const found = steps.filter((step) => step.startsWith('      - name: ' + name + '\n'));
-    strictEqual(found.length, 1, name);
-    return found[0];
-  };
-  const chosen = named('Choose the packages to build');
-  strictEqual(valueOf(chosen, 'id'), 'chosen');
-  const script = chosen.split('        run: |\n')[1];
-  ok(script, 'the package selection step has a shell script');
-  const output = join(dir, 'output');
-  const packages = new Set(readWorkspace(process.cwd()).map((entry) => entry.name));
-
-  for (const [input, expected] of [
-    ['all', ['--workspace']],
-    ['none', ['--workspace']],
-    ['', ['--workspace']],
-    ['ff-worker', ['-p', 'ff-worker']],
-    ['ff-worker quirehut-desktop', ['-p', 'ff-worker', '-p', 'quirehut-desktop']],
-  ]) {
-    writeFileSync(output, '');
-    const selected = spawnSync('bash', ['--noprofile', '--norc', '-euo', 'pipefail', '-c', script], {
-      env: { ...process.env, PACKAGES: input, GITHUB_OUTPUT: output },
-      encoding: 'utf8',
-    });
-    strictEqual(selected.status, 0, selected.stderr);
-    const written = readFileSync(output, 'utf8');
-    strictEqual(written, 'args=' + expected.join(' ') + '\n');
-    const selection = written.slice('args='.length, -1);
-    ok(!selection.includes(String.fromCharCode(92)) && !/[\r\n]/.test(selection), JSON.stringify(selection));
-
-    for (const [name, command] of [
-      ['Build the programs', 'build'],
-      ['Build the tests', 'test'],
-    ]) {
-      const step = named(name);
-      strictEqual(valueOf(step, 'SELECTION'), '${{ steps.chosen.outputs.args }}');
-      const run = valueOf(step, 'run');
-      const prefix = 'node .github/ci-report.mjs run "' + name + '" -- ';
-      ok(run.startsWith(prefix), run);
-      const cargo = run.slice(prefix.length);
-      ok(cargo.startsWith('cargo ' + command + ' '), cargo);
-      // Capture the arguments after the shell expands them, without compiling anything.
-      const capture = spawnSync(
-        'bash',
-        ['--noprofile', '--norc', '-euo', 'pipefail', '-c', 'cargo() { printf "%s\\0" "$@"; }\n' + cargo],
-        { env: { ...process.env, SELECTION: selection, FEATURES: '' }, encoding: 'utf8' },
-      );
-      strictEqual(capture.status, 0, capture.stderr);
-      const args = capture.stdout.split('\0').slice(0, -1);
-      const suffix = command === 'build' ? '--timings' : '--no-run';
-      deepStrictEqual(args, [command, '--config', '.github/ci-profile.toml', '--locked', ...expected, suffix]);
-      const help = spawnSync('cargo', [...args, '--help'], { encoding: 'utf8' });
-      strictEqual(help.status, 0, help.error?.message ?? help.stderr);
-    }
-
-    for (const name of ['Build the programs and prepare the browser', 'Rust tests']) {
-      strictEqual(valueOf(named(name), 'SELECTION'), '${{ steps.chosen.outputs.args }}');
-    }
-    if (input !== '') {
-      const parallelInput = readInputs({ PACKAGES: input, SELECTION: selection, HEAVY: 'run', RUNNER_OS: 'Linux' });
-      deepStrictEqual(parallelInput.selection, expected);
-    }
-    for (let i = 0; i < expected.length; i++) {
-      if (expected[i] === '-p') ok(packages.has(expected[i + 1]), expected[i + 1]);
-    }
-  }
-
-  writeFileSync(output, '');
-  const invalid = spawnSync('bash', ['-euo', 'pipefail', '-c', script], {
-    env: { ...process.env, PACKAGES: 'ff-worker --unknown', GITHUB_OUTPUT: output },
-    encoding: 'utf8',
-  });
-  notStrictEqual(invalid.status, 0);
-  strictEqual(readFileSync(output, 'utf8'), '');
+test('every build of the tests compiles the whole workspace', () => {
+  // The features name one package, and tests start programs of others. A build of the selected packages alone
+  // stops with "none of the selected packages contains these features", or leaves out a program that a test starts.
+  const runner = readFileSync('.github/ci-parallel-runner.mjs', 'utf8');
+  const builds = [
+    ...[...workflow.matchAll(/cargo (?:build|test) --config [^\n]*/g)].map((m) => m[0]),
+    ...[...runner.matchAll(/\[\s*'(?:build|test)',\s*'--config'[^\]]*\]/g)].map((m) => m[0]),
+  ];
+  strictEqual(builds.length, 5);
+  for (const build of builds) ok(build.includes('--workspace'), build);
 });

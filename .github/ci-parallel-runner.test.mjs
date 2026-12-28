@@ -53,7 +53,6 @@ test('the heavy-task limit test moves to Phase 4 whenever the parallel Rust suit
 function plan(system, { heavy = 'run', packages = 'all' } = {}) {
   const inputs = readInputs({
     PACKAGES: packages,
-    SELECTION: '--workspace',
     HEAVY: heavy,
     RUNNER_OS: system,
     FEATURES: system === 'Linux' ? '--features ff-worker/heif' : '',
@@ -100,9 +99,9 @@ test('each task gets its own temporary directory, and workflow command files are
 });
 
 test('missing or invalid selections stop the runner instead of guessing', () => {
-  const base = { PACKAGES: 'all', SELECTION: '--workspace', HEAVY: 'run', RUNNER_OS: 'Linux' };
+  const base = { PACKAGES: 'all', HEAVY: 'run', RUNNER_OS: 'Linux' };
   readInputs(base);
-  for (const change of [{ PACKAGES: '' }, { PACKAGES: 'ff-core; rm' }, { SELECTION: '--workspace --all' }, { HEAVY: undefined }, { RUNNER_OS: 'Plan9' }]) {
+  for (const change of [{ PACKAGES: '' }, { PACKAGES: 'ff-core; rm' }, { HEAVY: undefined }, { RUNNER_OS: 'Plan9' }]) {
     let threw = false;
     try {
       readInputs({ ...base, ...change });
@@ -265,7 +264,6 @@ echo 'arabic.pdf: ok 100 refused 0 bad 0 '
     NEXTEST_BIN: join(bin, 'nextest'),
     RUNNER_TEMP: temp,
     PACKAGES: 'all',
-    SELECTION: '--workspace',
     HEAVY: 'skip',
     FEATURES: '',
     ...settings,
