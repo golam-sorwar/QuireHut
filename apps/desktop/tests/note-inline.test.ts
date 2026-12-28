@@ -108,15 +108,26 @@ describe('words of a line as they are read', () => {
       '\t',
     ];
     const next = random(7);
-    for (let i = 0; i < 40_000; i++) {
+    // One comparison for the first line that is wrong. A comparison for each of them takes longer than reading them.
+    let wrong: unknown;
+    for (let i = 0; i < 40_000 && !wrong; i++) {
       const s = Array.from({ length: 1 + Math.floor(next() * 14) }, () => bits[Math.floor(next() * bits.length)]).join('');
       for (const cell of [false, true]) {
         const list = parse(s, cell);
-        expect(serialize(list), JSON.stringify(s)).toBe(s);
-        for (const l of list) expect(s.slice(l.at, l.at + l.src.length), JSON.stringify(s)).toBe(l.src);
         const [a, b] = cut(list, Math.floor(next() * (s.length + 1)));
-        expect(shownText([...a, ...b])).toBe(shownText(list));
+        if (serialize(list) !== s || list.some((l) => !s.startsWith(l.src, l.at)) || shownText([...a, ...b]) !== shownText(list))
+          wrong ??= { line: s, cell, list };
       }
     }
+    expect(wrong).toBeUndefined();
+  });
+  it('reads a very long line quickly, also when it is written to take long', () => {
+    const start = performance.now();
+    for (const bit of ['[', '[[', '`[', '[`', '[[a', '[*', '<u>', '<u></u', '`>[<a ', '![', '<!--', '*a**', '$']) {
+      const s = bit.repeat(Math.floor(19_990 / bit.length));
+      expect(serialize(parse(s)) === s, bit).toBe(true);
+    }
+    // Looking for the end of each sign alone took several seconds.
+    expect(performance.now() - start).toBeLessThan(1500);
   });
 });

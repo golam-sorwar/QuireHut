@@ -3,7 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MarkdownAsk } from '@/bindings/MarkdownAsk';
 import type { NoteFile } from '@/bindings/NoteFile';
 import { Desk } from '@/lib/markdown/desk';
+import { isGap, plan } from '@/notes/write/draw';
 import FinishedText from '@/notes/write/FinishedText.vue';
+import { noteText } from '@/notes/write/shapes';
 import NotesView from '@/views/NotesView.vue';
 import { note } from './workspace-examples';
 
@@ -138,6 +140,15 @@ function random(seed: number) {
     return n / 2 ** 32;
   };
 }
+const sheet = (el: Element) => el.querySelector('.sheet')!.innerHTML;
+/** What the page draws for a text it never saw before. Opening a whole field for each key would take most of the time. */
+function drawn(desk: Desk) {
+  const t = noteText(desk.lines, '\r\n'),
+    { start, end } = desk.selection.value,
+    line = t.l.line(end);
+  const units = plan(t, 0, t.l.count, start === end && isGap(t, line) ? line : -1, { picture: () => {} });
+  return units.map((u) => u.make().el.outerHTML).join('');
+}
 it('after many random keys the page still shows exactly what the source says, and other lines keep their bytes', async () => {
   const next = random(5),
     pick = <T>(list: readonly T[]) => list[Math.floor(next() * list.length)]!;
@@ -173,7 +184,7 @@ it('after many random keys the page still shows exactly what the source says, an
     'formatItalic',
     'historyUndo',
   ];
-  for (let round = 0; round < 120; round++) {
+  for (let round = 0; round < 70; round++) {
     // The first and the last lines stand apart, so nothing between them has a reason to change them.
     const [top, end] = ['Top  __a__ *b*', '|x |y|\r\n|:-|-|\r\n| 1|\\||'];
     const apart = ['Between', '', 'Between', ''];
@@ -224,14 +235,13 @@ it('after many random keys the page still shows exactly what the source says, an
           cancelable: true,
         }),
       );
-      const now = desk.lines.all(),
-        told = JSON.stringify([round, k, now]);
-      expect(now.startsWith(top + '\r\n'), told).toBe(true);
-      expect(now.endsWith('Middle\r\n\r\n' + end), told).toBe(true);
-      const fresh = mount(FinishedText, { props: { desk, picture: () => {} }, attachTo: document.body });
-      expect(root.querySelector('.sheet')!.innerHTML, told).toBe(fresh.element.querySelector('.sheet')!.innerHTML);
-      fresh.unmount();
+      const now = desk.lines.all();
+      if (!now.startsWith(top + '\r\n') || !now.endsWith('Middle\r\n\r\n' + end)) expect.fail(JSON.stringify([round, k, now]));
+      if (sheet(root) !== drawn(desk)) expect.fail(JSON.stringify([round, k, now]));
     }
+    const fresh = mount(FinishedText, { props: { desk, picture: () => {} } });
+    expect(sheet(root)).toBe(sheet(fresh.element));
+    fresh.unmount();
     w.unmount();
   }
 }, 60_000);

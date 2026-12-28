@@ -79,24 +79,35 @@ function run(s: string, i: number, n: number): Run {
   };
 }
 
-/** The matching bracket of one that opens at `i`, or -1. */
-function closing(s: string, i: number): number {
-  let deep = 0;
-  for (let k = i; k < s.length; k++) {
-    const c = s[k];
-    if (c === '\\') k++;
-    else if (c === '`') {
-      const m = at(code, s, k);
-      if (m) k += m[0].length - 1;
-      else while (s[k + 1] === '`') k++;
-    } else if (c === '[') deep++;
-    else if (c === ']' && --deep === 0) return k;
-  }
-  return -1;
+/** Finds the matching bracket of one that opens at a place, or -1. One look over the line answers for all of them. */
+function brackets(s: string): (i: number) => number {
+  const known = new Map<number, number>();
+  let looks = 0;
+  return (i) => {
+    // Signs in a tag can hide a bracket from an earlier look. A line that needs many looks holds no links.
+    if (!known.has(i) && looks++ < 16) {
+      const open: number[] = [];
+      for (let k = i; k < s.length; k++) {
+        const c = s[k];
+        if (c === '\\') k++;
+        else if (c === '`') {
+          const m = at(code, s, k);
+          if (m) k += m[0].length - 1;
+          else while (s[k + 1] === '`') k++;
+        } else if (c === '[') {
+          open.push(k);
+          if (!known.has(k)) known.set(k, -1);
+        } else if (c === ']' && open.length) known.set(open.pop()!, k);
+      }
+    }
+    return known.get(i) ?? -1;
+  };
 }
 
 function read(s: string, from: number, cell: boolean, deep: number): Leaf[] {
   const parts: Part[] = [];
+  const closing = brackets(s),
+    lastUnder = s.lastIndexOf('</u>');
   const add = (src: string, i: number, more: Partial<Part> = {}) =>
     parts.push({ src, text: src, kind: 'text', marks: [], at: from + i, ...more });
   /** Parts between two signs, read on their own. */
@@ -148,7 +159,7 @@ function read(s: string, from: number, cell: boolean, deep: number): Leaf[] {
       add(m[0], i, { kind: 'note', text: m[2] ?? m[1]!, to: m[1]! });
       past(m[0].length);
     } else if (c === '[' && s[i - 1] !== '!') {
-      const end = closing(s, i);
+      const end = closing(i);
       m = end > i + 1 ? at(target, s, end) : null;
       if (m) {
         flush();
@@ -164,7 +175,7 @@ function read(s: string, from: number, cell: boolean, deep: number): Leaf[] {
         flush();
         add(m[0], i, { kind: 'break', text: '\n' });
         past(m[0].length);
-      } else if (s.startsWith('<u>', i) && s.indexOf('</u>', i) > i + 3) {
+      } else if (lastUnder > i + 3 && deep <= 6 && s.startsWith('<u>', i) && s.indexOf('</u>', i) > i + 3) {
         const end = s.indexOf('</u>', i);
         flush();
         if (inside(i + 3, end, { look: 'under', open: '<u>', close: '</u>' })) past(end - i + 4);

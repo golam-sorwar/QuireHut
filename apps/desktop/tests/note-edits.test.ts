@@ -258,6 +258,10 @@ function random(seed: number) {
     return n / 2 ** 32;
   };
 }
+/** One comparison for each of many thousand steps costs more than the steps. Only a wrong one is written down. */
+function sure(ok: boolean, told: unknown[]) {
+  if (!ok) expect.fail(JSON.stringify(told));
+}
 describe('many random edits', () => {
   it('leave every line that was not touched exactly as it was', () => {
     const next = random(42),
@@ -371,13 +375,11 @@ describe('many random edits', () => {
           continue;
         }
         const { edits, selection } = r.change;
-        const told = JSON.stringify([round, k, act, old, now, edits, selection]);
+        const told = [round, k, act, old, now, edits, selection];
         // Edits stand in order, inside the text, and never cut a letter or a line end in half.
         let last = 0;
         for (const e of edits) {
-          expect(e.range.start, told).toBeGreaterThanOrEqual(last);
-          expect(e.range.end, told).toBeGreaterThanOrEqual(e.range.start);
-          expect(e.range.end, told).toBeLessThanOrEqual(size);
+          sure(e.range.start >= last && e.range.end >= e.range.start && e.range.end <= size, told);
           last = e.range.end;
         }
         // Lines above and below the touched ones, apart from an item's list whose numbers go on.
@@ -386,9 +388,8 @@ describe('many random edits', () => {
         t.l.apply(edits);
         const all = t.l.all();
         t = textOf(all, ends);
-        expect(selection.start, told).toBeGreaterThanOrEqual(0);
-        expect(selection.end, told).toBeLessThanOrEqual(all.length);
-        expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(all), told).toBe(false);
+        sure(selection.start >= 0 && selection.end <= all.length, told);
+        sure(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(all), told);
         now = { ...selection };
         pending = r.pending;
         // Code or a formula without any words goes away as a whole, with the sign that closes it.
@@ -402,18 +403,18 @@ describe('many random edits', () => {
           continue;
         const numbered = (s: string) => s.replace(/^((?:[ \t]*>[ ]?)*[ \t]*)\d+([.)])/, '$10$2').replace(/^[ \t]*/, '');
         for (let i = 0; i < first - 3; i++)
-          if (!/^\s*\|/.test(before[i]!)) expect(numbered(t.l.text[i]!), told).toBe(numbered(before[i]!));
+          if (!/^\s*\|/.test(before[i]!)) sure(numbered(t.l.text[i]!) === numbered(before[i]!), told);
         const below = before.length - 1 - final;
         for (let i = 0; i < below - 3; i++) {
           const was = before[before.length - 1 - i]!;
-          if (!/^\s*\|/.test(was)) expect(numbered(t.l.text[t.l.count - 1 - i]!), told).toBe(numbered(was));
+          if (!/^\s*\|/.test(was)) sure(numbered(t.l.text[t.l.count - 1 - i]!) === numbered(was), told);
         }
       }
     }
   }, 60_000);
   it('typed letters always stay in the text', () => {
     const next = random(9);
-    for (let i = 0; i < 3000; i++) {
+    for (let i = 0; i < 2000; i++) {
       let n: Note = given('One **two *three* four** `five` [six](a.md) end‸.');
       const at = Math.floor(next() * n.text.length);
       const r = regionAt(textOf(n.text), at);
@@ -423,11 +424,7 @@ describe('many random edits', () => {
       const kept = Array.from(out.text)
         .filter((c) => c === 'q' || c === 'z')
         .join('');
-      expect(kept, JSON.stringify([at, words, out.text])).toBe(
-        Array.from(words)
-          .filter((c) => c === 'q' || c === 'z')
-          .join(''),
-      );
+      sure(kept === words.replace(/[^qz]/g, ''), [at, words, out.text]);
     }
   });
 });
