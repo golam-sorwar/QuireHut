@@ -612,7 +612,15 @@ impl Host {
             use tao::platform::unix::WindowExtUnix;
             let root = self.window.default_vbox().ok_or("Missing window container")?;
             root.set_child_expand(&self.header, current.is_none());
-            let (toolbar_height, _, _) = chrome_geometry(BAR, current.is_some(), self.chrome.get());
+            // Use the real window height so the toolbar can grow past `BAR`; an unknown
+            // (zero) height falls back to the largest chrome instead of clamping to `BAR`.
+            let height = self
+                .window
+                .inner_size()
+                .to_logical::<u32>(self.window.scale_factor())
+                .height;
+            let window_height = if height == 0 { MAX_CHROME } else { height.max(BAR) };
+            let (toolbar_height, _, _) = chrome_geometry(window_height, current.is_some(), self.chrome.get());
             self.header.set_height_request(toolbar_height as i32);
             self.body.set_visible(current.is_some());
             let _ = toolbar;
@@ -1296,5 +1304,12 @@ mod slice3_command_tests {
         // Never smaller than the header, never taller than the window.
         assert_eq!(chrome_geometry(700, true, 40), (112, 112, 588));
         assert_eq!(chrome_geometry(150, true, 172), (150, 150, 1));
+        // Linux header request: with the real window height the toolbar expands above `BAR`.
+        assert_eq!(chrome_geometry(800, true, 172), (172, 172, 628));
+        assert_eq!(chrome_geometry(800, true, MAX_CHROME), (480, 480, 320));
+        // Passing `BAR` as the window height would clamp the expansion back to `BAR`.
+        assert_eq!(chrome_geometry(BAR, true, 172).0, BAR);
+        // An unknown window height falls back to the largest chrome, not `BAR`.
+        assert_eq!(chrome_geometry(MAX_CHROME, true, 172).0, 172);
     }
 }
