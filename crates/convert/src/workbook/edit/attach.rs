@@ -222,12 +222,12 @@ pub(super) fn link(
     Ok(())
 }
 
-fn shape(at: Coord, id: usize) -> String {
+fn shape(at: Coord, id: usize, spaces: &str) -> String {
     let (row, column) = (at.0 - 1, at.1 - 1);
     let (left, top) = (column + 1, row.saturating_sub(1));
     let (right, bottom) = (left + 2, top + 5);
     format!(
-        r##"<v:shape id="_x0000_s{id}" type="#_x0000_t202" style="position:absolute;margin-left:80pt;margin-top:5pt;width:120pt;height:70pt;z-index:1;visibility:hidden" fillcolor="#ffffe1" o:insetmode="auto"><v:fill color2="#ffffe1"/><v:shadow on="t" color="black" obscured="t"/><v:path o:connecttype="none"/><v:textbox style="mso-direction-alt:auto"><div style="text-align:left"></div></v:textbox><x:ClientData ObjectType="Note"><x:MoveWithCells/><x:SizeWithCells/><x:Anchor>{left}, 15, {top}, 2, {right}, 15, {bottom}, 4</x:Anchor><x:AutoFill>False</x:AutoFill><x:Row>{row}</x:Row><x:Column>{column}</x:Column></x:ClientData></v:shape>"##
+        r##"<v:shape{spaces} id="_x0000_s{id}" type="#_x0000_t202" style="position:absolute;margin-left:80pt;margin-top:5pt;width:120pt;height:70pt;z-index:1;visibility:hidden" fillcolor="#ffffe1" o:insetmode="auto"><v:fill color2="#ffffe1"/><v:shadow on="t" color="black" obscured="t"/><v:path o:connecttype="none"/><v:textbox style="mso-direction-alt:auto"><div style="text-align:left"></div></v:textbox><x:ClientData ObjectType="Note"><x:MoveWithCells/><x:SizeWithCells/><x:Anchor>{left}, 15, {top}, 2, {right}, 15, {bottom}, 4</x:Anchor><x:AutoFill>False</x:AutoFill><x:Row>{row}</x:Row><x:Column>{column}</x:Column></x:ClientData></v:shape>"##
     )
 }
 /// The shape of each comment with the cell it belongs to.
@@ -368,13 +368,15 @@ pub(super) fn note(
             .find(|n| !src.contains(&format!("_x0000_s{n}\"")))
             .ok_or_else(large)?;
         let end = src.rfind("</").ok_or_else(unsupported)?;
-        // The names of the drawing are known by these prefixes only in this usual form.
+        // Other programs give these spaces names of their own. Then the shape says itself what it means.
+        let mut spaces = String::new();
         for (prefix, space) in [("v", "vml"), ("o", "office:office"), ("x", "office:excel")] {
-            if root.lookup_namespace_uri(Some(prefix)) != Some(&format!("urn:schemas-microsoft-com:{space}")) {
-                return Err(unsupported());
+            let space = format!("urn:schemas-microsoft-com:{space}");
+            if root.lookup_namespace_uri(Some(prefix)) != Some(&space) {
+                spaces.push_str(&format!(r#" xmlns:{prefix}="{space}""#));
             }
         }
-        patch(&src, vec![(end..end, shape(at, id))])?
+        patch(&src, vec![(end..end, shape(at, id, &spaces))])?
     };
     changed.insert(drawing, next);
     Ok(())

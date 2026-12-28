@@ -865,7 +865,8 @@ impl Book {
             .chain(a.store.charts())
             .chain(steps)
             .filter_map(|c| c["id"].as_u64());
-        let id = used.max().unwrap_or(0) + 1;
+        // Pictures and the charts that are too many to be listed have numbers too.
+        let id = used.max().unwrap_or(0).max(a.store.drawn()) + 1;
         // Past every hidden column. A chart is about ten rows of the screen high.
         let column = (look.last_column + 2).min(16_384);
         let row = (look.first_row + there.len() * 12).min(1_048_576);
@@ -1795,6 +1796,81 @@ mod tests {
         assert_eq!(cell(&mut s, 4, 1)["cell"]["raw"], "");
         assert!(tones(&mut s).iter().all(Value::is_null));
         change(&mut s, typed(1, 1, "500")).unwrap();
+    }
+    /// A workbook on the disk and a window that shows it.
+    fn shown_book(dir: &Path, bytes: Option<Vec<u8>>) -> (Input, Window) {
+        let file = Input {
+            path: dir.join("plan.xlsx"),
+            name: "plan.xlsx".into(),
+            ..Default::default()
+        };
+        match bytes {
+            Some(bytes) => std::fs::write(&file.path, bytes).unwrap(),
+            None => save::blank(File::create(&file.path).unwrap()).unwrap(),
+        }
+        let mut s = Window::default();
+        s.run("table.open", &file, &json!({}), None).unwrap();
+        (file, s)
+    }
+    const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+    /// Two sheets and a drawing with a picture on the first.
+    fn drawn_book(second: &str) -> Vec<u8> {
+        let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        let rels = |list: &[(&str, &str, &str)]| {
+            let one = |(id, kind, to): &(&str, &str, &str)| {
+                format!(r#"<Relationship Id="{id}" Type="{rel}/{kind}" Target="{to}"/>"#)
+            };
+            format!(
+                r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{}</Relationships>"#,
+                list.iter().map(one).collect::<String>()
+            )
+        };
+        let drawing = r#"<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"><xdr:oneCellAnchor><xdr:pic><xdr:nvPicPr><xdr:cNvPr id="90" name="Logo"/></xdr:nvPicPr></xdr:pic></xdr:oneCellAnchor></xdr:wsDr>"#;
+        let first = r#"<sheetData><row r="1"><c r="A1"><v>1</v></c><c r="B1"><v>2</v></c></row><row r="2"><c r="A2"><v>3</v></c><c r="B2"><v>4</v></c></row></sheetData><drawing r:id="d"/>"#;
+        let styles = r#"<fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="1"><fill><patternFill patternType="none"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs>"#;
+        let kind = "application/vnd.openxmlformats-officedocument";
+        let types = format!(
+            r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="{kind}.spreadsheetml.sheet.main+xml"/></Types>"#
+        );
+        let part = |name: &str, text: String| (name.to_owned(), text.into_bytes());
+        ff_convert::ooxml::package(&[
+            part("[Content_Types].xml", types),
+            part("_rels/.rels", rels(&[("a", "officeDocument", "xl/workbook.xml")])),
+            part(
+                "xl/workbook.xml",
+                format!(r#"<workbook xmlns="{MAIN}" xmlns:r="{rel}"><sheets><sheet name="Data" sheetId="1" r:id="a"/><sheet name="More" sheetId="2" r:id="b"/></sheets></workbook>"#),
+            ),
+            part(
+                "xl/_rels/workbook.xml.rels",
+                rels(&[
+                    ("a", "worksheet", "worksheets/sheet1.xml"),
+                    ("b", "worksheet", "worksheets/sheet2.xml"),
+                    ("c", "styles", "styles.xml"),
+                ]),
+            ),
+            part("xl/styles.xml", format!(r#"<styleSheet xmlns="{MAIN}">{styles}</styleSheet>"#)),
+            part(
+                "xl/worksheets/sheet1.xml",
+                format!(r#"<worksheet xmlns="{MAIN}" xmlns:r="{rel}">{first}</worksheet>"#),
+            ),
+            part("xl/worksheets/_rels/sheet1.xml.rels", rels(&[("d", "drawing", "../drawings/drawing1.xml")])),
+            part("xl/drawings/drawing1.xml", drawing.to_owned()),
+            part("xl/drawings/_rels/drawing1.xml.rels", rels(&[])),
+            part(
+                "xl/worksheets/sheet2.xml",
+                format!(r#"<worksheet xmlns="{MAIN}"><sheetData>{second}</sheetData></worksheet>"#),
+            ),
+        ])
+        .unwrap()
+    }
+    #[test]
+    fn a_new_chart_gets_a_number_after_the_pictures_of_the_sheet() {
+        let dir = tempfile::tempdir().unwrap();
+        let (file, mut s) = shown_book(dir.path(), Some(drawn_book("")));
+        let range = json!({"firstRow":1,"firstColumn":1,"lastRow":2,"lastColumn":2});
+        let p = json!({"rows":[],"columns":[],"suggest":range});
+        let made = s.run("table.window", &file, &p, None).unwrap();
+        assert_eq!(made["suggested"]["id"], 91);
     }
     #[test]
     fn a_suggested_chart_fits_the_cells_it_is_for() {

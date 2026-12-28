@@ -36,6 +36,8 @@ pub(crate) use structure::{shift_formula_changes, shift_rect, shift_sqref, Chang
 #[cfg(test)]
 mod advanced_tests;
 #[cfg(test)]
+mod foreign_tests;
+#[cfg(test)]
 mod rules_tests;
 mod statistics;
 pub(crate) mod styles;

@@ -50,6 +50,39 @@ fn find<T>(runs: &[Run<T>], row: usize) -> Option<&Run<T>> {
     runs.get(runs.partition_point(|r| r.last < row))
         .filter(|r| r.first <= row)
 }
+/// How high rows are in pixels, where the file says it.
+struct Heights {
+    usual: f64,
+    runs: Vec<Run<f64>>,
+}
+impl Default for Heights {
+    fn default() -> Self {
+        Self {
+            usual: 20.,
+            runs: vec![],
+        }
+    }
+}
+impl Heights {
+    /// Rows come in their order. Equal ones beside each other are kept once.
+    fn add(&mut self, row: usize, height: f64) {
+        match self.runs.last_mut().filter(|r| r.last + 1 == row && r.item == height) {
+            Some(run) => run.last = row,
+            None => self.runs.push(Run {
+                first: row,
+                last: row,
+                item: height,
+            }),
+        }
+    }
+    /// The rows from one to before another together, counted from 0.
+    fn between(&self, from: usize, to: usize) -> f64 {
+        let own = &self.runs[self.runs.partition_point(|r| r.last < from)..];
+        let own = own.iter().take_while(|r| r.first < to);
+        let more = own.map(|r| (r.item - self.usual) * ((r.last + 1).min(to) - r.first.max(from)) as f64);
+        self.usual * to.saturating_sub(from) as f64 + more.sum::<f64>()
+    }
+}
 #[derive(Default)]
 pub(super) struct Layout {
     pub late: bool,
@@ -62,6 +95,9 @@ pub(super) struct Layout {
     pub comments: HashMap<(usize, usize), String>,
     pub links: Vec<([usize; 4], String)>,
     pub charts: Vec<serde_json::Value>,
+    /// The highest number in the drawing of the sheet, also of what is not shown. A new chart gets the next one.
+    pub drawn: u64,
+    heights: Heights,
     pub aside: super::aside::Aside,
     /// The web address behind each link's name in the file.
     web: HashMap<String, String>,
@@ -448,7 +484,8 @@ pub(super) fn read(mut input: impl Read + Seek, name: &str, kind: &str, sheet: &
             Some(text)
         };
         let width = |c: usize| s.sheet.widths.get(c).copied().filter(|w| *w > 0.).unwrap_or(64.);
-        layout.charts = super::edit::charts_of(&src, &rels, &s.sheet.name, chart, width);
+        let high = |from, to| layout.heights.between(from, to);
+        (layout.charts, layout.drawn) = super::edit::charts_of(&src, &rels, &s.sheet.name, chart, width, high);
     }
     if !preview {
         let styles = layout.style_path.as_deref().and_then(|p| pack.text(p));
@@ -714,6 +751,12 @@ fn worksheet(input: impl Read, s: &mut Store, layout: &mut Layout, strings: &[Sp
         match (tag, open) {
             ("worksheet", true) => sheet = true,
             ("sheetView", true) => layout.zeros = at("showZeros").is_none_or(on),
+            ("sheetFormatPr", true) => {
+                let points = at("defaultRowHeight").and_then(|v| v.parse::<f64>().ok());
+                if let Some(points) = points.filter(|h| (0. ..=409.5).contains(h)) {
+                    layout.heights.usual = points * 96. / 72.;
+                }
+            }
             ("pane", true) if matches!(at("state"), Some("frozen" | "frozenSplit")) => {
                 s.sheet.frozen_rows = integer("ySplit")?.unwrap_or_default().min(EXCEL_ROWS);
                 s.sheet.frozen_columns = integer("xSplit")?.unwrap_or_default().min(MAX_COLUMNS);
@@ -779,8 +822,12 @@ fn worksheet(input: impl Read, s: &mut Store, layout: &mut Layout, strings: &[Sp
                 labelled = 0;
                 all_text = true;
                 in_row = true;
-                if at("hidden").is_some_and(on) || at("ht").and_then(|v| v.parse::<f64>().ok()) == Some(0.) {
-                    s.sheet.hidden_rows.push(row)
+                let high = at("ht").and_then(|v| v.parse::<f64>().ok());
+                if at("hidden").is_some_and(on) || high == Some(0.) {
+                    s.sheet.hidden_rows.push(row);
+                    layout.heights.add(row - 1, 0.);
+                } else if let Some(points) = high.filter(|h| (0. ..=409.5).contains(h)) {
+                    layout.heights.add(row - 1, points * 96. / 72.);
                 }
                 fill_rows(s, row);
             }

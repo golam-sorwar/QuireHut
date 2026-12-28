@@ -501,16 +501,22 @@ fn corner(node: El) -> Option<[f64; 4]> {
     };
     Some([n("row")?, n("rowOff")? / EMU, n("col")?, n("colOff")? / EMU])
 }
-/// The charts of a sheet, written as the steps that would make them. `chart` gives the text of a part, and `width` that
-/// of a column counted from 0.
+/// The highest number that a chart can have here.
+const LAST: u64 = u32::MAX as u64 / 2;
+/// The charts of a sheet, written as the steps that would make them, and the highest number that is taken. `chart` gives
+/// the text of a part, `width` that of a column counted from 0, and `high` that of all rows from one to before another.
 pub(crate) fn listed(
     drawing: &str,
     rels: &Rels,
     sheet: &str,
     mut chart: impl FnMut(&str) -> Option<String>,
     width: impl Fn(usize) -> f64,
-) -> Vec<Value> {
-    let Ok(doc) = tree(drawing) else { return vec![] };
+    high: impl Fn(usize, usize) -> f64,
+) -> (Vec<Value>, u64) {
+    let Ok(doc) = tree(drawing) else { return (vec![], 0) };
+    let ids = doc.descendants().filter(|n| n.is("cNvPr"));
+    let ids = ids.filter_map(|n| n.at("id")?.parse::<u64>().ok());
+    let last = ids.filter(|n| *n < LAST).max().unwrap_or(0);
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for anchor in anchors(doc.root_element()) {
@@ -527,9 +533,10 @@ pub(crate) fn listed(
         {
             continue;
         }
-        let (wide, high) = if let Some([r, b, c, right]) = anchor.kid("to").and_then(corner) {
+        let (wide, tall) = if let Some([r, b, c, right]) = anchor.kid("to").and_then(corner) {
             let across: f64 = (column as usize..(c as usize).min(16_384)).map(&width).sum();
-            (across + right - left, (r - row) * 20. + b - y)
+            let down = high(row as usize, (r as usize).min(1_048_576));
+            (across + right - left, down + b - y)
         } else if let Some(ext) = anchor.kid("ext") {
             let n = |k| ext.at(k).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.) / EMU;
             (n("cx"), n("cy"))
@@ -542,7 +549,7 @@ pub(crate) fn listed(
             x: left.clamp(0., 4000.).round(),
             y: y.clamp(0., 4000.).round(),
             width: wide.clamp(40., 4000.).round(),
-            height: high.clamp(40., 4000.).round(),
+            height: tall.clamp(40., 4000.).round(),
         };
         let src = chart(&target).unwrap_or_default();
         let parsed = tree(&src).ok();
@@ -556,7 +563,7 @@ pub(crate) fn listed(
         let look = known.filter(|(_, from)| from == sheet).map(|(f, _)| f);
         out.push(json!({"op":"chart","id":id,"place":place,"look":look,"own":own,"title":title}));
     }
-    out
+    (out, last)
 }
 
 /// Moves a chart that is only a change, or one of the file that is shown, along with rows or columns.
@@ -578,10 +585,8 @@ pub(super) fn follow(step: &Value, change: Change) -> Result<Option<Value>> {
 }
 /// Checks a chart step before it is taken.
 pub fn chart_checked(step: &Value) -> Result<()> {
-    if !step["id"]
-        .as_u64()
-        .is_some_and(|n| (1..=u64::from(u32::MAX / 2)).contains(&n))
-    {
+    // Some programs count from 0.
+    if step["id"].as_u64().is_none_or(|n| n > LAST) {
         return Err(invalid());
     }
     if !step["place"].is_null() {
@@ -708,14 +713,19 @@ pub(super) fn put(
                 Err(missing())
             };
         };
-        if root.lookup_namespace_uri(Some("xdr")) != Some(D) || anchors(root).count() >= 10_000 {
+        if id == 0 || root.tag_name().namespace() != Some(D) || anchors(root).count() >= 10_000 {
             return Err(unsupported());
         }
+        // Other programs name this space in a way of their own, or not at all.
+        let space = match root.lookup_namespace_uri(Some("xdr")) == Some(D) {
+            true => String::new(),
+            false => format!(r#" xmlns:xdr="{D}""#),
+        };
         let target = free(book, changed, "xl/charts/chart")?;
         let (rels, rid) = attach::relate(&own_rels, "chart", &target.replacen("xl/", "../", 1), false)?;
         let (from, ext) = sized(place);
         let item = format!(
-            r#"<xdr:oneCellAnchor>{from}{ext}<xdr:graphicFrame macro=""><xdr:nvGraphicFramePr><xdr:cNvPr id="{id}" name="Chart {id}"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off xmlns:a="{A}" x="0" y="0"/><a:ext xmlns:a="{A}" cx="0" cy="0"/></xdr:xfrm><a:graphic xmlns:a="{A}"><a:graphicData uri="{C}"><c:chart xmlns:c="{C}" xmlns:r="{REL}" r:id="{rid}"/></a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:oneCellAnchor>"#
+            r#"<xdr:oneCellAnchor{space}>{from}{ext}<xdr:graphicFrame macro=""><xdr:nvGraphicFramePr><xdr:cNvPr id="{id}" name="Chart {id}"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off xmlns:a="{A}" x="0" y="0"/><a:ext xmlns:a="{A}" cx="0" cy="0"/></xdr:xfrm><a:graphic xmlns:a="{A}"><a:graphicData uri="{C}"><c:chart xmlns:c="{C}" xmlns:r="{REL}" r:id="{rid}"/></a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:oneCellAnchor>"#
         );
         // An empty drawing may be written as a single tag.
         let end = src.rfind("</").ok_or_else(unsupported)?;
@@ -759,19 +769,39 @@ pub(super) fn put(
         changed.insert(target, look.render(sheet));
     }
     if let Some(place) = place {
-        let prefix = src[anchor.range()]
+        // The new corner is written with the name of the space that the anchor has. It can be without one.
+        let tag = src[anchor.range()]
             .trim_start_matches('<')
-            .split_once(':')
-            .map(|(p, _)| p)
-            .filter(|p| p.bytes().all(|b| b.is_ascii_alphanumeric()))
-            .ok_or_else(unsupported)?;
+            .split(|c: char| c.is_whitespace() || c == '>')
+            .next()
+            .unwrap_or("");
+        let prefix = tag.strip_suffix(anchor.tag_name().name()).ok_or_else(unsupported)?;
+        if anchor.lookup_namespace_uri(prefix.strip_suffix(':')) != Some(D) {
+            return Err(unsupported());
+        }
+        // What the old anchor names for the parts in it stays known to them.
+        let mut spaces = String::new();
+        for own in anchor.namespaces() {
+            if root.lookup_namespace_uri(own.name()) != Some(own.uri()) {
+                let name = own.name().map_or(String::new(), |n| format!(":{n}"));
+                spaces.push_str(&format!(r#" xmlns{name}="{}""#, x(own.uri())));
+            }
+        }
         let frame = anchor.kid("graphicFrame").ok_or_else(unsupported)?;
         let data = anchor.kid("clientData").map_or("", |d| &src[d.range()]);
         let (from, ext) = sized(place);
+        // A chart that only moves keeps its size to the last digit.
+        let size = |k: &str, own: f64| {
+            let old = anchor.kid("ext").and_then(|e| e.number(k));
+            old.is_some_and(|n| (n / EMU).clamp(40., 4000.).round() == own)
+        };
+        let ext = match anchor.kid("ext") {
+            Some(old) if size("cx", place.width) && size("cy", place.height) => src[old.range()].to_owned(),
+            _ => ext.replace("xdr:", prefix),
+        };
         let item = format!(
-            "<{prefix}:oneCellAnchor>{}{}{}{data}</{prefix}:oneCellAnchor>",
-            from.replace("xdr:", &format!("{prefix}:")),
-            ext.replace("xdr:", &format!("{prefix}:")),
+            "<{prefix}oneCellAnchor{spaces}>{}{ext}{}{data}</{prefix}oneCellAnchor>",
+            from.replace("xdr:", prefix),
             &src[frame.range()]
         );
         let next = patch(&src, vec![(anchor.range(), item)])?;
