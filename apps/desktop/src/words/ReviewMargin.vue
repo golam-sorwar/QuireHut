@@ -1,0 +1,247 @@
+<script setup lang="ts">
+import { computed } from 'vue';
+import { settings } from '@/lib/store';
+import type { WordEditor } from './editor';
+import { paragraph } from './layout';
+import { resolve } from './review';
+
+const props = defineProps<{ editor: WordEditor }>();
+const { blocks, loaded, index, busy, draft, selected, change, replace, focus } = props.editor;
+const changes = computed(() =>
+  blocks.value.map((block, i) => ({ block, i })).filter(({ block }) => block.before !== undefined || block.comment),
+);
+const pending = computed(() => changes.value.filter(({ block }) => block.before !== undefined).length);
+function initials(name?: string) {
+  return (name?.trim() || 'Reviewer')
+    .split(/\s+/u)
+    .slice(0, 2)
+    .map((part) => Array.from(part)[0])
+    .join('')
+    .toLocaleUpperCase();
+}
+function moment(value: string) {
+  const date = new Date(value);
+  return Number.isNaN(date.valueOf()) ? '' : date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+}
+function resolveSome(accept: boolean, i?: number) {
+  change(blocks.value.map((b, n) => (b.before !== undefined && (i === undefined || i === n) ? resolve(b, accept) : b)));
+}
+function addComment() {
+  const b = selected.value;
+  if (!b || b.locked || !draft.value.trim()) return;
+  replace(index.value, {
+    ...b,
+    author: b.author ?? settings.author,
+    date: b.date ?? new Date().toISOString(),
+    comment: (b.comment ? b.comment + '\nReply — ' : '') + draft.value.trim(),
+  });
+  draft.value = '';
+}
+function done(i: number) {
+  const b = { ...blocks.value[i]! };
+  delete b.comment;
+  if (b.before === undefined) {
+    delete b.date;
+    delete b.author;
+  }
+  replace(i, b);
+}
+</script>
+<template>
+  <aside class="review scroll">
+    <h2>
+      Review <small>{{ pending }} pending</small>
+    </h2>
+    <p class="muted">Review one paragraph at a time. Word keeps suggestions and comments. PDF and text use proposed wording.</p>
+    <p v-if="loaded?.blocks.some((b) => b.before !== undefined)" class="muted">
+      Accept or refuse imported text changes by paragraph. More complex changes stay in the original parts.
+    </p>
+    <template v-if="loaded?.comments && paragraph(selected)">
+      <label class="sr" for="word-comment">Paragraph {{ index + 1 }}</label>
+      <textarea
+        id="word-comment"
+        v-model="draft"
+        class="input"
+        rows="2"
+        maxlength="4000"
+        aria-label="Comment"
+        :disabled="busy"
+        :placeholder="'Comment on paragraph ' + (index + 1) + '…'"
+      />
+      <button class="btn" :disabled="busy || !draft.trim()" @click="addComment">
+        {{ selected.comment ? 'Reply' : 'Add comment' }}
+      </button>
+    </template>
+    <p v-else-if="loaded && !loaded.comments" class="muted">Imported comments are read-only. Add new comments in Word.</p>
+    <div v-if="pending > 1" class="row">
+      <button class="btn" :disabled="busy" @click="resolveSome(true)">Accept all</button
+      ><button class="btn" :disabled="busy" @click="resolveSome(false)">Refuse all</button>
+    </div>
+    <section
+      v-for="{ block: b, i } of changes"
+      :key="i"
+      class="card"
+      :class="{ suggestion: b.before !== undefined && !b.comment, active: i === index }"
+    >
+      <button class="card-title" @click="focus(i)" :title="'Go to paragraph ' + (i + 1)">
+        <span class="badge" aria-hidden="true">{{ initials(b.author) }}</span><span class="clip">{{
+          b.author || 'Reviewer'
+        }}</span>
+        <span class="sr"> · Paragraph {{ i + 1 }}</span>
+        <small v-if="b.date" :title="new Date(b.date).toLocaleString()">{{ moment(b.date) }}</small>
+      </button>
+      <template v-if="b.before !== undefined"
+        ><del>{{ b.before }}</del
+        ><ins>{{ b.text }}</ins>
+        <div class="row">
+          <button class="decision yes" :disabled="busy" @click="resolveSome(true, i)">Accept</button
+          ><button class="decision no" :disabled="busy" @click="resolveSome(false, i)">Refuse</button>
+        </div></template
+      >
+      <template v-if="b.comment"
+        ><p>{{ b.comment }}</p>
+        <button class="decision" :disabled="busy" @click="done(i)">Remove comment</button></template
+      >
+    </section>
+    <section v-for="(note, n) of loaded?.notes" :key="'note' + n" class="card">
+      <button v-if="note.index !== null" class="card-title" @click="focus(note.index)">
+        <span class="badge" aria-hidden="true">{{ initials(note.author) }}</span><span class="clip">{{
+          note.author || 'Reviewer'
+        }}</span
+        ><span class="sr"> · Paragraph {{ note.index + 1 }}</span>
+        <small v-if="note.date" :title="new Date(note.date).toLocaleString()">{{ moment(note.date) }}</small>
+      </button>
+      <strong v-else>{{ note.author || 'Reviewer' }}</strong>
+
+      <p>{{ note.text }}</p>
+    </section>
+  </aside>
+</template>
+<style scoped>
+.review {
+  position: relative;
+  flex: none;
+  width: 286px;
+  padding: 16px;
+  overflow: auto;
+  font-size: 13px;
+  background: var(--panel);
+  border-left: 1px solid var(--line);
+}
+h2 {
+  font-size: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 9px;
+  border-radius: 7px;
+  background: var(--sunken);
+  margin: 0 0 9px;
+}
+small {
+  font-size: 12px;
+  color: var(--muted);
+  font-weight: 400;
+  display: block;
+}
+textarea {
+  resize: none;
+}
+.review .input {
+  width: 100%;
+  margin: 8px 0;
+}
+.card {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--blue);
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+.card.active {
+  background: color-mix(in srgb, var(--blue) 5%, var(--panel));
+}
+.card.suggestion {
+  border-left-color: var(--green);
+}
+.card-title {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  background: transparent;
+  border: none;
+  padding: 0;
+  text-align: left;
+  color: var(--ink);
+}
+.card-title small {
+  margin-left: auto;
+}
+.badge {
+  height: 23px;
+  min-width: 23px;
+  display: grid;
+  place-items: center;
+  background: var(--blue);
+  color: var(--panel);
+  font-weight: 600;
+  font-size: 10px;
+  border-radius: 50%;
+}
+.suggestion .badge {
+  background: var(--green);
+}
+.decision {
+  color: var(--blue);
+  font-weight: 500;
+  min-height: 26px;
+  border: none;
+  padding: 1px 5px;
+  background: none;
+  border-radius: 5px;
+}
+.decision:hover {
+  background: var(--sunken);
+  text-decoration: underline;
+}
+.decision.yes {
+  color: var(--green);
+}
+.decision.no {
+  color: var(--red);
+}
+.card p,
+.card del,
+.card ins {
+  display: block;
+  white-space: pre-wrap;
+  margin: 8px 0;
+}
+.card del {
+  color: var(--red);
+}
+.card ins {
+  color: var(--green);
+}
+.review .row {
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+@container (max-width:980px) {
+  .review {
+    width: 245px;
+    padding: 12px;
+  }
+}
+@container (max-width:740px) {
+  .review {
+    width: 100%;
+    max-height: 27%;
+    padding: 8px;
+  }
+}
+</style>
