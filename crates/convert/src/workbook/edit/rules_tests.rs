@@ -1,6 +1,6 @@
 use super::advanced_tests::{parts_of, steps};
 use super::*;
-use crate::workbook::store::Store;
+use crate::{ooxml::REL, workbook::store::Store};
 
 fn sheet(text: &str) -> Vec<u8> {
     from_text(text.as_bytes(), "csv", &Default::default()).unwrap()
@@ -564,4 +564,55 @@ fn a_list_takes_the_values_of_its_cells_and_not_how_they_look() {
     assert!(ok(1, "date", "2024-01-06") && !ok(1, "date", "2024-01-07"));
     assert_eq!(s.check_shown(1, 2)["choices"][1], json!({"text":"2"}));
     assert!(ok(2, "number", "2") && ok(2, "text", "All") && !ok(2, "number", "3"));
+}
+#[test]
+fn rules_for_very_many_empty_cells_end_soon() {
+    let source = sheet(&format!("Number\n5\n{}", "1\n".repeat(15_000)));
+    let bars = |cells: &str, priority: usize| {
+        format!(
+            r#"<conditionalFormatting sqref="{cells}"><cfRule type="dataBar" priority="{priority}"><dataBar><cfvo type="min"/><cfvo type="max"/><color rgb="FF00FF00"/></dataBar></cfRule></conditionalFormatting>"#
+        )
+    };
+    // None of these cells is there, but each of the groups has all rows.
+    let far: Vec<String> = (1..=4000).map(|n| format!("XF{n}:XF15000")).collect();
+    let rule = |n: usize| format!(r#"<cfRule type="top10" priority="{}" rank="1"/>"#, n + 2);
+    let far = format!(
+        r#"<conditionalFormatting sqref="{}">{}</conditionalFormatting>"#,
+        far.join(" "),
+        (0..900).map(rule).collect::<String>()
+    );
+    let more = format!("</sheetData>{}{far}{}", bars("A2", 1), bars("A3", 2000));
+    let made = by_hand(&source, ("</sheetData>", &more), "");
+    // The first rule is shown. The last one comes after more than a sheet can be asked for.
+    assert_eq!(store(&made).tones().into_keys().collect::<Vec<_>>(), [(1, 0)]);
+}
+#[test]
+fn a_rule_for_very_long_texts_ends_soon() {
+    let source = sheet(&format!("Text\n{}", "a\n".repeat(4000)));
+    let area = [2, 1, 4001, 1];
+    let step = on(
+        "colourRule",
+        area,
+        json!({"kind":"contains","value":"x","fill":"#ff0000"}),
+    );
+    let made = steps(&source, "Data", json!([step])).unwrap();
+    let shared = |text: &str| {
+        let mut parts = parts_of(&made);
+        let cell = r#"t="inlineStr"><is><t xml:space="preserve">a</t></is></c>"#;
+        let sheet = parts.get_mut("xl/worksheets/sheet1.xml").unwrap();
+        assert!(sheet.contains(cell));
+        *sheet = sheet.replace(cell, r#"t="s"><v>0</v></c>"#);
+        let rel = format!(
+            r#"<Relationship Id="rText" Type="{REL}/sharedStrings" Target="sharedStrings.xml"/></Relationships>"#
+        );
+        let rels = parts.get_mut("xl/_rels/workbook.xml.rels").unwrap();
+        *rels = rels.replace("</Relationships>", &rel);
+        let list = format!(r#"<sst xmlns="{NS}"><si><t>{text}</t></si></sst>"#);
+        parts.insert("xl/sharedStrings.xml".into(), list);
+        let parts: Vec<_> = parts.into_iter().map(|(n, t)| (n, t.into_bytes())).collect();
+        store(&package(&parts).unwrap()).tones().len()
+    };
+    assert_eq!(shared("x"), 4000);
+    // One text of 30,000 letters in each cell is small in the file and a lot to read.
+    assert_eq!(shared(&"x".repeat(30_000)), 0);
 }

@@ -11,7 +11,10 @@ use crate::builtin::{
 use ff_core::{FfError, Result, SheetKind};
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashMap};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+};
 
 /// The parts of a worksheet that are kept while it is read. All of them together are small in an honest file.
 const PARTS: [&str; 10] = [
@@ -27,8 +30,11 @@ const PARTS: [&str; 10] = [
     "colBreaks",
 ];
 const MOST: usize = 2 << 20;
-/// Cells that all rules of a sheet may look at together. More would make each change slow.
+/// Cells that all rules of a sheet may look at together. More would make each change slow. Every group of cells of a
+/// rule counts as one more, also when it is empty, and a long text counts as several.
 const CELLS: usize = 1_000_000;
+/// Groups of cells that all checks of a sheet have together. Each typed value looks through them.
+const GROUPS: usize = 50_000;
 
 /// Puts the wanted parts of a sheet together again while its tags pass by. Rules and checks are apart from the page,
 /// so that very many of them don't hide how the sheet is printed and protected.
@@ -133,7 +139,8 @@ fn hex([r, g, b]: Rgb) -> String {
 }
 
 pub(super) struct Rule {
-    areas: Vec<[usize; 4]>,
+    /// Rules of one group share their cells.
+    areas: Arc<[[usize; 4]]>,
     xml: String,
 }
 #[derive(Debug, Clone)]
@@ -186,10 +193,11 @@ impl Aside {
         let root = doc.root_element();
         let mut rules: Vec<(i64, Rule)> = vec![];
         for group in root.kids("conditionalFormatting") {
+            let areas: Arc<[_]> = areas(group).into();
             for r in group.kids("cfRule").take(1000) {
                 if rules.len() < 1000 {
                     let xml = text[r.range()].to_owned();
-                    let areas = areas(group);
+                    let areas = areas.clone();
                     rules.push((r.whole("priority").unwrap_or(0), Rule { areas, xml }));
                 }
                 for c in r.descendants().filter(|n| n.is("color")) {
@@ -203,11 +211,17 @@ impl Aside {
         out.rules = rules.into_iter().map(|r| r.1).collect();
         out.looks = formats.tones();
         let list = root.kid("dataValidations").into_iter();
+        let mut groups = GROUPS;
         for c in list.flat_map(|l| l.kids("dataValidation")).take(5000) {
+            let areas = areas(c);
+            let Some(rest) = groups.checked_sub(areas.len()) else {
+                break;
+            };
+            groups = rest;
             let say = |k: &str| c.at(k).unwrap_or("").to_owned();
             let formula = |k: &str| c.kid(k).map(|f| f.words()).unwrap_or_default();
             out.checks.push(Check {
-                areas: areas(c),
+                areas,
                 kind: say("type"),
                 how: c.at("operator").unwrap_or("between").to_owned(),
                 first: formula("formula1"),
@@ -401,6 +415,12 @@ pub(crate) const FIELDS: [(char, &str); 6] = [
     ('T', "{time}"),
 ];
 
+/// The rows or columns from one to another. They are sorted.
+fn within(all: &[(usize, usize)], from: usize, to: usize) -> &[(usize, usize)] {
+    let start = all.partition_point(|p| p.0 < from);
+    let end = all.partition_point(|p| p.0 <= to);
+    &all[start..end.max(start)]
+}
 /// How a typed value compares with the bounds of a check.
 fn compared(how: &str, v: f64, a: f64, b: Option<f64>) -> Option<bool> {
     Some(match how {
@@ -602,29 +622,36 @@ impl Store {
         let Some(aside) = self.aside().filter(|a| !a.rules.is_empty()) else {
             return BTreeMap::new();
         };
-        let rows = self.view_rows();
-        let cols = self.view_columns();
+        // In the order of the file, so that the cells of a rule are found without a look at all others.
+        let (mut rows, mut cols) = (self.view_rows(), self.view_columns());
+        rows.sort_unstable();
+        cols.sort_unstable();
         let mut budget = CELLS;
         for rule in &aside.rules {
             let mut at = vec![];
-            for a in &rule.areas {
-                let r = rows.iter().filter(|(r, _)| (a[0]..=a[2]).contains(r));
-                let c: Vec<usize> = cols
-                    .iter()
-                    .filter(|(c, _)| (a[1]..=a[3]).contains(c))
-                    .map(|c| c.1)
-                    .collect();
-                for &(_, r) in r {
-                    at.extend(c.iter().map(|&c| (r, c)));
-                    if at.len() > budget {
-                        break;
-                    }
-                }
-            }
-            let Some(rest) = budget.checked_sub(at.len()) else {
-                break;
+            let mut spend = |n: usize| {
+                let rest = budget.checked_sub(n);
+                budget = rest.unwrap_or(0);
+                rest.is_some()
             };
-            budget = rest;
+            let all = rule.areas.iter().all(|a| {
+                let cols = within(&cols, a[1], a[3]);
+                let rows = if cols.is_empty() {
+                    &[]
+                } else {
+                    within(&rows, a[0], a[2])
+                };
+                spend(1)
+                    && rows.iter().all(|&(_, r)| {
+                        cols.iter().all(|&(_, c)| {
+                            at.push((r, c));
+                            spend(1 + self.raw(r, c).len() / 32)
+                        })
+                    })
+            });
+            if !all {
+                break;
+            }
             let Ok(doc) = tree(&rule.xml) else { continue };
             let number = |&(r, c): &(usize, usize)| {
                 let raw = self.raw(r, c).trim();
