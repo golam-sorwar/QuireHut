@@ -146,8 +146,8 @@ fn a_check_refuses_what_does_not_fit_and_says_why() {
     assert!(said.contains("2025-01-01"), "{said}");
     assert!(ok(3, "text", "B").is_ok() && ok(3, "text", "C").is_err());
     let shown = |v: &str| json!({"text":v,"kind":"text","value":v});
-    assert_eq!(s.check_shown(1, 3)["choices"], json!([shown("A"), shown("B")]));
-    assert!(s.check_shown(20, 3).is_null());
+    assert_eq!(s.check_shown(1, 3, &[])["choices"], json!([shown("A"), shown("B")]));
+    assert!(s.check_shown(20, 3, &[]).is_null());
     // A new check takes the place of the old one in its cells only.
     let next = on(
         "dataCheck",
@@ -175,7 +175,7 @@ fn the_page_is_read_as_it_was_set_and_follows_the_rows() {
         "header":["","Page {page} of {pages}","R&D"],"footer":["2024","",""],"breaks":[3],"columnBreaks":[],
         "area":[1,1,5,2],"titleRows":[1,1],"titleColumns":null});
     let made = steps(&source, "Data", json!([{"op":"pageSetup","page":page}])).unwrap();
-    let mut read = store(&made).aside_summary()["page"].clone();
+    let mut read = store(&made).aside_summary(&[])["page"].clone();
     // A digit at the start would be read as the size of the letters.
     assert_eq!(read["footer"][0], " 2024");
     read["footer"][0] = json!("2024");
@@ -190,7 +190,7 @@ fn the_page_is_read_as_it_was_set_and_follows_the_rows() {
         json!([{"op":"insertRow","at":1},{"op":"insertRow","at":3}]),
     )
     .unwrap();
-    let read = store(&moved).aside_summary()["page"].clone();
+    let read = store(&moved).aside_summary(&[])["page"].clone();
     assert_eq!(read["breaks"], json!([5]));
     assert_eq!(
         (&read["area"], &read["titleRows"]),
@@ -228,7 +228,7 @@ fn a_header_with_a_font_or_picture_stays_when_the_page_changes() {
         (name, text.into_bytes())
     });
     let source = package(&parts.collect::<Vec<_>>()).unwrap();
-    let mut page = store(&source).aside_summary()["page"].clone();
+    let mut page = store(&source).aside_summary(&[])["page"].clone();
     assert!(page["header"].is_null());
     page["landscape"] = json!(true);
     page["footer"] = json!(["", "{page}", ""]);
@@ -263,7 +263,7 @@ fn a_protected_sheet_takes_only_what_was_left_open() {
         (name, text.into_bytes())
     });
     let closed = package(&closed.collect::<Vec<_>>()).unwrap();
-    assert_eq!(store(&closed).aside_summary()["password"], true);
+    assert_eq!(store(&closed).aside_summary(&[])["password"], true);
     let said = run(&closed, json!([]), json!([{"op":"protect","on":false}])).unwrap_err();
     assert!(said.to_string().contains("password"));
 }
@@ -272,7 +272,7 @@ fn a_name_stands_for_cells_and_stays_while_a_formula_uses_it() {
     let source = sheet("Item,Number\nA,1\nB,2\n");
     let made = steps(&source, "Data", json!([{"op":"name","name":"Sales","area":[2,2,3,2]}])).unwrap();
     let s = store(&made);
-    assert_eq!(s.aside_summary()["names"], json!([["Sales", "'Data'!$B$2:$B$3"]]));
+    assert_eq!(s.aside_summary(&[])["names"], json!([["Sales", "'Data'!$B$2:$B$3"]]));
     let dir = tempfile::tempdir().unwrap();
     let (from, to) = (dir.path().join("a.xlsx"), dir.path().join("b.xlsx"));
     std::fs::write(&from, &made).unwrap();
@@ -312,7 +312,7 @@ fn by_hand(source: &[u8], (from, to): (&str, &str), names: &str) -> Vec<u8> {
     package(&parts.collect::<Vec<_>>()).unwrap()
 }
 fn page_of(bytes: &[u8]) -> Value {
-    store(bytes).aside_summary()["page"].clone()
+    store(bytes).aside_summary(&[])["page"].clone()
 }
 #[test]
 fn a_page_keeps_what_the_person_did_not_change() {
@@ -404,7 +404,7 @@ fn very_many_rules_do_not_hide_the_page_and_the_protection() {
         rule.repeat(14_000)
     );
     let made = by_hand(&source, ("</sheetData>", &more), "");
-    let said = store(&made).aside_summary();
+    let said = store(&made).aside_summary(&[]);
     assert_eq!(
         (&said["protected"], &said["page"]["landscape"]),
         (&json!(true), &json!(true))
@@ -418,13 +418,13 @@ fn the_cells_that_a_check_names_move_with_the_rows() {
     let made = steps(&source, "Data", json!([list, words])).unwrap();
     let after = |steps_: Value| store(&steps(&made, "Data", steps_).unwrap());
     let s = after(json!([{"op":"insertRow","at":1}]));
-    assert_eq!(s.check_shown(2, 1)["from"], "$A$3:$A$5");
-    assert_eq!(s.check_shown(2, 2)["from"], "\"A2,Don't\"");
+    assert_eq!(s.check_shown(2, 1, &[])["from"], "$A$3:$A$5");
+    assert_eq!(s.check_shown(2, 2, &[])["from"], "\"A2,Don't\"");
     assert!(s.check_typed(2, 1, "text", "A").is_ok() && s.check_typed(2, 1, "text", "Item").is_err());
     let s = after(json!([{"op":"insertColumn","at":1}]));
-    assert_eq!(s.check_shown(1, 2)["from"], "$B$2:$B$4");
+    assert_eq!(s.check_shown(1, 2, &[])["from"], "$B$2:$B$4");
     let s = after(json!([{"op":"deleteRow","at":3}]));
-    assert_eq!(s.check_shown(1, 1)["from"], "$A$2:$A$3");
+    assert_eq!(s.check_shown(1, 1, &[])["from"], "$A$2:$A$3");
     let said = steps(&made, "Data", json!([{"op":"deleteColumn","at":1}])).unwrap_err();
     assert!(said.to_string().contains("check for typed values"), "{said}");
 }
@@ -447,7 +447,8 @@ fn rules_of_newer_versions_go_with_the_others() {
     let all = ext(rule, &(check("B2:B4") + &check("C2:C4")));
     let made = by_hand(&made, ("</worksheet>", &all), "");
     // They are not shown, and not as a rule without cells either.
-    assert_eq!(store(&made).aside_summary()["checks"], json!([]));
+    let said = store(&made).aside_summary(&[]);
+    assert_eq!((&said["checks"], &said["newerChecks"]), (&json!([]), &json!(true)));
     let run =
         |step: Value| steps(&made, "Data", json!([step])).map(|b| parts_of(&b)["xl/worksheets/sheet1.xml"].clone());
     let xml = run(on("clearRules", [1, 1, 9, 1], json!({}))).unwrap();
@@ -554,15 +555,15 @@ fn a_list_takes_the_values_of_its_cells_and_not_how_they_look() {
     let s = store(&made);
     let ok = |c: usize, kind: &str, v: &str| s.check_typed(1, c, kind, v).is_ok();
     assert_eq!(
-        s.check_shown(1, 0)["choices"][1],
+        s.check_shown(1, 0, &[])["choices"][1],
         json!({"text":"2,000","kind":"number","value":"2000"})
     );
     assert!(ok(0, "number", "2000") && ok(0, "number", "2000.0"));
     assert!(!ok(0, "text", "2,000") && !ok(0, "text", "2000") && !ok(0, "number", "3000"));
-    let day = &s.check_shown(1, 1)["choices"][0];
+    let day = &s.check_shown(1, 1, &[])["choices"][0];
     assert_eq!((&day["kind"], &day["value"]), (&json!("date"), &json!("2024-01-06")));
     assert!(ok(1, "date", "2024-01-06") && !ok(1, "date", "2024-01-07"));
-    assert_eq!(s.check_shown(1, 2)["choices"][1], json!({"text":"2"}));
+    assert_eq!(s.check_shown(1, 2, &[])["choices"][1], json!({"text":"2"}));
     assert!(ok(2, "number", "2") && ok(2, "text", "All") && !ok(2, "number", "3"));
 }
 #[test]
@@ -615,4 +616,127 @@ fn a_rule_for_very_long_texts_ends_soon() {
     assert_eq!(shared("x"), 4000);
     // One text of 30,000 letters in each cell is small in the file and a lot to read.
     assert_eq!(shared(&"x".repeat(30_000)), 0);
+}
+#[test]
+fn a_condition_counts_from_the_next_cell_when_its_first_one_is_deleted() {
+    let source = sheet("Item,Kind,Words\nA,x,k\nB,y,l\nC,z,m\n");
+    let check = |f: &str| {
+        format!(r#"<dataValidation type="custom" sqref="A2:A4 C3:C4"><formula1>{f}</formula1></dataValidation>"#)
+    };
+    let with = |f: &str| {
+        let rule = format!(
+            r#"</sheetData><conditionalFormatting sqref="B2:B4"><cfRule type="expression" priority="1"><formula>{f}</formula></cfRule></conditionalFormatting><dataValidations count="1">{}</dataValidations>"#,
+            check(f)
+        );
+        by_hand(&source, ("</sheetData>", &rule), "")
+    };
+    let after = |f: &str, step: Value| {
+        let made = steps(&with(f), "Data", json!([step])).unwrap();
+        let xml = parts_of(&made)["xl/worksheets/sheet1.xml"].clone();
+        let read = |tag: &str| {
+            let (_, rest) = xml.split_once(&format!("<{tag}>")).unwrap();
+            rest.split_once("</").unwrap().0.to_owned()
+        };
+        (read("formula"), read("formula1"))
+    };
+    let row = |op: &str, at: usize| json!({"op":op,"at":at});
+    for (before, now) in [
+        ("LEN(A2)&gt;0", "LEN(A2)&gt;0"),
+        ("COUNTIF($A$2:$A$4,A2)=1", "COUNTIF($A$2:$A$3,A2)=1"),
+        ("INDIRECT(A2)", "INDIRECT(A2)"),
+        ("Q1!B2+B$1", "Q1!B3+B$1"),
+    ] {
+        assert_eq!(after(before, row("deleteRow", 2)), (now.into(), now.into()), "{before}");
+    }
+    // Where only one cell of the first group goes, the condition is told for the next group.
+    let alone = with("A2&lt;&gt;\"x\"").to_vec();
+    let made = steps(&alone, "Data", json!([row("deleteColumn", 1)])).unwrap();
+    let xml = &parts_of(&made)["xl/worksheets/sheet1.xml"];
+    assert!(
+        xml.contains(r#"sqref="B3:B4"><formula1>B3&lt;&gt;&quot;x&quot;</formula1>"#),
+        "{xml}"
+    );
+    // What stands in a text is no cell, and whole columns move with their column.
+    let same = "INDIRECT(\"Table1[Name]\")&amp;\"Don't\"";
+    let same = same.replace('"', "&quot;");
+    assert_eq!(after(&same, row("insertRow", 1)), (same.clone(), same.clone()));
+    assert_eq!(after(&same, row("insertColumn", 1)).1, same);
+    let counted = "COUNTIF($A:$A,$D$1)=SUM(B:C)";
+    let moved = "COUNTIF($B:$B,$E$1)=SUM(C:D)";
+    assert_eq!(after(counted, row("insertColumn", 1)), (moved.into(), moved.into()));
+    assert_eq!(after(counted, row("insertRow", 1)).0, "COUNTIF($A:$A,$D$2)=SUM(B:C)");
+}
+#[test]
+fn what_is_not_in_the_file_yet_is_shown_where_the_cells_are_now() {
+    let source = sheet("Item,Kind\nA,x\nB,y\nC,z\nD,z\n");
+    let mut page = store(&source).aside_summary(&[])["page"].clone();
+    page["area"] = json!([2, 1, 5, 2]);
+    page["titleRows"] = json!([2, 2]);
+    page["titleColumns"] = json!([1, 1]);
+    page["breaks"] = json!([3, 4]);
+    page["columnBreaks"] = json!([1]);
+    let list = on("dataCheck", [2, 2, 5, 2], json!({"kind":"list","from":"$A$3:$A$5"}));
+    let name = json!({"op":"name","name":"Items","area":[2,1,5,1]});
+    let made = steps(&source, "Data", json!([{"op":"pageSetup","page":page}, list, name])).unwrap();
+    let row = |op: &str, at: usize| json!({"op":op,"at":at});
+    for moves in [
+        json!([row("insertRow", 1)]),
+        json!([row("deleteRow", 2)]),
+        json!([row("deleteRow", 4), row("insertRow", 2), row("insertColumn", 1)]),
+        json!([row("deleteColumn", 2), row("insertRow", 4)]),
+    ] {
+        let mut live = store(&made);
+        live.apply_live_layout(moves.as_array().unwrap()).unwrap();
+        let saved = store(&steps(&made, "Data", moves.clone()).unwrap());
+        assert_eq!(live.aside_summary(&[]), saved.aside_summary(&[]), "{moves}");
+        for r in 0..live.rows() {
+            for c in 0..live.columns() {
+                assert_eq!(
+                    live.check_shown(r, c, &[]),
+                    saved.check_shown(r, c, &[]),
+                    "{moves} {r} {c}"
+                );
+            }
+        }
+    }
+    let other = [("Data".to_owned(), row("insertRow", 1))];
+    let mut elsewhere = Store::open(Cursor::new(made.clone()), "a.xlsx", "Data", &Default::default()).unwrap();
+    elsewhere.apply_live_layout(&[row("insertRow", 9)]).unwrap_or_default();
+    assert_eq!(elsewhere.aside_summary(&other)["names"][0][1], "'Data'!$A$3:$A$6");
+}
+#[test]
+fn a_name_can_go_when_only_a_sheet_or_a_text_is_called_the_same() {
+    let source = sheet("Item,Number\nA,1\nB,2\n");
+    let own = r#"<definedName name="Sales">Data!$B$2:$B$3</definedName>"#;
+    let gone = json!([{"op":"name","name":"Sales"}]);
+    for (formula, stays) in [
+        ("Sales!A1", false),
+        ("'Sales'!A1", false),
+        ("LEN(&quot;Sales&quot;)", false),
+        ("SUM(Data!Sales)", true),
+        ("Sales", true),
+    ] {
+        let rule = format!(
+            r#"</sheetData><conditionalFormatting sqref="B2:B3"><cfRule type="expression" priority="1"><formula>{formula}</formula></cfRule></conditionalFormatting>"#
+        );
+        let made = by_hand(&source, ("</sheetData>", &rule), own);
+        assert_eq!(steps(&made, "Data", gone.clone()).is_err(), stays, "{formula}");
+    }
+}
+#[test]
+fn a_part_of_a_list_can_go_when_its_source_is_the_same_for_every_cell() {
+    let source = sheet("Item,Number\nA,1\nB,2\nC,3\n");
+    for (from, fixed) in [
+        ("Items", true),
+        ("$A:$A", true),
+        ("INDIRECT(&quot;A2&quot;)", true),
+        ("A$2:A$3", false),
+    ] {
+        let list = format!(
+            r#"</sheetData><dataValidations count="1"><dataValidation type="list" sqref="B2:B4"><formula1>{from}</formula1></dataValidation></dataValidations>"#
+        );
+        let made = by_hand(&source, ("</sheetData>", &list), "");
+        let step = on("clearRules", [2, 2, 2, 2], json!({"what":"checks"}));
+        assert_eq!(steps(&made, "Data", json!([step])).is_ok(), fixed, "{from}");
+    }
 }

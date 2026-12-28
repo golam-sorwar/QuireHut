@@ -4,7 +4,7 @@ import AppIcon from '@/components/AppIcon.vue';
 import SidePanel from '@/components/work/SidePanel.vue';
 import type { Check } from './aside';
 /** Decides what may be typed into the selected cells, and what is said when something else is typed. */
-const props = defineProps<{ address: string; busy: boolean; check?: Check | null | undefined }>();
+const props = defineProps<{ address: string; busy: boolean; check?: Check | null | undefined; newer?: boolean | undefined }>();
 const emit = defineEmits<{ close: []; check: [step: Record<string, string>]; clear: [] }>();
 const kinds = [
   ['words', 'A value from a list'],
@@ -102,7 +102,10 @@ function apply() {
       </label>
       <p class="hint">Values that are in the cells already stay as they are.</p>
       <button class="btn primary" :disabled="busy"><AppIcon name="check" :size="16" />Check these cells</button>
-      <button v-if="check" type="button" class="btn" :disabled="busy" @click="emit('clear')">
+      <p v-if="newer && !check" class="hint">
+        This sheet has checks of a newer Excel that can’t be shown here. A new check takes the place of one in these cells.
+      </p>
+      <button v-if="check || newer" type="button" class="btn" :disabled="busy" @click="emit('clear')">
         <AppIcon name="trash" :size="16" />Remove the check
       </button>
     </form>

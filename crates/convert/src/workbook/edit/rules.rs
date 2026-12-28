@@ -359,13 +359,13 @@ fn cut(area: [usize; 4], hole: [usize; 4]) -> Vec<[usize; 4]> {
     }
     out
 }
-/// Whether a condition reads the same from every cell: a number, a text or cells that do not move along.
+/// Whether a condition reads the same from every cell: a number, a text, a name or cells that do not move along.
 fn still(formula: &str) -> bool {
-    let f = formula.trim();
-    let quoted = |f: &str| f.len() > 1 && f.starts_with('"') && f.ends_with('"') && f.matches('"').count() == 2;
-    let cells = f.rsplit('!').next().unwrap_or(f);
-    let fixed = cells.split(':').all(|c| c.matches('$').count() == 2);
-    f.parse::<f64>().is_ok() || quoted(f) || fixed && crate::builtin::xlsx::area(&cells.replace('$', "")).is_some()
+    // These two say where they stand themselves.
+    let own = ["ROW(", "COLUMN("]
+        .iter()
+        .any(|f| formula.to_ascii_uppercase().contains(f));
+    !own && structure::along(formula, 1, 1).is_ok_and(|f| f == formula)
 }
 /// What an item with these cells says after a part of them is taken out. Nothing means that the item goes.
 fn rest(list: &str, hole: [usize; 4], formulas: &[El]) -> Result<Option<String>> {

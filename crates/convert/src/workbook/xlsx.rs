@@ -91,6 +91,8 @@ pub(super) struct Layout {
     pub workbook_path: String,
     pub style_path: Option<String>,
     pub stream_save: bool,
+    /// The sheet has parts besides its cells, rules and page that would have to follow a row.
+    pub more: bool,
     pub zeros: bool,
     pub comments: HashMap<(usize, usize), String>,
     pub links: Vec<([usize; 4], String)>,
@@ -747,6 +749,10 @@ fn worksheet(input: impl Read, s: &mut Store, layout: &mut Layout, strings: &[Sp
         let integer = |key| at(key).map(number).transpose();
         if !data {
             kept.see(tag, open, attrs, body);
+            layout.more |= open && !kept.known(tag);
+        } else if tag == "f" && open {
+            // A formula that is shared by many cells says where they are.
+            layout.more |= at("t").is_some_and(|t| t != "normal");
         }
         match (tag, open) {
             ("worksheet", true) => sheet = true,

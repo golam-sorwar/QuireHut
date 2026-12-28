@@ -216,82 +216,20 @@ fn rewrite_merges(merges: &[[usize; 4]]) -> String {
 }
 
 fn rewrite_sqref_block(raw: &str, tag: &str, shifts: &[edit::Change], sheet_name: &str) -> Result<String> {
-    let doc = tree(raw)?;
-    let root = doc.root_element();
-    if tag == "dataValidations" {
-        let mut items = Vec::new();
-        for rule in root.kids("dataValidation") {
-            let Some(sqref) = rule.at("sqref") else { continue };
-            let mut next = sqref.to_owned();
-            let mut keep = true;
-            for &ch in shifts {
-                match edit::shift_sqref(&next, ch)? {
-                    Some(v) => next = v,
-                    None => {
-                        keep = false;
-                        break;
-                    }
-                }
-            }
-            if !keep {
-                continue;
-            }
-            let open = set_attrs(raw, rule, &[("sqref", Some(next))])?;
-            let node_raw = &raw[rule.range()];
-            let inner = node_raw
-                .split_once('>')
-                .and_then(|(_, s)| s.rsplit_once("</"))
-                .map(|(s, _)| s)
-                .unwrap_or("");
-            items.push(format!("{open}{inner}</dataValidation>"));
+    let mut now = raw.to_owned();
+    for &change in shifts {
+        if now.is_empty() {
+            break;
         }
-        return Ok(if items.is_empty() {
-            String::new()
+        let doc = tree(&now)?;
+        let root = doc.root_element();
+        now = if tag == "dataValidations" {
+            edit::shift_validations(&now, root, change, sheet_name)?
         } else {
-            format!(
-                r#"<dataValidations count="{}">{}</dataValidations>"#,
-                items.len(),
-                items.concat()
-            )
-        });
+            edit::shift_cf(&now, root, change, sheet_name)?
+        };
     }
-    // conditionalFormatting
-    let Some(sqref) = root.at("sqref") else {
-        return Ok(raw.to_owned());
-    };
-    let mut next = sqref.to_owned();
-    for &ch in shifts {
-        match edit::shift_sqref(&next, ch)? {
-            Some(v) => next = v,
-            None => return Ok(String::new()),
-        }
-    }
-    let mut changes = Vec::new();
-    for f in root.descendants().filter(|n| n.is("formula")) {
-        if let Some(expr) = f.text() {
-            if !expr.is_empty() {
-                let updated = edit::shift_formula_changes(expr, shifts, sheet_name)?;
-                if updated != expr {
-                    changes.push((f.range(), format!("<formula>{}</formula>", x(&updated))));
-                }
-            }
-        }
-    }
-    let updated = if changes.is_empty() {
-        raw.to_owned()
-    } else {
-        patch_str(raw, changes)?
-    };
-    let d = tree(&updated)?;
-    let node = d.root_element();
-    let open = set_attrs(&updated, node, &[("sqref", Some(next))])?;
-    let node_raw = &updated[node.range()];
-    let inner = node_raw
-        .split_once('>')
-        .and_then(|(_, s)| s.rsplit_once("</"))
-        .map(|(s, _)| s)
-        .unwrap_or("");
-    Ok(format!("{open}{inner}</conditionalFormatting>"))
+    Ok(now)
 }
 
 struct RowLayout {
@@ -848,6 +786,69 @@ fn export(source: &Path, path: &Path, store: &Store, changes: &Value) -> Result<
     )
 }
 
+/// Whether rows of this sheet can move while the workbook is only read once. Other parts that name its cells would be
+/// left behind, so a workbook that has any is not changed.
+pub fn movable(source: &Path, store: &Store) -> Result<()> {
+    let refused = || {
+        FfError::invalid(
+            "Rows can't be added or removed in this large workbook, because other parts of it use the cells of this sheet.",
+        )
+    };
+    let sheet = store.excel.as_ref().ok_or_else(unsupported)?;
+    if sheet.more {
+        return Err(refused());
+    }
+    // The name stands in front of its cells, perhaps in quotes. An apostrophe in it is written twice.
+    let name = x(&store.source_name().replace('\'', "''"));
+    let apostrophe = "(?:'|&apos;|&#39;)";
+    let name = ["&apos;", "&#39;", "'"]
+        .iter()
+        .fold(name, |n, sign| n.replace(sign, "\u{1}"))
+        .split('\u{1}')
+        .map(regex::escape)
+        .collect::<Vec<_>>()
+        .join(apostrophe);
+    let named = regex::bytes::RegexBuilder::new(&format!(r"(?:^|[^\w.]){name}{apostrophe}?!"))
+        .case_insensitive(true)
+        .build()
+        .map_err(|_| unsupported())?;
+    let mut zip = ZipArchive::new(File::open(source)?).map_err(|_| unsupported())?;
+    for i in 0..zip.len() {
+        let part = zip.by_index(i).map_err(|_| unsupported())?;
+        let name = part.name().map_err(|_| unsupported())?.to_lowercase();
+        // The words of cells are kept apart, and what they say is no reference.
+        if !name.starts_with("xl/")
+            || !name.ends_with(".xml")
+            || name == sheet.path.to_lowercase()
+            || name.ends_with("sharedstrings.xml")
+        {
+            continue;
+        }
+        if says(part, &named)? {
+            return Err(refused());
+        }
+    }
+    Ok(())
+}
+/// Whether this is in a part, which is read in pieces that overlap. The name of a sheet has 31 letters at most.
+fn says(mut part: impl Read, words: &regex::bytes::Regex) -> Result<bool> {
+    const OVERLAP: usize = 1024;
+    let mut buffer = vec![0; 256 << 10];
+    let mut kept = 0;
+    loop {
+        let count = part.read(&mut buffer[kept..])?;
+        if count == 0 {
+            return Ok(false);
+        }
+        let end = kept + count;
+        if words.is_match(&buffer[..end]) {
+            return Ok(true);
+        }
+        let from = end.saturating_sub(OVERLAP);
+        buffer.copy_within(from..end, 0);
+        kept = end - from;
+    }
+}
 /// Keep a single package writer and style table. Each additional sheet is
 /// re-indexed only for its turn and released before loading the next one.
 pub fn export_sheets(

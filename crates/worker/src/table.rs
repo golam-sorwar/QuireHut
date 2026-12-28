@@ -298,6 +298,7 @@ impl Active {
         let index = |k: &str| p[k].as_u64().and_then(|v| usize::try_from(v).ok()).ok_or_else(bad);
         match kind {
             "table.open" | "table.preview" => {
+                let moves = book.moves(s);
                 let book = s.summary();
                 let mut remaining = 64 * 1024usize;
                 let headings = self
@@ -316,7 +317,7 @@ impl Active {
                     json!({"rows":rows,"usedRows":used,"columns":columns,"heading":heading,"name":s.name(),"book":book,"headings":headings,
         "widths":self.cols.iter().map(|&c|s.widths().get(c).copied().unwrap_or_default()).collect::<Vec<_>>(),
         "sourceColumns":self.cols.iter().map(|&c|c+1).collect::<Vec<_>>(),"frozen":s.frozen_columns(),"frozenRows":s.frozen_rows(),
-        "aside":s.aside_summary(),"notices":s.sheet().notices,"looks":s.looks().iter().take(256).collect::<Vec<_>>() }),
+        "aside":s.aside_summary(&moves),"notices":s.sheet().notices,"looks":s.looks().iter().take(256).collect::<Vec<_>>() }),
                 )
             }
             "table.chart" => ff_convert::workbook::edit::chart(&p["chart"], out.ok_or_else(bad)?),
@@ -508,7 +509,7 @@ impl Active {
                     json!({"source":s.source_row(r),"cell":s.details(r,c),"style":book.style(s,r,c),
                         "comment":book.attached(s,"note",r,c).or(s.comment(r,c)),
                         "link":book.attached(s,"link",r,c).or(s.link(r,c)),
-                        "check":s.check_shown(r,c),"loose":s.unlocked(r,c),
+                        "check":s.check_shown(r,c,&book.moves(s)),"loose":s.unlocked(r,c),
                         "open":!s.protected()||s.unlocked(r,c)}),
                 )
             }

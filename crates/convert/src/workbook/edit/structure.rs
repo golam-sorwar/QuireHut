@@ -9,6 +9,8 @@ pub(crate) struct Change {
     pub to: Option<usize>,
     pub delete: bool,
 }
+/// A column of a reference, and whether it stays when the formula is copied.
+type Side = (bool, usize);
 impl Change {
     pub(crate) fn remap(self, old: usize) -> Result<Option<usize>> {
         let n = if let Some(to) = self.to {
@@ -203,8 +205,27 @@ impl Change {
         }
         Some((i, locked, row))
     }
+    /// Two columns with a colon between them, and where they end.
+    fn parse_columns(src: &str, start: usize) -> Option<(usize, Side, Side)> {
+        let one = |start: usize| {
+            let rest = &src[start..];
+            let locked = rest.starts_with('$');
+            let letters = &rest[usize::from(locked)..];
+            let count = letters.bytes().take_while(u8::is_ascii_alphabetic).count();
+            let at = crate::builtin::xlsx::cell_at(&format!("{}1", &letters[..count])).filter(|_| count > 0)?;
+            Some((start + usize::from(locked) + count, (locked, at.1 + 1)))
+        };
+        let (middle, first) = one(start)?;
+        if src.as_bytes().get(middle) != Some(&b':') {
+            return None;
+        }
+        let (end, last) = one(middle + 1)?;
+        let goes_on = |b: &u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'(' | b'$');
+        (!src.as_bytes().get(end).is_some_and(goes_on)).then_some((end, first, last))
+    }
     fn formula(self, src: &str) -> Result<String> {
-        if src.contains(['[', ']', '!', '\'']) {
+        // What stands in a text is only words. Every second part between the quotes is one.
+        if src.split('"').step_by(2).any(|t| t.contains(['[', ']', '!', '\''])) {
             return Err(unsupported());
         }
         let bytes = src.as_bytes();
@@ -269,21 +290,31 @@ impl Change {
                 }
             }
             let Some((end1, cl1, c1, rl1, r1)) = Self::parse_cell(src, start) else {
-                // Handle whole-column/whole-row range when deleting/moving
-                let mut j = start;
-                if bytes.get(j) == Some(&b'$') {
-                    j += 1;
+                // Whole columns, such as A:C. Rows leave them as they are.
+                let Some((end, (lock1, c1), (lock2, c2))) = Self::parse_columns(src, start) else {
+                    i += 1;
+                    continue;
+                };
+                i = end;
+                if self.row {
+                    continue;
                 }
-                while bytes.get(j).is_some_and(u8::is_ascii_alphabetic) {
-                    j += 1;
-                }
-                if j > start && bytes.get(j) == Some(&b':') && !self.row {
-                    return Err(FfError::invalid(format!(
-                        "Cannot change column {} because formula {src} uses a whole-column range.",
+                let mapped = self.remap_range(c1.min(c2), c1.max(c2)).map_err(|_| {
+                    FfError::invalid(format!(
+                        "Cannot move column {} because formula {src} uses a whole-column range.",
                         self.at
-                    )));
+                    ))
+                })?;
+                out.push_str(&src[last..start]);
+                last = end;
+                match mapped {
+                    None => out.push_str("#REF!"),
+                    Some((lo, hi)) => {
+                        let (n1, n2) = if c1 <= c2 { (lo, hi) } else { (hi, lo) };
+                        let name = |lock: bool, c: usize| format!("{}{}", if lock { "$" } else { "" }, column(c - 1));
+                        out.push_str(&format!("{}:{}", name(lock1, n1), name(lock2, n2)));
+                    }
                 }
-                i += 1;
                 continue;
             };
             if bytes.get(end1) == Some(&b':') {
@@ -361,6 +392,103 @@ impl Change {
         out.push_str(&src[last..]);
         Ok(out)
     }
+}
+
+/// A formula as it reads some rows and columns further on. What is fixed with $ stays.
+pub(super) fn along(src: &str, rows: usize, columns: usize) -> Result<String> {
+    let next = |locked: bool, n: usize, by: usize, most: usize| {
+        let n = if locked { n } else { n + by };
+        (n <= most).then_some(n).ok_or_else(large)
+    };
+    let bytes = src.as_bytes();
+    let (mut out, mut last, mut i) = (String::new(), 0, 0);
+    // Inside a text, the name of a sheet or the brackets of a table nothing is a cell.
+    let (mut quote, mut depth) = (None, 0usize);
+    while i < bytes.len() {
+        let c = bytes[i];
+        if quote.is_some() || matches!(c, b'"' | b'\'') {
+            quote = match quote {
+                None => Some(c),
+                Some(q) if q == c => None,
+                open => open,
+            };
+            i += 1;
+            continue;
+        }
+        match c {
+            b'[' => depth += 1,
+            b']' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        let goes_on = i > 0 && (bytes[i - 1].is_ascii_alphanumeric() || matches!(bytes[i - 1], b'.' | b'_'));
+        if depth > 0 || goes_on || !(c.is_ascii_alphanumeric() || c == b'$') {
+            i += 1;
+            continue;
+        }
+        let row = |start| Change::parse_row_ref(src, start);
+        let (end, text) = if let Some((end, cl, c, rl, r)) = Change::parse_cell(src, i) {
+            let (r, c) = (next(rl, r, rows, 1_048_576)?, next(cl, c, columns, 16_384)?);
+            // A sheet can have a name such as Q1.
+            if bytes.get(end) == Some(&b'!') {
+                i = end;
+                continue;
+            }
+            (end, Change::format_cell(cl, c, rl, r))
+        } else if let Some((end, (l1, c1), (l2, c2))) = Change::parse_columns(src, i) {
+            let name = |locked: bool, c: usize| -> Result<String> {
+                let c = next(locked, c, columns, 16_384)?;
+                Ok(format!("{}{}", if locked { "$" } else { "" }, column(c - 1)))
+            };
+            (end, format!("{}:{}", name(l1, c1)?, name(l2, c2)?))
+        } else if let Some(((_, l1, r1), (end, l2, r2))) = row(i)
+            .filter(|one| bytes.get(one.0) == Some(&b':'))
+            .and_then(|one| Some((one, row(one.0 + 1)?)))
+        {
+            let name = |locked: bool, r: usize| -> Result<String> {
+                Ok(format!(
+                    "{}{}",
+                    if locked { "$" } else { "" },
+                    next(locked, r, rows, 1_048_576)?
+                ))
+            };
+            (end, format!("{}:{}", name(l1, r1)?, name(l2, r2)?))
+        } else {
+            i += 1;
+            continue;
+        };
+        out.push_str(&src[last..i]);
+        out.push_str(&text);
+        (last, i) = (end, end);
+    }
+    out.push_str(&src[last..]);
+    Ok(out)
+}
+fn rects(sqref: &str) -> Vec<[usize; 4]> {
+    let list = sqref.split_ascii_whitespace().filter_map(crate::builtin::xlsx::area);
+    list.map(|a| a.map(|n| n + 1)).collect()
+}
+/// The formula of a rule or a check, which counts from the first of its cells. When that cell is deleted, the
+/// formula is told for the next one that stays.
+pub(crate) fn shift_condition(formula: &str, areas: &[[usize; 4]], change: Change, sheet: &str) -> Result<String> {
+    let old = areas.first().map(|a| (a[0], a[1])).unwrap_or_default();
+    let stays = |&[a, b, c, d]: &[usize; 4]| {
+        let gone = change.at;
+        match (change.delete, change.row) {
+            (true, true) if a == gone => (a < c).then_some((a + 1, b)),
+            (true, false) if b == gone => (b < d).then_some((a, b + 1)),
+            _ => Some((a, b)),
+        }
+    };
+    let new = areas.iter().find_map(stays).unwrap_or(old);
+    let formula = match (new.0.checked_sub(old.0), new.1.checked_sub(old.1)) {
+        (Some(rows), Some(columns)) if new != old => &along(formula, rows, columns)?,
+        _ => formula,
+    };
+    change.scoped(formula, sheet, true)
+}
+/// Where a page ends after rows or columns moved.
+pub(crate) fn shift_break(at: usize, change: Change) -> Result<usize> {
+    Ok(change.remap(at)?.unwrap_or(at.saturating_sub(1)).max(1))
 }
 
 pub(crate) fn shift_formula_changes(src: &str, changes: &[Change], sheet: &str) -> Result<String> {
@@ -528,7 +656,7 @@ fn shift_merges(_src: &str, merges: El, change: Change) -> Result<String> {
     }
 }
 
-fn shift_validations(src: &str, list: El, change: Change, sheet: &str) -> Result<String> {
+pub(crate) fn shift_validations(src: &str, list: El, change: Change, sheet: &str) -> Result<String> {
     let mut items = Vec::new();
     for rule in list.kids("dataValidation") {
         let sqref = rule.at("sqref").ok_or_else(unsupported)?;
@@ -542,7 +670,7 @@ fn shift_validations(src: &str, list: El, change: Change, sheet: &str) -> Result
             if bound.starts_with('"') && bound.ends_with('"') && bound.matches('"').count() == 2 {
                 continue;
             }
-            let moved = change.scoped(&bound, sheet, true)?;
+            let moved = shift_condition(&bound, &rects(sqref), change, sheet)?;
             if moved.contains("#REF!") && !bound.contains("#REF!") {
                 return Err(FfError::invalid(
                     "A check for typed values uses these cells. Change or remove that check first.",
@@ -587,7 +715,7 @@ fn shift_links(src: &str, list: El, change: Change, sheet: &str) -> Result<Strin
     Ok(format!("{}{items}</hyperlinks>", opening(src, list, &[])?))
 }
 
-fn shift_cf(src: &str, cf: El, change: Change, sheet: &str) -> Result<String> {
+pub(crate) fn shift_cf(src: &str, cf: El, change: Change, sheet: &str) -> Result<String> {
     let sqref = cf.at("sqref").ok_or_else(unsupported)?;
     let Some(next) = shift_sqref(sqref, change)? else {
         return Ok(String::new());
@@ -597,7 +725,7 @@ fn shift_cf(src: &str, cf: El, change: Change, sheet: &str) -> Result<String> {
     for f in cf.descendants().filter(|n| n.is("formula")) {
         let expr = f.words();
         if !expr.is_empty() {
-            let shifted = change.scoped(&expr, sheet, true)?;
+            let shifted = shift_condition(&expr, &rects(sqref), change, sheet)?;
             if shifted != expr {
                 inner_changes.push((
                     f.range().start - inner_start..f.range().end - inner_start,
@@ -659,7 +787,7 @@ pub(super) fn shift(src: &str, change: Change, sheet: &str) -> Result<(String, H
                     for item in child.kids("brk") {
                         let at = item.at("id").and_then(|v| v.parse::<usize>().ok()).filter(|n| *n > 0);
                         let at = at.ok_or_else(unsupported)?;
-                        let next = change.remap(at)?.unwrap_or(at.saturating_sub(1)).max(1);
+                        let next = shift_break(at, change)?;
                         if next != at {
                             let text = append_to(src, item, "", &[("id", Some(next.to_string()))])?;
                             changes.push((item.range(), text));

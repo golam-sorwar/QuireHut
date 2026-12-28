@@ -1,6 +1,9 @@
 //! What a sheet says besides its cells: colour rules, checks for what is typed, the page for printing and protection.
 //! It is read from the file and never guessed. A rule that can't be judged here stays in the file and is not shown.
-use super::store::Store;
+use super::{
+    edit::{shift_break, shift_condition, shift_rect, step_change, Change},
+    store::Store,
+};
 use crate::builtin::{
     conditions::{judge, Effect},
     ink::{Rgb, Rule as Line},
@@ -30,6 +33,26 @@ const PARTS: [&str; 10] = [
     "colBreaks",
 ];
 const MOST: usize = 2 << 20;
+/// What else a worksheet can have that does not count on its rows.
+const STILL: [&str; 17] = [
+    "worksheet",
+    "dimension",
+    "sheetViews",
+    "sheetView",
+    "pane",
+    "selection",
+    "sheetFormatPr",
+    "sheetCalcPr",
+    "cols",
+    "col",
+    "sheetData",
+    "phoneticPr",
+    "mergeCells",
+    "mergeCell",
+    "picture",
+    "legacyDrawingHF",
+    "drawingHF",
+];
 /// Cells that all rules of a sheet may look at together. More would make each change slow. Every group of cells of a
 /// rule counts as one more, also when it is empty, and a long text counts as several.
 const CELLS: usize = 1_000_000;
@@ -46,11 +69,14 @@ pub(super) struct Kept {
     depth: usize,
     /// Extensions name spaces of their own and are left out.
     skipped: usize,
+    /// Checks are among them. They are told of, so that a person can take them away.
+    newer: bool,
 }
 impl Kept {
     pub fn see(&mut self, tag: &str, open: bool, attrs: &str, body: &str) {
         if self.skipped > 0 || tag == "extLst" {
             if open {
+                self.newer |= tag == "dataValidations";
                 self.skipped += 1;
             } else {
                 self.skipped -= 1;
@@ -89,6 +115,10 @@ impl Kept {
             xml.push_str(tag);
             xml.push('>');
         }
+    }
+    /// Whether the tag that was seen last is one that is moved with its rows, or that does not count on them.
+    pub fn known(&self, tag: &str) -> bool {
+        self.skipped == 0 && tag != "brk" && (self.depth > 0 || STILL.contains(&tag))
     }
     /// All that was kept, without a side that was too large.
     fn text(&self) -> String {
@@ -157,8 +187,8 @@ struct Check {
     blank: bool,
 }
 /// The words of a list, or the cells that hold its values.
-enum Source<'a> {
-    Words(&'a str),
+enum Source {
+    Words(String),
     Cells([usize; 4]),
 }
 #[derive(Default)]
@@ -168,6 +198,8 @@ pub(super) struct Aside {
     colours: HashMap<String, Rgb>,
     looks: Vec<Tone>,
     checks: Vec<Check>,
+    /// The sheet has checks of a newer Excel, which are not shown.
+    newer: bool,
     page: Value,
     /// Set when the sheet is protected, and whether a password is needed to change that.
     protected: Option<bool>,
@@ -188,6 +220,7 @@ impl Aside {
         let mut out = Self::default();
         let (print, names) = names.into_iter().partition(|(n, _)| n.starts_with("_xlnm."));
         out.names = names;
+        out.newer = kept.newer;
         let text = kept.text();
         let Ok(doc) = tree(&text) else { return out };
         let root = doc.root_element();
@@ -249,16 +282,82 @@ impl Aside {
         }
         out
     }
-    pub fn summary(&self) -> Value {
-        let areas = |list: &[[usize; 4]]| list.iter().take(20).map(|a| a.map(|n| n + 1)).collect::<Vec<_>>();
+    /// What the screen needs, at the places where rows and columns are now. The changes of other sheets are told for
+    /// the names that lead there.
+    fn summary(&self, own: &str, moved: &[Change], others: &[(String, Value)]) -> Value {
+        let areas = |list: &[[usize; 4]]| {
+            let now = |a: &[usize; 4]| {
+                let mut now = Some(a.map(|n| n + 1));
+                for &change in moved {
+                    now = now.and_then(|a| shift_rect(a, change).ok().flatten());
+                }
+                now
+            };
+            list.iter().filter_map(now).take(20).collect::<Vec<_>>()
+        };
+        // One whose cells were all deleted is gone.
+        let listed = |list: &mut dyn Iterator<Item = Vec<[usize; 4]>>| {
+            list.filter(|a| !a.is_empty()).take(100).collect::<Vec<_>>()
+        };
+        let mut page = self.page.clone();
+        for &change in moved {
+            follow(&mut page, change);
+        }
+        let names = self.names.iter().take(500).map(|(name, target)| {
+            let here = moved.iter().map(|c| (own.to_owned(), *c));
+            (name, scoped(target.clone(), here.chain(changes(others))))
+        });
         json!({
             "protected": self.protected.is_some(),
             "password": self.protected == Some(true),
-            "page": self.page,
-            "names": self.names.iter().take(500).collect::<Vec<_>>(),
-            "rules": self.rules.iter().take(100).map(|r| areas(&r.areas)).collect::<Vec<_>>(),
-            "checks": self.checks.iter().take(100).map(|c| areas(&c.areas)).collect::<Vec<_>>(),
+            "page": page,
+            "newerChecks": self.newer,
+            "names": names.collect::<Vec<_>>(),
+            "rules": listed(&mut self.rules.iter().map(|r| areas(&r.areas))),
+            "checks": listed(&mut self.checks.iter().map(|c| areas(&c.areas))),
         })
+    }
+}
+/// The steps of other sheets as what they do to a reference.
+fn changes(steps: &[(String, Value)]) -> impl Iterator<Item = (String, Change)> + '_ {
+    let one = |(sheet, step): &(String, Value)| Some((sheet.clone(), step_change(step).ok().flatten()?));
+    steps.iter().filter_map(one)
+}
+/// A formula after these changes. One that can't be followed stays, as the file would refuse the same change.
+fn scoped(mut formula: String, changes: impl Iterator<Item = (String, Change)>) -> String {
+    for (sheet, change) in changes {
+        if let Ok(next) = change.scoped(&formula, &sheet, false) {
+            formula = next;
+        }
+    }
+    formula
+}
+/// The page after a row or a column moved, in the way it is written into the file.
+fn follow(page: &mut Value, change: Change) {
+    let key = if change.row { "breaks" } else { "columnBreaks" };
+    for at in page[key].as_array_mut().into_iter().flatten() {
+        let next = at.as_u64().and_then(|n| shift_break(n as usize, change).ok());
+        *at = next.map_or(Value::Null, |n| json!(n));
+    }
+    if let Ok(area) = serde_json::from_value::<[usize; 4]>(page["area"].clone()) {
+        match shift_rect(area, change) {
+            Ok(Some(next)) => page["area"] = json!(next),
+            _ => {
+                page["area"] = Value::Null;
+                page["areaOther"] = json!(true);
+            }
+        }
+    }
+    let key = if change.row { "titleRows" } else { "titleColumns" };
+    if let Ok([a, b]) = serde_json::from_value::<[usize; 2]>(page[key].clone()) {
+        match change.remap_range(a, b) {
+            Ok(Some((a, b))) => page[key] = json!([a, b]),
+            _ => {
+                page["titleRows"] = Value::Null;
+                page["titleColumns"] = Value::Null;
+                page["titlesOther"] = json!(true);
+            }
+        }
     }
 }
 /// Millimetres of an inch, as pages are set in most of the world.
@@ -439,8 +538,32 @@ impl Store {
     fn aside(&self) -> Option<&Aside> {
         self.excel.as_ref().map(|e| &e.aside)
     }
-    pub fn aside_summary(&self) -> Value {
-        self.aside().map_or(Value::Null, Aside::summary)
+    /// The other sheets are told with their steps that are not in the file yet.
+    pub fn aside_summary(&self, others: &[(String, Value)]) -> Value {
+        self.aside()
+            .map_or(Value::Null, |a| a.summary(self.source_name(), self.shifts(), others))
+    }
+    /// A bound of a check for the first of its cells, where rows and columns are now.
+    fn bound_now(&self, check: &Check, bound: &str) -> String {
+        let mut now = bound.to_owned();
+        let quoted = bound.starts_with('"') && bound.ends_with('"') && bound.matches('"').count() == 2;
+        if quoted || self.shifts().is_empty() {
+            return now;
+        }
+        let mut areas: Vec<_> = check.areas.iter().map(|a| a.map(|n| n + 1)).collect();
+        for &change in self.shifts() {
+            if let Ok(next) = shift_condition(&now, &areas, change, self.source_name()) {
+                now = next;
+            }
+            areas.retain_mut(|a| match shift_rect(*a, change) {
+                Ok(Some(next)) => {
+                    *a = next;
+                    true
+                }
+                _ => false,
+            });
+        }
+        now
     }
     pub fn protected(&self) -> bool {
         self.aside().is_some_and(|a| a.protected.is_some())
@@ -459,13 +582,13 @@ impl Store {
         self.aside()?.checks.iter().find(|k| k.areas.iter().any(inside))
     }
     /// Where the values of a list come from.
-    fn source<'a>(&self, check: &'a Check) -> Option<Source<'a>> {
+    fn source(&self, check: &Check) -> Option<Source> {
         if check.kind != "list" {
             return None;
         }
-        let from = check.first.trim();
+        let from = self.bound_now(check, check.first.trim());
         if let Some(words) = from.strip_prefix('"').and_then(|f| f.strip_suffix('"')) {
-            return Some(Source::Words(words));
+            return Some(Source::Words(words.to_owned()));
         }
         let own = from.rsplit_once('!').is_none_or(|(sheet, _)| {
             let sheet = sheet
@@ -476,7 +599,7 @@ impl Store {
         });
         let [a, b, c, d] = area(&from.rsplit('!').next()?.replace('$', "")).filter(|_| own)?;
         let last = c.min(self.rows().saturating_sub(1));
-        if self.moved() || (last + 1).saturating_sub(a).saturating_mul(d + 1 - b) > 1000 {
+        if (last + 1).saturating_sub(a).saturating_mul(d + 1 - b) > 1000 {
             return None;
         }
         Some(Source::Cells([a, b, last, d]))
@@ -544,11 +667,12 @@ impl Store {
         Some((a..=c).any(|r| (b..=d).any(|c| same(r, c))))
     }
     /// What the screen shows about the check of a cell.
-    pub fn check_shown(&self, row: usize, col: usize) -> Value {
+    pub fn check_shown(&self, row: usize, col: usize, others: &[(String, Value)]) -> Value {
         let Some(check) = self.check_of(row, col) else {
             return Value::Null;
         };
-        json!({"kind":check.kind,"how":check.how,"from":check.first,"to":check.second,"title":check.title,
+        let now = |bound: &str| scoped(self.bound_now(check, bound), changes(others));
+        json!({"kind":check.kind,"how":check.how,"from":now(&check.first),"to":now(&check.second),"title":check.title,
             "message":check.message,"hint":check.hint,"choices":self.choices(check)})
     }
     /// Refuses a value that the check of its cell does not allow. A check that can't be judged here lets it pass.

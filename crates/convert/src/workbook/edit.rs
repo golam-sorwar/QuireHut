@@ -32,7 +32,9 @@ pub use rename::rename_sheets;
 mod rules;
 mod structure;
 use calculate::Data;
-pub(crate) use structure::{shift_formula_changes, shift_rect, shift_sqref, Change};
+pub(crate) use structure::{
+    shift_break, shift_cf, shift_condition, shift_formula_changes, shift_rect, shift_validations, Change,
+};
 #[cfg(test)]
 mod advanced_tests;
 #[cfg(test)]
@@ -1095,7 +1097,7 @@ pub fn is_movement_step(step: &Value) -> bool {
     )
 }
 
-fn step_change(step: &Value) -> Result<Option<Change>> {
+pub(crate) fn step_change(step: &Value) -> Result<Option<Change>> {
     let op: metadata::Operation = serde_json::from_value(step.clone()).map_err(|_| invalid())?;
     metadata::movement(&op)
 }
@@ -1128,30 +1130,31 @@ pub fn shift_entries(entries: &Entries, step: &Value, sheet: &str) -> Result<Ent
     Ok(out)
 }
 
-/// Shift formula references on another sheet that point into `target_sheet`.
-pub fn shift_foreign_entries(entries: &Entries, step: &Value, target_sheet: &str) -> Result<(Entries, bool)> {
-    let Some(ch) = step_change(step)? else {
-        return Ok((entries.clone(), false));
+/// The formula of another sheet after a row or column of `sheet` moved, or nothing when it stays as it is.
+pub fn shift_foreign(formula: &Value, step: &Value, sheet: &str) -> Result<Option<Value>> {
+    let Some((ch, text)) = step_change(step)?.zip(formula.as_str().filter(|f| f.contains('!'))) else {
+        return Ok(None);
     };
-    let mut out = BTreeMap::new();
-    let mut touched = false;
-    for (&k, entry) in entries {
-        let mut next = entry.clone();
-        if next["kind"] == "formula" {
-            if let Some(expr) = next["value"].as_str() {
-                let body = expr.trim().strip_prefix('=').unwrap_or(expr);
-                if body.contains('!') {
-                    let shifted = ch.scoped(body, target_sheet, false)?;
-                    if shifted != body {
-                        next["value"] = json!(format!("={shifted}"));
-                        touched = true;
-                    }
-                }
-            }
+    let body = text.trim().strip_prefix('=').unwrap_or(text);
+    let next = ch.scoped(body, sheet, false)?;
+    Ok((next != body).then(|| json!(format!("={next}"))))
+}
+/// The step that puts rows or columns back where they were before this one.
+pub fn reversed(step: &Value) -> Value {
+    let mut back = step.clone();
+    let op = match step["op"].as_str().unwrap_or("") {
+        "insertRow" => "deleteRow",
+        "deleteRow" => "insertRow",
+        "insertColumn" => "deleteColumn",
+        "deleteColumn" => "insertColumn",
+        op => {
+            back["at"] = step["to"].clone();
+            back["to"] = step["at"].clone();
+            op
         }
-        out.insert(k, next);
-    }
-    Ok((out, touched))
+    };
+    back["op"] = json!(op);
+    back
 }
 
 /// Keep an earlier overlay step (hide, merge, freeze, rule, list, fill) at the

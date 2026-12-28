@@ -70,6 +70,18 @@ it('shows the check a cell has and sends a new one with its message', async () =
   expect(w.emitted('check')![1]).toEqual([{ kind: 'date', how: 'greaterThan', from: '2025-01-31', message: 'Pick one' }]);
   w.unmount();
 });
+it('offers to remove a check that it can not show', async () => {
+  const w = mount(ChecksPanel, { props: { address: 'C2', busy: false } });
+  expect(w.text()).not.toContain('Remove the check');
+  await w.setProps({ newer: true });
+  expect(w.text()).toContain('checks of a newer Excel');
+  await w
+    .findAll('button')
+    .find((b) => b.text() === 'Remove the check')!
+    .trigger('click');
+  expect(w.emitted('clear')).toHaveLength(1);
+  w.unmount();
+});
 it('lists names in plain words and warns before one gets other cells', async () => {
   const w = mount(NamesPanel, { props: { address: 'B2:B4', busy: false, names: [['Sales', "'My plan'!$B$2:$B$9"]] } });
   expect(w.text()).toContain('My plan · B2:B9');

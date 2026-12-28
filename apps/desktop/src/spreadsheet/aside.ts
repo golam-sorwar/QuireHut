@@ -36,6 +36,8 @@ export interface Aside {
   names: [name: string, target: string][];
   rules: Area[][];
   checks: Area[][];
+  /** The sheet has checks of a newer Excel, which are not shown here. */
+  newerChecks?: boolean;
 }
 export interface Tone {
   fill?: string;

@@ -439,7 +439,21 @@ pub(super) fn unused(book: &mut Book, changed: &HashMap<String, String>, name: &
         named.iter().any(|n| p.starts_with(n)) && p.ends_with(".xml")
     }));
     let word = |c: char| c.is_alphanumeric() || c == '_' || c == '.';
-    let says = |f: &str| f.to_lowercase().split(|c| !word(c)).any(|w| w == name);
+    // A text and the name of a sheet can have the same letters.
+    let says = |f: &str| {
+        let bare: String = f.to_lowercase().split('"').step_by(2).collect::<Vec<_>>().join(" ");
+        let bare: String = bare.split('\'').step_by(2).collect::<Vec<_>>().join(" ");
+        let mut rest = bare.as_str();
+        while let Some(at) = rest.find(word) {
+            rest = &rest[at..];
+            let end = rest.find(|c| !word(c)).unwrap_or(rest.len());
+            if rest[..end] == name && !rest[end..].starts_with('!') {
+                return true;
+            }
+            rest = &rest[end..];
+        }
+        false
+    };
     let lower = |n: El, key: &str| n.at(key).map(str::to_lowercase);
     for path in places {
         let text = part(book, changed, &path)?;

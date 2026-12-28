@@ -900,8 +900,9 @@ impl Store {
             None => Some((row, col)),
         }
     }
-    pub(super) fn moved(&self) -> bool {
-        self.layout.as_ref().is_some_and(|lv| !lv.all_shifts.is_empty())
+    /// The rows and columns that moved since the file was read.
+    pub(super) fn shifts(&self) -> &[Change] {
+        self.layout.as_ref().map_or(&[], |lv| &lv.all_shifts)
     }
     /// Each row that is in the file with its place on the screen.
     pub(super) fn view_rows(&self) -> Vec<(usize, usize)> {

@@ -1711,6 +1711,7 @@ void open(pending?.sheet);
           :address="address"
           :busy="!canQuickLayout"
           :check="detail?.check"
+          :newer="meta.aside?.newerChecks"
           @check="(check) => editor.layout({ op: 'dataCheck', ...areaStep(), ...check })"
           @clear="editor.layout({ op: 'clearRules', ...areaStep(), what: 'checks' })"
           @close="closeTools"
