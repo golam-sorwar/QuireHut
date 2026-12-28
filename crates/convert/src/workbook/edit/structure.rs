@@ -634,6 +634,8 @@ pub(super) fn shift(src: &str, change: Change, sheet: &str) -> Result<(String, H
             "hyperlinks" => changes.push((child.range(), shift_links(src, child, change, sheet)?)),
             // Comments, pictures and charts move in their own parts.
             "legacyDrawing" | "drawing" | "headerFooter" => {}
+            // It is off here and only says what it allows when it is on.
+            "sheetProtection" => {}
             // A page ends after the same row or column as before.
             "rowBreaks" | "colBreaks" => {
                 if child.is("rowBreaks") == change.row {
@@ -783,7 +785,7 @@ pub(super) fn linked(
         let next = change.scoped(&value, target, false)?;
         if next != value {
             if hidden
-                || root.kid("sheetProtection").is_some()
+                || closed(root)
                 || n.at("hidden").is_some_and(crate::builtin::pack::on)
                 || (n.is("f") && n.attributes().len() != 0)
                 || n.children().any(|c| c.is_element())

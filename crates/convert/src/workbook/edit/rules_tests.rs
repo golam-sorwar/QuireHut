@@ -409,3 +409,29 @@ fn very_many_rules_do_not_hide_the_page_and_the_protection() {
         (&json!(true), &json!(true))
     );
 }
+#[test]
+fn what_a_protected_sheet_allows_is_kept_while_the_protection_is_off() {
+    let source = sheet("Item,Number\nA,1\nB,2\n");
+    let own = r#"</sheetData><sheetProtection sheet="1" objects="1" scenarios="1" sort="0" autoFilter="0"/>"#;
+    let made = by_hand(&source, ("</sheetData>", own), "");
+    let switch = |bytes: &[u8], on: bool| steps(bytes, "Data", json!([{"op":"protect","on":on}])).unwrap();
+    let off = switch(&made, false);
+    assert!(!store(&off).protected());
+    // Everything can be changed meanwhile, also its rows.
+    let off = steps(
+        &off,
+        "Data",
+        json!([{"op":"insertRow","at":2},{"op":"freeze","rows":1,"columns":0}]),
+    )
+    .unwrap();
+    let on = switch(&off, true);
+    assert!(store(&on).protected());
+    let xml = &parts_of(&on)["xl/worksheets/sheet1.xml"];
+    let tag = xml.split("<sheetProtection").nth(1).unwrap().split('>').next().unwrap();
+    for said in [r#"sheet="1""#, r#"sort="0""#, r#"autoFilter="0""#, r#"objects="1""#] {
+        assert!(tag.contains(said), "{tag}");
+    }
+    // Nothing is left of the plain one.
+    let plain = switch(&switch(&source, true), false);
+    assert!(!parts_of(&plain)["xl/worksheets/sheet1.xml"].contains("sheetProtection"));
+}

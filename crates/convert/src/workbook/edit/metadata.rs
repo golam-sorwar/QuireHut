@@ -746,7 +746,7 @@ fn layout(src: &str, op: &Operation, sheet: &str) -> Result<Option<(String, Hash
         return Err(unsupported());
     }
     // Names and the printed page can change on a protected sheet, as in Excel.
-    if root.kid("sheetProtection").is_some() && !matches!(op, Protect { .. } | PageSetup { .. } | Name { .. }) {
+    if closed(root) && !matches!(op, Protect { .. } | PageSetup { .. } | Name { .. }) {
         return Err(protected());
     }
     let result = match *op {

@@ -67,6 +67,11 @@ fn invalid() -> FfError {
 fn unsupported() -> FfError {
     FfError::invalid("This workbook has protected or unsupported parts. Keep the original and export a table instead.")
 }
+/// Whether the sheet is protected now. What it allows can stay in the file while the protection is off.
+fn closed(root: El) -> bool {
+    let sheet = root.kid("sheetProtection").and_then(|p| p.at("sheet"));
+    sheet.is_some_and(crate::builtin::pack::on)
+}
 pub fn protected() -> FfError {
     FfError::invalid("This sheet is protected. Turn off its protection in the Data menu to change it.")
 }
@@ -263,9 +268,7 @@ fn update_sheet(
     if root.tag_name().namespace() != Some(NS) || data.lookup_namespace_uri(None) != Some(NS) {
         return Err(unsupported());
     }
-    let locked = root
-        .kid("sheetProtection")
-        .is_some_and(|p| p.at("sheet").is_some_and(crate::builtin::pack::on));
+    let locked = closed(root);
     // A caller can supply physical coordinates even when the grid omits
     // hidden or merged cells. Check every target against the original XML.
     let mut checks = 2_000_000usize;

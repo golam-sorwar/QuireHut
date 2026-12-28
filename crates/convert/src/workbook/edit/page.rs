@@ -305,15 +305,29 @@ pub(super) fn protect(src: &str, protect: bool) -> Result<String> {
             "This sheet is protected with a password. Remove it in the program that set it.",
         ));
     }
-    let xml = if protect {
-        r#"<sheetProtection sheet="1" objects="1" scenarios="1"/>"#
-    } else {
-        ""
+    let Some(old) = old else {
+        let plain = r#"<sheetProtection sheet="1" objects="1" scenarios="1"/>"#;
+        return if protect {
+            attach::place(src, root, "sheetProtection", plain.into())
+        } else {
+            Ok(src.to_owned())
+        };
     };
-    if old.is_none() && !protect {
+    if protect == closed(root) {
         return Ok(src.to_owned());
     }
-    attach::place(src, root, "sheetProtection", xml.into())
+    // What the sheet allows, such as sorting, is kept for the next time. Excel does the same.
+    let own = old.attributes().any(|a| match a.name() {
+        "sheet" => false,
+        "objects" | "scenarios" => !crate::builtin::pack::on(a.value()),
+        _ => true,
+    });
+    let next = if protect || own {
+        append_to(src, old, "", &[("sheet", protect.then(|| "1".to_owned()))])?
+    } else {
+        String::new()
+    };
+    patch(src, vec![(old.range(), next)])
 }
 /// A name that Excel takes for cells: letters, digits, dots and lines, and nothing that is an address already.
 pub fn name_checked(name: &str) -> Result<()> {
