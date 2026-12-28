@@ -38,6 +38,18 @@
   --r-s: 6px;
   --r: 9px;
   --r-l: 14px;
+  --gap-1: 4px;
+  --gap-2: 8px;
+  --gap-3: 12px;
+  --gap-4: 16px;
+  --gap-5: 24px;
+  --gap-6: 32px;
+  --text-s: 12px;
+  --text: 13px;
+  --text-m: 14px;
+  --text-l: 16px;
+  --text-xl: 20px;
+  --text-2xl: 28px;
   --fast: 120ms;
   --slow: 180ms;
   --ease: cubic-bezier(0.2, 0.7, 0.3, 1);
@@ -764,4 +776,45 @@ input::-webkit-inner-spin-button {
   [aria-invalid='true'] {
     border-style: dashed;
   }
+}
+
+/* One colour for each studio, for the chosen item and small accents. Docs: architecture.md, "Studio design". */
+[data-studio] {
+  --start: #1fa06b;
+  --end: #0c6645;
+  --light: #e3f0ea;
+  --accent: #0d553e;
+}
+[data-studio='notes'] {
+  --start: #e98a2b;
+  --end: #a84d10;
+  --light: #fdf1dc;
+  --accent: #8a5200;
+}
+[data-studio='document'] {
+  --start: #4b82f5;
+  --end: #2350bd;
+  --light: #e6edff;
+  --accent: #2350bd;
+}
+[data-studio='api'] {
+  --start: #9270f4;
+  --end: #5d3bc4;
+  --light: #efeafd;
+  --accent: #42289c;
+}
+:root[data-theme='dark'] [data-studio] {
+  --accent: color-mix(in srgb, var(--start), white 55%);
+  --light: color-mix(in srgb, var(--panel), var(--start) 26%);
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme='system'] [data-studio],
+  :root:not([data-theme]) [data-studio] {
+    --accent: color-mix(in srgb, var(--start), white 55%);
+    --light: color-mix(in srgb, var(--panel), var(--start) 26%);
+  }
+}
+:root[data-theme='contrast'] [data-studio] {
+  --accent: var(--ink);
+  --light: var(--tint);
 }

@@ -43,6 +43,27 @@ The command line depends on the broker for read-only QuireHut Computer Care quer
 - **Performance** combines job events and queue order with differences between successive system CPU counters. macOS power and available memory estimates are for display and review timing only. They do not change the job scheduler. The drive indicator compares available bytes with the capacity reported to the current account. Speed changes use the existing settings service. The panel compares short windows around a marked delay or a speed change. A separate on-demand activity command joins two process samples by identifier and start marker and groups the results by display name. Apps & Startup can compare those names with the inventory.
 - **Maintenance** has a visible-panel timer for temporary space. Enabling background checks replaces that timer with one broker schedule shared by all tabs. A worker samples space and CPU while QuireHut is running, publishes revisioned events and drops obsolete samples. The desktop shows alerts in the app. A six-entry tray submenu uses the existing monitor and queue updates and routes fixed destinations to the open workspace. It does not create another sampling loop. The panel previews proposed thresholds against recent samples and uses workspace readings to check readiness for the selected task. Only the settings persist. Neither mode needs a folder grant or installs a system service.
 
+## Studio design
+
+Spreadsheet Studio, Document Studio, Notes & Reminders and API Studio look and work alike. Their shared parts are in `apps/desktop/src/components/work`, and a studio adds content, not a second version of a part.
+
+| Part | Use |
+| --- | --- |
+| `StudioHeader` | File name with its state, menus, search for a function, and one main button |
+| `ToolRow`, `ToolGroup`, `ToolButton` | The one row of tools. Groups with a higher `rank` leave a narrow row first and wait behind **Show all tools** |
+| `MenuList`, `DropMenu`, `ColourMenu`, `ContextMenu` | Every menu, including the one for a right click |
+| `SidePanel` with `size`, `usePanels`, `remembered` | Panels that keep their width and whether they were open. Below 1200 px at most one is open |
+| `StatusBar` | The last line: facts on the left, zoom on the right |
+| `EmptyScreen` | Empty, loading, nothing found, error, read-only and offline |
+
+- **Order:** name and state, menus, tools, content, status bar.
+- **Sizes** are variables in `styles/base.css`: space `--gap-1` to `--gap-6` (4, 8, 12, 16, 24, 32), text `--text-s` to `--text-2xl` (12, 13, 14, 16, 20, 28), corners `--r-s` and `--r`. Icons in tools are 18 px.
+- **Colour:** `data-studio` on the outer element sets `--accent` and `--light`: green, blue, amber or purple. They mark the chosen item. They never fill a large area.
+- **Commands:** common ones are in the row of tools and all of them in the menus. An icon stands alone only when it is widely known, and its tooltip gives the name and the shortcut.
+- **Words** say what happened and what to do next. Help does not stay on the screen.
+- **Motion** takes 120 to 180 ms and follows the setting for reduced motion.
+- The stored layout holds sizes and open panels only, never a name or content.
+
 ## Engines
 
 | Need | Choice | Why |

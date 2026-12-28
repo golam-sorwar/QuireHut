@@ -112,7 +112,7 @@ function key(e: KeyboardEvent) {
   color: var(--ink);
   background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: var(--r);
   box-shadow: var(--shadow-2);
   font-size: 13px;
 }
@@ -130,7 +130,7 @@ button {
   color: inherit;
   background: none;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--r-s);
   line-height: 18px;
   text-align: left;
   white-space: nowrap;

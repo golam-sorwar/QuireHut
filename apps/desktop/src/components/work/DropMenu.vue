@@ -9,11 +9,13 @@ defineProps<{ label: string; icon?: IconName; disabled?: boolean; items?: readon
 const emit = defineEmits<{ opened: []; closed: [] }>();
 const trigger = useTemplateRef<HTMLButtonElement>('trigger'),
   panel = useTemplateRef<HTMLElement>('panel');
+const studio = ref<string>();
 const open = ref(false),
   place = ref({ left: '0px', top: '0px' });
 async function show() {
   const from = trigger.value!.getBoundingClientRect();
   place.value = { left: from.left + 'px', top: from.bottom + 4 + 'px' };
+  studio.value = trigger.value!.closest<HTMLElement>('[data-studio]')?.dataset.studio;
   open.value = true;
   emit('opened');
   window.addEventListener('resize', hide);
@@ -63,6 +65,7 @@ onBeforeUnmount(hide);
       v-if="open"
       ref="panel"
       class="drop-panel"
+      :data-studio="studio"
       :style="place"
       role="group"
       :aria-label="label"
@@ -86,7 +89,7 @@ onBeforeUnmount(hide);
   color: var(--ink);
   background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: var(--r);
   box-shadow: var(--shadow-2);
   font-size: 13px;
 }

@@ -169,11 +169,6 @@ function down(event: Event) {
 </template>
 <style scoped>
 .studio-head {
-  --start: #1fa06b;
-  --end: #0c6645;
-  --light: #e3f0ea;
-  --ink-active: #0d553e;
-  --accent: var(--ink-active);
   flex: none;
   min-width: 0;
   background: var(--panel);
@@ -181,32 +176,6 @@ function down(event: Event) {
   color: var(--ink);
   font-size: 13px;
   container-type: inline-size;
-}
-[data-studio='notes'] {
-  --start: #e98a2b;
-  --end: #a84d10;
-  --light: #fdf1dc;
-  --ink-active: #8a5200;
-}
-[data-studio='document'] {
-  --start: #4b82f5;
-  --end: #2350bd;
-  --light: #e6edff;
-  --ink-active: #2350bd;
-}
-[data-studio='api'] {
-  --start: #9270f4;
-  --end: #5d3bc4;
-  --light: #efeafd;
-  --ink-active: #42289c;
-}
-[data-theme='dark'] .studio-head {
-  --accent: color-mix(in srgb, var(--start), white 55%);
-  --light: color-mix(in srgb, var(--panel), var(--start) 26%);
-}
-[data-theme='contrast'] .studio-head {
-  --accent: var(--ink);
-  --light: var(--tint);
 }
 .identity,
 .name,
@@ -227,7 +196,7 @@ function down(event: Event) {
   flex: none;
   width: 38px;
   height: 38px;
-  border-radius: 10px;
+  border-radius: var(--r);
   background: linear-gradient(135deg, var(--start), var(--end));
   color: white;
 }
@@ -236,7 +205,7 @@ function down(event: Event) {
   min-width: 0;
 }
 .name h1 {
-  font-size: 17px;
+  font-size: var(--text-l);
   font-weight: 600;
   line-height: 24px;
   margin: 0;
@@ -258,7 +227,7 @@ function down(event: Event) {
   background: none;
   color: inherit;
   padding: 2px 7px;
-  border-radius: 5px;
+  border-radius: var(--r-s);
   line-height: 18px;
   border: 0;
   cursor: pointer;
@@ -285,7 +254,7 @@ function down(event: Event) {
   padding: 8px;
   background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: var(--r);
   box-shadow: var(--shadow-2);
 }
 .finder :deep(.menu-list) {
@@ -309,7 +278,7 @@ function down(event: Event) {
   background: color-mix(in srgb, var(--sunken), var(--panel) 22%);
   padding: 4px 8px;
   gap: 4px;
-  border-radius: 12px;
+  border-radius: var(--r);
   margin: 0 12px 8px;
   overflow-x: auto;
   scrollbar-width: thin;
