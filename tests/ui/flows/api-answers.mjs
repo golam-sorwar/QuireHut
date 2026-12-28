@@ -36,6 +36,7 @@ export default async function apiAnswers({ page, view, tool, press, shot, answer
           '<svg width="90" height="30"><a href="#"><set attributeName="href" to="/left"/><text y="20">Drawn link</text></a></svg>'
         : JSON.stringify(
             request.url === '/graphql' ? schema
+              : request.url === '/who' ? { seen: 'pw-lily-9' }
               : request.url === '/many' ? Array.from({ length: 9000 }, (_, i) => ({ id: i, name: 'Item ' + i }))
                 : [{ id: 1, name: 'Notebook', stock: { shop: stock-- } }, { id: 2, name: 'Pencil', stock: { shop: 9 } }],
           );
@@ -118,6 +119,23 @@ export default async function apiAnswers({ page, view, tool, press, shot, answer
     // An answer that comes in parts is read as one.
     await send('/many');
     await view().getByText(/^1–200 of 27/).waitFor();
+
+    // A secret holds another variable. Its complete form stays hidden, also from a request that does not use it.
+    await view().getByRole('tab', { name: 'Environments', exact: true }).click();
+    for (const [n, name, value] of [[2, 'user', 'lily'], [3, 'token', 'pw-{{user}}-9']]) {
+      await press('Add variable');
+      await field(`Variable ${n} name`).fill(name);
+      await field(`Variable ${n} value`).fill(value);
+    }
+    assert.ok(await field('Variable 3 secret').isChecked());
+    await view().getByRole('tab', { name: 'Requests', exact: true }).click();
+    await send('/who');
+    await field('Response body').getByText('seen').waitFor();
+    assert.ok(!(await page.locator('body').innerText()).includes('pw-lily-9'));
+    await shot('api-hidden-secret');
+    await view().getByRole('tab', { name: 'Environments', exact: true }).click();
+    await press('Remove variable 3');
+    await view().getByRole('tab', { name: 'Requests', exact: true }).click();
 
     await field('Address').fill('{{host}}/graphql');
     await view().getByRole('group', { name: 'Request sections' }).getByRole('button', { name: 'Body', exact: true }).click();
