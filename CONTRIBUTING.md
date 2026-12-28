@@ -39,7 +39,7 @@ The video and sound engine is only needed to work on those tools and to build in
 
 ## Fast verification
 
-Use [AGENTS.md](AGENTS.md) as the shared guide for human and AI-assisted changes. Claude Code and Gemini CLI import it. For tools without automatic discovery, include it explicitly.
+Use [AGENTS.md](AGENTS.md) as the shared guide for human and AI-assisted changes. Grok Build is the primary implementation engine. Codex and Claude remain configurable for later use. Claude Code and Gemini CLI import the same guide. For tools without automatic discovery, include it explicitly.
 
 After setup run `node scripts/test-cli.mjs` on any platform. Add `--heif` when testing a libheif-enabled worker. The script runs both binaries with matching Cargo settings. Tests use synthetic inputs and check exit codes 0 (success), 1 (item failure) and 2 (invalid request). Password prompts require an interactive terminal. Never pass passwords as arguments.
 
@@ -71,7 +71,7 @@ The Office test uses Python isolated mode. Install packages in an activated virt
 
 1. Set the same version in `Cargo.toml` and `apps/desktop/package.json`. Update `Cargo.lock`, `CHANGELOG.md` and the links and heading in `docs/release-notes.md`. Run `node scripts/notices.mjs` to refresh the notices and SBOM.
 2. Follow the [release checklist and signing instructions](docs/signing.md#prepare-and-publish-release). Keep `main` on the chosen commit until publication.
-3. A trusted identity selects `main` in **Actions → Prepare and Publish Release**, enters the version without the leading `v` and chooses whether to authorise publication. Leave publication off for a private draft. The owner's manual dispatch is the emergency path. Set the repository variable `QUIREHUT_AUTOMATION_PAUSED` to stop automatic assignment, merge and promotion.
+3. A trusted identity selects `main` in **Actions → Prepare and Publish Release**, enters the version without the leading `v` and chooses whether to authorise publication. Leave publication off for a private draft. The owner's manual dispatch is the emergency path. Set the repository variable `QUIREHUT_AUTOMATION_PAUSED` to stop automatic assignment, merge and promotion. Quality, security, performance and installer checks stay required.
 4. The workflow reuses matching production checks, builds and tests the installers once and verifies the signed updates. Publication promotes the exact verified draft. Check the public downloads, the website pull request and the Pages deployment in the report. Setup, documentation-only and housekeeping changes do not publish a product release.
 
 ## Refresh the screenshots
