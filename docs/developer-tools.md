@@ -239,15 +239,17 @@ Choose **Try an example** for a first answer: it opens three requests and a test
 
 The bar at the left leads to **Requests**, **Environments**, **Mock server**, **Live**, **Sample data** and **History**. Right-click it to hide what you don’t use.
 
-Use **New request** to choose a method and address, or paste a cURL command into the address. Set query fields, headers and a body. A number or dot marks a section that holds something. Open requests in tabs and organise them in folders. A dot on a tab means that request isn’t saved yet.
+Use **New request** to choose a method and address, or paste a cURL command into the address. Set query fields, headers and a body. A number or dot marks a section that holds something. Open requests in tabs and organise them in folders. A dot on a tab means that request isn’t saved yet. **Undo** brings a removed request back while the project is open.
 
-For a variable named host, write <code v-pre>{{host}}</code>. Type two opening braces to choose from your variables. The ones a request uses stand below the address with their values. Press one to change it under **Environments**. Mark credentials as secret before typing them. Keep them out of plain text.
+A pasted command works as in a terminal, also as `curl.exe`. If it skips certificate checks with `-k`, QuireHut says so and still checks certificates.
+
+For a variable named host, write <code v-pre>{{host}}</code>. Type two opening braces to choose from your variables. The ones a request uses stand below the address with their values. Press one to change it under **Environments**. A value can use other variables. If one leads back to itself, the request says so before **Send**. Mark credentials as secret before typing them. Keep them out of plain text.
 
 **Save project** remembers the file you choose. It checks for outside changes before replacing the file and offers a copy if the original changed. An older project opens without changing the source and saves in format 2. Secret fields reopen empty, including after recovering unfinished work. When a project can’t be opened, the message names the line or the request to look at.
 
 ### Read an answer
 
-The answer stands beside the request or, with **Response below**, under it. **Body** shows it with colours. **Raw** shows it unchanged, **Table** as rows and **Preview** draws a web page without running or loading anything in it. Search finds text. **Fold** opens a list where you can copy the path or the value of an entry. **Compare** shows what changed since one of the last five answers, or against an example of your mock server. Only the answers you see are kept, until you choose another request.
+The answer stands beside the request or, with **Response below**, under it. **Body** shows it with colours. **Raw** shows it unchanged, **Table** as rows and **Preview** draws a web page without running or loading anything in it. Search finds text. **Fold** opens a list where you can copy the path or the value of an entry. A path joins names with dots, such as `0.stock.shop`. A name with a dot, space or quote stands in brackets, such as `["a.b"]`. Checks and kept values read the same paths. **Compare** shows what changed since one of the last five answers, or against an example of your mock server. Only the answers you see are kept, until you choose another request.
 
 ### Choose a destination
 
