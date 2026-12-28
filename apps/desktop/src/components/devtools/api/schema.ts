@@ -51,19 +51,57 @@ function written(type: Shape | null | undefined, left = depth): string {
 const bare = (type: Shape) => written(type).replace(/[[\]!]/g, '');
 
 /** How many braces are open at the end of a text. Those in comments and strings do not count. */
-const openBraces = (text: string) =>
-  (text.replace(/"""[^]*?(?:"""|$)|"(?:[^"\\\n]|\\.)*"?|#.*/g, '').match(/[{}]/g) ?? []).reduce(
-    (n, brace) => (brace === '{' ? n + 1 : Math.max(0, n - 1)),
-    0,
-  );
-/** Where a field goes in a question, and with which spaces: at the cursor, or before the last brace when the cursor is outside. */
+type Operation = { start: number; end?: number; depths: [at: number, depth: number][] };
+/**
+ * The fields that each operation of a question asks for, between its outer braces. Braces in texts, comments and the values
+ * between round brackets mean something else, and a fragment has fields of its own.
+ */
+function operations(source: string) {
+  const found: Operation[] = [];
+  let depth = 0,
+    round = 0,
+    fragment = false,
+    header = false,
+    open: Operation | undefined;
+  for (const { 0: token, index } of source.matchAll(/"""[^]*?(?:"""|$)|"(?:[^"\\\n]|\\.)*"?|#.*|[{}()]|\w+/g)) {
+    // A cursor in a text, a comment or round brackets is not between fields.
+    if (/^["#]/.test(token))
+      open?.depths.push([index + 1, 0], [index + token.length + (token[0] === '#' ? 1 : 0), round ? 0 : depth]);
+    else if (token === '(') round++;
+    else if (token === ')') round = Math.max(0, round - 1);
+    else if (token === '{' && !round) {
+      if (!depth && !fragment) found.push((open = { start: index + 1, depths: [] }));
+      depth++;
+    } else if (token === '}' && !round && depth) {
+      if (!--depth) {
+        if (open) open.end = index;
+        open = undefined;
+        fragment = header = false;
+      }
+    } else if (!depth && !round) {
+      if (token === 'fragment' && !header) fragment = true;
+      header = true;
+    }
+    if (/^[(){}]$/.test(token)) open?.depths.push([index + 1, round ? 0 : depth]);
+  }
+  return { found, header };
+}
+/** Where a field goes in a question, and with which spaces: at the cursor, or after the last field of the first operation. */
 export function placeField(source: string, from: number, to: number, field: string) {
-  let open = openBraces(source.slice(0, from));
-  const last = source.lastIndexOf('}');
-  if (!open && last >= 0) {
+  const { found, header } = operations(source);
+  const inside = found.find((o) => from >= o.start && to <= (o.end ?? source.length));
+  let open = inside?.depths.findLast(([at]) => at <= from)?.[1] ?? 0;
+  if (!open) {
+    const first = found[0];
+    if (!first) {
+      // Nothing is asked for yet, or only the name is there.
+      from = to = source.trimEnd().length;
+      const lead = header ? ' {\n  ' : (from ? '\n\n' : '') + '{\n  ';
+      return { from, to, text: lead + field, tail: '\n}' };
+    }
     open = 1;
-    to = last;
-    from = source.slice(0, last).trimEnd().length;
+    to = first.end ?? source.length;
+    from = first.start + source.slice(first.start, to).trimEnd().length;
   }
   const before = source.slice(source.lastIndexOf('\n', from - 1) + 1, from),
     after = source.slice(to);
