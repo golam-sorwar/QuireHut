@@ -3,8 +3,11 @@
 //! finished when the notebook is next opened.
 use super::*;
 use std::collections::HashSet;
+use std::io::Write;
 
-const FILE: &str = "note-ids.json";
+/// One step on each line. A step is only added at the end, so a thousand of them cost no more than one does each.
+const FILE: &str = "note-ids.jsonl";
+const MAX: u64 = 32 << 20;
 #[derive(Serialize, Deserialize)]
 struct Step {
     folder: PathBuf,
@@ -24,8 +27,18 @@ pub(super) struct Moves {
 }
 impl Moves {
     fn steps(&self) -> Vec<Step> {
-        let config = self.config.as_ref();
-        config.and_then(|c| settings::read(&c.join(FILE))).unwrap_or_default()
+        let Some(file) = self.config.as_ref().map(|c| c.join(FILE)) else {
+            return vec![];
+        };
+        if fs::metadata(&file).map_or(true, |m| m.len() > MAX) {
+            return vec![];
+        }
+        // A line that a stop cut off, or that something else damaged, is no step.
+        let lines = fs::read(file).unwrap_or_default();
+        lines
+            .split(|b| *b == b'\n')
+            .filter_map(|line| serde_json::from_slice(line).ok())
+            .collect()
     }
 
     /// Comes before the save. Saving the words counts more than this note, so a failure here does not stop it.
@@ -37,14 +50,12 @@ impl Moves {
         if !reminded.contains(from) {
             return;
         }
-        let file = config.join(FILE);
-        let mut steps = self.steps();
-        steps.push(Step {
+        let step = Step {
             folder: folder.to_owned(),
             from: from.to_owned(),
             to: to.to_owned(),
-        });
-        if settings::write(&file, &steps).is_ok() {
+        };
+        if add(&config.join(FILE), &step).is_ok() {
             self.noted.push(to.to_owned());
         }
     }
@@ -57,7 +68,7 @@ impl Moves {
         let done = if steps.is_empty() {
             fs::remove_file(&file).is_ok()
         } else {
-            settings::write(&file, &steps).is_ok()
+            settings::write_with(&file, |f| steps.iter().try_for_each(|s| line(f, s))).is_ok()
         };
         if done || !file.exists() {
             self.noted.clear();
@@ -65,10 +76,35 @@ impl Moves {
     }
 }
 
+/// The line begins with its own end, so that it stands alone also after one that was cut off.
+fn line(file: &mut fs::File, step: &Step) -> Result<()> {
+    let mut line = b"\n".to_vec();
+    line.extend(serde_json::to_vec(step).map_err(|_| FfError::invalid("settings"))?);
+    file.write_all(&line)?;
+    Ok(())
+}
+fn add(path: &Path, step: &Step) -> Result<()> {
+    let mut options = fs::OpenOptions::new();
+    options.append(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    line(&mut file, step)?;
+    file.sync_data()?;
+    Ok(())
+}
+
 impl Book {
     /// Finds out how far the steps came that a sudden stop left behind. A step whose note was never saved is no step.
     fn resume(&mut self) -> Result<()> {
         let mut steps = self.moves.steps();
+        if steps.is_empty() {
+            // Nothing in it can be read, so it would only be looked at in vain each time.
+            self.moves.clear();
+        }
         steps.retain(|s| s.folder == self.folder);
         if !steps.is_empty() {
             self.scan()?;
@@ -117,9 +153,16 @@ impl Broker {
         book.moves.reminded = None;
     }
 
-    /// Whether a stop left something to do before the reminders are read.
+    /// Whether a stop left something to do before the reminders are read. Once the notebook was looked at, the steps that
+    /// are left belong to another folder and wait until that one is opened.
     pub(crate) fn unfinished_moves(&self) -> bool {
-        self.config().join(FILE).exists()
+        let file = self.config().join(FILE);
+        file.exists() && {
+            let active = self.notebook.0.lock().unwrap_or_else(|e| e.into_inner());
+            active
+                .as_ref()
+                .is_none_or(|b| !b.moves.resumed || !b.moves.noted.is_empty())
+        }
     }
 }
 
@@ -219,5 +262,34 @@ mod tests {
             assert_eq!(notes.len(), if saved { 2 } else { 1 });
             assert!(!again.unfinished_moves());
         }
+    }
+
+    #[test]
+    fn steps_of_another_folder_wait_and_a_damaged_line_is_no_step() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap();
+        let (folder, file) = (dir.join("Notes"), dir.join("settings").join(FILE));
+        fs::create_dir_all(dir.join("settings")).unwrap();
+        fs::create_dir(&folder).unwrap();
+        settings::write(&dir.join("settings/notebook.json"), &folder).unwrap();
+        let step = |from: &str| Step {
+            folder: dir.join("Elsewhere"),
+            from: from.into(),
+            to: ff_jobs::id(),
+        };
+        fs::write(&file, "\n{\"folder\":\"/a").unwrap();
+        add(&file, &step("a")).unwrap();
+        add(&file, &step("b")).unwrap();
+        let first = app(&dir);
+        assert!(first.unfinished_moves());
+        reminders(&first, serde_json::json!({"act":"list"}));
+        // Reading the reminders again does not read the whole notebook again.
+        assert!(!first.unfinished_moves());
+        let steps = first.notebook.0.lock().unwrap().as_ref().unwrap().moves.steps();
+        assert_eq!(steps.iter().map(|s| s.from.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+        drop(first);
+        fs::write(&file, "[damaged").unwrap();
+        reminders(&app(&dir), serde_json::json!({"act":"list"}));
+        assert!(!file.exists());
     }
 }

@@ -103,7 +103,9 @@ async function match(note: NoteFile, { before, renamed, reversed }: Change) {
       time = t.time || null;
     if (r.state !== 'done' && title === r.title && t.date === r.date && (t.time || null) === r.time && t.repeat === r.repeat)
       return;
-    if (r.state === 'done' && t.date === r.date && time === r.time) steps.push(() => reopen({ ...r, title, repeat: t.repeat }));
+    // A task without a time rings at nine, so both are the same moment.
+    const same = t.date === r.date && (time ?? '09:00') === (r.time ?? '09:00');
+    if (r.state === 'done' && same) steps.push(() => reopen({ ...r, title, time, repeat: t.repeat }));
     else steps.push(() => saveReminder({ ...r, title, date: t.date, time, repeat: t.repeat }));
   };
   const pause = (r: Reminder, t: Task) => {
@@ -114,8 +116,11 @@ async function match(note: NoteFile, { before, renamed, reversed }: Change) {
     const rests = resting(r),
       active = rests || r.state !== 'done';
     const undated = (t: Task) => isOpen(t) && !t.date && short(t.title) === r.title;
+    // A line that was ticked without its date keeps the alert to itself, so another task of this name cannot wake it.
     const was = rests
-      ? (first(old, (t) => undated(t) && !!pairs.get(t)?.date) ?? first(old, undated))
+      ? (first(old, (t) => undated(t) && !!pairs.get(t)?.date) ??
+        first(old, undated) ??
+        first(old, (t) => !isOpen(t) && !t.date && short(t.title) === r.title))
       : first(old, (t) => isOpen(t) === active && place(t) === place(r));
     const is = was
       ? pairs.get(was)
@@ -136,7 +141,11 @@ async function match(note: NoteFile, { before, renamed, reversed }: Change) {
   }
   for (const { r, was, is } of loose) {
     const title = short(renamed && short(renamed.from) === r.title ? renamed.to : r.title);
-    const next = first(now, (t) => isOpen(t) && !!t.date && short(t.title) === title && (!before || came.has(t))),
+    // The line of a resting alert went earlier. A new one with a date is another task.
+    const other = resting(r) && !was && !!before && !reversed;
+    const next = other
+        ? undefined
+        : first(now, (t) => isOpen(t) && !!t.date && short(t.title) === title && (!before || came.has(t))),
       bare = next || !before ? undefined : first(now, (t) => isOpen(t) && short(t.title) === title && came.has(t));
     if (next) goOn(r, next);
     else if (bare) pause(r, bare);

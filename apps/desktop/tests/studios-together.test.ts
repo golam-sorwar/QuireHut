@@ -218,11 +218,15 @@ describe('Send to and Remind me', () => {
   });
   it('shows a price with its decimals and does not shorten the name of a version', () => {
     const read = asWritten([
-      ['Price', 'Version', 'Weight'],
-      ['12.50', '1.9', '1.25'],
-      ['3.00', '1.10', '2.5'],
-      ['007', '2', ''],
+      ['Price', 'Version', 'Weight', 'Tool'],
+      ['12.50', '1.9', '1.25', '1.10'],
+      ['3.00', '1.10', '2.5', '1.10.2'],
+      ['007', '2', '', ''],
+      ['12.5', '', '', ''],
     ]);
+    // A sum must count a price that was written with fewer decimals than its neighbours.
+    expect(read('12.5', 0)).toEqual({ kind: 'number', value: '12.5' });
+    expect(read('1.10', 3)).toEqual({ kind: 'text', value: '1.10' });
     expect(read('12.50', 0)).toEqual({ kind: 'number', value: '12.50', style: { format: 'number', decimals: 2 } });
     expect(read('007', 0)).toMatchObject({ kind: 'text' });
     expect(read('1.10', 1)).toEqual({ kind: 'text', value: '1.10' });

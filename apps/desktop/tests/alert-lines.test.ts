@@ -178,6 +178,25 @@ describe('a line that is written anew while its alert waits', () => {
     await through(two, two + ' ');
     expect(first()!.state).toBe('done');
   });
+  it.each([
+    ['nine written out', '09:00', ' 09:00', ''],
+    ['nine left out', null, '', ' 09:00'],
+  ])('rings again for the same day with %s before', async (_, time, was, is) => {
+    saved = [alert('1', 'Call mum', '2099-01-05', { time })];
+    await check();
+    await through('- [ ] Call mum 2099-01-05' + was, '- [ ] Call mum', '- [ ] Call mum 2099-01-05' + is);
+    expect(first()).toMatchObject({ state: 'waiting', time: time ? null : '09:00', laterUntil: null });
+  });
+  it('does not wake for another task of that name after its own line was ticked or deleted', async () => {
+    const other = '- [ ] Call mum 2099-01-06 15:00';
+    await through(line, '- [ ] Call mum', '- [x] Call mum', '- [x] Call mum\n' + other);
+    expect(first()!.state).toBe('done');
+    // Opened again and with a date it is the same task as before.
+    await through('- [x] Call mum\n' + other, '- [ ] Call mum\n' + other, '- [ ] Call mum 2099-01-07 15:00\n' + other);
+    expect(first()).toMatchObject({ state: 'waiting', date: '2099-01-07' });
+    await through('- [ ] Call mum 2099-01-07 15:00', '- [ ] Call mum', '', other);
+    expect(first()!.state).toBe('done');
+  });
   it('does not wake one that was finished', async () => {
     saved = [alert('1', 'Call mum', '2099-01-05', { state: 'done' })];
     await check();
