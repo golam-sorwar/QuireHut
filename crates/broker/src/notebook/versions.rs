@@ -1,9 +1,10 @@
 //! Previous note bodies stay with the chosen notebook. A version can be read
 //! only through its owning note, and restoring still uses the normal save check.
 use super::*;
-use std::time::{Duration, SystemTime};
 
 const KEEP: usize = 50;
+/// The text of a file from another program, as it was before the first change. It is kept for good.
+const FIRST: &str = "00000000000000000000000000000000";
 const AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 #[derive(Serialize)]
 pub(super) struct Version {
@@ -59,6 +60,7 @@ impl Book {
             }
         }
         items.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+        let first = items.iter().position(|e| e.1 == FIRST).map(|i| items.remove(i));
         let now = SystemTime::now();
         for (i, (when, key, identity)) in items.iter().enumerate() {
             if i >= KEEP || now.duration_since(*when).unwrap_or_default() > AGE {
@@ -73,6 +75,7 @@ impl Book {
         }
         items.truncate(KEEP);
         items.retain(|(when, _, _)| now.duration_since(*when).unwrap_or_default() <= AGE);
+        items.extend(first);
         Ok(items)
     }
 
@@ -95,7 +98,10 @@ impl Book {
         // Keep a durable copy before replacing the live note. A failed replacement
         // must never advance retention or displace a previously saved version.
         let dir = self.history_dir(&previous.id, true)?.ok_or(FfError::InputChanged)?;
-        let snapshot = write_file(&dir, &format!("snapshot-{}.md", ff_jobs::id()), &old, None)?;
+        let foreign = previous.revision.starts_with("import-");
+        let first = foreign && !dir.join(format!("snapshot-{FIRST}.md")).try_exists()?;
+        let key = if first { FIRST.to_owned() } else { ff_jobs::id() };
+        let snapshot = write_file(&dir, &format!("snapshot-{key}.md"), &old, None)?;
         let staged = Identity::of_file(&open_regular(&snapshot)?)?;
         match write_file(&self.folder, name, bytes, Some(identity)) {
             Ok(saved) => {

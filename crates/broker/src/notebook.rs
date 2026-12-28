@@ -1,9 +1,12 @@
 //! Markdown in one user-chosen folder. Only IDs and relative references to pasted pictures leave the broker.
+mod facts;
 mod import;
 mod preferences;
+mod relink;
 mod versions;
 use crate::{settings, store::to_json, Broker, Reply};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
+use facts::{glance, hit, Fact};
 use ff_core::{recipe::Conflict, FfError, NoteFile, Result};
 use ff_export::{publish::place, Identity, Outcome};
 use serde::{Deserialize, Serialize};
@@ -14,7 +17,7 @@ use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
     sync::Mutex,
-    time::UNIX_EPOCH,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use ts_rs::TS;
 
@@ -72,6 +75,16 @@ pub enum NotebookAsk {
     Read {
         id: String,
     },
+    /// Several notes at once, as many of the first ones as fit in one answer.
+    ReadMany {
+        ids: Vec<String>,
+    },
+    /// Gives links that name a note its new title.
+    Relink {
+        id: String,
+        from: String,
+        to: String,
+    },
     Save {
         note: ff_core::NoteFile,
         #[ts(optional)]
@@ -96,46 +109,26 @@ struct Entry {
     preview: NoteFile,
     search: String,
     deleted: bool,
+    fact: Option<Fact>,
+    /// The file as it was read. Nothing when it had only just changed, as a second change could then look the same.
+    file: Option<Identity>,
 }
 impl Entry {
-    fn from_note(note: &NoteFile, deleted: bool) -> Self {
+    fn from_note(note: &NoteFile, deleted: bool, identity: &Identity) -> Self {
+        let settled = identity
+            .modified()
+            .and_then(|t| SystemTime::now().duration_since(t).ok())
+            .is_some_and(|age| age > Duration::from_secs(2));
         let mut preview = note.clone();
         preview.text = glance(&note.title, &note.text);
         Self {
             preview,
             search: format!("{}\n{}\n{}", note.title, note.tags.join("\n"), note.text).to_lowercase(),
             deleted,
+            fact: Fact::of(note),
+            file: settled.then(|| identity.clone()),
         }
     }
-}
-/// The first line that says more than the title does, without the Markdown signs around its words.
-fn glance(title: &str, text: &str) -> String {
-    let mut first = String::new();
-    for line in text.lines() {
-        let line = line.trim().trim_start_matches(['#', '>']).trim_start();
-        let line = ["- ", "* ", "+ "]
-            .iter()
-            .find_map(|m| line.strip_prefix(m))
-            .unwrap_or(line);
-        let line = ["[ ] ", "[x] ", "[X] "]
-            .iter()
-            .find_map(|m| line.strip_prefix(m))
-            .unwrap_or(line);
-        // The cut comes first, so that a line of many megabytes costs no more than a short one.
-        let words: String = line.chars().take(200).collect();
-        let words = words.replace("**", "").replace("[[", "").replace("]]", "");
-        let words = words.replace(['*', '`', '|'], " ");
-        let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
-        if !words.chars().any(char::is_alphanumeric) {
-            continue;
-        }
-        let words: String = words.chars().take(160).collect();
-        if words != title.trim() {
-            return words;
-        }
-        first = words;
-    }
-    first
 }
 struct Book {
     cache: HashMap<String, Entry>,
@@ -144,6 +137,7 @@ struct Book {
     undo: Option<import::Undo>,
     folder: PathBuf,
     index: HashMap<String, (PathBuf, u64)>,
+    unread: usize,
 }
 
 #[derive(Default, Serialize)]
@@ -152,6 +146,33 @@ struct Listing {
     folder_name: String,
     notes: Vec<NoteFile>,
     deleted: Vec<NoteFile>,
+    /// What else the list shows, by the note's id.
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    facts: HashMap<String, Fact>,
+    /// Files that cannot be shown, for example because they are no text or a copy with the same id.
+    #[serde(skip_serializing_if = "none")]
+    unread: usize,
+}
+fn none(n: &usize) -> bool {
+    *n == 0
+}
+impl Listing {
+    fn add(&mut self, entry: &Entry) {
+        if let Some(fact) = &entry.fact {
+            self.facts.insert(entry.preview.id.clone(), fact.clone());
+        }
+        let group = if entry.deleted {
+            &mut self.deleted
+        } else {
+            &mut self.notes
+        };
+        group.push(entry.preview.clone());
+    }
+    fn sort(&mut self) {
+        for group in [&mut self.notes, &mut self.deleted] {
+            group.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.id.cmp(&b.id)));
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -195,12 +216,48 @@ fn encoded(note: &NoteFile) -> Result<Vec<u8>> {
     header.check()?;
     // A JSON object is also a YAML flow mapping, so newlines and punctuation in titles stay quoted.
     let fields = serde_json::to_string(&header).map_err(|_| FfError::invalid("Check this note's title and tags."))?;
-    let mut text = format!("---\nnote: {fields}\n---\n");
+    let end = if note
+        .text
+        .split_inclusive('\n')
+        .next()
+        .is_some_and(|l| l.ends_with("\r\n"))
+    {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let (mut text, rest) = match properties(&note.text) {
+        // Another program keeps its own lines at the top. Ours stands among them, so that they stay what they are.
+        Some(at) => (format!("---{end}note: {fields}{end}"), &note.text[at..]),
+        None => (format!("---{end}note: {fields}{end}---{end}"), note.text.as_str()),
+    };
     if text.len() > HEADER {
         return Err(FfError::invalid("Keep the title, tags and links within 64 KiB."));
     }
-    text.push_str(&note.text);
+    text.push_str(rest);
     Ok(text.into_bytes())
+}
+
+/// Where the lines of another program's header start, when the text has one that ours can be part of.
+fn properties(text: &str) -> Option<usize> {
+    let mut lines = text.split_inclusive('\n');
+    let bare = |line: &str| line.trim_end_matches('\n').trim_end_matches('\r').to_owned();
+    let first = lines.next()?;
+    if bare(first) != "---" || !first.ends_with('\n') {
+        return None;
+    }
+    let mut any = false;
+    for line in lines {
+        let line = bare(line);
+        if line == "---" {
+            return any.then_some(first.len());
+        }
+        if line.starts_with("note:") {
+            return None;
+        }
+        any = true;
+    }
+    None
 }
 
 fn stamp(value: impl Hash) -> u64 {
@@ -212,18 +269,27 @@ fn stamp(value: impl Hash) -> u64 {
 /// Read only our small header. The rest passes through as plain text, including any Markdown syntax.
 fn parse(path: &Path, identity: &Identity, text: &str) -> Result<NoteFile> {
     let bad = || FfError::invalid("Check the header at the top of this note.");
-    let mut lines = text.splitn(4, '\n');
-    let first = lines.next().unwrap_or_default().trim_end_matches('\r');
+    let mut lines = text.splitn(3, '\n');
+    let first = lines.next().unwrap_or_default();
     let second = lines.next().unwrap_or_default().trim_end_matches('\r');
-    let stored = first == "---" && second.starts_with("note: {\"id\":");
+    let stored = first.trim_end_matches('\r') == "---" && second.starts_with("note: {\"id\":");
     let (mut header, body) = if stored {
         let raw = &second["note: ".len()..];
-        if raw.len() > HEADER || lines.next().unwrap_or_default().trim_end_matches('\r') != "---" {
+        if raw.len() > HEADER {
             return Err(bad());
         }
+        let rest = lines.next().unwrap_or_default();
+        let (third, body) = rest.split_once('\n').unwrap_or((rest, ""));
+        let body = if third.trim_end_matches('\r') == "---" {
+            body.to_owned()
+        } else {
+            let body = format!("{first}\n{rest}");
+            properties(&body).ok_or_else(bad)?;
+            body
+        };
         let header: Header = serde_json::from_str(raw).map_err(|_| bad())?;
         header.check()?;
-        (header, lines.next().unwrap_or_default())
+        (header, body)
     } else {
         let title = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         let id = match identity.file_key() {
@@ -238,7 +304,7 @@ fn parse(path: &Path, identity: &Identity, text: &str) -> Result<NoteFile> {
                 pinned: false,
                 links: vec![],
             },
-            text,
+            text.to_owned(),
         )
     };
     if body.len() > BODY {
@@ -260,7 +326,7 @@ fn parse(path: &Path, identity: &Identity, text: &str) -> Result<NoteFile> {
         tags: header.tags,
         pinned: header.pinned,
         links: header.links,
-        text: body.to_owned(),
+        text: body,
         revision,
         modified,
     })
@@ -418,6 +484,7 @@ impl Book {
             preview: None,
             undo: None,
             index: HashMap::new(),
+            unread: 0,
         }
     }
 
@@ -437,69 +504,107 @@ impl Book {
         };
         // Explicit List always notices external edits. Expire the search
         // snapshot while typing so an outside change cannot stay hidden indefinitely.
-        if !query.is_empty() && self.refreshed.is_some_and(|t| t.elapsed().as_secs() < 30) {
-            for entry in self.cache.values().filter(|e| e.search.contains(&query)) {
-                let group = if entry.deleted {
-                    &mut results.deleted
-                } else {
-                    &mut results.notes
-                };
-                group.push(entry.preview.clone());
-            }
-            for group in [&mut results.notes, &mut results.deleted] {
-                group.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.id.cmp(&b.id)));
-            }
-            return Ok(results);
+        if query.is_empty() || !self.refreshed.is_some_and(|t| t.elapsed().as_secs() < 30) {
+            self.unread = self.scan()?;
         }
-        self.refreshed = None;
-        let mut cache = HashMap::new();
-        let mut index = HashMap::new();
-        let mut size = 0;
-        for (dir, group) in [
-            (&self.folder, &mut results.notes),
-            (&self.folder.join("Deleted"), &mut results.deleted),
-        ] {
-            if dir != &self.folder && !dir.try_exists()? {
+        for entry in self.cache.values().filter(|e| e.search.contains(&query)) {
+            results.add(entry);
+        }
+        results.unread = self.unread;
+        results.sort();
+        if !query.is_empty() {
+            self.mark(&mut results, &query);
+        }
+        Ok(results)
+    }
+
+    /// Shows for the first hits where the words are. Reading stops early, so that huge notes cannot hold up a search.
+    fn mark(&self, results: &mut Listing, query: &str) {
+        let mut left = 8 << 20;
+        for note in results.notes.iter().chain(&results.deleted).take(160) {
+            let Some((path, size)) = self.index.get(&note.id) else {
+                continue;
+            };
+            if *size > left {
                 continue;
             }
-            check_folder(dir)?;
-            for item in fs::read_dir(dir)? {
+            left -= size;
+            if let Some(words) = read_note(path).ok().and_then(|(_, n)| hit(&n.text, query)) {
+                results.facts.entry(note.id.clone()).or_default().hit = Some(words);
+            }
+        }
+    }
+
+    /// Reads what changed since the last time. Gives the number of files that cannot be shown.
+    fn scan(&mut self) -> Result<usize> {
+        self.refreshed = None;
+        let mut old = std::mem::take(&mut self.cache);
+        let known: HashMap<PathBuf, String> = std::mem::take(&mut self.index)
+            .into_iter()
+            .map(|(id, (path, _))| (path, id))
+            .collect();
+        let mut index: HashMap<String, (PathBuf, u64)> = HashMap::new();
+        let mut cache = HashMap::new();
+        let (mut size, mut files, mut unread) = (0, 0, 0);
+        for dir in [self.folder.clone(), self.folder.join("Deleted")] {
+            let deleted = dir != self.folder;
+            if deleted && !dir.try_exists()? {
+                continue;
+            }
+            check_folder(&dir)?;
+            for item in fs::read_dir(&dir)? {
                 let item = item?;
                 let path = item.path();
                 if !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("md")) || !item.file_type()?.is_file() {
                     continue;
                 }
-                let len = item.metadata()?.len();
+                let Ok(len) = item.metadata().map(|m| m.len()) else {
+                    continue;
+                };
                 if item.file_name().to_string_lossy().starts_with('.') && recovery_id(&path, len).is_none() {
                     continue;
                 }
                 size += len.min((HEADER + BODY + 1) as u64);
-                if index.len() >= NOTES || size > BOOK_BYTES {
+                files += 1;
+                if files > NOTES || size > BOOK_BYTES {
                     return Err(FfError::invalid(
                         "Use a notebook of at most 20,000 notes and 128 MiB of Markdown.",
                     ));
                 }
-                let (_, mut note) = read_note(&path)?;
-                if index.insert(note.id.clone(), (path, len)).is_some() {
-                    return Err(FfError::invalid(
-                        "Two notes share an identifier. Check the copied note's header.",
-                    ));
+                let same = known.get(&path).filter(|id| {
+                    old.get(*id)
+                        .and_then(|e| e.file.as_ref())
+                        .is_some_and(|before| Identity::of(&path).is_ok_and(|now| now == *before))
+                });
+                let entry = match same.and_then(|id| old.remove(id)) {
+                    Some(entry) => entry,
+                    // A file that is being replaced at this moment can be read right after.
+                    None => match read_note(&path).or_else(|_| read_note(&path)) {
+                        Ok((identity, note)) => Entry::from_note(&note, deleted, &identity),
+                        Err(_) => {
+                            unread += 1;
+                            continue;
+                        }
+                    },
+                };
+                let id = entry.preview.id.clone();
+                if let Some((other, _)) = index.get(&id) {
+                    unread += 1;
+                    // Of a note and its copy, the one that was open before stays, and otherwise the one with the shorter name.
+                    let was = |p: &Path| known.get(p).is_some_and(|k| *k == id);
+                    let order = |p: &Path| (!was(p), p.as_os_str().len(), p.to_owned());
+                    if order(other) <= order(&path) {
+                        continue;
+                    }
                 }
-                let record = Entry::from_note(&note, dir != &self.folder);
-                let found = record.search.contains(&query);
-                note = record.preview.clone();
-                cache.insert(note.id.clone(), record);
-                if !found {
-                    continue;
-                }
-                group.push(note);
+                index.insert(id.clone(), (path, len));
+                cache.insert(id, entry);
             }
-            group.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.id.cmp(&b.id)));
         }
         self.cache = cache;
-        self.refreshed = Some(std::time::Instant::now());
         self.index = index;
-        Ok(results)
+        self.refreshed = Some(std::time::Instant::now());
+        Ok(unread)
     }
 
     fn current(&self, id: &str) -> Result<(PathBuf, Identity, NoteFile)> {
@@ -512,11 +617,27 @@ impl Book {
         Ok((path.clone(), identity, note))
     }
 
+    fn read_many(&self, ids: &[String]) -> Result<Vec<NoteFile>> {
+        if ids.len() > 500 {
+            return Err(FfError::invalid("Ask for fewer notes at once."));
+        }
+        let (mut notes, mut size) = (vec![], 0);
+        for id in ids {
+            let note = self.current(id)?.2;
+            size += note.text.len();
+            notes.push(note);
+            if size > 4 << 20 {
+                break;
+            }
+        }
+        Ok(notes)
+    }
+
     fn remember(&mut self, path: PathBuf) -> Result<NoteFile> {
         let (identity, note) = read_note(&path)?;
         self.cache.insert(
             note.id.clone(),
-            Entry::from_note(&note, path.parent() != Some(&self.folder)),
+            Entry::from_note(&note, path.parent() != Some(&self.folder), &identity),
         );
         self.index.insert(note.id.clone(), (path, identity.len));
         Ok(note)
@@ -534,8 +655,7 @@ impl Book {
             if old.revision != note.revision || path.parent() != Some(&self.folder) {
                 return Err(FfError::InputChanged);
             }
-            // An existing Markdown file is a source, never an implicit replacement grant.
-            (!old.revision.starts_with("import-")).then_some((path, identity, old))
+            Some((path, identity, old))
         };
         if previous.is_none() {
             note.id = ff_jobs::id();
@@ -680,6 +800,8 @@ impl Broker {
             NotebookAsk::List {} => to_json(book.list("")?),
             NotebookAsk::Search { query } => to_json(book.list(&query)?),
             NotebookAsk::Read { id } => to_json(book.current(&id)?.2),
+            NotebookAsk::ReadMany { ids } => to_json(book.read_many(&ids)?),
+            NotebookAsk::Relink { id, from, to } => to_json(book.relink(&id, &from, &to)?),
             NotebookAsk::Save { note, session } => {
                 let saved = book.save(note)?;
                 drop(active);
@@ -693,29 +815,5 @@ impl Broker {
             NotebookAsk::Asset { data } => to_json(asset(&book.folder, &data)?),
             NotebookAsk::Image { reference } => to_json(image_data(&book.folder, &reference)?),
         }
-    }
-}
-
-#[cfg(test)]
-mod glance_tests {
-    use super::glance;
-
-    #[test]
-    fn a_note_is_known_by_its_first_line_after_the_title() {
-        for (title, text, want) in [
-            (
-                "Garden",
-                "# Garden\n\nWhat to do *before* spring.",
-                "What to do before spring.",
-            ),
-            ("Garden", "# Garden\n", "Garden"),
-            ("Shopping", "- [ ] **Milk** and [[Bread]]", "Milk and Bread"),
-            ("Hours", "| --- | ---: |\n| Work | 6 |", "Work 6"),
-            ("Mine", "snake_case stays", "snake_case stays"),
-            ("Empty", "\n---\n", ""),
-        ] {
-            assert_eq!(glance(title, text), want);
-        }
-        assert_eq!(glance("", &"ż".repeat(5_000_000)).chars().count(), 160);
     }
 }

@@ -3,7 +3,6 @@
 use super::*;
 use ff_core::protocol::{Answer, Ask};
 use serde_json::{json, Value};
-use std::time::Duration;
 
 #[derive(Deserialize)]
 struct Draft {
