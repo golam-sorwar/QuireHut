@@ -37,6 +37,8 @@ env:
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_PROFILE_TEST_DEBUG: "0"
   CARGO_INCREMENTAL: "0"
+  # The app supports macOS 12.0 (minimumSystemVersion). A newer runner image must not raise that floor.
+  MACOSX_DEPLOYMENT_TARGET: "12.0"
 # Only a run started by hand on main saves caches. Everything else reads them, so a
 # pull request takes no space from the entries that main and the releases need.
 jobs:
@@ -75,7 +77,7 @@ jobs:
       site: ${{ steps.paths.outputs.site }}
       packages: ${{ steps.paths.outputs.packages }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           # A pull request checkout is the merge commit and its two parents.
@@ -138,16 +140,16 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: pnpm/action-setup@v6
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with: { version: 12 }
       # This action always saves what it did not find, so it looks after the packages on main alone.
       # Other runs read the same entry with the two steps below.
       - &node
         id: node
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
           cache: ${{ github.ref == 'refs/heads/main' && 'pnpm' || '' }}
@@ -163,7 +165,7 @@ jobs:
         name: Read the pnpm packages of main
         id: packages
         if: github.ref != 'refs/heads/main'
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.store.outputs.path }}
           key: node-cache-${{ runner.os }}-${{ runner.arch == 'ARM64' && 'arm64' || 'x64' }}-pnpm-${{ hashFiles('apps/desktop/pnpm-lock.yaml') }}
@@ -192,7 +194,7 @@ jobs:
           tar -cf "$RUNNER_TEMP/frontend.tar" -C apps/desktop dist
           echo "name=frontend-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
           echo "digest=$(sha256sum "$RUNNER_TEMP/frontend.tar" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: needs.scope.outputs.route != 'mac' && needs.scope.outputs.route != 'frontend-tests'
         with:
           name: ${{ steps.bundle.outputs.name }}
@@ -214,16 +216,32 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-24.04, features: --features ff-worker/heif }
-          - { os: windows-2022, features: '' }
-    runs-on: ${{ matrix.os }}
+          - { os: ubuntu-24.04, fallback_os: ubuntu-26.04, features: --features ff-worker/heif }
+          - { os: windows-2022, fallback_os: windows-2025, features: '' }
+    # The name stays the one the publication gate requires, although the matrix now also names the fallback.
+    name: lint (${{ matrix.os }}${{ matrix.features && format(', {0}', matrix.features) || '' }})
+    runs-on: ${{ github.run_attempt == '1' && matrix.os || matrix.fallback_os }}
     defaults:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # env.ImageOS is not a workflow variable. The runner sets it, so a step copies it before any cache key uses it.
+      - &runner-image
+        name: Record the runner image
+        shell: bash
+        run: |
+          echo "ImageOS=${ImageOS:-unknown}" >> "$GITHUB_ENV"
+          {
+            echo "### Runner image"
+            echo "- ImageOS: \`${ImageOS:-unknown}\`"
+            echo "- RUNNER_OS: \`${RUNNER_OS:-}\`"
+            echo "- RUNNER_ARCH: \`${RUNNER_ARCH:-}\`"
+            echo "- run_attempt: \`${GITHUB_RUN_ATTEMPT}\`"
+            echo "- matrix.os: \`${{ matrix.os }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
       - run: rustup toolchain install 1.100.1 --profile minimal --component clippy
       # Cargo 1.100 groups artifacts by package. Keep the third-party ff crate while
       # excluding workspace packages that the cache action could mistake for ff-<hash>.
@@ -232,7 +250,7 @@ jobs:
         if: github.job == 'test' || runner.os == 'Windows'
         id: rust
         with:
-          shared-key: ci-${{ github.job }}-${{ matrix.os }}-${{ matrix.os == 'ubuntu-24.04' && 'heif' || 'base' }}-${{ needs.scope.outputs.profile }}
+          shared-key: ci-${{ github.job }}-${{ matrix.os }}-${{ env.ImageOS || matrix.os }}-${{ matrix.os == 'ubuntu-24.04' && 'heif' || 'base' }}-${{ needs.scope.outputs.profile }}
           cache-bin: false
           cache-targets: false
           cache-directories: |
@@ -274,46 +292,46 @@ jobs:
       # the entry of Windows. The tests read the other two media engines.
       - name: Keep the media engine for Windows in use
         if: runner.os == 'Linux' && github.ref == 'refs/heads/main' && !cancelled()
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: vendor/ffmpeg
-          key: &media-windows media-windows-x64-${{ hashFiles('scripts/ffmpeg.mjs', 'packaging/engines.json') }}
+          key: &media-windows media-windows-x64-ubuntu24-${{ hashFiles('scripts/ffmpeg.mjs', 'packaging/engines.json') }}
       - name: Keep the media engine for Intel Macs in use
         if: runner.os == 'Linux' && github.ref == 'refs/heads/main' && !cancelled()
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: vendor/ffmpeg
-          key: &media-intel media-macos-intel-${{ hashFiles('scripts/ffmpeg.mjs', 'packaging/engines.json') }}
+          key: &media-intel media-macos-intel-macos15-${{ hashFiles('scripts/ffmpeg.mjs', 'packaging/engines.json') }}
       - name: Keep the OCR engine for Linux in use
         if: runner.os == 'Linux' && github.ref == 'refs/heads/main' && !cancelled()
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: &ocr-files |
             vendor/tesseract/.built
             vendor/tesseract/quirehut-tesseract*
             vendor/tesseract/LICENSE-*
-          key: &ocr-linux ocr-ubuntu-24.04-${{ needs.scope.outputs.ocr }}-${{ hashFiles('scripts/tesseract.mjs') }}
+          key: &ocr-linux ocr-ubuntu-24.04-ubuntu24-${{ needs.scope.outputs.ocr }}-${{ hashFiles('scripts/tesseract.mjs') }}
       - name: Keep the OCR engine for Apple silicon in use
         if: runner.os == 'Linux' && github.ref == 'refs/heads/main' && !cancelled()
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: *ocr-files
-          key: &ocr-mac ocr-macos-15-${{ needs.scope.outputs.ocr }}-${{ hashFiles('scripts/tesseract.mjs') }}
+          key: &ocr-mac ocr-macos-15-macos15-${{ needs.scope.outputs.ocr }}-${{ hashFiles('scripts/tesseract.mjs') }}
       - name: Keep the OCR engine for Intel Macs in use
         if: runner.os == 'Linux' && github.ref == 'refs/heads/main' && !cancelled()
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: *ocr-files
-          key: &ocr-intel ocr-macos-15-intel-${{ needs.scope.outputs.ocr }}-${{ hashFiles('scripts/tesseract.mjs') }}
+          key: &ocr-intel ocr-macos-15-intel-macos15-${{ needs.scope.outputs.ocr }}-${{ hashFiles('scripts/tesseract.mjs') }}
       - name: Keep the OCR engine for Windows in use
         if: runner.os == 'Windows' && github.ref == 'refs/heads/main' && !cancelled()
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: *ocr-files
-          key: &ocr-windows ocr-windows-2022-${{ needs.scope.outputs.ocr }}-${{ hashFiles('scripts/tesseract.mjs') }}
+          key: &ocr-windows ocr-windows-2022-win22-${{ needs.scope.outputs.ocr }}-${{ hashFiles('scripts/tesseract.mjs') }}
       - name: Keep the languages and models in use
         if: runner.os == 'Linux' && github.ref == 'refs/heads/main' && !cancelled()
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           enableCrossOsArchive: true
           path: |
@@ -322,11 +340,11 @@ jobs:
           key: &data model-data-${{ needs.scope.outputs.data }}-${{ hashFiles('scripts/setup.mjs', 'scripts/languages.mjs', 'scripts/models.mjs', 'crates/core/src/languages.rs', 'crates/core/assets/languages.tsv', 'crates/core/assets/component*') }}
       - name: Keep the tools for Intel Macs in use
         if: runner.os == 'Linux' && github.ref == 'refs/heads/main' && !cancelled()
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           # The folder on the Mac, because the path is a part of what identifies the entry.
           path: /Users/runner/work/_temp/quirehut-tools/bin
-          key: &tools mac-tools-macos-15-intel-${{ hashFiles('scripts/mac-build-tools.sh') }}
+          key: &tools mac-tools-macos-15-intel-macos15-${{ hashFiles('scripts/mac-build-tools.sh') }}
       - &times
         name: Write build times
         if: always()
@@ -340,13 +358,30 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, windows-2022]
-    runs-on: ${{ matrix.os }}
+        include:
+          - { os: macos-15, fallback_os: macos-26 }
+          - { os: windows-2022, fallback_os: windows-2025 }
+    name: frontend (${{ matrix.os }})
+    runs-on: ${{ github.run_attempt == '1' && matrix.os || matrix.fallback_os }}
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
-      - uses: pnpm/action-setup@v6
+      # env.ImageOS is not a workflow variable. The runner sets it, so a step copies it before any cache key uses it.
+      - &runner-image
+        name: Record the runner image
+        shell: bash
+        run: |
+          echo "ImageOS=${ImageOS:-unknown}" >> "$GITHUB_ENV"
+          {
+            echo "### Runner image"
+            echo "- ImageOS: \`${ImageOS:-unknown}\`"
+            echo "- RUNNER_OS: \`${RUNNER_OS:-}\`"
+            echo "- RUNNER_ARCH: \`${RUNNER_ARCH:-}\`"
+            echo "- run_attempt: \`${GITHUB_RUN_ATTEMPT}\`"
+            echo "- matrix.os: \`${{ matrix.os }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with: { version: 12 }
       - *node
       - *pnpm-store
@@ -364,27 +399,29 @@ jobs:
         include: >-
           ${{ fromJSON(
             needs.scope.outputs.route == 'mac' &&
-              '[{"os":"macos-15","heif":false,"media":"macos-apple-silicon"}]' ||
+              '[{"os":"macos-15","fallback_os":"macos-26","heif":false,"media":"macos-apple-silicon"}]' ||
             needs.scope.outputs.route == 'frontend' &&
-              '[{"os":"ubuntu-24.04","heif":true,"media":"linux-x64"}]' ||
-              '[{"os":"ubuntu-24.04","heif":true,"media":"linux-x64"},{"os":"macos-15","heif":false,"media":"macos-apple-silicon"},{"os":"windows-2022","heif":false}]'
+              '[{"os":"ubuntu-24.04","fallback_os":"ubuntu-26.04","heif":true,"media":"linux-x64"}]' ||
+              '[{"os":"ubuntu-24.04","fallback_os":"ubuntu-26.04","heif":true,"media":"linux-x64"},{"os":"macos-15","fallback_os":"macos-26","heif":false,"media":"macos-apple-silicon"},{"os":"windows-2022","fallback_os":"windows-2025","heif":false}]'
           ) }}
-    runs-on: ${{ matrix.os }}
+    name: test (${{ matrix.os }}, ${{ matrix.heif }}${{ matrix.media && format(', {0}', matrix.media) || '' }})
+    runs-on: ${{ github.run_attempt == '1' && matrix.os || matrix.fallback_os }}
     env:
       FEATURES: ${{ matrix.heif && '--features ff-worker/heif' || '' }}
     defaults:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: pnpm/action-setup@v6
+      - *runner-image
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with: { version: 12 }
       - *node
       - *pnpm-store
       - *pnpm-packages
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
       - run: rustup toolchain install 1.100.1 --profile minimal ${{ runner.os == 'macOS' && '--component clippy' || '' }}
@@ -399,10 +436,10 @@ jobs:
       - name: Read the nextest archive
         id: nextest
         if: needs.scope.outputs.packages != 'none'
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/nextest.tar.gz
-          key: nextest-${{ runner.os }}-${{ runner.arch }}-${{ env.NEXTEST_VERSION }}
+          key: nextest-${{ runner.os }}-${{ runner.arch }}-${{ env.ImageOS || matrix.os }}-${{ env.NEXTEST_VERSION }}
       - name: Test runner
         if: needs.scope.outputs.packages != 'none'
         run: |
@@ -428,7 +465,7 @@ jobs:
           echo "NEXTEST_BIN=$runner" >> "$GITHUB_ENV"
       - name: Save the nextest archive
         if: github.ref == 'refs/heads/main' && steps.nextest.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/nextest.tar.gz
           key: ${{ steps.nextest.outputs.cache-primary-key }}
@@ -499,15 +536,15 @@ jobs:
       - if: matrix.media
         name: The media engine, unless it was built before
         id: media
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: vendor/ffmpeg
-          key: media-${{ matrix.media }}-${{ hashFiles('scripts/ffmpeg.mjs', 'packaging/engines.json') }}
+          key: media-${{ matrix.media }}-${{ env.ImageOS || matrix.os }}-${{ hashFiles('scripts/ffmpeg.mjs', 'packaging/engines.json') }}
       - if: matrix.media
         run: node scripts/ffmpeg.mjs && echo "FF_NEEDS_MEDIA=1" >> "$GITHUB_ENV"
       - name: Keep the engine build log after a failure
         if: failure()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: engine-log-${{ matrix.os }}-${{ github.run_attempt }}
           path: vendor/logs/
@@ -515,7 +552,7 @@ jobs:
           retention-days: 7
       - name: Save the media engine
         if: matrix.media && github.ref == 'refs/heads/main' && steps.media.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: vendor/ffmpeg
           key: ${{ steps.media.outputs.cache-primary-key }}
@@ -524,7 +561,7 @@ jobs:
         working-directory: apps/desktop
       # Compared for one commit, Linux and Mac built the same files. Windows was not compared and builds its own page.
       - if: runner.os != 'Windows' && needs.preflight.outputs.frontend != ''
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ needs.preflight.outputs.frontend }}
           path: ${{ runner.temp }}
@@ -657,7 +694,7 @@ jobs:
       - name: Browser for complete workflows, unless it was kept before
         id: browser
         if: runner.os == 'Linux'
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ env.PLAYWRIGHT_VERSION }}
@@ -670,7 +707,7 @@ jobs:
           NODE_PATH="$(npm root --global)" node tests/ui/scrolling.mjs
       - name: Save the browser
         if: runner.os == 'Linux' && github.ref == 'refs/heads/main' && steps.browser.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ms-playwright
           key: ${{ steps.browser.outputs.cache-primary-key }}
@@ -787,7 +824,7 @@ jobs:
       actions: write
     steps:
       - &cleaner
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 1
         continue-on-error: true
         with:
@@ -815,16 +852,24 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           EXPECTED_RUST: |
-            v0-rust-ci-lint-windows-2022-base-${{ needs.scope.outputs.profile }}-
-            v0-rust-ci-test-ubuntu-24.04-heif-${{ needs.scope.outputs.profile }}-
-            v0-rust-ci-test-macos-15-base-${{ needs.scope.outputs.profile }}-
-            v0-rust-ci-test-windows-2022-base-${{ needs.scope.outputs.profile }}-
-            v0-rust-linux-x64-build-
-            v0-rust-windows-x64-build-
-            v0-rust-macos-apple-silicon-build-
-            v0-rust-macos-intel-build-
-          EXPECTED_MEDIA_LINUX: media-linux-x64-${{ hashFiles('scripts/ffmpeg.mjs', 'packaging/engines.json') }}
-          EXPECTED_MEDIA_MAC: media-macos-apple-silicon-${{ hashFiles('scripts/ffmpeg.mjs', 'packaging/engines.json') }}
+            v0-rust-ci-lint-windows-2022-win22-base-${{ needs.scope.outputs.profile }}-
+            v0-rust-ci-lint-windows-2022-win25-base-${{ needs.scope.outputs.profile }}-
+            v0-rust-ci-test-ubuntu-24.04-ubuntu24-heif-${{ needs.scope.outputs.profile }}-
+            v0-rust-ci-test-ubuntu-24.04-ubuntu26-heif-${{ needs.scope.outputs.profile }}-
+            v0-rust-ci-test-macos-15-macos15-base-${{ needs.scope.outputs.profile }}-
+            v0-rust-ci-test-macos-15-macos26-base-${{ needs.scope.outputs.profile }}-
+            v0-rust-ci-test-windows-2022-win22-base-${{ needs.scope.outputs.profile }}-
+            v0-rust-ci-test-windows-2022-win25-base-${{ needs.scope.outputs.profile }}-
+            v0-rust-linux-x64-build-ubuntu24-
+            v0-rust-linux-x64-build-ubuntu26-
+            v0-rust-windows-x64-build-win22-
+            v0-rust-windows-x64-build-win25-
+            v0-rust-macos-apple-silicon-build-macos15-
+            v0-rust-macos-apple-silicon-build-macos26-
+            v0-rust-macos-intel-build-macos15-
+            v0-rust-macos-intel-build-macos26-
+          EXPECTED_MEDIA_LINUX: media-linux-x64-ubuntu24-${{ hashFiles('scripts/ffmpeg.mjs', 'packaging/engines.json') }}
+          EXPECTED_MEDIA_MAC: media-macos-apple-silicon-macos15-${{ hashFiles('scripts/ffmpeg.mjs', 'packaging/engines.json') }}
           EXPECTED_MEDIA_INTEL: *media-intel
           EXPECTED_MEDIA_WINDOWS: *media-windows
           EXPECTED_OCR_LINUX: *ocr-linux

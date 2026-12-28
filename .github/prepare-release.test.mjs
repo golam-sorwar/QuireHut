@@ -153,6 +153,7 @@ function fixture() {
       report: () => {},
       checkDraft: () => {},
       planRetry,
+      random: () => 0.5,
       verify: (options) => {
         checks.push(options);
         return state.proof?.(options) ?? { ...evidence, promote_run_attempt: String(runs.find((r) => r.id === 2).run_attempt) };
@@ -585,12 +586,12 @@ test('a full CI run has exactly the jobs that a release requires, in the test of
   const job = (name) => source.split('\n  ' + name + ':\n')[1].split(/\n  [\w-]+:\n/)[0];
   // GitHub puts the values of the matrix behind the name, in their order, and leaves out empty ones.
   const names = (name, rows) => rows.map((row) => name + ' (' + row.filter((value) => value !== '').join(', ') + ')');
-  const lint = [...job('lint').matchAll(/^ +- \{ os: ([^,]+), features: (.*) \}$/gm)].map(([, os, features]) => [
+  const lint = [...job('lint').matchAll(/^ +- \{ os: ([^,]+), fallback_os: [^,]+, features: (.*) \}$/gm)].map(([, os, features]) => [
     os,
     features.replace(/^''$/, ''),
   ]);
   // The last list is the one for every route but the two short ones.
-  const test = JSON.parse([...job('test').matchAll(/'(\[\{.*\}\])'/g)].at(-1)[1]).map((row) => Object.values(row).map(String));
+  const test = JSON.parse([...job('test').matchAll(/'(\[\{.*\}\])'/g)].at(-1)[1]).map((row) => Object.entries(row).filter(([key]) => key !== 'fallback_os').map(([, value]) => String(value)));
   const real = [job('result').match(/^    name: (.+)$/m)[1], 'preflight', ...names('lint', lint), ...names('test', test)];
   ok(job('preflight'));
   deepEqual(requiredJobs('ci').sort(), real.sort());
@@ -946,8 +947,8 @@ test('every list of release jobs is the one of release.yml, and no draft exists 
       .match(/\n    needs: \[(.+)\]\n/)[1]
       .split(', ');
   const real = ['plan', ...needs('draft'), 'draft'].flatMap((job) => {
-    const legs = [...section(job).matchAll(/\n          - \{ os: (\S+), name: (\S+) \}/g)];
-    return legs.length ? legs.map(([, os, name]) => job + ' (' + os + ', ' + name + ')') : [job];
+    const legs = [...section(job).matchAll(/\n          - \{ os: (\S+), fallback_os: (\S+), name: (\S+) \}/g)];
+    return legs.length ? legs.map(([, os, , name]) => job + ' (' + os + ', ' + name + ')') : [job];
   });
   equal(real.filter((name) => name.startsWith('try-')).length, 2);
   // GitHub starts a job only when all it needs has passed, unless its condition asks for the state itself.
@@ -1006,7 +1007,7 @@ test('every list of release jobs is the one of release.yml, and no draft exists 
 test('a trial on main stores every engine and library under the key and paths that a draft reads', () => {
   const builds = ['build', 'build-intel', 'build-windows'];
   const machines = builds.flatMap((job) =>
-    [...section(job).matchAll(/\n          - \{ os: (\S+), name: (\S+) \}/g)].map(([, os, name]) => ({ job, os, name })),
+    [...section(job).matchAll(/\n          - \{ os: (\S+), fallback_os: (\S+), name: (\S+) \}/g)].map(([, os, , name]) => ({ job, os, name })),
   );
   deepEqual(machines.map((m) => m.name).sort(), ['linux-x64', 'macos-apple-silicon', 'macos-intel', 'windows-x64']);
   for (const job of builds.slice(1)) match(section(job), /\n    steps: \*steps/);
@@ -1075,7 +1076,7 @@ test('a trial on main stores every engine and library under the key and paths th
   match(rust, /\n          save-if: \$\{\{ github.ref == 'refs\/heads\/main' \}\}/);
   match(
     rust,
-    /\n          shared-key: \$\{\{ matrix.name == 'macos-intel' && 'macos-intel-build' \|\| '' \}\}\n          key: \$\{\{ matrix.name \}\}/,
+    /\n          shared-key: \$\{\{ matrix.name \}\}-build-\$\{\{ env.ImageOS \|\| matrix.os \}\}/,
   );
   const cleaned = { build: 'caches-build', 'build-intel': 'caches-intel', 'build-windows': 'caches-windows' };
   for (const { job, name } of machines) {
@@ -1270,7 +1271,7 @@ test('a downloaded installer runs again although the upload took its permission,
     [...section('try-linux').matchAll(/uses: actions\/upload-artifact[\s\S]*?\n          name: (\S+)/g)].map((m) => m[1]),
     [],
   );
-  match(section('build'), /- &tried\n        uses: actions\/upload-artifact@v7[\s\S]*?\n          name: tried-/);
+  match(section('build'), /- &tried\n        uses: actions\/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7\.0\.2[\s\S]*?\n          name: tried-/);
 });
 
 // Each reply is a text, or the error that the command gives. Time passes only in pauses and in a hanging request.

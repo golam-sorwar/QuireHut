@@ -91,7 +91,7 @@ test('every job that builds Rust restores its libraries, only main saves them, a
   deepStrictEqual(building, Object.keys(systems));
   const without = [];
   for (const name of building) {
-    const listed = [...jobs[name].matchAll(/\bos"?: ?"?((?:ubuntu|macos|windows)-[\w.-]+)/g)].map((m) => m[1]);
+    const listed = [...jobs[name].matchAll(/(?<!fallback_)\bos"?: ?"?((?:ubuntu|macos|windows)-[\w.-]+)/g)].map((m) => m[1]);
     deepStrictEqual([...new Set(listed)].sort(), [...systems[name]].sort());
     const steps = stepsOf(jobs[name]);
     // One step restores at once and saves at the end of the job.
@@ -105,7 +105,7 @@ test('every job that builds Rust restores its libraries, only main saves them, a
     // The key names the job, the system and the settings, so an entry never serves another job.
     match(
       valueOf(caches[0], 'shared-key'),
-      /^ci-\$\{\{ github\.job \}\}-\$\{\{ matrix\.os \}\}-\$\{\{ matrix\.os == 'ubuntu-24\.04' && 'heif' \|\| 'base' \}\}-\$\{\{ needs\.scope\.outputs\.profile \}\}$/,
+      /^ci-\$\{\{ github\.job \}\}-\$\{\{ matrix\.os \}\}-\$\{\{ env\.ImageOS \|\| matrix\.os \}\}-\$\{\{ matrix\.os == 'ubuntu-24\.04' && 'heif' \|\| 'base' \}\}-\$\{\{ needs\.scope\.outputs\.profile \}\}$/,
     );
     const runs = new Function('github', 'runner', `return ${valueOf(caches[0], 'if') ?? true}`);
     for (const os of systems[name]) if (!runs({ job: name }, { os: systemOf(os) })) without.push(`${name} ${os}`);
@@ -120,7 +120,7 @@ test('one Mac runs the tests and then the complete lints, also when a test faile
     [...lint.matchAll(/^ +- \{ os: ([\w.-]+),/gm)].map((m) => m[1]),
     ['ubuntu-24.04', 'windows-2022'],
   );
-  match(lint, /^    runs-on: \$\{\{ matrix\.os \}\}\n/m);
+  match(lint, /^    runs-on: \$\{\{ github\.run_attempt == '1' && matrix\.os \|\| matrix\.fallback_os \}\}\n/m);
   for (const job of ['scope', 'preflight', 'result', 'caches']) ok(!/runs-on: macos/.test(others[job]), job);
   const steps = stepsOf(tests);
   const command = (step) =>
@@ -243,7 +243,7 @@ test('a failed engine build leaves its log with the run', () => {
   const steps = stepsOf(jobsOf(workflow).test);
   const keep = steps[steps.findIndex((step) => step.includes('run: node scripts/ffmpeg.mjs ')) + 1];
   strictEqual(valueOf(keep, 'if'), 'failure()');
-  match(keep, /uses: actions\/upload-artifact@v7\n/);
+  match(keep, /uses: actions\/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7\.0\.2\n/);
   match(keep, /path: vendor\/logs\/\n/);
   // An earlier step can fail as well, and then there is no log.
   match(keep, /if-no-files-found: ignore\n/);
@@ -309,7 +309,7 @@ test('the entries that only a release needs are read in every run on main, under
     ['model-data-', ['']],
   ])
     for (const name of names) {
-      const key = keys.find((k) => k.startsWith(start + name + (name ? '-${{' : '${{')));
+      const key = keys.find((k) => k.startsWith(start + name + (name ? '-' : '${{')));
       ok(key, start + name);
       for (const call of hashes(key)) ok(known.has(call), call);
     }
@@ -348,7 +348,7 @@ test('CI reads and lists every engine under the key and the path with which the 
       .replaceAll('steps.pins.outputs.', 'needs.scope.outputs.');
   const release = text('release');
   // More than one job can name the same machine.
-  const pairs = new Map([...release.matchAll(/\{ os: ([\w.-]+), name: ([\w-]+) \}/g)].map(([, os, name]) => [name, os]));
+  const pairs = new Map([...release.matchAll(/\{ os: ([\w.-]+), fallback_os: [\w.-]+, name: ([\w-]+) \}/g)].map(([, os, name]) => [name, os]));
   const machines = [...pairs].map(([name, os]) => ({ os, name }));
   deepStrictEqual(machines.map(({ name }) => name).sort(), ['linux-x64', 'macos-apple-silicon', 'macos-intel', 'windows-x64']);
   const stored = new Set();
@@ -363,8 +363,18 @@ test('CI reads and lists every engine under the key and the path with which the 
         steps.find((s) => s.includes(`id: ${id}\n`) && s.includes('actions/cache/restore@')),
         'key',
       );
-    for (const { os, name } of machines)
-      stored.add(describe(release, step, key.replace('${{ matrix.os }}', os).replace('${{ matrix.name }}', name)));
+    for (const { os, name } of machines) {
+      // The Windows media engine is built on Linux, so its entry carries the Linux image.
+      const image = key.includes('media-windows-x64') || (key.includes('media-${{ matrix.name }}') && name === 'windows-x64')
+        ? 'ubuntu24'
+        : { 'ubuntu-24.04': 'ubuntu24', 'macos-15': 'macos15', 'macos-15-intel': 'macos15', 'windows-2022': 'win22' }[os];
+      const resolved = key
+        .replace('${{ matrix.os }}', os)
+        .replace('${{ matrix.name }}', name)
+        .replace("${{ env.ImageOS || 'ubuntu-24.04' }}", 'ubuntu24')
+        .replace('${{ env.ImageOS || matrix.os }}', image);
+      stored.add(describe(release, step, resolved));
+    }
   }
   const reading = Object.values(jobsOf(workflow))
     .flatMap(stepsOf)
@@ -373,7 +383,13 @@ test('CI reads and lists every engine under the key and the path with which the 
     .filter(([, key]) => /^(?:media|ocr|model-data|mac-tools)-/.test(key))
     .flatMap(([step, key]) =>
       key.includes('matrix.media')
-        ? ['linux-x64', 'macos-apple-silicon'].map((name) => [step, key.replace('${{ matrix.media }}', name)])
+        ? [
+            ['linux-x64', 'ubuntu24'],
+            ['macos-apple-silicon', 'macos15'],
+          ].map(([name, image]) => [
+            step,
+            key.replace('${{ matrix.media }}', name).replace('${{ env.ImageOS || matrix.os }}', image),
+          ])
         : [[step, key]],
     );
   strictEqual(reading.length, 10);
@@ -400,13 +416,10 @@ test('CI reads and lists every engine under the key and the path with which the 
     ['build-intel', 'macos-intel'],
   ]) {
     ok(jobsOf(release)[job].includes(`name: ${name} }`), job);
-    ok(rust.includes(`            v0-rust-${name}-build-\n`), name);
+    ok(rust.includes(`            v0-rust-${name}-build-`), name);
     ok(name === 'macos-intel' || `${name}-${job}-`.startsWith(`${name}-build-`));
   }
-  match(
-    release,
-    /shared-key: \$\{\{ matrix\.name == 'macos-intel' && 'macos-intel-build' \|\| '' \}\}\n +key: \$\{\{ matrix\.name \}\}\n/,
-  );
+  match(release, /shared-key: \$\{\{ matrix\.name \}\}-build-\$\{\{ env\.ImageOS \|\| matrix\.os \}\}\n/);
 });
 
 test('the result lists every long step and what the branch has stored', (t) => {
@@ -902,4 +915,117 @@ test('Linux and Mac use the page that was tested, and only after comparing its d
     strictEqual(spawnSync('bash', ['-euo', 'pipefail', '-c', script], { cwd: dir, env }).status === 0, pass, expected);
     strictEqual(existsSync(page), pass, expected);
   }
+});
+
+test('matrix jobs use the primary runner on the first attempt and the same-architecture fallback afterwards', () => {
+  const release = readFileSync('.github/workflows/release.yml', 'utf8');
+  const expression = "runs-on: ${{ github.run_attempt == '1' && matrix.os || matrix.fallback_os }}";
+  const allowed = {
+    'macos-15': 'macos-26',
+    'macos-15-intel': 'macos-26-intel',
+    'ubuntu-24.04': 'ubuntu-26.04',
+    'windows-2022': 'windows-2025',
+  };
+  const arch = {
+    'macos-15': 'arm64',
+    'macos-26': 'arm64',
+    'macos-15-intel': 'x64',
+    'macos-26-intel': 'x64',
+    'ubuntu-24.04': 'x64',
+    'ubuntu-26.04': 'x64',
+    'windows-2022': 'x64',
+    'windows-2025': 'x64',
+  };
+  for (const [file, source] of [['ci', workflow], ['release', release]]) {
+    const pairs = [...source.matchAll(/os: ([\w.-]+), fallback_os: ([\w.-]+)/g)];
+    ok(pairs.length > 0, file);
+    for (const [, os, fallback] of pairs) {
+      strictEqual(allowed[os], fallback, `${file} ${os}`);
+      strictEqual(arch[os], arch[fallback], `${file} ${os}`);
+      ok(!/large|xlarge|macos-14/.test(fallback), fallback);
+    }
+    const matrixRuns = [...source.matchAll(/^    runs-on: \$\{\{.*matrix.*\}\}$/gm)].map((m) => m[0]);
+    ok(matrixRuns.length > 0, file);
+    for (const line of matrixRuns) strictEqual(line, '    ' + expression, file);
+    ok(!source.includes('resolve-macos-runner'), file);
+  }
+});
+
+test('required job names stay the names of main, and fallback images stay out of them', () => {
+  const format = (fmt, ...args) => fmt.replace(/\{(\d+)\}/g, (_, i) => args[Number(i)]);
+  const render = (expr, matrix) => {
+    const js = expr.replace(/\$\{\{(.*?)\}\}/g, (_, e) => '${' + e.trim() + '}');
+    return new Function('matrix', 'format', 'return `' + js + '`')(matrix, format);
+  };
+  const release = readFileSync('.github/workflows/release.yml', 'utf8');
+  const nameOf = (source, job) => source.split('\n  ' + job + ':\n')[1].match(/^    name: (.+)$/m)[1];
+  strictEqual(nameOf(workflow, 'result'), 'CI result');
+  strictEqual(
+    render(nameOf(workflow, 'lint'), { os: 'ubuntu-24.04', features: '--features ff-worker/heif' }),
+    'lint (ubuntu-24.04, --features ff-worker/heif)',
+  );
+  strictEqual(render(nameOf(workflow, 'lint'), { os: 'windows-2022', features: '' }), 'lint (windows-2022)');
+  strictEqual(render(nameOf(workflow, 'frontend'), { os: 'macos-15' }), 'frontend (macos-15)');
+  strictEqual(
+    render(nameOf(workflow, 'test'), { os: 'macos-15', heif: false, media: 'macos-apple-silicon' }),
+    'test (macos-15, false, macos-apple-silicon)',
+  );
+  strictEqual(render(nameOf(workflow, 'test'), { os: 'windows-2022', heif: false }), 'test (windows-2022, false)');
+  strictEqual(
+    render(nameOf(workflow, 'test'), { os: 'ubuntu-24.04', heif: true, media: 'linux-x64' }),
+    'test (ubuntu-24.04, true, linux-x64)',
+  );
+  for (const [job, os, name, expected] of [
+    ['build', 'ubuntu-24.04', 'linux-x64', 'build (ubuntu-24.04, linux-x64)'],
+    ['build', 'macos-15', 'macos-apple-silicon', 'build (macos-15, macos-apple-silicon)'],
+    ['build-intel', 'macos-15-intel', 'macos-intel', 'build-intel (macos-15-intel, macos-intel)'],
+    ['build-windows', 'windows-2022', 'windows-x64', 'build-windows (windows-2022, windows-x64)'],
+    ['try-linux', 'ubuntu-24.04', 'linux-x64', 'try-linux (ubuntu-24.04, linux-x64)'],
+    ['try-windows', 'windows-2022', 'windows-x64', 'try-windows (windows-2022, windows-x64)'],
+  ])
+    strictEqual(render(nameOf(release, job), { os, name }), expected);
+});
+
+test('cache keys include the runtime image, cleanup lists both images, and the macOS floor stays 12.0', () => {
+  const release = readFileSync('.github/workflows/release.yml', 'utf8');
+  match(workflow, /shared-key: ci-\$\{\{ github\.job \}\}-\$\{\{ matrix\.os \}\}-\$\{\{ env\.ImageOS \|\| matrix\.os \}\}/);
+  match(workflow, /key: nextest-\$\{\{ runner\.os \}\}-\$\{\{ runner\.arch \}\}-\$\{\{ env\.ImageOS \|\| matrix\.os \}\}/);
+  match(workflow, /key: media-\$\{\{ matrix\.media \}\}-\$\{\{ env\.ImageOS \|\| matrix\.os \}\}/);
+  match(release, /shared-key: \$\{\{ matrix\.name \}\}-build-\$\{\{ env\.ImageOS \|\| matrix\.os \}\}/);
+  match(release, /key: media-\$\{\{ matrix\.name \}\}-\$\{\{ env\.ImageOS \|\| matrix\.os \}\}/);
+  match(release, /key: ocr-\$\{\{ matrix\.os \}\}-\$\{\{ env\.ImageOS \|\| matrix\.os \}\}/);
+  const rust = workflow.split('EXPECTED_RUST: |\n')[1].split(/^ {10}\w/m)[0];
+  for (const prefix of [
+    'v0-rust-ci-test-macos-15-macos15-base-',
+    'v0-rust-ci-test-macos-15-macos26-base-',
+    'v0-rust-ci-test-ubuntu-24.04-ubuntu24-heif-',
+    'v0-rust-ci-test-ubuntu-24.04-ubuntu26-heif-',
+    'v0-rust-ci-test-windows-2022-win22-base-',
+    'v0-rust-ci-test-windows-2022-win25-base-',
+    'v0-rust-macos-apple-silicon-build-macos15-',
+    'v0-rust-macos-apple-silicon-build-macos26-',
+    'v0-rust-macos-intel-build-macos15-',
+    'v0-rust-macos-intel-build-macos26-',
+  ])
+    ok(rust.includes(prefix), prefix);
+  // Pull requests still only restore caches.
+  match(workflow, /save-if: \$\{\{ github\.event_name == 'workflow_dispatch' && github\.ref == 'refs\/heads\/main' \}\}/);
+  for (const source of [workflow, release]) match(source, /^  MACOSX_DEPLOYMENT_TARGET: "12\.0"$/m);
+  match(readFileSync('apps/desktop/src-tauri/tauri.conf.json', 'utf8'), /"minimumSystemVersion": "12\.0"/);
+});
+
+test('ci, release and recovery pin every action to a full commit', () => {
+  for (const file of ['ci', 'release', 'recover']) {
+    const source = readFileSync(`.github/workflows/${file}.yml`, 'utf8');
+    const uses = [...source.matchAll(/^\s*(?:- )?uses: (\S+)(?: # (.+))?$/gm)];
+    ok(uses.length > 0, file);
+    for (const [, ref, comment] of uses) {
+      if (ref.startsWith('./')) continue;
+      match(ref, /@[0-9a-f]{40}$/, `${file} ${ref}`);
+      ok(comment && /^v\d/.test(comment), `${file} ${ref}`);
+    }
+  }
+  const recover = readFileSync('.github/workflows/recover.yml', 'utf8');
+  match(recover, /ref: \$\{\{ github\.sha \}\}/);
+  match(recover, /run_attempt <= 3/);
 });

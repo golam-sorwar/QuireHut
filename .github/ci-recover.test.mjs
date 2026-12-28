@@ -1,7 +1,7 @@
 import { deepStrictEqual, doesNotMatch, fail, match, ok, rejects, strictEqual } from 'node:assert';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { planRetry, recover } from './ci-recover.mjs';
+import { backoffSeconds, planRetry, recover } from './ci-recover.mjs';
 
 const repo = { full_name: 'golam-sorwar/QuireHut' };
 const run = {
@@ -46,7 +46,7 @@ const log = (msg) => (path) => (path.endsWith('/logs') ? '2026-01-01T12:00:01.12
 
 test('an unassigned runner requires a confirmed failure, even with a capacity notice', async () => {
   const jobs = [job, passed, result];
-  deepStrictEqual(await planRetry(run, jobs, unavailable), { jobId: 10, reason: 'hosted runner unavailable', delaySeconds: 30 });
+  deepStrictEqual(await planRetry(run, jobs, unavailable), { jobId: 10, reason: 'hosted runner unavailable', delaySeconds: 120 });
   for (const annotations of [
     [],
     [{ ...capacity, annotation_level: 'notice' }],
@@ -64,16 +64,26 @@ test('only a job that already queued for a machine is repeated after a shorter p
   const at = (n, stopped, get) => planRetry({ ...run, run_attempt: n }, [{ ...stopped, run_attempt: n }], get);
   const lost = () => [{ ...capacity, message: 'An internal server error occurred.' }];
   const download = transfer('Run actions/download-artifact@v8');
-  for (const [i, [queued, other]] of [
-    [30, 120],
-    [120, 300],
-    [600, 600],
-  ].entries()) {
-    strictEqual((await at(i + 1, job, unavailable)).delaySeconds, queued);
-    strictEqual((await at(i + 1, job, lost)).delaySeconds, other);
-    strictEqual((await at(i + 1, download, log('ECONNRESET'))).delaySeconds, other);
+  for (const [i, pause] of [120, 300].entries()) {
+    strictEqual((await at(i + 1, job, unavailable)).delaySeconds, pause);
+    strictEqual((await at(i + 1, job, lost)).delaySeconds, pause);
+    strictEqual((await at(i + 1, download, log('ECONNRESET'))).delaySeconds, pause);
   }
+  // CI stops after two repetitions. The third attempt is not repeated.
+  strictEqual(await at(3, job, unavailable), null);
   strictEqual(await at(4, job, fail), null);
+  const release = (n) =>
+    planRetry(
+      { ...run, path: '.github/workflows/release.yml', run_attempt: n },
+      [
+        { ...job, name: 'build (macos-15, macos-apple-silicon)', run_attempt: n },
+        { ...job, id: 70, name: 'draft', conclusion: 'skipped', run_attempt: n },
+        { ...job, id: 71, name: 'publish', conclusion: 'skipped', run_attempt: n },
+      ],
+      unavailable,
+    );
+  strictEqual((await release(3))?.delaySeconds, 600);
+  strictEqual(await release(4), null);
 });
 
 test('a cancelled run requires exactly one confirmed unassigned hosted runner and no conflicting evidence', async () => {
@@ -287,7 +297,7 @@ function fixture(pr = false) {
       if (path === 'pulls/7') return state.pr;
       if (path === 'git/commits/' + 'c'.repeat(40)) return { parents: state.parents };
       const query = pr ? 'pull_request&branch=ci%2Ftest' : 'workflow_dispatch&branch=main';
-      if (path === 'actions/workflows/ci.yml/runs?event=' + query + '&per_page=1')
+      if (path === 'actions/workflows/ci.yml/runs?event=' + query + '&per_page=100')
         return { workflow_runs: [{ id: state.latest }] };
       fail('Unexpected API read ' + path);
     },
@@ -308,8 +318,12 @@ test('retries target the failed job and stop after the third request, even with 
     await recover(state.trigger, state);
     await recover(state.trigger, state);
     // Between two requests recovery looks every 30 seconds whether the repeated run has ended.
-    deepStrictEqual(state.delays, [30000, 30000, 120000, 30000, 600000]);
-    deepStrictEqual(state.posts, [101, 102, 103]);
+    // CI repeats a commit twice, and each pause stays within a fifth of 120 and 300 seconds.
+    strictEqual(state.delays.length, 3);
+    ok(state.delays[0] >= 96000 && state.delays[0] <= 144000, String(state.delays[0]));
+    strictEqual(state.delays[1], 30000);
+    ok(state.delays[2] >= 240000 && state.delays[2] <= 360000, String(state.delays[2]));
+    deepStrictEqual(state.posts, [101, 102]);
   }
 });
 
@@ -384,7 +398,7 @@ test('the exact PR run title recovers missing associations only on the tested me
     await recover(s.trigger, {
       ...s,
       wait(ms) {
-        if (ms === 30000) {
+        if (ms !== 30000) {
           checked = true;
           change?.(s);
         }
@@ -527,7 +541,7 @@ function trial(branch = 'work/fix-mac-release-bundle') {
       if (path === 'git/ref/heads/' + branch) return { object: { sha: state.head } };
       if (
         path ===
-        'actions/workflows/release.yml/runs?event=workflow_dispatch&branch=' + encodeURIComponent(branch) + '&per_page=1'
+        'actions/workflows/release.yml/runs?event=workflow_dispatch&branch=' + encodeURIComponent(branch) + '&per_page=100'
       )
         return { workflow_runs: [{ id: state.latest }] };
       fail('Unexpected trial read ' + path);
@@ -707,7 +721,7 @@ test('both Mac queues can be recovered together only when every cancellation is 
   deepStrictEqual(await planRetry(run, jobs, confirmed), {
     jobId: 10,
     jobIds: [10, 13],
-    delaySeconds: 30,
+    delaySeconds: 120,
     reason: 'hosted runners unavailable',
   });
   // A change to the page alone is checked by other jobs, which wait in the same queue.
@@ -736,7 +750,7 @@ test('both Mac queues can be recovered together only when every cancellation is 
         return s.get(path);
       },
       wait(ms) {
-        if (ms === 30000 && changed) next = { ...lint, id: 15 };
+        if (ms !== 30000 && changed) next = { ...lint, id: 15 };
       },
       retry: fail,
       retryFailed(id) {
@@ -746,4 +760,156 @@ test('both Mac queues can be recovered together only when every cancellation is 
     });
     deepStrictEqual(posts, changed ? [] : [run.id]);
   }
+});
+
+const fields = [
+  'timestamp_utc', 'workflow', 'run_id', 'job_id', 'run_attempt', 'attempt', 'head_sha', 'pr_number',
+  'runner_label', 'runner_id', 'runner_name', 'actual_image_os', 'created_at', 'started_at', 'completed_at',
+  'queue_wait_s', 'job_duration_s', 'conclusion', 'classification', 'action', 'reason', 'backoff_s',
+  'rerun_scope', 'fallback_used', 'from_runner', 'to_runner',
+];
+const recorded = (summary) => {
+  strictEqual(summary.length, 1);
+  for (const field of fields) ok(field in summary[0], field);
+  return summary[0];
+};
+
+test('CI declines a third attempt and records the exhausted budget', async () => {
+  const state = fixture();
+  state.trigger = { ...state.trigger, run_attempt: 3 };
+  state.next = { ...state.next, run_attempt: 3 };
+  const summary = [];
+  await recover(state.trigger, { ...state, summary, random: () => 0.5 });
+  deepStrictEqual(state.posts, []);
+  const decision = recorded(summary);
+  strictEqual(decision.action, 'declined');
+  strictEqual(decision.reason, 'attempt_budget_exhausted');
+  strictEqual(decision.attempt, 3);
+});
+
+test('release drafts may be repeated a third time and stop on the fourth attempt', async () => {
+  const draft = (n) => [
+    { ...job, name: 'build (macos-15, macos-apple-silicon)', run_attempt: n },
+    { ...job, id: 70, name: 'draft', conclusion: 'skipped', run_attempt: n },
+    { ...job, id: 71, name: 'publish', conclusion: 'skipped', run_attempt: n },
+  ];
+  const releaseRun = (n) => ({ ...run, path: '.github/workflows/release.yml', run_attempt: n });
+  strictEqual((await planRetry(releaseRun(3), draft(3), unavailable))?.delaySeconds, 600);
+  strictEqual(await planRetry(releaseRun(4), draft(4), unavailable), null);
+  strictEqual(await planRetry({ ...run, run_attempt: 3 }, [{ ...job, run_attempt: 3 }], unavailable), null);
+});
+
+test('jitter keeps each pause within a fifth of its base', () => {
+  for (const base of [120, 300, 600]) {
+    strictEqual(backoffSeconds(base, () => 0), Math.round(base * 0.8));
+    strictEqual(backoffSeconds(base, () => 0.5), base);
+    strictEqual(backoffSeconds(base, () => 1), Math.round(base * 1.2));
+    for (const sample of [0, 0.1, 0.25, 0.5, 0.75, 0.9, 0.999]) {
+      const value = backoffSeconds(base, () => sample);
+      ok(value >= base * 0.8 && value <= base * 1.2, base + ' ' + value);
+    }
+  }
+});
+
+test('a mixed code and infrastructure failure is declined with a structured reason', async () => {
+  const state = fixture();
+  const broken = { ...transfer('Rust tests'), id: 43, name: 'test (ubuntu-24.04, true, linux-x64)', runner_id: 8 };
+  const summary = [];
+  await recover(state.trigger, {
+    ...state,
+    summary,
+    get(path) {
+      if (path.endsWith('/jobs?per_page=100')) {
+        const jobs = [{ ...job, id: 101 }, broken, passed, result];
+        return { jobs, total_count: jobs.length };
+      }
+      if (path.includes('/annotations?')) return path.includes('/101/') ? unavailable() : [];
+      return state.get(path);
+    },
+    retry: fail,
+    retryFailed: fail,
+  });
+  deepStrictEqual(state.posts, []);
+  const decision = recorded(summary);
+  strictEqual(decision.action, 'declined');
+  strictEqual(decision.reason, 'mixed_code_failure');
+  strictEqual(decision.classification, 'test_failure');
+});
+
+test('a user cancellation and a superseded run are declined with a structured reason', async () => {
+  for (const [annotations, classification] of [
+    [[{ ...capacity, message: 'The operation was canceled.' }], 'cancelled_queued'],
+    [[{ annotation_level: 'failure', path: '.github', message: 'The run was canceled because a higher priority waiting request exists' }], 'superseded'],
+  ]) {
+    const state = fixture();
+    const trigger = { ...state.trigger, conclusion: 'cancelled' };
+    state.next.conclusion = 'cancelled';
+    const summary = [];
+    await recover(trigger, {
+      ...state,
+      summary,
+      get(path) {
+        if (path.includes('/annotations?')) return annotations;
+        return state.get(path);
+      },
+      retry: fail,
+    });
+    deepStrictEqual(state.posts, []);
+    const decision = recorded(summary);
+    strictEqual(decision.action, 'declined');
+    strictEqual(decision.classification, classification);
+    ok(decision.reason);
+  }
+});
+
+test('a cancelled run is not retried for an internal server error annotation', async () => {
+  const cancelled = { ...run, conclusion: 'cancelled' };
+  strictEqual(
+    await planRetry(cancelled, [job], () => [{ ...capacity, message: 'Internal server error. Correlation ID: abc' }]),
+    null,
+  );
+  strictEqual(await planRetry(cancelled, [job], () => [capacity, { ...capacity, message: 'Internal server error. Correlation ID: abc' }]), null);
+});
+
+test('a later preservation run does not make the failed CI run outdated', async () => {
+  const state = fixture(true);
+  state.latest = 202;
+  const summary = [];
+  await recover(state.trigger, {
+    ...state,
+    summary,
+    random: () => 0.5,
+    get(path) {
+      if (path === 'actions/workflows/ci.yml/runs?event=pull_request&branch=ci%2Ftest&per_page=100')
+        return { workflow_runs: [{ id: 202, run_attempt: 1 }, { id: state.trigger.id, run_attempt: 1 }] };
+      if (path === 'actions/runs/202/attempts/1/jobs?per_page=100')
+        return { jobs: [{ id: 9, name: 'scope', conclusion: 'skipped' }], total_count: 1 };
+      return state.get(path);
+    },
+    retry(id) {
+      state.retry(id);
+      state.next.conclusion = 'success';
+    },
+  });
+  deepStrictEqual(state.posts, [101]);
+  strictEqual(summary[0].action, 'retried');
+});
+
+test('a later real CI run still makes the failed run outdated', async () => {
+  const state = fixture(true);
+  const summary = [];
+  await recover(state.trigger, {
+    ...state,
+    summary,
+    get(path) {
+      if (path === 'actions/workflows/ci.yml/runs?event=pull_request&branch=ci%2Ftest&per_page=100')
+        return { workflow_runs: [{ id: 303, run_attempt: 1 }, { id: state.trigger.id, run_attempt: 1 }] };
+      if (path === 'actions/runs/303/attempts/1/jobs?per_page=100')
+        return { jobs: [{ id: 9, name: 'scope', conclusion: 'success' }], total_count: 1 };
+      return state.get(path);
+    },
+    retry: fail,
+  });
+  deepStrictEqual(state.posts, []);
+  strictEqual(recorded(summary).action, 'declined');
 });
