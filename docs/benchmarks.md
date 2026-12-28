@@ -245,3 +245,16 @@ Three standalone runs used `--project --cycles 3 --samples 3 --after 1 5 30 60` 
 
 Across nine one-second samples per stage, median CPU use was 1.585% of one core with the blank tab and 0% with two local sessions. Peaks were 3.517% and 2.733%. The blank tab missed both the provisional readiness and CPU goals. These samples are too short to assess sustained idle behavior.
 After the last shutdown no tracked descendants remained at 1, 5, 30 or 60 seconds.
+
+### Navigation with an unsaved draft
+
+Run `python3 scripts/measure-browser.py target/debug/QuireHut --draft --cycles 3 --samples 3 --after 1 5 30 60` with the Linux project preview on an isolated X11 display. The local fixture registers a navigation warning after typing. In three runs on Linux x86-64 with WebKitGTK 2.52.6, Enter on Stay and Escape kept the draft page open. Only Leave requested the next page. The new page reported matching Guest state in all four checks.
+
+| Debug helper measurement | Median | Range |
+| --- | ---: | ---: |
+| Readiness handshake | 1,029 ms | 845–1,744 ms |
+| Blank tab process tree PSS | 177.9 MiB | 177.2–181.0 MiB |
+| After leaving the draft, one local page open | 233.6 MiB | 232.3–236.5 MiB |
+| Helper shutdown | 32 ms | 32–64 ms |
+
+Across nine one-second samples for each stage, median CPU use was 1.742% of one core on the blank tab and 0% after leaving the draft. Peaks were 6.051% and 0.910%. The blank tab exceeded the provisional CPU and readiness goals. A short sample just after startup cannot establish sustained idle cost. No tracked descendants remained after one second in any run or at 5, 30 and 60 seconds after the last run. These figures cover a standalone debug helper before a final toolbar spacing and tooltip adjustment. They do not measure packaged startup or memory added to an open desktop.

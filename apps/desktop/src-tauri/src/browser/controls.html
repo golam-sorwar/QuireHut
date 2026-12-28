@@ -162,7 +162,14 @@
       #sessionEditor .reset {padding-top:6px}
     }
     #question:focus {outline:none}
-    #loadIssue {font-size:12px;color:var(--warn);background:var(--amber);padding:3px 6px;border-radius:6px}
+    #loadIssue {flex:none;font-size:12px;gap:4px;color:var(--warn);background:var(--amber);padding:4px 6px;border-radius:6px}
+    #issueStatus {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+    #loadIssue svg {display:block;color:currentColor;width:16px;height:16px}
+    @media(max-width:720px) { #loadIssue span {display:none} }
+    nav.explaining>:not(#issueBar) {display:none}
+    #issueBar {display:flex;align-items:center;gap:8px;width:100%}
+    #issueReason {flex:1;min-width:0;max-height:51px;overflow:auto;white-space:normal;overflow-wrap:anywhere;margin:0;font-size:13px;line-height:17px;color:var(--warn)}
+    #issueReview {font-size:13px;color:var(--accent);background:var(--soft)}
     #memory {font-size:14px;font-weight:600;color:var(--accent)}
     #resourceNotice {color:var(--warn)}
     .actions { align-items:stretch; gap:14px; margin:28px 0 20px; flex-wrap:wrap }
@@ -180,6 +187,10 @@
     #message,#warning {color:var(--warn);font-weight:600;overflow-wrap:anywhere}
     #destination {display:block; white-space:pre-wrap; overflow-wrap:anywhere; border:1px solid var(--line); background:var(--card); padding:18px; border-radius:14px; margin:18px 0; font:500 15px/1.6 ui-monospace,monospace; box-shadow:var(--shadow)}
     p+p {margin-top:8px}
+    @media(max-width:1060px) {
+      .bar:has(#loadIssue:not([hidden])) ~ #another span {display:none}
+      .bar:has(#loadIssue:not([hidden])) ~ #another {padding:7px}
+    }
     @media(max-width:880px) { #another span {display:none} #another {padding:7px} nav>strong {display:none} nav {gap:3px} }
     @media(max-width:720px) { #resources span {display:none} nav,section {padding:0 7px} .tab button {padding:8px 6px} select {max-width:120px} section {gap:1px} .tab {max-width:155px} .icon {padding:6px;min-width:30px} main {padding:0 20px 20px} }
     @media(max-width:600px) {
@@ -273,6 +284,11 @@
     <button class="icon" id="findNext" aria-label="Next match" title="Next match (Enter)"><svg aria-hidden="true"><use href="#arrow"/></svg></button>
     <button class="icon" id="findClose" aria-label="Close find" title="Close find (Escape)"><svg aria-hidden="true"><use href="#cross"/></svg></button>
   </div>
+  <div id="issueBar" role="group" aria-label="Navigation help" hidden>
+    <p id="issueReason" tabindex="0"></p>
+    <button id="issueReview" title="Review the current site before opening it in your default browser" aria-label="Review site for opening in your default browser">Review site…</button>
+    <button class="icon" id="issueClose" aria-label="Close navigation help" title="Close navigation help (Escape)"><svg aria-hidden="true"><use href="#cross"/></svg></button>
+  </div>
 </nav>
 <section aria-label="Navigation">
   <button class="icon" data-action="back" id="back" aria-label="Back" title="Back" disabled><svg aria-hidden="true"><use href="#arrow"/></svg></button>
@@ -281,7 +297,8 @@
   <button class="icon" data-action="cancel" id="stop" aria-label="Stop loading" title="Stop loading" hidden><svg aria-hidden="true"><use href="#cross"/></svg></button>
   <div class="bar"><svg id="addressIcon" aria-hidden="true"><use href="#search"/></svg>
     <span id="http" hidden>HTTP</span>
-    <span id="loadIssue" role="status" hidden></span>
+    <span id="issueStatus" role="status"></span>
+    <button id="loadIssue" aria-expanded="false" aria-controls="issueBar" aria-describedby="issueReason" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3 2 21h20L12 3Zm0 6v5m0 3v.5"/></svg><span></span></button>
     <input id="address" dir="ltr" autocomplete="off" spellcheck="false" aria-label="Address or search words" placeholder="Search or enter an address" autocapitalize="off" autocorrect="off">
     <button id="complete" hidden><span dir="ltr"></span><svg aria-hidden="true" style="transform:rotate(180deg)"><use href="#arrow"/></svg></button>
   </div>
@@ -456,6 +473,7 @@ const findText = byId('findText');
 let lastFind = '';
 function openFind() {
   if (byId('findButton').hidden) return;
+  closeIssue();
   findBar.hidden = false;
   findBar.parentElement.classList.add('finding');
   findText.focus();
@@ -914,14 +932,14 @@ window.updateOrigin = ({id, origin}) => {
 };
 window.updatePage = ({id, nav, saved}) => {
   const page = state?.readers?.find(reader => reader.current);
-  if (!page?.live || String(id) !== page.id || state.active !== 'Web' || state.resources || state.libraryOpen) return;
+  if (!page?.live || String(id) !== page.id || state.active !== 'Web' || state.resources || state.libraryOpen || state.siteSelection) return;
   if (nav.loading && !state.nav.loading) closeFind();
   state.nav = nav;
   byId('back').disabled = !nav.back;
   byId('forward').disabled = !nav.forward;
   byId('reload').hidden = nav.loading;
   byId('stop').hidden = !nav.loading;
-  reportPageError(nav.message);
+  reportPageError(page.local ? null : nav);
   const origin = nav.current || '';
   window.updateOrigin({id:page.id, origin});
   address.title = origin;
@@ -934,18 +952,51 @@ function updateBookmark(saved) {
   byId('bookmark').title = saved ? 'Remove bookmark' : 'Bookmark page';
   byId('bookmark').setAttribute('aria-label',byId('bookmark').title);
 }
-function reportPageError(message) {
-  const issue = byId('loadIssue');
+// The native page occupies everything below the toolbar. Keep navigation
+// help in the trusted tab row, with the current address still visible.
+const issue = byId('loadIssue');
+const issueBar = byId('issueBar');
+const issueReason = byId('issueReason');
+let issueOrigin;
+function reportPageError(nav) {
+  const message = nav && !nav.loading ? nav.message || '' : '';
+  if (!message || message !== issueReason.textContent || issueOrigin !== nav.current) closeIssue();
+  issueOrigin = message ? nav.current : null;
   issue.hidden = !message;
-  issue.textContent = message ? 'Load failed' : '';
-  issue.title = message ?? '';
-  issue.setAttribute('aria-label',message ?? '');
+  const label = message ? nav.blocked ? 'Blocked' : 'Load failed' : '';
+  issue.querySelector('span').textContent = label;
+  issue.setAttribute('aria-label', label ? label + ' · Show details' : '');
+  if (issueReason.textContent !== message) {
+    issueReason.textContent = message;
+    byId('issueStatus').textContent = message;
+  }
 }
+function closeIssue(restore = false) {
+  if (issueBar.hidden) return;
+  issueBar.hidden = true;
+  issueBar.parentElement.classList.remove('explaining');
+  issue.setAttribute('aria-expanded','false');
+  if (restore) issue.focus();
+}
+issue.onclick = () => {
+  if (issue.hidden) return;
+  if (!issueBar.hidden) return closeIssue(true);
+  issueBar.hidden = false;
+  issueBar.parentElement.classList.add('explaining');
+  issue.setAttribute('aria-expanded','true');
+  issueReason.focus();
+};
+byId('issueClose').onclick = () => closeIssue(true);
+byId('issueReview').onclick = () => {
+  if (issueBar.hidden || issue.hidden || byId('external').hidden) return;
+  closeIssue();
+  byId('external').click();
+};
 function showProtocol(url) {
   const http = url?.startsWith('http:') ?? false;
   byId('http').hidden = !http;
   byId('http').title = http ? 'Unencrypted HTTP · ' + url : '';
-  byId('addressIcon').toggleAttribute('hidden', http);
+  byId('addressIcon').toggleAttribute('hidden', http || !issue.hidden);
 }
 function startLinks(id, visible, kind, entries) {
   const section = byId(id);
@@ -1059,7 +1110,8 @@ function render(next, failed) {
   const openingDownloads = document.activeElement === downloadButton;
   const openedPanel = next.resources && byId('panel').hidden;
   byId('panel').hidden = !next.resources;
-  reportPageError(web && live ? nav.message : '');
+  if (!sameTab) closeIssue();
+  reportPageError(web && live && !project && !siteSelection ? nav : null);
   byId('writingButton').hidden = !canWrite;
   byId('reopen').hidden = !next.canReopen || privateTab;
   byId('zoom').hidden = !web;
@@ -1228,7 +1280,8 @@ document.addEventListener('keydown', event => {
     event.preventDefault();
     send('unload');
   } else if (event.key === 'Escape') {
-    if (!findBar.hidden) closeFind(true);
+    if (!issueBar.hidden) closeIssue(true);
+    else if (!findBar.hidden) closeFind(true);
     else if (!complete.hidden) suggest('');
     else if (!byId('preferences').hidden) byId('customize').click();
     else if (state.libraryOpen && !byId('clearReview').hidden) byId('keepHistory').click();

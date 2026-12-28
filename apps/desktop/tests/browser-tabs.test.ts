@@ -454,6 +454,88 @@ describe('Browser tabs and library', () => {
     expect(sent).toEqual(['browse:3']);
   });
 
+  it('explains a blocked link without sending a query, exposing page markup or opening anything', () => {
+    const { dom, reader, render, nav, address, sent, el, click, key } = setup();
+    const live = { ...reader, live: true };
+    const blocked = { ...nav, blocked: true, message: 'Blocked <a>content</a>. Review the current site.' };
+    render({ readers: [live] });
+    address.focus();
+    address.value = 'unfinished search';
+    address.setSelectionRange(2, 5);
+    dom.updatePage({ id: '47', nav: blocked, saved: false });
+    expect(address.value).toBe('unfinished search');
+    expect(address.selectionStart).toBe(2);
+    expect(address.selectionEnd).toBe(5);
+    expect(el('#issueStatus').textContent).toBe(blocked.message);
+    expect(el('#loadIssue').tagName).toBe('BUTTON');
+    expect(el('#loadIssue').textContent).toContain('Blocked');
+    expect(el('#loadIssue').getAttribute('aria-expanded')).toBe('false');
+    click('#loadIssue');
+    expect(el('#issueBar').hidden).toBe(false);
+    expect(el('#issueReason').textContent).toBe(blocked.message);
+    expect(dom.document.querySelector('#issueReason a')).toBeNull();
+    expect(el('#loadIssue').getAttribute('aria-expanded')).toBe('true');
+    expect(dom.document.activeElement === el('#issueReason')).toBe(true);
+    key('Escape', false);
+    expect(el('#issueBar').hidden).toBe(true);
+    expect(dom.document.activeElement === el('#loadIssue')).toBe(true);
+    click('#issueReview');
+    expect(sent).toEqual([]);
+    click('#loadIssue');
+    click('#issueReview');
+    expect(sent).toEqual(['external']);
+    expect(el('#issueBar').hidden).toBe(true);
+    render({ active: null, readers: [live], nav: { ...nav, review: nav.current, external: true, serial: 24 } });
+    expect(el('#destination').textContent).toBe(nav.current);
+    expect(el('#loadIssue').hidden).toBe(true);
+    expect(sent).toEqual(['external']);
+    click('#outside');
+    expect(sent).toEqual(['external', 'outside:24']);
+  });
+
+  it('retires failure details when navigating, switching tabs or entering another tool', () => {
+    const { dom, reader, render, nav, sent, el, click } = setup();
+    const live = { ...reader, live: true };
+    const failure = { ...nav, message: 'Page could not load.' };
+    const failed = { readers: [live], nav: failure };
+    render(failed);
+    expect(el('#loadIssue').textContent).toContain('Load failed');
+    click('#findButton');
+    const find = el('#findText') as HTMLInputElement;
+    find.value = 'search in progress';
+    click('#loadIssue');
+    click('#issueClose');
+    expect(el('#findBar').hidden).toBe(false);
+    expect(find.value).toBe('search in progress');
+    click('#loadIssue');
+    dom.updatePage({ id: '52', nav, saved: false });
+    expect(el('#issueBar').hidden).toBe(false);
+    dom.updatePage({ id: '47', nav: { ...nav, loading: true }, saved: false });
+    expect(el('#issueBar').hidden).toBe(true);
+    expect(el('#issueReason').textContent).toBe('');
+    expect(el('#issueStatus').textContent).toBe('');
+    expect(find.value).toBe('');
+    render(failed);
+    click('#loadIssue');
+    render({ ...failed, readers: [{ ...live, id: '52', private: true }] });
+    expect(el('#issueBar').hidden).toBe(true);
+    click('#issueReview');
+    for (const mode of [
+      { resources: true },
+      { libraryOpen: true },
+      { siteSelection: true },
+      { readers: [reader] },
+      { readers: [{ ...reader, local: true }] },
+    ]) {
+      render({ ...failed, ...mode });
+      expect(el('#loadIssue').hidden).toBe(true);
+      expect(el('#issueReason').textContent).toBe('');
+      click('#loadIssue');
+      click('#issueReview');
+    }
+    expect(sent).toEqual([]);
+  });
+
   it('keeps interactive navigation and mute isolated to the active tab and protects the address draft', () => {
     const { dom, el, address, reader, nav, sent, click, render, action } = setup();
     const live = { ...reader, live: true, muted: false };

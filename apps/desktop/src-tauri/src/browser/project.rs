@@ -40,6 +40,7 @@ pub(super) struct Status {
     pub back: bool,
     pub forward: bool,
     pub failed: bool,
+    pub blocked: bool,
 }
 pub(super) enum Movement {
     Back,

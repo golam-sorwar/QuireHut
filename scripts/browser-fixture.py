@@ -30,6 +30,17 @@ a reset and verify Student remains. Confirm Reset session, then visit the
 same page from the blank tab. Expect Guest. Reload the first tab and check
 that Admin remains. Avoid real credentials and accounts for these checks.
 
+In either mode, replace /class with /draft. Type fictional text, follow
+the link and choose Stay. Verify the text is intact. Repeat and choose
+Leave, then expect a page request for /class. In a fresh draft, choose
+Mark clean before following the link. Expect no navigation prompt.
+Ordinary alert and confirm dialogs should remain suppressed.
+
+On HTTPS, click Restricted sign-in link in a clean draft. Expect Blocked
+without a page request. Review site should show /draft without a code.
+Cancel, follow Go to class and verify the warning clears. Click Blocked
+pop-up to test the warning again. Never approve external opening here.
+
 Open Download checks or visit https://sample.example.org/downloads in the
 isolated test network. Save known text and compare all 28 bytes to DOWNLOAD
 below. Try an existing filename, check the original and retry with a new name.
@@ -201,6 +212,55 @@ Promise.all(targets.map(probe)).then(results =>
 """
 
 
+DRAFT = """<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Draft navigation check</title>
+<style>
+:root { color-scheme: light dark; font: 16px system-ui, sans-serif }
+body { margin: 24px 32px; max-width: 512px }
+label { display: block; font-weight: bold; line-height: 32px }
+textarea { display: block; box-sizing: border-box; width: 100%; height: 96px; font: inherit }
+nav { display: flex; gap: 12px; margin-top: 16px }
+nav > * { flex: 0 0 144px; box-sizing: border-box; height: 48px; font: inherit }
+a { line-height: 48px; text-align: center }
+</style>
+<label for="draft">Fictional draft</label>
+<textarea id="draft" autocomplete="off" spellcheck="false"></textarea>
+<nav>
+<a href="/class">Go to class</a>
+<button id="clean">Mark clean</button>
+<button id="dialogs">Test dialogs</button>
+</nav>
+<p role="status" id="state">Clean</p>
+<p id="result"></p>
+<a href="/class?code=fixture">Restricted sign-in link</a>
+<script>
+const field = document.getElementById('draft');
+let baseline = field.value;
+function warn(event) {
+  event.preventDefault();
+  event.returnValue = true;
+}
+function update() {
+  const dirty = field.value !== baseline;
+  if (dirty) window.addEventListener('beforeunload', warn);
+  else window.removeEventListener('beforeunload', warn);
+  document.getElementById('state').textContent = dirty ? 'Unsaved changes' : 'Clean';
+}
+field.addEventListener('input', event => {
+  if (event.isTrusted) update();
+});
+document.getElementById('clean').onclick = () => {
+  baseline = field.value;
+  update();
+};
+document.getElementById('dialogs').onclick = () => {
+  alert('Ordinary fixture alert');
+  const accepted = confirm('Ordinary fixture confirmation');
+  document.getElementById('result').textContent = accepted ? 'Confirmed' : 'Not confirmed';
+};
+</script></html>"""
+
+
 DOWNLOADS = """<!doctype html>
 <html lang="en"><meta charset="utf-8"><title>Download checks</title>
 <style>
@@ -316,6 +376,9 @@ class Classroom(QuietHandler):
                 return
         elif self.headers.get("Host") != f"127.0.0.1:{self.server.server_port}":
             return self.reply("Local fixture only", status=403)
+        if self.path == "/draft":
+            report(stage="draft", method=self.command)
+            return self.reply(DRAFT, "text/html; charset=utf-8")
         if self.path == "/class" or (self.server.https and self.path == "/"):
             origin = {"site": "sample" if host == HTTPS_HOSTS[0] else "other"} if self.server.https else {}
             report(stage="page", method=self.command, **origin)

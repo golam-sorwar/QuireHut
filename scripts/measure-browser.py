@@ -3,7 +3,8 @@
 Run with xdotool on PATH and 100% scaling. The default opens the normal
 toolbar and tests lazy tabs without making requests. --project checks two
 synthetic roles against a local server. Add --reset-session to exercise the
-trusted session reset controls. --fixtures requires browser-fixtures.
+trusted session reset controls. --draft verifies native leave warnings on a
+local project. --fixtures requires browser-fixtures.
 Transition times include X11 input delivery and native window-title observation.
 Neither the readiness handshake nor a title change measures time to first paint.
 Output is JSON lines. A cycle includes a full helper restart. Example:
@@ -158,7 +159,7 @@ def production_check(process, window, cycle, samples):
     report(cycle=cycle, stage="return-to-neighbour", recovered_ms=recovered)
 
 
-def project_check(process, window, cycle, reset):
+def project_check(process, window, cycle, reset, draft):
     """Exercise two live stores through the native UI on an isolated display."""
     def click(left, top):
         x("mousemove", "--window", window, str(left), str(top), "click", "1")
@@ -188,6 +189,38 @@ def project_check(process, window, cycle, reset):
             # The event is logged just before the response enables the buttons.
             sleep(0.25)
 
+        def check_draft():
+            receive("draft")
+            sleep(0.7)
+            click(100, 215)
+            x("type", "--delay", "30", "Draft")
+            for answer in ("Return", "Escape", "Leave"):
+                click(104, 304)
+                deadline = monotonic() + 5
+                while monotonic() < deadline:
+                    dialog = x("search", "--onlyvisible", "--all", "--pid", str(process.pid),
+                               "--name", "^Unsaved changes$", search=True)
+                    if dialog:
+                        break
+                    sleep(0.05)
+                else:
+                    raise RuntimeError(f"No native leave warning for {answer}")
+                x("windowfocus", "--sync", dialog)
+                if select.select([server.stdout], [], [], 0.2)[0]:
+                    raise RuntimeError("Draft navigated before a decision")
+                if answer == "Leave":
+                    x("key", "Tab", "Return")
+                    verify("Guest", reload=True)
+                else:
+                    x("key", answer)
+                    if select.select([server.stdout], [], [], 0.4)[0]:
+                        raise RuntimeError(f"Draft navigated after {answer}")
+                    if x("search", "--onlyvisible", "--all", "--pid", str(process.pid),
+                         "--name", "^Unsaved changes$", search=True):
+                        raise RuntimeError(f"Leave warning remained after {answer}")
+                    x("windowfocus", "--sync", window)
+            report(cycle=cycle, stage="draft", stayed=["Return", "Escape"], left=True)
+
         def approve(count):
             # Never send an approval key in a build offering only external open.
             check_window(process, "Review project", count)
@@ -199,7 +232,10 @@ def project_check(process, window, cycle, reset):
             check_window(process, "Project session", count + 1)
             report(cycle=cycle, stage="project-open", session=count + 1,
                    view_created_ms=round((monotonic() - begin) * 1000))
-            verify("Guest", reload=True)
+            if draft:
+                check_draft()
+            else:
+                verify("Guest", reload=True)
 
         def reset_second(confirm):
             # Two ordinary tabs. Filter by the temporary name, then traverse
@@ -224,11 +260,15 @@ def project_check(process, window, cycle, reset):
 
         try:
             address = receive("ready")["url"]
+            if draft:
+                address = address.removesuffix("/class") + "/draft"
             click(350, 84)
             x("key", "ctrl+a")
             x("type", "--delay", "12", address)
             x("key", "Return")
             approve(0)
+            if draft:
+                return
             click(92, 224)
             verify("Admin")
             click(762, 84)
@@ -306,9 +346,9 @@ def run(options, cycle, home):
         x("windowfocus", "--sync", window)
         measure(cycle, "blank", options.samples)
 
-        if options.project:
-            project_check(process, window, cycle, options.reset_session)
-            measure(cycle, "two-project-sessions", options.samples)
+        if options.project or options.draft:
+            project_check(process, window, cycle, options.reset_session, options.draft)
+            measure(cycle, "after-draft" if options.draft else "two-project-sessions", options.samples)
         elif options.fixtures:
             def open_tab(page, count):
                 x("mousemove", "--window", window, "350", "84", "click", "1", "key", "ctrl+a")
@@ -373,6 +413,7 @@ def main():
     parser.add_argument("executable", type=Path)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--project", action="store_true", help="Use a Linux project-preview build and two local sign-ins")
+    mode.add_argument("--draft", action="store_true", help="Test a local draft in the Linux project preview")
     mode.add_argument("--fixtures", action="store_true", help="Exercise the browser-fixtures build's practice tabs")
     parser.add_argument("--reset-session", action="store_true", help="Test cancellation and reset in --project")
     parser.add_argument("--cycles", type=int, default=1)
@@ -394,7 +435,7 @@ def main():
         parser.error("Cannot track adopted helper processes.")
     report(stage="configuration", kernel=platform.release(), machine=platform.machine(),
            executable_bytes=args.executable.stat().st_size, cycles=args.cycles, project=args.project,
-           fixtures=args.fixtures, reset=args.reset_session, samples=args.samples, after=args.after, each=args.each)
+           fixtures=args.fixtures, draft=args.draft, reset=args.reset_session, samples=args.samples, after=args.after, each=args.each)
     with TemporaryDirectory(prefix="qh-benchmark-") as home:
         for cycle in range(1, args.cycles + 1):
             try:

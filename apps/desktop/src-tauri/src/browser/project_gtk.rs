@@ -1,6 +1,7 @@
 use super::super::{
     attachments::Picker,
     downloads::Downloads,
+    leave::Guard,
     local_proxy::{permitted, LocalProxy},
     public_proxy::PublicProxy,
     reader, Action, Host, Result,
@@ -24,10 +25,12 @@ pub(in crate::browser) struct Session {
     pub(in crate::browser) view: WebView,
     pub(in crate::browser) writing: Rc<Cell<bool>>,
     picker: Option<Rc<Picker>>,
+    guard: Rc<Guard>,
     pub(in crate::browser) downloads: Option<Rc<Downloads>>,
     _local: Option<LocalProxy>,
     _public: Option<PublicProxy>,
     failed: Rc<Cell<bool>>,
+    blocked: Rc<Cell<bool>>,
     committed: Rc<RefCell<Option<Url>>>,
     visited: Rc<Cell<bool>>,
     origin_changed: Rc<Cell<bool>>,
@@ -145,7 +148,29 @@ impl Session {
             }
             Propagation::Proceed
         });
-        view.connect_create(|_, _| None);
+        let pending = Rc::new(Cell::new(false));
+        let queued = pending.clone();
+        let events = channel.clone();
+        let notify = move || {
+            if !queued.replace(true) {
+                let _ = events.send_event(Action::PageChanged(id));
+            }
+        };
+        // Report only intentional attempts. Never pass a rejected URL or
+        // site-controlled message to the toolbar, history or external opener.
+        let blocked = Rc::new(Cell::new(false));
+        let flag = blocked.clone();
+        let changed = notify.clone();
+        let denied = move |page: &WebView, gesture: bool| {
+            if live && gesture && page.is_drawable() && !flag.replace(true) {
+                changed();
+            }
+        };
+        let popup = denied.clone();
+        view.connect_create(move |page, action| {
+            popup(page, action.is_user_gesture());
+            None
+        });
         view.connect_enter_fullscreen(|_| true);
         let writing = super::super::selection::install(&view, channel.clone(), id);
         if let Some(relay) = &public {
@@ -166,16 +191,21 @@ impl Session {
             });
             None
         };
-        view.connect_script_dialog(|_, _| true);
+        let guard = Guard::install(&view);
         view.connect_show_notification(|_, _| true);
         let origin = url.clone();
         let transfers = downloads.clone();
         view.connect_decide_policy(move |page, decision, kind| {
+            let mut gesture = false;
             let request = match kind {
-                PolicyDecisionType::NavigationAction => decision
+                PolicyDecisionType::NavigationAction | PolicyDecisionType::NewWindowAction => decision
                     .downcast_ref::<NavigationPolicyDecision>()
                     .and_then(|p| p.navigation_action())
                     .and_then(|mut action| {
+                        gesture = action.is_user_gesture();
+                        if kind == PolicyDecisionType::NewWindowAction {
+                            return None;
+                        }
                         if let Some(downloads) = &transfers {
                             downloads.navigation(page, &mut action);
                         }
@@ -198,6 +228,7 @@ impl Session {
                 decision.use_();
             } else {
                 decision.ignore();
+                denied(page, gesture);
             }
             true
         });
@@ -211,13 +242,6 @@ impl Session {
                 let _ = tx.send_event(Action::Matches(id, 0));
             });
         }
-        let pending = Rc::new(Cell::new(false));
-        let queued = pending.clone();
-        let notify = move || {
-            if !queued.replace(true) {
-                let _ = channel.send_event(Action::PageChanged(id));
-            }
-        };
         let failed = Rc::new(Cell::new(false));
         let error = failed.clone();
         let committed = Rc::new(RefCell::new(None));
@@ -228,6 +252,8 @@ impl Session {
         let ready = committed.clone();
         let changed = notify.clone();
         let active_picker = picker.clone();
+        let active_guard = guard.clone();
+        let warning = blocked.clone();
         view.connect_load_changed(move |page, event| {
             match event {
                 webkit2gtk::LoadEvent::Started => {
@@ -237,10 +263,12 @@ impl Session {
                     if let Some(find) = page.find_controller() {
                         find.search_finish();
                     }
+                    warning.set(false);
                     error.set(false);
                     record.set(false);
                 }
                 webkit2gtk::LoadEvent::Committed => {
+                    active_guard.stay();
                     // Show the origin that owns the visible document. The
                     // provisional URI can already name another site.
                     let next = current_uri(page);
@@ -284,10 +312,12 @@ impl Session {
             view,
             writing,
             picker,
+            guard,
             downloads,
             _local: local,
             _public: public,
             failed,
+            blocked,
             committed,
             visited,
             origin_changed,
@@ -333,6 +363,7 @@ impl Session {
             back: self.view.can_go_back(),
             forward: self.view.can_go_forward(),
             failed: self.failed.get(),
+            blocked: self.blocked.get(),
         }
     }
     pub(super) fn navigate(&self, step: Movement) {
@@ -353,6 +384,7 @@ impl Session {
     pub(super) fn show(&self, visible: bool) {
         if self.view.is_visible() != visible {
             if !visible {
+                self.guard.stay();
                 if let Some(downloads) = &self.downloads {
                     downloads.hide();
                 }
@@ -373,6 +405,7 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
+        self.guard.stay();
         if let Some(picker) = &self.picker {
             picker.cancel();
         }

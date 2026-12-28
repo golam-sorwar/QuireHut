@@ -587,6 +587,10 @@ Choose **+** for a new tab or the lock for a **Private tab**. Private tabs skip 
 
 In an interactive HTTPS tab in the Linux preview, enter an address or search and choose **Browse in this tab** to keep using its cookies and site storage. Save any unfinished edits first. Choose **New session** to leave that page open and start with separate storage. **Reader Mode** opens a separate reading tab.
 
+If the site warns about unsaved changes, **Stay** keeps the page open. Enter on the default button or Escape also keeps it open. Choose **Leave** only when you are ready to discard changes. Some sites never warn you. Save your draft before you close or reset a session.
+
+In the Linux preview, select **Blocked** or **Load failed** in the address bar for details. **Review site…** shows the current page’s address before you decide whether to open it in your default browser. Check the address first. A blocked link may point somewhere else. You may need to sign in again. Press Escape to dismiss the details.
+
 To check the current page with another account, choose **Open another session**. Check the proposed address. Browser leaves out the query and fragment. If the path looks private, it may suggest the site’s home page. No sign-in details are copied.
 
 In **Resources**, choose **Session** beside an interactive site or local project. Give it a name to distinguish it from other tabs on the same site. Clear the name to restore the default. **Reset session** returns that tab to a blank page. It ends sign-ins and discards unsaved work and site data for every website in that tab. Finish or cancel its download first. Other tabs, saved files, bookmarks and browsing history are separate.

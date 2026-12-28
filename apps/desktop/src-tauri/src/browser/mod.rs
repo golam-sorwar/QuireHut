@@ -8,6 +8,8 @@ mod download_file;
 #[cfg(all(target_os = "linux", feature = "project-preview"))]
 mod downloads;
 mod editor;
+#[cfg(all(target_os = "linux", feature = "project-preview"))]
+mod leave;
 mod library;
 #[cfg(all(target_os = "linux", feature = "project-preview"))]
 mod local_proxy;
