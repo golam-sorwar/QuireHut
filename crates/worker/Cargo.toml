@@ -18,11 +18,10 @@ ff-pdf = { path = "../pdf" }
 ff-convert = { path = "../convert" }
 serde.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
 image.workspace = true
 tract-onnx = "0.23"
 kamadak-exif = "0.6"
 lopdf = { version = "0.48", default-features = false }
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-[dev-dependencies]
-tempfile.workspace = true
