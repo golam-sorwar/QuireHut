@@ -3,6 +3,7 @@ import { lstatSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { macChecks, selectPackages, writing } from './ci-packages.mjs';
+import { selectTargets } from './ci-targets.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const files = readFileSync(0, 'utf8').split('\0').filter(Boolean);
@@ -39,11 +40,19 @@ function select() {
 }
 
 let result;
+let failed = false;
 try {
   result = select();
 } catch {
   // Avoid printing untrusted manifest text and file names as workflow commands.
   console.error('The affected packages could not be determined. Every check runs.');
   result = { app: true, site: true, packages: 'all', route: 'full' };
+  failed = true;
 }
-for (const [key, value] of Object.entries(result)) console.log(key + '=' + value);
+// CI_DIFF_UNSAFE is set by the scope job when the diff holds anything but plain file changes, and CI_FULL when
+// the pull request asks for every check. More than 40 changed files is not a narrow change either.
+const targets = selectTargets(files, result, root, {
+  unsafe: failed || process.env.CI_DIFF_UNSAFE !== 'false' || files.length > 40,
+  full: process.env.CI_FULL === 'true',
+});
+for (const [key, value] of Object.entries({ ...result, ...targets })) console.log(key + '=' + value);

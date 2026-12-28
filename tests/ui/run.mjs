@@ -5526,16 +5526,24 @@ const wanted = process.argv.slice(2);
 assert.equal(new Set(wanted).size, wanted.length, 'a flow was requested twice');
 const unknown = wanted.filter((n) => !Object.hasOwn(flows, n));
 assert.deepEqual(unknown, [], 'there are no such flows');
-const list = Object.keys(flows).filter((n) => !wanted.length || wanted.includes(n));
+let list = Object.keys(flows).filter((n) => !wanted.length || wanted.includes(n));
+// CI can split the flows into the ones that may share the runner and the timing-sensitive studio flow.
+// Without the setting, every requested flow still runs, as it does for a local run.
+const partition = process.env.FF_FLOW_PARTITION ?? '';
+assert.ok(['', 'functional', 'studio'].includes(partition), `unknown flow partition ${partition}`);
+if (partition === 'functional') list = list.filter((n) => n !== 'studio');
+if (partition === 'studio') list = list.filter((n) => n === 'studio');
+const workers = process.env.FF_UI_WORKERS === undefined || process.env.FF_UI_WORKERS === '' ? 2 : Number(process.env.FF_UI_WORKERS);
+assert.ok(Number.isInteger(workers) && workers >= 1 && workers <= 8, 'the browser worker count must be an integer from 1 to 8');
 const first = Number(process.env.FF_PORT) || 4820;
 if (process.env.FF_ALONE) {
   assert.equal(list.length, 1, 'an isolated run needs exactly one flow');
   await one([list[0], flows[list[0]]], first);
 } else {
-  // Two at a time keeps timing realistic on small machines.
+  // Two at a time keeps timing realistic on small machines, unless CI sets FF_UI_WORKERS.
   let next = 0;
   await Promise.all(
-    [0, 1].map(async () => {
+    Array.from({ length: Math.min(workers, Math.max(list.length, 1)) }, async () => {
       while (next < list.length) {
         const i = next++;
         // Added after the wait: another loop counts into the same total meanwhile.

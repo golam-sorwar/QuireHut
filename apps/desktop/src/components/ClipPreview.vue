@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /** Only the visible clip gets a decoder. Media stays behind the broker's handle-based range protocol. */
-import { computed, onUnmounted, ref, useTemplateRef, watch } from 'vue';
+import { computed, nextTick, onUnmounted, ref, useTemplateRef, watch, type VNode } from 'vue';
 import type { OpenedFile } from '@/bindings/OpenedFile';
 import type { OutputFile } from '@/bindings/OutputFile';
 import type { Operation } from '@/bindings/Operation';
@@ -35,6 +35,12 @@ const light = ref<(Shown & { from: number }) | null>(null);
 const src = computed(() => light.value?.url ?? mediaUrl(props.file.handle));
 const offset = computed(() => light.value?.from ?? 0);
 const result = ref('');
+/** A player that has left the page goes on loading until it is told to stop. */
+function unload({ el }: VNode) {
+  const player = el as HTMLMediaElement;
+  player.removeAttribute('src');
+  player.load();
+}
 watch(
   () => [props.output?.handle, props.output?.saved],
   async (_, __, cleanup) => {
@@ -42,8 +48,9 @@ watch(
     if (!props.output) return;
     let live = true;
     let h = '';
+    // The player goes first. One that is still loading would ask for a file that is gone.
     const release = () => {
-      if (h) void call('forget', { handles: [h] }).catch(() => undefined);
+      if (h) void nextTick(() => call('forget', { handles: [h] })).catch(() => undefined);
     };
     cleanup(() => {
       live = false;
@@ -175,6 +182,7 @@ const busy = ref<'' | 'light' | 'sample'>(''),
   problem = ref('');
 let job = '',
   generation = 0;
+/** Take it out of the page first: the release waits only for a change that is already on its way. */
 const release = (s: Shown | null) => s?.release();
 async function look(kind: 'light' | 'sample', step: Operation, extras: OpenedFile[] = []): Promise<Shown | null> {
   const mine = ++generation;
@@ -211,8 +219,9 @@ async function lighten(from: number) {
   const begin = Math.max(0, Math.min(from, duration.value - 1));
   const made = await look('light', { op: 'media', format: 'webm', settings: { task: 'proxy', start: begin } });
   if (!made) return;
-  release(light.value);
+  const old = light.value;
   light.value = { ...made, from: begin };
+  release(old);
   failed.value = false;
 }
 const sample = ref<Shown | null>(null);
@@ -240,8 +249,9 @@ let sampleVersion = 0;
 function invalidateSample() {
   sampleVersion++;
   if (busy.value === 'sample') stop();
-  release(sample.value);
+  const old = sample.value;
   sample.value = null;
+  release(old);
 }
 const identity = (f: OpenedFile) => [f.handle, f.revision];
 watch(() => JSON.stringify([identity(props.file), props.request?.step, props.request?.extras.map(identity)]), invalidateSample);
@@ -320,10 +330,12 @@ watch([loud, wave, on], ([canvas, levels]) => {
           playsinline
           preload="metadata"
           aria-label="Original media"
+          @vue:before-unmount="unload"
           @error="failed = true"
           @loadedmetadata="readDuration"
           @timeupdate="checkEnd"
           @pause="playingClip = false"
+          @emptied="playingClip = false"
         />
       </figure>
       <figure v-if="!output && sample">
@@ -338,6 +350,7 @@ watch([loud, wave, on], ([canvas, levels]) => {
           playsinline
           preload="metadata"
           aria-label="Sample of the result"
+          @vue:before-unmount="unload"
           @error="sampleFailed = true"
         />
       </figure>
@@ -353,6 +366,7 @@ watch([loud, wave, on], ([canvas, levels]) => {
           playsinline
           preload="metadata"
           aria-label="Converted media"
+          @vue:before-unmount="unload"
           @error="outputFailed = true"
         />
       </figure>

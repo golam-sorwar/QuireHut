@@ -184,6 +184,8 @@ fn moving_removes_only_what_was_proven_and_did_not_change() {
     assert!(!p.at("card/a.txt").exists());
     assert_eq!(fs::read(p.at("disk/card/a.txt")).unwrap(), [1u8; 100]);
     // Changed between the comparison and the removal: the copy stays, and so does the original.
+    // Two changes within one tick of the system's clock have the same time.
+    std::thread::sleep(std::time::Duration::from_millis(50));
     let d = p
         .go_with(&l.entries[1], Conflict::Number, true, &mut |s, _| {
             if s == Step::Again {
