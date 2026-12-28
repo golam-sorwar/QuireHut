@@ -34,6 +34,7 @@ const sizeRange = computed(() => {
 
 const platforms = [
   {
+    id: 'windows',
     name: 'Windows',
     requirements: 'Windows 10 or 11 · 64-bit (x64)',
     icon: 'M3 4l8-1v8H3zm10-1 8-1v9h-8zM3 13h8v8l-8-1zm10 0h8v9l-8-1z',
@@ -51,6 +52,7 @@ const platforms = [
     ]
   },
   {
+    id: 'macos',
     name: 'macOS',
     requirements: 'macOS 12 or later',
     icon: 'M2 3h20v15H2zM3 14h18M10 18l-1 3h6l-1-3M7 21h10',
@@ -68,6 +70,7 @@ const platforms = [
     ]
   },
   {
+    id: 'linux',
     name: 'Linux',
     requirements: '64-bit (x64)',
     icon: 'M2 3h20v18H2zM6 8l4 4-4 4m7 0h5',
@@ -109,6 +112,8 @@ onMounted(() => {
         <span class="release-badge">{{ release.tag }}</span>
         <span>Published {{ release.publishedAt }}</span>
         <a :href="release.releaseUrl">Release notes</a>
+        <a :href="release.checksumsUrl">SHA-256 checksums</a>
+        <a :href="withBase('/download-safety.html')">Download safety</a>
       </div>
       <p v-if="suggested === 'mobile'">QuireHut runs on desktop computers. Open this page on your computer to install it.</p>
       <p v-else>Choose your computer to download the latest release from GitHub. Downloads for {{ release.tag }} are {{ sizeRange }} and include offline document and media tools.</p>
@@ -124,14 +129,22 @@ onMounted(() => {
       </p>
     </div>
 
-    <section v-for="os in platforms" :key="os.name" :aria-label="os.name" :class="{ suggested: suggested === os.name }">
+    <nav class="platform-jump" aria-label="Jump to platform">
+      <span class="jump-label">All platforms:</span>
+      <a v-for="os in platforms" :key="os.id" :href="'#download-' + os.id" :class="{ current: suggested === os.name }">
+        {{ os.name }}
+        <span v-if="suggested === os.name" class="jump-badge">Detected</span>
+      </a>
+    </nav>
+
+    <section v-for="os in platforms" :id="'download-' + os.id" :key="os.name" :aria-labelledby="'download-heading-' + os.id" :class="{ suggested: suggested === os.name }">
       <div class="platform">
         <svg width="22" height="22" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linejoin="round" aria-hidden="true">
           <path :d="os.icon" />
         </svg>
-        <strong>{{ os.name }}</strong>
+        <h2 :id="'download-heading-' + os.id" class="platform-name">{{ os.name }}</h2>
         <span>{{ os.requirements }}</span>
-        <small v-if="suggested === os.name">Likely match</small>
+        <small v-if="suggested === os.name">Recommended for this computer</small>
       </div>
       <p v-if="os.name === 'macOS'">
         Check <strong>Apple menu → About This Mac</strong>. Choose Apple silicon for an Apple chip (M1 or later) or Intel for an Intel processor.
@@ -145,7 +158,7 @@ onMounted(() => {
             <span>Download {{ item.label }}</span>
             <span class="size">{{ sizeOf(item.file) }}</span>
           </a>
-          <span class="filename">{{ item.file }}</span>
+          <code class="filename">{{ item.file }}</code>
           <p v-if="item.steps">{{ item.steps }}</p>
         </div>
       </div>
@@ -153,7 +166,7 @@ onMounted(() => {
         <div class="optional-copy">
           <strong>{{ os.optional.label }}</strong>
           <p>{{ os.optional.steps }}</p>
-          <span class="filename optional-filename">{{ os.optional.file }}</span>
+          <code class="filename optional-filename">{{ os.optional.file }}</code>
         </div>
         <a class="optional-link" :href="downloadBase + os.optional.file" :aria-label="`Download archive · ${sizeOf(os.optional.file)} — ${os.optional.label}`">
           Download archive · {{ sizeOf(os.optional.file) }}
@@ -215,7 +228,59 @@ onMounted(() => {
 .safety-notice p { margin: 0; line-height: 1.55; color: var(--vp-c-text-2) }
 .safety-notice a { color: var(--vp-c-brand-1); font-weight: 600; text-decoration: underline; text-underline-offset: 2px }
 
+.platform-jump {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 14px;
+  font-size: 13.5px;
+}
+.jump-label {
+  color: var(--vp-c-text-2);
+  font-weight: 600;
+}
+.platform-jump a {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 0 14px;
+  border: 1px solid var(--vp-c-divider);
+  border-radius: 999px;
+  background: var(--vp-c-bg-soft);
+  color: var(--vp-c-text-1);
+  font-weight: 600;
+  text-decoration: none;
+}
+.platform-jump a:hover {
+  border-color: var(--vp-c-brand-1);
+  background: var(--vp-c-brand-soft);
+  color: var(--vp-c-brand-1);
+}
+.platform-jump a.current {
+  border-color: var(--vp-c-brand-1);
+  background: var(--vp-c-brand-soft);
+  color: var(--vp-c-brand-1);
+}
+.platform-jump a:focus-visible {
+  outline: 3px solid var(--vp-c-brand-1);
+  outline-offset: 2px;
+}
+.jump-badge {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--vp-c-brand-1);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+}
+.dark .jump-badge {
+  color: #0e1626;
+}
+
 .downloads section {
+  scroll-margin-top: 84px;
   border: 1px solid var(--vp-c-divider);
   border-radius: 18px;
   padding: 22px;
@@ -227,6 +292,16 @@ onMounted(() => {
 .downloads section p { line-height: 1.55; margin: 8px 0 0 }
 .platform { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px }
 .platform svg { color: var(--vp-c-brand-1) }
+.platform-name {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+  color: var(--vp-c-text-1);
+}
 .platform strong { font-size: 18px; color: var(--vp-c-text-1) }
 .platform small { margin-left: auto; font-size: 13px; font-weight: 600; color: var(--vp-c-brand-1) }
 .options { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 14px; margin-top: 14px }
@@ -259,7 +334,7 @@ onMounted(() => {
   font-weight: 600;
   white-space: nowrap;
 }
-.filename { display: block; font-size: 13px; margin-top: 6px; overflow-wrap: anywhere; text-align: center }
+.filename { display: block; font-family: var(--vp-font-family-mono); font-size: 12.5px; margin-top: 6px; padding: 0; background: transparent; color: var(--vp-c-text-2); overflow-wrap: anywhere; text-align: center }
 
 .optional-option {
   display: flex;
@@ -287,7 +362,7 @@ onMounted(() => {
   font-weight: 600;
   font-size: 13.5px;
   text-decoration: none;
-  white-space: nowrap;
+  text-align: center;
 }
 .optional-link:hover { background: var(--vp-c-brand-soft); text-decoration: underline }
 
@@ -309,9 +384,9 @@ onMounted(() => {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  min-height: 26px;
+  min-height: 32px;
   margin: 0 4px 0 6px;
-  padding: 0 9px;
+  padding: 0 11px;
   border: 1px solid var(--vp-c-divider);
   border-radius: 999px;
   background: var(--vp-c-bg);
