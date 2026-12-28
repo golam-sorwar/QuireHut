@@ -428,6 +428,57 @@ fn the_cells_that_a_check_names_move_with_the_rows() {
     assert!(said.to_string().contains("check for typed values"), "{said}");
 }
 #[test]
+fn rules_of_newer_versions_go_with_the_others() {
+    let source = sheet("Score,Kind\n10,a\n20,b\n30,c\n");
+    let bars = on("colourRule", [2, 1, 4, 1], json!({"kind":"bars","fill":"#5b9bd5"}));
+    let made = steps(&source, "Data", json!([bars])).unwrap();
+    let ext = |rules: &str, checks: &str| {
+        format!(
+            r#"<extLst><ext xmlns:x14="u:14" uri="{{78C0D931}}"><x14:conditionalFormattings>{rules}</x14:conditionalFormattings></ext><ext xmlns:x14="u:14" uri="{{CCE6A557}}"><x14:dataValidations xmlns:xm="u:m" count="2">{checks}</x14:dataValidations></ext></extLst></worksheet>"#
+        )
+    };
+    let rule = r#"<x14:conditionalFormatting xmlns:xm="u:m"><x14:cfRule type="dataBar" priority="2" id="{A}"/><xm:sqref>A2:A4</xm:sqref></x14:conditionalFormatting>"#;
+    let check = |cells: &str| {
+        format!(
+            r#"<x14:dataValidation type="list"><x14:formula1><xm:f>Lists!$A$1:$A$3</xm:f></x14:formula1><xm:sqref>{cells}</xm:sqref></x14:dataValidation>"#
+        )
+    };
+    let all = ext(rule, &(check("B2:B4") + &check("C2:C4")));
+    let made = by_hand(&made, ("</worksheet>", &all), "");
+    // They are not shown, and not as a rule without cells either.
+    assert_eq!(store(&made).aside_summary()["checks"], json!([]));
+    let run =
+        |step: Value| steps(&made, "Data", json!([step])).map(|b| parts_of(&b)["xl/worksheets/sheet1.xml"].clone());
+    let xml = run(on("clearRules", [1, 1, 9, 1], json!({}))).unwrap();
+    assert!(
+        !xml.contains("cfRule") && !xml.contains("conditionalFormatting"),
+        "{xml}"
+    );
+    assert!(xml.contains(&check("B2:B4")) && xml.contains(&check("C2:C4")));
+    let xml = run(on("clearRules", [3, 1, 3, 2], json!({}))).unwrap();
+    assert!(
+        xml.contains("<xm:sqref>A2 A4</xm:sqref>") && xml.contains("<xm:sqref>B2 B4</xm:sqref>"),
+        "{xml}"
+    );
+    let xml = run(on("dataCheck", [2, 2, 4, 2], json!({"kind":"words","from":"a\nb"}))).unwrap();
+    assert!(
+        !xml.contains("B2:B4</xm:sqref>") && xml.contains(r#"xmlns:xm="u:m" count="1">"#),
+        "{xml}"
+    );
+    let xml = run(on("clearRules", [1, 1, 9, 9], json!({}))).unwrap();
+    assert!(!xml.contains("extLst"), "{xml}");
+    let said = run(on("choiceList", [2, 2, 4, 2], json!({"values":["a"]}))).unwrap_err();
+    assert!(said.to_string().contains("already has"), "{said}");
+    // A new rule comes before all others.
+    let xml = run(on(
+        "colourRule",
+        [2, 1, 4, 1],
+        json!({"kind":"top","value":"1","fill":"#ff0000"}),
+    ))
+    .unwrap();
+    assert!(xml.contains(r#"type="dataBar" priority="3" id="{A}""#), "{xml}");
+}
+#[test]
 fn what_a_protected_sheet_allows_is_kept_while_the_protection_is_off() {
     let source = sheet("Item,Number\nA,1\nB,2\n");
     let own = r#"</sheetData><sheetProtection sheet="1" objects="1" scenarios="1" sort="0" autoFilter="0"/>"#;
