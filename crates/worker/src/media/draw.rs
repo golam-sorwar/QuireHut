@@ -125,7 +125,7 @@ pub fn frame_at(source: &Source, at: f64, width: Option<u32>, quick: bool, to: &
         filters = vec![format!("scale={w}:-2,setsar=1")];
     }
     if source.hdr {
-        filters.push(super::standard_filter().into());
+        filters.push(super::standard_filter()?.into());
     }
     cmd.args(["-map", "0:V:0", "-frames:v", "1", "-vf", &filters.join(",")]);
     cmd.args(["-c:v", "png", "-f", "image2", "-update", "1", "-y"]).arg(to);

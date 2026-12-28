@@ -103,7 +103,7 @@ pub fn verify(plan: &Plan<'_>, made: &Source, out: &Path) -> Result<()> {
             continue;
         }
         let at = plan.kept.start() + made.duration * part;
-        let graph = plan.picture("").replacen("[0:V:0]", "", 1).replace("[v]", ",");
+        let graph = plan.picture("")?.replacen("[0:V:0]", "", 1).replace("[v]", ",");
         let (wanted, _) = solid(&plan.source.path, at, &graph, false, out)?;
         if (now - wanted).abs() > 0.03 {
             return Err(FfError::verify("the transparency changed while it was saved"));

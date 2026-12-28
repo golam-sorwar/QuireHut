@@ -144,24 +144,35 @@ fn own_input(cmd: &mut Command, path: &Path, format: &str) {
     cmd.args(["-threads", "2", "-i"]).arg(path);
 }
 
-/// Turns HDR into the colours of ordinary screens. Newer FFmpeg builds handle this directly in
-/// `scale`; older system builds fall back to `zscale` + `tonemap` or `colorspace`.
-fn standard_filter() -> &'static str {
-    static FILTER: OnceLock<&'static str> = OnceLock::new();
-    FILTER.get_or_init(|| {
-        if let Ok(data) = engine("ffmpeg").and_then(|mut c| Ok(c.args(["-h", "filter=scale"]).output()?)) {
-            if String::from_utf8_lossy(&data.stdout).contains("out_primaries") {
-                return "scale=out_primaries=bt709:out_transfer=bt709:out_color_matrix=bt709:out_range=tv:intent=perceptual,format=yuv420p";
-            }
-        }
-        if let Ok(data) = engine("ffmpeg").and_then(|mut c| Ok(c.arg("-filters").output()?)) {
-            let list = String::from_utf8_lossy(&data.stdout);
-            if list.contains(" zscale ") && list.contains(" tonemap ") {
-                return "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p";
-            }
-        }
-        "colorspace=all=bt709:range=tv,format=yuv420p"
-    })
+/// Turns HDR into the colours of ordinary screens, with what an engine offers: its help for `scale`
+/// and its list of filters. `colorspace` is no way out, as it refuses the brightness curves of HDR.
+fn standard_from(scale: &str, filters: &str) -> Option<&'static str> {
+    if scale.contains("out_primaries") {
+        // The engine reads the original colours from the video itself.
+        Some("scale=out_primaries=bt709:out_transfer=bt709:out_color_matrix=bt709:out_range=tv:intent=perceptual,format=yuv420p")
+    } else if filters.contains(" zscale ") && filters.contains(" tonemap ") {
+        Some("zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p")
+    } else {
+        None
+    }
+}
+
+/// The bundled engine always can. An older one of the computer may not.
+fn standard_filter() -> Result<&'static str> {
+    static FILTER: OnceLock<Option<&'static str>> = OnceLock::new();
+    FILTER
+        .get_or_init(|| {
+            let ask = |args: &[&str]| {
+                let data = engine("ffmpeg").and_then(|mut c| Ok(c.args(args).output()?));
+                data.map_or_else(|_| String::new(), |d| String::from_utf8_lossy(&d.stdout).into_owned())
+            };
+            standard_from(&ask(&["-h", "filter=scale"]), &ask(&["-filters"]))
+        })
+        .ok_or_else(|| {
+            FfError::invalid(
+                "the FFmpeg on this computer can't turn HDR into ordinary colours. Install a newer one or keep HDR",
+            )
+        })
 }
 
 fn unreadable(source: &Source) -> FfError {
@@ -537,12 +548,12 @@ impl Plan<'_> {
     }
 
     /// Everything that happens to the picture, from the pad of the source to one called `v`.
-    fn picture(&self, encoder: &str) -> String {
+    fn picture(&self, encoder: &str) -> Result<String> {
         let s = self.settings;
         let g = String::from(if self.join.is_some() { "[jv]" } else { "[0:V:0]" });
         let mut steps = self.kept.video();
         if self.standard() {
-            steps.push(standard_filter().into());
+            steps.push(standard_filter()?.into());
         }
         if !self.key.is_empty() {
             // Pictures with oblong pixels are made square first, so a new background fits.
@@ -624,7 +635,7 @@ impl Plan<'_> {
         if steps.is_empty() {
             steps.push("null".into());
         }
-        g + &steps.join(",") + "[v]"
+        Ok(g + &steps.join(",") + "[v]")
     }
 
     /// Whether the picture depends on nothing but the source, so it can be made again for comparing.
@@ -1048,7 +1059,12 @@ impl Plan<'_> {
         } else {
             (0..self.sounds).map(|n| self.track(n, false)).collect()
         };
-        let graph = self.graph((film && !copy_picture).then(|| self.picture(encoder.name)), &tracks);
+        let graph = self.graph(
+            (film && !copy_picture)
+                .then(|| self.picture(encoder.name))
+                .transpose()?,
+            &tracks,
+        );
         if !graph.is_empty() {
             cmd.arg("-filter_complex").arg(graph);
         }
@@ -1993,7 +2009,7 @@ fn merge(
         let d = c.duration;
         if film {
             let colours = if c.hdr && s.hdr == "standard" {
-                format!("{},", standard_filter())
+                format!("{},", standard_filter()?)
             } else {
                 String::new()
             };
@@ -2097,6 +2113,18 @@ mod tests {
         assert!(parse(&json!({"codec":"copy","channelMode":"swap"})).is_err());
         assert!(parse(&json!({"preset":"original","bits":24})).is_err());
         assert!(parse(&json!({"preset":"original","channelMode":"keep"})).is_ok());
+    }
+
+    #[test]
+    fn hdr_is_only_converted_by_an_engine_that_can() {
+        let old = " TS. colorspace        V->V       Convert between colorspaces.\n";
+        let maps = " .S. tonemap  V->V  Conversion.\n .SC zscale  V->V  Resizing.\n";
+        assert!(standard_from("  out_primaries  <int>", old)
+            .unwrap()
+            .starts_with("scale="));
+        assert!(standard_from("", maps).unwrap().starts_with("zscale="));
+        assert_eq!(standard_from("", old), None);
+        assert_eq!(standard_from("", " .S. tonemap  V->V  Conversion.\n"), None);
     }
 
     #[test]
