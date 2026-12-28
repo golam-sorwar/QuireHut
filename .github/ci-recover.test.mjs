@@ -833,7 +833,7 @@ test('a mixed code and infrastructure failure is declined with a structured reas
   const decision = recorded(summary);
   strictEqual(decision.action, 'declined');
   strictEqual(decision.reason, 'mixed_code_failure');
-  strictEqual(decision.classification, 'test_failure');
+  strictEqual(decision.classification, 'mixed');
 });
 
 test('a user cancellation and a superseded run are declined with a structured reason', async () => {
@@ -912,4 +912,106 @@ test('a later real CI run still makes the failed run outdated', async () => {
   });
   deepStrictEqual(state.posts, []);
   strictEqual(recorded(summary).action, 'declined');
+});
+
+test('a newer real CI run stays newer when a preservation run follows it', async () => {
+  const state = fixture(true);
+  const summary = [];
+  await recover(state.trigger, {
+    ...state,
+    summary,
+    get(path) {
+      if (path === 'actions/workflows/ci.yml/runs?event=pull_request&branch=ci%2Ftest&per_page=100')
+        return {
+          workflow_runs: [
+            { id: 404, run_attempt: 1 },
+            { id: 303, run_attempt: 1 },
+            { id: state.trigger.id, run_attempt: 1 },
+          ],
+        };
+      if (path === 'actions/runs/404/attempts/1/jobs?per_page=100')
+        return { jobs: [{ id: 8, name: 'scope', conclusion: 'skipped' }], total_count: 1 };
+      if (path === 'actions/runs/303/attempts/1/jobs?per_page=100')
+        return { jobs: [{ id: 9, name: 'scope', conclusion: 'success' }], total_count: 1 };
+      return state.get(path);
+    },
+    retry: fail,
+  });
+  deepStrictEqual(state.posts, []);
+  strictEqual(recorded(summary).action, 'declined');
+});
+
+test('telemetry names the runner the attempt used, and only macOS switches', async () => {
+  const first = fixture();
+  const summary = [];
+  await recover(first.trigger, {
+    ...first,
+    summary,
+    random: () => 0.5,
+    retry(id) {
+      first.retry(id);
+      first.next.conclusion = 'success';
+    },
+  });
+  strictEqual(summary[0].action, 'retried');
+  strictEqual(summary[0].from_runner, 'macos-15');
+  strictEqual(summary[0].to_runner, 'macos-26');
+  strictEqual(summary[0].fallback_used, true);
+
+  const second = fixture();
+  second.trigger = { ...second.trigger, run_attempt: 2 };
+  second.next = { ...second.next, run_attempt: 2 };
+  const later = [];
+  await recover(second.trigger, {
+    ...second,
+    summary: later,
+    random: () => 0.5,
+    retry(id) {
+      second.retry(id);
+      second.next.conclusion = 'success';
+    },
+  });
+  strictEqual(later[0].action, 'retried');
+  strictEqual(later[0].from_runner, 'macos-26');
+  strictEqual(later[0].to_runner, 'macos-26');
+
+  const third = fixture();
+  third.trigger = { ...third.trigger, run_attempt: 3 };
+  third.next = { ...third.next, run_attempt: 3 };
+  const declined = [];
+  await recover(third.trigger, { ...third, summary: declined, retry: fail });
+  strictEqual(declined[0].action, 'declined');
+  strictEqual(declined[0].reason, 'attempt_budget_exhausted');
+  strictEqual(declined[0].from_runner, 'macos-26');
+});
+
+test('a later Linux attempt stays on ubuntu-24.04', async () => {
+  const state = fixture();
+  state.trigger = { ...state.trigger, run_attempt: 2 };
+  state.next = { ...state.next, run_attempt: 2 };
+  const summary = [];
+  await recover(state.trigger, {
+    ...state,
+    summary,
+    random: () => 0.5,
+    get(path) {
+      const page = state.get(path);
+      if (path.includes('/jobs?per_page=100'))
+        return {
+          ...page,
+          jobs: page.jobs.map((job) =>
+            job.name.startsWith('test (macos') ? { ...job, name: 'test (ubuntu-24.04, true, linux-x64)' } : job,
+          ),
+        };
+      return page;
+    },
+    retry(id) {
+      state.retry(id);
+      state.next.conclusion = 'success';
+    },
+  });
+  strictEqual(summary[0].action, 'retried');
+  strictEqual(summary[0].from_runner, 'ubuntu-24.04');
+  strictEqual(summary[0].to_runner, 'ubuntu-24.04');
+  strictEqual(summary[0].fallback_used, false);
 });

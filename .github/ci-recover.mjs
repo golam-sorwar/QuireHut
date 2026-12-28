@@ -323,8 +323,9 @@ const seconds = (from, until) => {
 const pairs = {
   'macos-15': 'macos-26',
   'macos-15-intel': 'macos-26-intel',
-  'ubuntu-24.04': 'ubuntu-26.04',
-  'windows-2022': 'windows-2025',
+  // Linux and Windows fallbacks stay dormant, so a later attempt keeps the primary label.
+  'ubuntu-24.04': 'ubuntu-24.04',
+  'windows-2022': 'windows-2022',
 };
 const primaryOf = (label) => Object.keys(pairs).find((name) => name === label || pairs[name] === label) ?? null;
 
@@ -446,8 +447,12 @@ export async function recover(trigger, { get, retry, retryFailed, wait = sleep, 
     const attempt = extra.attempt ?? trigger?.run_attempt ?? null;
     const label = labelOf(job);
     const primary = primaryOf(label);
+    const fallbackLabel = primary ? pairs[primary] : label;
+    const switches = primary !== null && fallbackLabel !== primary;
+    // The job name keeps the primary label, so the attempt tells which runner this attempt used.
+    const from = attempt !== 1 && switches ? fallbackLabel : (primary ?? label);
     const nextAttempt = action === 'retried' ? attempt + 1 : attempt;
-    const fallback = nextAttempt !== 1 && primary !== null;
+    const to = action === 'retried' && nextAttempt !== 1 && switches ? fallbackLabel : action === 'retried' ? (primary ?? label) : from;
     await record(decisions, {
       ...baseDecision(trigger, run, job, attempt),
       classification,
@@ -455,9 +460,9 @@ export async function recover(trigger, { get, retry, retryFailed, wait = sleep, 
       reason,
       backoff_s: extra.backoff_s ?? null,
       rerun_scope: extra.rerun_scope ?? null,
-      fallback_used: fallback,
-      from_runner: label,
-      to_runner: action === 'retried' ? (fallback ? pairs[primary] : primary) : label,
+      fallback_used: switches && (attempt !== 1 || (action === 'retried' && nextAttempt !== 1)),
+      from_runner: from,
+      to_runner: to,
     });
   };
 
@@ -500,7 +505,7 @@ export async function recover(trigger, { get, retry, retryFailed, wait = sleep, 
     const job = failed.find((j) => j.name !== 'CI result') ?? failed[0] ?? null;
     const notes = await annotationsOf(job, get);
     const classification = classify(seen.run ?? trigger, jobs, notes);
-    await finish('declined', reason ?? declineReason(seen.run ?? trigger, jobs, classification, limit), classification === 'mixed' ? 'test_failure' : classification, {
+    await finish('declined', reason ?? declineReason(seen.run ?? trigger, jobs, classification, limit), classification, {
       run: seen.run,
       job,
       attempt,

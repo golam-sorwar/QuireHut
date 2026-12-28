@@ -216,8 +216,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-24.04, fallback_os: ubuntu-26.04, features: --features ff-worker/heif }
-          - { os: windows-2022, fallback_os: windows-2025, features: '' }
+          - { os: ubuntu-24.04, fallback_os: ubuntu-24.04, features: --features ff-worker/heif }
+          - { os: windows-2022, fallback_os: windows-2022, features: '' }
     # The name stays the one the publication gate requires, although the matrix now also names the fallback.
     name: lint (${{ matrix.os }}${{ matrix.features && format(', {0}', matrix.features) || '' }})
     runs-on: ${{ github.run_attempt == '1' && matrix.os || matrix.fallback_os }}
@@ -360,7 +360,7 @@ jobs:
       matrix:
         include:
           - { os: macos-15, fallback_os: macos-26 }
-          - { os: windows-2022, fallback_os: windows-2025 }
+          - { os: windows-2022, fallback_os: windows-2022 }
     name: frontend (${{ matrix.os }})
     runs-on: ${{ github.run_attempt == '1' && matrix.os || matrix.fallback_os }}
     timeout-minutes: 10
@@ -401,8 +401,8 @@ jobs:
             needs.scope.outputs.route == 'mac' &&
               '[{"os":"macos-15","fallback_os":"macos-26","heif":false,"media":"macos-apple-silicon"}]' ||
             needs.scope.outputs.route == 'frontend' &&
-              '[{"os":"ubuntu-24.04","fallback_os":"ubuntu-26.04","heif":true,"media":"linux-x64"}]' ||
-              '[{"os":"ubuntu-24.04","fallback_os":"ubuntu-26.04","heif":true,"media":"linux-x64"},{"os":"macos-15","fallback_os":"macos-26","heif":false,"media":"macos-apple-silicon"},{"os":"windows-2022","fallback_os":"windows-2025","heif":false}]'
+              '[{"os":"ubuntu-24.04","fallback_os":"ubuntu-24.04","heif":true,"media":"linux-x64"}]' ||
+              '[{"os":"ubuntu-24.04","fallback_os":"ubuntu-24.04","heif":true,"media":"linux-x64"},{"os":"macos-15","fallback_os":"macos-26","heif":false,"media":"macos-apple-silicon"},{"os":"windows-2022","fallback_os":"windows-2022","heif":false}]'
           ) }}
     name: test (${{ matrix.os }}, ${{ matrix.heif }}${{ matrix.media && format(', {0}', matrix.media) || '' }})
     runs-on: ${{ github.run_attempt == '1' && matrix.os || matrix.fallback_os }}
@@ -869,13 +869,23 @@ jobs:
             v0-rust-macos-intel-build-macos15-
             v0-rust-macos-intel-build-macos26-
           EXPECTED_MEDIA_LINUX: media-linux-x64-ubuntu24-${{ hashFiles('scripts/ffmpeg.mjs', 'packaging/engines.json') }}
-          EXPECTED_MEDIA_MAC: media-macos-apple-silicon-macos15-${{ hashFiles('scripts/ffmpeg.mjs', 'packaging/engines.json') }}
-          EXPECTED_MEDIA_INTEL: *media-intel
+          EXPECTED_MEDIA_MAC: |
+            media-macos-apple-silicon-macos15-${{ hashFiles('scripts/ffmpeg.mjs', 'packaging/engines.json') }}
+            media-macos-apple-silicon-macos26-${{ hashFiles('scripts/ffmpeg.mjs', 'packaging/engines.json') }}
+          EXPECTED_MEDIA_INTEL: |
+            media-macos-intel-macos15-${{ hashFiles('scripts/ffmpeg.mjs', 'packaging/engines.json') }}
+            media-macos-intel-macos26-${{ hashFiles('scripts/ffmpeg.mjs', 'packaging/engines.json') }}
           EXPECTED_MEDIA_WINDOWS: *media-windows
           EXPECTED_OCR_LINUX: *ocr-linux
-          EXPECTED_OCR_MAC: *ocr-mac
-          EXPECTED_OCR_INTEL: *ocr-intel
+          EXPECTED_OCR_MAC: |
+            ocr-macos-15-macos15-${{ needs.scope.outputs.ocr }}-${{ hashFiles('scripts/tesseract.mjs') }}
+            ocr-macos-15-macos26-${{ needs.scope.outputs.ocr }}-${{ hashFiles('scripts/tesseract.mjs') }}
+          EXPECTED_OCR_INTEL: |
+            ocr-macos-15-intel-macos15-${{ needs.scope.outputs.ocr }}-${{ hashFiles('scripts/tesseract.mjs') }}
+            ocr-macos-15-intel-macos26-${{ needs.scope.outputs.ocr }}-${{ hashFiles('scripts/tesseract.mjs') }}
           EXPECTED_OCR_WINDOWS: *ocr-windows
           EXPECTED_DATA: *data
-          EXPECTED_TOOLS: *tools
+          EXPECTED_TOOLS: |
+            mac-tools-macos-15-intel-macos15-${{ hashFiles('scripts/mac-build-tools.sh') }}
+            mac-tools-macos-15-intel-macos26-${{ hashFiles('scripts/mac-build-tools.sh') }}
         run: node .github/ci-caches.mjs ci-test

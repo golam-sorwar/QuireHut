@@ -406,7 +406,23 @@ test('CI reads and lists every engine under the key and the path with which the 
   const table = [...listed.matchAll(/^ {10}(EXPECTED_(?!RUST)\w+): /gm)].map(([line, name]) =>
     input(workflow, listed.slice(listed.indexOf(line)), name),
   );
-  deepStrictEqual(table.sort(), reading.map(([, key]) => key).sort());
+  const listedKeys = table.flatMap((value) => value.split('\n').map((line) => line.trim()).filter(Boolean));
+  const readKeys = reading.map(([, key]) => key);
+  for (const key of readKeys) ok(listedKeys.includes(key), key);
+  for (const key of listedKeys) {
+    if (key.includes('macos26')) {
+      ok(readKeys.includes(key.replaceAll('macos26', 'macos15')), key);
+      continue;
+    }
+    ok(readKeys.includes(key), key);
+  }
+  for (const image of ['macos26']) {
+    ok(listedKeys.some((key) => key.startsWith('media-macos-apple-silicon-' + image + '-')), image);
+    ok(listedKeys.some((key) => key.startsWith('media-macos-intel-' + image + '-')), image);
+    ok(listedKeys.some((key) => key.startsWith('ocr-macos-15-' + image + '-')), image);
+    ok(listedKeys.some((key) => key.startsWith('ocr-macos-15-intel-' + image + '-')), image);
+    ok(listedKeys.some((key) => key.startsWith('mac-tools-macos-15-intel-' + image + '-')), image);
+  }
   // The Rust action names an entry after its key and the job, or after the shared key alone.
   const rust = workflow.split('EXPECTED_RUST: |\n')[1].split(/^ {10}\w/m)[0];
   for (const [job, name] of [
@@ -920,11 +936,12 @@ test('Linux and Mac use the page that was tested, and only after comparing its d
 test('matrix jobs use the primary runner on the first attempt and the same-architecture fallback afterwards', () => {
   const release = readFileSync('.github/workflows/release.yml', 'utf8');
   const expression = "runs-on: ${{ github.run_attempt == '1' && matrix.os || matrix.fallback_os }}";
+  // Linux and Windows stay on their primary label until those fallbacks are qualified.
   const allowed = {
     'macos-15': 'macos-26',
     'macos-15-intel': 'macos-26-intel',
-    'ubuntu-24.04': 'ubuntu-26.04',
-    'windows-2022': 'windows-2025',
+    'ubuntu-24.04': 'ubuntu-24.04',
+    'windows-2022': 'windows-2022',
   };
   const arch = {
     'macos-15': 'arm64',
