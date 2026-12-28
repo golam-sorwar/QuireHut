@@ -87,6 +87,8 @@ if [[ "$1" == --wait-ci || "$1" == --check-ci ]]; then
   [[ "$ci_sha" =~ ^[0-9a-f]{40}$ ]] || stop "GITHUB_SHA must be a full 40-character lowercase hex commit SHA."
   [[ "${CONTROLLER:-}" =~ ^[1-9][0-9]*$ ]] || stop "CONTROLLER must be the run ID of the release controller."
   [[ "${CI_RUN:-}" =~ ^[1-9][0-9]*$ ]] || stop "CI_RUN must be the run ID of the CI run the controller chose."
+elif [[ -n "${GITHUB_ACTOR:-}" && "${GITHUB_ACTOR}" != golam-sorwar ]]; then
+  [[ "${CONTROLLER:-}" =~ ^[1-9][0-9]*$ ]] || stop "Only the owner may publish without the release controller."
 fi
 
 if [[ "$1" == --check-ci ]]; then
@@ -303,7 +305,9 @@ gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PROMOTE_RUN_ID" | same_attempt "$
   stop "Draft evidence changed during verification."
 gh api "$ci_url" | jq -e '.workflow_runs[0]' | same_attempt "$run_id" "$ci_attempt" ||
   stop "CI evidence changed during verification."
-if [[ -n "${CONTROLLER:-}" ]]; then node .github/release-authority.mjs; fi
+if [[ -n "${CONTROLLER:-}" || ( -n "${GITHUB_ACTOR:-}" && "${GITHUB_ACTOR}" != golam-sorwar ) ]]; then
+  node .github/release-authority.mjs
+fi
 
 gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$PROMOTE_DRAFT_ID" -F draft=false -f make_latest=true >/dev/null
 

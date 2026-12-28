@@ -35,11 +35,16 @@ test('manual promotion is owner-only and automation must have explicit live auth
   let releases = [];
   const get = (path) => ({ 'commits/main': { sha }, 'actions/runs/9': controller, 'releases?per_page=100': releases })[path];
   authorize(env, version, get);
+  const service = 'quirehut-bot[bot]';
+  env.QUIREHUT_SERVICE_IDENTITY = service;
+  env.GITHUB_ACTOR = env.GITHUB_TRIGGERING_ACTOR = service;
+  assert.throws(() => authorize(env, version, get));
+  env.GITHUB_ACTOR = env.GITHUB_TRIGGERING_ACTOR = owner;
+  authorize(env, version, get);
   env.GITHUB_ACTOR = env.GITHUB_TRIGGERING_ACTOR = 'github-actions[bot]';
   assert.throws(() => authorize(env, version, get));
   env.CONTROLLER = '9';
   authorize(env, version, get);
-  const service = 'quirehut-bot[bot]';
   env.QUIREHUT_SERVICE_IDENTITY = service;
   env.GITHUB_ACTOR = env.GITHUB_TRIGGERING_ACTOR = 'github-actions[bot]';
   authorize(

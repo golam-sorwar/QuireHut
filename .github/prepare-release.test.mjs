@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
-import { github, prepare, requiredJobs } from './prepare-release.mjs';
+import { github, prepare, requiredJobs, resolveChangedFiles } from './prepare-release.mjs';
 import { planRetry } from './ci-recover.mjs';
 import { checkJobs } from './verify-release.mjs';
 
@@ -1366,6 +1366,83 @@ test('repeated reads never pass the deadline that a title or a read already has'
     await rejects(async () => c.get('actions/runs/2', limit), /Command failed/);
     ok(c.elapsed() <= limit);
   }
+});
+
+test('the release controller fetches history and tags before computing changed files', () => {
+  const workflow = readFileSync('.github/workflows/prepare-release.yml', 'utf8');
+  match(workflow, /fetch-depth: 0/);
+  match(workflow, /fetch-tags: true/);
+  match(workflow, /git fetch --tags --force/);
+});
+
+test('changed files come from the previous release tag or the compare API', async () => {
+  equal(
+    await resolveChangedFiles(
+      { GITHUB_SHA: sha },
+      {
+        git: (args) => (args[0] === 'describe' ? 'v1.1.0' : 'crates/pdf/src/reflow.rs\n'),
+      },
+    ),
+    'crates/pdf/src/reflow.rs\n',
+  );
+  equal(
+    await resolveChangedFiles(
+      { GITHUB_SHA: sha },
+      {
+        git: () => {
+          throw new Error('shallow clone');
+        },
+        get: async (path) =>
+          path.startsWith('releases?')
+            ? [{ tag_name: 'v1.1.0', draft: false }]
+            : { files: [{ filename: 'crates/pdf/src/reflow.rs' }] },
+      },
+    ),
+    'crates/pdf/src/reflow.rs',
+  );
+  await rejects(
+    resolveChangedFiles(
+      { GITHUB_SHA: sha },
+      {
+        git: () => {
+          throw new Error('shallow clone');
+        },
+      },
+    ),
+    /Cannot read the files changed since the last release/,
+  );
+});
+
+test('a service identity cannot publish an existing draft, an in-flight release or a setup change', async () => {
+  const service = 'quirehut-bot[bot]';
+  for (const setup of [
+    (f) => {
+      f.add(1);
+      f.add(2);
+    },
+    (f) => {
+      f.add(1);
+      const run = f.add(2);
+      run.status = 'in_progress';
+      run.conclusion = null;
+    },
+    (f) => {
+      f.env.QUIREHUT_CHANGED_FILES = '.github/prepare-release.mjs';
+    },
+  ]) {
+    const f = fixture();
+    f.env.GITHUB_ACTOR = f.env.GITHUB_TRIGGERING_ACTOR = service;
+    f.env.QUIREHUT_SERVICE_IDENTITY = service;
+    f.env.QUIREHUT_CHANGED_FILES = 'crates/pdf/src/reflow.rs';
+    setup(f);
+    await rejects(f.execute(), /excluded from automatic publication|paused/);
+    equal(f.calls.length, 0);
+  }
+  const ready = fixture();
+  ready.env.GITHUB_ACTOR = ready.env.GITHUB_TRIGGERING_ACTOR = service;
+  ready.env.QUIREHUT_SERVICE_IDENTITY = service;
+  ready.env.QUIREHUT_CHANGED_FILES = 'crates/pdf/src/reflow.rs';
+  equal((await ready.execute()).public, true);
 });
 
 test('repeated reads cannot use up the requests that the token has in an hour', async () => {

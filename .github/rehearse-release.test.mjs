@@ -31,6 +31,8 @@ test('unsafe rehearsal cases make zero public writes', async () => {
     { actor: service, service, files: ['docs/signing.md'] },
     { actor: service, service, files: ['.github/automation-policy.mjs'] },
     { actor: service, service, historical: true, files: product },
+    { actor: service, service, existingDraft: true, files: product },
+    { actor: service, service, inFlight: true, files: product },
   ];
   for (const scenario of cases) {
     const result = await rehearse(scenario);

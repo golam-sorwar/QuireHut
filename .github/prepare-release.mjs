@@ -22,6 +22,46 @@ const read = (file) => readFileSync(file, 'utf8');
 const number = '(0|[1-9][0-9]*)';
 const stable = new RegExp('^' + [number, number, number].join('\\.') + '$');
 
+function listedFiles(env) {
+  return (env.QUIREHUT_CHANGED_FILES ?? '')
+    .split('\n')
+    .map((file) => file.trim())
+    .filter(Boolean);
+}
+
+export function publicationAllowed(env, { existingDraft = false, inFlight = false } = {}) {
+  if (isOwnerLogin(env.GITHUB_ACTOR) || env.AUTHORIZE_PUBLICATION !== 'true') return true;
+  return (
+    !isPaused(env) &&
+    automaticPublicationAllowed({
+      files: listedFiles(env),
+      paused: isPaused(env),
+      historical: env.QUIREHUT_HISTORICAL_RELEASE === 'true',
+      existingDraft,
+      inFlight,
+    })
+  );
+}
+
+export async function resolveChangedFiles(env, { git, get } = {}) {
+  if (env.QUIREHUT_CHANGED_FILES) return env.QUIREHUT_CHANGED_FILES;
+  const runGit = git ?? ((args) => execFileSync('git', args, { encoding: 'utf8' }).trim());
+  try {
+    const previous = runGit(['describe', '--tags', '--abbrev=0', '--match', 'v*']);
+    ok(previous, 'No previous release tag');
+    return runGit(['diff', '--name-only', previous, 'HEAD']);
+  } catch {
+    ok(typeof get === 'function', 'Cannot read the files changed since the last release');
+    const releases = await get('releases?per_page=100');
+    ok(Array.isArray(releases) && releases.length < 100, 'Incomplete release history');
+    const previous = releases.find((release) => release.draft === false && typeof release.tag_name === 'string' && /^v\d/.test(release.tag_name));
+    ok(previous, 'Cannot read the previous release');
+    const compare = await get('compare/' + previous.tag_name + '...' + env.GITHUB_SHA);
+    ok(Array.isArray(compare?.files), 'Cannot compare the previous release');
+    return compare.files.map((file) => file.filename).filter(Boolean).join('\n');
+  }
+}
+
 export function prerequisites(env) {
   const { RELEASE_VERSION: version, GITHUB_SHA: sha } = env;
   currentPolicyRevision(env);
@@ -369,6 +409,14 @@ export async function prepare(env, { get, post, verify, checkDraft, wait, planRe
   await frozen();
   const active = (await runs('release')).filter((r) => r.status !== 'completed');
   ok(active.length <= 1, 'Multiple release operations are in progress');
+  const observedInFlight = active.length > 0;
+  const initial = await release();
+  const observedExistingDraft = Boolean(initial?.draft);
+  if (publish && !isOwnerLogin(env.GITHUB_ACTOR))
+    ok(
+      publicationAllowed(env, { existingDraft: observedExistingDraft, inFlight: observedInFlight }),
+      'This change is excluded from automatic publication',
+    );
   if (active.length) await waitForRun('release', active[0].id, 'existing');
   let r = await release();
   let draft;
@@ -397,22 +445,11 @@ export async function prepare(env, { get, post, verify, checkDraft, wait, planRe
   await frozen();
   if (r.draft && publish) {
     ok(isOwnerLogin(env.GITHUB_ACTOR) || !isPaused(env), 'Automation is paused');
-    if (!isOwnerLogin(env.GITHUB_ACTOR)) {
-      const files = (env.QUIREHUT_CHANGED_FILES ?? '')
-        .split('\n')
-        .map((file) => file.trim())
-        .filter(Boolean);
+    if (!isOwnerLogin(env.GITHUB_ACTOR))
       ok(
-        automaticPublicationAllowed({
-          files,
-          paused: isPaused(env),
-          historical: env.QUIREHUT_HISTORICAL_RELEASE === 'true',
-          existingDraft: false,
-          inFlight: false,
-        }),
+        publicationAllowed(env, { existingDraft: observedExistingDraft, inFlight: observedInFlight }),
         'This change is excluded from automatic publication',
       );
-    }
     const fresh = await release();
     ok(
       fresh?.id === r.id &&
@@ -509,14 +546,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   };
   try {
     ok(execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim() === process.env.GITHUB_SHA);
-    if (!process.env.QUIREHUT_CHANGED_FILES) {
-      try {
-        const previous = execFileSync('git', ['describe', '--tags', '--abbrev=0', '--match', 'v*'], { encoding: 'utf8' }).trim();
-        process.env.QUIREHUT_CHANGED_FILES = execFileSync('git', ['diff', '--name-only', previous, 'HEAD'], { encoding: 'utf8' });
-      } catch {
-        process.env.QUIREHUT_CHANGED_FILES = '';
-      }
-    }
+    if (!process.env.QUIREHUT_CHANGED_FILES) process.env.QUIREHUT_CHANGED_FILES = await resolveChangedFiles(process.env, { get });
     const outputs = await prepare(process.env, {
       get: (path, timeout) => (path.endsWith('/logs') ? readJobLog(repository, path.split('/')[2]) : get(path, timeout)),
       post,

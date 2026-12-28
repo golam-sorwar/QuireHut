@@ -66,6 +66,11 @@ function fixture(scenario = {}) {
   }
   if (scenario.existingCi !== false) add(1);
   if (scenario.existingDraft) add(2);
+  if (scenario.inFlight) {
+    const run = add(2);
+    run.status = 'in_progress';
+    run.conclusion = null;
+  }
   if (scenario.duplicatePromotion) {
     add(2);
     const promotion = add(3);

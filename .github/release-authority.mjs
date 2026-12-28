@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { currentPolicyRevision, isOwnerLogin, isPaused, isTrustedLogin, repo } from './automation-policy.mjs';
+import { currentPolicyRevision, isOwnerLogin, isPaused, isTrustedLogin, owner, repo } from './automation-policy.mjs';
 
 export function authorize(env, version, get) {
   const sha = env.GITHUB_SHA;
@@ -31,8 +31,7 @@ export function authorize(env, version, get) {
     assert(releases.length < 100 && !releases.some((r) => r.tag_name === 'v' + version), 'A release already exists');
   }
   if (!env.CONTROLLER) {
-    assert(isTrustedLogin(env.GITHUB_ACTOR, env));
-    if (!isOwnerLogin(env.GITHUB_ACTOR)) assert(!isPaused(env), 'Automation is paused');
+    assert.equal(env.GITHUB_ACTOR, owner);
     return;
   }
   assert.equal(env.GITHUB_ACTOR, 'github-actions[bot]');
