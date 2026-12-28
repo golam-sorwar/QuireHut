@@ -7,7 +7,7 @@ TEST_DIR=$(mktemp -d)
 trap 'rm -rf "$TEST_DIR"' EXIT
 cp scripts/publish.sh "$TEST_DIR/"
 mkdir -p "$TEST_DIR/.github" "$TEST_DIR/scripts"
-cp .github/download-asset.mjs .github/release-authority.mjs "$TEST_DIR/.github/"
+cp .github/download-asset.mjs .github/release-authority.mjs .github/automation-policy.mjs "$TEST_DIR/.github/"
 cp scripts/download.mjs "$TEST_DIR/scripts/"
 cd "$TEST_DIR"
 mkdir -p apps/desktop docs all bin

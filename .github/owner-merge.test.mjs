@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { eligible, repo, owner } from './owner-merge.mjs';
+import { eligible, repo, owner, squashTitle } from './owner-merge.mjs';
+import { isPaused, squashFits } from './automation-policy.mjs';
 import { onSite, sizes } from './release-site.mjs';
 
 const sha = 'a'.repeat(40);
@@ -14,6 +15,7 @@ const pr = {
   base: { repo: source, ref: 'main', sha: base },
   state: 'open',
   draft: false,
+  title: 'Keep the reader smooth',
 };
 const decision = { headRefOid: sha, baseRefOid: base, reviewDecision: 'APPROVED', mergeStateStatus: 'CLEAN' };
 const run = {
@@ -47,6 +49,7 @@ test('a designated owner PR must still have its exact approved head, base and su
   for (const change of [
     { user: { login: 'dependabot[bot]', type: 'Bot' } },
     { user: { login: 'other', type: 'User' } },
+    { title: 'Reduce gaps when scrolling scanned PDFs and release idle reader data' },
     { head: { ...pr.head, repo: { full_name: 'other/QuireHut' } } },
     { head: { ...pr.head, sha: base } },
     { head: { ...pr.head, ref: 'dependabot/npm' } },
@@ -126,4 +129,29 @@ test('the README gets a row for the Standard Windows installer as soon as a rele
   assert.throws(() => sizes(readme, { ...metadata, assets: { ...metadata.assets, 'QuireHut-other.exe': { size: '1 MB' } } }));
   delete metadata.assets[standard];
   assert.throws(() => sizes(lines.join('\n'), metadata));
+});
+
+test('the squash subject fits the repository limit including any pull request number', () => {
+  const title = 'Reduce gaps when scrolling scanned PDFs and release idle reader data';
+  assert.equal((title + ' (#19)').length, 74);
+  assert.equal(squashTitle(title, 19), title);
+  assert.equal(squashTitle('Keep the reader smooth', 20), 'Keep the reader smooth (#20)');
+  assert.equal(squashTitle('a'.repeat(65), 100).length, 72);
+  assert.equal(squashTitle('a'.repeat(72), 100).length, 72);
+  assert.equal(squashTitle('Fix the reader (#21)', 21), 'Fix the reader (#21)');
+  assert(!squashFits(title, 19));
+  assert(squashFits('Keep the reader smooth', 20));
+  for (const bad of ['', ' ', 'a'.repeat(73), 'Fix\nbody', 'Fix\rbody', 'Fix the reader.', 'fix: read']) {
+    assert.throws(() => squashTitle(bad, 19));
+  }
+});
+
+test('a configured service identity can open a trusted work branch pull request', () => {
+  const env = { QUIREHUT_SERVICE_IDENTITY: 'quirehut-bot[bot]' };
+  const ready = (change = {}) =>
+    eligible({ ...pr, mergeable: true, user: { login: 'quirehut-bot[bot]', type: 'Bot' }, ...change }, sha, base, decision, run, [check], env);
+  assert(ready());
+  assert.throws(() => ready({ user: { login: 'other[bot]', type: 'Bot' } }));
+  assert(isPaused({ QUIREHUT_AUTOMATION_PAUSED: 'true' }));
+  assert(!isPaused({ QUIREHUT_AUTOMATION_PAUSED: 'false' }));
 });

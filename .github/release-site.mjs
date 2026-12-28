@@ -7,7 +7,8 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { curl } from '../scripts/download.mjs';
 import { checkAssets, files } from './verify-release.mjs';
-import { api, gh, merge, owner, repo } from './owner-merge.mjs';
+import { currentPolicyRevision, isOwnerLogin, isPaused, isTrustedLogin, repo } from './automation-policy.mjs';
+import { api, gh, merge } from './owner-merge.mjs';
 
 const index = 'docs/.vitepress/release-assets.json';
 const read = (file) => readFileSync(file, 'utf8');
@@ -88,7 +89,7 @@ async function updateMetadata(main, ref, { sha, version, data, author, manifest,
     head = api('git/commits', { tree: tree.sha, parents: [sha], message: title, author, committer: author });
     api('git/refs', { ref: 'refs/heads/' + ref, sha: head.sha });
   }
-  const prs = api('pulls?state=all&base=main&head=' + owner + ':' + ref);
+  const prs = api('pulls?state=all&base=main&head=' + author.name + ':' + ref);
   assert(prs.length <= 1);
   const pr =
     prs[0] ??
@@ -109,8 +110,8 @@ async function updateMetadata(main, ref, { sha, version, data, author, manifest,
         'Confirm Pages deployment after merge.',
       ].join('\n\n'),
     });
-  assert.equal(pr.user.login, owner);
-  assert.equal(pr.user.type, 'User');
+  assert(isTrustedLogin(pr.user.login));
+  assert(['User', 'Bot'].includes(pr.user.type));
   assert.equal(pr.head.sha, head.sha);
   assert.equal(pr.head.repo.full_name, repo);
   assert.equal(pr.base.ref, 'main');
@@ -137,8 +138,8 @@ export async function metadataRevision(options, get = api, update = updateMetada
     const associated = get('commits/' + merged + '/pulls');
     assert.equal(associated.length, 1, 'Expected one merged metadata PR');
     const [pr] = associated;
-    assert.equal(pr.user.login, owner);
-    assert.equal(pr.user.type, 'User');
+    assert(isTrustedLogin(pr.user.login));
+    assert(['User', 'Bot'].includes(pr.user.type));
     assert.equal(pr.head.repo.full_name, repo);
     assert.equal(pr.head.ref, ref);
     assert.equal(pr.base.repo.full_name, repo);
@@ -162,16 +163,18 @@ async function publishSite(env) {
   assert.equal(env.GITHUB_SHA, sha);
   assert.equal(env.GITHUB_REF, 'refs/heads/main');
   assert.equal(env.GITHUB_EVENT_NAME, 'workflow_dispatch');
-  assert.equal(env.GITHUB_ACTOR, owner);
-  assert.equal(env.GITHUB_TRIGGERING_ACTOR, owner);
+  currentPolicyRevision(env);
+  assert(isTrustedLogin(env.GITHUB_ACTOR, env));
+  assert.equal(env.GITHUB_TRIGGERING_ACTOR, env.GITHUB_ACTOR);
+  if (!isOwnerLogin(env.GITHUB_ACTOR)) assert(!isPaused(env), 'Automation is paused');
   assert.match(version, /^\d+\.\d+\.\d+$/);
   assert.match(manifest, /^[a-f0-9]{64}$/);
   assert(env.GH_TOKEN, 'Set RELEASE_PR_TOKEN in the release-metadata environment before opening a metadata PR');
   const account = JSON.parse(gh('api', 'user'));
-  assert.equal(account.login, owner);
-  assert.equal(account.type, 'User');
+  assert(isTrustedLogin(account.login, env));
+  assert(['User', 'Bot'].includes(account.type));
   assert(Number.isSafeInteger(account.id));
-  const author = { name: owner, email: account.id + '+' + owner + '@users.noreply.github.com' };
+  const author = { name: account.login, email: account.id + '+' + account.login + '@users.noreply.github.com' };
   function verifiedRelease() {
     const release = api('releases/latest');
     assert.equal(String(release.id), id);

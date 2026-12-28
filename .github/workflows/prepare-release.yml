@@ -21,7 +21,10 @@ jobs:
   prepare:
     if: >-
       github.repository == 'golam-sorwar/QuireHut' && github.ref == 'refs/heads/main' &&
-      github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+      github.triggering_actor == github.actor &&
+      (github.actor == github.repository_owner ||
+        (vars.QUIREHUT_SERVICE_IDENTITY != '' && github.actor == vars.QUIREHUT_SERVICE_IDENTITY &&
+          vars.QUIREHUT_AUTOMATION_PAUSED != 'true'))
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     permissions:
@@ -50,12 +53,19 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_VERSION: ${{ inputs.version }}
           AUTHORIZE_PUBLICATION: ${{ inputs.publish }}
+          QUIREHUT_AUTOMATION_PAUSED: ${{ vars.QUIREHUT_AUTOMATION_PAUSED }}
+          QUIREHUT_SERVICE_IDENTITY: ${{ vars.QUIREHUT_SERVICE_IDENTITY }}
+          QUIREHUT_POLICY_REVISION: ${{ vars.QUIREHUT_POLICY_REVISION }}
         run: node .github/prepare-release.mjs
 
   website:
     needs: prepare
     environment: release-metadata
-    if: needs.prepare.outputs.public == 'true' && inputs.publish && github.triggering_actor == github.repository_owner
+    if: >-
+      needs.prepare.outputs.public == 'true' && inputs.publish &&
+      (github.triggering_actor == github.repository_owner ||
+        (vars.QUIREHUT_SERVICE_IDENTITY != '' && github.triggering_actor == vars.QUIREHUT_SERVICE_IDENTITY &&
+          vars.QUIREHUT_AUTOMATION_PAUSED != 'true'))
     runs-on: ubuntu-24.04
     timeout-minutes: 105
     permissions:
@@ -77,6 +87,9 @@ jobs:
           RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
           RELEASE_MANIFEST: ${{ needs.prepare.outputs.manifest }}
           DRAFT_RUN: ${{ needs.prepare.outputs.draft_run }}
+          QUIREHUT_AUTOMATION_PAUSED: ${{ vars.QUIREHUT_AUTOMATION_PAUSED }}
+          QUIREHUT_SERVICE_IDENTITY: ${{ vars.QUIREHUT_SERVICE_IDENTITY }}
+          QUIREHUT_POLICY_REVISION: ${{ vars.QUIREHUT_POLICY_REVISION }}
         run: node .github/release-site.mjs
 
   report:

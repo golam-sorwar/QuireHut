@@ -1,0 +1,25 @@
+# Check the title with the default-branch script. Never check out the proposed change.
+name: Check pull request title
+on:
+  pull_request_target:
+    types: [opened, edited, synchronize, reopened]
+permissions: {}
+jobs:
+  title:
+    if: github.repository == 'golam-sorwar/QuireHut'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            .github/check-pr-title.mjs
+            .github/automation-policy.mjs
+          sparse-checkout-cone-mode: false
+      - name: Require a squash subject of at most 72 characters
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: node .github/check-pr-title.mjs

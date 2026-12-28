@@ -87,7 +87,7 @@ test('release checks and recovery use the same log reader, including the trusted
   const workflow = readFileSync(new URL('./workflows/recover.yml', import.meta.url), 'utf8');
   assert.match(
     workflow,
-    /sparse-checkout:\s*\|\s*\.github\/ci-recover\.mjs\s+\.github\/job-log\.mjs\s+sparse-checkout-cone-mode: false/,
+    /sparse-checkout:\s*\|\s*\.github\/ci-recover\.mjs\s+\.github\/job-log\.mjs\s+\.github\/automation-policy\.mjs\s+sparse-checkout-cone-mode: false/,
   );
   assert.match(workflow, /ref: \$\{\{ github\.sha \}\}/);
 });

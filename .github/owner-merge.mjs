@@ -3,9 +3,17 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
+import {
+  authorizeActor,
+  isPaused,
+  isTrustedLogin,
+  owner,
+  repo,
+  squashFits,
+  squashTitle,
+} from './automation-policy.mjs';
 
-export const repo = 'golam-sorwar/QuireHut';
-export const owner = 'golam-sorwar';
+export { owner, repo, squashTitle };
 export function gh(...args) {
   return execFileSync('gh', args, { encoding: 'utf8', timeout: 60000, maxBuffer: 8 << 20, stdio: ['pipe', 'pipe', 'inherit'] });
 }
@@ -22,12 +30,12 @@ export function api(path, body, method = body ? 'POST' : 'GET') {
   return output && JSON.parse(output);
 }
 
-export function eligible(pr, sha, base, decision, run, jobs) {
+export function eligible(pr, sha, base, decision, run, jobs, env = process.env) {
   assert.match(sha, /^[a-f0-9]{40}$/);
   assert.match(base, /^[a-f0-9]{40}$/);
   assert(Number.isSafeInteger(pr.number) && pr.number > 0);
-  assert.equal(pr.user.login, owner);
-  assert.equal(pr.user.type, 'User');
+  assert(isTrustedLogin(pr.user.login, env));
+  assert(['User', 'Bot'].includes(pr.user.type));
   assert.equal(pr.head.repo.full_name, repo);
   assert.equal(pr.base.repo.full_name, repo);
   assert.match(pr.head.ref, /^work\/[a-zA-Z0-9._/-]+$/);
@@ -38,6 +46,7 @@ export function eligible(pr, sha, base, decision, run, jobs) {
   assert.equal(pr.draft, false);
   assert.equal(decision.headRefOid, sha);
   assert.equal(decision.baseRefOid, base);
+  if (typeof pr.title === 'string') assert(squashFits(pr.title, pr.number), 'Squash subject exceeds 72 characters');
   if (decision.mergeStateStatus !== 'CLEAN' || pr.mergeable !== true) return false;
   // GitHub returns an explicit null when no review is required. A missing field must stop the merge.
   if (decision.reviewDecision !== 'APPROVED' && decision.reviewDecision !== null) return false;
@@ -62,7 +71,7 @@ export function eligible(pr, sha, base, decision, run, jobs) {
   );
 }
 
-export async function merge(number, sha, base, auto = true, polls = 120) {
+export async function merge(number, sha, base, auto = true, polls = 120, env = process.env) {
   assert.match(String(number), /^[1-9]\d*$/);
   const path = 'pulls/' + number;
   for (let i = 0; i < polls; i++) {
@@ -73,6 +82,7 @@ export async function merge(number, sha, base, auto = true, polls = 120) {
     if (pr.merged) return pr.merge_commit_sha;
     assert.equal(pr.state, 'open');
     if (!auto) continue;
+    if (isPaused(env) && env.GITHUB_ACTOR !== owner) throw new Error('Automation is paused');
     const decision = JSON.parse(
       gh(
         'api',
@@ -87,15 +97,17 @@ export async function merge(number, sha, base, auto = true, polls = 120) {
     if (run?.conclusion !== 'success') continue;
     const { jobs, total_count } = api('actions/runs/' + run.id + '/attempts/' + run.run_attempt + '/jobs?per_page=100');
     assert.equal(jobs.length, total_count);
-    if (!eligible(pr, sha, base, decision, run, jobs)) continue;
+    if (!eligible(pr, sha, base, decision, run, jobs, env)) continue;
     const commits = api(path + '/commits?per_page=100');
     assert(
       commits.length === pr.commits &&
         commits.length &&
-        commits.every((c) => c.author?.login === owner && c.committer?.login !== 'dependabot[bot]'),
+        commits.every((c) => isTrustedLogin(c.author?.login, env) && c.committer?.login !== 'dependabot[bot]'),
     );
     assert.equal(api('commits/main').sha, base);
-    const result = api(path + '/merge', { sha, merge_method: 'squash' }, 'PUT');
+    const commit_title = squashTitle(pr.title, pr.number);
+    assert(commit_title.length <= 72);
+    const result = api(path + '/merge', { sha, merge_method: 'squash', commit_title }, 'PUT');
     assert.equal(result.merged, true);
     assert.equal(api(path).merge_commit_sha, result.sha);
     return result.sha;
@@ -105,12 +117,12 @@ export async function merge(number, sha, base, auto = true, polls = 120) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const env = process.env;
-  assert.equal(env.GITHUB_ACTOR, owner);
-  assert.equal(env.GITHUB_TRIGGERING_ACTOR, owner);
+  authorizeActor(env, { emergency: env.GITHUB_ACTOR === owner });
+  if (isPaused(env) && env.GITHUB_ACTOR !== owner) throw new Error('Automation is paused');
   assert.equal(env.GITHUB_REPOSITORY, repo);
   assert.equal(env.GITHUB_REF, 'refs/heads/main');
   assert.equal(env.GITHUB_EVENT_NAME, 'workflow_dispatch');
-  const sha = await merge(env.PR_NUMBER, env.PR_HEAD, env.GITHUB_SHA);
+  const sha = await merge(env.PR_NUMBER, env.PR_HEAD, env.GITHUB_SHA, true, 120, env);
   console.log('Merged ' + sha);
   // A merge by GITHUB_TOKEN does not emit a Pages push run.
   const info = api('commits/' + sha);

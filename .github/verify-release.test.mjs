@@ -39,6 +39,26 @@ test('manual promotion is owner-only and automation must have explicit live auth
   assert.throws(() => authorize(env, version, get));
   env.CONTROLLER = '9';
   authorize(env, version, get);
+  const service = 'quirehut-bot[bot]';
+  env.QUIREHUT_SERVICE_IDENTITY = service;
+  env.GITHUB_ACTOR = env.GITHUB_TRIGGERING_ACTOR = 'github-actions[bot]';
+  authorize(
+    env,
+    version,
+    (path) =>
+      path === 'actions/runs/9' ? { ...controller, actor: { login: service }, triggering_actor: { login: service } } : get(path),
+  );
+  env.QUIREHUT_AUTOMATION_PAUSED = 'true';
+  assert.throws(() =>
+    authorize(
+      env,
+      version,
+      (path) =>
+        path === 'actions/runs/9' ? { ...controller, actor: { login: service }, triggering_actor: { login: service } } : get(path),
+    ),
+  );
+  delete env.QUIREHUT_AUTOMATION_PAUSED;
+  delete env.QUIREHUT_SERVICE_IDENTITY;
   for (const change of [
     { status: 'completed' },
     { run_attempt: 2 },

@@ -485,7 +485,7 @@ test('stale controller ownership, authorisation or CI evidence prevents promotio
       else ci.run_attempt++;
       return evidence;
     };
-    await rejects(f.execute(), /owner dispatch|Production evidence/);
+    await rejects(f.execute(), /release dispatch|Production evidence/);
     equal(f.calls.length, 0);
   }
 });

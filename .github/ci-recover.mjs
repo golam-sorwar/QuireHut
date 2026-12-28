@@ -3,12 +3,11 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { isTrustedLogin, repo } from './automation-policy.mjs';
 import { readJobLog } from './job-log.mjs';
 
-const repo = 'golam-sorwar/QuireHut';
 const ci = '.github/workflows/ci.yml';
 const release = '.github/workflows/release.yml';
-const owner = repo.split('/')[0];
 const delays = [120, 300, 600];
 // Jobs that delete old caches change neither a verdict nor an installer, and no other job may need them.
 const cleanup = /^caches(?:$|[ -])/;
@@ -114,7 +113,7 @@ function trial(run) {
     run.path === release &&
     run.event === 'workflow_dispatch' &&
     run.display_title === 'Try installers' &&
-    run.actor?.login === owner &&
+    isTrustedLogin(run.actor?.login) &&
     run.head_repository?.full_name === repo &&
     (run.head_branch === 'main' || /^work\/[\w-][\w.-]*(?:\/[\w-][\w.-]*)*$/.test(run.head_branch))
   );
@@ -306,7 +305,8 @@ export async function recover(trigger, { get, retry, retryFailed, wait = sleep }
     if (trigger.path === release) {
       // Only a retry requested by this invocation may have the Actions bot as its triggering actor.
       const ownRetry = attempt > trigger.run_attempt && run.triggering_actor?.login === 'github-actions[bot]';
-      if (!trial(run) || run.repository?.full_name !== repo || (!ownRetry && run.triggering_actor?.login !== owner)) return null;
+      if (!trial(run) || run.repository?.full_name !== repo || (!ownRetry && !isTrustedLogin(run.triggering_actor?.login)))
+        return null;
     }
     const page = await get(url + '/attempts/' + attempt + '/jobs?per_page=100');
     if (page.jobs.length !== page.total_count) return null;

@@ -22,7 +22,11 @@ The owner's implementation brief 1.0 is the master specification. This page keep
 
 ## Needs the owner's approval
 
-Publishing a version, buying or using signing certificates, registering accounts, changing the Apache-2.0 licence, and changing a requirement above.
+Buying or using signing certificates, registering accounts, changing the Apache-2.0 licence, and changing a requirement above.
+
+## Standing autonomous team mandate
+
+Once the repository is configured, the trusted team may merge eligible work and publish a verified product release without a fresh owner approval for that version. The repository owner and the service identity in `QUIREHUT_SERVICE_IDENTITY` are the trusted actors. `QUIREHUT_AUTOMATION_PAUSED` stops assignment, merge and promotion. The owner's manual dispatch remains the emergency path. Setup changes, documentation-only commits, existing drafts, historical tags and in-flight releases are not published automatically.
 
 ## Performance targets
 

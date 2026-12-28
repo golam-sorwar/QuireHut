@@ -19,7 +19,9 @@ jobs:
       (github.event.workflow_run.path == '.github/workflows/ci.yml' ||
         (github.event.workflow_run.path == '.github/workflows/release.yml' &&
          github.event.workflow_run.event == 'workflow_dispatch' &&
-         github.event.workflow_run.actor.login == github.repository_owner &&
+         (github.event.workflow_run.actor.login == github.repository_owner ||
+           (vars.QUIREHUT_SERVICE_IDENTITY != '' &&
+             github.event.workflow_run.actor.login == vars.QUIREHUT_SERVICE_IDENTITY)) &&
          github.event.workflow_run.display_title == 'Try installers')) &&
       (github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'cancelled') &&
       github.event.workflow_run.run_attempt <= 3
@@ -39,8 +41,10 @@ jobs:
           sparse-checkout: |
             .github/ci-recover.mjs
             .github/job-log.mjs
+            .github/automation-policy.mjs
           sparse-checkout-cone-mode: false
       - name: Retry a confirmed infrastructure interruption
         env:
           GH_TOKEN: ${{ github.token }}
+          QUIREHUT_SERVICE_IDENTITY: ${{ vars.QUIREHUT_SERVICE_IDENTITY }}
         run: node .github/ci-recover.mjs

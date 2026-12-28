@@ -11,7 +11,7 @@ QuireHut is a desktop application for PDFs and pictures. Three promises decide e
 3. Look for existing code that does the job. Most helpers already exist in `crates/core`, `crates/pdf` or `apps/desktop/src/lib`.
 4. Check [docs/limitations-reference.md](docs/limitations-reference.md) before calling something a bug or a missing feature.
 
-5. Look at `git status -sb`, the latest commit and running builds. Keep changes that are not yours. Never reset, clean, push, publish or tag without being asked.
+5. Look at `git status -sb`, the latest commit and running builds. Keep changes that are not yours. Never reset, clean, push, publish or tag without being asked, except through the protected merge and release path below.
 
 ## Work quickly
 
@@ -141,11 +141,15 @@ Write short sentences in plain English. Mark partial things as partial. Never wr
 
 1. Set the same version in `Cargo.toml` and `apps/desktop/package.json`. Update `CHANGELOG.md` and the links in `docs/release-notes.md`.
 2. Use a trial run of **release** (`draft` and `publish` off) for pre-freeze or branch packaging checks. On a frozen release commit on `main`, a single run with **draft** turned on already builds, installs, signs and tests every installer (including Intel Mac) and leaves the release private only if every platform passes — no duplicate Intel trial on the identical frozen commit is needed.
-3. **Only the owner decides to publish**, by asking for a run on `main` with only **publish** turned on for that version and the five values from the summary of the accepted draft run. That run builds nothing. The script `publish` makes the accepted draft public only when all tests passed on the same commit, `main` still stands there and every file is the one that was accepted. Never turn it on without being asked for that version. Never push a version tag: a version whose tag exists already is refused.
+3. A verified service identity may start **Prepare and Publish Release** on `main` for an eligible product change. The controller binds the run to this repository, the frozen commit, the current policy revision and an unpaused repository. It promotes the accepted draft only when every check still holds. The owner's manual dispatch remains the emergency path. Never push a version tag: a version whose tag exists already is refused.
    Push nothing to `main` until the version is public. If `main` moved, the draft can't be published this way. Make a new one for the new commit.
 4. Never replace the files of a published version. Fix the problem and publish a new one.
 5. Installer names stay the same in every version, because the download links in the README depend on them.
 
+## Standing team mandate
+
+The configured team may research, implement, merge and publish in-scope work without a fresh owner approval for each version. Eligible pull requests use a `work/` branch, keep the squash subject within 72 characters including ` (#N)`, and merge only through the protected helper or another route that still requires the same checks. The repository owner and the configured service identity in `QUIREHUT_SERVICE_IDENTITY` are the trusted actors. Set `QUIREHUT_AUTOMATION_PAUSED` to stop assignment, merge and promotion. The owner's manual dispatch remains available when automation is paused.
+
 ## Ask the owner first
 
-Publishing a version, spending money, creating accounts, certificates and signing, changing the licence, adding anything that uses the network, and changing a rule in `docs/specification-notes.md`.
+Spending money, creating accounts, certificates and signing, changing the licence, adding anything that uses the network, and changing a rule in `docs/specification-notes.md`. Pause automation before any emergency publication that should wait.

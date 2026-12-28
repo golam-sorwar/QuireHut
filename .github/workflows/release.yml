@@ -101,9 +101,12 @@ jobs:
           fi
       - uses: actions/checkout@v7
         with: { persist-credentials: false }
-      - name: Verify the owner and selected commit
+      - name: Verify the trusted identity and selected commit
         env:
           GH_TOKEN: ${{ github.token }}
+          QUIREHUT_AUTOMATION_PAUSED: ${{ vars.QUIREHUT_AUTOMATION_PAUSED }}
+          QUIREHUT_SERVICE_IDENTITY: ${{ vars.QUIREHUT_SERVICE_IDENTITY }}
+          QUIREHUT_POLICY_REVISION: ${{ vars.QUIREHUT_POLICY_REVISION }}
         run: node .github/release-authority.mjs
       - name: Exercise publishing checks offline
         run: bash scripts/test-publish.sh
@@ -689,6 +692,9 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
         env:
           GH_TOKEN: ${{ github.token }}
+          QUIREHUT_AUTOMATION_PAUSED: ${{ vars.QUIREHUT_AUTOMATION_PAUSED }}
+          QUIREHUT_SERVICE_IDENTITY: ${{ vars.QUIREHUT_SERVICE_IDENTITY }}
+          QUIREHUT_POLICY_REVISION: ${{ vars.QUIREHUT_POLICY_REVISION }}
   # Promotion-only: never rebuilds, re-signs, creates a draft or uploads replacements.
   publish:
     if: ${{ inputs.publish }}
@@ -825,6 +831,9 @@ jobs:
       - name: Verify draft contents and promote without rebuilding
         env:
           GH_TOKEN: ${{ github.token }}
+          QUIREHUT_AUTOMATION_PAUSED: ${{ vars.QUIREHUT_AUTOMATION_PAUSED }}
+          QUIREHUT_SERVICE_IDENTITY: ${{ vars.QUIREHUT_SERVICE_IDENTITY }}
+          QUIREHUT_POLICY_REVISION: ${{ vars.QUIREHUT_POLICY_REVISION }}
         run: |
           node .github/release-authority.mjs
           scripts/publish.sh all

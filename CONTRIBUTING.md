@@ -71,8 +71,8 @@ The Office test uses Python isolated mode. Install packages in an activated virt
 
 1. Set the same version in `Cargo.toml` and `apps/desktop/package.json`. Update `Cargo.lock`, `CHANGELOG.md` and the links and heading in `docs/release-notes.md`. Run `node scripts/notices.mjs` to refresh the notices and SBOM.
 2. Follow the [release checklist and signing instructions](docs/signing.md#prepare-and-publish-release). Keep `main` on the chosen commit until publication.
-3. The owner selects `main` in **Actions → Prepare and Publish Release**, enters the version without the leading `v` and chooses whether to authorise publication. Leave publication off for a private draft.
-4. The workflow reuses matching production checks, builds and tests the installers once and verifies the signed updates. Publication promotes the exact verified draft. Check the public downloads, the website pull request and the Pages deployment in the report.
+3. A trusted identity selects `main` in **Actions → Prepare and Publish Release**, enters the version without the leading `v` and chooses whether to authorise publication. Leave publication off for a private draft. The owner's manual dispatch is the emergency path. Set the repository variable `QUIREHUT_AUTOMATION_PAUSED` to stop automatic assignment, merge and promotion.
+4. The workflow reuses matching production checks, builds and tests the installers once and verifies the signed updates. Publication promotes the exact verified draft. Check the public downloads, the website pull request and the Pages deployment in the report. Setup, documentation-only and housekeeping changes do not publish a product release.
 
 ## Refresh the screenshots
 

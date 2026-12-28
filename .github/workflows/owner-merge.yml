@@ -1,9 +1,9 @@
-name: Merge a designated owner PR
+name: Merge a designated trusted PR
 on:
   workflow_dispatch:
     inputs:
       number:
-        description: Owner PR number on a work/ branch
+        description: Trusted PR number on a work/ branch
         type: string
         required: true
       head:
@@ -18,7 +18,10 @@ jobs:
   merge:
     if: >-
       github.repository == 'golam-sorwar/QuireHut' && github.ref == 'refs/heads/main' &&
-      github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+      github.triggering_actor == github.actor &&
+      (github.actor == github.repository_owner ||
+        (vars.QUIREHUT_SERVICE_IDENTITY != '' && github.actor == vars.QUIREHUT_SERVICE_IDENTITY &&
+          vars.QUIREHUT_AUTOMATION_PAUSED != 'true'))
     permissions:
       contents: write
       actions: write
@@ -29,10 +32,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: .github/owner-merge.mjs
+          sparse-checkout: |
+            .github/owner-merge.mjs
+            .github/automation-policy.mjs
           sparse-checkout-cone-mode: false
       - run: node .github/owner-merge.mjs
         env:
           GH_TOKEN: ${{ github.token }}
           PR_HEAD: ${{ inputs.head }}
           PR_NUMBER: ${{ inputs.number }}
+          QUIREHUT_AUTOMATION_PAUSED: ${{ vars.QUIREHUT_AUTOMATION_PAUSED }}
+          QUIREHUT_SERVICE_IDENTITY: ${{ vars.QUIREHUT_SERVICE_IDENTITY }}
+          QUIREHUT_POLICY_REVISION: ${{ vars.QUIREHUT_POLICY_REVISION }}

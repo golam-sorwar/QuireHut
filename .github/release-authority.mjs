@@ -1,22 +1,22 @@
-// An automated promotion must come from a live owner dispatch that explicitly requested publication.
+// An automated promotion must come from a live trusted dispatch that explicitly requested publication.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-
-const repo = 'golam-sorwar/QuireHut';
-const owner = 'golam-sorwar';
+import { currentPolicyRevision, isOwnerLogin, isPaused, isTrustedLogin, repo } from './automation-policy.mjs';
 
 export function authorize(env, version, get) {
   const sha = env.GITHUB_SHA;
   assert.equal(env.GITHUB_REPOSITORY, repo);
   assert.match(sha, /^[a-f0-9]{40}$/);
   assert.match(version, /^\d+\.\d+\.\d+$/);
+  currentPolicyRevision(env);
   if (env.DRAFT === 'false' && env.PUBLISH === 'false') {
     assert.equal(env.GITHUB_EVENT_NAME, 'workflow_dispatch');
-    assert.equal(env.GITHUB_ACTOR, owner);
+    assert(isTrustedLogin(env.GITHUB_ACTOR, env));
     const retry = ['2', '3', '4'].includes(env.GITHUB_RUN_ATTEMPT) && env.GITHUB_TRIGGERING_ACTOR === 'github-actions[bot]';
-    assert(env.GITHUB_TRIGGERING_ACTOR === owner || retry);
+    assert(env.GITHUB_TRIGGERING_ACTOR === env.GITHUB_ACTOR || retry);
+    if (!isOwnerLogin(env.GITHUB_ACTOR)) assert(!isPaused(env), 'Automation is paused');
     assert(!env.CONTROLLER && !env.EXPECTED_SHA && !env.CI_RUN);
     assert.match(env.GITHUB_REF, /^refs\/heads\/(?:main|work\/[\w-][\w.-]*(?:\/[\w-][\w.-]*)*)$/);
     assert.equal(get('git/ref/' + env.GITHUB_REF.slice(5)).object.sha, sha, 'Trial branch moved');
@@ -31,7 +31,8 @@ export function authorize(env, version, get) {
     assert(releases.length < 100 && !releases.some((r) => r.tag_name === 'v' + version), 'A release already exists');
   }
   if (!env.CONTROLLER) {
-    assert.equal(env.GITHUB_ACTOR, owner);
+    assert(isTrustedLogin(env.GITHUB_ACTOR, env));
+    if (!isOwnerLogin(env.GITHUB_ACTOR)) assert(!isPaused(env), 'Automation is paused');
     return;
   }
   assert.equal(env.GITHUB_ACTOR, 'github-actions[bot]');
@@ -41,13 +42,14 @@ export function authorize(env, version, get) {
   assert.equal(run.repository.full_name, repo);
   assert.equal(run.head_repository.full_name, repo);
   assert.equal(run.path, '.github/workflows/prepare-release.yml');
-  assert.equal(run.actor.login, owner);
-  assert.equal(run.triggering_actor.login, owner);
+  assert(isTrustedLogin(run.actor.login, env));
+  assert.equal(run.triggering_actor.login, run.actor.login);
   assert.equal(run.event, 'workflow_dispatch');
   assert.equal(run.run_attempt, 1);
   assert.equal(run.status, 'in_progress');
   assert.equal(run.head_branch, 'main');
   assert.equal(run.head_sha, sha);
+  if (!isOwnerLogin(run.actor.login)) assert(!isPaused(env), 'Automation is paused');
   const prefix = 'Prepare v' + version + ' / publish ';
   if (env.PUBLISH === 'true') assert.equal(run.display_title, prefix + 'true');
   else {

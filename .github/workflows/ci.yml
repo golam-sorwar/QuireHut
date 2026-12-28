@@ -47,6 +47,12 @@ jobs:
           persist-credentials: false
           # A pull request checkout is the merge commit and its two parents.
           fetch-depth: 2
+      - name: Require a squash subject of at most 72 characters
+        if: github.event_name == 'pull_request'
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: node .github/check-pr-title.mjs
       - name: Select checks from the complete merge diff
         id: paths
         env:

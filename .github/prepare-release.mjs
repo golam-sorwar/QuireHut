@@ -1,12 +1,18 @@
-// Manual owner workflow only. Signing and publication stay in the protected release workflow.
+// Trusted controller. Signing and publication stay in the protected release workflow.
 import { AssertionError, ok } from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
+import {
+  automaticPublicationAllowed,
+  currentPolicyRevision,
+  isOwnerLogin,
+  isPaused,
+  isTrustedLogin,
+  repo as repository,
+} from './automation-policy.mjs';
 import { readJobLog } from './job-log.mjs';
-
-const repository = 'golam-sorwar/QuireHut';
 // Before GitHub expands run-name, a new run may only have the workflow's name.
 const pendingTitle = (title) => title == null || title === '' || title === 'release';
 const titleTimeout = 'Timed out waiting for the release operation';
@@ -18,14 +24,16 @@ const stable = new RegExp('^' + [number, number, number].join('\\.') + '$');
 
 export function prerequisites(env) {
   const { RELEASE_VERSION: version, GITHUB_SHA: sha } = env;
+  currentPolicyRevision(env);
   ok(
     env.GITHUB_REPOSITORY === repository &&
       env.GITHUB_REF === 'refs/heads/main' &&
       env.GITHUB_EVENT_NAME === 'workflow_dispatch' &&
-      env.GITHUB_ACTOR === 'golam-sorwar' &&
+      isTrustedLogin(env.GITHUB_ACTOR, env) &&
       env.GITHUB_TRIGGERING_ACTOR === env.GITHUB_ACTOR,
-    'Only the owner may dispatch on main',
+    'Only a trusted identity may dispatch on main',
   );
+  ok(isOwnerLogin(env.GITHUB_ACTOR) || !isPaused(env), 'Automation is paused');
   ok(
     /^[0-9a-f]{40}$/.test(sha) &&
       stable.test(version) &&
@@ -124,7 +132,7 @@ export async function prepare(env, { get, post, verify, checkDraft, wait, planRe
         run.actor?.login === env.GITHUB_ACTOR &&
         run.triggering_actor?.login === env.GITHUB_ACTOR &&
         run.display_title === 'Prepare ' + tag + ' / publish ' + publish,
-      'The owner dispatch is no longer active or its authorisation changed',
+      'The release dispatch is no longer active or its authorisation changed',
     );
   }
   async function noPriorPromotion(id) {
@@ -365,7 +373,7 @@ export async function prepare(env, { get, post, verify, checkDraft, wait, planRe
   let r = await release();
   let draft;
   if (!r || r.draft) {
-    ok(env.GITHUB_RUN_ATTEMPT === '1', 'A new owner dispatch is required for a private release');
+    ok(env.GITHUB_RUN_ATTEMPT === '1', 'A new trusted dispatch is required for a private release');
     if (r && publish) await noPriorPromotion(r.id);
     await checkDraft();
     const latest = (await runs('ci'))[0];
@@ -388,6 +396,23 @@ export async function prepare(env, { get, post, verify, checkDraft, wait, planRe
   const evidence = await verified(draft, r);
   await frozen();
   if (r.draft && publish) {
+    ok(isOwnerLogin(env.GITHUB_ACTOR) || !isPaused(env), 'Automation is paused');
+    if (!isOwnerLogin(env.GITHUB_ACTOR)) {
+      const files = (env.QUIREHUT_CHANGED_FILES ?? '')
+        .split('\n')
+        .map((file) => file.trim())
+        .filter(Boolean);
+      ok(
+        automaticPublicationAllowed({
+          files,
+          paused: isPaused(env),
+          historical: env.QUIREHUT_HISTORICAL_RELEASE === 'true',
+          existingDraft: false,
+          inFlight: false,
+        }),
+        'This change is excluded from automatic publication',
+      );
+    }
     const fresh = await release();
     ok(
       fresh?.id === r.id &&
@@ -484,6 +509,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   };
   try {
     ok(execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim() === process.env.GITHUB_SHA);
+    if (!process.env.QUIREHUT_CHANGED_FILES) {
+      try {
+        const previous = execFileSync('git', ['describe', '--tags', '--abbrev=0', '--match', 'v*'], { encoding: 'utf8' }).trim();
+        process.env.QUIREHUT_CHANGED_FILES = execFileSync('git', ['diff', '--name-only', previous, 'HEAD'], { encoding: 'utf8' });
+      } catch {
+        process.env.QUIREHUT_CHANGED_FILES = '';
+      }
+    }
     const outputs = await prepare(process.env, {
       get: (path, timeout) => (path.endsWith('/logs') ? readJobLog(repository, path.split('/')[2]) : get(path, timeout)),
       post,
