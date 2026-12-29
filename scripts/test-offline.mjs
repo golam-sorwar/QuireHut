@@ -318,6 +318,11 @@ with ZipFile('example.xlsx','a') as book:
 
   console.log(`\nLocal checks passed (${results.length} checks). External connection attempts were not counted.`);
 } finally {
-  server?.kill();
-  rmSync(work, { recursive: true, force: true });
+  // Windows refuses to delete the folder of a program that is still running.
+  if (server && server.exitCode === null && server.signalCode === null) {
+    const gone = new Promise((ok) => server.once('exit', ok));
+    server.kill();
+    await gone;
+  }
+  rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 }
