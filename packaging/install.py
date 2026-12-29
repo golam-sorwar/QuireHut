@@ -42,7 +42,7 @@ def install():
             "application/vnd.oasis.opendocument.spreadsheet;"
             "application/vnd.oasis.opendocument.presentation;application/msword;"
             "application/vnd.ms-excel;application/vnd.ms-powerpoint;application/rtf;"
-            "text/csv;text/html;text/plain;video/mp4;video/quicktime;video/x-matroska;"
+            "text/csv;text/tab-separated-values;text/html;text/plain;video/mp4;video/quicktime;video/x-matroska;"
             "video/x-msvideo;video/webm;video/x-m4v;video/mpeg;video/mp2t;video/x-flv;"
             "video/ogg;video/x-ms-wmv;video/3gpp;audio/mpeg;audio/x-wav;audio/flac;"
             "audio/aac;audio/mp4;audio/ogg;audio/opus;audio/x-matroska;audio/x-ms-wma;"

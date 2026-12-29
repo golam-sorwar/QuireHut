@@ -55,6 +55,7 @@
   WriteRegStr SHCTX "${QUIREHUT_APP}\SupportedTypes" ".ppt" ""
   WriteRegStr SHCTX "${QUIREHUT_APP}\SupportedTypes" ".rtf" ""
   WriteRegStr SHCTX "${QUIREHUT_APP}\SupportedTypes" ".csv" ""
+  WriteRegStr SHCTX "${QUIREHUT_APP}\SupportedTypes" ".tsv" ""
   WriteRegStr SHCTX "${QUIREHUT_APP}\SupportedTypes" ".html" ""
   WriteRegStr SHCTX "${QUIREHUT_APP}\SupportedTypes" ".htm" ""
   WriteRegStr SHCTX "${QUIREHUT_APP}\SupportedTypes" ".txt" ""
