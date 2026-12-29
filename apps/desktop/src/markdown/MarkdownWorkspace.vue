@@ -6,6 +6,7 @@ import type { MdDrawingTemplate } from '@/bindings/MdDrawingTemplate';
 import type { MdHeading } from '@/bindings/MdHeading';
 import type { MarkdownView } from '@/bindings/MarkdownView';
 import AppIcon from '@/components/AppIcon.vue';
+import { plainText } from '@/lib/sendTo';
 import ModalDialog from '@/components/ModalDialog.vue';
 import SegmentedControl from '@/components/SegmentedControl.vue';
 import SliderField from '@/components/SliderField.vue';
@@ -661,6 +662,18 @@ function picture() {
     return notify('Nothing is selected', 'Select text in the source first.', 'error');
   picturing.value = [start, end];
 }
+// A public Reader article arrives as an editable draft. Only selected words can be sent onwards.
+const SendTo = defineAsyncComponent(() => import('@/components/work/SendTo.vue'));
+const selectedWords = computed(() => {
+  void d.version.value;
+  const { start, end } = d.selection.value;
+  if (start >= end || !shows.value.source || !visible.value) return;
+  const version = d.version.value;
+  return () => {
+    if (d.version.value !== version) throw new Error('The text changed.');
+    return plainText(l.slice(start, end));
+  };
+});
 const RewriteDialog = defineAsyncComponent(() => import('@/components/RewriteDialog.vue'));
 const rewriting = shallowRef<WritingSelection>();
 const popup = shallowRef<{ x: number; y: number; selection: WritingSelection }>();
@@ -1478,6 +1491,12 @@ function jumpTo(s: Span) {
       </button>
       <span v-if="shows.source">Line {{ spot.line }}, column {{ spot.column }}</span
       ><span v-if="spot.chosen && shows.source">{{ plural(spot.chosen, 'letter') }} selected</span>
+      <SendTo
+        v-if="selectedWords"
+        :key="d.version.value + '-' + d.selection.value.start + '-' + d.selection.value.end"
+        :title="d.name.value"
+        :text="selectedWords"
+      />
       <button v-if="spot.chosen && canRewrite" type="button" class="link" aria-label="Rewrite selection" @click="rewrite">
         Rewrite…
       </button>

@@ -614,6 +614,10 @@ it('shows boxes only while selecting and keeps selecting, opening and starring s
   ]);
   // The page reads where the links are. Scripts, forms and pop-ups stay off.
   expect(w.get('[data-testid="mail-preview-frame"]').attributes('sandbox')).toBe('allow-same-origin');
+  await w.get('[data-testid="mail-detail-tab-tools"]').trigger('click');
+  const transfer = w.getComponent({ name: 'SendTo' });
+  expect(transfer.props('text')()).toBe('hello');
+  expect(transfer.props('file')).toBeUndefined();
   await w.get('[data-testid="mail-detail-tab-raw"]').trigger('click');
   expect(w.get('.detail-body').text()).toContain('raw message');
   expect(w.get('.message-detail').attributes('tabindex')).toBe('0');

@@ -4,6 +4,7 @@ import { computed, nextTick, useTemplateRef, onUnmounted, ref, watch } from 'vue
 import type { OpenedFile } from '@/bindings/OpenedFile';
 import AppIcon from '@/components/AppIcon.vue';
 import BesideFiles from '@/components/BesideFiles.vue';
+import SendTo from '@/components/work/SendTo.vue';
 import ClipPreview from '@/components/ClipPreview.vue';
 import FileList from '@/components/FileList.vue';
 import MergePages from '@/components/MergePages.vue';
@@ -506,6 +507,7 @@ onUnmounted(() => {
             <option v-for="(item, i) in usable" :key="item.handle" :value="i">{{ item.name }}</option>
           </select>
         </label>
+        <SendTo :key="'send-' + current.handle" :file="current" />
         <ClipPreview
           v-model="values"
           :key="current.handle"
