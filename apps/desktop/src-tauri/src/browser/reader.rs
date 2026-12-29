@@ -411,9 +411,12 @@ pub(super) fn html_to_markdown(fallback_title: &str, url: &Url, html: &str) -> S
         append_text(&page_title, &mut out);
         out.push_str("\n\n");
     }
-    out.push_str("Source: ");
-    out.push_str(url.as_str());
-    out.push_str("\n\n");
+    // Recovery may persist this draft. Use the same address rules as bookmarks.
+    if let Some(source) = super::library::clean(url) {
+        out.push_str("Source: ");
+        out.push_str(source.as_str());
+        out.push_str("\n\n");
+    }
     if let Some(root) = main.nodes().first() {
         append_children(root, &mut out);
     }
@@ -524,7 +527,11 @@ fn append_markdown(node: &NodeRef<'_>, out: &mut String) {
                 .filter(|u| u.scheme() == "qh-reader")
                 .and_then(|u| u.query_pairs().find(|(k, _)| k == "url").map(|(_, v)| v.into_owned()))
                 .unwrap_or(raw_href);
-            if !label.is_empty() && (href.starts_with("https://") || href.starts_with("http://")) {
+            // Keep the label, but never silently redirect a link by dropping its query.
+            let keep = Url::parse(&href)
+                .ok()
+                .is_some_and(|url| super::library::clean(&url).as_ref() == Some(&url));
+            if !label.is_empty() && keep {
                 if text.starts_with(char::is_whitespace) {
                     space(out);
                 }
@@ -795,6 +802,23 @@ mod tests {
     fn studio(body: &str) -> String {
         let html = render(&base(), body, false).unwrap();
         html_to_markdown("example.org", &base(), &html)
+    }
+
+    #[test]
+    fn studio_drafts_do_not_keep_query_strings_or_sensitive_link_destinations() {
+        let url = Url::parse("https://example.org/guide?ref=hidden#private").unwrap();
+        let html = render(
+            &url,
+            r#"<a href="/invite/hidden">Join</a> <a href="/book?ref=hidden">Book</a> <a href="/guide">Guide</a>"#,
+            false,
+        )
+        .unwrap();
+        let md = html_to_markdown("example.org", &url, &html);
+        assert!(md.contains("Source: https://example.org/guide\n"));
+        assert!(md.contains("Join Book [Guide](https://example.org/guide)"));
+        assert!(!md.contains("hidden") && !md.contains("private"));
+        let invite = Url::parse("https://example.org/invite/hidden").unwrap();
+        assert!(!html_to_markdown("example.org", &invite, &html).contains("Source: "));
     }
 
     #[test]

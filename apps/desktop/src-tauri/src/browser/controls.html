@@ -375,7 +375,7 @@
   <button class="icon" data-action="external" id="external" title="Open in default browser after review" aria-label="Open in default browser after review" hidden><svg aria-hidden="true"><use href="#open"/></svg></button>
   <button class="icon" id="splitButton" data-action="split-toggle" aria-pressed="false" aria-label="Split view" title="Split view" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/></svg></button>
   <button class="icon" id="darkenButton" data-action="toggle-darken" aria-pressed="false" aria-label="Darken page" title="Darken page" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg></button>
-  <button id="sendStudio" data-action="send-studio" aria-label="Send to Markdown Studio" title="Send article to Markdown Studio" hidden><svg aria-hidden="true"><use href="#pen"/></svg><span>Send to Studio</span></button>
+  <button id="sendStudio" aria-label="Send to Markdown Studio" title="Send article to Markdown Studio" hidden><svg aria-hidden="true"><use href="#pen"/></svg><span>Send to Studio</span></button>
   <button class="icon" id="bookmark" data-action="bookmark" aria-pressed="false" aria-label="Bookmark page" title="Bookmark page" hidden><svg aria-hidden="true"><use href="#star"/></svg></button>
   <button class="icon" id="libraryButton" data-action="library" aria-pressed="false" aria-label="Bookmarks and history" title="Bookmarks and history"><svg aria-hidden="true"><use href="#shelf"/></svg></button>
   <button class="icon" id="writingButton" aria-label="Writing Assistant" title="Writing Assistant" aria-expanded="false" aria-controls="scratch"><svg aria-hidden="true"><use href="#pen"/></svg></button>
@@ -1494,7 +1494,10 @@ function render(next, failed) {
   const sp = next.sitePrefs ?? {};
   byId('darkenButton').hidden = !web || panel || privateTab;
   renderDarken();
-  byId('sendStudio').hidden = !next.canSendStudio || panel;
+  const sendStudio = byId('sendStudio');
+  sendStudio.hidden = !web || privateTab || !current || !next.studioSource?.startsWith(current.id + ':');
+  if (sendStudio.hidden) delete sendStudio.dataset.action;
+  else sendStudio.dataset.action = 'send-studio:' + next.studioSource;
   const showHandoff = Boolean(sp.currentHost && sp.handoffReason && !panel && !next.libraryOpen);
   byId('handoffBar').hidden = !showHandoff;
   if (showHandoff) {

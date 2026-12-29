@@ -517,10 +517,14 @@ impl Navigation {
                         return;
                     }
                 };
-                let markdown = self.pending.as_ref().map(|r| {
-                    let title = r.url.host_str().unwrap_or("Reader article");
-                    reader::html_to_markdown(title, &r.url, &html)
-                });
+                let markdown = self
+                    .pending
+                    .as_ref()
+                    .filter(|_| !tabs.readers.active().private)
+                    .map(|r| {
+                        let title = r.url.host_str().unwrap_or("Reader article");
+                        reader::html_to_markdown(title, &r.url, &html)
+                    });
                 let Ok(webview) = view(html, id) else {
                     self.message = "Reading view could not start.";
                     return;

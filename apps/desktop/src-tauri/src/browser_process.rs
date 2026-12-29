@@ -28,8 +28,20 @@ fn clean_text(input: &str) -> String {
     input.trim().chars().filter(shown).collect()
 }
 
+/// MarkdownAsk::New accepts at most 200 UTF-8 bytes, including the suffix.
+/// Apply the same rule at each end of the pipe, even for an incoming frame.
 fn clean_title(input: &str) -> String {
-    clean_text(input).replace(['\n', '\t'], " ").chars().take(120).collect()
+    let name = clean_text(input)
+        .replace(['\n', '\t'], " ")
+        .replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_")
+        .replace(['\u{202a}', '\u{202b}', '\u{202c}', '\u{202d}', '\u{202e}'], "");
+    let stem = name.strip_suffix(".md").unwrap_or(&name).trim_start_matches(['.', ' ']);
+    let stem = stem[..stem.floor_char_boundary(197)].trim_end_matches(['.', ' ']);
+    if stem.is_empty() {
+        "Browser article.md".to_owned()
+    } else {
+        format!("{stem}.md")
+    }
 }
 
 /// The whole text, or the reason why nothing was sent. Never a part of it.
@@ -38,14 +50,7 @@ pub(crate) fn encode_studio_handoff(title: &str, markdown: &str) -> Result<Strin
     if md.is_empty() {
         return Err(NOTHING);
     }
-    let clean_title = clean_title(title);
-    let title = if clean_title.is_empty() {
-        "Browser article.md".to_owned()
-    } else if clean_title.ends_with(".md") {
-        clean_title
-    } else {
-        format!("{clean_title}.md")
-    };
+    let title = clean_title(title);
     let payload = serde_json::to_string(&StudioHandoff { title, markdown: md }).map_err(|_| NOTHING)?;
     if payload.len() + STUDIO_PREFIX.len() + 1 > MAX_STUDIO_HANDOFF_BYTES {
         return Err(TOO_LONG);
@@ -54,23 +59,17 @@ pub(crate) fn encode_studio_handoff(title: &str, markdown: &str) -> Result<Strin
 }
 
 pub(crate) fn parse_studio_handoff(line: &str) -> Option<StudioHandoff> {
-    let trimmed = line.trim_end_matches(['\r', '\n']);
-    if trimmed.len() > MAX_STUDIO_HANDOFF_BYTES {
+    if line.len() > MAX_STUDIO_HANDOFF_BYTES {
         return None;
     }
-    let json = trimmed.strip_prefix(STUDIO_PREFIX)?;
+    let json = line.strip_suffix('\n')?.strip_prefix(STUDIO_PREFIX)?;
     let parsed: StudioHandoff = serde_json::from_str(json).ok()?;
     let markdown = clean_text(&parsed.markdown);
     if markdown.is_empty() {
         return None;
     }
-    let title = clean_title(&parsed.title);
     Some(StudioHandoff {
-        title: if title.is_empty() {
-            "Browser article.md".to_owned()
-        } else {
-            title
-        },
+        title: clean_title(&parsed.title),
         markdown,
     })
 }
@@ -193,10 +192,16 @@ impl Session {
                                 .read_line(&mut line)
                             {
                                 Ok(0) | Err(_) => break,
+                                // Never interpret the tail of an oversized frame as a new transfer.
+                                Ok(_) if !line.ends_with('\n') => {
+                                    if reader.skip_until(b'\n').is_err() {
+                                        break;
+                                    }
+                                }
                                 Ok(_) => {
                                     if let Some(handoff) = parse_studio_handoff(&line) {
                                         if let Some(handle) = &app {
-                                            let _ = handle.emit("browser-studio-handoff", handoff);
+                                            let _ = handle.emit_to("main", "browser-studio-handoff", handoff);
                                         }
                                     }
                                 }
@@ -486,10 +491,40 @@ mod tests {
     }
 
     #[test]
+    fn studio_titles_fit_the_broker_and_keep_the_markdown_extension_after_transport() {
+        for title in [
+            "一".repeat(70),
+            "ক".repeat(70),
+            "🌿".repeat(60),
+            "a".repeat(120),
+            "b".repeat(197),
+            "../folder\\file: name.md".into(),
+            " ".into(),
+        ] {
+            let frame = encode_studio_handoff(&title, "Review me").unwrap();
+            let received = parse_studio_handoff(&frame).unwrap();
+            assert_eq!(received.title, clean_title(&title));
+            assert!(received.title.len() <= 200);
+            assert!(received.title.ends_with(".md"));
+            assert!(!received.title.contains(['/', '\\', ':']));
+            assert!(!received.title.starts_with('.'));
+            assert_eq!(encode_studio_handoff(&received.title, "Review me").unwrap(), frame);
+        }
+        assert_eq!(clean_title(&"一".repeat(70)), format!("{}.md", "一".repeat(65)));
+        assert_eq!(clean_title(&"a".repeat(120)), format!("{}.md", "a".repeat(120)));
+    }
+
+    #[test]
     fn studio_handoff_round_trips_sanitizes_and_enforces_bounds() {
         let frame = encode_studio_handoff("Docs\x07\nTitle", "# Hello\x00\nWorld").unwrap();
         assert!(frame.starts_with("studio:"));
         assert!(frame.ends_with('\n'));
+        assert!(parse_studio_handoff(frame.trim_end()).is_none());
+        assert!(parse_studio_handoff(concat!(
+            r#"studio:{"title":"Test","markdown":"Hello","path":"/tmp"}"#,
+            "\n"
+        ))
+        .is_none());
         let parsed = parse_studio_handoff(&frame).unwrap();
         assert_eq!(parsed.title, "Docs Title.md");
         assert_eq!(parsed.markdown, "# Hello\nWorld");

@@ -1127,13 +1127,33 @@ describe('Browser chrome Slice 1 theme, a11y, fixture gating, and streamlined re
     expect(sent.length).toBe(before);
   });
 
+  it('drops the article action on private, inactive and superseded pages', () => {
+    const { el, render, reader, sent } = setup();
+    const source = { studioSource: '47:3', readers: [reader] };
+    render(source);
+    expect(el('#sendStudio').dataset.action).toBe('send-studio:47:3');
+    for (const change of [
+      { readers: [{ ...reader, private: true }] },
+      { readers: [{ ...reader, id: '52' }] },
+      { active: null },
+      { resources: true },
+      { studioSource: null },
+    ]) {
+      render({ ...source, ...change });
+      expect(el('#sendStudio').hidden).toBe(true);
+      expect(el('#sendStudio').dataset.action).toBeUndefined();
+      el('#sendStudio').click();
+    }
+    expect(sent).toEqual([]);
+  });
+
   it('shows inline handoff bar outside main with remember toggle, Library host removal, per-site darken, studioNotice, and remembered review copy', () => {
     const { dom, el, sent, nav, render } = setup();
     const readers = [{ id: 1, title: 'Google', current: true, pinned: false, private: false, loaded: true, eligible: false }];
     render({
       active: 'Web',
       readers,
-      canSendStudio: true,
+      studioSource: '1:107',
       theme: 'light',
       studioNotice: 'Sent to Markdown Studio.',
       sitePrefs: {
@@ -1170,7 +1190,7 @@ describe('Browser chrome Slice 1 theme, a11y, fixture gating, and streamlined re
 
     expect(el('#sendStudio').hidden).toBe(false);
     el('#sendStudio').click();
-    expect(sent.at(-1)).toBe('send-studio');
+    expect(sent.at(-1)).toBe('send-studio:1:107');
 
     expect(el('#darkenButton').hidden).toBe(false);
     expect(el('#darkenButton').getAttribute('aria-pressed')).toBe('false');
@@ -1181,7 +1201,7 @@ describe('Browser chrome Slice 1 theme, a11y, fixture gating, and streamlined re
     render({
       active: 'Web',
       readers,
-      canSendStudio: false,
+      studioSource: null,
       theme: 'contrast',
       sitePrefs: {
         currentHost: 'figma.com',
@@ -1221,7 +1241,7 @@ describe('Browser chrome Slice 1 theme, a11y, fixture gating, and streamlined re
     render({
       active: 'Web',
       readers,
-      canSendStudio: true,
+      studioSource: '1:107',
       studioNotice: 'Sent to Markdown Studio.',
       nav: { ...nav, current: 'https://example.org/guide' },
     });
@@ -1236,7 +1256,7 @@ describe('Browser chrome Slice 1 theme, a11y, fixture gating, and streamlined re
     render({
       active: 'Web',
       readers,
-      canSendStudio: true,
+      studioSource: '1:107',
       studioNotice: 'Could not send to Markdown Studio.',
       nav: { ...nav, current: 'https://example.org/guide' },
     });
