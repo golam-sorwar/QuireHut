@@ -1,4 +1,5 @@
 /** Pure local helpers of the developer tools, privacy maskers, and sandboxed worker dispatch. */
+import { previewPolicy } from './previewPolicy';
 import { call } from '@/lib/bridge';
 import { copyText } from '@/lib/clipboard';
 import { readJson, writeJson } from '@/lib/exact_json';
@@ -353,12 +354,9 @@ export function hasUnsafeMarkup(raw: string): boolean {
   return res.blockedScripts > 0 || res.blockedEvents > 0 || res.blockedRemoteRefs > 0 || res.blockedDangerousTags > 0;
 }
 
-const HTML_PREVIEW_CSP =
-  "default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:; form-action 'none'; base-uri 'none'";
-
 /** Wraps already sanitized markup in an offline document for a sandboxed preview frame. */
 export function htmlPreviewDocument(sanitizedHtml: string): string {
-  const meta = `<meta http-equiv="Content-Security-Policy" content="${HTML_PREVIEW_CSP}">`;
+  const meta = previewPolicy;
   if (/<\s*head\b[^>]*>/i.test(sanitizedHtml)) {
     return sanitizedHtml.replace(/<\s*head\b[^>]*>/i, (head) => `${head}${meta}`);
   }
