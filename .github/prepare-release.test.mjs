@@ -1092,6 +1092,8 @@ test('Linux and Windows installers are tried in a job of their own on exactly th
   ]) {
     match(section(job), new RegExp('\\n    needs: ' + build + '\\n'));
     ok(section(build).includes('_x64: ${{ steps.sums.outputs.sums }}'));
+    const platform = job.slice('try-'.length);
+    ok(section(job).includes('SUMS: ${{ needs.' + build + '.outputs.' + platform + '_x64 }}'));
     ok(!/pnpm|cargo|rustup|secrets\\.|package\\.mjs/.test(section(job)), job);
   }
   // Without this condition a Mac that failed or was never assigned would prevent the trial on Linux.

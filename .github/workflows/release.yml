@@ -544,6 +544,8 @@ jobs:
     # does not prevent it.
     if: ${{ !cancelled() && !inputs.publish && needs.build.outputs.linux_x64 != '' }}
     needs: build
+    env:
+      SUMS: ${{ needs.build.outputs.linux_x64 }}
     strategy:
       matrix:
         include:
@@ -569,8 +571,6 @@ jobs:
           (cd installers && sha256sum --check --strict ../installers.sums)
           # A file without a recorded checksum was not part of the build.
           diff <(sed -E 's/^[0-9a-f]{64} [ *]//' installers.sums | sort) <(ls -A installers | sort)
-        env:
-          SUMS: ${{ needs.build.outputs.linux_x64 || needs.build-windows.outputs.windows_x64 }}
       # An upload takes the permission to run. Only this file needs it back: apt reads the package, and both
       # archives keep the permissions of the programs in them. What is released is the upload, not this copy.
       - name: Allow the downloaded AppImage to run
@@ -597,6 +597,8 @@ jobs:
   try-windows:
     if: ${{ !inputs.publish }}
     needs: build-windows
+    env:
+      SUMS: ${{ needs.build-windows.outputs.windows_x64 }}
     strategy:
       matrix:
         include:
