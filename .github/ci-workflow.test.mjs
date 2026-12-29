@@ -232,8 +232,16 @@ test('a failed lint on the Mac makes CI result fail', (t) => {
   };
   strictEqual(exit(0), 0);
   strictEqual(exit(101), 101);
-  // Neither the step nor the job forgives a failure, so the job fails.
-  ok(!/continue-on-error/.test(jobs.test));
+  // Neither the step nor the job forgives a failure, so the job fails. One step alone is forgiven: it keeps a
+  // report of the build and checks nothing.
+  ok(!/continue-on-error/.test(clippy));
+  ok(!/continue-on-error/.test(jobs.test.split('    steps:\n')[0]));
+  deepStrictEqual(
+    stepsOf(jobs.test)
+      .filter((step) => /continue-on-error/.test(step))
+      .map((step) => valueOf(step, 'name')),
+    ['Keep the build timings'],
+  );
   // The job "CI result" always runs, waits for that job and reads its result.
   strictEqual(valueOf(jobs.result, 'name'), 'CI result');
   strictEqual(valueOf(jobs.result, 'if'), 'always()');

@@ -11,7 +11,7 @@ Set the repository Actions variable `QUIREHUT_AUTOMATION_PAUSED` to `true` to bl
 GitHub reads the variable when it queues a workflow. To stop work already in progress, open **Actions**, select the relevant workflow and choose **Disable workflow** from its menu. Cancel queued and running jobs too. A write that has already started can still finish.
 
 - Disable `owner-merge.yml` to stop a pending merge, including one with a release freeze override.
-- Disable `recover.yml` to stop automatic retries. Recovery also checks that the workflow it would retry is enabled.
+- Disable `recover.yml` to stop automatic retries. Recovery also checks that the workflow it would retry is enabled. The release workflow repeats only a CI run that it started itself; disable `prepare-release.yml` or `ci.yml` to stop that too.
 - Disable both `prepare-release.yml` and `release.yml` to stop preparation, draft creation, publication and download page updates. A manual release uses `release.yml` directly.
 
 These checks read the current workflow state before the relevant writes. If GitHub cannot confirm the expected workflow is active, the write stops. The controller can still cancel a failed build. Ordinary pull request checks are independent.
@@ -35,7 +35,7 @@ CI and the installers run at the same time:
 - After a lost connection it reads from GitHub again, up to three times in all. It never repeats a start or a publication.
 - GitHub may name a new run before it can show it. The workflow then reads that same run again, for up to one minute. A run that stays missing, and any other missing run, ends the release.
 
-The Linux and Windows installers are built in one job and tried in another, `try-linux` and `try-windows`, on a fresh machine and with exactly the files that were built. A Mac builds and tries in one job. If only the try failed in a trial run, choose **Re-run failed jobs**. Nothing is built again. `scripts/publish.sh` lists the required jobs, 7 of **ci** and 10 of **release**. A test compares the lists with the workflows.
+The Linux and Windows installers are built in one job and tried in another, `try-linux` and `try-windows`, on a fresh machine and with exactly the files that were built. A Mac builds and tries in one job. If only the try failed in a trial run, choose **Re-run failed jobs**. Nothing is built again. `scripts/publish.sh` lists the required jobs, 8 of **ci** and 10 of **release**. A test compares the lists with the workflows.
 
 The installer checks on disposable runners use checksum-pinned earlier releases. They open synthetic documents in 1.0.0, install the candidate and check the settings and file history again. They also check the candidate with a separate legacy profile. These checks do not establish that a live update works on every user device.
 

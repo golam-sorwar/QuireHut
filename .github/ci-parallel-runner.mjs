@@ -93,6 +93,8 @@ export function readInputs(env) {
   if (!['all', 'rust', 'browser'].includes(part)) throw new Error(`invalid part: ${part}`);
   if (part !== 'all' && system !== 'Linux') throw new Error('PART divides the Linux tests only');
   const browserSelected = system === 'Linux' && heavy !== 'skip' && part !== 'rust';
+  // A job that exists only for the browser flows must never end green without one of them.
+  if (part === 'browser' && !browserSelected) throw new Error('PART=browser has nothing to run when HEAVY is skip');
   const cache = env.BROWSER_CACHE_HIT ?? '';
   const browserCacheHit = !browserSelected ? 'not used' : cache === 'true' ? 'true' : 'false';
   return {

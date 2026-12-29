@@ -77,7 +77,8 @@ test('two Linux jobs share the tasks of one: none is left out and none runs twic
     for (const packages of ['all', 'none', 'ff-pdf ff-cli']) {
       const whole = names(plan('Linux', { heavy, packages }));
       const rust = names(plan('Linux', { heavy, packages, part: 'rust' }));
-      const browser = names(plan('Linux', { heavy, packages, part: 'browser' }));
+      // Without the heavy steps no browser flow runs, and the job for them is refused rather than left empty.
+      const browser = heavy === 'skip' ? [] : names(plan('Linux', { heavy, packages, part: 'browser' }));
       deepStrictEqual([...rust, ...browser].sort(), whole, `${heavy} ${packages}`);
       strictEqual(new Set([...rust, ...browser]).size, whole.length, 'no task in both parts');
     }
@@ -113,6 +114,13 @@ test('PART is refused outside Linux and when it names no part', () => {
   throws(() => readInputs({ ...base, RUNNER_OS: 'Linux', PART: 'both' }), /invalid part/);
   strictEqual(readInputs({ ...base, RUNNER_OS: 'Linux', PART: '' }).part, 'all');
   strictEqual(readInputs({ ...base, RUNNER_OS: 'Windows' }).part, 'all');
+});
+
+test('the browser part never ends green with nothing to run', () => {
+  const base = { PACKAGES: 'all', RUNNER_OS: 'Linux', PART: 'browser' };
+  throws(() => readInputs({ ...base, HEAVY: 'skip' }), /nothing to run/);
+  strictEqual(readInputs({ ...base, HEAVY: 'run' }).browser, true);
+  strictEqual(readInputs({ ...base, PACKAGES: 'none', HEAVY: 'run' }).browser, true);
 });
 
 test('macOS keeps the OCR reopen check and the 600-cycle viewer measurement in Phase 4', () => {
