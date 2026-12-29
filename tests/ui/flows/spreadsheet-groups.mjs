@@ -29,10 +29,13 @@ b.save(sys.argv[1])`,
   const press = async (...keys) => {
     for (const key of keys) await grid.press(key);
   };
-  const button = (name) => grid.getByRole('button', { name, exact: true });
+  // A button works once the change is finished and its rows are read again. Until then keys find no group.
+  const button = (name) => grid.getByRole('button', { name, exact: true, disabled: false });
   const shown = async (rows) => {
     const names = grid.getByRole('rowheader');
     const now = async () => (await names.allInnerTexts()).map((t) => t.trim()).join(' ');
+    // The rows of before stay until the change is finished.
+    await pane.locator('[role=grid]:not([inert])').waitFor();
     for (let i = 0; i < 100 && (await now()) !== rows; i++) await page.waitForTimeout(50);
     assert.equal(await now(), rows);
     await pane.locator('[role=grid]:not([inert])').waitFor();
@@ -49,6 +52,7 @@ b.save(sys.argv[1])`,
   await grid.getByRole('columnheader', { name: 'B', exact: true }).waitFor({ state: 'detached' });
   await button('Show columns B to C').click();
   await grid.getByRole('columnheader', { name: 'B', exact: true }).waitFor();
+  await shown('1 2 3 4 5 6 7 8 9 10');
   // A new row inside a group belongs to it, and a group can go around others.
   await press('ControlOrMeta+Home', 'ArrowDown', 'ArrowDown');
   await pane

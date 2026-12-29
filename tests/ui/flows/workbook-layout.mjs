@@ -33,7 +33,10 @@ b.save(sys.argv[1])`,
     for (const key of keys) await grid.press(key);
   };
   const layout = pane.getByRole('complementary', { name: 'Workbook layout' });
+  // A change shows before the sheet takes the next one.
+  const ready = () => pane.locator('[role=grid]:not([inert])').waitFor();
   const apply = async (label) => {
+    await ready();
     await btn('Apply to workbook').press('Enter');
     await layout.getByRole('listitem').filter({ hasText: label }).waitFor();
   };
@@ -76,9 +79,10 @@ b.save(sys.argv[1])`,
   await cell.nth(1).waitFor();
   const fill = (n) => cell.nth(n).evaluate((el) => getComputedStyle(el).backgroundColor);
   assert.deepEqual([await fill(0), await fill(1)], ['rgb(196, 231, 205)', 'rgb(196, 231, 205)']);
+  await ready();
   await title('Edit').press('ArrowDown');
   await btn('More workbook changes…').press('Enter');
-  await pane.locator('[role=grid]:not([inert])').waitFor();
+  await ready();
   await press(['ControlOrMeta+Home', 'ArrowRight', 'ArrowDown', 'Shift+ArrowDown']);
   await choose('colourRule');
   await layout.getByLabel('Compare value').fill('5');
@@ -143,7 +147,7 @@ with zipfile.ZipFile(sys.argv[2],'a') as z:
   await line.pressSequentially('ccepted');
   await line.press('Enter');
   await grid.locator('[aria-rowindex="3"]').getByText('Accepted', { exact: true }).waitFor();
-  await pane.getByRole('tab', { name: 'February' }).press('Enter');
+  await pane.getByRole('tab', { name: 'February', disabled: false }).press('Enter');
   await grid.getByText('000007', { exact: true }).waitFor();
   // The first rows show before the sheet can be changed.
   await pane.getByRole('button', { name: 'Save a copy', exact: true, disabled: false }).waitFor();

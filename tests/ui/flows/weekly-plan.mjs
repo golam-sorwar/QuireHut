@@ -11,6 +11,8 @@ export default async function weeklyPlan({ page, view, tool, answer, home, out, 
   await view().locator('.scene.notes').getByRole('heading', { name: "What's on your mind?", exact: true }).waitFor();
   await answer(notebook);
   await enter('Choose a folder');
+  // The buttons show before the folder is ready, and a key on a resting one does nothing.
+  await view().getByRole('button', { name: 'Board', exact: true, disabled: false }).waitFor();
   await enter('Board');
   await enter('Add a task to To do');
   const dialog = page.getByRole('dialog', { name: 'New task' });

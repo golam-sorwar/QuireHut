@@ -64,6 +64,8 @@ export default async function workbookMillion({ page, home, out, post, answer, v
   await last.getByText('000981', { exact: true }).waitFor();
   await pane.getByText('Not saved', { exact: true }).waitFor();
   record('Edit row 1,000,001', editStart);
+  // The new value shows before the grid takes keys again.
+  await pane.locator('[role=grid]:not([inert])').waitFor();
   const undoStart = Date.now();
   await grid.press('ControlOrMeta+z');
   await last.getByText('010000', { exact: true }).waitFor();
