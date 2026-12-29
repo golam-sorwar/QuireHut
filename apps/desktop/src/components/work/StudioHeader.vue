@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, useTemplateRef } from 'vue';
+import { computed, nextTick, ref, useTemplateRef, watch } from 'vue';
 import { flatten, type MenuEntry } from './action';
 import { useDismiss } from './dismiss';
 import AppIcon from '@/components/AppIcon.vue';
@@ -57,10 +57,22 @@ function toggle(name: string, event: Event) {
   if (active.value === name) close();
   else open(name, event.currentTarget as HTMLElement);
 }
+/** Where the pointer last moved over the titles. */
+let moved = '';
+const spot = (event: Event) => (event as MouseEvent).clientX + ',' + (event as MouseEvent).clientY;
 function slide(name: string, event: Event) {
   // Moving along the row follows the pointer once a menu is open, as in other programs.
-  if (active.value && active.value !== name) open(name, event.currentTarget as HTMLElement);
+  // A file that is still being opened gets more menus. A title that came under a pointer at rest takes nothing over.
+  if (active.value && active.value !== name && spot(event) !== moved) open(name, event.currentTarget as HTMLElement);
 }
+// The open menu stays below its title when the titles before it change.
+watch(
+  () => available.value.map(([title]) => title).join(),
+  () => {
+    if (active.value && owner?.isConnected) left.value = owner.offsetLeft + 'px';
+  },
+  { flush: 'post' },
+);
 function search(event: Event) {
   if (searching.value) {
     close();
@@ -109,6 +121,7 @@ function down(event: Event) {
             class="titles"
             role="group"
             :aria-label="name + ' menus'"
+            @pointermove="moved = spot($event)"
             @keydown.left.prevent="step(-1)"
             @keydown.right.prevent="step(1)"
             @keydown.down.prevent="down"

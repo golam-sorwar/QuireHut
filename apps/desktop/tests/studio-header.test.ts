@@ -66,3 +66,27 @@ it('opens menus inside menus from the keyboard and runs the chosen entry once', 
   expect(document.activeElement).toBe(format.element);
   w.unmount();
 });
+
+it('keeps the open menu when a new title comes under a pointer at rest', async () => {
+  const run = () => {};
+  const menus = { File: [{ label: 'Print', run }], Data: [{ label: 'Clean', run }] };
+  const w = mount(StudioHeader, {
+    attachTo: document.body,
+    props: { kind: 'sheet', name: 'Visits', state: 'Opening…', menus },
+  });
+  const at = { clientX: 200, clientY: 30 };
+  const data = w.get('[data-title=Data]');
+  await data.trigger('pointermove', at);
+  await data.trigger('click', at);
+  // The file is open now and has one more menu, just where the pointer still is.
+  await w.setProps({ state: 'Saved', menus: { File: menus.File, Format: [{ label: 'Wrap text', run }], Data: menus.Data } });
+  const format = w.get('[data-title=Format]');
+  await format.trigger('pointerenter', at);
+  expect(data.attributes('aria-expanded')).toBe('true');
+  expect(w.find('[aria-label=Clean]').exists()).toBe(true);
+  // A pointer that moves to another title takes the menu along as before.
+  await format.trigger('pointerenter', { clientX: 190, clientY: 30 });
+  expect(format.attributes('aria-expanded')).toBe('true');
+  expect(w.find('[aria-label="Wrap text"]').exists()).toBe(true);
+  w.unmount();
+});
