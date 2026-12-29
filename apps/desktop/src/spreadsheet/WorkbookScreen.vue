@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef, watchEffect, watch, type Component } from 'vue';
 import SendTo from '@/components/work/SendTo.vue';
-import AddToNote from '@/notes/links/AddToNote.vue';
 import ModalDialog from '@/components/ModalDialog.vue';
 import type { OpenedFile } from '@/bindings/OpenedFile';
 import HighlightCells from './HighlightCells.vue';
@@ -451,18 +450,9 @@ function sheetKey(e: KeyboardEvent, index: number) {
       ><button type="button" class="btn primary" :disabled="busy" @click="commit()">Apply</button
       ><button type="button" class="btn" :disabled="busy" @click="cancel">Cancel</button></template
     >
-    <AddToNote
-      v-if="view.file && !view.table && !active && view.rows.length && view.columns.length"
-      :file="view.file"
-      :sheet="view.sheet.name"
-      :cells="selected.address"
-      :sample="sample"
-      :reading="
-        view.sheet.delimiter ? { delimiter: view.sheet.delimiter, encoding: view.sheet.encoding.toLowerCase() } : undefined
-      "
-      :can-link-table="!view.sort && !view.filter && !view.order"
-    />
     <SendTo
+      note-shortcut
+      :sample="sample"
       v-if="view.file && !view.table && !active && view.rows.length && view.columns.length"
       :file="view.file"
       :sheet="view.sheet.name"

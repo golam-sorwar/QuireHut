@@ -16,6 +16,7 @@ const props = defineProps<{
   file?: OpenedFile;
   title?: string;
   hidden?: boolean;
+  startLink?: () => void;
   body?: () => Promise<string>;
   page?: number;
   sheet?: string;
@@ -166,7 +167,7 @@ async function submit() {
     title="Add to note"
     aria-label="Add to note"
     aria-haspopup="dialog"
-    @click="start()"
+    @click="startLink ? startLink() : start()"
   >
     <AppIcon name="note" :size="16" /><span class="note-caption">Add to note</span>
   </button>

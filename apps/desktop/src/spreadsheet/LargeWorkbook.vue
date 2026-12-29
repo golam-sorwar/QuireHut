@@ -59,7 +59,6 @@ import StatusBar from '@/components/work/StatusBar.vue';
 import SidePanel from '@/components/work/SidePanel.vue';
 import WorkGrid from '@/components/grid/WorkGrid.vue';
 import AppIcon from '@/components/AppIcon.vue';
-import AddToNote from '@/notes/links/AddToNote.vue';
 import { usePlace, backToNote } from '@/notes/jump';
 import type { Place } from '@/notes/links/place';
 import { columnName, gridText, type Spot } from '@/components/grid/grid';
@@ -1429,7 +1428,6 @@ function goTo(target: string) {
 useShortcuts({ find: openFind, print: openPrint });
 const giveBack = shallowRef<InstanceType<typeof GiveBack>>();
 const sendTo = shallowRef<InstanceType<typeof SendTo>>();
-const addToNote = shallowRef<InstanceType<typeof AddToNote>>();
 const layoutStart = ref('');
 function showLayout(change = '') {
   layoutStart.value = change;
@@ -1511,7 +1509,7 @@ const commands = computed<Handlers>(() => {
       : {}),
     export: { run: () => giveBack.value?.start(), disabled: still || !ready },
     sendTo: { run: () => sendTo.value?.start(), disabled: !sendTo.value },
-    addToNote: { run: () => addToNote.value?.start(), disabled: !addToNote.value },
+    addToNote: { run: () => void sendTo.value?.addLink(), disabled: !sendTo.value },
     remind: { run: () => void sendTo.value?.remindMe(), disabled: !sendTo.value },
     csv: { run: save, disabled: locked.value || !ready },
     ...(/\.[ct]sv$/i.test(props.file.name)
@@ -1832,20 +1830,13 @@ void open(pending?.sheet);
             />
           </template>
           <SendTo
+            note-shortcut
             ref="sendTo"
             v-if="meta && address && !partial"
             :file="file"
             :sheet="opened"
             :cells="address"
             :rows="selectionRows"
-            :can-link-table="!sort.length && !filters.length && !state?.stages"
-          />
-          <AddToNote
-            ref="addToNote"
-            v-if="meta && address && !partial"
-            :file="file"
-            :sheet="opened"
-            :cells="address"
             :can-link-table="!sort.length && !filters.length && !state?.stages"
           />
           <GiveBack ref="giveBack" :file="file" :ask="ask" :selection="range" :disabled="partial || locked || !!draft" />
