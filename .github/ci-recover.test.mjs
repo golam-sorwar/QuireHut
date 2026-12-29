@@ -285,6 +285,7 @@ function fixture(pr = false) {
     pr: {
       number: 7,
       state: 'open',
+      draft: false,
       base,
       head: { ref: trigger.head_branch, sha: run.head_sha, repo },
       merge_commit_sha: 'c'.repeat(40),
@@ -388,6 +389,8 @@ test('the exact PR run title recovers missing associations only on the tested me
   for (const change of [
     null,
     (s) => (s.pr.number = 8),
+    (s) => (s.pr.draft = true),
+    (s) => delete s.pr.draft,
     (s) => (s.pr.base.repo = { full_name: 'fork/QuireHut' }),
     (s) => (s.pr.head.repo = null),
     (s) => (s.next.repository = { full_name: 'fork/QuireHut' }),
@@ -938,6 +941,50 @@ test('a cancelled run is not retried for an internal server error annotation', a
   strictEqual(await planRetry(cancelled, [job], () => [capacity, { ...capacity, message: 'Internal server error. Correlation ID: abc' }]), null);
 });
 
+test('a queued and an assigned cancellation do not lock the commit as broken or permit an automatic retry', async () => {
+  const running = { ...job, id: 32, runner_id: 17, steps: [{ name: 'Rust tests', conclusion: 'cancelled' }] };
+  const jobs = [job, running, result];
+  const get = () => [];
+  strictEqual(await classifyFailure(run, jobs, get), 'infra');
+  strictEqual(await planRetry(run, jobs, get), null);
+});
+
+function labelRun(id) {
+  return { ...run, id, event: 'pull_request', display_title: 'PR #7 against ' + 'b'.repeat(40) };
+}
+
+function labelJobs(id) {
+  const jobs = [
+    { ...job, run_id: id, name: 'scope', conclusion: 'skipped' },
+    {
+      ...result,
+      run_id: id,
+      steps: [
+        { name: 'Keep a previous green CI result when another label is added', conclusion: 'failure' },
+        { name: 'Require every selected check to succeed', conclusion: 'skipped' },
+      ],
+    },
+  ];
+  return { jobs, total_count: jobs.length };
+}
+
+test('a skipped scope alone cannot authorise recovery past a newer run', async () => {
+  const state = fixture(true);
+  await recover(state.trigger, {
+    ...state,
+    get(path) {
+      if (path.startsWith('actions/workflows/ci.yml/runs?'))
+        return { workflow_runs: [labelRun(202), state.trigger] };
+      if (path === 'actions/runs/202/attempts/1/jobs?per_page=100')
+        return { jobs: [labelJobs(202).jobs[0]], total_count: 1 };
+      return state.get(path);
+    },
+    retry: fail,
+    retryFailed: fail,
+  });
+  deepStrictEqual(state.posts, []);
+});
+
 test('a later preservation run does not make the failed CI run outdated', async () => {
   const state = fixture(true);
   state.latest = 202;
@@ -948,9 +995,8 @@ test('a later preservation run does not make the failed CI run outdated', async 
     random: () => 0.5,
     get(path) {
       if (path === 'actions/workflows/ci.yml/runs?event=pull_request&branch=ci%2Ftest&per_page=100')
-        return { workflow_runs: [{ id: 202, run_attempt: 1 }, { id: state.trigger.id, run_attempt: 1 }] };
-      if (path === 'actions/runs/202/attempts/1/jobs?per_page=100')
-        return { jobs: [{ id: 9, name: 'scope', conclusion: 'skipped' }], total_count: 1 };
+        return { workflow_runs: [labelRun(202), { id: state.trigger.id, run_attempt: 1 }] };
+      if (path === 'actions/runs/202/attempts/1/jobs?per_page=100') return labelJobs(202);
       return state.get(path);
     },
     retry(id) {
@@ -991,13 +1037,12 @@ test('a newer real CI run stays newer when a preservation run follows it', async
       if (path === 'actions/workflows/ci.yml/runs?event=pull_request&branch=ci%2Ftest&per_page=100')
         return {
           workflow_runs: [
-            { id: 404, run_attempt: 1 },
+            labelRun(404),
             { id: 303, run_attempt: 1 },
             { id: state.trigger.id, run_attempt: 1 },
           ],
         };
-      if (path === 'actions/runs/404/attempts/1/jobs?per_page=100')
-        return { jobs: [{ id: 8, name: 'scope', conclusion: 'skipped' }], total_count: 1 };
+      if (path === 'actions/runs/404/attempts/1/jobs?per_page=100') return labelJobs(404);
       if (path === 'actions/runs/303/attempts/1/jobs?per_page=100')
         return { jobs: [{ id: 9, name: 'scope', conclusion: 'success' }], total_count: 1 };
       return state.get(path);
