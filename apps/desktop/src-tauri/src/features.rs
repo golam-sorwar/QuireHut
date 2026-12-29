@@ -280,7 +280,11 @@ impl Registry {
         let mut record = Record::read(&dir.join(FILE))?;
         let upgrade = record.choices.sample_guide != State::Removed
             && record.payload.len() == 4393
-            && format!("{:x}", Sha256::digest(&record.payload)) == OLD_GUIDE_SHA256;
+            && Sha256::digest(&record.payload)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+                == OLD_GUIDE_SHA256;
         if upgrade {
             record.payload = GUIDE.as_bytes().to_vec();
             record.choices.version = VERSION.to_owned();

@@ -49,7 +49,7 @@ For local tests run from the command line, choose a CSV, TSV or XLSX file up to 
 
 ## Email Sandbox
 
-One mailbox can have up to 128 connections at a time. The body of a request to the local API can be up to 1,048,576 bytes. A message can have up to 1,000 different recipients. QuireHut handles four messages larger than 1,048,576 bytes at once. If another large message waits longer than 30 seconds, the sender receives a temporary error and can try again.
+One mailbox can have up to 128 connections at a time. The body of a request from another local program can be up to 1,048,576 bytes. A message can have up to 1,000 different recipients. QuireHut handles four messages larger than 1,048,576 bytes at once. If another large message waits longer than 30 seconds, the sender receives a temporary error and can try again.
 
 One test message can be up to 52,428,800 bytes, including the message text and encoded attachments. The saved files can be smaller than the message that carried them. A message with a single line longer than 2,097,152 bytes is refused with an error your app can read.
 
