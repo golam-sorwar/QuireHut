@@ -59,8 +59,8 @@ The installers include Tesseract and its language data. QuireHut can use LibreOf
 | [base64ct](https://github.com/RustCrypto/formats) | 1.8.3 | Apache-2.0 OR MIT |
 | [bit-set](https://github.com/contain-rs/bit-vec) | 0.11.1 | Apache-2.0 OR MIT |
 | [bit-vec](https://github.com/contain-rs/bit-vec) | 0.10.2 | Apache-2.0 OR MIT |
-| [bitflags](https://github.com/bitflags/bitflags) | 2.13.2 | MIT OR Apache-2.0 |
-| [bitstream-io](https://github.com/tuffy/bitstream-io) | 4.10.0 | MIT/Apache-2.0 |
+| [bitflags](https://github.com/bitflags/bitflags) | 2.13.3 | MIT OR Apache-2.0 |
+| [bitstream-io](https://github.com/tuffy/bitstream-io) | 4.11.0 | MIT/Apache-2.0 |
 | [block-buffer](https://github.com/RustCrypto/utils) | 0.12.3 | MIT OR Apache-2.0 |
 | [block-padding](https://github.com/RustCrypto/utils) | 0.4.2 | MIT OR Apache-2.0 |
 | [block2](https://github.com/madsmtm/objc2) | 0.6.2 | MIT |
@@ -121,7 +121,7 @@ The installers include Tesseract and its language data. QuireHut can use LibreOf
 | [ctutils](https://github.com/RustCrypto/utils) | 0.4.9 | Apache-2.0 OR MIT |
 | [darling](https://github.com/TedDriggs/darling) | 0.24.1 | MIT |
 | [darling_core](https://github.com/TedDriggs/darling) | 0.24.1 | MIT |
-| [data-encoding](https://github.com/ia0/data-encoding) | 2.11.1 | MIT |
+| [data-encoding](https://github.com/ia0/data-encoding) | 2.12.0 | MIT |
 | [data-url](https://github.com/servo/rust-url) | 0.3.2 | MIT OR Apache-2.0 |
 | [dav1d](https://code.videolan.org/videolan/dav1d) | 1.5.5 | BSD-2-Clause |
 | [dbus](https://github.com/diwic/dbus-rs) | 0.9.12 | Apache-2.0/MIT |
@@ -238,7 +238,7 @@ The installers include Tesseract and its language data. QuireHut can use LibreOf
 | [hybrid-array](https://github.com/RustCrypto/hybrid-array) | 0.4.16 | MIT OR Apache-2.0 |
 | [hyper](https://github.com/hyperium/hyper) | 1.13.1 | MIT |
 | [hyper-rustls](https://github.com/rustls/hyper-rustls) | 0.27.11 | Apache-2.0 OR ISC OR MIT |
-| [hyper-util](https://github.com/hyperium/hyper-util) | 0.1.22 | MIT |
+| [hyper-util](https://github.com/hyperium/hyper-util) | 0.1.23 | MIT |
 | [hypher](https://github.com/typst/hypher) | 0.1.8 | MIT OR Apache-2.0 |
 | [ico](https://github.com/mdsteele/rust-ico) | 0.6.0 | MIT |
 | [icu_collections](https://github.com/unicode-org/icu4x) | 2.4.0 | Unicode-3.0 |
@@ -389,7 +389,7 @@ The installers include Tesseract and its language data. QuireHut can use LibreOf
 | [pkcs12](https://github.com/RustCrypto/formats) | 0.2.0-rc.0 | Apache-2.0 OR MIT |
 | [pkcs5](https://github.com/RustCrypto/formats) | 0.8.1 | Apache-2.0 OR MIT |
 | [pkcs8](https://github.com/RustCrypto/formats) | 0.11.0 | Apache-2.0 OR MIT |
-| [plist](https://github.com/ebarnard/rust-plist/) | 1.11.0 | MIT |
+| [plist](https://github.com/ebarnard/rust-plist/) | 1.11.1 | MIT |
 | [png](https://github.com/image-rs/image-png) | 0.18.1 | MIT OR Apache-2.0 |
 | [polling](https://github.com/smol-rs/polling) | 3.12.0 | Apache-2.0 OR MIT |
 | [polycool](https://github.com/linebender/kurbo) | 0.4.0 | MIT OR Apache-2.0 |
@@ -406,10 +406,10 @@ The installers include Tesseract and its language data. QuireHut can use LibreOf
 | [prost](https://github.com/tokio-rs/prost) | 0.14.6 | Apache-2.0 |
 | [pulldown-cmark](https://github.com/raphlinus/pulldown-cmark) | 0.13.6 | MIT |
 | [pulldown-cmark-escape](https://github.com/raphlinus/pulldown-cmark) | 0.11.0 | MIT |
-| [pxfm](https://github.com/awxkee/pxfm) | 0.2.4 | BSD-3-Clause OR Apache-2.0 |
+| [pxfm](https://github.com/awxkee/pxfm) | 0.2.5 | BSD-3-Clause OR Apache-2.0 |
 | [qrcode](https://github.com/kennytm/qrcode-rust) | 0.15.0 | MIT OR Apache-2.0 |
 | [quick-error](http://github.com/tailhook/quick-error) | 2.0.1 | MIT/Apache-2.0 |
-| [quick-xml](https://github.com/tafia/quick-xml) | 0.42.0 | MIT |
+| [quick-xml](https://github.com/tafia/quick-xml) | 0.43.0 | MIT |
 | [quote](https://github.com/dtolnay/quote) | 1.0.47 | MIT OR Apache-2.0 |
 | [rand](https://github.com/rust-random/rand) | 0.10.5 | MIT OR Apache-2.0 |
 | [rand_core](https://github.com/rust-random/rand_core) | 0.10.1 | MIT OR Apache-2.0 |
@@ -431,7 +431,7 @@ The installers include Tesseract and its language data. QuireHut can use LibreOf
 | [regex](https://github.com/rust-lang/regex) | 1.13.2 | MIT OR Apache-2.0 |
 | [regex-automata](https://github.com/rust-lang/regex) | 0.4.19 | MIT OR Apache-2.0 |
 | [regex-syntax](https://github.com/rust-lang/regex) | 0.8.12 | MIT OR Apache-2.0 |
-| [reqwest](https://github.com/seanmonstar/reqwest) | 0.13.5 | MIT OR Apache-2.0 |
+| [reqwest](https://github.com/seanmonstar/reqwest) | 0.13.6 | MIT OR Apache-2.0 |
 | [resvg](https://github.com/linebender/resvg) | 0.51.0 | Apache-2.0 OR MIT |
 | [rfc6979](https://github.com/RustCrypto/signatures) | 0.6.0 | Apache-2.0 OR MIT |
 | [rfd](https://github.com/PolyMeilex/rfd) | 0.18.0 | MIT |
@@ -506,7 +506,7 @@ The installers include Tesseract and its language data. QuireHut can use LibreOf
 | [SVT-AV1](https://gitlab.com/AOMediaCodec/SVT-AV1) | 4.3.0 | BSD-3-Clause-Clear |
 | [swift-rs](https://github.com/Brendonovich/swift-rs) | 1.0.9 | MIT OR Apache-2.0 |
 | [syn](https://github.com/dtolnay/syn) | 2.0.119 | MIT OR Apache-2.0 |
-| [syn](https://github.com/dtolnay/syn) | 3.0.11 | MIT OR Apache-2.0 |
+| [syn](https://github.com/dtolnay/syn) | 3.0.12 | MIT OR Apache-2.0 |
 | [sync_wrapper](https://github.com/Actyx/sync_wrapper) | 1.0.3 | Apache-2.0 |
 | [synstructure](https://github.com/mystor/synstructure) | 0.13.2 | MIT |
 | [synstructure](https://github.com/mystor/synstructure) | 0.14.0 | MIT |
@@ -531,7 +531,7 @@ The installers include Tesseract and its language data. QuireHut can use LibreOf
 | [tendril](https://github.com/servo/html5ever) | 0.5.1 | MIT OR Apache-2.0 |
 | [termcolor](https://github.com/BurntSushi/termcolor) | 1.4.1 | Unlicense OR MIT |
 | [Tesseract](https://github.com/tesseract-ocr/tesseract) | 5.5.1 | Apache-2.0 |
-| [thiserror](https://github.com/dtolnay/thiserror) | 2.0.24 | MIT OR Apache-2.0 |
+| [thiserror](https://github.com/dtolnay/thiserror) | 2.0.27 | MIT OR Apache-2.0 |
 | [tiff](https://github.com/image-rs/image-tiff) | 0.11.3 | MIT |
 | [time](https://github.com/time-rs/time) | 0.3.55 | MIT OR Apache-2.0 |
 | [time-core](https://github.com/time-rs/time) | 0.1.9 | MIT OR Apache-2.0 |
@@ -550,7 +550,7 @@ The installers include Tesseract and its language data. QuireHut can use LibreOf
 | [toml_parser](https://github.com/toml-rs/toml) | 1.1.7+spec-1.1.0 | MIT OR Apache-2.0 |
 | [toml_writer](https://github.com/toml-rs/toml) | 1.2.0+spec-1.1.0 | MIT OR Apache-2.0 |
 | [tower](https://github.com/tower-rs/tower) | 0.5.3 | MIT |
-| [tower-http](https://github.com/tower-rs/tower-http) | 0.6.11 | MIT |
+| [tower-http](https://github.com/tower-rs/tower-http) | 0.7.1 | MIT |
 | [tower-layer](https://github.com/tower-rs/tower) | 0.3.3 | MIT |
 | [tower-service](https://github.com/tower-rs/tower) | 0.3.3 | MIT |
 | [tracing](https://github.com/tokio-rs/tracing) | 0.1.45 | MIT |
@@ -645,10 +645,10 @@ The installers include Tesseract and its language data. QuireHut can use LibreOf
 | [xmlwriter](https://github.com/RazrFalcon/xmlwriter) | 0.1.0 | MIT |
 | [y4m](https://github.com/image-rs/y4m.git) | 0.8.0 | MIT |
 | [yoke](https://github.com/unicode-org/icu4x) | 0.8.4 | Unicode-3.0 |
-| [zbus](https://github.com/z-galaxy/zbus/) | 5.19.1 | MIT |
-| [zbus](https://github.com/z-galaxy/zbus/) | 6.9.0 | MIT |
+| [zbus](https://github.com/z-galaxy/zbus/) | 5.19.2 | MIT |
+| [zbus](https://github.com/z-galaxy/zbus/) | 6.10.0 | MIT |
 | [zbus_names](https://github.com/z-galaxy/zbus/) | 4.3.5 | MIT |
-| [zbus_utils](https://github.com/z-galaxy/zbus/) | 6.2.0 | MIT |
+| [zbus_utils](https://github.com/z-galaxy/zbus/) | 6.2.1 | MIT |
 | [zcheapstr](https://github.com/z-galaxy/zcheapstr/) | 1.4.0 | MIT |
 | [zerocopy](https://github.com/google/zerocopy) | 0.7.35 | BSD-2-Clause OR Apache-2.0 OR MIT |
 | [zerocopy](https://github.com/google/zerocopy) | 0.8.66 | BSD-2-Clause OR Apache-2.0 OR MIT |
@@ -660,12 +660,13 @@ The installers include Tesseract and its language data. QuireHut can use LibreOf
 | [zlib](https://github.com/madler/zlib) | 1.3.1 | Zlib |
 | [zlib-rs](https://github.com/trifectatechfoundation/zlib-rs) | 0.6.10 | Zlib |
 | [zmij](https://github.com/dtolnay/zmij) | 1.0.23 | MIT |
-| [zocket](https://github.com/z-galaxy/zocket) | 0.2.2 | MIT |
-| [zruntime](https://github.com/z-galaxy/zruntime) | 0.2.5 | MIT |
+| [zocket](https://github.com/z-galaxy/zocket) | 0.2.3 | MIT |
+| [zocket](https://github.com/z-galaxy/zocket) | 0.3.0 | MIT |
+| [zruntime](https://github.com/z-galaxy/zruntime) | 0.3.1 | MIT |
 | [zune-core](https://github.com/etemesi254/zune-image) | 0.5.6 | MIT OR Apache-2.0 OR Zlib |
 | [zune-jpeg](https://github.com/etemesi254/zune-image/tree/dev/crates/zune-jpeg) | 0.5.19 | MIT OR Apache-2.0 OR Zlib |
-| [zvariant](https://github.com/z-galaxy/zbus/) | 5.15.1 | MIT |
-| [zvariant_utils](https://github.com/z-galaxy/zbus/) | 4.2.0 | MIT |
+| [zvariant](https://github.com/z-galaxy/zbus/) | 5.15.2 | MIT |
+| [zvariant_utils](https://github.com/z-galaxy/zbus/) | 4.2.1 | MIT |
 
 ## Notes
 
@@ -1148,7 +1149,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ~~~
 
-### adler2 2.0.1, anyhow 1.0.105, async-channel 2.5.0, async-executor 1.14.1, async-io 2.7.0, async-lock 3.5.0, async-process 2.6.0, async-signal 0.2.15, async-task 4.8.0, atomic-waker 1.1.2, blocking 1.7.0, borsh 1.9.0, camino 1.2.6, cargo_metadata 0.23.1, cargo-platform 0.3.5, concurrent-queue 2.5.0, dtoa 1.0.11, dyn-clone 1.0.20, dyn-hash 1.0.0, endi 1.1.1, erased-serde 0.4.12, event-listener 5.4.2, event-listener-strategy 0.5.4, fastrand 2.5.0, futures-lite 2.7.0, group 0.14.0, inventory 0.3.29, itoa 1.0.19, lazy_static 1.5.1, linux-raw-sys 0.12.1, minimal-lexical 0.2.1, once_cell 1.21.4, ordered-stream 0.2.1, parking 2.2.1, pin-project-lite 0.2.19, piper 0.2.5, polling 3.12.0, proc-macro-crate 3.5.0, proc-macro2 1.0.113, quote 1.0.47, rsa 0.10.0, rustc-hash 2.1.5, rustix 1.1.7, semver 1.0.28, serde 1.0.230, serde_core 1.0.230, serde_derive_internals 0.29.1, serde_json 1.0.157, serde-untagged 0.1.9, servo_arc 0.5.0, syn 2.0.119, syn 3.0.11, thiserror 2.0.24, tract-core 0.23.12, tract-data 0.23.12, tract-hir 0.23.12, tract-linalg 0.23.12, tract-nnef 0.23.12, tract-onnx 0.23.12, tract-onnx-opl 0.23.12, typed-path 0.13.0, typeid 1.0.3, unicode-ident 1.0.27, x11 2.21.0, x11-dl 2.21.0, zmij 1.0.23, zvariant_utils 4.2.0
+### adler2 2.0.1, anyhow 1.0.105, async-channel 2.5.0, async-executor 1.14.1, async-io 2.7.0, async-lock 3.5.0, async-process 2.6.0, async-signal 0.2.15, async-task 4.8.0, atomic-waker 1.1.2, blocking 1.7.0, borsh 1.9.0, camino 1.2.6, cargo_metadata 0.23.1, cargo-platform 0.3.5, concurrent-queue 2.5.0, dtoa 1.0.11, dyn-clone 1.0.20, dyn-hash 1.0.0, endi 1.1.1, erased-serde 0.4.12, event-listener 5.4.2, event-listener-strategy 0.5.4, fastrand 2.5.0, futures-lite 2.7.0, group 0.14.0, inventory 0.3.29, itoa 1.0.19, lazy_static 1.5.1, linux-raw-sys 0.12.1, minimal-lexical 0.2.1, once_cell 1.21.4, ordered-stream 0.2.1, parking 2.2.1, pin-project-lite 0.2.19, piper 0.2.5, polling 3.12.0, proc-macro-crate 3.5.0, proc-macro2 1.0.113, quote 1.0.47, rsa 0.10.0, rustc-hash 2.1.5, rustix 1.1.7, semver 1.0.28, serde 1.0.230, serde_core 1.0.230, serde_derive_internals 0.29.1, serde_json 1.0.157, serde-untagged 0.1.9, servo_arc 0.5.0, syn 2.0.119, syn 3.0.12, thiserror 2.0.27, tract-core 0.23.12, tract-data 0.23.12, tract-hir 0.23.12, tract-linalg 0.23.12, tract-nnef 0.23.12, tract-onnx 0.23.12, tract-onnx-opl 0.23.12, typed-path 0.13.0, typeid 1.0.3, unicode-ident 1.0.27, x11 2.21.0, x11-dl 2.21.0, zmij 1.0.23, zvariant_utils 4.2.1
 
 ~~~text
 Permission is hereby granted, free of charge, to any
@@ -1773,7 +1774,7 @@ OTHER DEALINGS IN THE SOFTWARE.
 For more information, please refer to <http://unlicense.org/>
 ~~~
 
-### aligned 0.4.3, arrayvec 0.7.9, as-slice 0.2.1, asn1-rs 0.7.2, assert_matches 1.5.0, async-channel 2.5.0, async-executor 1.14.1, async-io 2.7.0, async-lock 3.5.0, async-process 2.6.0, async-signal 0.2.15, async-task 4.8.0, atomic-waker 1.1.2, base64 0.21.7, base64 0.23.1, bitflags 2.13.2, bitstream-io 4.10.0, blocking 1.7.0, bumpalo 3.20.4, camino 1.2.6, cfg-if 1.0.5, concurrent-queue 2.5.0, core_detect 1.0.0, core-foundation 0.10.1, core-foundation-sys 0.8.7, core-graphics 0.25.0, core-graphics-types 0.2.0, crossbeam-channel 0.5.17, crossbeam-deque 0.8.8, crossbeam-epoch 0.9.21, crossbeam-utils 0.8.23, data-url 0.3.2, der-parser 10.0.0, either 1.19.0, equivalent 1.0.3, errno 0.3.15, euclid 0.22.14, event-listener 5.4.2, event-listener-strategy 0.5.4, fastrand 2.5.0, ff 0.14.0, filetime 0.2.30, flate2 1.2.0, fnv 1.0.7, form_urlencoded 1.2.3, four-cc 0.4.0, futures-lite 2.7.0, gethostname 1.1.0, gif 0.14.2, glob 0.3.4, global-hotkey 0.8.0, group 0.14.0, hashbrown 0.12.3, hashbrown 0.16.1, hashbrown 0.17.2, heck 0.5.0, html5ever 0.40.1, httparse 1.10.1, hyper-rustls 0.27.11, idna 1.1.0, idna_adapter 1.2.2, indexmap 1.9.3, indexmap 2.15.0, itertools 0.14.0, itertools 0.15.0, keyboard-types 0.7.0, keyboard-types 0.8.3, lazy_static 1.5.1, libappindicator 0.10.0, libdeflate-sys 1.27.1, libdeflater 1.27.1, linux-raw-sys 0.12.1, lock_api 0.4.14, lock_api 0.5.0, log 0.4.35, maplit 1.0.2, markup5ever 0.40.0, matrixmultiply 0.3.11, mime 0.3.18, muda 0.22.3, ndarray 0.17.2, num-bigint 0.4.8, num-complex 0.4.6, num-integer 0.1.47, num-rational 0.4.2, num-traits 0.2.19, oid-registry 0.8.1, once_cell 1.21.4, openssl-probe 0.2.2, ordered-stream 0.2.1, parking 2.2.1, parking_lot 0.12.5, parking_lot 0.13.0, parking_lot_core 0.10.0, parking_lot_core 0.9.12, percent-encoding 2.3.2, piper 0.2.5, png 0.18.1, polling 3.12.0, primal-check 0.3.4, prost 0.14.6, rawpointer 0.2.1, rayon 1.12.0, rayon-core 1.13.0, regex 1.13.2, regex-automata 0.4.19, regex-syntax 0.8.12, roxmltree 0.21.3, rsa 0.10.0, rusticata-macros 4.1.0, rustix 1.1.7, rustls 0.23.49, rustls-native-certs 0.8.5, scopeguard 1.2.0, security-framework 3.7.0, security-framework-sys 2.17.0, serde_with 3.25.0, servo_arc 0.5.0, signal-hook-registry 1.4.9, simplecss 0.2.2, smallvec 1.16.7, socket2 0.6.7, stable_deref_trait 1.2.1, string_cache 0.11.0, svgtypes 0.16.2, system-configuration 0.8.0, system-configuration-sys 0.6.0, tar 0.4.47, tempfile 3.27.0, tendril 0.5.1, tract-core 0.23.12, tract-data 0.23.12, tract-hir 0.23.12, tract-linalg 0.23.12, tract-nnef 0.23.12, tract-onnx 0.23.12, tract-onnx-opl 0.23.12, tray-icon 0.27.0, ttf-parser 0.25.1, unicase 2.10.0, unicode-bidi 0.3.18, unicode-bidi-mirroring 0.4.0, unicode-ccc 0.4.0, unicode-normalization 0.1.26, unicode-properties 0.1.5, unicode-segmentation 1.14.0, unicode-vo 0.1.0, url 2.5.9, uuid 1.30.0, wasm-bindgen 0.2.131, wasm-bindgen-macro-support 0.2.131, wasm-bindgen-shared 0.2.131, web_atoms 0.3.0, weezl 0.1.12, weezl 0.2.1, window-vibrancy 0.8.1, wry 0.58.2, x509-parser 0.18.1, xattr 1.7.0
+### aligned 0.4.3, arrayvec 0.7.9, as-slice 0.2.1, asn1-rs 0.7.2, assert_matches 1.5.0, async-channel 2.5.0, async-executor 1.14.1, async-io 2.7.0, async-lock 3.5.0, async-process 2.6.0, async-signal 0.2.15, async-task 4.8.0, atomic-waker 1.1.2, base64 0.21.7, base64 0.23.1, bitflags 2.13.3, bitstream-io 4.11.0, blocking 1.7.0, bumpalo 3.20.4, camino 1.2.6, cfg-if 1.0.5, concurrent-queue 2.5.0, core_detect 1.0.0, core-foundation 0.10.1, core-foundation-sys 0.8.7, core-graphics 0.25.0, core-graphics-types 0.2.0, crossbeam-channel 0.5.17, crossbeam-deque 0.8.8, crossbeam-epoch 0.9.21, crossbeam-utils 0.8.23, data-url 0.3.2, der-parser 10.0.0, either 1.19.0, equivalent 1.0.3, errno 0.3.15, euclid 0.22.14, event-listener 5.4.2, event-listener-strategy 0.5.4, fastrand 2.5.0, ff 0.14.0, filetime 0.2.30, flate2 1.2.0, fnv 1.0.7, form_urlencoded 1.2.3, four-cc 0.4.0, futures-lite 2.7.0, gethostname 1.1.0, gif 0.14.2, glob 0.3.4, global-hotkey 0.8.0, group 0.14.0, hashbrown 0.12.3, hashbrown 0.16.1, hashbrown 0.17.2, heck 0.5.0, html5ever 0.40.1, httparse 1.10.1, hyper-rustls 0.27.11, idna 1.1.0, idna_adapter 1.2.2, indexmap 1.9.3, indexmap 2.15.0, itertools 0.14.0, itertools 0.15.0, keyboard-types 0.7.0, keyboard-types 0.8.3, lazy_static 1.5.1, libappindicator 0.10.0, libdeflate-sys 1.27.1, libdeflater 1.27.1, linux-raw-sys 0.12.1, lock_api 0.4.14, lock_api 0.5.0, log 0.4.35, maplit 1.0.2, markup5ever 0.40.0, matrixmultiply 0.3.11, mime 0.3.18, muda 0.22.3, ndarray 0.17.2, num-bigint 0.4.8, num-complex 0.4.6, num-integer 0.1.47, num-rational 0.4.2, num-traits 0.2.19, oid-registry 0.8.1, once_cell 1.21.4, openssl-probe 0.2.2, ordered-stream 0.2.1, parking 2.2.1, parking_lot 0.12.5, parking_lot 0.13.0, parking_lot_core 0.10.0, parking_lot_core 0.9.12, percent-encoding 2.3.2, piper 0.2.5, png 0.18.1, polling 3.12.0, primal-check 0.3.4, prost 0.14.6, rawpointer 0.2.1, rayon 1.12.0, rayon-core 1.13.0, regex 1.13.2, regex-automata 0.4.19, regex-syntax 0.8.12, roxmltree 0.21.3, rsa 0.10.0, rusticata-macros 4.1.0, rustix 1.1.7, rustls 0.23.49, rustls-native-certs 0.8.5, scopeguard 1.2.0, security-framework 3.7.0, security-framework-sys 2.17.0, serde_with 3.25.0, servo_arc 0.5.0, signal-hook-registry 1.4.9, simplecss 0.2.2, smallvec 1.16.7, socket2 0.6.7, stable_deref_trait 1.2.1, string_cache 0.11.0, svgtypes 0.16.2, system-configuration 0.8.0, system-configuration-sys 0.6.0, tar 0.4.47, tempfile 3.27.0, tendril 0.5.1, tract-core 0.23.12, tract-data 0.23.12, tract-hir 0.23.12, tract-linalg 0.23.12, tract-nnef 0.23.12, tract-onnx 0.23.12, tract-onnx-opl 0.23.12, tray-icon 0.27.0, ttf-parser 0.25.1, unicase 2.10.0, unicode-bidi 0.3.18, unicode-bidi-mirroring 0.4.0, unicode-ccc 0.4.0, unicode-normalization 0.1.26, unicode-properties 0.1.5, unicode-segmentation 1.14.0, unicode-vo 0.1.0, url 2.5.9, uuid 1.30.0, wasm-bindgen 0.2.131, wasm-bindgen-macro-support 0.2.131, wasm-bindgen-shared 0.2.131, web_atoms 0.3.0, weezl 0.1.12, weezl 0.2.1, window-vibrancy 0.8.1, wry 0.58.2, x509-parser 0.18.1, xattr 1.7.0
 
 ~~~text
 Apache License
@@ -2282,7 +2283,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~
 
-### anyhow 1.0.105, constant_time_eq 0.6.2, dtoa 1.0.11, dyn-clone 1.0.20, dyn-hash 1.0.0, erased-serde 0.4.12, hypher 0.1.8, inventory 0.3.29, itoa 1.0.19, libc 0.2.192, litrs 1.1.0, osakit 0.3.1, proc-macro2 1.0.113, quote 1.0.47, rustc-hash 2.1.5, semver 1.0.28, serde 1.0.230, serde_core 1.0.230, serde_derive_internals 0.29.1, serde_json 1.0.157, serde-untagged 0.1.9, subsetter 0.2.6, syn 2.0.119, syn 3.0.11, thiserror 2.0.24, typed-path 0.13.0, typeid 1.0.3, unicode-ident 1.0.27, utf8parse 0.2.2
+### anyhow 1.0.105, constant_time_eq 0.6.2, dtoa 1.0.11, dyn-clone 1.0.20, dyn-hash 1.0.0, erased-serde 0.4.12, hypher 0.1.8, inventory 0.3.29, itoa 1.0.19, libc 0.2.192, litrs 1.1.0, osakit 0.3.1, proc-macro2 1.0.113, quote 1.0.47, rustc-hash 2.1.5, semver 1.0.28, serde 1.0.230, serde_core 1.0.230, serde_derive_internals 0.29.1, serde_json 1.0.157, serde-untagged 0.1.9, subsetter 0.2.6, syn 2.0.119, syn 3.0.12, thiserror 2.0.27, typed-path 0.13.0, typeid 1.0.3, unicode-ident 1.0.27, utf8parse 0.2.2
 
 ~~~text
 Apache License
@@ -3460,7 +3461,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~
 
-### bitflags 2.13.2, glob 0.3.4, log 0.4.35, num-bigint 0.4.8, num-complex 0.4.6, num-integer 0.1.47, num-rational 0.4.2, num-traits 0.2.19, regex 1.13.2, regex-automata 0.4.19, regex-syntax 0.8.12
+### bitflags 2.13.3, glob 0.3.4, log 0.4.35, num-bigint 0.4.8, num-complex 0.4.6, num-integer 0.1.47, num-rational 0.4.2, num-traits 0.2.19, regex 1.13.2, regex-automata 0.4.19, regex-syntax 0.8.12
 
 ~~~text
 Copyright (c) 2014 The Rust Project Developers
@@ -3490,7 +3491,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~
 
-### bitstream-io 4.10.0
+### bitstream-io 4.11.0
 
 ~~~text
 Copyright (c) 2017 Brian Langenberger
@@ -6122,13 +6123,13 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~
 
-### data-encoding 2.11.1
+### data-encoding 2.12.0
 
 ~~~text
 The MIT License (MIT)
 
-Copyright (c) 2015-2020 Julien Cretin
-Copyright (c) 2017-2020 Google Inc.
+Copyright (c) 2015 Julien Cretin
+Copyright (c) 2017 Google Inc.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -10629,7 +10630,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~
 
-### hyper-util 0.1.22
+### hyper-util 0.1.23
 
 ~~~text
 Copyright (c) 2023-2025 Sean McArthur
@@ -12852,7 +12853,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ~~~
 
-### moxcms 0.8.2, moxcms 0.9.3, pxfm 0.2.4
+### moxcms 0.8.2, moxcms 0.9.3, pxfm 0.2.5
 
 ~~~text
 Apache License
@@ -13058,7 +13059,7 @@ Apache License
    limitations under the License.
 ~~~
 
-### moxcms 0.8.2, moxcms 0.9.3, pxfm 0.2.4
+### moxcms 0.8.2, moxcms 0.9.3, pxfm 0.2.5
 
 ~~~text
 Copyright (c) Radzivon Bartoshyk. All rights reserved.
@@ -13993,7 +13994,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ~~~
 
-### plist 1.11.0
+### plist 1.11.1
 
 ~~~text
 Copyright (c) 2015 Edward Barnard
@@ -14466,7 +14467,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~
 
-### quick-xml 0.42.0
+### quick-xml 0.43.0
 
 ~~~text
 The MIT License (MIT)
@@ -15823,7 +15824,7 @@ ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ~~~
 
-### reqwest 0.13.5
+### reqwest 0.13.6
 
 ~~~text
 Apache License
@@ -16029,7 +16030,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ~~~
 
-### reqwest 0.13.5
+### reqwest 0.13.6
 
 ~~~text
 Copyright (c) 2016-2026 Sean McArthur
@@ -19113,7 +19114,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~
 
-### tower-http 0.6.11
+### tower-http 0.7.1
 
 ~~~text
 Copyright (c) 2019-2021 Tower Contributors
@@ -21232,7 +21233,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~
 
-### zbus 5.19.1, zbus 6.9.0, zbus_names 4.3.5, zbus_utils 6.2.0, zvariant 5.15.1
+### zbus 5.19.2, zbus 6.10.0, zbus_names 4.3.5, zbus_utils 6.2.1, zvariant 5.15.2
 
 ~~~text
 Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors
@@ -21637,7 +21638,7 @@ freely, subject to the following restrictions:
 3. This notice may not be removed or altered from any source distribution.
 ~~~
 
-### zocket 0.2.2
+### zocket 0.2.3, zocket 0.3.0
 
 ~~~text
 Copyright (c) 2026 Zeeshan Ali Khan & zocket contributors
@@ -21667,7 +21668,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~
 
-### zruntime 0.2.5
+### zruntime 0.3.1
 
 ~~~text
 Copyright (c) 2026 Zeeshan Ali Khan & zruntime contributors
@@ -21696,9 +21697,10 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-The broadcast channel (`src/broadcast.rs`), its tests (`src/tests/broadcast.rs`) and its
-benchmark (`benches/broadcast.rs`) come from the async-broadcast crate
-(https://github.com/smol-rs/async-broadcast), under the license above and this notice:
+The broadcast channel (`src/broadcast/` and `src/sync/broadcast.rs`), its tests
+(`src/tests/broadcast.rs`) and its benchmark (`benches/broadcast.rs`) come from the
+async-broadcast crate (https://github.com/smol-rs/async-broadcast), under the license above and
+this notice:
 
 Copyright (c) 2020 Yoshua Wuyts, Stjepan Glavina & Zeeshan Ali Khan
 ~~~

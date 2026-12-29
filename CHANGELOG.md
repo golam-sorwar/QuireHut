@@ -1,90 +1,76 @@
 # Changelog
 
-## Unreleased
+## 1.3.0 · Studios, notes and a Browser
 
-- Find Document Studio by typing “Word studio” in the Command Palette.
-- Use **Add to note** to link to a PDF page or spreadsheet range. To copy cell values instead, choose **Send to → Notes & Reminders**.
+Everything since 1.1.0. Version 1.2.0 was never published, so its changes are here too.
 
-- Page breaks in Document Studio match the saved PDF for documents that use LibreOffice’s own fonts, also on a computer without these fonts.
-- See page breaks, headers and footers while writing in Document Studio. Adjust margins and indents with the mouse or keyboard. Switch to a continuous draft or check the PDF before saving.
-- Ignore outdated studio search results when a tab closes. Use the same offline writing rules in the desktop editors and Browser.
-- Keep links inside offline mail and design previews from navigating away. Update the Linux desktop bus library to handle unknown headers safely.
-- Check pull request titles before starting expensive jobs. Distinguish cancellations in the queue from those after runner assignment. Maintainers can pause new owner merges, recovery and release runs. Only the owner can authorise publication.
+### Studios and shared tools
 
-- Send selected Markdown text or the plain text of a test email to a note or document. Link an audio or video file to a note or reminder.
-- Starting the same Email Sandbox project twice from the command line keeps its active listeners so stopping the project can release both ports.
-
-- Email Sandbox queues large messages when several senders connect at once. It also reads more international names and keeps incomplete messages out of the inbox.
-- Open Browser with a customizable new tab, local suggestions, private tabs and keyboard navigation. Resources can release inactive Reader Mode pages while keeping interactive work loaded.
-- Try interactive HTTPS pages and isolated local projects in the Linux development preview. Search inside a page, mute a site or test a live update without reloading the project.
-- Keep your sign-in when you enter another address in an interactive Linux preview tab. Choose a new session to use a second account, give each tab a name and reset one without closing the other.
-- Open a public HTTPS link in a separate tab from the Linux preview’s link menu, with Ctrl+click or with the middle mouse button. Review the address first. A private source opens a private tab.
-- Choose Stay or Leave when a site warns about unsaved changes during navigation in the Linux preview. A blocked link or pop-up can now show a reason and a way to review the current site in your default browser.
-- Save a direct HTTPS attachment in the Linux development preview. Track or cancel the transfer in Resources. Existing files stay intact.
-- Review selected text in a writing popup. Use basic edits or explicitly choose an installed local Ollama model. The Linux preview also supports selected plain website fields. Check a suggestion before replacing text and use Undo to restore it.
 - The four studios share one look: the same places for menus, tools and the status line, one colour for each studio, and tools that fold into **Show all tools** only when they do not fit.
 - Text sizes and spaces are the same in all four studios.
-- An edit in Spreadsheet Studio that overtakes a slow read no longer makes the app read the file again and drop unsaved changes.
-- Links and pictures of a sheet stay in the Excel copy when another program wrote the names of its parts with capital letters.
-- Changing a dropdown list keeps bold and coloured letters that Excel gave to its words.
-- Charts and pictures move with their rows as soon as you sort or filter.
+- The studios work together. Open a table of a note as a spreadsheet, keep an API answer in a note, a table or a spreadsheet with its secret values covered, and make a reminder from a cell or from words in a Word copy.
+- Use **Send to** to move work between tools. Refresh a linked table in an open document after reviewing changes. Open a large answer as a spreadsheet.
+- Use **Add to note** to link to a PDF page or spreadsheet range. To copy cell values instead, choose **Send to → Notes & Reminders**.
+- Send selected Markdown text or the plain text of a test email to a note or document. Link an audio or video file to a note or reminder.
+- Find Document Studio by typing “Word studio” in the Command Palette.
+- Find tools with everyday phrases. See file names on tabs and reopen recent tables in Data Studio.
+- **History** now also lists the spreadsheets, Word documents, text and JSON files, videos and recordings you open. It updates at once. Settings files such as .env are left out.
+- **Open** in Spreadsheet, Document and Markdown Studio now offers only files that studio can open. Lists, pictures and saved steps are filtered the same way. An ODS spreadsheet no longer opens a second tab in Document Studio.
+- Zoom sits at the bottom right in spreadsheets and Word copies. **Fit width** shows the whole width of a page. A page is made smaller by itself when the window is narrow.
+- Right-click a note or a request for its menu. Side panels keep their width, and a Word copy opens its review margin only when there is something in it.
 - **Show all tools** no longer opens and closes by itself at some window widths.
+- Ignore outdated studio search results when a tab closes. Use the same offline writing rules in the desktop editors and Browser.
+- Continue from a result without saving a temporary copy yourself. Take a PDF or JSON table into Data Studio. Create sample rows in JSON Studio and send a sample to a local Email Sandbox project.
+- Find **Batch and recipes** in **All tools**. It is no longer in the sidebar, where you can pin it. While work is going on, **Running** in the sidebar shows how many tasks there are and opens the list.
+- Launch quietly at sign-in by choice. Run a saved API project against local test data from the command line and write a JUnit report.
+
+### Notes & Reminders
+
+- Keep Markdown files in a folder you choose with **Notes & Reminders**. Search, pin, tick tasks and set reminders. Missed reminders appear on Home when you return. Open a linked page or cell from a reminder, add a quick note to today’s page, and plan checklist items in Today, Board or Calendar.
 - Write in Notes & Reminders as you read: headings, lists, ticks, tables and pictures look finished while you type. **View → Show source** brings the signs back. Lines you don't touch stay exactly as they are in the file.
 - Type **/** in a note to insert a heading, list, table, picture or drawing, and **[[** to link another note. Tools appear above chosen words. Drag a paragraph or move it with **Alt** and the arrow keys. Tick a task with **Ctrl+Enter** (**⌘Enter** on Mac).
-- A note made by another program is now changed in its own file. Its first text is kept in **Version history**, and its own properties stay as they are.
-- When a note was changed outside, compare both versions and choose one, or keep both as two notes.
+- Add a task in one line, such as **Call Aoife tomorrow at 3, every week**. The date, time, repeat and reminder are filled in. Drag a task to another day. **Tonight at 9** means 21:00. A tick finishes the reminder too, and opening the task again brings it back. A task that repeats gets its next date wherever you tick it. The arrow beside **Later** offers several times.
+- **Import notes** also reads Word, Excel, PowerPoint, PDF, HTML, text and CSV files, alone, in a ZIP file or in a whole folder. Each file becomes a note with its headings, lists, tables, links and pictures. What had to be left out is named.
+- Drop a Word, Excel, PowerPoint, web or text file on a note and put its content in, or keep it as an attached file. A PDF shows its first page. Large pictures come in as a smaller copy instead of being refused.
+- Drop pictures and files into a note. New templates: shopping list, lesson and visit. Any note can serve as a template.
+- Resize a picture in a note, give it a caption, put it beside another one, see it in full size, and take the text out of it. The search finds words in pictures.
+- Print a note or save it as PDF, Word, a web page or Markdown, with its pictures. Several chosen notes become one document.
 - Rename a note and the links to it in your other notes follow. Search shows where your words are.
 - Sort and group the note list, see small pictures in it, use folders inside folders, and choose several notes to move, tag, pin, print or delete them together.
-- Add a task in one line, such as **Call Aoife tomorrow at 3, every week**. The date, time, repeat and reminder are filled in. Drag a task to another day. **Tonight at 9** means 21:00. A tick finishes the reminder too, and opening the task again brings it back. A task that repeats gets its next date wherever you tick it. The arrow beside **Later** offers several times.
-- Print a note or save it as PDF, Word, a web page or Markdown, with its pictures. Several chosen notes become one document.
-- **Import notes** also reads Word, Excel, PowerPoint, PDF, HTML, text and CSV files, alone, in a ZIP file or in a whole folder. Each file becomes a note with its headings, lists, tables, links and pictures. What had to be left out is named.
-- Drop pictures and files into a note. New templates: shopping list, lesson and visit. Any note can serve as a template.
+- When a note was changed outside, compare both versions and choose one, or keep both as two notes.
+- A note made by another program is now changed in its own file. Its first text is kept in **Version history**, and its own properties stay as they are.
 - The first line of a new note becomes its title, and a note without a word is no longer kept.
-- Drop a Word, Excel, PowerPoint, web or text file on a note and put its content in, or keep it as an attached file. A PDF shows its first page. Large pictures come in as a smaller copy instead of being refused.
-- Resize a picture in a note, give it a caption, put it beside another one, see it in full size, and take the text out of it. The search finds words in pictures.
 - Choose keys for a quick note from any program in **Settings → Shortcuts**. A small window opens while QuireHut is running.
+- Save searches in Notes and link a note to a request in a saved project. Opening the link leaves the request ready for review.
+- Preview note imports, undo the last import, restore an earlier version and review changes to a linked table before accepting them.
+- Notes and its task views use icons in the toolbar, with words where an icon alone is not clear. The note list shows the first line after the title instead of the title again.
 - The board opens much faster in a notebook with thousands of notes.
-- Put tick boxes into spreadsheet cells and tick them with a click or the space bar. Dropdown lists open in the cell, and each value can have its own colour.
-- Group rows or columns of an Excel file and fold them away with one click. Groups from other programs work too.
-- See the pictures of an Excel file on its sheet, and put a picture into a cell with **Insert → Picture in this cell…**. It moves and resizes with the cell. Drag it or use the arrow keys, and describe it for people who can’t see it. The place and the camera of a photo are left out of the workbook.
-- Turn cells of an Excel file into a table with **Insert → Table**. It has a name, headings with filters in Excel, 28 looks in the colours of the workbook, and a kind for each column. It grows when you add rows or columns.
-- A new word in the heading of an Excel table now reaches the table itself and the formulas that use it. Before, Excel could offer to repair the saved copy.
-- Rows and columns can be added, moved and deleted in workbooks that have tables.
-- Drag the page breaks of a spreadsheet before you print. Print all sheets at once, give the first page its own header, repeat columns, and list the comments at the end.
-- Rows at the end of a printed page are no longer cut off when lines between cells are on.
-- Colour every second row of a spreadsheet with one click.
-- Save what you filtered and sorted in a spreadsheet as a view with a name, and return to it with one click. Excel files keep their views, and Excel 365 shows them too.
-- Filter a spreadsheet with slicers: buttons for the values of a column, which the summary and its chart follow.
-- Show one large number with its name, and how it differs from a second one. It can become cells with live formulas in an Excel file, or a picture.
-- The chart of a summary keeps its kind, title and colours while you filter.
-- Choose a decimal comma, the sign for thousands and the order of dates for one spreadsheet in **File → Settings of this file**. The file keeps its values.
-- Let an Excel file calculate only when you choose **Calculate now** or press **F9**.
-- Filter buttons of an Excel file stay with their columns when you add or delete a column before them.
-- Summaries and filters by month, quarter or year work with Excel dates shown in any form, such as 3/14/2024.
-- Zoom sits at the bottom right in spreadsheets and Word copies. **Fit width** shows the whole width of a page. A page is made smaller by itself when the window is narrow.
-- API Studio has a slim bar for requests, environments, the mock server, live messages, sample data and history. **Try an example** gives a first answer on this computer. Paste a cURL command into the address to fill in a request.
-- In API Studio each area shows its list in the same place, with a search and a **+**. **Save** stands beside **Send** and says when there is nothing to save. New, Open and Export are in the **File** menu.
-- **Console** on the last line of API Studio lists the requests of this session and what went wrong, with secret values covered. The same line says whether requests may leave this computer.
-- Read an answer in API Studio as text, raw, as a table, as a page or as a list that folds. Search it, copy the path of an entry and compare it with an earlier answer or an example. The answer can stand beside or below the request.
-- API Studio shows the variables a request uses with their values and marks the missing ones before you send. Two opening braces offer your variables. GraphQL requests can list the fields of the server, and a run shows a small chart of its times.
-- When an API project can't be opened, the message names the line or the request to look at. Ctrl+S or ⌘S saves the project, including the field you are typing in.
-- Bring back a removed API request with **Undo**. Use a variable inside the value of another one. Copy the path of an entry whose name has dots or spaces, and use it in a check.
-- The studios work together. Open a table of a note as a spreadsheet, keep an API answer in a note, a table or a spreadsheet with its secret values covered, and make a reminder from a cell or from words in a Word copy.
-- Right-click a note or a request for its menu. Side panels keep their width, and a Word copy opens its review margin only when there is something in it.
+
+### Document Studio
+
+- Read and search a document in **Document Studio**. Keep private page notes separately and link a page or spreadsheet cell to a note. Rename or duplicate it, save the preview as a PDF, export the text or edit a PDF copy.
 - A Word file opens ready to write in. The first change makes a copy, and the original stays as it is. **View → Original pages** shows the file as it was.
+- See page breaks, headers and footers while writing in Document Studio. Adjust margins and indents with the mouse or keyboard. Switch to a continuous draft or check the PDF before saving.
+- Page breaks in Document Studio match the saved PDF for documents that use LibreOffice’s own fonts, also on a computer without these fonts.
+- Edit Word documents with a toolbar of icons and menus in groups. Pick text colours and highlights from a palette, and alignment and line spacing from short lists. Page setup is under **File**. Letters and comparing are under **Tools**.
 - Select across paragraphs with the mouse in a Word copy. A small toolbar appears beside the selection. Type **/** to insert a heading, list, table, picture, page break or contents list.
 - Strikethrough, superscript, subscript, indents, space before and after a paragraph, and **Clear formatting** are new in Word copies. The style list shows how each style looks.
 - Page setup in Word copies has its own top, bottom, left and right margin, many paper sizes and your own, columns, borders, a page colour and a watermark, with a small live picture. Each section of a file can have its own pages, and you can start a new one with **Insert → Section break**.
 - Write headers and footers right on the page: left, middle and right, with bold, colours, a logo, the date, the title and more. The first page, odd and even pages and each section can differ. **Insert → Page numbers** offers places, looks and a number to start with. For books, margins can be mirrored.
 - A contents list follows the headings while you write. The saved file has the right page numbers, and Word can update the list too.
-- Undo takes back typed words one at a time instead of letters. Drag the corner of a picture to resize it. The status line shows the number of pages. **View → Focus on writing** hides the tools.
 - Start a document from a letter, report, minutes, CV or invoice.
+- Format selected words in mixed paragraphs, edit lists and tables, and recover a Word draft. Set headers, footers, page numbers and paper size in a new document or a supported existing copy.
+- Edit a Word copy, review suggestions and comments, compare corresponding paragraphs and make letters or labels from a list.
+- Undo takes back typed words one at a time instead of letters. Drag the corner of a picture to resize it. The status line shows the number of pages. **View → Focus on writing** hides the tools.
 - HTML and Markdown exports of a Word copy keep lists, links, bold, italic, line breaks and footnotes. What cannot be in them is named.
 - New Word documents bring their own styles, so Word shows them as the page does. Every numbered list starts at 1.
 - Splitting a paragraph of a Word file keeps its style and settings. Refusing a suggestion brings its bold words, links and notes back.
 - Paragraphs written from right to left stand on the right side in Document Studio.
-- Notes and its task views use icons in the toolbar, with words where an icon alone is not clear. The note list shows the first line after the title instead of the title again.
-- Save now waits for a spreadsheet edit that is still finishing. Before, pressing it at that moment did nothing. The recovery copy no longer reports a fault when an edit overtakes it.
+
+### Spreadsheet Studio
+
+- Open a CSV, TSV, XLSX, XLSM or ODS file in **Spreadsheet Studio**. Larger tables show the first rows while the rest load. Save visible rows as CSV. Find and print a row, filter and sort, preview cleaning steps or compare a selection. Save a separate table of displayed values. Search for **Data Studio** to find your comparisons.
+- Edit cells directly, recover changes and save edits across multiple sheets. Use typed formulas, dropdowns, colour rules, reusable cleanup steps and editable Excel charts. Export a selection, visible rows or the full sheet.
 - Find spreadsheet commands in the **File**, **Edit**, **View**, **Insert**, **Format** and **Data** menus, with icons and shortcuts. **Find a function** searches them by name.
 - Format cells from the toolbar without opening a side panel. Choose a currency, percentages, decimals, fonts, colours, borders, alignment and wrapping. Copy a look to other cells with **Paint formatting**. Underline and strikethrough are new.
 - Rename, duplicate, move, hide, show or delete a sheet from the menu on its tab. Add one with **New sheet**. A new or duplicated sheet is ready to write in at once, and undo takes it away again.
@@ -94,56 +80,92 @@
 - Colour cells by their values with shades, bars and rules in Excel files, and see the rules a file already has.
 - Decide what may be typed into cells, with your own message. Checks of a file now apply while you type.
 - Give cells a name for formulas, and protect a sheet with some cells left open.
+- Put tick boxes into spreadsheet cells and tick them with a click or the space bar. Dropdown lists open in the cell, and each value can have its own colour.
+- Group rows or columns of an Excel file and fold them away with one click. Groups from other programs work too.
+- See the pictures of an Excel file on its sheet, and put a picture into a cell with **Insert → Picture in this cell…**. It moves and resizes with the cell. Drag it or use the arrow keys, and describe it for people who can’t see it. The place and the camera of a photo are left out of the workbook.
+- Turn cells of an Excel file into a table with **Insert → Table**. It has a name, headings with filters in Excel, 28 looks in the colours of the workbook, and a kind for each column. It grows when you add rows or columns.
+- Colour every second row of a spreadsheet with one click.
 - Split a column of text into several, and remove repeated rows, right in an Excel file.
 - Paste only the values, formulas, formatting or column widths of copied cells, or turn rows into columns.
-- See the pages before you print a sheet. Choose paper, direction, margins, size, a header and a footer, and keep them with the workbook.
-- Freeze rows and columns by dragging the line beside the headings.
 - See what a function takes while you write a formula, the cells it uses in colour, and what an error means.
+- Freeze rows and columns by dragging the line beside the headings.
+- See the pages before you print a sheet. Choose paper, direction, margins, size, a header and a footer, and keep them with the workbook.
+- Drag the page breaks of a spreadsheet before you print. Print all sheets at once, give the first page its own header, repeat columns, and list the comments at the end.
+- Save what you filtered and sorted in a spreadsheet as a view with a name, and return to it with one click. Excel files keep their views, and Excel 365 shows them too.
+- Filter a spreadsheet with slicers: buttons for the values of a column, which the summary and its chart follow.
+- Show one large number with its name, and how it differs from a second one. It can become cells with live formulas in an Excel file, or a picture.
 - Show up to four values side by side in a summary, and the share of a row or column.
-- Edit Word documents with a toolbar of icons and menus in groups. Pick text colours and highlights from a palette, and alignment and line spacing from short lists. Page setup is under **File**. Letters and comparing are under **Tools**.
-- **History** now also lists the spreadsheets, Word documents, text and JSON files, videos and recordings you open. It updates at once. Settings files such as .env are left out.
-- **Open** in Spreadsheet, Document and Markdown Studio now offers only files that studio can open. Lists, pictures and saved steps are filtered the same way. An ODS spreadsheet no longer opens a second tab in Document Studio.
-- A renamed, hidden or duplicated sheet keeps its unsaved edits, and they can be undone and saved.
+- Group filtered rows by two fields, inspect the rows behind a total and export a chart. Apply the same cleaning steps to another file and compare the results.
+- Choose a decimal comma, the sign for thousands and the order of dates for one spreadsheet in **File → Settings of this file**. The file keeps its values.
+- Let an Excel file calculate only when you choose **Calculate now** or press **F9**.
+- A new word in the heading of an Excel table now reaches the table itself and the formulas that use it. Before, Excel could offer to repair the saved copy.
+- Rows and columns can be added, moved and deleted in workbooks that have tables.
 - Rename a sheet in a workbook with formulas. Formulas, named ranges, rules and links that use the sheet get the new name.
 - When a sheet can't be renamed, moved or deleted, the message now says why, such as a chart that uses the sheet.
+- A renamed, hidden or duplicated sheet keeps its unsaved edits, and they can be undone and saved.
+- Save now waits for a spreadsheet edit that is still finishing. Before, pressing it at that moment did nothing. The recovery copy no longer reports a fault when an edit overtakes it.
+- An edit in Spreadsheet Studio that overtakes a slow read no longer makes the app read the file again and drop unsaved changes.
+- Links and pictures of a sheet stay in the Excel copy when another program wrote the names of its parts with capital letters.
+- Changing a dropdown list keeps bold and coloured letters that Excel gave to its words.
+- Charts and pictures move with their rows as soon as you sort or filter.
+- The chart of a summary keeps its kind, title and colours while you filter.
+- Filter buttons of an Excel file stay with their columns when you add or delete a column before them.
+- Summaries and filters by month, quarter or year work with Excel dates shown in any form, such as 3/14/2024.
+- Rows at the end of a printed page are no longer cut off when lines between cells are on.
 
-- Edit cells directly, recover changes and save edits across multiple sheets. Use typed formulas, dropdowns, colour rules, reusable cleanup steps and editable Excel charts. Export a selection, visible rows or the full sheet.
-- Format selected words in mixed paragraphs, edit lists and tables, and recover a Word draft. Set headers, footers, page numbers and paper size in a new document or a supported existing copy.
-- Launch quietly at sign-in by choice. Run a saved API project against local test data from the command line and write a JUnit report.
-- Use **Send to** to move work between tools. Refresh a linked table in an open document after reviewing changes. Open a large answer as a spreadsheet.
-- Save searches in Notes and link a note to a request in a saved project. Opening the link leaves the request ready for review.
-
-- Group filtered rows by two fields, inspect the rows behind a total and export a chart. Apply the same cleaning steps to another file and compare the results.
-- Edit a Word copy, review suggestions and comments, compare corresponding paragraphs and make letters or labels from a list.
-- Preview note imports, undo the last import, restore an earlier version and review changes to a linked table before accepting them.
-- API Studio shows the project on its tab, marks missing body variables and breaks down measured response times on a single bar.
-
-- Open a CSV, TSV, XLSX, XLSM or ODS file in **Spreadsheet Studio**. Larger tables show the first rows while the rest load. Save visible rows as CSV. Find and print a row, filter and sort, preview cleaning steps or compare a selection. Save a separate table of displayed values. Search for **Data Studio** to find your comparisons.
-- Read and search a document in **Document Studio**. Keep private page notes separately and link a page or spreadsheet cell to a note. Rename or duplicate it, save the preview as a PDF, export the text or edit a PDF copy.
-- Keep Markdown files in a folder you choose with **Notes & Reminders**. Search, pin, tick tasks and set reminders. Missed reminders appear on Home when you return. Open a linked page or cell from a reminder, add a quick note to today’s page, and plan checklist items in Today, Board or Calendar.
-- In **Developer Tools → API Studio**, import a collection, organise requests in folders, check answers and run rows from a table. Save a report or open the answers as a spreadsheet. Projects save back to the file you opened and can recover unfinished work.
-- Test local mock routes, catch webhooks and inspect live messages. Requests to other servers start off. You can allow them for the current project session and review where data will go.
-
-## 1.2.0 · Reading and next steps
+### PDFs and pictures
 
 - See a quick preview while scanned PDF pages sharpen. The reader draws the visible area first and prepares more of the page in the direction you scroll.
-- Keep fewer old pages in memory. Pause automatic scrolling and file checks in hidden readers. Leaving Fill stops the background search for fields, while verification of applied values still checks every page.
 - Keep PDF pages in view during continuous scrolling and follow fast Page Up and Page Down presses. Read and edit signed PDFs without repeated banners. Signature controls fit in narrow windows and edits still save to a separate copy.
+- Resume reading where you stopped or go back to page one. Saving your position no longer reads the whole unchanged PDF on every page turn.
+- Keep fewer old pages in memory. Pause automatic scrolling and file checks in hidden readers. Leaving Fill stops the background search for fields, while verification of applied values still checks every page.
 - Keep private reading notes separate for PDFs with the same name. Notes and your last page follow a PDF when you replace it in QuireHut. Review earlier notes after an outside change, including notes on missing pages. Check how many notes will be deleted before clearing them or turning off file history.
 - Clear private notes and turn off file history even when the saved notes are damaged. Settings says so first, and nothing is deleted without a second confirmation. If another program holds the notes, you can try again.
-- Resume reading where you stopped or go back to page one. Saving your position no longer reads the whole unchanged PDF on every page turn.
-- Find tools with everyday phrases. See file names on tabs and reopen recent tables in Data Studio.
 - Compare a compressed PDF with the original at the same zoom. Select and reorder pages within each file when merging. Find PDF modes by name and revisit named picture edits.
 - Press Space to preview a selected file before renaming or packing it. Try one file before running a batch and retry only the failures.
-- Open Developer Tools faster. Each tool loads when you choose it. If one can’t open, QuireHut says so and you can try again without losing what you typed in the others.
-- Continue from a result without saving a temporary copy yourself. Take a PDF or JSON table into Data Studio. Create sample rows in JSON Studio and send a sample to a local Email Sandbox project.
 - Share the open PDF in memory with its renderer. Release the idle viewer when nothing is open and use faster settings for large AVIF exports.
+
+### Developer Tools, API Studio and Email Sandbox
+
+- In **Developer Tools → API Studio**, import a collection, organise requests in folders, check answers and run rows from a table. Save a report or open the answers as a spreadsheet. Projects save back to the file you opened and can recover unfinished work.
+- API Studio has a slim bar for requests, environments, the mock server, live messages, sample data and history. **Try an example** gives a first answer on this computer. Paste a cURL command into the address to fill in a request.
+- In API Studio each area shows its list in the same place, with a search and a **+**. **Save** stands beside **Send** and says when there is nothing to save. New, Open and Export are in the **File** menu.
+- Test local mock routes, catch webhooks and inspect live messages. Requests to other servers start off. You can allow them for the current project session and review where data will go.
+- **Console** on the last line of API Studio lists the requests of this session and what went wrong, with secret values covered. The same line says whether requests may leave this computer.
+- Read an answer in API Studio as text, raw, as a table, as a page or as a list that folds. Search it, copy the path of an entry and compare it with an earlier answer or an example. The answer can stand beside or below the request.
+- API Studio shows the variables a request uses with their values and marks the missing ones before you send. Two opening braces offer your variables. GraphQL requests can list the fields of the server, and a run shows a small chart of its times.
+- When an API project can't be opened, the message names the line or the request to look at. Ctrl+S or ⌘S saves the project, including the field you are typing in.
+- Bring back a removed API request with **Undo**. Use a variable inside the value of another one. Copy the path of an entry whose name has dots or spaces, and use it in a check.
+- API Studio shows the project on its tab, marks missing body variables and breaks down measured response times on a single bar.
+- Open Developer Tools faster. Each tool loads when you choose it. If one can’t open, QuireHut says so and you can try again without losing what you typed in the others.
+- Email Sandbox queues large messages when several senders connect at once. It also reads more international names and keeps incomplete messages out of the inbox.
+- Starting the same Email Sandbox project twice from the command line keeps its active listeners so stopping the project can release both ports.
+- On Mac and Linux, Email Sandbox no longer sometimes says that another window uses a mailbox when none does.
+
+### Browser and Writing Assistant
+
+- Open Browser with a customizable new tab, local suggestions, private tabs and keyboard navigation. Resources can release inactive Reader Mode pages while keeping interactive work loaded.
+- Review selected text in a writing popup. Use basic edits or explicitly choose an installed local Ollama model. Check a suggestion before replacing text and use Undo to restore it.
+
+### Linux developer preview
+
+Interactive websites are not in the installers. These changes need a build from source with the preview turned on.
+
+- Try interactive HTTPS pages and isolated local projects in the Linux development preview. Search inside a page, mute a site or test a live update without reloading the project.
+- Keep your sign-in when you enter another address in an interactive Linux preview tab. Choose a new session to use a second account, give each tab a name and reset one without closing the other.
+- Open a public HTTPS link in a separate tab from the Linux preview’s link menu, with Ctrl+click or with the middle mouse button. Review the address first. A private source opens a private tab.
+- Choose Stay or Leave when a site warns about unsaved changes during navigation in the Linux preview. A blocked link or pop-up can now show a reason and a way to review the current site in your default browser.
+- Save a direct HTTPS attachment in the Linux development preview. Track or cancel the transfer in Resources. Existing files stay intact.
+- Rewrite selected text in plain website fields.
+
+### Reliability, privacy and installation
+
+- On Windows, choose between two installers for the same app. **Standard** is smaller and uses the WebView2 already on the computer. It changes nothing if that is missing. **Full offline** brings it along, and earlier versions keep updating with it.
+- Keep links inside offline mail and design previews from navigating away. Update the Linux desktop bus library to handle unknown headers safely.
 - On Mac, **Speed → What is using this?** now finds an app that is opening or closing other files at the same moment. If it can’t look at every program, it says that it checked only a part.
 - On Mac, the processor use of the whole computer no longer disappears when other programs read it often. An app you opened in the list stays open while a new value is being measured.
 - Safety Net no longer sometimes asks you to review a selection again when you restore or list files right after another step.
-- On Mac and Linux, Email Sandbox no longer sometimes says that another window uses a mailbox when none does.
-- Find **Batch and recipes** in **All tools**. It is no longer in the sidebar, where you can pin it. While work is going on, **Running** in the sidebar shows how many tasks there are and opens the list.
-- On Windows, choose between two installers for the same app. **Standard** is smaller and uses the WebView2 already on the computer. It changes nothing if that is missing. **Full offline** brings it along, and earlier versions keep updating with it.
+- Check pull request titles before starting expensive jobs. Distinguish cancellations in the queue from those after runner assignment. Maintainers can pause new owner merges, recovery and release runs. Only the owner can authorise publication.
 
 ## 1.1.0 · Computer Care
 

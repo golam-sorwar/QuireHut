@@ -6,13 +6,13 @@ Sizes below are approximate (based on 1.1.0). Verify the actual file size and ch
 
 | Your computer | Download | Approx. size | Then |
 | --- | --- | --- | --- |
-| **Windows 10 or 11** (not sure, or no internet) | [**Download Full offline** (.exe)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.2.0/QuireHut-windows-x64-setup.exe) | ~438 MB | Open the file |
-| **Windows 11**, or 10 with WebView2 | [**Download Standard** (.exe)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.2.0/QuireHut-windows-x64-standard-setup.exe) | Smaller, new in 1.2.0 | Open the file |
-| **Mac with Apple silicon** (M1 or later) | [**Download for Apple silicon** (.dmg)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.2.0/QuireHut-macos-apple-silicon.dmg) | ~170 MB | Drag the application to *Applications* |
-| **Mac with Intel** | [**Download for Intel Mac** (.dmg)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.2.0/QuireHut-macos-intel.dmg) | ~180 MB | Drag the application to *Applications* |
-| **Ubuntu 24.04, Debian 13** or later | [**Download for Ubuntu and Debian** (.deb)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.2.0/QuireHut-linux-x64.deb) | ~175 MB | `sudo apt install ./QuireHut-linux-x64.deb` |
-| **Other recent Linux** | [**Download the AppImage**](https://github.com/golam-sorwar/QuireHut/releases/download/v1.2.0/QuireHut-linux-x64.AppImage) | ~243 MB | `chmod +x` the file and open it |
-| Linux x64 with GTK 3 and Python 3 (PyGObject) | [Graphical setup (.tar.gz)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.2.0/QuireHut-linux-x64-setup.tar.gz) | ~243 MB | Extract the archive, then run `python3 QuireHut-Setup/install.py` |
+| **Windows 10 or 11** (not sure, or no internet) | [**Download Full offline** (.exe)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.3.0/QuireHut-windows-x64-setup.exe) | ~438 MB | Open the file |
+| **Windows 11**, or 10 with WebView2 | [**Download Standard** (.exe)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.3.0/QuireHut-windows-x64-standard-setup.exe) | Smaller, new in 1.3.0 | Open the file |
+| **Mac with Apple silicon** (M1 or later) | [**Download for Apple silicon** (.dmg)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.3.0/QuireHut-macos-apple-silicon.dmg) | ~170 MB | Drag the application to *Applications* |
+| **Mac with Intel** | [**Download for Intel Mac** (.dmg)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.3.0/QuireHut-macos-intel.dmg) | ~180 MB | Drag the application to *Applications* |
+| **Ubuntu 24.04, Debian 13** or later | [**Download for Ubuntu and Debian** (.deb)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.3.0/QuireHut-linux-x64.deb) | ~175 MB | `sudo apt install ./QuireHut-linux-x64.deb` |
+| **Other recent Linux** | [**Download the AppImage**](https://github.com/golam-sorwar/QuireHut/releases/download/v1.3.0/QuireHut-linux-x64.AppImage) | ~243 MB | `chmod +x` the file and open it |
+| Linux x64 with GTK 3 and Python 3 (PyGObject) | [Graphical setup (.tar.gz)](https://github.com/golam-sorwar/QuireHut/releases/download/v1.3.0/QuireHut-linux-x64-setup.tar.gz) | ~243 MB | Extract the archive, then run `python3 QuireHut-Setup/install.py` |
 
 Both Windows files install the same app. Standard uses the Microsoft WebView2 already on the PC. If it is missing, Standard says so and changes nothing.
 
@@ -20,14 +20,14 @@ Not sure which Mac you have? Open **Apple menu → About This Mac**. "Chip: Appl
 
 ## Supporting files
 
-The release has 18 files. Everyday users only need one installer above plus [SHA256SUMS.txt](https://github.com/golam-sorwar/QuireHut/releases/download/v1.2.0/SHA256SUMS.txt) to verify it. The release also includes:
+The release has 18 files. Everyday users only need one installer above plus [SHA256SUMS.txt](https://github.com/golam-sorwar/QuireHut/releases/download/v1.3.0/SHA256SUMS.txt) to verify it. The release also includes:
 
 - **Update packages and signatures** (`QuireHut-macos-apple-silicon.app.tar.gz`, `QuireHut-macos-intel.app.tar.gz`, `latest.json` and the six `.sig` files) used by **Settings → Updates**.
 - **Source archive** (`QuireHut-media-source.tar`) containing the corresponding source for bundled media engines.
 
 ## The first start
 
-Windows and macOS may display an unknown publisher warning. Keep your system's protections turned on and check the file's SHA-256 checksum against [SHA256SUMS.txt](https://github.com/golam-sorwar/QuireHut/releases/download/v1.2.0/SHA256SUMS.txt) from the same release before opening it.
+Windows and macOS may display an unknown publisher warning. Keep your system's protections turned on and check the file's SHA-256 checksum against [SHA256SUMS.txt](https://github.com/golam-sorwar/QuireHut/releases/download/v1.3.0/SHA256SUMS.txt) from the same release before opening it.
 
 - **Windows (PowerShell):** `Get-FileHash .\QuireHut-windows-x64-setup.exe -Algorithm SHA256` (or `QuireHut-windows-x64-standard-setup.exe`)
 - **macOS (Terminal):** `shasum -a 256 QuireHut-macos-apple-silicon.dmg` (or `QuireHut-macos-intel.dmg`)
@@ -40,18 +40,38 @@ Continue only if the checksum matches, you trust the source and your device poli
 
 **When to stop:** do not open the file if its SHA-256 does not match `SHA256SUMS.txt`, if you downloaded it from an unfamiliar source, or if your system reports a different warning such as malware. See the [download safety guide](https://github.com/golam-sorwar/QuireHut/blob/main/docs/download-safety.md) and the [install guide](https://github.com/golam-sorwar/QuireHut#install).
 
-## New in 1.2.0
+## New in 1.3.0
 
-Read long PDFs smoothly, keep private notes beside them and move a result straight into the next tool.
+Write documents, work in spreadsheets and keep notes in the same offline app as your PDFs. This version has everything since 1.1.0. Version 1.2.0 was never published.
 
-- See a quick preview as scanned pages sharpen. The reader draws visible pages first and prepares the next area in the direction you scroll.
-- Use less memory when reading long PDFs. Automatic scrolling and file checks pause while the reader is hidden.
-- Resume where you stopped and mark pages in **My places**. Notes follow a PDF when you replace it in QuireHut. The PDF stays unchanged.
-- Compare a compressed PDF with the original at the same zoom before you save it.
-- Press **Space** to preview a file before renaming or packing it.
-- Try a batch on one file first. Retry only the files that failed.
-- Choose and reorder pages while merging. Continue from a result without saving a temporary copy yourself.
-- Developer Tools opens faster, because each tool loads when you choose it.
+**Studios**
+
+- **Document Studio:** write in Word files with page breaks, headers and footers in view. The first change makes a copy, and the original stays as it is. Start from a letter, report, minutes, CV or invoice.
+- **Spreadsheet Studio:** edit Excel files with formulas, charts, tables, pictures, colour rules and filters. Check the pages before you print. CSV and ODS files open too.
+- **Notes & Reminders:** keep Markdown notes in a folder you choose, with tasks, reminders, pictures and links. Import Word, Excel, PowerPoint, PDF, web and text files.
+- **Send to** and **Add to note** move work between the tools.
+
+**Browser and Writing Assistant**
+
+- Read public web pages in **Reader Mode**, without site scripts or cookies. Use private tabs, bookmarks and two tabs side by side. Open sign-ins and interactive sites in your usual browser.
+- Rephrase selected text with simple offline edits, or choose a local Ollama model you installed. You check every suggestion first.
+
+**PDFs, pictures and batches**
+
+- Read long and scanned PDFs more smoothly with less memory. Continue where you stopped and keep private notes that leave the PDF unchanged.
+- Compare a compressed PDF with the original before you save it. Choose and reorder pages while merging.
+- Press **Space** to preview a file. Try a batch on one file first and retry only the files that failed.
+- Export large AVIF pictures faster.
+
+**Developer Tools**
+
+- **API Studio:** build, test and compare requests, run a mock server and catch webhooks on this computer. Requests to other servers stay off until you allow them.
+- **Email Sandbox** queues large messages from several senders and reads more international names. Each tool loads when you choose it, so Developer Tools opens faster.
+
+**Reliability and privacy**
+
+- Unfinished documents and spreadsheet edits can be recovered. Saving waits for an edit that is still finishing.
+- Previews of mail and designs can no longer lead away from the app.
 - On Windows, choose the smaller Standard installer if the PC already has WebView2.
 
 To update, open **Settings → Updates** or install over your existing version.
@@ -64,15 +84,17 @@ To update, open **Settings → Updates** or install over your existing version.
 - **Work with PDFs:** compress toward a target size, comment, fill forms, redact, merge, split, protect, sign, compare and extract tables to Excel
 - **Scans and OCR:** straighten phone photos, clean scans and recognise text in 60 languages offline
 - **Pictures:** resize, compress toward a target size, crop, adjust, remove backgrounds and convert
-- **Documents:** Office, web and Markdown files to PDF, and PDF to Office formats
+- **Documents, spreadsheets and notes:** write in Word copies, edit Excel files and keep Markdown notes with reminders
+- **Conversion:** Office, web and Markdown files to PDF, and PDF to Office formats
 - **Markdown:** write, check and publish documents with diagrams and formulas
 - **Video and sound:** convert, trim, crop, compress, or save the sound of a video
 - **Tables, folders and capture:** compare data and folders, and take pictures or recordings of the screen
 - [Developer Tools](https://quirehut.golamsorwar.com/developer-tools.html) includes JSON Studio, text and web utilities, log and traffic inspection, local email testing and barcode creation.
+- **Browser:** read public web pages without site scripts, and rephrase text offline
 - **Many files at once:** batches, recipes and a command line
 
 ## Good to know
 
-This is an early version, tested most on Linux. On Windows and Mac, an automatic check installs it, converts files and opens it, but nobody has used it there by hand yet. The update feed and signed downloads are checked automatically. End-to-end updates on real Windows, Linux and macOS machines still need testing. Screen capture and the microphone have not been tried on real computers. HEIC pictures open on Linux; on Windows and Mac they need the codec of the system, which has not been tried yet. Keep copies of important files, and see the [known limits](https://github.com/golam-sorwar/QuireHut/blob/main/docs/limitations.md).
+This is an early version, tested most on Linux. On Windows and Mac, an automatic check installs it, converts files and opens it, but nobody has used it there by hand yet. The update feed and signed downloads are checked automatically. End-to-end updates on real Windows, Linux and macOS machines still need testing. Screen capture and the microphone have not been tried on real computers. HEIC pictures open on Linux; on Windows and Mac they need the codec of the system, which has not been tried yet. Interactive websites are not part of the installers. Spreadsheet and document copies keep parts they can’t edit, but check a saved copy in Excel or Word before you rely on it. Keep copies of important files, and see the [known limits](https://github.com/golam-sorwar/QuireHut/blob/main/docs/limitations.md).
 
 [Help](https://github.com/golam-sorwar/QuireHut/blob/main/docs/help.md) · [Changes](https://github.com/golam-sorwar/QuireHut/blob/main/CHANGELOG.md) · [Report a problem](https://github.com/golam-sorwar/QuireHut/issues/new/choose)
