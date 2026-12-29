@@ -23,7 +23,7 @@ const budgetOf = (cpus, gib) => detectResources({ cpus, parallelism: cpus, total
 test('the budget follows the processors and memory of each runner', () => {
   strictEqual(budgetOf(4, 16), 4, 'ubuntu-24.04');
   strictEqual(budgetOf(4, 16), 4, 'windows-2022');
-  strictEqual(detectResources({ cpus: 3, parallelism: 3, totalmem: 7 * GiB, constrained: 0, os: 'macOS' }).budget, 2, 'macos-15');
+  strictEqual(detectResources({ cpus: 3, parallelism: 3, totalmem: 7 * GiB, constrained: 0, os: 'macOS' }).budget, 3, 'macos-15');
   strictEqual(budgetOf(2, 16), 2);
   strictEqual(budgetOf(8, 3), 1);
   strictEqual(detectResources({ cpus: 4, parallelism: 4, totalmem: 16 * GiB, constrained: 7 * GiB }).budget, 3);

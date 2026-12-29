@@ -33,9 +33,9 @@ export function detectResources(input = {}) {
   const total = input.totalmem ?? os.totalmem();
   const memory = constrained > 0 ? Math.min(total, constrained) : total;
   const memoryUnits = Math.floor((memory / 2 ** 30 - 2) / 1.5);
-  let budget = Math.max(1, Math.min(cpu, memoryUnits, 8));
-  // A 7 GiB macOS runner keeps one unit of headroom, so its budget stops at 2.
-  if (input.os === 'macOS') budget = Math.min(budget, 2);
+  // A Mac with 3 processors and 7 GiB gets 3 units like any other machine of that size. Its Rust tests used
+  // 1.2 GiB at most on two threads, and they are the longest step of the longest job.
+  const budget = Math.max(1, Math.min(cpu, memoryUnits, 8));
   return { cpu, memory, ramGiB: Math.round((memory / 2 ** 30) * 100) / 100, budget };
 }
 
