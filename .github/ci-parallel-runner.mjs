@@ -59,8 +59,9 @@ export function allocate({ os: system, budget, browser, rust = true }) {
   if (budget <= 1) return { sequential, browserWorkers: 0, rustThreads: 1 };
   // A Mac has a budget of 2. One thread needed 821 s there for tests that three ran in 348 s, and it used
   // 1.7 of 7 GiB. So the tests get both units, and the small checks, which take seconds, follow them.
-  if (system === 'macOS') return { sequential, browserWorkers: 0, rustThreads: Math.min(4, budget) };
-  return { sequential, browserWorkers: 0, rustThreads: Math.min(4, budget - 1) };
+  // Linux ran 2,454 tests in 511 s on three of its four threads: 1,402 s of tests, so the fourth was idle. The
+  // small checks beside them take about six seconds each and can follow the tests on every system.
+  return { sequential, browserWorkers: 0, rustThreads: Math.min(4, budget) };
 }
 
 /** Threads for a Rust run that has the runner to itself, as in Phase 4. */

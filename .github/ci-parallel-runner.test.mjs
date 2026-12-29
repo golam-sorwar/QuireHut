@@ -36,8 +36,11 @@ test('low budgets give the parallel Rust suite one thread, and larger budgets gi
   // Both units of a Mac go to the Rust tests. With one thread they took more than twice as long.
   strictEqual(allocate({ os: 'macOS', budget: 2, browser: false }).rustThreads, 2);
   strictEqual(allocate({ os: 'macOS', budget: 1, browser: false }).rustThreads, 1);
-  strictEqual(allocate({ os: 'Windows', budget: 4, browser: false }).rustThreads, 3);
-  strictEqual(allocate({ os: 'Windows', budget: 2, browser: false }).rustThreads, 1);
+  // Tests that have the machine to themselves use every unit: the small checks beside them follow in seconds.
+  strictEqual(allocate({ os: 'Windows', budget: 4, browser: false }).rustThreads, 4);
+  strictEqual(allocate({ os: 'Windows', budget: 2, browser: false }).rustThreads, 2);
+  strictEqual(allocate({ os: 'Windows', budget: 1, browser: false }).rustThreads, 1);
+  strictEqual(allocate({ os: 'Linux', budget: 8, browser: false }).rustThreads, 4);
   strictEqual(allocate({ os: 'Linux', budget: 1, browser: true }).sequential, true);
 });
 
@@ -48,7 +51,8 @@ test('the heavy-task limit test moves to Phase 4 whenever the parallel Rust suit
     strictEqual(heavyMovesToIsolation(linux.rustThreads), true);
   }
   strictEqual(heavyMovesToIsolation(allocate({ os: 'Linux', budget: 4, browser: true }).rustThreads), false);
-  strictEqual(heavyMovesToIsolation(allocate({ os: 'Windows', budget: 2, browser: false }).rustThreads), true);
+  strictEqual(heavyMovesToIsolation(allocate({ os: 'Windows', budget: 2, browser: false }).rustThreads), false);
+  strictEqual(heavyMovesToIsolation(allocate({ os: 'Windows', budget: 1, browser: false }).rustThreads), true);
   strictEqual(heavyMovesToIsolation(allocate({ os: 'macOS', budget: 2, browser: false }).rustThreads), false);
   strictEqual(heavyMovesToIsolation(allocate({ os: 'macOS', budget: 1, browser: false }).rustThreads), true);
 });
@@ -96,7 +100,7 @@ test('each part has the machine to itself: more browser workers, more Rust threa
   strictEqual(browser.parallel[0].weight, 3);
   strictEqual(browser.inputs.rust, false);
   const rust = plan('Linux', { part: 'rust' });
-  deepStrictEqual(rust.allocation, { sequential: false, browserWorkers: 0, rustThreads: 3 });
+  deepStrictEqual(rust.allocation, { sequential: false, browserWorkers: 0, rustThreads: 4 });
   strictEqual(rust.inputs.browser, false);
   strictEqual(rust.inputs.browserCacheHit, 'not used');
   // A small machine keeps one flow at a time and never asks for no worker at all.
