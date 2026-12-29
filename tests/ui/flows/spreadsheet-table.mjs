@@ -29,6 +29,11 @@ b.save(sys.argv[1])`,
   // A heading can have the arrow of its filter beside the word.
   const head = (word) => grid.getByRole('gridcell').filter({ has: page.getByText(word, { exact: true }) });
   const calm = () => pane.locator('[role=grid]:not([inert])').waitFor();
+  // The sheet is read again after a change of its layout. Its table is known for good once the rows have their numbers again.
+  const known = async () => {
+    await calm();
+    await grid.getByRole('rowheader', { name: '2', exact: true }).waitFor();
+  };
   const menu = async (name, item) => {
     await pane
       .getByRole('group', { name: /menus$/ })
@@ -47,6 +52,7 @@ b.save(sys.argv[1])`,
   await side.getByRole('button', { name: 'Make table' }).click();
   // The title above touches the cells, but it is no heading. The empty heading got a name.
   await side.getByRole('button', { name: 'Make ordinary cells' }).waitFor();
+  await known();
   assert.equal(await side.locator('legend').innerText(), 'A2:D6');
   await calm();
   await grid.press('ControlOrMeta+z');
@@ -58,6 +64,7 @@ b.save(sys.argv[1])`,
   await side.getByLabel('Name', { exact: true }).fill('Spring');
   await side.getByRole('button', { name: 'Make table' }).click();
   await side.getByRole('button', { name: 'Make ordinary cells' }).waitFor();
+  await known();
   assert.equal(await side.locator('legend').innerText(), 'A2:D6');
   await head('Column3').waitFor();
   assert.equal(await pane.getByText('looks like the heading').count(), 0);
@@ -85,9 +92,7 @@ b.save(sys.argv[1])`,
   await head('Customer').click();
   await menu('Insert', 'Insert column right');
   await head('Column1').waitFor();
-  // The sheet is read again after a new column. The table is known once all of it is here.
-  await side.getByRole('button', { name: 'Make ordinary cells' }).waitFor();
-  await calm();
+  await known();
   assert.equal(await side.locator('legend').innerText(), 'A2:E6');
   await answer(dest);
   await pane.getByRole('button', { name: 'Save a copy', exact: true }).click();

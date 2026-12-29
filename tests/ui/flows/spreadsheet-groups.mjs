@@ -107,6 +107,8 @@ b.save(sys.argv[1])`,
   await post('/open', [long]);
   await pane.getByText('Long.xlsx', { exact: true }).waitFor();
   await grid.getByRole('rowheader', { name: '3', exact: true }).waitFor();
+  // The first rows show while the file is still opened. The jump to the last filled row works once it is open.
+  await pane.getByText('Opening…', { exact: true }).waitFor({ state: 'hidden' });
   await pane.locator('[role=grid]:not([inert])').waitFor();
   await press('ControlOrMeta+Home', 'ArrowDown', 'ControlOrMeta+Shift+ArrowDown');
   await pane.getByText('A2:A500', { exact: true }).waitFor();
