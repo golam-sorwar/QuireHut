@@ -582,7 +582,8 @@ async function ask<T>(name: string, params: Record<string, unknown> = {}, saveGr
     const failure = asError(e);
     if (alive && 'detail' in failure && failure.detail.startsWith('The workbook session changed')) {
       // An edit that overtook a question makes its answer useless, nothing more. The edits are still there.
-      const reads = ['window', 'cell', 'selection', 'draft'].includes(name);
+      // Pictures are read one after another while the sheet is in use, so an edit can overtake them too.
+      const reads = ['window', 'cell', 'selection', 'draft', 'picture'].includes(name);
       if (reads && (changing.value || known !== state.value?.revision)) return void readAgain();
       void editor.lost();
     }

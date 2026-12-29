@@ -2,6 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import LargeWorkbook from '@/spreadsheet/LargeWorkbook.vue';
 import SheetPictures from '@/spreadsheet/SheetPictures.vue';
+import { AppError } from '@/lib/bridge';
 import { area, home, inside, pixels, spotOf, visibleIn, type Paper, type PlacedPicture } from '@/spreadsheet/pictures';
 const call = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/bridge', async (real) => ({ ...(await real<typeof import('@/lib/bridge')>()), call }));
@@ -232,5 +233,65 @@ it('a chosen picture goes into the selected cell by its handle and can be descri
   await click('Sort ascending');
   expect(call.mock.calls.some(([, p]) => p?.kind === 'table.view')).toBe(true);
   expect(placed()).toBe(before + 1);
+  w.unmount();
+});
+
+it('keeps the edits when one of them overtakes the slow read of a picture', async () => {
+  let revision = 0,
+    slow: (() => void) | undefined;
+  call.mockReset().mockImplementation(async (_: string, args: { kind: string; params: Record<string, unknown> }) => {
+    const { kind, params } = args,
+      { version } = params;
+    if (['table.open', 'table.preview'].includes(kind))
+      return {
+        version,
+        rows: 6,
+        columns: 3,
+        name: 'List',
+        heading: 0,
+        sourceColumns: [1, 2, 3],
+        book: { sheets: [{ name: 'List' }], notices: [] },
+        widths: [100, 100, 100],
+        notices: [],
+        looks: [],
+      };
+    if (kind === 'sheet.draft') return params.act === 'read' ? null : true;
+    if (kind === 'table.change') {
+      const sheet = { rows: 6, heading: 0, changes: 1, canUndo: true, canRedo: false, dirty: true, changedSheets: ['List'] };
+      return { version, revision: ++revision, ...sheet };
+    }
+    if (kind === 'table.cell') return { version, source: 1, cell: { text: 'Cork', formula: null } };
+    if (kind === 'table.picture') {
+      if (slow) return { version, data: 'data:image/png;base64,AA' };
+      // The first answer waits until an edit was written, and is refused as the worker refuses it then.
+      await new Promise<void>((done) => (slow = done));
+      throw new AppError({ code: 'invalidRequest', detail: 'The workbook session changed. Reopen it.' });
+    }
+    if (kind === 'table.window') {
+      const data = (params.rows as number[]).map((r) => ({ row: r, source: r, values: ['Cork', '', ''], styles: [] }));
+      const pictures = [picture({ id: 1, row: 1, lastRow: 1, lastColumn: 1 })];
+      return { version, data, ...(params.charts ? { charts: [], pictures } : {}) };
+    }
+    return { version };
+  });
+  const asked = (kind: string) => call.mock.calls.filter(([, p]) => p?.kind === kind).length;
+  const file = { name: 'List.xlsx', bytes: 9000, handle: 'one', revision: 'x', info: null, error: null };
+  const w = mount(LargeWorkbook, { attachTo: document.body, props: { file: file as never } });
+  await flushPromises();
+  expect(slow).toBeDefined();
+  await w.get('[role=grid]').trigger('keydown', { key: 'Delete' });
+  await flushPromises();
+  expect(asked('table.change')).toBe(1);
+  const opened = asked('table.open');
+  slow!();
+  await flushPromises();
+  await flushPromises();
+  // The file is not read again, and nobody is told that changes are lost.
+  expect(asked('table.open')).toBe(opened);
+  expect(w.text()).not.toContain('had to be read again');
+  expect(w.text()).not.toContain('session changed');
+  // The picture that came too late is asked for again.
+  expect(asked('table.picture')).toBeGreaterThan(1);
+  expect(w.find('.picture img').exists()).toBe(true);
   w.unmount();
 });

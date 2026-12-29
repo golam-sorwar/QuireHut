@@ -280,3 +280,39 @@ it('hides the previous result while a different file loads and releases a late h
   await flushPromises();
   expect(mocks.call).toHaveBeenCalledWith('forget', { handles: ['late-b'] });
 });
+
+it('links to a page over the margin only when the pages are on the screen', async () => {
+  const { default: PrintPreview } = await import('@/markdown/PrintPreview.vue');
+  const { Desk } = await import('@/lib/markdown/desk');
+  const d = { ...draft(), output: ref<OutputFile | null>(null), make: vi.fn(), job: vi.fn(() => 'job') };
+  mocks.candidate.mockReturnValue(d);
+  let finish!: (s: Session) => void;
+  const normal = mocks.call.getMockImplementation()!;
+  mocks.call.mockImplementation(async (op, arg) =>
+    op === 'open' ? new Promise<Session>((resolve) => (finish = resolve)) : normal(op, arg),
+  );
+  const state = { version: 1, guessed: false, undo: false, redo: false };
+  const frame = { parts: [], headings: [], diagnostics: [], meta: [], state };
+  const desk = new Desk({ session: 's', name: 'a.md', folder: null, saved: true, text: '# Wide', frame } as never);
+  const turned = vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(() => {});
+  const w = shallowMount(PrintPreview, { props: { desk, visible: true } });
+  try {
+    await flushPromises();
+    const made = output('pages');
+    made.facts.warnings = [{ code: 'md-overflow', detail: 'page 2: text (line 14)' }];
+    d.output.value = made;
+    await flushPromises();
+    // The pages are still being opened. A link to one of them would do nothing.
+    expect(finish).toBeDefined();
+    expect(w.find('[aria-label="Over the margin"]').exists()).toBe(false);
+    const page = { width: 600, height: 800, rotation: 0, label: null };
+    finish({ ...session('pages'), info: { type: 'pdf', pages: [page, page] } as never });
+    await flushPromises();
+    await w.get('[aria-label="Over the margin"] button').trigger('click');
+    expect(turned).toHaveBeenCalledTimes(1);
+    expect((turned.mock.contexts[0] as Element).getAttribute('label')).toBe('Page 2');
+  } finally {
+    w.unmount();
+    turned.mockRestore();
+  }
+});

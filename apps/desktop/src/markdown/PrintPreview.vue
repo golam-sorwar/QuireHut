@@ -230,7 +230,8 @@ defineExpose({ save });
     </div>
     <p v-if="failed" class="note bad" role="alert">{{ failed.title }}. {{ failed.next }}</p>
     <p v-else-if="said.length" class="note">{{ said.join('. ') }}.</p>
-    <div v-if="!failed && places.length" class="note over" role="group" aria-label="Over the margin">
+    <!-- A link to a page works once the pages are on the screen. -->
+    <div v-if="!failed && places.length && shown" class="note over" role="group" aria-label="Over the margin">
       <span>Over the margin:</span>
       <span v-for="(p, i) in places" :key="i"
         >{{ p.what }} on <button type="button" class="link" @click="turnTo(p.page)">page {{ p.page }}</button
