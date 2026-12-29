@@ -263,3 +263,9 @@ it('moves pairs of letters together only from the size on that the file says', (
   expect(kernCss({ kernPt: 1 }).fontKerning).toBe('normal');
   expect(lookCss({ spacingPt: 1.5 }).letterSpacing).toBe('1.5pt');
 });
+
+it('shows the fonts of LibreOffice in letters as wide as those of the PDF', () => {
+  expect(lookCss({ font: 'Liberation Sans' }).fontFamily).toMatch(/^"Liberation Sans", "Arial"/);
+  expect(lookCss({ font: 'liberation serif' }).fontFamily).toMatch(/^"Liberation Serif", "Times New Roman"/);
+  expect(lookCss({ font: 'Liberation Mono' }).fontFamily).toMatch(/^"Liberation Mono", "Courier New"/);
+});
