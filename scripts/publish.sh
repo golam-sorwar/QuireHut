@@ -35,6 +35,7 @@ required_ci_jobs=(
   "lint (ubuntu-24.04, --features ff-worker/heif)"
   "lint (windows-2022)"
   "test (ubuntu-24.04, true, linux-x64)"
+  "browser (ubuntu-24.04)"
   "test (macos-15, false, macos-apple-silicon)"
   "test (windows-2022, false)"
 )

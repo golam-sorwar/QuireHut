@@ -2,7 +2,7 @@
 import { requireActive } from './automation.mjs';
 import { AssertionError, ok } from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, readFileSync } from 'node:fs';
+import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { readJobLog } from './job-log.mjs';
@@ -13,10 +13,31 @@ const repository = 'golam-sorwar/QuireHut';
 const pendingTitle = (title) => title == null || title === '' || title === 'release';
 const titleTimeout = 'Timed out waiting for the release operation';
 const controllerActor = (run) => run.actor?.login === 'github-actions[bot]' && run.triggering_actor?.login === run.actor.login;
+// Only this workflow starts CI with the token of a workflow. Such a run keeps that actor in every attempt.
+const startedByToken = (run) => run.actor?.login === 'github-actions[bot]';
 const positive = (n) => Number.isSafeInteger(n) && n > 0;
 const read = (file) => readFileSync(file, 'utf8');
 const number = '(0|[1-9][0-9]*)';
 const stable = new RegExp('^' + [number, number, number].join('\\.') + '$');
+// GitHub names a new run in its answer to the dispatch before each of its servers can show that run.
+// These pauses follow one another while such a run is still missing. Together they take one minute.
+const settle = [1000, 2000, 4000, 8000, 15000, 30000];
+const settleLimit = 60000;
+const statusOf = (error) => String(error?.stderr ?? '').match(/\bHTTP (\d{3})\b/)?.[1];
+const missing = (error) => statusOf(error) === '404';
+// Jobs that only delete old caches decide nothing.
+const cleanup = /^caches(?:$|[ -])/;
+
+// The job that failed first, for the report. It decides nothing.
+function firstFailure(list, mode) {
+  const failed = list.filter((j) => !cleanup.test(j.name) && !['success', 'skipped'].includes(j.conclusion));
+  const own = failed.filter((j) => !(mode === 'ci' && j.name === 'CI result' && failed.length > 1));
+  const time = (j) => Date.parse(j.completed_at) || Infinity;
+  const job = own.sort((a, b) => time(a) - time(b))[0];
+  if (!job) return undefined;
+  const step = job.steps?.find((s) => ['failure', 'cancelled'].includes(s.conclusion))?.name;
+  return { id: job.id, name: job.name, step, conclusion: job.conclusion };
+}
 
 export function prerequisites(env) {
   const { RELEASE_VERSION: version, GITHUB_SHA: sha } = env;
@@ -55,7 +76,7 @@ export function requiredJobs(kind) {
     .split('required_' + kind + '_jobs=(\n')[1]
     ?.split('\n)')[0];
   const names = list?.split('\n').map((line) => line.match(/^  "([^"]+)"$/)?.[1]);
-  ok(names?.every(Boolean) && names.length >= (kind === 'ci' ? 7 : 10), 'Cannot read the release gates');
+  ok(names?.every(Boolean) && names.length >= (kind === 'ci' ? 8 : 10), 'Cannot read the release gates');
   return names;
 }
 
@@ -90,7 +111,10 @@ function assertNoCollision(jobs, jobId, artifacts, attempt) {
   }
 }
 
-export async function prepare(env, { get, post, verify, checkDraft, wait, planRetry, report, random = Math.random }) {
+export async function prepare(
+  env,
+  { get, post, verify, checkDraft, wait, planRetry, report, random = Math.random, failures = new Map() },
+) {
   prerequisites(env);
   const { GITHUB_SHA: sha, RELEASE_VERSION: version } = env;
   const tag = 'v' + version;
@@ -166,19 +190,39 @@ export async function prepare(env, { get, post, verify, checkDraft, wait, planRe
     requireActive('prepare-release', await get('actions/workflows/prepare-release.yml'));
     ok(!stopped, 'The release has stopped');
   }
+  // Runs that this controller started and has not read yet, with the time of their dispatch.
+  const unseen = new Map();
   async function start(workflow, inputs) {
     await beforeWrite(workflow);
     // Require GitHub's exact dispatch result. Never infer identity from the newest run or replay a POST.
     if (workflow === 'release') inputs.controller = env.GITHUB_RUN_ID;
     const response = await post('actions/workflows/' + workflow + '.yml/dispatches', { ref: 'main', inputs });
     ok(positive(response?.workflow_run_id), 'Ambiguous dispatch. Inspect Actions before continuing');
+    unseen.set(response.workflow_run_id, Date.now());
     return response.workflow_run_id;
   }
-  async function current(workflow, id, deadline) {
+  // Only such a run may be missing, and only for a minute after its dispatch. The same ID is read again and
+  // nothing is sent again. Any other missing run, and one that stays missing, ends the release.
+  async function read(id, deadline, rest) {
+    for (let tries = 0; ; tries++) {
+      const timeout = deadline === undefined ? 60000 : Math.min(60000, deadline - Date.now());
+      ok(timeout > 0, titleTimeout);
+      try {
+        const r = await get('actions/runs/' + id, timeout);
+        if (unseen.delete(id) && tries)
+          report('- GitHub showed run ' + id + ' only at read ' + (tries + 1) + ' after its dispatch');
+        return r;
+      } catch (error) {
+        const left = unseen.has(id) ? unseen.get(id) + settleLimit - Date.now() : 0;
+        if (!missing(error) || tries >= settle.length || left <= 0) throw error;
+        console.error('Run ' + id + ' cannot be read yet. Reading it again.');
+        await rest(Math.min(settle[tries], left));
+      }
+    }
+  }
+  async function current(workflow, id, deadline, rest = pause) {
     ok(positive(id), 'Missing run ID');
-    const timeout = deadline === undefined ? 60000 : Math.min(60000, deadline - Date.now());
-    ok(timeout > 0, titleTimeout);
-    const r = await get('actions/runs/' + id, timeout);
+    const r = await read(id, deadline, rest);
     ok(
       r.id === id &&
         r.repository.full_name === repository &&
@@ -235,30 +279,43 @@ export async function prepare(env, { get, post, verify, checkDraft, wait, planRe
       }
       await frozen();
       const list = await jobs(r);
-      if (r.conclusion === 'success') return { run: r, list };
+      if (r.conclusion === 'success') {
+        failures.delete(id);
+        return { run: r, list };
+      }
+      failures.set(id, { mode, run: id, attempt: r.run_attempt, job: firstFailure(list, mode) });
       ok(mode === 'ci' || mode === 'draft', 'Release run failed. No automatic replay');
-      const { jobId, delaySeconds } = await retry(r, list);
-      if (mode === 'draft') {
-        // Only the controller's own draft may retry, before any write, on unchanged evidence.
+      const { jobId, jobIds, delaySeconds } = await retry(r, list);
+      // GitHub sends no completion event for a run that the token of a workflow started, so the recovery
+      // listener never hears of a CI run of a controller. The controller repeats it itself, as it does a draft.
+      // The listener leaves every attempt of such a run alone, so two requests can never meet.
+      if (mode === 'draft' || startedByToken(r)) {
+        // Only the controller's own run may retry, before any write, on unchanged evidence.
         await pause(backoffSeconds(delaySeconds, random) * 1000);
         const fresh = await current(workflow, id);
+        const samePlan = async () => {
+          const again = await retry(fresh, await jobs(fresh));
+          return again.jobId === jobId && again.jobIds?.join() === jobIds?.join();
+        };
         ok(
-          fresh.display_title === title &&
-            controllerActor(fresh) &&
+          (title ? fresh.display_title === title && controllerActor(fresh) : startedByToken(fresh)) &&
             fresh.run_attempt === r.run_attempt &&
             fresh.status === 'completed' &&
             fresh.conclusion === r.conclusion &&
-            (await retry(fresh, await jobs(fresh))).jobId === jobId,
+            (await samePlan()),
           'Recovery eligibility changed',
         );
-        const page = await get('actions/runs/' + id + '/artifacts?per_page=100');
-        assertNoCollision(list, jobId, complete(page, 'artifacts'), r.run_attempt);
-        ok(!(await release()), 'A release appeared before recovery');
-        ok((await runs(workflow))[0]?.id === id, 'A newer release run exists');
+        if (mode === 'draft') {
+          const page = await get('actions/runs/' + id + '/artifacts?per_page=100');
+          assertNoCollision(list, jobId, complete(page, 'artifacts'), r.run_attempt);
+          ok(!(await release()), 'A release appeared before recovery');
+        }
+        ok((await runs(workflow))[0]?.id === id, 'A newer ' + workflow + ' run exists');
         await beforeWrite(workflow);
-        await post('actions/jobs/' + jobId + '/rerun', {});
+        // Several jobs that found no machine are repeated together. One request, never a second one.
+        await post(jobIds ? 'actions/runs/' + id + '/rerun-failed-jobs' : 'actions/jobs/' + jobId + '/rerun', {});
       }
-      // CI recovery is owned by its workflow_run listener. Never race it with a second request.
+      // A CI run that a person started is owned by the workflow_run listener. Never race it with a second request.
       expected = r.run_attempt + 1;
       for (let n = 0; ; n++) {
         ok(n < 50, 'Timed out waiting for recovery');
@@ -268,6 +325,7 @@ export async function prepare(env, { get, post, verify, checkDraft, wait, planRe
         if (next.run_attempt === expected) break;
         ok(next.run_attempt === r.run_attempt, 'Unexpected recovery attempt');
       }
+      failures.delete(id);
       report('- Recovery started for job ' + jobId + ' on attempt ' + expected);
     }
   }
@@ -281,7 +339,7 @@ export async function prepare(env, { get, post, verify, checkDraft, wait, planRe
   }
   async function cancel(workflow, id) {
     try {
-      if ((await current(workflow, id)).status === 'completed') return;
+      if ((await current(workflow, id, undefined, wait)).status === 'completed') return;
       await post('actions/runs/' + id + '/cancel', {});
       report('- Stopped run ' + id);
     } catch {
@@ -299,7 +357,7 @@ export async function prepare(env, { get, post, verify, checkDraft, wait, planRe
       // Only a verdict stops the other run. An unreadable answer says nothing about either.
       if (error instanceof AssertionError) {
         // After a green CI the release run may be writing its draft. Half a draft would block this version.
-        const ci = await current('ci', ciId).catch(() => null);
+        const ci = await current('ci', ciId, undefined, wait).catch(() => null);
         if (ci && ci.conclusion !== 'success') await cancel('release', draftId);
         // After a failed installer CI goes on, and the next controller uses it. For a commit that main has
         // left, it is of no use. A run that the owner started is never stopped.
@@ -457,6 +515,8 @@ export function github({ run = execFileSync, pause = sleep, now = Date.now } = {
       });
     } catch (error) {
       console.error(String(error.stderr ?? '').trim() || error.code || 'The request failed');
+      // The report names the request that got no usable answer.
+      error.request = path;
       throw error;
     }
     return text && JSON.parse(text);
@@ -480,20 +540,150 @@ export function github({ run = execFileSync, pause = sleep, now = Date.now } = {
   };
 }
 
+const site = 'https://github.com/' + repository;
+// One plain line for a report. A message may quote a server or a job, so nothing in it can form a link, a
+// reference or a command.
+const plain = (text, max = 300) =>
+  String(text ?? '')
+    .split('\n', 1)[0]
+    .replace(/[^\w .,:;()/'=+-]|:\/\/|(?<=www)\./g, ' ')
+    .replace(/ {2,}/g, ' ')
+    .trim()
+    .slice(0, max);
+
+// What exists for this version now. It only reads. An unclear answer is called unknown and never guessed.
+export async function releaseState(get, version) {
+  if (!stable.test(version ?? '')) return 'unknown';
+  try {
+    const releases = await get('releases?per_page=100');
+    if (!Array.isArray(releases) || releases.length >= 100) return 'unknown';
+    const matches = releases.filter((r) => r.tag_name === 'v' + version);
+    if (matches.some((r) => r.draft === false)) return 'public';
+    if (!matches.every((r) => r.draft === true)) return 'unknown';
+    return matches.length ? 'draft' : 'absent';
+  } catch {
+    return 'unknown';
+  }
+}
+
+function describe(error) {
+  if (error instanceof AssertionError)
+    return error.generatedMessage ? 'A check failed. The log of the job prepare shows its values' : plain(error.message);
+  if (error?.request) {
+    const status = statusOf(error);
+    const answer = status ? ' (HTTP ' + status + ')' : error.code ? ' (' + plain(error.code, 20) + ')' : '';
+    return 'GitHub gave no usable answer' + answer + ' for ' + plain(error.request, 120);
+  }
+  return plain(error?.message) || 'The controller stopped without a message';
+}
+
+const again = 'start Prepare and Publish Release again';
+function nextAction(state, error, where) {
+  const message = error instanceof Error ? error.message : '';
+  if (state === 'public')
+    return (
+      'Do not release this version again and replace none of its files. Read the failure above. While main has not ' +
+      'moved, a new start of Prepare and Publish Release checks the public files again and builds nothing.'
+    );
+  if (where?.mode === 'publish' || /^Promotion already attempted/.test(message))
+    return (
+      'Publication is never repeated automatically. Look at the promotion run, the release page and the tag first. ' +
+      'docs/signing.md describes the promotion by hand.'
+    );
+  if (/^Main moved/.test(message))
+    return (
+      'main has a new commit. If a private draft of the old commit exists, review and resolve it first. ' +
+      'Check the version files on main, then ' +
+      again +
+      '.'
+    );
+  if (!(error instanceof AssertionError) && error?.request)
+    return (
+      'GitHub gave no clear answer, and nothing was sent a second time. Open the linked runs. A release run that this ' +
+      'run started cannot write a draft now. Wait until it has ended or cancel it, then ' +
+      again +
+      ' for the same commit. A green ci run is used again.'
+    );
+  if (where?.job)
+    return (
+      'Open the job above and read its first error. If the code is at fault, fix it through a pull request and start ' +
+      'again on the new commit. If GitHub was at fault, ' +
+      again +
+      ' for the same commit. A green ci run is used again.'
+    );
+  if (state === 'draft')
+    return 'A private draft exists. Look at it and at its release run. A new start of Prepare and Publish Release checks that draft and builds nothing.';
+  return 'Check the linked runs and the release page, then ' + again + '.';
+}
+
+const kinds = { ci: 'ci run', draft: 'release run (draft)', publish: 'release run (promotion)', existing: 'earlier release run' };
+
+// The first lines of the summary and the values for the report job. They say what is true of the release now,
+// also when this run failed after a publication or before it could build anything.
+export function outcome({ env, state, error, where }) {
+  const version = stable.test(env.RELEASE_VERSION ?? '') ? env.RELEASE_VERSION : null;
+  const name = version ? 'QuireHut v' + version : 'The requested version';
+  const link = site + '/releases' + (version ? '/tag/v' + version : '');
+  const outputs = { outcome: state };
+  if (!error) {
+    const lines =
+      state === 'public'
+        ? ['## ' + name + ' is public', '', '- [Release page](' + link + '), checked again after publication']
+        : [
+            '## ' + name + ' is NOT public: a verified private draft is ready',
+            '',
+            '- Publication was not asked for in this run.',
+            '- Next action: review the draft, then ' + again + ' with publication on. Nothing is built again.',
+          ];
+    return { lines, outputs };
+  }
+  const heading = {
+    public: ' is public, but this run failed',
+    draft: ' is NOT public: a private draft exists, and this run did not accept it',
+    absent: ' is NOT public: no release and no draft exist',
+  }[state];
+  const failure = describe(error);
+  const self = /^[1-9]\d*$/.test(env.GITHUB_RUN_ID ?? '') ? site + '/actions/runs/' + env.GITHUB_RUN_ID : site + '/actions';
+  const failed = positive(where?.run) && kinds[where.mode];
+  const job = failed && positive(where.job?.id) ? where.job : null;
+  const failedJob = failed
+    ? (job ? plain(job.name, 120) + (job.step ? ', step ' + plain(job.step, 120) : '') + ' in ' : '') + failed + ' ' + where.run
+    : 'prepare in this run';
+  const failedUrl = failed ? site + '/actions/runs/' + where.run + (job ? '/job/' + job.id : '') : self;
+  const next = nextAction(state, error, failed ? where : null);
+  Object.assign(outputs, { failure, failed_job: failedJob, failed_url: failedUrl, next_action: next });
+  const lines = [
+    '## ' + name + (heading ?? ' is NOT confirmed public: the releases could not be read'),
+    '',
+    ...(state === 'public' ? ['- [Release page](' + link + ')'] : []),
+    ...(state === 'unknown' ? ['- Look at the [releases](' + site + '/releases) before anything else.'] : []),
+    '- First failure: ' + failure,
+    '- Affected job: [' + failedJob + '](' + failedUrl + ')',
+    '- Next action: ' + next,
+  ];
+  return { lines, outputs };
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const { backoffSeconds, planRetry } = await import('./ci-recover.mjs');
+  const { planRetry } = await import('./ci-recover.mjs');
   const { get, post } = github();
+  const done = [];
   const report = (line) => {
+    done.push(line);
     appendFileSync(process.env.GITHUB_STEP_SUMMARY, line + '\n');
     console.log(line);
   };
+  const failures = new Map();
+  let result;
+  let failure;
   try {
     ok(execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim() === process.env.GITHUB_SHA);
-    const outputs = await prepare(process.env, {
+    result = await prepare(process.env, {
       get: (path, timeout) => (path.endsWith('/logs') ? readJobLog(repository, path.split('/')[2]) : get(path, timeout)),
       post,
       report,
       planRetry,
+      failures,
       wait: sleep,
       checkDraft: () => execFileSync('bash', ['scripts/publish.sh', '--check-draft'], { stdio: 'inherit' }),
       verify: async (options) => {
@@ -501,9 +691,21 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         return inspect(options);
       },
     });
-    for (const [key, value] of Object.entries(outputs)) appendFileSync(process.env.GITHUB_OUTPUT, key + '=' + value + '\n');
   } catch (error) {
-    report('Stopped. Check the linked runs and current release state before a new dispatch.');
-    throw error;
+    failure = error ?? new Error('The controller stopped without a message');
   }
+  // A failed run says what is true of the release now. One read, and no write.
+  const state = failure ? await releaseState(get, process.env.RELEASE_VERSION) : result.public ? 'public' : 'draft';
+  const verdict = outcome({ env: process.env, state, error: failure, where: failures.values().next().value });
+  for (const line of verdict.lines) console.log(line);
+  try {
+    // The verdict comes first. What the run did follows it.
+    const text = [...verdict.lines, '', '### What this run did', '', ...done, ''].join('\n');
+    writeFileSync(process.env.GITHUB_STEP_SUMMARY, text);
+  } catch {
+    // The lines above are in the log as well.
+  }
+  for (const [key, value] of Object.entries({ ...result, ...verdict.outputs }))
+    appendFileSync(process.env.GITHUB_OUTPUT, key + '=' + value + '\n');
+  if (failure) throw failure;
 }

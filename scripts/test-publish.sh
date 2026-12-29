@@ -57,12 +57,13 @@ cat >bin/gh <<'MOCK'
 set -eu
 good_sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 other_sha=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
-ci_jobs='{"total_count":7,"jobs":[
+ci_jobs='{"total_count":8,"jobs":[
   {"name":"CI result","conclusion":"success"},
   {"name":"preflight","conclusion":"success"},
   {"name":"lint (ubuntu-24.04, --features ff-worker/heif)","conclusion":"success"},
   {"name":"lint (windows-2022)","conclusion":"success"},
   {"name":"test (ubuntu-24.04, true, linux-x64)","conclusion":"success"},
+  {"name":"browser (ubuntu-24.04)","conclusion":"success"},
   {"name":"test (macos-15, false, macos-apple-silicon)","conclusion":"success"},
   {"name":"test (windows-2022, false)","conclusion":"success"}
 ]}'
@@ -394,7 +395,8 @@ reject many_ci_jobs all 'more than 100 jobs'
 reject cut_ci_jobs all 'incomplete job list'
 reject pending all 'CI is still running'
 ci_names=('CI result' preflight 'lint (ubuntu-24.04, --features ff-worker/heif)' 'lint (windows-2022)'
-  'test (ubuntu-24.04, true, linux-x64)' 'test (macos-15, false, macos-apple-silicon)' 'test (windows-2022, false)')
+  'test (ubuntu-24.04, true, linux-x64)' 'browser (ubuntu-24.04)' 'test (macos-15, false, macos-apple-silicon)'
+  'test (windows-2022, false)')
 for name in "${ci_names[@]}"; do
   reject "drop_ci_job:$name" all "'$name' on $GOOD_SHA is missing"
 done

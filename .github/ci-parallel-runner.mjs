@@ -41,17 +41,25 @@ export function detectResources(input = {}) {
 
 /**
  * Threads and browser workers for Phase 3.
- * Linux shares the budget between the browser flows and the Rust tests. Windows and macOS keep one
- * unit for the small integration checks. A budget of 1 runs everything one task at a time.
+ * Linux shares the budget between the browser flows and the Rust tests. Windows keeps one unit for the
+ * small integration checks, and on macOS they wait for the Rust tests. A budget of 1 runs everything one task at a time.
+ * Without Rust tests the whole budget but one unit goes to the browser flows.
  */
-export function allocate({ os: system, budget, browser }) {
+export function allocate({ os: system, budget, browser, rust = true }) {
   const sequential = budget <= 1;
+  // The browser flows have the machine to themselves when the Rust tests run in the other Linux job.
+  // One unit stays free for the application that every flow starts.
+  if (system === 'Linux' && browser && !rust)
+    return { sequential, browserWorkers: Math.max(1, Math.min(3, budget - 1)), rustThreads: 0 };
   if (system === 'Linux' && browser) {
     if (budget <= 2) return { sequential, browserWorkers: 1, rustThreads: 1 };
     if (budget === 3) return { sequential, browserWorkers: 2, rustThreads: 1 };
     return { sequential, browserWorkers: 2, rustThreads: Math.min(4, budget - 2) };
   }
   if (budget <= 1) return { sequential, browserWorkers: 0, rustThreads: 1 };
+  // A Mac has a budget of 2. One thread needed 821 s there for tests that three ran in 348 s, and it used
+  // 1.7 of 7 GiB. So the tests get both units, and the small checks, which take seconds, follow them.
+  if (system === 'macOS') return { sequential, browserWorkers: 0, rustThreads: Math.min(4, budget) };
   return { sequential, browserWorkers: 0, rustThreads: Math.min(4, budget - 1) };
 }
 
@@ -79,7 +87,12 @@ export function readInputs(env) {
   for (let i = 0; i < features.length; i += 2)
     if (features[i] !== '--features' || !/^[\w/-]+(?:,[\w/-]+)*$/.test(features[i + 1] ?? ''))
       throw new Error(`invalid features: ${env.FEATURES}`);
-  const browserSelected = system === 'Linux' && heavy !== 'skip';
+  // On Linux two jobs can share the work: one builds and runs the Rust tests and the small checks, the other
+  // the browser flows. Each task belongs to exactly one part, and without PART one job does both.
+  const part = env.PART || 'all';
+  if (!['all', 'rust', 'browser'].includes(part)) throw new Error(`invalid part: ${part}`);
+  if (part !== 'all' && system !== 'Linux') throw new Error('PART divides the Linux tests only');
+  const browserSelected = system === 'Linux' && heavy !== 'skip' && part !== 'rust';
   const cache = env.BROWSER_CACHE_HIT ?? '';
   const browserCacheHit = !browserSelected ? 'not used' : cache === 'true' ? 'true' : 'false';
   return {
@@ -87,8 +100,9 @@ export function readInputs(env) {
     heavy,
     system,
     features,
-    rust: packages !== 'none',
-    heavySteps: heavy !== 'skip',
+    part,
+    rust: packages !== 'none' && part !== 'browser',
+    heavySteps: heavy !== 'skip' && part !== 'browser',
     browser: browserSelected,
     browserCacheHit,
   };
@@ -579,6 +593,9 @@ function browserEnv(runner, partition, workers) {
 
 const seconds = (started) => Math.round((Date.now() - started) / 10) / 100;
 
+const OTHER_JOB = 'it runs in the other Linux job';
+const noRust = (inputs) => (inputs.part === 'browser' ? OTHER_JOB : 'no Rust test depends on what changed');
+
 async function buildMode(runner, inputs) {
   const started = Date.now();
   console.log(`browser_cache_hit=${inputs.browserCacheHit}`);
@@ -614,12 +631,13 @@ async function buildMode(runner, inputs) {
   };
   const cargoLane = async () => {
     const built = await runner.task(programs, 1);
-    if (!inputs.rust) runner.skip('Build the tests', 1, 'no Rust test depends on what changed');
+    if (!inputs.rust) runner.skip('Build the tests', 1, noRust(inputs));
     else if (!built) runner.blocked('Build the tests', 1, 'the programs did not build');
     else await runner.task(tests, 1);
   };
   const browserLane = async () => {
-    if (!inputs.browser) runner.skip('Prepare the browser', 1, 'the browser suite is not selected');
+    if (!inputs.browser)
+      runner.skip('Prepare the browser', 1, inputs.part === 'rust' ? OTHER_JOB : 'the browser suite is not selected');
     else await runner.task(browser, 1);
   };
   // One scheduling unit cannot overlap the browser preparation with the builds.
@@ -688,7 +706,7 @@ async function partition(runner, inputs, exclusive, allocation) {
 
 async function testsMode(runner, inputs) {
   const { budget, cpu } = runner.resources;
-  const allocation = allocate({ os: inputs.system, budget, browser: inputs.browser });
+  const allocation = allocate({ os: inputs.system, budget, browser: inputs.browser, rust: inputs.part !== 'browser' });
   console.log(
     `detected_cpu=${cpu} detected_ram_gib=${runner.resources.ramGiB} budget=${budget} rust_threads=${allocation.rustThreads} browser_workers=${allocation.browserWorkers} browser_cache_hit=${inputs.browserCacheHit}`,
   );
@@ -696,8 +714,8 @@ async function testsMode(runner, inputs) {
   let started = Date.now();
   let prepared = true;
   if (!inputs.rust) {
-    runner.skip('Doctests', 2, 'no Rust test depends on what changed');
-    runner.skip('Capture nextest metadata', 2, 'no Rust test depends on what changed');
+    runner.skip('Doctests', 2, noRust(inputs));
+    runner.skip('Capture nextest metadata', 2, noRust(inputs));
   } else {
     // Doctests still run when the metadata capture fails, as the earlier step ran them after a failed nextest run.
     await runner.task(
@@ -829,7 +847,7 @@ export function planTasks(runner, inputs, allocation, prepared) {
       steps: [run('python3', ['tests/fixtures/check_ocr.py', '/System/Library/Fonts/Supplemental/Arial.ttf'])],
     });
   }
-  if (inputs.system === 'Linux') isolated.push({ name: 'Notices check', steps: [run(process.execPath, ['scripts/notices.mjs', '--check'])] });
+  if (inputs.system === 'Linux' && inputs.part !== 'browser') isolated.push({ name: 'Notices check', steps: [run(process.execPath, ['scripts/notices.mjs', '--check'])] });
   return { parallel, isolated };
 }
 

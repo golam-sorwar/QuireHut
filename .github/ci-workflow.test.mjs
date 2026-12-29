@@ -83,17 +83,20 @@ const elsewhere = [
   { ...owner, event_name: 'workflow_dispatch', ref: 'refs/heads/work/other' },
 ].map((github) => ({ ...github, job: 'test' }));
 
-/** The systems of the lint and test jobs in a full run. */
+/** The systems of the jobs that compile Rust in a full run. */
 const systems = {
   'lint-linux': ['ubuntu-24.04'],
   'lint-windows': ['windows-2022'],
   test: ['ubuntu-24.04', 'macos-15', 'windows-2022'],
+  browser: ['ubuntu-24.04'],
 };
+/** A step that starts Cargo on the workspace, itself or through the program that builds for the browser workflows. */
+const compiles = /cargo (?:build|clippy|test) |ci-parallel-runner\.mjs build/;
 const systemOf = (os) => ({ ubuntu: 'Linux', macos: 'macOS', windows: 'Windows' })[os.split('-')[0]];
 
 test('every job that builds Rust restores its libraries, only main saves them, and Linux lint does too', () => {
   const jobs = jobsOf(workflow);
-  const building = Object.keys(jobs).filter((name) => /cargo (?:build|clippy|test) /.test(jobs[name]));
+  const building = Object.keys(jobs).filter((name) => compiles.test(jobs[name]));
   deepStrictEqual(building, Object.keys(systems));
   const shared = new Set();
   for (const name of building) {
@@ -106,7 +109,7 @@ test('every job that builds Rust restores its libraries, only main saves them, a
     // One step restores at once and saves at the end of the job.
     const caches = steps.filter((step) => /uses: Swatinem\/rust-cache@[0-9a-f]{40} /.test(step));
     strictEqual(caches.length, 1, name);
-    ok(steps.indexOf(caches[0]) < steps.findIndex((step) => /cargo (?:build|clippy|test) /.test(step)), name);
+    ok(steps.indexOf(caches[0]) < steps.findIndex((step) => compiles.test(step)), name);
     ok(!caches[0].includes('lookup-only'));
     const save = valueOf(caches[0], 'save-if');
     // The lints end first. If they saved as well, their few libraries would take the key from those of the tests.
@@ -237,12 +240,13 @@ test('a failed lint on the Mac makes CI result fail', (t) => {
   match(valueOf(jobs.result, 'needs'), /\btest\b/);
   match(jobs.result, /CHECKS: \$\{\{ toJSON\(needs\) \}\}/);
   ok(!/continue-on-error/.test(stepsOf(jobs.result).find((step) => step.includes('jq -e --arg event'))));
-  const outputs = { app: 'true', site: 'true', route: 'full', packages: 'all' };
+  const outputs = { app: 'true', site: 'true', route: 'full', packages: 'all', heavy: 'run' };
   const needs = { scope: { result: 'success', outputs }, frontend: { result: 'skipped' } };
-  for (const job of ['website', 'preflight', 'lint-linux', 'lint-windows', 'test']) needs[job] = { result: 'success' };
+  for (const job of ['website', 'preflight', 'lint-linux', 'lint-windows', 'test', 'browser']) needs[job] = { result: 'success' };
   for (const event of ['pull_request', 'workflow_dispatch']) {
     ok(passed(needs, event));
     ok(!passed({ ...needs, test: { result: 'failure' } }, event));
+    ok(!passed({ ...needs, browser: { result: 'failure' } }, event));
   }
 });
 
@@ -461,6 +465,8 @@ test('CI reads and lists every engine under the key and the path with which the 
     .filter((step) => /actions\/cache\/restore@/.test(step))
     .map((step) => [step, input(workflow, step, 'key')])
     .filter(([, key]) => /^(?:media|ocr|model-data|mac-tools)-/.test(key))
+    // The browser job names Linux in words, where the test jobs take it from their list of systems.
+    .map(([step, key]) => [step, key.replace("media-linux-x64-${{ env.ImageOS || 'ubuntu-24.04' }}-", 'media-linux-x64-ubuntu24-')])
     .flatMap(([step, key]) =>
       key.includes('matrix.media')
         ? [
@@ -472,7 +478,7 @@ test('CI reads and lists every engine under the key and the path with which the 
           ])
         : [[step, key]],
     );
-  strictEqual(reading.length, 10);
+  strictEqual(reading.length, 11);
   for (const [step, key] of reading) {
     ok(stored.has(describe(workflow, step, key)), key);
     // The first run after an engine changed finds none. That is reported and is no error.
@@ -585,8 +591,8 @@ esac
 });
 
 test('a job names each cache it found, and tells a miss from one it does not use', () => {
-  const step = stepsOf(jobsOf(workflow).test).find((step) => step.includes('- name: Write summary'));
-  const says = (name, steps) => {
+  const summary = (job) => stepsOf(jobsOf(workflow)[job]).find((step) => step.includes('- name: Write summary'));
+  const says = (name, steps, step = summary(name === 'Browser' ? 'browser' : 'test')) => {
     const [, expression] = step.match(new RegExp(`- ${name} cache hit: \\$\\{\\{ (.+?) \\}\\}`));
     const all = Object.fromEntries(
       ['node', 'packages', 'nextest', 'media', 'browser'].map((id) => [id, { outcome: 'skipped', outputs: {} }]),
@@ -604,6 +610,10 @@ test('a job names each cache it found, and tells a miss from one it does not use
     strictEqual(says(name, { [id]: ended('') }), 'no');
     strictEqual(says(name, {}), 'not used');
   }
+  // The browser belongs to the job that runs the workflows, which reads the media engine as well.
+  ok(!summary('test').includes('Browser cache hit'));
+  strictEqual(says('Media', { media: ended('true') }, summary('browser')), 'true');
+  strictEqual(says('Media', { media: ended('') }, summary('browser')), 'no');
   // On main the step that installs Node reads the packages, elsewhere a step that cannot save them.
   match(workflow, /- &node\n        id: node\n/);
   match(workflow, /name: Read the pnpm packages of main\n        id: packages\n/);
@@ -670,7 +680,7 @@ function passed(needs, event = 'pull_request', trigger = {}) {
     unlabel: { result: event === 'pull_request' ? 'success' : 'skipped' },
     ...needs,
   };
-  const gate = workflow.slice(workflow.indexOf('jq -e --arg event')).split('\n      - name:')[0];
+  const gate = workflow.slice(workflow.indexOf('jq -e --arg event')).split(/\n {6}(?:- |#)/)[0];
   const command = spawnSync('bash', ['-euc', gate], {
     env: {
       ...process.env,
@@ -687,23 +697,28 @@ function passed(needs, event = 'pull_request', trigger = {}) {
 }
 
 test('each PR route requires all its jobs and production can never use a narrow route', () => {
-  for (const [route, app, site, required] of [
-    ['full', false, true, ['website']],
-    ['full', true, true, ['website', 'preflight', 'lint-linux', 'lint-windows', 'test']],
-    ['full', true, false, ['preflight', 'lint-linux', 'lint-windows', 'test']],
-    ['frontend', true, false, ['preflight', 'frontend', 'test']],
-    ['frontend-tests', true, false, ['preflight', 'frontend']],
-    ['mac', true, false, ['preflight', 'test']],
+  for (const [route, app, site, heavy, required] of [
+    ['full', false, true, 'run', ['website']],
+    ['full', true, true, 'run', ['website', 'preflight', 'lint-linux', 'lint-windows', 'test', 'browser']],
+    ['full', true, false, 'run', ['preflight', 'lint-linux', 'lint-windows', 'test', 'browser']],
+    // A narrow change to Rust leaves the heavy steps out, and the browser workflows with them.
+    ['full', true, false, 'skip', ['preflight', 'lint-linux', 'lint-windows', 'test']],
+    ['frontend', true, false, 'run', ['preflight', 'frontend', 'test', 'browser']],
+    ['frontend-tests', true, false, 'run', ['preflight', 'frontend']],
+    ['mac', true, false, 'run', ['preflight', 'test']],
   ]) {
-    const outputs = { app: String(app), site: String(site), route, packages: route === 'full' && app ? 'all' : 'none' };
+    const outputs = { app: String(app), site: String(site), route, packages: route === 'full' && app ? 'all' : 'none', heavy };
     const needs = { scope: { result: 'success', outputs } };
-    for (const job of ['website', 'preflight', 'lint-linux', 'lint-windows', 'test', 'frontend'])
-      needs[job] = { result: required.includes(job) ? 'success' : 'skipped' };
+    const jobs = ['website', 'preflight', 'lint-linux', 'lint-windows', 'test', 'browser', 'frontend'];
+    for (const job of jobs) needs[job] = { result: required.includes(job) ? 'success' : 'skipped' };
     ok(passed(needs), route);
-    strictEqual(passed(needs, 'workflow_dispatch'), app && site && route === 'full');
+    strictEqual(passed(needs, 'workflow_dispatch'), app && site && route === 'full' && heavy === 'run');
     for (const job of ['scope', ...required]) {
       for (const result of ['failure', 'cancelled', 'skipped']) ok(!passed({ ...needs, [job]: { ...needs[job], result } }));
     }
+    // A job that the route does not select must not have run, whatever it reports.
+    for (const job of jobs.filter((job) => !required.includes(job)))
+      for (const result of ['success', 'failure', 'cancelled']) ok(!passed({ ...needs, [job]: { result } }), `${route} ${job} ${result}`);
     outputs.packages = 'ff-cli';
     ok(!passed(needs, 'workflow_dispatch'));
   }
@@ -841,9 +856,9 @@ test('pull requests start CI only when ci:run is applied to a ready change', () 
   match(jobs.unlabel, /pull-requests: write/);
   match(jobs.unlabel, /labels\/ci%3Arun/);
   match(workflow, /^permissions:\n  contents: read\n/m);
-  const outputs = { app: 'true', site: 'true', route: 'full', packages: 'all' };
+  const outputs = { app: 'true', site: 'true', route: 'full', packages: 'all', heavy: 'run' };
   const needs = { scope: { result: 'success', outputs }, frontend: { result: 'skipped' } };
-  for (const job of ['website', 'preflight', 'lint-linux', 'lint-windows', 'test']) needs[job] = { result: 'success' };
+  for (const job of ['website', 'preflight', 'lint-linux', 'lint-windows', 'test', 'browser']) needs[job] = { result: 'success' };
   ok(passed(needs));
   ok(!passed(needs, 'pull_request', { label: 'bug' }));
   ok(!passed(needs, 'pull_request', { label: 'P0' }));
@@ -1464,7 +1479,7 @@ test('stored Linux packages belong to one list of packages and are renewed with 
 test('the media engine is stored under its pins and its recipe, never under the whole script', () => {
   const release = readFileSync('.github/workflows/release.yml', 'utf8');
   for (const [source, count] of [
-    [workflow, 10],
+    [workflow, 11],
     [release, 2],
   ]) {
     ok(!/hashFiles\([^)]*ffmpeg\.mjs/.test(source));
@@ -1528,7 +1543,7 @@ test('the split lint jobs keep the names the publication gate requires', () => {
   ok(!/continue-on-error/.test(jobs['lint-linux'] + jobs['lint-windows']));
 });
 
-test('Linux lint restores the libraries of main and reads the other systems before the tests', () => {
+test('Linux lint restores the libraries of main, reads Linux once and then only the other systems', () => {
   const jobs = jobsOf(workflow);
   const steps = stepsOf(jobs['lint-linux']);
   const at = (pattern) => {
@@ -1544,45 +1559,55 @@ test('Linux lint restores the libraries of main and reads the other systems befo
   const format = at(/cargo fmt --all --check/);
   const clippy = at(/run Clippy -- cargo clippy --config \.github\/ci-profile\.toml --locked --workspace --all-targets --features ff-worker\/heif -- -D warnings/);
   const targets = at(/rustup target add --toolchain 1\.100\.1 aarch64-apple-darwin x86_64-apple-darwin x86_64-pc-windows-msvc/);
-  const platform = at(/run: node scripts\/platform-clippy\.mjs\n/);
+  const platform = at(/run: node scripts\/platform-clippy\.mjs --other-systems\n/);
   ok(cache < clippy);
   ok(format < clippy && clippy < targets && targets < platform);
-  for (const step of [format, clippy, targets, platform]) ok(!/continue-on-error|^        if:/m.test(step), step);
+  for (const step of [format, clippy, targets, platform]) ok(!/continue-on-error|^        if:/m.test(steps[step]), steps[step]);
+  // The step "Clippy" has read the whole workspace for Linux. Nothing in the workflow compiles that a second time:
+  // the script is started once, with the option that leaves this system out, and no other step names the Linux target.
+  strictEqual(workflow.split('platform-clippy.mjs').length, 2);
+  strictEqual(jobs['lint-linux'].split('cargo clippy ').length, 2);
+  ok(!/--target[ =]x86_64-unknown-linux-gnu/.test(workflow));
   // Windows keeps its own native Clippy and does not repeat the cross-target check.
   const windows = stepsOf(jobs['lint-windows']);
   ok(windows.some((step) => /cargo clippy --config \.github\/ci-profile\.toml --locked --workspace --all-targets -- -D warnings/.test(step)));
   ok(!/platform-clippy/.test(jobs['lint-windows']));
 });
 
-test('the tests wait for the Linux lint, and a failed Linux lint stops them', () => {
+test('the tests start beside the lints, and only scope and preflight can hold them back', () => {
   const jobs = jobsOf(workflow);
-  strictEqual(valueOf(jobs.test, 'needs'), '[scope, preflight, lint-linux]');
-  ok(!/lint-windows/.test(valueOf(jobs.test, 'needs')));
+  // The longest test job decides how long a run takes, so no test job waits for a lint job.
+  strictEqual(valueOf(jobs.test, 'needs'), '[scope, preflight]');
+  for (const job of ['lint-linux', 'lint-windows', 'browser']) strictEqual(valueOf(jobs[job], 'needs'), '[scope, preflight]', job);
   const condition = valueOf(jobs.test, 'if').replace(/^\$\{\{|\}\}$/g, '');
-  const runs = ({ scope = 'success', preflight = 'success', lint = 'success', app = 'true', route = 'full', cancelled = false } = {}) =>
+  ok(!/lint/.test(condition));
+  const runs = ({ scope = 'success', preflight = 'success', app = 'true', route = 'full', cancelled = false } = {}) =>
     Boolean(
       new Function('cancelled', 'needs', `return (${condition})`)(() => cancelled, {
         scope: { result: scope, outputs: { app, route } },
         preflight: { result: preflight },
-        'lint-linux': { result: lint },
       }),
     );
   strictEqual(runs(), true);
-  for (const lint of ['failure', 'cancelled', 'skipped']) strictEqual(runs({ lint }), false, lint);
   strictEqual(runs({ cancelled: true }), false);
-  strictEqual(runs({ preflight: 'failure' }), false);
-  strictEqual(runs({ scope: 'failure' }), false);
-  // Routes without a Linux lint still run their tests.
-  for (const route of ['frontend', 'mac']) {
-    strictEqual(runs({ route, lint: 'skipped' }), true, route);
-    strictEqual(runs({ route, lint: 'failure' }), false, route);
+  for (const result of ['failure', 'cancelled', 'skipped']) {
+    strictEqual(runs({ preflight: result }), false, result);
+    strictEqual(runs({ scope: result }), false, result);
   }
-  strictEqual(runs({ route: 'frontend-tests', lint: 'skipped' }), false);
-  strictEqual(runs({ app: 'false', lint: 'skipped', route: 'full' }), false);
+  for (const route of ['frontend', 'mac']) strictEqual(runs({ route }), true, route);
+  strictEqual(runs({ route: 'frontend-tests' }), false);
+  strictEqual(runs({ app: 'false' }), false);
+  // Wrong formatting is refused in seconds by preflight, before a lint or a test takes a machine.
+  const format = stepsOf(jobs.preflight).filter((step) => /^ +cargo fmt --check$/m.test(step));
+  strictEqual(format.length, 1);
+  ok(!/continue-on-error|^        if:/m.test(format[0]));
+  ok(!/continue-on-error/.test(jobs.preflight));
+  // A lint that fails while the tests run still fails the run: CI result waits for both and reads their results.
+  for (const job of ['lint-linux', 'lint-windows', 'test']) match(valueOf(jobs.result, 'needs'), new RegExp(`\\b${job}\\b`));
 });
 
 test('a failed lint on Linux or Windows fails CI result', () => {
-  const outputs = { app: 'true', site: 'false', route: 'full', packages: 'all' };
+  const outputs = { app: 'true', site: 'false', route: 'full', packages: 'all', heavy: 'run' };
   const needs = {
     scope: { result: 'success', outputs },
     website: { result: 'skipped' },
@@ -1591,6 +1616,7 @@ test('a failed lint on Linux or Windows fails CI result', () => {
     'lint-windows': { result: 'success' },
     frontend: { result: 'skipped' },
     test: { result: 'success' },
+    browser: { result: 'success' },
   };
   ok(passed(needs));
   for (const job of ['lint-linux', 'lint-windows'])
@@ -1620,13 +1646,14 @@ test('the website check runs only when the change reaches the site', () => {
   const jobs = jobsOf(workflow);
   strictEqual(valueOf(jobs.website, 'if'), "needs.scope.outputs.site == 'true'");
   const base = {
-    scope: { result: 'success', outputs: { app: 'true', site: 'false', route: 'full', packages: 'all' } },
+    scope: { result: 'success', outputs: { app: 'true', site: 'false', route: 'full', packages: 'all', heavy: 'run' } },
     website: { result: 'skipped' },
     preflight: { result: 'success' },
     'lint-linux': { result: 'success' },
     'lint-windows': { result: 'success' },
     frontend: { result: 'skipped' },
     test: { result: 'success' },
+    browser: { result: 'success' },
   };
   ok(passed(base));
   for (const result of ['success', 'failure']) ok(!passed({ ...base, website: { result } }), result);
@@ -1673,18 +1700,386 @@ test('every build of the tests compiles the whole workspace', () => {
 });
 
 test('a production run keeps its Rust libraries when a test fails, but never an unfinished build', () => {
-  const steps = workflow
-    .split('\n  test:\n')[1]
-    .split('\n  result:\n')[0]
-    .split(/\n(?=      - )/);
+  const steps = stepsOf(jobsOf(workflow).test);
   const at = (text) => steps.findIndex((step) => step.includes(text));
   // Set on the cache itself, it would also store a build that broke off, and an entry is never replaced.
   ok(!workflow.includes('cache-on-failure'));
   const keep = at('CACHE_ON_FAILURE');
   // After every build of the programs and the tests, and before the first test.
-  ok(keep > at('name: Build the programs and prepare the browser') && keep > at('name: Build the tests'));
+  ok(keep > at('name: Build the programs') && keep > at('name: Build the tests'));
   ok(keep < at('name: Rust tests'));
+  // Every system builds in these two steps, and no other step of the job compiles the workspace.
+  for (const name of ['Build the programs', 'Build the tests']) ok(!/runner\.os/.test(valueOf(steps[at('name: ' + name)], 'if') ?? ''), name);
+  strictEqual(steps.filter((step) => /cargo (?:build|test) |ci-parallel-runner\.mjs build/.test(step)).length, 2);
   match(steps[keep], /\n        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs\/heads\/main'\n/);
   match(steps[keep], /run: echo "CACHE_ON_FAILURE=true" >> "\$GITHUB_ENV"/);
   strictEqual(workflow.split('CACHE_ON_FAILURE').length, 2);
+});
+
+test('CI result waits for every job that checks something, and a missing or unknown result never passes', () => {
+  const jobs = jobsOf(workflow);
+  // Only the job itself and the jobs that clean caches decide nothing.
+  const checking = Object.keys(jobs).filter((name) => name !== 'result' && !name.startsWith('caches'));
+  const needed = valueOf(jobs.result, 'needs').replace(/^\[|\]$/g, '').split(', ');
+  deepStrictEqual([...needed].sort(), [...checking].sort());
+  const gate = stepsOf(jobs.result).find((step) => step.includes('jq -e --arg event'));
+  for (const name of checking) ok(gate.includes(/^\w+$/.test(name) ? `.${name}` : `.["${name}"]`), name);
+  // Nothing forgives the step that decides, and no later step can turn its failure into a success.
+  ok(!/continue-on-error/.test(gate));
+  ok(!/continue-on-error/.test(jobs.result.split('    steps:\n')[0]));
+  match(gate, /^        id: gate\n/m);
+  strictEqual(valueOf(jobs.result, 'if'), 'always()');
+  for (const name of Object.keys(jobs).filter((job) => job.startsWith('caches'))) {
+    ok(!needed.includes(name), name);
+    ok(Object.values(jobs).every((job) => !new RegExp(`needs: .*\\b${name}\\b`).test(job)), name);
+  }
+
+  const outputs = { app: 'true', site: 'true', route: 'full', packages: 'all', heavy: 'run' };
+  const needs = { scope: { result: 'success', outputs }, frontend: { result: 'skipped' } };
+  const required = ['website', 'preflight', 'lint-linux', 'lint-windows', 'test', 'browser'];
+  for (const job of required) needs[job] = { result: 'success' };
+  for (const event of ['pull_request', 'workflow_dispatch']) {
+    ok(passed(needs, event), event);
+    for (const job of ['scope', ...required]) {
+      // A job that GitHub did not report at all is as bad as one that failed.
+      const { [job]: _, ...without } = needs;
+      ok(!passed(without, event), `${event} without ${job}`);
+      for (const result of ['failure', 'cancelled', 'skipped', 'timed_out', 'neutral', '', null])
+        ok(!passed({ ...needs, [job]: { ...needs[job], result } }, event), `${event} ${job} ${result}`);
+    }
+  }
+  const { unlabel: _, ...unlabelled } = { unlabel: { result: 'success' }, ...needs };
+  ok(!passed({ ...unlabelled, unlabel: { result: 'failure' } }));
+  // Lints that end while the tests still run cannot pass for them, and tests cannot pass for a lint.
+  ok(!passed({ ...needs, test: { result: 'cancelled' } }, 'workflow_dispatch'));
+  ok(!passed({ ...needs, 'lint-linux': { result: 'failure' }, test: { result: 'success' } }, 'workflow_dispatch'));
+  // A production run never leaves the heavy steps out, so it cannot pass without the browser workflows.
+  const light = { ...needs, scope: { result: 'success', outputs: { ...outputs, heavy: 'skip' } }, browser: { result: 'skipped' } };
+  ok(!passed(light, 'workflow_dispatch'));
+  ok(!passed({ ...light, browser: { result: 'success' } }, 'workflow_dispatch'));
+  // An answer about the heavy steps that is missing or unknown keeps the browser workflows required.
+  for (const heavy of [undefined, '', 'no', 'SKIP'])
+    ok(!passed({ ...needs, scope: { result: 'success', outputs: { ...outputs, heavy } }, browser: { result: 'skipped' } }), String(heavy));
+});
+
+test('each system keeps its complete lints, and the portable crates are read for the three other targets', () => {
+  const jobs = jobsOf(workflow);
+  const native = /run: node \.github\/ci-report\.mjs run Clippy -- cargo clippy --config \.github\/ci-profile\.toml --locked --workspace --all-targets( --features ff-worker\/heif)? -- -D warnings\n/;
+  // Linux and Windows on machines of their own, the Mac in its test job. Each reads every crate and every target.
+  for (const [job, os, heif] of [
+    ['lint-linux', 'ubuntu-24.04', true],
+    ['lint-windows', 'windows-2022', false],
+  ]) {
+    const found = stepsOf(jobs[job]).filter((step) => native.test(step));
+    strictEqual(found.length, 1, job);
+    strictEqual(Boolean(native.exec(found[0])[1]), heif, job);
+    strictEqual(valueOf(found[0], 'if'), undefined, job);
+    strictEqual(valueOf(jobs[job], 'runs-on'), os);
+    ok(!/continue-on-error|timeout-minutes: 0/.test(jobs[job]), job);
+  }
+  const mac = stepsOf(jobs.test).filter((step) => native.test(step));
+  strictEqual(mac.length, 1);
+  strictEqual(valueOf(mac[0], 'if'), "runner.os == 'macOS' && needs.scope.outputs.route == 'full'");
+  match(jobs.test, /\{"os":"macos-15","fallback_os":"macos-26","heif":false,"media":"macos-apple-silicon"\},\{"os":"windows-2022"/);
+
+  // The crates written in Rust alone are also read for both Macs and for Windows, on the Linux machine.
+  const steps = stepsOf(jobs['lint-linux']);
+  const targets = ['aarch64-apple-darwin', 'x86_64-apple-darwin', 'x86_64-pc-windows-msvc'];
+  ok(steps.some((step) => step.includes(`run: rustup target add --toolchain 1.100.1 ${targets.join(' ')}\n`)));
+  const script = readFileSync('scripts/platform-clippy.mjs', 'utf8');
+  deepStrictEqual(
+    [...script.split('const systems = [')[1].split('];')[0].matchAll(/target: '([\w-]+)'/g)].map((m) => m[1]),
+    ['x86_64-unknown-linux-gnu', ...targets],
+  );
+  match(script, /const portable = \['ff-core', 'ff-resize', 'ff-translate', 'ff-export', 'ff-jobs'\];/);
+  // Every pass of the script refuses warnings, reads all targets of a crate and keeps the lockfile.
+  match(script, /'clippy',\n\s+'--locked',[\s\S]+?'--all-targets',\n\s+'--target',\n\s+target,\n\s+'--',\n\s+'-D',\n\s+'warnings',/);
+  // Leaving this system out is a choice of the caller. Without the option the script reads it as before.
+  match(script, /let othersOnly = false;/);
+  strictEqual(script.split('othersOnly = true').length, 2);
+  match(script, /if \(option === '--other-systems'\) othersOnly = true;/);
+});
+
+test('the lints of a system and the browser job look for the very entry that its tests store', () => {
+  const jobs = jobsOf(workflow);
+  const cacheOf = (job) => stepsOf(jobs[job]).find((step) => step.includes('uses: Swatinem/rust-cache@'));
+  // The key of the tests, written out for one system as GitHub does it.
+  const keyFor = (os) =>
+    valueOf(cacheOf('test'), 'shared-key')
+      .replace("${{ env.ImageOS || matrix.os }}", `\${{ env.ImageOS || '${os}' }}`)
+      .replace("${{ matrix.os == 'ubuntu-24.04' && 'heif' || 'base' }}", os === 'ubuntu-24.04' ? 'heif' : 'base')
+      .replace('${{ matrix.os }}', os);
+  strictEqual(valueOf(cacheOf('lint-linux'), 'shared-key'), keyFor('ubuntu-24.04'));
+  strictEqual(valueOf(cacheOf('lint-windows'), 'shared-key'), keyFor('windows-2022'));
+  strictEqual(valueOf(cacheOf('browser'), 'shared-key'), keyFor('ubuntu-24.04'));
+  // An entry also belongs to its list of paths. With another list a lint would never find what the tests stored.
+  const rest = (job) =>
+    cacheOf(job)
+      .split('\n')
+      .filter((line) => !line.includes('shared-key:') && !/^ +#/.test(line))
+      .join('\n');
+  for (const job of ['lint-linux', 'lint-windows', 'browser']) strictEqual(rest(job), rest('test'), job);
+  // Only the tests of a run started by hand on main write it. A lint ends first and holds fewer libraries, and
+  // the browser job builds the programs without the tests.
+  for (const job of ['lint-linux', 'lint-windows', 'test', 'browser']) {
+    const save = valueOf(cacheOf(job), 'save-if');
+    strictEqual(allows(save, { ...onMain, job }), job === 'test', job);
+    for (const github of elsewhere) ok(!allows(save, { ...github, job }), job);
+  }
+  // The libraries are complete when the tests are built. Nothing but that step asks to keep them after a failure.
+  ok(!/CACHE_ON_FAILURE/.test(jobs['lint-linux'] + jobs['lint-windows'] + jobs.browser));
+});
+
+test('the browser workflows have a machine of their own on every route with Linux tests and the heavy steps', () => {
+  const jobs = jobsOf(workflow);
+  // The publication gate and the recovery read complete job names.
+  strictEqual(valueOf(jobs.browser, 'name'), 'browser (ubuntu-24.04)');
+  strictEqual(valueOf(jobs.browser, 'runs-on'), 'ubuntu-24.04');
+  strictEqual(valueOf(jobs.browser, 'needs'), '[scope, preflight]');
+  ok(!/continue-on-error|^    permissions:|strategy:/m.test(jobs.browser));
+  const expression = (job) => valueOf(jobs[job], 'if').replace(/^\$\{\{|\}\}$/g, '');
+  const runs = (job, { scope = 'success', preflight = 'success', app = 'true', route = 'full', heavy = 'run', cancelled = false }) =>
+    Boolean(
+      new Function('cancelled', 'needs', `return (${expression(job)})`)(() => cancelled, {
+        scope: { result: scope, outputs: { app, route, heavy } },
+        preflight: { result: preflight },
+      }),
+    );
+  // The workflows belong to the heavy steps of Linux. Every route with a test job has a Linux one, except that
+  // of the Mac.
+  for (const scope of ['success', 'failure', 'cancelled', 'skipped'])
+    for (const preflight of ['success', 'failure', 'cancelled', 'skipped'])
+      for (const app of ['true', 'false'])
+        for (const route of ['full', 'frontend', 'frontend-tests', 'mac'])
+          for (const heavy of ['run', 'skip', ''])
+            for (const cancelled of [false, true]) {
+              const state = { scope, preflight, app, route, heavy, cancelled };
+              strictEqual(runs('browser', state), runs('test', state) && route !== 'mac' && heavy !== 'skip', JSON.stringify(state));
+            }
+  match(jobs.test, /needs\.scope\.outputs\.route == 'mac' &&\n +'\[\{"os":"macos-15",[^\]]*\}\]' \|\|/);
+
+  // CI result asks for it exactly where it runs. One that was left out there, or ran elsewhere, never passes.
+  for (const route of ['full', 'frontend', 'frontend-tests', 'mac'])
+    for (const heavy of ['run', 'skip']) {
+      const full = route === 'full';
+      if (heavy === 'skip' && !full) continue;
+      const outputs = { app: 'true', site: 'false', route, packages: full ? 'all' : 'none', heavy };
+      const needs = { scope: { result: 'success', outputs }, website: { result: 'skipped' }, preflight: { result: 'success' } };
+      for (const job of ['lint-linux', 'lint-windows']) needs[job] = { result: full ? 'success' : 'skipped' };
+      needs.frontend = { result: route.startsWith('frontend') ? 'success' : 'skipped' };
+      needs.test = { result: runs('test', { route, heavy }) ? 'success' : 'skipped' };
+      const expected = runs('browser', { route, heavy });
+      ok(passed({ ...needs, browser: { result: expected ? 'success' : 'skipped' } }), `${route} ${heavy}`);
+      ok(!passed({ ...needs, browser: { result: expected ? 'skipped' : 'success' } }), `${route} ${heavy}`);
+      ok(!passed(needs), `${route} ${heavy} without the job`);
+      for (const result of ['failure', 'cancelled', 'timed_out', '']) ok(!passed({ ...needs, browser: { result } }), `${route} ${heavy} ${result}`);
+    }
+});
+
+test('the two Linux jobs share the tasks of one job, and the other systems keep theirs together', async () => {
+  const { allocate, planTasks, readInputs } = await import('./ci-parallel-runner.mjs');
+  const jobs = jobsOf(workflow);
+  const test = stepsOf(jobs.test);
+  const browser = stepsOf(jobs.browser);
+  const starting = (steps, mode) => steps.filter((step) => step.includes(`run: node .github/ci-parallel-runner.mjs ${mode}\n`));
+
+  // What each job tells the program that runs the tasks.
+  const tests = starting(test, 'tests');
+  strictEqual(tests.length, 1);
+  strictEqual(starting(test, 'build').length, 0);
+  const partOf = (system) =>
+    new Function('runner', `return (${valueOf(tests[0], 'PART').replace(/^\$\{\{|\}\}$/g, '')})`)({ os: system });
+  deepStrictEqual(['Linux', 'Windows', 'macOS'].map(partOf), ['rust', '', '']);
+  strictEqual(valueOf(jobs.browser.split('    steps:\n')[0], 'PART'), 'browser');
+  strictEqual(starting(browser, 'build').length, 1);
+  strictEqual(starting(browser, 'tests').length, 1);
+  ok(browser.indexOf(starting(browser, 'build')[0]) < browser.indexOf(starting(browser, 'tests')[0]));
+  ok(browser.every((step) => !/^ +PART:/m.test(step)));
+  for (const step of [...starting(browser, 'build'), ...starting(browser, 'tests'), ...tests]) {
+    strictEqual(valueOf(step, 'PACKAGES'), '${{ needs.scope.outputs.packages }}');
+    strictEqual(valueOf(step, 'HEAVY'), '${{ needs.scope.outputs.heavy }}');
+    ok(!/continue-on-error|^        if:/m.test(step));
+  }
+  strictEqual(valueOf(starting(browser, 'tests')[0], 'timeout-minutes'), valueOf(tests[0], 'timeout-minutes'));
+
+  // The tasks themselves, as that program chooses them for the words above.
+  const plan = (system, heavy, packages, part) => {
+    const inputs = readInputs({ PACKAGES: packages, HEAVY: heavy, RUNNER_OS: system, FEATURES: '', PART: part });
+    const runner = { env: {}, work: '', resources: { cpu: 4, budget: 4 }, lists: { parallel: ['a'], isolated: ['b'] }, filters: {} };
+    const allocation = allocate({ os: system, budget: 4, browser: inputs.browser, rust: inputs.part !== 'browser' });
+    const { parallel, isolated } = planTasks(runner, inputs, allocation, true);
+    return [...parallel, ...isolated].map((task) => task.name).sort();
+  };
+  for (const packages of ['all', 'none', 'ff-pdf ff-cli']) {
+    // With the heavy steps both jobs run. Together they run every task once.
+    const whole = plan('Linux', 'run', packages, '');
+    const rust = plan('Linux', 'run', packages, partOf('Linux'));
+    const flows = plan('Linux', 'run', packages, 'browser');
+    deepStrictEqual([...rust, ...flows].sort(), whole, packages);
+    strictEqual(new Set([...rust, ...flows]).size, whole.length, packages);
+    ok(flows.length >= 3 && flows.every((name) => /browser|Scrolling/i.test(name)), packages);
+    ok(rust.every((name) => !/browser|Scrolling/i.test(name)), packages);
+    // Without them the browser job is left out, and the test job alone still runs all that is selected.
+    deepStrictEqual(plan('Linux', 'skip', packages, partOf('Linux')), plan('Linux', 'skip', packages, ''), packages);
+    // The other systems are not divided: the program is told nothing and runs every task of that system.
+    for (const system of ['Windows', 'macOS'])
+      strictEqual(readInputs({ PACKAGES: packages, HEAVY: 'run', RUNNER_OS: system, FEATURES: '', PART: partOf(system) }).part, 'all');
+  }
+  // The browser job builds the programs the workflows start and no tests. The test job builds both on every system.
+  const building = readInputs({ PACKAGES: 'all', HEAVY: 'run', RUNNER_OS: 'Linux', FEATURES: '', PART: 'browser' });
+  deepStrictEqual([building.rust, building.browser], [false, true]);
+  for (const name of ['Build the programs', 'Build the tests']) {
+    const step = test.find((step) => step.includes(`- name: ${name}\n`));
+    ok(!/runner\.os|matrix\./.test(valueOf(step, 'if') ?? ''), name);
+  }
+
+  // The browser job prepares what the Linux tests prepare, from the very same steps, apart from the runner of the
+  // Rust tests. So a workflow finds the same checkers, engines, models and page in both layouts.
+  const named = (step) => step.match(/^ {6}- &([\w-]+)\n/)?.[1];
+  const shared = browser.map(named).filter(Boolean);
+  deepStrictEqual(shared, [
+    'source',
+    'runner-image',
+    'pnpm',
+    'node',
+    'pnpm-store',
+    'pnpm-packages',
+    'python',
+    'compiler',
+    'settings',
+    'found',
+    'test-packages',
+    'read-packages',
+    'install-packages',
+    'python-packages',
+    'linux-fixtures',
+    'engines',
+    'desktop-packages',
+    'page-fetch',
+    'page-verify',
+    'page-build',
+    'models',
+    'times',
+  ]);
+  const inTests = test.map(named).filter(Boolean);
+  // In the order of the test job, and nothing of that job is left out but what only its own tasks need.
+  deepStrictEqual(
+    inTests.filter((name) => shared.includes(name)),
+    shared,
+  );
+  const left = test.filter((step) => !shared.includes(named(step)) && !/^        if: .*runner\.os (?:!= 'Linux'|== '(?:macOS|Windows)')/m.test(step));
+  const before = left.slice(0, left.findIndex((step) => step.includes('- name: Build the programs\n')));
+  deepStrictEqual(
+    before.filter(Boolean).map((step) => step.match(/^ {6}- (?:&[\w-]+\n {8})?(?:name: (.+)|uses: ([\w/-]+)@.+|run: (.+)|if: (.+))\n/)?.slice(1).find(Boolean)),
+    [
+      'Swatinem/rust-cache',
+      'Read the nextest archive',
+      'Test runner',
+      'Save the nextest archive',
+      'Save the Linux packages',
+      "matrix.media && needs.scope.outputs.heavy != 'skip'",
+      "matrix.media && needs.scope.outputs.heavy != 'skip'",
+      'Keep the engine build log after a failure',
+      'Save the media engine',
+    ],
+  );
+  // Those of them that the workflows need are written out for Linux in the browser job, which saves none of them.
+  const media = (steps) => steps.find((step) => step.includes('The media engine, unless it was built before'));
+  strictEqual(
+    valueOf(media(browser), 'key'),
+    valueOf(media(test), 'key').replace('${{ matrix.media }}', 'linux-x64').replace('matrix.os }}', "'ubuntu-24.04' }}"),
+  );
+  strictEqual(valueOf(media(browser), 'path'), valueOf(media(test), 'path'));
+  ok(browser.some((step) => step.includes('run: node scripts/ffmpeg.mjs && echo "FF_NEEDS_MEDIA=1" >> "$GITHUB_ENV"\n')));
+  strictEqual(valueOf(jobs.browser.split('    steps:\n')[0], 'FEATURES'), '--features ff-worker/heif');
+
+  // The browser itself is kept by the one job that uses it, and only main stores it.
+  const stores = (steps, action) => steps.filter((step) => step.includes(`uses: actions/cache/${action}@`));
+  deepStrictEqual(
+    stores(browser, 'save').map((step) => valueOf(step, 'name')),
+    ['Save the browser'],
+  );
+  const kept = stores(browser, 'save')[0];
+  strictEqual(valueOf(kept, 'if'), "github.ref == 'refs/heads/main' && steps.browser.outputs.cache-hit != 'true'");
+  strictEqual(valueOf(kept, 'key'), '${{ steps.browser.outputs.cache-primary-key }}');
+  const read = stores(browser, 'restore').find((step) => step.includes('id: browser\n'));
+  strictEqual(valueOf(read, 'key'), 'playwright-${{ runner.os }}-${{ env.PLAYWRIGHT_VERSION }}');
+  strictEqual(valueOf(read, 'path'), valueOf(kept, 'path'));
+  ok(browser.indexOf(read) < browser.indexOf(starting(browser, 'build')[0]));
+  ok(browser.indexOf(kept) > browser.indexOf(starting(browser, 'tests')[0]));
+  for (const step of [...starting(browser, 'build'), ...starting(browser, 'tests')])
+    strictEqual(valueOf(step, 'BROWSER_CACHE_HIT'), '${{ steps.browser.outputs.cache-hit }}');
+  ok(!/playwright|BROWSER_CACHE_HIT|steps\.browser\./i.test(jobs.test.replace('PLAYWRIGHT_VERSION', '')));
+  // Two jobs of one run never give a file the same name.
+  const files = [...workflow.matchAll(/uses: actions\/upload-artifact@[^\n]+\n +with:\n +name: (.+)\n/g)].map((m) => m[1]);
+  strictEqual(new Set(files).size, files.length);
+  ok(files.includes('engine-log-browser-${{ github.run_attempt }}'));
+});
+
+test('a push, an update or a merge of a pull request starts nothing in the full workflow', () => {
+  const events = workflow.split('\non:\n')[1].split('\npermissions:')[0];
+  strictEqual(
+    events,
+    [
+      '  pull_request:',
+      '    types: [labeled]',
+      '  workflow_dispatch:',
+      '    inputs:',
+      '      expected_sha:',
+      '        description: Frozen main commit supplied by the release controller',
+      '        type: string',
+      "        default: ''",
+    ].join('\n'),
+  );
+  ok(!/^  (?:push|schedule|pull_request_target|workflow_run|merge_group|workflow_call|release|create):/m.test(workflow));
+  const jobs = jobsOf(workflow);
+  // Every job but the result waits for scope, and scope runs only for a run started by hand or the label ci:run.
+  for (const [name, job] of Object.entries(jobs)) {
+    if (name === 'scope' || name === 'result') continue;
+    match(valueOf(job, 'needs'), /\bscope\b/, name);
+    ok(!/always\(\)/.test(job.split('    steps:\n')[0]), name);
+  }
+  const admits = (github) => Boolean(new Function('github', `return (${valueOf(jobs.scope, 'if')})`)(github));
+  const labelled = (name, draft = false) => ({ event_name: 'pull_request', event: { action: 'labeled', label: { name }, pull_request: { draft } } });
+  strictEqual(admits({ event_name: 'workflow_dispatch', event: {} }), true);
+  strictEqual(admits(labelled('ci:run')), true);
+  strictEqual(admits(labelled('ci:run', true)), false);
+  for (const name of ['ci:full', 'bug', 'ci:run ', 'CI:RUN', '']) strictEqual(admits(labelled(name)), false, name);
+  // The quick checks of a pull request build no Rust program and start no other workflow.
+  const quick = readFileSync('.github/workflows/pull-request.yml', 'utf8');
+  ok(!/cargo (?:\+\S+ )?(?:build|test|clippy|check)\b|nextest|ci-parallel-runner|package\.mjs|platform-clippy/.test(quick));
+  for (const file of readdirSync('.github/workflows')) {
+    const source = readFileSync(join('.github/workflows', file), 'utf8');
+    ok(!/gh workflow run|workflows\/ci\.yml\/dispatches|createWorkflowDispatch/.test(source), file);
+  }
+});
+
+test('CI result names the first failure with the rights it already has and without changing the verdict', () => {
+  const jobs = jobsOf(workflow);
+  const head = jobs.result.split('    steps:\n')[0];
+  match(head, /    permissions:\n      contents: read\n      actions: read\n      checks: read\n    needs:/);
+  ok(!/: write/.test(jobs.result));
+  const steps = stepsOf(jobs.result);
+  const gate = steps.findIndex((step) => step.includes('jq -e --arg event'));
+  const fetch = steps.findIndex((step) => step.includes('sparse-checkout: .github/ci-result.mjs'));
+  const says = steps.findIndex((step) => step.includes('run: node .github/ci-result.mjs\n'));
+  ok(gate >= 0 && gate < fetch && fetch < says);
+  // Both run after a failed verdict as well, and only where the verdict itself runs.
+  const when = "always() && (github.event_name != 'pull_request' || github.event.label.name == 'ci:run')";
+  for (const at of [fetch, says]) {
+    strictEqual(valueOf(steps[at], 'if'), when);
+    strictEqual(valueOf(steps[at], 'continue-on-error'), 'true');
+  }
+  match(steps[fetch], /uses: actions\/checkout@[0-9a-f]{40} /);
+  strictEqual(valueOf(steps[fetch], 'persist-credentials'), 'false');
+  strictEqual(valueOf(steps[fetch], 'sparse-checkout-cone-mode'), 'false');
+  ok(!/\bref:/.test(steps[fetch]));
+  strictEqual(valueOf(steps[says], 'GH_TOKEN'), '${{ github.token }}');
+  strictEqual(valueOf(steps[says], 'CHECKS'), '${{ toJSON(needs) }}');
+  strictEqual(valueOf(steps[says], 'GATE'), '${{ steps.gate.outcome }}');
+  strictEqual(valueOf(steps[says], 'EVENT'), '${{ github.event_name }}');
+  // The script reads and writes a summary. It has no request that changes anything.
+  const script = readFileSync('.github/ci-result.mjs', 'utf8');
+  ok(!/--method|DELETE|POST|PATCH|PUT|::error/.test(script));
+  ok(!/process\.exit\((?!0\))|process\.exitCode/.test(script));
 });

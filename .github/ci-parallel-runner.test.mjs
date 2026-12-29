@@ -1,4 +1,4 @@
-import { deepStrictEqual, match, ok, strictEqual } from 'node:assert';
+import { deepStrictEqual, match, ok, strictEqual, throws } from 'node:assert';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -33,7 +33,9 @@ test('low budgets give the parallel Rust suite one thread, and larger budgets gi
   deepStrictEqual(allocate({ os: 'Linux', budget: 2, browser: true }), { sequential: false, browserWorkers: 1, rustThreads: 1 });
   deepStrictEqual(allocate({ os: 'Linux', budget: 3, browser: true }), { sequential: false, browserWorkers: 2, rustThreads: 1 });
   deepStrictEqual(allocate({ os: 'Linux', budget: 4, browser: true }), { sequential: false, browserWorkers: 2, rustThreads: 2 });
-  strictEqual(allocate({ os: 'macOS', budget: 2, browser: false }).rustThreads, 1);
+  // Both units of a Mac go to the Rust tests. With one thread they took more than twice as long.
+  strictEqual(allocate({ os: 'macOS', budget: 2, browser: false }).rustThreads, 2);
+  strictEqual(allocate({ os: 'macOS', budget: 1, browser: false }).rustThreads, 1);
   strictEqual(allocate({ os: 'Windows', budget: 4, browser: false }).rustThreads, 3);
   strictEqual(allocate({ os: 'Windows', budget: 2, browser: false }).rustThreads, 1);
   strictEqual(allocate({ os: 'Linux', budget: 1, browser: true }).sequential, true);
@@ -47,20 +49,71 @@ test('the heavy-task limit test moves to Phase 4 whenever the parallel Rust suit
   }
   strictEqual(heavyMovesToIsolation(allocate({ os: 'Linux', budget: 4, browser: true }).rustThreads), false);
   strictEqual(heavyMovesToIsolation(allocate({ os: 'Windows', budget: 2, browser: false }).rustThreads), true);
-  strictEqual(heavyMovesToIsolation(allocate({ os: 'macOS', budget: 2, browser: false }).rustThreads), true);
+  strictEqual(heavyMovesToIsolation(allocate({ os: 'macOS', budget: 2, browser: false }).rustThreads), false);
+  strictEqual(heavyMovesToIsolation(allocate({ os: 'macOS', budget: 1, browser: false }).rustThreads), true);
 });
 
-function plan(system, { heavy = 'run', packages = 'all' } = {}) {
+function plan(system, { heavy = 'run', packages = 'all', part } = {}) {
   const inputs = readInputs({
     PACKAGES: packages,
     HEAVY: heavy,
     RUNNER_OS: system,
     FEATURES: system === 'Linux' ? '--features ff-worker/heif' : '',
+    ...(part ? { PART: part } : {}),
   });
   const runner = { env: {}, work: '/tmp/qh-plan', resources: { cpu: 4, budget: 4 }, lists: { parallel: ['a'], isolated: ['b'] }, filters: {} };
-  const allocation = allocate({ os: system, budget: system === 'macOS' ? 2 : 4, browser: inputs.browser });
-  return planTasks(runner, inputs, allocation, true);
+  const allocation = allocate({
+    os: system,
+    budget: system === 'macOS' ? 2 : 4,
+    browser: inputs.browser,
+    rust: inputs.part !== 'browser',
+  });
+  return { ...planTasks(runner, inputs, allocation, true), allocation, inputs };
 }
+
+test('two Linux jobs share the tasks of one: none is left out and none runs twice', () => {
+  const names = ({ parallel, isolated }) => [...parallel, ...isolated].map((task) => task.name).sort();
+  for (const heavy of ['run', 'skip'])
+    for (const packages of ['all', 'none', 'ff-pdf ff-cli']) {
+      const whole = names(plan('Linux', { heavy, packages }));
+      const rust = names(plan('Linux', { heavy, packages, part: 'rust' }));
+      const browser = names(plan('Linux', { heavy, packages, part: 'browser' }));
+      deepStrictEqual([...rust, ...browser].sort(), whole, `${heavy} ${packages}`);
+      strictEqual(new Set([...rust, ...browser]).size, whole.length, 'no task in both parts');
+    }
+  const browser = plan('Linux', { part: 'browser' });
+  deepStrictEqual(
+    [...browser.parallel, ...browser.isolated].map((task) => task.name),
+    ['Browser workflows', 'Studio browser workflow', 'Scrolling measurement'],
+  );
+  ok(!plan('Linux', { part: 'rust' }).parallel.some((task) => /browser/i.test(task.name)));
+});
+
+test('each part has the machine to itself: more browser workers, more Rust threads', () => {
+  const browser = plan('Linux', { part: 'browser' });
+  deepStrictEqual(browser.allocation, { sequential: false, browserWorkers: 3, rustThreads: 0 });
+  strictEqual(browser.parallel[0].weight, 3);
+  strictEqual(browser.inputs.rust, false);
+  const rust = plan('Linux', { part: 'rust' });
+  deepStrictEqual(rust.allocation, { sequential: false, browserWorkers: 0, rustThreads: 3 });
+  strictEqual(rust.inputs.browser, false);
+  strictEqual(rust.inputs.browserCacheHit, 'not used');
+  // A small machine keeps one flow at a time and never asks for no worker at all.
+  strictEqual(allocate({ os: 'Linux', budget: 1, browser: true, rust: false }).browserWorkers, 1);
+  strictEqual(allocate({ os: 'Linux', budget: 2, browser: true, rust: false }).browserWorkers, 1);
+  strictEqual(allocate({ os: 'Linux', budget: 8, browser: true, rust: false }).browserWorkers, 3);
+  // Without PART nothing changes.
+  deepStrictEqual(plan('Linux').allocation, { sequential: false, browserWorkers: 2, rustThreads: 2 });
+});
+
+test('PART is refused outside Linux and when it names no part', () => {
+  const base = { PACKAGES: 'all', HEAVY: 'run' };
+  throws(() => readInputs({ ...base, RUNNER_OS: 'Windows', PART: 'rust' }), /Linux/);
+  throws(() => readInputs({ ...base, RUNNER_OS: 'macOS', PART: 'browser' }), /Linux/);
+  throws(() => readInputs({ ...base, RUNNER_OS: 'Linux', PART: 'both' }), /invalid part/);
+  strictEqual(readInputs({ ...base, RUNNER_OS: 'Linux', PART: '' }).part, 'all');
+  strictEqual(readInputs({ ...base, RUNNER_OS: 'Windows' }).part, 'all');
+});
 
 test('macOS keeps the OCR reopen check and the 600-cycle viewer measurement in Phase 4', () => {
   const { parallel, isolated } = plan('macOS');

@@ -1,10 +1,10 @@
 import { test } from 'node:test';
-import { deepEqual, equal, fail, match, notEqual, ok, rejects, throws } from 'node:assert/strict';
+import { AssertionError, deepEqual, equal, fail, match, notEqual, ok, rejects, throws } from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
-import { github, prepare, requiredJobs } from './prepare-release.mjs';
+import { github, outcome, prepare, releaseState, requiredJobs } from './prepare-release.mjs';
 import { planRetry } from './ci-recover.mjs';
 import { checkJobs } from './verify-release.mjs';
 
@@ -37,7 +37,7 @@ function fixture() {
     RELEASE_VERSION: version,
     AUTHORIZE_PUBLICATION: 'true',
   };
-  const state = { sha, calls, runs, checks, env, artifacts: [] };
+  const state = { sha, calls, runs, checks, env, artifacts: [], reported: [], failures: new Map() };
   function add(id) {
     const run = {
       id,
@@ -137,24 +137,27 @@ function fixture() {
       );
       return {};
     }
-    if (path.endsWith('/rerun')) {
-      const run = runs[0];
+    if (path.endsWith('/rerun') || path.endsWith('/rerun-failed-jobs')) {
+      // A request for a job does not name its run. A test that repeats CI says which run it means.
+      const named = path.match(/^actions\/runs\/(\d+)\/rerun-failed-jobs$/)?.[1];
+      const run = named ? runs.find((r) => r.id === Number(named)) : (state.rerunOf?.(path) ?? runs[0]);
       run.run_attempt++;
       run.conclusion = 'success';
-      state.release = state.saved;
+      if (run.id !== 1) state.release = state.saved;
       state.afterRerun?.(run);
       return;
     }
     const run = add(path.includes('ci.yml') ? 1 : body.inputs.publish === 'true' ? 3 : 2);
     state.afterDispatch?.(run);
-    return { workflow_run_id: run.id };
+    return state.answer ? state.answer(run) : { workflow_run_id: run.id };
   }
   state.execute = () =>
     prepare(env, {
       get,
       post,
+      failures: state.failures,
       wait: (ms) => state.wait?.(ms),
-      report: () => {},
+      report: (line) => state.reported.push(line),
       checkDraft: () => {},
       planRetry,
       random: () => 0.5,
@@ -550,7 +553,7 @@ test('a Windows retry reuses its upstream media but cannot replace an installer'
   }
 });
 
-test('the list of required CI jobs has seven names and a shorter list stops the release', (t) => {
+test('the list of required CI jobs has eight names and a shorter list stops the release', (t) => {
   const names = requiredJobs('ci');
   deepEqual(names, [
     'CI result',
@@ -558,6 +561,7 @@ test('the list of required CI jobs has seven names and a shorter list stops the 
     'lint (ubuntu-24.04, --features ff-worker/heif)',
     'lint (windows-2022)',
     'test (ubuntu-24.04, true, linux-x64)',
+    'browser (ubuntu-24.04)',
     'test (macos-15, false, macos-apple-silicon)',
     'test (windows-2022, false)',
   ]);
@@ -577,7 +581,7 @@ test('the list of required CI jobs has seven names and a shorter list stops the 
     });
     return status === 0 ? Number(stdout) : stderr.match(/Cannot read the release gates/)?.[0];
   };
-  equal(count(gates), 7);
+  equal(count(gates), 8);
   for (const name of names) {
     const shorter = gates.replace('  "' + name + '"\n', '');
     ok(shorter !== gates, name);
@@ -594,7 +598,9 @@ test('a full CI run has exactly the jobs that a release requires, in the test of
   const lint = ['lint-linux', 'lint-windows'].map((name) => [job(name).match(/^    name: (.+)$/m)[1]]);
   // The last list is the one for every route but the two short ones.
   const test = JSON.parse([...job('test').matchAll(/'(\[\{.*\}\])'/g)].at(-1)[1]).map((row) => Object.entries(row).filter(([key]) => key !== 'fallback_os').map(([, value]) => String(value)));
-  const real = [job('result').match(/^    name: (.+)$/m)[1], 'preflight', ...lint.map(([name]) => name), ...names('test', test)];
+  // The browser workflows of Linux have a job of their own beside its tests.
+  const browser = job('browser').match(/^    name: (.+)$/m)[1];
+  const real = [job('result').match(/^    name: (.+)$/m)[1], 'preflight', ...lint.map(([name]) => name), ...names('test', test), browser];
   ok(job('preflight'));
   deepEqual(requiredJobs('ci').sort(), real.sort());
 
@@ -701,19 +707,108 @@ test('a real CI failure stops the installers and no draft is ever written', asyn
   equal(f.ended, 10);
 });
 
+// The recovery listener hears only of a run that a person started. This controller never repeats such a run,
+// also not an attempt of it that the listener asked for.
 test('a CI run that recovers from a missing Mac still leads to one draft from the same installers', async () => {
   const f = live({
     5: missingMac,
     8: (f) => {
       f.run(1).run_attempt++;
+      f.run(1).triggering_actor = { login: 'github-actions[bot]' };
       f.busy(f.run(1));
     },
     20: installed,
     33: green,
   });
+  const ci = f.busy(f.add(1));
+  ci.actor = ci.triggering_actor = { login: 'golam-sorwar' };
   equal((await f.execute()).public, false);
-  deepEqual(f.paths(), dispatches);
+  deepEqual(f.paths(), [dispatches[1]]);
   equal(f.ended, 33);
+});
+
+const macJob = 'actions/jobs/' + (10 + requiredJobs('ci').indexOf('test (macos-15, false, macos-apple-silicon)')) + '/rerun';
+
+test('a CI run that the controller started is repeated by the controller, because no listener hears of it', async () => {
+  // The run keeps its actor when the owner repeats it by hand, and the listener still hears nothing.
+  for (const again of ['github-actions[bot]', 'golam-sorwar']) {
+    const f = live({
+      5: (f) => {
+        f.run(1).triggering_actor = { login: again };
+        missingMac(f);
+      },
+      20: installed,
+      33: green,
+    });
+    f.rerunOf = () => f.run(1);
+    f.afterRerun = (run) => {
+      delete f.edit;
+      f.busy(run);
+    };
+    equal((await f.execute()).public, false);
+    deepEqual(f.paths(), [...dispatches, macJob]);
+    equal(f.run(1).run_attempt, 2);
+    equal(f.ended, 33);
+    ok(f.reported.includes('- Recovery started for job ' + macJob.split('/')[2] + ' on attempt 2'));
+    equal(f.failures.size, 0);
+  }
+});
+
+test('several jobs of its own CI run that found no machine are repeated with one request', async () => {
+  const f = live({
+    5: (f) => {
+      f.edit = (jobs, id) => {
+        if (id !== 1 || f.run(1).conclusion !== 'failure') return;
+        for (const job of jobs.filter((j) => /^(?:lint|test) \(/.test(j.name))) Object.assign(job, { conclusion: 'cancelled', runner_id: 0 });
+        const gate = jobs.find((j) => j.name === 'CI result');
+        Object.assign(gate, { conclusion: 'failure', steps: [{ name: 'Require every selected check to succeed', conclusion: 'failure' }] });
+      };
+      f.finish(1, 'failure');
+    },
+    20: installed,
+    33: green,
+  });
+  f.afterRerun = (run) => {
+    delete f.edit;
+    f.busy(run);
+  };
+  equal((await f.execute()).public, false);
+  deepEqual(f.paths(), [...dispatches, 'actions/runs/1/rerun-failed-jobs']);
+});
+
+test('the controller repeats its own CI run only on unchanged evidence, while it may write, and twice at most', async () => {
+  for (const [change, problem] of [
+    [(f) => f.finish(1, 'cancelled'), /Recovery eligibility changed/],
+    [(f) => (f.run(1).actor = { login: 'golam-sorwar' }), /Recovery eligibility changed/],
+    [(f) => f.run(1).run_attempt++, /Recovery eligibility changed/],
+    [(f) => brokenTest(f, 1, 'test (ubuntu', 'Rust tests'), /without a confirmed temporary cause/],
+    [(f) => f.runs.unshift({ ...f.run(1), id: 7 }), /A newer ci run exists/],
+    [(f) => (f.sha = 'e'.repeat(40)), /Main moved/],
+    [(f) => (f.controller = { status: 'completed' }), /no longer active/],
+    [(f) => (f.targetState = 'disabled_manually'), /ci.yml is enabled/],
+    [(f) => (f.controllerState = 'disabled_manually'), /prepare-release.yml is enabled/],
+  ]) {
+    const f = live({ 5: missingMac });
+    const wait = f.wait;
+    // The first pause after the failure is the one before the repetition.
+    f.wait = (ms) => {
+      if (f.run(1)?.conclusion === 'failure' && !f.changed) f.changed = change(f) ?? true;
+      return wait(ms);
+    };
+    await rejects(f.execute(), problem);
+    ok(!f.paths().some((path) => path.includes('rerun')), String(problem));
+  }
+
+  // A third attempt that fails is final, as it is for the listener.
+  const f = live({ 5: missingMac });
+  f.rerunOf = () => f.run(1);
+  f.afterRerun = (run) => (run.conclusion = 'failure');
+  await rejects(f.execute(), /without a confirmed temporary cause/);
+  deepEqual(f.paths(), [...dispatches, macJob, macJob, stopDraft]);
+  equal(f.run(1).run_attempt, 3);
+  deepEqual([...f.failures.values()].map((failure) => [failure.mode, failure.run, failure.attempt, failure.job.name]), [
+    ['ci', 1, 3, 'test (macos-15, false, macos-apple-silicon)'],
+  ]);
 });
 
 test('a missing Mac for an installer is recovered while CI is still running', async () => {
@@ -1425,4 +1520,521 @@ test('the controller must still be enabled after accepting the draft and before 
     await rejects(f.execute(), reason);
     deepEqual(f.calls.map((call) => call.path), dispatches);
   }
+});
+
+// What the command gives when GitHub does not know a run.
+const notFound = () => Object.assign(new Error('Command failed: gh api'), { status: 1, stderr: 'gh: Not Found (HTTP 404)\n' });
+const dispatched = (f) => f.calls.filter((call) => call.path.endsWith('/dispatches')).length;
+
+test('a new run that GitHub cannot show yet is read again by its ID, and nothing is dispatched twice', async () => {
+  for (const authorise of ['false', 'true']) {
+    const f = fixture();
+    f.add(1);
+    f.env.AUTHORIZE_PUBLICATION = authorise;
+    const waits = [];
+    const misses = { 2: 3, 3: 1 };
+    f.wait = (ms) => waits.push(ms);
+    f.observe = (path) => {
+      const id = path.match(/^actions\/runs\/(\d+)$/)?.[1];
+      if (misses[id] > 0 && misses[id]--) throw notFound();
+    };
+    equal((await f.execute()).public, authorise === 'true');
+    deepEqual(waits, authorise === 'true' ? [1000, 2000, 4000, 1000] : [1000, 2000, 4000]);
+    equal(dispatched(f), authorise === 'true' ? 2 : 1);
+    equal(f.calls.length, dispatched(f));
+    ok(f.reported.includes('- GitHub showed run 2 only at read 4 after its dispatch'));
+  }
+});
+
+test('CI and the installers that this controller started may both be unreadable for a moment', async () => {
+  const f = live({ 20: installed, 30: green });
+  const misses = { 1: 2, 2: 4 };
+  f.observe = (path) => {
+    const id = path.match(/^actions\/runs\/(\d+)$/)?.[1];
+    if (misses[id] > 0 && misses[id]--) throw notFound();
+  };
+  equal((await f.execute()).public, false);
+  deepEqual(f.paths(), dispatches);
+  deepEqual(misses, { 1: 0, 2: 0 });
+});
+
+test('a new run that stays missing ends the release after one minute, with one dispatch and no other write', async () => {
+  const f = fixture();
+  f.add(1);
+  const waits = [];
+  f.wait = (ms) => waits.push(ms);
+  f.observe = (path) => {
+    if (path === 'actions/runs/2') throw notFound();
+  };
+  await rejects(f.execute(), (error) => /HTTP 404/.test(error.stderr));
+  deepEqual(waits, [1000, 2000, 4000, 8000, 15000, 30000]);
+  equal(waits.reduce((sum, ms) => sum + ms), 60000);
+  deepEqual(f.calls.map((call) => call.path), [dispatches[1]]);
+});
+
+test('the minute for a missing run counts from its dispatch and includes slow answers', async (t) => {
+  const f = fixture();
+  f.add(1);
+  let now = 0;
+  t.mock.method(Date, 'now', () => now);
+  const waits = [];
+  f.wait = (ms) => {
+    waits.push(ms);
+    now += ms;
+  };
+  let reads = 0;
+  f.observe = (path) => {
+    if (path !== 'actions/runs/2') return;
+    reads++;
+    now += 20000;
+    throw notFound();
+  };
+  await rejects(f.execute(), (error) => /HTTP 404/.test(error.stderr));
+  deepEqual(waits, [1000, 2000]);
+  equal(reads, 3);
+  equal(dispatched(f), 1);
+});
+
+test('only a missing run counts as not yet visible, and only one that this controller started and never read', async () => {
+  const noWait = (f) => (f.wait = () => fail('Nothing but a new run of this controller may be awaited'));
+  // Any other answer about the new run is final at once.
+  for (const stderr of ['gh: Forbidden (HTTP 403)\n', 'gh: Gone (HTTP 410)\n', 'gh: Server Error (HTTP 500)\n', '']) {
+    const f = fixture();
+    f.add(1);
+    noWait(f);
+    f.observe = (path) => {
+      if (path === 'actions/runs/2') throw Object.assign(new Error('Command failed'), { status: 1, stderr });
+    };
+    await rejects(f.execute(), /Command failed/);
+    equal(dispatched(f), 1);
+  }
+  // A CI run that existed before, and the controller's own run, were never dispatched here.
+  for (const id of [1, 99]) {
+    const f = fixture();
+    f.add(1);
+    noWait(f);
+    let reads = 0;
+    f.observe = (path) => {
+      if (path === 'actions/runs/' + id && ++reads) throw notFound();
+    };
+    await rejects(f.execute(), (error) => /HTTP 404/.test(error.stderr));
+    equal(reads, 1);
+    equal(f.calls.length, 0);
+  }
+  // A run that was read once and then disappears is not new any more.
+  const f = fixture();
+  f.add(1);
+  f.env.AUTHORIZE_PUBLICATION = 'false';
+  f.afterDispatch = (run) => Object.assign(run, { status: 'in_progress', conclusion: null });
+  const waits = [];
+  f.wait = (ms) => waits.push(ms);
+  let reads = 0;
+  f.observe = (path) => {
+    if (path === 'actions/runs/2' && ++reads > 1) throw notFound();
+  };
+  await rejects(f.execute(), (error) => /HTTP 404/.test(error.stderr));
+  deepEqual([reads, waits], [2, [30000]]);
+  equal(f.calls.length, 1);
+});
+
+test('a failed, cancelled or stale draft run ends the release without a second dispatch or a repetition', async () => {
+  for (const [change, problem] of [
+    // A person cancelled it. No machine was missing.
+    [(run, f) => ((run.conclusion = 'cancelled'), (f.edit = (jobs, id) => id === 2 && (jobs[2].conclusion = 'cancelled'))), /without a confirmed temporary cause/],
+    [(run, f) => ((run.conclusion = 'failure'), (f.edit = (jobs, id) => id === 2 && Object.assign(jobs[0], { conclusion: 'failure', runner_id: 7 }))), /without a confirmed temporary cause/],
+    [(run) => (run.conclusion = 'timed_out'), /without a confirmed temporary cause/],
+    // The answer is about another commit, another repository or another attempt.
+    [(run) => (run.head_sha = 'c'.repeat(40)), /Unexpected workflow run/],
+    [(run) => (run.head_repository = { full_name: 'other/QuireHut' }), /Unexpected workflow run/],
+    [(run) => (run.run_attempt = 2), /actor or attempt/],
+  ]) {
+    const f = fixture();
+    f.add(1);
+    f.env.AUTHORIZE_PUBLICATION = 'false';
+    f.afterDispatch = (run) => {
+      delete f.release;
+      change(run, f);
+    };
+    await rejects(f.execute(), problem);
+    equal(f.calls.length, 1, String(problem));
+    equal(f.checks.length, 0);
+  }
+});
+
+test('a dispatch without a clear answer is never sent again, and the next controller starts no second build beside it', async () => {
+  for (const answer of [() => ({}), () => null, () => ({ workflow_run_id: '2' }), () => ({ workflow_run_id: 0 }), (run) => ({ run_id: run.id })]) {
+    const f = fixture();
+    f.add(1);
+    f.answer = answer;
+    f.wait = () => fail('An unclear dispatch is not waited for');
+    await rejects(f.execute(), /Ambiguous dispatch/);
+    equal(f.calls.length, 1);
+  }
+
+  // The answer was lost, but GitHub started the run. Its controller ends, so that run can write nothing.
+  const f = fixture();
+  f.add(1);
+  f.env.AUTHORIZE_PUBLICATION = 'false';
+  f.afterDispatch = (run) => {
+    Object.assign(run, { status: 'in_progress', conclusion: null });
+    delete f.release;
+    throw Object.assign(new Error('Command failed'), { code: 'ETIMEDOUT' });
+  };
+  await rejects(f.execute(), /Command failed/);
+  equal(f.calls.length, 1);
+
+  // The owner starts again while that run is still at work. The new controller waits for exactly that run.
+  delete f.afterDispatch;
+  f.env.GITHUB_RUN_ID = '100';
+  const waits = [];
+  f.wait = (ms) => {
+    waits.push(ms);
+    Object.assign(f.runs.find((r) => r.id === 2), { status: 'completed', conclusion: 'failure' });
+  };
+  await rejects(f.execute(), /Release run failed\. No automatic replay/);
+  deepEqual(waits, [30000]);
+  equal(f.calls.length, 1);
+  deepEqual([...f.failures.values()].map((failure) => [failure.mode, failure.run]), [['existing', 2]]);
+
+  // Once nothing is active and nothing was written, one new draft is built for the same commit.
+  f.runs.find((r) => r.id === 2).id = 5;
+  f.env.GITHUB_RUN_ID = '101';
+  f.wait = () => {};
+  equal((await f.execute()).public, false);
+  deepEqual(f.calls.map((call) => call.inputs.controller), ['99', '101']);
+});
+
+test('a second controller uses the draft that another one left and never builds beside a run at work', async () => {
+  // The first controller wrote its draft and ended before it could check it.
+  const f = fixture();
+  f.add(1);
+  const first = f.add(2);
+  f.env.GITHUB_RUN_ID = '100';
+  f.env.AUTHORIZE_PUBLICATION = 'false';
+  equal((await f.execute()).draft_run, 2);
+  equal(f.calls.length, 0);
+  equal(f.checks.length, 1);
+
+  // A draft run is still building. Whoever started it, the second controller waits for it and builds nothing.
+  Object.assign(first, { status: 'in_progress', conclusion: null });
+  const draft = f.release;
+  delete f.release;
+  f.wait = () => {
+    Object.assign(first, { status: 'completed', conclusion: 'success' });
+    f.release = draft;
+  };
+  equal((await f.execute()).draft_run, 2);
+  equal(f.calls.length, 0);
+
+  // Two runs at work at once are more than one controller can have started.
+  Object.assign(first, { status: 'in_progress', conclusion: null });
+  f.runs.unshift({ ...first, id: 6 });
+  f.wait = () => fail('Nothing is awaited when the state is unclear');
+  await rejects(f.execute(), /Multiple release operations are in progress/);
+  equal(f.calls.length, 0);
+});
+
+test('one controller at a time, one draft build at a time and one writer at a time', () => {
+  const controller = readFileSync('.github/workflows/prepare-release.yml', 'utf8');
+  // Every start of the controller on main shares one group, so a second one waits until the first has ended.
+  match(controller, /\nconcurrency:\n  group: prepare-release-\$\{\{ github\.repository \}\}-\$\{\{ github\.ref \}\}\n  cancel-in-progress: false\n/);
+  match(controller, /github\.ref == 'refs\/heads\/main'/);
+  // Two drafts of main never build side by side, and a draft is never cancelled by a later one.
+  match(
+    release,
+    /\nconcurrency:\n  group: release-\$\{\{ github\.ref \}\}-\$\{\{ inputs\.publish && 'promote' \|\| inputs\.draft && 'draft' \|\| inputs\.intel && 'trial-intel' \|\| 'trial' \}\}\n  cancel-in-progress: \$\{\{ !inputs\.draft && !inputs\.publish \}\}\n/,
+  );
+  for (const name of ['draft', 'publish']) match(section(name), /\n    concurrency: \{ group: release-write, cancel-in-progress: false \}\n/);
+  // Inside that group the draft job asks its controller again and looks for a release before it creates one.
+  const write = section('draft').split('- name: Make the draft after checking main again')[1];
+  const order = ['node .github/release-authority.mjs', 'A release for $tag already exists', 'node .github/automation.mjs', 'gh release create'];
+  deepEqual([...order].sort((a, b) => write.indexOf(a) - write.indexOf(b)), order);
+  ok(order.every((text) => write.includes(text)));
+});
+
+const failed404 = () => Object.assign(notFound(), { request: 'actions/runs/52601326452' });
+const controllerEnv = { RELEASE_VERSION: '1.3.0', GITHUB_RUN_ID: '99' };
+const root = 'https://github.com/' + repo;
+
+test('the first lines of the summary say whether the version is public, also for a run that failed', () => {
+  const first = (options) => outcome({ env: controllerEnv, ...options }).lines[0];
+  equal(first({ state: 'public' }), '## QuireHut v1.3.0 is public');
+  equal(first({ state: 'draft' }), '## QuireHut v1.3.0 is NOT public: a verified private draft is ready');
+  const error = new AssertionError({ message: 'Main moved. The frozen release cannot continue' });
+  equal(first({ state: 'absent', error }), '## QuireHut v1.3.0 is NOT public: no release and no draft exist');
+  equal(first({ state: 'draft', error }), '## QuireHut v1.3.0 is NOT public: a private draft exists, and this run did not accept it');
+  equal(first({ state: 'unknown', error }), '## QuireHut v1.3.0 is NOT confirmed public: the releases could not be read');
+  // The version was published, by this run or by hand, and the run failed afterwards.
+  const published = outcome({ env: controllerEnv, state: 'public', error });
+  equal(published.lines[0], '## QuireHut v1.3.0 is public, but this run failed');
+  ok(published.lines.includes('- [Release page](' + root + '/releases/tag/v1.3.0)'));
+  match(published.outputs.next_action, /^Do not release this version again/);
+  equal(outcome({ env: controllerEnv, state: 'public' }).lines[2], '- [Release page](' + root + '/releases/tag/v1.3.0), checked again after publication');
+  // A version that is not one names nothing and links to the list.
+  equal(first({ env: { RELEASE_VERSION: '1.3.0](http://example.test)' }, state: 'unknown', error }).slice(0, 25), '## The requested version ');
+});
+
+test('a failed run names its first failure, the affected job with a link and the next action', () => {
+  // The controller could not read the run that it had just started.
+  const unread = outcome({ env: controllerEnv, state: 'absent', error: failed404() });
+  deepEqual(unread.lines.slice(2, 4), [
+    '- First failure: GitHub gave no usable answer (HTTP 404) for actions/runs/52601326452',
+    '- Affected job: [prepare in this run](' + root + '/actions/runs/99)',
+  ]);
+  match(unread.lines[4], /^- Next action: GitHub gave no clear answer, and nothing was sent a second time\./);
+  deepEqual(Object.keys(unread.outputs), ['outcome', 'failure', 'failed_job', 'failed_url', 'next_action']);
+
+  // A job of CI failed for a reason that is not temporary.
+  const where = { mode: 'ci', run: 5, attempt: 1, job: { id: 7, name: 'test (windows-2022, false)', step: 'Rust tests' } };
+  const error = new AssertionError({ message: 'Run failed without a confirmed temporary cause' });
+  const broken = outcome({ env: controllerEnv, state: 'absent', error, where });
+  equal(broken.outputs.failure, 'Run failed without a confirmed temporary cause');
+  equal(broken.outputs.failed_job, 'test (windows-2022, false), step Rust tests in ci run 5');
+  equal(broken.outputs.failed_url, root + '/actions/runs/5/job/7');
+  match(broken.outputs.next_action, /^Open the job above and read its first error\./);
+
+  // A promotion is never tried again, whatever stopped it.
+  const promotion = outcome({ env: controllerEnv, state: 'draft', error, where: { mode: 'publish', run: 8, job: { id: 9, name: 'publish' } } });
+  match(promotion.outputs.next_action, /^Publication is never repeated automatically\./);
+  equal(promotion.outputs.failed_job, 'publish in release run (promotion) 8');
+  match(outcome({ env: controllerEnv, state: 'absent', error: new AssertionError({ message: 'Main moved. The frozen release cannot continue' }) }).outputs.next_action, /^main has a new commit\./);
+  match(outcome({ env: controllerEnv, state: 'draft', error: new Error('No matching successful draft run. Refusing to rebuild') }).outputs.next_action, /^A private draft exists\./);
+});
+
+test('nothing that a server or a job said can form a link, a command or a second line in the summary', () => {
+  const text = 'bad [link](http://example.test) `code` <b> ::error::x\n## Second line ${{ secrets.X }}';
+  const error = new Error(text);
+  const where = { mode: 'ci', run: 5, job: { id: 7, name: text, step: text } };
+  const { lines, outputs } = outcome({ env: controllerEnv, state: 'absent', error, where });
+  for (const value of [...Object.values(outputs), ...lines.slice(2, 4)]) {
+    const words = String(value).replace(/\]?\(?https:\/\/github\.com\/golam-sorwar\/QuireHut\/actions\/runs\/5\/job\/7\)?$/, '');
+    ok(!/[\n\r`<>{}$\]#]|:\/\//.test(words), value);
+    ok(!words.includes('Second line'));
+  }
+  equal(outputs.failed_url, root + '/actions/runs/5/job/7');
+  // A place that is not a run of this repository is not linked.
+  for (const bad of [{ mode: 'ci', run: '5/../../x' }, { mode: 'other', run: 5 }, { mode: 'ci', run: 5, job: { id: 'x', name: 'n' } }]) {
+    const url = outcome({ env: controllerEnv, state: 'absent', error, where: bad }).outputs.failed_url;
+    ok([root + '/actions/runs/99', root + '/actions/runs/5'].includes(url), url);
+  }
+  // The values of a check that failed without words of its own stay in the log.
+  let generated;
+  try {
+    equal('secret value', 'other');
+  } catch (caught) {
+    generated = caught;
+  }
+  equal(outcome({ env: controllerEnv, state: 'absent', error: generated }).outputs.failure, 'A check failed. The log of the job prepare shows its values');
+});
+
+test('the state of the release is read once and an unclear answer is never taken for an absent release', async () => {
+  const tag = (draft, name = 'v1.3.0') => ({ tag_name: name, draft });
+  const ask = (answer) => releaseState(() => answer, '1.3.0');
+  equal(await ask([tag(false), tag(true, 'v1.2.0')]), 'public');
+  equal(await ask([tag(true)]), 'draft');
+  equal(await ask([tag(true), tag(false)]), 'public');
+  equal(await ask([tag(false, 'v1.2.0')]), 'absent');
+  equal(await ask([]), 'absent');
+  for (const answer of [null, {}, 'text', [tag(undefined)], Array(100).fill(tag(false, 'v0.1.0'))]) equal(await ask(answer), 'unknown');
+  equal(await releaseState(() => Promise.reject(new Error('HTTP 502')), '1.3.0'), 'unknown');
+  equal(await releaseState(() => fail('A version that is not one is not looked up'), '1.3'), 'unknown');
+  let reads = 0;
+  await releaseState((path) => (reads++, equal(path, 'releases?per_page=100'), []), '1.3.0');
+  equal(reads, 1);
+});
+
+// A stand-in for a command. It notes how it was called and answers as the test says.
+function stand(t, commands) {
+  const cwd = mkdtempSync(join(tmpdir(), 'outcome-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  mkdirSync(join(cwd, 'bin'));
+  for (const [name, body] of Object.entries(commands))
+    writeFileSync(join(cwd, 'bin', name), '#!/usr/bin/env bash\necho "' + name + ' $*" >> "$CALLS"\n' + body + '\n', { mode: 0o755 });
+  return (script, env, options = {}) => {
+    for (const file of ['summary', 'output', 'calls']) writeFileSync(join(cwd, file), '');
+    const { status, stderr } = spawnSync(script[0], script.slice(1), {
+      encoding: 'utf8',
+      ...options,
+      env: {
+        PATH: join(cwd, 'bin') + delimiter + process.env.PATH,
+        GITHUB_REPOSITORY: repo,
+        GITHUB_RUN_ID: '99',
+        GITHUB_STEP_SUMMARY: join(cwd, 'summary'),
+        GITHUB_OUTPUT: join(cwd, 'output'),
+        CALLS: join(cwd, 'calls'),
+        ...env,
+      },
+    });
+    const text = (file) => readFileSync(join(cwd, file), 'utf8');
+    return { status, stderr, summary: text('summary').split('\n'), output: text('output'), calls: text('calls').trim().split('\n') };
+  };
+}
+
+test('the controller writes its verdict first and reports it, whatever ended the run', (t) => {
+  // GitHub knows nothing in the first case. In the second the version is public and one read fails.
+  const run = stand(t, {
+    git: 'echo "$GITHUB_SHA"',
+    gh: 'if [[ "$*" == *releases\\?per_page=100 && -n "$RELEASES" ]]; then echo "$RELEASES"; exit; fi\necho "gh: Not Found (HTTP 404)" >&2\nexit 1',
+  });
+  const env = { ...fixture().env, GH_TOKEN: 'none' };
+  const controller = [process.execPath, '.github/prepare-release.mjs'];
+  const unread = run(controller, env);
+  equal(unread.status, 1);
+  equal(unread.summary[0], '## QuireHut v' + version + ' is NOT confirmed public: the releases could not be read');
+  ok(unread.summary.includes('- First failure: GitHub gave no usable answer (HTTP 404) for commits/main'));
+  ok(unread.summary.includes('- Affected job: [prepare in this run](' + root + '/actions/runs/99)'));
+  // What the run did follows the verdict and is not lost.
+  ok(unread.summary.indexOf('### What this run did') < unread.summary.indexOf('## QuireHut v' + version + ' at ' + sha));
+  match(unread.output, /^outcome=unknown\nfailure=GitHub gave no usable answer \(HTTP 404\) for commits\/main\nfailed_job=prepare in this run\nfailed_url=\S+\nnext_action=[^\n]+\n$/);
+  // The outputs that start the website job belong to a run that succeeded.
+  ok(!/^(?:public|version|sha|release_id|draft_run|manifest)=/m.test(unread.output));
+  ok(unread.calls.every((call) => !/POST|--method|--input/.test(call)));
+
+  const published = run(controller, { ...env, RELEASES: JSON.stringify([{ tag_name: 'v' + version, draft: false }]) });
+  equal(published.status, 1);
+  equal(published.summary[0], '## QuireHut v' + version + ' is public, but this run failed');
+  equal(published.summary[2], '- [Release page](' + root + '/releases/tag/v' + version + ')');
+  match(published.output, /^outcome=public\n/);
+  ok(!/^public=/m.test(published.output));
+});
+
+const controllerWorkflow = readFileSync('.github/workflows/prepare-release.yml', 'utf8');
+const reportJob = controllerWorkflow.split('\n  report:\n')[1];
+
+test('the report job needs no permission and no secret, and the other jobs keep exactly theirs', () => {
+  match(reportJob, /^    needs: \[prepare, website\]\n    if: always\(\) && needs\.prepare\.result != 'skipped'\n    permissions: \{\}\n/);
+  ok(!/secrets\.|github\.token|GH_TOKEN|GITHUB_TOKEN|gh api|gh release|--request|-X |--data|-d /.test(reportJob));
+  // One look at a public address, and nothing is sent with it.
+  deepEqual(reportJob.match(/\bcurl\b[^\n]*/g).length, 1);
+  match(reportJob, /curl -q -sS -o \/dev\/null --max-time 20 --retry 2 -w '%\{http_code\}' \\\n +"\$site\/releases\/download\/v\$REQUESTED\/SHA256SUMS\.txt"/);
+  deepEqual(
+    [...controllerWorkflow.matchAll(/^ {4}permissions:(?: \{\})?\n((?: {6}.+\n)*)/gm)].map((m) => m[1].replaceAll(/^ +#.*\n/gm, '').trim().split(/\n +/)),
+    [['actions: write', 'checks: read', 'contents: write'], ['contents: read'], ['']],
+  );
+  match(controllerWorkflow, /^permissions: \{\}$/m);
+  // The website job starts as before, only for a run that succeeded and made the version public.
+  match(controllerWorkflow, /\n    if: needs\.prepare\.outputs\.public == 'true' && inputs\.publish && github\.triggering_actor == github\.repository_owner\n/);
+});
+
+test('the report says plainly whether the version is public, for every way a run can end', (t) => {
+  const script = reportJob.split('        run: |\n')[1].replaceAll(/^ {10}/gm, '');
+  const run = stand(t, { curl: '[[ "$CODE" != fail ]] || exit 7\nprintf %s "$CODE"' });
+  const report = (env) => {
+    const result = run(['bash', '-e', '-c', script], { REQUESTED: '1.2.3', ASKED: 'true', WEBSITE: 'skipped', CODE: '404', ...env });
+    equal(result.status, 0, result.stderr);
+    return result;
+  };
+  const link = '- [Release page](' + root + '/releases/tag/v1.2.3)';
+  const values = { SHA: sha, DRAFT: '7', RELEASE: '4', MANIFEST: digest };
+
+  const published = report({ PREPARE: 'success', OUTCOME: 'public', WEBSITE: 'success', CODE: '302', ...values });
+  deepEqual(published.summary.slice(0, 3), ['## QuireHut v1.2.3 is public', '', link]);
+  ok(published.summary.includes('- Download page: updated and checked'));
+  ok(published.calls[0].endsWith(root + '/releases/download/v1.2.3/SHA256SUMS.txt'));
+
+  // The public address may lag behind what the controller read with its token.
+  equal(report({ PREPARE: 'success', OUTCOME: 'public', WEBSITE: 'failure', ...values }).summary[0], '## QuireHut v1.2.3 is public');
+  const site = report({ PREPARE: 'success', OUTCOME: 'public', WEBSITE: 'failure', ...values }).summary;
+  ok(site.includes('- Download page: NOT updated (failure)'));
+  ok(site.some((line) => line.startsWith('- Next action for the download page: choose Re-run failed jobs')));
+
+  const draft = report({ PREPARE: 'success', OUTCOME: 'draft', ASKED: 'false', ...values }).summary;
+  equal(draft[0], '## QuireHut v1.2.3 is NOT public: a verified private draft is ready');
+  ok(draft.includes('- Publication was not asked for in this run.'));
+  ok(draft.includes('- Download page: not started, because this run published nothing'));
+
+  // The controller could not read the run that it had just started.
+  const failure = {
+    PREPARE: 'failure',
+    FAILURE: 'GitHub gave no usable answer (HTTP 404) for actions/runs/52601326452',
+    FAILED_JOB: 'prepare in this run',
+    FAILED_URL: root + '/actions/runs/99',
+    NEXT_ACTION: 'GitHub gave no clear answer, and nothing was sent a second time.',
+  };
+  deepEqual(report({ ...failure, OUTCOME: 'absent' }).summary.slice(0, 5), [
+    '## QuireHut v1.2.3 is NOT public: no release and no draft exist',
+    '',
+    '- First failure: GitHub gave no usable answer (HTTP 404) for actions/runs/52601326452 ',
+    '- Affected job: [prepare in this run ](' + root + '/actions/runs/99)',
+    '- Next action: GitHub gave no clear answer, and nothing was sent a second time. ',
+  ]);
+  equal(report({ ...failure, OUTCOME: 'draft' }).summary[0], '## QuireHut v1.2.3 is NOT public: a private draft exists, and this run did not accept it');
+
+  // The owner published by hand after an earlier controller had failed. The run is red and the version is public.
+  for (const state of ['draft', 'absent', 'unknown', '']) {
+    const late = report({ ...failure, OUTCOME: state, CODE: '302' }).summary;
+    deepEqual(late.slice(0, 3), ['## QuireHut v1.2.3 is public, but this run did not end well (failure)', '', link]);
+    ok(late.includes('- Download page: NOT updated, because this run did not finish its checks of the release'));
+  }
+  equal(report({ ...failure, OUTCOME: 'public', CODE: 'fail' }).summary[0], '## QuireHut v1.2.3 is public, but this run did not end well (failure)');
+
+  // A cancelled controller reports nothing. The look at the public address still gives an answer.
+  const cancelled = report({ PREPARE: 'cancelled' }).summary;
+  equal(cancelled[0], '## QuireHut v1.2.3 is NOT public');
+  ok(cancelled.includes('- First failure: the job prepare ended (cancelled) before it could report. It was cancelled or ran out of time.'));
+  ok(cancelled.includes('- Affected job: [prepare in this run](' + root + '/actions/runs/99)'));
+  ok(cancelled.some((line) => line.startsWith('- Next action: open [Actions](' + root + '/actions). A release run that this run started cannot write a draft now.')));
+  for (const code of ['fail', '500', '000', '']) {
+    const blind = report({ PREPARE: 'cancelled', CODE: code }).summary;
+    equal(blind[0], '## QuireHut v1.2.3 is NOT confirmed public: nobody could read the release');
+    equal(blind[2], '- Look at the [releases](' + root + '/releases) before anything else.');
+  }
+
+  // Nothing that was typed or reported can form a link or a heading, and a wrong address is not followed.
+  const hostile = report({
+    ...failure,
+    REQUESTED: '1.2.3](http://example.test)',
+    OUTCOME: 'public](x)',
+    FAILURE: 'a [link](http://example.test) `x` <b>\n## heading',
+    FAILED_JOB: 'job](http://example.test)',
+    FAILED_URL: 'https://example.test/actions/runs/5',
+    NEXT_ACTION: '$(touch hacked) ${{ secrets.X }}',
+  });
+  equal(hostile.summary[0], '## The requested version is NOT confirmed public: nobody could read the release');
+  deepEqual(hostile.calls, ['']);
+  const body = hostile.summary.slice(1).join('\n');
+  ok(!/:\/\/example|\]\(http:|`|<b>|#|\$\(|\{\{/.test(body), body);
+  ok(hostile.summary.includes('- Affected job: [prepare in this run](' + root + '/actions/runs/99)'));
+});
+
+test('a promotion ends by reading whether the version is public, and that step writes nothing', (t) => {
+  const steps = section('publish').split('\n      - ');
+  const last = steps.at(-1);
+  match(last, /^name: Say whether the version is public\n        if: always\(\)\n/);
+  // It comes after the step that publishes and is the only one that runs after a failure.
+  ok(steps.at(-2).includes('scripts/publish.sh all'));
+  equal(steps.filter((step) => /\n        if: /.test(step)).length, 1);
+  const script = last.split('        run: |\n')[1].replaceAll(/^ {10}/gm, '');
+  ok(!/PATCH|POST|DELETE|--method|-X |release (?:create|edit|upload|delete)|gh api/.test(script));
+  const run = stand(t, { gh: '[[ "$LIST" != fail ]] || exit 1\necho "$LIST"' });
+  const cwd = mkdtempSync(join(tmpdir(), 'promotion-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  mkdirSync(join(cwd, 'apps/desktop'), { recursive: true });
+  writeFileSync(join(cwd, 'apps/desktop/package.json'), '{"version":"1.2.3"}');
+  const say = (LIST, RESULT, at = cwd) => {
+    const result = run(['bash', '-e', '-c', script], { LIST, RESULT, GH_TOKEN: 'none' }, { cwd: at });
+    equal(result.status, 0, result.stderr);
+    return result;
+  };
+  const list = (...rows) => JSON.stringify(rows.map(([tagName, isDraft]) => ({ tagName, isDraft })));
+  const published = say(list(['v1.2.3', false], ['v1.2.2', false]), 'success');
+  deepEqual(published.summary, ['## QuireHut v1.2.3 is public', '', '- [Release page](' + root + '/releases/tag/v1.2.3)', '']);
+  deepEqual(published.calls, ['gh release list --limit 100 --json tagName,isDraft']);
+  // The job failed after the version had become public.
+  const late = say(list(['v1.2.3', false]), 'failure').summary;
+  equal(late[0], '## QuireHut v1.2.3 is public');
+  ok(late.some((line) => line.startsWith('- This job did not end well (failure).')));
+  ok(late.includes('- Next action: check the tag and the public files now. Do not publish this version again.'));
+  const kept = say(list(['v1.2.3', true]), 'failure').summary;
+  equal(kept[0], '## QuireHut v1.2.3 is NOT public: its draft is still private');
+  ok(kept.some((line) => line.startsWith('- Next action: read that first error. Publication is never repeated automatically.')));
+  equal(say(list(['v1.2.2', false]), 'cancelled').summary[0], '## QuireHut v1.2.3 is NOT public: no release and no draft exist');
+  for (const unreadable of ['fail', '{', '', JSON.stringify(Array(100).fill({ tagName: 'v0.1.0', isDraft: false }))])
+    equal(say(unreadable, 'failure').summary[0], '## QuireHut v1.2.3 is NOT confirmed public: the releases could not be read');
+  // Without the checkout there is no version to name.
+  const empty = mkdtempSync(join(tmpdir(), 'promotion-'));
+  t.after(() => rmSync(empty, { recursive: true, force: true }));
+  const nameless = say(list(['v1.2.3', false]), 'failure', empty);
+  equal(nameless.summary[0], '## This version is NOT confirmed public: the releases could not be read');
+  deepEqual(nameless.calls, ['']);
 });
