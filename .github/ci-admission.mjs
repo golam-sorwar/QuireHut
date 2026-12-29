@@ -5,7 +5,7 @@
 // name of the failed step, "Decide pull request admission (<status>)", tells a later request that the earlier
 // run was refused at admission and did not fail in the code.
 import { appendFileSync, readFileSync } from 'node:fs';
-import { classifyFailure } from './ci-recover.mjs';
+import { classifyFailure, preservationOnly } from './ci-recover.mjs';
 import { pathToFileURL } from 'node:url';
 
 export const stepPrefix = 'Decide pull request admission';
@@ -85,33 +85,6 @@ async function readBlockers(body, env, fetcher) {
     }
   }
   return blockers;
-}
-
-// An unrelated label asks only whether there is already a green result to keep.
-// The job also runs on drafts, so a skipped scope alone cannot identify that case.
-function preservationOnly(run, jobs) {
-  const scope = jobs.filter((job) => job.name === 'scope');
-  const gates = jobs.filter((job) => job.name === 'CI result');
-  if (scope.length !== 1 || gates.length !== 1 || !['success', 'failure'].includes(run.conclusion)) return false;
-  const [gate] = gates;
-  if (gate.conclusion !== run.conclusion || !Array.isArray(gate.steps)) return false;
-  const preserved = gate.steps.filter((step) => step.name === 'Keep a previous green CI result when another label is added');
-  const required = gate.steps.filter((step) => step.name === 'Require every selected check to succeed');
-  return (
-    preserved.length === 1 &&
-    preserved[0].conclusion === gate.conclusion &&
-    required.length === 1 &&
-    required[0].conclusion === 'skipped' &&
-    gate.steps.every((step) => step === preserved[0] || ['success', 'skipped'].includes(step.conclusion)) &&
-    jobs.every(
-      (job) =>
-        job.run_id === run.id &&
-        job.run_attempt === run.run_attempt &&
-        job.head_sha === run.head_sha &&
-        job.status === 'completed' &&
-        (job === gate || job.conclusion === 'skipped'),
-    )
-  );
 }
 
 /**

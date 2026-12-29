@@ -364,6 +364,7 @@ async function current(trigger, run, get) {
     return false;
   const { event, head_branch: branch } = run;
   let identity = run.head_sha;
+  let prTitle;
   if (event === 'workflow_dispatch') {
     if (run.path === ci && branch !== 'main') return false;
     if ((await get('git/ref/heads/' + branch)).object.sha !== run.head_sha) return false;
@@ -374,6 +375,7 @@ async function current(trigger, run, get) {
     if (
       pr.number !== original.number ||
       pr.state !== 'open' ||
+      pr.draft !== false ||
       pr.base.repo?.full_name !== repo ||
       pr.head.repo?.full_name !== repo ||
       pr.head.ref !== branch ||
@@ -384,6 +386,7 @@ async function current(trigger, run, get) {
       !/^[a-f0-9]{40}$/.test(pr.merge_commit_sha)
     )
       return false;
+    prTitle = `PR #${original.number} against ${pr.base.sha}`;
     identity = [original.number, pr.base.sha, pr.merge_commit_sha].join('/');
     const merge = await get(`git/commits/${pr.merge_commit_sha}`);
     if (merge.parents.length !== 2 || merge.parents[0].sha !== pr.base.sha || merge.parents[1].sha !== pr.head.sha) return false;
@@ -391,21 +394,52 @@ async function current(trigger, run, get) {
   const workflow = run.path === ci ? 'ci.yml' : 'release.yml';
   const latest = await get(`actions/workflows/${workflow}/runs?event=${event}&branch=${encodeURIComponent(branch)}&per_page=100`);
   if (!Array.isArray(latest.workflow_runs)) return null;
-  // A later run that did no checks, because its scope job was skipped, does not replace the run that did them.
-  // Only that case is passed over. Any other newer run still makes this one outdated.
+  // Only a confirmed label-only run on the same PR revision can leave the earlier run current.
   for (const newer of latest.workflow_runs) {
     if (newer.id === run.id) return identity;
-    if (run.path !== ci || !(await preservation(newer, get))) return null;
+    if (
+      run.path !== ci ||
+      event !== 'pull_request' ||
+      newer.head_sha !== run.head_sha ||
+      newer.display_title !== prTitle ||
+      !(await preservation(newer, get))
+    ) return null;
   }
   return null;
 }
 
+// An unrelated label asks only whether there is already a green result to keep.
+// The job also runs on drafts, so a skipped scope alone cannot identify that case.
+export function preservationOnly(run, jobs) {
+  const scope = jobs.filter((job) => job.name === 'scope');
+  const gates = jobs.filter((job) => job.name === 'CI result');
+  if (scope.length !== 1 || gates.length !== 1 || !['success', 'failure'].includes(run.conclusion)) return false;
+  const [gate] = gates;
+  if (gate.conclusion !== run.conclusion || !Array.isArray(gate.steps)) return false;
+  const preserved = gate.steps.filter((step) => step.name === 'Keep a previous green CI result when another label is added');
+  const required = gate.steps.filter((step) => step.name === 'Require every selected check to succeed');
+  return (
+    preserved.length === 1 &&
+    preserved[0].conclusion === gate.conclusion &&
+    required.length === 1 &&
+    required[0].conclusion === 'skipped' &&
+    gate.steps.every((step) => step === preserved[0] || ['success', 'skipped'].includes(step.conclusion)) &&
+    jobs.every(
+      (job) =>
+        job.run_id === run.id &&
+        job.run_attempt === run.run_attempt &&
+        job.head_sha === run.head_sha &&
+        job.status === 'completed' &&
+        (job === gate || job.conclusion === 'skipped'),
+    )
+  );
+}
+
 async function preservation(newer, get) {
-  if (!id(newer.id) || !id(newer.run_attempt)) return false;
+  if (!id(newer.id) || !id(newer.run_attempt) || newer.status !== 'completed') return false;
   const page = await get(`actions/runs/${newer.id}/attempts/${newer.run_attempt}/jobs?per_page=100`);
   if (!Array.isArray(page?.jobs) || page.jobs.length !== page.total_count) return false;
-  const scope = page.jobs.filter((job) => job.name === 'scope');
-  return scope.length === 1 && scope[0].conclusion === 'skipped';
+  return preservationOnly(newer, page.jobs);
 }
 
 const seconds = (from, until) => {
@@ -455,9 +489,9 @@ function classify(run, jobs, notes) {
   const cancelled = targets.some((j) => j.conclusion === 'cancelled');
   if (cancelled && targets.some((j) => j.steps?.some((step) => step.conclusion === 'failure'))) return 'mixed';
   if (/higher priority waiting request|superseded/i.test(text)) return 'superseded';
-  const infra = targets.filter((j) => j.conclusion === 'cancelled' && unassigned(j));
-  const code = targets.filter((j) => !(j.conclusion === 'cancelled' && unassigned(j)));
-  if (infra.length && code.length) return 'mixed';
+  // A combination of queued and running cancellations is still a cancellation.
+  const queued = targets.some((j) => j.conclusion === 'cancelled' && unassigned(j));
+  if (queued && targets.some((j) => j.conclusion !== 'cancelled')) return 'mixed';
   if (timeout && targets.length && targets.every((j) => unassigned(j))) return 'acquisition_timeout';
   if (targets.some((j) => j.conclusion === 'cancelled' && (id(j.runner_id) || j.runner_name || j.steps?.length)))
     return 'cancelled_running';
