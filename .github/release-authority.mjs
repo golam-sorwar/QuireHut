@@ -44,10 +44,14 @@ export function authorize(env, version, get) {
   assert.equal(run.actor.login, owner);
   assert.equal(run.triggering_actor.login, owner);
   assert.equal(run.event, 'workflow_dispatch');
-  assert.equal(run.run_attempt, 1);
-  assert.equal(run.status, 'in_progress');
+  const controller = 'Release controller run ' + env.CONTROLLER;
+  const restart = '. What it started may not go on. Start Prepare and Publish Release again';
+  assert.equal(run.run_attempt, 1, controller + ' was repeated. Only its first attempt may release' + restart);
+  // A controller that has ended, was cancelled or still waits gives no authority.
+  const status = /^[a-z_]{1,20}$/.test(run.status) ? run.status : 'unknown';
+  assert.equal(run.status, 'in_progress', controller + ' is not in progress (' + status + ')' + restart);
   assert.equal(run.head_branch, 'main');
-  assert.equal(run.head_sha, sha);
+  assert.equal(run.head_sha, sha, controller + ' belongs to another commit' + restart);
   const prefix = 'Prepare v' + version + ' / publish ';
   if (env.PUBLISH === 'true') assert.equal(run.display_title, prefix + 'true');
   else {
@@ -58,7 +62,14 @@ export function authorize(env, version, get) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  authorize(process.env, JSON.parse(readFileSync('apps/desktop/package.json')).version, (path) =>
-    JSON.parse(execFileSync('gh', ['api', 'repos/' + repo + '/' + path], { maxBuffer: 8 << 20 })),
-  );
+  try {
+    authorize(process.env, JSON.parse(readFileSync('apps/desktop/package.json')).version, (path) =>
+      JSON.parse(execFileSync('gh', ['api', 'repos/' + repo + '/' + path], { maxBuffer: 8 << 20 })),
+    );
+  } catch (error) {
+    // One plain line at the top of the run says why it may not go on. The whole error follows.
+    if (error?.code === 'ERR_ASSERTION' && !error.generatedMessage)
+      console.log('::error::' + error.message.split('\n', 1)[0] + '.');
+    throw error;
+  }
 }

@@ -1,7 +1,10 @@
 #!/usr/bin/env node
 // Runs Clippy for the other systems before CI does, as far as this machine can.
 //
-//   node scripts/platform-clippy.mjs [--target-dir <folder>]
+//   node scripts/platform-clippy.mjs [--target-dir <folder>] [--other-systems]
+//
+// --other-systems leaves out the whole workspace on this system and reads only the portable crates for the
+// others. It is for a caller that has just run the same Clippy on this system, as the lint job of CI has.
 //
 // Clippy reads the code of one target at a time, so a lint in code that only macOS or Windows compiles is
 // invisible on Linux. The standard library of another system is enough to read a crate written in Rust alone.
@@ -19,12 +22,19 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 // has a folder of its own, unless the person names another one here.
 const options = process.argv.slice(2);
 let targetDir = join(root, 'target', 'platform-clippy');
-if (options.length) {
-  if (options.length !== 2 || options[0] !== '--target-dir' || !options[1].trim() || options[1].startsWith('--')) {
-    console.error('Usage: node scripts/platform-clippy.mjs [--target-dir <folder>]');
-    process.exit(1);
-  }
-  targetDir = resolve(options[1]);
+let othersOnly = false;
+const usage = () => {
+  console.error('Usage: node scripts/platform-clippy.mjs [--target-dir <folder>] [--other-systems]');
+  process.exit(1);
+};
+const given = new Set();
+while (options.length) {
+  const option = options.shift();
+  if (given.has(option)) usage();
+  given.add(option);
+  if (option === '--other-systems') othersOnly = true;
+  else if (option === '--target-dir' && options[0]?.trim() && !options[0].startsWith('--')) targetDir = resolve(options.shift());
+  else usage();
 }
 const env = { ...process.env };
 for (const key of Object.keys(env)) {
@@ -60,6 +70,10 @@ const failed = [];
 const missing = [];
 for (const { name, target } of systems) {
   const native = target === host;
+  if (native && othersOnly) {
+    console.log(`${name} (${target}): left to the caller, which reads the whole workspace on this system.`);
+    continue;
+  }
   if (!native && !installed.has(target)) {
     missing.push(target);
     console.log(`${name} (${target}): skipped, the standard library is not installed. Run: rustup target add ${target}`);

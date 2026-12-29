@@ -36,6 +36,12 @@ jobs:
       release_id: ${{ steps.release.outputs.release_id }}
       draft_run: ${{ steps.release.outputs.draft_run }}
       manifest: ${{ steps.release.outputs.manifest }}
+      # For the report only. A failed run sets these too, and nothing else reads them.
+      outcome: ${{ steps.release.outputs.outcome }}
+      failure: ${{ steps.release.outputs.failure }}
+      failed_job: ${{ steps.release.outputs.failed_job }}
+      failed_url: ${{ steps.release.outputs.failed_url }}
+      next_action: ${{ steps.release.outputs.next_action }}
     steps:
       - &pause
         name: Check the automation pause switch
@@ -89,6 +95,8 @@ jobs:
           DRAFT_RUN: ${{ needs.prepare.outputs.draft_run }}
         run: node .github/release-site.mjs
 
+  # The last word of every run. Its first lines say whether the version is public. It holds no permission,
+  # so it reads what the controller found and looks once at the address that everybody can read.
   report:
     needs: [prepare, website]
     if: always() && needs.prepare.result != 'skipped'
@@ -96,31 +104,94 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Summarise release and website verification
+      - name: Say whether the version is public
         env:
+          REQUESTED: ${{ inputs.version }}
+          ASKED: ${{ inputs.publish }}
           PREPARE: ${{ needs.prepare.result }}
           WEBSITE: ${{ needs.website.result }}
-          PUBLIC: ${{ needs.prepare.outputs.public }}
-          VERSION: ${{ needs.prepare.outputs.version }}
+          OUTCOME: ${{ needs.prepare.outputs.outcome }}
+          FAILURE: ${{ needs.prepare.outputs.failure }}
+          FAILED_JOB: ${{ needs.prepare.outputs.failed_job }}
+          FAILED_URL: ${{ needs.prepare.outputs.failed_url }}
+          NEXT_ACTION: ${{ needs.prepare.outputs.next_action }}
           SHA: ${{ needs.prepare.outputs.sha }}
           DRAFT: ${{ needs.prepare.outputs.draft_run }}
           RELEASE: ${{ needs.prepare.outputs.release_id }}
           MANIFEST: ${{ needs.prepare.outputs.manifest }}
         run: |
+          set -o pipefail
+          site="https://github.com/$GITHUB_REPOSITORY"
+          run="$site/actions/runs/$GITHUB_RUN_ID"
+          name="The requested version" page="$site/releases" seen=unknown
+          if [[ "$REQUESTED" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            name="QuireHut v$REQUESTED" page="$site/releases/tag/v$REQUESTED"
+            # Only a public release hands out its checksum list. A draft and a missing release both answer 404.
+            code=$(curl -q -sS -o /dev/null --max-time 20 --retry 2 -w '%{http_code}' \
+              "$site/releases/download/v$REQUESTED/SHA256SUMS.txt" 2>/dev/null) || code=000
+            case "$code" in 200 | 302) seen=public ;; 404) seen=private ;; esac
+          fi
+          # The controller read the release with its token. This look needs none. Either one proves a public release.
+          state="$OUTCOME"
+          [[ "$state" =~ ^(public|draft|absent|unknown)$ ]] || state=unknown
+          if [[ "$seen" == public ]]; then state=public
+          elif [[ "$seen" == private && "$state" == unknown ]]; then state=private; fi
+          # Reported words stay plain words: no link, no code and no reference can be made of them.
+          clean() { tr -c "[:alnum:] .,:;()/'=+_-" ' ' <<< "${1:0:400}" | sed -e 's|://| |g' -e 's/www\./www /g' | tr -s ' '; }
           {
-            echo "## Release verification"
-            echo "- Production, packaging and integrity checks — $PREPARE"
+            case "$state/$PREPARE" in
+              public/success) echo "## $name is public" ;;
+              public/*) echo "## $name is public, but this run did not end well ($PREPARE)" ;;
+              draft/success) echo "## $name is NOT public: a verified private draft is ready" ;;
+              draft/*) echo "## $name is NOT public: a private draft exists, and this run did not accept it" ;;
+              absent/*) echo "## $name is NOT public: no release and no draft exist" ;;
+              private/*) echo "## $name is NOT public" ;;
+              *) echo "## $name is NOT confirmed public: nobody could read the release" ;;
+            esac
+            echo
+            if [[ "$state" == public ]]; then
+              echo "- [Release page]($page)"
+            elif [[ "$state" == unknown ]]; then
+              echo "- Look at the [releases]($site/releases) before anything else."
+            fi
             if [[ "$PREPARE" == success ]]; then
-              echo "- Version $VERSION at $SHA"
-              echo "- [Draft run](https://github.com/$GITHUB_REPOSITORY/actions/runs/$DRAFT), release ID $RELEASE"
+              echo "- Commit $SHA, [draft run]($site/actions/runs/$DRAFT), release ID $RELEASE"
               echo "- SHA256SUMS.txt digest $MANIFEST"
-              if [[ "$PUBLIC" == true ]]; then
-                echo "- [Verified public release](https://github.com/$GITHUB_REPOSITORY/releases/tag/v$VERSION)"
-              else
-                echo "- Private draft verified"
+              if [[ "$state" == draft && "$ASKED" != true ]]; then
+                echo "- Publication was not asked for in this run."
+                echo "- Next action: review the draft, then start Prepare and Publish Release again with publication on. Nothing is built again."
               fi
             else
-              echo "- Check the release state before taking further action."
+              if [[ -n "$FAILURE" ]]; then
+                echo "- First failure: $(clean "$FAILURE")"
+              else
+                echo "- First failure: the job prepare ended ($PREPARE) before it could report. It was cancelled or ran out of time."
+              fi
+              if [[ -n "$FAILED_JOB" && "$FAILED_URL" =~ ^"$site"/actions/runs/[1-9][0-9]*(/job/[1-9][0-9]*)?$ ]]; then
+                echo "- Affected job: [$(clean "$FAILED_JOB")]($FAILED_URL)"
+              else
+                echo "- Affected job: [prepare in this run]($run)"
+              fi
+              if [[ -n "$NEXT_ACTION" ]]; then
+                echo "- Next action: $(clean "$NEXT_ACTION")"
+              elif [[ "$state" == public ]]; then
+                echo "- Next action: do not release this version again. Check the public files against SHA256SUMS.txt."
+              else
+                echo "- Next action: open [Actions]($site/actions). A release run that this run started cannot write a draft now. Wait until it has ended or cancel it, then start Prepare and Publish Release again."
+              fi
             fi
-            echo "- Metadata PR and Pages verification — $WEBSITE"
+            case "$WEBSITE" in
+              success) echo "- Download page: updated and checked" ;;
+              skipped)
+                if [[ "$state" == public && "$PREPARE" != success ]]; then
+                  echo "- Download page: NOT updated, because this run did not finish its checks of the release"
+                else
+                  echo "- Download page: not started, because this run published nothing"
+                fi
+                ;;
+              *)
+                echo "- Download page: NOT updated ($WEBSITE)"
+                echo "- Next action for the download page: choose Re-run failed jobs on [this run]($run). Nothing is published again."
+                ;;
+            esac
           } >> "$GITHUB_STEP_SUMMARY"

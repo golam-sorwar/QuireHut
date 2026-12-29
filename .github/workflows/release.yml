@@ -874,3 +874,47 @@ jobs:
         run: |
           node .github/release-authority.mjs
           scripts/publish.sh all
+      # A job that failed may still have published. So the last step reads the release once more, whatever
+      # happened before, and writes nothing.
+      - name: Say whether the version is public
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULT: ${{ job.status }}
+        run: |
+          set -o pipefail
+          site="https://github.com/$GITHUB_REPOSITORY"
+          tag="v$(jq -er .version apps/desktop/package.json 2>/dev/null)" || tag=
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || tag=
+          state=unknown
+          if [[ -n "$tag" ]] && releases=$(gh release list --limit 100 --json tagName,isDraft 2>/dev/null); then
+            state=$(jq -er --arg tag "$tag" '
+              if length >= 100 then "unknown"
+              elif any(.[]; .tagName == $tag and .isDraft == false) then "public"
+              elif any(.[]; .tagName == $tag) then "draft"
+              else "absent" end' <<< "$releases") || state=unknown
+          fi
+          {
+            case "$state" in
+              public)
+                echo "## QuireHut $tag is public"
+                echo
+                echo "- [Release page]($site/releases/tag/$tag)"
+                ;;
+              draft) echo "## QuireHut $tag is NOT public: its draft is still private" ;;
+              absent) echo "## QuireHut $tag is NOT public: no release and no draft exist" ;;
+              *)
+                echo "## ${tag:+QuireHut }${tag:-This version} is NOT confirmed public: the releases could not be read"
+                echo
+                echo "- Look at the [releases]($site/releases) before anything else."
+                ;;
+            esac
+            if [[ "$RESULT" != success ]]; then
+              echo "- This job did not end well ($RESULT). Its first error is marked at the top of [this run]($site/actions/runs/$GITHUB_RUN_ID)."
+              if [[ "$state" == public ]]; then
+                echo "- Next action: check the tag and the public files now. Do not publish this version again."
+              else
+                echo "- Next action: read that first error. Publication is never repeated automatically. docs/signing.md says how to promote an accepted draft by hand."
+              fi
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

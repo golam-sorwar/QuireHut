@@ -293,8 +293,9 @@ jobs:
           echo "- Commit: \`${{ github.sha }}\`" >> "$GITHUB_STEP_SUMMARY"
           echo "- Event: \`${{ github.event_name }}\`" >> "$GITHUB_STEP_SUMMARY"
   # The Mac runs its lints in its test job, before the build and the tests. Two Macs at once often have to be waited for.
-  # Linux and Windows lint in separate jobs, so the fast Linux lint and the Clippy run for the other systems can
-  # stop the tests before a runner is taken, while a slow Windows lint holds nothing back.
+  # Linux and Windows lint in jobs of their own, beside the tests. The tests do not wait for them: a lint seldom
+  # fails, and waiting would add the whole Linux lint to every run. Preflight has refused wrong formatting before
+  # either starts, and CI result needs every lint, so a lint that fails still fails the run.
   lint-linux:
     if: needs.scope.outputs.route == 'full' && needs.scope.outputs.app == 'true'
     needs: [scope, preflight]
@@ -400,8 +401,10 @@ jobs:
       # The standard libraries of the other systems let this machine read the crates written only in Rust for them.
       - name: Standard libraries of the other systems
         run: rustup target add --toolchain 1.100.1 aarch64-apple-darwin x86_64-apple-darwin x86_64-pc-windows-msvc
+      # The step "Clippy" has just read the whole workspace for Linux with the same features, so only the other
+      # systems are left. A person who runs the script without the option still gets Linux as well.
       - name: Clippy for the other systems
-        run: node scripts/platform-clippy.mjs
+        run: node scripts/platform-clippy.mjs --other-systems
       # GitHub deletes what no run has read for 7 days, and an engine takes up to 17 minutes to build. Only a
       # release reads these. The paths and the packing are the same on Linux and Mac, so one machine finds all but
       # the entry of Windows. The tests read the other two media engines.
@@ -501,7 +504,6 @@ jobs:
       # Cargo 1.100 groups artifacts by package. Keep the third-party ff crate while
       # excluding workspace packages that the cache action could mistake for ff-<hash>.
       # The lints and tests of a system share an entry. The hash stands for the linkers, which every library depends on.
-      # The key keeps the ci-lint prefix of the former lint matrix, so entries stored by main stay usable.
       # The action restores the newest entry with the same prefix when the lockfile part of the key changed.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         id: rust
@@ -645,14 +647,13 @@ jobs:
         working-directory: apps/desktop
 
   test:
-    needs: [scope, preflight, lint-linux]
-    # A skipped Linux lint only lets the tests run when the route does not lint on Linux. A failed or cancelled
-    # lint stops every test job, so no runner is taken for tests that a lint has already refused.
+    # The tests start with the lints, as soon as preflight has passed. They wait for no lint job, because the
+    # longest test job decides how long a run takes. Named results keep a failed, cancelled or skipped preflight
+    # from starting them.
+    needs: [scope, preflight]
     if: >-
       ${{ !cancelled() && needs.scope.result == 'success' && needs.preflight.result == 'success' &&
-        needs.scope.outputs.app == 'true' && needs.scope.outputs.route != 'frontend-tests' &&
-        (needs['lint-linux'].result == 'success' ||
-          (needs['lint-linux'].result == 'skipped' && needs.scope.outputs.route != 'full')) }}
+        needs.scope.outputs.app == 'true' && needs.scope.outputs.route != 'frontend-tests' }}
     # Keep production matrix field order stable. The publication gate checks the complete job names.
     strategy:
       fail-fast: false
@@ -673,20 +674,25 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - *runner-image
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - &pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with: { version: 12 }
       - *node
       - *pnpm-store
       - *pnpm-packages
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - &python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - run: rustup toolchain install 1.100.1 --profile minimal ${{ runner.os == 'macOS' && '--component clippy' || '' }}
-      - name: Add the settings of the workspace to the key of the Rust libraries
+      - &compiler
+        run: rustup toolchain install 1.100.1 --profile minimal ${{ runner.os == 'macOS' && '--component clippy' || '' }}
+      - &settings
+        name: Add the settings of the workspace to the key of the Rust libraries
         env:
           SETTINGS: ${{ needs.scope.outputs.profile }}
         run: mkdir -p target/settings/.cargo && echo "# $SETTINGS" > target/settings/.cargo/config.toml
@@ -701,7 +707,8 @@ jobs:
             !target/debug/build/ff-*
             !target/debug/build/quirehut-desktop
           save-if: ${{ github.job == 'test' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
-      - name: Look for restored Rust libraries
+      - &found
+        name: Look for restored Rust libraries
         id: found
         run: |
           # The list above leaves our own packages out by name. Should one be stored all the same,
@@ -749,7 +756,8 @@ jobs:
         with:
           path: ${{ runner.temp }}/nextest.tar.gz
           key: ${{ steps.nextest.outputs.cache-primary-key }}
-      - name: Choose a package mirror
+      - &test-packages
+        name: Choose a package mirror
         if: runner.os == 'Linux'
         id: apt
         run: |
@@ -785,7 +793,8 @@ jobs:
             echo "C:\Program Files\Tesseract-OCR" >> "$GITHUB_PATH"
             echo "C:\Program Files\NASM" >> "$GITHUB_PATH"
           fi
-      - name: Python packages the tests use
+      - &python-packages
+        name: Python packages the tests use
         # The tests ignore packages of the user, so these go into an environment of their own.
         run: |
           python -m venv "$RUNNER_TEMP/py"
@@ -802,7 +811,8 @@ jobs:
             "$bin/python3" -m pip install meson==1.9.1 ninja==1.13.0
           fi
           echo "$bin" >> "$GITHUB_PATH"
-      - name: Check fixtures before compiling Rust
+      - &linux-fixtures
+        name: Check fixtures before compiling Rust
         if: runner.os == 'Linux'
         run: &fixtures |
           type -a pdftotext
@@ -814,7 +824,8 @@ jobs:
             python3 -I -c "from PIL import Image; Image.new('RGB',(64,64)).save('fixture.png')"
             heif-enc -q 90 fixture.png -o fixture.heic
           fi
-      - run: node scripts/setup.mjs
+      - &engines
+        run: node scripts/setup.mjs
       # The engine for Windows is built and tried by the release workflow.
       - if: matrix.media && needs.scope.outputs.heavy != 'skip'
         name: The media engine, unless it was built before
@@ -840,15 +851,18 @@ jobs:
           path: vendor/ffmpeg
           key: ${{ steps.media.outputs.cache-primary-key }}
       # Linux also needs the installed runtime packages to check licences.
-      - run: pnpm install --frozen-lockfile
+      - &desktop-packages
+        run: pnpm install --frozen-lockfile
         working-directory: apps/desktop
       # Compared for one commit, Linux and Mac built the same files. Windows was not compared and builds its own page.
-      - if: runner.os != 'Windows' && needs.preflight.outputs.frontend != ''
+      - &page-fetch
+        if: runner.os != 'Windows' && needs.preflight.outputs.frontend != ''
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ needs.preflight.outputs.frontend }}
           path: ${{ runner.temp }}
-      - name: Verify the tested frontend before using it
+      - &page-verify
+        name: Verify the tested frontend before using it
         if: runner.os != 'Windows' && needs.preflight.outputs.frontend != ''
         env:
           EXPECTED: ${{ needs.preflight.outputs.digest }}
@@ -857,7 +871,8 @@ jobs:
           echo "$EXPECTED  $RUNNER_TEMP/frontend.tar" | shasum -a 256 -c -
           tar -xf "$RUNNER_TEMP/frontend.tar" -C apps/desktop
           test -s apps/desktop/dist/index.html
-      - name: Build frontend bundle for Rust/UI integration tests
+      - &page-build
+        name: Build frontend bundle for Rust/UI integration tests
         if: runner.os == 'Windows' || needs.preflight.outputs.frontend == ''
         working-directory: apps/desktop
         run: pnpm build
@@ -867,7 +882,8 @@ jobs:
         run: |
           pnpm test
           cd ../.. && node --test tests/fixtures/packaging.test.mjs
-      - name: Prepare the two local models exercised by integration tests
+      - &models
+        name: Prepare the two local models exercised by integration tests
         if: runner.os == 'Linux' && needs.scope.outputs.heavy != 'skip'
         run: |
           node scripts/models.mjs bundle "$RUNNER_TEMP/test-models" en-de restore
@@ -920,32 +936,14 @@ jobs:
       - name: Clippy
         if: runner.os == 'macOS' && needs.scope.outputs.route == 'full'
         run: node .github/ci-report.mjs run Clippy -- cargo clippy --config .github/ci-profile.toml --locked --workspace --all-targets -- -D warnings
-      - name: Browser for complete workflows, unless it was kept before
-        id: browser
-        if: runner.os == 'Linux' && needs.scope.outputs.heavy != 'skip'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ env.PLAYWRIGHT_VERSION }}
       # Built on its own first, as it is released: the tests turn on features that would hide a mistake here.
       # Always the whole workspace: tests start programs of other packages, and the features name one of them.
       - name: Build the programs
         id: programs
-        if: runner.os != 'Linux'
         run: node .github/ci-report.mjs run "Build the programs" -- cargo build --config .github/ci-profile.toml --locked --workspace --timings $FEATURES
-      # On Linux the browser is prepared while Cargo builds. The browser preparation never invokes Cargo,
-      # and it starts only after the Linux packages are installed. Recovery may repeat this step only for a temporary download failure.
-      - name: Build the programs and prepare the browser
-        id: programs-linux
-        if: runner.os == 'Linux'
-        env:
-          PACKAGES: ${{ needs.scope.outputs.packages }}
-          HEAVY: ${{ needs.scope.outputs.heavy }}
-          BROWSER_CACHE_HIT: ${{ steps.browser.outputs.cache-hit }}
-        run: node .github/ci-parallel-runner.mjs build
       # Keep the workspace feature graph intact even when executing a subset of tests.
       - name: Build the tests
-        if: runner.os != 'Linux' && needs.scope.outputs.packages != 'none'
+        if: needs.scope.outputs.packages != 'none'
         run: node .github/ci-report.mjs run "Build the tests" -- cargo test --config .github/ci-profile.toml --locked --workspace --no-run $FEATURES
       # The Rust cache is saved at the end of a job that succeeds, or when this variable is set. From here
       # on the libraries are complete, so a failing test does not cost them and the next run need not
@@ -953,6 +951,18 @@ jobs:
       - name: Keep the compiled libraries even if a test fails
         if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
         run: echo "CACHE_ON_FAILURE=true" >> "$GITHUB_ENV"
+      # Cargo has written how long each crate of the programs took to compile. The report stays with the run for
+      # a week, so a slow build can be explained from its own numbers. A report that could not be kept never
+      # fails the tests.
+      - name: Keep the build timings
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-timings-${{ matrix.os }}-${{ github.run_attempt }}
+          path: target/cargo-timings/cargo-timing-*.html
+          if-no-files-found: ignore
+          retention-days: 7
       # Fails if an installation failed. It always runs, and has nothing to wait for on Linux.
       - name: Wait for the checkers
         wait-all:
@@ -968,14 +978,10 @@ jobs:
           # Every package, except in a pull request that cannot reach some of them. See ci-packages.mjs.
           PACKAGES: ${{ needs.scope.outputs.packages }}
           HEAVY: ${{ needs.scope.outputs.heavy }}
-          BROWSER_CACHE_HIT: ${{ steps.browser.outputs.cache-hit }}
+          # On Linux the browser workflows run in the job "browser", on a machine of their own. This job runs
+          # everything else there. The other systems have no such workflows and run all their tasks here.
+          PART: ${{ runner.os == 'Linux' && 'rust' || '' }}
         run: node .github/ci-parallel-runner.mjs tests
-      - name: Save the browser
-        if: runner.os == 'Linux' && github.ref == 'refs/heads/main' && steps.browser.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/ms-playwright
-          key: ${{ steps.browser.outputs.cache-primary-key }}
       - *times
       - name: Write summary
         if: always()
@@ -986,16 +992,124 @@ jobs:
           echo "- pnpm packages cache hit: ${{ steps.node.outputs.cache-hit || steps.packages.outputs.cache-hit || 'no' }}" >> "$GITHUB_STEP_SUMMARY"
           echo "- Test runner cache hit: ${{ steps.nextest.outcome == 'skipped' && 'not used' || steps.nextest.outputs.cache-hit || 'no' }}" >> "$GITHUB_STEP_SUMMARY"
           echo "- Media cache hit: ${{ steps.media.outcome == 'skipped' && 'not used' || steps.media.outputs.cache-hit || 'no' }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Features: \`${FEATURES:-none}\`" >> "$GITHUB_STEP_SUMMARY"
+  # The complete workflows in a browser take longer than every Rust test of Linux together. On one machine the
+  # two share four processors and each makes the other slower, so they run on two. This job prepares what the
+  # Linux tests prepare, builds the programs the workflows start, and runs only the workflows.
+  browser:
+    needs: [scope, preflight]
+    # On every route that has a Linux test job, unless the heavy steps are left out. So not for a change that
+    # reaches only the Mac or only tests of the page.
+    if: >-
+      ${{ !cancelled() && needs.scope.result == 'success' && needs.preflight.result == 'success' &&
+        needs.scope.outputs.app == 'true' && needs.scope.outputs.route != 'frontend-tests' &&
+        needs.scope.outputs.route != 'mac' && needs.scope.outputs.heavy != 'skip' }}
+    name: browser (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    env:
+      FEATURES: --features ff-worker/heif
+      PART: browser
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - *source
+      - *runner-image
+      - *pnpm
+      - *node
+      - *pnpm-store
+      - *pnpm-packages
+      - *python
+      - *compiler
+      - *settings
+      # The entry that the Linux tests store. This job only reads it.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        id: rust
+        with:
+          shared-key: ci-test-ubuntu-24.04-${{ env.ImageOS || 'ubuntu-24.04' }}-heif-${{ hashFiles('.github/ci-profile.toml') }}
+          cache-bin: false
+          cache-targets: false
+          cache-directories: |
+            target/debug/build/*
+            !target/debug/build/ff-*
+            !target/debug/build/quirehut-desktop
+          save-if: ${{ github.job == 'test' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
+      - *found
+      # The same list as the Linux tests, so the same stored packages serve both. The tests save them.
+      - *test-packages
+      - *read-packages
+      - *install-packages
+      - *python-packages
+      - *linux-fixtures
+      - *engines
+      # The workflows convert sound and video. The Linux tests save the engine.
+      - name: The media engine, unless it was built before
+        id: media
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: vendor/ffmpeg
+          key: media-linux-x64-${{ env.ImageOS || 'ubuntu-24.04' }}-${{ hashFiles('packaging/engines.json', 'scripts/ffmpeg-recipe.txt') }}
+      - run: node scripts/ffmpeg.mjs && echo "FF_NEEDS_MEDIA=1" >> "$GITHUB_ENV"
+      - name: Keep the engine build log after a failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: engine-log-browser-${{ github.run_attempt }}
+          path: vendor/logs/
+          if-no-files-found: ignore
+          retention-days: 7
+      - *desktop-packages
+      - *page-fetch
+      - *page-verify
+      - *page-build
+      - *models
+      - name: Browser for complete workflows, unless it was kept before
+        id: browser
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ env.PLAYWRIGHT_VERSION }}
+      # The browser is prepared while Cargo builds. The preparation never invokes Cargo, and it starts only
+      # after the Linux packages are installed. Recovery may repeat this step only for a temporary download failure.
+      - name: Build the programs and prepare the browser
+        id: programs-linux
+        env:
+          PACKAGES: ${{ needs.scope.outputs.packages }}
+          HEAVY: ${{ needs.scope.outputs.heavy }}
+          BROWSER_CACHE_HIT: ${{ steps.browser.outputs.cache-hit }}
+        run: node .github/ci-parallel-runner.mjs build
+      # Every workflow runs, and one that is left out or fails makes this step fail.
+      - name: Browser workflows
+        timeout-minutes: 60
+        env:
+          PACKAGES: ${{ needs.scope.outputs.packages }}
+          HEAVY: ${{ needs.scope.outputs.heavy }}
+          BROWSER_CACHE_HIT: ${{ steps.browser.outputs.cache-hit }}
+        run: node .github/ci-parallel-runner.mjs tests
+      - name: Save the browser
+        if: github.ref == 'refs/heads/main' && steps.browser.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ steps.browser.outputs.cache-primary-key }}
+      - *times
+      - name: Write summary
+        if: always()
+        run: |
+          echo "### Browser workflows (ubuntu-24.04 — ${{ job.status }})" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Commit: \`${{ github.sha }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Event: \`${{ github.event_name }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- pnpm packages cache hit: ${{ steps.node.outputs.cache-hit || steps.packages.outputs.cache-hit || 'no' }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Media cache hit: ${{ steps.media.outcome == 'skipped' && 'not used' || steps.media.outputs.cache-hit || 'no' }}" >> "$GITHUB_STEP_SUMMARY"
           echo "- Browser cache hit: ${{ steps.browser.outcome == 'skipped' && 'not used' || steps.browser.outputs.cache-hit || 'no' }}" >> "$GITHUB_STEP_SUMMARY"
           echo "- Features: \`${FEATURES:-none}\`" >> "$GITHUB_STEP_SUMMARY"
-
   result:
     name: CI result
     permissions:
       contents: read
       actions: read
       checks: read
-    needs: [unlabel, scope, website, preflight, lint-linux, lint-windows, frontend, test]
+    needs: [unlabel, scope, website, preflight, lint-linux, lint-windows, frontend, test, browser]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -1018,6 +1132,7 @@ jobs:
           LABEL: ${{ github.event.label.name }}
         run: node .github/ci-preserve.mjs
       - name: Require every selected check to succeed
+        id: gate
         if: github.event_name != 'pull_request' || github.event.label.name == 'ci:run'
         env:
           CHECKS: ${{ toJSON(needs) }}
@@ -1036,14 +1151,34 @@ jobs:
             ($app or $s.app == "false") and ($site or $s.site == "false") and ($app or $site) and
             (["full","mac","frontend","frontend-tests"] | index($s.route) != null) and
             ($s.route == "full" or ($app and $s.packages == "none")) and
-            ($event == "pull_request" or ($app and $site and $s.route == "full" and $s.packages == "all")) and
+            ($event == "pull_request" or ($app and $site and $s.route == "full" and $s.packages == "all" and $s.heavy == "run")) and
             (.unlabel | required($event == "pull_request")) and
             (.website | required($site)) and (.preflight | required($app)) and
             (.["lint-linux"] | required($app and $s.route == "full")) and
             (.["lint-windows"] | required($app and $s.route == "full")) and
             (.frontend | required($s.route == "frontend" or $s.route == "frontend-tests")) and
-            (.test | required($app and $s.route != "frontend-tests"))
+            (.test | required($app and $s.route != "frontend-tests")) and
+            (.browser | required($app and $s.route != "frontend-tests" and $s.route != "mac" and $s.heavy != "skip"))
           ' <<< "$CHECKS"
+      # The step above has decided. These two only say what failed first and what to do next, so a person need
+      # not open every job. They read the jobs of this run and write nothing but the summary.
+      - name: Fetch the script that names the first failure
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: always() && (github.event_name != 'pull_request' || github.event.label.name == 'ci:run')
+        continue-on-error: true
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/ci-result.mjs
+          sparse-checkout-cone-mode: false
+      - name: Name the first failure and the next step
+        if: always() && (github.event_name != 'pull_request' || github.event.label.name == 'ci:run')
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHECKS: ${{ toJSON(needs) }}
+          GATE: ${{ steps.gate.outcome }}
+          EVENT: ${{ github.event_name }}
+        run: node .github/ci-result.mjs
       - name: Report job queues separately from execution
         if: always()
         continue-on-error: true
