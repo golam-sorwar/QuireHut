@@ -29,6 +29,8 @@ Five paired runs measured user and system CPU time for `projectProblem` in Node 
 
 Every run stopped at the first request with the same warning that the project could not be fully checked. The JSON scan now locates names in the whole body once instead of twice. Its CPU time varied from 2,898 to 6,966 ms before and 2,221 to 4,487 ms afterwards. These measurements exclude project creation and the interface.
 
+Five more pairs isolated the cost of decoding consecutive identical query parameters after the name check had been improved. In the 1,500-request case from `api-forms.test.ts`, median CPU time fell from 663 to 220 ms. Both versions stopped at request 35. With just the final ten requests, the check found the password in the last one.
+
 ## API Studio on macOS
 
 With history enabled, a debug build received a 104,857,600-byte binary response over loopback in 44, 130 and 199 ms. The timer covered the private file write and serialising the first 64 KiB for the page. Other builds ran during this test. It used synthetic data without secret patterns and did not time durable storage or a separate download.

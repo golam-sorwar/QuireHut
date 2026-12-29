@@ -51,7 +51,7 @@ The filter, numeric sort, grouping, calculation and full workbook operations exc
 
 ## API Studio
 
-In a [Linux check of API projects](benchmarks.md#api-project-checks-on-linux), median CPU time fell from 6,032 to 737 ms for a repeated query parameter. Both versions stopped when they could not finish checking the project for passwords. These five measurements cover the check alone.
+In a [Linux check of API projects](benchmarks.md#api-project-checks-on-linux), median CPU time fell from 6,032 to 737 ms for a repeated query parameter. Both versions stopped when they could not finish checking the project for passwords. In a separate project with 1,500 requests, grouping identical query parameters reduced the median from 663 to 220 ms. Each comparison covered five pairs of checks.
 
 A local test transferred one million records to Spreadsheet Studio in 3.43 seconds, including the jump to the last row. The largest measured response to the page was 78,748 bytes.
 

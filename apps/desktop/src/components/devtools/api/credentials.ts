@@ -84,7 +84,9 @@ export function pasted(text: string): boolean {
 
 export function params(raw: string) {
   const check = repeatedNames();
-  for (const [name, value] of new URLSearchParams(raw)) {
+  // Decode consecutive, identical pairs in batches. Bound the repetition so a long run cannot exhaust the stack.
+  const distinct = raw.replace(/(&[^&]*)(?:\1){1,256}(?=&|$)/g, '$1');
+  for (const [name, value] of new URLSearchParams(distinct)) {
     if (isLiteral(name, value, check)) return true;
   }
   return false;
