@@ -96,6 +96,10 @@ export interface Look {
   vertAlign?: 'super' | 'sub' | string;
   font?: string;
   sizePt?: number;
+  /** Pairs of letters move together from this size on, and never at 0. */
+  kernPt?: number;
+  /** Room added between letters. */
+  spacingPt?: number;
   color?: string;
   highlight?: string;
   shading?: string;
@@ -103,6 +107,15 @@ export interface Look {
   /** The paragraph runs from right to left. */
   rtl?: boolean;
   lineHeight?: string;
+  /** The line height is the least one. Large letters get more. */
+  lineLeast?: boolean;
+  /** Where a page may end: the paragraph stays with the next one, its lines stay together, or its first and last line may
+   * stand alone. */
+  keepNext?: boolean;
+  keepLines?: boolean;
+  widow?: boolean;
+  /** No room between paragraphs of this style. */
+  contextual?: boolean;
   spaceBeforePt?: number;
   spaceAfterPt?: number;
   indentLeftPt?: number;
@@ -132,6 +145,10 @@ export interface BlockLook {
   para?: Look;
   runs?: Record<number, Look>;
   table?: TableLook;
+  /** A page break stands in this paragraph, so the page ends with it. */
+  turns?: boolean;
+  /** The paragraph holds nothing else, so it can go away with its page break. */
+  alone?: boolean;
 }
 export interface PageLook {
   widthPt: number;
@@ -145,6 +162,8 @@ export interface Visuals {
   /** The headings that have a style in this document. */
   headings?: Record<number, Look>;
   blocks?: (BlockLook | null)[];
+  /** The rooms below and above two paragraphs are added. Usually only the larger one counts. */
+  added?: boolean;
 }
 export interface Review {
   setup?: Paper;

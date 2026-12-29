@@ -19,7 +19,7 @@ function box(): DOMRect | undefined {
   const s = span.value!;
   const first = props.page?.querySelector<HTMLElement>('[data-at="' + s.start + '"]');
   const sel = document.getSelection();
-  if (first && !(first instanceof HTMLTextAreaElement) && s.start === s.end && sel?.rangeCount && !sel.isCollapsed) {
+  if (first && s.start === s.end && sel?.rangeCount && !sel.isCollapsed) {
     const rect = sel.getRangeAt(0).getBoundingClientRect?.();
     if (rect?.width) return rect;
   }

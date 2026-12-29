@@ -1,10 +1,18 @@
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, inject } from 'vue';
+import { pageKey } from './rooms';
 import type { Block } from './review';
 
 /** The list as it will be in the file. It follows the headings while they are written. */
-const props = defineProps<{ block: Block; blocks: Block[]; disabled: boolean }>();
+const props = defineProps<{
+  block: Block;
+  blocks: Block[];
+  disabled: boolean;
+  /** Room before lines that begin on a new page, in pixels. The title is line zero. */
+  rooms?: Record<number, number> | undefined;
+}>();
 const emit = defineEmits<{ change: [block: Block]; go: [index: number]; remove: []; select: [] }>();
+const pageOf = inject(pageKey, () => undefined);
 const list = computed(() => props.block.contents!);
 const lines = computed(() =>
   props.blocks
@@ -17,15 +25,16 @@ const change = (part: Partial<NonNullable<Block['contents']>>) =>
 </script>
 <template>
   <nav class="contents" tabindex="-1" aria-label="Contents list" @focusin="emit('select')">
-    <strong>{{ list.title }}</strong>
+    <strong data-row>{{ list.title }}</strong>
     <button
-      v-for="line of lines"
+      v-for="(line, n) of lines"
+      data-row
       :key="line.i"
       type="button"
-      :style="{ paddingInlineStart: (line.level - 1) * 11 + 'pt' }"
+      :style="{ paddingInlineStart: (line.level - 1) * 11 + 'pt', marginTop: rooms?.[n + 1] ? rooms[n + 1] + 'px' : undefined }"
       @click="emit('go', line.i)"
     >
-      <span>{{ line.text }}</span><i aria-hidden="true"></i>
+      <span>{{ line.text }}</span><i aria-hidden="true"></i><b v-if="pageOf(line.i)">{{ pageOf(line.i) }}</b>
     </button>
     <p v-if="!lines.length">Headings will be listed here.</p>
     <div class="tools">
@@ -48,8 +57,6 @@ const change = (part: Partial<NonNullable<Block['contents']>>) =>
 .contents {
   position: relative;
   display: grid;
-  gap: 3pt;
-  padding: 4px;
   border-radius: 8px;
 }
 .contents:hover,
@@ -63,12 +70,15 @@ strong {
   display: flex;
   align-items: baseline;
   gap: 4px;
-  padding-block: 0;
+  padding-block: 0 3pt;
   color: inherit;
   background: none;
   border: 0;
   font: inherit;
   text-align: start;
+}
+b {
+  font-weight: inherit;
 }
 i {
   flex: 1;

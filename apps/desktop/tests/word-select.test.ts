@@ -1,3 +1,4 @@
+import { caret, choose, words } from './word-hand';
 import { flushPromises, mount } from '@vue/test-utils';
 import { expect, it, vi } from 'vitest';
 import WordReview from '@/words/WordReview.vue';
@@ -29,32 +30,30 @@ async function saved() {
 }
 it('formats a selected word and reverts a mixed edit as one action', async () => {
   const ui = await setup();
-  const box = ui.get<HTMLTextAreaElement>('textarea[aria-label="Paragraph 1"]');
-  box.element.setSelectionRange(4, 7);
-  await box.trigger('select');
+  const box = ui.get('[aria-label="Paragraph 1"]');
+  await choose(box, 4, 7);
   await ui.get('[aria-label="Bold"]').trigger('click');
   const savedBlocks = await saved();
   expect(savedBlocks[0].runs.map((r: { text: string }) => r.text)).toEqual(['One ', 'two', ' three']);
   expect(savedBlocks[0].runs[1].format.bold).toBe(true);
-  expect(ui.get('[contenteditable=true]').text()).toBe('One two three');
+  expect(words(ui.get('[contenteditable=true]'))).toBe('One two three');
   await ui.get('[aria-label="Undo"]').trigger('click');
-  expect(ui.get<HTMLTextAreaElement>('[aria-label="Paragraph 1"]').element.value).toBe('One two three');
+  expect(words(ui.get('[aria-label="Paragraph 1"]'))).toBe('One two three');
   ui.unmount();
 });
 it('splits, joins and inserts a table at the caret without moving the next paragraph', async () => {
   const ui = await setup();
-  const box = ui.get<HTMLTextAreaElement>('[aria-label="Paragraph 1"]');
-  box.element.setSelectionRange(4, 4);
+  const box = ui.get('[aria-label="Paragraph 1"]');
+  await choose(box, 4);
   await box.trigger('keydown', { key: 'Enter' });
   await flushPromises();
   expect((await saved()).map((b: { text: string }) => b.text)).toEqual(['One ', 'two three', 'Second']);
-  const second = ui.get<HTMLTextAreaElement>('[aria-label="Paragraph 2"]');
-  second.element.setSelectionRange(0, 0);
+  const second = ui.get('[aria-label="Paragraph 2"]');
+  await choose(second, 0);
   await second.trigger('keydown', { key: 'Backspace' });
   await flushPromises();
-  const joined = ui.get<HTMLTextAreaElement>('[aria-label="Paragraph 1"]');
-  joined.element.setSelectionRange(4, 4);
-  await joined.trigger('select');
+  const joined = ui.get('[aria-label="Paragraph 1"]');
+  await choose(joined, 4, 4);
   await ui.get('[aria-label="Insert table"]').trigger('click');
   const result = await saved();
   expect(result[0].text).toBe('One ');
@@ -65,9 +64,8 @@ it('splits, joins and inserts a table at the caret without moving the next parag
 });
 it('activates a mixed paragraph from the keyboard without also splitting it', async () => {
   const ui = await setup();
-  const box = ui.get<HTMLTextAreaElement>('[aria-label="Paragraph 1"]');
-  box.element.setSelectionRange(4, 7);
-  await box.trigger('select');
+  const box = ui.get('[aria-label="Paragraph 1"]');
+  await choose(box, 4, 7);
   await ui.get('[aria-label="Bold"]').trigger('click');
   await ui.get('[aria-label="Edit paragraph 2"]').trigger('click');
   const item = ui.get('[aria-label="Edit paragraph 1"]');
@@ -82,9 +80,8 @@ it('activates a mixed paragraph from the keyboard without also splitting it', as
 });
 it('pastes only literal data and never allows browser markup to enter the editor', async () => {
   const ui = await setup();
-  const box = ui.get<HTMLTextAreaElement>('[aria-label="Paragraph 1"]');
-  box.element.setSelectionRange(0, 3);
-  await box.trigger('select');
+  const box = ui.get('[aria-label="Paragraph 1"]');
+  await choose(box, 0, 3);
   await ui.get('[aria-label="Italic"]').trigger('click');
   const paste = new Event('paste', { cancelable: true, bubbles: true });
   Object.defineProperty(paste, 'clipboardData', {
@@ -97,8 +94,8 @@ it('pastes only literal data and never allows browser markup to enter the editor
 });
 it('copies a keyboard range across paragraphs and cuts it as one undoable change', async () => {
   const ui = await setup();
-  const box = ui.get<HTMLTextAreaElement>('[aria-label="Paragraph 1"]');
-  box.element.setSelectionRange(4, 4);
+  const box = ui.get('[aria-label="Paragraph 1"]');
+  await choose(box, 4);
   await box.trigger('keydown', { key: 'ArrowDown', shiftKey: true });
   await flushPromises();
   // The paragraph is shown in a way that can be partly shaded now. The keyboard has to be with it.
@@ -114,8 +111,8 @@ it('copies a keyboard range across paragraphs and cuts it as one undoable change
 });
 it('navigates to paragraph boundaries without jumping to the next item while selecting', async () => {
   const ui = await setup();
-  const box = ui.get<HTMLTextAreaElement>('[aria-label="Paragraph 1"]');
-  box.element.setSelectionRange(13, 13);
+  const box = ui.get('[aria-label="Paragraph 1"]');
+  await choose(box, 13);
   await box.trigger('keydown', { key: 'ArrowRight', shiftKey: true });
   expect(ui.find('[aria-label="Paragraph 1"]').exists()).toBe(true);
   // Home belongs to the line and is left to the text field. With Ctrl it goes to the start of the document.
@@ -124,18 +121,18 @@ it('navigates to paragraph boundaries without jumping to the next item while sel
   expect(home.defaultPrevented).toBe(false);
   await box.trigger('keydown', { key: 'Home', ctrlKey: true });
   await flushPromises();
-  expect(ui.get<HTMLTextAreaElement>('[aria-label="Paragraph 1"]').element.selectionStart).toBe(0);
+  expect(caret(ui.get('[aria-label="Paragraph 1"]'))).toBe(0);
   ui.unmount();
 });
 it('restores the selected paragraph and caret when undoing a join', async () => {
   const ui = await setup();
   await ui.get('[aria-label="Edit paragraph 2"]').trigger('click');
   await flushPromises();
-  const second = ui.get<HTMLTextAreaElement>('[aria-label="Paragraph 2"]');
-  second.element.setSelectionRange(0, 0);
+  const second = ui.get('[aria-label="Paragraph 2"]');
+  await choose(second, 0);
   await second.trigger('keydown', { key: 'Backspace' });
   await ui.get('[aria-label="Undo"]').trigger('click');
   await flushPromises();
-  expect(ui.get<HTMLTextAreaElement>('[aria-label="Paragraph 2"]').element.selectionStart).toBe(0);
+  expect(caret(ui.get('[aria-label="Paragraph 2"]'))).toBe(0);
   ui.unmount();
 });

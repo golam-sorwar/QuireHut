@@ -32,7 +32,7 @@ export function slashMenu(editor: WordEditor, page: () => HTMLElement | undefine
       to = s!.from;
     void nextTick(() => {
       const el = page()?.querySelector<HTMLElement>('[data-at="' + index.value + '"]');
-      if (el && el === document.activeElement) open.value = { from, to, place: caretBox(el, to) };
+      if (el && el === document.activeElement) open.value = { from, to, place: caretBox(el) };
     });
   }
   watch([blocks, span, index], look, { flush: 'post' });

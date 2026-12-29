@@ -248,7 +248,8 @@ export function wordEditor(o: Options) {
     for (const key of ['bold', 'italic', 'underline', 'strike', 'position', 'font', 'size', 'color', 'highlight'] as const)
       plain[key] = undefined;
     const all = s.start !== s.end || (!s.from && s.to === selected.value?.text.length);
-    if (all) for (const key of ['align', 'spacing', 'indent', 'before', 'after'] as const) plain[key] = undefined;
+    if (all)
+      for (const key of ['align', 'spacing', 'indent', 'right', 'first', 'before', 'after'] as const) plain[key] = undefined;
     let next: Block[] | undefined = rangeStyle(blocks.value, s, plain);
     if (!next) return blocked();
     // A document without a style for this heading has its look beside the words, so it has to be put back.

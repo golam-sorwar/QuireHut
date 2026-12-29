@@ -20,6 +20,9 @@ pub struct Appearance {
     pub position: Option<String>,
     /// Twentieths of a point, as Word writes them.
     pub indent: Option<u16>,
+    pub right: Option<u16>,
+    /// The first line begins this much further in, or further out.
+    pub first: Option<i16>,
     pub before: Option<u16>,
     pub after: Option<u16>,
 }
@@ -31,6 +34,8 @@ impl Appearance {
             spacing: self.spacing,
             page_break: self.page_break,
             indent: self.indent,
+            right: self.right,
+            first: self.first,
             before: self.before,
             after: self.after,
             ..Self::default()
@@ -38,6 +43,7 @@ impl Appearance {
     }
 }
 const INDENT: std::ops::RangeInclusive<u16> = 0..=5760;
+const FIRST: std::ops::RangeInclusive<i16> = -5760..=5760;
 const GAP: std::ops::RangeInclusive<u16> = 0..=1440;
 /// Word refuses some files whose properties stand in another order than its schema has them.
 const PARAGRAPH: [&str; 35] = [
@@ -181,11 +187,19 @@ pub(super) fn read(p: Node<'_, '_>) -> Option<Appearance> {
                 }
             }
             "ind" => {
-                look.indent = n
-                    .attribute((W, "left"))
-                    .or_else(|| n.attribute((W, "start")))
-                    .and_then(|v| v.parse().ok())
-                    .filter(|v| INDENT.contains(v))
+                let side = |a, b| {
+                    n.attribute((W, a))
+                        .or_else(|| n.attribute((W, b)))
+                        .and_then(|v| v.parse().ok())
+                        .filter(|v| INDENT.contains(v))
+                };
+                look.indent = side("left", "start");
+                look.right = side("right", "end");
+                let number = |name| n.attribute((W, name)).and_then(|v| v.parse::<i16>().ok());
+                look.first = number("hanging")
+                    .and_then(i16::checked_neg)
+                    .or_else(|| number("firstLine"))
+                    .filter(|v| FIRST.contains(v));
             }
             "strike" => look.strike = Some(enabled(val)),
             "vertAlign" => look.position = val.filter(|s| position(s)).map(str::to_owned),
@@ -292,7 +306,8 @@ pub(super) fn properties(
         || look.align.as_deref().is_some_and(|s| !alignment(s))
         || look.spacing.is_some_and(|n| !(120..=960).contains(&n))
         || look.position.as_deref().is_some_and(|s| !position(s))
-        || look.indent.is_some_and(|n| !INDENT.contains(&n))
+        || [look.indent, look.right].iter().flatten().any(|n| !INDENT.contains(n))
+        || look.first.is_some_and(|n| !FIRST.contains(&n))
         || [look.before, look.after].iter().flatten().any(|n| !GAP.contains(n))
         || block.heading.is_some_and(|v| !(1..=9).contains(&v))
     {
@@ -351,12 +366,26 @@ pub(super) fn properties(
     if !gone.is_empty() {
         para.push(("spacing", attributes(para_old, "spacing", &gone, &added)));
     }
-    if old.indent != look.indent {
-        let left = look.indent.map(|v| format!(" w:left=\"{v}\"")).unwrap_or_default();
-        para.push((
-            "ind",
-            attributes(para_old, "ind", &["left", "start", "leftChars", "startChars"], &left),
-        ));
+    let mut gone: Vec<&str> = vec![];
+    let mut added = String::new();
+    for (was, now, names) in [
+        (old.indent, look.indent, ["left", "start", "leftChars", "startChars"]),
+        (old.right, look.right, ["right", "end", "rightChars", "endChars"]),
+    ] {
+        if was != now {
+            gone.extend(names);
+            added.extend(now.map(|v| format!(" w:{}=\"{v}\"", names[0])));
+        }
+    }
+    if old.first != look.first {
+        gone.extend(["firstLine", "hanging", "firstLineChars", "hangingChars"]);
+        added.extend(look.first.map(|v| {
+            let name = if v < 0 { "hanging" } else { "firstLine" };
+            format!(" w:{name}=\"{}\"", v.unsigned_abs())
+        }));
+    }
+    if !gone.is_empty() {
+        para.push(("ind", attributes(para_old, "ind", &gone, &added)));
     }
     if old.align != look.align {
         para.push((

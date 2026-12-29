@@ -662,7 +662,7 @@ fn compose(source: Option<&[u8]>, review: &Review, track: bool, pages: Option<&[
         };
         let (n, current) = original.get(i).ok_or_else(bad)?;
         for (omitted, block) in original.get(next..i).ok_or_else(bad)? {
-            if block.locked || block.table.is_some() {
+            if (block.locked || block.table.is_some()) && !visuals::only_turns(*omitted) {
                 return Err(bad());
             }
             output.push_str(&between(at, omitted.range().start)?);
@@ -711,7 +711,7 @@ fn compose(source: Option<&[u8]>, review: &Review, track: bool, pages: Option<&[
         }
     }
     for (n, block) in &original[next..] {
-        if block.locked || block.table.is_some() {
+        if (block.locked || block.table.is_some()) && !visuals::only_turns(*n) {
             return Err(bad());
         }
         output.push_str(&between(at, n.range().start)?);

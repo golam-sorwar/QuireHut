@@ -21,7 +21,7 @@ export default async function documentLetter({ page, tool, view, answer, post, o
   await line(2).pressSequentially('Thank you for visiting the library.');
   await line(2).press(lineStart);
   await line(2).press('Backspace');
-  assert.equal(await line(1).inputValue(), 'Dear colleagues,Thank you for visiting the library.');
+  assert.equal(await line(1).innerText(), 'Dear colleagues,Thank you for visiting the library.');
   await enter('Undo');
   await line(2).press(lineEnd);
   await k.press('Enter');
@@ -61,7 +61,7 @@ export default async function documentLetter({ page, tool, view, answer, post, o
   await view()
     .getByText(/Recovered your changes/)
     .waitFor();
-  assert.equal(await view().locator('.marker').count(), 2);
+  assert.equal(await view().locator('.para[data-mark]').count(), 2);
   const first = join(out, 'Letter.docx');
   await answer(first);
   await enter('Save copy');

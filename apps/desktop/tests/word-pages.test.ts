@@ -1,3 +1,5 @@
+import { ref } from 'vue';
+import { tabVisible } from '@/lib/shortcuts';
 import { flushPromises, mount } from '@vue/test-utils';
 import { beforeEach, expect, it, vi } from 'vitest';
 import EdgeBand from '@/words/EdgeBand.vue';
@@ -190,7 +192,9 @@ it('keeps tabs, breaks and fixed spaces that stand beside what is typed', () => 
 it('says when page numbers do not fit in', async () => {
   const locked = edge({ left: [{ text: 'Table' }] }, { kept: true });
   const { ui } = await setup([line('One', { source: 0, paper: paper({ footers: { usual: locked } }) })]);
-  ui.findComponent(EdgeBand).vm.$emit('numbers');
+  ui.findAllComponents(EdgeBand)
+    .find((e) => !e.props('copy') && e.props('part') === 'footers')!
+    .vm.$emit('numbers');
   await flushPromises();
   ui.findComponent(PageNumbers).vm.$emit('apply', {
     part: 'footers',
@@ -285,4 +289,77 @@ it('asks for nothing it cannot keep, and shows a header it does not change', asy
   expect(dialog.querySelector('[role=alert]')!.textContent).toMatch(/less than 20 mm/);
   expect(dialog.querySelector<HTMLButtonElement>('button[type=submit]')!.disabled).toBe(true);
   ui.unmount();
+});
+
+it('can remove trailing pages before the previous line measurements are replaced', async () => {
+  const { flowsOf, pagesIn } = await import('@/words/sheets');
+  const blocks = [line('Kept')];
+  const book = { mirrored: false, evenPages: false };
+  const result = pagesIn(blocks, [paper()], book, flowsOf(blocks, paper()), [[0, 7, 12]]);
+  expect(result).toHaveLength(1);
+  expect(result[0]?.number).toBe(1);
+});
+
+it('reflows an unchanged paragraph when an image makes the header taller', async () => {
+  let resize = (_target: Element, _height: number) => {};
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      constructor(private callback: ResizeObserverCallback) {}
+      observe(target: Element) {
+        if (target.classList.contains('weighed')) {
+          resize = (el, height) => this.callback([{ target: el, contentRect: { height } } as ResizeObserverEntry], this);
+        }
+      }
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  const original = HTMLElement.prototype.getBoundingClientRect;
+  const measure = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    if (this.hasAttribute('data-lines')) return new DOMRect(0, 0, 500, 300);
+    return original.call(this);
+  });
+  const head = edge({ left: [{ text: 'Header' }] });
+  try {
+    const { ui } = await setup([line('One'), line('Two')], { setup: paper({ headers: { usual: head } }) });
+    try {
+      expect(ui.get('.status-bar').text()).toContain('Page 1 of 1');
+      const target = ui.get('.weighed').element;
+      resize(target, 500);
+      await flushPromises();
+      expect(ui.get('.status-bar').text()).toContain('Page 1 of 2');
+      resize(target, 20);
+      await flushPromises();
+      expect(ui.get('.status-bar').text()).toContain('Page 1 of 1');
+    } finally {
+      ui.unmount();
+    }
+  } finally {
+    measure.mockRestore();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('waits for the document tab to be visible before measuring its pages', async () => {
+  const visible = ref(false);
+  call.mockReset().mockImplementation(async (_op, args) => {
+    if (args?.kind === 'words.read') {
+      return { blocks: [line('One'), line('Two', { format: { pageBreak: true } })], revision: 'check', comments: true };
+    }
+    return null;
+  });
+  const ui = mount(WordReview, {
+    props: { id: 'hidden' },
+    global: { provide: { [tabVisible]: visible } },
+  });
+  try {
+    await flushPromises();
+    expect(ui.findAll('.sheet')).toHaveLength(1);
+    visible.value = true;
+    await flushPromises();
+    expect(ui.findAll('.sheet')).toHaveLength(2);
+  } finally {
+    ui.unmount();
+  }
 });

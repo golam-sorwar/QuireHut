@@ -40,6 +40,8 @@ const props = defineProps<{
   normal?: Look | undefined;
   /** What the fields say on the page that is shown. */
   sample: (field: string) => string | undefined;
+  /** Only there to be measured. */
+  copy?: boolean;
 }>();
 const emit = defineEmits<{
   open: [];
@@ -231,9 +233,9 @@ defineExpose({ go });
   <div
     ref="box"
     :class="['edge', part, { open, ruled: edge?.rule, empty: !open && !edge?.lines.length && !edge?.kept }]"
-    role="group"
-    :aria-label="name"
-    :title="open ? undefined : 'Double-click to write the ' + name.toLowerCase()"
+    :role="copy ? undefined : 'group'"
+    :aria-label="copy ? undefined : name"
+    :title="open || copy ? undefined : 'Double-click to write the ' + name.toLowerCase()"
     @dblclick="!open && !disabled && emit('open')"
     @keydown="open && keys($event)"
   >

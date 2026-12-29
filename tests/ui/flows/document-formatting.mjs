@@ -48,7 +48,7 @@ export default async function documentFormatting({ home, out, post, answer, view
   await answer(picture);
   await enter('Insert picture');
   await editor.getByText(/Added a reduced PNG/).waitFor();
-  await enter('Show pages');
+  await enter('PDF preview');
   await editor.getByText('1 of 2', { exact: true }).waitFor({ timeout: 30000 });
   await enter('Next');
   await editor.getByText('2 of 2', { exact: true }).waitFor();
@@ -155,8 +155,8 @@ export default async function documentFormatting({ home, out, post, answer, view
   await shot('document-page-look');
   await dialog.getByRole('button', { name: 'Apply', exact: true }).press('Enter');
   // The header is written where it is printed. Its tools are those of the text.
-  const header = editor.getByRole('group', { name: 'Header', exact: true }),
-    footer = editor.getByRole('group', { name: 'Footer', exact: true });
+  const header = editor.getByRole('group', { name: 'Header', exact: true }).first(),
+    footer = editor.getByRole('group', { name: 'Footer', exact: true }).first();
   await header.dblclick();
   await header.getByRole('textbox', { name: 'Header, left' }).pressSequentially('Library & Museum');
   await page.keyboard.press('ControlOrMeta+b');
@@ -174,7 +174,7 @@ export default async function documentFormatting({ home, out, post, answer, view
   await numbers.getByLabel('Look').selectOption('Page 1 of 5');
   await numbers.getByRole('button', { name: 'Add numbers' }).click();
   await shot('document-numbers');
-  await enter('Show pages');
+  await enter('PDF preview');
   await editor.getByText('1 of 2', { exact: true }).waitFor({ timeout: 30000 });
   await shot('document-paper');
   const paper = join(out, 'Letter.docx'),

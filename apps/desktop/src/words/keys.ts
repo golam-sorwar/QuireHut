@@ -4,7 +4,7 @@ import type { Block } from './review';
 import { paragraph } from './layout';
 import { cut, spliceText, split } from './runs';
 import { letterAt } from './drag';
-import { caretBox } from './selection';
+import { caretBox, lettersBox } from './selection';
 
 /** The next paragraph in this direction. Tables and pictures have keys of their own. */
 function near(blocks: readonly Block[], from: number, step: 1 | -1): number | undefined {
@@ -26,9 +26,9 @@ export function wordKeys(editor: WordEditor, link: () => void) {
   const { blocks, index, span, busy, draft, selected } = editor;
   const { change, replace, undo, focus, capture, current, blocked, untracked, enter, moving, listStyle, extend, toggle } = editor;
   /** Up from the first line and down from the last one lead into the next paragraph, at the same place across. */
-  function cross(el: HTMLElement, at: number, step: 1 | -1): boolean {
-    const box = el.getBoundingClientRect(),
-      caret = caretBox(el, at),
+  function cross(el: HTMLElement, step: 1 | -1): boolean {
+    const box = lettersBox(el),
+      caret = caretBox(el),
       line = caret.bottom - caret.top;
     if (step < 0 ? caret.top - box.top > line * 0.8 : box.bottom - caret.bottom > line * 0.8) return false;
     const i = near(blocks.value, index.value, step);
@@ -37,8 +37,9 @@ export function wordKeys(editor: WordEditor, link: () => void) {
     void nextTick(() => {
       const to = editor.element(i);
       if (!to || index.value !== i) return;
-      const lines = to.getBoundingClientRect();
-      if (lines.height) focus(i, letterAt(to, caret.left, step < 0 ? lines.bottom - line / 2 - 3 : lines.top + line / 2 + 3));
+      const lines = lettersBox(to);
+      if (lines.bottom > lines.top)
+        focus(i, letterAt(to, caret.left, step < 0 ? lines.bottom - line / 2 - 3 : lines.top + line / 2 + 3));
     });
     return true;
   }
@@ -55,8 +56,7 @@ export function wordKeys(editor: WordEditor, link: () => void) {
       undo(e.shiftKey || key === 'y');
       return;
     }
-    if (!e.target.hasAttribute('data-at') || !paragraph(selected.value) || !e.target.matches('textarea,[contenteditable=true]'))
-      return;
+    if (!e.target.hasAttribute('data-at') || !paragraph(selected.value) || !e.target.matches('[contenteditable=true]')) return;
     if (!span.value || span.value.start === span.value.end) capture(e);
     const s = current(),
       b = selected.value,
@@ -105,7 +105,7 @@ export function wordKeys(editor: WordEditor, link: () => void) {
     }
     if (!cmd && !e.altKey && !e.shiftKey && (key === 'arrowup' || key === 'arrowdown')) {
       const step = key === 'arrowup' ? -1 : 1;
-      if (cross(e.target, step < 0 ? s.from : s.to, step)) stop();
+      if (cross(e.target, step)) stop();
       return;
     }
     if (key === 'tab' && b.list) {
@@ -130,7 +130,7 @@ export function wordKeys(editor: WordEditor, link: () => void) {
       focus(key === 'enter' ? s.start + 1 : s.start, key === 'enter' ? 0 : s.from + added.length);
       return;
     }
-    if (key === 'enter' && e.shiftKey && b.runs) {
+    if (key === 'enter' && e.shiftKey) {
       stop();
       replace(s.start, spliceText(b, s.from, s.to, '\n'));
       focus(s.start, s.from + 1);

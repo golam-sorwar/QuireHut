@@ -55,7 +55,7 @@ doc.save(sys.argv[1])
   await page.keyboard.insertText(' বাংলা');
   await page.keyboard.insertText(' العربية');
   assert.match(await line.innerText(), /বাংলা.*العربية/);
-  assert.equal(await editor.locator('.marker').count(), 2);
+  assert.equal(await editor.locator('.para[data-mark]').count(), 2);
   const cell = editor.getByLabel('Row 2, column 2', { exact: true });
   await cell.fill('West entrance');
   await enter('Edit paragraph 2');

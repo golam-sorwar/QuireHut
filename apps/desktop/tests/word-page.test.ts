@@ -1,3 +1,4 @@
+import { write } from './word-hand';
 import { flushPromises, mount } from '@vue/test-utils';
 import { beforeEach, expect, it, vi } from 'vitest';
 import WordReview from '@/words/WordReview.vue';
@@ -42,9 +43,9 @@ it('lists the headings while they are written, and saves no lines of its own', a
     .trigger('click');
   await flushPromises();
   const list = ui.get('[aria-label="Contents list"].contents');
-  expect(list.findAll('button').map((b) => b.text())).toEqual(['First', 'Remove list']);
+  expect(list.findAll('button').map((b) => b.text())).toEqual(['First1', 'Remove list']);
   await list.get('select').setValue('4');
-  expect(list.findAll('button').map((b) => b.text())).toEqual(['First', 'Deep', 'Remove list']);
+  expect(list.findAll('button').map((b) => b.text())).toEqual(['First1', 'Deep1', 'Remove list']);
   const block = (await saved()).find((b: { contents?: object }) => b.contents);
   expect(block).toEqual({ text: '', locked: false, contents: { title: 'Contents', levels: 4 } });
   await list.findAll('button').at(-1)!.trigger('click');
@@ -52,8 +53,9 @@ it('lists the headings while they are written, and saves no lines of its own', a
   ui.unmount();
 });
 
-it('counts the pages after a pause, and asks a slow document only on request', async () => {
+it('counts the pages of a draft after a pause, and asks a slow document only on request', async () => {
   vi.useFakeTimers();
+  localStorage.setItem('quirehut-studio-layout', JSON.stringify({ 'document.pages': false }));
   let wait = 0;
   const ui = await setup([{ text: 'One', locked: false, source: 0 }], () => {
     vi.setSystemTime(Date.now() + wait);
@@ -63,11 +65,11 @@ it('counts the pages after a pause, and asks a slow document only on request', a
   await vi.advanceTimersByTimeAsync(3100);
   expect(ui.get('.status-bar').text()).toContain('3 pages');
   wait = 5000;
-  await ui.get('[aria-label="Paragraph 1"]').setValue('One two');
+  await write(ui.get('[aria-label="Paragraph 1"]'), 'One two');
   expect(ui.get('.status-bar').text()).toContain('About 3 pages');
   await vi.advanceTimersByTimeAsync(3100);
   expect(counted()).toBe(2);
-  await ui.get('[aria-label="Paragraph 1"]').setValue('One two three');
+  await write(ui.get('[aria-label="Paragraph 1"]'), 'One two three');
   await vi.advanceTimersByTimeAsync(20000);
   expect(counted()).toBe(2);
   await ui
@@ -111,4 +113,20 @@ it('resizes a picture with the mouse in one step, within its limits', async () =
   await grip.trigger('pointermove', { clientX: 5000 });
   await grip.trigger('pointerup');
   expect(ui.emitted('change')!.at(-1)).toEqual([{ ...picture, width: 600 }]);
+});
+
+it('uses the live page count without asking for an unused PDF after a pause', async () => {
+  vi.useFakeTimers();
+  const ui = await setup([{ text: 'One', locked: false, source: 0 }]);
+  try {
+    expect(ui.get('.status-bar').text()).toContain('Page 1 of 1');
+    await vi.advanceTimersByTimeAsync(3500);
+    expect(counted()).toBe(0);
+    await write(ui.get('[aria-label="Paragraph 1"]'), 'Edited');
+    await vi.advanceTimersByTimeAsync(3500);
+    expect(counted()).toBe(0);
+  } finally {
+    ui.unmount();
+    vi.useRealTimers();
+  }
 });

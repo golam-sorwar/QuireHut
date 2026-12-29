@@ -1,3 +1,4 @@
+import { choose, words } from './word-hand';
 import { expect, it, vi } from 'vitest';
 import { pasteBlocks } from '@/words/runs';
 import { mount, flushPromises } from '@vue/test-utils';
@@ -71,14 +72,13 @@ it('pastes mixed looks into a selected range and keeps the edit undoable', async
   const ui = mount(WordReview, { props: { id: 'word-paste' }, attachTo: document.body });
   try {
     await flushPromises();
-    const target = ui.get('textarea[aria-label="Paragraph 1"]').element as HTMLTextAreaElement;
-    target.focus();
-    target.setSelectionRange(5, 11);
+    const line = ui.get('[aria-label="Paragraph 1"]');
+    await choose(line, 5, 11);
     const event = new Event('paste', { cancelable: true, bubbles: true });
     Object.defineProperty(event, 'clipboardData', {
       value: { getData: (type: string) => (type === 'text/plain' ? 'library team' : '<strong>library</strong> <i>team</i>') },
     });
-    target.dispatchEvent(event);
+    line.element.dispatchEvent(event);
     await flushPromises();
     expect(event.defaultPrevented).toBe(true);
     expect(ui.get('[aria-label="Paragraph 1"]').text()).toBe('Dear library team!');
@@ -102,7 +102,7 @@ it('pastes mixed looks into a selected range and keeps the edit undoable', async
     );
     await ui.get('[aria-label="Paragraph 1"]').trigger('keydown', { key: 'z', ctrlKey: true });
     await flushPromises();
-    expect((ui.get('[aria-label="Paragraph 1"]').element as HTMLTextAreaElement).value).toBe('Dear friend!');
+    expect(words(ui.get('[aria-label="Paragraph 1"]'))).toBe('Dear friend!');
   } finally {
     ui.unmount();
   }

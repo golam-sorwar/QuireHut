@@ -1,4 +1,4 @@
-import { computed, onBeforeUnmount, ref, watch, type Ref, type ShallowRef } from 'vue';
+import { computed, onBeforeUnmount, ref, shallowRef, watch, type Ref, type ShallowRef } from 'vue';
 import type { OpenedFile } from '@/bindings/OpenedFile';
 import { call } from '@/lib/bridge';
 import { useVisible } from '@/lib/shortcuts';
@@ -12,18 +12,19 @@ export function pageCount(
   loaded: ShallowRef<Review | undefined>,
   blocks: ShallowRef<Block[]>,
   busy: Ref<boolean>,
+  paged: Ref<boolean>,
 ) {
   const visible = useVisible();
   const count = ref<number>(),
     slow = ref(false),
-    counted = ref<Block[]>();
+    counted = shallowRef<Block[]>();
   let timer: ReturnType<typeof setTimeout> | undefined,
     running = false,
     alive = true;
   async function measure() {
     clearTimeout(timer);
     if (running || !alive || !loaded.value) return;
-    if (!visible.value) return;
+    if (!visible.value || paged.value) return;
     if (busy.value) return later();
     running = true;
     const now = blocks.value,
@@ -44,14 +45,16 @@ export function pageCount(
     } finally {
       running = false;
       slow.value = Date.now() - start > PATIENCE;
-      if (alive && blocks.value !== now && !slow.value) later();
+      if (alive && !paged.value && visible.value && blocks.value !== now && !slow.value) later();
     }
   }
   function later() {
     clearTimeout(timer);
     timer = setTimeout(() => void measure(), 3000);
   }
-  watch([blocks, loaded, visible], () => {
+  watch([blocks, loaded, visible, paged], () => {
+    clearTimeout(timer);
+    if (paged.value) return;
     if (loaded.value && visible.value && counted.value !== blocks.value && !slow.value) later();
   });
   onBeforeUnmount(() => {

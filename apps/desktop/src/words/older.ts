@@ -2,11 +2,14 @@ import { type Appearance } from './layout';
 import type { Block } from './review';
 
 /** The looks an unsaved copy can hold. An older window did not know the ones below, so its copy is silent about them. */
-export const LOOKS = 2;
-const added = ['strike', 'position', 'indent', 'before', 'after'] as const;
+export const LOOKS = 3;
+type Name = keyof Appearance;
+/** What each number brought. */
+const added: Record<number, readonly Name[]> = { 2: ['strike', 'position', 'indent', 'before', 'after'], 3: ['right', 'first'] };
+const unknown = (looks: number) => Object.entries(added).flatMap(([n, names]) => (Number(n) > looks ? names : []));
 
-function fill(now: Appearance | undefined, first: Appearance | undefined): Appearance | undefined {
-  const missing = added.filter((key) => first?.[key] !== undefined && now?.[key] === undefined);
+function fill(now: Appearance | undefined, first: Appearance | undefined, names: readonly Name[]): Appearance | undefined {
+  const missing = names.filter((key) => first?.[key] !== undefined && now?.[key] === undefined);
   return missing.length ? { ...now, ...Object.fromEntries(missing.map((key) => [key, first![key]])) } : now;
 }
 const bare = (b?: Block) => !!b?.locked && !b.text && !b.table;
@@ -32,7 +35,8 @@ function renumber(blocks: Block[], file: readonly Block[]): Block[] | undefined 
   return fits ? next : undefined;
 }
 /** Take them from the file again. Without this they would count as removed, and be lost with the next save. */
-export function refill(old: Block[], file: readonly Block[]): Block[] | undefined {
+export function refill(old: Block[], file: readonly Block[], looks = 1): Block[] | undefined {
+  const names = unknown(looks);
   const blocks = renumber(old, file);
   if (!blocks) return;
   const paragraphs = new Map(file.filter((b) => b.source !== undefined).map((b) => [b.source, b]));
@@ -41,14 +45,14 @@ export function refill(old: Block[], file: readonly Block[]): Block[] | undefine
   );
   return blocks.map((b) => {
     const first = b.source === undefined ? undefined : paragraphs.get(b.source);
-    const next = first ? { ...b, format: fill(b.format, first.format) } : b;
+    const next = first ? { ...b, format: fill(b.format, first.format, names) } : b;
     // It did not know which list of the file a line belongs to either.
     if (next.list && first?.list?.id !== undefined && next.list.kind === first.list.kind && next.list.id === undefined)
       next.list = { ...next.list, id: first.list.id };
     if (!b.runs?.length) return next;
     return {
       ...next,
-      runs: b.runs.map((r) => (r.origin === undefined ? r : { ...r, format: fill(r.format, words.get(r.origin)) })),
+      runs: b.runs.map((r) => (r.origin === undefined ? r : { ...r, format: fill(r.format, words.get(r.origin), names) })),
     };
   });
 }

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import AppIcon from '@/components/AppIcon.vue';
 /** The slim last line of every studio: facts on the left, zoom on the right. */
-const props = defineProps<{ fit?: () => void }>();
+const props = defineProps<{ fit?: () => void; whole?: () => void }>();
 const zoom = defineModel<number>('zoom');
 const steps = [50, 70, 80, 90, 100, 120, 150, 200];
 const least = steps[0]!,
@@ -12,9 +12,10 @@ function step(by: 1 | -1) {
 }
 function choose(event: Event) {
   const input = event.target as HTMLSelectElement;
-  if (input.value !== 'fit') zoom.value = Number(input.value);
+  const fits = { fit: props.fit, whole: props.whole }[input.value];
+  if (!fits) zoom.value = Number(input.value);
   else {
-    props.fit?.();
+    fits();
     input.value = String(zoom.value);
   }
 }
@@ -37,6 +38,7 @@ function choose(event: Event) {
         </button>
         <select :value="zoom" aria-label="Zoom" title="Zoom" @change="choose">
           <option v-if="fit" value="fit">Fit width</option>
+          <option v-if="whole" value="whole">Whole page</option>
           <option v-if="!steps.includes(zoom)" :value="zoom">{{ Math.round(zoom) }}%</option>
           <option v-for="n in steps" :key="n" :value="n">{{ n }}%</option>
         </select>

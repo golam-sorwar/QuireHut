@@ -48,7 +48,8 @@ export default async function documentSections({ out, fx, answer, view, shot, pa
   assert.equal(await setup.getByLabel('Use for').inputValue(), 'all');
   await button('Apply', setup).click();
 
-  const header = view().getByRole('group', { name: 'Header', exact: true });
+  const sectionHeader = (index) => view().locator('.flow').nth(index).getByRole('group', { name: 'Header', exact: true }).first();
+  let header = sectionHeader(0);
   await go(1);
   await header.dblclick();
   await header.getByRole('textbox', { name: 'Header, left' }).pressSequentially('Usual pages');
@@ -61,6 +62,7 @@ export default async function documentSections({ out, fx, answer, view, shot, pa
   await shot('document-sections-header');
   await k.press('Escape');
   await go(3);
+  header = sectionHeader(1);
   await header.dblclick();
   await button('Header and footer options', header).click();
   await page.getByRole('button', { name: 'Same as the section before', exact: true }).click();

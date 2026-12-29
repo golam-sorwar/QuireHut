@@ -50,27 +50,19 @@ export default async function documentRandom({ home, out, post }) {
       },
     ],
   });
-  class Line {
-    hasAttribute() {
-      return true;
-    }
-    matches() {
-      return true;
-    }
-    closest() {
-      return this;
-    }
-  }
-  class Area extends Line {}
-  const had = { HTMLElement: globalThis.HTMLElement, HTMLTextAreaElement: globalThis.HTMLTextAreaElement, document: globalThis.document };
+  // The keyboard now reads a DOM range, including for paragraphs with no formatting.
+  const { Window } = await import(pathToFileURL(createRequire(join(desktop, 'package.json')).resolve('happy-dom')).href);
+  const win = new Window();
+  const had = { HTMLElement: globalThis.HTMLElement, NodeFilter: globalThis.NodeFilter, document: globalThis.document };
   try {
     const { wordEditor } = await vite.ssrLoadModule('/src/words/editor.ts');
     const { wordKeys } = await vite.ssrLoadModule('/src/words/keys.ts');
     const { paragraph, parts, tableBlock } = await vite.ssrLoadModule('/src/words/layout.ts');
     const { pieces } = await vite.ssrLoadModule('/src/words/runs.ts');
 
+    const { place, selection } = await vite.ssrLoadModule('/src/words/selection.ts');
     // Set only now: Vue looks for a real window while it loads.
-    Object.assign(globalThis, { HTMLElement: Line, HTMLTextAreaElement: Area, document: { activeElement: null } });
+    Object.assign(globalThis, { HTMLElement: win.HTMLElement, NodeFilter: win.NodeFilter, document: win.document });
 
     /** One paragraph the way a reader sees it, whatever way it is kept. */
     const seen = (b) => {
@@ -145,7 +137,14 @@ d.save(sys.argv[1])`,
       e.blocks.value = original.blocks;
       e.saved.value = original.blocks;
       const keys = wordKeys(e, () => {});
-      const area = new Area();
+      const area = win.document.createElement('div');
+      area.setAttribute('contenteditable', 'true');
+      win.document.body.append(area);
+      const select = (from, to) => {
+        place(area, from, to);
+        e.span.value = selection(area, e.index.value);
+        assert.deepEqual(e.span.value, { start: e.index.value, end: e.index.value, from, to });
+      };
       const aim = () => {
         const b = e.selected.value;
         const n = b?.text.length ?? 0;
@@ -153,9 +152,9 @@ d.save(sys.argv[1])`,
         const edge = (at) => (/[\uDC00-\uDFFF]/.test(b?.text[at] ?? '') ? at - 1 : at);
         const x = edge(r.upTo(n + 1)),
           y = r.upTo(3) ? x : edge(r.upTo(n + 1));
-        area.value = b?.text ?? '';
-        [area.selectionStart, area.selectionEnd] = [Math.min(x, y), Math.max(x, y)];
-        e.span.value = { start: e.index.value, end: e.index.value, from: area.selectionStart, to: area.selectionEnd };
+        area.dataset.at = String(e.index.value);
+        area.textContent = b?.text ?? '';
+        select(Math.min(x, y), Math.max(x, y));
       };
       const press = (key, more = {}) =>
         keys({ key, target: area, isComposing: false, preventDefault() {}, stopPropagation() {}, ...more });
@@ -171,8 +170,7 @@ d.save(sys.argv[1])`,
         },
         split: () => press('Enter'),
         join: () => {
-          area.selectionStart = area.selectionEnd = 0;
-          e.span.value = { start: e.index.value, end: e.index.value, from: 0, to: 0 };
+          select(0, 0);
           press('Backspace');
         },
         reach: () => {
@@ -230,6 +228,7 @@ d.save(sys.argv[1])`,
         log.push(`${name}@${e.index.value}`);
         steps[name]();
       }
+      area.remove();
       const what = `round ${seed}: ${log.join(' ')}`;
       // Every step can be taken back, down to the very same document.
       const kept = e.blocks.value;
@@ -298,6 +297,7 @@ print(count)`,
     console.log(`Random writing: ${jobs.length} documents, ${told.toString().trim()} untouched paragraphs, ${Date.now() - start} ms`);
   } finally {
     Object.assign(globalThis, had);
+    await win.happyDOM.close();
     await vite.close();
   }
 }

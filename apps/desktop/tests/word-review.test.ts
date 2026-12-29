@@ -1,3 +1,4 @@
+import { words, write } from './word-hand';
 import { flushPromises, mount } from '@vue/test-utils';
 import { expect, it, vi } from 'vitest';
 import WordReview from '@/words/WordReview.vue';
@@ -37,7 +38,7 @@ it('edits a copy, keeps protected blocks and passes only the chosen grant and so
   const { ui, action } = await setup();
   expect(ui.text()).toContain('Kept as it is');
   await ui.get('select[aria-label="Writing mode"]').setValue('suggest');
-  await ui.get('textarea[aria-label="Paragraph 1"]').setValue('Tomorrow');
+  await write(ui.get('[aria-label="Paragraph 1"]'), 'Tomorrow');
   await ui.get('textarea[aria-label="Comment"]').setValue('Why?');
   await action('Add comment');
   expect(unsaved.get('words')?.()).toBe(true);
@@ -68,10 +69,10 @@ it('reviews changes against an earlier copy, undoes a refusal and keeps DOCX dir
   await action('Tools');
   await action('Compare with earlier DOCX');
   await action('Refuse');
-  expect((ui.get('textarea[aria-label="Paragraph 1"]').element as HTMLTextAreaElement).value).toBe('Earlier');
+  expect(words(ui.get('[aria-label="Paragraph 1"]'))).toBe('Earlier');
   await action('Undo');
   await action('Accept');
-  await ui.get('textarea[aria-label="Paragraph 1"]').setValue('Final');
+  await write(ui.get('[aria-label="Paragraph 1"]'), 'Final');
   await action('Save as PDF');
   expect(call).toHaveBeenCalledWith(
     'runTool',
