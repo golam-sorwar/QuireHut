@@ -9,7 +9,7 @@ import CheckEditor from '@/components/devtools/api/CheckEditor.vue';
 import { sendApi, cancelApi } from '@/components/devtools/api/dispatch';
 
 vi.mock('@/components/devtools/api/dispatch', () => ({ sendApi: vi.fn(), cancelApi: vi.fn(async () => {}) }));
-vi.mock('@/lib/store', () => ({ openReviewedTable: vi.fn() }));
+vi.mock('@/lib/store', async (real) => ({ ...(await real<typeof import('@/lib/store')>()), openReviewedTable: vi.fn() }));
 afterEach(() => {
   vi.restoreAllMocks();
   vi.clearAllMocks();

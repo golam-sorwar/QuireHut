@@ -15,6 +15,7 @@ import {
   checkedTable,
   destinations,
   labels,
+  literalNote,
   picturePayload,
   plainText,
   tableText,
@@ -22,6 +23,7 @@ import {
   type Destination,
 } from '@/lib/sendTo';
 import { openAsNewSheet } from '@/spreadsheet/starting';
+import { incomingLines } from '@/words/clean';
 import { apiInput, reminderInput, rememberOrigin, toWord } from '@/lib/sendTo/route';
 const props = defineProps<Transfer>();
 const shown = ref(false),
@@ -41,7 +43,7 @@ const options = computed(() => {
     table: hasTable.value,
     linked: linked.value,
     markdown: !!props.markdown,
-    text: !!props.text,
+    text: !!props.text || !!props.literalText,
     picture: !!props.picture,
     letters: sheet && /\.(?:csv|xlsx|tsv)$/i.test(source),
     // Offered only when the tool that takes the rows is part of the application.
@@ -109,6 +111,9 @@ async function chart() {
   if (!png) throw new RangeError();
   return png;
 }
+function noteText() {
+  return props.literalText ? literalNote(props.literalText()) : props.text?.();
+}
 async function body() {
   if (props.picture) {
     const ref = await notebook<string>({ act: 'asset', data: await chart() });
@@ -119,7 +124,7 @@ async function body() {
     const rows = await selected();
     return rows.length === 1 && rows[0]!.length === 1 ? plainText(rows[0]![0]!) : tableText(rows);
   }
-  return props.text?.() ?? '';
+  return noteText() ?? '';
 }
 /** What a task is called: the chosen words, or those of the one chosen cell. */
 async function taskName() {
@@ -153,7 +158,11 @@ async function run(target: Destination) {
   try {
     if (target === 'note' || target === 'reminder') {
       remind = target === 'reminder';
-      const text = props.picture || hasTable.value ? undefined : props.text?.();
+      const text = props.picture || hasTable.value ? undefined : noteText();
+      if (props.literalText && text === undefined) {
+        error.value = 'Select less text. The note can hold up to 2 MiB including formatting.';
+        return;
+      }
       const name = (task = remind ? await taskName() : undefined);
       shown.value = false;
       await nextTick();
@@ -195,6 +204,14 @@ async function run(target: Destination) {
         if (!current()) return;
         if (!place) throw Error();
         toWord({ name, rows, place });
+      } else if (props.literalText) {
+        const lines = incomingLines(props.literalText(), 'selection');
+        if (!current()) return;
+        if (!lines.length) {
+          error.value = 'Select a shorter passage for Document Studio.';
+          return;
+        }
+        toWord({ name, blocks: lines.map((text) => ({ text, locked: false })) });
       } else {
         const content = props.picture
           ? { picture: await chart(), markdown: name }
@@ -282,7 +299,7 @@ async function run(target: Destination) {
     :sample="sample"
     :can-link-table="linked"
     :reading="reading"
-    :body="hasTable || picture || text ? body : undefined"
+    :body="hasTable || picture || text || literalText ? body : undefined"
     @added="added"
   />
 </template>

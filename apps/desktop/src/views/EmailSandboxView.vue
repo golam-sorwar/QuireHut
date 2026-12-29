@@ -5,7 +5,6 @@ import AppIcon from '@/components/AppIcon.vue';
 import MailSpam from '@/components/MailSpam.vue';
 import MailSupport from '@/components/MailSupport.vue';
 import SendTo from '@/components/work/SendTo.vue';
-import { plainText } from '@/lib/sendTo';
 import MailFrame from '@/components/MailFrame.vue';
 import ModalDialog from '@/components/ModalDialog.vue';
 import type { MailAttachment } from '@/bindings/MailAttachment';
@@ -530,7 +529,7 @@ const detail = ref<MailMessageDetail | null>(null);
 const mailText = computed(() => {
   const item = detail.value;
   if (!item || item.message.id !== selectedId.value || !item.text.trim()) return;
-  return () => plainText(item.text);
+  return () => item.text;
 });
 const detailLoading = ref(false);
 const detailTab = ref<DetailTabId>('preview');
@@ -2100,7 +2099,7 @@ onUnmounted(() => {
                   </div>
                 </div>
                 <div class="tool-section row wrap">
-                  <SendTo v-if="mailText" :key="detail.message.id" title="Test email text" :text="mailText" />
+                  <SendTo v-if="mailText" :key="detail.message.id" title="Test email text" :literal-text="mailText" />
                   <button type="button" class="btn" @click="copy(detail.text, 'plain-text content')">Copy text content</button>
                   <button type="button" class="btn" @click="copy(detail.html, 'HTML content')">Copy HTML content</button>
                   <button type="button" class="btn" @click="copy(detail.message.subject, 'subject')">Copy subject</button>

@@ -5,6 +5,13 @@ const breaks = /\r\n?|[\v\f\u0085\u2028\u2029]/g;
 const bad = /[\0-\x08\x0e-\x1f\x7f-\x9f\ufffe\uffff]|\p{Cs}/gu;
 /** Words from anywhere, as a Word file can hold them. A line break of another program stays a line break. */
 export const words = (text: string): string => text.replace(breaks, '\n').replace(bad, '');
+/** A clipboard often ends with a row separator. A selected passage keeps every line. */
+export function incomingLines(text: string, source: 'clipboard' | 'selection'): string[] {
+  if (text.length > 2_000_000) return [];
+  const rows = text.split(/\r\n?|\n/, 10_002);
+  if (source === 'clipboard' && rows.length > 1 && rows.at(-1) === '') rows.pop();
+  return rows.length <= 10_000 ? rows.map(words) : [];
+}
 const line = (text: string) => words(text).replace(/\n/g, ' ');
 const seen = new WeakSet<Block>();
 
